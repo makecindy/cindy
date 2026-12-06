@@ -19,6 +19,7 @@ import {
   subscribeDeviceModelPricing,
   type DeviceApiKeyStatus,
 } from './deviceModelMetaCache';
+import { revokedDevicesStore, useRevokedDevices } from './revokedDevicesStore';
 import { useMobileMakerTransport } from './useMobileMakerTransport';
 
 export type { DeviceApiKeyStatus } from './deviceModelMetaCache';
@@ -27,21 +28,25 @@ export type { DeviceApiKeyStatus } from './deviceModelMetaCache';
 export function useDeviceModelPricing(deviceId?: string): MobileModelPricingMap | null {
   const maker = useMobileMakerTransport(deviceId ?? '');
   const { status, connectionEpoch } = useDeviceLink(deviceId);
+  const revokedDevices = useRevokedDevices();
+  const revoked = !!deviceId && revokedDevices.has(deviceId);
   const [evictRevision, setEvictRevision] = useState(0);
   const [pricing, setPricing] = useState<MobileModelPricingMap | null>(
-    deviceId ? getCachedDeviceModelPricing(deviceId) ?? null : null,
+    deviceId && !revoked ? getCachedDeviceModelPricing(deviceId) ?? null : null,
   );
 
   useEffect(() => {
     if (!deviceId) return;
     return subscribeDeviceModelPricing(deviceId, (reason) => {
       setPricing(getCachedDeviceModelPricing(deviceId) ?? null);
-      if (reason === 'evict') setEvictRevision((rev) => rev + 1);
+      if (reason === 'evict' && !revokedDevicesStore.has(deviceId)) {
+        setEvictRevision((rev) => rev + 1);
+      }
     });
   }, [deviceId]);
 
   useEffect(() => {
-    if (!deviceId) {
+    if (!deviceId || revoked) {
       setPricing(null);
       return;
     }
@@ -59,7 +64,7 @@ export function useDeviceModelPricing(deviceId?: string): MobileModelPricingMap 
     return () => {
       cancelled = true;
     };
-  }, [deviceId, maker, status, connectionEpoch, evictRevision]);
+  }, [deviceId, maker, status, connectionEpoch, evictRevision, revoked]);
 
   return pricing;
 }
@@ -68,21 +73,25 @@ export function useDeviceModelPricing(deviceId?: string): MobileModelPricingMap 
 export function useDeviceApiKeyStatus(deviceId?: string): DeviceApiKeyStatus {
   const maker = useMobileMakerTransport(deviceId ?? '');
   const { status: linkStatus, connectionEpoch } = useDeviceLink(deviceId);
+  const revokedDevices = useRevokedDevices();
+  const revoked = !!deviceId && revokedDevices.has(deviceId);
   const [evictRevision, setEvictRevision] = useState(0);
   const [status, setStatus] = useState<DeviceApiKeyStatus>(
-    deviceId ? getCachedDeviceApiKeyStatus(deviceId) ?? 'unknown' : 'unknown',
+    deviceId && !revoked ? getCachedDeviceApiKeyStatus(deviceId) ?? 'unknown' : 'unknown',
   );
 
   useEffect(() => {
     if (!deviceId) return;
     return subscribeDeviceApiKeyStatus(deviceId, (reason) => {
       setStatus(getCachedDeviceApiKeyStatus(deviceId) ?? 'unknown');
-      if (reason === 'evict') setEvictRevision((rev) => rev + 1);
+      if (reason === 'evict' && !revokedDevicesStore.has(deviceId)) {
+        setEvictRevision((rev) => rev + 1);
+      }
     });
   }, [deviceId]);
 
   useEffect(() => {
-    if (!deviceId) {
+    if (!deviceId || revoked) {
       setStatus('unknown');
       return;
     }
@@ -100,7 +109,7 @@ export function useDeviceApiKeyStatus(deviceId?: string): DeviceApiKeyStatus {
     return () => {
       cancelled = true;
     };
-  }, [deviceId, maker, linkStatus, connectionEpoch, evictRevision]);
+  }, [deviceId, maker, linkStatus, connectionEpoch, evictRevision, revoked]);
 
   return status;
 }

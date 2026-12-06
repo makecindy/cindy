@@ -19,6 +19,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import * as modelRoute from '@cindy/maker-shared/model-route';
+import { connectedProvidersForAgent } from '@cindy/model-providers/registry';
 
 import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
@@ -935,6 +936,49 @@ describe('host model group strategies', () => {
     const mergedAcp = acpListed.engines.find((item) => item.providerId === 'sroute:auto:ag')!;
     expect(mergedAcp.models.map((m) => m.id)).toEqual(['gem-1']);
     expect(acpListed.hit('sroute:auto:ag', 'gem-1')?.route.id).toBe('src:ag-1');
+  });
+
+  it('preserves disabled runtime when no usable member enables that runtime even if stale expandedRoutes still list it', () => {
+    const disabledConnected = {
+      id: 'openai-a', name: 'OpenAI A', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+      connected: true,
+      routing: { codex: { upstream: 'https://a.example', authStrategy: 'bearer', disabled: true } },
+      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', defaultEnabled: true, efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const enabledDisconnected = {
+      id: 'openai-b', name: 'OpenAI B', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+      connected: false,
+      routing: { codex: { upstream: 'https://b.example', authStrategy: 'bearer' } },
+      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', defaultEnabled: true, efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai-a' }, { providerId: 'openai-b' }] },
+      ],
+      expandedRoutes: [
+        {
+          id: 'src:codex-1', name: 'GPT-6', parent: { id: 'auto:openai', name: 'OpenAI' },
+          candidates: [
+            { agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6' },
+            { agentKind: 'codex', providerId: 'openai-b', model: 'gpt-6' },
+          ],
+        },
+      ],
+    });
+
+    // Only disabled member exists -> synthetic route must keep codex disabled and stay excluded from connectedProvidersForAgent.
+    const onlyDisabled = withMobileSourceRouteProviders([disabledConnected], payload);
+    const mergedOnlyDisabled = onlyDisabled.providers.find((item) => item.id === 'sroute:auto:openai')!;
+    expect(mergedOnlyDisabled.routing.codex?.disabled).toBe(true);
+    expect(connectedProvidersForAgent(onlyDisabled.providers, 'codex')).toEqual([]);
+
+    // Disconnected enabled member must not unlock a disabled runtime on a connected synthetic route.
+    const mixedWithDisconnected = withMobileSourceRouteProviders([disabledConnected, enabledDisconnected], payload);
+    const mergedMixed = mixedWithDisconnected.providers.find((item) => item.id === 'sroute:auto:openai')!;
+    expect(mergedMixed.connected).toBe(true);
+    expect(mergedMixed.routing.codex?.disabled).toBe(true);
+    expect(connectedProvidersForAgent(mixedWithDisconnected.providers, 'codex')).toEqual([]);
   });
 
   // 协议兼容（handlersCore.ts accountId / providerGroupExhausted）：多账号本地选路/切换提议透传 accountId，

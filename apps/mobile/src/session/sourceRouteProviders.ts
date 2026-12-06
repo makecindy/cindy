@@ -256,33 +256,31 @@ const memberKey = (agentDeviceId: string | null | undefined, providerId: string)
 const isProviderMemberUsable = (provider: ProviderView): boolean =>
   provider.connected !== false && provider.suspended !== true && provider.removed !== true;
 
-/** 合并成员 routing：优先保留可用且未禁用的描述，不让禁用或不可用成员覆盖已启用的运行时路由。 */
+/** 合并成员 routing：仅当存在可用且未禁用该运行时的成员时保留启用描述，否则保留禁用态，不凭模型表强行解禁。 */
 function mergeRouteMemberRouting(
   members: readonly { provider: ProviderView }[],
-  agents: readonly AgentKind[],
 ): ProviderView['routing'] {
   const out: ProviderView['routing'] = {};
-  const ordered = [
-    ...members.filter((member) => isProviderMemberUsable(member.provider)),
-    ...members.filter((member) => !isProviderMemberUsable(member.provider)),
-  ];
-  for (const member of ordered) {
-    const routing = member.provider.routing;
-    if (!routing) continue;
-    for (const [key, descriptor] of Object.entries(routing) as [AgentKind, ProviderView['routing'][AgentKind]][]) {
-      if (!descriptor) continue;
-      const existing = out[key];
-      if (!existing || (existing.disabled === true && descriptor.disabled !== true)) {
-        out[key] = descriptor;
-      }
-    }
+  const usable = members.filter((member) => isProviderMemberUsable(member.provider));
+  const pool = usable.length > 0 ? usable : members;
+  const keys = new Set<AgentKind>();
+  for (const member of members) {
+    if (!member.provider.routing) continue;
+    for (const key of Object.keys(member.provider.routing) as AgentKind[]) keys.add(key);
   }
-  for (const agent of agents) {
-    if (!out[agent]) {
-      out[agent] = {} as ProviderView['routing'][AgentKind];
-    } else if (out[agent]?.disabled === true) {
-      const { disabled: _disabled, ...rest } = out[agent]!;
-      out[agent] = rest;
+  for (const key of keys) {
+    const enabled = pool.find((member) => {
+      const descriptor = member.provider.routing?.[key];
+      return member.provider.agents.includes(key) && descriptor !== undefined && descriptor.disabled !== true;
+    })?.provider.routing?.[key];
+    if (enabled) {
+      out[key] = enabled;
+      continue;
+    }
+    const fallback = pool.find((member) => member.provider.routing?.[key] !== undefined)?.provider.routing?.[key]
+      ?? members.find((member) => member.provider.routing?.[key] !== undefined)?.provider.routing?.[key];
+    if (fallback) {
+      out[key] = usable.length > 0 && fallback.disabled !== true ? { ...fallback, disabled: true } : fallback;
     }
   }
   return out;
@@ -399,7 +397,7 @@ export function withMobileSourceRouteProviders(
       agents,
       logoKind,
       models: models as ProviderView['models'],
-      routing: mergeRouteMemberRouting(members, agents),
+      routing: mergeRouteMemberRouting(members),
       connected: usableMembers.length > 0,
       hidden: undefined,
       suspended: undefined,
