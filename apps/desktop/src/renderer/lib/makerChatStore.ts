@@ -3280,6 +3280,8 @@ const sessionIncarnations = new Map<string, number>();
  */
 /** Maps sessionId → requestId of the in-flight permission response. */
 const permissionResponseInFlight = new Map<string, string>();
+/** MCP-app permissions are independent cards, so their duplicate gate is request-scoped. */
+const appPermissionResponsesInFlight = new Set<string>();
 /**
  * Gesture dedupe window: prevents double-click from approving the newly promoted card.
  * Must cover the platform double-click interval — Windows defaults to 500ms, so a
@@ -17754,12 +17756,17 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
     (!stickyDevice || !isRemoteTerminalSessionTombstoned(sessionId, stickyDevice));
   const hasCurrentCard = () => isCurrent() &&
     !!sessions.get(sessionId) && selected(sessions.get(sessionId)!)?.requestId === requestId;
-  // The guard doubles as the duplicate-gesture gate: if the same requestId is
-  // already armed (double-click / key repeat), this response is a duplicate.
-  if (permissionResponseInFlight.get(sessionId) === requestId) return;
-  // Any other session guard entry also blocks (cross-request duplicate input).
-  if (permissionResponseInFlight.has(sessionId) &&
-      permissionResponseInFlight.get(sessionId) !== requestId) return;
+  // Ordinary permission cards share one FIFO, so a session guard also blocks
+  // a delayed gesture from authorizing the promoted card. MCP-app cards are
+  // independent and remain visible together; dedupe those by request ownership.
+  const appRequestKey = isAppRequest ? `${sessionId}\u0000${requestId}` : '';
+  if (isAppRequest) {
+    if (appPermissionResponsesInFlight.has(appRequestKey)) return;
+  } else {
+    if (permissionResponseInFlight.get(sessionId) === requestId) return;
+    if (permissionResponseInFlight.has(sessionId) &&
+        permissionResponseInFlight.get(sessionId) !== requestId) return;
+  }
   // 写提交态前先拒绝已过期的 requestId：A 被另一控制端 dismiss、store 已把队首
   // 推进到 B 时，旧 A 的 DOM 或硬件 effect 仍可能带着 capturedRequestId=A 走到
   // 这里。少了这一道，会把当前 B 标成 submitting 并向 Host 发 A 的身份，随后
@@ -17789,7 +17796,8 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
   // Reserve the guard immediately so a synchronous duplicate (double-click)
   // is blocked before IPC settles — then the ownership-checked arm in the
   // receipt path hands the window over for the gesture-dedupe span.
-  permissionResponseInFlight.set(sessionId, requestId);
+  if (isAppRequest) appPermissionResponsesInFlight.add(appRequestKey);
+  else permissionResponseInFlight.set(sessionId, requestId);
   void (async () => {
     try {
       const receipt = await withReceiptTimeout(() => makerApiFor(sessionId).resolveInteraction(requestId, {
@@ -17867,6 +17875,8 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
       }
       if (!hasCurrentCard()) return;
       update({ submitting: false, submissionFailed: true });
+    } finally {
+      if (isAppRequest) appPermissionResponsesInFlight.delete(appRequestKey);
     }
   })();
 }
