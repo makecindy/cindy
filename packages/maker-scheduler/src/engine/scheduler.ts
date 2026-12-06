@@ -4230,7 +4230,12 @@ export class Scheduler extends EventEmitter {
     // 最小代价重试即可——原先「拆除后写库失败再回滚补拉」（review r6 Codex P2）
     // 因此整体作废，栅栏只需守「落库成功之后、放掉完成之前」这一段。
     // 出口收敛到成功出口与 finally 兜底，不再逐 catch 手写（review r4）。
-    const fenced = schedule.lifecycle === 'resident';
+    // 拆除目标以**落库后**的行为准（review r26 Codex P2）：persistPaused 之前
+    // 读到的快照可能已被另一实例把 lifecycle 从 oneshot 改成 resident，拿旧快照
+    // 判断会跳过栅栏与放掉，让那次并发更新拉起的执行体在暂停之后继续挂着——
+    // 行已 paused 且不在调度表，stop() 也扫不到。持久化行才是这次暂停真正要拆的
+    // 对象，放掉钩子同样按它派发。
+    const fenced = updated.lifecycle === 'resident';
     if (fenced) {
       this.enterResidentTeardownFence(id);
       this.abortResidentEnsure(id);
@@ -4238,7 +4243,7 @@ export class Scheduler extends EventEmitter {
     try {
       await this.abortInflightAndWait(id, collectExemptRunIds(opts));
       // 停用放掉执行体（spec「停用与恢复」）；放不掉的由监督器兜底。
-      if (fenced) await this.releaseResidentExecutorQuiet(schedule);
+      if (fenced) await this.releaseResidentExecutorQuiet(updated);
       return updated;
     } finally {
       // 取消/放掉路径抛出时统一兜底退栅栏（review r4，同 update）。
@@ -4382,7 +4387,8 @@ export class Scheduler extends EventEmitter {
     // paused decision is committed first: if the final delete fails (busy, hold,
     // disconnect) the plan stays paused with its runs stopped and can be retried.
     this.assertMutationAdmitted?.();
-    await this.persistPaused(id);
+    // 落库行留作拆除判据：见 pauseUnlocked 里同一条（review r26 Codex P2）。
+    const paused = await this.persistPaused(id);
     // 先中断 in-flight,等它们 settle,再删 schedule 行。否则被删 schedule 名下的
     // in-flight run 会继续跑到底(原行为),用户点删除后看到的是"还在跑"。
     // abort + 等待逻辑见 abortInflightAndWait。
@@ -4401,7 +4407,7 @@ export class Scheduler extends EventEmitter {
     // 仍按旧配置拉起执行体并投递。先立栅栏+摘表：迟到的 run 一律被自己的复查
     // 拦下（fenceHeld → torn down；见 runNowInner 两处复查），已登记的在途仍
     // 由排水正常中止，豁免 run 照常结算。
-    const fenced = schedule.lifecycle === 'resident';
+    const fenced = paused.lifecycle === 'resident';
     try {
       if (fenced) {
         this.enterResidentTeardownFence(id);
@@ -4431,7 +4437,7 @@ export class Scheduler extends EventEmitter {
       // 回表会让下个 tick 重新认领一个即将删除的任务（review r3 Codex P2）。
       // 出口收敛到成功出口与 finally 兜底（review r4，同 pause/update）。
       if (fenced) {
-        await this.releaseResidentExecutorQuiet(schedule);
+        await this.releaseResidentExecutorQuiet(paused);
       }
       // 删除失败不恢复缓存行、不补拉执行体：上游「先落库再撤销」已经把这行写成
       // paused（persistPaused 摘表 + 广播），此刻恢复 active 缓存行并拉起执行体

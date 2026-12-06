@@ -10547,6 +10547,79 @@ describe('resident lifecycle (持续运行)', () => {
     expect(await h.scheduler.get(s.id)).toMatchObject({ status: 'paused' });
   });
 
+  // r26 Codex P2：拆除判据必须取**落库行**。快照与落库行之间的窗口里，另一实例
+  // 可以把 lifecycle 从 oneshot 改成 resident；拿旧快照判断会跳过栅栏与放掉，
+  // 那次并发更新拉起的执行体在暂停之后继续挂着（行已 paused 且不在调度表，stop()
+  // 也扫不到）。这里模拟的就是「flip 落在 persistPaused 之前」。
+  const flipToResidentOnPersist = (h: Harness): { flipped: () => boolean } => {
+    const innerUpdate = h.storage.update.bind(h.storage);
+    let flipped = false;
+    (h.storage as unknown as { update: typeof h.storage.update }).update = async (id, patch, expected) => {
+      if (!flipped && patch.status === 'paused') {
+        flipped = true;
+        await innerUpdate(id, { lifecycle: 'resident' });
+      }
+      return innerUpdate(id, patch, expected);
+    };
+    return { flipped: () => flipped };
+  };
+
+  it('r26 守卫：暂停落库行被并发改成持续运行，按落库行拆除并放掉执行体', async () => {
+    const clock = new FakeClock();
+    const releases: ResidentExecutorReleaseInput[] = [];
+    let ensures = 0;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { ensures += 1; },
+      releaseResidentExecutor: async (input) => { releases.push(input); },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({ ...baseInput, name: 'oneshot-then-resident' });
+    expect(s.lifecycle ?? 'oneshot').toBe('oneshot');
+    ensures = 0;
+
+    const flip = flipToResidentOnPersist(h);
+    const paused = await h.scheduler.pause(s.id);
+
+    expect(flip.flipped()).toBe(true);
+    expect(paused).toMatchObject({ status: 'paused', lifecycle: 'resident' });
+    // 旧快照是 oneshot → 修复前这里 releases 为空，且栅栏从未立起。
+    expect(releases).toHaveLength(1);
+    expect(releases[0].schedule).toMatchObject({ id: s.id, lifecycle: 'resident' });
+    // 并发那次更新没有经引擎拉起（直接写库），所以 ensure 不应被调用。
+    expect(ensures).toBe(0);
+    expect(
+      (h.scheduler as unknown as { residentTeardownFences: Map<string, number> }).residentTeardownFences.size,
+    ).toBe(0);
+  });
+
+  it('r26 守卫：删除落库行被并发改成持续运行，先按落库行放掉再删行', async () => {
+    const clock = new FakeClock();
+    const order: string[] = [];
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async (input) => { order.push(`release:${input.schedule.lifecycle}`); },
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({ ...baseInput, name: 'oneshot-delete' });
+    const innerDelete = h.storage.delete.bind(h.storage);
+    (h.storage as unknown as { delete: (id: string) => Promise<void> }).delete = async (id: string) => {
+      order.push('delete');
+      return innerDelete(id);
+    };
+
+    const flip = flipToResidentOnPersist(h);
+    await h.scheduler.delete(s.id);
+
+    expect(flip.flipped()).toBe(true);
+    expect(order).toEqual(['release:resident', 'delete']);
+    expect(h.storage.schedules.has(s.id)).toBe(false);
+    expect(
+      (h.scheduler as unknown as { residentTeardownFences: Map<string, number> }).residentTeardownFences.size,
+    ).toBe(0);
+  });
+
   it('持续运行 4.4 应用停止：先中止在飞，再放掉执行体', async () => {
     const clock = new FakeClock();
     const order: string[] = [];
