@@ -117,6 +117,12 @@ export interface AgentNetWebRtcOverlayOptions {
   retryMaxMs?: number;
   /** Cooldown before retrying when WebRTC was opened but rejected as slower than Relay. Default 60_000 ms. */
   slowerRetryMs?: number;
+  /**
+   * Minimum continuous active duration (confirmed by a keepalive pong) before resetting
+   * failure retry backoff. Prevents short-lived flapping links from resetting backoff on
+   * every activation. Default 30_000 ms.
+   */
+  stableResetMs?: number;
   now?: () => number;
   onLog?: (level: 'info' | 'warn', message: string) => void;
 }
@@ -302,6 +308,7 @@ interface ActiveAttempt {
   id: string;
   session: AgentNetRtcSession;
   startedAt: number;
+  activatedAt: number | null;
   open: boolean;
   closed: boolean;
   route: AgentNetRtcRoute;
@@ -346,6 +353,7 @@ export class AgentNetWebRtcOverlay {
   private readonly retryBaseMs: number;
   private readonly retryMaxMs: number;
   private readonly slowerRetryMs: number;
+  private readonly stableResetMs: number;
   private readonly now: () => number;
   private closed = false;
   private nextAttemptSeq = 0;
@@ -359,6 +367,10 @@ export class AgentNetWebRtcOverlay {
     this.retryBaseMs = options.retryBaseMs ?? 5_000;
     this.retryMaxMs = options.retryMaxMs ?? 60_000;
     this.slowerRetryMs = options.slowerRetryMs ?? 60_000;
+    this.stableResetMs =
+      typeof options.stableResetMs === 'number' && Number.isFinite(options.stableResetMs)
+        ? Math.max(0, options.stableResetMs)
+        : 30_000;
     this.now = options.now ?? (() => performance.now());
   }
 
@@ -747,6 +759,7 @@ export class AgentNetWebRtcOverlay {
       id,
       session: null as unknown as AgentNetRtcSession,
       startedAt,
+      activatedAt: null,
       open: false,
       closed: false,
       route: 'direct',
@@ -842,6 +855,12 @@ export class AgentNetWebRtcOverlay {
         this.clearNegotiationTimers(attempt);
         this.setPeerActive(peer, true, peer.rttMs, attempt.route);
         this.armResponderWatchdog(peer, attempt);
+        if (!attempt.closed && peer.attempt === attempt && peer.active) {
+          this.options.onLog?.(
+            'info',
+            `agent-net webrtc(${attempt.route}) responder active peer=${peer.deviceId.slice(0, 8)}`,
+          );
+        }
       } else if (this.options.role === 'responder' && peer.active) {
         this.armResponderWatchdog(peer, attempt);
       }
@@ -895,7 +914,10 @@ export class AgentNetWebRtcOverlay {
           baseline === null ||
           rttMs <= baseline + this.rttHysteresisMs;
         if (shouldActivate) {
-          peer.failures = 0;
+          attempt.activatedAt = nowMs;
+          if (this.stableResetMs === 0) {
+            peer.failures = 0;
+          }
           this.setPeerActive(peer, true, rttMs, attempt.route);
           this.sendActiveAdvisory(attempt, true);
           this.startKeepalive(peer, attempt);
@@ -936,6 +958,15 @@ export class AgentNetWebRtcOverlay {
             return;
           }
         }
+        if (
+          this.options.role === 'initiator' &&
+          peer.failures > 0 &&
+          attempt.activatedAt !== null &&
+          attempt.recheckRouteMinSeq === null &&
+          nowMs - attempt.activatedAt >= this.stableResetMs
+        ) {
+          peer.failures = 0;
+        }
         // Update RTT metric silently without firing a path-change event.
         peer.rttMs = rttMs;
       }
@@ -946,13 +977,20 @@ export class AgentNetWebRtcOverlay {
       if (frame.byteLength !== 2) return;
       const active = frame[1] === 1 && !peer.relayPreferred && !peer.port.isRelayPreferred?.();
       if (this.options.role === 'responder') {
+        const wasActive = peer.active;
+        const prevRoute = peer.route;
         attempt.verified = true;
         peer.negotiationFailures = 0;
         this.clearNegotiationTimers(attempt);
         this.setPeerActive(peer, active, peer.rttMs, active ? attempt.route : null);
         if (active) {
           this.armResponderWatchdog(peer, attempt);
-          this.options.onLog?.('info', `agent-net webrtc(${attempt.route}) responder active peer=${peer.deviceId.slice(0, 8)}`);
+          if (!attempt.closed && peer.attempt === attempt && peer.active && (!wasActive || prevRoute !== attempt.route)) {
+            this.options.onLog?.(
+              'info',
+              `agent-net webrtc(${attempt.route}) responder active peer=${peer.deviceId.slice(0, 8)}`,
+            );
+          }
         } else if (attempt.responderIdleTimer) {
           clearTimeout(attempt.responderIdleTimer);
           attempt.responderIdleTimer = null;
