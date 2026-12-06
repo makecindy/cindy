@@ -112,10 +112,21 @@ export function buildUsageWidgetSnapshot(
   }
   const resetsIn = raw('menubar.cell.resetsIn');
   if (resetsIn !== null) strings.resetsIn = resetsIn;
+  let updatedAtMs = view.updatedAtMs;
+  if (target === 'mobile' && desktopOnly.size > 0) {
+    // An excluded desktop reading cannot make the quota rows on the phone look fresh.
+    const retained = new Set(sources.map(source => source.id));
+    updatedAtMs = null;
+    for (const source of sourceInputs) {
+      if (!retained.has(source.id)) continue;
+      const at = source.kind === 'subscription' ? source.updatedAtMs : source.kind === 'balance' ? source.observedAtMs : null;
+      if (at !== null && (updatedAtMs === null || at > updatedAtMs)) updatedAtMs = at;
+    }
+  }
   return {
     version: 1,
     generatedAtMs: nowMs,
-    updatedAtMs: view.updatedAtMs,
+    updatedAtMs,
     locale: view.locale,
     moneySymbol: view.moneySymbol,
     sources,

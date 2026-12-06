@@ -660,7 +660,8 @@ describe('collectMenubarInputs', () => {
     expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'desktop')?.sources).toContainEqual(
       expect.objectContaining({ id: personal.id, value: '75', resetsAtMs: null, detail: expect.objectContaining({ bigCaption: '75 / 100 credits' }) }),
     );
-    expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'mobile', collected.sources)?.sources.some(source => source.id === personal.id)).toBe(false);
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'mobile', collected.sources))
+      .toMatchObject({ sources: [], updatedAtMs: null });
     const french = await panel(inputs, 'fr');
     expect(french.details[personal.id]).toMatchObject({
       bigCaption: '75 / 100 crédits', facts: expect.arrayContaining([expect.objectContaining({ value: '75 / 100 crédits' })]),
@@ -670,7 +671,8 @@ describe('collectMenubarInputs', () => {
     expect(buildUsageWidgetSnapshot(expired, NOW, () => null, undefined, 'desktop')?.sources.some(source => source.id === personal.id)).toBe(false);
   });
 
-  it('preserves MiMo on both widgets when Qianfan shares the connection', async () => {
+  it('preserves other quotas and their freshness on mobile when Qianfan shares the connection', async () => {
+    const mimoUpdatedAt = NOW - 30 * 60_000;
     const mixed = provider({ id: 'mixed-qianfan-mimo', source: 'user', auth: { method: 'apiKey' }, routing: {
       codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' },
       pi: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
@@ -680,7 +682,7 @@ describe('collectMenubarInputs', () => {
       readQianfanPersonal: async () => ({ status: 'ready', stale: false,
         snapshot: { kind: 'qianfan-personal-quota', unit: 'tokens', used: 50, total: 100, fetchedAt: NOW, expiresAt: NOW + 60_000 } }),
       readPlanUsage: async () => ({ status: 'ready', stale: false,
-        snapshot: { kind: 'mimo-token-plan-quota', usedPercent: 20, planCode: 'pro', resetsAt: NOW + 60_000, fetchedAt: NOW,
+        snapshot: { kind: 'mimo-token-plan-quota', usedPercent: 20, planCode: 'pro', resetsAt: NOW + 60_000, fetchedAt: mimoUpdatedAt,
           periodStartAt: NOW - 60_000, totalCredits: 100, usedCredits: 20, remainingCredits: 80, autoRenew: false } }),
     });
     const qianfanId = `qianfan-personal:${mixed.id}`;
@@ -688,13 +690,18 @@ describe('collectMenubarInputs', () => {
     // A plugin may have the identical generic B monogram. Its own quota must stay on mobile.
     const sibling = collected.sources.find(source => source.kind === 'subscription' && source.id === qianfanId);
     if (!sibling || sibling.kind !== 'subscription') throw new Error('missing Qianfan reading');
-    collected.sources.push({ ...sibling, id: 'acp:blossom', providerId: 'acp:blossom', family: 'plugin', brand: 'Blossom' });
+    collected.sources.push({ ...sibling, id: 'acp:blossom', providerId: 'acp:blossom', family: 'plugin', brand: 'Blossom',
+      updatedAtMs: mimoUpdatedAt - 60_000 });
     const view = await panel(inputs, 'en', collected);
     expect(view.sources.map(source => source.id).sort()).toEqual([mixed.id, qianfanId, 'acp:blossom'].sort());
     expect(view.details[qianfanId]?.bigCaption).toBe('50 / 100 tokens');
-    expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'desktop')?.sources.map(source => source.id).sort())
+    const desktop = buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'desktop', collected.sources);
+    const mobile = buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'mobile', collected.sources);
+    expect(desktop?.updatedAtMs).toBe(NOW);
+    expect(desktop?.sources.map(source => source.id).sort())
       .toEqual([mixed.id, qianfanId, 'acp:blossom'].sort());
-    expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'mobile', collected.sources)?.sources.map(source => source.id).sort())
+    expect(mobile?.updatedAtMs).toBe(mimoUpdatedAt);
+    expect(mobile?.sources.map(source => source.id).sort())
       .toEqual([mixed.id, 'acp:blossom'].sort());
     expect(collected.routing?.subscriptions.map(source => source.family)).toEqual(['mimo-token-plan']);
   });
