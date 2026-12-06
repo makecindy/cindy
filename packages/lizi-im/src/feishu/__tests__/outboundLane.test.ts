@@ -341,7 +341,8 @@ describe('feishu outbound lane routing', () => {
   // #14337 (unit): inspect actual plain-text SDK bodies on both routes.
   it.each(['create', 'reply'])('preserves balanced and escaped file destinations on %s', async route => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
-    const links = '[docs](https://example.test/foo(bar)/(@Alex)) [x](rel/a\\)b/(@Alex)) [y](rel/a\\(b/(@Alex))';
+    const links = '[docs](https://example.test/foo(bar)/(@Alex)) [x](rel/a\\)b/(@Alex)) [y](rel/a\\(b/(@Alex))'
+      + ' [docs](<relative/(@Alex>) [x](<a b/) @Alex> "title")';
     const text = links + ' ](unfinished @Alex';
     if (route === 'create') await outbound.sendText('g/oc_here', text);
     else await outbound.replyText('om_here', text, 'g/oc_here');
@@ -374,6 +375,21 @@ describe('feishu outbound lane routing', () => {
     const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
     if (route === 'send') expect(body.text).toBe(uris + ' <at user_id="ou_a">Alex</at>');
     else expect(body.body.elements[0].content).toBe(uris + ' <at id="ou_a"></at>');
+  });
+
+  // #14337: punctuation in a dot-atom can look like a mention delimiter.
+  it.each(['send', 'text reply', 'markdown reply', 'finalize'])('preserves unquoted mailboxes on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex.dev' }], has_more: false } });
+    const addresses = 'a{@Alex.dev / team.ops+tag{@Alex.dev';
+    const input = addresses + ',@Alex.dev';
+    if (route === 'send') await outbound.sendText('g/oc_here', input);
+    else if (route === 'text reply') await outbound.replyText('om_here', input, 'g/oc_here');
+    else if (route === 'markdown reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'send' ? larkMocks.create : route === 'finalize' ? larkMocks.patch : larkMocks.reply;
+    const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
+    if (route === 'send' || route === 'text reply') expect(body.text).toBe(addresses + ',<at user_id="ou_a">Alex.dev</at>');
+    else expect(body.body.elements[0].content).toBe(addresses + ',<at id="ou_a"></at>');
   });
 
   // #14337 (unit): a comma can separate recipients or belong to a quoted mailbox.

@@ -12,7 +12,7 @@ const MAX_MEMBER_PAGES = 20;
 // with replacements only at valid mention positions.
 function markdownSyntax(text: string, format: 'text' | 'markdown') {
   const plain = format === 'text';
-  if (plain ? !/ {4}|\t|`|~{3}/.test(text) : !/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
+  if (plain ? !/ {4}|\t|`|~{3}|\]\(/.test(text) : !/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
   const protectedSpans: Array<{ start: number; end: number }> = [];
   const paragraphs: Array<{ start: number; end: number }> = [];
   const textSpans: Array<{ start: number; end: number }> = [];
@@ -37,6 +37,11 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
       // Plain sends keep Markdown punctuation visible but share its block and
       // inline code boundaries. Keep paragraphs for the legacy inline fence below.
       if (node.type === 'code' || node.type === 'inlineCode') protectedSpans.push({ start, end });
+      if (node.type === 'link') {
+        const last = node.children.at(-1);
+        protectedSpans.push({ start: last ? endOf(last) : start, end });
+      }
+      if (node.type === 'image') protectedSpans.push({ start, end });
       if (node.type === 'paragraph') paragraphs.push({ start, end });
       if ('children' in node) {
         for (const child of node.children) pending.push(child);
@@ -121,10 +126,9 @@ function plainDestinationEnds(text: string): Map<number, number> {
 
 // A quoted mailbox local part may contain spaces, commas, @ and escaped quotes.
 // Track consecutive unescaped quotes once, so ordinary quoted prose stays eligible.
-function quotedMailboxSpans(text: string) {
+function quotedMailboxSpans(text: string, domain: RegExp) {
   const spans: Array<{ start: number; end: number }> = [];
   if (!text.includes('"@')) return spans;
-  const domain = /(?:\[[^\[\]\\\r\n]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)/uy;
   let open = -1;
   for (let i = 0; i < text.length; i++) {
     if (text[i] === '\r' || text[i] === '\n') open = -1;
@@ -151,7 +155,8 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
   const syntax = format === 'markdown' ? parsed : undefined;
   const blocks = parsed?.protectedSpans ?? [];
   const paragraphs = parsed?.paragraphs ?? [];
-  const mailboxes = quotedMailboxSpans(text);
+  const domain = /(?:\[[^\[\]\\\r\n]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)/uy;
+  const mailboxes = quotedMailboxSpans(text, domain);
   let mailboxIndex = 0;
   const cells = syntax?.cells ?? [];
   const textSpans = syntax?.textSpans ?? [];
@@ -162,7 +167,7 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
   let destinationEnds: Map<number, number> | undefined;
   const lastTagEnd = text.lastIndexOf('>');
   const lineEnd = /[ \t]*\r?\n/y;
-  const tokens = /(`{3,}|~{3,})|<at\b|(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【,，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
+  const tokens = /(`{3,}|~{3,})|<at\b|(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【,，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)|(@)/gimu;
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
@@ -218,14 +223,23 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
       lineEnd.lastIndex = tokens.lastIndex;
       if (paragraph && paragraph.start <= match.index && lineEnd.test(text)) tokens.lastIndex = paragraph.end;
     } else if (match[0] === '@' || (format === 'markdown' && match[2])) {
-      if (text[match.index - 1] === '|' && cell?.contentStart !== match.index) continue;
       const at = tokens.lastIndex - 1;
+      while (textSpans.length && textSpans[textSpans.length - 1].end <= at) textSpans.pop();
+      const span = textSpans.at(-1);
+      // A dot-atom local part ends in an atom character. Markdown markup
+      // outside this text node (such as emphasis or a cell divider) is not part of it.
+      if ((!syntax || (span && span.start < at)) && /[a-z\d!#$%&'*+/=?^_`{|}~-]/i.test(text[at - 1] ?? '')) {
+        domain.lastIndex = at + 1;
+        if (domain.test(text)) {
+          tokens.lastIndex = domain.lastIndex;
+          continue;
+        }
+      }
+      if (match[3] || (text[match.index - 1] === '|' && cell?.contentStart !== match.index)) continue;
       if (match[2] && skipHiddenMarkdown(match.index, syntax?.hiddenMarkdown) !== at) continue;
       let left = at;
       while (hiddenBefore.has(left)) left = hiddenBefore.get(left)!;
       if (left < at && left > 0 && !/[\s([{（【,，。！？、：；>|]/u.test(text[left - 1])) continue;
-      while (textSpans.length && textSpans[textSpans.length - 1].end <= at) textSpans.pop();
-      const span = textSpans.at(-1);
       // A display name can contain punctuation, but never consume a link,
       // HTML tag or inline code adjacent to the visible @.
       if (syntax && (!span || span.start > at || span.end === at + 1)) continue;
