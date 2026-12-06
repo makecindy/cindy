@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Zeigt das Kontingent des angemeldeten Baidu-Kontos an. Die Übereinstimmung mit dem Modellschlüssel wird nicht geprüft. Die Verbindung endet beim Schließen von Cindy.",
+      "connect": "Qianfan-Kontingent verbinden",
+      "disconnect": "Qianfan-Kontingent trennen",
+      "tokensLine": "{{remaining}} von {{total}} Token übrig"
+    },
     "bailianCodingConfirm": "Kontoverknüpfung bestätigen",
     "bailianCodingNote": "Bestätige, dass diese Verbindung den Coding Plan des angemeldeten Bailian-Kontos nutzt. Das Kontingent stammt aus dem für diese Sitzung verknüpften Konto.",
     "stepFunPlan": {
