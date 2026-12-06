@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { initialDownloadProgress } from '../../../shared/downloadProgress';
 import type { ReactNode } from 'react';
 import { HOST_UI_POSITIONS, type GhostHostUi, type GhostHostUiSetting } from '@cindy/plugin-protocol';
 
@@ -9,10 +11,12 @@ import { GhostInstallConsentContent, GhostInstallConsentHost } from '../GhostIns
 import { GhostConfirmDialogHost } from '../GhostConfirmDialogHost';
 import { ghostPermissionProjectionKey, ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest } from '../../../shared/ghost';
 
-const mocks = vi.hoisted(() => ({ confirm: vi.fn() }));
+const mocks = vi.hoisted(() => ({ confirm: vi.fn(), confirmThree: vi.fn(), toastError: vi.fn() }));
+
+vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError } }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
-  useConfirmDialog: () => ({ confirm: mocks.confirm }),
+  useConfirmDialog: () => ({ confirm: mocks.confirm, confirmThree: mocks.confirmThree }),
 }));
 
 vi.mock('react-i18next', async () => {
@@ -93,6 +97,33 @@ describe('GhostInstallConsentHost', () => {
   afterEach(() => {
     cleanup();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('shows failure of a scheduled update only for the current desktop owner', () => {
+    type Listener = Parameters<typeof window.electronAPI.pluginMarket.onInstallProgress>[0];
+    let listener: Listener | undefined;
+    const unsubscribe = vi.fn();
+    const onInstallProgress = (callback: Listener) => {
+      listener = callback;
+      return unsubscribe;
+    };
+    Object.assign(window.electronAPI, { pluginMarket: { onInstallProgress } });
+    mocks.toastError.mockClear();
+    setDataOwnerGeneration('owner', 3);
+    try {
+      const view = render(<GhostInstallConsentHost />);
+      const push = { pluginId: 'demo', download: initialDownloadProgress('failed'), deferredFailurePluginName: 'Demo' };
+      listener?.(push);
+      listener?.(push, { dataOwnerId: 'owner', ownerGeneration: 2 });
+      listener?.({ pluginId: 'other', download: push.download }, { dataOwnerId: 'owner', ownerGeneration: 3 });
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      listener?.(push, { dataOwnerId: 'owner', ownerGeneration: 3 });
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('settings.ghosts.toast.scheduledUpdateFailed:{"name":"Demo"}');
+      view.unmount();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+    } finally {
+      ownerTesting.reset();
+    }
   });
 
   // Node Host can retract a dialog when its controller disconnects or plugin
@@ -604,6 +635,85 @@ describe('GhostInstallConsentHost', () => {
     });
     expect(seenSignal?.aborted).toBe(true);
     await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith('consent-2', false));
+  });
+
+  // 生产入口与可观察结果：GhostInstallConsentHost 收到带 runningEngineTurnCount 的更新请求时，
+  // 展示运行中任务中断警告、隐藏空更新说明，并使用「中断任务并更新」确认按钮文案。
+  // Bug／规则依据：2026-12-02 实机故障（更新引擎插件前无运行中任务提示与确认）。
+  // 现有覆盖缺口：既有测试仅覆盖权限变更与来源变更确认，未覆盖 runningEngineTurnCount 呈现。
+  // 最小失败输入与 tier：unit (jsdom)，无新增权限但带 runningEngineTurnCount: 3 的更新请求。
+  it('warns about active tasks and updates the confirm button when runningEngineTurnCount is positive', async () => {
+    mocks.confirm.mockResolvedValueOnce(true);
+    render(<GhostInstallConsentHost />);
+    await act(async () => {
+      push?.({
+        requestId: 'running-engine-1',
+        initiator: 'user',
+        origin: 'market',
+        runningEngineTurnCount: 3,
+        facts: {
+          kind: 'update',
+          ghostId: 'cindy-antigravity-acp',
+          name: 'Antigravity',
+          version: '0.7.13',
+          previousVersion: '0.7.12',
+          added: [],
+          removed: [],
+          unchangedCount: 2,
+          builtinOauthClientChanged: false,
+        },
+      });
+    });
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    const options = mocks.confirm.mock.calls[0][0];
+    expect(options.confirmText).toBe('settings.ghosts.installConsent.confirmUpdateRunningEngine');
+    const contentView = render(options.content);
+    const text = contentView.container.textContent ?? '';
+    expect(text).toContain('settings.ghosts.installConsent.runningEngineTasksWarning');
+    expect(text).not.toContain('settings.ghosts.contribution.noReleaseNotes');
+    contentView.unmount();
+    await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith('running-engine-1', true));
+  });
+
+  it.each([
+    ['confirm', true, { deferAfterEngineTurns: true }] as const,
+    ['tertiary', true, undefined] as const,
+    ['cancel', false, undefined] as const,
+  ])('offers three-button deferrable dialog and maps %s accurately', async (choice, expectedConfirmed, expectedOpts) => {
+    mocks.confirmThree.mockReset().mockResolvedValueOnce(choice);
+    render(<GhostInstallConsentHost />);
+    await act(async () => {
+      push?.({
+        requestId: `defer-engine-${choice}`,
+        initiator: 'user',
+        origin: 'market',
+        runningEngineTurnCount: 1,
+        allowDeferAfterEngineTurns: true,
+        facts: {
+          kind: 'update',
+          ghostId: 'cindy-antigravity-acp',
+          name: 'Antigravity',
+          version: '0.7.16',
+          previousVersion: '0.7.15',
+          added: [],
+          removed: [],
+          unchangedCount: 2,
+          builtinOauthClientChanged: false,
+        },
+      });
+    });
+    await waitFor(() => expect(mocks.confirmThree).toHaveBeenCalledTimes(1));
+    const options = mocks.confirmThree.mock.calls[0][0];
+    expect(options.confirmText).toBe('settings.ghosts.installConsent.deferUpdateAfterTasks');
+    expect(options.tertiaryText).toBe('settings.ghosts.installConsent.confirmUpdateRunningEngine');
+    const contentView = render(options.content);
+    expect(contentView.container.textContent).toContain('settings.ghosts.installConsent.runningEngineTasksWarningDeferrable');
+    contentView.unmount();
+    if (expectedOpts) {
+      await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith(`defer-engine-${choice}`, expectedConfirmed, expectedOpts));
+    } else {
+      await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith(`defer-engine-${choice}`, expectedConfirmed));
+    }
   });
 });
 

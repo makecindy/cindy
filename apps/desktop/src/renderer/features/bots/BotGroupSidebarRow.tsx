@@ -1,3 +1,5 @@
+import { preloadBotGroupDetail } from './botGroupDetailCache';
+import { preloadBotChatRoute } from './botRoutePreload';
 import { companionDragProps } from './companionDragProps';
 import {
   preventMiddleClickAutoscroll,
@@ -21,9 +23,10 @@ import { groupTeammateStatus } from './teammateRosterStatus';
  * 别人带来的伙伴按「伙伴名 (主人昵称)」显示（与群聊页同一规则）。
  */
 import { useId, type KeyboardEventHandler, type MouseEventHandler, type ReactNode } from 'react';
-import { Pin, Sparkles } from 'lucide-react';
+import { Pin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { cn } from '@/lib/utils';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { canStopBotGroupWork, isOwnBotGroupSpeaker, type BotGroupSummary } from '../../../shared/botGroupChat';
@@ -145,7 +148,7 @@ export function BotGroupSidebarRow({
         >
           {/* 呼吸只挂在 HTML 包装层上(engineering-conventions §7:常驻动画 compositor-only)。 */}
           <span aria-hidden className="session-status-breathing inline-flex shrink-0">
-            <Sparkles size={11} />
+            <RunningSparkle size={11} />
           </span>
           <span className="min-w-0 flex-1 truncate" title={names}>
             {names}{' '}{t('bots.groupChat.sidebar.waiting')}
@@ -165,6 +168,15 @@ export function BotGroupSidebarRow({
     <div className="relative">
     <div
       data-bot-group-id={group.id}
+      onMouseEnter={() => { if (!selected) preloadBotChatRoute('group'); }}
+      onFocus={() => { if (!selected) preloadBotChatRoute('group'); }}
+      onPointerDown={event => {
+        if (!selected && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+          const direct = group.conversationKind === 'direct';
+          preloadBotChatRoute('group');
+          if (group.serverBacked) void preloadBotGroupDetail(group.id, direct);
+        }
+      }}
       onMouseDown={preventMiddleClickAutoscroll}
       onClick={(event) => onOpenGroup(group.id, event)}
       onAuxClick={(event) => {

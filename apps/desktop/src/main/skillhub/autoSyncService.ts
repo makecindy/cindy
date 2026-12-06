@@ -14,7 +14,7 @@ import { getCurrentUserId } from '../authManager';
 import { ensureBaseUrl } from '../manifestService';
 import { createLogger } from '../logger';
 import * as installService from './installService';
-import { SkillhubMarketService } from './marketService';
+import { createDesktopSkillhubMarketService } from './marketService.desktop';
 import { listIgnoredAutoSyncSkills, recordAutoSyncCandidateSkills } from './autoSyncPreferences';
 import { registryService } from './registry';
 import { withSkillMutation } from './sharedMutationLease';
@@ -107,7 +107,7 @@ export class SkillhubAutoSyncService {
   private readonly deps: AutoSyncDeps;
 
   constructor(deps?: Partial<AutoSyncDeps>) {
-    const marketService = new SkillhubMarketService();
+    const marketService = createDesktopSkillhubMarketService();
     this.deps = {
       getCurrentUserId,
       fetchConfig: fetchRemoteAutoSyncConfig,

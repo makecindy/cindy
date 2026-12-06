@@ -1,4 +1,10 @@
 import { useEffect, useState } from 'react';
+import { ModelSelector } from '../../../src/renderer/components/new-chat/ModelSelector';
+import { themeService } from '../../../src/renderer/themes/theme-service';
+import type { ProviderView } from '@cindy/model-providers';
+import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
+import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
+import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import {
   addSessionAttention,
   clearSessionAttention,
@@ -137,6 +143,91 @@ const baseWorker: WorkerInfo = {
   idleSince: null,
 };
 
+const identityProvider = {
+  id: 'fixture-provider', name: 'Fixture Provider', source: 'builtin', connected: true,
+  logoKind: 'anthropic', agents: ['codex'], auth: { method: 'oauth' }, routing: { codex: {} },
+  models: { codex: [{ id: 'openai/gpt-6.2-astra', name: 'GPT-6.2 Astra', icon: 'openai',
+    contextWindow: 272000, efforts: ['high'], defaultEffort: 'high' }] },
+} as unknown as ProviderView;
+const identityRows: WorkerInfo[] = [
+  { ...baseWorker, workerId: 'managed', sessionId: 'managed', role: 'researcher',
+    label: 'researcher', providerId: identityProvider.id, modelGroupRouteName: 'QA route', status: 'running' },
+  { ...baseWorker, workerId: 'remote', sessionId: 'remote', role: 'researcher',
+    label: 'researcher-2', providerId: identityProvider.id, agentDeviceId: 'mac-mini', status: 'done' },
+  { ...baseWorker, workerId: 'normal', sessionId: 'normal', role: '普通来源',
+    label: null, providerId: identityProvider.id, status: 'idle' },
+  { ...baseWorker, workerId: 'legacy', sessionId: 'legacy', role: 'Unknown source',
+    label: null, model: 'a-very-long-model-name-that-should-never-break-at-hyphens', status: 'idle' },
+  { ...baseWorker, workerId: 'plugin', sessionId: 'plugin', role: 'Plugin worker',
+    label: null, agent: 'acp', providerId: 'acp-plugin:fixture:agy', model: 'gemini-pro', effort: null, status: 'idle' },
+];
+// Isolated catalogue: the same model with a built-in spectrum, an uploaded
+// SVG with two palettes, and an ordinary monochrome mark.
+const paletteProviders = [
+  { ...identityProvider, id: 'spectrum', name: 'Spectrum', logoKind: 'openai-spectrum',
+    models: { codex: [{ id: baseWorker.model, name: 'Astra' }] } },
+  { ...identityProvider, id: 'upload', name: 'Upload', logoKind: 'openai',
+    customIcon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><style>circle{fill:#a02040}@media(prefers-color-scheme:dark){circle{fill:#ffcc44}}</style><circle cx="8" cy="8" r="7"/></svg>',
+    models: { codex: [{ id: baseWorker.model, name: 'Astra' }] } },
+  { ...identityProvider, id: 'plain', name: 'Plain', logoKind: 'openai' },
+] as unknown as ProviderView[];
+const paletteRows: WorkerInfo[] = ['developer', 'tester', 'upload', 'plain'].map((role, index) => ({
+  ...baseWorker, workerId: role, sessionId: role, role, label: null,
+  providerId: ['spectrum', 'spectrum', 'upload', 'plain'][index],
+  ...(index < 2 ? { modelGroupRouteName: 'QA route' } : {}),
+}));
+function WorkerPaletteFixture() {
+  const [selected, setSelected] = useState('tester');
+  const worker = paletteRows.find(row => row.workerId === selected)!;
+  return <main className="mx-auto px-2 py-4">
+    <section data-testid="palette-panel" className="mx-auto w-[500px] rounded-xl border border-border/40 bg-content-area">
+      <div className="flex h-8 items-center border-b border-border/40 px-3">
+        <WorkerListToolbar worker={worker} workers={paletteRows} selectedWorkerId={selected}
+          activeWorkerCount={paletteRows.length} softLimit={6} hardLimit={8} clearAttentionWhenVisible={false}
+          onSwitchFocus={setSelected} onOpenCreate={() => {}} onEditWorker={() => {}} onArchiveWorker={() => {}} />
+      </div>
+    </section>
+    <button type="button" onClick={() => {
+      const theme = themeService.getCurrentTheme()!;
+      themeService.applyTheme({ ...theme, colors: { ...theme.colors, 'accent-cta-bg':
+        theme.type === 'dark' ? 'rgb(255 255 255 / 8%)' : 'rgb(0 0 0 / 8%)' } });
+    }}>Translucent selection</button>
+  </main>;
+}
+
+function WorkerIdentityFixture({ narrow }: { narrow: boolean }) {
+  const [selected, setSelected] = useState('managed');
+  useEffect(() => {
+    markWorkerAttention('remote');
+    addSessionAttention('normal', 'error');
+    addSessionAttention('legacy', 'awaiting');
+    return () => {
+      clearWorkerAttention('remote');
+      clearSessionAttention('normal', { intent: 'explicit' });
+      clearSessionAttention('legacy', { intent: 'explicit' });
+    };
+  }, []);
+  const worker = identityRows.find(row => row.workerId === selected)!;
+  return (
+    <main className="mx-auto px-2 py-4">
+      <section data-testid="identity-panel" style={{ width: narrow ? 203 : 360, height: 460 }}
+        className="mx-auto overflow-hidden rounded-xl border border-border/40 bg-content-area">
+        <div className="flex h-8 items-center border-b border-border/40 px-3">
+          <WorkerListToolbar worker={worker} workers={identityRows} selectedWorkerId={selected}
+            activeWorkerCount={identityRows.length} softLimit={6} hardLimit={8} clearAttentionWhenVisible={false}
+            onSwitchFocus={setSelected} onOpenCreate={() => {}} onEditWorker={() => {}} onArchiveWorker={() => {}} />
+        </div>
+      </section>
+      <div data-testid="identity-remote-composer" className="mx-auto mt-3 flex w-fit">
+        <ModelSelector purpose="chat" modelId={baseWorker.model} currentProviderId={identityProvider.id}
+          agentKind="codex" actualRoute effort="high"
+          agentDevice={{ deviceId: 'mac-mini', name: 'Mac mini' }}
+          onModelChange={() => {}} onEffortChange={() => {}} />
+      </div>
+    </main>
+  );
+}
+
 function WorkerInformationFixture({ narrow, offline }: { narrow: boolean; offline: boolean }) {
   const [selected, setSelected] = useState('regression');
   const rows: WorkerInfo[] = [
@@ -207,7 +298,33 @@ function WorkerInformationFixture({ narrow, offline }: { narrow: boolean; offlin
   );
 }
 void mountPage({
-  host: (ctx) => ({
+  host: (ctx) => {
+    const owner = getDataOwnerGeneration();
+    const providers = ctx.case === 'worker-palette' ? paletteProviders : [identityProvider];
+    commitProvidersSnapshot(beginProvidersRefresh(), {
+      dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation,
+      providers, providerOrder: providers.map(provider => provider.id),
+    });
+    return {
+    deviceLink: {
+      invoke: async (_device: string, channel: string) => {
+        if (channel === 'maker:provider:list') return { providers: [identityProvider] };
+        throw new Error('Unsupported fixture catalogue channel');
+      },
+    },
+    maker: {
+      getModelContextLimit: async () => ({ limit: 272000, isCustomized: false }),
+      onProvidersChanged: () => () => {},
+      listAvailableAgents: async () => ['codex'],
+      getCapabilities: async () => ({ availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] }),
+      listProviders: async () => ({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation,
+        providers, providerOrder: providers.map(provider => provider.id) }),
+      listPluginEngines: async () => [{
+        key: 'fixture:agy', providerId: 'acp-plugin:fixture:agy', ghostId: 'fixture', harnessId: 'agy',
+        name: 'Antigravity', iconDataUrl: ANTIGRAVITY_MARK_DATA_URL, availability: { state: 'available' }, models: [],
+      }],
+      onPluginEnginesChanged: () => () => {},
+    },
     notificationMarkSessionAttention: async () => {},
     notificationClearSessionAttention: async () => {},
     showOpenDirectoryDialog: async () => {
@@ -220,7 +337,7 @@ void mountPage({
           const name = id === 'frontend' ? 'design-system'
             : id === 'reviewer' ? 'worker-demo'
             : id === 'long' ? 'cindy-xd-platform-cross-device-integration-tooling'
-            : id.startsWith('researcher') ? 'xd-litellm' : null;
+            : id.startsWith('researcher') ? 'xd-litellm' : identityRows.some(row => row.sessionId === id) ? 'worker-demo' : null;
           return name ? { name, path: `/projects/${name}` } : null;
         },
         projectContext: async (
@@ -312,8 +429,16 @@ void mountPage({
       remoteDefaultBranch: 'refs/remotes/origin/main',
       branches: ['main', 'feat/worker-project-picker', 'release/v2'],
     }),
-  }),
+  }; },
   render: (ctx) => {
+    if (ctx.case === 'worker-palette') {
+      localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
+      return <WorkerPaletteFixture />;
+    }
+    if (ctx.case.startsWith('worker-model-identity')) {
+      localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
+      return <WorkerIdentityFixture narrow={ctx.case.endsWith('narrow')} />;
+    }
     if (ctx.case.startsWith('worker-information')) {
       localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
       return (

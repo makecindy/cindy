@@ -246,7 +246,7 @@ it('uses the same account identity in source choices and rows for each computer'
 });
 it('a provider with several accounts shows one mixed balance, its members and the quota about to expire unused',async()=>{
   // 规则：docs/product-rules/model-groups.md §3.5「别处的余额也写混合的」——账号取最紧的窗口、成员取平均，不写重置时间；
-  // 只为快过期还没用完的额度提醒(小饼图画那份额度还剩多少)，暂停的账号不算。
+  // 只为可以尽情用的额度(快重置、还用不完)提示(小饼图画那份额度还剩多少)，暂停的账号不算。
   const nowMs=Date.UTC(2026,11,1,12); test.now=nowMs;
   const week=(used:number,hours:number)=>({claude:{fiveHour:{utilization:10,resetsAt:nowMs/1000+3600},sevenDay:{utilization:used,resetsAt:nowMs/1000+hours*3600}}});
   test.quotas={account:{accountIdentity:null,source:'claude',raw:null,members:[]}};
@@ -257,13 +257,15 @@ it('a provider with several accounts shows one mixed balance, its members and th
   ]}};
   await mount();
   const quota=test.view.groups[0].quota;
-  expect(quota).toMatchObject({remaining:50,summary:'session.menu.usage.remaining',mixed:{expiringLeft:70}});
+  // 2026-12-05：可以尽情用的额度折算为池子总量百分比：2 个等权账号中 second (70%) 占总量 0.5 × 70% = 35%。
+  expect(quota).toMatchObject({remaining:50,summary:'session.menu.usage.remaining',mixed:{expiringLeft:35}});
   expect(quota.reset).toBeUndefined();
   expect(test.view.groups[0].rows[0].quotaLabel).toBeNull();
   const lines=test.view.filters.find((item:any)=>item.id==='account').quota.label.split('\n');
   expect(lines[0]).toBe('session.menu.usage.remaining · models.unified.mixed.expiringShort');
   expect(lines.slice(1,3)).toEqual(['first@example.test · 30%','second@example.test · 70%']);
-  expect(lines[3]).toBe('models.unified.mixed.expiringTitle');
+  expect(lines[3]).toContain('models.unified.mixed.expiringTitle');
+  expect(lines[3]).toContain('models.unified.mixed.expiringTotal');
   expect(lines[4]).toContain('second@example.test · 70%');
   expect(lines.at(-1)).toBe('models.unified.mixed.memberNote');
   test.balancePools={}; test.now=0;
@@ -1369,6 +1371,38 @@ it('keeps a reset warning when another account makes the pool average unknown', 
   expect(test.view.groups[0].rows[0].quotaLabel).toBeNull();
 });
 
+// Review 2026-12-05 / unit: a 5h-throttled account was judged on its 5h countdown, so the pool invited
+// "use freely" an hour before a 5h reset although its weekly quota resets in days.
+it.each([
+  {weeklyResetsAt:6*86400,soon:false},
+  {weeklyResetsAt:3*3600,soon:true},
+])('judges a throttled account on its weekly reset at $weeklyResetsAt, not on the 5h countdown', async({weeklyResetsAt,soon})=>{
+  test.quotas={account:{accountIdentity:null,source:'claude',raw:null,members:[
+    {accountIdentity:'throttled@example.test',source:'claude',raw:null,remaining:30,resetsAt:3600,windowMinutes:300,cycleRemaining:60,cycleResetsAt:weeklyResetsAt,shortThrottled:true},
+    {accountIdentity:'steady@example.test',source:'claude',raw:null,remaining:50,resetsAt:5*86400},
+  ]}};
+  await mount();
+  const quota=test.view.groups[0].quota;
+  expect(quota.resetSoon).toBe(soon);
+  expect(quota.reset).toEqual(soon?{remaining:30,time:'3h',level:'crit'}:undefined);
+  expect(quota.label.includes('models.unified.quotaResetSoon')).toBe(soon);
+});
+
+it('only counts the spendable remainder of the retained verified login in the picker pie', async () => {
+  const soon = { source: 'claude', raw: null, remaining: 80, resetsAt: 3 * 3600 };
+  test.quotas = { account: { accountIdentity: null, source: 'claude', raw: null, members: [
+    { ...soon, id: 'first', accountKey: 'verified-a' },
+    { ...soon, id: 'duplicate', accountKey: 'verified-a' },
+    { ...soon, id: 'blocked', accountKey: 'verified-b', remaining: 0, resetsAt: 3600,
+      cycleRemaining: 80, cycleResetsAt: 3 * 3600, shortThrottled: true },
+  ] } };
+  await mount();
+  const quota = test.view.groups[0].quota;
+  expect(quota.mixed.expiringLeft).toBe(40);
+  expect(quota.members.map((member: { label: string }) => member.label.includes('models.unified.quotaResetSoon')))
+    .toEqual([true, false, false]);
+});
+
 // Unit: phone source rows share desktop's verified account identity, while saved routes survive.
 it('folds own duplicate subscriptions but keeps different workspaces and third-party shares', async () => {
   const base = { id: 'account', name: 'Primary', connected: true, agents: ['codex'], models: { codex: [{ id: 'model', name: 'Model' }] }, subscriptionAccountKeys: ['verified-a'] };
@@ -1736,15 +1770,16 @@ it('aligns plugin engine group header, Sources quota bar/label, model rows, and 
     },
   });
 
-  // Group header keeps the two pools apart, each on its weekly remaining (not 5h 8%).
+  // Group header focuses on the single active/first visible pool (Gemini 95%), without surfacing
+  // unrelated Claude & GPT balances in the header; Sources still keeps the multi-pool overview.
   const agyGroup = test.view.pluginEngines.groups[0];
   expect(agyGroup.quota).toMatchObject({
-    summary: 'Gemini 95% · Claude & GPT 60%',
-    remaining: 60,
+    summary: 'Gemini 95%',
+    remaining: 95,
     isMultiGroup: true,
   });
   expect(agyGroup.quota.groups.map((group: any) => [group.label, group.remaining, group.level]))
-    .toEqual([['Gemini', 95, 'normal'], ['Claude & GPT', 60, 'warn']]);
+    .toEqual([['Gemini', 95, 'normal']]);
 
   // Sources filter uses weekly remaining + built-in `[countdown, remaining]` label format.
   const agyFilter = test.view.filters.find((item: any) => item.pluginEngineMark?.name === 'Antigravity');
@@ -1763,6 +1798,85 @@ it('aligns plugin engine group header, Sources quota bar/label, model rows, and 
   // Plugin engine favorite row also receives Gemini's weekly quota.
   const favGroup = test.view.groups.find((group: any) => group.key === 'favorites');
   expect(favGroup?.items?.[0]?.row?.quotaLabel).toContain('95%');
+});
+
+// 2026-12-04 product ruling (unit): viewing Gemini isolates header from exhausted Claude & GPT,
+// Sources bar prioritizes still-available pools, exhausted rows surface exhaustion instead of 50%,
+// and focusing on the exhausted pool renders calm neutral statusText (level 'normal', never 'crit').
+it('isolates focused pool and keeps exhausted pool calm in Mobile UnifiedModelPickerSheet', async () => {
+  const now = 1_700_000_000_000;
+  test.now = now;
+  const agy = {
+    key: 'antigravity:agy',
+    providerId: 'acp-plugin:antigravity:agy',
+    name: 'Antigravity',
+    reportsUsage: true,
+    availability: { state: 'available' as const },
+    models: [
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high' as const], defaultEffort: 'high' as const },
+      { id: 'claude-opus-4-7', displayName: 'Claude Opus 4.7', efforts: ['high' as const], defaultEffort: 'high' as const },
+    ],
+    permissionModes: [{ id: 'default', displayName: 'Default' }],
+    defaultPermissionMode: 'default',
+  };
+  test.pluginEngineQuotas = {
+    [agy.providerId]: {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · weekly', windowMinutes: 10080, remainingPercent: 19, resetsAt: now + 4 * 24 * 3_600_000 },
+        { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 97, resetsAt: now + 3 * 3_600_000 },
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 50, resetsAt: now + 6 * 24 * 3_600_000 },
+        { label: 'Claude and GPT models · 5h', windowMinutes: 300, remainingPercent: 0, resetsAt: now + 92 * 60_000 },
+      ],
+    },
+  };
+
+  await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      pluginEngines: {
+        engines: [agy],
+        active: { providerId: agy.providerId, modelId: 'gemini-4-neon', effort: 'high' },
+        onSelect: vi.fn(async () => true),
+      },
+    },
+  });
+
+  const geminiFocused = test.view.pluginEngines.groups[0];
+  expect(geminiFocused.quota).toMatchObject({ summary: 'Gemini 19%', remaining: 19, level: 'warn' });
+  expect(geminiFocused.quota.groups).toHaveLength(1);
+  // Sources filter bar prioritizes available Gemini (19%) rather than mixing in exhausted Claude's 50%.
+  const agyFilter = test.view.filters.find((item: any) => item.pluginEngineMark?.name === 'Antigravity');
+  expect(agyFilter?.quota?.remaining).toBe(19);
+  // Exhausted Claude row surfaces quotaExhausted rather than healthy weekly 50%.
+  const claudeRow = geminiFocused.rows.find((row: any) => row.modelId === 'claude-opus-4-7');
+  expect(claudeRow?.quotaLabel).toContain('providerShare.manage.computers.status.quotaExhausted');
+  expect(claudeRow?.quotaLabel).not.toContain('50%');
+
+  // Focusing Claude Opus 4.7 switches header to calm exhausted Claude & GPT statusText with level 'normal'.
+  await mount(undefined, {
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect: vi.fn(async () => true),
+      pluginEngines: {
+        engines: [agy],
+        active: { providerId: agy.providerId, modelId: 'claude-opus-4-7', effort: 'high' },
+        onSelect: vi.fn(async () => true),
+      },
+    },
+  });
+  const claudeFocused = test.view.pluginEngines.groups[0];
+  expect(claudeFocused.quota?.level).toBe('normal');
+  expect(claudeFocused.quota?.groups?.[0]).toMatchObject({
+    label: 'Claude & GPT',
+    level: 'normal',
+    statusText: expect.stringContaining('providerShare.manage.computers.status.quotaExhausted'),
+  });
 });
 
 // 回归(2026-11-29)：保存的智能路由选中且预览到插件引擎时，面板只亮路由行，不同时高亮插件引擎行。tier: unit。
@@ -1807,4 +1921,137 @@ it('clears plugin engine row highlight when a saved model group is selected', as
   const agyGroup = test.view.pluginEngines.groups[0];
   const geminiRow = agyGroup.rows.find((row: any) => row.modelId === 'gemini-4-neon');
   expect(geminiRow?.selected).toBe(false);
+});
+
+// 回归：统一选择器接入合并插件引擎路由（sroute:）、收藏不泄漏 sroute:，且智能路由激活时不误报隐藏模型。tier: unit。
+it('routes merged plugin engine picks, stores concrete favorite identities for sroute entries, and suppresses hidden-model error under smart routing', async () => {
+  const onSelect = vi.fn(async () => true);
+  const onPluginSelect = vi.fn(async () => true);
+  const onAttach = vi.fn();
+  const agyLocal = {
+    key: 'antigravity:agy',
+    providerId: 'acp-plugin:antigravity:agy',
+    name: 'Antigravity',
+    availability: { state: 'available' as const },
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high' as const] }],
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  const agyShared = { ...agyLocal, deviceId: 'share:s1', deviceName: 'Alice' };
+  const payload = {
+    groups: [],
+    sourceRoutes: [
+      { id: 'auto:account', name: 'Account', sources: [{ providerId: 'account' }] },
+      {
+        id: 'auto:agy',
+        name: 'Antigravity',
+        sources: [
+          { providerId: 'acp-plugin:antigravity:agy' },
+          { providerId: 'acp-plugin:antigravity:agy', agentDeviceId: 'share:s1' },
+        ],
+      },
+    ],
+    expandedRoutes: [
+      {
+        id: 'auto:account:codex/model',
+        name: 'Model',
+        parent: { id: 'auto:account', name: 'Account' },
+        candidates: [{ agentKind: 'codex' as const, providerId: 'account', model: 'codex/model' }],
+      },
+      {
+        id: 'auto:agy:gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        parent: { id: 'auto:agy', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
+          { agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', agentDeviceId: 'share:s1' },
+        ],
+      },
+    ],
+  };
+
+  const entry = (providerId: string) => ({
+    providerId,
+    modelId: 'codex/model',
+    displayName: 'Model',
+    candidates: ['codex'],
+    recommended: 'codex',
+    nativeAgent: 'codex',
+    capabilities: {
+      codex: { wireModelId: 'codex/model', efforts: ['medium', 'high'], defaultEffort: 'medium', supportsFastMode: true, contextWindow: 200000 },
+    },
+  });
+  test.entriesFor = (providers) => providers.map((provider: any) => entry(provider.id));
+
+  await mount(undefined, {
+    existingSessionRoute: false,
+    providersReady: true,
+    providers: [{
+      id: 'account',
+      name: 'Provider',
+      agents: ['codex'],
+      routing: { codex: {} },
+      connected: true,
+      models: { codex: [{ id: 'codex/model', name: 'Model', efforts: ['medium', 'high'] }] },
+    }],
+    modelVisibilityOverrides: { 'codex:account:codex/model': false },
+    activeModelId: 'codex/model',
+    selectedProviderId: 'account',
+    unified: {
+      scope: 'user-device',
+      agents: ['codex'],
+      loadCapabilities: async () => ({ hasFastMode: true }),
+      onSelect,
+      modelGroups: {
+        rows: [],
+        sourceRoutesPayload: payload,
+        activeRouteId: 'auto:account:codex/model',
+        onSelect: vi.fn(async () => true),
+        onAttach,
+      },
+      pluginEngines: {
+        engines: [agyLocal, agyShared],
+        active: null,
+        onSelect: onPluginSelect,
+      },
+    },
+  });
+
+  // 合并供应商路由已激活时，不因底层具体模型被隐藏而误报 modelHiddenReselect。
+  expect(test.view.error).toBeNull();
+
+  // 合并插件引擎条目收在智能路由区块（routeBlock: true）。
+  const mergedPluginFilter = test.view.filters.find((item: any) => item.routeBlock && String(item.id).includes('sroute:auto:agy'));
+  expect(mergedPluginFilter).toBeTruthy();
+
+  // 收藏合并内置供应商行时，写入具体成员 providerId，绝不写入 sroute:。
+  const mergedGroup = test.view.groups.find((group: any) => group.key === 'sroute:auto:account');
+  expect(mergedGroup?.rows.length).toBeGreaterThan(0);
+  await act(async () => test.view.onOptions(mergedGroup.rows[0]));
+  await act(async () => test.view.options.onFavorite());
+  expect(test.save).toHaveBeenCalled();
+  const savedBuiltInFavs = test.save.mock.calls.at(-1)?.[0]?.favorites ?? [];
+  expect(savedBuiltInFavs.some((fav: any) => fav.providerId === 'account' && fav.modelId === 'codex/model')).toBe(true);
+  expect(savedBuiltInFavs.some((fav: any) => String(fav.providerId).startsWith('sroute:'))).toBe(false);
+
+  // 点击合并插件引擎行：派发真实插件引擎成员并附加展开路由 id；收藏该行同样不泄漏 sroute:。
+  const mergedPluginGroup = test.view.pluginEngines.groups.find((group: any) => group.providerId === 'sroute:auto:agy');
+  expect(mergedPluginGroup?.rows[0]).toBeTruthy();
+  await act(async () => test.view.pluginEngines.onOptions(mergedPluginGroup.rows[0]));
+  await act(async () => test.view.pluginEngineOptions.onFavorite());
+  const savedPluginFavs = test.save.mock.calls.at(-1)?.[0]?.favorites ?? [];
+  expect(savedPluginFavs.some((fav: any) => fav.providerId === 'acp-plugin:antigravity:agy' && fav.modelId === 'gemini-4-neon')).toBe(true);
+  expect(savedPluginFavs.some((fav: any) => String(fav.providerId).startsWith('sroute:'))).toBe(false);
+
+  await act(async () => test.view.pluginEngines.onSelect(mergedPluginGroup.rows[0]));
+  expect(onPluginSelect).toHaveBeenCalledWith(expect.objectContaining({
+    providerId: 'acp-plugin:antigravity:agy',
+    modelId: 'gemini-4-neon',
+  }));
+  expect(onAttach).toHaveBeenCalledWith('auto:agy:gemini-4-neon');
+
+  // 合并内置供应商行显式保存与推荐值相同的引擎偏好时，恢复推荐按钮仍可见（按真实成员键检查而非 sroute:）。
+  await act(async () => test.view.onOptions(mergedGroup.rows[0]));
+  await act(async () => test.view.options.onChange({ ...test.view.options.row.config }));
+  expect(test.view.options.canReset).toBe(true);
 });

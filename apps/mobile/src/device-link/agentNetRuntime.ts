@@ -144,9 +144,14 @@ export function mobileAgentNetPeerState(peer: string): 'online' | 'offline' | nu
   if (!socket || !isMobileAgentNetActive() || !socket.knowsPeer(peer)) return null;
   return socket.canConnectSession(peer) ? 'online' : 'offline';
 }
-export function mobileAgentNetPeerRoute(peer: string): { path: 'direct' | 'relay' | null; rttMs: number | null } {
-  const socket = live();
-  return { path: socket?.pathTo(peer) ?? null, rttMs: socket?.peerSnapshot(peer)?.rttMs ?? null };
+export function mobileAgentNetPeerRoute(peer: string, mode?: 'passive') {
+  const snapshot = live()?.peerSnapshot(peer, mode);
+  return {
+    path: snapshot?.path ?? null,
+    rttMs: snapshot?.rttMs ?? null,
+    directTransport: snapshot?.directTransport,
+    peerRelayVia: snapshot?.peerRelayVia,
+  };
 }
 export function mobileAgentNetRelayStalled(peer: string): void {
   if (!isScopedPeer(peer)) live()?.relayStalled();
@@ -350,6 +355,8 @@ installMobileAgentNetPush({ selected: isMobileAgentNetActive, clear: clearMobile
 export function openMobileAgentNetSocket(options: MobileAgentNetEnrollmentOptions): Promise<AgentNetSocket | null> {
   if (!isMobileAgentNetActive()) return Promise.resolve(null);
   const attempt = ++openAttempt;
+  // The old socket is no longer live, even if opening its replacement stalls.
+  peerConnectedAt.clear();
   mobileWebRtc?.dispose();
   mobileWebRtc = undefined;
   pendingMediaDirectory.clear();
@@ -603,7 +610,6 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     try { guard(); } catch (error) { socket.close(); throw error; }
     const previous = current; current = { socket, guard };
     previous?.socket.close();
-    peerConnectedAt.clear();
     for (const [id, at] of connectedDuringOpen) peerConnectedAt.set(id, at);
     if (official) {
       socket.restrictPeers(membership.rule());

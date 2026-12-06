@@ -1,10 +1,36 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import { desktopClientBuildEnv } from '../../scripts/shared/client-endpoint-build-env.mjs';
 import { cindyRuntimeSourcePlugin } from './cindy-runtime-source';
+import { zodLocaleSideEffectsPlugin } from './zod-locale-side-effects';
+import { SUPPORTED_LOCALES } from './src/shared/locale';
 
 const configDir = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Emit non-English main-process locale catalogs as sidecar JSON assets in
+ * `.vite/build/i18n-locales/<locale>.json` so `main/i18n.ts` can read only the
+ * active locale on demand instead of retaining ~90+ MB of unused catalogs in V8 heap.
+ */
+function emitMainI18nLocalesPlugin(desktopRoot: string): Plugin {
+  const localesRoot = path.join(desktopRoot, 'src', 'renderer', 'i18n', 'locales');
+  return {
+    name: 'cindy-main-i18n-locales',
+    generateBundle() {
+      for (const locale of SUPPORTED_LOCALES) {
+        if (locale === 'en') continue;
+        const srcPath = path.join(localesRoot, locale, 'common.json');
+        this.emitFile({
+          type: 'asset',
+          fileName: `i18n-locales/${locale}.json`,
+          source: fs.readFileSync(srcPath, 'utf8'),
+        });
+      }
+    },
+  };
+}
 // 登录 scenario fixtures 的生产空 stub(implementation-plan Step 0 WHAT4 生产排除
 // 双保险之 build-time 层;check-login-production-guard.mjs 以 sentinel 双断言校验)。
 const loginFixturesStub = path.resolve(
@@ -34,7 +60,11 @@ export default defineConfig(({ mode }) => {
       ? (process.env[key] ?? '')
       : (allEnv[key] ?? '');
   return {
-    plugins: [cindyRuntimeSourcePlugin(path.resolve(configDir, '../..'), mode === 'development')],
+    plugins: [
+      cindyRuntimeSourcePlugin(path.resolve(configDir, '../..'), mode === 'development'),
+      zodLocaleSideEffectsPlugin(),
+      emitMainI18nLocalesPlugin(configDir),
+    ],
     resolve: {
       // 仅 fixtures 生产排除条件(v6.17 允许范围):production 构建把
       // '@cindy/auth-client/fixtures' 整模块替换为空 stub,dev 构建保留真模块。

@@ -2,9 +2,12 @@ vi.mock('@/session/SessionProjectMoveSheet', () => ({
   sessionAllowsProjectMove: () => false,
   useSessionProjectMoveSheet: () => ({ open: vi.fn(), parentClosed: vi.fn(), sheet: null }),
 }));
+vi.mock('@/session/SessionContextHeader', () => ({
+  SessionContextHeader: () => null,
+}));
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-vi.mock('@/session/TaskTags', () => ({ TaskTagsPanel: () => null }));
+vi.mock('@/session/TaskTags', () => ({ TaskMenuHeading: () => null, TaskTagsPanel: () => null }));
 vi.mock('@/session/ComposerSheet', () => import('@/session/ComposerSheet.ios'));
 vi.mock('@/session/ComposerNativeRow', () => import('@/session/ComposerNativeRow.ios'));
 vi.mock('@/session/ComposerNativeSection', () => import('@/session/ComposerNativeSection.ios'));
@@ -35,6 +38,8 @@ const platform = vi.hoisted(() => ({ os: 'ios' }));
 vi.mock('react-native', () => ({
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   View: 'View',
+  Pressable: 'Pressable',
+  StyleSheet: { create: (styles: unknown) => styles },
   ScrollView: 'ScrollView',
   Platform: {
     get OS() {
@@ -83,6 +88,7 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
       'presentationDetents',
       'interactiveDismissDisabled',
       'scrollContentBackground',
+      'scrollDismissesKeyboard',
     ].map((name) => [name, (params: unknown) => ({ modifier: name, params })]),
   ),
   shapes: { rectangle: () => ({ shape: 'rectangle' }) },
@@ -93,11 +99,17 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
     visibility,
   }),
 }));
-vi.mock('@/session/SessionActionSheet', () => ({
-  SessionActionSheet: 'SessionActionSheet',
-}));
+vi.mock('@/session/SessionActionSheetFrame', () => ({ SessionActionSheetFrame: 'SessionActionSheetFrame' }));
+vi.mock('@/components/AppText', () => ({ Text: 'Text' }));
+vi.mock('@/session/BlurBackdrop', () => ({ BlurBackdrop: 'BlurBackdrop' }));
+vi.mock('lucide-react-native', () => Object.fromEntries(
+  ['Archive', 'ArchiveRestore', 'Clock', 'Folder', 'GitFork', 'Link2', 'Pencil', 'Pin', 'PinOff', 'Sparkles', 'Trash2']
+    .map(name => [name, name]),
+));
 vi.mock('@/theme', () => ({
   iconSize: { lg: 24 },
+  iconStroke: { regular: 2 },
+  useThemedStyles: () => ({}),
   useTheme: () => ({ colors: { destructive: '#ff0000' } }),
 }));
 
@@ -235,6 +247,18 @@ describe('SessionOptionsExpoSheet 关闭生命周期', () => {
 });
 
 describe('SessionOptionsExpoSheet 菜单接线', () => {
+  // Unit: the shared model alone cannot detect an action dropped by either native presenter.
+  it.each([['ios', 'Button'], ['android', 'Pressable']])('%s renders and dispatches the fork row only when available', (os, type) => {
+    platform.os = os;
+    const button = (tree: unknown) => collectByType(tree, type!).find(row => row.props.testID === 'home.sessionActions.fork');
+    const enabled = renderSheet({ allowFork: true });
+    const fork = button(enabled.tree);
+    expect(fork).toBeDefined();
+    (fork!.props.onPress as () => void)();
+    expect(enabled.props.onAction).toHaveBeenCalledExactlyOnceWith('fork');
+    expect(button(renderSheet({ allowFork: false }).tree)).toBeUndefined();
+    expect(button(renderSheet({ allowFork: true, sharingOnly: true }).tree)).toBeUndefined();
+  });
   it('每个菜单项把自己的 action 透传给 onAction(含删除)', () => {
     const { props, tree } = renderSheet();
     const items = collectByType(tree, 'Button').filter((item) =>
@@ -257,7 +281,7 @@ describe('SessionOptionsPresenter 平台分流', () => {
   it('非 iOS 走 Android 自绘 SessionActionSheet', () => {
     platform.os = 'android';
     const { tree } = renderSheet();
-    expect(findByType(tree, 'SessionActionSheet')).not.toBeNull();
+    expect(findByType(tree, 'SessionActionSheetFrame')).not.toBeNull();
     expect(findByType(tree, 'SwiftUIBottomSheet')).toBeNull();
   });
 });

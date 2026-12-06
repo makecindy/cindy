@@ -68,9 +68,10 @@ describe('interrupted continuation enqueue contract', () => {
   // Ack timing runs through the shared production send transaction in
   // makerSendTransaction.test.ts; retain the cross-stage coordinator guard.
   it('runs dispatched-user side effects only after vendor dispatch is irreversible', () => {
-    // coordinator must invoke the hook only after isSendDispatched(result) is true.
+    // coordinator must invoke the hook only after isSendDispatched(result) is true,
+    // once for every item of a merged turn batch (not just its head).
     const dispatchedCall = coordinatorSource.indexOf(
-      'await this.deps.onDispatchedUserTurn?.(sessionId, head, preVendorDispatchAt)',
+      'await this.deps.onDispatchedUserTurn?.(sessionId, item, preVendorDispatchAt)',
     );
     expect(dispatchedCall).toBeGreaterThan(-1);
     const sendCall = coordinatorSource.lastIndexOf('const result = await this.deps.sendToAgent(', dispatchedCall);
@@ -81,6 +82,12 @@ describe('interrupted continuation enqueue contract', () => {
     expect(dispatchedMark).toBeGreaterThan(dispatchedCheck);
     expect(dispatchedCall).toBeGreaterThan(dispatchedMark);
     expect(coordinatorSource.slice(dispatchedCheck, dispatchedMark)).toMatch(/return;/);
+    // The per-item loop itself starts after the dispatch mark, and the hook is its first statement.
+    const itemLoop = coordinatorSource.lastIndexOf('for (const item of items) {', dispatchedCall);
+    expect(itemLoop).toBeGreaterThan(dispatchedMark);
+    expect(coordinatorSource.slice(itemLoop, dispatchedCall)).toMatch(
+      /^for \(const item of items\) \{\s*try \{\s*$/,
+    );
   });
 
   it('keeps a scheduler auto-resume owned until dispatch and fails it when discarded', () => {
@@ -282,14 +289,14 @@ describe('interrupted continuation enqueue contract', () => {
     expect(sessionViewSource).toMatch(
       /if \(syntheticContinuationPending && sessionInterruptAcked\) \{\s*setSessionInterruptAcked\(false\);\s*\}/,
     );
-    // 五处消费点：原有 error-tail / interrupted / unread-failed-schedule banner
-    // 的互斥渲染条件、分享任务恢复弹窗的 active 门，以及已关闭尾部错误卡的
-    // 重试入口。弹窗和错误卡同样必须让排队／
-    // 在飞的自动继续优先，不能在后台恢复期间要求用户换电脑。
-    // 注:PR #879 加的「挂起状态落回 false 的边沿 → 重算告警红点」effect 走的是
-    // 早退写法(`if (!was || syntheticContinuationPending) return;`),不消费这个
-    // 否定形式,故计数不变。
-    expect(matchIndexes(sessionViewSource, /!syntheticContinuationPending/)).toHaveLength(5);
+    // The cross-file guard keeps cancel/retry and the renderer in agreement
+    // about which pending state owns the root failure.
+    expect(sessionViewSource).toMatch(/recoveryPending\s*=\s*syntheticContinuationPending\s*\|\|\s*!!activeReconnect\?\.recoveryAction/);
+    expect(sessionViewSource).toMatch(/const showErrorTailBanner = [^;]*!recoveryPending/);
+    expect(sessionViewSource).toMatch(/const retryErrorClientId = [^;]*!recoveryPending/);
+    expect(sessionViewSource).toMatch(/interruptedFromSession\s*&&\s*!recoveryPending/);
+    expect(sessionViewSource).toContain('continuationPending: recoveryPending');
+    expect(sessionViewSource).toContain('!syntheticContinuationPending && !usageLimitWait && !networkRecoveryWait && !activeReconnect');
   });
 
   it('defers Orca worker terminal while auto-resume owns the failure, and finalizes on surface', () => {

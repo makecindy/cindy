@@ -244,3 +244,51 @@ it('invalid discovered chat URL blocks startup; a corrected trusted manifest rec
   manifest.chatApiBaseUrl = JSON.parse(texts.global).chatApiBaseUrl;
   expect(await startup.runStartupEndpointResolve()).toEqual({ ok: true, source: 'cdn' });
 });
+
+// Regression: when Chat Server returned non-2xx (e.g. 429/5xx), useChatServerGroup flipped
+// online=false silently without writing a diagnostic record, leaving mobile logs blind to the
+// cause. Unit via real useChatServerGroup + setMobileDebugSink; existing tests did not assert
+// sanitized failure diagnostics on group sync errors.
+it('logs sanitized code and status when server group sync fails and marks the group offline', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => texts.global })));
+  const startup = await import('@/config/clientEndpointStartup');
+  await startup.runStartupEndpointResolve();
+  const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+  const { ApiError } = await import('@/api/client');
+  const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => logs.push({ level, scope, args }));
+  try {
+    hooks = await import('@/chat/useChatServer');
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path.endsWith('/snapshot')) throw new ApiError('RATE_LIMITED', 429, 'sensitive server body for room');
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' } };
+      if (path.startsWith('/v1/conversations?')) return [room];
+      return [];
+    });
+    await render();
+    expect(group.online).toBe(false);
+    const record = logs.find(entry => entry.scope === 'recovery' && entry.args[0] === 'chat-group-sync-failed');
+    expect(record).toBeDefined();
+    expect(record?.level).toBe('warn');
+    expect(record?.args[1]).toMatchObject({ code: 'RATE_LIMITED', status: 429, thread: false });
+    expect(JSON.stringify(record)).not.toContain(roomId);
+    expect(JSON.stringify(record)).not.toContain('sensitive server body');
+
+    // Arbitrary non-code Error messages must never leak into diagnostic logs.
+    logs.length = 0;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path.endsWith('/snapshot')) throw new Error('raw private message content');
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' } };
+      if (path.startsWith('/v1/conversations?')) return [room];
+      return [];
+    });
+    await act(async () => { group.reload(); });
+    const sanitized = logs.find(entry => entry.scope === 'recovery' && entry.args[0] === 'chat-group-sync-failed');
+    expect(sanitized?.args[1]).toMatchObject({ code: 'CHAT_READ_FAILED', thread: false });
+    expect(JSON.stringify(sanitized)).not.toContain('raw private message');
+  } finally {
+    setMobileDebugSink(undefined);
+  }
+});

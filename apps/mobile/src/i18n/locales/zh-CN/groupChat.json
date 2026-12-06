@@ -61,8 +61,11 @@
     "all": "所有人",
     "allHint": "仅真人",
     "label": "点名伙伴",
-    "avatarHint": "在草稿末尾点名这位伙伴。",
+    "memberAction": "@ {{name}}",
+    "copyName": "复制名称",
+    "avatarHint": "轻点打开成员菜单，长按可直接点名。",
     "allBots": "所有伙伴",
+    "groupBuddyTag": "群伙伴",
     "allBotsHint": "仅伙伴"
   },
   "composer": {
@@ -88,6 +91,8 @@
   "timeline": {
     "newMessages_one": "{{count}} 条新消息",
     "newMessages_other": "{{count}} 条新消息",
+    "today": "今天",
+    "yesterday": "昨天",
     "emptyTitle": "群里还没有消息",
     "emptyDescription": "说一句话开始，伙伴们会接着聊。@ 某位伙伴就只让它回答。",
     "roundEnded": "伙伴们说完了",
@@ -573,6 +578,7 @@
   "groupSettings": {
     "assistantComputer": "执行电脑",
     "chooseComputer": "选择电脑",
+    "thisComputer": "本机",
     "tabSettings": "群设置",
     "youAreOwner": "你是群主",
     "youAreAdmin": "你是管理员",

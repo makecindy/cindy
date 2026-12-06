@@ -1,26 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { SkillhubMarketService, normalizeSkillhubSlugs, skillhubIpcError, type SkillhubMarketFetcher } from '../marketService';
-import { ServerApiError } from '../../serverApiClient.desktop';
-import type { ApiFetchOptions } from '../../serverApiClient.desktop';
+import { ServerApiError, type ApiFetchOptions } from '../../serverApiClient';
 import type { HubSkillInfoForDesktop } from '../infoMapping';
-
-vi.mock('../../serverApiClient.desktop', async () => {
-  class MockServerApiError extends Error {
-    constructor(
-      public readonly code: string,
-      public readonly statusCode: number,
-      message: string,
-    ) {
-      super(message);
-      this.name = 'ServerApiError';
-    }
-  }
-  return {
-    ServerApiError: MockServerApiError,
-    serverApiFetch: vi.fn(),
-  };
-});
 
 type FetchCall = { path: string; opts?: Omit<ApiFetchOptions, 'baseUrl'> };
 
@@ -120,6 +102,73 @@ describe('SkillhubMarketService', () => {
     expect(fetchCalls).toHaveLength(2);
     expect((fetchCalls[0]?.opts?.body as { slugs: string[] }).slugs).toHaveLength(100);
     expect((fetchCalls[1]?.opts?.body as { slugs: string[] }).slugs).toEqual(['skill-100']);
+  });
+
+  it('bounds how many sync batches are in flight at once and keeps every result', async () => {
+    const slugs = Array.from({ length: 900 }, (_, index) => `skill-${index}`);
+    let inFlight = 0;
+    let peak = 0;
+    const fetch = vi.fn(async <T,>(): Promise<T> => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise(resolve => setTimeout(resolve, 2));
+      inFlight -= 1;
+      return { items: [] } as T;
+    }) as unknown as SkillhubMarketFetcher;
+    const service = new SkillhubMarketService({ fetch });
+
+    const result = await service.sync({ slugs });
+
+    expect(fetch).toHaveBeenCalledTimes(9);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(result.results).toHaveLength(900);
+  });
+
+  it('aborts the requests already on the wire when the caller cancels', async () => {
+    const slugs = Array.from({ length: 400 }, (_, index) => `skill-${index}`);
+    const controller = new AbortController();
+    const started = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
+    const signals: AbortSignal[] = [];
+    let aborted = 0;
+    const fetch = vi.fn(async <T,>(_path: string, opts?: Omit<ApiFetchOptions, 'baseUrl'>): Promise<T> => {
+      const signal = opts?.signal;
+      const index = signals.length;
+      if (signal) signals.push(signal);
+      started[index]?.resolve();
+      if (!signal) return { items: [] } as T;
+      await new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          aborted += 1;
+          reject(signal.reason);
+        }, { once: true });
+      });
+      return { items: [] } as T;
+    }) as unknown as SkillhubMarketFetcher;
+    const service = new SkillhubMarketService({ fetch });
+
+    const pending = service.sync({ slugs }, { signal: controller.signal });
+    await Promise.all(started.map(entry => entry.promise));
+    controller.abort();
+
+    await expect(pending).rejects.toBeDefined();
+    expect(signals).toHaveLength(4);
+    expect(aborted).toBe(4);
+  });
+
+  it('stops dispatching sync batches once the caller cancels', async () => {
+    const slugs = Array.from({ length: 900 }, (_, index) => `skill-${index}`);
+    const controller = new AbortController();
+    const dispatched: string[][] = [];
+    const fetch = vi.fn(async <T,>(_path: string, opts?: Omit<ApiFetchOptions, 'baseUrl'>): Promise<T> => {
+      dispatched.push((opts?.body as { slugs: string[] }).slugs);
+      controller.abort();
+      return { items: [] } as T;
+    }) as unknown as SkillhubMarketFetcher;
+    const service = new SkillhubMarketService({ fetch });
+
+    await expect(service.sync({ slugs }, { signal: controller.signal })).rejects.toBeDefined();
+    expect(dispatched).toHaveLength(1);
   });
 
   it('groups batch sync by catalog scope and keeps same-slug results distinct', async () => {

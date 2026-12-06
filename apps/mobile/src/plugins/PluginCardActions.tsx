@@ -1,6 +1,6 @@
 import { cardPrLinkKey } from '@cindy/maker-shared';
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
-import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { prStatusItemKeys, type PrStatusKind, type PrStatusResult } from "@cindy/maker-shared";
 import {
   parseGhostCardForm,
@@ -18,12 +18,10 @@ import {
   insertMailImage,
   mailPreviewImages,
   type GhostCardFormField,
-  ghostCardLinkOpensDirectly,
 } from "@cindy/maker-shared/ghost-card-form";
 import {
   AccessibilityInfo,
   ActivityIndicator,
-  Alert,
   Animated,
   AppState,
   Linking,
@@ -33,9 +31,7 @@ import {
   Pressable,
   StyleSheet,
   Switch,
-  useWindowDimensions,
   View,
-  type ViewInstance,
 } from "react-native";
 import { useIsFocused } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -72,14 +68,22 @@ import { PluginCardRecipients } from "./PluginCardRecipients";
 import { invokePlugin } from "./pluginClient";
 import { PluginModelPicker } from "./PluginModelPicker";
 import { PluginNativeIntent } from "./PluginNativeIntent";
+import {
+  PluginStructuredCard,
+  findCardTitleLink,
+  linkHost,
+  parseStructuredActionHints,
+  parseStructuredParts,
+  type StructuredAction,
+  type StructuredParts,
+} from "./PluginStructuredCard";
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { Check, CircleMinus, CircleX, Clock, ExternalLink, GitBranch, RotateCcw, Settings, ChevronDown } from 'lucide-react-native';
 import { prStatusVisual } from '@/session/prStatusVisual';
-import { MessageListItemViewableContext } from '@/session/messageListVisibility';
 import { taskAutoArchive } from './taskAutoArchive';
 import { formatByteSize } from '@cindy/maker-shared/file-preview';
 
-interface Action {
+interface Action extends StructuredAction {
   id: string;
   label: string;
   prompt?: string;
@@ -92,8 +96,6 @@ interface Action {
   toggle?: { on: boolean; title: string; hint?: string };
   /** Visible text parts inside a labelled button (e.g. model name + effort) from rich hosts. */
   displayParts?: string[];
-  /** Optional clear/reset action paired with a model-select button (e.g. "Follow task model"). */
-  clearAction?: { id: string; label: string; selected: boolean };
   /** The linked PR's current state (desktop hosts that know the task's PRs). */
   prState?: PrStatusKind;
 }
@@ -154,6 +156,7 @@ function parse(value: unknown): {
   prSettings?: PrSettingsMeta;
   prStatus: PrStatusSlot[];
   taskArchive?: TaskArchive;
+  structured?: StructuredParts;
 } | null {
   if (!value || typeof value !== "object") return null;
   const data = value as Record<string, unknown>;
@@ -195,13 +198,16 @@ function parse(value: unknown): {
         typeof rawClear.selected === "boolean"
         ? { id: rawClear.id, label: rawClear.label, selected: rawClear.selected }
         : undefined;
+      const { icon: _icon, iconOnly: _iconOnly, disclosure: _disclosure, zone: _zone, modelSelect: _modelSelect, ...rest } = item;
       return {
-        ...item,
+        ...rest,
+        ...parseStructuredActionHints(item as unknown as Record<string, unknown>),
         displayParts: displayParts?.length ? displayParts : undefined,
         ...(clearAction ? { clearAction } : { clearAction: undefined }),
       };
     });
   const prSettings = parsePrSettingsMeta(data.prSettings);
+  const structured = parseStructuredParts(data.structured);
   return {
     mail: parseMailCard(data.mail),
     legacyMail: data.legacyMail === true,
@@ -216,6 +222,7 @@ function parse(value: unknown): {
     ...(prSettings ? { prSettings } : {}),
     prStatus: parsePrStatusSlots(data.prStatus),
     ...(isTaskArchive(data.taskArchive) ? { taskArchive: { auto: data.taskArchive.auto } } : {}),
+    ...(structured ? { structured } : {}),
   };
 }
 function isTaskArchive(value: unknown): value is TaskArchive {
@@ -266,6 +273,7 @@ function CardControls({
   prSettings,
   prStatus,
   taskArchive,
+  structured,
   deviceId,
   sessionId,
   callId,
@@ -273,6 +281,7 @@ function CardControls({
   onOpenSessionLink,
   text,
 }: {
+  structured?: StructuredParts;
   text?: string;
   live?: string;
   prSettings?: PrSettingsMeta;
@@ -300,6 +309,9 @@ function CardControls({
   // detail lines, and compact buttons. Mail cards keep their editor layout.
   const compact = !mail && !legacyMail;
   const projectedLines = compact && text ? text.split("\n").map((line) => line.trim()).filter(Boolean) : [];
+  // Cards that mark their own structure (status, progress, details) get the native structured
+  // layout. PR status slots and the archive button stay with the regular layout.
+  const structuredCard = compact && !history && !prStatus.length && !taskArchive ? structured : undefined;
   // The GitHub / GitLab card has a stable action vocabulary. Keep its settings and inline
   // follow-up model controls grouped instead of mixing them into the footer. Unknown/legacy
   // cards retain the generic layout.
@@ -339,15 +351,14 @@ function CardControls({
   const modelPicker = settingsOpen ? rawModelPicker : undefined;
   const prDetailLines = settingsAction ? lines.slice(2) : [];
   const headerSubLines = settingsAction ? lines.slice(1, 2) : lines.slice(1);
-  const titleLink = lines.length ? items.find((action) => action.url && !action.disabled && action.label === lines[0]) : undefined;
-  const titleHost = titleLink?.url ? linkHost(titleLink.url) : undefined;
+  const titleLink = findCardTitleLink(items, lines[0]);
   // A PR link leads with the app's own PR icon in its status colour (as on the home task row);
   // other links end with a quiet external-link mark.
-  const titleKey = titleLink?.url && cardPrLinkKey(titleLink.url);
-  const titlePr = titleKey ? prStatusVisual(titleLink?.prState ?? prStatus.find(slot => slot.key === titleKey)?.status?.status ?? null, colors) : undefined;
+  const titleKey = titleLink?.action.url && cardPrLinkKey(titleLink.action.url);
+  const titlePr = titleKey ? prStatusVisual(titleLink?.action.prState ?? prStatus.find(slot => slot.key === titleKey)?.status?.status ?? null, colors) : undefined;
   const buttons = (history ? [] : items).filter((action) =>
     !action.toggle &&
-    action !== titleLink &&
+    action !== titleLink?.action &&
     action !== settingsAction &&
     !rawModelChoices.includes(action) &&
     action !== rawModelPicker &&
@@ -388,32 +399,25 @@ function CardControls({
   // undefined: nothing reported yet. Every mount reports once, even `false`, so a cancellation kept from an earlier visit
   // is forgotten when the host no longer allows auto-archive.
   const armedRef = useRef<boolean | undefined>(undefined);
+  const unmergedArchivePr = useRef<{ card: string; keys: Set<string> } | null>(null);
   useEffect(() => {
+    const card = JSON.stringify([sessionId, callId]);
+    if (unmergedArchivePr.current?.card !== card) unmergedArchivePr.current = { card, keys: new Set() };
+    const { keys } = unmergedArchivePr.current;
+    for (const { key, status } of prStatus) {
+      if (status?.status === "open" || status?.status === "draft") keys.add(key);
+      else if (status?.status === "closed") keys.delete(key);
+    }
     if (armedRef.current === autoArchive) return;
     armedRef.current = autoArchive;
-    taskAutoArchive.setArmed(sessionId, callId, autoArchive);
-  }, [sessionId, callId, autoArchive]);
+    const observedMerge = autoArchive && prStatus.some(({ key, status }) => status?.status === "merged" && keys.has(key));
+    if (autoArchive) keys.clear();
+    taskAutoArchive.setArmed(sessionId, callId, autoArchive, observedMerge);
+  }, [sessionId, callId, autoArchive, prStatus]);
   const autoArchiveState = useSyncExternalStore(
     taskAutoArchive.onChange,
     () => taskAutoArchive.getState(sessionId),
   );
-  // "Seen": this armed card was on screen in the focused task page with the app in front, not merely mounted.
-  // The message row is only the first gate (a row can hold several cards and passes at 5%): the notice itself must be
-  // inside the window. A frame that cannot be measured does not count, and neither does one that scrolled into view later
-  // inside a tall row (no event reports it); both only mean no auto-archive, never an archive nobody saw.
-  const viewable = useContext(MessageListItemViewableContext) ?? true;
-  const { height: windowHeight } = useWindowDimensions();
-  const noticeRef = useRef<ViewInstance>(null);
-  const seenGate = useRef({ pending: false, viewable, focused, foreground });
-  seenGate.current = { pending: autoArchive && autoArchiveState === "pending", viewable, focused, foreground };
-  const checkNoticeSeen = useCallback(() => {
-    const gate = seenGate.current;
-    if (!gate.pending || !gate.viewable || !gate.focused || !gate.foreground) return;
-    noticeRef.current?.measureInWindow((_x, y, _width, height) => {
-      if (Number.isFinite(y) && height > 0 && y + height > 0 && y < windowHeight) taskAutoArchive.markSeen(sessionId);
-    });
-  }, [sessionId, windowHeight]);
-  useEffect(checkNoticeSeen, [checkNoticeSeen, autoArchive, autoArchiveState, viewable, focused, foreground]);
   const archiveHint = autoArchive && autoArchiveState !== "inactive" ? autoArchiveState : undefined;
   const [prompt, setPrompt] = useState<Action>();
   const [draft, setDraft] = useState("");
@@ -701,19 +705,7 @@ function CardControls({
         return;
       }
       if (!["http:", "https:"].includes(url.protocol)) return;
-      if (ghostCardLinkOpensDirectly(url.href)) {
-        void Linking.openURL(url.href).catch(() => setUnknown(true));
-        return;
-      }
-      Alert.alert(t("plugins.externalTitle"), url.href, [
-        { text: t("plugins.cancel"), style: "cancel" },
-        {
-          text: t("plugins.open"),
-          onPress: () => {
-            void Linking.openURL(url.href).catch(() => setUnknown(true));
-          },
-        },
-      ]);
+      void Linking.openURL(url.href).catch(() => setUnknown(true));
     } else if (action.prompt !== undefined) {
       setPrompt(action);
       setDraft("");
@@ -841,29 +833,40 @@ function CardControls({
           readMedia={() => Promise.reject(new Error('PLUGIN_PAGE_CLOSED'))}
         />
       ) : null}
-      {lines.length ? (
+      {structuredCard ? (
+        <PluginStructuredCard
+          lines={projectedLines}
+          structured={structuredCard}
+          items={items}
+          liveStatus={live ? <LiveStatus label={live} /> : undefined}
+          busyAction={busyAction}
+          locked={busy || unknown || status !== "online"}
+          choose={choose}
+        />
+      ) : lines.length ? (
         <View style={styles.headerBlock}>
           <View style={styles.headerRow}>
+            {/* The PR card leads with its state icon in its own column, as the Actions card does: the PR in its
+                status colour, or the branch before a PR exists. Title and repo line up after it. */}
+            {titlePr ? (
+              <View style={styles.headerMark}><titlePr.Icon size={iconSize.action} strokeWidth={iconStroke.regular} color={titlePr.color} /></View>
+            ) : settingsAction && !titleLink ? (
+              <View style={styles.headerMark}><GitBranch size={iconSize.action} strokeWidth={iconStroke.regular} color={colors.textSecondary} /></View>
+            ) : null}
             <View style={[styles.cardHeader, styles.headerContent]}>
-              {titleLink && titleHost ? (
+              {titleLink ? (
                 <Pressable
                   accessibilityRole="link"
-                  accessibilityLabel={`${lines[0]}: ${t("plugins.openLinkHost", { host: titleHost })}`}
+                  accessibilityLabel={`${lines[0]}: ${t("plugins.openLinkHost", { host: titleLink.host })}`}
                   hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
-                  onPress={() => choose(titleLink)}
+                  onPress={() => choose(titleLink.action)}
                   style={({ pressed }) => [styles.titleRow, pressed && styles.pressed]}
                 >
-                  {titlePr ? <titlePr.Icon size={iconSize.md} strokeWidth={iconStroke.regular} color={titlePr.color} style={styles.titleMark} /> : null}
                   <Text style={[styles.cardTitle, styles.titleText]}>{lines[0]}</Text>
-                  {!titlePr ? (
-                    <ExternalLink size={iconSize.sm} strokeWidth={iconStroke.thin} color={colors.textTertiary} style={styles.titleIcon} />
-                  ) : null}
+                  <ExternalLink size={iconSize.sm} strokeWidth={iconStroke.thin} color={colors.textTertiary} style={styles.titleIcon} />
                 </Pressable>
               ) : settingsAction ? (
-                <View style={styles.titleRow}>
-                  <GitBranch size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textSecondary} style={styles.titleMark} />
-                  <Text selectable style={[styles.cardTitle, styles.titleText]}>{lines[0]}</Text>
-                </View>
+                <Text selectable style={styles.cardTitle}>{lines[0]}</Text>
               ) : (
                 <Text selectable style={styles.cardTitle}>{lines[0]}</Text>
               )}
@@ -997,7 +1000,7 @@ function CardControls({
           );
         })}
       </View> : null}
-      {(mail && !history) || prStatus.length || buttons.length || live || taskArchive || settingsOpen || items.some((action) => action.toggle) || modelChoices.length || modelPicker ? <View style={mail && !history ? styles.mailFooter : compact ? styles.compactFooter : undefined}>
+      {!structuredCard && ((mail && !history) || prStatus.length || buttons.length || live || taskArchive || settingsOpen || items.some((action) => action.toggle) || modelChoices.length || modelPicker) ? <View style={mail && !history ? styles.mailFooter : compact ? styles.compactFooter : undefined}>
         {mail && !history ? (
           <View style={styles.mailInfo}>
             <Text style={styles.note}>{mail.fromLabel}: {mail.from}</Text>
@@ -1274,7 +1277,7 @@ function CardControls({
           <Text key={index} style={styles.note}>{note}</Text>
         )) : null}
         </View> : null}
-        {archiveHint ? <View ref={noticeRef} onLayout={checkNoticeSeen} style={styles.archiveHint} accessibilityLiveRegion="polite">
+        {archiveHint ? <View style={styles.archiveHint} accessibilityLiveRegion="polite">
           <Text style={[styles.note, styles.archiveHintText]}>{t(archiveHint === "pending" ? "plugins.taskArchive.pending" : "plugins.taskArchive.cancelled")}</Text>
           {archiveHint === "pending" ? <Pressable accessibilityRole="button" accessibilityLabel={t("plugins.taskArchive.cancel")}
             hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
@@ -1283,7 +1286,9 @@ function CardControls({
             <Text style={[styles.label, styles.compactLabel, styles.quietLabel]}>{t("plugins.taskArchive.cancel")}</Text>
           </Pressable> : null}
         </View> : null}
-        {buttons.length || live || (taskArchive && !history) ? <View style={[styles.actions, compact && (live || !settingsAction ? styles.compactActions : styles.prActions)]}>
+        {buttons.length || live || (taskArchive && !history) ? <View style={[styles.actions, compact && (settingsAction ? styles.prActions : styles.compactActions)]}>
+          {/* PR card: follow-up state on the left, buttons on the right (the Actions card's footer). */}
+          {live && settingsAction ? <View style={styles.liveStart}><LiveStatus label={live} /></View> : null}
           {buttons.map((action) => {
             const sendNow = !!mail?.pendingSend && action.id === `mail:now:${mail.key}`;
             const canCancelPreparing = !history && mail?.state === 'sending' && !!mail.cancelLabel && action.id === `mail:cancel:${mail.key}`;
@@ -1335,7 +1340,7 @@ function CardControls({
               <Text style={[styles.label, compact && styles.compactLabel]}>{t("plugins.taskArchive.now")}</Text>
             </Pressable>;
           })() : null}
-          {live ? <View style={compact && styles.liveEnd}><LiveStatus label={live} /></View> : null}
+          {live && !settingsAction ? <View style={compact && styles.liveEnd}><LiveStatus label={live} /></View> : null}
         </View> : null}
       </View> : null}
       {unknown || actionFailed ? (
@@ -1493,16 +1498,6 @@ function modelPickerDisplay(action: Action): { primary: string; secondary?: stri
   return { primary: unwrapped, extras };
 }
 
-/** A plugin link reads as "open github.com" instead of repeating the card's title. */
-function linkHost(url: string): string | undefined {
-  try {
-    const parsed = new URL(url);
-    return ["http:", "https:"].includes(parsed.protocol) ? parsed.host.replace(/^www\./, "") : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** PR checks from the title bar's status (desktop host); the plugin's snapshot otherwise. */
 /** Check counts read like the desktop title bar's PR summary: same categories, icons and colours. */
 const CHECK_ICONS = { checksFailed: CircleX, checksPending: Clock, checksPassed: Check, checksSkipped: CircleMinus } as const;
@@ -1629,15 +1624,18 @@ const makeStyles = (c: ThemeColors) =>
     compactActions: { justifyContent: "flex-start", alignItems: "center" },
     prActions: { justifyContent: "flex-end", alignItems: "center" },
     compactButton: { minHeight: 36, paddingVertical: 0, paddingHorizontal: spacing.md },
-    prSecondaryButton: { backgroundColor: c.surfaceElevated, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border },
+    // Secondary PR buttons are the Actions card's grey pill.
+    prSecondaryButton: { backgroundColor: c.surfaceChip },
     compactLabel: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
     liveEnd: { marginLeft: "auto" },
+    liveStart: { marginRight: "auto" },
     archiveHint: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: spacing.sm, rowGap: spacing.xs },
     archiveHintText: { flexShrink: 1 },
     compactFooter: { gap: spacing.md },
     headerBlock: { gap: spacing.sm },
     detailBlock: { gap: spacing.xs },
     headerRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
+    headerMark: { marginTop: (lineHeight.body - iconSize.action) / 2 },
     headerContent: { flex: 1, minWidth: 0 },
     cardHeader: { gap: 2 },
     // Match Desktop's 32px gear frame; hitSlop keeps a 44px touch target.
@@ -1676,7 +1674,6 @@ const makeStyles = (c: ThemeColors) =>
     titleRow: { flexDirection: "row", alignItems: "flex-start", alignSelf: "flex-start", maxWidth: "100%", gap: 6 },
     titleText: { flexShrink: 1 },
     // Marks are centred on the title's first line.
-    titleMark: { marginTop: (lineHeight.body - iconSize.md) / 2 },
     titleIcon: { marginTop: (lineHeight.body - iconSize.sm) / 2 },
     pressed: { opacity: 0.72 },
     disabled: { opacity: 0.45 },

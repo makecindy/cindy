@@ -704,7 +704,7 @@ describe('mobile home desktop-first surface', () => {
     expect(sessionRowSource).toContain('buildRemoteSessionCardPreview(');
     expect(sessionRowSource).toContain('useRemoteSessionMessagePreview(item.session.id)');
     expect(sessionRowSource).toContain('testID={`home.sessionRowPreview.${item.session.id}`}');
-    expect(sessionRowSource).toContain('const showPreviewLine = !textMode && (!!group || !!preview?.trim() || showSchedule || showPinned);');
+    expect(sessionRowSource).toContain('const showPreviewLine = !textMode && (!!group || !!preview?.trim() || showScheduleIcon);');
     expect(sessionRowSource).toContain('!showPreviewLine && styles.sessionListRowSingleLine');
     expect(sessionRowSource).toContain('singleLine={!showPreviewLine}');
     expect(listStyles).toContain('singleLine && styles.sessionIconCellSingleLine');
@@ -718,7 +718,7 @@ describe('mobile home desktop-first surface', () => {
     expect(infoMeta).toContain('formatRemoteSessionSidebarTime(lastActivityAt)');
     expect(sessionRowSource).toContain('item.pendingInteractionCount');
     expect(sessionRowSource).toContain('item.scheduleInfo?.unreadCount');
-    expect(sessionRowSource).toContain('item.session.pinnedAt');
+    expect(sessionRowSource).not.toContain('<Pin ');
     expect(sessionRowSource).toContain('styles.sessionTrailingIcons');
     expect(sessionRowSource).toContain('<AutomationTimerIcon');
     expect(sessionRowSource).toContain('paused={scheduleStopped}');
@@ -732,8 +732,8 @@ describe('mobile home desktop-first surface', () => {
     expect(automationTimerSource).toContain('backgroundColor: colors.surfaceChip');
     expect(automationTimerSource).toContain('borderColor: colors.border');
     expect(sessionRowSource).not.toContain('SessionBadge');
-    expect(source).toContain('const HOME_SESSION_ROW_HEIGHT = 78;');
-    expect(source).toContain('const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 60;');
+    expect(source).toContain('const HOME_SESSION_ROW_HEIGHT = 70;');
+    expect(source).toContain('const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 52;');
     // 列表行只保留通栏 legacy 一套皮,不再双轨 cindyList 变体。
     expect(source).not.toContain('variant="legacy"');
     expect(source).not.toContain('variant="cindyList"');
@@ -1147,6 +1147,26 @@ describe('Home list sync wiring', () => {
     expect(reset).toContain('homeListFreshnessRef.current.clear();');
     expect(reset).toContain('homeFullReloadOnFocusRef.current = null;');
     expect(reset).toContain('homeScheduleIndexDirtyRef.current.clear();');
+  });
+
+  it('prevents an unfocused pre-warmed drawer Home from polluting global device identity or probing revoked hosts', () => {
+    const publishBlock = source.slice(
+      source.indexOf('// 把当前权威设备列表注入 remoteSessionStore'),
+      source.indexOf('// Auto-heal revoked access:'),
+    );
+    expect(publishBlock).toContain('homeDeviceRosterPublisher.canPublish(');
+    expect(publishBlock).toContain('if (policy.publishIdentity)');
+    expect(publishBlock).toContain('if (policy.publishDirectory)');
+    const presenceStart = publishBlock.indexOf('if (!deviceIdentityCacheReady || !lastPresenceSnapshot) return;');
+    expect(presenceStart).toBeGreaterThan(-1);
+    const presenceEffect = publishBlock.slice(presenceStart);
+    expect(presenceEffect.indexOf("if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;"))
+      .toBeLessThan(presenceEffect.indexOf('patchDeviceViewsWithPresence('));
+    const revokedEffect = source.slice(
+      source.indexOf('// Auto-heal revoked access:'),
+      source.indexOf('// Close the revoked tip automatically'),
+    );
+    expect(revokedEffect).toContain("if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;");
   });
 });
 

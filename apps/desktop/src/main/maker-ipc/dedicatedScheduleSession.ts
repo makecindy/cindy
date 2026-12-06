@@ -18,7 +18,9 @@ import {
 } from './handoffWorktree.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { buildSessionCreatedBy } from '../../shared/sessionOrigin.js';
+import { readSessionSenderMessageAnchor } from './senderMessageAnchor.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
+import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-groups/sessionStart.js';
 
 export type DedicatedScheduleSessionSourceRow = typeof sessions.$inferSelect;
 
@@ -40,6 +42,8 @@ export interface DedicatedScheduleSessionPorts {
   discardWorktree: (sessionId: string, worktreePath: string) => Promise<unknown>;
   deleteUnsentSessionRow?: typeof deleteUnsentSessionRow;
   removeEmptyDialogueDir?: typeof removeEmptyDialogueDir;
+  /** Optional Smart Routing starter: resolves `request.modelGroup` and binds it when committed. */
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
   broadcastCreated: (sessionId: string) => void;
   createId?: () => string;
 }
@@ -178,25 +182,77 @@ export function createDedicatedScheduleSessionProvisioner(
     }
     const normalizedAgentKind: NonNullable<SessionOpenBody['agentKind']> = rawAgentKind;
     const inheritedPermissionMode = permissionModeOrAsk(sourceRow.permissionMode);
+    const sourceMessageClientId = await readSessionSenderMessageAnchor(db, sourceRow.id);
     const createdBySession =
       buildSessionCreatedBy({
         sessionId: sourceRow.id,
         title: sourceRow.title,
+        messageClientId: sourceMessageClientId,
       }) ?? undefined;
     const sessionTitle = request.title?.trim() || undefined;
 
+    let sessionAgentKind: NonNullable<SessionOpenBody['agentKind']> = normalizedAgentKind;
+    let sessionModel: SessionOpenBody['model'] = sourceRow.model;
+    let sessionProviderId: SessionOpenBody['providerId'] = sourceRow.providerId;
+    let sessionEffort: string | undefined = sourceRow.effort || undefined;
+    let sessionFastMode: boolean | 'ultrafast' = normalizedAgentKind === 'acp' ? false : (sourceRow.fastMode ?? false);
+    let sessionAgentDeviceId: string | undefined = sourceRow.agentDeviceId || undefined;
+    let preparedModelGroup: ModelGroupStartPrepared | null = null;
+
+    const requestedGroupId = request.modelGroup?.trim();
+    if (requestedGroupId && ports.modelGroupStart) {
+      const routeContext = request.modelRoute?.effort || request.modelRoute?.fastMode
+        ? {
+            ...(request.modelRoute.effort ? { effort: request.modelRoute.effort } : {}),
+            ...(request.modelRoute.fastMode ? { fastMode: request.modelRoute.fastMode } : {}),
+          }
+        : undefined;
+      preparedModelGroup = await ports.modelGroupStart.prepare(requestedGroupId, {
+        scheduled: true,
+        keptModelName: request.modelRoute?.model?.trim() || sourceRow.model || normalizedAgentKind,
+        localOnly: Boolean(request.modelRoute?.localOnly),
+        ...(routeContext ? { context: routeContext } : {}),
+      }).catch(() => null);
+      await checkCurrent();
+      if (preparedModelGroup?.route) {
+        const { route } = preparedModelGroup;
+        sessionAgentKind = route.agentKind;
+        sessionModel = route.model;
+        sessionProviderId = route.providerId;
+        sessionEffort = route.effort || undefined;
+        sessionFastMode = route.agentKind === 'acp' ? false : (route.fastMode ?? false);
+        sessionAgentDeviceId = route.agentDeviceId || undefined;
+      } else if (request.modelRoute?.model?.trim()) {
+        const rawFallbackKind = request.modelRoute.agentKind === 'claude-code'
+          ? 'cc'
+          : request.modelRoute.agentKind;
+        const fallbackKind: NonNullable<SessionOpenBody['agentKind']> =
+          rawFallbackKind === 'cc' || rawFallbackKind === 'codex' || rawFallbackKind === 'pi' || rawFallbackKind === 'acp'
+            ? rawFallbackKind
+            : normalizedAgentKind;
+        sessionAgentKind = fallbackKind;
+        sessionModel = request.modelRoute.model.trim();
+        sessionProviderId = request.modelRoute.providerId?.trim() || null;
+        sessionEffort = request.modelRoute.effort || undefined;
+        sessionFastMode = fallbackKind === 'acp' ? false : (request.modelRoute.fastMode ?? false);
+        sessionAgentDeviceId = request.modelRoute.agentDeviceId === undefined
+          ? (sourceRow.agentDeviceId || undefined)
+          : (request.modelRoute.agentDeviceId.trim() || undefined);
+      }
+    }
+
     const buildBody = (workingDir: string | undefined): SessionOpenBody => ({
       title: sessionTitle,
-      agentKind: normalizedAgentKind,
-      model: sourceRow.model,
-      providerId: sourceRow.providerId,
-      effort: sourceRow.effort || undefined,
-      fastMode: normalizedAgentKind === 'acp' ? false : (sourceRow.fastMode ?? false),
+      agentKind: sessionAgentKind,
+      model: sessionModel,
+      providerId: sessionProviderId,
+      effort: sessionEffort,
+      fastMode: sessionFastMode,
       permissionMode: inheritedPermissionMode,
       workspaceKind,
       projectDir: project.projectDir,
       workingDir,
-      ...(sourceRow.agentDeviceId ? { agentDeviceId: sourceRow.agentDeviceId } : {}),
+      ...(sessionAgentDeviceId ? { agentDeviceId: sessionAgentDeviceId } : {}),
       ...(createdBySession ? { createdBySession } : {}),
     });
 
@@ -209,6 +265,9 @@ export function createDedicatedScheduleSessionProvisioner(
 
     const makeCommit = (sessionId: string) => () => {
       assertOwner();
+      if (preparedModelGroup) {
+        ports.modelGroupStart?.attach(sessionId, preparedModelGroup.token);
+      }
       ports.broadcastCreated(sessionId);
     };
 

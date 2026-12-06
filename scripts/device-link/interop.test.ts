@@ -192,6 +192,25 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
       for (const channel of channels) host.client.sendPush(controller.client.getSelfDeviceId()!, channel, {});
       await vi.waitFor(() => expect(catalogPushes).toEqual(channels.map(channel => ({ channel, payload: {} }))));
     } finally { stopCatalogPushes(); }
+    // Integration: the diagnostic request and its terminal receipt use the
+    // existing signed interaction channels. Verify the actual new payloads
+    // through the real relay, not only an unrelated push fixture.
+    const diagnostic = { sessionId: "fixture-session", request: {
+      kind: "phone_diagnostics", requestId: "fd0ce681-a7bb-4d0f-98f4-5e94aa954cc5",
+      revision: 1, purpose: "Diagnose audio routing", computerName: "Fixture desktop",
+    } };
+    const diagnosticPushes: unknown[] = [];
+    const stopDiagnostic = controller.client.onFrame(frame => {
+      if (frame.kind === "push" && (frame.payload as { channel?: string }).channel === "maker:interaction-request")
+        diagnosticPushes.push(frame.payload);
+    });
+    try {
+      host.client.sendPush(controller.client.getSelfDeviceId()!, "maker:interaction-request", diagnostic);
+      await vi.waitFor(() => expect(diagnosticPushes).toEqual([{ channel: "maker:interaction-request", payload: diagnostic }]), { timeout: 10_000 });
+      const args = [diagnostic.request.requestId, { kind: "phone_diagnostics", action: "uploaded" }];
+      await expect(controller.client.invoke(hostId, { channel: "maker:resolve-interaction", args })).resolves.toEqual({ ok: true, result: { accepted: true } });
+      expect(data.received.some(frame => frame.kind === "invoke" && JSON.stringify(frame.payload) === JSON.stringify({ channel: "maker:resolve-interaction", args }))).toBe(true);
+    } finally { stopDiagnostic(); }
     // The signed self-hosted relay must pass both companion capability versions
     // and the existing Home command arguments and business results unchanged.
     const moves = [

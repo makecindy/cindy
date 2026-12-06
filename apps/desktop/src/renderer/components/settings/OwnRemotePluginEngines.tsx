@@ -38,9 +38,14 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 import type { PluginEngineView } from '../../../shared/pluginEngines';
-import { PluginEngineUsage, PluginTag } from './PluginEngineProviders';
+import { PluginEngineUsage, PluginHarnessTag, PluginTag } from './PluginEngineProviders';
 import { PROVIDER_PANE_HEADER_CLASS } from './ProviderAccountHeader';
 import { ReadOnlyProviderModelSection } from './ReadOnlyProviderModels';
+import {
+  computeSettingsAccountsPool,
+  PoolQuotaSummaryBanner,
+  SubscriptionCapacityStrip,
+} from './SubscriptionCapacityStrip';
 
 export interface OwnRemotePluginEngine {
   /** 左栏选中态的键；带前缀，不会与本机引擎的键相同。 */
@@ -206,6 +211,7 @@ export function OwnRemotePluginEngineDetail({
                   {engine.name}
                 </span>
                 <PluginTag size="detail" />
+                <PluginHarnessTag engine={engine} />
               </div>
               <span className="truncate text-13 leading-tight" style={{ color: 'var(--settings-integration-subtitle)' }}>
                 {entry.deviceName}
@@ -386,7 +392,11 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
                 ...(plan ? { planLabel: plan } : {}),
               }}
               nowMs={nowMs}
-            />
+            >
+              {!account.apiKey && account.capacity?.length ? (
+                <SubscriptionCapacityStrip estimates={account.capacity} locale={i18n.language} />
+              ) : null}
+            </QuotaHoverCard>
           </div>
         );
       }
@@ -426,6 +436,14 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
       );
     }
 
+    const remotePool = computeSettingsAccountsPool(
+      accounts.map((item) => item.account),
+      engine.providerId,
+      nowMs,
+    );
+    const shareById = new Map(
+      (remotePool?.members ?? []).map((member) => [member.id, member.sharePercent]),
+    );
     return (
       <div
         data-testid="provider-usage-module"
@@ -443,6 +461,7 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
             {accounts.length}
           </span>
         </div>
+        <PoolQuotaSummaryBanner pool={remotePool} nowMs={nowMs} className="mx-4 mb-2 mt-1.5" />
         <QuotaWindowSubgridContext.Provider value={true}>
           <div className={cn('grid gap-x-4 px-1', QUOTA_WINDOW_COLUMNS)}>
             {accounts.map(({ account, number }, index) => {
@@ -481,6 +500,11 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
                     >
                       {accountName}
                     </span>
+                    {remotePool?.hasWeightedCapacity && (shareById.get(account.id) ?? 0) > 0 && (
+                      <span className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
+                        {t('modelGroups.balance.memberShare', { percent: shareById.get(account.id)! })}
+                      </span>
+                    )}
                     {status && (
                       <span
                         title={status}
@@ -500,7 +524,11 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
                     )}
                   </div>
                   {hasUsage && usage && (
-                    <QuotaHoverCard variant="embedded" hideIdentity account={usage} nowMs={nowMs} />
+                    <QuotaHoverCard variant="embedded" hideIdentity account={usage} nowMs={nowMs}>
+                      {!account.apiKey && account.capacity?.length ? (
+                        <SubscriptionCapacityStrip estimates={account.capacity} locale={i18n.language} />
+                      ) : null}
+                    </QuotaHoverCard>
                   )}
                 </div>
               );

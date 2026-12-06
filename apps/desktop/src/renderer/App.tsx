@@ -44,6 +44,7 @@ import { LegacyMigrationDialog } from '@/components/auth/LegacyMigrationDialog';
 import { Tooltip } from '@/components/ui/tooltip';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { FindInPageBar } from '@/components/find-in-page/FindInPageBar';
+import { VimiumHintOverlay } from '@/components/shortcuts/VimiumHintOverlay';
 import { ProjectAutomationNotifyBridge } from '@/features/scheduler/components/ProjectAutomationNotifyBridge';
 import { GhostConfirmDialogHost } from '@/cindy-brain/GhostConfirmDialogHost';
 import { GhostFormDialogHost } from '@/cindy-brain/GhostFormDialogHost';
@@ -58,6 +59,7 @@ import { PluginPublisherConfirmHost } from '@/features/plugin/PluginPublisherCon
 import { GithubSetupRequestHost } from '@/features/cc-agent/GithubSetupRequestHost';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { schedulePreviewLightboxPreload } from '@/components/chat/lazyPreviewLightboxes';
+import { scheduleBotRoutePreload } from '@/features/bots/botRoutePreload';
 import {
   initializePromptRecommendationStore,
   setPromptRecommendationOwner,
@@ -77,9 +79,6 @@ import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSe
 import {
   getDraft,
   getDraftForOwnerPreferenceSync,
-  getDraftPermissionPreference,
-  applyAppDefaultModelSelection,
-  appDefaultModelRouteForDraft,
   applyPluginEngineDraftRoute,
   subscribeDraft,
   setEffortForModel,
@@ -89,6 +88,10 @@ import {
   patchVendorPrefsFromTaskModelSwitch,
   patchVendorPrefsPreservingModelChoice,
 } from '@/state/newMakerDraft';
+import {
+  applyAppDefaultModelSelectionAndSyncMemory,
+  buildNewMakerDraftMirrorPayload,
+} from '@/state/appDefaultModelMirror';
 import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
@@ -100,6 +103,9 @@ import {
   setProviderModelThinking,
   subscribeProviderModelMemory,
 } from '@/state/providerModelMemory';
+import {
+  subscribeAgentDeviceModelMemory,
+} from '@/state/agentDeviceModelMemory';
 import {
   applyWorkerRolesMutation,
   readWorkerCreationPrefs,
@@ -166,60 +172,26 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   const owner = getDataOwnerGeneration();
   const draft = getDraftForOwnerPreferenceSync(owner.dataOwnerId);
   if (!draft) return;
-  const providerModelMemory = snapshotForSeed(owner.dataOwnerId);
-  if (!providerModelMemory) return;
+  const built = buildNewMakerDraftMirrorPayload({
+    ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
+    draft,
+    appDefaultModelRequestId,
+  });
+  if (!built) return;
+  const { payload } = built;
   const cc = draft.lastByVendor.cc;
   window.electronAPI.syncDesktopCcPrefs({
     model: cc.model,
     effort: cc.effort,
-    permissionMode: cc.permissionMode,
+    permissionMode: draft.newChatDefaultPermissionMode ?? cc.permissionMode,
     fastMode: (draft.fastModeByModel[cc.model] ?? false),
     // /ctr 新建会话需要与模型配套的供应商路由；缺省会走隐式路由落到官方网关，
     // 用户供应商专有的模型（如 deepseek-v4-pro）会被网关 400 拒绝。
     providerId: cc.providerId ?? null,
   });
   // main 缓存两用途:① collab worker spawn 读 model/effort/fastMode;② device-link 远程
-  // 草稿镜像读全量(model/effort/fast/permission/source)+「是否显式选过模型」。故
-  // lastByVendor 覆盖 cc/codex/pi，并带上 permissionMode + providerId(worker spawn
-  // 不消费这两项,远程草稿镜像才用)。fire-and-forget。
-  window.electronAPI.syncNewMakerDraft({
-    ...(appDefaultModelRequestId ? { appDefaultModelRequestId } : {}),
-    ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
-    selectedPluginEngine: draft.pluginEngine ?? undefined,
-    selectedModelGroup: draft.modelGroup ?? undefined,
-    permissionMode: getDraftPermissionPreference(draft),
-    selectedRoute: appDefaultModelRouteForDraft(draft),
-    lastByVendor: {
-      cc: {
-        model: draft.lastByVendor.cc.model,
-        effort: draft.lastByVendor.cc.effort,
-        permissionMode: draft.lastByVendor.cc.permissionMode,
-        providerId: draft.lastByVendor.cc.providerId ?? null,
-      },
-      codex: {
-        model: draft.lastByVendor.codex.model,
-        effort: draft.lastByVendor.codex.effort,
-        permissionMode: draft.lastByVendor.codex.permissionMode,
-        providerId: draft.lastByVendor.codex.providerId ?? null,
-      },
-      pi: {
-        model: draft.lastByVendor.pi.model,
-        effort: draft.lastByVendor.pi.effort,
-        permissionMode: draft.lastByVendor.pi.permissionMode,
-        providerId: draft.lastByVendor.pi.providerId ?? null,
-      },
-    },
-    modelChosenByVendor: {
-      cc: draft.modelChosenByVendor.cc === true,
-      codex: draft.modelChosenByVendor.codex === true,
-      pi: draft.modelChosenByVendor.pi === true,
-    },
-    fastModeByModel: draft.fastModeByModel,
-    effortByModel: draft.effortByModel,
-    providerModelMemory,
-    // worktree 勾选记忆(vendor 无关根字段):远程草稿(手机 / 桌面控制端)播种用。
-    worktreeEnabled: draft.worktreeEnabled,
-  });
+  // 草稿镜像读全量(model/effort/fast/permission/source)+「是否显式选过模型」。fire-and-forget。
+  window.electronAPI.syncNewMakerDraft(payload);
 }
 
 function MakerBootstrap() {
@@ -325,8 +297,12 @@ export function App() {
     return subscribeDraft(syncNewMakerPrefs);
   }, []);
 
-  // 文本／Mermaid 预览弹窗不进首屏;窗口可见、首帧稳定后空闲预取,首次点开不必等加载。
+  // 文本／Mermaid 预览弹窗与轻量伙伴路由不进首屏;窗口可见、首帧稳定后空闲预取,首次点开不必等加载。
   useEffect(() => schedulePreviewLightboxPreload(), []);
+  useEffect(() => {
+    if (isSecondaryWindow() || isSidebarWindow()) return;
+    return scheduleBotRoutePreload();
+  }, []);
 
   useModelFavoritesHost();
 
@@ -374,7 +350,12 @@ export function App() {
       syncNewMakerPrefs();
     };
     sync();
-    return subscribeProviderModelMemory(sync);
+    const offLocal = subscribeProviderModelMemory(sync);
+    const offRemote = subscribeAgentDeviceModelMemory(() => syncNewMakerPrefs());
+    return () => {
+      offLocal();
+      offRemote();
+    };
   }, []);
 
   // device-link 被控端:接收控制端写穿的「模型 effort/fast」pref,写被控端自己的全局模型预设。
@@ -395,22 +376,14 @@ export function App() {
         taskProviderId,
         appDefaultSelection,
       }) => {
-        if (agent === 'acp') {
-          if (active) applyPluginEngineDraftRoute({ providerId, modelId, effort });
-          return;
-        }
         if (appDefaultSelection) {
-          if (applyAppDefaultModelSelection(appDefaultSelection)) {
-            const route = appDefaultSelection.route;
-            setProviderModelChoice(
-              agent,
-              route.providerId ?? '',
-              route.model,
-              route.effort as Effort,
-            );
-            setProviderModelFast(agent, route.providerId ?? '', route.model, route.fastMode);
+          if (applyAppDefaultModelSelectionAndSyncMemory(appDefaultSelection)) {
             syncNewMakerPrefs(appDefaultSelection.requestId);
           }
+          return;
+        }
+        if (agent === 'acp') {
+          if (active) applyPluginEngineDraftRoute({ providerId, modelId, effort });
           return;
         }
         const vendor = agentKindToVendor(agent);
@@ -571,6 +544,7 @@ export function App() {
                             {!isSecondaryWindow() && !isSidebarWindow() && <StartupLogSupport />}
                           </LoginHandoffHost>
                           <FindInPageBar />
+                          <VimiumHintOverlay />
                           <ToastContainer />
                           {/* 首登轻量数据迁移弹窗:只挂主窗(副窗/侧栏窗不重复弹) */}
                           {!isSecondaryWindow() && !isSidebarWindow() && <LegacyMigrationDialog />}

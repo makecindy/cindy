@@ -5,7 +5,7 @@ import { parseSharedTaskPeer } from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useSharedTaskConfirmation } from '@/session/useSharedTaskConfirmation';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
-import { useDeviceLink } from './DeviceLinkContext';
+import { useDeviceLinkActions } from './useDeviceLinkActions';
 import { useSharedTaskApi } from './useSharedTaskApi';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
 import { markDeviceAccessRevoked } from './accessRevoked';
@@ -19,7 +19,7 @@ export function useLeaveSharedTask({ deviceId, enabled, onLeft, onError }: {
   const { t } = useTranslation();
   const api = useSharedTaskApi();
   const confirmation = useSharedTaskConfirmation();
-  const { closeLink } = useDeviceLink();
+  const { closeLink } = useDeviceLinkActions();
   const pending = useRef<object | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {

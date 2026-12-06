@@ -26,13 +26,20 @@ vi.mock('electron', () => {
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
 }));
+vi.mock('../../deepLink.js', () => ({
+  focusMainWindow: vi.fn(),
+  sendWindowDeepLink: vi.fn(() => true),
+}));
 
 import { ipcMain, type BrowserWindow } from 'electron';
 
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
+import { focusMainWindow, sendWindowDeepLink } from '../../deepLink.js';
 import {
   SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL,
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
+  SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL,
+  SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
 } from '../../../shared/sidebarTabWindow.js';
 import { registerSidebarTabWindowIpc } from '../ipc.js';
 import type { SidebarTabWindowsController } from '../controller.js';
@@ -60,6 +67,7 @@ function makeController() {
     getAssignment: vi.fn(() => null),
     markRendererReady: vi.fn(),
     markPresentationReady: vi.fn(),
+    markTeardownDone: vi.fn(),
     slotForSender: vi.fn<(sender: unknown) => { assignment: { tabs: { tabId: string }[] } } | null>(
       () => null,
     ),
@@ -91,6 +99,29 @@ function register(controller: ReturnType<typeof makeController>) {
 }
 
 describe('sidebar-tab-window IPC', () => {
+  it('routes an assigned group topic to its main-window conversation or task, not an arbitrary renderer route', async () => {
+    const controller = makeController();
+    controller.getState.mockReturnValue({
+      'tab-topic': { windowId: 'window-a', sessionId: 'bot-group:group-a', topicKey: 'group-thread:group-a:root-a', open: true },
+    });
+    controller.slotForSender.mockImplementation(sender => sender === otherSender
+      ? { assignment: { tabs: [{ tabId: 'tab-topic' }] } }
+      : null);
+    register(controller);
+    const navigate = handlers().get(SIDEBAR_TAB_WINDOW_NAVIGATE_GROUP_TOPIC_CHANNEL)!;
+    const messageTarget = { type: 'message', messageId: 'message-a', groupId: 'not-the-assigned-group' };
+    await expect(call(navigate, { sender: mainSender }, 'tab-topic', messageTarget)).rejects.toThrow(/PERMISSION_DENIED/);
+    await expect(call(navigate, { sender: otherSender }, 'tab-topic', { type: 'url', url: '/settings' })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(navigate, { sender: otherSender }, 'tab-topic', messageTarget)).resolves.toBe(true);
+    expect(sendWindowDeepLink).toHaveBeenLastCalledWith(expect.objectContaining({ webContents: mainSender }), {
+      type: 'chat-message', groupId: 'group-a', messageId: 'message-a',
+    });
+    await call(navigate, { sender: otherSender }, 'tab-topic', { type: 'session', sessionId: 'task-a', deviceId: 'device-a' });
+    expect(sendWindowDeepLink).toHaveBeenLastCalledWith(expect.objectContaining({ webContents: mainSender }), {
+      type: 'session', id: 'task-a', deviceId: 'device-a',
+    });
+    expect(focusMainWindow).toHaveBeenCalledTimes(2);
+  });
   // 扩展已有 focus 请求时保留旧调用默认，并拒绝不合法的后台手势标记。
   it('validates optional focus intent and preserves legacy foreground requests', async () => {
     const controller = makeController();
@@ -100,8 +131,20 @@ describe('sidebar-tab-window IPC', () => {
     expect(controller.focus).toHaveBeenLastCalledWith('tab-a', { userInitiated: true });
     await call(focus, { sender: mainSender }, 'tab-a', { userInitiated: false });
     expect(controller.focus).toHaveBeenLastCalledWith('tab-a', { userInitiated: false });
+    await call(focus, { sender: mainSender }, 'tab-a', {
+      userInitiated: true,
+      statePatch: { focusMessageId: 'm1', focusNonce: 7 },
+    });
+    expect(controller.focus).toHaveBeenLastCalledWith('tab-a', {
+      userInitiated: true,
+      statePatch: { focusMessageId: 'm1', focusNonce: 7 },
+    });
     await expect(call(focus, { sender: mainSender }, 'tab-a', { userInitiated: 'false' })).rejects.toThrow(/INVALID_PARAMS/);
-    expect(controller.focus).toHaveBeenCalledTimes(2);
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: 'bad' })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: ['a'] })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { url: 'https://evil.example' } })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { filter: 'invalid' } })).rejects.toThrow(/INVALID_PARAMS/);
+    expect(controller.focus).toHaveBeenCalledTimes(3);
   });
   it('only the main window may pop a tab out, and the payload must be well-formed', async () => {
     const controller = makeController();
@@ -239,5 +282,22 @@ describe('sidebar-tab-window IPC', () => {
     expect(controller.adoptTab).not.toHaveBeenCalled();
     await call(adopt, { sender: otherSender }, { tabId: 'tab-n', sessionId: null });
     expect(controller.adoptTab).toHaveBeenCalledWith(otherSender, 'tab-n', null, null);
+    await call(
+      adopt,
+      { sender: otherSender },
+      { tabId: 'tab-topic', sessionId: 'bot-group:g1', topicKey: 'group-thread:g1:root-1' },
+    );
+    expect(controller.adoptTab).toHaveBeenLastCalledWith(
+      otherSender,
+      'tab-topic',
+      'bot-group:g1',
+      null,
+      'group-thread:g1:root-1',
+    );
+
+    // teardown-done 回执透传真实 sender 给 controller.markTeardownDone。
+    const teardownDone = handlers().get(SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL)!;
+    await call(teardownDone, { sender: otherSender });
+    expect(controller.markTeardownDone).toHaveBeenCalledWith(otherSender);
   });
 });

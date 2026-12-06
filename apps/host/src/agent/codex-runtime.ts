@@ -413,7 +413,7 @@ export function createHostCodexRuntime(options: {
     armCodexHttpRecovery: proxy.armCodexHttpRecovery,
     registerCodexChildThreadForParent: ({ parentThreadId, childThreadId }) => { check(); proxy.registerChildThread(parentThreadId, childThreadId); },
   } satisfies Partial<AgentDeps>;
-  return { deps, proxy, native, readRoute, modelContext,
+  return { deps, proxy, native, readRoute, publishRuntimeRoute: () => publish(MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED, readRoute()), modelContext,
     /** This runtime's native Codex history, read only (context recovery's history classification). */
     codexHistory: {
       readCodexThreadStorageReadOnly: threadStorage.readCodexThreadStorageReadOnly,

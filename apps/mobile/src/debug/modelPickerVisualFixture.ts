@@ -190,8 +190,12 @@ export function visualPickerModelGroups(): unknown {
  * 被控电脑选路时各来源的读数(`model-groups:resolve` 的试算)：手机读不到账号的成员(那个插件引擎)靠它写余额；
  * 自带 Key 的来源没有额度可读，不在里面。
  */
-export function visualPickerRouteResolve(now = Date.now()): unknown {
-  return { trace: [{ providerId: ANTIGRAVITY_ID, quota: { usedPercent: 74, resetAtMs: now + 4 * 24 * 3_600_000 } }] };
+export function visualPickerRouteResolve(request?: unknown, now = Date.now()): unknown {
+  const existingSession = Boolean(request && typeof request === 'object' && (request as { existingSession?: unknown }).existingSession === true);
+  return {
+    trace: [{ providerId: ANTIGRAVITY_ID, quota: { usedPercent: 74, resetAtMs: now + 4 * 24 * 3_600_000 } }],
+    ...(existingSession ? { supportsDeferredSessionSelection: true as const } : {}),
+  };
 }
 
 const HOUR = 3_600_000;
@@ -219,7 +223,7 @@ const account = (id: string, identity: string, usage: unknown, extra: Record<str
 /**
  * 一个供应商的账号池(`maker:subscription-accounts` 的 `read`)；不认识的供应商返回「没有账号池」。
  * 两个 Claude 账号的 5 小时窗口都快用完(这条路由靠插件引擎那一份撑着)；ChatGPT 一个账号 5 小时用完了，另一个的周限
- * 23 小时后重置、还剩 64%(快过期)，第三个暂停着。
+ * 23 小时后重置、还剩 64%(可以尽情用)，第三个暂停着。
  */
 export function visualPickerAccountPool(providerId: string, now = Date.now()): unknown {
   const pool = (kind: 'anthropic' | 'openai', accounts: unknown[]) =>

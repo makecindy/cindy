@@ -41,9 +41,51 @@ describe('session-level origin persistence and privacy boundaries', () => {
     expect(redactMessageRowForSharedGuest({ ...message, content: JSON.parse(content) }).content)
       .toEqual({ handoff: 'Continue task' });
   });
+  it('strips senderMessageClientId from both session and orca origins for shared-task guests', () => {
+    const sessionMsg = {
+      id: 'm-session',
+      role: 'user',
+      content: 'handoff',
+      agentMeta: {
+        origin: {
+          kind: 'session',
+          senderSessionId: 'private-task',
+          senderMessageClientId: 'private-turn-1',
+          senderSessionTitle: 'Private',
+        },
+      },
+    };
+    const orcaMsg = {
+      id: 'm-orca',
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: 'done' }),
+      agentMeta: {
+        origin: {
+          kind: 'orca',
+          senderLabel: 'QA',
+          senderSessionId: 'worker-secret',
+          senderMessageClientId: 'worker-turn-9',
+        },
+      },
+    };
+    const redactedSession = redactMessageRowForSharedGuest(sessionMsg);
+    const redactedOrca = redactMessageRowForSharedGuest(orcaMsg);
+    expect((redactedSession.agentMeta as { origin: unknown }).origin).toEqual({ kind: 'session' });
+    expect((redactedOrca.agentMeta as { origin: unknown }).origin).toEqual({ kind: 'orca', senderLabel: 'QA' });
+    // Redacting an Orca origin that carries only senderMessageClientId (no senderSessionId) must still strip it.
+    const orcaAnchorOnly = redactMessageRowForSharedGuest({
+      id: 'm-orca-anchor',
+      role: 'user',
+      content: 'done',
+      agentMeta: { origin: { kind: 'orca', senderLabel: 'QA', senderMessageClientId: 'worker-turn-9' } },
+    });
+    expect((orcaAnchorOnly.agentMeta as { origin: unknown }).origin).toEqual({ kind: 'orca', senderLabel: 'QA' });
+  });
+
   it('round-trips createdBySession through mapper without touching parentSessionId and tolerates corrupted JSON', () => {
     const origin = buildSessionCreatedBy({
       sessionId: 'origin-task-1',
+      messageClientId: ' origin-turn-7 ',
       title: 'Fix sidebar\n\rbugs',
       botId: 'bot-1',
       botName: 'Alex',
@@ -51,6 +93,7 @@ describe('session-level origin persistence and privacy boundaries', () => {
     expect(origin).toEqual({
       kind: 'session',
       sessionId: 'origin-task-1',
+      messageClientId: 'origin-turn-7',
       title: 'Fix sidebar bugs',
       botId: 'bot-1',
       botName: 'Alex',
@@ -170,13 +213,19 @@ describe('session-level origin persistence and privacy boundaries', () => {
       createdBySession: {
         kind: 'session',
         sessionId: 'dev-a::parent-1',
+        messageClientId: 'parent-turn-3',
         title: 'Triage',
         deviceId: 'dev-a',
         deviceName: 'Studio',
       },
     });
     expect(valid?.orcaRemoteLead).toMatchObject({ leadDeviceId: 'dev-a', workerLabel: 'w1' });
-    expect(valid?.createdBySession).toMatchObject({ kind: 'session', sessionId: 'dev-a::parent-1', deviceName: 'Studio' });
+    expect(valid?.createdBySession).toMatchObject({
+      kind: 'session',
+      sessionId: 'dev-a::parent-1',
+      messageClientId: 'parent-turn-3',
+      deviceName: 'Studio',
+    });
 
     const invalid = coerceCachedSession({
       id: 's2',

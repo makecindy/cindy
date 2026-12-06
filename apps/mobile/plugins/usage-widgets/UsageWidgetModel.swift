@@ -3,13 +3,22 @@ import Foundation
 // Mirrors `UsageWidgetState` / `MobileUsageWidgetSnapshot` in the app (TypeScript). The app
 // writes it into the shared App Group; this extension only reads and renders.
 
-/// Recognize the existing provider ID without changing the saved account key.
+/// Recognize Google Gemini (Antigravity plugin) quota sources without changing the saved account key.
 func widgetDisplayLogo(id: String, name: String, logo: String?, detailTitle: String? = nil) -> String? {
   let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
-  let knownId = id.range(of: #"(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?$"#, options: options) != nil
-  let legacy = [name, detailTitle].contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "antigravity" } &&
-    id.range(of: #"(?:^|:)acp-plugin:[^:]+:[^:~]+(?:~[^:]+)?$"#, options: options) != nil
-  return knownId || legacy ? "antigravity" : logo
+  let knownId = id.range(of: #"(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?(?::account:[^:]+)?$"#, options: options) != nil
+  let legacyName = [name, detailTitle].contains { raw -> Bool in
+    guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !normalized.isEmpty else {
+      return false
+    }
+    return normalized == "antigravity"
+      || normalized.hasPrefix("antigravity · ")
+      || normalized == "google gemini"
+      || normalized.hasPrefix("google gemini · ")
+  }
+  let legacy = legacyName &&
+    id.range(of: #"(?:^|:)acp-plugin:[^:]+:[^:~]+(?:~[^:]+)?(?::account:[^:]+)?$"#, options: options) != nil
+  return knownId || legacy ? "google" : logo
 }
 
 struct WidgetSource: Decodable, Identifiable {
@@ -24,6 +33,8 @@ struct WidgetSource: Decodable, Identifiable {
   let label: String?
   let level: String
   let fill: Double
+  /// Optional cycle remaining height 0...1 drawn behind `fill` when 5h throttles below cycle.
+  var cycleFill: Double? = nil
   let reserve: Bool
   let emphasized: Bool
   let when: String
@@ -324,9 +335,10 @@ struct WidgetFormat {
     return s("durationShort.minutes", ["m": "\(m)"])
   }
 
-  /// Reset-time color (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only for quota that
-  /// will go unused, a day or less to go is yellow, six hours or less red. Counted from now, so a
-  /// widget that has not been refreshed still turns red on time.
+  /// Whether the reset time is marked (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only
+  /// for quota that will still be left at the reset, with a day or less to go ("warn", "error" from
+  /// six hours). Both draw as the one "use freely" teal (`WidgetPalette.when`). Counted from now,
+  /// so a widget that has not been refreshed still marks it on time.
   func resetLevel(_ source: WidgetSource) -> String {
     guard source.unusedAtReset == true, let resetsAtMs = source.resetsAtMs else { return "normal" }
     let leftHours = (resetsAtMs - now.timeIntervalSince1970 * 1000) / 3_600_000

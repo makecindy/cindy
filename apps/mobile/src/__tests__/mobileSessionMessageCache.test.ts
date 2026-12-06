@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 
 // 内存版 AsyncStorage:覆盖 getItem/setItem/removeItem/getAllKeys/multiRemove,贴近真实 RN API。
 const store = vi.hoisted(() => new Map<string, string>());
@@ -287,6 +289,28 @@ describe('mobileSessionMessageCache', () => {
     expect(cached).toHaveLength(1);
     // 内容字段未被改动,缓存消息与 fresh 逐字段一致(JSON 判等)。
     expect(JSON.stringify(cached[0])).toBe(JSON.stringify(fresh));
+  });
+
+  it('keeps local system cards and newer pushes after retiring covered raw history', async () => {
+    const { cacheSessionMessages, cacheSessionListMessage, captureSessionMessageCacheWriteAuthority,
+      getCachedSessionMessages, retireCoveredSessionMessages } = await import('@/session/mobileSessionMessageCache');
+    const host = 'host-a';
+    const session = 'card-history-handoff';
+    const old = makeMessage({ id: 'old', sessionId: session, createdAt: isoAt(1) });
+    await cacheSessionMessages(host, session, [old]);
+    const card = remoteSessionStore.appendLocalSystemCard(session, 'learn', { content: 'local' }, new Date(isoAt(2)), host);
+    const read = nextHistoryCacheReceipt();
+    const newPush = { ...makeMessage({ id: 'new-push', sessionId: session, createdAt: isoAt(3) }), cacheReceipt: nextHistoryCacheReceipt() };
+    await cacheSessionListMessage(host, session, newPush);
+    expect((await getCachedSessionMessages(host, session)).map(row => row.id)).toEqual(['old', card, 'new-push']);
+    await retireCoveredSessionMessages(captureSessionMessageCacheWriteAuthority(host, session), read);
+    const cached = await getCachedSessionMessages(host, session);
+    expect(cached.map(row => row.id)).toEqual([card, 'new-push']);
+
+    remoteSessionStore.clear();
+    remoteSessionStore.setMessages(session, [old]);
+    remoteSessionStore.hydrateMessagesIfEmpty(session, cached);
+    expect(remoteSessionStore.getMessages(session).map(row => row.id)).toEqual(['old', card]);
   });
 
   it('cached messages stay store-equal to fresh so no cached→fresh re-render fires', async () => {

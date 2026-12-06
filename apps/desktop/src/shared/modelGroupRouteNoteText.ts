@@ -98,6 +98,31 @@ export function modelGroupSourceLabel(
     : entry.sourceName;
 }
 
+/** 横幅「换到 X 继续」与失败提示里的模型与来源名：跨电脑或分享时标出位置名，避免与本机同名供应商混淆。 */
+export function modelGroupSwitchOfferModelLabel(
+  offer: { modelName: string; sourceName: string; agentDeviceId?: string | null },
+  locationName: ModelGroupLocationName,
+  t: ModelGroupTranslate,
+): string {
+  return `${offer.modelName} · ${modelGroupSourceLabel(offer, locationName, t)}`;
+}
+
+/**
+ * 路由里没有能用的来源时，逐个说出每个被跳过的来源为什么用不了（如「配额用完了」「没有连接」）；
+ * 没有被跳过的来源时返回空串，调用方只说路由不可用。
+ */
+export function modelGroupSkippedSourcesText(
+  trace: readonly ModelGroupTraceEntry[] | undefined,
+  t: ModelGroupTranslate,
+  locale: string,
+  locationName: ModelGroupLocationName,
+): string {
+  return (trace ?? []).filter((entry) => entry.state === 'skipped').map((entry) => t('modelGroups.picker.skippedSource', {
+    source: modelGroupSwitchOfferModelLabel(entry, locationName, t),
+    reason: modelGroupWhyText(entry, t, locale),
+  })).join(t('modelGroups.why.separator'));
+}
+
 /** 说明卡内容；组已被删除时不写(返回 null)。 */
 export function buildModelGroupRouteNote(
   result: ModelGroupResolveResult | null,

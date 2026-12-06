@@ -83,6 +83,8 @@ export class GitExecError extends Error {
 }
 
 export interface GitExecOpts {
+  /** Keep automatic Git maintenance from running as part of managed checkout. */
+  disableAutoMaintenance?: boolean;
   /** False for read-only probes: propagate ownership errors without changing global trust. Default true. */
   repairSafeDirectory?: boolean;
   /** 额外的环境变量, 会与 process.env 合并(后者优先级低)。常见: { LC_ALL: 'C' } */
@@ -108,8 +110,12 @@ export interface GitExecOpts {
   /** Optional absolute performance.now() deadline shared by ownership repair and retries. */
   deadlineAtMs?: number;
   signal?: AbortSignal;
+  /** Synchronous admission check before starting each Git subprocess. */
+  assertBeforeSpawn?: () => void;
   /** Called immediately after the git child is spawned. */
   onSpawn?: (pid: number) => void;
+  /** Optional streaming callback invoked for each CR/LF-delimited stderr line (best-effort; errors ignored). */
+  onStderrLine?: (line: string) => void;
   /** Output ceiling per stream; see ./gitOutputLimits. Default 16 MiB. */
   maxBuffer?: number;
   /**
@@ -305,6 +311,7 @@ function execFileOnce(
 ): Promise<GitExecResult> {
   const pending = new Promise<GitExecResult>((resolve, reject) => {
     opts?.signal?.throwIfAborted();
+    opts?.assertBeforeSpawn?.();
     const remaining = remainingDeadlineMs(opts?.deadlineAtMs, args);
     const timeoutMs = remaining === undefined ? opts?.timeoutMs
       : Math.min(remaining, opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : remaining);
@@ -528,6 +535,39 @@ function execFileOnce(
       child.stderr?.on('data', onProgress);
       child.once('close', () => child.stderr?.removeListener('data', onProgress));
       renew();
+    }
+
+    if (opts?.onStderrLine && child.stderr) {
+      const emitLine = opts.onStderrLine;
+      let pendingStderr = '';
+      const onStderrData = (chunk: Buffer | string) => {
+        if (settled || timedOut) return;
+        const lines = (pendingStderr + chunk.toString()).split(/[\r\n]/);
+        pendingStderr = (lines.pop() ?? '').slice(-1024);
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            emitLine(trimmed);
+          } catch {
+            // Isolate caller progress listener errors from Git execution.
+          }
+        }
+      };
+      const onStderrClose = () => {
+        child.stderr?.removeListener('data', onStderrData);
+        const tail = pendingStderr.trim();
+        pendingStderr = '';
+        if (tail && !settled && !timedOut) {
+          try {
+            emitLine(tail);
+          } catch {
+            // Isolate caller progress listener errors from Git execution.
+          }
+        }
+      };
+      child.stderr.on('data', onStderrData);
+      child.prependOnceListener('close', onStderrClose);
     }
 
     function startTreeCleanup(
@@ -826,7 +866,10 @@ export async function gitExec(
       deadlineAtMs: Math.min(opts?.deadlineAtMs ?? Infinity, operation.deadlineAtMs),
     };
   }
-  const execute = () => execFileOnce(args, cwd, opts);
+  const command = opts?.disableAutoMaintenance
+    ? ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args]
+    : args;
+  const execute = () => execFileOnce(command, cwd, opts);
   try {
     return await execute();
   } catch (err) {

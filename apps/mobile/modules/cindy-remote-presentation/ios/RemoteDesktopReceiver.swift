@@ -11,6 +11,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(),
                                     decoderFactory: RTCDefaultVideoDecoderFactory())
   }()
+  private static let videoCapabilities = factory.rtpReceiverCapabilities(forKind: kRTCMediaStreamTrackKindVideo).codecs
   let epoch: String
   let attempt = UUID().uuidString
   var emit: ([String: Any]) -> Void = { _ in }
@@ -37,8 +38,20 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var iceTimer: Timer?
   private var disconnectTimer: Timer?
   private var statsTimer: Timer?
+  private struct StatsSample {
+    var id: String
+    var ssrc: Int?
+    var path: String?
+    var time: Double
+    var bytes: Int?
+    var frames: Int?
+    var received: Int?
+    var lost: Int?
+    var unambiguous: Bool
+  }
   private var statsBusy = false
-  private var statsSample: (id: String, bytes: Double, time: Double)?
+  private var statsRevision = 0
+  private var statsSample: StatsSample?
   private var offerSent = false
   private var frameReady = false
   private var pendingViewChallenge: String?
@@ -103,8 +116,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     switch message["type"] as? String {
     case "iceConfig":
       let servers = message["iceServers"] as? [[String: Any]] ?? []
+      let policy = message["iceTransportPolicy"] as? String
       diagnose(peer == nil ? "config-received" : "config-late-ignored", serverSummary(servers))
-      start(servers: servers, source: "bridge")
+      start(servers: servers, source: "bridge", transportPolicy: policy)
     case "answer":
       guard let peer, let sdp = message["sdp"] as? String, sdp.utf8.count <= 64_000 else { return }
       peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { [weak self] error in
@@ -122,7 +136,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     default: break
     }
   }
-  private func start(servers: [[String: Any]], source: String) {
+  private func start(servers: [[String: Any]], source: String, transportPolicy: String? = nil) {
     guard !stopped, peer == nil else { return }
     timer?.invalidate()
     let config = RTCConfiguration()
@@ -131,6 +145,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     // a full candidate set per media type, which on a phone with several networks
     // approached the 128-candidate limit that ends the attempt without a retry.
     config.bundlePolicy = .maxBundle
+    if transportPolicy == "relay" {
+      config.iceTransportPolicy = .relay
+    } else if transportPolicy == "all" {
+      config.iceTransportPolicy = .all
+    }
     config.iceServers = servers.compactMap { server in
       let urls = (server["urls"] as? [String]) ?? (server["urls"] as? String).map { [$0] } ?? []
       guard !urls.isEmpty else { return nil }
@@ -138,7 +157,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
                          credential: server["credential"] as? String)
     }
     configuredTurnCount = serverSummary(servers)["turnUrlCount"] as? Int ?? 0
-    diagnose("config-applied", ["source": source, "serverCount": config.iceServers.count])
+    diagnose("config-applied", [
+      "source": source,
+      "serverCount": config.iceServers.count,
+      "transportPolicy": transportPolicy == "relay" ? "relay" : "all",
+    ])
     let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
     guard let rtc = Self.factory.peerConnection(with: config, constraints: constraints, delegate: self) else {
       fail("setup"); return
@@ -147,7 +170,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     // Receive-only: never create microphone or camera capture tracks.
     let direction = RTCRtpTransceiverInit()
     direction.direction = .recvOnly
-    rtc.addTransceiver(of: .video, init: direction)
+    RemoteDesktopCodecPreference.apply(to: rtc.addTransceiver(of: .video, init: direction),
+                                       capabilities: Self.videoCapabilities)
     rtc.addTransceiver(of: .audio, init: direction)
     channel = rtc.dataChannel(forLabel: "input-v1", configuration: RTCDataChannelConfiguration())
     channel?.delegate = self
@@ -291,15 +315,27 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     post("fallback", ["reason": reason, "retry": retry])
     stop()
   }
+  func resetStats() {
+    statsSample = nil
+    statsRevision += 1
+  }
   private func reportStats() {
-    guard !stopped, !statsBusy, UIApplication.shared.applicationState == .active, let peer else { return }
+    guard !stopped, !statsBusy, UIApplication.shared.applicationState == .active,
+          let peer, peer.connectionState == .connected else { return }
     statsBusy = true
+    let revision = statsRevision
     peer.statistics { [weak self] report in
       DispatchQueue.main.async {
         guard let self, !self.stopped else { return }
         self.statsBusy = false
+        guard self.statsRevision == revision, UIApplication.shared.applicationState == .active,
+              self.peer?.connectionState == .connected else { return }
         let rows = Array(report.statistics.values)
-        let pairID = rows.first(where: { $0.type == "transport" })?.values["selectedCandidatePairId"] as? String
+        let videos = rows.filter { $0.type == "inbound-rtp" && (($0.values["kind"] as? String) ?? ($0.values["mediaType"] as? String)) == "video" }
+        let video = videos.first
+        let transport = (video?.values["transportId"] as? String)
+          .map { report.statistics[$0] } ?? rows.first(where: { $0.type == "transport" && $0.values["selectedCandidatePairId"] != nil })
+        let pairID = transport?.values["selectedCandidatePairId"] as? String
         let pair = pairID.flatMap { report.statistics[$0] }
         let local = (pair?.values["localCandidateId"] as? String).flatMap { report.statistics[$0] }?.values["candidateType"] as? String
         let remote = (pair?.values["remoteCandidateId"] as? String).flatMap { report.statistics[$0] }?.values["candidateType"] as? String
@@ -310,16 +346,38 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
             self.diagnose("selected-pair", ["localKind": local, "remoteKind": remote])
           }
         }
-        guard let video = rows.first(where: { $0.type == "inbound-rtp" && (($0.values["kind"] as? String) ?? ($0.values["mediaType"] as? String)) == "video" }) else { return }
         var data: [String: Any] = ["transport": local == "relay" || remote == "relay" ? "relay" : (local != nil && remote != nil ? "direct" : "video")]
         if let rtt = pair?.values["currentRoundTripTime"] as? Double { data["latencyMs"] = rtt * 1000 }
-        if let bytes = video.values["bytesReceived"] as? Double {
-          let time = video.timestamp_us / 1_000_000
-          if let previous = self.statsSample, previous.id == video.id, time > previous.time, bytes >= previous.bytes {
-            data["bytesPerSecond"] = (bytes - previous.bytes) / (time - previous.time)
+        if let video, video.timestamp_us.isFinite {
+          func counter(_ key: String, signed: Bool = false) -> Int? {
+            guard let value = RemoteDesktopBridgeNumber.integer(video.values[key]), signed || value >= 0 else { return nil }
+            return value
           }
-          self.statsSample = (video.id, bytes, time)
-        }
+          let sample = StatsSample(id: video.id, ssrc: counter("ssrc"), path: pair?.id,
+                                   time: video.timestamp_us, bytes: counter("bytesReceived"),
+                                   frames: counter("framesDecoded"), received: counter("packetsReceived"),
+                                   lost: counter("packetsLost", signed: true),
+                                   unambiguous: videos.count == 1 && pair != nil)
+          let previous = self.statsSample
+          self.statsSample = sample
+          if let previous, sample.id == previous.id, sample.ssrc == previous.ssrc, sample.path == previous.path {
+            let elapsed = (sample.time - previous.time) / 1_000_000
+            if elapsed <= 0 { self.statsSample = nil }
+            else {
+              func delta(_ value: Int?, _ before: Int?) -> Double? {
+                guard let value, let before, value >= before else { return nil }
+                return Double(value - before)
+              }
+              if let bytes = delta(sample.bytes, previous.bytes) { data["bytesPerSecond"] = bytes / elapsed }
+              if elapsed <= 5 && sample.unambiguous && previous.unambiguous {
+                if let frames = delta(sample.frames, previous.frames) { data["decodedFps"] = frames / elapsed }
+                if let received = delta(sample.received, previous.received), let lost = delta(sample.lost, previous.lost), received + lost > 0 {
+                  data["packetLossPercent"] = lost * 100 / (received + lost)
+                }
+              }
+            }
+          }
+        } else { self.statsSample = nil }
         self.post("network", data)
       }
     }
@@ -347,6 +405,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       self.diagnose("connection", ["stateCode": newState.rawValue])
       if newState == .failed || newState == .closed { self.fail("transport") }
       else if newState == .disconnected {
+        self.resetStats()
         guard self.disconnectTimer == nil else { return }
         self.post("reconnecting")
         self.disconnectTimer = Timer.scheduledTimer(withTimeInterval: self.seconds("disconnectedMs", 5_000), repeats: false) { [weak self] _ in self?.fail("disconnected") }
@@ -366,6 +425,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         audio.isEnabled = self.audio
       }
       guard let video = transceiver.receiver.track as? RTCVideoTrack else { return }
+      self.resetStats()
       if let sink = self.sink { self.track?.remove(sink) }
       let sink = RemoteDesktopFrameSink()
       sink.onFrame = { [weak self] frame in

@@ -69,6 +69,7 @@ function captureScheduledRuntime(
 
 /** Adapt the shared gate to Host facts. No transcript parsing or Agent-supplied approval fields. */
 export function createDesktopTaskActionAuthorizer(deps: {
+  getUiLocale?: TaskActionScope['getUiLocale'];
   input(sessionId: string, forSelfRewind?: boolean): {
     key: string;
     ownerInput: boolean;
@@ -287,6 +288,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
             throw expired('The active input changed.');
         };
         const scope: TaskActionScope = {
+          getUiLocale: deps.getUiLocale,
           key: input.key,
           ownerInput,
           delegated: !!orcaTeam,

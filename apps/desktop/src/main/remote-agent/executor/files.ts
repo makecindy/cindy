@@ -25,6 +25,8 @@ export const CC_READ_DEFAULT_LIMIT = 2000;
 export const CC_READ_MAX_LINE_CHARS = 2000;
 /** 单张图片给模型的上限(base64 前)。 */
 const CC_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+/** 单个短视频给支持原生视频的远程模型(如 Antigravity/Gemini)的上限(base64 前)。 */
+export const CC_VIDEO_MAX_BYTES = 16 * 1024 * 1024;
 const CC_PDF_MAX_BYTES = 32 * 1024 * 1024;
 /** 一次 Read 最多读的 PDF 页数(与自带 Read 的页数上限一致)。 */
 export const CC_PDF_MAX_PAGES_PER_READ = 20;
@@ -42,9 +44,21 @@ const IMAGE_MIME: Record<string, string> = {
 /** 需要先压缩/转码才能给模型的图片格式。 */
 const CONVERTIBLE_IMAGE_EXTENSIONS = new Set(['.bmp', '.avif', '.ico', '.tiff', '.tif', '.heic', '.heif']);
 
+const VIDEO_MIME: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mpeg': 'video/mpeg',
+  '.mpg': 'video/mpeg',
+  '.avi': 'video/x-msvideo',
+  '.3gp': 'video/3gpp',
+};
+
 export type ToolContent =
   | { type: 'text'; text: string }
-  | { type: 'image'; data: string; mimeType: string };
+  | { type: 'image'; data: string; mimeType: string }
+  | { type: 'resource'; resource: { uri: string; mimeType: string; blob: string } };
 
 export interface ToolResult {
   content: ToolContent[];
@@ -322,6 +336,13 @@ async function readPdfText(
   return textResult([notes.join(' '), ...sections].join('\n\n'));
 }
 
+export interface CcReadOptions {
+  /** 允许把短视频按 MCP resource blob 返回（仅对支持原生视频的远程引擎开启）。 */
+  allowVideo?: boolean;
+  /** 仅用于测试覆盖视频体积上限。 */
+  videoMaxBytes?: number;
+}
+
 export async function ccRead(
   absPath: string,
   input: CcReadInput,
@@ -329,6 +350,7 @@ export async function ccRead(
   cwd: string,
   extractPdfText?: PdfTextExtractor,
   displayPath = absPath,
+  options?: CcReadOptions,
 ): Promise<ToolResult> {
   const stat = await statOrNull(absPath);
   if (!stat) {
@@ -341,6 +363,25 @@ export async function ccRead(
   if (IMAGE_MIME[ext] || CONVERTIBLE_IMAGE_EXTENSIONS.has(ext)) {
     const result = await readImage(absPath);
     readState.record(absPath, stat.mtimeMs);
+    return result;
+  }
+  const videoMime = VIDEO_MIME[ext];
+  if (videoMime) {
+    if (!options?.allowVideo) {
+      return textResult(
+        `Video files (${ext}) cannot be sent directly to this model via Read. To inspect frames, extract screenshots with ffmpeg via Bash and read the resulting images with Read.`,
+        true,
+      );
+    }
+    const maxBytes = options.videoMaxBytes ?? CC_VIDEO_MAX_BYTES;
+    if (stat.size === 0) {
+      return textResult(`Video file is empty: ${displayPath}.`, true);
+    }
+    if (stat.size > maxBytes) {
+      return textResult(formatVideoTooLarge(stat.size, maxBytes), true);
+    }
+    const result = await readVideo(absPath, displayPath, videoMime, maxBytes);
+    if (!result.isError) readState.record(absPath, stat.mtimeMs);
     return result;
   }
   if (ext === '.pdf') {
@@ -409,6 +450,38 @@ async function readImage(absPath: string): Promise<ToolResult> {
     return textResult(`Image is too large to send to the model (${data.length} bytes).`, true);
   }
   return { content: [{ type: 'image', data: data.toString('base64'), mimeType: mime }] };
+}
+
+function formatVideoTooLarge(size: number, maxBytes: number): string {
+  const sizeLabel = size >= 1024 * 1024
+    ? `${(size / (1024 * 1024)).toFixed(1)}MB`
+    : `${Math.round(size / 1024)}KB`;
+  const limitLabel = maxBytes >= 1024 * 1024
+    ? `${Math.round(maxBytes / (1024 * 1024))}MB`
+    : `${Math.round(maxBytes / 1024)}KB`;
+  return `Video is too large to send to the model (${sizeLabel}, limit ${limitLabel}). Extract key frames with ffmpeg via Bash and read them with Read instead.`;
+}
+
+function toResourceUri(displayPath: string): string {
+  const posix = displayPath.replace(/\\/g, '/');
+  const prefixed = posix.startsWith('/') ? posix : `/${posix}`;
+  return `file://${encodeURI(prefixed).replace(/[?#]/g, encodeURIComponent)}`;
+}
+
+async function readVideo(absPath: string, displayPath: string, mimeType: string, maxBytes: number): Promise<ToolResult> {
+  const data = await fsp.readFile(absPath);
+  if (data.length === 0) return textResult(`Video file is empty: ${displayPath}.`, true);
+  if (data.length > maxBytes) return textResult(formatVideoTooLarge(data.length, maxBytes), true);
+  return {
+    content: [{
+      type: 'resource',
+      resource: {
+        uri: toResourceUri(displayPath),
+        mimeType,
+        blob: data.toString('base64'),
+      },
+    }],
+  };
 }
 
 interface NotebookCell {

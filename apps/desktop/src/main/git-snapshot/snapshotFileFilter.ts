@@ -185,12 +185,14 @@ export function parseStatusPorcelainZ(output: string): SnapshotStatusEntry[] {
 async function readStatusEntries(
   repoPath: string,
   deadlineAtMs?: number,
+  repairSafeDirectory?: boolean,
 ): Promise<{ entries: SnapshotStatusEntry[]; truncated: boolean }> {
   try {
     const { stdout } = await isolatedGitExec(
       ['status', '--porcelain=v1', '-z', '--untracked-files=all'],
       repoPath,
-      { deadlineAtMs },
+      // A status read can otherwise refresh the repository's real index.
+      { deadlineAtMs, repairSafeDirectory, extraEnv: { GIT_OPTIONAL_LOCKS: '0' } },
     );
     return { entries: parseStatusPorcelainZ(stdout), truncated: false };
   } catch (err) {
@@ -348,9 +350,10 @@ export async function buildSnapshotFilePlanFromEntries(
 export async function buildSnapshotFilePlan(
   repoPath: string,
   opts?: Partial<SnapshotFileFilterOptions>,
+  repairSafeDirectory?: boolean,
 ): Promise<SnapshotFilePlan> {
   checkSnapshotCaptureDeadline(opts?.deadlineAtMs);
-  const { entries, truncated } = await readStatusEntries(repoPath, opts?.deadlineAtMs);
+  const { entries, truncated } = await readStatusEntries(repoPath, opts?.deadlineAtMs, repairSafeDirectory);
   const plan = await buildSnapshotFilePlanFromEntries(repoPath, entries, opts);
   return truncated ? { ...plan, statusTruncated: true } : plan;
 }

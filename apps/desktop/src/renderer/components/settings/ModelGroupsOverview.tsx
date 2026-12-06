@@ -39,6 +39,8 @@ import {
   scopedAccountLeft,
   useRelationGraphData,
   type CandidateNames,
+  type LiveSourceQuota,
+  type RelationGraphInput,
   type MapEdge,
   type MapNode,
   type NodeKind,
@@ -117,7 +119,7 @@ function tipPlace(trigger: HTMLElement, content: HTMLElement, kind: NodeKind): T
   return best;
 }
 
-function MapNodeButton({ node, left, active, off, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
+function MapNodeButton({ node, left, active, off, reason, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
   node: MapNode;
   /** 这一格后面还有格子时：是不是收起了、后面有几格。没有就不给收起的钮。 */
   fold?: { collapsed: boolean; count: number };
@@ -128,6 +130,7 @@ function MapNodeButton({ node, left, active, off, enterDelayMs, nowMs, onHover, 
   paygLabel: string;
   active: boolean;
   off: boolean;
+  reason?: string;
   /** 最近一次任务实际经过这一格。 */
   /** 入场错开的毫秒数：从左到右一列一列出现。 */
   enterDelayMs: number;
@@ -157,6 +160,7 @@ function MapNodeButton({ node, left, active, off, enterDelayMs, nowMs, onHover, 
   // 悬停提示与读屏读完整的一句：名字连同第二行。有详细订阅余额卡时不再挂浏览器原生 title，避免叠在一起。
   const full = node.detail ? `${node.name} · ${node.detail}` : node.name;
   const actionLabel = node.openLabel ?? full;
+  const status = off ? reason ?? t('modelGroups.why.off') : undefined;
   const button = (
     <button
       ref={(element) => { cell.current = element; register(node.id, element); }}
@@ -164,8 +168,8 @@ function MapNodeButton({ node, left, active, off, enterDelayMs, nowMs, onHover, 
       data-model-group-node={node.id}
       data-model-group-related={active ? '' : undefined}
       data-settings-search-action="Opens the route or account allocation behind a map node, or highlights the paths reaching it; changes no setting"
-      title={node.usageCard ? undefined : full}
-      aria-label={off ? `${actionLabel} · ${t('modelGroups.why.off')}` : actionLabel}
+      title={node.usageCard ? undefined : [full, status].filter(Boolean).join(' · ')}
+      aria-label={[actionLabel, status].filter(Boolean).join(' · ')}
       onClick={node.open}
       onMouseEnter={() => onHover(node.id)}
       onMouseLeave={() => onHover(null)}
@@ -246,6 +250,7 @@ function MapNodeButton({ node, left, active, off, enterDelayMs, nowMs, onHover, 
         collisionPadding={TIP_EDGE}
         className="pointer-events-none max-w-none break-normal border-0 bg-transparent p-0 text-inherit shadow-none"
       >
+        {status && <div className="rounded-lg bg-[var(--surface-elevated)] px-3 py-1 text-13 text-[var(--text-primary)]">{status}</div>}
         {node.usageCard.windows.length >= TIP_ROWS_FROM ? (
           // 窗口多的(额度按模型分了几组的账号、有几个成员的路由)：一行一个窗口，与供应商页账号列表同一种写法。
           // 照完整卡片的排法它有四五百像素高，格子上下都放不下，只能弹到旁边盖住连着的格子。
@@ -254,10 +259,10 @@ function MapNodeButton({ node, left, active, off, enterDelayMs, nowMs, onHover, 
             className="w-max min-w-[300px] max-w-[min(460px,calc(100vw-24px))] rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] pt-1.5"
             style={{ boxShadow: 'var(--shadow-menu)' }}
           >
-            <QuotaHoverCard variant="embedded" account={node.usageCard} nowMs={nowMs} />
+            <QuotaHoverCard variant="embedded" account={node.usageCard} pool={node.poolSummary} nowMs={nowMs} />
           </div>
         ) : (
-          <QuotaHoverCard account={node.usageCard} nowMs={nowMs} />
+          <QuotaHoverCard account={node.usageCard} pool={node.poolSummary} nowMs={nowMs} />
         )}
       </Tooltip.Content>
     </Tooltip.Root>
@@ -266,7 +271,8 @@ function MapNodeButton({ node, left, active, off, enterDelayMs, nowMs, onHover, 
   );
 }
 
-function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, onOpenRoute, onOpenSourceRoute, providerOpener, namesOf }: {
+function RelationMap({ availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, onOpenRoute, onOpenSourceRoute, providerOpener, namesOf }: {
+  availability?: RelationGraphInput['availability'];
   userRoutes: readonly ModelGroupRoute[];
   providerRoutes: readonly ProviderRouteView[];
   standalone: readonly StandaloneProvider[];
@@ -283,7 +289,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
   /** 本机一个供应商(或插件引擎)的图标；不认识时为 null。 */
   providerIcon(id: string, iconDataUrl?: string): ReactNode;
   /** 本机这个连接是不是按量计费(没有订阅余额可读)。 */
-  payAsYouGo(id: string): boolean;
+  payAsYouGo: RelationGraphInput['payAsYouGo'];
   decisions: readonly ModelGroupDecision[];
   liveQuota: ReadonlyMap<string, ModelGroupTraceQuota | null>;
   liveNames: ReadonlyMap<string, string>;
@@ -298,13 +304,13 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
 
   const { groups: allGroups, accounts: allAccounts, edges: allEdges, nowMs } = useMemo(() => buildRelationGraph({
     userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo,
-    decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale,
-  }), [userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale]);
+    availability, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale,
+  }), [availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale]);
 
   // 收起与展开(2026-11-30 用户要求：模型多的时候让用户自己整理想怎么看)：后面还有格子的格子可以收起，收起后它连出去的线和
   // 只经它才连得到的格子不画；别的没收起的格子也连着的照样画。数字不变(仍按整张图算)，收起只是不画。用不到的列随之去掉。
   const folds = useModelGroupMapFolds();
-  const { groups, accounts, edges, enabledNodes, foldOf, foldableRoutes } = useMemo(() => {
+  const { groups, accounts, edges, enabledNodes, reasons, foldOf, foldableRoutes } = useMemo(() => {
     const everyNode = [...allGroups.flatMap((group) => [...group.routes, ...group.sources]), ...allAccounts];
     const kindOf = new Map(everyNode.map((node) => [node.id, node.kind]));
     const next = new Map<string, MapEdge[]>();
@@ -315,7 +321,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
       if (enabledNodes.has(id)) return;
       enabledNodes.add(id);
       for (const edge of next.get(id) ?? []) {
-        if (!edge.off) visitEnabled(edge.to);
+        if (!edge.off && !edge.unavailable) visitEnabled(edge.to);
       }
     };
     for (const group of allGroups) for (const route of group.routes) visitEnabled(route.id);
@@ -337,6 +343,13 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
       for (const edge of next.get(id) ?? []) walk(edge.to);
     };
     for (const group of allGroups) for (const route of group.routes) walk(route.id);
+    const reasons = new Map<string, string>();
+    const propagate = (id: string, reason: string) => {
+      if (enabledNodes.has(id) || reasons.has(id)) return;
+      reasons.set(id, reason);
+      for (const edge of next.get(id) ?? []) if (!edge.off || edge.unavailable) propagate(edge.to, edge.unavailable ?? reason);
+    };
+    for (const edge of allEdges) if (edge.unavailable && enabledNodes.has(edge.from)) propagate(edge.to, edge.unavailable);
     const keep = (node: MapNode) => shown.has(node.id);
     const shownEdges = allEdges.filter((edge) => shown.has(edge.from) && shown.has(edge.to) && !folds.collapsed.has(edge.from));
     const foldOf = new Map<string, { collapsed: boolean; count: number }>();
@@ -350,7 +363,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
       groups: allGroups.map((group) => ({ ...group, sources: group.sources.filter(keep), sourcesEmpty: group.sources.length === 0 })),
       accounts: allAccounts.filter(keep),
       edges: shownEdges,
-      enabledNodes,
+      enabledNodes, reasons,
       foldOf,
       foldableRoutes: allGroups.flatMap((group) => group.routes).filter((route) => foldOf.has(route.id)).map((route) => route.id),
     };
@@ -396,7 +409,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
     for (const node of [...groups.flatMap((group) => [...group.routes, ...group.sources]), ...accounts]) nodes.set(node.id, node);
     return scopedAccountLeft(hovered, edges, nodes);
   }, [hovered, edges, groups, accounts]);
-  const edgeEnabled = (edge: MapEdge) => !edge.off && enabledNodes.has(edge.from);
+  const edgeEnabled = (edge: MapEdge) => !edge.off && !edge.unavailable && enabledNodes.has(edge.from);
   const paths = edges
     .map((edge) => {
       // 接回左边那一列的线(edge.back)：从那一格的右边缘画到引用它的那一格的左边缘。
@@ -444,7 +457,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
             node={node}
             left={scoped?.get(node.id) ?? node.left}
             active={!!related?.nodes.has(node.id)}
-            off={!enabledNodes.has(node.id)}
+            off={!enabledNodes.has(node.id)} reason={reasons.get(node.id)}
             enterDelayMs={columnIndex * 70 + rowIndex * 25}
             nowMs={nowMs}
             onHover={setHovered}
@@ -593,9 +606,11 @@ function RecentDecisions({ decisions, namesOf }: { decisions: readonly ModelGrou
   );
 }
 
-export function ModelGroupsOverview({ config, onOpenRoute, onOpenSourceRoute }: {
+export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRoute, onOpenSourceRoute }: {
   /** 完整的一份：用户按模型排的路由、合并整个供应商的路由(sourceRoutes)和它们展开出的路由(带 parent)。 */
   config: ModelGroupsConfig;
+  sharedLive?: LiveSourceQuota;
+  availability?: RelationGraphInput['availability'];
   onOpenRoute(id: string): void;
   onOpenSourceRoute?(id: string): void;
 }) {
@@ -608,7 +623,7 @@ export function ModelGroupsOverview({ config, onOpenRoute, onOpenSourceRoute }: 
   const {
     userRoutes, providerRoutes, namesOf, live, providers, engines, providerGroups, providerName, payAsYouGo,
     pools, remotePools, shareQuota, standalone, standaloneShown,
-  } = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines });
+  } = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines, sharedLive });
   const providerIcon = useCallback((id: string, iconDataUrl?: string): ReactNode => {
     if (iconDataUrl || pluginEngineKeyFromProviderId(id)) {
       const engine = engines.find((item) => item.providerId === id);
@@ -638,7 +653,7 @@ export function ModelGroupsOverview({ config, onOpenRoute, onOpenSourceRoute }: 
   return (
     <SettingsSection title={t('modelGroups.overview.mapTitle')} description={t('modelGroups.overview.mapDescription')}>
       <SettingsCard>
-        <RelationMap userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} remotePools={remotePools} shareQuota={shareQuota} providerGroups={providerGroups} providerName={providerName}
+        <RelationMap availability={availability} userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} remotePools={remotePools} shareQuota={shareQuota} providerGroups={providerGroups} providerName={providerName}
           providerIcon={providerIcon} payAsYouGo={payAsYouGo}
           decisions={decisions ?? []} liveQuota={live.quota} liveNames={live.names}
           onOpenRoute={onOpenRoute} onOpenSourceRoute={onOpenSourceRoute} providerOpener={providerOpener} namesOf={namesOf} />

@@ -16,10 +16,12 @@ import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/s
 // Pi installation and task-authorized theme files.
 const TASK_ONLY_SETTINGS = new Set([
   'list_model_providers', 'get_model_configuration', 'manage_media_guide', 'set_model_configuration',
-  'configure_model_provider', 'configure_model_connection', 'get_pi_runtime', 'update_pi_runtime', 'import_theme_package',
+  'configure_model_provider', 'configure_model_connection', 'manage_custom_routes',
+  'get_pi_runtime', 'update_pi_runtime', 'import_theme_package',
 ]);
 const CURRENT_TASK_ONLY = new Set([
   'set_current_session_title', 'create_task_worktree', 'get_shared_task_state', 'create_shared_task_invitation',
+  'request_phone_diagnostic_logs',
 ]);
 const pluginContext: Parameters<typeof createXdtHelperMcpServer>[1] = {
   agentKind: 'claude-code', workingDir: '',
@@ -47,7 +49,8 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
     logger: undefined,
     sessionControl: {
       updateQueuedMessage: reject, cancelQueuedMessage: reject, steerQueuedMessage: reject,
-      moveQueuedMessage: reject, steerSession: reject, stopSessionTurn: reject,
+      moveQueuedMessage: reject, holdQueuedMessage: reject, releaseQueueHold: reject,
+      steerSession: reject, stopSessionTurn: reject,
       getSessionRuntime: reject, setSessionRuntime: reject, controlSession: reject,
     },
     terminal: { call: success },
@@ -57,6 +60,7 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
     subscriptionUsage: { read: success, readSession: success },
     providerReads: { call: success },
     providerSharing: { call: success },
+    providerSettings: { call: success },
     github: { call: success },
     appSettings: { call: success, navigationDeviceId: () => 'fixture' },
     renameSessions: async ({ changes }) => ({
@@ -75,6 +79,7 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
 
 const INPUTS: Record<string, Record<string, unknown>> = {
   create_project: { name: 'Fixture project' },
+  update_project_info: { project_key: 'local:/repo', field: 'notificationsMuted', value: false },
   snooze_sessions: { until: 'indefinite' },
   import_session: { attachment_ref: `handoff:${UUID}` },
   set_session_runtime: { model: 'fixture', expected_generation: 0 },

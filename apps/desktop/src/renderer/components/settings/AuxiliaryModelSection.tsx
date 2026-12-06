@@ -433,6 +433,9 @@ export function AuxiliaryModelSectionView({
                   {t('settings.auxiliaryModels.signInHint')}
                 </span>
               ) : null}
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.claudeSubscriptionHint')}
+              </span>
               {t('settings.auxiliaryModels.customHint')}
             </p>
           </>
