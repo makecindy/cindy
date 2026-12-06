@@ -371,6 +371,7 @@ async function peerRequest(
   body: unknown,
   credential?: string,
   preSend?: () => void,
+  expectedErrors?: readonly { status: number }[],
 ): Promise<Record<string, unknown>> {
   let observedRetryAt: number | undefined;
   try {
@@ -387,6 +388,7 @@ async function peerRequest(
       cache: 'no-store',
       logLabel: API_PREFIX,
       redactErrorDetails: true,
+      ...(expectedErrors ? { expectedErrors } : {}),
       onRetryAfter: (retryAt) => { observedRetryAt = retryAt; },
       allowedRedactedErrorCodes: [
         'NOT_FOUND', 'CONFLICT', 'PERMISSION_DENIED', 'INVALID_PARAMS', 'BAD_REQUEST', 'RATE_LIMITED',
@@ -1086,13 +1088,14 @@ export async function crossRegionAvailabilityRequest(
   action: string,
   body: unknown,
   preSend?: () => void,
+  expectedErrors?: readonly { status: number }[],
 ): Promise<unknown> {
   preSend?.();
   const rt = runtime;
   const state = stateForShare(shareId);
   if (!rt || !current(rt) || !state?.credential || state.expiresAt <= Date.now()) throw new Error('Provider share session unavailable');
   const credential = state.credential;
-  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential, preSend);
+  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential, preSend, expectedErrors);
   preSend?.();
   if (!current(rt) || stateForShare(shareId) !== state || state.credential !== credential) throw new Error('Provider share session changed');
   return value;

@@ -1,5 +1,5 @@
 /**
- * 备用执行后台同步（policy / publish / prepare / usage-read / usage-report）的确定性失败退避与幂等收敛态。
+ * 备用执行后台同步（policy / publish / prepare / catalog / usage-read / usage-report）的确定性失败退避与幂等收敛态。
  * 仅用于内存级节流、幂等去重与抑制重复 WARN 日志；绝不缓存成功授权，也不影响显式禁用／撤销路径。
  */
 export type StandbySyncFailureKind = 'not_found' | 'bad_request' | 'conflict';
@@ -121,6 +121,7 @@ function keyMatchesShareId(key: string, shareId: string): boolean {
 
 export const standbyPublishBackoff = createStandbySyncBackoff();
 export const standbyPrepareBackoff = createStandbySyncBackoff({ maxEntries: STANDBY_PREPARE_BACKOFF_MAX_ENTRIES });
+export const standbyCatalogBackoff = createStandbySyncBackoff();
 export const standbyUsageImportBackoff = createStandbySyncBackoff();
 export const standbyUsageReportBackoff = createStandbySyncBackoff({ maxEntries: STANDBY_USAGE_REPORT_BACKOFF_MAX_ENTRIES });
 
@@ -215,9 +216,19 @@ export function resetStandbyUsageBackoff(options: { shareId?: string } = {}): vo
   }
 }
 
+export function resetStandbyCatalogBackoff(options: { shareId?: string } = {}): void {
+  if (!options.shareId) {
+    standbyCatalogBackoff.clear();
+    return;
+  }
+  const shareId = options.shareId;
+  standbyCatalogBackoff.clearMatching(key => keyMatchesShareId(key, shareId));
+}
+
 export function resetAllStandbySyncBackoff(): void {
   standbyPublishBackoff.clear();
   standbyPrepareBackoff.clear();
+  standbyCatalogBackoff.clear();
   standbyUsageImportBackoff.clear();
   standbyUsageReportBackoff.clear();
   lastPublishedPolicies.clear();

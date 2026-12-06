@@ -9,8 +9,10 @@ import {
   isStandbyDisabledConverged,
   markStandbyDisabledConverged,
   setStandbyPublishedPolicy,
+  standbyCatalogBackoff,
   standbyPrepareBackoff,
   standbyPublishBackoff,
+  type StandbySyncFailureKind,
 } from './providerShareAvailabilityBackoff.js';
 import { isCrossRegionShare, crossRegionAvailabilityRequest } from './providerShareCrossRegion.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
@@ -24,6 +26,7 @@ import { parseProviderSharePeer, ProviderShareScopeChangedError, type ProviderSh
 import { remoteInvocationModels, supportsSubscriptionFastPolicy, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { getDeviceId } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
+import { ServerApiError } from '../serverApiClient.js';
 import { createLogger } from '../logger.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -58,7 +61,7 @@ export function shareAvailabilityRequest<T>(
   options?: { expectedErrors?: readonly { status: number }[]; preSend?: () => void },
 ): Promise<T> {
   return requestAvailability<T>(shareId, action, body, guest && isCrossRegionShare(shareId)
-    ? () => crossRegionAvailabilityRequest(shareId, action, body, options?.preSend) : undefined, options);
+    ? () => crossRegionAvailabilityRequest(shareId, action, body, options?.preSend, options?.expectedErrors) : undefined, options);
 }
 
 /** Only the live owner publishes; failed reads publish no permission, not an unrestricted default. */
@@ -232,36 +235,63 @@ export async function allocateShareAvailability(shareId: string, sessionId: stri
 type AvailabilityCatalog = { providers: ProviderView[]; providerOrder: string[]; modelVisibilityOverrides: Record<string, never> };
 const catalogReads = new Map<string, Promise<AvailabilityCatalog>>();
 
+function catalogBackoffError(kind: StandbySyncFailureKind): ServerApiError {
+  if (kind === 'bad_request') return new ServerApiError('HTTP_400', 400, 'Standby catalog unavailable');
+  if (kind === 'conflict') return new ServerApiError('CONFLICT', 409, 'Standby catalog unavailable');
+  return new ServerApiError('NOT_FOUND', 404, 'Standby catalog unavailable');
+}
+
 /** Provider and capability reads in one refresh share only the in-flight download, never a cached grant. */
 export async function readShareAvailabilityCatalog(
   shareId: string,
   options?: { preSend?: () => void },
 ): Promise<AvailabilityCatalog> {
   const assertCurrent = captureProviderManagementScope();
+  const scopeKey = activeOwnerScopeKey();
   const owner = providerShareOwnerKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
   const epoch = providerShareAccessEpoch(shareId);
   const verify = () => {
     options?.preSend?.();
     assertCurrent();
-    if (providerShareOwnerKey() !== owner || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint
+    if (activeOwnerScopeKey() !== scopeKey || providerShareOwnerKey() !== owner
+      || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint
       || providerShareAccessEpoch(shareId) !== epoch) throw new ProviderShareScopeChangedError();
   };
   verify();
-  if (options?.preSend) {
+  if (isAgentNetProviderShare(shareId) || (!isCrossRegionShare(shareId) && !isLegacyProviderShareAvailabilityAllowed())) {
+    throw new ServerApiError('NOT_FOUND', 404, 'Standby catalog unavailable');
+  }
+  const key = JSON.stringify([scopeKey, owner, endpoint, shareId, epoch]);
+  if (standbyCatalogBackoff.remaining(key) > 0) {
+    throw catalogBackoffError(standbyCatalogBackoff.kind(key) ?? 'not_found');
+  }
+  const runRead = async (preSend?: () => void): Promise<AvailabilityCatalog> => {
+    const priorKind = standbyCatalogBackoff.kind(key);
+    const expectedErrors = priorKind ? expectedErrorsForStandbyProbe(priorKind) : undefined;
     try {
-      const result = await readCatalog(shareId, verify);
+      const result = await readCatalog(shareId, preSend, expectedErrors);
       verify();
+      standbyCatalogBackoff.success(key);
       return result;
     } catch (error) {
       verify();
+      const kind = classifyStandbySyncFailure(error);
+      if (kind) {
+        const state = standbyCatalogBackoff.fail(key, kind);
+        const details = { action: 'catalog', kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
+        if (state.firstFailure) log.warn('shared standby catalog unavailable', details);
+        else log.debug('shared standby catalog still unavailable', details);
+      }
       throw error;
     }
+  };
+  if (options?.preSend) {
+    return runRead(verify);
   }
-  const key = JSON.stringify([owner, endpoint, shareId, epoch]);
   let pending = catalogReads.get(key);
   if (!pending) {
-    pending = readCatalog(shareId).finally(() => {
+    pending = runRead().finally(() => {
       if (catalogReads.get(key) === pending) catalogReads.delete(key);
     });
     catalogReads.set(key, pending);
@@ -276,13 +306,20 @@ export async function readShareAvailabilityCatalog(
   }
 }
 
-async function readCatalog(shareId: string, preSend?: () => void): Promise<AvailabilityCatalog> {
+async function readCatalog(
+  shareId: string,
+  preSend?: () => void,
+  expectedErrors?: readonly { status: number }[],
+): Promise<AvailabilityCatalog> {
+  const requestOptions = preSend || expectedErrors
+    ? { ...(preSend ? { preSend } : {}), ...(expectedErrors ? { expectedErrors } : {}) }
+    : undefined;
   const value = await shareAvailabilityRequest<{ providerId: string; providerLabel: string; models: Model[] }>(
     shareId,
     'catalog',
     {},
     true,
-    preSend ? { preSend } : undefined,
+    requestOptions,
   );
   const models: ProviderView['models'] = {};
   for (const row of value.models) {
