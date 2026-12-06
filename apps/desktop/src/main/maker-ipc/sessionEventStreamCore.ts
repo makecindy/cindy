@@ -90,6 +90,11 @@ export function persistSessionStreamEventCore(
       && ((event.source === 'codex' && textPhase === 'commentary' && td.isFullText === true)
         || (event.source === 'claude-code' && eventAgentMeta?.stopReason === 'tool_use')
         || (event.source === 'pi' && eventAgentMeta?.stopReason === 'toolUse'));
+    const claudeExplicitNonToolStop = event.source === 'claude-code'
+      && typeof eventAgentMeta?.stopReason === 'string'
+      && eventAgentMeta.stopReason !== 'tool_use';
+    const deferredProgressInputId = progressEligible && !pluginProgress && deferredProgressEngine && !claudeExplicitNonToolStop
+      ? progressInput : undefined;
     persistId = onAssistantTextEvent(
       session.id,
       event.data as {
@@ -100,27 +105,8 @@ export function persistSessionStreamEventCore(
       },
       pluginProgress ? { ...eventAgentMeta, pluginProgressInputId: progressInput } : eventAgentMeta,
       event.turnScope,
+      ...(deferredProgressInputId ? [deferredProgressInputId] as const : [] as const),
     );
-    if (persistId) {
-      const hasVisibleText = typeof td?.text === 'string' && td.text.trim().length > 0;
-      const claudeExplicitNonToolStop =
-        event.source === 'claude-code'
-        && typeof eventAgentMeta?.stopReason === 'string'
-        && eventAgentMeta.stopReason !== 'tool_use';
-      // ACP flushes an earlier segment on messageId switch or idle timeout before starting
-      // a new segment: promote that prior segment once new visible text arrives.
-      if (session.agentKind === 'acp' && progressEligible && hasVisibleText) {
-        deps.persistence.promotePluginProgress?.(session.id, progressInput, persistId);
-      }
-      // Claude Code's live stream emits per-block assistant events with stop_reason=null,
-      // and ACP flushes segments without a stop_reason. Track eligible foreground text so
-      // the next mid-turn continuation boundary promotes it without mislabeling final replies.
-      if (!progressEligible || pluginProgress || !deferredProgressEngine || claudeExplicitNonToolStop) {
-        deps.persistence.notePluginProgressCandidate?.(session.id, persistId, null);
-      } else if (hasVisibleText) {
-        deps.persistence.notePluginProgressCandidate?.(session.id, persistId, progressInput);
-      }
-    }
     // Codex commentary carries a complete item snapshot. Keep Claude's block
     // confirmations buffered until tool_use so later blocks cannot be written twice.
     // A late Codex snapshot must not flush a newer streaming answer.
@@ -136,9 +122,10 @@ export function persistSessionStreamEventCore(
     // it in memory, and background segments (which have no done) are durable.
     // This closes only the text block; turn completion/usage still waits for done.
     if (
-      (event.source === 'pi' || session.agentKind === 'acp')
-      && td?.isFinal === true
+      td?.isFinal === true
       && td.isFullText === true
+      && (event.source === 'pi' || (session.agentKind === 'acp' && persistId &&
+        deps.persistence.getSessionTextSnapshot(session.id)?.persistId === persistId))
     ) {
       flushAssistantBlock(session.id, eventAgentMeta);
     }
@@ -199,7 +186,8 @@ export function persistSessionStreamEventCore(
     // ACP flushes an in-turn assistant segment right before starting a new thinking
     // block for the next reasoning/tool step; promote it immediately so plugins do not
     // wait through a long thinking block to relay progress.
-    if (session.agentKind === 'acp' && progressEligible) {
+    if (session.agentKind === 'acp' && progressEligible &&
+      (event.data as { stage?: unknown } | null)?.stage === 'start') {
       deps.persistence.promotePluginProgress?.(session.id, progressInput);
     }
     // thinking final/redacted 落库收口 main;clientId=blockId(renderer 同源),无需

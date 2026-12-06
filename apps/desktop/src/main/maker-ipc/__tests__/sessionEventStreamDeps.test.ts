@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
   captureSubagentObservationGeneration: vi.fn(),
   enqueueSubagentObservationWrite: vi.fn(),
   onAssistantTextEvent: vi.fn(),
-  notePluginProgressCandidate: vi.fn(),
   promotePluginProgress: vi.fn(),
   onAgentTaskUpdateEvent: vi.fn(),
   enqueueDurableWrite: vi.fn(),
@@ -30,7 +29,6 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   getSessionTextSnapshot: vi.fn(() => null),
   flushAssistantBlock: vi.fn(),
   onAssistantTextEvent: mocks.onAssistantTextEvent,
-  notePluginProgressCandidate: mocks.notePluginProgressCandidate,
   promotePluginProgress: mocks.promotePluginProgress,
   onAssistantAttemptFailure: vi.fn(),
   onAssistantSamplingAccepted: vi.fn(),
@@ -126,7 +124,7 @@ describe('session event persistence dependencies', () => {
       eventAgentMeta: {},
       groupLaneInputClientId: input,
     } as unknown as PreparedSessionEvent);
-    expect(mocks.notePluginProgressCandidate).toHaveBeenCalledWith('session-cc', 'persist-1', input);
+    expect(mocks.onAssistantTextEvent.mock.lastCall?.[4]).toBe(input);
     expect(mocks.promotePluginProgress).not.toHaveBeenCalled();
 
     persistSessionStreamEvent(deps, ccSession, {
@@ -145,7 +143,7 @@ describe('session event persistence dependencies', () => {
       eventAgentMeta: {},
       groupLaneInputClientId: input,
     } as unknown as PreparedSessionEvent);
-    expect(mocks.notePluginProgressCandidate).toHaveBeenCalledWith('session-acp', 'persist-2', input);
+    expect(mocks.onAssistantTextEvent.mock.lastCall?.[4]).toBe(input);
 
     persistSessionStreamEvent(deps, acpSession, {
       event: { type: 'tool_use', data: { toolUseId: 't2', toolName: 'read', input: {}, acpInputPatch: true } },
@@ -157,8 +155,7 @@ describe('session event persistence dependencies', () => {
       eventAgentMeta: {},
       groupLaneInputClientId: input,
     } as unknown as PreparedSessionEvent);
-    expect(mocks.promotePluginProgress).toHaveBeenCalledTimes(1); // only the initial text call with excludePersistId
-    expect(mocks.promotePluginProgress).toHaveBeenCalledWith('session-acp', input, 'persist-2');
+    expect(mocks.promotePluginProgress).not.toHaveBeenCalled();
 
     persistSessionStreamEvent(deps, acpSession, {
       event: { type: 'thinking', data: { stage: 'start', blockId: 'b1' } },

@@ -509,13 +509,17 @@ it('enforces eligibility guards for deferred Claude plugin progress promotion', 
   // Parallel subagent tool_use flushes main text without promoting; main tool_use then promotes it
   const mainText = emit(
     { type: 'text', source: 'claude-code', data: { text: '主线程进展', isFinal: false } },
-    { replyToClientId: inputId },
+    null,
     inputId,
   );
   emit(
     { type: 'tool_use', source: 'claude-code', data: { toolUseId: 'sub-tu-2', toolName: 'Read', input: {} } },
     { parentUuid: 'agent-1', replyToClientId: inputId },
     inputId,
+  );
+  emit(
+    { type: 'text', source: 'claude-code', data: { text: '主线程进展', isFinal: true } },
+    { parentUuid: 'agent-1', replyToClientId: inputId },
   );
   await drainPersistQueue();
   expect(vi.mocked(patchMessageAgentMetaWithResult)).not.toHaveBeenCalled();
@@ -542,11 +546,44 @@ it('enforces eligibility guards for deferred Claude plugin progress promotion', 
   );
 });
 
+it.each(['claude-code', 'acp'] as const)('keeps late %s text snapshots from retargeting plugin progress', async (agentKind) => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind } as Args[1];
+  const inputId = 'plugin-task:late-snapshot';
+  const emit = (event: Args[2]['event']) => persistSessionStreamEventCore({
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  }, session, {
+    event: agentKind === 'claude-code' ? { ...event, source: 'claude-code' } : event,
+    eventAgentMeta: null,
+    groupLaneInputClientId: inputId,
+  });
+  const older = emit({ type: 'text', data: { text: '旧段', isFinal: true, isFullText: true, agentMessageId: 'old' } });
+  const active = emit({ type: 'text', data: { text: '当前进展', isFinal: false, agentMessageId: 'live' } });
+  const late = emit({ type: 'text', data: { text: '旧段补全', isFinal: true, isFullText: true, agentMessageId: 'old' } });
+  expect(late.persistId).toBe(older.persistId);
+  expect(getSessionTextSnapshot(SESSION)?.persistId).toBe(active.persistId);
+
+  noteAgentMeta(SESSION, { parentUuid: 'unrelated-subagent', pluginProgressInputId: 'plugin-task:other' });
+  emit({ type: 'tool_use', data: { toolUseId: 'live-tool', toolName: 'Read', input: {} } });
+  await drainPersistQueue();
+
+  const assistantRows = vi.mocked(createMessage).mock.calls.map(([, row]) => row).filter((row) => row.role === 'assistant');
+  expect(assistantRows).toEqual([
+    expect.objectContaining({ clientId: older.persistId, agentMeta: { agentMessageId: 'old' } }),
+    expect.objectContaining({ clientId: active.persistId, agentMeta: { agentMessageId: 'live', pluginProgressInputId: inputId } }),
+  ]);
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).not.toHaveBeenCalled();
+});
+
 // Unit: ACP flushes each segment (isFinal + isFullText) without stopReason before
-// tool_use, thinking, or a subsequent text segment (which often begins with "\n\n").
-// Each mid-turn segment must be promoted exactly once; acpInputPatch, leading whitespace,
-// and the final answer must not trigger promotion.
-it('promotes ACP plugin progress across tool_use, thinking, and next-segment boundaries without marking final answers', async () => {
+// tool_use or thinking. A final answer split by the idle timer is still one answer,
+// not progress, even when text resumes.
+it('promotes ACP plugin progress at tool and thinking boundaries but not on an idle-split answer', async () => {
   const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
   const persistence = await import('../messagePersistBroadcaster.desktop.js');
   type Args = Parameters<typeof persistSessionStreamEventCore>;
@@ -580,32 +617,30 @@ it('promotes ACP plugin progress across tool_use, thinking, and next-segment bou
   emit({ type: 'thinking', data: { stage: 'final', blockId: 'acp-think-1', text: 'reasoning', durationMs: 500 } });
   emit({ type: 'tool_use', data: { toolUseId: 'acp-t2', toolName: 'run_cmd', input: {} } });
 
-  // Segment 3 -> leading "\n\n" of Segment 4 must not promote prematurely; visible text promotes Segment 3
-  emit({ type: 'text', data: { text: '第三步汇总。', isFinal: false } });
-  const seg3 = emit({ type: 'text', data: { text: '第三步汇总。', isFinal: true, isFullText: true } });
-  emit({ type: 'text', data: { text: '\n\n', isFinal: false } });
+  emit({ type: 'text', data: { text: '最终答复的前半段。', isFinal: false } });
+  const seg3 = emit({ type: 'text', data: { text: '最终答复的前半段。', isFinal: true, isFullText: true } });
+  emit({ type: 'text', data: { text: '后半段。', isFinal: false } });
   await drainPersistQueue();
   expect(vi.mocked(patchMessageAgentMetaWithResult).mock.calls.map(([, id]) => id)).toEqual([
     seg1.persistId,
     seg2.persistId,
   ]);
 
-  emit({ type: 'text', data: { text: '最终答复。', isFinal: false } });
-  const seg4 = emit({ type: 'text', data: { text: '\n\n最终答复。', isFinal: true, isFullText: true } });
+  const seg4 = emit({ type: 'text', data: { text: '后半段。', isFinal: true, isFullText: true } });
   resetTurnPersistState(SESSION);
   await drainPersistQueue();
 
   expect(vi.mocked(patchMessageAgentMetaWithResult).mock.calls).toEqual([
     [SESSION, seg1.persistId, { pluginProgressInputId: inputId }],
     [SESSION, seg2.persistId, { pluginProgressInputId: inputId }],
-    [SESSION, seg3.persistId, { pluginProgressInputId: inputId }],
   ]);
   expect(seg4.persistId).toBeDefined();
-  expect(vi.mocked(patchMessageAgentMetaWithResult)).not.toHaveBeenCalledWith(
-    SESSION,
-    seg4.persistId,
-    expect.anything(),
+  expect(seg3.persistId).not.toBe(seg4.persistId);
+  const answerRows = vi.mocked(createMessage).mock.calls.map(([, row]) => row).filter(
+    (row) => row.clientId === seg3.persistId || row.clientId === seg4.persistId,
   );
+  expect(answerRows.map((row) => row.content)).toEqual(['最终答复的前半段。', '后半段。']);
+  expect(answerRows.every((row) => !row.agentMeta?.pluginProgressInputId)).toBe(true);
 });
 
 // Unit: AcpUpdateTranslator flushes each assistant segment (isFinal + isFullText)

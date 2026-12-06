@@ -173,17 +173,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   const assistantBlocks = new Map<string, AssistantBlock>();
   const pendingPluginProgressBySession = new Map<string, PendingPluginProgressCandidate>();
-  const markedPluginProgressBySession = new Map<string, string>();
 
   function clearPluginProgressState(sessionId: string): void {
     pendingPluginProgressBySession.delete(sessionId);
-    markedPluginProgressBySession.delete(sessionId);
   }
 
   function notePluginProgressCandidate(
     sessionId: string,
     persistId: string,
-    inputId: string | null,
+    inputId: string | undefined,
+    persisted: boolean,
+    text: string,
   ): void {
     const block = assistantBlocks.get(sessionId);
     if (!inputId) {
@@ -193,27 +193,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
       return;
     }
-    if (markedPluginProgressBySession.get(sessionId) === persistId) return;
-    if (block?.persistId === persistId) {
-      pendingPluginProgressBySession.set(sessionId, { persistId, inputId, persisted: false });
-      return;
-    }
-    if (
-      lastAssistantPersistIdBySession.get(sessionId) === persistId ||
-      lastBoundaryFlushedAssistantBySession.get(sessionId)?.persistId === persistId
-    ) {
-      pendingPluginProgressBySession.set(sessionId, { persistId, inputId, persisted: true });
+    if (text.trim() && (block?.persistId !== persistId || !block.pluginProgressInputId)) {
+      pendingPluginProgressBySession.set(sessionId, { persistId, inputId, persisted });
     }
   }
 
   function promotePluginProgress(
     sessionId: string,
     inputId: string,
-    excludePersistId?: string,
   ): void {
     const candidate = pendingPluginProgressBySession.get(sessionId);
     if (!candidate || candidate.inputId !== inputId) return;
-    if (excludePersistId && candidate.persistId === excludePersistId) return;
     pendingPluginProgressBySession.delete(sessionId);
     const block = assistantBlocks.get(sessionId);
     if (block?.persistId === candidate.persistId) {
@@ -226,13 +216,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         return;
       }
       block.pluginProgressInputId = inputId;
-      markedPluginProgressBySession.set(sessionId, candidate.persistId);
       return;
     }
-    if (!candidate.persisted || markedPluginProgressBySession.get(sessionId) === candidate.persistId) {
-      return;
-    }
-    markedPluginProgressBySession.set(sessionId, candidate.persistId);
+    if (!candidate.persisted) return;
     const clearBoundary = clearBoundaryBySession.get(sessionId);
     const isCurrentBoundary = () => clearBoundaryBySession.get(sessionId) === clearBoundary;
     const persistId = candidate.persistId;
@@ -1100,12 +1086,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     });
     notePersistedMessage(sessionId, 'assistant', clientId, content, agentMessageId);
     lastAssistantPersistIdBySession.set(sessionId, clientId);
-    if (agentMeta?.pluginProgressInputId) {
-      markedPluginProgressBySession.set(sessionId, clientId);
-      if (pendingPluginProgressBySession.get(sessionId)?.persistId === clientId) {
-        pendingPluginProgressBySession.delete(sessionId);
-      }
-    }
     if (
       isTopLevelTitleAssistant(
         agentMeta as Record<string, unknown> | null,
@@ -2901,6 +2881,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     },
     agentMeta: AgentMeta | null,
     turnScope?: 'turn' | 'background',
+    pluginProgressInputId?: string,
   ): string | undefined {
     if (
       getSessionDbAgentKind(sessionId) === 'codex' &&
@@ -2918,7 +2899,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         pending.add(itemId);
       }
     }
-    const persistId = assembleAssistantTextEvent(sessionId, data, agentMeta, turnScope);
+    const persistId = assembleAssistantTextEvent(sessionId, data, agentMeta, turnScope, pluginProgressInputId);
     if (persistId && typeof data.agentMessageId === 'string' && turnScope !== 'background') {
       let links = assistantItemPersistIds.get(sessionId);
       if (!links) {
@@ -2942,6 +2923,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     },
     agentMeta: AgentMeta | null,
     turnScope?: 'turn' | 'background',
+    pluginProgressInputId?: string,
   ): string | undefined {
     if (typeof data.phase === 'string' || data.runtimeRecovery === true) {
       agentMeta = {
@@ -3014,19 +2996,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       if (!visible && lastAssistantPersistIdBySession.get(sessionId) === linkedPersistId) {
         lastAssistantPersistIdBySession.delete(sessionId);
       }
+      if (!visible && pendingPluginProgressBySession.get(sessionId)?.persistId === linkedPersistId) {
+        pendingPluginProgressBySession.delete(sessionId);
+      }
       // Preserve the newer stream and its completion/cost target.
       return linkedPersistId;
     }
-    if (
-      activeBlock?.agentMessageId &&
-      agentMessageId &&
-      activeBlock.agentMessageId !== agentMessageId
-    ) {
-      flushAssistantBlock(sessionId);
-    }
-
+    const visible = isFinal ? stripInternalWebCitations(rawText) : '';
     if (isFinal) {
-      const visible = stripInternalWebCitations(rawText);
       const lateFinalCandidate = sealedAssistantLateFinalBySession.get(sessionId);
       if (
         lateFinalCandidate &&
@@ -3063,7 +3040,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         // successful turn merely because its final text snapshot arrived late.
         return lateFinalCandidate.persistId;
       }
+    }
 
+    if (
+      activeBlock?.agentMessageId &&
+      agentMessageId &&
+      activeBlock.agentMessageId !== agentMessageId
+    ) {
+      flushAssistantBlock(sessionId);
+    }
+
+    if (isFinal) {
       const block = assistantBlocks.get(sessionId);
       if (block) {
         // 流式确认:不落库,留给边界 flush。显式 isFullText 表示 SDK 权威全文；
@@ -3081,8 +3068,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         }
         if (finalBelongsToBlock) {
           stampBlockAfterTurnStart(sessionId, block, turnScope);
+          notePluginProgressCandidate(sessionId, block.persistId, pluginProgressInputId, false, visible);
         }
-        if (agentMeta) block.agentMeta = agentMeta;
+        if (agentMeta && (finalBelongsToBlock || agentMeta.pluginProgressInputId ||
+          pendingPluginProgressBySession.get(sessionId)?.persistId !== block.persistId)) {
+          block.agentMeta = agentMeta;
+        }
         return block.persistId;
       }
       // 边界 flush 后同源的全文快照:交互边界(ask_user / plan_review)会先落
@@ -3186,6 +3177,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           Date.now(),
           agentMessageId,
         );
+        notePluginProgressCandidate(sessionId, persistId, pluginProgressInputId, true, visible);
         return persistId;
       }
       return undefined;
@@ -3210,6 +3202,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       stampBlockAfterTurnStart(sessionId, block, turnScope);
       if (agentMeta) block.agentMeta = agentMeta;
     }
+    notePluginProgressCandidate(sessionId, block.persistId, pluginProgressInputId, false, rawText);
     return block.persistId;
   }
 
@@ -3258,15 +3251,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
     // 三级兜底,对齐 renderer 老逻辑:本 block 自带 meta → 边界事件 meta(tool_use/done
     // 同属或携带这条 assistant 的 meta)→ 会话最近一次非空 meta(interaction 边界靠这级)。
-    const baseMeta =
-      block.agentMeta ?? agentMetaFallback ?? lastAgentMetaBySession.get(sessionId) ?? null;
-    const canMarkProgress =
-      Boolean(block.pluginProgressInputId) &&
-      !baseMeta?.parentUuid &&
-      !baseMeta?.botPrivateReply &&
-      !baseMeta?.botTaskCoordination &&
-      !baseMeta?.pluginProgressInputId;
-    const meta = canMarkProgress
+    const pendingCandidate = pendingPluginProgressBySession.get(sessionId);
+    const candidateInputId = block.pluginProgressInputId ??
+      (pendingCandidate?.persistId === block.persistId ? pendingCandidate.inputId : undefined);
+    const fallback = agentMetaFallback ?? lastAgentMetaBySession.get(sessionId) ?? null;
+    const incompatibleFallback = candidateInputId && (fallback?.parentUuid || fallback?.botPrivateReply ||
+      fallback?.botTaskCoordination || fallback?.pluginProgressInputId ||
+      (fallback?.replyToClientId && fallback.replyToClientId !== candidateInputId));
+    const baseMeta = block.agentMeta ?? (incompatibleFallback ? null : fallback);
+    const meta = block.pluginProgressInputId
       ? { ...baseMeta, pluginProgressInputId: block.pluginProgressInputId }
       : baseMeta;
     enqueuePersistAssistant(
@@ -3277,7 +3270,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       block.createdAt,
       block.agentMessageId,
     );
-    const pendingCandidate = pendingPluginProgressBySession.get(sessionId);
     if (pendingCandidate?.persistId === block.persistId) {
       if (
         meta?.pluginProgressInputId ||
@@ -3860,7 +3852,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     resetTurnPersistState,
     onStandaloneTextEvent,
     onAssistantTextEvent,
-    notePluginProgressCandidate,
     promotePluginProgress,
     flushAssistantBlock,
     sealAssistantBlockForLateFinal,

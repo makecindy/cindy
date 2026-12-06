@@ -90,7 +90,6 @@ export const {
   resetTurnPersistState,
   onStandaloneTextEvent,
   onAssistantTextEvent,
-  notePluginProgressCandidate,
   promotePluginProgress,
   flushAssistantBlock,
   sealAssistantBlockForLateFinal,
