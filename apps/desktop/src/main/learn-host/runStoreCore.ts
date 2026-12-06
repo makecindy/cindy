@@ -8,12 +8,13 @@ interface RunsFileShape {
   runs: LearnRunPublic[];
 }
 
+type RunFile = {
+  read(): Promise<string>;
+  warn(...args: unknown[]): void;
+} & ({ write(payload: RunsFileShape): Promise<void> } | { commit(payload: RunsFileShape): void });
+
 export class LearnRunStore {
-  constructor(private readonly file: {
-    read(): Promise<string>;
-    write(payload: RunsFileShape): Promise<void>;
-    warn(...args: unknown[]): void;
-  }) {}
+  constructor(private readonly file: RunFile) {}
 
   private runs = new Map<string, LearnRunPublic>();
   /** 加载单飞:所有调用共享同一个 promise,await 返回时文件必已读完。
@@ -47,7 +48,7 @@ export class LearnRunStore {
   }
 
   list(): LearnRunPublic[] {
-    return [...this.runs.values()].sort((a, b) => b.createdAt - a.createdAt);
+    return [...this.runs.values()].sort(byNewest);
   }
 
   get(runId: string): LearnRunPublic | undefined {
@@ -56,28 +57,34 @@ export class LearnRunStore {
 
   /** upsert + 落盘(原子写)。淘汰超量的最旧终态 run。 */
   async put(run: LearnRunPublic): Promise<void> {
+    if ('commit' in this.file) {
+      const next = new Map(this.runs).set(run.runId, run);
+      this.evict(next);
+      this.file.commit({ schemaVersion: 1, runs: [...next.values()].sort(byNewest) });
+      this.runs = next;
+      return;
+    }
     this.runs.set(run.runId, run);
-    this.evict();
-    await this.persist();
+    this.evict(this.runs);
+    const payload: RunsFileShape = { schemaVersion: 1, runs: this.list() };
+    const file = this.file;
+    this.writeChain = this.writeChain.then(() => file.write(payload));
+    await this.writeChain;
   }
 
-  private evict(): void {
-    if (this.runs.size <= MAX_STORED_RUNS) return;
+  private evict(runs: Map<string, LearnRunPublic>): void {
+    if (runs.size <= MAX_STORED_RUNS) return;
     const terminal = ['applied', 'discarded', 'failed', 'cancelled', 'expired'];
-    const evictable = [...this.runs.values()]
+    const evictable = [...runs.values()]
       .filter((r) => terminal.includes(r.status))
       .sort((a, b) => a.createdAt - b.createdAt);
     for (const r of evictable) {
-      if (this.runs.size <= MAX_STORED_RUNS) break;
-      this.runs.delete(r.runId);
+      if (runs.size <= MAX_STORED_RUNS) break;
+      runs.delete(r.runId);
     }
   }
+}
 
-  private persist(): Promise<void> {
-    // 快照在入队时取(this.list() 反映当前内存);串行链保证任意时刻只有一个
-    // 写盘在跑,后写覆盖先写,最终状态 = 最新内存。
-    const payload: RunsFileShape = { schemaVersion: 1, runs: this.list() };
-    this.writeChain = this.writeChain.then(() => this.file.write(payload));
-    return this.writeChain;
-  }
+function byNewest(a: LearnRunPublic, b: LearnRunPublic): number {
+  return b.createdAt - a.createdAt;
 }

@@ -36,6 +36,7 @@ export interface ScanStagingResult {
 
 interface LearnStagingDeps {
   root(): string;
+  dirForRun(runId: string): string;
   mutations: {
     mkdir(directory: string, options: { recursive: true }): Promise<unknown>;
     rm(file: string, options: { recursive: true; force: true }): Promise<void>;
@@ -54,7 +55,7 @@ export function createLearnStaging(deps: LearnStagingDeps) {
   }
 
   function stagingDirForRun(runId: string): string {
-    return path.join(stagingRoot(), runId);
+    return deps.dirForRun(runId);
   }
 
   async function createStagingDir(runId: string): Promise<string> {
