@@ -3,7 +3,9 @@
 // the affected request. The generic host-model proxy does not cover these BYOK relay rules.
 // Basis: plugin-security-and-authoring §4 and the enterprise BYOK model relay author contract.
 // Tier: integration, real loopback socket and controllable upstream transport.
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { createServer, request as httpRequest, type IncomingHttpHeaders } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { PassThrough } from 'node:stream';
 import { AcpConnectionClosedError, AgentStartupStoppedError, type AgentEvent, type Logger } from '@cindy/maker-core';
 import { modelGroupFailureScope } from '../../maker-ipc/botCandidateRecovery.js';
@@ -13,19 +15,21 @@ import { buildAcpAgentCore } from '../acpHostCore.js';
 import type { NodeWorkerProcess } from '../../cindy-brain/nodeRuntimeBroker.js';
 import { describe, expect, it, vi } from 'vitest';
 import { openByokModelRelay } from '../byokModelRelay.js';
+import { createOutboundTransport } from '../outbound-fetch.js';
 
 type Ports = Parameters<typeof openByokModelRelay>[0];
 type Handle = Awaited<ReturnType<typeof openByokModelRelay>>;
 const model = 'example/chat';
-const upstreamKey = 'invalid-fixture-key';
+const upstreamKey = 'invalid-fixture-"key/a?b"';
 
-function fixture(outboundFetch: Ports['outboundFetch'], revokeAtListen = false) {
+function fixture(outboundFetch: Ports['outboundFetch'], revokeAtListen = false,
+  upstreamUrl = 'https://example.invalid/v1/messages') {
   const state = { current: true, upstreamReady: true, changed: () => {} };
   const recordUsage = vi.fn();
   const open = () => openByokModelRelay({
     metadata: { modelId: model, protocol: 'anthropic-messages', contextWindow: 10000 },
     current: () => state.current,
-    resolveUpstream: () => state.upstreamReady ? { url: 'https://example.invalid/v1/messages', key: upstreamKey } : null,
+    resolveUpstream: () => state.upstreamReady ? { url: upstreamUrl, key: upstreamKey } : null,
     outboundFetch,
     beginUsage: () => recordUsage,
     watchAuthority: fn => { if (revokeAtListen) state.current = false; state.changed = fn; return () => { state.changed = () => {}; }; },
@@ -33,17 +37,203 @@ function fixture(outboundFetch: Ports['outboundFetch'], revokeAtListen = false) 
   return { open, state, recordUsage };
 }
 
-function request(proxy: Handle, { selected = model, useToken = true, signal, pathname = '/v1/messages' }: {
-  selected?: string; useToken?: boolean; signal?: AbortSignal; pathname?: string;
+function request(proxy: Handle, { selected = model, useToken = true, signal, pathname = '/v1/messages', headers }: {
+  selected?: string; useToken?: boolean; signal?: AbortSignal; pathname?: string; headers?: Record<string, string>;
 } = {}) {
   return fetch(`${proxy.url}${pathname}`, {
-    method: 'POST', signal,
-    headers: { 'content-type': 'application/json', ...(useToken ? { authorization: `Bearer ${proxy.token}` } : {}) },
+    method: 'POST', signal, redirect: 'manual',
+    headers: { 'content-type': 'application/json', ...(useToken ? { authorization: `Bearer ${proxy.token}` } : {}), ...headers },
     body: JSON.stringify({ model: selected, messages: [] }),
   });
 }
 
+// Node HTTP can set arbitrary fixture headers without fetch normalizing them first.
+type FixtureHeaders = Record<string, string | string[]>;
+
+function rawRequest(proxy: Handle, headers: FixtureHeaders, body = JSON.stringify({ model, messages: [] })) {
+  const raw = Object.entries({
+    host: new URL(proxy.url).host,
+    ...('transfer-encoding' in headers ? {} : { 'content-length': String(Buffer.byteLength(body)) }),
+    'content-type': 'application/json', authorization: 'Bearer ' + proxy.token, ...headers,
+  }).flatMap(([name, value]) => [value].flat().flatMap(entry => [name, entry]));
+  return new Promise<{ status?: number; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
+    const req = httpRequest(proxy.url + '/v1/messages', { method: 'POST', headers: raw }, res => {
+      res.setEncoding('utf8');
+      let body = '';
+      res.on('data', chunk => { body += chunk; });
+      res.on('error', reject);
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
 describe('BYOK Messages relay over loopback', () => {
+  // Production loopback on both sides: Node HTTP lets the fixture set Connection
+  // nominations that fetch itself forbids. The minimal request has one extra head
+  // in each category; gzip verifies the returned headers describe the decoded bytes.
+  it('preserves end-to-end HTTP headers and replaces only the admitted request credentials', async () => {
+    let seen: { headers: IncomingHttpHeaders; body: string } | undefined;
+    const paths: Array<string | undefined> = [];
+    const result = JSON.stringify({ usage: { input_tokens: 1 } });
+    const upstream = createServer(async (req, res) => {
+      paths.push(req.url);
+      if (req.url?.endsWith('?redirect=true')) {
+        req.resume();
+        res.writeHead(302, { location: '/never-follow', 'content-type': 'text/plain' });
+        res.end('fixture redirect');
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      seen = { headers: req.headers, body: Buffer.concat(chunks).toString() };
+      const bytes = gzipSync(result);
+      res.writeHead(200, {
+        'content-type': 'application/json', 'content-encoding': 'gzip', 'content-length': bytes.length,
+        'request-id': 'req-fixture', 'anthropic-ratelimit-requests-remaining': '3', 'retry-after': '7',
+        'x-custom-reply': 'preserve', 'set-cookie': 'fixture=filtered',
+        connection: 'x-upstream-hop', 'x-upstream-hop': 'filtered', 'proxy-connection': 'filtered',
+      });
+      res.end(bytes);
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const upstreamAddress = upstream.address();
+    if (!upstreamAddress || typeof upstreamAddress === 'string') throw new Error('Expected a TCP listener');
+    let proxy: Handle | undefined;
+    try {
+      const { outboundFetch } = createOutboundTransport(() => null, { warn() {}, debug() {} });
+      proxy = await fixture(outboundFetch, false, 'http://127.0.0.1:' + upstreamAddress.port + '/enterprise/v1/messages').open();
+      const body = '{ "model":"wrong-before-reencode", "model":"' + model + '", "messages":[] }';
+      const response = await rawRequest(proxy, {
+        'proxy-authorization': 'fixture-client-proxy',
+        cookie: 'fixture=client', connection: 'X-Plugin-Hop', 'x-plugin-hop': 'remove',
+        'keep-alive': 'remove', 'proxy-connection': 'remove', te: 'trailers', trailer: 'X-Trailing',
+        forwarded: 'for=fixture', 'x-forwarded-for': 'fixture', 'x-forwarded-host': 'fixture', 'x-real-ip': 'fixture',
+        'user-agent': 'fixture-engine', 'x-custom-foo': 'custom', 'anthropic-beta': 'fixture-beta',
+        'content-type': 'application/json; charset=utf-8', 'accept-encoding': 'gzip', 'transfer-encoding': 'chunked',
+      }, body);
+      expect(response.status).toBe(200);
+      expect(response.body).toBe(result);
+      expect(seen?.headers).toMatchObject({
+        'user-agent': 'fixture-engine', 'x-custom-foo': 'custom', 'anthropic-beta': 'fixture-beta',
+        'content-type': 'application/json; charset=utf-8', 'accept-encoding': 'identity',
+        authorization: `Bearer ${upstreamKey}`, 'x-api-key': upstreamKey,
+        host: `127.0.0.1:${upstreamAddress.port}`, 'content-length': String(Buffer.byteLength(seen!.body)),
+      });
+      expect(seen?.body).toBe(JSON.stringify({ model, messages: [] }));
+      for (const header of ['proxy-authorization', 'cookie', 'x-plugin-hop', 'proxy-connection', 'te',
+        'trailer', 'transfer-encoding', 'forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip']) {
+        expect(seen?.headers[header], header).toBeUndefined();
+      }
+      expect(seen?.headers.connection).not.toBe('X-Plugin-Hop');
+      expect(seen?.headers['keep-alive']).not.toBe('remove');
+      expect(response.headers).toMatchObject({
+        'request-id': 'req-fixture', 'anthropic-ratelimit-requests-remaining': '3',
+        'x-custom-reply': 'preserve', 'retry-after': '7',
+      });
+      for (const header of ['set-cookie', 'x-upstream-hop', 'proxy-connection', 'content-encoding', 'content-length']) {
+        expect(response.headers[header], header).toBeUndefined();
+      }
+      // Manual redirect returns the upstream response, without sending the real
+      // credential to the URL in Location (even back on the same server).
+      const redirect = await request(proxy, { pathname: '/v1/messages?redirect=true' });
+      expect(redirect.status).toBe(302);
+      expect(redirect.headers.get('location')).toBe('/never-follow');
+      expect(await redirect.text()).toBe('fixture redirect');
+      expect(paths).toEqual(['/enterprise/v1/messages', '/enterprise/v1/messages?redirect=true']);
+    } finally {
+      await proxy?.close();
+      await new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
+  it('forwards the original Messages query without allowing any other target path', async () => {
+    const send = vi.fn<Ports['outboundFetch']>().mockImplementation(async () => new Response('{}'));
+    const proxy = await fixture(send).open();
+    try {
+      const query = '?beta=true&foo=%2f+%20&foo=';
+      const allowed = await request(proxy, { pathname: `/v1/messages${query}` });
+      expect(allowed.status).toBe(200);
+      expect(await allowed.text()).toBe('{}');
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        `https://example.invalid/v1/messages${query}`, expect.anything(), expect.any(Function),
+      );
+      const forbidden = await request(proxy, { pathname: '/v1/responses?beta=true' });
+      expect(forbidden.status).toBe(403);
+      expect((await forbidden.json()).error.code).toBe('byok_relay_invalid_target');
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally { await proxy.close(); }
+  });
+
+  it('does not relax the authorization, origin, upgrade or api-key admission checks', async () => {
+    const send = vi.fn<Ports['outboundFetch']>();
+    const proxy = await fixture(send).open();
+    try {
+      const cases: Array<{ headers: FixtureHeaders; status: number; code: string }> = [
+        { headers: { authorization: 'Bearer invalid-fixture-token' }, status: 401, code: 'byok_relay_auth_required' },
+        { headers: { authorization: ['Bearer ' + proxy.token, 'Bearer duplicate'] }, status: 401, code: 'byok_relay_auth_required' },
+        { headers: { origin: 'https://example.invalid' }, status: 403, code: 'byok_relay_invalid_target' },
+        { headers: { upgrade: 'websocket' }, status: 403, code: 'byok_relay_invalid_target' },
+        { headers: { 'x-api-key': 'invalid-plugin-key' }, status: 403, code: 'byok_relay_invalid_target' },
+      ];
+      for (const { headers, status, code } of cases) {
+        const response = await rawRequest(proxy, headers);
+        expect(response.status).toBe(status);
+        expect(JSON.parse(response.body).error.code).toBe(code);
+      }
+      expect(send).not.toHaveBeenCalled();
+    } finally { await proxy.close(); }
+  });
+
+  it('returns the original bounded HTTP error with only upstream credential representations redacted', async () => {
+    const encoded = encodeURIComponent(upstreamKey);
+    const body = JSON.stringify({
+      type: 'error', error: { type: 'not_found_error', message: `Try another fixture: Bearer ${upstreamKey}` },
+      raw: upstreamKey, encoded,
+      lowerHex: encoded.replace('%2F', '%2f'),
+      alternativeJson: upstreamKey,
+    }).replace('"alternativeJson":' + JSON.stringify(upstreamKey),
+      '"alternativeJson":' + JSON.stringify(upstreamKey).replace('"i', '"\\u0069').replace('/', '\\/'));
+    const proxy = await fixture(async () => new Response(body, {
+      status: 404, headers: { 'content-type': 'application/problem+json', 'request-id': 'fixture-404',
+        'x-echo-credential': encoded, 'content-length': String(Buffer.byteLength(body)) },
+    })).open();
+    try {
+      const response = await request(proxy);
+      expect(response.status).toBe(404);
+      expect(response.headers.get('content-type')).toBe('application/problem+json');
+      expect(response.headers.get('request-id')).toBe('fixture-404');
+      expect(response.headers.get('x-echo-credential')).toBe('[REDACTED]');
+      const forwarded = await response.text();
+      expect(forwarded).toBe(JSON.stringify({
+        type: 'error', error: { type: 'not_found_error', message: 'Try another fixture: [REDACTED]' },
+        raw: '[REDACTED]', encoded: '[REDACTED]', lowerHex: '[REDACTED]', alternativeJson: '[REDACTED]',
+      }));
+      expect(response.headers.get('content-length')).toBe(String(Buffer.byteLength(forwarded)));
+    } finally { await proxy.close(); }
+  });
+
+  it('redacts a plaintext HTTP error and returns a generic error when the upstream body exceeds the bound', async () => {
+    const send = vi.fn<Ports['outboundFetch']>()
+      .mockImplementationOnce(async () => new Response(`Raw: ${upstreamKey}; Bearer ${upstreamKey}`, {
+        status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' },
+      }))
+      .mockImplementationOnce(async () => new Response(upstreamKey + 'x'.repeat(64 * 1024), { status: 404 }));
+    const proxy = await fixture(send).open();
+    try {
+      const raw = await request(proxy);
+      expect(raw.status).toBe(404);
+      expect(await raw.text()).toBe('Raw: [REDACTED]; [REDACTED]');
+      const large = await request(proxy);
+      expect(large.status).toBe(404);
+      expect(await large.json()).toEqual({ type: 'error', error: {
+        type: 'invalid_request_error', message: 'The enterprise BYOK model supplier rejected the request.',
+      } });
+    } finally { await proxy.close(); }
+  });
+
   it('refuses a caller who only knows the port and a valid credential used for a different model', async () => {
     const send = vi.fn<Ports['outboundFetch']>();
     const proxy = await fixture(send).open();
@@ -62,7 +252,9 @@ describe('BYOK Messages relay over loopback', () => {
       } });
       const wrongModel = await request(proxy, { selected: 'other/model' });
       expect(wrongModel.status).toBe(403);
-      expect(await wrongModel.json()).toMatchObject({ type: 'error', error: { type: 'permission_error' } });
+      expect(await wrongModel.json()).toEqual({ type: 'error', error: {
+        type: 'permission_error', message: 'This task is not authorized to use the requested model.',
+      } });
       expect(send).not.toHaveBeenCalled();
     } finally { await proxy.close(); }
   });
@@ -108,8 +300,10 @@ describe('BYOK Messages relay over loopback', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it.each([402, 403, 429])('does not classify an upstream %s as revocation', async (status) => {
-    const send = vi.fn<Ports['outboundFetch']>().mockResolvedValue(new Response(null, { status }));
+  it.each([401, 402, 403, 429])('does not classify an upstream %s as revocation', async (status) => {
+    const send = vi.fn<Ports['outboundFetch']>().mockResolvedValue(new Response(
+      JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'fixture upstream response' } }), { status },
+    ));
     const proxy = await fixture(send).open();
     try {
       const response = await request(proxy);
@@ -130,7 +324,7 @@ describe('BYOK Messages relay over loopback', () => {
       .mockImplementationOnce(async (_url, init, beforeDispatch) => {
         beforeDispatch();
         expect(init.headers).toMatchObject({ 'x-api-key': upstreamKey, authorization: `Bearer ${upstreamKey}` });
-        expect(init.redirect).toBe('error');
+        expect(init.redirect).toBe('manual');
         return new Response(frames, { headers: { 'content-type': 'text/event-stream' } });
       });
     const { open, recordUsage } = fixture(send);
@@ -190,35 +384,34 @@ describe('BYOK Messages relay over loopback', () => {
     } finally { await proxy.close(); }
   });
 
-  it('sanitizes upstream SSE error frames without altering normal frames', async () => {
-    const first = ': keep this comment\r\n\r\n';
-    const secret = 'upstream-fixture-marker';
-    const frames = first + 'event: error\ndata: ' + JSON.stringify({
-      type: 'error', error: { type: 'overloaded_error', message: secret }, request_id: secret,
-    }) + '\n\n';
-    const proxy = await fixture(async () => new Response(frames, {
+  // Upstream error frames keep their framing and diagnostics; scan only the
+  // complete error event, not normal output (even if it happens to match the key).
+  it('preserves upstream SSE error frames except for the key, and does not scan normal frames', async () => {
+    const first = `: normal fixture output ${upstreamKey}\r\n\r\n`;
+    const frame = (secret: string) => 'event: error\r\ndata: ' + JSON.stringify({
+      type: 'error', error: { type: 'overloaded_error', message: `fixture detail: ${secret}` }, request_id: 'fixture-id',
+    }) + '\r\n\r\n';
+    const proxy = await fixture(async () => new Response(first + frame(upstreamKey), {
       headers: { 'content-type': 'text/event-stream' },
     })).open();
     try {
-      const result = await (await request(proxy)).text();
-      expect(result.startsWith(first)).toBe(true);
-      expect(result).not.toContain(secret);
-      expect(result).toContain('event: error\ndata: {"type":"error","error":{"type":"overloaded_error"');
+      expect(await (await request(proxy)).text()).toBe(first + frame('[REDACTED]'));
     } finally { await proxy.close(); }
   });
 
-  // SSE permits one BOM at stream start. A data-only error frame must still be
-  // recognized and redacted, even if the UTF-8 BOM arrives in separate chunks.
-  it('sanitizes a BOM-prefixed data-only first SSE error frame', async () => {
-    const marker = 'upstream-fixture-marker';
+  it('redacts a BOM-prefixed data-only first SSE error with the secret split across chunks', async () => {
     const normal = ': preserve interior \uFEFF intact\n\n';
-    const bytes = new TextEncoder().encode('\uFEFFdata: ' + JSON.stringify({
-      type: 'error', error: { type: 'overloaded_error', message: marker },
-    }) + '\n\n' + normal);
+    const frame = (secret: string) => 'data: ' + JSON.stringify({
+      type: 'error', error: { type: 'overloaded_error', message: 'fixture detail', key: secret },
+    }) + '\n\n';
+    const encodedKey = encodeURIComponent(upstreamKey);
+    const bytes = new TextEncoder().encode('\uFEFF' + frame(encodedKey) + normal);
+    const split = Buffer.from(bytes).indexOf(encodedKey) + 4;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(bytes.subarray(0, 1));
-        controller.enqueue(bytes.subarray(1));
+        controller.enqueue(bytes.subarray(1, split));
+        controller.enqueue(bytes.subarray(split));
         controller.close();
       },
     });
@@ -226,25 +419,31 @@ describe('BYOK Messages relay over loopback', () => {
       headers: { 'content-type': 'text/event-stream' },
     })).open();
     try {
-      const result = await (await request(proxy)).text();
-      expect(result).not.toContain(marker);
-      expect(result).toMatch(/^event: error\ndata: /);
-      expect(result.endsWith(normal)).toBe(true);
+      expect(await (await request(proxy)).text()).toBe(frame('[REDACTED]') + normal);
     } finally { await proxy.close(); }
   });
 
-  it.each([
-    { header: '12', forwarded: '12' },
-    { header: 'Sat, 05 Dec 2026 12:00:00 GMT', forwarded: 'Sat, 05 Dec 2026 12:00:00 GMT' },
-    { header: 'upstream-fixture-marker', forwarded: null },
-  ])('only forwards a valid Retry-After value: $header', async ({ header, forwarded }) => {
-    const proxy = await fixture(async () => new Response(null, {
-      status: 429, headers: { 'retry-after': header },
-    })).open();
+  it.each(['12', 'Sat, 05 Dec 2026 12:00:00 GMT', 'upstream-fixture-marker'])(
+    'forwards the original Retry-After: %s', async (header) => {
+      const proxy = await fixture(async () => new Response(null, {
+        status: 429, headers: { 'retry-after': header },
+      })).open();
+      try {
+        const response = await request(proxy);
+        await response.text();
+        expect(response.headers.get('retry-after')).toBe(header);
+      } finally { await proxy.close(); }
+    },
+  );
+
+  it('does not treat an invalid Retry-After from a transient response as a retry hint', async () => {
+    const send = vi.fn<Ports['outboundFetch']>()
+      .mockResolvedValueOnce(new Response('retry me', { status: 503, headers: { 'retry-after': 'not-a-date' } }))
+      .mockResolvedValueOnce(new Response('{}'));
+    const proxy = await fixture(send).open();
     try {
-      const response = await request(proxy);
-      await response.text();
-      expect(response.headers.get('retry-after')).toBe(forwarded);
+      expect(await (await request(proxy)).text()).toBe('{}');
+      expect(send).toHaveBeenCalledTimes(2);
     } finally { await proxy.close(); }
   });
 

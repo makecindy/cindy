@@ -249,6 +249,8 @@ export interface InboundAdmissionCtx {
   /** Original authority and credential multiplicity, never forwarded upstream. */
   authority?: string;
   authorizationCount?: number;
+  /** Original Connection options, omitted from the flattened headers. */
+  connection?: string;
   /** Mutable: an admitted request may have its credential headers rewritten here. */
   headers: Record<string, string>;
 }
