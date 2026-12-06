@@ -150,6 +150,29 @@ async function startHalfOpenHost(entry: HostIpcEntry = ENTRY, fingerprint = FING
 const rejection = (code: string): Reply => ({ status: 409, body: { ok: false, error: { code, message: code } } });
 
 describe('host IPC proxy', () => {
+  it('waits past the default deadline for a sent SkillHub install and never replays its unknown result', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, proxy } = fakeHost();
+      const entry = findHostIpcEntry('skillhub:install')!;
+      host.offered.set(entry.channel, hostIpcFingerprint(entry));
+      const sent = Promise.withResolvers<AbortSignal>();
+      host.replies.push(({ signal }) => {
+        sent.resolve(signal);
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      });
+      const outcome = expect(proxy().invoke(entry, [{ name: 'fixture' }])).rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+      const signal = await sent.promise;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(240_000);
+      await outcome;
+      expect(host.ipc).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('forwards with the instance, contract and owner stamp, and restores typed Host errors', async () => {
     const { host, proxy } = fakeHost();
     const unpinned = proxy(null);
@@ -499,6 +522,21 @@ describe('host IPC proxy', () => {
     // Channels without that contract keep the internal-failure fallback.
     host.rawOnce.push({ status: 504, text: 'gateway timeout' });
     await expect(client.invoke(ENTRY, ['parent'])).rejects.toMatchObject({ code: 'INTERNAL' });
+  });
+
+  it('does not retry a local Skill import whose reply was lost after dispatch', async () => {
+    const { host, proxy } = fakeHost();
+    const entry = findHostIpcEntry('skillhub:import-local')!;
+    host.offered.set(entry.channel, hostIpcFingerprint(entry));
+    const committed = vi.fn();
+    host.replies.push(() => {
+      committed();
+      throw new TypeError('socket closed before sending the reply');
+    });
+    await expect(proxy().invoke(entry, [{ grantToken: 'fixture-grant' }]))
+      .rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+    expect(committed).toHaveBeenCalledOnce();
+    expect(host.ipc).toHaveLength(1);
   });
 
   it('keeps a negotiation failure before sending as a connection failure', async () => {

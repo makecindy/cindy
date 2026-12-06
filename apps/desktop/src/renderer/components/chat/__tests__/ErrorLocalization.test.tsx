@@ -252,6 +252,21 @@ it.each(['live', 'history'] as const)('explains a refused Pi history read in %s'
   expect(screen.getByText(zhCN.chat.errorBanner.piRetryHistoryUnavailable)).toBeTruthy();
 });
 
+// 2026-12-06 incident, unit: a shared host refusal used to show only the
+// generic "not sent" line. Both surfaces must name the bounded cause.
+it.each([
+  ['live', '[SHARED_TURN_BUSY] Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.', 'sharedTurnBusy'],
+  ['history', '[SHARED_TURN_STOPPED] Your message was not sent. The computer running the Agent stopped this turn before it started.', 'sharedTurnStopped'],
+] as const)('explains a shared host refusal in %s', async (surface, outcomeMessage, key) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = `provider-rejected-before-dispatch: ${outcomeMessage}`;
+  render(<I18nextProvider i18n={i18n}>{surface === 'history'
+    ? <ErrorMessageCard message={message} />
+    : <ErrorBanner error={message} agentKind="codex" retryText="原消息" onRetry={vi.fn()} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner[key])).toBeTruthy();
+});
+
 // #12970, unit: the refused-history-read cause must outrank every broad status
 // matcher. 502/503/504 read as network-unreachable and 529 as overloaded, so a
 // banner that let them win would hide that the message was never sent at all.
