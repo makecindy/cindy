@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, SYNC_LOCAL_DOMAINS,
   checkCoverageInvariants, clientModeRegistrars, collectContractChannels, createConstResolver, createWindowApiScanner, classify, clientBehavior, embeddedOnlyRegistrars, isHostWork, isWindowClass,
-  moduleGroup, owningFile, rankUsage, renderMarkdown, requireResolvedContract, scanIpcRegistrations, summarize,
+  moduleGroup, owningFile, rankUsage, renderMarkdown, renderSummary, requireResolvedContract, scanIpcRegistrations, summarize,
 } from '../host-channel-coverage.mjs';
 
 const main = (file) => `apps/desktop/src/main/${file}`;
@@ -34,8 +34,44 @@ test('renders code cells without splitting tables or changing literal characters
     const document = renderMarkdown(summary);
     const html = marked.parse(document.slice(document.indexOf('## 全部通道')));
     assert.ok(html.includes(`<td><code>${expected}</code></td>`), html);
-    assert.equal((html.match(/<td(?:\s[^>]*)?>/g) ?? []).length, 5, 'one row with exactly five cells');
+    assert.equal((html.match(/<td(?:\s[^>]*)?>/g) ?? []).length, 6, 'one row with exactly six cells');
   }
+});
+
+// Production renderMarkdown output: the committed doc carried a commit hash and count tables, so
+// every pair of parallel PRs that touched channels conflicted on it. Existing tests never compared
+// two generations. Minimal failure: reclassify or add one channel. Tier: runner, in-process.
+test('one channel changing between two generations changes exactly its own doc line', () => {
+  const at = (channel, file, gui = []) => ({ channel, kind: 'invoke', file: main(file), line: 1, gui });
+  const base = [
+    at('maker:schedule:list', 'maker-ipc/register.ts'),
+    at('zeta:read', 'zeta.ts'),
+    at('clipboard:copy-text', 'bootstrap-electron.ts'),
+    at('alpha:read', 'other/alpha.ts'),
+    at('maker:schedule:export', 'maker-ipc/register.ts'),
+  ];
+  const render = (registrations, contract = new Set()) => renderMarkdown(summarize({ registrations, unresolved: [], contract }, null)).split('\n');
+  const before = render(base);
+  assert.ok(!before.some((line) => /源码提交|通道数|（巡检调用 \d/.test(line)), 'no totals or commit in the doc');
+  const rows = before.filter((line) => line.startsWith('| `'));
+  assert.deepEqual(rows.map((line) => line.split('`')[1]),
+    ['alpha:read', 'clipboard:copy-text', 'maker:schedule:export', 'maker:schedule:list', 'zeta:read']);
+
+  const changed = (after) => after.map((line, index) => [index, line]).filter(([index, line]) => line !== before[index]);
+  // A → C-两段式 and A → contract each rewrite one line in place; totals moved, the doc did not.
+  for (const after of [
+    render(base.map((r) => (r.channel === 'maker:schedule:export' ? { ...r, gui: ['dialog'] } : r))),
+    render(base, new Set(['zeta:read'])),
+  ]) {
+    assert.equal(after.length, before.length);
+    const diff = changed(after);
+    assert.equal(diff.length, 1, JSON.stringify(diff));
+    assert.ok(rows.some((line) => line.split('`')[1] === diff[0][1].split('`')[1]));
+  }
+  // A new channel is one inserted line; every other line keeps its text and order.
+  const added = render([...base, at('maker:schedule:pause', 'maker-ipc/register.ts')]);
+  const index = added.findIndex((line) => line.includes('`maker:schedule:pause`'));
+  assert.deepEqual([...added.slice(0, index), ...added.slice(index + 1)], before);
 });
 const contract = new Set(['local-db:sessions:list']);
 const owner = (registration, within = contract) => {
@@ -197,7 +233,7 @@ test('Host work is ranked by domain: two-phase C joins its A domain, unlisted pr
   assert.equal(summary.families.reduce((sum, f) => sum + f.total, 0), summary.hostWork.total);
   const unsampled = summarize(inventory, null);
   assert.deepEqual(unsampled.families.map((f) => [f.domain, f.total, f.used, f.calls]).slice(0, 2), [['未登记前缀', 2, null, null], ['自动化', 2, null, null]]);
-  assert.match(renderMarkdown(summary), /## 要 Host 做的：按领域排行[\s\S]*\| 1 \| 未登记前缀 \| 2 \| 1 \| 4 \| odd 1、other 1 \|/);
+  assert.match(renderSummary(summary), /### 要 Host 做的：按领域排行[\s\S]*\| 1 \| 未登记前缀 \| 2 \| 1 \| 4 \| odd 1、other 1 \|/);
 });
 
 test('reports what a window-class channel does in client mode from the two handler snapshots', () => {
