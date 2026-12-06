@@ -570,13 +570,16 @@ test('queued context-window mutations refuse writes when profileHold activates b
   // and enter enqueueMutation behind #1, then engage profileHold.
   await queuedAdmitted;
   await Promise.resolve();
+  // Observe both rejections before releasing the queue: their HTTP responses may arrive first.
+  const queuedRejections = Promise.all([
+    assert.rejects(queuedReset, err => err.code === 'PRECONDITION_FAILED'),
+    assert.rejects(queuedCompaction, err => err.code === 'PRECONDITION_FAILED'),
+  ]);
   h.setHeld(true);
   releaseFirstRefresh();
 
-  const firstView = await firstPromise;
+  const [firstView] = await Promise.all([firstPromise, queuedRejections]);
   assert.equal(firstView.limit, 180_000);
-  await assert.rejects(queuedReset, err => err.code === 'PRECONDITION_FAILED');
-  await assert.rejects(queuedCompaction, err => err.code === 'PRECONDITION_FAILED');
 
   // Disk state and refresh count must reflect only mutation #1 (neither queued write ran).
   assert.equal(refreshCalls, 1, 'queued mutations rejected by profileHold must not refresh live sessions');
