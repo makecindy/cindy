@@ -88,6 +88,10 @@ async function fixture(context, controls = {}) {
   const desktops = [];
   const coexistence = controls.coexistence ? hostCoexistence(t, desktops) : null;
   const assertWritable = () => {
+    if (controls.refuseNextWrite) {
+      controls.refuseNextWrite = false;
+      throw holdError('Fixture transient upload refusal');
+    }
     if (held) throw holdError('Fixture profile hold');
     // As main.ts assertHostIpcWritable.
     const queueHold = coexistence?.queue.profileHoldReason();
@@ -216,6 +220,7 @@ async function fixture(context, controls = {}) {
             const sent = await hostOutbound.guardedOutboundFetch(url, init, () => {
               beforeDispatch();
               if (controls.atAdmission) queueMicrotask(() => boundary(controls.atAdmission, false));
+              if (controls.refuseUploadOnce) queueMicrotask(() => { controls.refuseNextWrite = true; });
             }, { targetUrl: url, allowHttp: true, allowPrivateNetwork: true }, gate);
             controls.transport = 'response';
             return sent;
@@ -886,6 +891,9 @@ for (const [result, remote, recorded] of [
   ['rejected latest', { moderationStatus: 'blocked' }, false],
   ['rejected latest with a newer active review', { moderationStatus: 'blocked', pendingVersion: { version: '1.2.0', status: 'scanning' } }, false],
   ['rejected latest with the same active review version', { moderationStatus: 'blocked', pendingVersion: { version: '1.1.0', status: 'pending' } }, true],
+  ...['passed', 'pass', 'approved'].map(status => [status + ' review for the same version', {
+    moderationStatus: 'blocked', pendingVersion: { version: '1.1.0', status },
+  }, true]),
   ['rejected latest with no explicit status for the same pending version', { moderationStatus: 'blocked', pendingVersion: { version: '1.1.0' } }, false],
   ['rejected same-version review above a published latest', { moderationStatus: 'published', pendingVersion: { version: '1.1.0', status: 'rejected' } }, false],
   ['different rejected pending version', { pendingVersion: { version: '1.2.0', status: 'rejected' } }, true],
@@ -1019,6 +1027,14 @@ test('cross-check P1: production package upload delivers the archive while admit
   assert.equal(f.requestsOf('PUT', '/oss'), 1);
   assert.ok(f.ossBytes[0] > 0, 'the object store received the archive');
   assert.equal(f.commits.length, 1);
+});
+
+test('upload reports the dispatch refusal even when the next admission check passes', async t => {
+  const f = await fixture(t, { productionUpload: true, refuseUploadOnce: true });
+  const result = await capture(f.publish());
+  assert.equal(result.code, 'PRECONDITION_FAILED');
+  assert.equal(f.requestsOf('PUT', '/oss'), 0);
+  assert.equal(f.commits.length, 0);
 });
 // Ground: reviewer-2 cross-check (cross-check-read-writes-dispatch.md, 4D-4 P1). The
 // transport awaited DNS/proxy checks after the last admission check, so a boundary

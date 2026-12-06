@@ -5,6 +5,7 @@ import matter from 'gray-matter';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { isActivePublishedReview, normalizePublishedStatus, type PublishedStatusSource } from '../../../desktop/src/shared/skillhubPublishedStatus.js';
 import { physicalIdentity } from '../../../desktop/src/main/skillhub/skillScanGrants.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -94,7 +95,7 @@ function publicationProofMode(info: PublishedStatusSource, version: string): Pub
   const exact = pendingVersion === version ? pending : latestVersion === version ? latest : null;
   const released = latest === 'published' && (!sameVersion || pending === 'published') ? latestVersion : null;
   if (exact === 'rejected' || isLaterRelease(released, version)) return 'repair-only';
-  if (released === version || isActivePublishedReview(exact)) return 'apply';
+  if (exact === 'published' || isActivePublishedReview(exact)) return 'apply';
   return null;
 }
 
@@ -173,7 +174,11 @@ type GuardedFetch = ReturnType<typeof createOutboundTransport>['guardedOutboundF
  */
 export function createSkillhubPackageUpload(guardedFetch: GuardedFetch, assertWritable: () => void): SkillPublishPorts['upload'] {
   return async (url, init, check) => {
-    const admit = check ?? assertWritable;
+    let refusal: unknown;
+    const admit = () => {
+      try { (check ?? assertWritable)(); }
+      catch (error) { refusal = error; throw error; }
+    };
     try {
       const { response, release } = await guardedFetch(url,
         { ...init, redirect: 'error', credentials: 'omit',
@@ -181,7 +186,10 @@ export function createSkillhubPackageUpload(guardedFetch: GuardedFetch, assertWr
         admit, undefined, admit);
       try { await response.body?.cancel(); return new Response(null, { status: response.status }); }
       finally { await release(); }
-    } catch { throw new Error('SkillHub package upload failed'); }
+    } catch {
+      if (isIpcError(refusal)) throw refusal;
+      throw new Error('SkillHub package upload failed');
+    }
   };
 }
 

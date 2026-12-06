@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
 import { ServerApiError } from '../serverApiClient';
+import { isIpcError } from '../../shared/ipc-errors';
 import { publishErrorDetail, serverPublishErrorCode, type SkillhubPublishErrorCode } from '../../shared/skillhubPublishErrors';
 import type { SkillhubMarketFetcher } from './marketService';
 import { computeFolderHash } from './folderHash';
@@ -507,6 +508,7 @@ export class SkillPublishServiceCore {
             );
           }
         } catch (err) {
+          if (execution.checkWrite && isIpcError(err)) throw err;
           const elapsedMs = Date.now() - ossStartedAt;
           const errMsg = err instanceof Error ? err.message : String(err);
           const errStack = err instanceof Error ? err.stack : undefined;
@@ -654,6 +656,7 @@ export class SkillPublishServiceCore {
       }
     } catch (err) {
       if (err instanceof Error && 'code' in err && err.code === 'REMOTE_RESULT_UNKNOWN') throw err;
+      if (execution.checkWrite && isIpcError(err)) throw err;
       const code = isCancelled() ? 'CANCELLED' : unhandledPublishErrorToCode(err);
       const message = isCancelled() ? '已取消' : err instanceof Error ? err.message : String(err);
       if (isCancelled()) {
