@@ -454,14 +454,18 @@ describe('Cindy Core media invocation state and security boundary', () => {
   }
 
   // Exercise prepare, paid submission, source approval and receipt recovery together.
-  it.each(['image.generate', 'image.edit'] as const)('delivers a root-relative %s result from the bound origin', async capability => {
+  it.each([
+    ['image.generate', '/media/gen/example.png'],
+    ['image.generate', 'media/gen/example.png'],
+    ['image.edit', './media/gen/example.png'],
+  ] as const)('delivers a relative %s result %s from the bound origin', async (capability, path) => {
     const op = operation({ mode: 'sync', media: [{ path: ['data', '0', 'url'], encoding: 'url', kind: 'image' }] });
     const { model, connection } = setupGuideDriven({ ...op, capability });
     const prepared = await callCindyMedia({ action: 'prepare', providerId: model.providerId, modelId: model.id, capability });
     expect(prepared.ok).toBe(true);
     const body = capability === 'image.edit' ? { prompt: 'edit', image: PNG.toString('base64') } : { prompt: 'generate' };
     const request = { action: 'request' as const, invocationId: String(prepared.invocation_id), body };
-    const url = '/media/gen/example.png?signature=opaque';
+    const url = path + '?signature=opaque';
     mocks.outboundFetch.mockResolvedValueOnce(Response.json({ data: [{ url }] })).mockResolvedValueOnce(new Response(PNG));
     if (capability === 'image.edit') {
       mocks.confirm.mockResolvedValueOnce(false);
@@ -474,7 +478,7 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(await callCindyMedia(request)).toMatchObject({ ok: true, status: 'complete' });
     expect(mocks.outboundFetch).toHaveBeenCalledTimes(2);
     const [downloadUrl, init] = mocks.outboundFetch.mock.calls[1]!;
-    expect(downloadUrl).toBe('https://relay.example' + url);
+    expect(downloadUrl).toBe('https://relay.example/media/gen/example.png?signature=opaque');
     expect(init.method).toBe('GET');
     expect(init.headers).toBeUndefined();
     expect(mocks.ingestMedia).toHaveBeenCalledOnce();

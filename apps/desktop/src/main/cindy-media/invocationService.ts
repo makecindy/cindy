@@ -843,10 +843,11 @@ function assertResultMime(kind: MediaResultKind, mimeType: string): void {
 }
 
 function resolveImageResultUrl(raw: string, origin: string | undefined): string {
-  if (!origin || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return raw;
+  if (!origin || raw !== raw.trim() || /^[a-z][a-z\d+.-]*:/i.test(raw) ||
+      /^[?#]/.test(raw) || raw.startsWith('//') || raw.includes('\\')) return raw;
   // Tabs and line breaks are stripped by URL parsing and may disguise an authority.
   if (/[\t\r\n]/.test(raw)) return raw;
-  return origin + raw;
+  return origin + (raw.startsWith('/') ? raw : '/' + raw);
 }
 
 async function mediaBytes(
