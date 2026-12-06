@@ -1491,6 +1491,22 @@ function ModelSelectorContentView({
           );
           return;
         }
+        // read-config already identifies the native default-account case; do
+        // not launch live quota reads just to rediscover that no pool exists.
+        if (config.accounts.length === 1 && config.accounts[0]?.id === 'default'
+          && !config.accounts[0]?.paused) {
+          setAnthropicPoolAttributionState((state) =>
+            state.scope === poolAttributionScope && state.value === 'legacy'
+              ? state
+              : { scope: poolAttributionScope, value: 'legacy' },
+          );
+          return;
+        }
+        // No account can be assigned when every configured member is paused.
+        if (config.accounts.length > 0 && config.accounts.every((account) => account.paused)) {
+          setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'paused' });
+          return;
+        }
         if (config.disconnected) {
           setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'unavailable' });
           return;
