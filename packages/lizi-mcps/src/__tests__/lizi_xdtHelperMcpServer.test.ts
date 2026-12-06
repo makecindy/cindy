@@ -1549,16 +1549,18 @@ it('discovers native app settings in all three harnesses and rejects invalid or 
   }
 });
 
-// Regression: a settings section may reject a mutually exclusive patch with a
-// field-level action. Keep that code/message at the MCP boundary instead of
-// replacing it with SETTINGS_OPERATION_FAILED.
-it('returns actionable memory conflict details from update_app_settings', async () => {
+// Regression: Desktop's createAppSettingsService wraps a section result under
+// result. Preserve that production wire shape through the MCP boundary.
+// Bug: #9007 memory conflict action was flattened before reaching the caller.
+// Existing helper coverage used a synthetic flat callback and missed the wrapper.
+// Minimal failure: a memory update returns { result: { conflictingFields, requires } }.
+// tier: unit (MCP wire).
+it('preserves the wrapped memory conflict result from the app settings service', async () => {
   const settings = vi.fn(async () => ({
-    ok: false,
-    errorCode: 'MEMORY_SETTINGS_CONFLICT',
-    message: 'Cindy 记忆开启时不能同时修改 Claude Code 或 Codex 原生记忆。请先将 maker 设为 false。',
-    conflictingFields: ['claudeCode', 'codex'],
-    requires: { maker: false },
+    result: {
+      conflictingFields: ['claudeCode', 'codex'],
+      requires: { maker: false },
+    },
   }));
   const server = createXdtHelperMcpServer({ appSettings: { call: settings } },
     { agentKind: 'codex', workingDir: '/fixture', sessionId: 'memory-settings-owner' });
@@ -1569,11 +1571,9 @@ it('returns actionable memory conflict details from update_app_settings', async 
     const payload = parsePayload(await client.callTool({ name: 'call_tool', arguments: {
       name: 'update_app_settings', args: { section: 'memory', patch: { maker: true, claudeCode: true, codex: true } },
     } }));
-    expect(payload).toMatchObject({ ok: false, errorCode: 'MEMORY_SETTINGS_CONFLICT', data: {
+    expect(payload).toMatchObject({ ok: true, data: { result: {
       conflictingFields: ['claudeCode', 'codex'], requires: { maker: false },
-    } });
-    expect((payload.data as { hint: string }).hint).toContain('maker');
-    expect(JSON.stringify(payload)).not.toContain('SETTINGS_OPERATION_FAILED');
+    } } });
   } finally { await client.close(); await server.close(); }
 });
 
