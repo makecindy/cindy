@@ -58,6 +58,8 @@ function makeDriverOutputSchema(versionTag: 'v1' | 'v2' = 'v1'): NonNullable<Too
         properties: {
           status: { type: 'string', enum: ['satisfied', 'unsatisfied', 'unknown'] },
           elapsed_ms: { type: 'integer', format: 'uint64' },
+          seq_id: { type: 'integer', format: 'int64' },
+          signed_offset: { type: 'integer', format: 'int' },
           delivery: {
             type: ['object', 'null'],
             additionalProperties: false,
@@ -146,37 +148,41 @@ describe('Computer Use cua-driver MCP session schema validation (real MCP Client
       delivery: { mode: 'background', delivered_count: 3 },
     });
 
-    // Nullable uint32 + boundary values (including exact IEEE-754 uint64 value 2**53) pass.
+    // Nullable uint32 + exact IEEE-754 2**53 + Rust u64::MAX / i64::MAX JSON.parse values pass.
+    const parsedU64Max = JSON.parse('18446744073709551615') as number;
+    const parsedI64Max = JSON.parse('9223372036854775807') as number;
     nextResult = {
       content: [],
       structuredContent: {
         status: 'satisfied',
         elapsed_ms: 2 ** 53,
+        seq_id: parsedI64Max,
+        signed_offset: parsedI64Max,
         delivery: { mode: 'background', delivered_count: null },
       },
     };
     await expect(
       callComputerDriverTool('verify_state', {}, { sessionId: 'schema-sess-1' }),
-    ).resolves.toMatchObject({ elapsed_ms: 2 ** 53 });
+    ).resolves.toMatchObject({ elapsed_ms: 2 ** 53, seq_id: parsedI64Max, signed_offset: parsedI64Max });
 
     nextResult = {
       content: [],
       structuredContent: {
         status: 'satisfied',
-        elapsed_ms: 0,
+        elapsed_ms: parsedU64Max,
         delivery: { mode: 'background', delivered_count: 4_294_967_295 },
       },
     };
     await expect(
       callComputerDriverTool('verify_state', {}, { sessionId: 'schema-sess-1' }),
-    ).resolves.toMatchObject({ delivery: { delivered_count: 4_294_967_295 } });
+    ).resolves.toMatchObject({ elapsed_ms: parsedU64Max, delivery: { delivered_count: 4_294_967_295 } });
 
-    // Out-of-range uint32 (-1 and 2^32) and uint64 (-1 and 2^64) must fail output validation.
+    // Out-of-range uint32 (-1 and 2^32) and uint64 (-1 and 2^65) must fail output validation.
     for (const badContent of [
       { status: 'satisfied', elapsed_ms: 1, delivery: { mode: 'background', delivered_count: -1 } },
       { status: 'satisfied', elapsed_ms: 1, delivery: { mode: 'background', delivered_count: 4_294_967_296 } },
       { status: 'satisfied', elapsed_ms: -1, delivery: { mode: 'background', delivered_count: 0 } },
-      { status: 'satisfied', elapsed_ms: 2 ** 64, delivery: { mode: 'background', delivered_count: 0 } },
+      { status: 'satisfied', elapsed_ms: 2 ** 65, delivery: { mode: 'background', delivered_count: 0 } },
     ]) {
       nextResult = { content: [], structuredContent: badContent };
       await expect(

@@ -9,6 +9,7 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 import {
+  MCP_NUMERIC_SCHEMA_FORMATS,
   createMcpJsonSchemaValidator,
   getSharedMcpJsonSchemaValidator,
   prepareStartupGhostToolInputSchema,
@@ -38,17 +39,16 @@ describe('MCP shared JSON Schema validator', () => {
     ['int8', -128, 127, -129, 128],
     ['int16', -32_768, 32_767, -32_769, 32_768],
     ['int32', -2_147_483_648, 2_147_483_647, -2_147_483_649, 2_147_483_648],
-    ['int64', -(2 ** 63), 2 ** 63 - 1024, -(2 ** 63) - 2048, 2 ** 63],
-    ['int128', -(2 ** 127), 2 ** 127 - 2 ** 74, -(2 ** 127) - 2 ** 75, 2 ** 127],
-    ['int', -(2 ** 63), 2 ** 63 - 1024, -(2 ** 63) - 2048, 2 ** 63],
+    ['int', -(2 ** 63), 2 ** 63, -(2 ** 64), 2 ** 64],
+    ['int128', -(2 ** 127), 2 ** 127, -(2 ** 128), 2 ** 128],
     ['uint8', 0, 255, -1, 256],
     ['uint16', 0, 65_535, -1, 65_536],
     ['uint32', 0, 4_294_967_295, -1, 4_294_967_296],
-    ['uint64', 0, 2 ** 64 - 2048, -1, 2 ** 64],
-    ['uint128', 0, 2 ** 128 - 2 ** 75, -1, 2 ** 128],
-    ['uint', 0, 2 ** 64 - 2048, -1, 2 ** 64],
+    ['uint64', 0, 2 ** 64, -1, 2 ** 65],
+    ['uint', 0, 2 ** 64, -1, 2 ** 65],
+    ['uint128', 0, 2 ** 128, -1, 2 ** 129],
   ] as const)(
-    'validates schemars numeric format %s with real bit-width bounds and zero unknown-format warnings',
+    'validates numeric format %s with real inclusive bounds and zero unknown-format warnings',
     (format, minValid, maxValid, belowMin, aboveMax) => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const validator = createMcpJsonSchemaValidator();
@@ -70,9 +70,17 @@ describe('MCP shared JSON Schema validator', () => {
     },
   );
 
-  it('preserves compatibility for exact 64-bit integer 2**53 in MCP clients and startup plugin schemas', async () => {
+  it('preserves upstream ajv-formats int32/int64 semantics and accepts parsed Rust u64::MAX / i64::MAX and 2**53', () => {
+    // Must not override formats already registered by ajv-formats.
+    expect(MCP_NUMERIC_SCHEMA_FORMATS).not.toHaveProperty('int32');
+    expect(MCP_NUMERIC_SCHEMA_FORMATS).not.toHaveProperty('int64');
+    expect(MCP_NUMERIC_SCHEMA_FORMATS).not.toHaveProperty('float');
+    expect(MCP_NUMERIC_SCHEMA_FORMATS).not.toHaveProperty('double');
+
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const exactTwoPow53 = 2 ** 53; // 9007199254740992 — exact IEEE-754 integer within int64/uint64
+    const exactTwoPow53 = 2 ** 53;
+    const parsedU64Max = JSON.parse('18446744073709551615') as number; // === 2 ** 64
+    const parsedI64Max = JSON.parse('9223372036854775807') as number; // === 2 ** 63
 
     const validator = createMcpJsonSchemaValidator();
     const checkInt64 = validator.getValidator({
@@ -82,7 +90,20 @@ describe('MCP shared JSON Schema validator', () => {
     });
     expect(checkInt64({ id: exactTwoPow53 }).valid).toBe(true);
     expect(checkInt64({ id: -exactTwoPow53 }).valid).toBe(true);
-    expect(checkInt64({ id: 2 ** 63 }).valid).toBe(false);
+    expect(checkInt64({ id: parsedI64Max }).valid).toBe(true);
+    // Upstream ajv-formats validateInt64 accepts any Number.isInteger value without tightening.
+    expect(checkInt64({ id: 2 ** 64 }).valid).toBe(true);
+    expect(checkInt64({ id: 1.5 }).valid).toBe(false);
+
+    const checkInt = validator.getValidator({
+      type: 'object',
+      properties: { id: { type: 'integer', format: 'int' } },
+      required: ['id'],
+    });
+    expect(checkInt({ id: exactTwoPow53 }).valid).toBe(true);
+    expect(checkInt({ id: parsedI64Max }).valid).toBe(true);
+    expect(checkInt({ id: -(2 ** 63) }).valid).toBe(true);
+    expect(checkInt({ id: 2 ** 64 }).valid).toBe(false);
 
     const checkUint64 = validator.getValidator({
       type: 'object',
@@ -90,22 +111,32 @@ describe('MCP shared JSON Schema validator', () => {
       required: ['id'],
     });
     expect(checkUint64({ id: exactTwoPow53 }).valid).toBe(true);
+    expect(checkUint64({ id: parsedU64Max }).valid).toBe(true);
     expect(checkUint64({ id: -1 }).valid).toBe(false);
-    expect(checkUint64({ id: 2 ** 64 }).valid).toBe(false);
+    expect(checkUint64({ id: 2 ** 65 }).valid).toBe(false);
 
     const startupSchema = prepareStartupGhostToolInputSchema({
       type: 'object',
       properties: {
         cursor: { type: 'integer', format: 'int64' },
+        offset: { type: 'integer', format: 'int' },
         frame: { type: 'integer', format: 'uint64' },
       },
-      required: ['cursor', 'frame'],
+      required: ['cursor', 'offset', 'frame'],
       additionalProperties: false,
     })!;
-    expect(startupSchema.safeParse({ args: { cursor: exactTwoPow53, frame: exactTwoPow53 } }).success).toBe(true);
-    expect(startupSchema.safeParse({ args: { cursor: 2 ** 63, frame: 0 } }).success).toBe(false);
-    expect(startupSchema.safeParse({ args: { cursor: 0, frame: -1 } }).success).toBe(false);
-    expect(startupSchema.safeParse({ args: { cursor: 0, frame: 2 ** 64 } }).success).toBe(false);
+    expect(
+      startupSchema.safeParse({
+        args: { cursor: parsedI64Max, offset: parsedI64Max, frame: parsedU64Max },
+      }).success,
+    ).toBe(true);
+    expect(
+      startupSchema.safeParse({
+        args: { cursor: exactTwoPow53, offset: exactTwoPow53, frame: exactTwoPow53 },
+      }).success,
+    ).toBe(true);
+    expect(startupSchema.safeParse({ args: { cursor: 0, offset: 0, frame: -1 } }).success).toBe(false);
+    expect(startupSchema.safeParse({ args: { cursor: 0, offset: 0, frame: 2 ** 65 } }).success).toBe(false);
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
@@ -251,7 +282,7 @@ describe('MCP shared JSON Schema validator', () => {
     expect(checkDag({ first: -1, second: 2 }).valid).toBe(false);
   });
 
-  it('works with real MCP Client output validation and prepareStartupGhostToolInputSchema', async () => {
+  it('works with real MCP Client output validation (including u64::MAX / i64::MAX) and prepareStartupGhostToolInputSchema', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const compileSpy = vi.spyOn(Ajv.prototype, 'compile');
 
@@ -260,13 +291,23 @@ describe('MCP shared JSON Schema validator', () => {
       properties: {
         delivered_count: { type: 'integer' as const, format: 'uint32' },
         elapsed_ms: { type: 'integer' as const, format: 'uint64' },
+        seq_id: { type: 'integer' as const, format: 'int64' },
+        signed_offset: { type: 'integer' as const, format: 'int' },
       },
-      required: ['delivered_count', 'elapsed_ms'],
+      required: ['delivered_count', 'elapsed_ms', 'seq_id', 'signed_offset'],
     };
+
+    const parsedU64Max = JSON.parse('18446744073709551615') as number;
+    const parsedI64Max = JSON.parse('9223372036854775807') as number;
 
     let nextResult: CallToolResult = {
       content: [],
-      structuredContent: { delivered_count: 2, elapsed_ms: 2 ** 53 },
+      structuredContent: {
+        delivered_count: 2,
+        elapsed_ms: parsedU64Max,
+        seq_id: parsedI64Max,
+        signed_offset: parsedI64Max,
+      },
     };
 
     const server = new Server(
@@ -288,14 +329,30 @@ describe('MCP shared JSON Schema validator', () => {
 
     await client.listTools();
     await expect(client.callTool({ name: 'measure' })).resolves.toMatchObject({
-      structuredContent: { delivered_count: 2, elapsed_ms: 2 ** 53 },
+      structuredContent: {
+        delivered_count: 2,
+        elapsed_ms: parsedU64Max,
+        seq_id: parsedI64Max,
+        signed_offset: parsedI64Max,
+      },
     });
 
     nextResult = {
       content: [],
-      structuredContent: { delivered_count: -1, elapsed_ms: 15 },
+      structuredContent: { delivered_count: 2, elapsed_ms: 2 ** 53, seq_id: 2 ** 53, signed_offset: 2 ** 53 },
     };
-    await expect(client.callTool({ name: 'measure' })).rejects.toThrow('Structured content does not match');
+    await expect(client.callTool({ name: 'measure' })).resolves.toMatchObject({
+      structuredContent: { elapsed_ms: 2 ** 53, seq_id: 2 ** 53, signed_offset: 2 ** 53 },
+    });
+
+    for (const bad of [
+      { delivered_count: -1, elapsed_ms: 15, seq_id: 1, signed_offset: 1 },
+      { delivered_count: 1, elapsed_ms: -1, seq_id: 1, signed_offset: 1 },
+      { delivered_count: 1, elapsed_ms: 2 ** 65, seq_id: 1, signed_offset: 1 },
+    ]) {
+      nextResult = { content: [], structuredContent: bad };
+      await expect(client.callTool({ name: 'measure' })).rejects.toThrow('Structured content does not match');
+    }
 
     // Startup ghost tool schema preparation reuses the same shared validator and enforces uint32 bounds.
     const pluginParams = {

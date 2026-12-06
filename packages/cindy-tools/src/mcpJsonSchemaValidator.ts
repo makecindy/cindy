@@ -11,50 +11,46 @@ const MIN_INT8 = -(2 ** 7);
 const MAX_INT8 = 2 ** 7 - 1;
 const MIN_INT16 = -(2 ** 15);
 const MAX_INT16 = 2 ** 15 - 1;
-const MIN_INT32 = -(2 ** 31);
-const MAX_INT32 = 2 ** 31 - 1;
 const MIN_INT64 = -(2 ** 63);
-const EXCLUSIVE_MAX_INT64 = 2 ** 63;
+const MAX_INT64_IEEE754 = 2 ** 63;
 const MIN_INT128 = -(2 ** 127);
-const EXCLUSIVE_MAX_INT128 = 2 ** 127;
+const MAX_INT128_IEEE754 = 2 ** 127;
 
 const MAX_UINT8 = 2 ** 8 - 1;
 const MAX_UINT16 = 2 ** 16 - 1;
 const MAX_UINT32 = 2 ** 32 - 1;
-const EXCLUSIVE_MAX_UINT64 = 2 ** 64;
-const EXCLUSIVE_MAX_UINT128 = 2 ** 128;
+const MAX_UINT64_IEEE754 = 2 ** 64;
+const MAX_UINT128_IEEE754 = 2 ** 128;
 
 const DEFAULT_MAX_CACHED_VALIDATORS = 256;
 const DEFAULT_MAX_CACHEABLE_SCHEMA_CHARS = 65_536;
 const MAX_CACHEABLE_SCHEMA_DEPTH = 64;
 
-function isIntInInclusiveRange(value: number, min: number, max: number): boolean {
+function isIntInRange(value: number, min: number, max: number): boolean {
   return Number.isInteger(value) && value >= min && value <= max;
 }
 
-function isIntInHalfOpenRange(value: number, min: number, exclusiveMax: number): boolean {
-  return Number.isInteger(value) && value >= min && value < exclusiveMax;
-}
-
 /**
- * Rust `schemars` and OpenAPI integer formats registered as numeric Ajv formats
- * with true bit-width bounds (using half-open `[min, 2^N)` bounds for 64/128-bit
- * widths so exact IEEE-754 integers like `2 ** 53` remain valid while genuine
- * width overflows like `2 ** 63` / `2 ** 64` and negative unsigned values fail).
+ * Rust `schemars` integer formats not covered by `ajv-formats`.
+ *
+ * Formats already provided by `ajv-formats` (`int32`, `int64`, `float`, `double`)
+ * are intentionally left untouched to preserve upstream SDK validation semantics.
+ * Widths >= 53 bits use inclusive IEEE-754 rounded upper bounds so sentinel
+ * maximums such as `JSON.parse('18446744073709551615') === 2 ** 64` (`u64::MAX`)
+ * and `JSON.parse('9223372036854775807') === 2 ** 63` (`i64::MAX`) remain valid,
+ * while negative unsigned values and values above the rounded bit-width fail.
  */
 export const MCP_NUMERIC_SCHEMA_FORMATS: Readonly<Record<string, FormatDefinition<number>>> = {
-  int8: { type: 'number', validate: (value) => isIntInInclusiveRange(value, MIN_INT8, MAX_INT8) },
-  int16: { type: 'number', validate: (value) => isIntInInclusiveRange(value, MIN_INT16, MAX_INT16) },
-  int32: { type: 'number', validate: (value) => isIntInInclusiveRange(value, MIN_INT32, MAX_INT32) },
-  int64: { type: 'number', validate: (value) => isIntInHalfOpenRange(value, MIN_INT64, EXCLUSIVE_MAX_INT64) },
-  int128: { type: 'number', validate: (value) => isIntInHalfOpenRange(value, MIN_INT128, EXCLUSIVE_MAX_INT128) },
-  int: { type: 'number', validate: (value) => isIntInHalfOpenRange(value, MIN_INT64, EXCLUSIVE_MAX_INT64) },
-  uint8: { type: 'number', validate: (value) => isIntInInclusiveRange(value, 0, MAX_UINT8) },
-  uint16: { type: 'number', validate: (value) => isIntInInclusiveRange(value, 0, MAX_UINT16) },
-  uint32: { type: 'number', validate: (value) => isIntInInclusiveRange(value, 0, MAX_UINT32) },
-  uint64: { type: 'number', validate: (value) => isIntInHalfOpenRange(value, 0, EXCLUSIVE_MAX_UINT64) },
-  uint128: { type: 'number', validate: (value) => isIntInHalfOpenRange(value, 0, EXCLUSIVE_MAX_UINT128) },
-  uint: { type: 'number', validate: (value) => isIntInHalfOpenRange(value, 0, EXCLUSIVE_MAX_UINT64) },
+  int8: { type: 'number', validate: (value) => isIntInRange(value, MIN_INT8, MAX_INT8) },
+  int16: { type: 'number', validate: (value) => isIntInRange(value, MIN_INT16, MAX_INT16) },
+  int: { type: 'number', validate: (value) => isIntInRange(value, MIN_INT64, MAX_INT64_IEEE754) },
+  int128: { type: 'number', validate: (value) => isIntInRange(value, MIN_INT128, MAX_INT128_IEEE754) },
+  uint8: { type: 'number', validate: (value) => isIntInRange(value, 0, MAX_UINT8) },
+  uint16: { type: 'number', validate: (value) => isIntInRange(value, 0, MAX_UINT16) },
+  uint32: { type: 'number', validate: (value) => isIntInRange(value, 0, MAX_UINT32) },
+  uint64: { type: 'number', validate: (value) => isIntInRange(value, 0, MAX_UINT64_IEEE754) },
+  uint: { type: 'number', validate: (value) => isIntInRange(value, 0, MAX_UINT64_IEEE754) },
+  uint128: { type: 'number', validate: (value) => isIntInRange(value, 0, MAX_UINT128_IEEE754) },
 };
 
 export interface McpJsonSchemaValidatorOptions {
@@ -66,7 +62,7 @@ export interface McpJsonSchemaValidatorOptions {
 
 /**
  * Build an Ajv instance matching `@modelcontextprotocol/sdk`'s default options
- * plus `ajv-formats` and Rust `schemars` numeric formats.
+ * plus `ajv-formats` and Rust `schemars` numeric formats not in `ajv-formats`.
  */
 export function createMcpAjvInstance(): Ajv {
   const ajv = new Ajv({
