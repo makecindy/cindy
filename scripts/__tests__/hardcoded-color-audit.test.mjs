@@ -64,6 +64,12 @@ test('markdown labels are the innermost brackets, not the surrounding statement'
   assert.deepEqual(matchBareColors('[#4022](https://github.com/x/y/pull/4022)'), []);
 });
 
+test('Markdown bracket matching does not cross source string boundaries', () => {
+  const source = `const config = { prefix: '[', color: '#fff', suffix: '](help.md)' };`;
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  assert.deepEqual(matchBareColors("const link = '[#fff](help.md)';"), []);
+});
+
 test('numeric colour functions need a colour-bearing context; plain strings are prose', () => {
   for (const source of [
     "const label = 'RGB(1, 2, 3)';", "const label = 'hsl(120, 10%, 20%)';",
