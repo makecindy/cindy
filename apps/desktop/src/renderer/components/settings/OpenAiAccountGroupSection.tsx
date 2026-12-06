@@ -19,10 +19,11 @@ import { SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingDefinition } from './useSettingDefinition';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
 import { buildSubscriptionAccountUsageCard } from '../status/usageCardModel';
+import { SubscriptionCapacityStrip } from './SubscriptionCapacityStrip';
 
 function SubscriptionQuota({ providerId, accountId }: { providerId: string; accountId: string }) {
   const { t, i18n } = useTranslation();
-  const [accounts, setAccounts] = useState<Pick<SubscriptionAccountView, 'id' | 'identity' | 'usage'>[]>();
+  const [accounts, setAccounts] = useState<Pick<SubscriptionAccountView, 'id' | 'identity' | 'usage' | 'capacity' | 'apiKey'>[]>();
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const generation = useRef(0);
@@ -53,7 +54,13 @@ function SubscriptionQuota({ providerId, accountId }: { providerId: string; acco
       return <div key={account.id}>
         {account.identity && <p className="break-words text-12 text-[var(--text-secondary)]">{account.identity}</p>}
         {card?.windows.length
-          ? <QuotaHoverCard account={card} variant="embedded" hideIdentity />
+          ? (
+            <QuotaHoverCard account={card} variant="embedded" hideIdentity>
+              {!account.apiKey && account.capacity?.length ? (
+                <SubscriptionCapacityStrip estimates={account.capacity} locale={i18n.language} />
+              ) : null}
+            </QuotaHoverCard>
+          )
           : <p className="text-12 text-[var(--text-secondary)]">{t('subscriptionAccounts.unavailable')}</p>}
       </div>;
     }) : <p className="text-12 text-[var(--text-secondary)]">{t('subscriptionAccounts.unavailable')}</p>}

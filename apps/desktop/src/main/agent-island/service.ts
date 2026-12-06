@@ -952,7 +952,12 @@ export class AgentIslandService {
     const strings = buildAgentIslandStrings();
     this.cachedStrings = strings;
     this.cachedStringsLocale = locale;
-    setAgentIslandStrings(this.state, strings);
+    setAgentIslandStrings(this.state, strings, {
+      retrying: t('chat.routeRecovery.retrying'),
+      overload: t('chat.errorBanner.overloadRetrying'),
+      overloadWithoutCount: t('chat.errorBanner.overloadRetryingNoCount'),
+      rateLimit: t('chat.errorBanner.rateLimitRetrying'),
+    });
     return strings;
   }
 

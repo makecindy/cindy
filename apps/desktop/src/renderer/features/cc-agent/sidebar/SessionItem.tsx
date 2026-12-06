@@ -63,6 +63,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { toast } from '@/lib/toast';
+import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
 import { buildSessionInfoPieces, SessionInfoMeta } from './SessionInfoMeta';
@@ -114,7 +115,11 @@ import { useSessionAttentionUrgency } from '../contexts/SessionAttentionUrgencyC
 import { useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
-import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from './sidebarRightStatus';
+import {
+  isSessionAutoContinueWaiting,
+  projectSidebarSessionActivity,
+  resolveSessionRowRightStatus,
+} from './sidebarRightStatus';
 import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
 import { useSidebarIssueConfirm } from './useSidebarIssueConfirm';
 import { AutomationSessionButton } from './AutomationSessionButton';
@@ -553,7 +558,11 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   // 队列里还有没派发的消息 → 会话不是空闲：气泡已经标「排队中」，
   // 侧栏行不能按空闲渲染(同一个事实，两处一致)(#11299)。
   const hasQueuedInput = useSessionQueuedInput(session.id);
-  const rightStatusKind = resolveSessionRowRightStatus(sessionActivity, hasQueuedInput);
+  const rightStatusKind = resolveSessionRowRightStatus(
+    sessionActivity,
+    hasQueuedInput,
+    isSessionAutoContinueWaiting(session),
+  );
   const showRightStatus = rightStatusKind !== 'time';
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
   const renderTagMenu = (shortcut: string | undefined) => (
@@ -618,11 +627,17 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     try {
       await window.electronAPI.maker.schedule.runNow(effectiveScheduleId);
     } catch (e) {
-      toast.error(
-        t('scheduler.toast.runFailed', {
-          error: e instanceof Error ? e.message : String(e),
-        }),
-      );
+      // The Host may have accepted the run before the call was cut off; the run
+      // record is the source of truth, so a lost connection is not a failure.
+      if (isUnknownRunNowOutcome(e)) {
+        toast.info(t('scheduler.toast.runOutcomeUnknown'));
+      } else {
+        toast.error(
+          t('scheduler.toast.runFailed', {
+            error: e instanceof Error ? e.message : String(e),
+          }),
+        );
+      }
     }
   });
   const displayTitle = getSessionDisplayTitle(

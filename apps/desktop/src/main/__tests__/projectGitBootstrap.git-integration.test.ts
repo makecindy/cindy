@@ -242,4 +242,37 @@ describe('projectGitBootstrap', () => {
     expect(result.status).toBe('already-git');
     expect(path.resolve(result.repoRoot ?? '')).toBe(path.resolve(dir));
   });
+
+  it('does not add global Git trust during guarded bootstrap', async () => {
+    const dir = await makeTempDir();
+    const globalConfig = process.env.GIT_CONFIG_GLOBAL!;
+    const configBefore = await fs.readFile(globalConfig, 'utf8');
+    await gitExec(['init'], dir);
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1');
+    const request = { workingDir: dir, autoSnapshotEnabled: true };
+
+    const guarded = await ensureProjectGitInitialized({ ...request, assertCurrent: vi.fn() });
+
+    expect(await fs.readFile(globalConfig, 'utf8')).toBe(configBefore);
+    expect(guarded).toMatchObject({ status: 'skipped', reason: 'non-empty-project' });
+    expect(await ensureProjectGitInitialized(request)).toMatchObject({ status: 'already-git' });
+  });
+
+  it('does not complete an interrupted bootstrap for another session or snapshot new project files', async () => {
+    const dir = await makeTempDir();
+    const request = { workingDir: dir, autoSnapshotEnabled: true, sessionId: 'original' };
+    const assertCurrent = vi.fn<() => void>(() => { throw new Error('write admission changed'); });
+    assertCurrent.mockImplementationOnce(() => {});
+    expect(await ensureProjectGitInitialized({ ...request, assertCurrent })).toMatchObject({ status: 'failed' });
+    expect(await isGitRepo(dir)).toBe(true);
+
+    expect(await ensureProjectGitInitialized({ ...request, sessionId: 'other', assertCurrent: vi.fn() }))
+      .toMatchObject({ status: 'already-git' });
+    const newFile = path.join(dir, 'notes.md');
+    await fs.writeFile(newFile, 'Written while bootstrap was interrupted');
+    expect(await ensureProjectGitInitialized({ ...request, assertCurrent: vi.fn() }))
+      .toMatchObject({ status: 'already-git' });
+    await expect(gitExec(['rev-parse', '--verify', 'HEAD'], dir)).rejects.toMatchObject({ exitCode: 128 });
+    expect(await fs.readFile(newFile, 'utf8')).toBe('Written while bootstrap was interrupted');
+  });
 });

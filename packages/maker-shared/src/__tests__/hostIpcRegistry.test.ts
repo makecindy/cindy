@@ -33,7 +33,20 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'database-size-warning:measure': 'c9bd9ed1d781ef24',
   'database-size-warning:reset-settings': '3788a2987f6c1e1b',
   'database-size-warning:set-settings': '243ee38faa168f76',
+  'git-context:find-linked-worktree': 'eb2fe855a52a63ae',
+  'git-context:get': '7201582040c55a24',
+  'git-context:get-for-session': '6defe11d04770846',
+  'git-context:pr-refs:list': 'b6454c820dc514e6',
+  'git-context:pr-refs:list-all': '852e88dca5f3bba3',
+  'local-db:bots:model-chain-settings-get': '94e8033fa6152d2f',
+  'local-db:bots:model-chain-settings-reset': '756e6e6432337950',
+  'local-db:bots:model-chain-settings-set': 'a29019f7370c553e',
+  'local-db:bots:read-state:get': '08320264acce472f',
+  'local-db:bots:read-state:update': 'ac5f0de5275860d1',
   'maker:api-key:present': 'ef683af9a825bba6',
+  'maker:auto-title': '5d5c53c639441fda',
+  'maker:browser:open-for-login': '2cca4820ab36d7ff',
+  'maker:browser:status': '555d8e12d62fe1a1',
   'maker:claude-session-route:get': '5ecd714df283636f',
   'maker:codex-compaction:get': '9cda9ed92449f337',
   'maker:codex-compaction:set': 'c2a4617a5d991d86',
@@ -45,6 +58,16 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:git-safety:get': '2448cdd9b94fe15e',
   'maker:git-safety:reset': 'f5e26a3943a014d5',
   'maker:git-safety:set': '693f1a219c7ba11b',
+  'maker:im-default-settings:get': '192f0ba31601c6c6',
+  'maker:im-default-settings:reset': '36b41552f0bc2779',
+  'maker:im-default-settings:set': '2f99cf797f957f96',
+  'maker:mcp:custom:create': '7d4c104828e9dc66',
+  'maker:mcp:custom:delete': '0a0492751c72f76e',
+  'maker:mcp:custom:list': '657b94f91870a21c',
+  'maker:mcp:custom:refresh': '7f31829b2d0b5f7b',
+  'maker:mcp:custom:update': '3ed8617b86c6c043',
+  'maker:mcp:duplicates:choose': 'b98525e6b15e8015',
+  'maker:mcp:duplicates:list': '455e596978b9d85d',
   'maker:model-compaction:set': '3c4e3e30f9b5e184',
   'maker:model-context-limit:get': 'f9a43507a388e86c',
   'maker:model-context-limit:reset': '6026794afc913e9f',
@@ -62,10 +85,36 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:pi-compaction:get-state': '557409bb81bc8cd5',
   'maker:pi-compaction:reset-pct': '1363be37356a62f2',
   'maker:pi-compaction:set-pct': '3e763e7a05d2e44a',
+  'maker:pi-packages:list': 'e388d7652390c93e',
+  'maker:pi-packages:mutate': 'fb8c93909be2cf8b',
+  'maker:plugin-setup:submit-inline': '93541e6133cbae70',
+  'maker:plugins:clear-enabled': '324702e240f6c8ca',
+  'maker:plugins:clear-project-enabled': '1da0f5d1bf32dd7f',
+  'maker:plugins:get-state': '28a9ed6b1d64b17b',
+  'maker:plugins:list': '4cd3458987ae4628',
+  'maker:plugins:set-enabled': 'fc41308af6c6f873',
+  'maker:plugins:set-project-enabled': '059392ca166fc708',
   'maker:provider:order:set': 'aab1c56a189321ad',
   'maker:provider:presentation:set': '862ca7cebc98e276',
   'maker:provider:remote-access:set': '70a3381cfa421adc',
   'maker:provider:run-location:set': '52420ad15034556f',
+  'maker:schedule:create': '9bf501c03524f210',
+  'maker:schedule:delete': '24b20d52f7849809',
+  'maker:schedule:delete-run': 'cb3562fcf3d63489',
+  'maker:schedule:get': '3d0eb3f60b0459ff',
+  'maker:schedule:get-inflight-count': '1da2f1576b62440f',
+  'maker:schedule:get-runtime-state': '89a69e4e87330873',
+  'maker:schedule:get-unread-count': 'f32165eee50f3ad2',
+  'maker:schedule:list': 'df31691899fcddf3',
+  'maker:schedule:list-runs': '07e8e689432b99f5',
+  'maker:schedule:list-sidebar-index-runs': '12cb0a130ed97c20',
+  'maker:schedule:mark-all-runs-read': '5343e92a4e960c7d',
+  'maker:schedule:mark-run-read': 'cb55d676cf3946d6',
+  'maker:schedule:mark-schedule-runs-read': 'b48272f13521e99a',
+  'maker:schedule:pause': 'fb4e7be8a951f77e',
+  'maker:schedule:resume': '94f3761b05fc1c8f',
+  'maker:schedule:run-now': '8dfa62bb5f4f5add',
+  'maker:schedule:update': '01b9504739654441',
   'maker:session-background-activity': '271ba90bc46486f6',
   'maker:session-background-activity:list': '7f25b8d92705de17',
   'maker:session-background-tasks:list': '57eb48ca440d1aa0',
@@ -73,6 +122,9 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:session-runtime-fallback:get': '5d6d963faf33b1aa',
   'maker:session-runtime-fallback:reset': 'fb53e85fe7df2f3b',
   'maker:session-runtime-fallback:set': 'd3b1fccf233795fa',
+  'maker:session:commit-provisional': '19226eb0ddd8eefe',
+  'maker:session:prewarm': '4d0bbf416c048ec8',
+  'maker:session:turn-active': 'e557a7145a3ac9d4',
   'maker:set-context-window-budget': 'cd012c3c7c83316e',
   'maker:side-chat:list:v1': '6190d57f7d39b3a1',
   'maker:silent-encrypted-retry:get': '5f92ec46a6a2d3e5',
@@ -91,6 +143,39 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:usage:subscription-capacity': '238f88262720be64',
   'maker:usage:today': 'e23a90332558ed8c',
   'maker:usage:xai-subscription': '1a15a9912fc4159c',
+  'plugin-market:author-usage': '3f86b60f29787b93',
+  'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
+  'skillhub:compare-published': '3cfe0733cb3dc4f3',
+  'skillhub:get-folder-hash': '249470689289b225',
+  'skillhub:get-my-depts': 'a323bdd45ebc0efe',
+  'skillhub:get-published-files': '9b4d76ce6cfdf599',
+  'skillhub:get-published-visibility': 'a7bf8b48c65a2335',
+  'skillhub:get-scan-status': 'e7e09ab29463a1dc',
+  'skillhub:get-snapshot-diff': 'dc7ab3eea85e28ae',
+  'skillhub:get-usage-diagnosis-context': 'e35d9cbd861d2b20',
+  'skillhub:get-usage-summary': '54e54d36a3b4d037',
+  'skillhub:has-snapshot': '0f894eb27ccd3620',
+  'skillhub:info': '7139ecd3847c903a',
+  'skillhub:list-categories': 'c8f9fdee5fd3649a',
+  'skillhub:list-children': 'ea808ab26eb3e3fa',
+  'skillhub:list-market': '88c8882b3c191ac5',
+  'skillhub:list-published-versions': '10e66a1b5d83548b',
+  'skillhub:list-user-teams': '2d7e36a4e5fddb35',
+  'skillhub:read-published-file': 'c94886f23059d0de',
+  'skillhub:read-raw': 'd2f898d2e34c0d1c',
+  'skillhub:read-sibling-file': '6e7ded08e392f115',
+  'skillhub:read-skill': 'da44cdd802cc3f90',
+  'skillhub:reconcile-mine-registry': '6982686a350efe30',
+  'skillhub:registry:get-by-name': '26b41e819ef94abd',
+  'skillhub:rename-local': '00208f8b47e7aa93',
+  'skillhub:scan': 'e74b6000008e6246',
+  'skillhub:set-enabled': '2982343a2e465637',
+  'skillhub:sync': '9fbdd9c4f261c773',
+  'skillhub:validate-frontmatter': '235ac056b3d8e509',
+  'skillhub:write-file': 'bfb3922aae6bfb9e',
+  'worktree:branch-sync-status': '79d9ae541aff9460',
+  'worktree:get-for-session': '8077e4ba7b0c00fc',
+  'worktree:list-all': '8efaeb1566d27657',
 };
 
 const sorted = (values: readonly string[]) => [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -106,6 +191,17 @@ describe('host IPC registry', () => {
     expect(Object.keys(actual).sort()).toEqual(Object.keys(LOCKED_FINGERPRINTS).sort());
     // Local audience only on the generic route; read and write entries both have defined replay rules.
     expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
+  });
+
+  it('bounds the run-now wait below the transport limit and marks its answer as post-accept', () => {
+    const runNow = findHostIpcEntry('maker:schedule:run-now')!;
+    // Desktop waits for the run's terminal state, but the wait stays finite and
+    // below Node fetch's five-minute response-header limit (reviewer-2 round 9 P1).
+    expect(runNow.timeoutMs).toBe(270_000);
+    expect(runNow.timeoutMs!).toBeLessThan(300_000);
+    expect(runNow.awaitsAcceptedWork).toBe(true);
+    // Waiting policy is not part of the wire contract.
+    expect(hostIpcFingerprint(runNow)).toBe(LOCKED_FINGERPRINTS['maker:schedule:run-now']);
   });
 
   it('keeps every registration point sorted and every channel registered once', () => {
@@ -147,6 +243,28 @@ describe('host IPC registry', () => {
     // An extra field is a shape change the fingerprint does not know about.
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1', title: 'x' }])).toBe('value[0].title is not part of the contract');
     expect(checkHostIpcValue(entry.result, [{}])).toBe('value[0].id must be a string');
+  });
+
+  it('requires the author usage fields and keeps hidden counts distinct from exact counts', () => {
+    const { result } = findHostIpcEntry('plugin-market:author-usage')!;
+    const exact = { state: 'exact', value: '10' };
+    const hidden = { state: 'below_minimum' };
+    const kinds = ['tool', 'execution', 'main-view', 'panel', 'task-view', 'card-action', 'control-point', 'engine-turn'];
+    const dailyAverage = {
+      total: { state: 'suppressed' },
+      byKind: Object.fromEntries(kinds.map(kind => [kind, { state: 'unavailable' }])),
+    };
+    const day = { date: '2026-01-01', total: hidden, byKind: Object.fromEntries(kinds.map(kind => [kind, exact])) };
+    const usage = { schemaVersion: 1, timeZone: 'UTC', asOf: '2026-01-02T00:00:00.000Z', days: [day], dailyAverage };
+
+    expect(checkHostIpcValue(result, null)).toBeNull();
+    expect(checkHostIpcValue(result, usage)).toBeNull();
+    expect(checkHostIpcValue(result, { ...usage, days: undefined })).toBe('value.days must be an array');
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, byKind: {} }] })).toMatch(/value\.days\[0\]\.byKind\.tool/);
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, total: { ...hidden, value: '2' } }] }))
+      .toMatch(/value\.days\[0\]\.total/);
+    expect(checkHostIpcValue(result, { ...usage, dailyAverage: { ...dailyAverage, total: hidden } }))
+      .toMatch(/value\.dailyAverage\.total/);
   });
 
   it('accepts absent optional fields and refuses values outside a closed set', () => {
@@ -256,6 +374,27 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(unionSchema, 'ultrafast')).toBeNull();
     expect(checkHostIpcValue(unionSchema, false)).toBe('value did not match any allowed shape');
     expect(checkHostIpcValue(unionSchema, 'other')).toBe('value did not match any allowed shape');
+
+    const opaque = { type: 'json' as const };
+    expect(checkHostIpcValue(opaque, { nested: { any: ['json', 1, null, true] } })).toBeNull();
+    expect(checkHostIpcValue(opaque, null)).toBeNull();
+    // A shared, non-cyclic reference is JSON; only ancestors count as a cycle.
+    const shared = { value: 1 };
+    expect(checkHostIpcValue(opaque, { first: shared, second: shared })).toBeNull();
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (const invalid of [undefined, Number.NaN, Number.POSITIVE_INFINITY, () => 1, Symbol('s'), 10n,
+      new Date(), new Map(), cyclic]) {
+      expect(checkHostIpcValue(opaque, invalid)).toBe('value must be JSON data');
+    }
+    // Depth is bounded so an adversarial nesting cannot exhaust the stack.
+    const nest = (levels: number) => {
+      let value: unknown = 'leaf';
+      for (let i = 0; i < levels; i += 1) value = { value };
+      return value;
+    };
+    expect(checkHostIpcValue(opaque, nest(120))).toBeNull();
+    expect(checkHostIpcValue(opaque, nest(130))).toBe('value must be JSON data');
 
     const syncEntry = findHostIpcEntry('maker:model-visibility:sync')!;
     expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': true }])).toBeNull();

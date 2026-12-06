@@ -327,7 +327,7 @@ describe('Bot candidate recovery', () => {
   it('retains ordinary network auto-resume without requiring a route change', async () => {
     const h = harness(false);
     h.fallback.mockResolvedValue({ session: null, outcome: 'unchanged' });
-    h.onResumableTurnError('s', { message: 'Connection error.' }, h.item);
+    expect(h.onResumableTurnError('s', { message: 'Connection error.' }, h.item)).toMatchObject({ recoveryAction: 'retry' });
     await h.run();
     expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, false, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledOnce();
@@ -603,7 +603,7 @@ describe('model group failure handling', () => {
       if (!progress) return null;
       await scheduled.shift()!();
       const call = fallback.mock.calls.at(-1)!;
-      return { requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
+      return { progress, requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
     };
     return { fail, fallback, delays, resume, finalize, log, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
@@ -655,12 +655,12 @@ describe('model group failure handling', () => {
   ] as const)('retries twice and then switches on %s', async (_name, signals) => {
     const h = groupHarness('enabled', false);
     for (let retry = 0; retry < 2; retry += 1) {
-      expect(await h.fail(signals)).toMatchObject({ requireRouteChange: false, recovery: { retrySameSource: true } });
+      expect(await h.fail(signals)).toMatchObject({ requireRouteChange: false, progress: { recoveryAction: 'retry-source', attempt: retry + 1, maxAttempts: 2 }, recovery: { retrySameSource: true } });
     }
     h.fallback.mockResolvedValueOnce({
       session: null, outcome: 'switched', sourceSwitch: { from: 'Model · A', to: 'Model · B' },
     });
-    expect(await h.fail(signals)).toMatchObject({ requireRouteChange: true, recovery: { retrySameSource: false } });
+    expect(await h.fail(signals)).toMatchObject({ requireRouteChange: true, progress: { recoveryAction: 'switch-source' }, recovery: { retrySameSource: false } });
     expect(h.delays).toEqual([3000, 6000, 0]);
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
       agentSwitch: { from: 'Model · A', to: 'Model · B', cause: 'failed' },
@@ -683,6 +683,7 @@ describe('model group failure handling', () => {
     for (let retry = 0; retry < 2; retry += 1) {
       expect(await h.fail(rateLimitSignals)).toMatchObject({
         requireRouteChange: false,
+        progress: { recoveryAction: 'retry-source', attempt: retry + 1, maxAttempts: 2 },
         recovery: { retrySameSource: true, accountUnavailable: false },
       });
     }
@@ -691,6 +692,7 @@ describe('model group failure handling', () => {
     });
     expect(await h.fail(rateLimitSignals)).toMatchObject({
       requireRouteChange: true,
+      progress: { recoveryAction: 'switch-source' },
       recovery: { retrySameSource: false, accountUnavailable: false },
     });
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
@@ -762,7 +764,7 @@ describe('model group failure handling', () => {
   ] as const)('says on the continuation which source it moved to after %s', async (_name, signals, cause) => {
     const h = groupHarness();
     h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched', sourceSwitch: { from: 'Claude · A', to: 'GPT · B' } });
-    await h.fail(signals);
+    expect(await h.fail(signals)).toMatchObject({ progress: { recoveryAction: 'switch-source' } });
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1, { agentSwitch: { from: 'Claude · A', to: 'GPT · B', cause } }]);
   });
 
@@ -783,6 +785,7 @@ describe('model group failure handling', () => {
     // First two overload failures stay on the same model/source with exponential backoff.
     for (let retry = 0; retry < 2; retry += 1) {
       expect(await h.fail(signals)).toMatchObject({
+        progress: { recoveryAction: 'retry-source', attempt: retry + 1, maxAttempts: 2 },
         requireRouteChange: false,
         recovery: { retrySameSource: true, accountUnavailable: false },
       });
@@ -794,6 +797,7 @@ describe('model group failure handling', () => {
       session: null, outcome: 'switched', sourceSwitch: { from: 'GPT · A', to: 'GPT · B' },
     });
     expect(await h.fail(signals)).toMatchObject({
+      progress: { recoveryAction: 'switch-source' },
       requireRouteChange: true,
       recovery: { retrySameSource: false, accountUnavailable: false },
     });

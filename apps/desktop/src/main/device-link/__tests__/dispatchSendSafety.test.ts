@@ -31,6 +31,8 @@ import {
   CONTROLLER_CAPABILITY_TOOL_RESULT_LIVE_LIMIT_V1,
   CONTROLLER_CAPABILITY_TOOL_USE_EVENT_INPUT_OPTIONAL_V1,
 } from '@cindy/device-link';
+import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { versionMessageBody } from '../sessionMessageReuse';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { encodeHistoryViewDelta } from '../historyViewDelta';
@@ -777,6 +779,53 @@ describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
     expect(content.input?.timeout).toBe(1);
     expect(content.input?.command).toContain('[remote content truncated: payload too large]');
     expect(content.input?.command?.length).toBeLessThan(bigCommand.length);
+  });
+
+  // #15873: the first history page on a controller may already be truncated.
+  it.each([{ locations: [{ path: '/repo/correct.js ' }] }, { locations: [] }, { locations: [{ path: '/repo/' + 'a'.repeat(1032) + '.js' }] }])('retains ACP locations $locations in a bounded tool envelope', ({ locations }) => {
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => { throw tooLarge(); });
+    const row = { role: 'tool_use', id: 'm1', clientId: 'c1', sessionId: 's1', toolUseId: 'read',
+      content: { toolName: 'File', acpKind: 'read', acpLocations: locations,
+        input: { path: '/repo/wrong.js', padding: 'x'.repeat(160 * 1024) } } };
+    __testing.sendInvokeResultSafe(mkClient({ sendInvokeResult }) as never, 'ctrl', 'req',
+      { ok: true, result: [row] }, 'local-db:messages:list');
+    expect(sendInvokeResult.mock.calls[1][2].result[0]).toMatchObject({
+      content: { acpKind: 'read' },
+      agentMeta: { remoteContentTruncated: true },
+    });
+    const expected = (locations[0]?.path.length ?? 0) > 1024 ? undefined : locations;
+    const received = sendInvokeResult.mock.calls[1][2].result[0].content;
+    expect(received.acpLocations).toEqual(expected);
+    const presentation = mergeTruncatedToolPresentation(
+      { acp: readAcpToolPresentation({ acpLocations: locations }) },
+      { acp: readAcpToolPresentation(received) },
+    );
+    if (expected !== undefined) expect(received.input.path).toBe('/repo/wrong.js');
+    expect(describeToolUse(received.toolName, row.content.input, presentation)).toMatchObject({
+      kind: 'file', filePath: locations[0]?.path ?? '/repo/wrong.js',
+    });
+  });
+
+  it.each([512, 4096])('keeps ACP argument targets exact or absent at the %i-byte budget', budget => {
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => { throw tooLarge(); });
+    const rows = ['file_path', 'path', 'AbsolutePath', 'TargetFile'].flatMap(key =>
+      [0, 1].map(excess => {
+        const path = ' 界' + 'x'.repeat(budget - 5 + excess) + ' ';
+        return { role: 'tool_use', content: { toolName: 'File', acpKind: 'read',
+          input: { [key]: path, padding: 'x'.repeat(160 * 1024) } } };
+      }));
+    const filler = budget === 512 ? Array.from({ length: 22 }, () => ({
+      role: 'assistant', content: 'x'.repeat(120 * 1024),
+    })) : [];
+    __testing.sendInvokeResultSafe(mkClient({ sendInvokeResult }) as never, 'ctrl', 'req',
+      { ok: true, result: [...rows, ...filler] }, 'local-db:messages:list');
+    const projected = sendInvokeResult.mock.calls[1][2].result;
+    rows.forEach((row, i) => {
+      const path = Object.values(row.content.input)[0];
+      const content = projected[i].content;
+      expect(describeToolUse(content.toolName, content.input, { acp: readAcpToolPresentation(content) }))
+        .toMatchObject({ kind: 'file', filePath: i % 2 === 0 ? path : '' });
+    });
   });
 
   it('消息页单条内容未超限但整帧仍超限 → 二次压缩到 MAX_FRAME_BYTES 内', () => {

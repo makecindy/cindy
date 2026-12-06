@@ -102,6 +102,49 @@ describe("existing remote quota compatibility", () => {
     await expect(readSessionMenuAccountUsage(selected, r, provider)).rejects.toThrow('legacy host');
     expect(r.getAccountUsage).not.toHaveBeenCalled();
   });
+
+  it('skips per-provider channels for created subscription pools and synthetic sroute: providers', async () => {
+    const r = reader();
+    const createdOpenAi = {
+      id: 'openai-sub-pool',
+      auth: { method: 'oauth' as const },
+      subscriptionPool: 'openai' as const,
+    };
+    const openAiResult = await readSessionMenuAccountUsage(
+      { ...session, providerId: createdOpenAi.id },
+      r,
+      createdOpenAi,
+    );
+    expect(openAiResult).toMatchObject({ source: 'unavailable', windows: [], amounts: [] });
+    expect(r.getCodexRateLimits).not.toHaveBeenCalled();
+    expect(r.getAccountUsage).not.toHaveBeenCalled();
+
+    const createdAnthropic = {
+      id: 'anthropic-sub-pool',
+      auth: { method: 'oauth' as const },
+      subscriptionPool: 'anthropic' as const,
+    };
+    const claudeResult = await readSessionMenuAccountUsage(
+      { ...session, agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: createdAnthropic.id },
+      r,
+      createdAnthropic,
+    );
+    expect(claudeResult).toMatchObject({ source: 'unavailable', windows: [], amounts: [] });
+    expect(r.getSubscriptionUsage).not.toHaveBeenCalled();
+
+    const synthetic = {
+      id: 'sroute:auto:openai',
+      auth: { method: 'oauth' as const, native: 'codex' as const },
+    };
+    const syntheticResult = await readSessionMenuAccountUsage(
+      { ...session, providerId: synthetic.id },
+      r,
+      synthetic,
+    );
+    expect(syntheticResult).toMatchObject({ source: 'unavailable', windows: [], amounts: [] });
+    expect(r.getCodexRateLimits).not.toHaveBeenCalled();
+    expect(r.getAccountUsage).not.toHaveBeenCalled();
+  });
   it("reads Codex quota using only the existing transport methods", async () => {
     const r = reader();
     const result = await readSessionMenuAccountUsage(session, r);

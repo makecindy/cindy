@@ -1,3 +1,4 @@
+import { readAcpToolPresentation } from './messageNormalize.js';
 import {
   formatDuration,
   type MessageRenderItem,
@@ -505,7 +506,7 @@ function toolRowDescriptor(tool: MessagePresentationToolLike): ToolUseDescriptor
     ?? tool.label
     ?? '';
   const input = source.toolInput !== undefined ? source.toolInput : content?.input;
-  return describeToolUse(toolName, input);
+  return describeToolUse(toolName, input, { acp: readAcpToolPresentation(content) });
 }
 
 /**
@@ -554,7 +555,7 @@ export function formatToolRowText(
           ? wording.verb('edit')
           : wording.verb('create');
       return {
-        label: joinVerb(verb, descriptor.fileName),
+        label: joinVerb(verb, descriptor.fileName || descriptor.toolName),
         ...(descriptor.filePath !== descriptor.fileName ? { detail: descriptor.filePath } : {}),
       };
     }
@@ -585,7 +586,7 @@ export function formatToolRowText(
     }
     case 'search':
       return {
-        label: joinVerb(wording.verb('search'), truncateToolText(descriptor.pattern, TOOL_ROW_TEXT_MAX_CHARS)),
+        label: joinVerb(wording.verb('search'), truncateToolText(descriptor.pattern || descriptor.toolName, TOOL_ROW_TEXT_MAX_CHARS)),
         ...(descriptor.path ? { detail: descriptor.path } : {}),
       };
     case 'web':

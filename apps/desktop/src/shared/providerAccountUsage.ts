@@ -13,6 +13,10 @@ import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
 import type { StepFunPlanUsageSnapshot } from './stepFunPlanUsage';
 import type { CommandCodeUsageSnapshot } from './commandCodeUsage';
 import type { KimiCodingUsageSnapshot } from './kimiCodingUsage';
+import {
+  MIMO_TOKEN_PLAN_DASHBOARD_URL,
+  type MimoTokenPlanUsageSnapshot,
+} from './mimoTokenPlanUsage';
 import type { OpenCodeGoUsageSnapshot } from './opencodeGoUsage';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
@@ -68,7 +72,8 @@ export type ProviderAccountUsageSnapshot =
   | OpenCodeGoUsageSnapshot
   | StepFunPlanUsageSnapshot
   | CommandCodeUsageSnapshot
-  | BailianPersonalUsageSnapshot;
+  | BailianPersonalUsageSnapshot
+  | MimoTokenPlanUsageSnapshot;
 
 /** 智谱 GLM Coding Plan 一个计费窗口的已用比例与重置时间。 */
 export interface ZhipuCodingPlanWindow {
@@ -147,6 +152,10 @@ export function getProviderAccountUsageDashboardUrl(upstream: string): string | 
         return 'https://platform.stepfun.com/account-overview';
       case 'https://opencode.ai':
         return 'https://opencode.ai/console';
+      case 'https://token-plan-cn.xiaomimimo.com':
+      case 'https://token-plan-sgp.xiaomimimo.com':
+      case 'https://token-plan-ams.xiaomimimo.com':
+        return MIMO_TOKEN_PLAN_DASHBOARD_URL;
     }
   } catch {
     // 未配置或非法地址没有对应的官方看板。
