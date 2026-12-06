@@ -148,6 +148,76 @@ describe('PendingQueueBubble steer action', () => {
     expect(rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') })).toBeTruthy();
     expect(Boolean(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.steerAction') }))).toBe(steerable);
   });
+
+  // Unit regression: a locked/read-only queue badge must disable Radix's trigger
+  // so clicking/pressing Enter cannot open an empty floating menu bar, while an
+  // execution-paused synthetic continue row remains cancellable without steer/edit.
+  it.each([
+    ['blocking interaction lock', { interactionLocks: ['session-rewind'] }],
+    ['execution-pause paired with blocking lock', { interactionLocks: ['execution-pause', 'profile-coexistence'] }],
+    ['read-only view', { readOnly: true }],
+  ])('never opens an empty dropdown menu for %s', async (_label, overrides) => {
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry: queuedMessage({ text: CONTINUE_AFTER_ERROR_PROMPT }),
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: [],
+      onEdit: () => {},
+      onSteer: async () => true,
+      onRemove: () => {},
+      onMove: () => {},
+      ...overrides,
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    await act(async () => {
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+      fireEvent.click(trigger);
+      fireEvent.keyDown(trigger, { key: 'Enter' });
+    });
+    expect(rendered.queryByRole('menu')).toBeNull();
+  });
+
+  it('keeps cancel available (and omits steer/edit) on an execution-paused synthetic continue row', async () => {
+    const onRemove = vi.fn();
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry: queuedMessage({ clientId: 'continue-1', text: CONTINUE_AFTER_ERROR_PROMPT }),
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: ['execution-pause'],
+      onEdit: () => {},
+      onSteer: async () => true,
+      onRemove,
+      onMove: () => {},
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(false);
+    await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+
+    const cancelItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.cancelSend') });
+    expect(cancelItem).toBeTruthy();
+    expect(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.steerAction') })).toBeNull();
+    expect(rendered.queryByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') })).toBeNull();
+
+    await act(async () => { fireEvent.click(cancelItem); });
+    expect(onRemove).toHaveBeenCalledWith('continue-1');
+  });
 });
 
 describe('getPendingQueueRowPresentation', () => {

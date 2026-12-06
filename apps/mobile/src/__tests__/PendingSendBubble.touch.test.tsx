@@ -25,6 +25,10 @@ const outbox = vi.hoisted(() => ({
   records: [] as DurableOutboxRecord[], update: vi.fn().mockResolvedValue(undefined),
   discardUnconfirmed: vi.fn(), alert: vi.fn(),
 }));
+vi.mock('react-native-reanimated', async () => ({
+  default: { View: (await import('react-native')).View },
+}));
+
 vi.mock('@/session/mobileDurableOutbox', () => ({
   getCurrentMobileOutboxRecords: () => outbox.records,
   mobileDurableOutbox: { update: outbox.update, discardUnconfirmed: outbox.discardUnconfirmed },
@@ -46,7 +50,7 @@ vi.mock('react-native', async () => {
     return createElement(tag, { 'data-testid': props.testID, onClick: props.disabled ? undefined : props.onPress }, props.children);
   };
   class AnimatedValue { setValue() {} interpolate() { return 0; } }
-  return { Alert: { alert: outbox.alert }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, View: view('div'), Text: view('span'), Pressable: view('button'), ActivityIndicator: view('progress'),
+  return { Alert: { alert: outbox.alert }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, View: view('div'), Text: view('span'), Pressable: view('button'), ActivityIndicator: view('progress'), ScrollView: view('div'),
     Platform: { OS: 'ios' }, NativeModules: {}, UIManager: { getViewManagerConfig: () => ({}) },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Animated: { View: view('div'), Value: AnimatedValue, timing: () => ({ start() {}, stop() {} }) },

@@ -1,3 +1,4 @@
+import { readAcpToolPresentation } from './messageNormalize.js';
 import {
   formatDuration,
   type MessageRenderItem,
@@ -11,6 +12,7 @@ import {
 import {
   describeToolUse,
   formatCollabTargetsSummary,
+  formatWaitDuration,
   truncateToolText,
   type ToolUseDescriptor,
 } from './toolUseDescriptor';
@@ -207,6 +209,7 @@ const TOOL_ROW_VERB_ZH = {
   search: '搜索',
   fetch: '访问',
   use: '调用',
+  wait: '等待',
   updateTodos: '更新待办',
 } as const;
 
@@ -505,7 +508,7 @@ function toolRowDescriptor(tool: MessagePresentationToolLike): ToolUseDescriptor
     ?? tool.label
     ?? '';
   const input = source.toolInput !== undefined ? source.toolInput : content?.input;
-  return describeToolUse(toolName, input);
+  return describeToolUse(toolName, input, { acp: readAcpToolPresentation(content) });
 }
 
 /**
@@ -554,7 +557,7 @@ export function formatToolRowText(
           ? wording.verb('edit')
           : wording.verb('create');
       return {
-        label: joinVerb(verb, descriptor.fileName),
+        label: joinVerb(verb, descriptor.fileName || descriptor.toolName),
         ...(descriptor.filePath !== descriptor.fileName ? { detail: descriptor.filePath } : {}),
       };
     }
@@ -585,7 +588,7 @@ export function formatToolRowText(
     }
     case 'search':
       return {
-        label: joinVerb(wording.verb('search'), truncateToolText(descriptor.pattern, TOOL_ROW_TEXT_MAX_CHARS)),
+        label: joinVerb(wording.verb('search'), truncateToolText(descriptor.pattern || descriptor.toolName, TOOL_ROW_TEXT_MAX_CHARS)),
         ...(descriptor.path ? { detail: descriptor.path } : {}),
       };
     case 'web':
@@ -625,6 +628,12 @@ export function formatToolRowText(
         ...(detail ? { detail } : {}),
       };
     }
+    case 'wait':
+      return {
+        label: descriptor.durationMs !== undefined
+          ? joinVerb(wording.verb('wait'), formatWaitDuration(descriptor.durationMs))
+          : wording.verb('wait'),
+      };
     default:
       return {
         label: joinVerb(wording.verb('use'), descriptor.toolName),

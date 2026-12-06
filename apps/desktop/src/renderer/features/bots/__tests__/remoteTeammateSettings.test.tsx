@@ -118,16 +118,16 @@ it.each(['offline', 'legacy', 'profile-failed'] as const)('opens and returns fro
   if (mode === 'legacy') await screen.findByTestId('generic-form');
   if (mode === 'profile-failed') await screen.findByRole('alert');
   fireEvent.click(screen.getByRole('button', { name: 'bots.wallpaper.title' }));
-  expect(screen.getByTestId('wallpaper-picker').textContent).toBe('remote:mac:bot-1');
+  expect((await screen.findByTestId('wallpaper-picker')).textContent).toBe('remote:mac:bot-1');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'bots.settingsBack' })));
   expect(screen.queryByTestId('wallpaper-picker')).toBeNull();
   expect(screen.getByRole('button', { name: 'bots.wallpaper.title' })).toBeTruthy();
   if (mode === 'offline') expect(h.declares).not.toHaveBeenCalled();
 });
 
-it('opens a wallpaper deep link without reading the host profile', () => {
+it('opens a wallpaper deep link without reading the host profile', async () => {
   renderSettings(<RemoteTeammateSettings bot={bot} initialPage="wallpaper" {...props} />);
-  expect(screen.getByTestId('wallpaper-picker').textContent).toBe('remote:mac:bot-1');
+  expect((await screen.findByTestId('wallpaper-picker')).textContent).toBe('remote:mac:bot-1');
   expect(h.declares).not.toHaveBeenCalled();
 });
 

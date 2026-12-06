@@ -1,0 +1,144 @@
+import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
+
+const text = { type: 'string' } as const;
+const number = { type: 'number' } as const;
+const flag = { type: 'boolean' } as const;
+const optionalText = { ...text, optional: true } as const;
+const optionalFlag = { ...flag, optional: true } as const;
+const nullableText = { ...text, nullable: true } as const;
+const optionalNullableText = { ...nullableText, optional: true } as const;
+const nullOnly = { ...nullableText, enum: [] } as const;
+
+const MEMBER = {
+  type: 'object',
+  properties: {
+    botId: text,
+    actorId: text,
+    actorKind: { ...text, enum: ['human', 'bot', 'integration'] },
+    name: text,
+    displayName: text,
+    nickname: nullableText,
+    orgName: optionalText,
+    department: optionalText,
+    departmentPath: optionalText,
+    external: optionalFlag,
+    showOrgName: optionalFlag,
+    role: { ...text, enum: ['owner', 'admin', 'member', 'guest'] },
+    isSelf: flag,
+    isOwned: flag,
+    assistant: optionalFlag,
+    ownerActorId: optionalText,
+    ownerName: optionalText,
+    homeDeviceId: optionalNullableText,
+    guestAccess: { ...optionalText, enum: ['none', 'chat', 'tools'] },
+    accessRevision: { ...number, optional: true },
+    avatarUrl: nullableText,
+    groupAvatar: optionalNullableText,
+    defaultAvatarUrl: optionalNullableText,
+    avatar: text,
+    avatarColor: text,
+    status: text,
+  },
+} as const satisfies HostIpcSchema;
+
+const LAST_MESSAGE = {
+  type: 'object',
+  nullable: true,
+  properties: {
+    messageId: text,
+    threadRootId: nullableText,
+    isSelf: flag,
+    authorKind: text,
+    authorName: text,
+    noticeCode: optionalNullableText,
+    preview: text,
+    createdAt: number,
+    threadShare: optionalFlag,
+    task: optionalFlag,
+  },
+} as const satisfies HostIpcSchema;
+
+const GROUP = {
+  type: 'object',
+  properties: {
+    conversationKind: { ...text, enum: ['group'] },
+    serverBacked: flag,
+    supportsPersonalMentionHistory: flag,
+    supportsGroupLeave: flag,
+    supportsDissolve: flag,
+    supportsListRemoval: flag,
+    supportsMemberAvatar: flag,
+    supportsMessageReaders: optionalFlag,
+    supportsNotificationSettings: flag,
+    notificationMode: { ...optionalText, enum: ['all', 'mentions', 'none'] },
+    notificationModeInherited: optionalFlag,
+    supportsMemberInvites: flag,
+    allowMemberInvites: flag,
+    supportsMemberMentionAll: flag,
+    allowMemberMentionAll: flag,
+    supportsMentionAudiences: flag,
+    allowMentionAllBots: flag,
+    dissolvedAt: nullableText,
+    archived: flag,
+    selfActorId: text,
+    topic: text,
+    description: text,
+    revision: number,
+    canInvite: flag,
+    publicAddress: optionalText,
+    independentReplies: optionalFlag,
+    id: text,
+    name: text,
+    orgName: optionalText,
+    external: optionalFlag,
+    replyMode: { ...text, enum: ['all', 'mentioned'] },
+    speakingMode: { ...text, enum: ['auto', 'sequential'] },
+    members: { type: 'array', items: MEMBER },
+    organizerBotId: nullableText,
+    supportsGroupAssistant: optionalFlag,
+    assistantEnabled: optionalFlag,
+    lastMessage: LAST_MESSAGE,
+    lastReplyAt: number,
+    incomingMessageTimes: { type: 'array', items: text },
+    serverUnread: {
+      type: 'object', optional: true, properties: { count: number, mentioned: flag },
+    },
+    createdAt: number,
+    updatedAt: number,
+    teammateActivity: { type: 'object', optional: true, properties: { phase: text } },
+    projectDir: nullOnly,
+    speakingBotIds: { type: 'array', items: text, maxItems: 0 },
+    planningBotId: nullOnly,
+    openPlan: nullOnly,
+  },
+} as const satisfies HostIpcSchema;
+
+export const BOT_DIRECTORY_IPC: readonly HostIpcEntry[] = [
+  {
+    channel: 'maker:bot-group:list',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    timeoutMs: 240_000,
+    params: [],
+    result: {
+      type: 'oneOf',
+      variants: [
+        {
+          type: 'object',
+          properties: {
+            ok: { ...flag, literal: true },
+            groups: { type: 'array', items: GROUP },
+          },
+        },
+        {
+          type: 'object',
+          properties: {
+            ok: { ...flag, literal: false }, errorCode: text, message: text, retryAt: { ...number, optional: true },
+          },
+        },
+      ],
+    },
+  },
+];

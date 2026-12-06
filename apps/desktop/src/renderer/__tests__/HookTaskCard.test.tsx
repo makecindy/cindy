@@ -45,7 +45,7 @@ afterEach(async () => {
 });
 
 describe('HookTaskCard attached context', () => {
-  // Unit regression: a direct iMessage used to label its sender “非主人” and show the raw channel ID.
+  // Unit regression: a direct iMessage used to label its sender “非本人” and show the raw channel ID.
   it('shows the sender and branded direct-message source in the rendered heading', () => {
     render(
       <HookTaskCard
@@ -602,5 +602,33 @@ describe('teammate DM attachment-only bubbles in share images', () => {
     stripMessageSources(clone);
     if ('images' in attachments) expect(clone.querySelector('img[alt="shot.png"]')).toBeTruthy();
     else expect(clone.textContent).toContain('report.pdf');
+  });
+});
+
+describe('user attachment strip', () => {
+  it.each([[1, 176], [2, 132], [3, 104], [5, 104]])('keeps %i attachments in a %ipx row before and after decode', async (count, height) => {
+    const images = Array.from({ length: count }, (_, index) => ({
+      base64: 'iVBORw0KGgo=', mimeType: 'image/png', originalName: `shot-${index}.png`,
+    }));
+    const { container } = render(
+      <MemoryRouter><ConfirmDialogProvider><Tooltip.Provider>
+        <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} content="Images" workingDir="" images={images} />
+      </Tooltip.Provider></ConfirmDialogProvider></MemoryRouter>,
+    );
+    const strip = container.querySelector('[data-user-image-strip]')!;
+    const tiles = Array.from(strip.querySelectorAll<HTMLElement>('[data-user-image-tile]'));
+    expect(tiles).toHaveLength(count);
+    expect(strip.classList.contains('self-end')).toBe(true);
+    for (const [index, tile] of tiles.entries()) {
+      const image = tile.querySelector('img')!;
+      const [width, naturalHeight] = [[400, 2000], [2000, 400], [16, 16]][index % 3]!;
+      expect(tile.style.height).toBe(`${height}px`);
+      Object.defineProperties(image, { naturalWidth: { value: width }, naturalHeight: { value: naturalHeight } });
+      fireEvent.load(image);
+      expect(tile.style.height).toBe(`${height}px`);
+      expect(image.style.objectPosition).toBe(index % 3 === 0 ? 'top' : 'center');
+      expect(image.style.objectFit).toBe(index % 3 === 2 ? 'scale-down' : 'cover');
+    }
+    await act(async () => {});
   });
 });

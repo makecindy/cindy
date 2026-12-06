@@ -202,6 +202,46 @@ function readContextTargets(targets: readonly ModelPriceOverrideTarget[]): Model
   };
 }
 
+/**
+ * 任务当前路由与窗口边界：上下文圆环浮层（maker:get-context-window-bounds）与 AI 的任务窗口工具共用。
+ * requestedRoute 为空时按任务行 + 内存来源解析；插件引擎或尚无模型时返回 null。
+ */
+export async function readHostSessionContextWindowRoute(
+  sessionId: string,
+  requestedRoute: ReturnType<typeof normalizeSessionContextWindowBoundsRoute>,
+  resolveContextWindowBounds: MakerContextWindowDeps['resolveContextWindowBounds'],
+): Promise<{ agent: AgentKind; providerId: string | null; modelId: string; bounds: SessionContextWindowBounds } | null> {
+  const [row] = await getDbClient()
+    .drizzle.select({
+      agentKind: sessions.agentKind,
+      model: sessions.model,
+      providerId: sessions.providerId,
+    })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  if (!requestedRoute && isPluginEngineKind(row?.agentKind)) return null;
+  const agent = requestedRoute ? requestedRoute.agent! : dbToMakerAgentKind(row?.agentKind);
+  const providerId = requestedRoute
+    ? (requestedRoute.providerId ?? null)
+    : (getSessionProvider(sessionId) ?? row?.providerId ?? null);
+  const modelId = requestedRoute?.model ?? row?.model ?? null;
+  if (!modelId) return null;
+  return {
+    agent,
+    providerId,
+    modelId,
+    bounds: resolveContextWindowBounds({
+      catalog: getActiveCatalog(),
+      agent,
+      providerId,
+      modelId,
+      budget: readSessionContextWindowBudget(sessionId),
+      budgetCustomized: isSessionContextWindowBudgetCustomized(sessionId),
+    }),
+  };
+}
+
 /** Registry family `maker-context-window`. */
 export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Record<string, HostIpcBinding> {
   let mutationTail: Promise<unknown> = Promise.resolve();
@@ -254,30 +294,7 @@ export function makerContextWindowIpcBindings(deps: MakerContextWindowDeps): Rec
         throwIpcError('INVALID_PARAMS', 'sessionId required');
       }
       const requestedRoute = normalizeSessionContextWindowBoundsRoute(rawRoute);
-      const [row] = await getDbClient()
-        .drizzle.select({
-          agentKind: sessions.agentKind,
-          model: sessions.model,
-          providerId: sessions.providerId,
-        })
-        .from(sessions)
-        .where(eq(sessions.id, rawSessionId))
-        .limit(1);
-      if (!requestedRoute && isPluginEngineKind(row?.agentKind)) return null;
-      const agent = requestedRoute ? requestedRoute.agent! : dbToMakerAgentKind(row?.agentKind);
-      const providerId = requestedRoute
-        ? (requestedRoute.providerId ?? null)
-        : (getSessionProvider(rawSessionId) ?? row?.providerId ?? null);
-      const modelId = requestedRoute?.model ?? row?.model ?? null;
-      if (!modelId) return null;
-      return deps.resolveContextWindowBounds({
-        catalog: getActiveCatalog(),
-        agent,
-        providerId,
-        modelId,
-        budget: readSessionContextWindowBudget(rawSessionId),
-        budgetCustomized: isSessionContextWindowBudgetCustomized(rawSessionId),
-      });
+      return (await readHostSessionContextWindowRoute(rawSessionId, requestedRoute, deps.resolveContextWindowBounds))?.bounds ?? null;
     },
 
     'maker:model-compaction:set': async ([input, pctInput, ownerInput], ctx) => {

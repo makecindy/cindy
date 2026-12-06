@@ -37,53 +37,99 @@ export interface ProviderModelRecord extends ModelMetadata {
   };
 }
 
-const sourceCatalog = generated as unknown as {
+type ProviderModelCatalogShape = {
   schemaVersion: number;
   generatedAt: string;
   providers: Record<string, ProviderModelRecord[]>;
 };
 
-export const PROVIDER_MODEL_CATALOG = { ...sourceCatalog, providers: { ...sourceCatalog.providers } };
-
-// Official per-model contracts override the pinned Pi serializer choice, without
-// borrowing another supplier's metadata or adding unlisted models to an account.
-for (const provider of new Set(registryData.interfaceProfiles.map(profile => profile.providerId))) {
-  const rows = PROVIDER_MODEL_CATALOG.providers[provider];
-  if (!rows) continue;
-  PROVIDER_MODEL_CATALOG.providers[provider] = rows.map(row => {
-    const declaration = declaredModelInterface(provider, row.id);
-    if (!declaration || new URL(declaration.baseUrl).origin !== new URL(row.upstream).origin) return row;
-    return { ...row, upstream: declaration.baseUrl, execution: { ...row.execution, pi: { ...row.execution.pi, api: declaration.api } } };
-  });
+interface CatalogState {
+  catalog: ProviderModelCatalogShape;
+  byEndpointAndId: Map<string, ProviderModelRecord[]>;
+  apisByEndpoint: Map<string, Set<string>>;
+  generationRows: ProviderModelRecord[];
+  manufacturerGenerationRows: ProviderModelRecord[];
 }
 
-const byEndpointAndId = new Map<string, ProviderModelRecord[]>();
-const apisByEndpoint = new Map<string, Set<string>>();
 const normalize = (url: string) => {
   const trimmed = url.trim();
   let end = trimmed.length;
   while (end > 0 && trimmed.charCodeAt(end - 1) === 47) end--;
   return trimmed.slice(0, end);
 };
-for (const rows of Object.values(PROVIDER_MODEL_CATALOG.providers)) {
-  for (const row of rows) {
-    const endpoint = normalize(row.upstream);
-    const apis = apisByEndpoint.get(endpoint) ?? new Set<string>();
-    apis.add(row.execution.pi.api);
-    apisByEndpoint.set(endpoint, apis);
-    const key = `${endpoint}\n${row.id}`;
-    const existing = byEndpointAndId.get(key) ?? [];
-    // Upstream may publish the exact same record in several subscription catalogs.
-    // Duplicate evidence is not a conflict; differing records must stay ambiguous.
-    if (!existing.some(candidate => JSON.stringify(candidate) === JSON.stringify(row))) {
-      byEndpointAndId.set(key, [...existing, row]);
+
+let catalogState: CatalogState | null = null;
+
+function getCatalogState(): CatalogState {
+  if (catalogState) return catalogState;
+  const sourceCatalog = generated as unknown as ProviderModelCatalogShape;
+  const catalog: ProviderModelCatalogShape = {
+    schemaVersion: sourceCatalog.schemaVersion,
+    generatedAt: sourceCatalog.generatedAt,
+    providers: { ...sourceCatalog.providers },
+  };
+
+  // Official per-model contracts override the pinned Pi serializer choice, without
+  // borrowing another supplier's metadata or adding unlisted models to an account.
+  for (const provider of new Set(registryData.interfaceProfiles.map(profile => profile.providerId))) {
+    const rows = catalog.providers[provider];
+    if (!rows) continue;
+    catalog.providers[provider] = rows.map(row => {
+      const declaration = declaredModelInterface(provider, row.id);
+      if (!declaration || new URL(declaration.baseUrl).origin !== new URL(row.upstream).origin) return row;
+      return { ...row, upstream: declaration.baseUrl, execution: { ...row.execution, pi: { ...row.execution.pi, api: declaration.api } } };
+    });
+  }
+
+  const byEndpointAndId = new Map<string, ProviderModelRecord[]>();
+  const apisByEndpoint = new Map<string, Set<string>>();
+  for (const rows of Object.values(catalog.providers)) {
+    for (const row of rows) {
+      const endpoint = normalize(row.upstream);
+      const apis = apisByEndpoint.get(endpoint) ?? new Set<string>();
+      apis.add(row.execution.pi.api);
+      apisByEndpoint.set(endpoint, apis);
+      const key = `${endpoint}\n${row.id}`;
+      const existing = byEndpointAndId.get(key) ?? [];
+      // Upstream may publish the exact same record in several subscription catalogs.
+      // Duplicate evidence is not a conflict; differing records must stay ambiguous.
+      if (!existing.some(candidate => JSON.stringify(candidate) === JSON.stringify(row))) {
+        byEndpointAndId.set(key, [...existing, row]);
+      }
     }
   }
+
+  const generationRows = Object.values(catalog.providers).flat();
+  const manufacturerGenerationRows = ['openai', 'anthropic', 'google', 'xai', 'deepseek', 'qwen']
+    .flatMap(provider => catalog.providers[provider] ?? []);
+
+  catalogState = {
+    catalog,
+    byEndpointAndId,
+    apisByEndpoint,
+    generationRows,
+    manufacturerGenerationRows,
+  };
+  return catalogState;
 }
 
-const generationRows = Object.values(PROVIDER_MODEL_CATALOG.providers).flat();
-const manufacturerGenerationRows = ['openai', 'anthropic', 'google', 'xai', 'deepseek', 'qwen']
-  .flatMap(provider => PROVIDER_MODEL_CATALOG.providers[provider] ?? []);
+export const PROVIDER_MODEL_CATALOG: ProviderModelCatalogShape = /*#__PURE__*/ new Proxy(
+  {} as ProviderModelCatalogShape,
+  {
+    get(_target, prop, receiver) {
+      return Reflect.get(getCatalogState().catalog, prop, receiver);
+    },
+    has(_target, prop) {
+      return Reflect.has(getCatalogState().catalog, prop);
+    },
+    ownKeys() {
+      return Reflect.ownKeys(getCatalogState().catalog);
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      return Reflect.getOwnPropertyDescriptor(getCatalogState().catalog, prop);
+    },
+  },
+);
 
 // Account roots share model records, while each account keeps its own destination.
 function copilotCatalogEndpoint(endpoint: string): string {
@@ -102,6 +148,7 @@ export function providerModelRecord(
   const api = protocol === "openai-chat" ? "openai-completions" : protocol;
   // A mixed catalog declares per-model APIs. A single-protocol endpoint does not
   // override a caller's explicitly selected transport.
+  const { apisByEndpoint, byEndpointAndId } = getCatalogState();
   const endpoint = normalize(upstream);
   const catalogEndpoint = copilotCatalogEndpoint(endpoint);
   const mixed = allowMixedProtocol && (apisByEndpoint.get(catalogEndpoint)?.size ?? 0) > 1;
@@ -117,13 +164,14 @@ export function providerModelGenerationRecord(modelId: string, upstream: string,
   const api = protocol === 'openai-chat' ? 'openai-completions' : protocol;
   // Transport must already be selected; inheritance never changes a connection's API.
   if (!api) return undefined;
+  const { catalog, generationRows, manufacturerGenerationRows } = getCatalogState();
   const endpointRows = generationRows
     .filter(row => normalize(row.upstream) === normalize(upstream) && row.execution.pi.api === api);
   // Manufacturer adapters are reusable across compatible relays. Never borrow another
   // relay's headers, endpoint, prices or adapter identity.
   const manufacturerRows = manufacturerGenerationRows
     .filter(row => row.execution.pi.api === api);
-  const presetRows = presetId ? (PROVIDER_MODEL_CATALOG.providers[sourceProviderForPreset(presetId)] ?? [])
+  const presetRows = presetId ? (catalog.providers[sourceProviderForPreset(presetId)] ?? [])
     .filter(row => row.execution.pi.api === api) : [];
   const candidates = [...manufacturerRows, ...presetRows, ...endpointRows];
   // A relay endpoint mismatch does not make a known model a new generation.
@@ -261,6 +309,7 @@ export function providerModelsForRoute(
   upstream: string,
   protocol?: ProviderWireProtocol | PiModelApi,
 ): ProviderModelRecord[] {
+  const { generationRows } = getCatalogState();
   const catalogEndpoint = copilotCatalogEndpoint(normalize(upstream));
   const ids = new Set(generationRows
     .filter(row => normalize(row.upstream) === catalogEndpoint)

@@ -52,6 +52,18 @@ export interface OrcaWorkerRoleModel {
   effort: string;
   fast: boolean | "ultrafast";
   providerId: string | null;
+  /** 挂载的合并供应商路由（`src:...`）；缺省表示直接用该模型来源。 */
+  modelGroup?: string;
+}
+
+/** 手动选定并提交过的插件引擎路线；agentDeviceId 为 null 表示引擎就在任务所在的电脑上。 */
+export interface OrcaWorkerRolePluginEngine {
+  providerId: string;
+  model: string;
+  effort?: string;
+  agentDeviceId: string | null;
+  /** 挂载的合并供应商路由（`src:...`）；缺省表示直接用该引擎。 */
+  modelGroup?: string;
 }
 
 /** 一个角色和它记住的内容；没记过的字段缺省。 */
@@ -60,6 +72,8 @@ export interface OrcaWorkerRoleEntry {
   task?: string;
   permission?: OrcaWorkerRolePermission;
   model?: OrcaWorkerRoleModel;
+  pluginEngine?: OrcaWorkerRolePluginEngine;
+  modelGroup?: string;
 }
 
 export type OrcaWorkerRoleAgent = OrcaWorkerRoleModel["agent"];
@@ -81,6 +95,10 @@ export interface OrcaWorkerDefaults {
   agents: Record<OrcaWorkerRoleAgent, OrcaWorkerAgentModel>;
   /** 手动选定并提交过的完整路线；没有则缺省。 */
   model?: OrcaWorkerRoleModel;
+  /** 手动选定并提交过的插件引擎路线；与 model / modelGroup 互斥，旧端忽略。 */
+  pluginEngine?: OrcaWorkerRolePluginEngine;
+  /** 手动选定并提交过的自定义智能路由；与 model / pluginEngine 互斥，旧端忽略。 */
+  modelGroup?: string;
 }
 
 /** 被控端当前账号的角色清单(顺序即显示顺序，最近使用在前)和「上次选择」。 */
@@ -97,6 +115,10 @@ export interface OrcaWorkerChoice {
   agentModel?: OrcaWorkerAgentModel;
   /** 完整路线：对象 = 记下这条手动选定的路线；null = 清掉之前记的；缺省 = 不动。 */
   route?: OrcaWorkerRoleModel | null;
+  /** 插件引擎路线：对象 = 记下这条手动选定的插件引擎；null = 清掉；缺省 = 不动。 */
+  pluginEngine?: OrcaWorkerRolePluginEngine | null;
+  /** 自定义智能路由：字符串 = 记下这条智能路由；null = 清掉；缺省 = 不动。 */
+  modelGroup?: string | null;
 }
 
 export type OrcaWorkerRolesMutation =
@@ -153,6 +175,21 @@ function parseModel(value: unknown): OrcaWorkerRoleModel {
     agent: agentKind(raw.agent),
     agentDeviceId: raw.agentDeviceId === null ? null : id(raw.agentDeviceId),
     ...parseAgentModel(raw),
+    ...(raw.modelGroup === undefined || raw.modelGroup === null ? {} : { modelGroup: id(raw.modelGroup) }),
+  };
+}
+
+function parsePluginEngine(value: unknown): OrcaWorkerRolePluginEngine {
+  const raw = record(value);
+  if (raw.effort !== undefined && raw.effort !== null && (typeof raw.effort !== "string" || raw.effort.length > ID_MAX_LENGTH))
+    throw new Error("Invalid worker role plugin engine");
+  const effort = typeof raw.effort === "string" && raw.effort.trim() ? raw.effort.trim() : undefined;
+  return {
+    providerId: id(raw.providerId),
+    model: id(raw.model),
+    agentDeviceId: raw.agentDeviceId === null ? null : id(raw.agentDeviceId),
+    ...(effort ? { effort } : {}),
+    ...(raw.modelGroup === undefined || raw.modelGroup === null ? {} : { modelGroup: id(raw.modelGroup) }),
   };
 }
 
@@ -161,9 +198,23 @@ function parsePermission(value: unknown): OrcaWorkerRolePermission {
   return value;
 }
 
+function assertSingleRoute(routes: ReadonlyArray<unknown>): void {
+  let count = 0;
+  for (const item of routes) {
+    if (item !== undefined && item !== null) count += 1;
+  }
+  if (count > 1) throw new Error("Conflicting worker role model routes");
+}
+
 function parseDefaults(value: unknown): OrcaWorkerDefaults {
   const raw = record(value);
   const agents = record(raw.agents);
+  const model = raw.model === undefined || raw.model === null ? undefined : parseModel(raw.model);
+  const pluginEngine =
+    raw.pluginEngine === undefined || raw.pluginEngine === null ? undefined : parsePluginEngine(raw.pluginEngine);
+  const modelGroup =
+    raw.modelGroup === undefined || raw.modelGroup === null ? undefined : id(raw.modelGroup);
+  assertSingleRoute([model, pluginEngine, modelGroup]);
   return {
     agent: agentKind(raw.agent),
     permission: parsePermission(raw.permission),
@@ -172,16 +223,32 @@ function parseDefaults(value: unknown): OrcaWorkerDefaults {
       "claude-code": parseAgentModel(agents["claude-code"]),
       pi: parseAgentModel(agents.pi),
     },
-    ...(raw.model === undefined || raw.model === null ? {} : { model: parseModel(raw.model) }),
+    ...(model ? { model } : {}),
+    ...(pluginEngine ? { pluginEngine } : {}),
+    ...(modelGroup ? { modelGroup } : {}),
   };
 }
 
 function parseChoice(value: unknown): OrcaWorkerChoice {
   const raw = record(value);
+  const route = raw.route === undefined ? undefined : raw.route === null ? null : parseModel(raw.route);
+  const pluginEngine = raw.pluginEngine === undefined
+    ? undefined
+    : raw.pluginEngine === null
+      ? null
+      : parsePluginEngine(raw.pluginEngine);
+  const modelGroup = raw.modelGroup === undefined
+    ? undefined
+    : raw.modelGroup === null
+      ? null
+      : id(raw.modelGroup);
+  assertSingleRoute([route, pluginEngine, modelGroup]);
   return {
     agent: agentKind(raw.agent),
     ...(raw.agentModel === undefined ? {} : { agentModel: parseAgentModel(raw.agentModel) }),
-    ...(raw.route === undefined ? {} : { route: raw.route === null ? null : parseModel(raw.route) }),
+    ...(route === undefined ? {} : { route }),
+    ...(pluginEngine === undefined ? {} : { pluginEngine }),
+    ...(modelGroup === undefined ? {} : { modelGroup }),
   };
 }
 
@@ -198,11 +265,19 @@ function parseEntry(value: unknown): OrcaWorkerRoleEntry {
     raw.permission === "auto" || raw.permission === "bypassPermissions"
       ? raw.permission
       : undefined;
+  const model = raw.model === undefined || raw.model === null ? undefined : parseModel(raw.model);
+  const pluginEngine =
+    raw.pluginEngine === undefined || raw.pluginEngine === null ? undefined : parsePluginEngine(raw.pluginEngine);
+  const modelGroup =
+    raw.modelGroup === undefined || raw.modelGroup === null ? undefined : id(raw.modelGroup);
+  assertSingleRoute([model, pluginEngine, modelGroup]);
   return {
     role: roleName(raw.role),
     ...(task !== undefined ? { task } : {}),
     ...(permission ? { permission } : {}),
-    ...(raw.model === undefined || raw.model === null ? {} : { model: parseModel(raw.model) }),
+    ...(model ? { model } : {}),
+    ...(pluginEngine ? { pluginEngine } : {}),
+    ...(modelGroup ? { modelGroup } : {}),
   };
 }
 

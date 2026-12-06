@@ -200,7 +200,11 @@ describe('organization review updates', () => {
   });
 
   it('rereads the author list only when the change signal moves', async () => {
-    let token = { changedAt: '2026-11-20T00:00:00.000Z', eventCount: 3 };
+    let token: { changedAt: string; eventCount: number; readUpdatedAt?: string | null } = {
+      changedAt: '2026-11-20T00:00:00.000Z',
+      eventCount: 3,
+      readUpdatedAt: null,
+    };
     const listPages = vi.fn(async () => ({
       plugins: [{ ...base, latestRelease: { id: 'r2', version: '2', reviewStatus: 'rejected' as const },
         latestReviewEvent: { id: 'e1', kind: 'rejected' as const, at: '2026-11-20T00:00:00.000Z', releaseId: 'r2', actorType: 'organization' } }],
@@ -209,9 +213,13 @@ describe('organization review updates', () => {
     const changes = vi.fn(async () => token);
     const updates = createOrganizationReviewUpdates({ api: () => ({ changes, listPages }), ownerKey: () => 'owner-a' });
     await expect(updates.read()).resolves.toHaveLength(1);
+    expect(updates.readUpdatedAt()).toBeNull();
+    token = { ...token, readUpdatedAt: '2026-11-21T00:00:00.000Z' };
     await updates.read();
     expect(listPages).toHaveBeenCalledTimes(1);
+    expect(updates.readUpdatedAt()).toBe('2026-11-21T00:00:00.000Z');
     expect(updates.isCurrent('org:p1', 'e1')).toBe(true);
+    expect(updates.currentDecision('org:p1', 'e1')?.decidedAt).toBe('2026-11-20T00:00:00.000Z');
     token = { ...token, eventCount: 4 };
     await updates.read();
     expect(listPages).toHaveBeenCalledTimes(2);
@@ -220,6 +228,34 @@ describe('organization review updates', () => {
     changes.mockRejectedValueOnce(new Error('offline'));
     await expect(updates.read()).rejects.toThrow('offline');
     expect(listPages).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads and writes organization review read markers', async () => {
+    const fetch = vi.fn(async () => ({
+      readUpdatedAt: '2026-12-06T00:00:00.000Z',
+      reads: { p1: 'e1' },
+    })) as unknown as AuthorFetch;
+    const client = api(fetch);
+    await expect(client.reviewReads()).resolves.toEqual({
+      readUpdatedAt: '2026-12-06T00:00:00.000Z',
+      reads: { p1: 'e1' },
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/personal/plugins/review-reads',
+      expect.objectContaining({ method: 'GET', expectedErrors: [{ status: 404 }, { status: 405 }] }),
+    );
+    await expect(client.markReviewReads([{ pluginId: 'p1', key: 'e1', decidedAt: '2026-12-05T00:00:00.000Z' }])).resolves.toEqual({
+      readUpdatedAt: '2026-12-06T00:00:00.000Z',
+      reads: { p1: 'e1' },
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/personal/plugins/review-reads',
+      expect.objectContaining({
+        method: 'PUT',
+        body: { reads: [{ pluginId: 'p1', key: 'e1', decidedAt: '2026-12-05T00:00:00.000Z' }] },
+        expectedErrors: [{ status: 404 }, { status: 405 }],
+      }),
+    );
   });
 
   // Greptile review on #12469: every window checks the team results; without sharing, two windows

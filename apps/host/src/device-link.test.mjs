@@ -571,7 +571,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     if (route === `/conversations/${groupId}/messages?limit=100`) return groupMessages;
     assert.fail(`unexpected group route ${route}`);
   };
-  host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
+  const hostOptions = { profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
     readMachineStatus: () => assert.fail('Session status must not query machine status'),
     sessionInTurn: (id, options) => activeTurns.has(id) && !(options?.excludeSettling && settlingTurns.has(id)),
     hasPendingInteraction: id => interactions.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
@@ -670,7 +670,15 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     },
     requestPluginOauth: async () => { oauthCalls++; return { ok: true }; },
     invalidatePluginOauth: peer => { oauthCancelled.push(peer ?? 'all'); },
-  });
+  };
+  // Drive settings through the Host API in this fixture. The external settings poll
+  // can close the relay while the resource tests simulate a temporary login loss.
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    host = createHostDeviceLink(hostOptions);
+  } finally {
+    t.mock.timers.reset();
+  }
   assert.equal(host.state().enabled, false);
   assert.equal(sockets.has('host'), false);
   await host.setEnabled(true);
@@ -1302,9 +1310,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     canRegister = false;
     try {
       unblockSnapshot();
-      const teammates = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_LIST_CHANNEL,
-        args: [{ client, collectionId: 'teammates' }] });
-      for (const denied of [await staleGroup, teammates]) {
+      const deniedReplies = await Promise.all([staleGroup, clients[2].invoke('host', {
+        channel: REMOTE_RESOURCE_LIST_CHANNEL, args: [{ client, collectionId: 'teammates' }],
+      })]);
+      for (const denied of deniedReplies) {
         assert.equal(denied.ok, false);
         assert.match(denied.error.message, /^\[PERMISSION_DENIED\]/);
       }

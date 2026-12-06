@@ -9,17 +9,22 @@
 import type { ModelGroupsConfig } from '../../shared/modelGroups.js';
 import { onModelGroupsStoredChanged, readModelGroupsConfig } from '../model-groups/store.js';
 
-let refreshCatalog: (() => Promise<void>) | null = null;
+export interface MenubarRouteCatalogRefreshOptions {
+  /** How old the other computers' catalogs may be before this read asks them again. */
+  remoteMaxAgeMs?: number;
+}
+
+let refreshCatalog: ((options: MenubarRouteCatalogRefreshOptions) => Promise<void>) | null = null;
 
 /** Called by the model-groups runtime: brings merged providers up to date with the connections. */
-export function registerMenubarRouteCatalogRefresh(refresh: () => Promise<void>): void {
+export function registerMenubarRouteCatalogRefresh(refresh: (options: MenubarRouteCatalogRefreshOptions) => Promise<void>): void {
   refreshCatalog = refresh;
 }
 
 /** Effective config: the user's routes plus the merged providers built from current connections. */
-export async function readMenubarRouteConfig(): Promise<ModelGroupsConfig> {
+export async function readMenubarRouteConfig(options: MenubarRouteCatalogRefreshOptions = {}): Promise<ModelGroupsConfig> {
   // A failed refresh keeps the last catalog; the routes it built are still the user's routes.
-  await refreshCatalog?.().catch(() => undefined);
+  await refreshCatalog?.(options).catch(() => undefined);
   return readModelGroupsConfig();
 }
 

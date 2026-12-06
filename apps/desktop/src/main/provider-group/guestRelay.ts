@@ -4,7 +4,7 @@
  * (中转本身在 remote-agent/host/runHost.ts)。
  *
  * 只选能接受受邀者的电脑：本机；分享来的电脑(那台本来就把本机当受邀者隔离)；同账号电脑要它声明
- * `guestRelay`(能按受邀者隔离)，否则受邀者在那台会拿到主人级权限。不支持的同账号电脑暂时不再给它分
+ * `guestRelay`(能按受邀者隔离)，否则受邀者在那台会拿到用户级权限。不支持的同账号电脑暂时不再给它分
  * 受邀者的任务，但不冷却它，本机自己的任务照常分过去。
  */
 import type { AgentKind } from '@cindy/maker-core';
@@ -34,7 +34,7 @@ export interface ProviderGroupGuestRelayDeps {
   /** 组内电脑报错里的用量重置时刻(unix ms)；不提供时用量上限一律按默认时长冷却。 */
   readResetAt?(failure: RelayRunFailure): number | null;
   /**
-   * 转分享(provider-sharing.md §4.3)：分享来的那台电脑的主人是否同意过这个受邀者(按转分享键)。提供时，没同意过
+   * 转分享(provider-sharing.md §4.3)：分享来的那台电脑的拥有者是否同意过这个受邀者(按转分享键)。提供时，没同意过
    * (或不知道是谁)的一律不选、匿名状态里写暂不可用；不提供时不按同意过滤(测试)。
    */
   reshareAllows?(agentDeviceId: string, reshareKey: string | undefined): boolean;
@@ -96,7 +96,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
     return true;
   }
 
-  /** 分享来的电脑：它的主人没同意过这个受邀者时不能给他用(没接同意核对时不过滤)。 */
+  /** 分享来的电脑：其拥有者没同意过这个受邀者时不能给他用(没接同意核对时不过滤)。 */
   function reshareBlocked(member: ProviderGroupConfig['members'][number], reshareKey: string | undefined): boolean {
     if (member.kind !== 'share' || !member.agentDeviceId || !deps.reshareAllows) return false;
     return !deps.reshareAllows(member.agentDeviceId, reshareKey);
@@ -135,7 +135,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
       let capacitySkipped = false;
       for (const member of config.members) {
         if (member.kind === 'device' && member.agentDeviceId && isIncapable(member.agentDeviceId)) skip.add(member.key);
-        // 转分享：分享来的电脑只给它的主人同意过的人(provider-sharing.md §4.3)。
+        // 转分享：分享来的电脑只给其拥有者同意过的人(provider-sharing.md §4.3)。
         if (reshareBlocked(member, reshareKey)) skip.add(member.key);
       }
       if (!direct && capability !== 'image.generate') await Promise.all(config.members

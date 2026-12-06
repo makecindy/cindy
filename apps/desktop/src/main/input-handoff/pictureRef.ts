@@ -1,11 +1,11 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import sharp from 'sharp';
 import type { SessionPathAuthorization } from '@cindy/mcps';
 import * as blobStore from '../cindy-media/blobStore.desktop.js';
 import { classifyLocalAttachmentPath } from '../cindy-brain/ghostLocalPathGrant.js';
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
+import { getSharp } from '../utils/lazySharp.js';
 
 /**
  * Reads the screenshot an agent passes to request_input_handoff(image): a local
@@ -66,7 +66,7 @@ async function readFile(file: string): Promise<HandoffPictureRead> {
   }
   if (!isWebp(bytes)) return { ok: true, bytes };
   try {
-    return { ok: true, bytes: await sharp(bytes, { limitInputPixels: 40_000_000 }).png().toBuffer() };
+    return { ok: true, bytes: await getSharp()(bytes, { limitInputPixels: 40_000_000 }).png().toBuffer() };
   } catch {
     return notAnImage();
   } finally {

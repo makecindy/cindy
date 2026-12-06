@@ -1,3 +1,5 @@
+import { ProviderAccountHeader } from '@/components/settings/ProviderAccountHeader';
+import { useProviderTaskHeader, type ProviderTaskUsage } from '@/components/settings/ProviderTasksInUse';
 import { ProviderShareInsightsSection } from './ProviderShareInsightsSection';
 /**
  * 设置 → 模型供应商里「分享给我的」(受邀者)。别人分享给我的供应商与自己的供应商同在左栏，
@@ -225,7 +227,7 @@ export function ProviderShareReceivedCatalogRetry({ shareId }: { shareId: string
 }
 
 /** 右栏：一条分享给我的供应商。 */
-export function ProviderShareReceivedDetail({ share }: { share: ProviderShareReceived }) {
+export function ProviderShareReceivedDetail({ share, taskUsage }: { share: ProviderShareReceived; taskUsage?: ProviderTaskUsage }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [leaving, setLeaving] = useState(false);
@@ -320,20 +322,12 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
   else if (catalog.loading) body = t('providerShare.received.modelsLoading');
   else if (models.length === 0) body = t('providerShare.received.modelsEmpty');
 
+  const taskHeader = useProviderTaskHeader(taskUsage, { provider: provider ?? undefined, providerName: share.providerLabel, pluginModels: isPluginEngine ? models : undefined });
   return (
-    <div data-testid="provider-share-received-detail" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <div className="shrink-0 px-5 py-4">
-        <div className="flex flex-wrap items-center gap-3 gap-y-2">
-          <div className="flex min-w-0 flex-auto basis-[220px] items-center gap-3">
-            <div
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
-              style={{
-                backgroundColor: 'var(--settings-integration-avatar-bg)',
-                border: '1px solid var(--settings-integration-avatar-border)',
-                color: 'var(--settings-integration-avatar-icon)',
-              }}
-            >
-              {isPluginEngine ? (
+    <div ref={taskHeader.rootRef} data-testid="provider-share-received-detail" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <ProviderAccountHeader
+        title={share.providerLabel} subtitle={owner}
+        icon={<>{isPluginEngine ? (
                 <PluginEngineIcon
                   size={18}
                   iconDataUrl={
@@ -347,37 +341,12 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
                 <span className="text-15 font-medium leading-none">
                   {providerMonogram(share.providerLabel)}
                 </span>
-              )}
-            </div>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span
-                  className="min-w-0 truncate text-14 font-medium leading-tight"
-                  style={{ color: 'var(--settings-section-title)' }}
-                >
-                  {share.providerLabel}
-                </span>
-                {isPluginEngine && (
-                  <PluginHarnessTag
-                    engine={{
-                      ghostId: pluginEngine?.ghostId,
-                      providerId: share.providerId,
-                      name: share.providerLabel,
-                      iconDataUrl: pluginEngine?.iconDataUrl,
-                    }}
-                  />
-                )}
-              </div>
-              <span
-                className="truncate text-13 leading-tight"
-                style={{ color: 'var(--settings-integration-subtitle)' }}
-              >
-                {owner}
-              </span>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2.5">
-            {noteOwner.dataOwnerId && (
+              )}</>}
+        badges={isPluginEngine ? <PluginHarnessTag engine={{
+          ghostId: pluginEngine?.ghostId, providerId: share.providerId, name: share.providerLabel, iconDataUrl: pluginEngine?.iconDataUrl,
+        }}/> : undefined}
+        usageStatus={taskHeader.usageStatus}
+        actions={<>{noteOwner.dataOwnerId && (
               <ReceivedShareNoteButton
                 key={JSON.stringify([noteOwner.dataOwnerId, noteOwner.generation, share.shareId])}
                 owner={noteOwner}
@@ -403,10 +372,11 @@ export function ProviderShareReceivedDetail({ share }: { share: ProviderShareRec
               onClick={() => void leave()}
             >
               {t('providerShare.received.leave')}
-            </Button>
-          </div>
-        </div>
-      </div>
+            </Button></>}
+        overflowMenu={taskHeader.overflowOnly}
+        overflowOnlyWhenCollapsed
+      />
+      {taskHeader.dialog}
 
       <div
         className="flex shrink-0 items-start gap-3 border-t px-5 py-3"
