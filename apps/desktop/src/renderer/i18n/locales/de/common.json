@@ -26766,6 +26766,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Das Ergebnis konnte nicht bestätigt werden. Prüfe den Status des Cloud-Computers vor einem neuen Versuch.",
     "badge": "Cloud-Computer",
     "defaultNameWithPlace": "Cloud-Computer · {{place}}",
     "specs": {
