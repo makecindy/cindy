@@ -1237,6 +1237,11 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     const current = autoBridge.get(sessionId);
     const previous = provisionalDispatches.get(sessionId)?.previousPendingIdentity;
     if (current !== target.dispatch && previous !== target.dispatch) return;
+    // 恢复重放会在新 runtime 上继续同一派单（register.ts 的 rebaseRestoredWorkerTerminal）：
+    // 产品终态若还指着已关闭的旧 runtime，送出判定会把重放那一轮的回合外定稿当成别人的丢掉。
+    if (capture.runtime !== undefined && target.dispatch.productTerminal) {
+      target.dispatch.productTerminal = { runtime: capture.runtime, turnGeneration: capture.turnGeneration };
+    }
     outOfTurnReportTargets.set(sessionId, target);
   }
 

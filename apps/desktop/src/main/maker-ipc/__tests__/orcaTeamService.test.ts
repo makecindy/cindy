@@ -15,6 +15,7 @@ import {
   createOrcaTeamService,
   evaluateOrcaDeliveryScope,
   findFocusTargetWorker,
+  rebaseRestoredWorkerTerminal,
   type DispatchWorkerMessageResult,
   type OrcaTeamServiceDeps,
   type OrcaWorkerRecordSnapshot,
@@ -4470,6 +4471,37 @@ describe('OrcaTeamService out-of-turn worker report', () => {
 
     expect(leadMessages).toEqual([
       '[Auto-bridged: worker 补充结果]\n\n子代理的最终回答',
+    ]);
+  });
+
+  // 上下文溢出恢复：旧终态被恢复收回，随后同一派单在新 runtime 上重放。`productTerminal`
+  // 记的是已关闭的旧 runtime，送出判定若只认它，重放那一轮的回合外定稿会被当成「不是这份派单的」
+  // 丢掉——子代理的最终回答到不了 Lead（#12206 Codex P2）。恢复重放要按同一份 capture 重绑。
+  it('keeps the assignment eligible after a context recovery replays it on a new runtime', async () => {
+    const { leadMessages, sendAutoBridgeToLead } = createLeadMessages();
+    let generation = 1;
+    const oldRuntime = { isTurnRunning: () => true, getTurnGeneration: () => generation };
+    let live: typeof oldRuntime | null = oldRuntime;
+    const { service } = createDeps({ sendAutoBridgeToLead, getLiveSession: () => live });
+
+    await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: '派子代理跑这件事',
+    });
+    // 溢出终态：先登记产品终态（记的是旧 runtime 与那一轮 generation），再被恢复收回资格。
+    const capture = service.captureWorkerTerminalTurn('worker-session-1');
+    service.noteWorkerProductTerminal(capture);
+    service.revokeOutOfTurnWorkerTarget('worker-session-1', capture);
+    // 恢复重放：同一个任务换了一个 runtime（register.ts 的 rebaseRestoredWorkerTerminal 同口径），
+    // 放弃恢复时用重绑后的 capture 把资格放回来。
+    generation += 1;
+    live = { isTurnRunning: () => true, getTurnGeneration: () => generation };
+    service.restoreOutOfTurnWorkerTarget(rebaseRestoredWorkerTerminal(capture, live));
+    await service.reportOutOfTurnWorkerText('worker-session-1', '重放那一轮的回合外定稿');
+
+    expect(leadMessages).toEqual([
+      '[Auto-bridged: worker 补充结果]\n\n重放那一轮的回合外定稿',
     ]);
   });
 
