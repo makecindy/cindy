@@ -406,6 +406,7 @@ export function RemoteDesktopSession({
         (interfaceAngle === null && insets.right > insets.left));
   const webview = useRef<ComponentRef<typeof WebView>>(null);
   const nativeViewer = useRef<NativeRemoteDesktopHandle>(null);
+  const androidDesktop = Platform.OS === "android" && !screenPlugin;
   // Memo survives ordinary renders, but Fast Refresh invalidates it when the
   // bundled viewer changes. A ref kept the old script alongside new RN layout.
   const html = useMemo(
@@ -414,8 +415,9 @@ export function RemoteDesktopSession({
         colors.surface,
         colors.textPrimary,
         Boolean(NativeRemoteDesktopView),
+        androidDesktop,
       ),
-    [],
+    [androidDesktop],
   );
   const [viewerReadyRevision, setViewerReadyRevision] = useState(0);
   const active = useRef<RemoteDesktopLease | null>(null);
@@ -762,7 +764,41 @@ export function RemoteDesktopSession({
   const nativeMessage = useRef<
     (event: { nativeEvent: { data: string } }) => void
   >(() => {});
+  const androidWindowFocused = useRef(true);
+  const surfaceInteractive = focused && canInput && appState === "active" &&
+    !showConnectionStatus && !isLeaving && !error && !operations && !windowsOpen;
+  const phoneKeyboard = keyboard && !fullKeys;
   useEffect(() => {
+    if (!androidDesktop) return;
+    const updateFocus = () => {
+      const enabled = surfaceInteractive && androidWindowFocused.current;
+      if (enabled) {
+        webview.current?.requestFocus();
+        if (!phoneKeyboard) send({ type: "keyboard", enabled: false });
+      }
+      send({ type: "focusHardware", enabled });
+      if (enabled && phoneKeyboard) send({ type: "keyboard", enabled: true });
+    };
+    updateFocus();
+    // Pulling down the notification shade blurs Android's window while the
+    // app remains active. Release input immediately, then restore the prior
+    // keyboard mode when this window regains focus.
+    const blur = AppState.addEventListener("blur", () => {
+      androidWindowFocused.current = false;
+      updateFocus();
+    });
+    const focus = AppState.addEventListener("focus", () => {
+      androidWindowFocused.current = true;
+      updateFocus();
+    });
+    return () => {
+      blur.remove();
+      focus.remove();
+    };
+  }, [androidDesktop, surfaceInteractive, phoneKeyboard, keyboardFocusRequest,
+      lease?.lease, viewerReadyRevision, send]);
+  useEffect(() => {
+    if (androidDesktop) return;
     const enabled = keyboard && !fullKeys && focused && canInput;
     if (!enabled) {
       send({ type: "keyboard", enabled: false });
@@ -773,7 +809,7 @@ export function RemoteDesktopSession({
     // focus to a web animation frame loses WebKit's user-interaction context.
     webview.current?.requestFocus();
     send({ type: "keyboard", enabled: true });
-  }, [keyboard, fullKeys, focused, canInput, keyboardFocusRequest, send]);
+  }, [androidDesktop, keyboard, fullKeys, focused, canInput, keyboardFocusRequest, send]);
   // Small control requests ride the media data channel when the host supports
   // it: a direct peer avoids the relay round trip and keeps their order with
   // input. Anything the channel did not take uses the relay; once sent, the
