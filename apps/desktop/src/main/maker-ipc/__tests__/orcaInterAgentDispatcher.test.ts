@@ -232,7 +232,7 @@ describe('sender-chosen steering into an active turn', () => {
     const h = createHarness({
       useHostSendTransaction: true,
       sendToSessionInternal: vi.fn(async () => ({
-        ok: false, errorCode: 'AGENT_NOT_READY', message: 'Enterprise model authorization has expired.',
+        ok: false, errorCode: 'AGENT_NOT_READY', message: 'Enterprise BYOK model authorization has expired.',
       } as const)),
     });
     expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(report)).toMatchObject({

@@ -1,7 +1,7 @@
 // Production entry / gap: the authenticated Messages proxy must bind requests to the task's
 // exact model, retry only before delivering a response, preserve SSE usage and cancel just
 // the affected request. The generic host-model proxy does not cover these enterprise rules.
-// Basis: plugin-security-and-authoring §4 and the enterprise model relay author contract.
+// Basis: plugin-security-and-authoring §4 and the enterprise BYOK model relay author contract.
 // Tier: integration, real loopback socket and controllable upstream transport.
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -12,17 +12,17 @@ import { classifyNetworkRecoveryReason } from '../../maker-ipc/networkRecoveryAu
 import { buildAcpAgentCore } from '../acpHostCore.js';
 import type { NodeWorkerProcess } from '../../cindy-brain/nodeRuntimeBroker.js';
 import { describe, expect, it, vi } from 'vitest';
-import { openEnterpriseModelRelay } from '../enterpriseModelRelay.js';
+import { openByokModelRelay } from '../byokModelRelay.js';
 
-type Ports = Parameters<typeof openEnterpriseModelRelay>[0];
-type Handle = Awaited<ReturnType<typeof openEnterpriseModelRelay>>;
+type Ports = Parameters<typeof openByokModelRelay>[0];
+type Handle = Awaited<ReturnType<typeof openByokModelRelay>>;
 const model = 'example/chat';
 const upstreamKey = 'invalid-fixture-key';
 
 function fixture(outboundFetch: Ports['outboundFetch'], revokeAtListen = false) {
   const state = { current: true, upstreamReady: true, changed: () => {} };
   const recordUsage = vi.fn();
-  const open = () => openEnterpriseModelRelay({
+  const open = () => openByokModelRelay({
     metadata: { modelId: model, protocol: 'anthropic-messages', contextWindow: 10000 },
     current: () => state.current,
     resolveUpstream: () => state.upstreamReady ? { url: 'https://example.invalid/v1/messages', key: upstreamKey } : null,
@@ -33,10 +33,10 @@ function fixture(outboundFetch: Ports['outboundFetch'], revokeAtListen = false) 
   return { open, state, recordUsage };
 }
 
-function request(proxy: Handle, { selected = model, useToken = true, signal }: {
-  selected?: string; useToken?: boolean; signal?: AbortSignal;
+function request(proxy: Handle, { selected = model, useToken = true, signal, pathname = '/v1/messages' }: {
+  selected?: string; useToken?: boolean; signal?: AbortSignal; pathname?: string;
 } = {}) {
-  return fetch(`${proxy.url}/v1/messages`, {
+  return fetch(`${proxy.url}${pathname}`, {
     method: 'POST', signal,
     headers: { 'content-type': 'application/json', ...(useToken ? { authorization: `Bearer ${proxy.token}` } : {}) },
     body: JSON.stringify({ model: selected, messages: [] }),
@@ -50,7 +50,16 @@ describe('enterprise Messages relay over loopback', () => {
     try {
       const anonymous = await request(proxy, { useToken: false });
       expect(anonymous.status).toBe(401);
-      expect(await anonymous.json()).toMatchObject({ type: 'error', error: { type: 'authentication_error' } });
+      expect(await anonymous.json()).toMatchObject({ type: 'error', error: {
+        type: 'authentication_error', code: 'byok_relay_auth_required',
+        message: 'Enterprise BYOK model relay authentication failed.',
+      } });
+      const wrongPath = await request(proxy, { pathname: '/v1/responses' });
+      expect(wrongPath.status).toBe(403);
+      expect(await wrongPath.json()).toMatchObject({ type: 'error', error: {
+        type: 'permission_error', code: 'byok_relay_invalid_target',
+        message: 'The enterprise BYOK model relay accepts only local Anthropic Messages requests.',
+      } });
       const wrongModel = await request(proxy, { selected: 'other/model' });
       expect(wrongModel.status).toBe(403);
       expect(await wrongModel.json()).toMatchObject({ type: 'error', error: { type: 'permission_error' } });
@@ -77,7 +86,12 @@ describe('enterprise Messages relay over loopback', () => {
         const response = await request(proxy);
         expect(response.status).toBe(403);
         expect(await response.json()).toMatchObject({
-          type: 'error', error: { type: 'permission_error', code: 'enterprise_relay_revoked' },
+          type: 'error', error: {
+            type: 'permission_error', code: 'byok_relay_revoked',
+            message: boundary === 'missing upstream'
+              ? 'The enterprise BYOK model is no longer available. Restart the task engine.'
+              : 'Enterprise BYOK model permission has changed. Restart the task engine.',
+          },
         });
         expect(send).toHaveBeenCalledTimes(boundary === 'failed dispatch' ? 1 : 0);
       } finally { await proxy.close(); }
@@ -90,7 +104,7 @@ describe('enterprise Messages relay over loopback', () => {
     expect(stopped).toBeInstanceOf(AgentStartupStoppedError);
     const cause = (stopped as AgentStartupStoppedError).cause;
     expect(cause).toBeInstanceOf(AcpConnectionClosedError);
-    expect(cause).toMatchObject({ info: { hostStopReason: 'enterprise-model-relay-revoked' } });
+    expect(cause).toMatchObject({ info: { hostStopReason: 'byok-model-relay-revoked' } });
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -101,7 +115,7 @@ describe('enterprise Messages relay over loopback', () => {
       const response = await request(proxy);
       expect(response.status).toBe(status);
       expect((await response.json()).error).not.toHaveProperty('code');
-      expect(proxy.enterprise?.current()).toBe(true);
+      expect(proxy.byokRelay?.current()).toBe(true);
     } finally { await proxy.close(); }
   });
 
@@ -293,7 +307,7 @@ describe('enterprise Messages relay over loopback', () => {
       state.current = false;
       state.changed();
       expect(revoked).toHaveBeenCalledOnce();
-      expect(proxy.enterprise!.current()).toBe(false);
+      expect(proxy.byokRelay!.current()).toBe(false);
       await expect(request(proxy)).rejects.toThrow();
       expect(send).toHaveBeenCalledTimes(2);
     } finally { await proxy.close(); }
@@ -357,7 +371,7 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
     }) as unknown as NodeWorkerProcess);
     const agent = buildAcpAgentCore({
       logger, appVersion: '0.0.0', preparePiExtraSpawnConfig: async () => ({}),
-      supportsEnterpriseModelRelay: true, openHostModelProxy: async () => proxy, spawnHarness: spawn,
+      supportsByokModelRelay: true, openHostModelProxy: async () => proxy, spawnHarness: spawn,
     });
     let restoreClock: (() => void) | undefined;
     try {
@@ -392,7 +406,7 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
         isTerminal: true,
         ...(crashed
           ? { reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }
-          : { reason: 'acp-enterprise-model-relay-revoked', message: /Enterprise model authorization/ }),
+          : { reason: 'acp-byok-model-relay-revoked', message: /Authorization to use enterprise BYOK models/ }),
       });
       const signals = failures[0]!.data as { reason: string; message: string };
       expect(isInterruptedTurnError(signals)).toBe(crashed);

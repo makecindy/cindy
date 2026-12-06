@@ -266,7 +266,7 @@ export function resolveGhostFirstPartyPrivilege(facts: GhostFirstPartyFacts): Gh
 }
 
 /** Enterprise relay never inherits the legacy root/Forge exceptions used by older capabilities. */
-export function enterpriseModelRelayOrganization(facts: GhostFirstPartyFacts): string | null {
+export function byokModelRelayOrganization(facts: GhostFirstPartyFacts): string | null {
   const organization = facts.currentOrganization;
   if (!organization?.orgSlug || facts.namespace !== organization.orgSlug || facts.namespace === 'local'
     || facts.builtin || facts.legacyPendingForge || facts.legacyPendingNamespace) return null;

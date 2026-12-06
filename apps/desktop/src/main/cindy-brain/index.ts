@@ -738,7 +738,7 @@ import {
 } from './ghostFirstPartyFacts.js';
 import {
   authorizeGhostTokenBroker,
-  enterpriseModelRelayOrganization,
+  byokModelRelayOrganization,
   captureLegacyFirstPartyEligibility,
   isTrustedMivoSecretAlias,
   isTrustedPublicMarketPackage,
@@ -4815,9 +4815,9 @@ export function loadGhostFirstPartyFactsForGhost(
 }
 
 
-export function readEnterpriseModelRelayOrganization(ghostId: string): string | null {
+export function readByokModelRelayOrganization(ghostId: string): string | null {
   const loaded = loadGhostFirstPartyFactsForGhost(ghostId, 'runtime');
-  return loaded.kind === 'ready' ? enterpriseModelRelayOrganization(loaded.facts) : null;
+  return loaded.kind === 'ready' ? byokModelRelayOrganization(loaded.facts) : null;
 }
 
 function isGhostTokenBrokerAuthorized(
@@ -10817,7 +10817,7 @@ export function registerGhostIpc(
   });
   configurePluginHarnessRegistry({
     listGhosts: availableGhosts,
-    canRelayEnterpriseModels: (ghostId) => readEnterpriseModelRelayOrganization(ghostId) !== null,
+    canRelayByokModels: (ghostId) => readByokModelRelayOrganization(ghostId) !== null,
     isAvailable: isGhostAvailableForActiveSession,
     readAvailability: (ghostId) => publishedHarnessesStore().read(ghostId),
     uiLocale: () => currentGhostAppContext().context.uiLocale,
@@ -11402,7 +11402,7 @@ export function registerGhostIpc(
             // Same source the `model-prices` dispatch reads (`getActiveCatalog().modelRegistry`),
             // so the capability bit never claims support the call would deny.
             [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: Boolean(getActiveCatalog().modelRegistry),
-            'models.enterprisePluginRelay': true,
+            'models.byokPluginRelay': true,
             'tasks.hiddenTasks': true,
             'tasks.pluginDefaultModel': true,
             'card.liveSlots': true,

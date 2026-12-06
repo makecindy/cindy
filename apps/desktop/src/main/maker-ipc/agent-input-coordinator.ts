@@ -58,7 +58,7 @@ import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
  * 它只提交 intent payload；排序、投递模式、回滚和持久化由本模块决定。
  */
 
-import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
 import { isPiImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
@@ -8333,7 +8333,7 @@ export class AgentInputCoordinator {
       this.deps.onQueueEmptied?.(sessionId);
       return;
     }
-    if (result.kind === 'host-send' && result[HOST_STARTUP_ERROR_REASON] === ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON) {
+    if (result.kind === 'host-send' && result[HOST_STARTUP_ERROR_REASON] === ACP_BYOK_MODEL_RELAY_REVOKED_REASON) {
       // Retain the input outside the runnable queue. Only an explicit retry
       // may resubmit it through normal startup and authorization checks.
       latest.activeTurn = null;
@@ -8362,7 +8362,7 @@ export class AgentInputCoordinator {
       latest.error = result.message;
       latest.stickyError = null;
       clearErrorProjectionSignals(latest);
-      setErrorProjectionSignals(latest, { reason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON });
+      setErrorProjectionSignals(latest, { reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
       latest.recovery = null;
       this.emit(sessionId);
       this.deps.onQueueEmptied?.(sessionId);

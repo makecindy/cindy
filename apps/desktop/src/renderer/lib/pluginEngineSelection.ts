@@ -10,7 +10,7 @@
 import {
   PLUGIN_ENGINE_AGENT_KIND,
   PLUGIN_ENGINE_DEFAULT_MODEL,
-  isEnterpriseRelayOnlyPluginEngine,
+  isByokRelayOnlyPluginEngine,
   isPluginEngineEffort,
   isPluginEngineOfferedRemotely,
   isPluginEngineSelectable,
@@ -231,11 +231,11 @@ export function resolvePluginEngineSessionSwitchEffort(
  * so the current choice is shown and can be picked again.
  */
 export function pluginEngineModelRows(
-  engine: Pick<PluginEngineView, 'models' | 'defaultModelAllowed' | 'hostModelRouting' | 'enterpriseModelRelay'>,
+  engine: Pick<PluginEngineView, 'models' | 'defaultModelAllowed' | 'hostModelRouting' | 'byokModelRelay'>,
   activeModelId?: string | null,
   purpose: PluginEngineEffortPurpose = 'new-task',
 ): PluginEngineModelRow[] {
-  if (isEnterpriseRelayOnlyPluginEngine(engine)) return [];
+  if (isByokRelayOnlyPluginEngine(engine)) return [];
   const models: PluginEngineModelRow[] = engine.models.map(model => {
     const defaultEffort = modelDefaultEffort(model, purpose);
     return {

@@ -7018,12 +7018,12 @@ describe('GhostManager · update(原位换版)', () => {
       version: '1.0.0', entry: 'main.js',
       node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
       harnesses: [{ id: 'engine', name: 'Engine', protocol: 'acp', entry: 'engine.js',
-        enterpriseModelRelay: { protocol: 'anthropic-messages' } }],
+        byokModelRelay: { protocol: 'anthropic-messages' } }],
     };
     const entries = { 'main.js': '', 'worker.js': '', 'engine.js': '' };
     const first = await manager.install(await makeCindy('relay-v1.cindy', manifest, entries), {
       approvedHarnesses: ['engine'],
-      ...(granted ? { approvedEnterpriseModelRelay: ['engine'] } : {}),
+      ...(granted ? { approvedByokModelRelay: ['engine'] } : {}),
     });
     if (!('ghost' in first)) throw new Error(first.rejection.reason);
 
@@ -7031,14 +7031,14 @@ describe('GhostManager · update(原位换版)', () => {
     manager = sourceArchiveManager(async () => {});
     const [reopened] = manager.list();
     expect(reopened).toMatchObject({ enabled: true, approval: first.ghost.approval, approvedHarnesses: ['engine'] });
-    expect(reopened.approvedEnterpriseModelRelay).toEqual(granted ? ['engine'] : undefined);
+    expect(reopened.approvedByokModelRelay).toEqual(granted ? ['engine'] : undefined);
 
     const next = await manager.update(await makeCindy('relay-v2.cindy', { ...manifest, version: '2.0.0' }, entries), {
       expectedInstalledApproval: ghostInstallApprovalToken(reopened.approval),
       ...(changedSource ? { sourceStateArchiveId: archiveId, installOrigin: 'agent-forge' as const } : {}),
     });
     expect(next).toMatchObject({ ghost: { enabled: true, manifest: { version: '2.0.0' } } });
-    expect(manager.list().find(ghost => ghost.manifest.version === '2.0.0')?.approvedEnterpriseModelRelay)
+    expect(manager.list().find(ghost => ghost.manifest.version === '2.0.0')?.approvedByokModelRelay)
       .toEqual(granted && !changedSource ? ['engine'] : undefined);
   });
 

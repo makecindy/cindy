@@ -58,7 +58,7 @@ import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResu
 import { ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { Session, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
 import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
-import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON, ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { classifyNetworkRecoveryReason } from '../networkRecoveryAutoResume.js';
 import { createSessionBindingLifecycle, createSessionCloseTeardown } from '../sessionBindingLifecycle.js';
 import { captureProductTurnFailureOwner, createDeferredProductTurnFailureGate } from '../productTurnFailureOwner.js';
@@ -17209,7 +17209,7 @@ describe('AgentInputCoordinator replaceQueuedMessage(Orca lead 排队消息修�
 describe('Bot subscription startup admission', () => {
   function revokedStartup() {
     return new AgentStartupStoppedError(new AcpConnectionClosedError({
-      reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked',
+      reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
     }));
   }
 
@@ -17236,7 +17236,7 @@ describe('Bot subscription startup admission', () => {
     );
     expect(before).toMatchObject({
       pendingQueue: [], recovery: null, errorRetryText: null,
-      errorReason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON,
+      errorReason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
     });
     expect(before.unsentInputs).toEqual([{
       item: expect.objectContaining({ clientId: h.item.clientId }),
@@ -17272,7 +17272,7 @@ describe('Bot subscription startup admission', () => {
     expect(h.bootstrap).toHaveBeenCalledTimes(2);
     const refused = h.coordinator.getProjection(h.sid);
     expect(refused).toMatchObject({
-      errorReason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON,
+      errorReason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
       pendingQueue: [], recovery: null, errorRetryText: null, networkRecoveryWait: null,
       unsentInputs: [{ item: { clientId: h.item.clientId, text: h.item.text } }],
     });
@@ -17437,7 +17437,7 @@ describe('Bot subscription startup admission', () => {
   // startup failure injection. A revoked grant is a terminal error before the
   // provider sees input; the ordinary bootstrap errors remain recoverable offline.
   it.each([false, true])('publishes terminal enterprise startup revocation (rehydrate=%s)', async rehydrate => {
-    const cause = new AcpConnectionClosedError({ reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked' });
+    const cause = new AcpConnectionClosedError({ reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked' });
     const failure = rehydrate ? new AgentStartupCleanupPendingError(cause.message, { cause, whenStopped: Promise.resolve() })
       : new AgentStartupStoppedError(cause);
     const h = startupHarness(false, false, rehydrate, false, { failure, enterprise: true });
@@ -17446,7 +17446,7 @@ describe('Bot subscription startup admission', () => {
     const outcome = await h.sendToAgent.mock.results[0].value;
     await flush();
     expect(h.coordinator.getProjection(h.sid)).toMatchObject({
-      error: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, errorReason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON,
+      error: ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, errorReason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
       errorRetryText: null, networkRecoveryWait: null,
     });
     expect(outcome).toMatchObject({ accepted: false, code: rehydrate ? 'REHYDRATE_FAILED' : 'LAZY_CREATE_FAILED' });
@@ -17456,29 +17456,29 @@ describe('Bot subscription startup admission', () => {
 
   it.each([false, true])('keeps the legacy maker send startup outcome for a revoked grant (rehydrate=%s)', async rehydrate => {
     const failure = new AgentStartupStoppedError(new AcpConnectionClosedError({
-      reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked',
+      reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
     }));
     const h = startupHarness(false, false, rehydrate, false, { failure, enterprise: true, failingSources: 2 });
     h.coordinator.enqueue(h.sid, h.item);
     await flush();
     await h.sendToAgent.mock.results[0].value;
     await flush();
-    expect(h.coordinator.getProjection(h.sid).errorReason).toBe(ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON);
+    expect(h.coordinator.getProjection(h.sid).errorReason).toBe(ACP_BYOK_MODEL_RELAY_REVOKED_REASON);
     const ipc = new IpcHarness();
     registerMakerSessionSendHandler(ipc, h.transaction);
     const code = rehydrate ? 'REHYDRATE_FAILED' : 'LAZY_CREATE_FAILED';
     const legacy = await ipc.invoke(MAKER_INVOKE.SEND, h.sid, 'legacy input', h.item.createOpts);
     expect(structuredClone(legacy)).toEqual({ accepted: false, reason: code, outcome: {
-      accepted: false, kind: 'host-send', code, message: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE,
+      accepted: false, kind: 'host-send', code, message: ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE,
     } });
   });
 
   it.each([
-    ['first grant absent', new Error('This plugin engine has not been approved to use enterprise models.')],
+    ['first grant absent', new Error('This plugin engine has not been approved to use enterprise BYOK models.')],
     ['natural exit', new AcpConnectionClosedError({ reason: 'peer-exited' })],
-    ['ordinary startup failure with identical text', new Error(ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE)],
+    ['ordinary startup failure with identical text', new Error(ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE)],
     ['plugin update first', new Error(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, {
-      cause: new AcpConnectionClosedError({ reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked' }),
+      cause: new AcpConnectionClosedError({ reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked' }),
     })],
   ])('preserves ordinary enterprise startup failure for %s', async (_label, cause) => {
     const h = startupHarness(false, false, false, false, { failure: new AgentStartupStoppedError(cause), enterprise: true });

@@ -4,7 +4,7 @@ import { pluginEngineHostRoutedProviderId } from '../../shared/pluginEngines.js'
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { onAuthStateChange } from '../authManager.js';
-import { findGhostForInstanceId, readEnterpriseModelRelayOrganization } from '../cindy-brain/index.js';
+import { findGhostForInstanceId, readByokModelRelayOrganization } from '../cindy-brain/index.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { readByokCredential, readByokInferenceBase, readByokRelayAuthority, readReadyByokOrganization } from '../model-access/byokCredentials.js';
@@ -13,7 +13,7 @@ import { recordModelTurnUsage, rebroadcastTodaySpend } from '../usageBroadcaster
 import { companyExecutionReporting, companyModelTokens, startCompanyUsage } from '../usage/companyTokenFacts.js';
 import { turnUsageAdmission } from '../usage/turnUsageAdmission.js';
 import { getActiveCatalog, onActiveCatalogChanged } from './active-catalog.js';
-import { enterpriseModelRelayRevokedStartupError, openEnterpriseModelRelay } from './enterpriseModelRelay.js';
+import { byokModelRelayRevokedStartupError, openByokModelRelay } from './byokModelRelay.js';
 import { checkModelRoute, describeModelRouteRejection } from './model-route-guard.js';
 import { getHostModelAccessStore, readModelDisableOverrides } from './model-disable-store.js';
 import { outboundFetch } from './outbound-fetch.desktop.js';
@@ -22,10 +22,10 @@ import { onPluginEnginePrefsChanged, readPluginEnginePrefs } from './plugin-engi
 const CLAUDE = 'claude-code';
 const MESSAGES = 'anthropic-messages';
 
-export async function openDesktopEnterpriseModelRelay(
+export async function openDesktopByokModelRelay(
   harnessKey: string, route: { providerId: string; model?: string }, sessionId?: string,
 ) {
-  const localTaskRequired = 'Enterprise models for plugin engines require a ready local desktop task.';
+  const localTaskRequired = 'Enterprise BYOK models for plugin engines require a ready local desktop task.';
   if (!sessionId) throw new Error(localTaskRequired);
 
   const registry = getPluginHarnessRegistry();
@@ -37,19 +37,19 @@ export async function openDesktopEnterpriseModelRelay(
   const ref = harness ?? parsePluginEngineProviderId(`acp-plugin:${harnessKey}`);
   const priorInstall = harness ? ghost : ref && findGhostForInstanceId(ref.ghostId);
   const hadApproval = !!ref && !!priorInstall && installedGhostStoragePart(priorInstall) === ref.ghostId
-    && priorInstall.approvedEnterpriseModelRelay?.includes(ref.harnessId) === true;
-  const denied = (message: string) => hadApproval ? enterpriseModelRelayRevokedStartupError() : new Error(message);
+    && priorInstall.approvedByokModelRelay?.includes(ref.harnessId) === true;
+  const denied = (message: string) => hadApproval ? byokModelRelayRevokedStartupError() : new Error(message);
   if (isAppSessionBoundaryPending()) throw denied(localTaskRequired);
-  const organization = harness?.enterpriseModelRelay && ghost && readEnterpriseModelRelayOrganization(harness.ghostId);
+  const organization = harness?.byokModelRelay && ghost && readByokModelRelayOrganization(harness.ghostId);
   const revision = ghost?.approval?.state === 'approved' ? ghost.approval.revision : undefined;
   if (!harness || !ghost || !organization || !revision) {
-    throw denied('This plugin engine has not been approved to use enterprise models.');
+    throw denied('This plugin engine has not been approved to use enterprise BYOK models.');
   }
 
   const { providerId } = route;
   const modelId = route.model;
   if (!isByokProviderId(providerId) || !modelId || modelId === 'default') {
-    throw new Error('Choose an available enterprise model for this task engine.');
+    throw new Error('Choose an available enterprise BYOK model for this task engine.');
   }
   const ownerScope = activeOwnerScopeKey();
   const scope = captureDataOwnerBroadcastScope();
@@ -77,19 +77,19 @@ export async function openDesktopEnterpriseModelRelay(
     return !prefs.suspended && !prefs.disabledModels?.includes(modelId) && !!installed?.enabled
       && installed.dir === ghost.dir && installed.approval?.state === 'approved'
       && installed.approval.revision === revision
-      && installed.approvedEnterpriseModelRelay?.includes(harness.harnessId) === true
-      && readEnterpriseModelRelayOrganization(harness.ghostId) === organization
+      && installed.approvedByokModelRelay?.includes(harness.harnessId) === true
+      && readByokModelRelayOrganization(harness.ghostId) === organization
       && !!readAllowedModel();
   };
   const model = readAllowedModel();
-  if (!model || !current()) throw denied('The selected enterprise model connection is not available.');
+  if (!model || !current()) throw denied('The selected enterprise BYOK model connection is not available.');
   const upstreamBase = readByokInferenceBase(providerId);
   if (!upstreamBase || new URL(upstreamBase).protocol !== 'https:') {
-    throw new Error('The enterprise model connection does not have a secure endpoint.');
+    throw new Error('The enterprise BYOK model connection does not have a secure endpoint.');
   }
   const upstreamUrl = `${upstreamBase}/v1/messages`;
 
-  return openEnterpriseModelRelay({
+  return openByokModelRelay({
     metadata: {
       modelId, protocol: MESSAGES,
       ...(model.contextWindowVerified ? { contextWindow: model.contextWindow } : {}),

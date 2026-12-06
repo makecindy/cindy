@@ -3071,7 +3071,7 @@ const syntheticPluginEngine: ActivePluginEngine = {
 // ACP 选型规则：本机草稿选中的引擎和模型必须用于建任务和首条发送，不回落到内置引擎。
 // 生产入口：resolveActivePluginEngine → NewMakerDraftRoute.handleSend，观察创建请求和首条发送。
 // 覆盖缺口：已有发送测试直接传入 activePluginEngine，没有经过带宿主供应商的草稿解析。
-// 最小失败输入：只声明 enterpriseModelRelay 的引擎绑定 BYOK；tier：unit（模拟 IPC，不发网络请求）。
+// 最小失败输入：只声明 byokModelRelay 的引擎绑定 BYOK；tier：unit（模拟 IPC，不发网络请求）。
 describe('local draft submission with a host-routed plugin engine', () => {
   const enterpriseEngine = {
     ...syntheticPluginEngine.engine,
@@ -3081,7 +3081,7 @@ describe('local draft submission with a host-routed plugin engine', () => {
     harnessId: 'droid',
     name: 'Droid',
     models: [],
-    enterpriseModelRelay: true as const,
+    byokModelRelay: true as const,
   };
   const ordinaryEngine = {
     ...syntheticPluginEngine.engine,

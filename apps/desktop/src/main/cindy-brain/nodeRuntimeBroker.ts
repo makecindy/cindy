@@ -51,9 +51,9 @@ import {
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
 import {
   GHOST_HARNESS_ACCOUNT_DIR_ARG,
-  GHOST_ENTERPRISE_MODEL_RELAY_URL_ARG,
-  GHOST_ENTERPRISE_MODEL_RELAY_TOKEN_ENV,
-  GHOST_ENTERPRISE_MODEL_RELAY_METADATA_ENV,
+  GHOST_BYOK_MODEL_RELAY_URL_ARG,
+  GHOST_BYOK_MODEL_RELAY_TOKEN_ENV,
+  GHOST_BYOK_MODEL_RELAY_METADATA_ENV,
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
   GHOST_HARNESS_HOST_TOOLS_ONLY_ARG,
   GHOST_HARNESS_HOST_MODEL_ID_ENV,
@@ -116,7 +116,7 @@ export interface NodeWorkerProcess {
   /** 宿主日志消费者须隐藏原始 stderr；不改变字节流或业务中继。 */
   redactStderr?: boolean;
   /** Host-only stop context, bound to this process; never supplied by the plugin. */
-  hostStopReason?: 'plugin-update' | 'enterprise-model-relay-revoked';
+  hostStopReason?: 'plugin-update' | 'byok-model-relay-revoked';
   pid?: number;
   killed?: boolean;
   /** Confirm OS absence and emit the existing exit lifecycle once, when supported. */
@@ -1659,9 +1659,9 @@ export class GhostNodeRuntimeBroker {
       logRejection(detailed, ghost);
       throw new AgentStartupStoppedError(new Error(publicMessage ?? detailed));
     };
-    const enterprise = options?.hostModelProxy?.enterprise;
+    const byokRelay = options?.hostModelProxy?.byokRelay;
     const revokedStartup = () => new AcpConnectionClosedError({
-      reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked',
+      reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
     });
     const rejectRevokedStartup = (): never => {
       const error = revokedStartup();
@@ -1670,8 +1670,8 @@ export class GhostNodeRuntimeBroker {
     };
     // This lease exists only after Desktop admission. Preserve the update cause if
     // a stopped engine is being replaced, rather than treating that stop as revocation.
-    if (enterprise && this.stopGeneration.get(ghostId)?.blockingReason !== 'plugin-update'
-      && !enterprise.current()) rejectRevokedStartup();
+    if (byokRelay && this.stopGeneration.get(ghostId)?.blockingReason !== 'plugin-update'
+      && !byokRelay.current()) rejectRevokedStartup();
     if (this.destroyed) reject('Plugin runtime is shutting down', null);
     if (this.harnessSpawnBlocked.has(ghostId)) {
       reject('The plugin is stopping or updating; try again after it is enabled', readGhostSafely(), undefined,
@@ -1716,13 +1716,13 @@ export class GhostNodeRuntimeBroker {
             : []),
         ...(options?.accountDir ? [GHOST_HARNESS_ACCOUNT_DIR_ARG, options.accountDir] : []),
         ...(options?.hostToolsOnly ? [GHOST_HARNESS_HOST_TOOLS_ONLY_ARG] : []),
-        ...(enterprise && options?.hostModelProxy ? [GHOST_ENTERPRISE_MODEL_RELAY_URL_ARG, options.hostModelProxy.url] : []),
+        ...(byokRelay && options?.hostModelProxy ? [GHOST_BYOK_MODEL_RELAY_URL_ARG, options.hostModelProxy.url] : []),
       ];
       const isLocalWorkspace = !options?.remoteWorkspace && !options?.guestWorkspace;
       const pendingProxy = isLocalWorkspace
         ? this.deps.prepareLocalHarnessProxy?.() : undefined;
       const harnessProxy = pendingProxy ? await pendingProxy : undefined;
-      if (pendingProxy && !enterprise && !stillApproved()) throw new Error('The plugin changed while the task engine was starting');
+      if (pendingProxy && !byokRelay && !stillApproved()) throw new Error('The plugin changed while the task engine was starting');
       let resolveExtraEnv: ResolvePluginChildExtraEnv | undefined;
       if (isLocalWorkspace && this.deps.resolveLocalHarnessExtraEnv) {
         resolveExtraEnv = (baseEnv) => {
@@ -1738,16 +1738,16 @@ export class GhostNodeRuntimeBroker {
           }
         };
       }
-      if (enterprise && (!isLocalWorkspace || !stillApproved() || !enterprise.current()
-        || !ghost.approvedEnterpriseModelRelay?.includes(harnessId))) {
+      if (byokRelay && (!isLocalWorkspace || !stillApproved() || !byokRelay.current()
+        || !ghost.approvedByokModelRelay?.includes(harnessId))) {
         throw revokedStartup();
       }
       const hostModelEnv: Record<string, string> | undefined = options?.hostModelProxy
-        ? enterprise ? {
-            [GHOST_ENTERPRISE_MODEL_RELAY_TOKEN_ENV]: options.hostModelProxy.token,
-            [GHOST_ENTERPRISE_MODEL_RELAY_METADATA_ENV]: JSON.stringify({
-              modelId: enterprise.modelId, protocol: enterprise.protocol,
-              contextWindow: enterprise.contextWindow, maxOutputTokens: enterprise.maxOutputTokens,
+        ? byokRelay ? {
+            [GHOST_BYOK_MODEL_RELAY_TOKEN_ENV]: options.hostModelProxy.token,
+            [GHOST_BYOK_MODEL_RELAY_METADATA_ENV]: JSON.stringify({
+              modelId: byokRelay.modelId, protocol: byokRelay.protocol,
+              contextWindow: byokRelay.contextWindow, maxOutputTokens: byokRelay.maxOutputTokens,
             }),
           } : {
             [GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV]: options.hostModelProxy.url,
@@ -1766,7 +1766,7 @@ export class GhostNodeRuntimeBroker {
         logRejection(error instanceof Error ? error.message : 'Task engine failed to start', ghost);
         throw new AgentStartupStoppedError(new Error(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, { cause: error }));
       }
-      if (error instanceof AcpConnectionClosedError && error.info.hostStopReason === 'enterprise-model-relay-revoked') {
+      if (error instanceof AcpConnectionClosedError && error.info.hostStopReason === 'byok-model-relay-revoked') {
         logRejection(error.message, ghost);
         throw new AgentStartupStoppedError(error);
       }
@@ -1775,7 +1775,7 @@ export class GhostNodeRuntimeBroker {
     // fork 已产生真实 OS 进程:先记账再等握手,stop/stopAndWait 在启动空窗内也能收掉它。
     this.trackLiveProcess(ghostId, proc);
     const entry: HarnessProcEntry = { ghostId, harnessId, proc, hardKillTimer: null, stopping: false,
-      ...(enterprise ? { revokeModelRelay: enterprise.revoke } : {}) };
+      ...(byokRelay ? { revokeModelRelay: byokRelay.revoke } : {}) };
     const processes = this.harnessProcesses.get(ghostId) ?? new Set<HarnessProcEntry>();
     processes.add(entry);
     this.harnessProcesses.set(ghostId, processes);
@@ -1790,7 +1790,7 @@ export class GhostNodeRuntimeBroker {
     // error 不是退出证明:开始有界停止,记账保留到真实 exit。
     proc.on('error', () => this.stopHarnessProcess(entry, true));
     try {
-      proc.redactStderr = !!enterprise || ghost.manifest.node?.inheritEnv === true;
+      proc.redactStderr = !!byokRelay || ghost.manifest.node?.inheritEnv === true;
       this.logHarnessStderr(entry);
       await new Promise<void>((resolve, fail) => {
         let settled = false;
@@ -1807,14 +1807,14 @@ export class GhostNodeRuntimeBroker {
         proc.once('exit', (code) => settle(() => fail(new Error(`Task engine exited before it was ready (code=${code}) ${contextDetail(ghost)}`))));
       });
       // Recheck admission after the handshake, before yielding the process.
-      if (exited || entry.stopping || !stillApproved() || (enterprise && !enterprise.current())) {
+      if (exited || entry.stopping || !stillApproved() || (byokRelay && !byokRelay.current())) {
         throw new Error(`The plugin changed while the task engine was starting ${contextDetail(ghost)}`);
       }
     } catch (error) {
       // Test authority before cleanup, which itself revokes the lease. A spontaneous
       // process exit without a host stop reason is still a startup failure.
-      const revoked = enterprise && (proc.hostStopReason === 'enterprise-model-relay-revoked'
-        || (!exited && !enterprise.current()));
+      const revoked = byokRelay && (proc.hostStopReason === 'byok-model-relay-revoked'
+        || (!exited && !byokRelay.current()));
       if (!exited) this.stopHarnessProcess(entry, true);
       const cause = proc.hostStopReason === 'plugin-update'
         ? new Error(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, { cause: error })
@@ -1889,7 +1889,7 @@ export class GhostNodeRuntimeBroker {
     // Disable/uninstall can enter here before the install registry publishes its change.
     // Normal process exit, shutdown and planned updates keep their existing classifications.
     if (revokeAuthority && !reason && entry.revokeModelRelay) {
-      entry.proc.hostStopReason = 'enterprise-model-relay-revoked';
+      entry.proc.hostStopReason = 'byok-model-relay-revoked';
     }
     entry.revokeModelRelay?.();
     const kill = (signal: NodeJS.Signals): void => {

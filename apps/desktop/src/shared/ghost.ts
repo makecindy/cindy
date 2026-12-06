@@ -2164,7 +2164,7 @@ export interface InstalledGhost {
    */
   approvedHarnesses?: string[];
   /** Explicit install consent, independent of the ordinary harness approval. */
-  approvedEnterpriseModelRelay?: string[];
+  approvedByokModelRelay?: string[];
   /**
    * 安装或更新确认里同意过 `subscribe.defaultOn`(对本机所有任务生效)。旧 receipt 缺字段 = 未同意，
    * 升级后不会静默生效。
@@ -2765,17 +2765,17 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
       detailKey: 'harnessesDetail',
     });
   }
-  const enterpriseHarnesses = harnesses.filter(harness => harness.enterpriseModelRelay);
+  const enterpriseHarnesses = harnesses.filter(harness => harness.byokModelRelay);
   if (enterpriseHarnesses.length) {
     items.unshift({
-      key: 'harnesses:enterprise-model-relay',
+      key: 'harnesses:byok-model-relay',
       kind: 'agent',
-      labelKey: 'enterpriseModelRelay',
+      labelKey: 'byokModelRelay',
       labelArgs: {
         names: enterpriseHarnesses.map(harness => harness.name).join(', '),
         ids: enterpriseHarnesses.map(harness => harness.id).join(','),
       },
-      detailKey: 'enterpriseModelRelayDetail',
+      detailKey: 'byokModelRelayDetail',
     });
   }
   // skill 槽:技能指令由主 Agent 以用户全部权限执行、全项目生效、不受沙箱
@@ -3362,10 +3362,10 @@ function withoutUnapprovedDefaultOn(subscribe: GhostManifest['subscribe'], insta
 function withoutUnapprovedHarnesses(installed: InstalledGhost): GhostManifest['harnesses'] {
   const harnesses = installed.manifest.harnesses?.filter((harness) =>
     installed.approvedHarnesses?.includes(harness.id) === true).map(harness => {
-      if (!harness.enterpriseModelRelay || installed.approvedEnterpriseModelRelay?.includes(harness.id)) {
+      if (!harness.byokModelRelay || installed.approvedByokModelRelay?.includes(harness.id)) {
         return harness;
       }
-      const { enterpriseModelRelay: _unapproved, ...ordinary } = harness;
+      const { byokModelRelay: _unapproved, ...ordinary } = harness;
       return ordinary;
     });
   return harnesses?.length ? harnesses : undefined;
