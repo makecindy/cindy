@@ -56,8 +56,9 @@ const mocks = vi.hoisted(() => ({
   /** 灵动岛活动镜像:sessionId -> phase。侧栏据此显示「正在输入…」。 */
   islandActivity: new Map<string, { sessionId: string; phase: string; compactDetail?: string }>(),
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] } as import('../../../../shared/companionCloud').CompanionCloudSnapshot,
+  verifiedCloud: null as import('../../../../shared/companionCloud').CompanionCloudSnapshot | null,
 }));
-vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => mocks.cloud }));
+vi.mock('../companionCloudStore', () => ({ useCompanionCloud: (verifiedOnly?: boolean) => verifiedOnly ? mocks.verifiedCloud ?? mocks.cloud : mocks.cloud }));
 vi.mock('@/lib/toast', async importOriginal => {
   const actual = await importOriginal<typeof import('@/lib/toast')>();
   return { ...actual, toast: { ...actual.toast, error: mocks.toastError } };
@@ -262,6 +263,28 @@ describe('one Cindy entry across devices', () => {
     view.rerender(<TeammatesSection />);
     expect(pins().textContent).toContain('Writer');
     expect(screen.getByText('bots.folders.membersPinned')).toBeTruthy();
+  });
+
+  it('saves a roster edit under its device key while a cached cloud home awaits verification', async () => {
+    const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const local = '[null,"writer"]';
+    const cloud = '["cloud","actor-writer",null]';
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+    mocks.verifiedCloud = mocks.cloud;
+    mocks.cloud = { ...mocks.cloud, enabled: true, selfDeviceId: 'desk', actors: [
+      { id: 'actor-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'desk' },
+    ] };
+    try {
+      const view = await renderSidebar();
+      fireEvent.contextMenu(screen.getByText('Writer').closest('button')!);
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+      expect(JSON.parse(localStorage.getItem(key)!).pins).toEqual([local]);
+      mocks.verifiedCloud = mocks.cloud;
+      view.rerender(<TeammatesSection />);
+      expect(JSON.parse(localStorage.getItem(key)!).pins).toEqual([cloud]);
+    } finally {
+      mocks.verifiedCloud = null;
+    }
   });
 
   // PR #14913: the production dialog remains open while the cloud key replaces

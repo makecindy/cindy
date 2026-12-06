@@ -169,6 +169,49 @@ describe('teammate sidebar organization', () => {
     expect(grouped.membership[teammateOrganizationKey(peer, moved)]).toBe('work');
   });
 
+  it.each([false, true])('retains newer device folder and pin edits over unversioned cloud choices (clear: %s)', clear => {
+    const owner = getDataOwnerGeneration();
+    const local = '[null,"same"]';
+    const cloud = '["cloud","actor",null]';
+    const peer = '["peer","same"]';
+    const key = 'sidebar.teammateOrganization.v1.owner.owner-a';
+    localStorage.setItem(key, JSON.stringify({
+      folders: [add('old').folder, add('new').folder],
+      membership: { [cloud]: 'old', [peer]: 'old', ...(clear ? { [local]: 'old' } : {}) },
+      pins: clear ? [cloud] : [], legacyUnpinned: clear ? [] : [cloud],
+    }));
+    const aliases = teammateCloudOrganizationAliases({ ...EMPTY_COMPANION_CLOUD_SNAPSHOT, enabled: true, selfDeviceId: 'here', actors: [
+      { id: 'actor', externalId: 'same', homeDeviceId: 'here', name: 'Same', avatar: null },
+    ] });
+    expect(updateTeammateOrganization(owner, { type: 'move-buddy', key: local, folderId: clear ? null : 'new' })).toBe(true);
+    expect(updateTeammateOrganization(owner, { type: 'pin', key: local, pinned: !clear, legacy: clear ? [local] : [] })).toBe(true);
+    expect(load('owner-a').membership[cloud]).toBe('old');
+    expect(updateTeammateOrganization(owner, null, aliases)).toBe(true);
+    const after = load('owner-a');
+    expect.soft(after.membership).toEqual({ [peer]: 'old', ...(clear ? {} : { [cloud]: 'new' }) });
+    expect.soft(teammatePinnedKeys(after, [cloud])).toEqual(clear ? [] : [cloud]);
+    const persisted = localStorage.getItem(key);
+    const write = vi.spyOn(localStorage, 'setItem');
+    try {
+      expect(updateTeammateOrganization(owner, null, aliases)).toBe(false);
+      expect(write).not.toHaveBeenCalled();
+      expect(localStorage.getItem(key)).toBe(persisted);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it('keeps canonical choices when both records lack edit order', () => {
+    const local = '[null,"same"]';
+    const cloud = '["cloud","actor",null]';
+    localStorage.setItem('sidebar.teammateOrganization.v1.owner.owner-a', JSON.stringify({
+      folders: [add('old').folder, add('new').folder],
+      membership: { [cloud]: 'old', [local]: 'new' }, pins: [local], legacyUnpinned: [cloud],
+    }));
+    expect(updateTeammateOrganization(getDataOwnerGeneration(), null, new Map([[local, cloud]]))).toBe(true);
+    expect(load('owner-a')).toMatchObject({ membership: { [cloud]: 'old' }, pins: [], legacyUnpinned: [cloud] });
+  });
+
   it('migrates only verified device keys, keeping canonical overrides and explicit unpins', () => {
     const owner = getDataOwnerGeneration();
     const local = '[null,"same"]';

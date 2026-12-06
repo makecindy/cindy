@@ -167,7 +167,7 @@ export function TeammatesSection() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { dataOwnerId } = useAuth();
-  const { organization, update: updateOrganization, resolveBuddyKey } = useTeammateOrganization(dataOwnerId);
+  const { organization, update: updateOrganization, organizationCloud, resolveBuddyKey } = useTeammateOrganization(dataOwnerId);
   const [folderDialog, setFolderDialog] = useState<{
     request: TeammateFolderDialogRequest;
     owner: ReturnType<typeof getDataOwnerGeneration>;
@@ -541,7 +541,7 @@ export function TeammatesSection() {
 
   const organizationKeys = new Map(visibleChats.map(entry => [entry, entry.kind === 'group'
     ? groupOrganizationKey(entry.group.id)
-    : entry.kind === 'cindy' ? JSON.stringify(['cindy']) : teammateOrganizationKey(entry.bot, cloud)]));
+    : entry.kind === 'cindy' ? JSON.stringify(['cindy']) : teammateOrganizationKey(entry.bot, organizationCloud)]));
   const organizationKey = (entry: (typeof visibleChats)[number]) => organizationKeys.get(entry)!;
   const legacyPinnedChats = visibleChats.filter(entry => entry.legacyPinnedAt > 0)
     .sort((a, b) => b.legacyPinnedAt - a.legacyPinnedAt || organizationKey(a).localeCompare(organizationKey(b)));
@@ -709,7 +709,7 @@ export function TeammatesSection() {
   const newWindowShortcut = t(getSidebarNewWindowShortcutKey());
 
   const renderBotContextMenu = (bot: BotProfile, selected: boolean) => renderContextMenu('bot', bot.id, <>
-        {organizationMenuItems(teammateOrganizationKey(bot, cloud), bot.name)}
+        {organizationMenuItems(teammateOrganizationKey(bot, organizationCloud), bot.name)}
         <DropdownMenuItem onSelect={() => void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`)}>
           <AppWindow size={14} className="mr-2" />
           {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}
@@ -1057,7 +1057,7 @@ export function TeammatesSection() {
         const selected = menuRemoteBot.id === botId && menuRemoteBot.deviceId === deviceId;
         return (
           <>
-            {organizationMenuItems(teammateOrganizationKey(menuRemoteBot, cloud), menuRemoteBot.name)}
+            {organizationMenuItems(teammateOrganizationKey(menuRemoteBot, organizationCloud), menuRemoteBot.name)}
             <DropdownMenuItem onSelect={() => void openTargetInNewWindow(route)}>
               <AppWindow size={14} className="mr-2" />
               {t('ccAgent.sidebar.sessionMenu.openInNewWindow')}

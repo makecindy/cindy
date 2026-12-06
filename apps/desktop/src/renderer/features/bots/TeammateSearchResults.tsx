@@ -44,7 +44,7 @@ export function useTeammateSearchMatches(
 ): TeammateSearchMatch[] {
   const cloud = useCompanionCloud();
   const { dataOwnerId } = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const { organization } = useTeammateOrganization(dataOwnerId);
+  const { organization, organizationCloud } = useTeammateOrganization(dataOwnerId);
   const allBots = useBotProfiles();
   const rosterRemoteBots = useRemoteBots();
   // 与伙伴段同一份名册:隐藏已交给别的电脑的本机副本,每个云端伙伴只在主力电脑上列一行。
@@ -58,7 +58,7 @@ export function useTeammateSearchMatches(
     const includes = (...values: Array<string | null | undefined>) =>
       values.some((value) => Boolean(value) && value!.toLocaleLowerCase().includes(query));
     const folderPathFor = (bot: { id: string; deviceId?: string; templateId?: string }) =>
-      teammateFolderPath(organization.folders, organization.membership[teammateOrganizationKey(bot, cloud)])
+      teammateFolderPath(organization.folders, organization.membership[teammateOrganizationKey(bot, organizationCloud)])
         .map(folder => folder.name).join(' / ');
     const localBots = sortBotRoster(bots.filter(bot => bot.status !== 'archived'));
     const localMatches = new Set(filterBotRoster(localBots, query));
@@ -94,7 +94,7 @@ export function useTeammateSearchMatches(
         avatar: group.members[0] ?? null,
       }));
     return [...local, ...remote, ...groupMatches];
-  }, [bots, remoteBots, groups, rawQuery, lockedSessionGroupName, t, organization, cloud]);
+  }, [bots, remoteBots, groups, rawQuery, lockedSessionGroupName, t, organization, organizationCloud]);
 }
 
 /** 与会话结果行同几何(rounded-lg、px-3 py-2.5、20px 标记、13 号标题、类型小标签)。 */
