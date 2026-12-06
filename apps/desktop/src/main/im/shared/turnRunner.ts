@@ -872,6 +872,7 @@ export interface ImTurnRunnerDeps {
   prepareUnhealthySession?: (
     sessionId: string,
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
+    outboundUserClientId?: string,
   ) => Promise<boolean | void>;
   /**
    * 设置页那份个人机器人(由 Cindy 自己回复时)的群成员轮次(「群成员也能提问」, guestGate.ts):
@@ -2169,7 +2170,10 @@ export function createTurnRunner(
       // 由下面的 refreshSessionAfterPendingAgentSwitch 按最新 DB 行(sdkSessionId 已清空)
       // 重建并换绑。体检失败按直发同一口径让这条消息失败, 不带着过期的 resume 选项发送。
       if (deps.prepareUnhealthySession) {
-        await deps.prepareUnhealthySession(rowId);
+        const outboundUserClientId = item.prePersistedUserMessage?.sessionId === rowId
+          ? item.prePersistedUserMessage.clientId
+          : undefined;
+        await deps.prepareUnhealthySession(rowId, undefined, outboundUserClientId);
         if (sessionStates.get(rowId) !== state) {
           throw createSessionUnavailableError(
             'SESSION_CLOSED', `session ${rowId} closed while checking its context before send`,

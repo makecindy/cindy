@@ -1524,7 +1524,7 @@ import {
 } from '../maker-host/pi-native-compat-overrides-store.js';
 import { readCodexThreadStorageReadOnly } from '../maker-host/codex-thread-storage.js';
 import { hydrateQueuedAgentReferences } from './agentInputReferences.js';
-import { agentHandoffPending } from './agentHandoffPendingSingleton.js';
+import { agentHandoffPending, peekAgentHandoffForSend } from './agentHandoffPendingSingleton.js';
 import { compactAcpSessionNatively } from './acpNativeCompaction.js';
 import {
   rememberSessionLastLiveUsage,
@@ -7035,13 +7035,16 @@ export async function canSwitchTaskAccount(sessionId: string): Promise<boolean> 
 export async function prepareUnhealthySessionForSend(
   sessionId: string,
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
+  outboundUserClientId?: string,
 ): Promise<boolean> {
-  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry));
+  return withRemoteAccountReads(() =>
+    prepareSessionAccountsAndHistory(sessionId, retry, outboundUserClientId));
 }
 
 async function prepareSessionAccountsAndHistory(
   sessionId: string,
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
+  outboundUserClientId?: string,
 ): Promise<boolean> {
   const accountRecovery = retry ? {
     ...subscriptionAccountRecoveryDeps,
@@ -7071,7 +7074,7 @@ async function prepareSessionAccountsAndHistory(
       agentInputCoordinatorHolder?.cancelUsageLimitWait(id);
     },
   }) || await prepareSubscriptionAccountFailover(sessionId, accountRecovery);
-  return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId) ?? false);
+  return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, outboundUserClientId) ?? false);
 }
 
 let runtimePluginBudgetClearer: ((sessionId: string) => void) | undefined;
@@ -23665,7 +23668,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // session-agent-switch:lazy-create 前以 DB 行为真源校正 createOpts(定义见
     // reconcileCreateOptsAgainstDb;GET_CONTEXT_USAGE 的 lazy 分支共用)。
     reconcileCreateOptsWithDb: reconcileCreateOptsAgainstDb,
-    peekPendingHandoff: (sessionId, retryClientId) => agentHandoffPending.peek(sessionId, retryClientId),
+    peekPendingHandoff: peekAgentHandoffForSend,
     consumePendingHandoff: (sessionId) => agentHandoffPending.consume(sessionId),
     peekPlanReconcileNote: async (sessionId) => {
       const snapshot = await enqueueDurableWrite(`plan-reconcile-read:${sessionId}`, () =>
@@ -24017,7 +24020,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   contextOverflowRolloverHolder = createContextOverflowRollover({
     sendToSessionHint: confirmedSendToSessionHint,
     hasExternalRecoveryOwner: (sessionId) =>
-      isHeadlessGhostSetupTurn(sessionId) || !!bindingStore.findByTarget(sessionId),
+      hasLocalAgentVisibleRuntime(sessionId) || isHeadlessGhostSetupTurn(sessionId) || !!bindingStore.findByTarget(sessionId),
     getSessionRow: readContextRecoverySession,
     needsNativeSessionHandoff: (id, row) => {
       // Remote/provider-group sources are assigned by the executing computer.
@@ -25548,7 +25551,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 用 enqueue 入口而不是消息文本: 零产出重试重发的是原文, 文本上无从区分,
     // 而它走 unshift 不经这里, 于是不会把自己的回流作废掉。
     onUserEnqueue: (sessionId) => {
-      contextOverflowRolloverHolder?.cancelRecovery(sessionId);
+      contextOverflowRolloverHolder?.cancelRecovery(sessionId, 'queued-input');
       autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(sessionId);
       // The user turn can dispatch before the backoff callback observes that its
       // recovery was superseded. Fail the scheduler waiter synchronously so it
@@ -25584,7 +25587,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       );
     },
     onAutomaticEnqueue: (sessionId, item) => {
-      contextOverflowRolloverHolder?.cancelRecovery(sessionId);
+      contextOverflowRolloverHolder?.cancelRecovery(sessionId, 'queued-input');
       // 协同消息(Lead 给 Worker 派活、Worker 的回报到达 Lead)：供应商组按「有人接手」处理——这一趟换电脑停下，
       // 那条消息开始新的一轮(provider-groups.md §6.1「协同任务」)。不重置中断自愈的预算。
       if (item?.origin?.kind === 'orca') providerGroupService?.noteUserAction(sessionId);
