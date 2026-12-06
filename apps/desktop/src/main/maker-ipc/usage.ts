@@ -40,7 +40,8 @@ import {
   CodexWebUsageUnauthorizedError,
   fetchCodexWebUsageSnapshot,
 } from '../usage/codexWebUsage.js';
-import { app, powerMonitor } from 'electron';
+import { app } from 'electron';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { requireAppCapability } from '../appCapabilities.js';
 import { emptyUsageHistoryPayload, readUsageHistory } from '../usage/usageHistory.js';
 import { createUsageTaskDeltaCache, readUsageDeviceRows } from '../usage/usageDeviceRows.js';
@@ -534,8 +535,8 @@ export function registerMakerUsageIpc(maker: Maker): void {
     automatic.resetFailureBackoff();
     checkEnabled();
   };
-  powerMonitor.on('resume', onResume);
-  app.once('will-quit', () => { clearInterval(timer); unobserve(); unobservePool(); powerMonitor.removeListener('resume', onResume); flushSubscriptionCapacityStore(); });
+  const stopResume = onPowerMonitorEvent('resume', onResume);
+  app.once('will-quit', () => { clearInterval(timer); unobserve(); unobservePool(); stopResume(); flushSubscriptionCapacityStore(); });
   checkEnabled();
 
   const usageTaskDeltaCache = createUsageTaskDeltaCache();

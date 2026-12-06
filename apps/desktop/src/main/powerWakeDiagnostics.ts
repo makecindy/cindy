@@ -12,12 +12,24 @@
  * 只记日志,不改任何行为。两个 install 函数都以注入面暴露依赖,单测不需要 Electron。
  */
 import { createLogger } from './logger';
+import { onPowerMonitorEvent } from './powerMonitorHub.js';
 
 const log = createLogger('power-diagnostics');
 
 /** powerMonitor 注入面(单测用假 emitter)。 */
 export interface PowerMonitorLike {
   on(event: 'suspend' | 'resume' | 'lock-screen' | 'unlock-screen', listener: () => void): unknown;
+  removeListener?(
+    event: 'suspend' | 'resume' | 'lock-screen' | 'unlock-screen',
+    listener: () => void,
+  ): unknown;
+  off?(
+    event: 'suspend' | 'resume' | 'lock-screen' | 'unlock-screen',
+    listener: () => void,
+  ): unknown;
+  listeners?(
+    event: 'suspend' | 'resume' | 'lock-screen' | 'unlock-screen',
+  ): ReadonlyArray<unknown>;
 }
 
 /** BrowserWindow 注入面(单测用假 emitter)。 */
@@ -36,22 +48,40 @@ export interface PowerEventDiagnosticsDeps {
  * 记录系统电源事件。resume 时带上 suspend→resume 的睡眠时长;
  * lock/unlock 只在 macOS / Windows 有事件,Linux 不触发也无害。
  */
-export function installPowerEventDiagnostics(deps: PowerEventDiagnosticsDeps): void {
+export function installPowerEventDiagnostics(deps: PowerEventDiagnosticsDeps): () => void {
   const now = deps.now ?? (() => Date.now());
   const logger = deps.logger ?? log;
   let suspendedAtMs: number | null = null;
 
-  deps.powerMonitor.on('suspend', () => {
-    suspendedAtMs = now();
-    logger.info('system suspend');
-  });
-  deps.powerMonitor.on('resume', () => {
-    const sleptMs = suspendedAtMs === null ? null : Math.max(0, now() - suspendedAtMs);
-    suspendedAtMs = null;
-    logger.info('system resume', sleptMs === null ? {} : { sleptMs });
-  });
-  deps.powerMonitor.on('lock-screen', () => logger.info('screen locked'));
-  deps.powerMonitor.on('unlock-screen', () => logger.info('screen unlocked'));
+  const stops = [
+    onPowerMonitorEvent(
+      'suspend',
+      () => {
+        suspendedAtMs = now();
+        logger.info('system suspend');
+      },
+      { source: deps.powerMonitor },
+    ),
+    onPowerMonitorEvent(
+      'resume',
+      () => {
+        const sleptMs = suspendedAtMs === null ? null : Math.max(0, now() - suspendedAtMs);
+        suspendedAtMs = null;
+        logger.info('system resume', sleptMs === null ? {} : { sleptMs });
+      },
+      { source: deps.powerMonitor },
+    ),
+    onPowerMonitorEvent('lock-screen', () => logger.info('screen locked'), {
+      source: deps.powerMonitor,
+    }),
+    onPowerMonitorEvent('unlock-screen', () => logger.info('screen unlocked'), {
+      source: deps.powerMonitor,
+    }),
+  ];
+
+  return () => {
+    for (const stop of stops) stop();
+  };
 }
 
 export interface WindowResponsivenessDeps {

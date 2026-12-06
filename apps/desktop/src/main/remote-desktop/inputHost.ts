@@ -1,7 +1,7 @@
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { openLinuxDesktopInput } from './linuxInputHost';
 import type { LinuxDesktopInput } from './linuxX11Input';
-import { app, powerMonitor, screen } from 'electron';
+import { app, screen } from 'electron';
 import { linuxX11Modes, type X11RestorableOutput } from './linuxX11Modes';
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -14,6 +14,7 @@ import type {
   RemoteDesktopDisplayMode,
 } from '@cindy/device-link';
 import { createLogger } from '../logger';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { HumanDesktopInput } from './inputOwnership';
 import {
   resolveLinuxInputBinary,
@@ -190,24 +191,32 @@ async function probeDesktopLockState(): Promise<DesktopLockState> {
 let macLockState: DesktopLockState = 'unavailable';
 let macLockValidUntil = 0;
 let macLockProbe: Promise<DesktopLockState> | null = null;
-let observingMacLock = false;
+let stopMacLockObservers: (() => void) | null = null;
 function setMacLockState(state: DesktopLockState): void {
   macLockState = state;
   macLockValidUntil = state === 'unavailable' ? 0 : performance.now() + 30_000;
   macLockProbe = null;
 }
+export function disposeMacLockObserver(): void {
+  stopMacLockObservers?.();
+  stopMacLockObservers = null;
+}
 export async function readDesktopLockState(): Promise<DesktopLockState> {
   if (process.platform === 'linux') return readLinuxUnlockState();
   if (process.platform === 'win32') return probeDesktopLockState();
   if (process.platform !== 'darwin') return 'unavailable';
-  if (!observingMacLock) {
-    powerMonitor.on('lock-screen', () => setMacLockState('locked'));
-    powerMonitor.on('unlock-screen', () => setMacLockState('unlocked'));
-    powerMonitor.on('suspend', () => setMacLockState('unavailable'));
-    powerMonitor.on('resume', () => setMacLockState('unavailable'));
-    powerMonitor.on('user-did-become-active', () => setMacLockState('unavailable'));
-    powerMonitor.on('user-did-resign-active', () => setMacLockState('unavailable'));
-    observingMacLock = true;
+  if (!stopMacLockObservers) {
+    const stops = [
+      onPowerMonitorEvent('lock-screen', () => setMacLockState('locked')),
+      onPowerMonitorEvent('unlock-screen', () => setMacLockState('unlocked')),
+      onPowerMonitorEvent('suspend', () => setMacLockState('unavailable')),
+      onPowerMonitorEvent('resume', () => setMacLockState('unavailable')),
+      onPowerMonitorEvent('user-did-become-active', () => setMacLockState('unavailable')),
+      onPowerMonitorEvent('user-did-resign-active', () => setMacLockState('unavailable')),
+    ];
+    stopMacLockObservers = () => {
+      for (const stop of stops) stop();
+    };
   }
   if (performance.now() < macLockValidUntil) return macLockState;
   if (macLockProbe) return macLockProbe;

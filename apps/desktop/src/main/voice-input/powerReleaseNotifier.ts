@@ -18,12 +18,16 @@ import {
   type VoiceInputPowerStatePayload,
 } from '../../shared/voiceInputPowerIpc';
 import { createLogger } from '../logger';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 
 const log = createLogger('voice-input-power');
 
 /** powerMonitor 注入面(单测用假 emitter)。 */
 export interface VoicePowerMonitorLike {
   on(event: 'suspend' | 'lock-screen', listener: () => void): unknown;
+  removeListener?(event: 'suspend' | 'lock-screen', listener: () => void): unknown;
+  off?(event: 'suspend' | 'lock-screen', listener: () => void): unknown;
+  listeners?(event: 'suspend' | 'lock-screen'): ReadonlyArray<unknown>;
 }
 
 export interface VoiceInputPowerReleaseDeps {
@@ -71,7 +75,7 @@ export function broadcastVoiceInputPowerState(
   }
 }
 
-export function installVoiceInputPowerRelease(deps: VoiceInputPowerReleaseDeps): void {
+export function installVoiceInputPowerRelease(deps: VoiceInputPowerReleaseDeps): () => void {
   const logger = deps.logger ?? log;
   const emit = (reason: VoiceInputPowerReleaseReason): void => {
     logger.debug('voice input keep-alive release broadcast', { reason });
@@ -79,6 +83,14 @@ export function installVoiceInputPowerRelease(deps: VoiceInputPowerReleaseDeps):
     deps.broadcast(VOICE_INPUT_POWER_STATE_CHANNEL, { reason });
   };
 
-  deps.powerMonitor.on('suspend', () => emit('system_suspend'));
-  deps.powerMonitor.on('lock-screen', () => emit('screen_locked'));
+  const stopSuspend = onPowerMonitorEvent('suspend', () => emit('system_suspend'), {
+    source: deps.powerMonitor,
+  });
+  const stopLock = onPowerMonitorEvent('lock-screen', () => emit('screen_locked'), {
+    source: deps.powerMonitor,
+  });
+  return () => {
+    stopSuspend();
+    stopLock();
+  };
 }

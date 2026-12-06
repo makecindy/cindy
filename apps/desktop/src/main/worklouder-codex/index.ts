@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { app, BrowserWindow, ipcMain, powerMonitor, shell, utilityProcess } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, utilityProcess } from 'electron';
 
 import { createLogger } from '../logger.js';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { createWorkLouderSdkResolver, queryWorkLouderStoreInstallRoots } from './sdkResolver.js';
 import { WindowsMicroHost, WINDOWS_MICRO_NATIVE_ENTRY } from './WindowsMicroHost.js';
 import type { WorkLouderCodexChildLike } from './WorkLouderCodexHostClient.js';
@@ -185,6 +186,7 @@ workLouderAccessories.subscribe(() => {
 let settingsIpcRegistered = false;
 let inputDeviceRegistered = false;
 let permissionSettingsRetryPending = false;
+let disposeUnlockScreenListener: (() => void) | null = null;
 
 /** Register each Work Louder board as its own input-device adapter. */
 export function registerWorkLouderCodexInputDevice(): void {
@@ -223,6 +225,8 @@ export function registerWorkLouderCodexInputDevice(): void {
       dispose:
         model === 'codex-micro'
           ? async () => {
+              disposeUnlockScreenListener?.();
+              disposeUnlockScreenListener = null;
               await Promise.all([
                 workLouderCodexLightingController.dispose(),
                 codexMicroGuardService.dispose(),
@@ -242,7 +246,10 @@ export function registerWorkLouderCodexSettingsIpc(): void {
   // client keeps that failure circuit-broken until unlock, then makes one
   // bounded recovery attempt instead of relying on the settings poller to
   // recreate the host every two seconds.
-  powerMonitor.on('unlock-screen', () => hostClient.retryPermission());
+  disposeUnlockScreenListener?.();
+  disposeUnlockScreenListener = onPowerMonitorEvent('unlock-screen', () =>
+    hostClient.retryPermission(),
+  );
   app.on('browser-window-focus', () => {
     if (!permissionSettingsRetryPending) return;
     permissionSettingsRetryPending = false;

@@ -821,3 +821,20 @@ it('registers direct media attempts via REMOTE_VIEWER.ICE without loading TURN c
     ),
   ).resolves.toBeDefined();
 });
+
+it('keeps powerMonitor listeners deduplicated across register() calls, preserved across reset(), and detached on dispose()', () => {
+  manager = new RemoteDesktopViewerWindows(() => true);
+  manager.register();
+  manager.register();
+  expect(powerMonitor.listenerCount('lock-screen')).toBe(1);
+  expect(powerMonitor.listenerCount('suspend')).toBe(1);
+
+  manager.reset();
+  expect(powerMonitor.listenerCount('lock-screen')).toBe(1);
+  expect(powerMonitor.listenerCount('suspend')).toBe(1);
+
+  manager.dispose();
+  manager.dispose();
+  expect(powerMonitor.listenerCount('lock-screen')).toBe(0);
+  expect(powerMonitor.listenerCount('suspend')).toBe(0);
+});
