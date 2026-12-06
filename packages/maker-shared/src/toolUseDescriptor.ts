@@ -1,5 +1,5 @@
 import { basenameRemotePath } from './filePreview.js';
-import { parseMessageToolUse } from './messageNormalize.js';
+import { parseMessageToolUse, readAcpToolPresentation, type AcpToolPresentation } from './messageNormalize.js';
 import { normalizeDisplayCommand } from './commandDisplay.js';
 import {
   commandIntentFromActions,
@@ -449,12 +449,24 @@ const DETAIL_KEYS = ['description', 'url', 'query', 'path', 'file_path', 'title'
 const DETAIL_MAX_CHARS = 80;
 
 export interface DescribeToolUseOptions {
+  acp?: AcpToolPresentation;
   /**
    * 是否为命令工具解析结构化人话意图（`commandIntentFromActions` / `commandIntentFromCommand`）。
    * 默认 `true`；仅读取结构分类 / 产出路径的调用方（如历史大纲、行事实投影）可传 `false`
    * 跳过命令文本的完整词法/形态解析，避免主线程同步阻塞。
    */
   includeCommandIntent?: boolean;
+}
+
+export const ACP_PATH_ARGUMENTS: readonly string[] = ['file_path', 'path', 'AbsolutePath', 'TargetFile'];
+
+export function acpArgumentPath(input: unknown): string | undefined {
+  const record = readRecord(input);
+  for (const key of ACP_PATH_ARGUMENTS) {
+    const value = record?.[key];
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  return undefined;
 }
 
 /**
@@ -518,6 +530,33 @@ export function describeToolUse(
     };
   }
 
+  const acp = options?.acp;
+  if (toolName === 'file_change') {
+    const descriptor = fileChangeDescriptor(toolName, inp);
+    if (!acp || descriptor.kind === 'fileChange') return descriptor;
+  }
+  if (acp) {
+    const preview = readNonEmptyString(inp?.acpCommandPreview)
+      ?? (acp.legacyCommandPreview ? readNonEmptyString(inp?.command) : undefined);
+    if (preview && (acp.kind === 'execute' || toolName === 'Bash' || toolName === 'bash' || toolName === 'exec')) {
+      const description = toolName === 'Bash' || toolName === 'bash' ? readNonEmptyString(inp?.description) : undefined;
+      return { kind: 'command', toolName, command: preview, ...(description ? { description } : {}), ...withCwd(inp) };
+    }
+    const path = acp.path ?? acpArgumentPath(inp);
+    if (acp.kind === 'read' || acp.kind === 'edit') {
+      const action = acp.kind === 'edit' && (toolName === 'Write' || toolName === 'write') ? 'create' : acp.kind;
+      return { kind: 'file', toolName, action, filePath: path ?? '', fileName: path ? basenameRemotePath(path) || path : '' };
+    }
+    if (acp.kind === 'search') {
+      const pattern = readNonEmptyString(inp?.pattern) ?? readNonEmptyString(inp?.query) ?? readNonEmptyString(inp?.Query) ?? '';
+      return { kind: 'search', toolName, mode: 'grep', pattern, ...(path ? { path } : {}) };
+    }
+    if (acp.kind === 'execute' && toolName !== 'exec' && toolName !== 'bash' && toolName !== 'Bash') {
+      const command = readNonEmptyString(inp?.command) ?? readNonEmptyString(inp?.CommandLine) ?? '';
+      return { kind: 'command', toolName, command, ...withCwd(inp) };
+    }
+  }
+
   switch (toolName) {
     // pi 内置 bash 与 Claude Code Bash 同构:input.command 必有,description
     // 仅 CC 会填(pi schema 无此字段,自然走 intent 兜底),共用一条路径。
@@ -551,8 +590,6 @@ export function describeToolUse(
         : undefined;
       return { kind: 'command', toolName, command, ...withCwd(inp), ...(intent ? { intent } : {}) };
     }
-    case 'file_change':
-      return fileChangeDescriptor(toolName, inp);
     case 'Read':
     case 'read':
     // pi ls 目标是目录,读取语义与 read 同档;path 可缺省(默认当前目录),
@@ -616,6 +653,47 @@ export function describeToolUse(
 }
 
 // ── 内部辅助 ────────────────────────────────────────────────────────────────
+
+const ACP_COMMAND_PREVIEW_LIMIT = 256;
+
+/** Keep only the small structured target of an ACP step when releasing the full input. */
+export function compactAcpToolInput(toolName: string, input: unknown, acp: AcpToolPresentation): Record<string, unknown> {
+  const descriptor = describeToolUse(toolName, input, { acp, includeCommandIntent: false });
+  const slim: Record<string, unknown> = {};
+  // A shortened path could open a different file. Keep the exact path or fall back to the title.
+  const path = descriptor.kind === 'file' ? descriptor.filePath : descriptor.kind === 'search' ? descriptor.path : undefined;
+  if (path && !acp.path && path.length <= 4096) slim.path = path;
+  if (descriptor.kind === 'search' && descriptor.pattern) slim.pattern = truncateToolText(descriptor.pattern, 512);
+  if (descriptor.kind === 'command' && descriptor.command) {
+    const source = readRecord(input);
+    if (descriptor.command.length > ACP_COMMAND_PREVIEW_LIMIT || acp.legacyCommandPreview || source?.acpCommandPreview) {
+      slim.acpCommandPreview = truncateToolText(descriptor.command, ACP_COMMAND_PREVIEW_LIMIT);
+    } else {
+      slim.command = descriptor.command;
+      slim.acpCommandComplete = true;
+      if (descriptor.cwd && descriptor.cwd.length <= 512) slim.cwd = descriptor.cwd;
+      if (descriptor.description) slim.description = truncateToolText(descriptor.description, ACP_COMMAND_PREVIEW_LIMIT);
+    }
+  }
+  return slim;
+}
+
+/** Same bounded display input for mobile wire previews and settled rows on the device. */
+export function compactMobileToolInput(toolName: string, input: unknown, content: unknown): Record<string, unknown> | null {
+  const machineName = readNonEmptyString(readRecord(content)?.mcpToolName);
+  if (/(?:^|:|__)ghost_call$/.test(machineName ?? toolName)) {
+    const args = readRecord(input);
+    const identity: Record<string, unknown> = {};
+    for (const key of ['ghost_id', 'namespace', 'tool', 'grant_only']) {
+      const value = args?.[key];
+      if ((key === 'namespace' && value === null) || typeof value === 'boolean' ||
+        (typeof value === 'string' && value.length <= 256)) identity[key] = value;
+    }
+    return identity;
+  }
+  const acp = readAcpToolPresentation(content);
+  return acp ? compactAcpToolInput(toolName, input, acp) : null;
+}
 
 function fileDescriptor(
   toolName: string,

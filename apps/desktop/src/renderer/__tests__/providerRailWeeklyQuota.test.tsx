@@ -680,6 +680,58 @@ describe('provider weekly quota identity and windows', () => {
 });
 
 describe('provider rail weekly remaining bars', () => {
+  it.each([true, false])('keeps the GLM tier after the short window resets (weekly window: %s)', async hasWeekly => {
+    vi.useFakeTimers();
+    const now = Date.UTC(2026, 8, 12);
+    vi.setSystemTime(now);
+    const glm = provider('zhipu-coding-plan-cn', {
+      auth: { method: 'apiKey' },
+      access: { kind: 'api' },
+      routing: { 'claude-code': { upstream: 'https://open.bigmodel.cn/api/anthropic', authStrategy: 'api-key-header' } },
+    });
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'zhipu-coding-plan-quota', level: 'max', noPlan: false, fetchedAt: now,
+        fiveHour: { usedPercent: 100, resetsAt: now + 2_000 },
+        weekly: hasWeekly ? { usedPercent: 30, resetsAt: null } : null,
+      },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const { container } = render(
+        <UnifiedModelRail
+          items={[{ kind: 'provider', providerId: glm.id }]}
+          active={{ kind: 'all' }}
+          providers={[glm]}
+          providerLabel={() => 'GLM'}
+          onSelect={() => {}}
+          providerUsage={{ deviceId: null }}
+        />,
+      );
+      await act(async () => {});
+      const button = screen.getByRole('button', { name: 'GLM' });
+      const bar = () => container.querySelector('[data-weekly-remaining]');
+      expect(bar()?.getAttribute('data-weekly-remaining')).toBe('0');
+      expect(bar()?.getAttribute('data-cycle-remaining')).toBe(hasWeekly ? '70' : null);
+      expect(button.getAttribute('aria-description')).toContain('MAX');
+      expect(button.getAttribute('aria-description')).toContain('剩余 0% · 2todaySpend.unit.second');
+      if (hasWeekly) expect(button.getAttribute('aria-description')).toContain('每周 · 剩余 70%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      if (hasWeekly) {
+        expect(bar()?.getAttribute('data-weekly-remaining')).toBe('70');
+        expect(bar()?.hasAttribute('data-cycle-remaining')).toBe(false);
+      } else {
+        expect(bar()).toBeNull();
+      }
+      expect(button.getAttribute('aria-description')).toContain('MAX');
+      expect(button.getAttribute('aria-description')).not.toContain('剩余 0%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['openai', 'anthropic', 'xai', 'independent'])(
     'shows %s account identity without quota and updates it with the directory',
     async (id) => {
