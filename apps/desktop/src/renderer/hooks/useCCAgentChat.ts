@@ -218,6 +218,7 @@ interface UseCCAgentChatReturn {
   /** Explicit retry target for ErrorBanner; null means retry is unsafe or unavailable. */
   errorRetryText: string | null;
   queueHeadRetry: boolean;
+  inputNotDispatched: boolean;
   errorCanContinue?: boolean;
   /** live 终态错误绑定的持久化 error 行 clientId;无则没有 persist 续跑依据。 */
   errorPersistId: string | null;
@@ -1000,6 +1001,7 @@ export function useCCAgentChat(
     errorIsRecoverable: !lightState.error && lightState.recoverableError != null,
     errorRetryText: lightState.errorRetryText,
     queueHeadRetry: lightState.queueHeadRetry,
+    inputNotDispatched: lightState.inputNotDispatched,
     errorCanContinue: lightState.errorCanContinue,
     errorPersistId: lightState.errorPersistId,
     disposedErrorPersistId: lightState.disposedErrorPersistId,
