@@ -12,6 +12,7 @@
  */
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
 import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
 import { BOT_DIRECTORY_RESULT_FIELDS, botDirectoryIpcBindings, type BotDirectoryDeps } from './bot-directory.js';
 import {
@@ -142,6 +143,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
+  ...MAKER_BINARY_VERSION_RESULT_FIELDS,
   ...MAKER_BROWSER_RESULT_FIELDS,
   ...MAKER_COMPACTION_RESULT_FIELDS,
   ...MAKER_CONTEXT_WINDOW_RESULT_FIELDS,
@@ -170,6 +172,7 @@ export type HostIpcBindingsDeps =
   & BotImSettingsDeps
   & DatabaseSizeWarningDeps
   & GitWorktreeDeps
+  & MakerBinaryVersionDeps
   & MakerBrowserDeps
   & MakerCompactionDeps
   & MakerContextWindowDeps
@@ -197,6 +200,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'bot-im-settings': botImSettingsIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
+    'maker-binary-version': makerBinaryVersionIpcBindings(deps),
     'maker-browser': makerBrowserIpcBindings(deps),
     'maker-compaction': makerCompactionIpcBindings(deps),
     'maker-context-window': makerContextWindowIpcBindings(deps),
