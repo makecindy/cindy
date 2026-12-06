@@ -1421,6 +1421,8 @@ function handleSystem(
       modelAccessDenied: hasAssistantEnvelope
         ? previous.modelAccessDenied
         : isModelAccessDenied(msg.error ?? '', msg.error_status ?? undefined),
+      ...(hasAssistantEnvelope && previous.safetyRefusal ? { safetyRefusal: true } : {}),
+      ...(hasAssistantEnvelope && previous.refusalCategory ? { refusalCategory: previous.refusalCategory } : {}),
       errorStatus: msg.error_status,
       retryAttempt: msg.attempt,
       maxRetries: msg.max_retries,

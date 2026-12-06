@@ -1026,6 +1026,64 @@ describe('Claude Code translator is_error result guard', () => {
     expect((done?.data as Record<string, unknown>)?.result).toBe('');
   });
 
+  it('reports a structured refusal after the SDK adds retry details to the same API error', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'anthropic');
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        error: 'invalid_request',
+        message: {
+          id: 'msg-refusal-retry',
+          role: 'assistant',
+          stop_reason: 'refusal',
+          stop_details: { type: 'refusal', category: 'reasoning_extraction' },
+          content: [{ type: 'text', text: 'Blocked' }],
+        },
+      } as never,
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'system',
+        subtype: 'api_retry',
+        attempt: 1,
+        max_retries: 1,
+        retry_delay_ms: 100,
+        error_status: 400,
+        error: 'invalid_request',
+      },
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: true,
+        result: 'API request failed',
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 50, output_tokens: 0 },
+      } as never,
+      queue,
+      ctx,
+    );
+
+    const events = await drain(queue);
+    const errors = events.filter((event) => event.type === 'error');
+    expect(errors.map((event) => event.data)).toMatchObject([
+      { isTerminal: false, willRetry: true },
+      {
+        message: 'Blocked',
+        isTerminal: true,
+        reason: 'provider-safety-refusal',
+        refusalCategory: 'reasoning_extraction',
+        retryAttempt: 1,
+        maxRetries: 1,
+      },
+    ]);
+  });
+
   it('drops stale refusal metadata when a later API-error envelope is not a refusal', async () => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker(), 'anthropic');
@@ -1048,6 +1106,19 @@ describe('Claude Code translator is_error result guard', () => {
       ctx,
     );
     expect(ctx.turn.pendingApiError).toMatchObject({ safetyRefusal: true, refusalCategory: 'reasoning_extraction' });
+    translateSdkMessage(
+      {
+        type: 'system',
+        subtype: 'api_retry',
+        attempt: 1,
+        max_retries: 1,
+        retry_delay_ms: 100,
+        error_status: 400,
+        error: 'invalid_request',
+      },
+      queue,
+      ctx,
+    );
     translateSdkMessage(
       {
         type: 'assistant',
@@ -1075,9 +1146,12 @@ describe('Claude Code translator is_error result guard', () => {
       ctx,
     );
     const events = await drain(queue);
-    const errors = events.filter((e) => e.type === 'error');
-    expect(errors).toHaveLength(1);
-    const errorData = errors[0]?.data as Record<string, unknown>;
+    const errors = events.filter((event) => event.type === 'error');
+    expect(errors.map((event) => event.data)).toMatchObject([
+      { isTerminal: false, willRetry: true },
+      { isTerminal: true },
+    ]);
+    const errorData = errors[1]?.data as Record<string, unknown>;
     expect(errorData).toMatchObject({ sdkError: 'rate_limit', errorStatus: 429, isTerminal: true });
     expect(errorData.reason).not.toBe('provider-safety-refusal');
     expect(errorData.refusalCategory).toBeUndefined();
