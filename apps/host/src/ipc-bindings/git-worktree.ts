@@ -41,6 +41,7 @@ import type { WorktreeProvisioningProgress, WorktreeProvisioningSnapshot } from 
 import type { WorktreeBrowseRepository } from '../agent/worktree-browse.js';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../desktop/src/shared/worktreeBranchSync.js';
 import { branchSyncFailureMessage, parseBranchSyncRequest } from '../../../desktop/src/main/worktree/branchSyncHandlers.js';
+import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import {
   readOwnerWorktreeScope,
   resolveMissingOwnedLeaf,
@@ -571,15 +572,22 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
       if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
       return deps.getWorktree().browse.workspaceClutterSummary(scan.root, scan.input);
     }),
-    'worktree:restore-status': (args, ctx) => read(ctx, async (admission) => {
-      const sessionId = requireSessionId(args[0]);
-      const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
-      const worktree = deps.getWorktree();
-      return worktree.restoreStatus(sessionId, {
-        scope, owner: admission.owner, budget: budgetFor(ctx),
-        checkoutAdmission: registry => worktree.browse.checkoutAdmission({ scope, owner: admission.owner }, registry),
-      });
-    }),
+    'worktree:restore-status': async (args, ctx) => {
+      try {
+        return await read(ctx, async (admission) => {
+          const sessionId = requireSessionId(args[0]);
+          const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+          const worktree = deps.getWorktree();
+          return worktree.restoreStatus(sessionId, {
+            scope, owner: admission.owner, budget: budgetFor(ctx),
+            checkoutAdmission: registry => worktree.browse.checkoutAdmission({ scope, owner: admission.owner }, registry),
+          });
+        });
+      } catch (error) {
+        if (isIpcError(error) && error.code === 'OWNER_CHANGED') throw new HostIpcOwnerScopeChangedError();
+        throw error;
+      }
+    },
     'worktree:storage-overview': (_args, ctx) => read(ctx, async (admission) => {
       const input = await browseScope(ctx, admission);
       const repos = new Map<string, typeof input>();

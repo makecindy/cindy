@@ -143,9 +143,15 @@ export async function readHostWorktreeRestoreStatus(
 
   const ownedRepo = await resolveOwnedDirectory(parsed.baseRepo, scope);
   if (!ownedRepo) {
-    if (row.projectDir && path.isAbsolute(row.projectDir) && path.resolve(row.projectDir) === parsed.baseRepo
-      && row.worktreePath && path.isAbsolute(row.worktreePath) && path.resolve(row.worktreePath) === normalized
-      && !(await boundProbe(parsed.baseRepo, budget, () => directoryExists(parsed.baseRepo)))) {
+    if (!row.projectDir || !path.isAbsolute(row.projectDir)) denied();
+    const boundProject = path.resolve(row.projectDir);
+    const missingBoundProject = await boundProbe(parsed.baseRepo, budget, async () => {
+      if (boundProject !== parsed.baseRepo
+        && await physicalWorktreeKey(boundProject) !== await physicalWorktreeKey(parsed.baseRepo)) return false;
+      if (await directoryExists(parsed.baseRepo)) return false;
+      return boundProject === parsed.baseRepo || !(await directoryExists(boundProject));
+    });
+    if (missingBoundProject) {
       return { state: 'gone', worktreePath: worktree };
     }
     denied();

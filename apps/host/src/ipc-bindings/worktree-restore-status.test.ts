@@ -77,7 +77,7 @@ async function fixture(context: TestContext) {
   add('live', live);
   add('missing', missing);
   add('ssh', missing, repo, 'fixture-remote');
-  const bindPath = (id: string, value: string) => db.prepare('UPDATE sessions SET worktree_path = ? WHERE id = ?').run(value, id);
+  const bindPath = (id: string, value: string | null) => db.prepare('UPDATE sessions SET worktree_path = ? WHERE id = ?').run(value, id);
   const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
   setCurrentDbClient(client, OWNER);
   t.after(() => clearCurrentDbClient(client));
@@ -239,6 +239,27 @@ test('a missing bound project is gone without reading through a dangling project
   await assert.rejects(f.invoke('missing'), { code: 'PERMISSION_DENIED' });
 });
 
+test('a missing owned registry checkout uses the physical project path instead of the DB checkout spelling', async t => {
+  const f = await fixture(t);
+  const alias = path.join(f.root, 'project-parent-alias');
+  fs.symlinkSync(f.root, alias, 'junction');
+  const worktreePath = path.join(alias, path.relative(f.root, f.missing));
+  const register = (checkout: string) => fs.writeFileSync(f.registry, JSON.stringify({
+    worktrees: { missing: { ...f.saved.meta, path: checkout } },
+  }));
+  register(worktreePath);
+  fs.renameSync(f.repo, path.join(f.root, 'moved'));
+  for (const dbPath of [null, path.join(f.repo, '.xdt-worktrees', 'stale')]) {
+    f.bindPath('missing', dbPath);
+    const before = fingerprint(f.root);
+    assert.deepEqual(await f.invoke('missing'), { state: 'gone', worktreePath });
+    assert.deepEqual(fingerprint(f.root), before);
+  }
+
+  register(path.join(f.root, 'unbound-project', '.xdt-worktrees', 'missing'));
+  await assert.rejects(f.invoke('missing'), { code: 'PERMISSION_DENIED' });
+});
+
 test('an unverifiable repository does not report a missing branch', async t => {
   const f = await fixture(t);
   f.git('branch', '-D', 'xdt/missing');
@@ -271,7 +292,6 @@ test('restore status refuses to deliver a snapshot following a switch of account
       return original(...args);
     });
     syncBuiltinESMExports();
-    const code = change === 'account' ? 'owner_scope_changed' : 'OWNER_CHANGED';
     const pending = assert.rejects(f.invoke('live'), { code: 'OWNER_CHANGED' });
     try {
       await Promise.race([reached.promise, pending]);
@@ -283,7 +303,7 @@ test('restore status refuses to deliver a snapshot following a switch of account
       syncBuiltinESMExports();
     }
     await pending;
-    assert.deepEqual(f.routeResult(), { status: 409, code });
+    assert.deepEqual(f.routeResult(), { status: 409, code: 'owner_scope_changed' });
   }
 });
 
