@@ -10609,6 +10609,8 @@
         "updateRequired": "請在 {{device}} 上更新 Cindy，再讀取插件清單。",
         "fileInstallUnavailable": "{{device}} 暫時無法從檔案安裝插件。已安裝插件的啟用與批准狀態維持不變，需要瀏覽器的插件暫時無法執行。",
         "managingTarget": "正在管理「{{device}}」",
+        "managingDeviceCaption": "正在遠端管理",
+        "managingCloudCaption": "正在管理雲端 Cindy",
         "managingDescription": "變更將儲存在這台電腦上。",
         "viewingTarget": "「{{device}}」的已安裝插件",
         "unsupported": "「{{device}}」的 Cindy 版本尚不支援遠端管理。目前可檢視它的已安裝插件；如需安裝、升級、解除安裝、啟用、停用、設定或專案管理，請先在該電腦更新 Cindy。",
@@ -11285,6 +11287,7 @@
       "overviewTitle": "本機專案佔用",
       "overviewNotScanned": "開啟時自動掃描各專案閒置 worktree。",
       "overviewEmpty": "目前沒有閒置 worktree。",
+      "overviewIncomplete": "部分 worktree 未能檢查，概覽可能不完整。",
       "overviewSummary": "共 {{count}} 個閒置 worktree（約 {{size}}），其中 {{safeCount}} 個可安全清理（約 {{safeSize}}）。",
       "rescan": "重新掃描",
       "cleanAllSafe": "清理全部安全項",
@@ -11970,7 +11973,33 @@
     "paceTrendSlow": "按目前平均速度偏慢（粗略趨勢）",
     "includedLabel": "其中 {{name}}",
     "capacityLine": "剩餘 {{remaining}} / 滿額 {{full}}（約 {{tokens}} token）",
-    "capacityLineNoTokens": "剩餘 {{remaining}} / 滿額 {{full}}"
+    "capacityLineNoTokens": "剩餘 {{remaining}} / 滿額 {{full}}",
+    "smartRouteHeader": "智慧路由 · {{route}}",
+    "autoSwitchBadge": "自動換源",
+    "selectedProvider": "已選",
+    "currentSelection": "目前選擇",
+    "switchReasonQuota": "配額受限",
+    "switchReasonUnavailable": "來源無法使用",
+    "switchReasonVision": "需要圖片辨識",
+    "switchReasonCacheExpired": "快取已過期",
+    "switchReasonFallback": "自動回退",
+    "switchSummaryFallback": "已從 {{from}} 回退至 {{to}}",
+    "switchSummaryRoute": "智慧路由已從 {{from}} 切至 {{to}}",
+    "switchSummaryManual": "已從 {{from}} 切換至 {{to}}",
+    "switchSummaryWithReason": "{{reason}}，{{summary}}",
+    "switchModelDetail": "模型：{{from}} → {{to}}",
+    "sessionTotalConsumption": "本任務總消耗",
+    "tokensCountShort": "{{tokens}} tokens",
+    "consumptionCurrent": "目前",
+    "consumptionPreviousProvider": "上個來源",
+    "consumptionPreviousModel": "上個模型",
+    "consumptionEarlier": "更早",
+    "earlierProvidersFolded": "更早 {{count}} 個來源",
+    "segmentNoUsageYet": "尚未消耗",
+    "sessionMixedComposition": "實付 {{actual}} · 訂閱估值 {{estimated}}",
+    "showItemizedCost": "檢視費用明細",
+    "hideItemizedCost": "收合費用明細",
+    "unknownProvider": "其他來源"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -16713,6 +16742,7 @@
         "favoriteConfig": "收藏設定",
         "recommended": "推薦",
         "deviceCatalog": "這裡列的是「{{device}}」上的模型",
+        "manageDeviceProvidersAria": "設定「{{device}}」的模型",
         "recommendedConfig": "推薦設定",
         "customized": "已自訂",
         "reset": "恢復推薦",
@@ -19585,6 +19615,12 @@
         "offline": "離線",
         "collapse": "收起該裝置",
         "expand": "展開該裝置"
+      },
+      "deviceView": {
+        "label": "列表顯示方式",
+        "list": "單一列表",
+        "devices": "依裝置檢視",
+        "moreDevices": "更多裝置"
       },
       "foldAll": {
         "collapseGroups": "收起所有分組",
@@ -26582,6 +26618,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "操作結果尚未確認。請先查看雲端電腦狀態，再決定是否重試。",
     "badge": "雲主機",
     "defaultNameWithPlace": "雲主機 · {{place}}",
     "specs": {

@@ -772,6 +772,7 @@ export function buildSessionScheduleIndex(
       }
       const candidate = activeFailures.has(run.id) ? {
         runId: run.id, firedAt, finishedAt: toMillis(run.finishedAt) || undefined, scheduleId: run.scheduleId,
+        ...(schedule?.status ? { scheduleStatus: schedule.status } : {}),
         ...(schedule?.status === 'active' ? nextFireAtField(schedule) : {}),
         failureKind: classifyScheduleFailure(run),
         ...(run.status === 'failed' && run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),

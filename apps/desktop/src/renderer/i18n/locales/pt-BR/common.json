@@ -10773,6 +10773,8 @@
         "updateRequired": "Atualize o Cindy em {{device}} para ler os plugins.",
         "fileInstallUnavailable": "{{device}} não pode instalar plugins de um arquivo no momento. Os plugins instalados mantêm seu estado de ativação e aprovação. Os que precisam de um navegador não podem ser executados por enquanto.",
         "managingTarget": "Gerenciando {{device}}",
+        "managingDeviceCaption": "Gerenciando remotamente",
+        "managingCloudCaption": "Gerenciando o Cloud Cindy",
         "managingDescription": "As alterações são salvas neste computador.",
         "viewingTarget": "Instalado em {{device}}",
         "unsupported": "A versão do Cindy em {{device}} ainda não oferece suporte ao gerenciamento remoto. Você pode ver os plugins instalados aqui. Para instalar, atualizar, desinstalar, ativar, desativar ou configurar plugins e gerenciar configurações de projetos, atualize o Cindy nesse computador.",
@@ -11450,6 +11452,7 @@
       "overviewTitle": "Uso por projeto local",
       "overviewNotScanned": "Verifica projetos locais em busca de Worktrees inativos.",
       "overviewEmpty": "Nenhum Worktree inativo encontrado.",
+      "overviewIncomplete": "Não foi possível verificar alguns worktrees. A visão geral pode estar incompleta.",
       "overviewSummary": "{{count}} Worktrees inativos (~{{size}}), {{safeCount}} seguros para limpar (~{{safeSize}}).",
       "rescan": "Verificar novamente",
       "cleanAllSafe": "Limpar todos os seguros",
@@ -12135,7 +12138,33 @@
     "paceTrendSlow": "Tendência lenta no ritmo médio atual (estimativa aproximada)",
     "includedLabel": "Incluindo {{name}}",
     "capacityLine": "{{remaining}} restantes / {{full}} total (~{{tokens}} tokens)",
-    "capacityLineNoTokens": "{{remaining}} restantes / {{full}} total"
+    "capacityLineNoTokens": "{{remaining}} restantes / {{full}} total",
+    "smartRouteHeader": "Roteamento inteligente · {{route}}",
+    "autoSwitchBadge": "Troca auto.",
+    "selectedProvider": "Em uso",
+    "currentSelection": "Selecionado",
+    "switchReasonQuota": "Cota atingida",
+    "switchReasonUnavailable": "Fonte indisponível",
+    "switchReasonVision": "Visão necessária",
+    "switchReasonCacheExpired": "Cache expirado",
+    "switchReasonFallback": "Fallback auto.",
+    "switchSummaryFallback": "Fallback de {{from}} para {{to}}",
+    "switchSummaryRoute": "Roteamento inteligente trocou de {{from}} para {{to}}",
+    "switchSummaryManual": "Trocado de {{from}} para {{to}}",
+    "switchSummaryWithReason": "{{reason}} — {{summary}}",
+    "switchModelDetail": "Modelo: {{from}} → {{to}}",
+    "sessionTotalConsumption": "Total da tarefa",
+    "tokensCountShort": "{{tokens}} tokens",
+    "consumptionCurrent": "Atual",
+    "consumptionPreviousProvider": "Anterior",
+    "consumptionPreviousModel": "Anterior",
+    "consumptionEarlier": "Mais cedo",
+    "earlierProvidersFolded": "{{count}} fontes anteriores",
+    "segmentNoUsageYet": "Sem uso ainda",
+    "sessionMixedComposition": "Cobrado {{actual}} · Valor est. {{estimated}}",
+    "showItemizedCost": "Ver detalhamento de custos",
+    "hideItemizedCost": "Ocultar detalhamento de custos",
+    "unknownProvider": "Outra fonte"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}s",
@@ -16942,6 +16971,7 @@
         "favoriteConfig": "Configuração salva",
         "recommended": "Recomendado",
         "deviceCatalog": "Modelos em {{device}}",
+        "manageDeviceProvidersAria": "Configurar modelos em {{device}}",
         "recommendedConfig": "Configuração recomendada",
         "customized": "Personalizado",
         "reset": "Restaurar configuração recomendada",
@@ -19893,6 +19923,12 @@
         "offline": "Offline",
         "collapse": "Recolher este dispositivo",
         "expand": "Expandir este dispositivo"
+      },
+      "deviceView": {
+        "label": "Exibição da lista",
+        "list": "Uma única lista",
+        "devices": "Por dispositivo",
+        "moreDevices": "Mais dispositivos"
       },
       "foldAll": {
         "collapseGroups": "Recolher todos os grupos",
@@ -27052,6 +27088,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Não foi possível confirmar o resultado. Confira o estado do computador na nuvem antes de tentar novamente.",
     "badge": "Computador na nuvem",
     "defaultNameWithPlace": "Computador na nuvem · {{place}}",
     "specs": {

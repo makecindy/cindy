@@ -10609,6 +10609,8 @@
         "updateRequired": "请在 {{device}} 上更新 Cindy，再读取插件列表。",
         "fileInstallUnavailable": "{{device}} 暂时不能从文件安装插件。已安装插件的启用和批准状态保持不变，需要浏览器的插件暂时无法运行。",
         "managingTarget": "正在管理「{{device}}」",
+        "managingDeviceCaption": "正在远程管理",
+        "managingCloudCaption": "正在管理云端 Cindy",
         "managingDescription": "更改将保存在这台电脑上。",
         "viewingTarget": "「{{device}}」的已装插件",
         "unsupported": "「{{device}}」的 Cindy 版本尚不支持远程管理。当前可查看它的已装插件；如需安装、升级、卸载、启停、配置或项目管理，请先在该电脑更新 Cindy。",
@@ -11285,6 +11287,7 @@
       "overviewTitle": "本机项目占用",
       "overviewNotScanned": "打开时自动扫描各项目闲置 worktree。",
       "overviewEmpty": "目前没有闲置 worktree。",
+      "overviewIncomplete": "部分 worktree 未能检查，概览可能不完整。",
       "overviewSummary": "共 {{count}} 个闲置 worktree（约 {{size}}），其中 {{safeCount}} 个可安全清理（约 {{safeSize}}）。",
       "rescan": "重新扫描",
       "cleanAllSafe": "清理全部安全项",
@@ -11970,7 +11973,33 @@
     "paceTrendSlow": "按当前平均速度偏慢（粗略趋势）",
     "includedLabel": "其中 {{name}}",
     "capacityLine": "剩余 {{remaining}} / 满额 {{full}}（约 {{tokens}} token）",
-    "capacityLineNoTokens": "剩余 {{remaining}} / 满额 {{full}}"
+    "capacityLineNoTokens": "剩余 {{remaining}} / 满额 {{full}}",
+    "smartRouteHeader": "智能路由 · {{route}}",
+    "autoSwitchBadge": "自动换源",
+    "selectedProvider": "已选",
+    "currentSelection": "当前选择",
+    "switchReasonQuota": "配额受限",
+    "switchReasonUnavailable": "来源不可用",
+    "switchReasonVision": "需识图能力",
+    "switchReasonCacheExpired": "缓存已过期",
+    "switchReasonFallback": "自动回退",
+    "switchSummaryFallback": "已从 {{from}} 回退至 {{to}}",
+    "switchSummaryRoute": "智能路由已从 {{from}} 切至 {{to}}",
+    "switchSummaryManual": "已从 {{from}} 切换至 {{to}}",
+    "switchSummaryWithReason": "{{reason}}，{{summary}}",
+    "switchModelDetail": "模型：{{from}} → {{to}}",
+    "sessionTotalConsumption": "本任务总消耗",
+    "tokensCountShort": "{{tokens}} tokens",
+    "consumptionCurrent": "当前",
+    "consumptionPreviousProvider": "上一来源",
+    "consumptionPreviousModel": "上一模型",
+    "consumptionEarlier": "更早",
+    "earlierProvidersFolded": "更早 {{count}} 个来源",
+    "segmentNoUsageYet": "尚未消耗",
+    "sessionMixedComposition": "实付 {{actual}} · 订阅估值 {{estimated}}",
+    "showItemizedCost": "查看费用明细",
+    "hideItemizedCost": "收起费用明细",
+    "unknownProvider": "其他来源"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -16714,6 +16743,7 @@
         "favoriteConfig": "收藏配置",
         "recommended": "推荐",
         "deviceCatalog": "这里列的是「{{device}}」上的模型",
+        "manageDeviceProvidersAria": "配置「{{device}}」的模型",
         "recommendedConfig": "推荐配置",
         "customized": "已自定义",
         "reset": "恢复推荐",
@@ -19585,6 +19615,12 @@
         "offline": "离线",
         "collapse": "收起该设备",
         "expand": "展开该设备"
+      },
+      "deviceView": {
+        "label": "列表展示方式",
+        "list": "一个列表",
+        "devices": "按设备查看",
+        "moreDevices": "更多设备"
       },
       "foldAll": {
         "collapseGroups": "收起所有分组",
@@ -26582,6 +26618,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "操作结果暂未确认。请先查看云电脑状态，再决定是否重试。",
     "badge": "云主机",
     "defaultNameWithPlace": "云主机 · {{place}}",
     "specs": {

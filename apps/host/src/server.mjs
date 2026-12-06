@@ -25,6 +25,7 @@ import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
+const NATIVE_SKILL_UNINSTALL_PATH = HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall');
 
 function send(response, status, body, extraHeaders = {}) {
   response.writeHead(status, { ...JSON_HEADERS, ...extraHeaders });
@@ -131,11 +132,17 @@ export function createHostServer(input) {
     return logoutFlight;
   };
   const server = createServer(async (request, response) => {
-    if (stopping) { send(response, 503, { error: 'host_stopping' }, { connection: 'close' }); return; }
     activeRequests++;
     let finishOwnerRequest;
     try {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      const isTrustedNativeClient = () => isLoopbackRequest(request) && !request.headers.origin
+        && isAuthorized(request.headers.authorization, deps.token)
+        && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
+      const nativeUninstallDrain = request.method === 'POST' && url.pathname === NATIVE_SKILL_UNINSTALL_PATH
+        && deps.isNativeSkillDraining?.() && (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false)
+        && isTrustedNativeClient();
+      if (stopping && !nativeUninstallDrain) { send(response, 503, { error: 'host_stopping' }, { connection: 'close' }); return; }
       response.setHeader('referrer-policy', 'no-referrer');
       response.setHeader('x-content-type-options', 'nosniff');
       response.setHeader('x-frame-options', 'DENY');
@@ -153,9 +160,13 @@ export function createHostServer(input) {
       if (request.method === 'POST' && url.pathname === '/control/attachment') {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
         const health = await deps.probe();
+        // Optional routes this build offers beyond the attachment contract. A desktop
+        // that sees none keeps its own handlers instead of proxying a route the Host
+        // does not have (older Hosts answer 404 to the mirror and composer routes).
         send(response, 200, { protocol: 1, instanceId: deps.instanceId, pid: health.pid,
           ready: health.runtime?.state === 'ready', remoteReady: health.remote?.status === 'online',
-          clientHandoffReady: health.clientHandoffReady === true });
+          clientHandoffReady: health.clientHandoffReady === true,
+          capabilities: ['ghosts-mirrors', 'ghosts-composer-list'] });
         return;
       }
       if (request.method === 'POST' && url.pathname === HOST_IPC_MANIFEST_PATH) {
@@ -166,9 +177,6 @@ export function createHostServer(input) {
         send(response, 200, deps.ipcRoute.manifest());
         return;
       }
-      const isTrustedNativeClient = () => isLoopbackRequest(request) && !request.headers.origin
-        && isAuthorized(request.headers.authorization, deps.token)
-        && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
       const cleanSignedOutRelaunchIdleBody = (pathname) => {
         if (pathname === '/api/relaunch/blocking-activity') return { busy: false };
         if (pathname === '/api/relaunch/blocking-summary') return { busy: false, categories: [], companionNames: [] };
@@ -184,7 +192,7 @@ export function createHostServer(input) {
       const ownerRequest = imControl || (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
         || ['/control/platform', '/control/remote', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
       if (ownerRequest) {
-        if (ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
+        if (!nativeUninstallDrain && (ownerPaused || logoutFlight || deps.isOwnerReady?.() === false)) {
           if (request.method === 'POST' && url.pathname.startsWith('/api/relaunch/')) {
             if (!isWebAuthorized(request, deps)) { send(response, 401, { error: 'unauthorized' }); return; }
             if (!isTrustedNativeClient()) {
@@ -367,6 +375,10 @@ export function createHostServer(input) {
             && request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined && !isTrustedNativeClient();
           let channel;
           try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
+          if (nativeUninstallDrain && body?.args?.[0]?.phase !== 'settle') {
+            send(response, 409, { error: 'owner_runtime_unavailable' });
+            return;
+          }
           const controller = new AbortController();
           const onAborted = () => controller.abort();
           const onClose = () => { if (!response.writableEnded) controller.abort(); };
@@ -378,7 +390,7 @@ export function createHostServer(input) {
           if (request.aborted || response.destroyed || response.closed) controller.abort();
           let routed;
           try {
-            routed = await deps.ipcRoute.handle({ channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body, signal: controller.signal });
+            routed = await deps.ipcRoute.handle({ channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body, signal: controller.signal, trustedNativeClient: isTrustedNativeClient() });
           } finally {
             request.off('aborted', onAborted);
             response.off('close', onClose);
@@ -589,17 +601,22 @@ export function createHostServer(input) {
   server.once('close', () => { for (const socket of platformSockets.clients) socket.terminate(); platformSockets.close(); });
   // Stop accepting new work first. The caller closes SSE connections after the
   // queue and runtime have drained; they do not keep database requests in flight.
-  const stopAccepting = () => {
+  const stopAccepting = async (nativeHandoff) => {
     stopping = true;
     // Reject queued and in-flight platform calls before HTTP drains them.
     deps.platformClient?.()?.close();
     for (const socket of platformSockets.clients) socket.terminate();
-    server.close();
-    const drained = activeRequests ? new Promise(resolve => drainWaiters.add(resolve)) : Promise.resolve();
-    return Promise.all([cancelPendingAuth(), drained]);
+    try {
+      if (nativeHandoff) await nativeHandoff;
+    } finally {
+      server.close();
+      const drained = activeRequests ? new Promise(resolve => drainWaiters.add(resolve)) : Promise.resolve();
+      await Promise.all([cancelPendingAuth(), drained]);
+    }
   };
+  const freezeOwnerRequests = () => { ownerPaused = true; };
   const pauseOwnerRequests = () => {
-    ownerPaused = true;
+    freezeOwnerRequests();
     deps.platformClient?.()?.close();
     for (const socket of platformSockets.clients) socket.terminate();
     deps.webAuth.clear();
@@ -610,7 +627,7 @@ export function createHostServer(input) {
     authDrain = undefined;
   };
   server.once('close', () => unsubscribeSessions?.());
-  return Object.assign(server, { stopAccepting, pauseOwnerRequests, resumeOwnerRequests });
+  return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests });
 }
 
 /** Bound request memory before parsing; aborted requests must not hang forever. */

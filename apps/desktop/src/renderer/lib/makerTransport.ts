@@ -742,6 +742,7 @@ export async function stopSessionBackgroundTasksFor(sessionId: string): Promise<
  */
 export function estimatedSessionValueFor(sessionId: string, options?: { includeBreakdown?: boolean; clientId?: string }): Promise<{
   costBreakdown?: import('@cindy/maker-shared/usage-cost-details').UsageCostRow[];
+  recordedTaskTokens?: number;
   totalValueMoney?: import('../../shared/regionalMoney').RegionalMoney | null;
   totalValueUsd?: number;
   entries: Array<{

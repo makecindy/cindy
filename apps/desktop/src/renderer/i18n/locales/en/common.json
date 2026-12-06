@@ -10671,6 +10671,8 @@
         "updateRequired": "Update Cindy on {{device}} to read its plugins.",
         "fileInstallUnavailable": "{{device}} cannot install plugins from a file right now. Installed plugins keep their enabled and approval settings. Plugins that need a browser cannot run for now.",
         "managingTarget": "Managing {{device}}",
+        "managingDeviceCaption": "Managing remotely",
+        "managingCloudCaption": "Managing Cloud Cindy",
         "managingDescription": "Changes are saved on this computer.",
         "viewingTarget": "Installed on {{device}}",
         "unsupported": "The Cindy version on {{device}} does not support remote management yet. You can view its installed plugins here. To install, update, uninstall, enable, disable or configure plugins and manage project settings, update Cindy on that computer.",
@@ -11347,6 +11349,7 @@
       "overviewTitle": "Local project usage",
       "overviewNotScanned": "Scans local projects for idle worktrees.",
       "overviewEmpty": "No idle worktrees found.",
+      "overviewIncomplete": "Some worktrees could not be checked. The overview may be incomplete.",
       "overviewSummary": "{{count}} idle worktrees (~{{size}}), including {{safeCount}} safe to clean (~{{safeSize}}).",
       "rescan": "Rescan",
       "cleanAllSafe": "Clean all safe",
@@ -12032,7 +12035,33 @@
     "paceTrendSlow": "Trending slowly at the current average pace (rough estimate)",
     "includedLabel": "Including {{name}}",
     "capacityLine": "{{remaining}} left / {{full}} full (~{{tokens}} tokens)",
-    "capacityLineNoTokens": "{{remaining}} left / {{full}} full"
+    "capacityLineNoTokens": "{{remaining}} left / {{full}} full",
+    "smartRouteHeader": "Smart routing · {{route}}",
+    "autoSwitchBadge": "Auto-switch",
+    "selectedProvider": "Using",
+    "currentSelection": "Selected",
+    "switchReasonQuota": "Quota reached",
+    "switchReasonUnavailable": "Source unavailable",
+    "switchReasonVision": "Vision needed",
+    "switchReasonCacheExpired": "Cache expired",
+    "switchReasonFallback": "Auto fallback",
+    "switchSummaryFallback": "Fell back from {{from}} to {{to}}",
+    "switchSummaryRoute": "Smart routing switched from {{from}} to {{to}}",
+    "switchSummaryManual": "Switched from {{from}} to {{to}}",
+    "switchSummaryWithReason": "{{reason}} — {{summary}}",
+    "switchModelDetail": "Model: {{from}} → {{to}}",
+    "sessionTotalConsumption": "Task total",
+    "tokensCountShort": "{{tokens}} tokens",
+    "consumptionCurrent": "Current",
+    "consumptionPreviousProvider": "Previous",
+    "consumptionPreviousModel": "Previous",
+    "consumptionEarlier": "Earlier",
+    "earlierProvidersFolded": "{{count}} earlier sources",
+    "segmentNoUsageYet": "No usage yet",
+    "sessionMixedComposition": "Charged {{actual}} · Est. value {{estimated}}",
+    "showItemizedCost": "View cost breakdown",
+    "hideItemizedCost": "Hide cost breakdown",
+    "unknownProvider": "Other source"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}s",
@@ -16790,6 +16819,7 @@
         "favoriteConfig": "Saved setup",
         "recommended": "Recommended",
         "deviceCatalog": "Models on {{device}}",
+        "manageDeviceProvidersAria": "Configure models on {{device}}",
         "recommendedConfig": "Recommended setup",
         "customized": "Customized",
         "reset": "Reset to recommended",
@@ -19686,6 +19716,12 @@
         "offline": "Offline",
         "collapse": "Collapse this device",
         "expand": "Expand this device"
+      },
+      "deviceView": {
+        "label": "List layout",
+        "list": "Single list",
+        "devices": "By device",
+        "moreDevices": "More devices"
       },
       "foldAll": {
         "collapseGroups": "Collapse all groups",
@@ -26735,6 +26771,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "The result could not be confirmed. Check the cloud computer status before trying again.",
     "badge": "Cloud computer",
     "defaultNameWithPlace": "Cloud computer · {{place}}",
     "specs": {

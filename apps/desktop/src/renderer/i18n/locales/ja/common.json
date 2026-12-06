@@ -10609,6 +10609,8 @@
         "updateRequired": "{{device}} の Cindy を更新してから、プラグイン一覧を読み込んでください。",
         "fileInstallUnavailable": "{{device}} では現在、ファイルからプラグインをインストールできません。インストール済みのプラグインの有効化と承認の状態は変わりません。ブラウザーが必要なプラグインは一時的に実行できません。",
         "managingTarget": "管理対象：{{device}}",
+        "managingDeviceCaption": "リモートで管理中",
+        "managingCloudCaption": "クラウド Cindy を管理中",
         "managingDescription": "変更はこのコンピューターに保存されます。",
         "viewingTarget": "{{device}} にインストール済み",
         "unsupported": "{{device}} の Cindy は、まだリモート管理に対応していません。インストール済みプラグインはここで確認できます。インストール、更新、アンインストール、有効・無効の切り替え、設定、プロジェクト管理を行うには、そのコンピューターの Cindy を更新してください。",
@@ -11285,6 +11287,7 @@
       "overviewTitle": "ローカルプロジェクトの使用量",
       "overviewNotScanned": "各プロジェクトの未使用 worktree をスキャンします。",
       "overviewEmpty": "未使用の worktree はありません。",
+      "overviewIncomplete": "一部の worktree を確認できませんでした。一覧が不完全な場合があります。",
       "overviewSummary": "未使用 worktree {{count}} 件（約 {{size}}）、うち安全に整理可能 {{safeCount}} 件（約 {{safeSize}}）。",
       "rescan": "再スキャン",
       "cleanAllSafe": "安全な項目を一括整理",
@@ -11970,7 +11973,33 @@
     "paceTrendSlow": "現在の平均使用ペースは遅めです（おおよその傾向）",
     "includedLabel": "うち {{name}}",
     "capacityLine": "残り {{remaining}} / 満額 {{full}}（約 {{tokens}} トークン）",
-    "capacityLineNoTokens": "残り {{remaining}} / 満額 {{full}}"
+    "capacityLineNoTokens": "残り {{remaining}} / 満額 {{full}}",
+    "smartRouteHeader": "スマートルーティング · {{route}}",
+    "autoSwitchBadge": "自動切替",
+    "selectedProvider": "選択中",
+    "currentSelection": "現在の選択",
+    "switchReasonQuota": "クォータ到達",
+    "switchReasonUnavailable": "ソース利用不可",
+    "switchReasonVision": "画像認識が必要",
+    "switchReasonCacheExpired": "キャッシュ期限切れ",
+    "switchReasonFallback": "自動フォールバック",
+    "switchSummaryFallback": "{{from}} から {{to}} にフォールバック",
+    "switchSummaryRoute": "スマートルーティングで {{from}} から {{to}} に切替",
+    "switchSummaryManual": "{{from}} から {{to}} に切り替えました",
+    "switchSummaryWithReason": "{{reason}}・{{summary}}",
+    "switchModelDetail": "モデル：{{from}} → {{to}}",
+    "sessionTotalConsumption": "タスク合計消費",
+    "tokensCountShort": "{{tokens}} tokens",
+    "consumptionCurrent": "現在",
+    "consumptionPreviousProvider": "前回",
+    "consumptionPreviousModel": "前回",
+    "consumptionEarlier": "それ以前",
+    "earlierProvidersFolded": "以前の {{count}} ソース",
+    "segmentNoUsageYet": "まだ消費なし",
+    "sessionMixedComposition": "実費 {{actual}} · サブスク換算 {{estimated}}",
+    "showItemizedCost": "料金内訳を表示",
+    "hideItemizedCost": "料金内訳を隠す",
+    "unknownProvider": "その他のソース"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -16714,6 +16743,7 @@
         "favoriteConfig": "保存した設定",
         "recommended": "推奨",
         "deviceCatalog": "{{device}} のモデルを表示しています",
+        "manageDeviceProvidersAria": "「{{device}}」のモデルを設定",
         "recommendedConfig": "推奨設定",
         "customized": "カスタム済み",
         "reset": "推奨に戻す",
@@ -19585,6 +19615,12 @@
         "offline": "オフライン",
         "collapse": "このデバイスを折りたたむ",
         "expand": "このデバイスを展開"
+      },
+      "deviceView": {
+        "label": "リストの表示方法",
+        "list": "1 つのリスト",
+        "devices": "デバイスごとに表示",
+        "moreDevices": "その他のデバイス"
       },
       "foldAll": {
         "collapseGroups": "すべてのグループを折りたたむ",
@@ -26587,6 +26623,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "結果を確認できませんでした。再試行する前にクラウドコンピューターの状態を確認してください。",
     "badge": "クラウドホスト",
     "defaultNameWithPlace": "クラウドホスト · {{place}}",
     "specs": {

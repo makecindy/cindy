@@ -336,10 +336,10 @@
 | `dev:embedding:test-embed` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `ipc/dev/embedding.ts` |
 | `dev:sqlite-vec:status` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `localDb/ipc/dev/sqliteVec.ts` |
 | `device-link:close-link` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
-| `device-link:cloud-computer-entry` | invoke | A（Desktop 入口过渡期保留；客户端模式下缺 Host 鉴权转发（委托模式下 Desktop 清空本地 accessToken，请求不带 Authorization，返回 401），待 Host 代发） | — | 0 | `device-link/ipc.ts` |
-| `device-link:cloud-computer-list` | invoke | A（Desktop 入口过渡期保留；客户端模式下缺 Host 鉴权转发（委托模式下 Desktop 清空本地 accessToken，请求不带 Authorization，返回 401），待 Host 代发） | — | 0 | `device-link/ipc.ts` |
-| `device-link:cloud-computer-power` | invoke | A（Desktop 入口过渡期保留；客户端模式下缺 Host 鉴权转发（委托模式下 Desktop 清空本地 accessToken，请求不带 Authorization，返回 401），待 Host 代发） | — | 0 | `device-link/ipc.ts` |
-| `device-link:cloud-computer-reconnect` | invoke | A（Desktop 入口过渡期保留；客户端模式下缺 Host 鉴权转发（委托模式下 Desktop 清空本地 accessToken，请求不带 Authorization，返回 401），待 Host 代发） | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-entry` | invoke | contract | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-list` | invoke | contract | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-power` | invoke | contract | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-reconnect` | invoke | contract | — | 0 | `device-link/ipc.ts` |
 | `device-link:confirm-skill-mutation` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:delete-device` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:disconnect-all` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
@@ -457,7 +457,7 @@
 | `ghosts:card:remote-mail-attachment` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:card:report-height` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:clear-unread` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:composer-list` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:composer-list` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:confirm:resolve` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:control-points:candidates` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:control-points:get` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -730,9 +730,9 @@
 | `login-item:get` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 2 | `login-item-ipc.ts` |
 | `login-item:set` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `login-item-ipc.ts` |
 | `maker:abort-session` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
-| `maker:agent-resource-settings:get` | invoke | A（设置与偏好） | — | 2 | `maker-ipc/register.ts` |
-| `maker:agent-resource-settings:reset` | invoke | A（设置与偏好） | — | 0 | `maker-ipc/register.ts` |
-| `maker:agent-resource-settings:set` | invoke | A（设置与偏好） | — | 0 | `maker-ipc/register.ts` |
+| `maker:agent-resource-settings:get` | invoke | contract | — | 2 | `maker-ipc/register.ts` |
+| `maker:agent-resource-settings:reset` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:agent-resource-settings:set` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:agent-task:stop` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/stopAgentTaskHandler.ts` |
 | `maker:agent:binary-version` | invoke | contract | — | 3 | `maker-ipc/binary-version.ts` |
 | `maker:agent:pi-kernel-install` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/pi-kernel.ts` |
@@ -1226,7 +1226,7 @@
 | `maker:subagent-model-settings:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:subagent-model-settings:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:subscription-accounts` | invoke | contract | — | 8 | `subscription-accounts/ipc.ts` |
-| `maker:subscription-pool:quota` | invoke | A（账号与凭据） | — | 0 | `subscription-accounts/ipc.ts` |
+| `maker:subscription-pool:quota` | invoke | contract | — | 0 | `subscription-accounts/ipc.ts` |
 | `maker:switch-session-agent` | invoke | contract | — | 0 | `maker-ipc/sessionAgentSwitchHandler.ts` |
 | `maker:sync-new-maker-draft` | event | A（未登记前缀，处理函数没有用到窗口 API） | — | 4 | `maker-ipc/register.ts` |
 | `maker:sync-provider-model-memory` | event | A（供应商与模型） | — | 1 | `maker-ipc/register.ts` |
@@ -1306,19 +1306,19 @@
 | `peek-file-header` | invoke | C-窗口本地（用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `performance-trace:command` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 1 | `performance-trace/index.ts` |
 | `performance-trace:events` | event | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `performance-trace/index.ts` |
-| `plugin-author:add-maintainer` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:cancel-review` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:department-members` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:departments` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:list-plugins` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:lookup-colleagues` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:maintainers` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:plugin` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:releases` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:remove-maintainer` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:add-maintainer` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:cancel-review` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:department-members` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:departments` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:list-plugins` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:lookup-colleagues` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:maintainers` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:plugin` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:releases` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:remove-maintainer` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` |
 | `plugin-author:review-updates` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:search-colleagues` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
-| `plugin-author:update-plugin` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:search-colleagues` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` |
+| `plugin-author:update-plugin` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` |
 | `plugin-contributions:cancel` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:cancel-review` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:detail` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
@@ -1566,14 +1566,14 @@
 | `skillhub:reconcile-mine-registry` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:registry:get-by-name` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:rename-local` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:retry-uninstall-cleanup` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:retry-uninstall-cleanup` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:scan` | invoke | contract | — | 2 | `skillhub/registerIpc.ts` |
 | `skillhub:set-enabled` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:set-published-visibility` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:start-scan-poll` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:stop-scan-poll` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:sync` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:uninstall` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog、shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:uninstall` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:unpublish-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:update-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:validate-frontmatter` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
@@ -1788,27 +1788,27 @@
 | `worktree:branch-sync-status` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:cancel-precreated` | invoke | A（git 与工作树） | — | 0 | `maker-ipc/precreatedWorktreeDiscardHandler.ts` |
 | `worktree:checkout` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:cleanup-candidates` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:cleanup-candidates` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:cleanup-idle` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:create` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:detect-cwd` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:detect-cwd` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:discard-precreated` | invoke | A（git 与工作树） | — | 0 | `maker-ipc/precreatedWorktreeDiscardHandler.ts` |
 | `worktree:generate-name` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:get-auto-cleanup-policy` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:get-for-session` | invoke | contract | — | 2 | `worktree/index.ts` |
 | `worktree:list-all` | invoke | contract | — | 1 | `worktree/index.ts` |
-| `worktree:list-branches` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:provisioning:list` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:list-branches` | invoke | contract | — | 0 | `worktree/index.ts` |
+| `worktree:provisioning:list` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:provisioning:retry` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:removal-preview` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:removal-preview` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:restore-for-session` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
 | `worktree:restore-status` | invoke | A（git 与工作树） | — | 15 | `worktree/index.ts` |
 | `worktree:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `worktree/index.ts` |
 | `worktree:set-auto-cleanup-policy` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:storage-overview` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:suggest-name` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:storage-overview` | invoke | contract | — | 0 | `worktree/index.ts` |
+| `worktree:suggest-name` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `worktree:sync-branch` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
-| `worktree:workspace-clutter-summary` | invoke | A（git 与工作树） | — | 0 | `worktree/index.ts` |
+| `worktree:workspace-clutter-summary` | invoke | contract | — | 0 | `worktree/index.ts` |
 | `xbox-gamepad:get-state` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 4 | `xbox-gamepad/index.ts` |
 | `xbox-gamepad:probe` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 4 | `xbox-gamepad/index.ts` |
 | `xbox-gamepad:reset-settings` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 0 | `xbox-gamepad/index.ts` |

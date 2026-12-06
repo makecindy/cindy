@@ -35,6 +35,12 @@ export interface GhostHarnessDecl {
   /** Exactly one of `node.entries` (never the main `node.entry`). */
   entry: string;
   locales?: Record<string, GhostHarnessText>;
+  /**
+   * Optional static declaration that this harness pairs with Cindy's own model providers via
+   * host model routing (`CINDY_HOST_MODEL_PROXY_*`) rather than managing its own sign-in.
+   */
+  hostModelRouting?: GhostHarnessHostModelRouting;
+  standaloneProvider?: boolean;
   /** Future per-engine fields are preserved as data and never interpreted. */
   [key: string]: unknown;
 }
@@ -103,8 +109,14 @@ export function parseGhostHarnesses(
         locales[locale] = text;
       }
     }
+    const hostModelRouting = parseHarnessHostModelRouting(item.hostModelRouting);
+    if (!hostModelRouting.ok) return { ok: false, reason: `Harness ${id} ${hostModelRouting.reason}` };
+    if (item.standaloneProvider !== undefined && typeof item.standaloneProvider !== 'boolean') {
+      return { ok: false, reason: `Harness ${id} standaloneProvider must be a boolean` };
+    }
     const extensions = Object.fromEntries(Object.entries(item).filter(([key]) =>
-      !['id', 'name', 'description', 'protocol', 'entry', 'locales'].includes(key) && !RESERVED_KEYS.has(key)));
+      !['id', 'name', 'description', 'protocol', 'entry', 'locales', 'hostModelRouting', 'standaloneProvider'].includes(key)
+      && !RESERVED_KEYS.has(key)));
     harnesses.push({
       ...extensions,
       id,
@@ -113,6 +125,8 @@ export function parseGhostHarnesses(
       protocol: item.protocol,
       entry: item.entry,
       ...(locales ? { locales } : {}),
+      ...(hostModelRouting.routing ? { hostModelRouting: hostModelRouting.routing } : {}),
+      ...(item.standaloneProvider !== undefined ? { standaloneProvider: item.standaloneProvider } : {}),
     });
   }
   return { ok: true, harnesses };
@@ -125,6 +139,13 @@ export function activeGhostHarnesses(
   if (!manifest.node) return [];
   return (manifest.harnesses ?? []).filter((harness) =>
     (GHOST_HARNESS_PROTOCOLS as readonly string[]).includes(harness.protocol));
+}
+
+/** True when a manifest declares host routing without an independent provider. */
+export function isPureHostRoutedHarnessDecl(
+  harness: Pick<GhostHarnessDecl, 'hostModelRouting' | 'standaloneProvider'>,
+): boolean {
+  return harness.standaloneProvider !== true && Boolean(harness.hostModelRouting?.protocols.length);
 }
 
 /** Text for a locale: exact match, then the same language, then the declared default. */

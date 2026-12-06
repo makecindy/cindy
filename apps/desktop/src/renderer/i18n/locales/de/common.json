@@ -10672,6 +10672,8 @@
         "updateRequired": "Aktualisiere Cindy auf {{device}}, um die Plugins zu lesen.",
         "fileInstallUnavailable": "Auf {{device}} lassen sich derzeit keine Plugins aus einer Datei installieren. Aktivierung und Genehmigung bereits installierter Plugins bleiben erhalten. Plugins, die einen Browser benötigen, können vorübergehend nicht ausgeführt werden.",
         "managingTarget": "Verwaltung von {{device}}",
+        "managingDeviceCaption": "Fernverwaltung",
+        "managingCloudCaption": "Verwaltung von Cloud Cindy",
         "managingDescription": "Änderungen werden auf diesem Computer gespeichert.",
         "viewingTarget": "Auf {{device}} installiert",
         "unsupported": "Die Cindy-Version auf {{device}} unterstützt noch keine Fernverwaltung. Hier siehst du die installierten Plugins. Um Plugins zu installieren, zu aktualisieren, zu deinstallieren, zu aktivieren, zu deaktivieren oder zu konfigurieren und Projekteinstellungen zu verwalten, aktualisiere Cindy auf dem Zielcomputer.",
@@ -11348,6 +11350,7 @@
       "overviewTitle": "Belegung lokaler Projekte",
       "overviewNotScanned": "Scannt lokale Projekte nach inaktiven Worktrees.",
       "overviewEmpty": "Keine inaktiven Worktrees gefunden.",
+      "overviewIncomplete": "Einige Worktrees konnten nicht geprüft werden. Die Übersicht ist möglicherweise unvollständig.",
       "overviewSummary": "{{count}} inaktive Worktrees (~{{size}}), davon {{safeCount}} sicher bereinigbar (~{{safeSize}}).",
       "rescan": "Erneut scannen",
       "cleanAllSafe": "Alle sicheren bereinigen",
@@ -12033,7 +12036,33 @@
     "paceTrendSlow": "Langsamer Anstieg beim aktuellen Durchschnittstempo (grobe Schätzung)",
     "includedLabel": "Einschließlich {{name}}",
     "capacityLine": "{{remaining}} übrig / {{full}} gesamt (~{{tokens}} Token)",
-    "capacityLineNoTokens": "{{remaining}} übrig / {{full}} gesamt"
+    "capacityLineNoTokens": "{{remaining}} übrig / {{full}} gesamt",
+    "smartRouteHeader": "Smartes Routing · {{route}}",
+    "autoSwitchBadge": "Auto-Wechsel",
+    "selectedProvider": "Aktiv",
+    "currentSelection": "Ausgewählt",
+    "switchReasonQuota": "Kontingent erreicht",
+    "switchReasonUnavailable": "Quelle nicht verfügbar",
+    "switchReasonVision": "Bilderfassung nötig",
+    "switchReasonCacheExpired": "Cache abgelaufen",
+    "switchReasonFallback": "Auto-Fallback",
+    "switchSummaryFallback": "Fallback von {{from}} auf {{to}}",
+    "switchSummaryRoute": "Smartes Routing wechselte von {{from}} zu {{to}}",
+    "switchSummaryManual": "Gewechselt von {{from}} zu {{to}}",
+    "switchSummaryWithReason": "{{reason}} — {{summary}}",
+    "switchModelDetail": "Modell: {{from}} → {{to}}",
+    "sessionTotalConsumption": "Gesamtverbrauch",
+    "tokensCountShort": "{{tokens}} Tokens",
+    "consumptionCurrent": "Aktuell",
+    "consumptionPreviousProvider": "Vorherig",
+    "consumptionPreviousModel": "Vorherig",
+    "consumptionEarlier": "Früher",
+    "earlierProvidersFolded": "{{count}} frühere Quellen",
+    "segmentNoUsageYet": "Noch kein Verbrauch",
+    "sessionMixedComposition": "Berechnet {{actual}} · Schätzwert {{estimated}}",
+    "showItemizedCost": "Kostenaufschlüsselung anzeigen",
+    "hideItemizedCost": "Kostenaufschlüsselung ausblenden",
+    "unknownProvider": "Andere Quelle"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}s",
@@ -16792,6 +16821,7 @@
         "favoriteConfig": "Gespeicherte Konfiguration",
         "recommended": "Empfohlen",
         "deviceCatalog": "Modelle auf {{device}}",
+        "manageDeviceProvidersAria": "Modelle auf {{device}} konfigurieren",
         "recommendedConfig": "Empfohlene Konfiguration",
         "customized": "Angepasst",
         "reset": "Auf Empfehlung zurücksetzen",
@@ -19688,6 +19718,12 @@
         "offline": "Offline",
         "collapse": "Dieses Gerät einklappen",
         "expand": "Dieses Gerät ausklappen"
+      },
+      "deviceView": {
+        "label": "Listenansicht",
+        "list": "Eine Liste",
+        "devices": "Nach Gerät",
+        "moreDevices": "Weitere Geräte"
       },
       "foldAll": {
         "collapseGroups": "Alle Gruppen einklappen",
@@ -26737,6 +26773,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Das Ergebnis konnte nicht bestätigt werden. Prüfe den Status des Cloud-Computers vor einem neuen Versuch.",
     "badge": "Cloud-Computer",
     "defaultNameWithPlace": "Cloud-Computer · {{place}}",
     "specs": {

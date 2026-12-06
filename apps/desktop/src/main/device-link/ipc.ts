@@ -48,9 +48,8 @@ import {
   type LinkAcceptPayload,
 } from '@cindy/device-link';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
-import { ServerApiError, serverApiFetch } from '../serverApiClient.desktop';
+import { ServerApiError } from '../serverApiClient.desktop';
 import { desktopCloudComputerClient } from './cloudComputerClient';
-import { getClientEndpoint } from '../clientEndpointsService.js';
 import { deviceLinkApiFetch, resolveDeviceLinkApiBase } from './deviceLinkApi.desktop.js';
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import {
@@ -2712,10 +2711,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_ENTRY, async event => {
     assertTrustedAppRendererEvent(event);
-    return serverApiFetch<unknown>('/api/model-access/personal/cloud-computer/entry', {
-      baseUrl:() => getClientEndpoint('modelAccessApiBaseUrl'), cache:'no-store',
-      timeoutMs:5000, redactErrorDetails:true, expectedErrors:[{status:403},{status:404}],
-    });
+    return desktopCloudComputerClient.entry();
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_LIST, async (event) => {
     assertTrustedAppRendererEvent(event);

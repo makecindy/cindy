@@ -705,4 +705,115 @@ describe('runtime harness selection', () => {
     );
     clearAllSessionRuntimeControlStates();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：createSessionControlRuntimeWriter → setSessionRuntimeHarness；
+  //   插件引擎（acp）任务通过 readAcpSessionRuntimeProfiles 读取当前运行态后，可按显式 harness 切回内置引擎并清零 ACP 专属 effort/fastMode，
+  //   而不带 harness 的仅改设备请求仍被 UNSUPPORTED_CAPABILITY 拒绝。
+  // - Bug／规则依据：2026-12-06 对离线 ACP 会话切回本机内置模型时，仅靠 readSessionRuntimeProfiles 会返回 NOT_FOUND。
+  // - 现有覆盖缺口：此前单测仅覆盖内置引擎之间的切换与暂存修订，未覆盖源会话为 acp 的切出路径。
+  // - 最小失败输入：readSessionRuntimeProfiles 返回 null + readAcpSessionRuntimeProfiles 返回离线 acp 态 + patch `{ harness: 'codex', model: 'gpt-6-astra', agentDeviceId: null }`。
+  // - tier：unit。
+  it('switches a plugin-engine (acp) task onto a built-in harness via readAcpSessionRuntimeProfiles and rejects device-only patches', async () => {
+    clearAllSessionRuntimeControlStates();
+    const pending = createPendingAgentSwitchRegistry();
+    const acpEffective = {
+      agentKind: 'acp' as const,
+      agentDeviceId: 'offline-mini',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      effort: 'xhigh' as const,
+      fastMode: false,
+    };
+    const switchDeps = {
+      getSessionRow: vi.fn(async () => ({
+        id: 'acp-s1',
+        source: 'desktop',
+        agentKind: 'acp',
+        agentDeviceId: 'offline-mini',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        status: 'active',
+        remoteHostId: null,
+        orcaRole: null,
+        sdkSessionId: 'native-acp-1',
+      })),
+      getLiveSession: () => ({ isTurnRunning: () => false }),
+      pendingSwitches: pending,
+      onPendingSwitchChanged: vi.fn(),
+      closeSession: vi.fn(),
+      applyAgentSwitchToDb: vi.fn(),
+      supersedePendingCredentialSwitch: vi.fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const providerView = {
+      id: 'openai',
+      name: 'OpenAI',
+      type: 'openai',
+      source: 'builtin',
+      connected: true,
+      agents: ['codex'],
+      auth: { method: 'none' },
+      routing: { codex: { wireProtocol: 'openai-responses' } },
+      models: {
+        codex: [{ id: 'gpt-6-astra', name: 'GPT-6', contextWindow: 128_000, efforts: ['low', 'high'], defaultEffort: 'high', supportsFastMode: true }],
+      },
+    };
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: pending,
+      agentSwitchDeps: switchDeps,
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [providerView] as never) }),
+      keepSessionTaskChoice: createKeepSessionTaskChoice({
+        reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => undefined) },
+        updateScheduledPreference: vi.fn(async () => true),
+      }),
+      readSessionRuntimeProfiles: vi.fn(async () => null),
+      readAcpSessionRuntimeProfiles: vi.fn(async () => ({ effective: acpEffective })),
+      readUsableAgentDeviceProviders: vi.fn(async () => [providerView] as never),
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: vi.fn(async () => ({ deferred: false, superseded: false, generation: 1 })),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      isSelfDeviceId: (id) => id === 'self-mac',
+    });
+
+    // Device-only change on an ACP task without harness remains unsupported.
+    expect(await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
+      patch: { agentDeviceId: 'self-mac' },
+    })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+
+    expect(await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
+      builtinSourceOnly: true,
+      patch: { harness: 'codex', model: 'gpt-6-astra', agentDeviceId: null },
+    })).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+    expect(pending.get('acp-s1')).toBeUndefined();
+
+    // Explicit built-in harness switch succeeds, drops ACP-only effort/provider, and targets local.
+    const switched = await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
+      patch: { harness: 'codex', model: 'gpt-6-astra', agentDeviceId: null },
+    });
+    expect(switched).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      effectiveProfile: acpEffective,
+      pendingMutation: {
+        profile: {
+          agentDeviceId: null,
+          agentKind: 'codex',
+          model: 'gpt-6-astra',
+          providerId: 'openai',
+          effort: 'high',
+          fastMode: false,
+        },
+      },
+    });
+    clearAllSessionRuntimeControlStates();
+  });
 });

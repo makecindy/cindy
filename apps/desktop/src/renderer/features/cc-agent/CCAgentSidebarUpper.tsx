@@ -88,6 +88,9 @@ import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
+import { aggregateDeviceLamps } from './sidebar/deviceChips';
+import { DeviceLampsContext } from './sidebar/deviceLampsContext';
+import { useSidebarDeviceView } from './sidebar/deviceViewPrefs';
 import { useEnvironmentHealthAlerts } from './sidebar/useEnvironmentHealthAlerts';
 import { SharedTasksSection } from '@/features/device-link/SharedTasksSection';
 import { TeammatesSection } from '@/features/bots/TeammatesSection';
@@ -174,7 +177,7 @@ import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWat
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
-import { scrollIntoNearestView } from './lib/scrollIntoNearestView';
+import { scrollProjectGroupIntoView } from './lib/scrollIntoNearestView';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
@@ -397,6 +400,8 @@ const log = createLogger('CCAgentSidebarUpper');
 // sidebar:click 打点补上「点击时刻 → stream:mount」这段既有探针的盲区,
 // 三条日志(click / mount / first-paint)按 sid + 时间戳对齐即得端到端耗时。
 const perfLog = createLogger('perf/session-switch');
+
+const EMPTY_DEVICE_LAMP_SESSIONS: readonly Session[] = [];
 
 function makeNewMakerRouteState(workspacePrompt: 'generic' | 'dialogue') {
   return { workspacePrompt };
@@ -1778,6 +1783,37 @@ function ExpandedView({
     return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
   }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
+  // 「按设备查看」的标签要显示没在看的设备上的灯,不能用已按设备范围收窄的主列表:
+  // 范围是「全部」时直接复用主列表,否则按同一套筛选重算一份全部设备的任务。
+  // 项目 / Harness 筛选在分组之后才生效,不计入——灯可能略宽于点进去看到的行。
+  const deviceView = useSidebarDeviceView();
+  const deviceLampSessions = useMemo(() => {
+    if (deviceView !== 'devices') return EMPTY_DEVICE_LAMP_SESSIONS;
+    if (selectedMachineId === MACHINE_ALL) return activityFilteredSessions;
+    const scoped = selectVisibleSessions(sessions, remoteProjectSessions, MACHINE_ALL)
+      .filter(session => !session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId))
+      .filter(session => !isOrcaWorkerSession(session)
+        && matchesSidebarSessionStatus(session, filter.status, effectiveIncludeArchived));
+    const tasks = filterSidebarTasks(
+      sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, localPlatform),
+      { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
+      taskCreatorIndex,
+    );
+    return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
+      : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
+  }, [deviceView, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
+    filter.status, effectiveIncludeArchived, hiddenProjectKeys, localPlatform, hideAutomations,
+    hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
+  const deviceLamps = useMemo(
+    () => aggregateDeviceLamps(deviceLampSessions, {
+      runningSessionIds: displayRunningSessionIds,
+      notifications: sidebarNotifications,
+      attentionKinds,
+      urgentSessionIds: urgentSet,
+    }),
+    // remoteActivityRevision 代表 remoteLampOf 读到的整表内容(非 React 状态),必须列为依赖。
+    [deviceLampSessions, displayRunningSessionIds, sidebarNotifications, attentionKinds, urgentSet, remoteActivityRevision],
+  );
   const statusIndependentSidebarSessions = useMemo(() => {
     const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selectedMachineId)
       .filter(session => !isOrcaWorkerSession(session)
@@ -1937,7 +1973,8 @@ function ExpandedView({
       // 这里 RAF 主要给"刚 mount"的场景一帧时间让 querySelector 拿到节点)。
       if (!opensSession) {
         requestAnimationFrame(() => {
-          scrollIntoNearestView(
+          scrollProjectGroupIntoView(
+            sidebarScrollRef.current,
             document.querySelector(`[data-project-workingdir="${CSS.escape(representativeKey)}"]`),
           );
           markProjectLocated(representativeKey);
@@ -3923,7 +3960,7 @@ function ExpandedView({
   const bulkActionDisabled = bulkActionPending !== null;
 
   return (
-    <>
+    <DeviceLampsContext.Provider value={deviceLamps}>
       {creatingProject && (
         <ProjectSettingsDialog
           create
@@ -4067,7 +4104,8 @@ function ExpandedView({
             {
               scrollbarGutter: 'stable',
               // 顶部溢出渐隐:滚动后首行不再紧贴「新建」被硬切(见 topFade 注释)。
-              // 24px 与右栏 TabBar 的横向 fade 同幅度,保持同一套视觉语言。
+              // 24px 与右栏 TabBar 的横向 fade 同幅度,保持同一套视觉语言;
+              // 改动时同步 SIDEBAR_TOP_FADE_PX(定位项目时为标题留出的顶部空白)。
               ...(topFade && !search.trimmed
                 ? {
                     WebkitMaskImage: 'linear-gradient(to bottom, transparent 0, black 24px)',
@@ -4414,7 +4452,7 @@ function ExpandedView({
         onSettings={setSettingsProject}
       />
       {deleteScheduleDialog}
-    </>
+    </DeviceLampsContext.Provider>
   );
 }
 

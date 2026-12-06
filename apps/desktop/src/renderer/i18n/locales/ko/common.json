@@ -10609,6 +10609,8 @@
         "updateRequired": "{{device}}에서 Cindy를 업데이트한 후 플러그인 목록을 읽어 주세요.",
         "fileInstallUnavailable": "{{device}}에서는 지금 파일로 플러그인을 설치할 수 없습니다. 설치된 플러그인의 활성화 및 승인 상태는 유지됩니다. 브라우저가 필요한 플러그인은 일시적으로 실행할 수 없습니다.",
         "managingTarget": "관리 대상: {{device}}",
+        "managingDeviceCaption": "원격으로 관리 중",
+        "managingCloudCaption": "클라우드 Cindy 관리 중",
         "managingDescription": "변경 사항은 이 컴퓨터에 저장됩니다.",
         "viewingTarget": "{{device}}에 설치된 플러그인",
         "unsupported": "{{device}}의 Cindy 버전은 아직 원격 관리를 지원하지 않습니다. 설치된 플러그인은 여기서 확인할 수 있습니다. 설치, 업데이트, 제거, 활성화·비활성화, 설정 및 프로젝트 관리를 하려면 해당 컴퓨터에서 Cindy를 업데이트하세요.",
@@ -11285,6 +11287,7 @@
       "overviewTitle": "로컬 프로젝트 사용량",
       "overviewNotScanned": "로컬 프로젝트의 유휴 worktree를 스캔합니다.",
       "overviewEmpty": "유휴 worktree가 없습니다.",
+      "overviewIncomplete": "일부 worktree를 확인하지 못했습니다. 개요가 불완전할 수 있습니다.",
       "overviewSummary": "유휴 worktree {{count}}개 (약 {{size}}), 그중 안전 정리 가능 {{safeCount}}개 (약 {{safeSize}}).",
       "rescan": "다시 스캔",
       "cleanAllSafe": "안전 항목 모두 정리",
@@ -11970,7 +11973,33 @@
     "paceTrendSlow": "현재 평균 사용 속도는 느린 편입니다(대략적인 추세)",
     "includedLabel": "그중 {{name}}",
     "capacityLine": "{{remaining}} 남음 / 전체 {{full}}(약 {{tokens}} 토큰)",
-    "capacityLineNoTokens": "{{remaining}} 남음 / 전체 {{full}}"
+    "capacityLineNoTokens": "{{remaining}} 남음 / 전체 {{full}}",
+    "smartRouteHeader": "스마트 라우팅 · {{route}}",
+    "autoSwitchBadge": "자동 전환",
+    "selectedProvider": "선택됨",
+    "currentSelection": "현재 선택",
+    "switchReasonQuota": "할당량 도달",
+    "switchReasonUnavailable": "소스 사용 불가",
+    "switchReasonVision": "이미지 인식 필요",
+    "switchReasonCacheExpired": "캐시 만료",
+    "switchReasonFallback": "자동 폴백",
+    "switchSummaryFallback": "{{from}}에서 {{to}}(으)로 폴백됨",
+    "switchSummaryRoute": "스마트 라우팅이 {{from}}에서 {{to}}(으)로 전환함",
+    "switchSummaryManual": "{{from}}에서 {{to}}(으)로 전환됨",
+    "switchSummaryWithReason": "{{reason}} — {{summary}}",
+    "switchModelDetail": "모델: {{from}} → {{to}}",
+    "sessionTotalConsumption": "작업 총 사용량",
+    "tokensCountShort": "{{tokens}} tokens",
+    "consumptionCurrent": "현재",
+    "consumptionPreviousProvider": "이전",
+    "consumptionPreviousModel": "이전",
+    "consumptionEarlier": "이전 항목",
+    "earlierProvidersFolded": "이전 소스 {{count}}개",
+    "segmentNoUsageYet": "아직 사용 없음",
+    "sessionMixedComposition": "실제 {{actual}} · 구독 추정 {{estimated}}",
+    "showItemizedCost": "비용 상세 보기",
+    "hideItemizedCost": "비용 상세 숨기기",
+    "unknownProvider": "기타 소스"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}초",
@@ -16714,6 +16743,7 @@
         "favoriteConfig": "저장된 설정",
         "recommended": "추천",
         "deviceCatalog": "{{device}}의 모델 목록입니다",
+        "manageDeviceProvidersAria": "{{device}}의 모델 설정",
         "recommendedConfig": "추천 설정",
         "customized": "사용자 지정됨",
         "reset": "추천으로 되돌리기",
@@ -19585,6 +19615,12 @@
         "offline": "오프라인",
         "collapse": "이 기기 접기",
         "expand": "이 기기 펼치기"
+      },
+      "deviceView": {
+        "label": "리스트 표시 방식",
+        "list": "하나의 리스트",
+        "devices": "기기별로 보기",
+        "moreDevices": "기기 더 보기"
       },
       "foldAll": {
         "collapseGroups": "모든 그룹 접기",
@@ -26587,6 +26623,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "결과를 확인할 수 없습니다. 다시 시도하기 전에 클라우드 컴퓨터 상태를 확인하세요.",
     "badge": "클라우드 호스트",
     "defaultNameWithPlace": "클라우드 호스트 · {{place}}",
     "specs": {

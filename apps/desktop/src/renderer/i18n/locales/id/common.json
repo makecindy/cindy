@@ -10657,6 +10657,8 @@
         "updateRequired": "Perbarui Cindy di {{device}} untuk membaca Plugin-nya.",
         "fileInstallUnavailable": "{{device}} belum bisa memasang Plugin dari berkas saat ini. Plugin yang terpasang tetap mempertahankan pengaturan aktif dan persetujuannya. Plugin yang memerlukan browser belum bisa berjalan untuk sementara.",
         "managingTarget": "Mengelola “{{device}}”",
+        "managingDeviceCaption": "Mengelola dari jarak jauh",
+        "managingCloudCaption": "Mengelola Cindy cloud",
         "managingDescription": "Perubahan disimpan di komputer ini.",
         "viewingTarget": "Plugin terpasang di “{{device}}”",
         "unsupported": "Versi Cindy di {{device}} belum mendukung pengelolaan dari jarak jauh. Di sini kamu bisa melihat Plugin yang terpasang di sana. Untuk memasang, memperbarui, menghapus, mengaktifkan, menonaktifkan, atau mengonfigurasi Plugin serta mengelola pengaturan proyek, perbarui Cindy di komputer tersebut.",
@@ -11332,6 +11334,7 @@
       "overviewTitle": "Penggunaan proyek lokal",
       "overviewNotScanned": "Memindai worktree menganggur pada proyek lokal.",
       "overviewEmpty": "Tidak ada worktree menganggur.",
+      "overviewIncomplete": "Beberapa worktree tidak dapat diperiksa. Ringkasannya mungkin tidak lengkap.",
       "overviewSummary": "{{count}} worktree menganggur (~{{size}}), {{safeCount}} aman dibersihkan (~{{safeSize}}).",
       "rescan": "Pindai ulang",
       "cleanAllSafe": "Bersihkan semua yang aman",
@@ -12017,7 +12020,33 @@
     "paceTrendSlow": "Cenderung lambat pada laju rata-rata saat ini (perkiraan kasar)",
     "includedLabel": "Termasuk {{name}}",
     "capacityLine": "Sisa {{remaining}} / penuh {{full}} (~{{tokens}} token)",
-    "capacityLineNoTokens": "Sisa {{remaining}} / penuh {{full}}"
+    "capacityLineNoTokens": "Sisa {{remaining}} / penuh {{full}}",
+    "smartRouteHeader": "Grup model · {{route}}",
+    "autoSwitchBadge": "Pindah otomatis",
+    "selectedProvider": "Dipakai",
+    "currentSelection": "Dipilih",
+    "switchReasonQuota": "Kuota tercapai",
+    "switchReasonUnavailable": "Sumber tidak tersedia",
+    "switchReasonVision": "Butuh pengenalan gambar",
+    "switchReasonCacheExpired": "Cache kedaluwarsa",
+    "switchReasonFallback": "Fallback otomatis",
+    "switchSummaryFallback": "Fallback dari {{from}} ke {{to}}",
+    "switchSummaryRoute": "Rute otomatis beralih dari {{from}} ke {{to}}",
+    "switchSummaryManual": "Beralih dari {{from}} ke {{to}}",
+    "switchSummaryWithReason": "{{reason}} — {{summary}}",
+    "switchModelDetail": "Model: {{from}} → {{to}}",
+    "sessionTotalConsumption": "Total penggunaan tugas",
+    "tokensCountShort": "{{tokens}} token",
+    "consumptionCurrent": "Saat ini",
+    "consumptionPreviousProvider": "Sebelumnya",
+    "consumptionPreviousModel": "Sebelumnya",
+    "consumptionEarlier": "Lebih awal",
+    "earlierProvidersFolded": "{{count}} sumber sebelumnya",
+    "segmentNoUsageYet": "Belum ada pemakaian",
+    "sessionMixedComposition": "Tagihan {{actual}} · Estimasi {{estimated}}",
+    "showItemizedCost": "Lihat rincian biaya",
+    "hideItemizedCost": "Sembunyikan rincian biaya",
+    "unknownProvider": "Sumber lain"
   },
   "usageDetails": {
     "durationSeconds": "{{value}} detik",
@@ -16775,6 +16804,7 @@
         "favoriteConfig": "Penyiapan tersimpan",
         "recommended": "Disarankan",
         "deviceCatalog": "Model di {{device}}",
+        "manageDeviceProvidersAria": "Konfigurasi model di {{device}}",
         "recommendedConfig": "Penyiapan yang disarankan",
         "customized": "Disesuaikan",
         "reset": "Kembalikan ke yang disarankan",
@@ -19671,6 +19701,12 @@
         "offline": "Offline",
         "collapse": "Ciutkan perangkat ini",
         "expand": "Bentangkan perangkat ini"
+      },
+      "deviceView": {
+        "label": "Tampilan daftar",
+        "list": "Satu daftar",
+        "devices": "Per perangkat",
+        "moreDevices": "Perangkat lainnya"
       },
       "foldAll": {
         "collapseGroups": "Ciutkan semua grup",
@@ -26700,6 +26736,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Hasil belum dapat dikonfirmasi. Periksa status komputer cloud sebelum mencoba lagi.",
     "badge": "Komputer cloud",
     "defaultNameWithPlace": "Komputer cloud · {{place}}",
     "specs": {

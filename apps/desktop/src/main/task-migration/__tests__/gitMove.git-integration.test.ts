@@ -32,6 +32,7 @@ vi.mock('../../worktree/gitExec', async (original) => {
 import {
   bundlePrerequisites,
   deleteMoveBranch,
+  estimateGitMove,
   findMoveRepository,
   portableRemoteUrl,
   remoteIdentity,
@@ -333,6 +334,47 @@ describe('moving only the changes of a repository', () => {
     const plain = path.join(state.root, 'plain');
     await fs.mkdir(plain);
     expect(await snapshotGitMove(plain, artifacts, randomUUID())).toBeNull();
+  });
+
+  it('leaves changed files Git stores through a filter, such as Git LFS, to the whole-folder copy', async () => {
+    // Stands in for git-lfs: Git stores a pointer, and the content stays on this computer.
+    await git(source, 'config', 'filter.lfs.clean', 'git hash-object --stdin');
+    await write(path.join(source, '.gitattributes'), '*.bin filter=lfs\n');
+    await write(path.join(source, 'model.bin'), 'v1');
+    await git(source, 'add', '.');
+    await git(source, 'commit', '-m', 'track model');
+    await git(source, 'push', 'origin', 'main');
+    // A filtered file the remote already has does not stop a changes-only move.
+    await write(path.join(source, 'app.txt'), 'edited\n');
+    expect(await snapshotGitMove(source, artifacts, randomUUID())).not.toBeNull();
+
+    // Only the index holds the new version; the working file is the pushed one again.
+    await write(path.join(source, 'model.bin'), 'staged, never pushed');
+    await git(source, 'add', 'model.bin');
+    await write(path.join(source, 'model.bin'), 'v1');
+    expect(await snapshotGitMove(source, artifacts, randomUUID())).toBeNull();
+    expect(await git(source, 'for-each-ref', 'refs/cindy')).toBe('');
+    await git(source, 'reset', '-q', '--', 'model.bin');
+    await write(path.join(source, 'weights', 'new.bin'), 'new, never pushed');
+    expect(await snapshotGitMove(source, artifacts, randomUUID())).toBeNull();
+    await fs.rm(path.join(source, 'weights'), { recursive: true });
+    await write(path.join(source, 'model.bin'), 'v2, never pushed');
+    expect(await snapshotGitMove(source, artifacts, randomUUID())).toBeNull();
+    expect(await estimateGitMove(source, () => {})).toBeNull();
+  });
+
+  it('never sends a remote address that carries a query or fragment', async () => {
+    await workInProgress();
+    const snapshot = (await snapshotGitMove(source, artifacts, randomUUID()))!;
+    for (const url of [`${URL}?access_token=secret`, `${URL}#secret`]) {
+      await git(source, 'remote', 'set-url', 'origin', url);
+      expect(await snapshotGitMove(source, artifacts, randomUUID())).toBeNull();
+      // Nor clones one an older computer sent.
+      const target = await fs.mkdtemp(path.join(state.root, 'new-project-'));
+      await expect(
+        restoreByCloning({ ...snapshot, gitMove: { ...snapshot.gitMove, url } }, artifacts, target),
+      ).rejects.toThrow('MIGRATION_INVALID_MANIFEST');
+    }
   });
 
   it('deletes the branch of an unused move worktree only once no worktree has it', async () => {
