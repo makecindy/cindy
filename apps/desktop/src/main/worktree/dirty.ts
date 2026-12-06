@@ -157,7 +157,7 @@ export async function isIncompleteCheckoutWorktreeDirty(worktreePath: string): P
     const { stdout } = await gitExec(
       ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'],
       worktreePath,
-      { extraEnv: indexEnv },
+      { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER },
     );
     for (const entry of stdout.split('\0')) {
       if (!entry) continue;

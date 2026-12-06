@@ -102,17 +102,31 @@ const RUNTIME_FIELDS = {
 
 const RUN_NOW_FIELDS = { runId: 'required', deferred: 'optional', silenced: 'optional' } as const;
 
+const GROUP_SCHEDULE_FIELDS = { ...SCHEDULE_FIELDS, groupDelivery: 'optional' } as const;
+const GROUP_RUN_FIELDS = { ...RUN_FIELDS, groupNeedsConfirmation: 'optional' } as const;
+
 export const MAKER_SCHEDULE_RESULT_FIELDS = {
   'maker:schedule:create': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:create:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
   'maker:schedule:get': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:get:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
   'maker:schedule:get-runtime-state': {
     result: RUNTIME_FIELDS,
     'result.inFlightRuns[]': INFLIGHT_RUN_FIELDS,
     'result.waitingSchedules[]': WAITING_FIELDS,
     'result.deferredSchedules[]': DEFERRED_FIELDS,
   },
+  'maker:schedule:group-delivery': {
+    result: { state: 'required', name: 'optional', senderName: 'optional', sender: 'optional', reason: 'optional', token: 'optional' },
+  },
+  'maker:schedule:group-delivery-targets': {
+    'result[]': { id: 'required', name: 'required', assistantEnabled: 'required', eligibleBuddies: 'required' },
+    'result[].eligibleBuddies[]': { botId: 'required', name: 'required' },
+  },
   'maker:schedule:list': { 'result[]': SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS },
+  'maker:schedule:list:v2': { 'result[]': GROUP_SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS },
   'maker:schedule:list-runs': { 'result[]': RUN_FIELDS },
+  'maker:schedule:list-runs:v2': { 'result[]': GROUP_RUN_FIELDS },
   'maker:schedule:list-sidebar-index-runs': {
     result: { runs: 'required', inflightRunIds: 'required', inflightPolicies: 'required' },
     'result.runs[]': SIDEBAR_RUN_FIELDS,
@@ -122,6 +136,7 @@ export const MAKER_SCHEDULE_RESULT_FIELDS = {
   'maker:schedule:resume': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
   'maker:schedule:run-now': { result: RUN_NOW_FIELDS },
   'maker:schedule:update': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:update:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
 } as const satisfies HostIpcResultFields;
 
 /** Owner/boundary checks shared by every channel; the route already pinned the ingress stamp. */
@@ -167,16 +182,40 @@ function rethrowScheduleFailure(error: unknown): never {
   rewrapSchedulerError(error);
 }
 
+function legacySchedule(result: unknown): unknown {
+  if (!result || typeof result !== 'object') return result;
+  const { groupDelivery: _groupDelivery, ...schedule } = result as Record<string, unknown>;
+  return schedule;
+}
+
+function projectLegacyScheduleResult(channel: string, result: unknown): unknown {
+  switch (channel) {
+    case 'maker:schedule:create':
+    case 'maker:schedule:get':
+    case 'maker:schedule:pause':
+    case 'maker:schedule:resume':
+    case 'maker:schedule:update':
+      return legacySchedule(result);
+    case 'maker:schedule:list':
+      return Array.isArray(result) ? result.map(legacySchedule) : result;
+    case 'maker:schedule:list-runs':
+      return Array.isArray(result) ? result.map(({ groupNeedsConfirmation: _group, ...run }) => run) : result;
+    default:
+      return result;
+  }
+}
+
 function bindChannel(deps: MakerScheduleDeps, channel: string, access: 'read' | 'write'): HostIpcBinding {
   return async (args, ctx) => {
     assertLocalAdmission(deps, ctx, access);
     const operations = deps.getScheduleOperations(access);
-    const handler = operations?.[channel];
+    const operation = channel.endsWith(':v2') ? channel.slice(0, -3) : channel;
+    const handler = operations?.[operation];
     if (typeof handler !== 'function') throwIpcError('PRECONDITION_FAILED', NOT_READY);
     let result: unknown;
     try {
       // The readiness wait reads this store to stop when the caller disconnects.
-      const callArgs = restorePatchClears(channel, args);
+      const callArgs = restorePatchClears(operation, args);
       result = await runWithScheduleSignal(ctx.signal, () => Reflect.apply(handler, undefined, callArgs));
     } catch (error) {
       rethrowScheduleFailure(error);
@@ -187,20 +226,26 @@ function bindChannel(deps: MakerScheduleDeps, channel: string, access: 'read' | 
     if (deps.isOwnerBoundaryPending() || !deps.isOwnerCurrent(ctx.owner)) {
       throwIpcError('PRECONDITION_FAILED', 'The Host account changed');
     }
-    return result;
+    return projectLegacyScheduleResult(channel, result);
   };
 }
 
 const CHANNELS: readonly (readonly [string, 'read' | 'write'])[] = [
   ['maker:schedule:create', 'write'],
+  ['maker:schedule:create:v2', 'write'],
   ['maker:schedule:delete', 'write'],
   ['maker:schedule:delete-run', 'write'],
   ['maker:schedule:get', 'read'],
+  ['maker:schedule:get:v2', 'read'],
   ['maker:schedule:get-inflight-count', 'read'],
   ['maker:schedule:get-runtime-state', 'read'],
   ['maker:schedule:get-unread-count', 'read'],
+  ['maker:schedule:group-delivery', 'write'],
+  ['maker:schedule:group-delivery-targets', 'read'],
   ['maker:schedule:list', 'read'],
+  ['maker:schedule:list:v2', 'read'],
   ['maker:schedule:list-runs', 'read'],
+  ['maker:schedule:list-runs:v2', 'read'],
   ['maker:schedule:list-sidebar-index-runs', 'read'],
   ['maker:schedule:mark-all-runs-read', 'write'],
   ['maker:schedule:mark-run-read', 'write'],
@@ -209,6 +254,7 @@ const CHANNELS: readonly (readonly [string, 'read' | 'write'])[] = [
   ['maker:schedule:resume', 'write'],
   ['maker:schedule:run-now', 'write'],
   ['maker:schedule:update', 'write'],
+  ['maker:schedule:update:v2', 'write'],
 ];
 
 export function makerScheduleIpcBindings(deps: MakerScheduleDeps): Record<string, HostIpcBinding> {

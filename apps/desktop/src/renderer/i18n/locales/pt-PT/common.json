@@ -11793,6 +11793,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "O serviço de início de sessão está temporariamente indisponível.",
       "AUTH_REQUEST_FAILED": "O pedido de início de sessão falhou. Tente novamente.",
       "CREDENTIAL_STORE_UNAVAILABLE": "O armazenamento de acesso está indisponível. Consulte as soluções.",
+      "SUBAGENT_BOUNDARY_BLOCKED": "Não foi possível confirmar o estado da subtarefa em segundo plano. Consulte as soluções.",
       "BROWSER_OPEN_FAILED": "Não foi possível abrir o navegador. Tente novamente.",
       "BROWSER_OPEN_TIMEOUT": "O navegador não iniciou a tempo. Tente novamente.",
       "NETWORK_ERROR": "Não foi possível ligar. Verifique a sua rede e tente novamente.",
@@ -11826,6 +11827,17 @@
       "intro": "O serviço de início de sessão está a limitar temporariamente os pedidos. Isto é independente de um erro local de armazenamento de credenciais.",
       "guidance": "Aguarde antes de pedir outro código. Reiniciar, reinstalar ou mudar de rede não garante que o limite seja levantado.",
       "support": "Se o problema continuar após aguardar, envie os registos em privado para feedback@cindy.app com o seu sistema operativo, a versão de Cindy, a hora do erro e o código abaixo. Não publique registos."
+    },
+    "subagentBoundary": {
+      "title": "Subtarefa em segundo plano requer atenção",
+      "subtitle": "O Cindy pausou a mudança de conta porque uma subtarefa em segundo plano pode ainda estar em execução ou o seu ficheiro de estado está danificado.",
+      "intro": "Para proteger os seus dados e credenciais, o Cindy confirma que as subtarefas locais em segundo plano pararam antes de iniciar sessão ou entrar em modo local.",
+      "stepRetry": "Aguarde um momento até que as subtarefas ativas terminem ou reinicie o Cindy e tente novamente.",
+      "stepBackup": "Se isto ocorreu após uma falha do sistema ou corte de energia, abra a pasta de subtarefas, faça cópia de segurança da pasta danificada noutro local e mova-a para fora antes de tentar novamente.",
+      "stepSupport": "Se continuar bloqueado, envie os registos em privado para feedback@cindy.app indicando o sistema operativo, versão do Cindy, hora do erro e o código abaixo.",
+      "preserveData": "Não elimine pastas antes de fazer cópia de segurança. Os seus dados locais permanecem preservados.",
+      "openDir": "Abrir pasta de subtarefas",
+      "openDirFailed": "Não foi possível abrir a pasta de subtarefas em segundo plano."
     },
     "signup": {
       "title": "Ainda sem conta Cindy",
@@ -21387,7 +21399,10 @@
         "finishSendToFeishu": "Enviar para FeishuBot ao terminar",
         "finishSendToWecomGroup": "Enviar resultado para o grupo WeCom",
         "configWecomGroup": "Configurar notificações de grupo WeCom",
-        "configFeishu": "Configurar FeishuBot"
+        "configFeishu": "Configurar FeishuBot",
+        "finishSendToGroup": "Enviar para o grupo da Cindy",
+        "groupPickerPlaceholder": "Selecionar grupo",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "Sessão de execução",
@@ -22025,6 +22040,26 @@
       "multiPrompt_many": "Investigue estas {{count}} automatizações bloqueadas, resuma as causas comuns e individuais e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automatização, utilização de subscrição, fornecedores e registos para verificar o estado atual e alternativas disponíveis. Apresente um diagnóstico claro e opções breves para confirmar num só passo antes de alterar definições, trocar de modelo ou executá-las novamente.",
       "multiPrompt_one": "Investigue esta automatização bloqueada, descubra a causa raiz e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automatização, utilização de subscrição, fornecedores e registos para verificar o estado atual e alternativas disponíveis. Apresente um diagnóstico claro e opções breves para confirmar num só passo antes de alterar definições, trocar de modelo ou executá-las novamente.",
       "multiPrompt_other": "Investigue estas {{count}} automatizações bloqueadas, resuma as causas comuns e individuais e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automatização, utilização de subscrição, fornecedores e registos para verificar o estado atual e alternativas disponíveis. Apresente um diagnóstico claro e opções breves para confirmar num só passo antes de alterar definições, trocar de modelo ou executá-las novamente."
+    },
+    "groupConfirm": "Enviar os próximos resultados para {{name}}",
+    "groupUnavailable": "Os resultados ficam neste computador. Verifique a ligação e o acesso ao grupo.",
+    "groupConfirmChanged": "A automatização ou a ligação ao grupo mudou. Volte a abrir os detalhes para confirmar o envio.",
+    "groupDeliveryBadge": "Envia para {{name}} como {{sender}}",
+    "groupDelivery": {
+      "SILENT": "Execução silenciosa, sem envio para o grupo",
+      "boundGroup": "o grupo da Cindy associado a {{name}}",
+      "sent": "Enviado para o grupo da Cindy",
+      "failed": "Não foi possível enviar para o grupo da Cindy. {{reason}}",
+      "unknown": "Envio incerto. Verifique o grupo.",
+      "CONFIRM": "O envio não foi autorizado ou a ligação ao grupo mudou. Confirme nos detalhes.",
+      "CONNECTION": "A ligação ao grupo da Cindy está indisponível.",
+      "GROUP_UNAVAILABLE": "O grupo de destino está arquivado, foi dissolvido ou está indisponível.",
+      "NOT_GROUP_MEMBER": "O amigo selecionado não pertence a este grupo.",
+      "ASSISTANT_DISABLED": "@Cindy está desativada neste grupo.",
+      "BOT_UNAVAILABLE": "O amigo selecionado não pode enviar mensagens a partir deste computador.",
+      "RATE_LIMITED": "Demasiados envios num curto espaço de tempo.",
+      "UNKNOWN": "Não foi possível confirmar o envio.",
+      "FAILED": "O serviço de grupos recusou a mensagem."
     }
   },
   "issueTracker": {
