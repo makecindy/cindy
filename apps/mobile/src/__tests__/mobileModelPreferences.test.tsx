@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   store: new Map<string, string>(),
   getItem: vi.fn(),
   setItem: vi.fn(),
+  removeItem: vi.fn(),
   remoteSave: vi.fn(),
   remoteReady: true,
   remoteError: null as unknown,
@@ -17,6 +18,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: (...args: unknown[]) => h.getItem(...args),
     setItem: (...args: unknown[]) => h.setItem(...args),
+    removeItem: (...args: unknown[]) => h.removeItem(...args),
   },
 }));
 
@@ -29,7 +31,7 @@ vi.mock('@/session/useRemoteMobileFavorites', () => ({
   }),
 }));
 
-import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { __testing as authOwnerTesting, getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { useMobileModelPreferences } from '@/session/mobileModelPreferences';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -53,6 +55,9 @@ describe('useMobileModelPreferences', () => {
     h.getItem.mockReset().mockImplementation(async (key: string) => h.store.get(key) ?? null);
     h.setItem.mockReset().mockImplementation(async (key: string, value: string) => {
       h.store.set(key, value);
+    });
+    h.removeItem.mockReset().mockImplementation(async (key: string) => {
+      h.store.delete(key);
     });
     root = createRoot(document.createElement('div'));
   });
@@ -150,5 +155,66 @@ describe('useMobileModelPreferences', () => {
     });
     expect(latest.ready).toBe(true);
     expect(latest.value.engines).toEqual({ 'openai:gpt-5': 'codex' });
+  });
+
+  it('migrates matching legacy unscoped key once on upgrade without leaking to other regions or accounts', async () => {
+    const legacyKey = 'cindy:mobileModelPicker:v1:["u1","devA"]';
+    h.store.set(legacyKey, JSON.stringify({ favorites: [], engines: { 'openai:gpt-5': 'pi' } }));
+    setMobileAuthOwner('u1', 'global');
+
+    await act(async () => {
+      root.render(createElement(Probe, { scope: '["u1","devA"]' }));
+    });
+    expect(latest.ready).toBe(true);
+    expect(latest.value.engines).toEqual({ 'openai:gpt-5': 'pi' });
+    expect(h.store.has(legacyKey)).toBe(false);
+
+    // Switching to another region after migration must not inherit the migrated legacy key.
+    await act(async () => {
+      setMobileAuthOwner('u1', 'cn');
+    });
+    expect(latest.ready).toBe(true);
+    expect(latest.value.engines).toEqual({});
+
+    // A legacy key belonging to another account must never be migrated.
+    const otherLegacyKey = 'cindy:mobileModelPicker:v1:["u2","devA"]';
+    h.store.set(otherLegacyKey, JSON.stringify({ favorites: [], engines: { 'openai:gpt-5': 'codex' } }));
+    await act(async () => {
+      root.render(createElement(Probe, { scope: '["u2","devA"]' }));
+    });
+    expect(latest.value.engines).toEqual({});
+    expect(h.store.has(otherLegacyKey)).toBe(true);
+  });
+
+  it('preserves unrelated persisted engines after a transient read failure instead of overwriting disk with empty state', async () => {
+    setMobileAuthOwner('u1', 'global');
+    const accountKey = getMobileAuthOwner().accountKey;
+    const scopedKey = `cindy:mobileModelPicker:v1:${accountKey}:["u1","devA"]`;
+    h.store.set(scopedKey, JSON.stringify({ favorites: [], engines: { 'existing:model': 'pi' } }));
+
+    // Initial read transiently fails.
+    h.getItem.mockRejectedValueOnce(new Error('transient io failure'));
+    await act(async () => {
+      root.render(createElement(Probe, { scope: '["u1","devA"]' }));
+    });
+    expect(latest.ready).toBe(true);
+    expect(latest.storageError).toBeInstanceOf(Error);
+    expect(latest.value.engines).toEqual({});
+
+    // While storage is still unreadable, save() must NOT overwrite the existing disk key.
+    h.getItem.mockRejectedValueOnce(new Error('still unreadable'));
+    await act(async () => {
+      await expect(latest.save({ favorites: [], engines: { 'new:model': 'codex' } })).rejects.toThrow('still unreadable');
+    });
+    expect(h.setItem).not.toHaveBeenCalled();
+    expect(JSON.parse(h.store.get(scopedKey)!).engines).toEqual({ 'existing:model': 'pi' });
+
+    // Once storage recovers, save() re-reads disk and merges the new choice without losing existing:model.
+    await act(async () => {
+      await latest.save({ favorites: [], engines: { 'new:model': 'codex' } });
+    });
+    expect(latest.storageError).toBeNull();
+    expect(latest.value.engines).toEqual({ 'existing:model': 'pi', 'new:model': 'codex' });
+    expect(JSON.parse(h.store.get(scopedKey)!).engines).toEqual({ 'existing:model': 'pi', 'new:model': 'codex' });
   });
 });

@@ -938,47 +938,93 @@ describe('host model group strategies', () => {
     expect(acpListed.hit('sroute:auto:ag', 'gem-1')?.route.id).toBe('src:ag-1');
   });
 
-  it('preserves disabled runtime when no usable member enables that runtime even if stale expandedRoutes still list it', () => {
-    const disabledConnected = {
-      id: 'openai-a', name: 'OpenAI A', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+  it('gates routed models on member runtime eligibility and prefers usable representatives when deduplicating', () => {
+    const disabledCodexConnected = {
+      id: 'openai-a', name: 'OpenAI A', source: 'builtin', agents: ['codex', 'claude-code'], auth: { method: 'api-key' },
       connected: true,
-      routing: { codex: { upstream: 'https://a.example', authStrategy: 'bearer', disabled: true } },
-      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', defaultEnabled: true, efforts: [] }] },
+      routing: {
+        codex: { upstream: 'https://a.example', authStrategy: 'bearer', disabled: true },
+        'claude-code': { upstream: 'https://a.example', authStrategy: 'bearer' },
+      },
+      models: {
+        codex: [{ id: 'model-x', name: 'Model X', defaultEnabled: true, efforts: [] }],
+        'claude-code': [{ id: 'claude-1', name: 'Claude 1', defaultEnabled: true, efforts: [] }],
+      },
     } as unknown as import('@cindy/model-providers').ProviderView;
-    const enabledDisconnected = {
+    const enabledCodexConnected = {
       id: 'openai-b', name: 'OpenAI B', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
-      connected: false,
+      connected: true,
       routing: { codex: { upstream: 'https://b.example', authStrategy: 'bearer' } },
-      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', defaultEnabled: true, efforts: [] }] },
+      models: {
+        codex: [{ id: 'model-y', name: 'Model Y', defaultEnabled: true, efforts: [] }],
+      },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const enabledCodexDisconnected = {
+      id: 'openai-off', name: 'OpenAI Off', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+      connected: false,
+      routing: { codex: { upstream: 'https://off.example', authStrategy: 'bearer' } },
+      models: {
+        codex: [{ id: 'model-y', name: 'Model Y Off', defaultEnabled: true, efforts: [] }],
+      },
     } as unknown as import('@cindy/model-providers').ProviderView;
     const payload = parseHostModelGroupsPayload({
       routes: [],
       sourceRoutes: [
-        { id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai-a' }, { providerId: 'openai-b' }] },
+        { id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai-a' }, { providerId: 'openai-b' }, { providerId: 'openai-off' }] },
       ],
       expandedRoutes: [
-        {
-          id: 'src:codex-1', name: 'GPT-6', parent: { id: 'auto:openai', name: 'OpenAI' },
-          candidates: [
-            { agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6' },
-            { agentKind: 'codex', providerId: 'openai-b', model: 'gpt-6' },
-          ],
-        },
+        { id: 'src:cc-1', name: 'Claude 1', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'cc', providerId: 'openai-a', model: 'claude-1' }] },
+        { id: 'src:codex-x', name: 'Model X', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-a', model: 'model-x' }] },
+        // Duplicate expanded children for model-y: unavailable child appears FIRST, usable child SECOND.
+        { id: 'src:codex-y-off', name: 'Model Y Off', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-off', model: 'model-y' }] },
+        { id: 'src:codex-y-live', name: 'Model Y Live', parent: { id: 'auto:openai', name: 'OpenAI' }, candidates: [{ agentKind: 'codex', providerId: 'openai-b', model: 'model-y' }] },
       ],
     });
 
-    // Only disabled member exists -> synthetic route must keep codex disabled and stay excluded from connectedProvidersForAgent.
-    const onlyDisabled = withMobileSourceRouteProviders([disabledConnected], payload);
-    const mergedOnlyDisabled = onlyDisabled.providers.find((item) => item.id === 'sroute:auto:openai')!;
-    expect(mergedOnlyDisabled.routing.codex?.disabled).toBe(true);
-    expect(connectedProvidersForAgent(onlyDisabled.providers, 'codex')).toEqual([]);
+    // 1) All connected members disable codex (even with disconnected enabled member): codex stays disabled & excluded.
+    const onlyDisabledAndDisconnected = withMobileSourceRouteProviders([disabledCodexConnected, enabledCodexDisconnected], payload);
+    const mergedNoCodex = onlyDisabledAndDisconnected.providers.find((item) => item.id === 'sroute:auto:openai')!;
+    expect(mergedNoCodex.connected).toBe(true);
+    expect(mergedNoCodex.routing.codex?.disabled).toBe(true);
+    expect(connectedProvidersForAgent(onlyDisabledAndDisconnected.providers, 'codex')).toEqual([]);
 
-    // Disconnected enabled member must not unlock a disabled runtime on a connected synthetic route.
-    const mixedWithDisconnected = withMobileSourceRouteProviders([disabledConnected, enabledDisconnected], payload);
-    const mergedMixed = mixedWithDisconnected.providers.find((item) => item.id === 'sroute:auto:openai')!;
-    expect(mergedMixed.connected).toBe(true);
-    expect(mergedMixed.routing.codex?.disabled).toBe(true);
-    expect(connectedProvidersForAgent(mixedWithDisconnected.providers, 'codex')).toEqual([]);
+    // 2) Mixed members: member B enables codex (model-y) while member A disables codex (model-x).
+    //    model-x MUST NOT be exposed under codex; deduplicated model-y MUST dispatch to usable child src:codex-y-live.
+    const mixed = withMobileSourceRouteProviders([disabledCodexConnected, enabledCodexConnected, enabledCodexDisconnected], payload);
+    const mergedMixed = mixed.providers.find((item) => item.id === 'sroute:auto:openai')!;
+    expect(mergedMixed.models.codex?.map((m) => m.id)).toEqual(['model-y']);
+    expect(mixed.hit('sroute:auto:openai', 'model-x', 'codex')).toBeNull();
+    expect(mixed.hit('sroute:auto:openai', 'model-y', 'codex')?.route.id).toBe('src:codex-y-live');
+    expect(mixed.hit('sroute:auto:openai', 'model-y', 'codex')?.candidate.providerId).toBe('openai-b');
+
+    // 3) Symmetric check for plugin engines: duplicate children with unavailable first and usable second prefer the usable hit.
+    const acpOff = {
+      key: 'ag:off', providerId: 'acp-plugin:ag:off', name: 'AG Off',
+      availability: { state: 'unavailable' as const },
+      models: [{ id: 'gem-1', displayName: 'Gem 1 Off', efforts: [] }],
+      permissionModes: [], defaultPermissionMode: 'ask',
+    };
+    const acpLive = {
+      key: 'ag:live', providerId: 'acp-plugin:ag:live', name: 'AG Live',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gem-1', displayName: 'Gem 1 Live', efforts: [] }],
+      permissionModes: [], defaultPermissionMode: 'ask',
+    };
+    const acpDupPayload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:ag', name: 'Antigravity', sources: [{ providerId: 'acp-plugin:ag:off' }, { providerId: 'acp-plugin:ag:live' }] },
+      ],
+      expandedRoutes: [
+        { id: 'src:ag-off', name: 'Gem 1 Off', parent: { id: 'auto:ag', name: 'Antigravity' }, candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:ag:off', model: 'gem-1' }] },
+        { id: 'src:ag-live', name: 'Gem 1 Live', parent: { id: 'auto:ag', name: 'Antigravity' }, candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:ag:live', model: 'gem-1' }] },
+      ],
+    });
+    const acpDedup = withMobileSourceRoutePluginEngines([acpOff, acpLive], acpDupPayload);
+    const mergedAcpDedup = acpDedup.engines.find((item) => item.providerId === 'sroute:auto:ag')!;
+    expect(mergedAcpDedup.models.map((m) => m.id)).toEqual(['gem-1']);
+    expect(acpDedup.hit('sroute:auto:ag', 'gem-1')?.route.id).toBe('src:ag-live');
+    expect(acpDedup.hit('sroute:auto:ag', 'gem-1')?.candidate.providerId).toBe('acp-plugin:ag:live');
   });
 
   // 协议兼容（handlersCore.ts accountId / providerGroupExhausted）：多账号本地选路/切换提议透传 accountId，
