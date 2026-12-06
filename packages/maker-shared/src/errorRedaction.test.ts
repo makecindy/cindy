@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   canOfferCodexHistoryRecovery,
   extractNonSecretErrorSignals,
+  extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
   isGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
   isResponsesLiteParallelToolCallsError,
+  isSafetyRefusalStopReason,
   matchesDeterministicUsageExhaustionText,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
@@ -645,7 +647,21 @@ describe('isProviderSafetyRefusalError', () => {
     ['Codex flattened output stream block', "OpenAI's safety system blocked the output stream (safety_violation).", undefined],
     ['OpenAI usage policy refusal', 'Invalid prompt: your prompt was flagged as potentially violating our usage policy.', undefined],
     ['Anthropic content filtering policy', 'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}', undefined],
+    ['Anthropic Opus 5.5 safeguards flagged with reasoning_extraction', "API Error: Opus 5.5's safeguards flagged this message. This may be a false positive. Try rephrasing or starting a new session. Details: [reasoning_extraction]", undefined],
+    ['Claude model_refusal_no_fallback JSON', JSON.stringify({ type: 'system', subtype: 'model_refusal_no_fallback', api_refusal_category: 'reasoning_extraction' }), undefined],
+    ['Anthropic stop_details refusal JSON', JSON.stringify({ stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber' } }), undefined],
+    ['Azure OpenAI ResponsibleAIPolicyViolation', '400 {"error":{"code":"content_filter","innererror":{"code":"ResponsibleAIPolicyViolation","content_filter_result":{"jailbreak":{"filtered":true}}}}}', undefined],
+    ['Azure OpenAI content management policy text', 'Error: The response was filtered due to the prompt triggering Azure OpenAI\'s content management policy.', undefined],
     ['Gemini safety finish reason', '{"candidates":[{"finishReason":"PROHIBITED_CONTENT"}]}', undefined],
+    ['Gemini promptFeedback blockReason', '{"promptFeedback":{"blockReason":"SAFETY"}}', undefined],
+    ['Gemini Vertex FinishReason text', 'GoogleGenerativeAI Error: Candidate was blocked due to FinishReason.PROHIBITED_CONTENT', undefined],
+    ['Gemini bracketed SDK wrapper text', '[GoogleGenerativeAI Error]: Candidate was blocked due to SAFETY', undefined],
+    ['OpenAI/Azure choices content_filter finish_reason', '{"choices":[{"finish_reason":"content_filter"}]}', undefined],
+    ['Bedrock guardrail intervened JSON', '{"stopReason":"guardrail_intervened","message":"Guardrail blocked output"}', undefined],
+    ['DeepSeek Content Exists Risk', 'API Error: 400 {"error":{"message":"Content Exists Risk","type":"invalid_request_error"}}', undefined],
+    ['Qwen DataInspectionFailed', '400 {"code":"DataInspectionFailed","message":"Input data may contain inappropriate content."}', undefined],
+    ['GLM 1301 safety refusal', 'API Error: 400 {"error":{"code":"1301","message":"系统检测到输入或生成内容可能包含不安全或敏感内容，请您避免输入易产生敏感内容的提示语，感谢您的配合。"}}', undefined],
+    ['Doubao SensitiveContentDetected', '400 {"error":{"code":"SensitiveContentDetected","message":"The request failed because the input text may contain sensitive information."}}', undefined],
   ] as const)('matches upstream provider safety block: %s', (_label, message, reason) => {
     expect(isProviderSafetyRefusalError(message, reason)).toBe(true);
     expect(extractNonSecretErrorSignals(message).usageLimit).toBe(false);
@@ -656,6 +672,7 @@ describe('isProviderSafetyRefusalError', () => {
     'Local plugin hook failed while scanning log: "This request was flagged for possible cybersecurity risk."',
     'Tool execution failed: grep matched {"error":{"code":"safety_violation"}} in fixture.json',
     'User note: why did someone say This request was flagged for possible cybersecurity risk.?',
+    'User note: Opus 5.5\'s safeguards flagged this message is just a quote in markdown.',
     JSON.stringify({
       error: {
         type: 'invalid_request_error',
@@ -663,11 +680,68 @@ describe('isProviderSafetyRefusalError', () => {
         message: 'Synthetic plugin blocked the output stream.',
       },
     }),
+    JSON.stringify({
+      choices: [{ finish_reason: 'stop', content_filter_results: { hate: { filtered: false }, violence: { filtered: false } } }],
+    }),
     'Permission denied by user',
     '[MCP_APPROVAL_AUTO_BLOCKED] Automatic approval review blocked this tool call.',
     "You've hit your usage limit. Try again at 3:05 PM.",
     'HTTP 429 Too Many Requests: rate_limit_exceeded',
   ])('does not misclassify ordinary chat quotes, plugin/tool errors, or quota errors: %s', (message) => {
     expect(isProviderSafetyRefusalError(message)).toBe(false);
+  });
+
+  it('recognizes normalized stop reasons across mainstream harnesses and providers', () => {
+    for (const reason of [
+      'refusal',
+      'content_filter',
+      'CONTENT_FILTER',
+      'safety',
+      'PROHIBITED_CONTENT',
+      'BLOCKLIST',
+      'SPII',
+      'IMAGE_SAFETY',
+      'IMAGE_PROHIBITED_CONTENT',
+      'MODEL_ARMOR',
+      'JAILBREAK',
+      'guardrail_intervened',
+      'sensitive',
+    ]) {
+      expect(isSafetyRefusalStopReason(reason)).toBe(true);
+    }
+    for (const nonRefusal of ['end_turn', 'stop', 'max_tokens', 'tool_use', 'cancelled', '', null, undefined]) {
+      expect(isSafetyRefusalStopReason(nonRefusal)).toBe(false);
+    }
+  });
+
+  it('extracts bounded safety refusal categories without leaking free-form text', () => {
+    expect(
+      extractProviderSafetyRefusalCategory(
+        "API Error: Opus 5.5's safeguards flagged this message. Details: [reasoning_extraction]",
+      ),
+    ).toBe('reasoning_extraction');
+    expect(
+      extractProviderSafetyRefusalCategory(
+        JSON.stringify({ stop_details: { type: 'refusal', category: 'cyber' } }),
+      ),
+    ).toBe('cyber');
+    expect(
+      extractProviderSafetyRefusalCategory(
+        JSON.stringify({ subtype: 'model_refusal_no_fallback', api_refusal_category: 'reasoning_extraction' }),
+      ),
+    ).toBe('reasoning_extraction');
+    expect(
+      extractProviderSafetyRefusalCategory(
+        JSON.stringify({ stopReason: 'guardrail_intervened' }),
+      ),
+    ).toBe('guardrail_intervened');
+    expect(
+      extractProviderSafetyRefusalCategory(
+        JSON.stringify({ choices: [{ finish_reason: 'content_filter' }] }),
+      ),
+    ).toBe('content_filter');
+    expect(
+      extractProviderSafetyRefusalCategory('Details: [not a safe category with spaces]'),
+    ).toBeUndefined();
   });
 });

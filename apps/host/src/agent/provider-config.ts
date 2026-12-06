@@ -4,8 +4,8 @@ import { isXaiSubscriptionProviderId } from '../../../desktop/src/main/maker-hos
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { createCustomProviderHeaderService } from '../../../desktop/src/main/maker-host/customProviderHeaderService.js';
-import { listCustomProviders, updateCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
+import { createCustomProviderHeaderService, CustomProviderMigrationHeldError } from '../../../desktop/src/main/maker-host/customProviderHeaderService.js';
+import { listCustomProviders, listCustomProvidersWithRowIdentity, updateCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
 import { UNRECOVERABLE_PROVIDER_CREDENTIAL, parseCustomProviderHeaders } from '../../../desktop/src/main/secrets/providerCredentialState.js';
 import { customProviderHeaderStorageKey, customProviderSecretStorageKey, providerOAuthStorageKey, providerSecretStorageKey, isBuiltinApiKeyProviderId, REMOTE_MCP_BRIDGE_TOKEN_STORAGE_KEY } from '../../../desktop/src/shared/providerSecrets.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -69,7 +69,14 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   /** Optional remote-invocation predicate shared with `maker:provider:remote-access:set` & plugin engines. */
   getRemoteProviderInvocationEnabled?(providerId: string): boolean;
   /** Coexistence plan A: whether a Cindy desktop app running on its own uses this profile (xai-held-login.ts). */
-  isProfileHeld?(): boolean; credentials: {
+  isProfileHeld?(): boolean;
+  /**
+   * The Host input queue's hold generation. A migration must finish inside one hold cycle:
+   * if the desktop takes the profile and hands it back mid-way, the generation moved and the
+   * stale migration answers from memory instead of writing behind the desktop's back.
+   */
+  profileHoldGeneration?(): number;
+  credentials: {
   decrypt(value: string): string; read(key: string): string | null;
   write(key: string, value: string): void; remove(key: string): void;
 } }) {
@@ -118,10 +125,31 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     readStatus: readClaudeCliLoginStatusBySpawn,
   });
   const codexAccounts = createHostCodexAccounts(options, { owner, check, closed: () => closed });
+  const profileHeld = () => options.isProfileHeld?.() === true;
+  // A read may still reach a write port if the desktop takes the profile between the load and
+  // the migration step; refusing here keeps every branch (load, scrub, rollback) out of the
+  // profile. The service turns this refusal into the in-memory view and retries next read.
+  const refuseWhenHeld = (): void => { if (profileHeld()) throw new CustomProviderMigrationHeldError(); };
+  const holdGeneration = () => options.profileHoldGeneration?.() ?? 0;
+  /**
+   * One migration runs inside a single hold cycle. The guard is captured when the load decides
+   * to migrate, rechecked before every credential write, the scrub and any rollback; a hold or
+   * a crossed hold cycle defers the migration to the next read.
+   */
+  const captureMigrationGuard = (): (() => void) => {
+    const generationAtStart = holdGeneration();
+    return () => {
+      check();
+      if (profileHeld() || holdGeneration() !== generationAtStart) throw new CustomProviderMigrationHeldError();
+    };
+  };
   const headers = createCustomProviderHeaderService({
     getCurrentDbClientUserId: () => { check(); return owner; },
     listCustomProviders: async () => { check(); const rows = await listCustomProviders(); check(); return rows; },
-    updateCustomProvider: async (...args) => { check(); const row = await updateCustomProvider(...args); check(); return row; },
+    listCustomProvidersWithRowIdentity: async () => {
+      check(); const rows = await listCustomProvidersWithRowIdentity(); check(); return rows;
+    },
+    updateCustomProvider: async (...args) => { check(); refuseWhenHeld(); const row = await updateCustomProvider(...args); check(); return row; },
     readCustomProviderHeadersForMutation(id, agent) {
       const file = path.join(options.profileDir, 'safe-storage', `${key(customProviderHeaderStorageKey(id, agent))}.enc`);
       let encrypted: string;
@@ -131,9 +159,11 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       catch { return UNRECOVERABLE_PROVIDER_CREDENTIAL; }
     },
     storeCustomProviderHeaders(id, agent, value) {
+      refuseWhenHeld();
       options.credentials.write(key(customProviderHeaderStorageKey(id, agent)), JSON.stringify(value)); return true;
     },
     removeCustomProviderHeaders(id, agent) {
+      refuseWhenHeld();
       options.credentials.remove(key(customProviderHeaderStorageKey(id, agent))); return { success: true };
     },
   });
@@ -144,7 +174,12 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     check();
     const generation = ++listGeneration;
     try {
-      const configs = await headers.listCustomProvidersWithSecureHeaders(); check();
+      // While a desktop owns the profile the load is a pure projection: no header encryption and
+      // no SQLite scrub. The next read after the hold migrates the legacy plaintext headers.
+      const configs = await headers.listCustomProvidersWithSecureHeaders({
+        migrate: !profileHeld(),
+        assertWritable: captureMigrationGuard(),
+      }); check();
       if (generation !== listGeneration) return configs;
       setCustomProviderConfigs(configs);
       publishSubscriptionPoolProviders({

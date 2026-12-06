@@ -26,6 +26,7 @@ import type {
   AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
 import type { HistoryCursor, HistoryMessage, HistoryPage } from '../localDb/chatHistoryReader.js';
+import { isVisibleSenderAnchorRow } from './senderMessageAnchor.js';
 
 export interface RemoteWorkerRef {
   workerId: string;
@@ -51,6 +52,7 @@ export interface RemoteWorkerReportContext {
   proxySessionId: string;
   inputClientIds: string[];
   messageId?: string;
+  senderMessageClientId?: string;
 }
 type ReportDelivery = NonNullable<OrcaRemotePendingReport['delivery']>;
 type SettleReport = (commit: (markWorkerDone: boolean) => Promise<boolean>) => Promise<void>;
@@ -230,6 +232,7 @@ export function buildRemoteWorkerQueuedMessage(params: {
   workerId?: string;
   clientId: string;
   rawContent: string;
+  senderMessageClientId?: string;
   createOpts: AgentInputCreateOpts;
   createdAt: string;
 }): AgentInputQueuedMessage {
@@ -251,7 +254,12 @@ export function buildRemoteWorkerQueuedMessage(params: {
       createdAt: params.createdAt,
     },
     createOpts: params.createOpts,
-    origin: { kind: 'orca', senderLabel: 'Lead', displayText: params.rawContent },
+    origin: {
+      kind: 'orca',
+      senderLabel: 'Lead',
+      displayText: params.rawContent,
+      ...(params.senderMessageClientId ? { senderMessageClientId: params.senderMessageClientId } : {}),
+    },
   };
 }
 
@@ -424,6 +432,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     text: string;
     terminalError: boolean;
     complete: boolean;
+    senderMessageClientId?: string;
   }> {
     const inputs = new Set(clientIds);
     for (let pageIndex = 0; pageIndex < REPORT_HISTORY_MAX_PAGES; pageIndex += 1) {
@@ -461,6 +470,9 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
               text: scan.reply?.text ?? '',
               terminalError: !scan.newerInput && scan.terminalError,
               complete: true,
+              ...(isVisibleSenderAnchorRow({ ...item, clientId: item.clientId, content: textOf(item.content) })
+                ? { senderMessageClientId: item.clientId }
+                : {}),
             };
           }
           // 倒序先遇到的非 Lead 输入及其回复属于插话，不能用来收尾派活。
@@ -483,6 +495,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     messageId: string | null,
     awaiting: AwaitingReport,
     inputClientIds: string[],
+    senderMessageClientId?: string,
   ) {
     if (!current(state) || state.awaiting !== awaiting) return;
     state.inTurn = false;
@@ -490,6 +503,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     if (!(await awaiting.terminalHandler!(turn, {
       proxySessionId: state.ref.proxySessionId, inputClientIds: [...inputClientIds],
       ...(messageId ? { messageId } : {}),
+      ...(senderMessageClientId ? { senderMessageClientId } : {}),
     })) || !current(state) || state.awaiting !== awaiting) return;
     await persist(state, awaiting, messageId ?? undefined);
     deps.onWorkerStateChanged(state.ref.leadSessionId);
@@ -578,38 +592,24 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     // 扫描预算不足不代表没有回复，保留当前游标与候选，下一轮继续。
     if (!last.complete) return;
     awaiting.historyScan = null;
-    if (
-      last.id &&
-      last.id !== awaiting.baselineMessageId &&
-      last.id !== state.ref.lastBridgedMessageId
-    ) {
-      await finishTurn(
-        state,
-        { status: last.terminalError ? 'error' : 'done', finalText: last.text },
-        last.id,
-        awaiting,
-        clientIds,
-      );
-      return;
+    const messageId = last.id !== awaiting.baselineMessageId && last.id !== state.ref.lastBridgedMessageId
+      ? last.id : null;
+    if (!messageId) {
+      awaiting.missingReplyPolls += 1;
+      if (!last.terminalError && awaiting.missingReplyPolls < MISSING_REPLY_POLLS) return;
     }
-    awaiting.missingReplyPolls += 1;
-    if (last.terminalError || awaiting.missingReplyPolls >= MISSING_REPLY_POLLS) {
-      await finishTurn(
-        state,
-        {
-          status: 'error',
-          finalText: '',
-          diagnostic: states.some((value) => value === 'unknown')
-            ? `无法确认派给 ${deps.deviceName(state.ref.deviceId)} 的消息是否执行，请检查运行设备上的任务。消息没有重新发送。`
-            : last.terminalError
-              ? `Worker 在 ${deps.deviceName(state.ref.deviceId)} 上异常结束，没有产生回复。`
-              : `Worker 在 ${deps.deviceName(state.ref.deviceId)} 上本轮结束，但没有产生回复。`,
-        },
-        null,
-        awaiting,
-        clientIds,
-      );
-    }
+    const turn: RemoteWorkerTurnEnd = messageId
+      ? { status: last.terminalError ? 'error' : 'done', finalText: last.text }
+      : {
+        status: 'error',
+        finalText: '',
+        diagnostic: states.some((value) => value === 'unknown')
+          ? `无法确认派给 ${deps.deviceName(state.ref.deviceId)} 的消息是否执行，请检查运行设备上的任务。消息没有重新发送。`
+          : last.terminalError
+            ? `Worker 在 ${deps.deviceName(state.ref.deviceId)} 上异常结束，没有产生回复。`
+            : `Worker 在 ${deps.deviceName(state.ref.deviceId)} 上本轮结束，但没有产生回复。`,
+      };
+    await finishTurn(state, turn, messageId, awaiting, clientIds, last.senderMessageClientId);
   }
 
   async function pollDevice(deviceId: string, states: WorkerState[]): Promise<void> {
@@ -922,6 +922,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       rawContent: string;
       clientId: string;
       initialTask?: boolean;
+      senderMessageClientId?: string;
       /** Lead 的 accepted 权限／状态复核必须先于运行设备持久入队。 */
       beforeEnqueue?: () => void | Promise<void>;
     }): Promise<RemoteWorkerDispatchResult> {
@@ -952,6 +953,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
           workerId: ref.workerId,
           clientId: params.clientId,
           rawContent: params.rawContent,
+          ...(params.senderMessageClientId ? { senderMessageClientId: params.senderMessageClientId } : {}),
           createOpts,
           createdAt: new Date(deps.now()).toISOString(),
         });

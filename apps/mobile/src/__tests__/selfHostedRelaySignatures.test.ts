@@ -3,7 +3,7 @@
  * - 生产入口与可观察结果：手机加入流程用的 `mobileRelayAuthCrypto`(@noble)经 `createRelayJoinIdentity` /
  *   `acceptRelayDeviceCert` 加入,DeviceLinkClient 的 `currentSelfHostedRelayFrameAuth()` 给对端帧签名;
  *   电脑端(node:crypto)核对配对证明、签发证书,并用 `RelayFrameAuthenticator` 判定手机签名的帧为 'ok'、
- *   篡改内容的帧为 'bad-signature';不是链接里主人签发的证书在手机上被拒(OWNER_MISMATCH);官方中转不签名。
+ *   篡改内容的帧为 'bad-signature';不是链接里拥有者签发的证书在手机上被拒(OWNER_MISMATCH);官方中转不签名。
  * - Bug／规则依据：docs/self-hosted-relay-plan.md §16 设备签名。手机与电脑是两套 Ed25519 / SHA-256 / HMAC /
  *   UTF-8 实现,任何一处字节差异都会让电脑丢弃手机发出的全部消息(自建中转下手机整体不可用)或让手机加入失败。
  * - 现有覆盖缺口：packages/device-link 的签名测试两端都用 node:crypto,不覆盖 @noble 实现与跨实现兼容。
@@ -93,7 +93,7 @@ it('phone (@noble) and computer (node:crypto) accept each other’s pairing proo
     pairSecret: createRelayPairSecret(nodeRelayAuthCrypto),
   };
 
-  // 加入:手机生成密钥与配对证明,主人电脑核对后签发证书,手机用链接里的主人公钥核对。
+  // 加入:手机生成密钥与配对证明,所有者电脑核对后签发证书,手机用链接里的所有者公钥核对。
   const identity = createRelayJoinIdentity(mobileRelayAuthCrypto, link, relayId, phoneId);
   expect(verifyRelayPairProof(nodeRelayAuthCrypto, link.pairSecret, {
     relayId, deviceId: phoneId, publicKey: identity.publicKey, proof: identity.proof,

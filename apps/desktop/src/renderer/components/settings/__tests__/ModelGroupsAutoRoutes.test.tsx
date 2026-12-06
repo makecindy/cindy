@@ -40,6 +40,7 @@ vi.mock('@/hooks/useProviders', () => ({
 }));
 vi.mock('@/hooks/usePluginEngines', () => ({
   usePluginEngines: () => h.localPluginEngines,
+  usePluginEnginesSettled: (enabled = true) => enabled,
   useDevicesPluginEngines: () => ({ catalogues: h.remotePluginCatalogues, read: vi.fn() }),
   useRemotePluginEngines: () => [],
 }));

@@ -8,7 +8,7 @@ import type { createRemoteSessionOpener } from './remoteSessionCreation.js';
 import { matchesForwardedRequest, readForwardedRequestSource, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
-import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
+import { sanitizeSourceMessageClientId, sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { buildSessionCreatedBy } from '../../shared/sessionOrigin.js';
 import type { AgentInputQueuedMessage, QuietTurnArchiveInput } from '../../shared/agentInputQueue.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
@@ -18,6 +18,8 @@ import { taskActionRevocationCode, type TaskActionDeliveryGuard } from './taskAc
 import { RemoteTaskActionSourceControlDisabled, validateRemoteTaskActionReceipt } from './remoteTaskActionReceipt.js';
 import { PluginFollowUpLookupError } from './pluginFollowUpLookupError.js';
 import { uiText } from '../uiText.js';
+import type { SessionContextWindowResult, SessionContextWindowSetResult } from './sessionControlService.js';
+import type { SessionContextWindowRequest } from './sessionContextWindowControl.js';
 import type {
   SessionControlRemotePluginCaller,
   SessionControlRemoteSteerSender,
@@ -98,13 +100,13 @@ export interface SessionHandoffControlDeps {
       harness?: AgentKind;
       agentDeviceId?: string | null;
       model?: string;
-      modelGroup?: string;
+      modelGroup?: string | null;
       providerId?: string | null;
       effort?: Effort | null;
       fastMode?: boolean | 'ultrafast';
       permissionMode?: PermissionMode;
     };
-  }): Promise<SessionRuntimeSetResult | SessionHandoffHostFailure>;
+  }): Promise<SessionRuntimeSetResult<EngineKind> | SessionHandoffHostFailure>;
   stopSessionTurn(params: {
     targetSessionId: string;
     beforeMutation?: () => Promise<void>;
@@ -168,9 +170,20 @@ export interface SessionHandoffControlDeps {
     beforeMutation?: () => Promise<void>;
   }): Promise<SessionQueuedMessageControlResult | SessionHandoffHostFailure>;
   isSelfDeviceId?(deviceId: string): boolean;
+  /** set-runtime 接受 modelGroup=null（退出智能路由托管）。 */
+  supportsModelGroupDetach?: boolean;
+  /** 任务窗口档位（与上下文圆环浮层同一条链路）。缺省 = 不支持，不申报 sessionControlContextWindow。 */
+  getSessionContextWindow?(params: { targetSessionId: string }): Promise<SessionContextWindowResult | SessionHandoffHostFailure>;
+  setSessionContextWindow?(params: {
+    targetSessionId: string;
+    window: SessionContextWindowRequest;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionContextWindowSetResult | SessionHandoffHostFailure>;
 }
 
 const SESSION_CONTROL_ACTIONS = new Set([
+  'get-context-window',
+  'set-context-window',
   'get-runtime',
   'set-runtime',
   'stop-turn',
@@ -191,7 +204,8 @@ const sessionControlRuntimePatchSchema = z.object({
   harness: z.enum(['claude-code', 'codex', 'pi']).optional(),
   agentDeviceId: z.string().min(1).max(256).nullable().optional(),
   model: z.string().min(1).max(256).optional(),
-  modelGroup: z.string().trim().min(1).max(64).optional(),
+  // null = 退出智能路由托管（2026-12-06，发送方先看 sessionControlModelGroupDetach）。
+  modelGroup: z.string().trim().min(1).max(64).nullable().optional(),
   providerId: z.string().min(1).max(256).nullable().optional(),
   effort: z.enum(EFFORT_VALUES).nullable().optional(),
   fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional(),
@@ -225,6 +239,7 @@ function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
     senderPluginId,
     senderSessionId,
     senderSessionTitle: sanitizeSourceName(sender.title),
+    senderMessageClientId: plugin ? undefined : sanitizeSourceMessageClientId(sender.messageClientId),
     senderPluginName: plugin ? sanitizeSourceName(sender.name) : undefined,
     actor: plugin ? { pluginId: senderPluginId! } : { sessionId: senderSessionId! },
   };
@@ -292,7 +307,7 @@ export function createSessionHandoffHandler(deps: {
       throwIpcError('INVALID_PARAMS', 'silent must be a boolean');
     }
     const silent = request.silent === true;
-    const { plugin, senderPluginId, senderSessionId, senderSessionTitle, senderPluginName, actor } =
+    const { plugin, senderPluginId, senderSessionId, senderSessionTitle, senderMessageClientId, senderPluginName, actor } =
       parseHandoffSender(request.sender, request.requestSource !== undefined);
     if (typeof request.taskActionReceipt !== 'string' || !deps.validate) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization is required; update the sending computer.' };
@@ -336,6 +351,7 @@ export function createSessionHandoffHandler(deps: {
             title: senderSessionTitle,
             deviceId: controllerDeviceId,
             deviceName: controllerDeviceName,
+            messageClientId: senderMessageClientId,
           })
         : null;
       const createOptions = {
@@ -365,6 +381,7 @@ export function createSessionHandoffHandler(deps: {
         ...(senderPluginName ? { name: senderPluginName } : {}) } } : { origin: {
         kind: 'session',
         senderSessionId: `${controllerDeviceId}::${senderSessionId}`,
+        ...(senderMessageClientId ? { senderMessageClientId } : {}),
         displayText: message,
         ...(senderSessionTitle ? { senderSessionTitle } : {}),
       } as NonNullable<AgentInputQueuedMessage['origin']> }),
@@ -435,7 +452,7 @@ async function handleRemoteSessionControlAction(
   }
   let assertAccess: (() => void) | undefined;
   try {
-    assertAccess = deps.captureAccess?.(controllerDeviceId, action !== 'get-runtime' && action !== 'list-queue');
+    assertAccess = deps.captureAccess?.(controllerDeviceId, action !== 'get-runtime' && action !== 'list-queue' && action !== 'get-context-window');
   } catch {
     return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
   }
@@ -469,6 +486,33 @@ async function handleRemoteSessionControlAction(
     }
     try { assertAccess?.(); } catch {
       return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
+    }
+    return result;
+  }
+
+  if (action === 'get-context-window' || action === 'set-context-window') {
+    if (!control.getSessionContextWindow || !control.setSessionContextWindow) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Task context window control is unavailable');
+    }
+    const window = action === 'set-context-window' ? request.window : undefined;
+    if (action === 'set-context-window' && window !== 'default' && window !== 'max'
+      && (typeof window !== 'number' || !Number.isInteger(window) || window <= 0)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid context window');
+    }
+    let result;
+    try {
+      result = action === 'get-context-window'
+        ? await control.getSessionContextWindow({ targetSessionId })
+        : await control.setSessionContextWindow({ targetSessionId, window: window as SessionContextWindowRequest, beforeMutation });
+    } catch (error) {
+      const mapped = mapControlError(error);
+      if (!mapped) throw error;
+      result = mapped;
+    }
+    if (action === 'get-context-window') {
+      try { assertAccess?.(); } catch {
+        return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
+      }
     }
     return result;
   }
@@ -525,6 +569,9 @@ async function handleRemoteSessionControlAction(
     const parsedPatch = sessionControlRuntimePatchSchema.safeParse(request.patch);
     if (!parsedPatch.success || Object.keys(parsedPatch.data).length === 0) {
       throwIpcError('INVALID_PARAMS', 'Invalid runtime patch');
+    }
+    if (parsedPatch.data.modelGroup === null && Object.keys(parsedPatch.data).length !== 1) {
+      throwIpcError('INVALID_PARAMS', 'modelGroup=null must be sent on its own');
     }
     if (
       parsedPatch.data.modelGroup !== undefined
@@ -657,6 +704,7 @@ async function handleRemoteSessionControlAction(
           kind: 'session',
           senderSessionId: `${controllerDeviceId}::${parsed.senderSessionId}`,
           ...(parsed.senderSessionTitle ? { senderSessionTitle: parsed.senderSessionTitle } : {}),
+          ...(parsed.senderMessageClientId ? { senderMessageClientId: parsed.senderMessageClientId } : {}),
           autoReviewUserText: { kind: 'agent-request', request: requestSource ?? { userText: null } },
         };
     try {
@@ -752,6 +800,10 @@ export function registerSessionHandoffHandlers(
       ...(deps.create && deps.refineTitle ? { ordinaryCreateAutoTitle: 1 } : {}),
       ...(deps.listProjects ? { projectCatalogVersion: 1 } : {}),
       ...(deps.sessionControl ? { sessionControlVersion: 1, sessionControlModelGroup: 1 } : {}),
+      // 2026-12-06：任务窗口档位 get/set-context-window。旧端不认识这两个动作，发送方先看这一位。
+      ...(deps.sessionControl?.getSessionContextWindow && deps.sessionControl.setSessionContextWindow
+        ? { sessionControlContextWindow: 1 } : {}),
+      ...(deps.sessionControl?.supportsModelGroupDetach ? { sessionControlModelGroupDetach: 1 } : {}),
       ...(deps.hostDiagnostics ? { hostDiagnosticsVersion: 1 } : {}),
     };
     if (request.action === 'host-diagnostics-plugins') {

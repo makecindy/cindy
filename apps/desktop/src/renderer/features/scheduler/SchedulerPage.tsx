@@ -32,6 +32,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { scheduleToUserCreateInput } from './lib/scheduleFormLogic';
+import { isUnknownRunNowOutcome } from './lib/runNowOutcome';
 import { cn } from '@/lib/utils';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { toast } from '@/lib/toast';
@@ -377,9 +378,15 @@ export function SchedulerPage() {
         // (见 useRunNowBusyGuard 内的 onEvent 订阅)，不在这里。
         await window.electronAPI.maker.schedule.runNow(s.id);
       } catch (e) {
-        toast.error(
-          t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
-        );
+        // The Host may have accepted the run before the call was cut off; the
+        // run record is the source of truth, so this is not a failure.
+        if (isUnknownRunNowOutcome(e)) {
+          toast.info(t('scheduler.toast.runOutcomeUnknown'));
+        } else {
+          toast.error(
+            t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
+          );
+        }
       } finally {
         // 安全网：catch 路径（fire 前抛错，'fired' 不会到达）在此首次 release；正常路径
         // 若 IPC 事件通道偶发丢包导致 'fired'/终态均未到达，release 仍会在 promise settle

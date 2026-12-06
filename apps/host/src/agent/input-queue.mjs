@@ -29,6 +29,7 @@ import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hasInputDeliveryCancellation, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
+import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { normalizeAgentInputClearBoundaryMs } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
@@ -85,8 +86,10 @@ function readRemoteWorkerAssignment(item, stored) {
   if (Array.isArray(item.files) && item.files.length)
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Collaboration attachments require a Worker on the Lead computer');
   caller.assertWorkerAssignmentAccess();
+  const senderMessageClientId = sanitizeSourceMessageClientId(item.origin?.senderMessageClientId);
   return { assertAccess: caller.assertWorkerAssignmentAccess,
-    origin: { kind: 'orca', senderSessionId: lead.leadSessionId, senderLabel: 'Lead',
+    origin: { kind: 'orca', senderSessionId: `${lead.leadDeviceId}::${lead.leadSessionId}`, senderLabel: 'Lead',
+      ...(senderMessageClientId ? { senderMessageClientId } : {}),
       displayText: typeof item.origin.displayText === 'string' ? item.origin.displayText : item.text } };
 }
 
@@ -559,7 +562,7 @@ export function createInputQueue(deps) {
         }
       : undefined;
     // The coordinator's ports (coordinator-deps.ts, every optional port written out).
-    const coordinator = new AgentInputCoordinator(hostCoordinatorDeps({
+    const coordinatorDeps = hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
       withGroupDispatch(id, clientId, autoResume, send) {
         const run = groupInput(id, autoResume ? resumeOrigins.get(id) ?? clientId : clientId);
@@ -581,7 +584,8 @@ export function createInputQueue(deps) {
       workerInputs,
       remoteStartupRecovery,
       turnNotificationRegistry,
-    }));
+    });
+    const coordinator = new AgentInputCoordinator(coordinatorDeps);
     // The desktop's idle-runtime release (idle-release.ts), one set of watchers per owner runtime.
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
       coordinator,
@@ -788,6 +792,7 @@ export function createInputQueue(deps) {
       }),
       isTurnRunning: executor.isRunning,
       isTurnSettling: executor.isSettling,
+      isLiveTurnRunning: coordinatorDeps.isLiveTurnRunning,
       drainHistories: () => executor.drainHistories(),
       isTurnRecovering: executor.isRecovering,
       /** Closes a task's idle runtime with the executor letting go of it first (turn-executor.mjs). */
@@ -924,7 +929,7 @@ export function createInputQueue(deps) {
           });
           check();
         }
-        await executor.preparePiSkillRuntime(id, dir, check);
+        await executor.preparePiSkillRuntime(id, dir, options.preferences ?? {}, check);
         check();
       }),
       restoreSession: (id, check) => commandWithRouteLock(id, async () => {

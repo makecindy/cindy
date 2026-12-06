@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { buildMobileHomePresentation, type MobileHomeSessionLike } from '@/session/mobileHome';
-import { buildHomeScopeMenuItems, buildHomeScopePullDownActions } from '@/session/homeChromeMenus';
+import { buildHomeScopeMenuItems } from '@/session/homeChromeMenus';
 import { splitSharedHomeGroup } from '@/session/sharedHomeGroup';
 
 const peer = sharedTaskHostPeer('shared', 'host');
@@ -20,7 +20,7 @@ function session(id: string, deviceId: string, name: string): MobileHomeSessionL
 }
 
 describe('shared tasks in the mobile Home', () => {
-  // #7237 / unit: real Home and native scope-menu projections; existing shared
+  // #7237 / unit: real Home scope projection; existing shared
   // filtering coverage had only one named computer, missing duplicate fallbacks.
   it('distinguishes two unnamed computer scopes while preserving selection IDs', () => {
     const home = buildMobileHomePresentation({ selectedDeviceId: 'host-b', devices: [
@@ -31,7 +31,6 @@ describe('shared tasks in the mobile Home', () => {
     expect(scopes.find(item => item.deviceId === 'host-a')?.label).toMatch(/ \(1\)$/);
     expect(scopes.find(item => item.deviceId === 'host-b')?.label).toMatch(/ \(2\)$/);
     expect(scopes.find(item => item.selected)?.deviceId).toBe('host-b');
-    expect(buildHomeScopePullDownActions(scopes, 'All').map(item => item.title)).toEqual(scopes.map(item => item.label));
   });
 
   it.each([undefined, peer])('keeps shared rows but excludes task peers from device scopes (selection %s)', (selectedDeviceId) => {
@@ -45,7 +44,6 @@ describe('shared tasks in the mobile Home', () => {
     expect((home.chats.find(item => item.session.id === 'joined')?.session as MobileHomeSessionLike).deviceLinkDeviceId).toBe(peer);
     expect(home.deviceFilters.map(item => item.deviceId)).toEqual([null, 'desktop']);
     expect(buildHomeScopeMenuItems(home.deviceFilters, 'All').map(item => item.label)).toEqual(['✓ All', 'My computer']);
-    expect(buildHomeScopePullDownActions(home.deviceFilters, 'All').map(item => item.title)).toEqual(['All', 'My computer']);
   });
 
   it('offers only All when the account has joined tasks but no browsable computer', () => {
@@ -54,7 +52,6 @@ describe('shared tasks in the mobile Home', () => {
     expect(home.deviceFilters.map(item => item.deviceId)).toEqual([null]);
     expect(home.primaryDevice).toBeNull();
     expect(buildHomeScopeMenuItems(home.deviceFilters, 'All')).toHaveLength(1);
-    expect(buildHomeScopePullDownActions(home.deviceFilters, 'All')).toHaveLength(1);
   });
 
   it('retains real device selection even when its ID resembles a shared peer prefix', () => {

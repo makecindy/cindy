@@ -31,6 +31,65 @@ function emitMainI18nLocalesPlugin(desktopRoot: string): Plugin {
     },
   };
 }
+/**
+ * Emit `packages/model-providers/catalog/provider-models.json` (~1.84 MB) as a sidecar
+ * JSON asset in `.vite/build/catalog/provider-models.json` and read it lazily on first
+ * catalog access via `JSON.parse`, instead of compiling 1.84 MB of JS object literals
+ * into `bootstrap-electron.js` at cold start.
+ */
+function emitMainProviderModelsPlugin(desktopRoot: string): Plugin {
+  const catalogPath = path.resolve(
+    desktopRoot,
+    '../../packages/model-providers/catalog/provider-models.json',
+  );
+  const normTarget = catalogPath.replace(/\\/g, '/');
+  const VIRTUAL_ID = '\0cindy-main-provider-models';
+  return {
+    name: 'cindy-main-provider-models-sidecar',
+    enforce: 'pre',
+    buildStart() {
+      this.addWatchFile(catalogPath);
+    },
+    async resolveId(source, importer, options) {
+      if (!source.endsWith('provider-models.json') && source !== '@cindy/model-providers/provider-model-catalog') {
+        return null;
+      }
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      if (resolved && resolved.id.split('?')[0].replace(/\\/g, '/') === normTarget) {
+        return VIRTUAL_ID;
+      }
+      return null;
+    },
+    load(id) {
+      if (id !== VIRTUAL_ID) return null;
+      return [
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        'let cached;',
+        'function load() {',
+        '  if (!cached) {',
+        "    cached = JSON.parse(fs.readFileSync(path.join(__dirname, 'catalog', 'provider-models.json'), 'utf8'));",
+        '  }',
+        '  return cached;',
+        '}',
+        'export default new Proxy({}, {',
+        '  get(_target, prop, receiver) { return Reflect.get(load(), prop, receiver); },',
+        '  has(_target, prop) { return Reflect.has(load(), prop); },',
+        '  ownKeys() { return Reflect.ownKeys(load()); },',
+        '  getOwnPropertyDescriptor(_target, prop) { return Reflect.getOwnPropertyDescriptor(load(), prop); },',
+        '});',
+      ].join('\n');
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'catalog/provider-models.json',
+        source: fs.readFileSync(catalogPath, 'utf8'),
+      });
+    },
+  };
+}
+
 // 登录 scenario fixtures 的生产空 stub(implementation-plan Step 0 WHAT4 生产排除
 // 双保险之 build-time 层;check-login-production-guard.mjs 以 sentinel 双断言校验)。
 const loginFixturesStub = path.resolve(
@@ -64,6 +123,7 @@ export default defineConfig(({ mode }) => {
       cindyRuntimeSourcePlugin(path.resolve(configDir, '../..'), mode === 'development'),
       zodLocaleSideEffectsPlugin(),
       emitMainI18nLocalesPlugin(configDir),
+      emitMainProviderModelsPlugin(configDir),
     ],
     resolve: {
       // 仅 fixtures 生产排除条件(v6.17 允许范围):production 构建把

@@ -710,6 +710,184 @@ describe('Magpie discovery pricing and refresh cleanup', () => {
   });
 });
 
+// 回归价值：2026-12-06 价格全量核查；Nous Research (/v1/models) 与 OpenCode Zen/Go (/zen[/go]/v1/models)
+// 接口本身下发规范美元价格，但此前 parseModelsListResponse 未放行解析导致动态发现模型空白。
+// 覆盖缺口：原有单测仅覆盖 OpenRouter / Vercel / Magpie；这里覆盖 Nous、OpenCode Zen/Go 的
+// 解析→刷新合并→JSON 持久化→三引擎 buildUserProvider、非 chat/非 token 单位拒绝、伪造域名拒绝与刷新清空。
+// 最小失败输入：带 pricing 的 Nous 响应与带 cost.text 的 OpenCode 响应。tier: unit。
+describe('Nous and OpenCode dynamic discovery pricing', () => {
+  it('parses Nous OpenRouter-format USD/token pricing through refresh, JSON save and all engines', () => {
+    const sourceUrl = 'https://inference-api.nousresearch.com/v1/models';
+    const discovered = parseModelsListResponse({
+      data: [
+        {
+          id: 'qwen/qwen4-35b-a3b',
+          name: 'Qwen4 35B A3B',
+          architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+          pricing: {
+            prompt: '0.0000000600',
+            completion: '0.0000003600',
+            input_cache_read: '0.0000000030',
+            input_cache_write: '0.0000000750',
+          },
+        },
+        {
+          id: 'stealth/tinsel-alpha',
+          name: 'Tinsel Alpha',
+          architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+          pricing: { prompt: '0.0000000000', completion: '0.0000000000' },
+        },
+        {
+          id: 'vendor/speech-model',
+          name: 'Speech',
+          architecture: { input_modalities: ['text'], output_modalities: ['speech'] },
+          pricing: { prompt: '0.000015', completion: '0.000060' },
+        },
+      ],
+    }, sourceUrl)!;
+
+    expect(discovered[0].discoveredCost).toEqual({
+      input: 0.06,
+      output: 0.36,
+      cacheRead: 0.003,
+      cacheWrite: 0.075,
+    });
+    expect(discovered[1].discoveredCost).toEqual({ input: 0, output: 0 });
+    expect(discovered[2].discoveredCost).toBeUndefined();
+
+    const saved = JSON.parse(JSON.stringify(mergeDiscoveredRuntimeModels([], discovered)));
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const provider = buildUserProvider({
+        id: 'nous',
+        name: 'Nous Research (Hermes)',
+        runtimes: { [agent]: { baseUrl: 'https://inference-api.nousresearch.com/v1', models: saved } },
+      });
+      expect(provider.models[agent]?.find((m) => m.id === 'qwen/qwen4-35b-a3b')?.cost).toEqual({
+        input: 0.06,
+        output: 0.36,
+        cacheRead: 0.003,
+        cacheWrite: 0.075,
+      });
+      expect(provider.models[agent]?.find((m) => m.id === 'stealth/tinsel-alpha')?.cost).toEqual({
+        input: 0,
+        output: 0,
+      });
+      expect(provider.models[agent]?.find((m) => m.id === 'vendor/speech-model')?.cost).toBeUndefined();
+    }
+
+    // Spoofed/other hosts must not adopt Nous per-token scaling.
+    for (const badUrl of [
+      'https://inference-api.nousresearch.com.evil.example/v1/models',
+      'http://inference-api.nousresearch.com/v1/models',
+      'https://user:pass@inference-api.nousresearch.com/v1/models',
+      'https://inference-api.nousresearch.com/v2/models',
+    ]) {
+      const [rejected] = parseModelsListResponse({
+        data: [{ id: 'qwen/qwen4-35b-a3b', pricing: { prompt: '0.000001', completion: '0.000002' } }],
+      }, badUrl)!;
+      expect(rejected.discoveredCost, badUrl).toBeUndefined();
+    }
+  });
+
+  it.each([
+    'https://opencode.ai/zen/v1/models',
+    'https://opencode.ai/inference/v1/models',
+    'https://opencode.ai/zen/go/v1/models',
+    'https://opencode.ai/inference/go/v1/models',
+  ])('parses OpenCode cost.text USD/MTok pricing without non-chat leakage (%s)', (sourceUrl) => {
+    const discovered = parseModelsListResponse({
+      data: [
+        {
+          id: 'claude-haiku-5-5',
+          type: 'chat',
+          cost: {
+            text: {
+              input: {
+                price: 0.1,
+                cache: { read: 0.01, write: 0.125 },
+                overrides: [{ when: { context: { gt: 100000 } }, price: 0.5, cache: { read: 0.05, write: 0.625 } }],
+              },
+              output: { price: 0.5, overrides: [{ when: { context: { gt: 100000 } }, price: 2.5 }] },
+            },
+          },
+        },
+        {
+          id: 'mimo-v2.6-flash-free',
+          type: 'chat',
+          cost: { text: { input: { price: '-0', cache: { read: -0 } }, output: { price: 0 } } },
+        },
+        {
+          id: 'jev-1.13',
+          type: 'decision',
+          cost: { text: { input: { price: 0.2 }, output: { price: 0.8 } } },
+        },
+        {
+          id: 'gpt-image-2.5-sunburst',
+          type: 'image',
+          cost: { text: { input: { price: 5 }, output: { price: 10 } }, image: { output: { price: 0.04 } } },
+        },
+        {
+          id: 'gpt-live-1',
+          type: 'realtime',
+          cost: { audio: { input: { unit: 'minute', price: 0.05 } } },
+        },
+        {
+          id: 'bad-unit-model',
+          type: 'chat',
+          cost: { text: { input: { unit: 'minute', price: 0.05 }, output: { price: -1 } } },
+        },
+      ],
+    }, sourceUrl)!;
+
+    expect(discovered.find((m) => m.id === 'claude-haiku-5-5')?.discoveredCost).toEqual({
+      input: 0.1,
+      output: 0.5,
+      cacheRead: 0.01,
+      cacheWrite: 0.125,
+    });
+    const freeCost = discovered.find((m) => m.id === 'mimo-v2.6-flash-free')?.discoveredCost;
+    expect(freeCost).toEqual({
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+    });
+    expect(Object.is(freeCost?.input, 0)).toBe(true);
+    expect(Object.is(freeCost?.cacheRead, 0)).toBe(true);
+    expect(discovered.find((m) => m.id === 'jev-1.13')?.discoveredCost).toEqual({
+      input: 0.2,
+      output: 0.8,
+    });
+    expect(discovered.find((m) => m.id === 'gpt-image-2.5-sunburst')?.discoveredCost).toBeUndefined();
+    expect(discovered.find((m) => m.id === 'gpt-live-1')?.discoveredCost).toBeUndefined();
+    expect(discovered.find((m) => m.id === 'bad-unit-model')?.discoveredCost).toBeUndefined();
+
+    // Refresh without cost must clear stale discoveredCost.
+    const saved = JSON.parse(JSON.stringify(mergeDiscoveredRuntimeModels([], discovered)));
+    const refreshed = mergeDiscoveredRuntimeModels(saved, parseModelsListResponse({
+      data: [{ id: 'claude-haiku-5-5', type: 'chat' }],
+    }, sourceUrl)!);
+    const provider = buildUserProvider({
+      id: 'opencode',
+      name: 'OpenCode',
+      runtimes: { pi: { baseUrl: sourceUrl.replace(/\/models$/, ''), models: refreshed } },
+    });
+    expect(provider.models.pi?.find((m) => m.id === 'claude-haiku-5-5')?.cost).toBeUndefined();
+    expect(provider.models.pi?.find((m) => m.id === 'jev-1.13')?.cost).toEqual({ input: 0.2, output: 0.8 });
+  });
+
+  it('does not parse cost.text for non-OpenCode or credential-bearing hosts', () => {
+    for (const badUrl of [
+      'https://opencode.ai.proxy.example/zen/v1/models',
+      'https://user:pass@opencode.ai/zen/v1/models',
+    ]) {
+      const [model] = parseModelsListResponse({
+        data: [{ id: 'proxy-model', type: 'chat', cost: { text: { input: { price: 1 }, output: { price: 2 } } } }],
+      }, badUrl)!;
+      expect(model.discoveredCost, badUrl).toBeUndefined();
+    }
+  });
+});
+
 
 /*
  * 测试价值（properties from fix history）
@@ -784,7 +962,8 @@ describe('properties from fix history', () => {
 
   it('property: arbitrary model lists never throw and only yield valid, unique, self-consistent entries', () => {
     const urls = [undefined, 'https://opencode.ai/zen/go/v1/models', 'https://opencode.ai/zen/v1/models',
-      'https://openrouter.ai/api/v1/models', 'https://ai-gateway.vercel.sh/v1/models', 'https://openhubs.zhidemai.com/v1/models',
+      'https://openrouter.ai/api/v1/models', 'https://inference-api.nousresearch.com/v1/models',
+      'https://ai-gateway.vercel.sh/v1/models', 'https://openhubs.zhidemai.com/v1/models',
       'https://api.githubcopilot.com/models', 'https://example.com/v1/models'];
     const entry = fc.oneof(
       fc.string({ maxLength: 6 }),
@@ -798,6 +977,7 @@ describe('properties from fix history', () => {
         supports_image_input: fc.anything(),
         reasoning: fc.anything(),
         pricing: fc.anything(),
+        cost: fc.anything(),
       }, { requiredKeys: [] }),
       fc.anything(),
     );

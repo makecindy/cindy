@@ -152,22 +152,29 @@ export function createBotModelChainStore(ports: {
 
   async function writeBotModelChainSettings(
     modelChain: unknown,
-    options?: { rootPath?: string },
+    options?: { rootPath?: string; assertWritable?: () => void },
   ): Promise<OverrideSettingsState<BotModelChainSettings>> {
     const normalized = normalizeBotModelChain(modelChain);
     if (normalized.length === 0) throw new Error('Bot model chain must contain at least one route');
+    options?.assertWritable?.();
     const store = currentStore(options?.rootPath);
-    await store.writePatchAtomic({ modelChain: normalized }, { preserveDefaults: true });
+    await store.writePatchAtomic({ modelChain: normalized }, {
+      preserveDefaults: true,
+      ...(options?.assertWritable ? { assertWritable: options.assertWritable } : {}),
+    });
     log.info('Bot model chain setting written', { routeCount: normalized.length });
     return store.readState();
   }
 
   /** Clear only the current owner's global override, then use the normal default resolver. */
   async function resetBotModelChainSettings(
-    options?: Parameters<typeof readBotModelChainSettingsState>[0],
+    options?: Parameters<typeof readBotModelChainSettingsState>[0] & { assertWritable?: () => void },
   ): Promise<OverrideSettingsState<BotModelChainSettings>> {
     const owner = activeOwnerScopeKey();
-    await currentStore(options?.rootPath).resetAtomic();
+    options?.assertWritable?.();
+    await currentStore(options?.rootPath).resetAtomic(
+      options?.assertWritable ? { assertWritable: options.assertWritable } : undefined,
+    );
     if (!options?.rootPath && activeOwnerScopeKey() !== owner) {
       throw new Error('Bot model settings owner changed');
     }

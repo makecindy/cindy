@@ -101,6 +101,16 @@ describe('model groups store', () => {
     await runtime.refreshAutoModelGroupRoutes();
     expect(readModelGroupsConfig().routes.some((route) => route.parent?.id === 'auto:openai' && route.parent.model === 'gpt-new')).toBe(true);
     expect(localViews).toHaveBeenCalledTimes(2);
+
+    localViews.mockRejectedValueOnce(new Error('catalog unavailable'));
+    runtime.invalidateLocalCatalog();
+    await expect(runtime.refreshAutoModelGroupRoutes()).resolves.toBeUndefined();
+    expect(readModelGroupsConfig().routes.some((route) => route.parent?.model === 'gpt-new')).toBe(true);
+    await expect(runtime.refreshAutoModelGroupRoutes({ requireLocalCatalog: true })).rejects.toThrow('MODEL_GROUP_LOCAL_CATALOG_UNAVAILABLE');
+    expect(localViews).toHaveBeenCalledTimes(3);
+
+    runtime.invalidateLocalCatalog();
+    await expect(runtime.refreshAutoModelGroupRoutes({ requireLocalCatalog: true })).resolves.toBeUndefined();
   });
 
   // 测试价值

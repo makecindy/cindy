@@ -4,6 +4,14 @@ import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { Schema } from '@tiptap/pm/model';
+import { EditorState } from '@tiptap/pm/state';
+import {
+  createSlashCommandPlugin,
+  replaceSlashCommandRunWithText,
+  selectedWindowSlashCommand,
+  selectWindowSlashCommand,
+} from '@/components/new-chat/SlashCommandDecoration';
 import { buildUserProvider, chatEligibleSourcesForModel, connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, reconcileInvocationEffort, type PiReasoningEffort, type ProviderView } from '@cindy/model-providers';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { createWorkerLabel } from '../workerLabel';
@@ -28,7 +36,8 @@ import { create as createSessionViaIpc } from '@/lib/sessionService';
 import type { Effort } from '@/lib/userPreferences.types';
 import type { AgentSkillCommand } from '@cindy/maker-core';
 import { plainTextToTiptapDoc, type BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
-import { leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend } from '@/lib/slashCommands';
+import { matchWindowSlashCommandName } from '@/lib/navigationCommands';
+import { findSelectedWindowCollision, loadAllCommands, commandsForHelpCard, type UnifiedCommand, leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend } from '@/lib/slashCommands';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { isSharedTaskPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices } from '@/lib/controlledTaskAgentLocation';
@@ -156,6 +165,19 @@ function executable(name: string) {
   return code;
 }
 
+// §3.2 unit: a slash prefix must not trigger the draft's typing-first write.
+it('does not create a provisional task while typing a slash command', () => {
+  const ensureProvisionalDraftTask = vi.fn(async () => null);
+  const open = runInNewContext(executable('openProvisionalDraftTask'), {
+    window: { electronAPI: { hostClientMode: true } },
+    provisionalDraftArgsRef: { current: {} },
+    canOpenProvisionalDraftTask: () => true,
+    ensureProvisionalDraftTask,
+  });
+  open(true);
+  expect(ensureProvisionalDraftTask).not.toHaveBeenCalled();
+});
+
 // 补足首页输入阶段：真实 typing callback 建本地临时任务，但尚未选路时不能调用预热。
 it.each(['direct', 'saved route', 'implicit route', 'changed during create'] as const)(
   'respects the current routing selection before provisional prewarm (%s)', async (kind) => {
@@ -169,6 +191,7 @@ it.each(['direct', 'saved route', 'implicit route', 'changed during create'] as 
     const prewarmSession = vi.fn();
     const setSessionRuntime = vi.fn();
     const open = runInNewContext(executable('openProvisionalDraftTask'), {
+      window: { electronAPI: { hostClientMode: false } },
       provisionalDraftArgsRef: { current: args }, provisionalDraftRoutingRef,
       getDraft: () => currentDraft,
       canOpenProvisionalDraftTask: () => true,
@@ -232,6 +255,10 @@ function provider(id = providerId, efforts: PiReasoningEffort[] = []): ProviderV
 
 async function submit(options: {
   entry?: 'send' | 'goal';
+  slashCatalog?: UnifiedCommand[];
+  hostClientMode?: boolean;
+  directoryFails?: boolean;
+  selectedSlashCommand?: UnifiedCommand;
   createFailure?: boolean;
   sourceBranch?: string;
   defaultSourceBranch?: string;
@@ -413,15 +440,23 @@ async function submit(options: {
   });
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
   vi.stubGlobal('window', { electronAPI: {
+    hostClientMode: options.hostClientMode,
     worktreeDetectCwd: detectCwd,
     deviceLink: { invoke: invokeRemote },
     worktreeCreate: createWorktree,
     ghosts: { routeNewTask: options.pluginRoute },
     localDb: { sessions: { create: ipcCreate }, messages: { list: async () => [{ role: 'user', createdAt: '2026-10-31T00:00:00.000Z' }], create: createNote } }, maker: {
     enableOrca,
-    setGoal, listAgentSkills,
-    listDesktopCommands: async () => ({ success: true, commands: [] }),
-    listAgentCommands: async () => ({ success: true, commands: [] }),
+    setGoal, listAgentSkills: options.slashCatalog
+      ? async () => ({ success: true, skills: options.slashCatalog?.filter(c => c.kind === 'agent-skill') ?? [] })
+      : listAgentSkills,
+    listDesktopCommands: async () => {
+      if (options.directoryFails) throw Error('fixture IPC unavailable');
+      return { success: true, commands: options.slashCatalog?.filter(c => c.kind === 'desktop') ?? [] };
+    },
+    listAgentCommands: async () => ({
+      success: true, commands: options.slashCatalog?.filter(c => c.kind === 'agent-builtin') ?? [],
+    }),
   } } });
   const createSession = vi.fn(async (body) => {
     try { return await createSessionViaIpc(body); }
@@ -436,7 +471,7 @@ async function submit(options: {
     return options.sendAccepted ?? true;
   });
   let done!: () => void;
-  const finished = new Promise<void>(resolve => { done = resolve; });
+  let finished = Promise.resolve();
   let finishWorktree!: () => void;
   const worktreeFinished = new Promise<void>(resolve => { finishWorktree = resolve; });
   const noop = () => {};
@@ -551,6 +586,11 @@ async function submit(options: {
     agentCatalogProviders: providers, deviceProvidersLoading: false, deviceProvidersUnsupported: false,
     deviceModelVisibilityOverrides: undefined, isModelSelectableForNewRoute, isDeviceModelVisible,
     matchNavigationCommandName: () => null,
+    matchWindowSlashCommandName,
+    findSelectedWindowCollision,
+    loadAllCommands,
+    commandsForHelpCard,
+    setDraftHelp: vi.fn(),
     wtRef: { current: options.worktree
       ? { confirmedIneligible: false, baseRepo, name: 'creator', branchPreferenceReady: true, supportsRecoveryKeyDiscard: true, ...options.worktree }
       : hasWorktree
@@ -564,7 +604,14 @@ async function submit(options: {
     wtBranchPreferenceErrorRef: { current: false },
     getDataOwnerGeneration: () => ({ dataOwnerId: 'fixture' }), dataOwnerId: 'fixture',
     isDataOwnerGenerationCurrent: () => currentOwner,
-    markSendInFlight: (value: boolean) => { if (value) started = true; else done(); },
+    markSendInFlight: (value: boolean) => {
+      if (value) {
+        started = true;
+        finished = new Promise<void>(resolve => { done = resolve; });
+      } else {
+        done();
+      }
+    },
     t: (key: string, values?: { deviceName?: string }) => values?.deviceName ? key + ': ' + values.deviceName : key, authVendor: agentKind,
     vendorAuthGate: { checkAndConfirm },
     localDraftSessionIdRef: { current: 'draft-id' },
@@ -679,20 +726,116 @@ async function submit(options: {
   });
   const callback = runInNewContext(executable(options.entry === 'goal' ? 'handleCreateGoal' : 'handleSend'), environment);
   try {
+    let accepted: unknown;
     if (options.entry === 'goal') {
       try { await callback('hello goal', goalLimits); }
       catch (error) { errors.push(error); }
     } else {
-      await callback(options.message ?? 'hello', selectedModel, options.submittedEffort ?? selection.effort ?? '',
-        'default', options.files ?? [], [], { providerId: selectedProviderId, slashCommandRanges: options.slashCommandRanges });
+      accepted = await callback(options.message ?? 'hello', selectedModel, options.submittedEffort ?? selection.effort ?? '',
+        'default', options.files ?? [], [], { providerId: selectedProviderId, slashCommandRanges: options.slashCommandRanges, selectedSlashCommand: options.selectedSlashCommand });
     }
     if (started) await finished;
     if (hasWorktree && !options.activePluginEngine && createSession.mock.calls.length) await worktreeFinished;
-    return { createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
+    return { accepted, createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
   } finally { vi.unstubAllGlobals(); }
 }
 
 describe('homepage submission to Main admission and first-message handoff', () => {
+  // §3.2 unit: real draft send callback, one Desktop help result and no task.
+  // The existing slash fixtures all went through creation and model submission.
+  it('renders /help from the client directory before creating a task', async () => {
+    const result = await submit({
+      message: '/help',
+      hostClientMode: true,
+      slashCatalog: [{ kind: 'desktop', name: 'help', description: 'Help' }],
+    });
+    expect(result.accepted).toBe(false);
+    expect(result.environment.setDraftHelp).toHaveBeenCalledExactlyOnceWith({
+      owner: { dataOwnerId: 'fixture' },
+      commands: [{ name: 'help', description: 'Help', source: 'desktop' }],
+    });
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+  });
+
+  // §3.2: run the original draft submit and real catalog loader together.
+  const helpSkill: UnifiedCommand = { kind: 'agent-skill', source: 'skill', name: 'help', path: '/fixture/help.md' };
+  it.each([false, true])('keeps client /help local when the directory rejects (same-name Skill=%s)', async (collision) => {
+    const result = await submit({
+      message: '/help', hostClientMode: true, directoryFails: true,
+      slashCatalog: collision ? [helpSkill] : [],
+    });
+    expect(result.accepted).toBe(false);
+    expect(result.environment.setDraftHelp).toHaveBeenCalledOnce();
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('allows a same-name Skill only while its explicit selection is available (%s)', async (available) => {
+    const result = await submit({
+      message: '/help', hostClientMode: true, directoryFails: true,
+      slashCatalog: available ? [helpSkill] : [],
+      selectedSlashCommand: helpSkill,
+    });
+    expect(result.ipcCreate).toHaveBeenCalledTimes(available ? 1 : 0);
+    expect(result.environment.setDraftHelp).toHaveBeenCalledTimes(available ? 0 : 1);
+    if (available) {
+      expect(result.setPending).toHaveBeenCalledExactlyOnceWith(
+        'created', expect.objectContaining({ text: '/help', selectedSlashCommand: helpSkill }),
+      );
+    } else {
+      expect(result.setPending).not.toHaveBeenCalled();
+    }
+  });
+
+  // A palette-picked Agent must not own a longer name or a manually restored
+  // /help. Unit: real editor transactions feeding the production draft send.
+  it.each([false, true])('drops the selected Agent /help after a suffix edit (restored=%s)', async (restored) => {
+    const schema = new Schema({ nodes: { doc: { content: 'paragraph+' },
+      paragraph: { content: 'text*' }, text: {} } });
+    const agent = { kind: 'agent-builtin', name: 'help', description: 'Agent help' } as const;
+    let state = EditorState.create({
+      doc: schema.nodeFromJSON(plainTextToTiptapDoc('/he')),
+      plugins: [createSlashCommandPlugin()],
+    });
+    const chosen = replaceSlashCommandRunWithText(state.tr, schema, 1, 4, agent.name);
+    selectWindowSlashCommand(chosen, agent);
+    state = state.apply(chosen);
+    expect(selectedWindowSlashCommand(state)).toBe(agent);
+
+    state = state.apply(state.tr.insertText('er', 6));
+    if (restored) state = state.apply(state.tr.delete(6, 8));
+
+    const result = await submit({
+      message: state.doc.textContent.trim(),
+      hostClientMode: true,
+      directoryFails: true,
+      slashCatalog: [agent],
+      selectedSlashCommand: selectedWindowSlashCommand(state),
+    });
+    if (restored) {
+      expect(result.ipcCreate).not.toHaveBeenCalled();
+      expect(result.sendMessage).not.toHaveBeenCalled();
+      expect(result.environment.setDraftHelp).toHaveBeenCalledOnce();
+    } else {
+      expect(result.ipcCreate).toHaveBeenCalledOnce();
+      expect(result.setPending).toHaveBeenCalledExactlyOnceWith(
+        'created', expect.objectContaining({ text: '/helper' }),
+      );
+      expect(result.environment.setDraftHelp).not.toHaveBeenCalled();
+    }
+    expect(selectedWindowSlashCommand(state)).toBeUndefined();
+  });
+
+  it('keeps the parent embedded /help creation path', async () => {
+    const result = await submit({
+      message: '/help', hostClientMode: false,
+      slashCatalog: [{ kind: 'desktop', name: 'help', description: 'Window help' }],
+    });
+    expect(result.ipcCreate).toHaveBeenCalledOnce();
+    expect(result.environment.setDraftHelp).not.toHaveBeenCalled();
+  });
+
   // #14211, unit: exercise the real ordinary/goal submit callbacks after a confirmed
   // deletion, even if a catalog later offers the exact same source ID again.
   // The existing unavailable-source cases only covered missing catalog entries.
