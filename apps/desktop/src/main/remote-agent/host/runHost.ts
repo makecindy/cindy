@@ -7,6 +7,11 @@ import { createSharedImageJobs } from '../../cindy-media/sharedImageJobs.js';
 import { generateSharedImage, type SharedImageStart } from '../../cindy-media/sharedImageClient.js';
 import { remoteAgentStartupTiming } from '../startupTiming';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
+import {
+  SHARED_TURN_STILL_ADMITTING,
+  SHARED_TURN_STILL_RUNNING,
+  SHARED_TURN_STOPPED_BEFORE_DISPATCH,
+} from '../sharedTurnRejection';
 import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistoryCheckpointSnapshot } from '../nativeHistoryTransfer';
 import { isProductTurnDoneEvent, isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
@@ -3735,7 +3740,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (!handle) fail('REMOTE_AGENT_UNAVAILABLE', 'agent has not started');
       if (method === 'send' && run.trust === 'guest' && run.sessionId
         && deps.directGuestExecution?.beginDelegatedTurn && deps.directGuestExecution.sessionDelegated(run.controller, run.sessionId)) {
-        if (run.standbyAdmission) throw new TurnDispatchRejectedError('previous shared turn is still being admitted');
+        if (run.standbyAdmission) throw new TurnDispatchRejectedError(SHARED_TURN_STILL_ADMITTING);
         run.standbyAdmission = admission = { cancelled: false };
       }
       const raw = await resolvePayload(run.controller, payload);
@@ -3844,12 +3849,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       let value: unknown;
       if (admission && run.sessionId) {
         await completeStandbyTurn(run);
-        if (admission.cancelled) throw new TurnDispatchRejectedError('shared turn was stopped before dispatch');
-        if (run.standbyTurn) throw new TurnDispatchRejectedError('previous shared turn is still running');
+        if (admission.cancelled) throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
+        if (run.standbyTurn) throw new TurnDispatchRejectedError(SHARED_TURN_STILL_RUNNING);
         await deps.directGuestExecution?.beginDelegatedTurn?.(run.controller, run.sessionId, `${run.id}:${callId}`, (complete, countsLocally) => {
           run.standbyTurn = standbyTurn = { complete, pending: true, countsLocally };
         });
-        if (admission.cancelled) throw new TurnDispatchRejectedError('shared turn was stopped before dispatch');
+        if (admission.cancelled) throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
         if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
         if (!delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
       }
