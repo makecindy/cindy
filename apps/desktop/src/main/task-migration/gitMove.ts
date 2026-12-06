@@ -63,6 +63,8 @@ export function portableRemoteUrl(raw: string): string | null {
       return null;
     }
     if (!url.hostname || !['https:', 'http:', 'ssh:', 'git:'].includes(url.protocol)) return null;
+    // Signed URLs and tokens also ride in the query; such a remote stays on this computer.
+    if (url.search || url.hash) return null;
     // An HTTP user name is often a token; SSH keeps its login name (`git@`).
     if (url.protocol === 'https:' || url.protocol === 'http:') url.username = '';
     url.password = '';

@@ -175,7 +175,12 @@ import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { hasProviderLogo, ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
 import { usePluginEngines, usePluginEnginesSettled } from '@/hooks/usePluginEngines';
-import { PLUGIN_ENGINE_SETTINGS_PARAM, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
+import {
+  PLUGIN_ENGINE_SETTINGS_PARAM,
+  isPureHostRoutedPluginEngine,
+  pluginEngineKeyFromProviderId,
+  type PluginEngineView,
+} from '../../../shared/pluginEngines';
 import { providerShareIdOfAgentDeviceId, PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from '../../../shared/providerShare';
 import { getCachedDeviceProviders } from '@/hooks/useDeviceProviders';
 import { SortableList } from '@/components/sidebar/SortableList';
@@ -2784,18 +2789,25 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const selectedRemote = selectedRemoteKey
     ? ownRemoteProviders.find((entry) => entry.key === selectedRemoteKey) ?? null
     : null;
-  // 由插件提供的供应商(插件引擎)：这台电脑上已启用并批准的插件声明的引擎，各占左栏一行。插件停用或
-  // 卸载后引擎从列表里消失，选中的那一行随之落回普通供应商，不留空详情。
-  const pluginEngines = usePluginEngines();
+  // 由插件提供的供应商(插件引擎)：这台电脑上已启用并批准、且提供独立模型或账号的插件引擎，各占左栏一行。
+  // 纯宿主路由 Harness（如 Grok Harness，仅搭配 Cindy 既有模型供应商运行）不进入模型供应商列表，
+  // 只在「设置 → 插件」里管理。插件停用或卸载后引擎从列表里消失，选中的那一行随之落回普通供应商，不留空详情。
+  const allPluginEngines = usePluginEngines();
+  const pluginEngines = useMemo(
+    () => allPluginEngines.filter((engine) => !isPureHostRoutedPluginEngine(engine)),
+    [allPluginEngines],
+  );
   const [selectedEngineKey, setSelectedEngineKey] = useState<string | null>(null);
   const selectedEngine = selectedEngineKey
     ? pluginEngines.find((engine) => engine.key === selectedEngineKey) ?? null
     : null;
   const remotePluginEngines = useMemo(
-    () => offeredRemotePluginEngines.map((entry): OwnRemotePluginEngine =>
-      remoteDisable.isDisabled(entry.deviceId, entry.engine.providerId)
-        ? { ...entry, engine: { ...entry.engine, suspended: true } }
-        : entry),
+    () => offeredRemotePluginEngines
+      .filter((entry) => !isPureHostRoutedPluginEngine(entry.engine))
+      .map((entry): OwnRemotePluginEngine =>
+        remoteDisable.isDisabled(entry.deviceId, entry.engine.providerId)
+          ? { ...entry, engine: { ...entry.engine, suspended: true } }
+          : entry),
     [offeredRemotePluginEngines, remoteDisable],
   );
   const selectedRemoteEngine = selectedEngineKey
