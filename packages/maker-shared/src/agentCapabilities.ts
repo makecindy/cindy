@@ -38,6 +38,7 @@ export interface MobileAgentCapabilities {
    */
   supportsOrcaWorkerAgentDevice?: boolean;
   supportsOrcaWorkerModelGroup?: boolean;
+  supportsOrcaWorkerProject?: boolean;
   supportsSideChatChildId?: boolean;
   /**
    * host 是否接受给它上面的协同 Lead / 本机 Worker 换 Agent 所在电脑；旧 host 缺省 false：协同任务
@@ -197,6 +198,7 @@ export function normalizeMobileAgentCapabilities(value: unknown): MobileAgentCap
     supportsOrcaWorkerUpdate: value.supportsOrcaWorkerUpdate === true,
     supportsOrcaWorkerAgentDevice: value.supportsOrcaWorkerAgentDevice === true,
     supportsOrcaWorkerModelGroup: value.supportsOrcaWorkerModelGroup === true,
+    supportsOrcaWorkerProject: value.supportsOrcaWorkerProject === true,
     supportsSideChatChildId: value.supportsSideChatChildId === true,
     supportsOrcaAgentRelocation: value.supportsOrcaAgentRelocation === true,
     supportsOrcaRemoteWorkerAgentRelocation: value.supportsOrcaRemoteWorkerAgentRelocation === true,

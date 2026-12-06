@@ -90,6 +90,25 @@ describe('enableRemoteCollabForSession', () => {
     expect(enableOrca).toHaveBeenCalledExactlyOnceWith('lead-1', expect.objectContaining(options));
   });
 
+  it.each([undefined, false, 'true', 'failure'])('refuses remote project fields without current host capability: %s', async capability => {
+    if (capability === 'failure') getCapabilities.mockRejectedValue(new Error('offline'));
+    else getCapabilities.mockResolvedValue({ supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerProject: capability });
+    const options = { ...params.options, workingDir: '/project', projectPath: '/project', worktree: { sourceBranch: 'main' } };
+    await expect(enableRemoteCollabForSession({ ...params, options })).rejects.toThrow('Could not confirm Worker project capability');
+    expect(getCapabilities).toHaveBeenCalledExactlyOnceWith('dev-1', 'claude-code');
+    expect(enableOrca).not.toHaveBeenCalled();
+  });
+  it('checks the project, model group and agent location in the same read and preserves the project fields', async () => {
+    getCapabilities.mockResolvedValue({ supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerProject: true,
+      supportsOrcaWorkerModelGroup: true, supportsOrcaWorkerAgentDevice: true });
+    enableOrca.mockResolvedValue({ workerSessionId: 'worker-1' });
+    const options = { ...params.options, workingDir: '/project', projectPath: '/project',
+      worktree: { sourceBranch: 'main' }, modelGroup: 'group', agentDeviceId: 'agent-pc' };
+    await expect(enableRemoteCollabForSession({ ...params, options })).resolves.toEqual({ focusWorkerSessionId: 'worker-1' });
+    expect(getCapabilities).toHaveBeenCalledExactlyOnceWith('dev-1', 'claude-code');
+    expect(enableOrca).toHaveBeenCalledExactlyOnceWith('lead-1', expect.objectContaining(options));
+  });
+
   it('成功路径:回传 worker session,并 fire-and-forget 刷镜像', async () => {
     enableOrca.mockResolvedValue({
       workerSessionId: 'worker-1',

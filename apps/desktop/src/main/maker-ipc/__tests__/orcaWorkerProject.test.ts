@@ -7,7 +7,7 @@ import { gitExec } from '../../worktree/gitExec';
 import { createWorktree, awaitBackgroundCheckout, getForSession } from '../../worktree/WorktreeManager';
 import { createLogger } from '../../logger';
 import { MAKER_INVOKE } from '../channels';
-import { isDeviceLinkInvoke, runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
+import { isDeviceLinkInvoke, runDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import {
   createWorkerWorktree,
   resolveWorkerWorktreeSource,
@@ -81,7 +81,7 @@ describe('Worker project HEAD probe', () => {
 
 // Unit: import the project extension parser used by both register.ts creation entries,
 // plus the actual project read handlers; use real device-link identity.
-// PR1 requires local project options to stay local; service tests bypass this boundary.
+// Both same-account control and local UI use the project parser; guests are still denied.
 // One new local field must fail parsing before a caller can reach lifecycle creation.
 // The existing makerSendToSessionOrdering guard protects lifecycle delegation in register.ts.
 const projectChannels = ['maker:worker:project-context', 'maker:worker:project-label'];
@@ -96,8 +96,9 @@ function ipcHarness(ssh = false) {
     orcaRole: 'lead',
   };
   const worker = { ...lead, id: 'worker-session', orcaRole: 'worker' };
-  const getSession = vi.fn(async () => lead);
+  const getSession = vi.fn(async (): Promise<typeof lead | undefined> => lead);
   const owner = { userId: 'owner' };
+  const getOwner = vi.fn(() => owner);
   const info = {
     directory: '/repo',
     baseRepo: '/repo',
@@ -106,20 +107,20 @@ function ipcHarness(ssh = false) {
     dirty: false,
     isWorktree: false,
   };
-  const readContext = vi.fn(async () => ({
+  const readContext = vi.fn(async (_lead: unknown, _remote: boolean) => ({
     recordedDirectory: '/repo',
     inherited: info,
     selected: info,
     dialogue: false,
     projects: [],
   }));
-  const probe = vi.fn(async () => info);
+  const probe = vi.fn(async (_directory: string, _details: boolean) => info);
   const remember = vi.fn(async () => {});
   const trustedRenderer = vi.fn();
   const adapters = createOrcaWorkerProjectHandlers({
     isDeviceLinkInvoke,
     assertTrustedAppRendererEvent: trustedRenderer,
-    getOwner: () => owner,
+    getOwner,
     getSession,
     readContext,
     probe,
@@ -131,27 +132,31 @@ function ipcHarness(ssh = false) {
     [projectChannels[0]!, (event, id, directory) => adapters.context(event, id, directory)],
     [projectChannels[1]!, (event, id) => adapters.label(event, id)],
   ]);
-  const invoke = (channel: string, args: unknown[], remote = true) => {
+  const sharedContext = { sharedTask: {} as NonNullable<DeviceLinkInvokeContext['sharedTask']> };
+  const invoke = (channel: string, args: unknown[], remote = true, shared = false) => {
     const handler = handlers.get(channel)!;
     const call = () => handler({}, ...args);
     return remote
-      ? runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel }, call)
+      ? runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel, ...(shared ? sharedContext : {}) }, call)
       : call();
   };
   const options = (
     fields: Record<string, unknown>,
     remote = true,
     channel: string = MAKER_INVOKE.WORKER_CREATE,
+    shared = false,
   ) => {
     const call = () => adapters.options({}, 'lead', fields);
     return remote
-      ? runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel }, call)
+      ? runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel, ...(shared ? sharedContext : {}) }, call)
       : call();
   };
   return {
     invoke,
     options,
     getSession,
+    getOwner,
+    owner,
     readContext,
     probe,
     remember,
@@ -190,7 +195,7 @@ describe('Worker project IPC cross-device boundary', () => {
       ),
     ),
   )(
-    'rejects device-link $channel with local $field before creation (execution=$execution)',
+    'rejects shared guest $channel with project $field before creation (execution=$execution)',
     async ({ channel, field, execution }) => {
       const h = ipcHarness();
       const value = field === 'worktree' ? { sourceBranch: 'main' } : path.resolve('local-project');
@@ -199,6 +204,7 @@ describe('Worker project IPC cross-device boundary', () => {
           { [field]: value, ...(execution ? { executionDeviceId: 'execution-pc' } : {}) },
           true,
           channel,
+          true,
         ),
       ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
       expect(h.getSession).not.toHaveBeenCalled();
@@ -207,12 +213,12 @@ describe('Worker project IPC cross-device boundary', () => {
       expect(h.remember).not.toHaveBeenCalled();
     },
   );
-  it.each(creationChannels)(
-    'rejects local project options for an SSH Lead through %s',
-    async (channel) => {
+  it.each(creationChannels.flatMap(channel => [false, true].map(remote => ({ channel, remote }))))(
+    'rejects project options for an SSH Lead through $channel (remote=$remote)',
+    async ({ channel, remote }) => {
       const h = ipcHarness(true);
       await expect(
-        h.options({ worktree: { sourceBranch: 'main' } }, false, channel),
+        h.options({ worktree: { sourceBranch: 'main' } }, remote, channel),
       ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
       expect(h.remember).not.toHaveBeenCalled();
     },
@@ -220,15 +226,15 @@ describe('Worker project IPC cross-device boundary', () => {
 
   // Parsing exposes only the extension fields and a deferred success callback. It must
   // not write history while validation/creation can still fail; register owns dispatch.
-  it.each(creationChannels)(
-    'returns local fields and defers history until success through %s',
-    async (channel) => {
+  it.each(creationChannels.flatMap(channel => [false, true].map(remote => ({ channel, remote }))))(
+    'returns project fields and defers history until success through $channel (remote=$remote)',
+    async ({ channel, remote }) => {
       const h = ipcHarness();
       const directory = path.resolve('selected-project');
       const worktree = { sourceBranch: 'feature' };
       const project = await h.options(
         { workingDir: directory, worktree, projectPath: directory },
-        false,
+        remote,
         channel,
       );
       expect(project.fields).toEqual({ workingDir: directory, worktree });
@@ -237,17 +243,47 @@ describe('Worker project IPC cross-device boundary', () => {
       expect(h.remember).toHaveBeenCalledExactlyOnceWith(directory, 'owner');
     },
   );
-  it.each(projectChannels.flatMap((channel) => [false, true].map((ssh) => ({ channel, ssh }))))(
-    'denies project reads $channel (SSH=$ssh)',
-    async ({ channel, ssh }) => {
-      const h = ipcHarness(ssh);
-      await expect(
-        h.invoke(channel, [channel.endsWith('label') ? 'worker-session' : 'lead'], !ssh),
-      ).rejects.toMatchObject({ code: ssh ? 'INVALID_PARAMS' : 'PERMISSION_DENIED' });
-      expect(h.readContext).not.toHaveBeenCalled();
-      expect(h.probe).not.toHaveBeenCalled();
-    },
-  );
+  it.each([false, true])('reads the same project context (remote=%s)', async remote => {
+    const h = ipcHarness();
+    await expect(h.invoke(projectChannels[0]!, ['lead'], remote)).resolves.toMatchObject({ recordedDirectory: '/repo', projects: [] });
+    expect(h.readContext).toHaveBeenCalledWith(h.lead, remote);
+    expect(h.trustedRenderer).toHaveBeenCalledTimes(remote ? 0 : 1);
+    const directory = path.resolve('selected-project');
+    await expect(h.invoke(projectChannels[0]!, ['lead', directory], remote)).resolves.toMatchObject({ directory: '/repo', exists: true });
+    expect(h.probe).toHaveBeenCalledWith(directory, true);
+  });
+  it('denies remote project labels and shared-guest context', async () => {
+    const h = ipcHarness();
+    await expect(h.invoke(projectChannels[1]!, ['worker-session'])).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(h.invoke(projectChannels[0]!, ['lead'], true, true)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(h.getSession).not.toHaveBeenCalled();
+    expect(h.readContext).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('denies project context on an SSH or missing Lead (remote=%s)', async remote => {
+    const ssh = ipcHarness(true);
+    await expect(ssh.invoke(projectChannels[0]!, ['lead'], remote)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    const missing = ipcHarness();
+    missing.getSession.mockResolvedValue(undefined);
+    await expect(missing.invoke(projectChannels[0]!, ['lead'], remote)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(missing.options({ worktree: { sourceBranch: 'main' } }, remote)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(missing.readContext).not.toHaveBeenCalled();
+  });
+  it('rejects remote project fields combined with another execution computer', async () => {
+    const h = ipcHarness();
+    await expect(h.options({ executionDeviceId: 'elsewhere', projectPath: path.resolve('project') })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(h.options({ executionDeviceId: 'elsewhere', worktree: { sourceBranch: 'main' } })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(h.remember).not.toHaveBeenCalled();
+  });
+  it('rejects context after an owner change and does not remember projects for a replacement owner', async () => {
+    const h = ipcHarness();
+    const other = { userId: 'other' };
+    h.getOwner.mockReturnValueOnce(h.owner).mockReturnValueOnce(h.owner).mockReturnValueOnce(other);
+    await expect(h.invoke(projectChannels[0]!, ['lead'])).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    const project = await h.options({ projectPath: path.resolve('project') });
+    h.getOwner.mockReturnValue(other);
+    await project.remember();
+    expect(h.remember).not.toHaveBeenCalled();
+  });
   it('rejects a local worker project label when its Lead is SSH', async () => {
     const h = ipcHarness(true);
     h.getSession.mockResolvedValueOnce({ ...h.worker, remoteHostId: null });
@@ -281,6 +317,21 @@ describe('Worker project IPC cross-device boundary', () => {
 // Performance regression, unit: recent lists can contain hundreds of projects. Existing
 // HEAD/creation tests do not limit list-time Git work or selection-time list reloads.
 describe('Worker project read cost', () => {
+  it('limits remote global recents to 50 while leaving local reads unchanged', async () => {
+    const inherited = { directory: '/repo', baseRepo: null, branch: null, exists: true, dirty: false,
+      isWorktree: false, commonDir: null, checkoutRoot: null, realDirectory: '/repo' };
+    const workerRecent = ['/worker-recent'];
+    const globalRecent = Array.from({ length: 70 }, (_, index) => `/recent-${index}`);
+    const recentDirectories = vi.fn(async (limit?: number) => [...workerRecent, ...(limit === undefined ? globalRecent : globalRecent.slice(0, limit))]);
+    const deps = { inherit: async () => inherited, recentDirectories, isDirectory: async () => true, realpath: async (dir: string) => dir };
+    const lead = { id: 'lead', workingDir: '/repo' };
+    const remote = await readWorkerProjectContext(lead, deps, true);
+    const local = await readWorkerProjectContext(lead, deps);
+    expect(recentDirectories.mock.calls).toEqual([[50], [undefined]]);
+    expect(remote.projects.map(row => row.path)).toEqual(['/repo', ...workerRecent, ...globalRecent.slice(0, 50)]);
+    expect(local.projects.map(row => row.path)).toEqual(['/repo', ...workerRecent, ...globalRecent]);
+  });
+
   it('builds 100 recent rows with bounded stat work and no Git, retaining order and current-worktree deduplication', async () => {
     const inherited = {
       directory: '/repo/.cindy-worktrees/lead',

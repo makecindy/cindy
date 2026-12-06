@@ -4,6 +4,12 @@ import type { TFunction } from 'i18next';
 
 import { extractIpcError } from '@/utils/ipcError';
 
+export class RemoteWorkerProjectCapabilityError extends Error {
+  constructor() {
+    super('Could not confirm Worker project capability on the controlled computer');
+  }
+}
+
 interface CollaborationStartErrorOptions {
   continueAsSingleSession?: boolean;
   remoteDevice?: boolean;
@@ -30,6 +36,7 @@ export function getCollaborationStartErrorMessage(
   const recoveryKey = sharedTaskRecoveryI18nKey(err);
   const limitKey = remoteAgentLimitErrorKey(err);
   const base = (() => {
+    if (err instanceof RemoteWorkerProjectCapabilityError) return t('orca.workerProject.remoteUnsupported');
     if (recoveryKey) return t(recoveryKey);
     if (limitKey) return t(limitKey);
     if (options.remoteDevice && ipcError?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {

@@ -5,7 +5,7 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
-import { assertRemoteWorkerModelGroupSupported } from '../remoteCollabHandoff';
+import { assertRemoteWorkerCreationSupported } from '../remoteCollabHandoff';
 import { extractIpcError } from '@/utils/ipcError';
 import {
   parseConversationSearchJump,
@@ -314,7 +314,7 @@ export function useOrcaWorkerSelection({
       for (let attempt = 0; attempt < 1000; attempt += 1) {
         const label = createWorkerLabel(form.role, allocatedLabels);
         try {
-          if (deviceId && form.modelGroup) await assertRemoteWorkerModelGroupSupported(deviceId);
+          if (deviceId && attempt === 0) await assertRemoteWorkerCreationSupported(deviceId, form);
           const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : orcaWorkflowsFor(leadSessionId);
           await workflows.createWorker({
             leadSessionId,

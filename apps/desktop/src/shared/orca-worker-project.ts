@@ -1,4 +1,4 @@
-/** Local Desktop worker project selection. Never sent through device-link. */
+/** Worker project selection on the Desktop Lead computer. */
 export interface WorkerWorktreeRequest {
   sourceBranch: string;
 }

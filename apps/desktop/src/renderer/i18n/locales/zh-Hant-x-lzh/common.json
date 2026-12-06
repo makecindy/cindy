@@ -23136,7 +23136,10 @@
       "emptyRepo": "儲存庫尚無任何提交，無從新立 worktree。Worker 將於 {{directory}} 作業。",
       "detachedHead": "分離 HEAD · {{sha}}",
       "directDetached": "將逕於 {{project}} 之 {{branch}} 修之",
-      "loadFailed": "無從讀案之目錄。"
+      "loadFailed": "無從讀案之目錄。",
+      "remoteUnsupported": "未能核實遠機支持 Worker 項目之設，未建 Worker。",
+      "fallbackDefault": "仍可於 Lead 默認目錄建 Worker。",
+      "useDefault": "改用 Lead 默認目錄"
     },
     "editWorker": {
       "title": "修 Worker",
