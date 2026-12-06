@@ -887,6 +887,22 @@ export class Scheduler extends EventEmitter {
     if (depth <= 0) this.residentTeardownFences.delete(id);
     else this.residentTeardownFences.set(id, depth);
   }
+
+  /**
+   * 生命周期换代门卫:一次写库/拉起在发起时属于这一段调度器生命周期,若返回时
+   * `stop()` 已经换代,这段续体就是上一段生命周期的收尾——不得再回表、拉起执行体
+   * 或广播,否则清理完成后会启动一个没人再扫的执行体(Codex P1 on #11577 的过期
+   * 写入、Codex r17 P1 的 resume、Codex r18 P1 的 update 是同一族的三个落点)。
+   * 同族所有落点共用这一把尺子,别在各自的续体里再手写一遍代次比较。
+   */
+  private outlivedSchedulerGeneration(generation: number, operation: string, scheduleId: string): boolean {
+    if (generation === this.lifecycleGeneration) return false;
+    this.logger?.info?.('scheduler: discarding continuation that outlived its scheduler generation', {
+      operation,
+      scheduleId,
+    });
+    return true;
+  }
   // 瞬时前置检查故障（限流／超时／DNS）在 24 小时静默期内的 runId：落库生而已读、
   // 不外发通知、不顶任务、归档目标放回已归档；超过 1 天未恢复后不再加入此集合。
   private readonly quietFailedRuns = new Set<string>();
@@ -3610,8 +3626,12 @@ export class Scheduler extends EventEmitter {
     }
     this.assertScheduleAvailable?.(schedule);
     await this.validateModelSelection?.(schedule);
+    // 插入在「发起」时的生命周期里成立;返回时若 stop() 已换代,这段续体不得回表
+    // 也不得拉起——清理后启动的执行体没人再扫(codex r18 P1 同族落点)。
+    const generation = this.lifecycleGeneration;
     const inserted = await this.storage.insert(schedule);
     this.schedulesWithKnownCleanCheck.add(id);
+    if (this.outlivedSchedulerGeneration(generation, 'create', id)) return inserted;
     if (inserted.status === 'active') {
       this.activeSchedules.set(id, inserted);
       if (inserted.lifecycle === 'resident' && this.canManageAutomaticSchedule?.(inserted) !== false) {
@@ -3684,7 +3704,7 @@ export class Scheduler extends EventEmitter {
     id: string,
     patch: UpdateScheduleInput,
     expected?: ScheduleMutationGuard,
-    internal?: { residentReleased?: boolean },
+    internal?: { residentReleased?: boolean; originGeneration?: number },
   ): Promise<Schedule> {
     if ((patch as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     patch = this.normalizeManagedWorkingDir(patch);
@@ -3920,6 +3940,12 @@ export class Scheduler extends EventEmitter {
       await this.releaseResidentExecutorQuiet(existing);
     }
     let updated: Schedule | null | undefined;
+    // 写库在「发起」时的生命周期里成立；返回时若 stop() 已换代，这段续体不得再
+    // 回表、不得拉起执行体（清理完成后启动的执行体没人再扫）——codex r18 P1 与
+    // resume（r17）、过期写入是同一族的落点。
+    // 递归重试轮不重新取代次：它继承外层发起时的代次（originGeneration），否则
+    // 重试轮自己「发起」于换代之后，门卫会判绿并照常回表拉起——同一族的第四个落点。
+    const generation = internal?.originGeneration ?? this.lifecycleGeneration;
     try {
       try {
         updated = await this.storage.update(id, updates, existing);
@@ -3928,7 +3954,9 @@ export class Scheduler extends EventEmitter {
         // （review r2 P2-2）。已放掉的还要按旧配置补拉执行体——回滚的是「这次
         // 编辑」，不是「已放掉」这个事实（review r4 Codex P2-D）。统一走
         // rollbackResidentTeardown（review r7 Codex P2）。
-        this.rollbackResidentTeardown(existing, now, residentImpacted || internal?.residentReleased);
+        if (!this.outlivedSchedulerGeneration(generation, 'update-rollback', id)) {
+          this.rollbackResidentTeardown(existing, now, residentImpacted || internal?.residentReleased);
+        }
         throw err;
       }
       // Do not reuse scheduling or validation decisions after a concurrent write.
@@ -3944,15 +3972,19 @@ export class Scheduler extends EventEmitter {
         try {
           return await this.updateUnlocked(id, patch, expected, {
             residentReleased: (internal?.residentReleased ?? false) || residentImpacted,
+            originGeneration: generation,
           });
         } catch (retryErr) {
           const fresh = await this.get(id);
-          if (fresh) {
+          if (fresh && !this.outlivedSchedulerGeneration(generation, 'update-retry-rollback', id)) {
             this.rollbackResidentTeardown(fresh, now, (internal?.residentReleased ?? false) || residentImpacted);
           }
           throw retryErr;
         }
       }
+      // 落库成功但已换代：行留在库里，由下一段生命周期启动时的读恢复；本段不得
+      // 回表、不得拉起（codex r18 P1）。
+      if (this.outlivedSchedulerGeneration(generation, 'update', id)) return updated;
       this.refreshAutomaticDispatchSchedules(updated);
       if (updated.status === 'active') {
         this.activeSchedules.set(id, this.keepInvalidScheduleQuarantined(updated, now));
@@ -4148,12 +4180,7 @@ export class Scheduler extends EventEmitter {
       nextFireAt: hasExpired(existing, now) ? undefined : beforeDeadline(existing, next),
     });
     if (!updated) throw new Error(`Schedule not found: ${id}`);
-    if (generation !== this.lifecycleGeneration) {
-      this.logger?.info?.('scheduler: discarding resume that outlived its scheduler generation', {
-        scheduleId: id,
-      });
-      return updated;
-    }
+    if (this.outlivedSchedulerGeneration(generation, 'resume', id)) return updated;
     // resume 同样是**排期语义**的改动(这一版的排期由用户重新起算),作废该任务名下
     // 的补排收据 —— 与 pause 同一把尺子:pause → resume 之后行回到 active 且
     // nextFireAt 可能与暂停前逐项相同,不动作废的话收据会把用户恢复出来的那一版

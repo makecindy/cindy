@@ -12331,4 +12331,243 @@ describe('resident lifecycle (持续运行)', () => {
     expect(releaseCalls).toBeGreaterThanOrEqual(0);
     updateSpy.mockRestore();
   });
+
+  // 同一族的第三个落点（codex r18 P1）：update 的写库在 stop() 换代之后返回，
+  // 续体原本会把行回表并拉起执行体——清理完成后启动的执行体没人再扫。
+  it('r18 守卫：stop 期间在途的编辑返回后不再回表与拉起执行体', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let updateWriteEntered!: () => void;
+    let finishUpdateWrite!: () => void;
+    const updateWriteEnteredPromise = new Promise<void>((resolve) => {
+      updateWriteEntered = resolve;
+    });
+    const updateWriteGate = new Promise<void>((resolve) => {
+      finishUpdateWrite = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r18' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const ensureBeforeEdit = ensureCalls;
+    const realUpdate = h.storage.update.bind(h.storage);
+    // 编辑只改元数据（不动命令/目录/阈值）：residentImpacted 为 false，所以拆除
+    // 栅栏不参与——本条守的正是「普通编辑返回后仍会回表 + 拉起」这条路。
+    const updateSpy = vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      updateWriteEntered();
+      await updateWriteGate;
+      return realUpdate(id, patch, expected);
+    });
+    const editing = h.scheduler.update(s.id, { name: 'r18 edited name' });
+    await updateWriteEnteredPromise;
+    await h.scheduler.stop();
+    finishUpdateWrite();
+    await editing;
+    // 换代之后的续体不得回表、不得拉起。
+    expect(
+      (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has(s.id),
+    ).toBe(false);
+    expect(ensureCalls).toBe(ensureBeforeEdit);
+    const holders = (h.scheduler as unknown as {
+      residentExecutorHolders: Map<string, unknown>;
+    }).residentExecutorHolders;
+    expect(holders.size).toBe(0);
+    updateSpy.mockRestore();
+  });
+
+  // 同族其余两个落点：create 的插入、update 写库失败的回滚。两者原本都会在换代后
+  // 把行放回调度表/拉起。
+  it('r18 守卫：stop 期间在途的新建返回后不再回表与拉起执行体', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let insertEntered!: () => void;
+    let finishInsert!: () => void;
+    const insertEnteredPromise = new Promise<void>((resolve) => {
+      insertEntered = resolve;
+    });
+    const insertGate = new Promise<void>((resolve) => {
+      finishInsert = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r18-create' }),
+    });
+    await h.scheduler.start();
+    const realInsert = h.storage.insert.bind(h.storage);
+    const insertSpy = vi.spyOn(h.storage, 'insert').mockImplementation(async (schedule) => {
+      insertEntered();
+      await insertGate;
+      return realInsert(schedule);
+    });
+    const creating = h.scheduler.create(residentInput);
+    await insertEnteredPromise;
+    await h.scheduler.stop();
+    finishInsert();
+    const created = await creating;
+    expect(
+      (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has(created.id),
+    ).toBe(false);
+    expect(ensureCalls).toBe(0);
+    insertSpy.mockRestore();
+  });
+
+  it('r18 守卫：stop 期间写库失败的编辑回滚不进调度表、不拉起', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let updateEntered!: () => void;
+    let failUpdate!: () => void;
+    const updateEnteredPromise = new Promise<void>((resolve) => {
+      updateEntered = resolve;
+    });
+    const updateGate = new Promise<void>((resolve) => {
+      failUpdate = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r18-rollback' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const ensureBeforeEdit = ensureCalls;
+    const updateSpy = vi.spyOn(h.storage, 'update').mockImplementation(async () => {
+      updateEntered();
+      await updateGate;
+      throw new Error('r18 storage offline');
+    });
+    const editing = h.scheduler.update(s.id, { name: 'r18 offline edit' });
+    await updateEnteredPromise;
+    await h.scheduler.stop();
+    failUpdate();
+    await expect(editing).rejects.toThrow('r18 storage offline');
+    // 写库失败的回滚不得在换代后把旧行放回调度表，也不得补拉执行体。
+    expect(
+      (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has(s.id),
+    ).toBe(false);
+    expect(ensureCalls).toBe(ensureBeforeEdit);
+    updateSpy.mockRestore();
+  });
+
+  // 同族第四个落点：写库返回空（守卫不匹配）后的重试轮。重试轮如果重新取当前
+  // 代次，它「发起」于换代之后，门卫判绿后照样把行放回调度表并拉起——外层发起
+  // 时的代次必须一路继承下去。
+  it('r18 守卫：换代后的编辑重试轮继承发起代次，不回表不拉起', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let updateEntered!: () => void;
+    let releaseUpdate!: () => void;
+    const updateEnteredPromise = new Promise<void>((resolve) => {
+      updateEntered = resolve;
+    });
+    const updateGate = new Promise<void>((resolve) => {
+      releaseUpdate = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r18-retry' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const ensureBeforeEdit = ensureCalls;
+    const realUpdate = h.storage.update.bind(h.storage);
+    let updateCalls = 0;
+    // 首轮返回空：走上层重试轮；重试轮的写库返回真实行（行仍在库里，未删除）。
+    const updateSpy = vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      updateCalls += 1;
+      if (updateCalls === 1) {
+        updateEntered();
+        await updateGate;
+        return null;
+      }
+      return realUpdate(id, patch, expected);
+    });
+    const editing = h.scheduler.update(s.id, { name: 'r18 retry edit' });
+    await updateEnteredPromise;
+    await h.scheduler.stop();
+    releaseUpdate();
+    const result = await editing;
+    expect(result.name).toBe('r18 retry edit');
+    // 重试轮的写库确实发生了（不是被首轮短路），但换代后的续体不得回表、不得拉起。
+    expect(updateCalls).toBe(2);
+    expect(
+      (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has(s.id),
+    ).toBe(false);
+    expect(ensureCalls).toBe(ensureBeforeEdit);
+    const holders = (h.scheduler as unknown as {
+      residentExecutorHolders: Map<string, unknown>;
+    }).residentExecutorHolders;
+    expect(holders.size).toBe(0);
+    updateSpy.mockRestore();
+  });
+
+  // 同族第五个落点：重试轮自身写库抛错后的回滚。重试轮的 catch 已由代次门拦住，
+  // 但外层 retry 的 catch 会重新读行并再一次 rollbackResidentTeardown —— 那里是
+  // 第二道门，漏了照样在换代后回表并补拉执行体。
+  it('r18 守卫：换代后重试轮写库失贤的回滚不进调度表、不拉起', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let updateEntered!: () => void;
+    let releaseUpdate!: () => void;
+    const updateEnteredPromise = new Promise<void>((resolve) => {
+      updateEntered = resolve;
+    });
+    const updateGate = new Promise<void>((resolve) => {
+      releaseUpdate = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+      },
+      releaseResidentExecutor: async () => {},
+      runnerImpl: async () => ({ sessionId: 'sess-r18-retry-fail' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const ensureBeforeEdit = ensureCalls;
+    let updateCalls = 0;
+    // 首轮返回空（走重试轮），重试轮写库抛错（走外层 retry 回滚）。
+    const updateSpy = vi.spyOn(h.storage, 'update').mockImplementation(async () => {
+      updateCalls += 1;
+      if (updateCalls === 1) {
+        updateEntered();
+        await updateGate;
+        return null;
+      }
+      throw new Error('r18 retry offline');
+    });
+    const editing = h.scheduler.update(s.id, { name: 'r18 retry offline edit' });
+    await updateEnteredPromise;
+    await h.scheduler.stop();
+    releaseUpdate();
+    await expect(editing).rejects.toThrow('r18 retry offline');
+    expect(updateCalls).toBe(2);
+    // 行仍在库里（未被删），但换代后的回滚不得把它放回调度表、不得补拉执行体。
+    expect(
+      (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has(s.id),
+    ).toBe(false);
+    expect(ensureCalls).toBe(ensureBeforeEdit);
+    const holders = (h.scheduler as unknown as {
+      residentExecutorHolders: Map<string, unknown>;
+    }).residentExecutorHolders;
+    expect(holders.size).toBe(0);
+    updateSpy.mockRestore();
+  });
 });
