@@ -8892,16 +8892,35 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           input: (request.input as Record<string, unknown>) ?? {},
           title: typeof request.title === 'string' ? request.title : undefined,
           description: typeof request.description === 'string' ? request.description : undefined,
+          sourceDescription: typeof metadata?.imSourceDescription === 'string'
+            ? metadata.imSourceDescription : undefined,
           autoReviewUnavailable: metadata?.autoReviewUnavailable === true,
-          autoReviewReason: typeof metadata?.autoReviewReason === 'string' ? metadata.autoReviewReason : undefined,
+          autoReviewReason: typeof metadata?.autoReviewReason === 'string' && metadata.autoReviewReason.trim()
+            ? metadata.autoReviewReason.trim() : undefined,
           suggestions: Array.isArray(request.suggestions) ? request.suggestions : undefined,
           mcpApp: app,
         };
         setState(sessionId, s => {
           const previous = s.pendingAppPermissions ?? [];
-          // Snapshot reconciliation must not re-enable a submitted decision.
-          if (previous.some(p => p.requestId === permission.requestId)) return s;
-          return { ...s, pendingAppPermissions: [...previous, permission] };
+          const existingIndex = previous.findIndex(p => p.requestId === permission.requestId);
+          if (existingIndex < 0) return { ...s, pendingAppPermissions: [...previous, permission] };
+
+          // A snapshot may arrive before the richer live request. Enrich only
+          // presentation metadata, leaving a submitted decision and all of its
+          // delivery flags intact.
+          const existing = previous[existingIndex]!;
+          const sourceDescription = existing.sourceDescription?.trim()
+            ? existing.sourceDescription : permission.sourceDescription;
+          const autoReviewReason = existing.autoReviewReason?.trim()
+            ? existing.autoReviewReason : permission.autoReviewReason;
+          const autoReviewUnavailable = existing.autoReviewUnavailable === true ||
+            permission.autoReviewUnavailable === true;
+          if (sourceDescription === existing.sourceDescription &&
+              autoReviewReason === existing.autoReviewReason &&
+              autoReviewUnavailable === existing.autoReviewUnavailable) return s;
+          const next = previous.slice();
+          next[existingIndex] = { ...existing, sourceDescription, autoReviewReason, autoReviewUnavailable };
+          return { ...s, pendingAppPermissions: next };
         });
         return;
       }
