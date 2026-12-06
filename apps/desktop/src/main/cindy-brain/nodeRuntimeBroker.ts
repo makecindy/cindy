@@ -51,12 +51,11 @@ import {
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
 import {
   GHOST_HARNESS_ACCOUNT_DIR_ARG,
-  GHOST_BYOK_MODEL_RELAY_URL_ARG,
-  GHOST_BYOK_MODEL_RELAY_TOKEN_ENV,
-  GHOST_BYOK_MODEL_RELAY_METADATA_ENV,
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
   GHOST_HARNESS_HOST_TOOLS_ONLY_ARG,
   GHOST_HARNESS_HOST_MODEL_ID_ENV,
+  GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV,
+  GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV,
   GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV,
@@ -1716,7 +1715,6 @@ export class GhostNodeRuntimeBroker {
             : []),
         ...(options?.accountDir ? [GHOST_HARNESS_ACCOUNT_DIR_ARG, options.accountDir] : []),
         ...(options?.hostToolsOnly ? [GHOST_HARNESS_HOST_TOOLS_ONLY_ARG] : []),
-        ...(byokRelay && options?.hostModelProxy ? [GHOST_BYOK_MODEL_RELAY_URL_ARG, options.hostModelProxy.url] : []),
       ];
       const isLocalWorkspace = !options?.remoteWorkspace && !options?.guestWorkspace;
       const pendingProxy = isLocalWorkspace
@@ -1742,20 +1740,17 @@ export class GhostNodeRuntimeBroker {
         || !ghost.approvedByokModelRelay?.includes(harnessId))) {
         throw revokedStartup();
       }
-      const hostModelEnv: Record<string, string> | undefined = options?.hostModelProxy
-        ? byokRelay ? {
-            [GHOST_BYOK_MODEL_RELAY_TOKEN_ENV]: options.hostModelProxy.token,
-            [GHOST_BYOK_MODEL_RELAY_METADATA_ENV]: JSON.stringify({
-              modelId: byokRelay.modelId, protocol: byokRelay.protocol,
-              contextWindow: byokRelay.contextWindow, maxOutputTokens: byokRelay.maxOutputTokens,
-            }),
-          } : {
-            [GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV]: options.hostModelProxy.url,
-            [GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV]: options.hostModelProxy.token,
-            [GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV]: options.hostModelProxy.protocol,
-            [GHOST_HARNESS_HOST_MODEL_ID_ENV]: options.hostModelProxy.modelId,
-          }
-        : undefined;
+      const hostModelProxy = options?.hostModelProxy;
+      const hostModelEnv: Record<string, string> | undefined = hostModelProxy ? {
+        [GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV]: hostModelProxy.url,
+        [GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV]: hostModelProxy.token,
+        [GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV]: hostModelProxy.protocol,
+        [GHOST_HARNESS_HOST_MODEL_ID_ENV]: hostModelProxy.modelId,
+        ...(hostModelProxy.contextWindow !== undefined
+          ? { [GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV]: String(hostModelProxy.contextWindow) } : {}),
+        ...(hostModelProxy.maxOutputTokens !== undefined
+          ? { [GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV]: String(hostModelProxy.maxOutputTokens) } : {}),
+      } : undefined;
       proc = hostModelEnv
         ? this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
             ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv, hostModelEnv)

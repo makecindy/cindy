@@ -543,7 +543,7 @@ describe('plugin engines in the new-task picker', () => {
   // 企业转发必须绑定具体模型：真实 ModelSelectorContent 的「全部」和搜索均不能提供无法启动的默认模型。
   // 现有覆盖只验证了普通无模型引擎应有默认行。最小失败输入：仅声明企业转发且 models=[]；tier：unit（jsdom）。
   it('omits the standalone default of a BYOK relay-only engine in All and search', async () => {
-    const droid = engine('_ns__test__droid:droid', 'Factory Droid', { byokModelRelay: true });
+    const droid = engine('_ns__test__droid:droid', 'Factory Droid', { byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'] } });
     const ordinary = { ...agy, hostModelRouting: { protocols: ['openai-chat' as const] } };
     renderDraftPicker({ engines: [droid, ordinary], active: null, onSelect: vi.fn() });
     showAllModels();
@@ -1087,7 +1087,7 @@ describe('host-routed plugin engine trigger', () => {
 // 回归：选择器 §2.1 要求触发按钮显示实际选择。现有自有模型测试不覆盖 @供应商、
 // 且引擎不报模型的草稿；unit（jsdom）渲染真实 ModelSelector，核对按钮文字和读屏名称。
 describe('BYOK host-routed plugin engine trigger', () => {
-  const droid = engine('_ns__test__droid:droid', 'Factory Droid', { byokModelRelay: true });
+  const droid = engine('_ns__test__droid:droid', 'Factory Droid', { byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'] } });
   const sonnetId = 'byok-claude-code/claude-sonnet-5-5';
   const row = (id: string, name: string): CatalogModel => ({
     id, name, contextWindow: 200_000, efforts: [], defaultEffort: null,

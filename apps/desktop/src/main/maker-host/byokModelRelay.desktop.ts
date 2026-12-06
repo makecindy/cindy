@@ -1,11 +1,11 @@
 import { isByokProviderId, isModelDisabled, isProviderDisabled } from '@cindy/model-providers';
 
-import { pluginEngineHostRoutedProviderId } from '../../shared/pluginEngines.js';
+import { pluginEngineHostRoutedProviderId, supportsPluginEngineHostProvider } from '../../shared/pluginEngines.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { onAuthStateChange } from '../authManager.js';
 import { findGhostForInstanceId, readByokModelRelayOrganization } from '../cindy-brain/index.js';
-import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
+import { getPluginHarnessRegistry, readPublishedPluginHarness } from '../cindy-brain/pluginHarnesses.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { readByokCredential, readByokInferenceBase, readByokRelayAuthority, readReadyByokOrganization } from '../model-access/byokCredentials.js';
 import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
@@ -14,6 +14,7 @@ import { companyExecutionReporting, companyModelTokens, startCompanyUsage } from
 import { turnUsageAdmission } from '../usage/turnUsageAdmission.js';
 import { getActiveCatalog, onActiveCatalogChanged } from './active-catalog.js';
 import { byokModelRelayRevokedStartupError, openByokModelRelay } from './byokModelRelay.js';
+import { hostModelProxyLimits } from './pluginHarnessModelProxy.js';
 import { checkModelRoute, describeModelRouteRejection } from './model-route-guard.js';
 import { getHostModelAccessStore, readModelDisableOverrides } from './model-disable-store.js';
 import { outboundFetch } from './outbound-fetch.desktop.js';
@@ -40,7 +41,7 @@ export async function openDesktopByokModelRelay(
     && priorInstall.approvedByokModelRelay?.includes(ref.harnessId) === true;
   const denied = (message: string) => hadApproval ? byokModelRelayRevokedStartupError() : new Error(message);
   if (isAppSessionBoundaryPending()) throw denied(localTaskRequired);
-  const organization = harness?.byokModelRelay && ghost && readByokModelRelayOrganization(harness.ghostId);
+  const organization = harness && supportsPluginEngineHostProvider(harness, route.providerId) && ghost && readByokModelRelayOrganization(harness.ghostId);
   const revision = ghost?.approval?.state === 'approved' ? ghost.approval.revision : undefined;
   if (!harness || !ghost || !organization || !revision) {
     throw denied('This plugin engine has not been approved to use enterprise BYOK models.');
@@ -72,6 +73,8 @@ export async function openDesktopByokModelRelay(
   const current = () => {
     if (!ownerCurrent() || readReadyByokOrganization(providerId) !== organization
       || !credentialAuthority || credentialAuthority !== readByokRelayAuthority(providerId)) return false;
+    const published = readPublishedPluginHarness(harnessKey);
+    if (!published?.hostModelRouting?.protocols.includes(MESSAGES)) return false;
     const prefs = readPluginEnginePrefs(harnessKey);
     const installed = findGhostForInstanceId(harness.ghostId);
     return !prefs.suspended && !prefs.disabledModels?.includes(modelId) && !!installed?.enabled
@@ -92,8 +95,7 @@ export async function openDesktopByokModelRelay(
   return openByokModelRelay({
     metadata: {
       modelId, protocol: MESSAGES,
-      ...(model.contextWindowVerified ? { contextWindow: model.contextWindow } : {}),
-      ...(model.maxOutput ? { maxOutputTokens: model.maxOutput } : {}),
+      ...hostModelProxyLimits(model),
     },
     current,
     resolveUpstream: () => {

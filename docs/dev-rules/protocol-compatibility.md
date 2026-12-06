@@ -25,7 +25,9 @@
 
 在既有宿主选型 `acp-plugin:<实例>:<引擎>@<供应商>` 上，v3 `harnesses[].byokModelRelay?: { protocol: 'anthropic-messages' }` 独立声明企业 BYOK 能力。仅当前组织市场来源或当前组织 Forge 作者自测，且 receipt `approvedByokModelRelay` 记录本引擎时可用；旧 receipt 缺字段不授权、不迁移，普通引擎和宿主代理不变。发布该能力前的宿主保留未知的引擎扩展，但不会启用企业转发。理解本期协议的宿主安装新包时只接受 `byokModelRelay` 对象中的 `protocol`，有额外字段就会拒装；扩展只在同一个引擎声明中追加可选的同级字段。声明格式由 plugin-protocol 校验；存量快照只忽略不合规的企业转发字段而保留普通引擎。
 
-Desktop 本机以固定 argv `--cindy-byok-model-relay-url` 和两个仅包装进程可用的环境变量 `CINDY_BYOK_MODEL_RELAY_TOKEN` / `CINDY_BYOK_MODEL_RELAY_METADATA` 交付。只允许该进程选中的一对企业供应商和对话模型，真凭证只在 Main 的 HTTPS 出站使用，不跟随重定向。只开放 `POST /v1/messages`；本地鉴权失败不出网。不新增 ACP、Device Link 或中转协议的字段、通道或发送失败码；旧 Host 不发这些参数。启动时撤权的消息沿用既有「未发送」投影：只有用户手动重试才重新校验授权并尝试发送，后续消息和断网恢复不会代为重发。本机任务允许同账号远程操作和共享任务访客发消息，仍以执行电脑当前账号复核授权与归属用量；第一版不支持 Node Host、在其它电脑执行或通过供应商分享借用。现有 argv、环境变量名称及元数据字段含义不变；元数据扩展只追加可选字段。Bearer 是当前会话包装进程有时限、可重复使用的凭证，不是每次请求用一次。`models.byokPluginRelay` 只说明这个宿主支持同一套进程契约，不表示某条远程路由可用。作者契约见随包手册「本机引擎使用企业 BYOK 模型」。
+Desktop BYOK 任务复用 `hostModelRouting` 会话契约：只有安装回执已批准，且 `PUT /harnesses` 实时上报支持 `anthropic-messages` 时才配对。入口使用 `CINDY_HOST_MODEL_PROXY_URL`（带 `/v1`）、`CINDY_HOST_MODEL_PROXY_TOKEN`、`CINDY_HOST_MODEL_PROTOCOL`、`CINDY_HOST_MODEL_ID`；口令可复用，可放在 `Authorization: Bearer` 或 `x-api-key`。所有宿主模型路由可追加 `CINDY_HOST_MODEL_CONTEXT_WINDOW` 和 `CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS`，为已确认的十进制 token 数，未知时省略，旧插件可忽略。安装授权项、确认指纹和回执字段不变。
+
+BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改写为当次授权模型；真凭证只在 Main 向受信任 HTTPS 上游注入，不跟随重定向。保留 BYOK 专有 `byok_relay_*` 错误码和错误脱敏规则。不新增 ACP、Device Link 通道或发送失败码；启动时撤权的消息沿用「未发送」，只有手动重试才重新校验。同账号远程操作及共享访客输入仍以执行电脑当前账号复核授权和归属用量；第一版不支持 Node Host 上的 BYOK、跨电脑执行或通过供应商分享借用。`models.byokPluginRelay` 只说明宿主支持企业 BYOK，不表示某条路由可用。
 
 ## 任务重试进度
 

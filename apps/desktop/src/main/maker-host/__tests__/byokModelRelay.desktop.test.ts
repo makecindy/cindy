@@ -38,8 +38,9 @@ vi.mock('../../cindy-brain/index.js', () => ({
   readByokModelRelayOrganization: () => state.organization,
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
+  readPublishedPluginHarness: () => state.pluginEnabled ? { hostModelRouting: { protocols: ['anthropic-messages'] } } : undefined,
   getPluginHarnessRegistry: () => ({
-    list: () => state.pluginEnabled ? [{ key: harnessKey, ghostId: 'fixture-plugin', harnessId: 'droid', name: 'Factory Droid', byokModelRelay: true }] : [],
+    list: () => state.pluginEnabled ? [{ key: harnessKey, ghostId: 'fixture-plugin', harnessId: 'droid', name: 'Factory Droid', byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'] } }] : [],
     onChange: () => { state.beforeWatch?.(); return () => {}; },
   }),
 }));
@@ -363,7 +364,7 @@ describe('Desktop BYOK relay authority and accounting', () => {
     try {
       await setup();
       handle = await state.opened.mock.results[0].value;
-      const response = await fetch(`${handle!.url}/v1/messages`, {
+      const response = await fetch(`${handle!.url}/messages`, {
         method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${handle!.token}` },
         body: JSON.stringify({ model: modelId, messages: [] }),
       });

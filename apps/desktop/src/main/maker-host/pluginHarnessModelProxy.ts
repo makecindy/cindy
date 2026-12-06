@@ -22,10 +22,12 @@ import {
   appendProviderRequestPath,
   buildUserProvider,
   storedCustomProviderId,
+  type CatalogModel,
   type CustomProviderConfig,
 } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import type { GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
+import { getActiveCatalog } from './active-catalog.js';
 import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
 import {
   getProviderRouteCredentialRevision,
@@ -67,7 +69,20 @@ export class ProxyAuthorizationError extends Error {
   }
 }
 
-export interface PluginHarnessModelProxyRoute {
+export interface HostModelProxyLimits {
+  contextWindow?: number;
+  maxOutputTokens?: number;
+}
+
+export function hostModelProxyLimits(model?: CatalogModel): HostModelProxyLimits {
+  const known = (value?: number): value is number => value !== undefined && Number.isSafeInteger(value) && value > 0;
+  return {
+    ...(model?.contextWindowVerified && known(model.contextWindow) ? { contextWindow: model.contextWindow } : {}),
+    ...(known(model?.maxOutput) ? { maxOutputTokens: model.maxOutput } : {}),
+  };
+}
+
+export interface PluginHarnessModelProxyRoute extends HostModelProxyLimits {
   providerId: string;
   protocol: GhostHarnessModelProtocol;
   /** Upstream base URL (e.g. `https://cli-chat-proxy.grok.com/v1` or custom provider baseUrl). */
@@ -92,7 +107,7 @@ export interface PluginHarnessModelProxyRoute {
   onUpstreamError?: (info: { status: number; body: string; requestHeaders: Record<string, string> }) => Promise<void> | void;
 }
 
-export interface PluginHarnessModelProxyHandle {
+export interface PluginHarnessModelProxyHandle extends HostModelProxyLimits {
   /** Loopback base URL with `/v1` prefix (e.g. `http://127.0.0.1:54321/v1`). */
   url: string;
   /** Ephemeral random Bearer token required on every request. */
@@ -122,10 +137,10 @@ function bearerTokenMatches(authHeader: string | undefined, expectedToken: strin
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function apiKeyHeaderMatches(req: IncomingMessage, expectedToken: string): boolean {
-  const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+export function apiKeyHeaderMatches(headers: IncomingMessage['headers'], expectedToken: string): boolean {
+  const auth = typeof headers.authorization === 'string' ? headers.authorization : undefined;
   if (bearerTokenMatches(auth, expectedToken)) return true;
-  const xApiKey = typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined;
+  const xApiKey = typeof headers['x-api-key'] === 'string' ? headers['x-api-key'] : undefined;
   if (!xApiKey) return false;
   const a = Buffer.from(xApiKey, 'utf8');
   const b = Buffer.from(expectedToken, 'utf8');
@@ -290,7 +305,7 @@ export async function openPluginHarnessModelProxy(
       sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
       return;
     }
-    if (!apiKeyHeaderMatches(req, token)) {
+    if (!apiKeyHeaderMatches(req.headers, token)) {
       sendJson(res, 401, { error: { message: 'Invalid session proxy token' } });
       return;
     }
@@ -510,6 +525,8 @@ export async function openPluginHarnessModelProxy(
     token,
     protocol: route.protocol,
     modelId: route.upstreamModelId,
+    ...(route.contextWindow !== undefined ? { contextWindow: route.contextWindow } : {}),
+    ...(route.maxOutputTokens !== undefined ? { maxOutputTokens: route.maxOutputTokens } : {}),
     close: closeProxy,
     onRevoked(listener) {
       if (revoked) {
@@ -625,6 +642,12 @@ export async function resolveHostModelProxyRoute(
     }
     const initialRevision = getProviderRouteCredentialRevision(hostProviderId);
     const upstreamModelId = stripXaiSubscriptionModelPrefix(trimmedModel, hostProviderId);
+    const providers = getActiveCatalog().providers;
+    const catalogProvider = providers.find(provider => provider.id === hostProviderId)
+      ?? providers.find(provider => provider.id === 'xai');
+    const model = RUNTIME_PREFERENCE.map(agent => catalogProvider?.models[agent]?.find(entry =>
+      stripXaiSubscriptionModelPrefix(entry.id, hostProviderId) === upstreamModelId,
+    )).find(entry => entry !== undefined);
     const assertXaiCoherent = (): void => {
       deps.assertOwnerBoundary?.();
       if (isProviderRouteMutationInProgress(hostProviderId)) {
@@ -648,6 +671,7 @@ export async function resolveHostModelProxyRoute(
       protocol: 'openai-responses',
       upstreamBaseUrl: DEFAULT_XAI_OAUTH_UPSTREAM_BASE,
       upstreamModelId,
+      ...hostModelProxyLimits(model),
       assertAuthorized: assertXaiCoherent,
       resolveUpstreamHeaders: async () => {
         assertXaiCoherent();
@@ -770,6 +794,9 @@ export async function resolveHostModelProxyRoute(
     upstreamBaseUrl: baseUrl,
     ...(requestPath ? { requestPath } : {}),
     upstreamModelId,
+    ...hostModelProxyLimits(modelListedOnAnyRuntime ? provider.models[agent]?.find(entry =>
+      stripCustomProviderModelPrefix(entry.id, hostProviderId, storedId) === upstreamModelId,
+    ) : undefined),
     assertAuthorized: assertCustomCoherent,
     ...(authMethod === 'oauth'
       ? {

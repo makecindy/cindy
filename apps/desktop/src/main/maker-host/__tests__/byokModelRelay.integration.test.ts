@@ -38,7 +38,7 @@ function fixture(outboundFetch: Ports['outboundFetch'], revokeAtListen = false,
   return { open, state, recordUsage };
 }
 
-function request(proxy: Handle, { selected = model, useToken = true, signal, pathname = '/v1/messages', headers }: {
+function request(proxy: Handle, { selected = model, useToken = true, signal, pathname = '/messages', headers }: {
   selected?: string; useToken?: boolean; signal?: AbortSignal; pathname?: string; headers?: Record<string, string>;
 } = {}) {
   return fetch(`${proxy.url}${pathname}`, {
@@ -58,7 +58,7 @@ function rawRequest(proxy: Handle, headers: FixtureHeaders, body = JSON.stringif
     'content-type': 'application/json', authorization: 'Bearer ' + proxy.token, ...headers,
   }).flatMap(([name, value]) => [value].flat().flatMap(entry => [name, entry]));
   return new Promise<{ status?: number; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
-    const req = httpRequest(proxy.url + '/v1/messages', { method: 'POST', headers: raw }, res => {
+    const req = httpRequest(proxy.url + '/messages', { method: 'POST', headers: raw }, res => {
       res.setEncoding('utf8');
       let body = '';
       res.on('data', chunk => { body += chunk; });
@@ -146,7 +146,7 @@ describe('BYOK Messages relay over loopback', () => {
     try {
       const { outboundFetch } = createOutboundTransport(() => null, { warn() {}, debug() {} });
       proxy = await fixture(outboundFetch, false, 'http://127.0.0.1:' + upstreamAddress.port + '/enterprise/v1/messages').open();
-      const body = '{ "model":"wrong-before-reencode", "model":"' + model + '", "messages":[] }';
+      const body = '{ "model":"first-unselected-model", "model":"second-unselected-model", "messages":[] }';
       const response = await rawRequest(proxy, {
         'proxy-authorization': 'fixture-client-proxy',
         cookie: 'fixture=client', connection: 'X-Plugin-Hop', 'x-plugin-hop': 'remove',
@@ -179,7 +179,7 @@ describe('BYOK Messages relay over loopback', () => {
       }
       // Manual redirect returns the upstream response, without sending the real
       // credential to the URL in Location (even back on the same server).
-      const redirect = await request(proxy, { pathname: '/v1/messages?redirect=true' });
+      const redirect = await request(proxy, { pathname: '/messages?redirect=true' });
       expect(redirect.status).toBe(302);
       expect(redirect.headers.get('location')).toBe('/never-follow');
       expect(await redirect.text()).toBe('fixture redirect');
@@ -419,34 +419,50 @@ describe('BYOK Messages relay over loopback', () => {
     });
   });
 
+  it('accepts the wrapper x-api-key and pins any requested model to the authorized model', async () => {
+    const send = vi.fn<Ports['outboundFetch']>().mockImplementation(async () => new Response('{}'));
+    const proxy = await fixture(send).open();
+    try {
+      const response = await request(proxy, {
+        pathname: '/messages', selected: 'other/model', useToken: false, headers: { 'x-api-key': proxy.token },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('{}');
+      expect(send).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({
+        body: JSON.stringify({ model, messages: [] }),
+        headers: expect.objectContaining({ 'x-api-key': upstreamKey, authorization: 'Bearer ' + upstreamKey }),
+      }), expect.any(Function));
+      expect(new URL(proxy.url).pathname).toBe('/v1');
+    } finally { await proxy.close(); }
+  });
+
   it('forwards the original Messages query without allowing any other target path', async () => {
     const send = vi.fn<Ports['outboundFetch']>().mockImplementation(async () => new Response('{}'));
     const proxy = await fixture(send).open();
     try {
       const query = '?beta=true&foo=%2f+%20&foo=';
-      const allowed = await request(proxy, { pathname: `/v1/messages${query}` });
+      const allowed = await request(proxy, { pathname: `/messages${query}` });
       expect(allowed.status).toBe(200);
       expect(await allowed.text()).toBe('{}');
       expect(send).toHaveBeenCalledExactlyOnceWith(
         `https://example.invalid/v1/messages${query}`, expect.anything(), expect.any(Function),
       );
-      const forbidden = await request(proxy, { pathname: '/v1/responses?beta=true' });
+      const forbidden = await request(proxy, { pathname: '/responses?beta=true' });
       expect(forbidden.status).toBe(403);
       expect((await forbidden.json()).error.code).toBe('byok_relay_invalid_target');
       expect(send).toHaveBeenCalledTimes(1);
     } finally { await proxy.close(); }
   });
 
-  it('does not relax the authorization, origin, upgrade or api-key admission checks', async () => {
+  it('refuses invalid local credentials, origin and upgrade on the BYOK relay', async () => {
     const send = vi.fn<Ports['outboundFetch']>();
     const proxy = await fixture(send).open();
     try {
       const cases: Array<{ headers: FixtureHeaders; status: number; code: string }> = [
         { headers: { authorization: 'Bearer invalid-fixture-token' }, status: 401, code: 'byok_relay_auth_required' },
-        { headers: { authorization: ['Bearer ' + proxy.token, 'Bearer duplicate'] }, status: 401, code: 'byok_relay_auth_required' },
         { headers: { origin: 'https://example.invalid' }, status: 403, code: 'byok_relay_invalid_target' },
         { headers: { upgrade: 'websocket' }, status: 403, code: 'byok_relay_invalid_target' },
-        { headers: { 'x-api-key': 'invalid-plugin-key' }, status: 403, code: 'byok_relay_invalid_target' },
+        { headers: { authorization: 'Bearer invalid-fixture-token', 'x-api-key': 'invalid-plugin-key' }, status: 401, code: 'byok_relay_auth_required' },
       ];
       for (const { headers, status, code } of cases) {
         const response = await rawRequest(proxy, headers);
@@ -504,7 +520,7 @@ describe('BYOK Messages relay over loopback', () => {
     } finally { await proxy.close(); }
   });
 
-  it('refuses a caller who only knows the port and a valid credential used for a different model', async () => {
+  it('refuses a caller who only knows the port and requests outside Messages', async () => {
     const send = vi.fn<Ports['outboundFetch']>();
     const proxy = await fixture(send).open();
     try {
@@ -514,16 +530,11 @@ describe('BYOK Messages relay over loopback', () => {
         type: 'authentication_error', code: 'byok_relay_auth_required',
         message: 'Enterprise BYOK model relay authentication failed.',
       } });
-      const wrongPath = await request(proxy, { pathname: '/v1/responses' });
+      const wrongPath = await request(proxy, { pathname: '/responses' });
       expect(wrongPath.status).toBe(403);
       expect(await wrongPath.json()).toMatchObject({ type: 'error', error: {
         type: 'permission_error', code: 'byok_relay_invalid_target',
         message: 'The enterprise BYOK model relay accepts only local Anthropic Messages requests.',
-      } });
-      const wrongModel = await request(proxy, { selected: 'other/model' });
-      expect(wrongModel.status).toBe(403);
-      expect(await wrongModel.json()).toEqual({ type: 'error', error: {
-        type: 'permission_error', message: 'This task is not authorized to use the requested model.',
       } });
       expect(send).not.toHaveBeenCalled();
     } finally { await proxy.close(); }

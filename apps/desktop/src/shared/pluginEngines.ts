@@ -354,7 +354,7 @@ export function isPluginEngineSelectable(
   return engine.availability.state !== 'unavailable' && engine.suspended !== true;
 }
 
-function hasOrdinaryHostModelRouting(engine: Pick<PluginEngineView, 'hostModelRouting'>): boolean {
+function hasHostModelRouting(engine: Pick<PluginEngineView, 'hostModelRouting'>): boolean {
   return Boolean(engine.hostModelRouting?.protocols.length);
 }
 
@@ -367,8 +367,8 @@ export function supportsPluginEngineHostProvider(
   hostProviderId: string,
 ): boolean {
   return hostProviderId.startsWith('byok-')
-    ? engine.byokModelRelay === true
-    : hasOrdinaryHostModelRouting(engine);
+    ? engine.byokModelRelay === true && engine.hostModelRouting?.protocols.includes('anthropic-messages') === true
+    : hasHostModelRouting(engine);
 }
 
 /**
@@ -378,21 +378,23 @@ export function supportsPluginEngineHostProvider(
  * (Google Gemini accounts) and DeepSeek Harness.
  */
 export function isPureHostRoutedPluginEngine(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'byokModelRelay'> & {
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider'> & {
     models: readonly unknown[];
     disabledModels?: readonly unknown[];
   },
 ): boolean {
   if (engine.accounts || engine.standaloneProvider) return false;
   if (engine.models.length > 0 || (engine.disabledModels?.length ?? 0) > 0) return false;
-  return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared || engine.byokModelRelay);
+  return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
 }
 
 /** Only BYOK relay is available: there is no engine-owned fallback model to offer. */
 export function isByokRelayOnlyPluginEngine(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'byokModelRelay' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels'>,
 ): boolean {
-  return engine.byokModelRelay === true && !hasOrdinaryHostModelRouting(engine) && isPureHostRoutedPluginEngine(engine);
+  const protocols = engine.hostModelRouting?.protocols;
+  return engine.byokModelRelay === true && isPureHostRoutedPluginEngine(engine)
+    && Boolean(protocols?.length && protocols.every(protocol => protocol === 'anthropic-messages'));
 }
 
 /**
@@ -481,11 +483,14 @@ function pickHostRoutedPluginHarnessCapability<
 >(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
+    providerId?: string;
     capabilities: Partial<Record<string, TCap>>;
   },
   preferredAgent?: string | null,
 ): TCap | undefined {
-  if (engine.byokModelRelay && !engine.hostModelRouting?.protocols.length) return entry.capabilities['claude-code'];
+  if (entry.providerId?.startsWith('byok-')) {
+    return supportsPluginEngineHostProvider(engine, entry.providerId) ? entry.capabilities['claude-code'] : undefined;
+  }
   const supported = engine.hostModelRouting?.protocols;
   if (!supported?.length) return undefined;
   const supportedSet = new Set<string>(supported);
@@ -513,6 +518,7 @@ function pickHostRoutedPluginHarnessCapability<
 export function resolveHostRoutedPluginHarnessModelId(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
+    providerId?: string;
     modelId: string;
     capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
   },
@@ -537,6 +543,7 @@ export function resolveHostRoutedPluginHarnessModelId(
 export function resolveHostRoutedPluginHarnessModelIds(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
+    providerId?: string;
     modelId: string;
     recommended?: string | null;
     candidates?: readonly string[];
@@ -581,6 +588,7 @@ export function resolveHostRoutedPluginHarnessModelIds(
 export function resolveHostRoutedPluginHarnessEfforts(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
+    providerId?: string;
     capabilities: Partial<
       Record<
         string,

@@ -4100,21 +4100,41 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     const retireRelay = vi.fn();
     try {
       const proc = await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: {
-        url: 'http://127.0.0.1:40000', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
-        byokRelay: { current: () => true, revoke: retireRelay, modelId: 'model', protocol: 'anthropic-messages' },
+        url: 'http://127.0.0.1:40000/v1', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
+        contextWindow: 200_000, maxOutputTokens: 32_000,
+        byokRelay: { current: () => true, revoke: retireRelay },
       } });
-      // The ACP wrapper sees the public argv/env contract, not a vendor key.
       const entry = spawned[0]!;
-      expect(entry.args).toEqual(['--cindy-byok-model-relay-url', 'http://127.0.0.1:40000']);
+      expect(entry.args).toEqual([]);
       expect(entry.overrideEnv).toEqual({
-        CINDY_BYOK_MODEL_RELAY_TOKEN: 'synthetic-token',
-        CINDY_BYOK_MODEL_RELAY_METADATA: JSON.stringify({ modelId: 'model', protocol: 'anthropic-messages' }),
+        CINDY_HOST_MODEL_PROXY_URL: 'http://127.0.0.1:40000/v1',
+        CINDY_HOST_MODEL_PROXY_TOKEN: 'synthetic-token',
+        CINDY_HOST_MODEL_PROTOCOL: 'anthropic-messages',
+        CINDY_HOST_MODEL_ID: 'model',
+        CINDY_HOST_MODEL_CONTEXT_WINDOW: '200000',
+        CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS: '32000',
       });
       const closed = vi.fn();
       createAcpProcessTransport(proc, createConsoleLogger('relay-stop-fixture')).onClose(closed);
       await broker.stopAndWait('node-ghost');
       expect(closed).toHaveBeenCalledWith(expect.objectContaining({ hostStopReason: 'byok-model-relay-revoked' }));
       expect(retireRelay).toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
+  });
+
+  // Production process assembly: the two new values are optional on ordinary routes.
+  it('passes only known limits to an ordinary host-routed plugin wrapper', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost());
+    try {
+      const route = { url: 'http://127.0.0.1:40000/v1', token: 'synthetic-token', modelId: 'model',
+        protocol: 'openai-responses' as const };
+      await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: { ...route, contextWindow: 128_000, maxOutputTokens: 8_000 } });
+      await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: route });
+      expect(spawned[0]?.overrideEnv).toMatchObject({
+        CINDY_HOST_MODEL_CONTEXT_WINDOW: '128000', CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS: '8000',
+      });
+      expect(spawned[1]?.overrideEnv).not.toHaveProperty('CINDY_HOST_MODEL_CONTEXT_WINDOW');
+      expect(spawned[1]?.overrideEnv).not.toHaveProperty('CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS');
     } finally { broker.destroyAll(); }
   });
 
@@ -4160,8 +4180,8 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       try {
         const retire = vi.fn();
         const starting = broker.spawnHarness('node-ghost', 'dsh', usesByokRelay ? { hostModelProxy: {
-          url: 'http://127.0.0.1:40000', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
-          byokRelay: { current: () => true, revoke: retire, modelId: 'model', protocol: 'anthropic-messages' },
+          url: 'http://127.0.0.1:40000/v1', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
+          byokRelay: { current: () => true, revoke: retire },
         } } : undefined).catch((error: unknown) => error);
         expect(spawned).toHaveLength(1);
         if (revoked) await broker.stopAndWait('node-ghost');
