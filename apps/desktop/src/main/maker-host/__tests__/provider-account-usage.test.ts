@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
 import {
+  invalidateBailianCodingSession,
+  invalidateChangedBailianCodingBinding,
+  mutateBailianPersonalUsage,
+  setBailianCodingUsageAdapter,
+  setBailianPersonalUsageAdapter,
   invalidateKimiAccountUsage,
   setAccountUsageOAuthReader,
   readKimiCodingAccountUsage,
@@ -64,6 +69,219 @@ const DEEPSEEK_BALANCE = {
     },
   ],
 };
+
+describe('Bailian Coding Plan binding', () => {
+  afterEach(() => {
+    setBailianCodingUsageAdapter(undefined);
+    setBailianPersonalUsageAdapter(undefined);
+    resetProviderAccountUsageForTest();
+  });
+
+  it('keeps the existing Token Plan authorization for a connection with both plans', async () => {
+    const provider = mkProvider({ id: 'mixed', routing: {
+      codex: { upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding' },
+      pi: { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-token-plan-cn' },
+    } });
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
+    const unavailable = { status: 'unavailable', error: 'no-credentials' } as const;
+    const personal = {
+      read: vi.fn(async () => unavailable), connect: vi.fn(async () => unavailable), disconnect: vi.fn(async () => unavailable),
+    };
+    const coding = { ...personal, connect: vi.fn(async () => unavailable), clear: vi.fn(async () => true) };
+    setBailianPersonalUsageAdapter(personal);
+    setBailianCodingUsageAdapter(coding);
+    await mutateBailianPersonalUsage('mixed', 'connect');
+    expect(personal.connect).toHaveBeenCalledTimes(1);
+    expect(coding.connect).not.toHaveBeenCalled();
+  });
+
+  it('keeps reading MiMo on a mixed connection when Coding Plan is not bound', async () => {
+    const provider = mkProvider({ id: 'mixed-mimo', routing: {
+      pi: { upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding' },
+      codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
+    } });
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
+    setAccountUsageKeyReader(() => 'fixture-key');
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonRes({ object: 'token_plan', plan_code: 'pro',
+      quota: { total_credits: 100, used_credits: 20, remaining_credits: 80 } }));
+    setAccountUsageFetch(fetcher);
+    await readProviderAccountUsage({ providerId: provider.id });
+    expect(fetcher).toHaveBeenCalledWith('https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan', expect.anything());
+  });
+
+  it.each([false, true])('cleans up OAuth that finishes after a key change (first cleanup fails: %s)', async (cleanupFails) => {
+    const provider = mkProvider({ id: 'coding', routing: { codex: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header',
+      catalogPresetId: 'aliyun-bailian-coding',
+    } } });
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
+    let modelKey = 'original-test-key';
+    setAccountUsageKeyReader(() => modelKey);
+    const loggedOut = { status: 'unavailable', error: 'no-credentials' } as const;
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let active = false;
+    let failNextActiveDisconnect = cleanupFails;
+    const adapter = {
+      connect: vi.fn(async () => {
+        started.resolve();
+        await finish.promise;
+        active = true;
+        return { status: 'ready' as const, stale: false, snapshot: {
+          kind: 'bailian-coding-quota' as const, level: 'pro', fetchedAt: 1, windows: [],
+        } };
+      }),
+      read: vi.fn(async () => loggedOut),
+      disconnect: vi.fn(async () => {
+        if (active && failNextActiveDisconnect) {
+          failNextActiveDisconnect = false;
+          return { status: 'unavailable', error: 'unknown' } as const;
+        }
+        active = false;
+        return loggedOut;
+      }),
+      clear: async (): Promise<boolean> => (await adapter.disconnect()).error === 'no-credentials',
+    };
+    setBailianCodingUsageAdapter(adapter);
+    const connecting = mutateBailianPersonalUsage('coding', 'connect');
+    await started.promise;
+    modelKey = 'replacement-test-key';
+    invalidateChangedBailianCodingBinding();
+    expect(adapter.disconnect).toHaveBeenCalledTimes(2);
+    finish.resolve();
+    const result = await connecting;
+    expect(adapter.disconnect).toHaveBeenCalledTimes(3);
+    expect(result.status).toBe('unavailable');
+    if (cleanupFails) {
+      const blocked = { bailianCodingBinding: { state: 'disconnect-required' } };
+      expect(result).toMatchObject(blocked);
+      await expect(readProviderAccountUsage({ providerId: 'coding' })).resolves.toMatchObject(blocked);
+      await expect(mutateBailianPersonalUsage('coding', 'connect')).resolves.toMatchObject(blocked);
+      await expect(mutateBailianPersonalUsage('coding', 'disconnect')).resolves.toMatchObject(loggedOut);
+    } else {
+      expect(result).toMatchObject(loggedOut);
+      expect(result.bailianCodingBinding).toBeUndefined();
+    }
+    expect(active).toBe(false);
+    expect(adapter.connect).toHaveBeenCalledTimes(1);
+    expect(adapter.read).not.toHaveBeenCalled();
+  });
+
+  it('does not publish account quota until confirmed, then hides it after the model key changes', async () => {
+    const provider = mkProvider({ id: 'coding', routing: { codex: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1',
+      authStrategy: 'api-key-header',
+      catalogPresetId: 'aliyun-bailian-coding',
+    } } });
+    setAccountUsageProviderReader(id => id === 'coding' ? provider : id === 'coding-b' ? { ...provider, id } : undefined);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
+    let modelKey = 'original-test-key';
+    setAccountUsageKeyReader(() => modelKey);
+    const receipt = { status: 'ready', stale: false, snapshot: {
+      kind: 'bailian-coding-quota', level: 'pro', fetchedAt: 1,
+      windows: [{ id: 'perWeek', remaining: 500, total: 1000, resetsAt: null }],
+    } } as const;
+    const adapter = {
+      connect: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [...receipt.snapshot.windows] } })),
+      read: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [...receipt.snapshot.windows] } })),
+      disconnect: vi.fn(async () => ({ status: 'unavailable', error: 'no-credentials' } as const)),
+      clear: async (): Promise<boolean> => (await adapter.disconnect()).error === 'no-credentials',
+    };
+    setBailianCodingUsageAdapter(adapter);
+    const request = { providerId: 'coding' };
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'unavailable', error: 'no-credentials' });
+    await expect(mutateBailianPersonalUsage('coding', 'confirm')).resolves.toMatchObject({ status: 'unavailable', error: 'no-credentials' });
+    const pending = await mutateBailianPersonalUsage('coding', 'connect');
+    expect(pending).toMatchObject({ error: 'bailian-confirmation-required', bailianCodingBinding: { state: 'pending' } });
+    const obsoleteId = pending.bailianCodingBinding?.state === 'pending' ? pending.bailianCodingBinding.confirmationId : undefined;
+    const fresh = await mutateBailianPersonalUsage('coding', 'connect');
+    const freshId = fresh.bailianCodingBinding?.state === 'pending' ? fresh.bailianCodingBinding.confirmationId : undefined;
+    expect(freshId).toBeDefined();
+    expect(freshId).not.toBe(obsoleteId);
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', obsoleteId)).resolves.toMatchObject({ error: 'bailian-confirmation-required' });
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'bailian-confirmation-required' });
+    expect(adapter.read).not.toHaveBeenCalled();
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', freshId)).resolves.toMatchObject(receipt);
+    adapter.read.mockResolvedValueOnce({ status: 'unavailable', error: 'invalid-response' } as never);
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({
+      error: 'invalid-response', bailianCodingBinding: { state: 'confirmed' },
+    });
+    adapter.disconnect.mockResolvedValueOnce({ status: 'unavailable', error: 'unknown' } as never);
+    await expect(mutateBailianPersonalUsage('coding-b', 'connect')).resolves.toMatchObject({ error: 'unknown' });
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({
+      status: 'unavailable', bailianCodingBinding: { state: 'disconnect-required' },
+    });
+    await expect(mutateBailianPersonalUsage('coding', 'disconnect')).resolves.toMatchObject({ error: 'no-credentials' });
+    const replacement = await mutateBailianPersonalUsage('coding', 'connect');
+    const replacementId = replacement.bailianCodingBinding?.state === 'pending' ? replacement.bailianCodingBinding.confirmationId : undefined;
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', replacementId)).resolves.toMatchObject(receipt);
+    adapter.read.mockResolvedValueOnce({ status: 'unavailable', error: 'unknown', bailianCodingBinding: { state: 'disconnect-required' } } as never);
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ bailianCodingBinding: { state: 'disconnect-required' } });
+    await expect(mutateBailianPersonalUsage('coding', 'disconnect')).resolves.toMatchObject({ error: 'no-credentials' });
+    const afterCleanup = await mutateBailianPersonalUsage('coding', 'connect');
+    const afterCleanupId = afterCleanup.bailianCodingBinding?.state === 'pending' ? afterCleanup.bailianCodingBinding.confirmationId : undefined;
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', afterCleanupId)).resolves.toMatchObject(receipt);
+    await expect(readProviderAccountUsage(request, undefined, false)).resolves.toEqual({ status: 'unsupported' });
+    const cleanup = Promise.withResolvers<{ status: 'unavailable'; error: 'unknown' }>();
+    adapter.disconnect.mockImplementationOnce(() => cleanup.promise as never);
+    modelKey = 'replacement-test-key';
+    invalidateChangedBailianCodingBinding();
+    const reading = readProviderAccountUsage(request);
+    cleanup.resolve({ status: 'unavailable', error: 'unknown' });
+    const blocked = { status: 'unavailable', bailianCodingBinding: { state: 'disconnect-required' } };
+    await expect(reading).resolves.toMatchObject(blocked);
+    const readCount = adapter.read.mock.calls.length;
+    modelKey = 'original-test-key';
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', afterCleanupId)).resolves.toMatchObject(blocked);
+    expect(adapter.read).toHaveBeenCalledTimes(readCount);
+    modelKey = '';
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject(blocked);
+    await expect(mutateBailianPersonalUsage('coding', 'disconnect')).resolves.toMatchObject({ error: 'no-credentials' });
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'no-credentials' });
+    modelKey = 'original-test-key';
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'no-credentials' });
+  });
+  it('offers cleanup to the new local owner without carrying over old Coding Plan authorization', async () => {
+    const provider = mkProvider({ id: 'old-coding', routing: { codex: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header',
+      catalogPresetId: 'aliyun-bailian-coding',
+    } } });
+    let dataOwnerId = 'old-owner';
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId, generation: 1 }));
+    setAccountUsageProviderReader(id => id === (dataOwnerId === 'old-owner' ? 'old-coding' : 'new-coding')
+      ? { ...provider, id } : undefined);
+    setAccountUsageKeyReader(() => 'fixture-key');
+    const loggedOut = { status: 'unavailable', error: 'no-credentials' } as const;
+    const receipt = { status: 'ready', stale: false, snapshot: {
+      kind: 'bailian-coding-quota', level: 'pro', fetchedAt: 1, windows: [],
+    } } as const;
+    const adapter = {
+      connect: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [] } })),
+      read: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [] } })),
+      disconnect: vi.fn(async () => loggedOut),
+      clear: vi.fn(async () => true).mockResolvedValueOnce(false),
+    };
+    setBailianCodingUsageAdapter(adapter);
+    const pending = await mutateBailianPersonalUsage('old-coding', 'connect');
+    const nonce = pending.bailianCodingBinding?.state === 'pending' ? pending.bailianCodingBinding.confirmationId : undefined;
+    expect(nonce).toBeDefined();
+    await expect(mutateBailianPersonalUsage('old-coding', 'confirm', nonce)).resolves.toMatchObject(receipt);
+    adapter.read.mockClear();
+    dataOwnerId = 'new-owner';
+    invalidateBailianCodingSession();
+    const blocked = { status: 'unavailable', bailianCodingBinding: { state: 'disconnect-required' } };
+    await expect(readProviderAccountUsage({ providerId: 'new-coding' })).resolves.toMatchObject(blocked);
+    await expect(mutateBailianPersonalUsage('new-coding', 'connect')).resolves.toMatchObject(blocked);
+    await expect(mutateBailianPersonalUsage('new-coding', 'disconnect')).resolves.toMatchObject(loggedOut);
+    await expect(mutateBailianPersonalUsage('new-coding', 'confirm', nonce)).resolves.toMatchObject(loggedOut);
+    expect(adapter.clear).toHaveBeenCalledTimes(2);
+    expect(adapter.connect).toHaveBeenCalledTimes(1);
+    expect(adapter.read).not.toHaveBeenCalled();
+  });
+});
 
 function jsonRes(body: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), { status, headers });

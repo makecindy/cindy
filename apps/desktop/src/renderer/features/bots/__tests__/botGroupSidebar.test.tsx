@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/lib/toast';
 import type { BotGroupOpenPlanSummary, BotGroupSummary } from '../../../../shared/botGroupChat';
 import { botGroupReadKey, markBotRead, resetBotReadStateForTests } from '../botReadState';
+import { clearBotGroupDetails } from '../botGroupDetailCache';
 
 vi.mock('@/hooks/useProviderOnboarding', () => ({
   useProviderOnboarding: () => ({ visible: false }),
@@ -46,6 +47,8 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
   isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
+  isDataOwnerPushCurrent: () => true,
+  subscribeDataOwnerGeneration: () => () => {},
 }));
 
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
@@ -76,6 +79,9 @@ vi.mock('../botStore', () => ({
 vi.mock('../botGroupStore', () => ({
   useBotGroupList: () => ({ groups: mocks.groups, loaded: true }),
   refreshBotGroups: mocks.refreshGroups,
+}));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { ensureInitialMessages: vi.fn() },
 }));
 vi.mock('../BotDeleteDialog', () => ({ BotDeleteDialog: () => null }));
 vi.mock('../BotGroupCreateDialog', () => ({
@@ -178,6 +184,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearBotGroupDetails();
   vi.restoreAllMocks();
 });
 
@@ -1044,5 +1051,45 @@ describe('group pinning and unpinning', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.server.settings.archive' }));
     await waitFor(() => expect(mocks.manage).toHaveBeenCalledOnce());
     expect(readPinnedBotGroups('owner')).toEqual({});
+  });
+});
+
+describe('group pointerDown prefetch', () => {
+  it('only reads the server-group disk snapshot on pointerDown before a click commits navigation', async () => {
+    const getBotGroup = vi.fn(async () => ({ ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'pending' }));
+    window.electronAPI.maker.getBotGroup = getBotGroup;
+    window.electronAPI.maker.onBotGroupChanged = () => () => {};
+    mocks.groups = [
+      group({ id: 'g-active', name: '当前群聊' }),
+      group({ id: 'g-local', name: '本地群聊' }),
+      group({ id: 'g-server', name: '云端群聊', serverBacked: true }),
+    ];
+    mocks.params = { groupId: 'g-active' };
+    mocks.pathname = '/bots/groups/g-active';
+
+    const view = await renderSidebar();
+    const activeRow = view.container.querySelector('[data-bot-group-id="g-active"]')!;
+    const localRow = view.container.querySelector('[data-bot-group-id="g-local"]')!;
+    const serverRow = view.container.querySelector('[data-bot-group-id="g-server"]')!;
+
+    fireEvent.pointerDown(activeRow, { button: 0 });
+    fireEvent.pointerDown(serverRow, { button: 2 });
+    fireEvent.pointerDown(serverRow, { button: 0, metaKey: true });
+    fireEvent.pointerDown(serverRow, { button: 0, shiftKey: true });
+    fireEvent.pointerDown(localRow, { button: 0 });
+    expect(getBotGroup).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(serverRow, { button: 0 });
+    expect(getBotGroup.mock.calls).toEqual([['g-server', { cacheOnly: true }]]);
+
+    clearBotGroupDetails();
+    getBotGroup.mockClear();
+    writeTeammatesViewMode('owner', 'icons');
+    view.unmount();
+    await renderSidebar();
+    fireEvent.pointerDown(screen.getByRole('button', { name: '本地群聊' }), { button: 0 });
+    expect(getBotGroup).not.toHaveBeenCalled();
+    fireEvent.pointerDown(screen.getByRole('button', { name: '云端群聊' }), { button: 0 });
+    expect(getBotGroup.mock.calls).toEqual([['g-server', { cacheOnly: true }]]);
   });
 });

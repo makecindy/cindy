@@ -148,3 +148,28 @@ it('does not abort an in-flight registration on a routine identical directory re
   await expect(registration).resolves.toBeUndefined();
   expect(request).toHaveBeenCalledOnce();
 });
+
+// Regression: when PushNotificationsBridge is mounted as the scope reconciler, directory trust
+// updates must still configure native decryption trust without launching a second concurrent PUT.
+it.each([false, true])('forwards directory recovery to the bridge without another direct PUT (registration running: %s)', async running => {
+  const push = await import('@/notifications/pushNotifications');
+  await push.unregisterPushTokenBestEffort(null, 'global');
+  const inFlight = vi.spyOn(push, 'isPushRegistrationInFlight').mockReturnValue(running);
+  automaticPush.enabled = true;
+  automaticPush.permission = 'granted';
+  const { subscribeMobileAgentNetPushScope } = await import('@/device-link/agentNetPushRegistry');
+  const scopeEvents = vi.fn();
+  const unsubscribe = subscribeMobileAgentNetPushScope(scopeEvents, { reconcilesRegistration: true });
+  try {
+    const { request, identity, self, remote, guard } = start();
+    await vi.waitFor(() => expect(native.config).not.toBeNull());
+    expect(scopeEvents).toHaveBeenCalledWith('scope');
+    expect(scopeEvents).not.toHaveBeenCalledWith('directory');
+    updateMobileAgentNetNotificationTrust(identity, [self, remote], guard);
+    await vi.waitFor(() => expect(scopeEvents).toHaveBeenCalledWith('directory'));
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+    inFlight.mockRestore();
+  }
+});

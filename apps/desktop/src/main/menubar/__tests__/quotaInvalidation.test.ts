@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => ({
   providerName: 'OpenAI',
   providerCustomName: false,
   applyDraftRoute: vi.fn(),
-  settings: {} as Partial<typeof DEFAULT_MENUBAR_SETTINGS>, deviceLink: false, listDevices: vi.fn(),
+  settings: {} as Partial<typeof DEFAULT_MENUBAR_SETTINGS>, deviceLink: false, listDevices: vi.fn(), remoteInvoke: vi.fn(),
 }));
 vi.mock('electron', () => ({ app: mocks.app, Notification: class {} }));
 vi.mock('../../agent-island/service.js', () => ({ getAgentIslandService: () => ({
@@ -66,7 +66,7 @@ vi.mock('../../device-link/providerShareGuest.js', () => ({
   onProviderShareReceivedChanged: (callback: () => void) => { mocks.sharedChanged = callback; return () => { mocks.sharedChanged = null; }; },
 }));
 vi.mock('../../device-link/providerShareRuntime.js', () => ({ readReceivedProviderShareQuota: (...args: unknown[]) => mocks.sharedRead(...args) }));
-vi.mock('../../device-link/index.js', () => ({ getSelfDeviceId: () => 'self' }));
+vi.mock('../../device-link/index.js', () => ({ getSelfDeviceId: () => 'self', remoteBackgroundInvoke: (...args: unknown[]) => mocks.remoteInvoke(...args) }));
 vi.mock('../../device-link/dispatch.desktop.js', () => ({ getActiveControllers: () => subscriptions.getControlControllers() }));
 vi.mock('../../device-link/ipc.js', () => ({ handleListDevices: () => mocks.listDevices(), defaultDeps: () => ({}) }));
 vi.mock('../../device-link/deviceName.js', () => ({ deviceName: () => 'Fixture' }));
@@ -136,6 +136,7 @@ import { QuotaPanelController, refreshQuotaPanelsControlState } from '../../quot
 import { acceptMenubarDeviceIconPrefs, resetMenubarDeviceIconPrefsForTests } from '../deviceIcons';
 import { getQuotaOverviewService, QuotaOverviewService, readUsageWidgetSnapshot } from '../../quota-overview/service';
 import { beginAppSessionBoundary } from '../../appSessionState';
+import { registerMenubarRouteCatalogRefresh } from '../routeConfig';
 const { collectMenubarInputs: collectActual } = await vi.importActual<typeof import('../collect')>('../collect');
 let overview: QuotaOverviewService;
 beforeEach(() => {
@@ -155,7 +156,7 @@ beforeEach(() => {
   mocks.pluginEngines = []; mocks.pluginUsageRead.mockReset(); mocks.pluginEngineListeners.clear();
   mocks.presentationListeners.clear(); mocks.providerName = 'OpenAI'; mocks.providerCustomName = false;
   mocks.applyDraftRoute.mockReset();
-  mocks.settings = {}; mocks.deviceLink = false; mocks.listDevices.mockReset();
+  mocks.settings = {}; mocks.deviceLink = false; mocks.listDevices.mockReset(); mocks.remoteInvoke.mockReset();
   subscriptions.__testing.reset();
   mocks.quota = { spend: 2, maxBudget: 10, currency: 'CNY', fetchedAt: Date.now(), todaySpend: null };
 });
@@ -1298,4 +1299,182 @@ it('refreshes stale remote peers and received shares via fresh({ maxRemoteAgeMs 
   } finally {
     release();
   }
+});
+
+// 2026-12-06 auto triage (fingerprint 84885d813b13dea5), unit: real overview -> remote reader ->
+// device-link invoke, and the route catalog refresh the panel's merged providers come from. With the
+// panel closed all night, every background rebuild (usage broadcasts from running tasks) asked the
+// other computers for their model catalogs again once a minute, and a computer that stayed online
+// but unreadable was re-read every minute; the Mac Studio sent ~2,500 such reads and logged 3.8 MB
+// in 12 hours. Minimal input: one online computer whose catalog read times out, a usage broadcast
+// every 20s, then the panel opening and closing.
+const QUOTA_PEER: DeviceLinkDeviceView = {
+  deviceId: 'peer', name: 'Peer', platform: 'darwin', appVersion: '0.0.0', lastSeenAt: null, online: true, busy: false,
+  remoteControlEnabled: true, controlEnabled: true, isSelf: false,
+};
+const peerCatalogReads = () => mocks.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:provider:list').length;
+function readRemoteAndRoutes(routeAges: (number | undefined)[]) {
+  registerMenubarRouteCatalogRefresh(async ({ remoteMaxAgeMs }) => { routeAges.push(remoteMaxAgeMs); });
+  mocks.collect.mockImplementation(async (deps: MenubarCollectDeps) => {
+    await deps.readRemoteSubscriptions?.();
+    await deps.readRoutes?.();
+    return emptyMenubarInputs(Date.now(), 'Fixture');
+  });
+}
+async function broadcastUsageFor(ms: number) {
+  for (let elapsed = 0; elapsed < ms; elapsed += 20_000) {
+    for (const listener of mocks.usageListeners) listener();
+    await vi.advanceTimersByTimeAsync(Math.min(20_000, ms - elapsed));
+  }
+}
+
+it('backs off remote reads that keep failing and reads other computers at the closed-panel cadence', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  mocks.remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
+  const routeAges: (number | undefined)[] = [];
+  readRemoteAndRoutes(routeAges);
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCatalogReads()).toBe(1);
+    // 1, 2, 4, 8 minutes, then the closed-panel cadence; broadcasts inside a window read nothing.
+    const readsAt = [] as number[];
+    for (let minute = 1; minute <= 60; minute++) {
+      const before = peerCatalogReads();
+      await broadcastUsageFor(60_000);
+      if (peerCatalogReads() > before) readsAt.push(minute);
+    }
+    expect(readsAt).toEqual([2, 4, 8, 16, 26, 36, 46, 56]);
+    // Every background rebuild accepts route catalogs as old as the closed-panel cadence.
+    expect(routeAges.length).toBeGreaterThan(100);
+    expect(new Set(routeAges)).toEqual(new Set([10 * 60_000]));
+
+    // Opening the panel reads at once and retries at the panel's one-minute cadence while it stays open.
+    routeAges.length = 0;
+    const opened = peerCatalogReads();
+    overview.setInteractive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCatalogReads()).toBe(opened + 1);
+    await vi.advanceTimersByTimeAsync(3 * 60_000 + 1_000);
+    expect(peerCatalogReads()).toBe(opened + 4);
+    expect(new Set(routeAges)).toEqual(new Set([60_000]));
+    // Closing it resumes the backoff where it was rather than starting over at a minute.
+    overview.setInteractive(false);
+    const closed = peerCatalogReads();
+    await broadcastUsageFor(9 * 60_000);
+    expect(peerCatalogReads()).toBe(closed);
+    await broadcastUsageFor(2 * 60_000);
+    expect(peerCatalogReads()).toBe(closed + 1);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); randomSpy.mockRestore(); }
+});
+
+it('restarts the remote backoff on an explicit refresh and stops retrying once a read completes or collection stops', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  mocks.remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
+  const routeAges: (number | undefined)[] = [];
+  readRemoteAndRoutes(routeAges);
+  let release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await broadcastUsageFor(16 * 60_000 + 2_000);
+    expect(peerCatalogReads()).toBe(5);
+    // Explicit refresh: reads now and the next retry is a minute away again.
+    routeAges.length = 0;
+    overview.refresh(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCatalogReads()).toBe(6);
+    expect(routeAges).toEqual([60_000]);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(peerCatalogReads()).toBe(7);
+
+    // The computer answers: the retry ends and the next read waits for the closed-panel cadence.
+    mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
+      channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
+    await vi.advanceTimersByTimeAsync(121_000);
+    expect(peerCatalogReads()).toBe(8);
+    await broadcastUsageFor(9 * 60_000);
+    expect(peerCatalogReads()).toBe(8);
+    await broadcastUsageFor(2 * 60_000);
+    expect(peerCatalogReads()).toBe(9);
+
+    // A release while a failed read waits for its retry leaves nothing behind.
+    mocks.remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
+    await broadcastUsageFor(9 * 60_000 + 30_000);
+    expect(peerCatalogReads()).toBe(10);
+    release();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(peerCatalogReads()).toBe(10);
+    // Collecting again (or for another account) starts without the old backoff.
+    release = overview.acquire();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCatalogReads()).toBe(11);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(peerCatalogReads()).toBe(12);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); randomSpy.mockRestore(); }
+});
+
+it('reads at once when another computer\'s quota resets inside the backoff, keeping the backoff count', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  mocks.remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
+  // A computer still shown from its last reading, whose weekly window resets 20 minutes from now.
+  const resetsAtMs = Date.now() + 20 * 60_000;
+  registerMenubarRouteCatalogRefresh(async () => undefined);
+  mocks.collect.mockImplementation(async (deps: MenubarCollectDeps) => {
+    await deps.readRemoteSubscriptions?.();
+    const collected = emptyMenubarInputs(Date.now(), 'Fixture');
+    collected.sources.push({
+      kind: 'subscription', id: 'remote:peer', providerId: 'anthropic', family: 'claude', logoSvg: '', brand: 'Claude',
+      account: null, plan: 'Max', windows: [{ kind: 'week', usedPercent: 90, resetsAtMs, windowMinutes: 10_080 }],
+      credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: Date.now(), device: { id: 'peer', name: 'Peer' },
+    });
+    return collected;
+  });
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await broadcastUsageFor(16 * 60_000 + 2_000);
+    // 0, 2, 4, 8, 16 minutes; the next retry is due at 26.
+    expect(peerCatalogReads()).toBe(5);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(peerCatalogReads()).toBe(6);
+    // Still failing: the reset read counted as one more failure, so the next retry is 10 minutes on.
+    await vi.advanceTimersByTimeAsync(8 * 60_000);
+    expect(peerCatalogReads()).toBe(6);
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(peerCatalogReads()).toBe(7);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); randomSpy.mockRestore(); }
+});
+
+it('does not carry a read that settles after collection stops into the next collection', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  mocks.remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
+  readRemoteAndRoutes([]);
+  let release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await broadcastUsageFor(8 * 60_000 + 2_000);
+    expect(peerCatalogReads()).toBe(4);
+    // The 16-minute retry hangs; collection stops before it settles as another failure.
+    let settle!: (reply: unknown) => void;
+    mocks.remoteInvoke.mockImplementationOnce(() => new Promise((done) => { settle = done; }));
+    await vi.advanceTimersByTimeAsync(8 * 60_000);
+    expect(peerCatalogReads()).toBe(5);
+    release();
+    settle({ ok: false, error: { code: 'TIMEOUT', message: 'timed out' } });
+    await vi.advanceTimersByTimeAsync(0);
+    // Collecting again reads at once and retries a minute later, not inside the stopped collection's window.
+    release = overview.acquire();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerCatalogReads()).toBe(6);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(peerCatalogReads()).toBe(7);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); randomSpy.mockRestore(); }
 });

@@ -35,11 +35,11 @@ export function listProviderGroups(): Record<string, ProviderGroupConfig> {
   }));
 }
 
-export async function writeProviderGroup(providerId: string, config: unknown, expectedConfig?: ProviderGroupConfig | null) {
+export async function writeProviderGroup(providerId: string, config: unknown, expectedConfig?: ProviderGroupConfig | null, assertCaller?: () => void) {
   const raw = store.readProviderGroup(providerId);
   if (!raw?.localAccountIds?.length || !migratedLocalAccountGroup(providerId))
-    return store.writeProviderGroup(providerId, config, expectedConfig);
+    return store.writeProviderGroup(providerId, config, expectedConfig, assertCaller);
   if (expectedConfig !== undefined && !isDeepStrictEqual(computerGroup(providerId, raw), expectedConfig))
     throwIpcError('PROVIDER_GROUP_CHANGED', 'The provider group changed while it was being edited');
-  return store.writeProviderGroup(providerId, config, raw);
+  return store.writeProviderGroup(providerId, config, raw, assertCaller);
 }

@@ -45,6 +45,8 @@ export interface NativeSubscriptionAccount {
   id: string;
   /** Catalog provider authorized for this guest before the host selected the native OpenAI route. */
   readonly sharedProviderId?: string;
+  /** Logical Claude subscription provider whose model window and compaction settings apply. */
+  readonly contextProviderId?: string;
   configDir: string;
   defaultProfile?: boolean;
   assertCurrent(): void;

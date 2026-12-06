@@ -5978,7 +5978,7 @@ describe('官方 bot ack 表情(msg.op)', () => {
     expect(reactionEmojis(c.sent)).toEqual(['👀', expect.stringMatching(/^(🤔|🤓|✍)$/)]);
   });
 
-  it('账号切换后档位打回未知 —— 不拿上一位主人的选择顶上', async () => {
+  it('账号切换后档位打回未知 —— 不拿上一位用户的选择顶上', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
@@ -5991,7 +5991,7 @@ describe('官方 bot ack 表情(msg.op)', () => {
     const draining = d.deactivateAccount();
     fr.finish({ status: 'ok' });
     await draining;
-    // manager 在停用时 reset 成未知(null); 新主人的值到达前一帧不发。
+    // manager 在停用时 reset 成未知(null); 新用户的值到达前一帧不发。
     d.setEmojiReactionsMode(null);
     d.activateAccount();
     const next = collector();
@@ -6353,7 +6353,7 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     expect(end.clientFinal).toEqual({ complete: true });
   });
 
-  // 规则: 共享官方 Bot 群聊由客户端经 msg.op 直发时附带主人署名（私聊不加），且交回服务端的
+  // 规则: 共享官方 Bot 群聊由客户端经 msg.op 直发时附带所属用户署名（私聊不加），且交回服务端的
   // turn.end.finalText 保持无署名原文防双署名。入口: createHookDispatcher → handleDispatch；unit。
   it.each([
     ['telegram-group', 'telegram:group:bot:-100:42:g1', 'telegram', true],

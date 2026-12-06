@@ -599,6 +599,26 @@ describe('maker:predict-prompt — 多窗口同轮幂等', () => {
     expect(h.predict).toHaveBeenCalledTimes(1);
   });
 
+  it('cold desktop and mobile opens share one generation and reopen from the same host cache', async () => {
+    const open = (controllerPlatform: string) => runDeviceLinkInvokeContext({
+      controllerDeviceId: controllerPlatform, controllerPlatform, channel: 'maker:predict-prompt',
+    }, () => invokePredict({ ...VALID_REQUEST, cacheOnly: false }));
+    const expected = [{ prompt: '下一步做什么' }, { prompt: '下一步做什么' }];
+    await expect(Promise.all([open('darwin'), open('ios')])).resolves.toEqual(expected);
+    expect(h.predict).toHaveBeenCalledTimes(1);
+    await expect(Promise.all([open('ios'), open('darwin')])).resolves.toEqual(expected);
+    expect(h.predict).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects recovery after a new user message has landed in the durable transcript', async () => {
+    h.regenerateMaterial.mockResolvedValueOnce({
+      opening: { text: '', createdAt: null, rowid: null },
+      recent: [{ role: 'user', text: 'new message', createdAt: 3, rowid: 3 }],
+    });
+    await expect(invokePredict(VALID_REQUEST)).resolves.toEqual({ prompt: null });
+    expect(h.predict).not.toHaveBeenCalled();
+  });
+
   it('同一 session 同一 completion revision 并发时共享 Promise 和结果', async () => {
     let resolveFirst!: (value: string) => void;
     h.predict.mockImplementationOnce(

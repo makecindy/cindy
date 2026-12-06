@@ -160,14 +160,14 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return `${this.options.secretKeyPrefix ?? ""}${base}`;
   }
 
-  /** TOFU 认定的主人(首个私聊发言人); 还没人私聊过时为空串。 */
+  /** TOFU 认定的用户(首个私聊发言人); 还没人私聊过时为空串。 */
   getOwnerUserId(): string {
     return this.ownerUserId;
   }
 
   /**
-   * 直接认定主人(不等首个私聊): 宿主把设置页那份个人 bot 移给伙伴时带上原主人,
-   * 避免 TOFU 在迁移后换人。须在 saveCredentials 之后调用(换 AppKey 会清主人)。
+   * 直接认定用户(不等首个私聊): 宿主把设置页那份个人 bot 移给伙伴时带上原用户,
+   * 避免 TOFU 在迁移后换人。须在 saveCredentials 之后调用(换 AppKey 会清用户)。
    * 写不进安全存储时返回 false, 内存态不变。
    */
   presetOwnerUserId(ownerUserId: string): boolean {
@@ -194,7 +194,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return this.runInAccountScope(() => this.saveAndConnect({ appKey, appSecret }));
   }
 
-  /** 断开并清掉本实例的全部凭证(含 TOFU 主人)。 */
+  /** 断开并清掉本实例的全部凭证(含 TOFU 用户)。 */
   clearCredentials(): Promise<void> {
     return this.clearAndDisconnect();
   }

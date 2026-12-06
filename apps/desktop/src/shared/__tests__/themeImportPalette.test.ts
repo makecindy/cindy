@@ -298,7 +298,7 @@ describe('theme-import 模板 · Markdown token 只在源主题提供时才产�
 });
 
 /**
- * 「允许」按钮键帽派生（主人 2026-11-27 裁决：导入主题与内置主题同一规则）。
+ * 「允许」按钮键帽派生（产品 2026-11-27 裁决：导入主题与内置主题同一规则）。
  * 生产入口：buildThemeColorsFromPalette 产出的 perm-allow-kbd-bg 叠在 perm-allow-btn-bg 上，
  * 键帽文字是 perm-allow-btn-text，Kbd 整体 70% 不透明。旧模板直接取 chip / border，
  * 彩色强调色主题的键帽字只有约 1.1:1（golden 只覆盖 3 套内置色板，不覆盖任意导入色板）。

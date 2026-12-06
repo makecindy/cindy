@@ -1,10 +1,41 @@
 {
+  "questions": {
+    "title": "Navegação de perguntas",
+    "current": "A ler",
+    "loadEarlier": "Carregar perguntas anteriores",
+    "loading": "A carregar…",
+    "count_one": "{{count}} pergunta",
+    "count_other": "{{count}} perguntas",
+    "attachments_one": "{{count}} anexo",
+    "attachments_other": "{{count}} anexos",
+    "count_many": "{{count}} perguntas",
+    "attachments_many": "{{count}} anexos",
+    "all": "Todas",
+    "mine": "Minhas",
+    "showAll": "Mostrar todas as perguntas",
+    "onlyMine": "Mostrar apenas as minhas perguntas"
+  },
   "githubPrs": {
     "status": {
       "open": "Aberto",
       "draft": "Rascunho",
       "merged": "Integrado",
       "closed": "Fechado"
+    },
+    "details": {
+      "comments": "Comentários",
+      "unresolvedCount": "{{count}} por resolver",
+      "approvals": "Aprovações",
+      "approved": "Aprovado",
+      "changesRequested": "Alterações pedidas",
+      "reviewRequired": "Revisão necessária",
+      "running": "Em execução",
+      "queued": "Em fila",
+      "openProvider": "Abrir no {{provider}}",
+      "checks": "Verificações",
+      "passed": "Aprovadas",
+      "failed": "Falhas",
+      "skipped": "Ignoradas ou neutras"
     },
     "statusUnavailable": "Estado ainda não carregado",
     "title": "Gerir ligações de PR",
@@ -316,6 +347,8 @@
     }
   },
   "screen": {
+    "taskMoved": "Esta tarefa continua agora em {{name}}. Esta cópia é só de leitura.",
+    "taskMoving": "A mover para {{name}}… Não aceita novas mensagens até a mudança terminar.",
     "thinking": "A raciocinar…",
     "replyStreaming": "A gerar…",
     "tokenCount": "{{tokens}} tok",
@@ -765,7 +798,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "O modelo selecionado já não está disponível no respetivo fornecedor. Verifique a ligação nas Definições ou escolha outro modelo disponível.",
     "MODEL_CATALOG_UNCONFIRMED": "Não foi possível confirmar a lista de modelos. O modelo selecionado foi mantido. Atualiza a lista de modelos e tenta novamente.",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Mensagem não enviada. O Cindy não conseguiu confirmar o registo de segurança a tempo.",
-    "HARNESS_SWITCH_NOT_READY": "A mudança de Harness não está pronta. Verifique os detalhes do erro e tente novamente quando o Harness estiver pronto.",
+    "HARNESS_SWITCH_NOT_READY": "A mudança de Harness ainda não está pronta. Tente novamente dentro de momentos.",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "As contas disponíveis para este modelo atingiram o limite de utilização. Mude de modelo ou continue quando a quota for reposta.",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "Nenhum computador no grupo do fornecedor pode executar esta tarefa neste momento. Podem estar offline, em pausa, num período de espera ou sem este modelo. Verifique o grupo na página Acesso remoto e partilha deste fornecedor no computador.",
     "REMOTE_DAEMON_CLOSED": "A ligação remota caiu, possivelmente durante uma atualização. Este turno terminou. Envie a mensagem novamente.",

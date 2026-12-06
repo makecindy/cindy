@@ -53,6 +53,7 @@ export interface MobileAgentCapabilities {
   supportsScheduleAgentDeviceSelection?: boolean;
   /** Older hosts omit this and must not receive a model group schedule. */
   supportsScheduleModelGroup?: boolean;
+  supportsScheduleGroupDelivery?: boolean;
   /** Host supports setting or clearing the schedule model on this execution device. */
   supportsScheduleLocalModelSelection?: boolean;
   /** False on a device without desktop notifications; omitted by older Desktop versions. */
@@ -201,6 +202,7 @@ export function normalizeMobileAgentCapabilities(value: unknown): MobileAgentCap
     supportsOrcaRemoteWorkerAgentRelocation: value.supportsOrcaRemoteWorkerAgentRelocation === true,
     supportsScheduleAgentDeviceSelection: value.supportsScheduleAgentDeviceSelection === true,
     supportsScheduleModelGroup: value.supportsScheduleModelGroup === true,
+    supportsScheduleGroupDelivery: value.supportsScheduleGroupDelivery === true,
     supportsScheduleLocalModelSelection: value.supportsScheduleLocalModelSelection === true,
     ...(typeof value.supportsScheduleDesktopNotification === 'boolean'
       ? { supportsScheduleDesktopNotification: value.supportsScheduleDesktopNotification } : {}),

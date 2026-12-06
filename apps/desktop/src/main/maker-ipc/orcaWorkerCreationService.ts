@@ -12,7 +12,6 @@ import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission
 import type { DispatchWorkerTaskResult, OrcaWorkerEffort, OrcaWorkerStatus } from './orcaTeamService.js';
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
-import { markModelGroupSessionTaskEffort } from '../model-groups/sessionBindings.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from '../localDb/client/tx/types.js';
 import {
   resolveDefaultOrcaWorkerPermissionMode,
@@ -1241,8 +1240,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !deps.modelGroupStart) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable for this Worker location' };
     }
+    const callerExplicitModelGroupEffort = workingParams.modelGroup && workingParams.executionDeviceId === undefined
+      && workingParams.effort !== undefined && (!hasExplicitFallbackAgent || (!workingParams.model && !workingParams.providerId))
+      ? workingParams.effort : undefined;
     const modelGroup = workingParams.modelGroup && workingParams.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(workingParams.modelGroup, {
       keptModelName: workingParams.model || (lead.agentKind === 'acp' ? '' : lead.model),
+      ...(callerExplicitModelGroupEffort ? { context: { effort: callerExplicitModelGroupEffort, taskEffort: true } } : {}),
       ...(lead.remoteHostId ? { sshHostId: lead.remoteHostId } : {}),
     }) : null;
     const groupRoute = modelGroup?.route;
@@ -1253,16 +1256,13 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         message: `Model group "${workingParams.modelGroup}" has no available route right now.`,
       };
     }
-    const callerExplicitModelGroupEffort = !hasExplicitFallbackAgent && workingParams.effort !== undefined;
     if (groupRoute) {
       workingParams = {
         ...workingParams,
         agent: groupRoute.agentKind === 'cc' ? 'claude-code' : groupRoute.agentKind,
         providerId: groupRoute.providerId,
         model: groupRoute.model,
-        effort: callerExplicitModelGroupEffort
-          ? workingParams.effort
-          : (groupRoute.effort as OrcaWorkerEffort | undefined),
+        effort: groupRoute.effort as OrcaWorkerEffort | undefined,
         fast: !hasExplicitFallbackAgent && workingParams.fast !== undefined
           ? workingParams.fast
           : (groupRoute.fastMode ?? false),
@@ -1911,9 +1911,6 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           await assertCurrent?.();
           const bootstrapped = await deps.bootstrapSession(workerOpts);
           workerSession = bootstrapped.session;
-          if (callerExplicitModelGroupEffort && groupRoute) {
-            markModelGroupSessionTaskEffort(workerSession.id, workingParams.effort);
-          }
         } catch (err) {
           if (createdWorktreeSessionId) await cleanupBootstrappedWorkerSession(createdWorktreeSessionId);
           return toInternalFailure(err);
