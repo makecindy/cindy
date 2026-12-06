@@ -1,0 +1,197 @@
+{
+  "title": "Automazioni",
+  "create": "Nuova",
+  "computer": "Computer",
+  "allComputers": "Tutti i computer",
+  "offline": "Non in linea",
+  "searchPlaceholder": "Cerca automazioni",
+  "partialLoadError": "Impossibile caricare le automazioni da {{devices}}.",
+  "projectManagedHint": "Gestita dalla configurazione del progetto di questo repository. Modificala nel file di progetto sul tuo computer.",
+  "a11y": {
+    "chooseComputer": "Filtra per computer",
+    "toggleSchedule": "Attiva o disattiva l'automazione {{name}}",
+    "clearSearch": "Cancella ricerca"
+  },
+  "filters": {
+    "all": "Tutte",
+    "active": "Attiva",
+    "paused": "In pausa"
+  },
+  "actions": {
+    "runNow": "Esegui ora",
+    "pause": "Metti in pausa",
+    "resume": "Riprendi",
+    "edit": "Modifica",
+    "delete": "Elimina",
+    "cancel": "Annulla",
+    "retry": "Riprova",
+    "markAllRead": "Segna tutte come lette"
+  },
+  "delete": {
+    "title": "Eliminare {{name}}?"
+  },
+  "empty": {
+    "noComputerTitle": "Nessun computer connesso",
+    "noComputerCopy": "Connetti un computer con il controllo remoto abilitato per gestire le sue automazioni.",
+    "connectComputer": "Gestisci computer",
+    "offlineTitle": "I computer sono offline",
+    "offlineCopy": "Porta online un computer per visualizzare e gestire le sue automazioni.",
+    "noneTitle": "Ancora nessuna automazione",
+    "noneCopy": "Crea un'automazione pianificata o su richiesta per eseguire attività automaticamente sul tuo computer.",
+    "filteredTitle": "Nessuna automazione corrispondente",
+    "filteredCopy": "Prova a modificare la ricerca o il filtro.",
+    "clearFilters": "Rimuovi filtri"
+  },
+  "detail": {
+    "selectPrompt": "Seleziona un'automazione per visualizzare i dettagli e la cronologia delle esecuzioni.",
+    "linkedTask": "Attività collegata",
+    "configuration": "Configurazione",
+    "runs": "Esecuzioni recenti",
+    "noRuns": "Ancora nessuna esecuzione.",
+    "unread": "Nuova",
+    "expandPrompt": "Mostra il prompt completo",
+    "collapsePrompt": "Mostra meno",
+    "loadMoreRuns": "Carica altre esecuzioni",
+    "loadConfigError": "Impossibile caricare tutte le impostazioni dell'automazione. Riprova.",
+    "groupDelivery": "Invia al gruppo",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "Amico"
+  },
+  "form": {
+    "createTitle": "Nuova automazione",
+    "editTitle": "Modifica automazione",
+    "computer": "Computer",
+    "basics": "Dettagli",
+    "name": "Nome",
+    "namePlaceholder": "Ad es. Controllo mattutino delle PR",
+    "prompt": "Istruzioni",
+    "promptPlaceholder": "Descrivi cosa deve fare l'automazione",
+    "scriptModeHint": "Questa automazione esegue uno script configurato sul tuo computer. Le istruzioni sono facoltative.",
+    "schedule": "Pianificazione",
+    "presets": {
+      "daily": "Giornaliera",
+      "weekdays": "Giorni feriali",
+      "interval": "Intervallo",
+      "manual": "Manuale",
+      "custom": "Personalizzata"
+    },
+    "time": "Ora (24h)",
+    "intervalChip": "{{count}}min",
+    "intervalMinutes": "Ogni N minuti",
+    "cron": "Espressione cron",
+    "timezone": "Fuso orario",
+    "manualHint": "Si esegue solo se avviata manualmente.",
+    "workspace": "Spazio di lavoro",
+    "workspaceDialogue": "Dialogo",
+    "workspaceProject": "Cartella del progetto",
+    "workingDir": "Percorso della cartella sul computer",
+    "workingDirPlaceholder": "/percorso/del/progetto",
+    "options": "Comportamento",
+    "persistentSession": "Riutilizza la stessa attività",
+    "silentWhenIdle": "Non inviare notifiche se non è cambiato nulla",
+    "optionsHint": "Riutilizzare un'attività mantiene la cronologia tra le esecuzioni. La modalità silenziosa evita di inviare notifiche quando non è necessario intervenire.",
+    "save": "Salva modifiche",
+    "create": "Crea automazione",
+    "saving": "Salvataggio…",
+    "selectComputerRequired": "Scegli prima un computer online.",
+    "invalidTime": "Inserisci un orario valido nel formato HH:MM.",
+    "selectTime": "Esegui alle",
+    "selectInterval": "Ripeti ogni",
+    "hourLabel": "{{value}} h",
+    "minuteLabel": "{{value}} min",
+    "intervalHourChip": "{{count}} h"
+  },
+  "presentation": {
+    "delete": {
+      "noSessions": "Nessuna attività è stata creata da questa automazione.",
+      "sessions": "Questa automazione ha creato {{count}} attività. Le attività esistenti verranno mantenute.",
+      "withInflight": "{{sessions}} {{count}} esecuzioni sono ancora in corso."
+    },
+    "duration": {
+      "days": "{{count}}g",
+      "hours": "{{count}}h",
+      "minutes": "{{count}}min",
+      "minutesSeconds": "{{minutes}}min {{seconds}}s",
+      "seconds": "{{count}}s"
+    },
+    "pause": {
+      "title": "Mettere in pausa {{name}}?",
+      "detail": "{{count}} esecuzioni sono attualmente attive. La pausa le interrompe e impedisce attivazioni future.",
+      "preview": "Esecuzioni attive: {{count}}"
+    },
+    "relative": {
+      "justNow": "proprio ora",
+      "minutesAgo": "{{count}}min fa",
+      "hoursAgo": "{{count}}h fa",
+      "daysAgo": "{{count}}g fa"
+    },
+    "run": {
+      "canRestart": "Può essere rieseguita",
+      "delete": "Elimina",
+      "duration": "Eseguita per {{duration}}",
+      "durationUnknown": "Durata sconosciuta",
+      "markRead": "Segna come letta",
+      "noSession": "Nessuna attività creata",
+      "open": "Apri",
+      "restart": "Esegui di nuovo",
+      "runningFor": "In esecuzione da {{duration}}",
+      "session": "Attività {{id}}",
+      "unknownTime": "Ora sconosciuta",
+      "status": {
+        "running": "In esecuzione",
+        "success": "Riuscita",
+        "failed": "Non riuscita",
+        "aborted": "Interrotta",
+        "interrupted": "Interrotta",
+        "skipped": "Saltata"
+      }
+    },
+    "schedule": {
+      "dialogueWorkspace": "Dialogo",
+      "every": "Ogni {{duration}}",
+      "imminent": "Da eseguire ora",
+      "lastRun": "Ultima esecuzione {{relative}}",
+      "manual": "Manuale",
+      "nextRun": "Tra {{duration}}",
+      "noDirectory": "Nessuna cartella",
+      "once": "Una sola volta",
+      "paused": "In pausa",
+      "recurring": "Pianificata",
+      "waitingFirstRun": "In attesa della prima esecuzione",
+      "webhook": "Webhook",
+      "status": {
+        "active": "Attiva",
+        "paused": "In pausa",
+        "expired": "Completata"
+      },
+      "session": {
+        "bound": "Attività collegata",
+        "boundWithId": "Collegata a {{id}}",
+        "fresh": "Nuova attività",
+        "persistent": "Attività persistente",
+        "persistentDetail": "Riutilizza un'unica attività dopo la prima esecuzione",
+        "persistentWithId": "Persistente {{id}}"
+      }
+    },
+    "validation": {
+      "boundSession": "Seleziona un'attività collegata.",
+      "cron": "Inserisci un'espressione cron.",
+      "effort": "Il livello di impegno deve essere uno dei seguenti: {{values}}.",
+      "intervalPositiveInteger": "Inserisci un numero intero di minuti.",
+      "intervalUnsupported": "Scegli un intervallo in minuti supportato.",
+      "name": "Inserisci un nome.",
+      "preRunHookTimeout": "Il timeout di verifica deve essere un numero intero positivo in millisecondi.",
+      "prompt": "Inserisci le istruzioni.",
+      "templateParameter": "Inserisci il valore del modello: {{label}}",
+      "timezone": "Inserisci un fuso orario.",
+      "workingDir": "Inserisci il percorso di una cartella di progetto."
+    }
+  },
+  "syncingDevices": "Sincronizzazione di {{devices}}…",
+  "loadMoreItems": "Visualizzate {{shown}} di {{total}} · Carica altre",
+  "computerStatus": {
+    "syncing": "Sincronizzazione…",
+    "failed": "Caricamento non riuscito",
+    "count": "{{count}} automazioni"
+  }
+}

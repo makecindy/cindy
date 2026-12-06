@@ -1,6 +1,8 @@
+
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import {
   defaultClassicalReplyStyleFor,
@@ -107,6 +109,7 @@ const FALLBACK_CHAIN: Record<SupportedLocale, readonly SupportedLocale[]> = {
   'pt-PT': ['pt-PT', 'en'],
   'pt-BR': ['pt-BR', 'en'],
   id: ['id', 'en'],
+  it: ['it', 'en'],
   // 文言版缺 key 先落其现代底本，再落英文。
   'zh-Hant-x-lzh': ['zh-Hant-x-lzh', 'zh-TW', 'en'],
   'zh-Hans-x-lzh': ['zh-Hans-x-lzh', 'zh-CN', 'en'],

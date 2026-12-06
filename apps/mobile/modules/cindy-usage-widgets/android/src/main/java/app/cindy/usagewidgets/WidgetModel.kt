@@ -329,6 +329,7 @@ object WidgetText {
       id.startsWith("fr") -> "fr"
       id.startsWith("pt") -> if (id.endsWith("PT")) "pt-PT" else "pt-BR"
       id.startsWith("id") -> "id"
+      id.startsWith("it") -> "it"
       else -> "en"
     }
   }

@@ -1,0 +1,131 @@
+{
+  "avatarConnection": {
+    "label": "Connessione al computer",
+    "connecting": "Connessione in corso",
+    "waiting": "In attesa di un computer disponibile",
+    "connected": "Connesso a un computer",
+    "offline": "Disconnesso"
+  },
+  "cachedHistory": {
+    "title": "Computer non connesso",
+    "hint": "I contenuti salvati sono disponibili. Connetti il tuo computer per caricarne altri."
+  },
+  "recovery": {
+    "syncing": "Sincronizzazione…",
+    "recovered": "Ripristinato",
+    "syncingHint": "Aggiornamento dei contenuti dal tuo computer in corso."
+  },
+  "syncFailed": "Sincronizzazione non riuscita",
+  "resync": "Sincronizza di nuovo",
+  "resyncing": "Nuova sincronizzazione in corso",
+  "syncShort": "Sincronizza",
+  "deviceUnresponsiveTitle": "Ancora nessuna risposta",
+  "deviceUnresponsiveHint": "Nessuna risposta ancora ricevuta. Nuovo tentativo automatico in corso.",
+  "localNetwork": {
+    "title": "Rete del telefono non disponibile",
+    "hint": "Controlla la connessione di rete del tuo telefono. La riconnessione è automatica quando la rete torna disponibile."
+  },
+  "serviceConnection": {
+    "title": "Impossibile raggiungere il servizio",
+    "hint": "Il tuo telefono non può raggiungere il servizio al momento. Riconnessione automatica in corso."
+  },
+  "connectStep1": "Installa e apri {{appName}} sul tuo computer",
+  "connectStep2": "Accedi con lo stesso account che usi sul tuo telefono",
+  "connectStep3": "In Impostazioni → Connessione remota, attiva “Consenti ai dispositivi dello stesso account di controllare questo computer”",
+  "brandEyebrow": "Cindy Mobile",
+  "cloudTeaserTitle": "{{appName}} nel cloud, in arrivo",
+  "cloudTeaserCopy": "Una volta avviata, l'app mobile funziona autonomamente, senza bisogno di un computer.",
+  "sectionFirstRun": "Inizia",
+  "sectionOffline": "Dispositivi connessi",
+  "sectionRemoteDisabled": "Sul tuo computer",
+  "sectionAccessRevoked": "Autorizza di nuovo l'accesso",
+  "retryAccess": "Riprova ad accedere",
+  "recheck": "Verifica di nuovo",
+  "deviceRemovedTitle": "Dispositivo rimosso",
+  "deviceRemovedHint": "Questo telefono è stato rimosso dal tuo account. Tocca “Riassocia” per aggiungerlo di nuovo.",
+  "rejoin": {
+    "action": "Riconnettiti",
+    "busy": "Riconnessione in corso",
+    "doneTitle": "Riconnesso",
+    "agentNetUnavailable": "Il servizio Agent-Net non può ancora ripristinare questo telefono, quindi per ora il telefono si connette senza Agent-Net.",
+    "failedTitle": "Impossibile riconnettersi",
+    "failed": "Controlla la tua connessione di rete e riprova.",
+    "unsupported": "Il servizio non supporta ancora la riassociazione. Esci dall'account e accedi di nuovo.",
+    "agentNetUnsupported": "Il servizio Agent-Net non supporta ancora la riassociazione. Disattiva “Usa solo connessioni crittografate” per riassociare questo telefono senza Agent-Net."
+  },
+  "authFailedTitle": "Accesso scaduto",
+  "authFailedHint": "Il tuo accesso è scaduto. Esci dall'account e accedi di nuovo.",
+  "replacedTitle": "Connessione sostituita",
+  "replacedHint": "La connessione di questo dispositivo è stata sostituita altrove. Riconnessione in corso.",
+  "tooManyConnectionsTitle": "Troppe connessioni",
+  "tooManyConnectionsHint": "Troppi dispositivi sono online per questo account. Disconnetti un altro dispositivo e riprova.",
+  "versionMismatchTitle": "Versioni non corrispondenti",
+  "versionMismatchHint": "Questa versione dell'app non è compatibile con il servizio. Aggiorna all'ultima versione e riprova.",
+  "unstableTitle": "La connessione continua a interrompersi",
+  "unstableHint": "La connessione è instabile. Controlla la tua connessione di rete e attendi che venga ripristinata.",
+  "relay": {
+    "label": {
+      "online": "Relay connesso",
+      "connecting": "Connessione al relay in corso",
+      "stopped": "Relay disconnesso"
+    },
+    "hint": {
+      "online": "Le attività remote possono essere sincronizzate.",
+      "lastSynced": "Ultima sincronizzazione: {{time}}",
+      "connecting": "La sottoscrizione alle attività remote verrà ripristinata automaticamente quando la rete tornerà disponibile.",
+      "stopped": "La connessione riprenderà quando tornerai all'app o accederai di nuovo."
+    }
+  },
+  "agentAuth": {
+    "noKey": "{{agent}} non può essere usato perché sul computer non è configurata alcuna chiave API. Configurane una in {{appName}} sul computer, in Impostazioni → Fornitori di modelli, poi riprova.",
+    "noOauth": "{{agent}} non può essere usato perché l'autorizzazione dell'account sul computer non è completa. Ricollega l'account in {{appName}} sul computer, in Impostazioni → Fornitori di modelli, poi riprova.",
+    "noCredentials": "{{agent}} non può essere usato perché non è stato effettuato l'accesso sul computer. Accedi tramite {{appName}} sul computer, in Impostazioni → Fornitori di modelli, poi riprova.",
+    "noEncryption": "{{agent}} non può essere usato perché l'archiviazione sicura di sistema sul computer non è disponibile. Controlla il Portachiavi su macOS o la crittografia dell'account su Windows, poi riavvia {{appName}} sul computer.",
+    "engineMissing": "Il computer remoto non ha alcun motore disponibile. Installa un motore su quel computer, riavvia Cindy e riprova.",
+    "engineMissingOnDevice": "Nessun motore disponibile su {{deviceName}}. Installa un motore su quel computer, riavvia {{appName}} e riprova.",
+    "piSelectionInvalid": "La versione di Pi selezionata non è disponibile sul computer remoto. Ripristina una versione funzionante di Pi su quel computer. Nell'app desktop, vai a Impostazioni → Informazioni → Gestisci versione di Pi. Riavvia {{appName}} e riprova. Per un computer cloud, apri la sua scheda di gestione della versione di Pi.",
+    "piSelectionInvalidOnDevice": "La versione di Pi selezionata non è disponibile su {{deviceName}}. Ripristina una versione funzionante di Pi su quel computer. Nell'app desktop, vai a Impostazioni → Informazioni → Gestisci versione di Pi. Riavvia {{appName}} e riprova. Per un computer cloud, apri la sua scheda di gestione della versione di Pi.",
+    "proxyNotReady": "{{agent}} non è ancora pronto sul computer. Riprova tra poco; se il problema persiste, riavvia {{appName}} sul computer.",
+    "sharedLinkUnavailable": "{{agent}} non può essere usato al momento: l'accesso a Codex è stato effettuato sul computer, ma {{appName}} non può accedere a quelle credenziali (non è possibile creare il collegamento necessario; su Windows un account standard di solito non può crearlo). Assicurati che {{appName}} sul computer possa creare quel collegamento (su Windows, esegui l'app una volta come amministratore o attiva la modalità sviluppatore), poi riprova.",
+    "default": "{{agent}} non può essere usato perché il suo accesso sul computer non è disponibile. Accedi di nuovo tramite {{appName}} sul computer, in Impostazioni → Fornitori di modelli. ({{reason}})"
+  },
+  "remoteError": {
+    "remoteDisabled": "Il computer remoto ha disabilitato il controllo remoto.",
+    "capabilityUnavailable": "Il server o il computer attuale non supporta ancora questa azione.",
+    "channelNotAllowed": "La versione desktop attuale non supporta questa funzionalità remota.",
+    "accessRevoked": "Questo computer ha revocato l'accesso da dispositivi mobili.",
+    "deviceUnresponsive": "Nessuna risposta ancora ricevuta. Nuovo tentativo automatico in corso.",
+    "versionMismatch": "La versione del protocollo del servizio non corrisponde. Aggiorna l'app e riprova.",
+    "payloadTooLarge": "Questo trasferimento è troppo grande. Dividilo in parti più piccole e riprova.",
+    "mediaFetchFailed": "Non è stato possibile recuperare il file dal computer. Riprova più tardi.",
+    "voiceTranscribeFailed": "Trascrizione vocale non riuscita. Riprova o usa la tastiera.",
+    "linkNotOpen": "Il collegamento di controllo al computer è stato interrotto ed è in fase di riconnessione.",
+    "accountChanged": "L'account o lo spazio di lavoro Codex è cambiato. Aggiorna la quota e conferma di nuovo.",
+    "offerExpired": "L'offerta di ripristino di Codex è scaduta. Aggiorna la quota e conferma di nuovo.",
+    "preconditionFailed": "Le condizioni dell'operazione sono cambiate. Aggiorna e conferma di nuovo.",
+    "transient": "La rete o il computer remoto è temporaneamente non disponibile. Sincronizza di nuovo più tardi.",
+    "callFailed": "La chiamata remota non è stata completata. Riprova tra poco.",
+    "unclassified": "Questa azione non è stata completata. Riprova tra poco.",
+    "notFound": "Questo elemento non esiste più. Torna all'elenco e aggiornalo prima di riprovare.",
+    "taskBusyArchiveBlocked": "Questa attività è ancora in esecuzione o ha lavori in background. Interrompila prima di archiviarla."
+  },
+  "piKernel": {
+    "title": "Gestione delle versioni di Pi",
+    "statusTitle": "Gestione delle versioni di Pi",
+    "selectionInvalid": "La versione selezionata non è disponibile. Installa una versione per ripristinare il funzionamento.",
+    "current": "Versione attuale: {{version}}",
+    "notInstalled": "Nessuna versione di Pi installata",
+    "restartRequired": "Riavvia il servizio in background di Cindy dopo l'installazione.",
+    "check": "Verifica la disponibilità di aggiornamenti",
+    "source": "Origine",
+    "official": "Ufficiale",
+    "upstream": "A monte",
+    "version": "Versione",
+    "versionPlaceholder": "ad es. 0.1.2",
+    "install": "Installa",
+    "readFailed": "Impossibile leggere i dati di gestione delle versioni di Pi.",
+    "installFailed": "Installazione non riuscita.",
+    "checkFailed": "Verifica non riuscita.",
+    "offline": "Questo computer è offline."
+  }
+}

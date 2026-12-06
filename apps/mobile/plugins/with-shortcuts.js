@@ -32,6 +32,7 @@ const LOCALIZATIONS = [
   'pt-BR',
   'pt-PT',
   'id',
+  'it',
 ];
 
 const STRINGS_FILES = ['Localizable.strings', 'AppShortcuts.strings'];

@@ -690,6 +690,24 @@ enum WidgetText {
       "durationShort.daysHours": "{{d}} hr {{h}} jam", "durationShort.days": "{{d}} hr", "durationShort.hoursMinutes": "{{h}} jam {{m}} mnt", "durationShort.hours": "{{h}} jam",
       "durationShort.minutes": "{{m}} mnt",
     ],
+    "it": [
+      "estimateUnavailable": "Nessuna stima", "partialEstimate": "Parte dell'utilizzo non ha una stima",
+      "quotaName": "Quota dell'abbonamento", "quotaDescription": "La quota residua di ogni abbonamento e quando si rinnova.",
+      "usageName": "Utilizzo giornaliero", "usageDescription": "L'utilizzo di oggi e l'andamento degli ultimi giorni.",
+      "emptyTitle": "Ancora nessuna quota", "emptyBody": "Apri Cindy e collega un computer per vedere la quota residua di ogni abbonamento.",
+      "emptyUsageTitle": "Ancora nessun utilizzo", "emptyUsageBody": "Apri Cindy e collega un computer per vedere il tuo utilizzo giornaliero.",
+      "updateTitle": "Aggiorna Cindy sul tuo computer", "updateBody": "La quota e l'utilizzo giornaliero appariranno qui dopo l'aggiornamento.",
+      "noSources": "Ancora nessun account con una quota", "valueBasis": "Valore dell'abbonamento", "valueBasisLong": "Stima del valore dell'abbonamento",
+      "reset": "Rinnovo", "todayNone": "Nessun utilizzo oggi", "resetsIn": "Si rinnova tra {{duration}}", "other": "Altro",
+      "today": "Oggi", "dailyAverage": "Media giornaliera", "paid": "A pagamento", "tokenUnit": "token",
+      "monthScopeAll": "Ultimi 30 giorni · Tutti i dispositivi", "monthScopeLocal": "Ultimi 30 giorni · Questo computer",
+      "scopeAll": "Tutti i dispositivi", "scopeLocal": "Questo computer",
+      "harness.claude-code": "Claude Code", "harness.codex": "Codex", "harness.pi": "Pi",
+      "updatedJustNow": "Aggiornato proprio ora", "updatedMinutes": "Aggiornato {{n}} minuti fa", "updatedHours": "Aggiornato {{n}} ore fa",
+      "updatedDays": "Aggiornato {{n}} giorni fa",
+      "durationShort.daysHours": "{{d}}g {{h}}h", "durationShort.days": "{{d}}g", "durationShort.hoursMinutes": "{{h}}h {{m}}m",
+      "durationShort.hours": "{{h}}h", "durationShort.minutes": "{{m}}m",
+    ],
   ]
 
   static func language(_ locale: Locale) -> String {
@@ -702,6 +720,7 @@ enum WidgetText {
     if id.hasPrefix("fr") { return "fr" }
     if id.hasPrefix("pt") { return id.contains("PT") ? "pt-PT" : "pt-BR" }
     if id.hasPrefix("id") { return "id" }
+    if id.hasPrefix("it") { return "it" }
     return "en"
   }
 

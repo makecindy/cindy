@@ -812,6 +812,9 @@ describe("realtime voice AI harness helpers", () => {
     expect(buildVoiceOpeningGreeting({ locale: "ko", userName: "Dash" })).toBe(
       "Dash님, 준비됐어요. 말씀하세요.",
     );
+    expect(buildVoiceOpeningGreeting({ locale: "it", userName: "Dash" })).toBe(
+      "Dash, sono qui, puoi iniziare.",
+    );
     expect(buildVoiceOpeningGreeting({ locale: "zh-CN" })).toBe("我在，可以开始了。");
     expect(buildVoiceOpeningGreeting({ locale: "en", userName: "user@example.com" })).toBe(
       "I'm here—go ahead.",

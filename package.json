@@ -129,7 +129,8 @@
     "pctx": "node packages/project-context/dist/cli.js",
     "pctx:build": "pnpm --filter project-context build",
     "dev:host": "node scripts/dev-with-host.mjs",
-    "personal:build": "node scripts/personal-build.mjs"
+    "personal:build": "node scripts/personal-build.mjs",
+    "check:i18n-wiring": "node scripts/check-locale-wiring.mjs"
   },
   "dependencies": {
     "gray-matter": "^4.0.3"

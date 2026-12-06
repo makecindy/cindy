@@ -1701,7 +1701,7 @@ describe('confirmation sheet wording', () => {
       ['plugins', 'notice.consentSource.repositoryMissingInstall'], ['plugins', 'notice.consentSource.repositoryMissingUpdate'],
       ['interaction', 'permission.installSourceUnverified']] as const;
     const languages = readdirSync(locales);
-    expect(languages).toHaveLength(13);
+    expect(languages).toHaveLength(14);
     for (const language of languages) for (const [file, key] of keys) {
       const value = read(language, file, key);
       expect(typeof value, `${language} ${key}`).toBe('string');

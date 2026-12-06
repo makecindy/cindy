@@ -428,6 +428,9 @@ export function buildVoiceOpeningGreeting(
   if (locale.startsWith('pt')) {
     return name ? `${name}, estou aqui, pode falar.` : 'Estou aqui, pode falar.';
   }
+  if (locale.startsWith('it')) {
+    return name ? `${name}, sono qui, puoi iniziare.` : 'Sono qui, puoi iniziare.';
+  }
   if (locale.startsWith('id')) {
     return name ? `${name}, saya siap, silakan mulai.` : 'Saya siap, silakan mulai.';
   }

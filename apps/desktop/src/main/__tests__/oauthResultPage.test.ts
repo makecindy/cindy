@@ -17,9 +17,9 @@ const ALL_OAUTH_LANGS: OAuthResultPageLang[] = ['zh', 'zh-TW', 'en', 'ja', 'ko',
 
 describe('OAuth result page language and copy', () => {
   it('uses the first supported browser language and falls back to English', () => {
-    expect(pickOAuthResultPageLang('it-IT,ja;q=0.8,en;q=0.7')).toBe('ja');
+    expect(pickOAuthResultPageLang('nl-NL,ja;q=0.8,en;q=0.7')).toBe('ja');
     expect(pickOAuthResultPageLang('zh-TW,zh;q=0.9')).toBe('zh-TW');
-    expect(pickOAuthResultPageLang('it-IT')).toBe('en');
+    expect(pickOAuthResultPageLang('nl-NL')).toBe('en');
     expect(pickOAuthResultPageLang(undefined)).toBe('en');
   });
 
@@ -41,7 +41,7 @@ describe('OAuth result page language and copy', () => {
 
   it('honors browser preference order over Traditional Chinese recognition', () => {
     expect(pickOAuthResultPageLang('ja,zh-TW;q=0.9')).toBe('ja');
-    expect(pickOAuthResultPageLang('it-IT,zh-Hant;q=0.8,en;q=0.5')).toBe('zh-TW');
+    expect(pickOAuthResultPageLang('nl-NL,zh-Hant;q=0.8,en;q=0.5')).toBe('zh-TW');
   });
 
   it('maps every callback language to a BCP 47 html lang value', () => {

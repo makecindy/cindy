@@ -23,71 +23,71 @@
 
 这些术语的译法已定，**违反会阻断 CI**。
 
-| 英文 | zh-CN | zh-TW | ja | ko | fr | es | de | pt-PT | pt-BR | zh-Hant-x-lzh | zh-Hans-x-lzh | id | 禁用译法 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Active** | 活跃 | 活躍 | アクティブ | 활성 | actif | Activo | Aktiv | Ativo | Ativo | 活躍 | 活跃 | Aktif | zh-CN: 活动（仅当英文含 Active）；zh-TW: 活動（仅当英文含 Active） |
-| **Agent** | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | zh-CN: 智能体；zh-CN: 代理（仅当英文含 Agent）；zh-TW: 智能體；zh-TW: 代理（仅当英文含 Agent）；zh-Hant-x-lzh: 智能體；zh-Hant-x-lzh: 代理（仅当英文含 Agent）；zh-Hans-x-lzh: 智能体；zh-Hans-x-lzh: 代理（仅当英文含 Agent） |
-| **Agent-Net** | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | — |
-| **Agent Notch** | 任务胶囊 | 任務膠囊 | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | 任務膠囊 | 任务胶囊 | `Agent Notch`（保留英文） | — |
-| **Agent session** | Agent 会话 | Agent 會話 | Agent セッション | Agent 세션 | session Agent | Sesión de Agent | Agent-Sitzung | Sessão do Agent | Sessão do Agent | Agent 會話 | Agent 会话 | Sesi Agent | zh-CN: 任务（仅当英文含 agent session）；zh-TW: 任務（仅当英文含 agent session） |
-| **Anthropic Messages** | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | — |
-| **Author** | 作者 | 作者 | 作成者 | 작성자 | auteur | Autor | Autor | Autor | Autor | 作者 | 作者 | Penulis | zh-CN: 提交者（仅当英文含 Author）；zh-CN: 提出者（仅当英文含 Author）；zh-TW: 提交者（仅当英文含 Author）；zh-TW: 提出者（仅当英文含 Author） |
-| **Auto-added** | 自动添加 | 自動新增 | 自動追加 | 자동 추가 | Ajouté automatiquement | Añadido automáticamente | Automatisch hinzugefügt | Adicionado automaticamente | Adicionado automaticamente | 自動新增 | 自动添加 | Ditambahkan otomatis | — |
-| **Auto-connect** | 自动连接 | 自動連線 | 自動接続 | 자동 연결 | Connexion automatique | Conexión automática | Automatisch verbinden | Ligação automática | Conexão automática | 自動連線 | 自动连接 | Sambungkan otomatis | — |
-| **Auto-learning** | 自动学习 | 自動學習 | 自動学習 | 자동 학습 | Apprentissage automatique | Aprendizaje automático | Automatisches Lernen | Aprendizagem automática | Aprendizado automático | 自動學習 | 自动学习 | Pembelajaran otomatis | — |
-| **Automation** | 自动化 | 自動化 | 自動化 | 자동화 | automatisation | Automatización | Automatisierung | Automatização | Automação | 自運 | 自运 | Otomasi | ja: オートメーション；ko: 오토메이션 |
-| **Balance** | 余额 | 餘額 | 残高 | 잔액 | solde | Saldo | Guthaben | Saldo | Saldo | 餘資 | 余资 | Saldo | zh-CN: 额度（仅当英文含 Balance）；zh-TW: 額度（仅当英文含 Balance） |
-| **Discover Buddies** | 发现伙伴 | 發現夥伴 | 仲間を探す | 동반자 찾기 | Découvrir des amis | Descubrir amigos | Freunde entdecken | Descobrir amigos | Descobrir amigos | 訪同伴 | 访同伴 | Temukan Rekan | — |
-| **Chat** | 对话 | 對話 | チャット | 채팅 | conversation | Conversación | `Chat`（保留英文） | Conversa | Conversa | 言談 | 言谈 | Obrolan | zh-CN: 聊天；zh-TW: 聊天；zh-Hant-x-lzh: 聊天；zh-Hans-x-lzh: 聊天 |
-| **Cindy Codex home** | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | — |
-| **Cindy Friend** | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | — |
-| **Cindy Make** | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | — |
-| **Collaboration** | 协同 | 協同 | 協同 | 협업 | collaboration | Colaboración | Zusammenarbeit | Colaboração | Colaboração | 協同 | 协同 | Kolaborasi | zh-CN: 协作（仅当英文含 Collaboration）；zh-TW: 協作（仅当英文含 Collaboration） |
-| **Collapse** | 收起 | 收起 | 折りたたむ | 접기 | Réduire | Contraer | Einklappen | Recolher | Recolher | 收 | 收 | Ciutkan | zh-CN: 折叠（仅当英文含 Collapse）；zh-TW: 折疊（仅当英文含 Collapse） |
-| **Credits** | 点数 | 點數 | クレジット | 크레딧 | crédits | Créditos | `Credits`（保留英文） | Créditos | Créditos | 籌 | 筹 | Kredit | zh-CN: 额度（仅当英文含 Credit）；zh-TW: 額度（仅当英文含 Credit） |
-| **Device Link** | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | — |
-| **Directory** | 目录 | 目錄 | ディレクトリ | 디렉터리 | répertoire | Directorio | Verzeichnis | Diretório | Diretório | 目錄 | 目录 | Direktori | — |
-| **Dismiss** | 关闭 | 關閉 | 閉じる | 닫기 | Fermer | Cerrar | Schließen | Fechar | Fechar | 闔 | 阖 | Tutup | zh-CN: 忽略（仅当英文含 Dismiss）；zh-CN: 知道了（仅当英文含 Dismiss）；zh-TW: 忽略（仅当英文含 Dismiss）；zh-TW: 知道了（仅当英文含 Dismiss） |
-| **Effort** | 推理强度 | 推理強度 | 推論強度 | 추론 강도 | effort de raisonnement | Intensidad de razonamiento | Denkintensität | Esforço de raciocínio | Esforço de raciocínio | 思之深淺 | 思之深浅 | Tingkat penalaran | zh-CN: 思考强度；zh-CN: 思考深度；zh-CN: 推理深度；zh-CN: 努力程度；zh-CN: 推理力度；zh-TW: 思考強度；zh-TW: 思考深度；zh-TW: 推理深度；zh-TW: 努力程度；zh-TW: 推理力度；ja: 推論レベル；ja: 推論の強度 |
-| **Organization app** | 组织自建应用 | 組織自建應用程式 | 組織のカスタムアプリ | 조직 자체 앱 | Application de l’organisation | Aplicación de la organización | Organisations-App | Aplicação da organização | Aplicativo da organização | 組織自建應用 | 组织自建应用 | Aplikasi organisasi | — |
-| **Store app** | 商店应用 | 商店應用程式 | ストアアプリ | 스토어 앱 | Application de la boutique | Aplicación de la tienda | Store-App | Aplicação da loja | Aplicativo da loja | 商店應用 | 商店应用 | Aplikasi toko | — |
-| **MR** | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | — |
-| **Subtle reminders** | 轻提醒 | 輕提醒 | 控えめな通知 | 은은한 알림 | Alertes discrètes | Avisos discretos | Dezente Hinweise | Avisos discretos | Avisos discretos | 輕提醒 | 轻提醒 | Pengingat halus | — |
-| **Issue** | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | 이슈 | issue | Incidencia | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | zh-CN: 工单；zh-CN: 议题；zh-TW: 工單；zh-TW: 議題；zh-Hant-x-lzh: 工單；zh-Hant-x-lzh: 議題；zh-Hans-x-lzh: 工单；zh-Hans-x-lzh: 议题；ja: 課題（仅当英文含 Issue） |
-| **Lark** | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | — |
-| **Erika** | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | — |
-| **Message** | 消息 | 訊息 | メッセージ | 메시지 | message | Mensaje | Nachricht | Mensagem | Mensagem | 訊 | 讯 | Pesan | zh-CN: 条对话（仅当英文含 Message）；zh-TW: 條對話（仅当英文含 Message） |
-| **Rerank** | 重排 | 重排 | リランキング | 재순위화 | Reclassement | Reordenación | Neusortierung | Reordenação | Reordenação | 重排 | 重排 | `Rerank`（保留英文） | — |
-| **Working computer** | 工作电脑 | 工作電腦 | 作業用パソコン | 작업 컴퓨터 | Ordinateur de travail | Ordenador de trabajo | Arbeitscomputer | Computador de trabalho | Computador de trabalho | 工作電腦 | 工作电脑 | Komputer kerja | — |
-| **Chat Completions** | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | — |
-| **Responses** | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | — |
-| **OpenClaw** | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | — |
-| **Plugin** | 插件 | 插件 | プラグイン | 플러그인 | plugin | Complemento | `Plugin`（保留英文） | plugin | plugin | 法器 | 法器 | `Plugin`（保留英文） | zh-CN: Plugin；zh-CN: plugin；zh-TW: Plugin；zh-TW: plugin；zh-TW: 外掛；zh-Hant-x-lzh: 外掛；zh-Hans-x-lzh: 插件 |
-| **Privacy Policy** | 隐私政策 | 隱私政策 | プライバシーポリシー | 개인정보 처리방침 | Politique de confidentialité | Política de privacidad | Datenschutzerklärung | Política de Privacidade | Política de Privacidade | 隱私政策 | 隐私政策 | Kebijakan Privasi | zh-TW: 隱私協議（仅当英文含 Privacy Policy） |
-| **Project** | 项目 | 專案 | プロジェクト | 프로젝트 | projet | Proyecto | Projekt | Projeto | Projeto | 案 | 案 | Proyek | zh-CN: Project；zh-TW: Project |
-| **Provider** | 供应商 | 供應商 | プロバイダー | 제공자 | fournisseur | Proveedor | Anbieter | Fornecedor | Provedor | 供方 | 供方 | Penyedia | zh-CN: 提供方；zh-CN: 提供商；zh-TW: 提供方；zh-TW: 提供商；ja: 提供元（仅当英文含 Provider）；ja: 事業者（仅当英文含 Provider）；ko: 공급자；ko: 제공업체 |
-| **Provider transaction ID** | 渠道交易号 | 渠道交易號 | 決済取引ID | 결제 거래 ID | Identifiant de transaction du prestataire | ID de transacción del proveedor | Transaktions-ID des Zahlungsanbieters | ID de transação do prestador | ID da transação do provedor | 渠道交易號 | 渠道交易号 | ID transaksi penyedia | — |
-| **Proxy** | `Proxy`（保留英文） | `Proxy`（保留英文） | プロキシ | 프록시 | proxy | proxy | `Proxy`（保留英文） | proxy | proxy | `Proxy`（保留英文） | `Proxy`（保留英文） | `Proxy`（保留英文） | zh-CN: 代理（仅当英文含 Proxy）；zh-TW: 代理（仅当英文含 Proxy）；zh-Hant-x-lzh: 代理（仅当英文含 Proxy）；zh-Hans-x-lzh: 代理（仅当英文含 Proxy） |
-| **Quota** | 配额 | 配額 | クォータ | 할당량 | quota | Cuota | Kontingent | `Quota`（保留英文） | Cota | 限額 | 限额 | Kuota | ja: 残量；zh-CN: 额度（仅当英文含 Quota）；zh-TW: 額度（仅当英文含 Quota） |
-| **Qwen** | 千问 | 千問 | `Qwen`（保留英文） | `Qwen`（保留英文） | `Qwen`（保留英文） | `Qwen`（保留英文） | `Qwen`（保留英文） | `Qwen`（保留英文） | `Qwen`（保留英文） | 千問 | 千问 | `Qwen`（保留英文） | — |
-| **CN** | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | zh-CN: 中国版（仅当英文含 CN）；zh-CN: 国内版（仅当英文含 CN）；ja: 中国版（仅当英文含 CN）；ko: 중국판（仅当英文含 CN） |
-| **Dev** | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | zh-CN: 开发版（仅当英文含 Dev）；ja: 開発版（仅当英文含 Dev）；ko: 개발판（仅当英文含 Dev） |
-| **Request Refund** | 申请退款 | 申請退款 | 返金を申請 | 환불 신청 | Demander un remboursement | Solicitar reembolso | Rückerstattung anfordern | Pedir reembolso | Solicitar reembolso | 請退款 | 请退款 | Ajukan pengembalian dana | — |
-| **Running** | 运行中 | 執行中 | 実行中 | 실행 중 | en cours d'exécution | En ejecución | Wird ausgeführt | Em execução | Em execução | 方行 | 方行 | Berjalan | zh-CN: 执行中（仅当英文含 Running）；zh-CN: 进行中（仅当英文含 Running）；zh-TW: 進行中（仅当英文含 Running） |
-| **Session** | 任务 | 任務 | セッション | 세션 | session | Sesión | Sitzung | Sessão | Sessão | 差事 | 差事 | Sesi | zh-CN: 会话；zh-TW: 會話；zh-Hant-x-lzh: 會話；zh-Hans-x-lzh: 会话 |
-| **Skill** | 技能 | 技能 | スキル | 스킬 | skill | Habilidad | `Skill`（保留英文） | `Skill`（保留英文） | `Skill`（保留英文） | 技藝 | 技艺 | `Skill`（保留英文） | ja: 技能；ko: 기술 |
-| **SkillHub** | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | ja: スキルハブ；ko: 스킬 허브 |
-| **Subagent** | `Subagent`（保留英文） | `Subagent`（保留英文） | サブエージェント | 하위 에이전트 | sous-Agent | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | zh-CN: 代理（仅当英文含 Subagent）；zh-TW: 代理（仅当英文含 Subagent）；zh-Hant-x-lzh: 代理（仅当英文含 Subagent）；zh-Hans-x-lzh: 代理（仅当英文含 Subagent） |
-| **Task** | 任务 | 任務 | タスク | 작업 | tâche | Tarea | Aufgabe | Tarefa | Tarefa | 差事 | 差事 | Tugas | — |
-| **Buddy** | 伙伴 | 夥伴 | 仲間 | 동반자 | Ami | Amigo | Freund | Amigo | Amigo | 同伴 | 同伴 | Rekan | en: teammate；en: teammates；en: Teammate；en: Teammates；ja: チームメイト；ja: パートナー；ko: 동료；ko: 파트너；es: compañero；es: compañera；es: compañeros；es: compañeras；es: Compañero；es: Compañera；es: Compañeros；es: Compañeras；es: amigo de equipo；es: amigos de equipo；es: Amigo de equipo；es: Amigos de equipo；fr: coéquipier；fr: coéquipière；fr: coéquipiers；fr: coéquipières；fr: Coéquipier；fr: Coéquipière；fr: Coéquipiers；fr: Coéquipières；de: Teammitglied；de: Teammitglieds；de: Teammitglieder；de: Teammitgliedern；pt-PT: colega；pt-PT: colegas；pt-PT: Colega；pt-PT: Colegas；pt-BR: colega；pt-BR: colegas；pt-BR: Colega；pt-BR: Colegas；zh-Hant-x-lzh: 同僚；zh-Hans-x-lzh: 同僚 |
-| **Token Plan** | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | — |
-| **Turn** | 轮 | 輪 | ターン | 턴 | tour | Turno | Runde | Turno | Turno | 輪 | 轮 | Giliran | — |
-| **Ultrafast** | 超快 | 超快 | 超高速 | 초고속 | Ultra-rapide | Ultra rápido | Ultraschnell | Ultra rápido | Ultra rápido | 超快 | 超快 | Sangat cepat | — |
-| **Usage** | 用量 | 用量 | 使用量 | 사용량 | consommation | Uso | Nutzung | Utilização | Uso | 耗用 | 耗用 | Penggunaan | zh-CN: 使用情况；zh-CN: 使用表现；zh-TW: 使用情況；zh-TW: 使用表現；ja: 使用状況；ja: 利用状況；ko: 사용 현황 |
-| **User** | 用户 | 使用者 | ユーザー | 사용자 | utilisateur | usuario | Benutzer | utilizador | usuário | 使用者 | 用户 | pengguna | zh-CN: 主人；zh-CN: 主仆；zh-CN: 仆人；zh-TW: 主人；zh-TW: 主僕；zh-TW: 僕人；zh-Hans-x-lzh: 主人；zh-Hans-x-lzh: 主仆；zh-Hans-x-lzh: 仆人；zh-Hant-x-lzh: 主人；zh-Hant-x-lzh: 主僕；zh-Hant-x-lzh: 僕人；ja: ご主人；ja: 主様；ko: 주인 |
-| **Worker** | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | — |
-| **Working directory** | 工作目录 | 工作目錄 | 作業ディレクトリ | 작업 디렉터리 | répertoire de travail | Directorio de trabajo | Arbeitsverzeichnis | Diretório de trabalho | Diretório de trabalho | 工作目錄 | 工作目录 | Direktori kerja | zh-CN: 任务空间；zh-CN: 工作空间；zh-TW: 任務空間；zh-TW: 工作空間 |
-| **Worktree** | worktree | worktree | worktree | worktree | worktree | worktree | `Worktree`（保留英文） | `Worktree`（保留英文） | `Worktree`（保留英文） | worktree | worktree | worktree | zh-CN: 工作树（仅当英文含 Worktree）；zh-CN: 工作区（仅当英文含 Worktree）；zh-TW: 工作樹（仅当英文含 Worktree）；zh-TW: 工作區（仅当英文含 Worktree）；zh-Hant-x-lzh: 工作樹（仅当英文含 Worktree）；zh-Hans-x-lzh: 工作树（仅当英文含 Worktree） |
+| 英文 | zh-CN | zh-TW | ja | ko | fr | es | de | pt-PT | pt-BR | zh-Hant-x-lzh | zh-Hans-x-lzh | id | it | 禁用译法 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Active** | 活跃 | 活躍 | アクティブ | 활성 | actif | Activo | Aktiv | Ativo | Ativo | 活躍 | 活跃 | Aktif | Attivo | zh-CN: 活动（仅当英文含 Active）；zh-TW: 活動（仅当英文含 Active） |
+| **Agent** | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | `Agent`（保留英文） | zh-CN: 智能体；zh-CN: 代理（仅当英文含 Agent）；zh-TW: 智能體；zh-TW: 代理（仅当英文含 Agent）；zh-Hant-x-lzh: 智能體；zh-Hant-x-lzh: 代理（仅当英文含 Agent）；zh-Hans-x-lzh: 智能体；zh-Hans-x-lzh: 代理（仅当英文含 Agent） |
+| **Agent-Net** | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | `Agent-Net`（保留英文） | — |
+| **Agent Notch** | 任务胶囊 | 任務膠囊 | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | 任務膠囊 | 任务胶囊 | `Agent Notch`（保留英文） | Notch Agent | — |
+| **Agent session** | Agent 会话 | Agent 會話 | Agent セッション | Agent 세션 | session Agent | Sesión de Agent | Agent-Sitzung | Sessão do Agent | Sessão do Agent | Agent 會話 | Agent 会话 | Sesi Agent | Sessione Agent | zh-CN: 任务（仅当英文含 agent session）；zh-TW: 任務（仅当英文含 agent session） |
+| **Anthropic Messages** | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | Messaggi Anthropic | — |
+| **Author** | 作者 | 作者 | 作成者 | 작성자 | auteur | Autor | Autor | Autor | Autor | 作者 | 作者 | Penulis | Autore | zh-CN: 提交者（仅当英文含 Author）；zh-CN: 提出者（仅当英文含 Author）；zh-TW: 提交者（仅当英文含 Author）；zh-TW: 提出者（仅当英文含 Author） |
+| **Auto-added** | 自动添加 | 自動新增 | 自動追加 | 자동 추가 | Ajouté automatiquement | Añadido automáticamente | Automatisch hinzugefügt | Adicionado automaticamente | Adicionado automaticamente | 自動新增 | 自动添加 | Ditambahkan otomatis | Aggiunto automaticamente | — |
+| **Auto-connect** | 自动连接 | 自動連線 | 自動接続 | 자동 연결 | Connexion automatique | Conexión automática | Automatisch verbinden | Ligação automática | Conexão automática | 自動連線 | 自动连接 | Sambungkan otomatis | Connessione automatica | — |
+| **Auto-learning** | 自动学习 | 自動學習 | 自動学習 | 자동 학습 | Apprentissage automatique | Aprendizaje automático | Automatisches Lernen | Aprendizagem automática | Aprendizado automático | 自動學習 | 自动学习 | Pembelajaran otomatis | Apprendimento automatico | — |
+| **Automation** | 自动化 | 自動化 | 自動化 | 자동화 | automatisation | Automatización | Automatisierung | Automatização | Automação | 自運 | 自运 | Otomasi | automazione | ja: オートメーション；ko: 오토메이션 |
+| **Balance** | 余额 | 餘額 | 残高 | 잔액 | solde | Saldo | Guthaben | Saldo | Saldo | 餘資 | 余资 | Saldo | Saldo | zh-CN: 额度（仅当英文含 Balance）；zh-TW: 額度（仅当英文含 Balance） |
+| **Discover Buddies** | 发现伙伴 | 發現夥伴 | 仲間を探す | 동반자 찾기 | Découvrir des amis | Descubrir amigos | Freunde entdecken | Descobrir amigos | Descobrir amigos | 訪同伴 | 访同伴 | Temukan Rekan | Scopri amici | — |
+| **Chat** | 对话 | 對話 | チャット | 채팅 | conversation | Conversación | `Chat`（保留英文） | Conversa | Conversa | 言談 | 言谈 | Obrolan | `Chat`（保留英文） | zh-CN: 聊天；zh-TW: 聊天；zh-Hant-x-lzh: 聊天；zh-Hans-x-lzh: 聊天 |
+| **Cindy Codex home** | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | `Cindy Codex home`（保留英文） | Pagina iniziale di Cindy Codex | — |
+| **Cindy Friend** | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | `Cindy Friend`（保留英文） | — |
+| **Cindy Make** | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | `Cindy Make`（保留英文） | — |
+| **Collaboration** | 协同 | 協同 | 協同 | 협업 | collaboration | Colaboración | Zusammenarbeit | Colaboração | Colaboração | 協同 | 协同 | Kolaborasi | Collaborazione | zh-CN: 协作（仅当英文含 Collaboration）；zh-TW: 協作（仅当英文含 Collaboration） |
+| **Collapse** | 收起 | 收起 | 折りたたむ | 접기 | Réduire | Contraer | Einklappen | Recolher | Recolher | 收 | 收 | Ciutkan | Comprimi | zh-CN: 折叠（仅当英文含 Collapse）；zh-TW: 折疊（仅当英文含 Collapse） |
+| **Credits** | 点数 | 點數 | クレジット | 크레딧 | crédits | Créditos | `Credits`（保留英文） | Créditos | Créditos | 籌 | 筹 | Kredit | Crediti | zh-CN: 额度（仅当英文含 Credit）；zh-TW: 額度（仅当英文含 Credit） |
+| **Device Link** | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | `Device Link`（保留英文） | Collegamento del dispositivo | — |
+| **Directory** | 目录 | 目錄 | ディレクトリ | 디렉터리 | répertoire | Directorio | Verzeichnis | Diretório | Diretório | 目錄 | 目录 | Direktori | Cartella | — |
+| **Dismiss** | 关闭 | 關閉 | 閉じる | 닫기 | Fermer | Cerrar | Schließen | Fechar | Fechar | 闔 | 阖 | Tutup | Chiudi | zh-CN: 忽略（仅当英文含 Dismiss）；zh-CN: 知道了（仅当英文含 Dismiss）；zh-TW: 忽略（仅当英文含 Dismiss）；zh-TW: 知道了（仅当英文含 Dismiss） |
+| **Effort** | 推理强度 | 推理強度 | 推論強度 | 추론 강도 | effort de raisonnement | Intensidad de razonamiento | Denkintensität | Esforço de raciocínio | Esforço de raciocínio | 思之深淺 | 思之深浅 | Tingkat penalaran | Impegno | zh-CN: 思考强度；zh-CN: 思考深度；zh-CN: 推理深度；zh-CN: 努力程度；zh-CN: 推理力度；zh-TW: 思考強度；zh-TW: 思考深度；zh-TW: 推理深度；zh-TW: 努力程度；zh-TW: 推理力度；ja: 推論レベル；ja: 推論の強度 |
+| **Organization app** | 组织自建应用 | 組織自建應用程式 | 組織のカスタムアプリ | 조직 자체 앱 | Application de l’organisation | Aplicación de la organización | Organisations-App | Aplicação da organização | Aplicativo da organização | 組織自建應用 | 组织自建应用 | Aplikasi organisasi | App dell'organizzazione | — |
+| **Store app** | 商店应用 | 商店應用程式 | ストアアプリ | 스토어 앱 | Application de la boutique | Aplicación de la tienda | Store-App | Aplicação da loja | Aplicativo da loja | 商店應用 | 商店应用 | Aplikasi toko | App dello store | — |
+| **MR** | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | `MR`（保留英文） | — |
+| **Subtle reminders** | 轻提醒 | 輕提醒 | 控えめな通知 | 은은한 알림 | Alertes discrètes | Avisos discretos | Dezente Hinweise | Avisos discretos | Avisos discretos | 輕提醒 | 轻提醒 | Pengingat halus | Promemoria discreti | — |
+| **Issue** | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | 이슈 | issue | Incidencia | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | `Issue`（保留英文） | issue | zh-CN: 工单；zh-CN: 议题；zh-TW: 工單；zh-TW: 議題；zh-Hant-x-lzh: 工單；zh-Hant-x-lzh: 議題；zh-Hans-x-lzh: 工单；zh-Hans-x-lzh: 议题；ja: 課題（仅当英文含 Issue） |
+| **Lark** | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | `Lark`（保留英文） | — |
+| **Erika** | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | `Erika`（保留英文） | — |
+| **Message** | 消息 | 訊息 | メッセージ | 메시지 | message | Mensaje | Nachricht | Mensagem | Mensagem | 訊 | 讯 | Pesan | Messaggio | zh-CN: 条对话（仅当英文含 Message）；zh-TW: 條對話（仅当英文含 Message） |
+| **Rerank** | 重排 | 重排 | リランキング | 재순위화 | Reclassement | Reordenación | Neusortierung | Reordenação | Reordenação | 重排 | 重排 | `Rerank`（保留英文） | Riordinamento | — |
+| **Working computer** | 工作电脑 | 工作電腦 | 作業用パソコン | 작업 컴퓨터 | Ordinateur de travail | Ordenador de trabajo | Arbeitscomputer | Computador de trabalho | Computador de trabalho | 工作電腦 | 工作电脑 | Komputer kerja | Computer di lavoro | — |
+| **Chat Completions** | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | `Chat Completions`（保留英文） | Completamenti chat | — |
+| **Responses** | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | `Responses`（保留英文） | — |
+| **OpenClaw** | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | `OpenClaw`（保留英文） | — |
+| **Plugin** | 插件 | 插件 | プラグイン | 플러그인 | plugin | Complemento | `Plugin`（保留英文） | plugin | plugin | 法器 | 法器 | `Plugin`（保留英文） | plugin | zh-CN: Plugin；zh-CN: plugin；zh-TW: Plugin；zh-TW: plugin；zh-TW: 外掛；zh-Hant-x-lzh: 外掛；zh-Hans-x-lzh: 插件 |
+| **Privacy Policy** | 隐私政策 | 隱私政策 | プライバシーポリシー | 개인정보 처리방침 | Politique de confidentialité | Política de privacidad | Datenschutzerklärung | Política de Privacidade | Política de Privacidade | 隱私政策 | 隐私政策 | Kebijakan Privasi | Informativa sulla privacy | zh-TW: 隱私協議（仅当英文含 Privacy Policy） |
+| **Project** | 项目 | 專案 | プロジェクト | 프로젝트 | projet | Proyecto | Projekt | Projeto | Projeto | 案 | 案 | Proyek | Progetto | zh-CN: Project；zh-TW: Project |
+| **Provider** | 供应商 | 供應商 | プロバイダー | 제공자 | fournisseur | Proveedor | Anbieter | Fornecedor | Provedor | 供方 | 供方 | Penyedia | fornitore | zh-CN: 提供方；zh-CN: 提供商；zh-TW: 提供方；zh-TW: 提供商；ja: 提供元（仅当英文含 Provider）；ja: 事業者（仅当英文含 Provider）；ko: 공급자；ko: 제공업체 |
+| **Provider transaction ID** | 渠道交易号 | 渠道交易號 | 決済取引ID | 결제 거래 ID | Identifiant de transaction du prestataire | ID de transacción del proveedor | Transaktions-ID des Zahlungsanbieters | ID de transação do prestador | ID da transação do provedor | 渠道交易號 | 渠道交易号 | ID transaksi penyedia | ID transazione del fornitore | — |
+| **Proxy** | `Proxy`（保留英文） | `Proxy`（保留英文） | プロキシ | 프록시 | proxy | proxy | `Proxy`（保留英文） | proxy | proxy | `Proxy`（保留英文） | `Proxy`（保留英文） | `Proxy`（保留英文） | `Proxy`（保留英文） | zh-CN: 代理（仅当英文含 Proxy）；zh-TW: 代理（仅当英文含 Proxy）；zh-Hant-x-lzh: 代理（仅当英文含 Proxy）；zh-Hans-x-lzh: 代理（仅当英文含 Proxy） |
+| **Quota** | 配额 | 配額 | クォータ | 할당량 | quota | Cuota | Kontingent | `Quota`（保留英文） | Cota | 限額 | 限额 | Kuota | quota | ja: 残量；zh-CN: 额度（仅当英文含 Quota）；zh-TW: 額度（仅当英文含 Quota） |
+| **Qwen** | 千问 | 千問 | `Qwen`（保留英文） | `Qwen`（保留英文） | `Qwen`（保留英文） | `Qwen`（保留英文） | `Qwen`（保留英文） | `Qwen`（保留英文） | `Qwen`（保留英文） | 千問 | 千问 | `Qwen`（保留英文） | `Qwen`（保留英文） | — |
+| **CN** | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | `CN`（保留英文） | zh-CN: 中国版（仅当英文含 CN）；zh-CN: 国内版（仅当英文含 CN）；ja: 中国版（仅当英文含 CN）；ko: 중국판（仅当英文含 CN） |
+| **Dev** | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | `Dev`（保留英文） | Sviluppo | zh-CN: 开发版（仅当英文含 Dev）；ja: 開発版（仅当英文含 Dev）；ko: 개발판（仅当英文含 Dev） |
+| **Request Refund** | 申请退款 | 申請退款 | 返金を申請 | 환불 신청 | Demander un remboursement | Solicitar reembolso | Rückerstattung anfordern | Pedir reembolso | Solicitar reembolso | 請退款 | 请退款 | Ajukan pengembalian dana | Richiedi un rimborso | — |
+| **Running** | 运行中 | 執行中 | 実行中 | 실행 중 | en cours d'exécution | En ejecución | Wird ausgeführt | Em execução | Em execução | 方行 | 方行 | Berjalan | In esecuzione | zh-CN: 执行中（仅当英文含 Running）；zh-CN: 进行中（仅当英文含 Running）；zh-TW: 進行中（仅当英文含 Running） |
+| **Session** | 任务 | 任務 | セッション | 세션 | session | Sesión | Sitzung | Sessão | Sessão | 差事 | 差事 | Sesi | sessione | zh-CN: 会话；zh-TW: 會話；zh-Hant-x-lzh: 會話；zh-Hans-x-lzh: 会话 |
+| **Skill** | 技能 | 技能 | スキル | 스킬 | skill | Habilidad | `Skill`（保留英文） | `Skill`（保留英文） | `Skill`（保留英文） | 技藝 | 技艺 | `Skill`（保留英文） | skill | ja: 技能；ko: 기술 |
+| **SkillHub** | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | `SkillHub`（保留英文） | ja: スキルハブ；ko: 스킬 허브 |
+| **Subagent** | `Subagent`（保留英文） | `Subagent`（保留英文） | サブエージェント | 하위 에이전트 | sous-Agent | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | `Subagent`（保留英文） | zh-CN: 代理（仅当英文含 Subagent）；zh-TW: 代理（仅当英文含 Subagent）；zh-Hant-x-lzh: 代理（仅当英文含 Subagent）；zh-Hans-x-lzh: 代理（仅当英文含 Subagent） |
+| **Task** | 任务 | 任務 | タスク | 작업 | tâche | Tarea | Aufgabe | Tarefa | Tarefa | 差事 | 差事 | Tugas | attività | — |
+| **Buddy** | 伙伴 | 夥伴 | 仲間 | 동반자 | Ami | Amigo | Freund | Amigo | Amigo | 同伴 | 同伴 | Rekan | amico | en: teammate；en: teammates；en: Teammate；en: Teammates；ja: チームメイト；ja: パートナー；ko: 동료；ko: 파트너；es: compañero；es: compañera；es: compañeros；es: compañeras；es: Compañero；es: Compañera；es: Compañeros；es: Compañeras；es: amigo de equipo；es: amigos de equipo；es: Amigo de equipo；es: Amigos de equipo；fr: coéquipier；fr: coéquipière；fr: coéquipiers；fr: coéquipières；fr: Coéquipier；fr: Coéquipière；fr: Coéquipiers；fr: Coéquipières；de: Teammitglied；de: Teammitglieds；de: Teammitglieder；de: Teammitgliedern；pt-PT: colega；pt-PT: colegas；pt-PT: Colega；pt-PT: Colegas；pt-BR: colega；pt-BR: colegas；pt-BR: Colega；pt-BR: Colegas；zh-Hant-x-lzh: 同僚；zh-Hans-x-lzh: 同僚 |
+| **Token Plan** | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | `Token Plan`（保留英文） | — |
+| **Turn** | 轮 | 輪 | ターン | 턴 | tour | Turno | Runde | Turno | Turno | 輪 | 轮 | Giliran | Turno | — |
+| **Ultrafast** | 超快 | 超快 | 超高速 | 초고속 | Ultra-rapide | Ultra rápido | Ultraschnell | Ultra rápido | Ultra rápido | 超快 | 超快 | Sangat cepat | Ultraveloce | — |
+| **Usage** | 用量 | 用量 | 使用量 | 사용량 | consommation | Uso | Nutzung | Utilização | Uso | 耗用 | 耗用 | Penggunaan | Utilizzo | zh-CN: 使用情况；zh-CN: 使用表现；zh-TW: 使用情況；zh-TW: 使用表現；ja: 使用状況；ja: 利用状況；ko: 사용 현황 |
+| **User** | 用户 | 使用者 | ユーザー | 사용자 | utilisateur | usuario | Benutzer | utilizador | usuário | 使用者 | 用户 | pengguna | utente | zh-CN: 主人；zh-CN: 主仆；zh-CN: 仆人；zh-TW: 主人；zh-TW: 主僕；zh-TW: 僕人；zh-Hans-x-lzh: 主人；zh-Hans-x-lzh: 主仆；zh-Hans-x-lzh: 仆人；zh-Hant-x-lzh: 主人；zh-Hant-x-lzh: 主僕；zh-Hant-x-lzh: 僕人；ja: ご主人；ja: 主様；ko: 주인 |
+| **Worker** | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | `Worker`（保留英文） | — |
+| **Working directory** | 工作目录 | 工作目錄 | 作業ディレクトリ | 작업 디렉터리 | répertoire de travail | Directorio de trabajo | Arbeitsverzeichnis | Diretório de trabalho | Diretório de trabalho | 工作目錄 | 工作目录 | Direktori kerja | Directory di lavoro | zh-CN: 任务空间；zh-CN: 工作空间；zh-TW: 任務空間；zh-TW: 工作空間 |
+| **Worktree** | worktree | worktree | worktree | worktree | worktree | worktree | `Worktree`（保留英文） | `Worktree`（保留英文） | `Worktree`（保留英文） | worktree | worktree | worktree | Albero di lavoro | zh-CN: 工作树（仅当英文含 Worktree）；zh-CN: 工作区（仅当英文含 Worktree）；zh-TW: 工作樹（仅当英文含 Worktree）；zh-TW: 工作區（仅当英文含 Worktree）；zh-Hant-x-lzh: 工作樹（仅当英文含 Worktree）；zh-Hans-x-lzh: 工作树（仅当英文含 Worktree） |
 
 ### 分场合译法
 
@@ -116,6 +116,14 @@
 | Active | pt-BR | ativa | 阴性名词（如 tarefa）在句中使用 ativa / ativas；阳性仍用 ativo。 |
 | **Active** | id | Aktif | 默认 |
 | Active | id | aktif | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Active** | it | Attivo | 默认 |
+| Active | it | attivo | 意语按性数变形，同一裁决下的屈折形。 |
+| Active | it | attiva | 意语按性数变形，同一裁决下的屈折形。 |
+| Active | it | attivi | 意语按性数变形，同一裁决下的屈折形。 |
+| Active | it | attive | 意语按性数变形，同一裁决下的屈折形。 |
+| **Agent Notch** | it | Notch Agent | 默认 |
+| Agent Notch | it | notch agent | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Agent Notch | it | Agent Notch | 标题里保留 Agent 首字母大写。 |
 | **Agent session** | es | Sesión de Agent | 默认 |
 | Agent session | es | sesión de Agent | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | Agent session | es | sesiones de Agent | Agent 运行时会话的复数。 |
@@ -134,6 +142,10 @@
 | **Agent session** | id | Sesi Agent | 默认 |
 | Agent session | id | sesi agent | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
 | Agent session | id | sesi Agent | 句中位置：sentence case 只大写首词，Agent 作为专名保持大写。 |
+| **Agent session** | it | Sessione Agent | 默认 |
+| Agent session | it | sessione Agent | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Agent session | it | sessioni Agent | 意语按性数变形，同一裁决下的屈折形。 |
+| Agent session | it | Sessione Agent | 句首或标题。 |
 | **Author** | es | Autor | 默认 |
 | Author | es | autor | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Author** | pt-PT | Autor | 默认 |
@@ -142,6 +154,10 @@
 | Author | pt-BR | autor | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Author** | id | Penulis | 默认 |
 | Author | id | penulis | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Author** | it | Autore | 默认 |
+| Author | it | autore | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Author | it | autori | 意语按性数变形，同一裁决下的屈折形。 |
+| Author | it | autrice | 意语按性数变形，同一裁决下的屈折形。 |
 | **Automation** | zh-CN | 自动化 | 默认 |
 | Automation | zh-CN | 自动操作 | Computer Use 语境——「自动操作电脑 / 浏览器」，指代操控设备而非定时任务 |
 | **Automation** | zh-TW | 自動化 | 默认 |
@@ -154,6 +170,9 @@
 | Automation | pt-BR | automação | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Balance** | es | Saldo | 默认 |
 | Balance | es | saldo | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| **Balance** | it | Saldo | 默认 |
+| Balance | it | saldo | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Balance | it | saldi | 意语按性数变形，同一裁决下的屈折形。 |
 | **Chat** | es | Conversación | 默认 |
 | Chat | es | conversación | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | Chat | es | chat | 指聊天过程、聊天模型或聊天界面时保留西语常用词 chat；不用于产品任务。 |
@@ -163,6 +182,10 @@
 | Chat | pt-BR | conversa | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Chat** | id | Obrolan | 默认 |
 | Chat | id | obrolan | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Chat** | it | Chat | 默认 |
+| Chat | it | chat | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Chat | it | conversazione | 叙述句里指代聊天内容时用 conversazione。 |
+| Chat | it | conversazioni | 意语按性数变形，同一裁决下的屈折形。 |
 | **Collaboration** | es | Colaboración | 默认 |
 | Collaboration | es | colaboración | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Collaboration** | pt-PT | Colaboração | 默认 |
@@ -171,6 +194,9 @@
 | Collaboration | pt-BR | colaboração | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Collaboration** | id | Kolaborasi | 默认 |
 | Collaboration | id | kolaborasi | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Collaboration** | it | Collaborazione | 默认 |
+| Collaboration | it | collaborazione | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Collaboration | it | collaborazioni | 意语按性数变形，同一裁决下的屈折形。 |
 | **Collapse** | de | Einklappen | 默认 |
 | Collapse | de | einklappen | 动词位于句中或按钮的补语中。 |
 | **Credits** | zh-CN | 点数 | 默认 |
@@ -191,6 +217,13 @@
 | Credits | pt-BR | créditos | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Credits** | id | Kredit | 默认 |
 | Credits | id | kredit | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Credits** | it | Crediti | 默认 |
+| Credits | it | crediti | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Credits | it | credito | 意语按性数变形，同一裁决下的屈折形。 |
+| **Device Link** | it | Collegamento del dispositivo | 默认 |
+| Device Link | it | Collegamento dispositivo | 设置页标题，不加冠词与 del。 |
+| Device Link | it | collegamento dispositivo | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Device Link | it | Device Link | 保留英文的产品名用法。 |
 | **Directory** | es | Directorio | 默认 |
 | Directory | es | directorio | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Directory** | pt-PT | Diretório | 默认 |
@@ -199,6 +232,10 @@
 | Directory | pt-BR | diretório | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Directory** | id | Direktori | 默认 |
 | Directory | id | direktori | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Directory** | it | Cartella | 默认 |
+| Directory | it | cartella | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Directory | it | cartelle | 意语按性数变形，同一裁决下的屈折形。 |
+| Directory | it | directory | 技术语境（工作目录、安装目录）沿用 directory。 |
 | **Effort** | es | Intensidad de razonamiento | 默认 |
 | Effort | es | intensidad de razonamiento | 句中模型推理投入档位的名称。 |
 | **Effort** | pt-PT | Esforço de raciocínio | 默认 |
@@ -207,6 +244,10 @@
 | Effort | pt-BR | esforço de raciocínio | 句中模型推理投入档位的名称。 |
 | **Effort** | id | Tingkat penalaran | 默认 |
 | Effort | id | tingkat penalaran | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Effort** | it | Impegno | 默认 |
+| Effort | it | ragionamento | 指推理强度时界面用 livello di ragionamento。 |
+| Effort | it | sforzo | 模型参数语境。 |
+| Effort | it | impegno | 句中出现时用小写，与意语句中不大写普通名词一致。 |
 | **Issue** | es | Incidencia | 默认 |
 | Issue | es | incidencia | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Issue** | pt-PT | Issue | 默认 |
@@ -223,6 +264,13 @@
 | Message | pt-BR | mensagem | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Message** | id | Pesan | 默认 |
 | Message | id | pesan | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Message** | it | Messaggio | 默认 |
+| Message | it | messaggio | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Message | it | messaggi | 意语按性数变形，同一裁决下的屈折形。 |
+| **Responses** | it | Responses | 默认 |
+| Responses | it | API Responses | 意语按语法插在 API 前后，词面随语序变化。 |
+| Responses | it | API OpenAI Responses | 意语按语法插在 API 前后，词面随语序变化。 |
+| Responses | it | OpenAI Responses | 意语按语法插在 API 前后，词面随语序变化。 |
 | **Plugin** | es | Complemento | 默认 |
 | Plugin | es | complemento | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Project** | es | Proyecto | 默认 |
@@ -233,6 +281,9 @@
 | Project | pt-BR | projeto | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Project** | id | Proyek | 默认 |
 | Project | id | proyek | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Project** | it | Progetto | 默认 |
+| Project | it | progetto | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Project | it | progetti | 意语按性数变形，同一裁决下的屈折形。 |
 | **Provider** | zh-CN | 供应商 | 默认 |
 | Provider | zh-CN | 模型供应商 | 首次出现或需要消歧时用全称，如设置页标题 |
 | **Provider** | zh-TW | 供應商 | 默认 |
@@ -273,6 +324,10 @@
 | Running | de | laufen | 复数主语的运行状态谓语。 |
 | **Running** | id | Berjalan | 默认 |
 | Running | id | berjalan | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Running** | it | In esecuzione | 默认 |
+| Running | it | in esecuzione | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Running | it | In corso | 状态标签用 In corso。 |
+| Running | it | in corso | 句中出现时用小写，与意语句中不大写普通名词一致。 |
 | **Session** | zh-CN | 任务 | 默认 |
 | Session | zh-CN | 对话 | 指任务内人与 AI 交流的过程或其内容（对话区、对话正文、对话记录、继续对话） |
 | **Session** | zh-TW | 任務 | 默认 |
@@ -329,6 +384,11 @@
 | Usage | pt-BR | uso | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Usage** | id | Penggunaan | 默认 |
 | Usage | id | penggunaan | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Usage** | it | Utilizzo | 默认 |
+| Usage | it | utilizzo | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Usage | it | uso | 短标签用 uso。 |
+| Usage | it | usi | 意语按性数变形，同一裁决下的屈折形。 |
+| Usage | it | utilizzi | 意语按性数变形，同一裁决下的屈折形。 |
 | **User** | es | usuario | 默认 |
 | User | es | Usuario | 句首或标题大写首字母。 |
 | **User** | fr | utilisateur | 默认 |
@@ -347,10 +407,16 @@
 | Working directory | pt-BR | diretório de trabalho | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Working directory** | id | Direktori kerja | 默认 |
 | Working directory | id | direktori kerja | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Working directory** | it | Directory di lavoro | 默认 |
+| Working directory | it | directory di lavoro | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| Working directory | it | cartella di lavoro | 非技术读者更易理解的说法。 |
 | **Worktree** | pt-PT | Worktree | 默认 |
 | Worktree | pt-PT | worktree | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Worktree** | pt-BR | Worktree | 默认 |
 | Worktree | pt-BR | worktree | 句中使用小写首字母；标题仍可使用大写首字母。 |
+| **Worktree** | it | Albero di lavoro | 默认 |
+| Worktree | it | worktree | 界面沿用 git 术语 worktree。 |
+| Worktree | it | Worktree | 句首或标题。 |
 
 ### 裁决理由
 

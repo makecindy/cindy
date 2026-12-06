@@ -1122,7 +1122,7 @@ describe('Ghost manifest contract', () => {
         ...validManifest,
         locales: {
           en: 'locales/en.json',
-          it: 'locales/it.json',
+          nl: 'locales/nl.json',
         },
       }),
     ).toMatchObject({

@@ -10,6 +10,7 @@ import enCloud from '../renderer/i18n/locales/en/cloud.json';
 import esCloud from '../renderer/i18n/locales/es/cloud.json';
 import frCloud from '../renderer/i18n/locales/fr/cloud.json';
 import idCloud from '../renderer/i18n/locales/id/cloud.json';
+import itCloud from '../renderer/i18n/locales/it/cloud.json';
 import jaCloud from '../renderer/i18n/locales/ja/cloud.json';
 import koCloud from '../renderer/i18n/locales/ko/cloud.json';
 import ptBRCloud from '../renderer/i18n/locales/pt-BR/cloud.json';
@@ -27,6 +28,7 @@ const CLOUD: Record<SupportedLocale, Bundle> = {
   es: esCloud,
   fr: frCloud,
   id: idCloud,
+  it: itCloud,
   ja: jaCloud,
   ko: koCloud,
   'pt-BR': ptBRCloud,

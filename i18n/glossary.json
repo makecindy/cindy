@@ -14,7 +14,8 @@
     "pt-BR",
     "zh-Hant-x-lzh",
     "zh-Hans-x-lzh",
-    "id"
+    "id",
+    "it"
   ],
   "sourceLocale": "en",
   "punctuationExempt": [
@@ -43,7 +44,8 @@
         "zh-TW": "配件",
         "ja": "アクセサリ",
         "ko": "액세서리",
-        "id": "Aksesori"
+        "id": "Aksesori",
+        "it": "Accessori"
       },
       "note": "设置 → 键盘快捷键里，尚未检测到的硬件输入设备（Work Louder 键盘、Xbox 手柄等）收在这一栏。已插入的设备单独成卡，不进这一栏。与 device-link 的「设备／设备互联」不是同一概念。",
       "checkCase": false
@@ -64,7 +66,8 @@
         "pt-BR": "Alias do pool de contas",
         "zh-Hant-x-lzh": "帳號池別名",
         "zh-Hans-x-lzh": "账号池别名",
-        "id": "Alias kumpulan akun"
+        "id": "Alias kumpulan akun",
+        "it": "Alias del pool di account"
       },
       "note": "伙伴选择器等界面在已并入订阅账号池的历史连接名称后显示此标识，用于辨别同名独立连接。pool 指供应商内参与分配的订阅账号池，与可组合多个来源的供应商组（provider group）有别。",
       "checkCase": false
@@ -85,7 +88,8 @@
         "pt-BR": "Ativo",
         "zh-Hant-x-lzh": "活躍",
         "zh-Hans-x-lzh": "活跃",
-        "id": "Aktif"
+        "id": "Aktif",
+        "it": "Attivo"
       },
       "minorityByDesign": {
         "zh-Hant-x-lzh": "文言版按语境分译：状态标签用「活躍」，运行中用「方行」，订阅/规则生效用「生效」；三者各有专义，不强求统一。",
@@ -160,6 +164,24 @@
             "text": "aktif",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "attivo",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "attiva",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "attivi",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "attive",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       },
       "forbidden": {
@@ -190,7 +212,8 @@
         "zh-TW": "附加費用",
         "ja": "追加費用",
         "ko": "추가 비용",
-        "id": "Biaya tambahan"
+        "id": "Biaya tambahan",
+        "it": "Costi aggiuntivi"
       },
       "note": "任务中主对话之外的额外模型费用，按模型和调用渠道汇总；用户于 2026-10-30 选定中文名称。",
       "checkCase": false
@@ -211,7 +234,8 @@
         "pt-BR": "Agent",
         "zh-Hant-x-lzh": "Agent",
         "zh-Hans-x-lzh": "Agent",
-        "id": "Agent"
+        "id": "Agent",
+        "it": "Agent"
       },
       "forbidden": {
         "zh-CN": [
@@ -265,7 +289,8 @@
         "pt-BR": "Agent-Net",
         "zh-Hant-x-lzh": "Agent-Net",
         "zh-Hans-x-lzh": "Agent-Net",
-        "id": "Agent-Net"
+        "id": "Agent-Net",
+        "it": "Agent-Net"
       },
       "checkCase": false,
       "note": "端到端加密的 V2 设备链路名称；各语言保留品牌拼写。拓扑只在已协商的实际连接上标注。"
@@ -279,7 +304,8 @@
         "zh-TW": "Agent 網路",
         "ja": "Agent ネットワーク",
         "ko": "Agent 네트워크",
-        "id": "Jaringan Agent"
+        "id": "Jaringan Agent",
+        "it": "Rete di Agent"
       },
       "checkCase": false,
       "note": "agent-net 的产品名：所有用 Cindy 登录的 App 和硬件组成的互联网络。代码与文档里的 agent-net 是工程名，不出现在 UI 文案。"
@@ -300,10 +326,23 @@
         "pt-BR": "Agent Notch",
         "zh-Hans-x-lzh": "任务胶囊",
         "zh-Hant-x-lzh": "任務膠囊",
-        "id": "Agent Notch"
+        "id": "Agent Notch",
+        "it": "Notch Agent"
       },
       "checkCase": false,
-      "note": "Cindy 在屏幕顶部显示任务的面板（原名灵动岛 / Agent Island）。苹果在新款 MacBook Pro 上推出灵动岛后改名，避免与 Apple 的灵动岛混同；中文不直译 notch（「刘海」易联想发型），用户于 2026-11-07 选定。设置页搜索保留旧名作别名。"
+      "note": "Cindy 在屏幕顶部显示任务的面板（原名灵动岛 / Agent Island）。苹果在新款 MacBook Pro 上推出灵动岛后改名，避免与 Apple 的灵动岛混同；中文不直译 notch（「刘海」易联想发型），用户于 2026-11-07 选定。设置页搜索保留旧名作别名。",
+      "alsoAllowed": {
+        "it": [
+          {
+            "text": "notch agent",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "Agent Notch",
+            "when": "标题里保留 Agent 首字母大写。"
+          }
+        ]
+      }
     },
     {
       "id": "agent-session",
@@ -321,7 +360,8 @@
         "pt-BR": "Sessão do Agent",
         "zh-Hant-x-lzh": "Agent 會話",
         "zh-Hans-x-lzh": "Agent 会话",
-        "id": "Sesi Agent"
+        "id": "Sesi Agent",
+        "it": "Sessione Agent"
       },
       "checkCase": false,
       "forbidden": {
@@ -406,6 +446,20 @@
             "text": "sesi Agent",
             "when": "句中位置：sentence case 只大写首词，Agent 作为专名保持大写。"
           }
+        ],
+        "it": [
+          {
+            "text": "sessione Agent",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "sessioni Agent",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "Sessione Agent",
+            "when": "句首或标题。"
+          }
         ]
       }
     },
@@ -425,7 +479,8 @@
         "pt-PT": "Anthropic Messages",
         "pt-BR": "Anthropic Messages",
         "zh-Hant-x-lzh": "Anthropic Messages",
-        "zh-Hans-x-lzh": "Anthropic Messages"
+        "zh-Hans-x-lzh": "Anthropic Messages",
+        "it": "Messaggi Anthropic"
       },
       "note": "Anthropic Messages API / wire protocol 的用户可见名称。四语统一保留官方英文名称，避免与普通的“消息”概念混译；先登记为 proposed，待产品术语评审后固化。",
       "checkCase": false
@@ -438,7 +493,8 @@
         "zh-CN": "API 估价",
         "ja": "API 料金見積もり",
         "ko": "API 가격 추정치",
-        "id": "Estimasi harga API"
+        "id": "Estimasi harga API",
+        "it": "Stima del costo API"
       },
       "note": "用户为自有 API、OAuth 或订阅通道维护的本地 token 单价估算；只影响 Cindy 的用量价值估算，不代表供应商实际账单，也不覆盖 Cindy AI Gateway 的服务端实售价。先登记为 proposed，待产品术语评审后固化。",
       "checkCase": false
@@ -459,7 +515,8 @@
         "pt-PT": "Arquivar",
         "pt-BR": "Arquivar",
         "zh-Hant-x-lzh": "歸檔",
-        "zh-Hans-x-lzh": "归档"
+        "zh-Hans-x-lzh": "归档",
+        "it": "Archivio"
       },
       "checkCase": false,
       "note": "任务归档动作。灵动岛完成卡按钮沿用既有任务归档确认框的译法，避免同一操作链路混用存档／归档或封存／歸檔；不在此条目裁决或批量修改其它语境。"
@@ -472,7 +529,8 @@
         "zh-CN": "国际区",
         "ja": "グローバルリージョン",
         "ko": "글로벌 지역",
-        "id": "Wilayah global"
+        "id": "Wilayah global",
+        "it": "Regione globale"
       },
       "note": "企业认证与业务服务所在区域的用户可见名称，用于组织登录检测到 Global 服务区域时的确认文案；它描述连接的服务区域，不是对当前安装版本的标签，也不同于项目配置里的 generic global scope。先按现有四语文案登记为 proposed。",
       "checkCase": false
@@ -485,7 +543,8 @@
         "zh-CN": "中国大陆区",
         "ja": "中国本土リージョン",
         "ko": "중국 본토 지역",
-        "id": "Tiongkok Daratan"
+        "id": "Tiongkok Daratan",
+        "it": "Cina continentale"
       },
       "note": "企业认证与业务服务所在区域的用户可见名称，用于组织登录检测到中国大陆服务区域时的确认文案；它描述连接的服务区域，不代表当前安装的是中国大陆版。先按现有四语文案登记为 proposed，避免后续出现“中国区／国内区／China region”等多套说法。",
       "checkCase": false
@@ -506,7 +565,8 @@
         "pt-BR": "Autor",
         "zh-Hant-x-lzh": "作者",
         "zh-Hans-x-lzh": "作者",
-        "id": "Penulis"
+        "id": "Penulis",
+        "it": "Autore"
       },
       "checkCase": false,
       "forbidden": {
@@ -556,6 +616,20 @@
             "text": "penulis",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "autore",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "autori",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "autrice",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       }
     },
@@ -575,7 +649,8 @@
         "pt-BR": "Adicionado automaticamente",
         "id": "Ditambahkan otomatis",
         "zh-Hant-x-lzh": "自動新增",
-        "zh-Hans-x-lzh": "自动添加"
+        "zh-Hans-x-lzh": "自动添加",
+        "it": "Aggiunto automaticamente"
       },
       "note": "Auto-* 家族；数据源 settings.voiceInput.refinement.dictionary.filters.automatic。"
     },
@@ -595,7 +670,8 @@
         "pt-BR": "Conexão automática",
         "id": "Sambungkan otomatis",
         "zh-Hant-x-lzh": "自動連線",
-        "zh-Hans-x-lzh": "自动连接"
+        "zh-Hans-x-lzh": "自动连接",
+        "it": "Connessione automatica"
       },
       "note": "Auto-* 家族；数据源 settings.remote.button.autoConnect。"
     },
@@ -615,7 +691,8 @@
         "pt-BR": "Aprendizado automático",
         "id": "Pembelajaran otomatis",
         "zh-Hant-x-lzh": "自動學習",
-        "zh-Hans-x-lzh": "自动学习"
+        "zh-Hans-x-lzh": "自动学习",
+        "it": "Apprendimento automatico"
       },
       "note": "Auto-* 家族；数据源 settings.voiceInput.refinement.dictionary.autoLearning.label。"
     },
@@ -635,7 +712,8 @@
         "pt-BR": "Revisión automática",
         "id": "Tinjauan otomatis",
         "zh-Hant-x-lzh": "自動審查",
-        "zh-Hans-x-lzh": "自动审查"
+        "zh-Hans-x-lzh": "自动审查",
+        "it": "Revisione automatica"
       },
       "note": "Auto-* 前缀家族合并裁决（与 Auto-connect / Auto-added / Auto-learning 一并）：形态钉死「Auto- 大写 A + 连字符」。数据源 settings.auxiliaryModels。"
     },
@@ -648,7 +726,8 @@
         "zh-TW": "自動解鎖電腦",
         "ja": "コンピューターを自動ロック解除",
         "ko": "컴퓨터 자동 잠금 해제",
-        "id": "Buka kunci komputer secara otomatis"
+        "id": "Buka kunci komputer secara otomatis",
+        "it": "Sblocca automaticamente il computer"
       },
       "checkCase": false,
       "note": "远程桌面操作菜单的安全设置；仅用于可选的本机保存密码自动解锁。"
@@ -669,7 +748,8 @@
         "pt-BR": "Automação",
         "zh-Hant-x-lzh": "自運",
         "zh-Hans-x-lzh": "自运",
-        "id": "Otomasi"
+        "id": "Otomasi",
+        "it": "automazione"
       },
       "alsoAllowed": {
         "zh-CN": [
@@ -727,7 +807,8 @@
         "zh-TW": "觸發方式",
         "ja": "トリガー方式",
         "ko": "트리거 방식",
-        "id": "Cara pemicu"
+        "id": "Cara pemicu",
+        "it": "Modalità di attivazione"
       },
       "note": "自动化何时运行的选择：定时、手动或 Webhook。独立于执行方式（AI 任务或脚本），用户于 2026-11-04 选择此交互方向。",
       "checkCase": false
@@ -748,7 +829,8 @@
         "pt-BR": "Saldo",
         "zh-Hant-x-lzh": "餘資",
         "zh-Hans-x-lzh": "余资",
-        "id": "Saldo"
+        "id": "Saldo",
+        "it": "Saldo"
       },
       "checkCase": false,
       "forbidden": {
@@ -772,6 +854,16 @@
             "text": "saldo",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
           }
+        ],
+        "it": [
+          {
+            "text": "saldo",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "saldi",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       }
     },
@@ -784,7 +876,8 @@
         "zh-TW": "近況",
         "ja": "近況",
         "ko": "근황",
-        "id": "Sekilas"
+        "id": "Sekilas",
+        "it": "A colpo d'occhio"
       },
       "checkCase": false,
       "note": "伙伴聊天头部网格按钮打开的浮层：电脑、近期任务、输出内容三块（2026-11-08 起待办块随伙伴 V2 移除；docs/product-rules/cindy-bots-runtime.md「伙伴近况」）。取代已下线的右侧栏「工作台」标签；只指这个伙伴浮层，不泛指任务列表或其它面板。先登记为 proposed，待 Chris 实机试用后再定。"
@@ -805,7 +898,8 @@
         "pt-BR": "Descobrir amigos",
         "zh-Hans-x-lzh": "访同伴",
         "zh-Hant-x-lzh": "訪同伴",
-        "id": "Temukan Rekan"
+        "id": "Temukan Rekan",
+        "it": "Scopri amici"
       },
       "checkCase": false,
       "note": "预制伙伴目录与邀请入口；使用 Buddy 对应的本地化产品术语。"
@@ -818,7 +912,8 @@
         "zh-CN": "回帖",
         "ja": "返信",
         "ko": "답장",
-        "id": "Balasan publik"
+        "id": "Balasan publik",
+        "it": "risposta (il post pubblico del bot su X)"
       },
       "note": "Cindy 在 X 上发出的那条公开回复。zh-CN 取「回帖」以强调它是**一条公开帖子**而不是私聊消息——这正是 X 与 Slack / Telegram 的性质差异, 也是风险告知的核心。与「消息」区分开: 后者按 task-and-conversation-naming 只用于任务内的单条往来。proposed 同上。",
       "checkCase": false
@@ -832,7 +927,8 @@
         "zh-TW": "安全驗證",
         "ja": "セキュリティチェック",
         "ko": "보안 확인",
-        "id": "Verifikasi keamanan"
+        "id": "Verifikasi keamanan",
+        "it": "Controllo di sicurezza"
       },
       "note": "登录邮箱发码前的 CAPTCHA(Cloudflare Turnstile)挑战。中文用「安全验证」(腾讯/阿里系产品的通行叫法,2026-08-19 用户反馈弃用「人机验证」;与「验证码」= verification code 消歧——后者已被 login.codePlaceholder 占用指 6 位数字码);en 用 Security check 而非品牌词 Turnstile 或缩写 CAPTCHA。消费处:login.captcha.* 与 login.errors.CAPTCHA_*(desktop 五语 + mobile 影子 catalog)。",
       "checkCase": false
@@ -853,7 +949,8 @@
         "pt-BR": "Conversa",
         "zh-Hant-x-lzh": "言談",
         "zh-Hans-x-lzh": "言谈",
-        "id": "Obrolan"
+        "id": "Obrolan",
+        "it": "Chat"
       },
       "checkCase": false,
       "forbidden": {
@@ -899,6 +996,20 @@
             "text": "obrolan",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "chat",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "conversazione",
+            "when": "叙述句里指代聊天内容时用 conversazione。"
+          },
+          {
+            "text": "conversazioni",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       }
     },
@@ -911,7 +1022,8 @@
         "zh-TW": "對話工作區",
         "ja": "チャットワークスペース",
         "ko": "대화 작업 공간",
-        "id": "Ruang kerja obrolan"
+        "id": "Ruang kerja obrolan",
+        "it": "Spazio di lavoro della chat"
       },
       "checkCase": false,
       "note": "用户于 2026-09-18 明确指定的存储设置名称，表示未绑定项目的新任务工作目录的分配位置。单个任务的 working directory 仍称工作目录，不改其术语。"
@@ -931,7 +1043,8 @@
         "pt-PT": "China",
         "pt-BR": "China",
         "zh-Hant-x-lzh": "中國",
-        "zh-Hans-x-lzh": "中国"
+        "zh-Hans-x-lzh": "中国",
+        "it": "Cina"
       },
       "note": "模型目录中由服务端显式 group:\"china\" 标记的来源分组。它描述模型或供应商来自中国，不表示相对于当前用户或发行区域的‘国内’；英文词条保持自然大小写 China，设置页分组头由统一 uppercase 样式显示为 CHINA。",
       "checkCase": false
@@ -945,7 +1058,8 @@
         "zh-TW": "免費版",
         "ja": "無料版",
         "ko": "무료 버전",
-        "id": "Paket gratis"
+        "id": "Paket gratis",
+        "it": "Piano gratuito"
       },
       "note": "Cindy AI 个人账号的免费会员身份标签。只在服务端明确下发 accountTier=free 时显示；paid、not_applicable 与未知状态不显示标签。",
       "checkCase": false
@@ -959,7 +1073,8 @@
         "zh-TW": "Cindy AI · 個人",
         "ja": "Cindy AI · 個人",
         "ko": "Cindy AI · 개인",
-        "id": "Cindy AI · Pribadi"
+        "id": "Cindy AI · Pribadi",
+        "it": "Cindy AI · Personale"
       },
       "note": "个人身份使用的 Cindy AI 显示名。按模型来源电脑的登录身份生成；不改变供应商 ID、路由或 Auto 模型名。"
     },
@@ -972,7 +1087,8 @@
         "zh-TW": "Cindy AI · 心動",
         "ja": "Cindy AI · XD",
         "ko": "Cindy AI · XD",
-        "id": "Cindy AI · XD"
+        "id": "Cindy AI · XD",
+        "it": "Cindy AI · XD"
       },
       "note": "心动企业身份使用的 Cindy AI 显示名。其他企业使用 Cindy AI · 企业名称；与 Nova 或新版网关后端无关。身份未知时只显示 Cindy AI，不猜测归属。"
     },
@@ -992,7 +1108,8 @@
         "pt-PT": "Cindy Codex home",
         "pt-BR": "Cindy Codex home",
         "zh-Hant-x-lzh": "Cindy Codex home",
-        "zh-Hans-x-lzh": "Cindy Codex home"
+        "zh-Hans-x-lzh": "Cindy Codex home",
+        "it": "Pagina iniziale di Cindy Codex"
       },
       "note": "远端主机上由 Cindy 管理的 Codex 凭证目录（~/.xdt-server/v1/codex-home/），与用户本机 ~/.codex 相区分。四语统一保留英文原词（home 小写），避免各语言自造「Codex 主目录」等不同说法；syncAuth 与 codexAuthMissing 等远端登录态文案使用。",
       "checkCase": false
@@ -1013,7 +1130,8 @@
         "pt-BR": "Cindy Friend",
         "zh-Hant-x-lzh": "Cindy Friend",
         "zh-Hans-x-lzh": "Cindy Friend",
-        "id": "Cindy Friend"
+        "id": "Cindy Friend",
+        "it": "Cindy Friend"
       },
       "note": "Agent-Net App name supplied by the product request; preserve the brand in every locale.",
       "checkCase": false
@@ -1034,7 +1152,8 @@
         "pt-PT": "Cindy Make",
         "pt-BR": "Cindy Make",
         "zh-Hant-x-lzh": "Cindy Make",
-        "zh-Hans-x-lzh": "Cindy Make"
+        "zh-Hans-x-lzh": "Cindy Make",
+        "it": "Cindy Make"
       },
       "note": "用户通过 /cindy-make 显式开启的本机定制流程。输入区承接准备与每轮完成选择；修改时使用普通输入框。完成后可继续修改、启动隔离测试或生成个人版，版本切换由原生客户端处理。Doctor 自身只检查。",
       "checkCase": false
@@ -1048,7 +1167,8 @@
         "zh-TW": "提交給官方",
         "ja": "公式に提出",
         "ko": "공식에 제출",
-        "id": "Kirim ke Cindy"
+        "id": "Kirim ke Cindy",
+        "it": "Invia a Cindy"
       },
       "note": "把 Cindy Make 的一项修改整理成 Pull Request 提交到官方仓库。面向普通用户写「提交给官方」，对话框说明里才出现 Pull Request；状态写「等待审核 / 已被官方采纳 / 官方未采纳」，不写 open / merged / closed。",
       "checkCase": false
@@ -1062,7 +1182,8 @@
         "zh-TW": "製作歷史",
         "ja": "制作履歴",
         "ko": "제작 기록",
-        "id": "Riwayat pembuatan"
+        "id": "Riwayat pembuatan",
+        "it": "Cronologia di Make"
       },
       "note": "Cindy Make 设置中保留全部制作、修改轮次与合入记录的列表；结束制作及清理工作目录后仍可回看。",
       "checkCase": false
@@ -1076,7 +1197,8 @@
         "zh-TW": "重新加入個人版",
         "ja": "個人版に再追加",
         "ko": "개인 버전에 다시 추가",
-        "id": "Tambahkan lagi ke versi pribadi"
+        "id": "Tambahkan lagi ke versi pribadi",
+        "it": "Aggiungi di nuovo alla versione personale"
       },
       "note": "重新应用之前明确撤销的制作改动，区别于把尚未合入的新修改首次加入个人源码。",
       "checkCase": false
@@ -1090,7 +1212,8 @@
         "zh-TW": "儲存位置",
         "ja": "保存先",
         "ko": "저장 위치",
-        "id": "Disimpan di"
+        "id": "Disimpan di",
+        "it": "Salvato in"
       },
       "note": "Cindy Make 版本控制概览中的一行，说明个人版保存在哪里：只在这台电脑，或用户自己 GitHub 上官方仓库的公开副本（fork）。面向普通用户不写 fork，写「你的 GitHub」。",
       "checkCase": false
@@ -1104,7 +1227,8 @@
         "zh-TW": "從個人版移除",
         "ja": "個人版から削除",
         "ko": "개인 버전에서 제거",
-        "id": "Hapus dari versi pribadi"
+        "id": "Hapus dari versi pribadi",
+        "it": "Rimuovi dalla versione personale"
       },
       "note": "从个人版移除单次制作已经加入的全部改动，保留其他制作与已有应用成品；底层通过新的反向提交实现，不改写 Git 历史。",
       "checkCase": false
@@ -1118,7 +1242,8 @@
         "zh-TW": "版本控制",
         "ja": "バージョン管理",
         "ko": "버전 관리",
-        "id": "Kontrol versi"
+        "id": "Kontrol versi",
+        "it": "Controllo versione"
       },
       "note": "Cindy Make 设置中用户指定的页签名称，汇总我的版本与制作历史，并提供本地合入、撤销和生成入口。",
       "checkCase": false
@@ -1132,7 +1257,8 @@
         "zh-TW": "原版",
         "ja": "オリジナル版",
         "ko": "기본 버전",
-        "id": "Versi asli"
+        "id": "Versi asli",
+        "it": "Versione originale"
       },
       "note": "Cindy Make 中与个人版对应的来源应用。用户明确要求 Dev 和正式安装版属于同一个类型；Dev 只影响底层启动方式，不作为第三类版本。",
       "checkCase": false
@@ -1146,7 +1272,8 @@
         "zh-TW": "個人版",
         "ja": "個人版",
         "ko": "개인 버전",
-        "id": "Versi pribadi"
+        "id": "Versi pribadi",
+        "it": "Versione personale"
       },
       "note": "Cindy Make 生成的本机定制应用成品。可与原版切换并沿用同一份日常数据，与使用独立数据的隔离测试版区分。",
       "checkCase": false
@@ -1156,7 +1283,8 @@
       "status": "proposed",
       "en": "Cloud Cindy",
       "translations": {
-        "zh-CN": "云端 Cindy"
+        "zh-CN": "云端 Cindy",
+        "it": "Cindy nel cloud"
       },
       "note": "指账号下运行在云上的那台 Cindy（领取、休眠、唤醒、更新，在「远程连接 → 我的设备」里管理）。它和「云端伙伴」「云端对话」不是一回事：后两者指伙伴的跨设备身份和对话存储。界面上不再用「云实例」「云端实例」。中文与 Cindy 之间留一个空格，后面紧跟汉字时也加空格，例如「云端 Cindy 上」。其他语言的译法待定。"
     },
@@ -1176,7 +1304,8 @@
         "pt-BR": "Colaboração",
         "zh-Hant-x-lzh": "協同",
         "zh-Hans-x-lzh": "协同",
-        "id": "Kolaborasi"
+        "id": "Kolaborasi",
+        "it": "Collaborazione"
       },
       "checkCase": false,
       "forbidden": {
@@ -1221,6 +1350,16 @@
             "text": "kolaborasi",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "collaborazione",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "collaborazioni",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       }
     },
@@ -1240,7 +1379,8 @@
         "pt-BR": "Recolher",
         "zh-Hant-x-lzh": "收",
         "zh-Hans-x-lzh": "收",
-        "id": "Ciutkan"
+        "id": "Ciutkan",
+        "it": "Comprimi"
       },
       "checkCase": false,
       "forbidden": {
@@ -1276,7 +1416,8 @@
         "zh-TW": "主力電腦",
         "ja": "メインのパソコン",
         "ko": "주 컴퓨터",
-        "id": "Komputer utama"
+        "id": "Komputer utama",
+        "it": "Computer principale"
       },
       "checkCase": false,
       "note": "云端伙伴运行的那台电脑（docs/product-rules/cloud-companions.md §3）：伙伴的 Agent、工作目录与连接只在这台电脑上，其他电脑与手机是查看和发消息的入口。手机与桌面同一叫法，伙伴设置行名、离线横幅与侧栏状态共用。英文行名用 Title Case（Main Computer），句中小写 main computer，故 checkCase 为 false。不要写成「主设备」「宿主机」或 home device（代码字段 homeDeviceId 不是界面用语）。先登记为 proposed，待桌面与手机实机走查后再定。"
@@ -1290,7 +1431,8 @@
         "zh-TW": "連線碼",
         "ja": "接続コード",
         "ko": "연결 코드",
-        "id": "Kode koneksi"
+        "id": "Kode koneksi",
+        "it": "Codice di connessione"
       },
       "checkCase": false,
       "note": "本机应用临时连接的端点定位文本，不是授权令牌；连接仍需目标 Cindy 原生确认。"
@@ -1304,7 +1446,8 @@
         "zh-TW": "延遲",
         "ja": "遅延",
         "ko": "지연",
-        "id": "Latensi"
+        "id": "Latensi",
+        "it": "Latenza"
       },
       "note": "远程连接拓扑与浮层里的往返时间（ms）。",
       "checkCase": false
@@ -1319,7 +1462,8 @@
         "ja": "直接",
         "ko": "직접",
         "id": "Langsung",
-        "fr": "Direct"
+        "fr": "Direct",
+        "it": "Diretta"
       },
       "note": "远程连接拓扑里两台设备之间的数据路径不经中转。只用于路径，不用于「电脑直连」（remote-desktop-direct）那种连接方式名。",
       "checkCase": false
@@ -1334,7 +1478,8 @@
         "ja": "中継経由",
         "ko": "중계 경유",
         "id": "Lewat relay",
-        "pt-PT": "Através do relay"
+        "pt-PT": "Através do relay",
+        "it": "Tramite relay"
       },
       "note": "远程连接拓扑里两台设备之间的数据经中转服务转发。与「中转服务」（self-hosted-relay-service）是同一个「中转」。",
       "checkCase": false
@@ -1347,7 +1492,8 @@
         "zh-CN": "内容更新",
         "ja": "コンテンツ更新",
         "ko": "콘텐츠 업데이트",
-        "id": "Pembaruan konten"
+        "id": "Pembaruan konten",
+        "it": "Aggiornamento dei contenuti"
       },
       "note": "指不更换 TestFlight 或商店安装包、可通过 OTA 下发的 JS 与资源更新。当前先采用四语直译并登记为待讨论术语，避免与整包更新或测试版本更新混称。",
       "checkCase": false
@@ -1360,7 +1506,8 @@
         "zh-CN": "上下文窗口",
         "ja": "コンテキストウィンドウ",
         "ko": "컨텍스트 윈도우",
-        "id": "Jendela konteks"
+        "id": "Jendela konteks",
+        "it": "Finestra di contesto"
       },
       "note": "模型一次请求可容纳的 token 上限。自定义 Provider 的窗口编辑字段(#386)与用量/压缩相关文案使用;空间紧的 placeholder 可缩写为「上下文 / Context / コンテキスト / 컨텍스트」+ (tokens)。",
       "checkCase": false
@@ -1373,7 +1520,8 @@
         "zh-CN": "崩溃",
         "ja": "クラッシュ",
         "ko": "크래시",
-        "id": "Crash"
+        "id": "Crash",
+        "it": "Arresto anomalo"
       },
       "note": "应用异常终止。此前只出现在内部日志里, 随日志上报进入用户可见文案, 因此登记。ko 取音译「크래시」而非「충돌」——后者在韩语里更常指冲突/碰撞(如合并冲突), 会与 merge conflict 语境混读。proposed。",
       "checkCase": false
@@ -1394,7 +1542,8 @@
         "pt-BR": "Créditos",
         "zh-Hant-x-lzh": "籌",
         "zh-Hans-x-lzh": "筹",
-        "id": "Kredit"
+        "id": "Kredit",
+        "it": "Crediti"
       },
       "minorityByDesign": {
         "zh-Hant-x-lzh": "文言版里多数命中是第三方服务自身的 credits（Codex / ChatGPT 等），按 zh-TW 惯例保留原名；Cindy 自家点数用「籌」。",
@@ -1457,6 +1606,16 @@
             "text": "kredit",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "crediti",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "credito",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       },
       "forbidden": {
@@ -1490,7 +1649,8 @@
         "pt-PT": "MCP personalizado",
         "pt-BR": "MCP personalizado",
         "zh-Hant-x-lzh": "自訂 MCP",
-        "zh-Hans-x-lzh": "自定 MCP"
+        "zh-Hans-x-lzh": "自定 MCP",
+        "it": "MCP personalizzato"
       },
       "checkCase": false,
       "note": "插件安装来源的展示文案，独立于签名与运行权限；由宿主安装事实生成。"
@@ -1504,7 +1664,8 @@
         "zh-TW": "資料庫清理",
         "ja": "データベースのクリーンアップ",
         "ko": "데이터베이스 정리",
-        "id": "Pembersihan basis data"
+        "id": "Pembersihan basis data",
+        "it": "Pulizia del database"
       },
       "note": "设置 → 存储空间内主动备份、清理任务消息并压缩本地数据库的功能名称。默认只清理非活跃任务；用户确认开启可选项后，也会清理活跃任务的历史。先登记为 proposed，待实际使用后再固化。",
       "checkCase": false
@@ -1521,7 +1682,8 @@
         "id": "Detached HEAD",
         "de": "Detached HEAD",
         "zh-Hant-x-lzh": "分離 HEAD",
-        "zh-Hans-x-lzh": "分离 HEAD"
+        "zh-Hans-x-lzh": "分离 HEAD",
+        "it": "HEAD scollegato"
       },
       "checkCase": false,
       "note": "沿用会话顶栏分支徽标现有译法"
@@ -1539,7 +1701,8 @@
         "fr": "Release",
         "de": "Release",
         "zh-Hant-x-lzh": "Release",
-        "zh-Hans-x-lzh": "Release"
+        "zh-Hans-x-lzh": "Release",
+        "it": "Rilascio"
       },
       "checkCase": false,
       "note": "CindyDev 内部设置中的正式业务服务器环境标签，五语固定保留英文 Release。它表示 App 当前连接哪套服务，不代表安装包发行版本、OTA 通道或 cn / global 区域；因 release 也是普通英文单词，关闭全局大小写扫描，具体 UI key 由 Mobile 定向测试约束。"
@@ -1560,7 +1723,8 @@
         "pt-PT": "Dispositivo",
         "pt-BR": "Dispositivo",
         "zh-Hant-x-lzh": "裝置",
-        "zh-Hans-x-lzh": "设备"
+        "zh-Hans-x-lzh": "设备",
+        "it": "Dispositivo"
       },
       "checkCase": false,
       "alsoAllowed": {
@@ -1594,7 +1758,8 @@
         "zh-CN": "设备码",
         "ja": "デバイスコード",
         "ko": "기기 코드",
-        "id": "Kode perangkat"
+        "id": "Kode perangkat",
+        "it": "Codice del dispositivo"
       },
       "note": "OAuth 2.0 Device Authorization Grant 中由用户在另一设备验证页输入的一次性代码。当前先采用各语言直译，作为待产品裁决术语登记，避免后续界面出现“设备代码／配对码／认证码”等多套说法。",
       "checkCase": false
@@ -1615,10 +1780,27 @@
         "pt-BR": "Device Link",
         "zh-Hant-x-lzh": "Device Link",
         "zh-Hans-x-lzh": "Device Link",
-        "id": "Device Link"
+        "id": "Device Link",
+        "it": "Collegamento del dispositivo"
       },
       "checkCase": false,
-      "note": "兼容设备所用的旧版链路名称；与 Agent-Net 的协议标识并列，直连或经中转另行展示。"
+      "note": "兼容设备所用的旧版链路名称；与 Agent-Net 的协议标识并列，直连或经中转另行展示。",
+      "alsoAllowed": {
+        "it": [
+          {
+            "text": "Collegamento dispositivo",
+            "when": "设置页标题，不加冠词与 del。"
+          },
+          {
+            "text": "collegamento dispositivo",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "Device Link",
+            "when": "保留英文的产品名用法。"
+          }
+        ]
+      }
     },
     {
       "id": "device-simulator",
@@ -1633,7 +1815,8 @@
         "es": "Simulador de dispositivos",
         "de": "Gerätesimulator",
         "pt-PT": "Simulador de dispositivo",
-        "pt-BR": "Simulador de dispositivos"
+        "pt-BR": "Simulador de dispositivos",
+        "it": "Simulatore di dispositivi"
       },
       "note": "官方插件 cindy-simulator 的用户可见名称。2026-10-23 用户确认中文「设备模拟器」与英文 Device Simulator，为后续设备和平台扩展保留命名空间；名称不代表未发布的平台支持。原内置 iOS 模拟器的历史称呼不变。其余语言随迁移提示同步登记，译法整体暂保留 proposed。",
       "checkCase": false
@@ -1652,7 +1835,8 @@
         "de": "DingTalk",
         "pt-PT": "DingTalk",
         "pt-BR": "DingTalk",
-        "zh-Hant-x-lzh": "DingTalk"
+        "zh-Hant-x-lzh": "DingTalk",
+        "it": "DingTalk"
       },
       "note": "钉钉机器人连接的产品名称，沿用官方品牌写法；先登记为 proposed，待产品术语评审后再决定是否固化。",
       "checkCase": false
@@ -1673,7 +1857,8 @@
         "pt-BR": "Diretório",
         "zh-Hant-x-lzh": "目錄",
         "zh-Hans-x-lzh": "目录",
-        "id": "Direktori"
+        "id": "Direktori",
+        "it": "Cartella"
       },
       "checkCase": false,
       "forbidden": {},
@@ -1702,6 +1887,20 @@
             "text": "direktori",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "cartella",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "cartelle",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "directory",
+            "when": "技术语境（工作目录、安装目录）沿用 directory。"
+          }
         ]
       }
     },
@@ -1721,7 +1920,8 @@
         "pt-BR": "Fechar",
         "zh-Hant-x-lzh": "闔",
         "zh-Hans-x-lzh": "阖",
-        "id": "Tutup"
+        "id": "Tutup",
+        "it": "Chiudi"
       },
       "checkCase": false,
       "forbidden": {
@@ -1757,7 +1957,8 @@
         "zh-TW": "解散群聊",
         "ja": "グループを解散",
         "ko": "그룹 해산",
-        "id": "Bubarkan grup"
+        "id": "Bubarkan grup",
+        "it": "Sciogli il gruppo"
       },
       "checkCase": false,
       "note": "Irreversible group termination, distinct from archive, leave and personal list removal."
@@ -1776,7 +1977,8 @@
         "fr": "Doubao",
         "de": "Doubao",
         "pt-PT": "Doubao",
-        "pt-BR": "Doubao"
+        "pt-BR": "Doubao",
+        "it": "Doubao"
       },
       "note": "模型显示品牌采用官方中文名称，版本号和变体原样保留；仅用于展示与搜索，不改模型 ID 或用户保存的名称。",
       "checkCase": false
@@ -1797,7 +1999,8 @@
         "pt-BR": "Esforço de raciocínio",
         "zh-Hant-x-lzh": "思之深淺",
         "zh-Hans-x-lzh": "思之深浅",
-        "id": "Tingkat penalaran"
+        "id": "Tingkat penalaran",
+        "it": "Impegno"
       },
       "forbidden": {
         "zh-CN": [
@@ -1844,6 +2047,20 @@
             "text": "tingkat penalaran",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "ragionamento",
+            "when": "指推理强度时界面用 livello di ragionamento。"
+          },
+          {
+            "text": "sforzo",
+            "when": "模型参数语境。"
+          },
+          {
+            "text": "impegno",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          }
         ]
       }
     },
@@ -1857,7 +2074,8 @@
         "ko": "벡터",
         "id": "Embedding",
         "fr": "Vecteur",
-        "de": "Vektor"
+        "de": "Vektor",
+        "it": "embedding"
       },
       "note": "文本转成的数值向量，用于语义检索。zh-CN 用「向量」而非「嵌入」——设置页的模型分组、UnifiedModelList 的能力分类既有注释都已用「向量」，「嵌入」在中文里更容易被读成动作。指模型本身时说「向量模型」，不说「嵌入模型」。插件 cindy.embed 能力与 embedding-client 的四语文案使用。",
       "checkCase": false
@@ -1870,7 +2088,8 @@
         "zh-CN": "端到端加密",
         "ja": "エンドツーエンド暗号化",
         "ko": "종단 간 암호화",
-        "id": "Enkripsi ujung ke ujung"
+        "id": "Enkripsi ujung ke ujung",
+        "it": "Crittografia end-to-end"
       },
       "note": "设备间数据在发送端加密、接收端解密，中转服务只搬运密文。当前先按四语言常用安全术语登记为待讨论，避免 E2EE、端对端加密、End-to-End 暗号化等多套可见说法并存。",
       "checkCase": false
@@ -1885,7 +2104,8 @@
         "ja": "エンジン",
         "ko": "엔진",
         "id": "Engine",
-        "de": "Engine"
+        "de": "Engine",
+        "it": "Motore"
       },
       "checkCase": false,
       "note": "任务或伙伴设置里「跑在哪个 Agent 上」的选择（内置 Claude Code / Codex / Pi，以及通过插件提供的 ACP 插件引擎）。代码里叫 harness，但那是实现名词，普通用户看不懂；面向用户以「引擎」表达运行承载层，由插件提供的具体称「插件引擎」（见 plugin-engine）。"
@@ -1899,7 +2119,8 @@
         "zh-TW": "Face ID 驗證",
         "ja": "Face ID 認証",
         "ko": "Face ID 인증",
-        "id": "Verifikasi Face ID"
+        "id": "Verifikasi Face ID",
+        "it": "Verifica con Face ID"
       },
       "checkCase": false,
       "note": "远程桌面操作菜单的安全设置；仅用于可选的本机保存密码自动解锁。"
@@ -1913,7 +2134,8 @@
         "zh-TW": "關聯碼",
         "ja": "連携コード",
         "ko": "연동 코드",
-        "id": "Kode penghubung"
+        "id": "Kode penghubung",
+        "it": "Codice di collegamento"
       },
       "checkCase": false,
       "note": "官方飞书 / Lark 机器人关联时的一次性短码：网页授权不可用的用户把它私聊发给机器人完成关联，只在关联进行中出现，过期作废，不是密钥。与供应商分享的「配对码」(Pairing Code)、本机应用的「连接码」(Connection code) 是不同概念；ko 取「연동 코드」以免与「연결 코드」(Connection code) 撞名。"
@@ -1934,7 +2156,8 @@
         "fr": "Application de l’organisation",
         "es": "Aplicación de la organización",
         "zh-Hans-x-lzh": "组织自建应用",
-        "id": "Aplikasi organisasi"
+        "id": "Aplikasi organisasi",
+        "it": "App dell'organizzazione"
       },
       "checkCase": false,
       "note": "飞书应用类型标识，供组织切换提示识别新旧机器人；不同于 Cindy 个人/组织身份。用户确认不展示 App ID。"
@@ -1955,7 +2178,8 @@
         "fr": "Application de la boutique",
         "es": "Aplicación de la tienda",
         "zh-Hans-x-lzh": "商店应用",
-        "id": "Aplikasi toko"
+        "id": "Aplikasi toko",
+        "it": "App dello store"
       },
       "checkCase": false,
       "note": "飞书应用类型标识，供组织切换提示识别新旧机器人；不同于 Cindy 个人/组织身份。用户确认不展示 App ID。"
@@ -1969,7 +2193,8 @@
         "zh-TW": "自動跟進所有任務",
         "ja": "すべてのセッションを自動でフォロー",
         "ko": "모든 세션 자동 후속 관리",
-        "id": "Tindak lanjuti semua sesi"
+        "id": "Tindak lanjuti semua sesi",
+        "it": "Dai seguito a tutte le sessioni"
       },
       "checkCase": false,
       "note": "（2026-11-08 起随伙伴 V2 下线，界面不再提供；条目保留以核对存量与历史文案，新文案不要再用。）伙伴设置里的开关与工作台小标：账号里只有一位伙伴负责定时看一遍所有任务（实现里叫 scheduler / 总调度，默认 Cindy 助理）。面向用户不写「总调度」「调度员」，一律用这句；在别的伙伴上打开就移过去，关闭则没有伙伴统一跟进。session 按已裁决译法写「任务 / Session / セッション / 세션」。"
@@ -1990,7 +2215,8 @@
         "pt-BR": "MR",
         "zh-Hans-x-lzh": "MR",
         "zh-Hant-x-lzh": "MR",
-        "id": "MR"
+        "id": "MR",
+        "it": "MR"
       },
       "note": "GitLab Merge Request 的平台名称，界面保留 MR 与 !编号；不同于 GitHub PR。",
       "checkCase": false
@@ -2004,7 +2230,8 @@
         "zh-TW": "群管理員",
         "ja": "グループ管理者",
         "ko": "그룹 관리자",
-        "id": "Admin grup"
+        "id": "Admin grup",
+        "it": "Amministratore del gruppo"
       },
       "checkCase": false,
       "note": "可管理群资料和成员，但不能替伙伴所属成员授权工具或私人资料。群设置内可简称管理员 / Admin。"
@@ -2018,7 +2245,8 @@
         "zh-TW": "群聊",
         "ja": "グループチャット",
         "ko": "그룹 채팅",
-        "id": "Obrolan utama"
+        "id": "Obrolan utama",
+        "it": "Chat di gruppo"
       },
       "checkCase": false,
       "note": "伙伴群聊：用户把 2–6 位伙伴放进一个群，用户说一句，伙伴们按规则接话（docs/product-rules/bot-group-chat.md）。群是独立对象，不是任务，也不是某位伙伴的主任务；群里的单条往来仍叫「消息」（见 task-and-conversation-naming）。英文分两层：侧栏标题与按钮用 Title Case（Group Chats、New Group Chat），句中用小写 group chat——故 checkCase 为 false。zh-CN 短句里可简称「群」（群名称、群设置）。与企业微信「群机器人」（wecom-group-bot）等 IM 平台的群概念无关。先登记为 proposed：第一阶段刚落地，等 UI 走查后再定。"
@@ -2032,7 +2260,8 @@
         "zh-TW": "群裡的 Cindy",
         "ja": "グループの Cindy",
         "ko": "그룹의 Cindy",
-        "id": "Cindy di grup"
+        "id": "Cindy di grup",
+        "it": "Cindy di gruppo"
       },
       "checkCase": false,
       "note": "每个服务器群自带的那位 Cindy 成员（docs/product-rules/bot-group-chat.md 第 9 节，2026-11-12）：谁 @ 它就在谁自己的电脑上替他做事，不属于任何人，也不是个人伙伴。名字各语言都叫 Cindy，群管理开关与说明里用「群里的 Cindy」。点名列表行尾的角色标签用「群伙伴」（Group buddy），个人伙伴用「伙伴」。先登记为 proposed，等 UI 走查后再定。"
@@ -2046,7 +2275,8 @@
         "zh-TW": "群聊",
         "ja": "メインチャット",
         "ko": "메인 채팅",
-        "id": "Obrolan utama"
+        "id": "Obrolan utama",
+        "it": "Chat principale"
       },
       "checkCase": false,
       "note": "伙伴群聊的主时间线（产品规则里也称「主群」），与话题相对。中文 UI 写「群聊」（如「同时发到群聊」「贴回群聊」），不写「主聊天」——「聊天」是 Chat 条目的禁用译法。贴回指把话题回复以引用形式发到这里，原回复不移动。"
@@ -2060,7 +2290,8 @@
         "zh-TW": "群暱稱",
         "ja": "グループ内の名前",
         "ko": "그룹에서의 이름",
-        "id": "Nama panggilan grup"
+        "id": "Nama panggilan grup",
+        "it": "Soprannome del gruppo"
       },
       "checkCase": false,
       "note": "仅在单个群中显示的名字。为空时使用账号显示名；不覆盖个人资料名字或稳定身份。"
@@ -2074,7 +2305,8 @@
         "zh-TW": "群主",
         "ja": "グループオーナー",
         "ko": "그룹 소유자",
-        "id": "Pemilik grup"
+        "id": "Pemilik grup",
+        "it": "Proprietario del gruppo"
       },
       "checkCase": false,
       "note": "Chat Server 的群角色，可由人或伙伴担任；不要与伙伴所属成员或分工负责人混同。群设置成员行英文可简写 Owner。"
@@ -2088,7 +2320,8 @@
         "zh-TW": "AI 代答模式",
         "ja": "AI代理返信モード",
         "ko": "AI 대신 답장 모드",
-        "id": "Mode balas AI"
+        "id": "Mode balas AI",
+        "it": "Modalità di risposta dell'AI"
       },
       "checkCase": false,
       "note": "A teammate replies on behalf of a group member. Chinese name approved as AI 代答模式 on 2026-10-29; internal personal-mask identifiers remain unchanged."
@@ -2102,7 +2335,8 @@
         "zh-TW": "組策略",
         "ja": "グループの割り当て方式",
         "ko": "그룹 배정 방식",
-        "id": "Strategi grup"
+        "id": "Strategi grup",
+        "it": "Strategia del gruppo"
       },
       "checkCase": false,
       "note": "供应商组为新任务选择组内电脑的规则：最少占用、轮询、按顺序、按权重。读得到 Claude Code 或 OpenAI 订阅用量时先按配额筛（2026-10-21 起比「剩下的配额 ÷ 剩下的时间」，最急的先用），组策略只在差不多急的几台里挑。只决定新任务分到哪台，正常运行的任务不因均衡迁移。"
@@ -2116,7 +2350,8 @@
         "zh-TW": "話題",
         "ja": "スレッド",
         "ko": "스레드",
-        "id": "Topik"
+        "id": "Topik",
+        "it": "Discussione (in una chat di gruppo)"
       },
       "checkCase": false,
       "note": "伙伴群聊里挂在某条消息下的子讨论（服务器的 Thread）。zh 取「话题」：入口叫「创建话题」，有回复后叫「查看话题」，面板标题「话题」；话题里的单条发言仍叫「回复」（回复这条消息、发送回复），不要全局替换。它不是任务：已裁决的 Thread→任务 指产品内的 session，这里是群消息的分支讨论，与「引用回复」（quote-reply）不同——引用回复留在当前时间线。2026-10-13 Dash 提出「现在的回复改名叫创建话题」，先登记为 proposed 待走查后定。"
@@ -2137,7 +2372,8 @@
         "pt-PT": "Harness",
         "pt-BR": "Harness",
         "zh-Hant-x-lzh": "Harness",
-        "zh-Hans-x-lzh": "Harness"
+        "zh-Hans-x-lzh": "Harness",
+        "it": "Ambiente di esecuzione"
       },
       "note": "用于任务筛选、搜索筛选，以及用户确认并公开提交 Issue 时显示承载当前 Agent 的运行框架。五语暂统一保留英文 Harness；具体值固定使用 Claude Code、Codex、Pi、ACP（插件执行引擎）的公开全名，不使用 cc/cx/pi 等内部缩写。",
       "checkCase": false
@@ -2156,7 +2392,8 @@
         "fr": "Hunyuan",
         "de": "Hunyuan",
         "pt-PT": "Hunyuan",
-        "pt-BR": "Hunyuan"
+        "pt-BR": "Hunyuan",
+        "it": "Hunyuan"
       },
       "note": "模型显示品牌采用官方中文名称，版本号和变体原样保留；仅用于展示与搜索，不改模型 ID 或用户保存的名称。",
       "checkCase": false
@@ -2170,7 +2407,8 @@
         "zh-TW": "代輸入",
         "ja": "代理入力",
         "ko": "대리 입력",
-        "id": "Serah terima input"
+        "id": "Serah terima input",
+        "it": "Passaggio dell'input"
       },
       "checkCase": false,
       "note": "Agent 遇到需要用户填写的界面（选择、文本、密码、验证码、授权）时，由宿主读出当前一步，用户在本机或远程设备上填写，值只交给宿主、不进模型与记录。不是远程控制。"
@@ -2184,7 +2422,8 @@
         "zh-TW": "邀請碼",
         "ja": "招待コード",
         "ko": "초대 코드",
-        "id": "Kode undangan"
+        "id": "Kode undangan",
+        "it": "Codice di invito"
       },
       "note": "共享任务加入表单中由房主提供、访客输入的代码；用户要求明确称为邀请码，避免被理解为任意邀请文本。",
       "checkCase": false
@@ -2197,7 +2436,8 @@
         "zh-CN": "iOS 模拟器",
         "ja": "iOS シミュレータ",
         "ko": "iOS 시뮬레이터",
-        "id": "Simulator iOS"
+        "id": "Simulator iOS",
+        "it": "Simulatore iOS"
       },
       "note": "Apple Simulator 的用户可见名称，也用于原内置 iOS 模拟器的历史与下线说明。Cindy 已移除内置查看器能力；替代插件 cindy-simulator 使用独立术语 Device Simulator。iOS 保留官方大小写；中文使用「模拟器」，日语使用「シミュレータ」，韩语使用「시뮬레이터」。译法仍为 proposed。"
     },
@@ -2217,7 +2457,8 @@
         "pt-BR": "Avisos discretos",
         "zh-Hant-x-lzh": "輕提醒",
         "zh-Hans-x-lzh": "轻提醒",
-        "id": "Pengingat halus"
+        "id": "Pengingat halus",
+        "it": "Promemoria discreti"
       },
       "checkCase": false,
       "note": "灵动岛设置：新消息、待回复和错误通过图标变化提示，不向下弹出通知卡片；手动点击展开完整任务列表保持不变。"
@@ -2238,7 +2479,8 @@
         "pt-BR": "Issue",
         "zh-Hant-x-lzh": "Issue",
         "zh-Hans-x-lzh": "Issue",
-        "id": "Issue"
+        "id": "Issue",
+        "it": "issue"
       },
       "checkCase": false,
       "forbidden": {
@@ -2318,7 +2560,8 @@
         "pt-PT": "Lark",
         "pt-BR": "Lark",
         "zh-Hant-x-lzh": "Lark",
-        "zh-Hans-x-lzh": "Lark"
+        "zh-Hans-x-lzh": "Lark",
+        "it": "Lark"
       },
       "note": "Lark 国际版 IM 服务的官方品牌名，四语统一保留原品牌写法；先登记为 proposed，待产品术语评审后再决定是否固化。",
       "checkCase": false
@@ -2339,7 +2582,8 @@
         "pt-PT": "Lead",
         "pt-BR": "Lead",
         "zh-Hant-x-lzh": "Lead",
-        "zh-Hans-x-lzh": "Lead"
+        "zh-Hans-x-lzh": "Lead",
+        "it": "Responsabile"
       },
       "forbidden": {},
       "note": "Orca 协同角色名，与 Worker 成对。五语统一保留英文 Lead，不译成 Leader / 主控 / 主导 / 队长。这里只钉大小写形态：首字母大写 Lead。存量文案里仍有小写 lead（如 lead session），先登记为 proposed，待与 Worker 一并固化。",
@@ -2354,7 +2598,8 @@
         "zh-TW": "左側導航",
         "ja": "左側ナビゲーション",
         "ko": "왼쪽 내비게이션",
-        "id": "Navigasi kiri"
+        "id": "Navigasi kiri",
+        "it": "Navigazione a sinistra"
       },
       "checkCase": false,
       "note": "主窗口左侧放任务与「自动化」「插件」「伙伴」等一级入口的那一栏。插件主视图入口的开关称「导航入口」（Navigation Entry），用来与右侧放插件面板、浏览器、终端的「右侧栏」（right sidebar）区分，所以涉及这个入口的文案写左侧导航，不再写笼统的「侧边栏」。韩语依国立国语院标准外来语表记写 내비게이션，不写 네비게이션。英文句中小写 left navigation，故 checkCase 为 false。先登记为 proposed：其他位置仍有「侧边栏」泛指左栏的存量文案，待统一清理时再裁决。"
@@ -2368,7 +2613,8 @@
         "zh-TW": "本機模型",
         "ja": "ローカルモデル",
         "ko": "로컬 모델",
-        "id": "Model lokal"
+        "id": "Model lokal",
+        "it": "Modello locale"
       },
       "note": "用户机器上运行的开源权重模型（经 Ollama / LM Studio 等本机 runtime）。刻意不用「本地模型」——「本地模式」已废弃，指未登录 Cindy 账号；「本机」强调权重和推理都在用户这台电脑上。设置页本机模型分组、Ollama 详情副标题使用。proposed：等本机模型入口上线后再固化。",
       "checkCase": false
@@ -2389,7 +2635,8 @@
         "pt-PT": "Local",
         "pt-BR": "Local",
         "zh-Hant-x-lzh": "本機任務",
-        "zh-Hans-x-lzh": "本机任务"
+        "zh-Hans-x-lzh": "本机任务",
+        "it": "Locale"
       },
       "checkCase": false,
       "alsoAllowed": {
@@ -2429,7 +2676,8 @@
         "zh-TW": "Mac 登入密碼",
         "ja": "Mac のログインパスワード",
         "ko": "Mac 로그인 암호",
-        "id": "Kata sandi login Mac"
+        "id": "Kata sandi login Mac",
+        "it": "Password di accesso al Mac"
       },
       "checkCase": false,
       "note": "远程桌面原生密码表单中的 macOS 系统账户密码，区别于 Cindy 账号密码；密码不经过 JavaScript。"
@@ -2448,7 +2696,8 @@
         "fr": "Dynamic Island",
         "de": "Dynamic Island",
         "pt-PT": "Dynamic Island",
-        "pt-BR": "Dynamic Island"
+        "pt-BR": "Dynamic Island",
+        "it": "Dynamic Island"
       },
       "checkCase": false,
       "note": "Apple 的灵动岛（新款 MacBook Pro 摄像头挖孔处），沿用 Apple 各地区用语，繁中按 Apple 台湾用语作「動態島」。Cindy 自己的顶部任务面板已改名为任务胶囊 / Agent Notch（见 agent-notch），「灵动岛」只指 Apple 的；设置页分区标题也用这个词，统称两者所在的一页。"
@@ -2462,7 +2711,8 @@
         "zh-TW": "即時動態",
         "ja": "ライブアクティビティ",
         "ko": "실시간 현황",
-        "id": "Live Activities"
+        "id": "Live Activities",
+        "it": "Attività in tempo reale"
       },
       "checkCase": false,
       "note": "Apple 的实时活动（ActivityKit）。沿用 Apple 各地区官方译名；Cindy 只以此展示任务状态，不作为自有功能名。"
@@ -2478,7 +2728,8 @@
         "id": "Kucing Hitam",
         "de": "Schwarze Katze",
         "pt-PT": "Gato Preto",
-        "pt-BR": "Gato Preto"
+        "pt-BR": "Gato Preto",
+        "it": "Gatto nero"
       },
       "note": "灵动岛角色皮肤名(设置页「图标皮肤」列表)。角色本体是黑猫形象,四语先采用直译并登记为待讨论,避免后续界面出现「ブラックキャット / 블랙캣」等音译与直译混用。",
       "checkCase": false
@@ -2499,7 +2750,8 @@
         "pt-PT": "Erika",
         "pt-BR": "Erika",
         "zh-Hant-x-lzh": "Erika",
-        "zh-Hans-x-lzh": "Erika"
+        "zh-Hans-x-lzh": "Erika",
+        "it": "Erika"
       },
       "note": "灵动岛角色皮肤名(设置页「图标皮肤」列表)。角色专名,四语统一保留拉丁原词,不做音译(避免「艾莉卡 / エリカ / 에리카」多套写法)。",
       "checkCase": false
@@ -2517,7 +2769,8 @@
         "fr": "MCP App",
         "de": "MCP App",
         "zh-Hant-x-lzh": "MCP App",
-        "zh-Hans-x-lzh": "MCP App"
+        "zh-Hans-x-lzh": "MCP App",
+        "it": "App MCP"
       },
       "note": "标准 MCP Apps 协议提供的交互应用；卡片标题与消息来源沿用协议名称，各语言保留 MCP App，待术语评审后固化。",
       "checkCase": false
@@ -2531,7 +2784,8 @@
         "zh-TW": "合併衝突",
         "ja": "マージコンフリクト",
         "ko": "병합 충돌",
-        "id": "Konflik merge"
+        "id": "Konflik merge",
+        "it": "Conflitto di unione"
       },
       "checkCase": false,
       "note": "GitHub PR / GitLab MR 的合并冲突。数据行标签为 Merge / 合并，状态值为 Conflicts / 有冲突；与检查失败及应用崩溃区分。"
@@ -2552,7 +2806,8 @@
         "pt-BR": "Mensagem",
         "zh-Hant-x-lzh": "訊",
         "zh-Hans-x-lzh": "讯",
-        "id": "Pesan"
+        "id": "Pesan",
+        "it": "Messaggio"
       },
       "checkCase": false,
       "forbidden": {
@@ -2594,6 +2849,16 @@
             "text": "pesan",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "messaggio",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "messaggi",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       }
     },
@@ -2613,7 +2878,8 @@
         "pt-PT": "Lido",
         "pt-BR": "Lido",
         "zh-Hant-x-lzh": "已讀",
-        "zh-Hans-x-lzh": "已读"
+        "zh-Hans-x-lzh": "已读",
+        "it": "Leggi"
       },
       "note": "群聊里「别的成员已经看过这条消息」的状态（消息气泡下的双勾、「N 人已读」）。与「Read」作动词（读取文件）无关；只用于消息读取状态。",
       "checkCase": false
@@ -2627,7 +2893,8 @@
         "zh-TW": "遷移助理",
         "ja": "移行アシスタント",
         "ko": "마이그레이션 지원",
-        "id": "Asisten migrasi"
+        "id": "Asisten migrasi",
+        "it": "Assistente Migrazione"
       },
       "note": "新电脑从同账号的其他电脑复制插件、技能与设置的功能名（设置 → 通用），用户 2026-10-20 定名「迁移助理」。ja / ko 参照系统同类功能的常见叫法；登记为 proposed，待术语评审。",
       "checkCase": false
@@ -2641,7 +2908,8 @@
         "zh-TW": "Mivo 作品庫",
         "ja": "Mivo ライブラリ",
         "ko": "Mivo 라이브러리",
-        "id": "Mivo Library"
+        "id": "Mivo Library",
+        "it": "Libreria Mivo"
       },
       "note": "#5929：引用目录系统项沿用 Mivo 品牌，仅本地化展示；通用 library 能力的品牌命名仍待维护者裁决。",
       "checkCase": false
@@ -2655,7 +2923,8 @@
         "zh-TW": "音訊生成",
         "ja": "音声生成",
         "ko": "오디오 생성",
-        "id": "Pembuatan audio"
+        "id": "Pembuatan audio",
+        "it": "Generazione audio"
       },
       "note": "V4 模型类型 audio_generation，包含通用声音生成；与 audio_speech 语音合成分别展示。",
       "checkCase": false
@@ -2669,7 +2938,8 @@
         "ja": "圧縮",
         "ko": "압축",
         "id": "Kompresi",
-        "fr": "Compression"
+        "fr": "Compression",
+        "it": "Compressione"
       },
       "note": "issue #882：模型管理/新对话选择器的分类标签，对应网关的文档压缩类模型（如 ai-gateway-doc）。此前被硬编码为笼统的 other 分类。",
       "checkCase": false
@@ -2683,7 +2953,8 @@
         "zh-TW": "決策",
         "ja": "意思決定",
         "ko": "의사결정",
-        "id": "Keputusan"
+        "id": "Keputusan",
+        "it": "Decisione"
       },
       "note": "模型分类 evaluation 对应 Decisions 接口，不进入 Agent 对话模型清单。日文沿用 Jev 开发者项目中的意思決定モデル，韩文沿用 IBM 韩文文档与 KAIST 文献中的 의사결정 모델，分类标签省略模型。",
       "checkCase": false
@@ -2696,7 +2967,8 @@
         "zh-CN": "实时语音",
         "ja": "リアルタイム音声",
         "ko": "실시간 음성",
-        "id": "Audio real-time"
+        "id": "Audio real-time",
+        "it": "Audio in tempo reale"
       },
       "note": "issue #882：模型管理/新对话选择器的分类标签，对应 Gateway mode=realtime 的实时多模态模型（如 gpt-realtime-2、gemini-omni-flash-preview）。",
       "checkCase": false
@@ -2717,7 +2989,8 @@
         "pt-BR": "Reordenação",
         "zh-Hans-x-lzh": "重排",
         "zh-Hant-x-lzh": "重排",
-        "id": "Rerank"
+        "id": "Rerank",
+        "it": "Riordinamento"
       },
       "note": "模型分类 rerank，对查询的候选文档重新排序，不进入对话模型清单。",
       "checkCase": false
@@ -2730,7 +3003,8 @@
         "zh-CN": "语音转写",
         "ja": "音声認識",
         "ko": "음성 인식",
-        "id": "Ucapan ke teks"
+        "id": "Ucapan ke teks",
+        "it": "Conversione da voce a testo"
       },
       "note": "issue #882：模型管理/新对话选择器的分类标签，对应 Gateway mode=audio_transcription 的语音转写/ASR 模型（如 gpt-4o-transcribe）。",
       "checkCase": false
@@ -2743,7 +3017,8 @@
         "zh-CN": "语音合成",
         "ja": "音声合成",
         "ko": "음성 합성",
-        "id": "Teks ke ucapan"
+        "id": "Teks ke ucapan",
+        "it": "Conversione da testo a voce"
       },
       "note": "issue #882：模型管理/新对话选择器的分类标签，对应 Gateway mode=audio_speech 的语音合成模型（如 elevenlabs/eleven_v3）。原先与语音转写、实时音频混在一个笼统的「音频语音」分类里，本次拆分为独立类型。",
       "checkCase": false
@@ -2757,7 +3032,8 @@
         "zh-TW": "模型組",
         "ja": "モデルグループ",
         "ko": "모델 그룹",
-        "id": "Grup model"
+        "id": "Grup model",
+        "it": "Gruppo di modelli"
       },
       "checkCase": false,
       "note": "用户把模型供应商里已连接的几个来源合成的可选项（docs/product-rules/model-groups.md），也是设置页与模型选择器那一格的名字。里面是一个个「模式」（几个来源加一种选法，可选推理强度，英文 Mode；2026-11-11 原「模式」并入当时叫「路线」的这一项，2026-11-13 用户决定统一叫「模式」，不再用「路线」）；这个词在模型组语境下这样用，不约束协同模式、计划模式等其它「模式」。与「供应商组」不同：供应商组为一个供应商选电脑，模型组为用到它的任务选来源（新任务、进行中的任务、定时任务等能挑模型的地方，见 model-groups.md §6.3）。"
@@ -2773,7 +3049,8 @@
         "ko": "Model ID",
         "id": "Model ID",
         "zh-Hant-x-lzh": "Model ID",
-        "zh-Hans-x-lzh": "Model ID"
+        "zh-Hans-x-lzh": "Model ID",
+        "it": "ID del modello"
       },
       "note": "用户确认并公开提交 Issue 时展示本轮在 Cindy 中冻结的模型标识。五语暂统一保留技术名称 Model ID，避免与可翻译的模型显示名混淆。",
       "checkCase": false
@@ -2788,7 +3065,8 @@
         "ja": "ネイティブAPI",
         "ko": "기본 API",
         "id": "API native",
-        "de": "Native API"
+        "de": "Native API",
+        "it": "API nativa"
       },
       "note": "模型目录维护的权威协议；独立于各 Harness 的实际接入配置。设置面板用于简短对比原生支持与兼容模式。",
       "checkCase": false
@@ -2802,7 +3080,8 @@
         "zh-TW": "上游介面",
         "ja": "上流 API",
         "ko": "업스트림 API",
-        "id": "API hulu"
+        "id": "API hulu",
+        "it": "API upstream"
       },
       "note": "模型设置「引擎支持」顶部只读列出当前来源为该模型提供的全部接口（Messages / Responses / Chat Completions / Google Gemini），替代旧的单值「原生协议」。上游提供的接口按原生使用，只有 Cindy 本地转换才标兼容模式（2026-10-30）。",
       "checkCase": false
@@ -2816,7 +3095,8 @@
         "zh-TW": "發佈插件",
         "ja": "プラグインを公開",
         "ko": "플러그인 게시",
-        "id": "Terbitkan Plugin"
+        "id": "Terbitkan Plugin",
+        "it": "Pubblica plugin"
       },
       "note": "当前登录账号向公开市场发布插件、查看发布情况与发布记录的页面，个人和组织成员均可使用；区别于本机已安装插件和旧企业我的发布。",
       "checkCase": false
@@ -2830,7 +3110,8 @@
         "zh-TW": "新版連線",
         "ja": "新しい接続ビュー",
         "ko": "새 연결 보기",
-        "id": "Tampilan koneksi baru"
+        "id": "Tampilan koneksi baru",
+        "it": "Nuova vista della connessione"
       },
       "note": "「远程连接」页里切换到拓扑形态的开关名；按设备保存、默认关。"
     },
@@ -2843,7 +3124,8 @@
         "zh-TW": "新專案存放位置",
         "ja": "新規プロジェクトの保存先",
         "ko": "새 프로젝트 저장 위치",
-        "id": "Lokasi proyek baru"
+        "id": "Lokasi proyek baru",
+        "it": "Nuova posizione del progetto"
       },
       "checkCase": false,
       "note": "存储设置名称（#8259）：在任务里「新建项目…」时项目文件夹的上级目录。未设置时按已登记项目最常见的父目录推荐，否则为 ~/Projects。与「对话工作区」（不绑项目任务的工作目录分配位置）是两个设置。"
@@ -2857,7 +3139,8 @@
         "zh-TW": "夜間學習",
         "ja": "夜間の学習",
         "ko": "야간 학습",
-        "id": "Pembelajaran malam"
+        "id": "Pembelajaran malam",
+        "it": "Apprendimento notturno"
       },
       "checkCase": false,
       "note": "（2026-11-08 起随伙伴 V2 下线，界面不再提供；条目保留以核对存量与历史文案，新文案不要再用。）伙伴的内置例行任务：到点（默认每天 3:30，可改每周一 3:30）回看上次之后和用户的对话，整理伙伴自己的记忆与技能（合并、拆分、停用、把反复出现的做法转正为技能），每条改动可撤销；没有新对话时不调用模型（docs/product-rules/bot-routines.md「内置夜间学习」）。英文句中小写 nightly learning，故 checkCase 为 false。只出现过一次、等待再次出现的做法叫「在观察的做法 / approaches being watched」，不叫候选技能。先登记为 proposed，等 UI 走查后再定。"
@@ -2870,7 +3153,8 @@
         "zh-CN": "未登录",
         "ja": "未ログイン",
         "ko": "로그인하지 않음",
-        "id": "Belum masuk"
+        "id": "Belum masuk",
+        "it": "Accesso non effettuato"
       },
       "note": "跳过登录后应用内的账号状态名（侧边栏账号胶囊、设置页资料卡、语音服务提示，以及 main 侧不走 locale 的 model-visible 文案——已知 mcp-integrations/ghost.ts 的 GHOST_NOT_FOUND tool result，它会被模型读到并可能回显进对话，#907 review 补上）。**约束范围不限于 locale JSON**：guard 只扫 locale 文件，这类硬编码文案要人工找（见 engineering-conventions §5.1「Slack / IM 侧的文案不在任何 locale 文件里」同类问题）。2026-07-29 产品口径：面向用户只说「未登录」，不再叫「本地模式」——后者听起来像另一种服务端连接方式，实际只是没有登录 Cindy 账号。「本地」仅用于描述数据落在本机（如资料卡副文案「数据仅保存在本机」），不作为状态名。代码内部标识（AuthState mode='local'、authEnterLocal IPC、data owner）不受本条约束，仍用 local。en 侧统一走 not signed in 一种说法（含 settings.userProfile.local 的 exit / exitFailed 两条当前无引用的文案：the not-signed-in state），不与 unauthenticated 混用——PR #907 review 指出过同一状态两种英文说法会让日后启用这些文案时 UI 自相矛盾。status 仍为 proposed：Not signed in 作为状态名尚未与设计侧正式过一遍。",
       "checkCase": false
@@ -2891,7 +3175,8 @@
         "pt-BR": "Computador de trabalho",
         "zh-Hant-x-lzh": "工作電腦",
         "zh-Hans-x-lzh": "工作电脑",
-        "id": "Komputer kerja"
+        "id": "Komputer kerja",
+        "it": "Computer di lavoro"
       },
       "checkCase": false,
       "note": "官方飞书 / Lark 机器人中接收新消息的已关联电脑；每个应用和飞书账号独立选择，默认最新关联的电脑。"
@@ -2912,7 +3197,8 @@
         "pt-PT": "Chat Completions",
         "pt-BR": "Chat Completions",
         "zh-Hant-x-lzh": "Chat Completions",
-        "zh-Hans-x-lzh": "Chat Completions"
+        "zh-Hans-x-lzh": "Chat Completions",
+        "it": "Completamenti chat"
       },
       "note": "模型协议对比中的 OpenAI API 官方名称。保留英文以区别普通消息或回答。",
       "checkCase": false
@@ -2933,10 +3219,30 @@
         "pt-PT": "Responses",
         "pt-BR": "Responses",
         "zh-Hant-x-lzh": "Responses",
-        "zh-Hans-x-lzh": "Responses"
+        "zh-Hans-x-lzh": "Responses",
+        "it": "Responses"
       },
       "note": "模型协议对比中的 OpenAI API 官方名称。保留英文以区别普通消息或回答。",
-      "checkCase": false
+      "checkCase": false,
+      "alsoAllowed": {
+        "it": [
+          {
+            "text": "API Responses",
+            "when": "意语按语法插在 API 前后，词面随语序变化。"
+          },
+          {
+            "text": "API OpenAI Responses",
+            "when": "意语按语法插在 API 前后，词面随语序变化。"
+          },
+          {
+            "text": "OpenAI Responses",
+            "when": "意语按语法插在 API 前后，词面随语序变化。"
+          }
+        ]
+      },
+      "minorityByDesign": {
+        "it": "这是 OpenAI 的英文 API 名：意语界面把它当专名沿用，仅按语法在 API 前后换位，因此不存在单一“主流写法”。"
+      }
     },
     {
       "id": "openclaw",
@@ -2954,7 +3260,8 @@
         "pt-PT": "OpenClaw",
         "pt-BR": "OpenClaw",
         "zh-Hant-x-lzh": "OpenClaw",
-        "zh-Hans-x-lzh": "OpenClaw"
+        "zh-Hans-x-lzh": "OpenClaw",
+        "it": "OpenClaw"
       },
       "note": "腾讯授权页可能展示的外部产品名称，客户端仅按原品牌名展示；先登记为 proposed，待产品术语评审后再决定是否固化。",
       "checkCase": false
@@ -2968,7 +3275,8 @@
         "zh-TW": "負責人",
         "ja": "まとめ役",
         "ko": "담당자",
-        "id": "Koordinator"
+        "id": "Koordinator",
+        "it": "Organizzatore"
       },
       "checkCase": false,
       "note": "伙伴群聊里负责出安排、改安排的那位成员（docs/product-rules/bot-group-chat.md §7.1）：群设置里指定，未指定或已不可用时由成员顺序里第一位可用的伙伴担任。英文**不得**写作 Lead——Lead 是 Orca 协同的角色名（见 lead 条目）。标签与按钮用 Title Case（Organizer、Make Organizer），句中用小写 organizer，故 checkCase 为 false。先登记为 proposed：第二阶段刚落地，等 UI 走查后再定。"
@@ -2982,7 +3290,8 @@
         "zh-TW": "總覽",
         "ja": "概要",
         "ko": "개요",
-        "id": "Ringkasan"
+        "id": "Ringkasan",
+        "it": "Panoramica"
       },
       "note": "插件页二级 tab 的总览入口，承载已安装与推荐内容，与「我的发布」并列。该词不重复页面标题「插件」，并保持弱于一级 Plugin / Skill pill 的层级。",
       "checkCase": false
@@ -2996,7 +3305,8 @@
         "zh-TW": "配對碼",
         "ja": "ペアリングコード",
         "ko": "페어링 코드",
-        "id": "Kode pemasangan"
+        "id": "Kode pemasangan",
+        "it": "Codice di abbinamento"
       },
       "checkCase": false,
       "note": "供应商分享申请的 4 位数字，只在受邀者「等待同意」界面与分享者审批弹窗 / 管理页待处理一栏出现，供双方核对是同一个人；不是密钥，不参与鉴权。与 OAuth 的 Device Code（设备码）是不同概念。"
@@ -3009,7 +3319,8 @@
         "zh-CN": "通行密钥",
         "ja": "パスキー",
         "ko": "패스키",
-        "id": "Kunci akses"
+        "id": "Kunci akses",
+        "it": "Passkey"
       },
       "note": "WebAuthn 可发现凭证的用户可见名称，采用 Apple、Google 与 Microsoft 平台常见译法；先登记为 proposed，待产品术语评审后固化。"
     },
@@ -3022,7 +3333,8 @@
         "zh-TW": "效能追蹤",
         "ja": "パフォーマンスの記録",
         "ko": "성능 기록",
-        "id": "Jejak performa"
+        "id": "Jejak performa",
+        "it": "Traccia delle prestazioni"
       },
       "note": "用户按需录制 Cindy 性能现场的诊断入口；完整轨迹留在本地，结构化报告经用户提交。",
       "checkCase": false
@@ -3036,7 +3348,8 @@
         "ja": "個人 WeChat",
         "ko": "개인 WeChat",
         "id": "WeChat Pribadi",
-        "es": "WeChat personal"
+        "es": "WeChat personal",
+        "it": "WeChat personale"
       },
       "note": "个人微信连接在设置页中的产品名称；先登记为 proposed，待产品术语评审后再决定是否固化。",
       "checkCase": false
@@ -3056,7 +3369,8 @@
         "de": "Anpinnen",
         "pt-PT": "Fixar",
         "pt-BR": "Fixar",
-        "zh-Hant-x-lzh": "釘選"
+        "zh-Hant-x-lzh": "釘選",
+        "it": "Fissa"
       },
       "note": "右侧栏插件面板页签的图钉:钉住 = 面板在所有对话中保留。动词对:Pin=钉住 / Unpin=取消钉住。2026-07-31 随图钉功能提出,待裁决。",
       "checkCase": false
@@ -3077,7 +3391,8 @@
         "pt-BR": "plugin",
         "zh-Hant-x-lzh": "法器",
         "zh-Hans-x-lzh": "法器",
-        "id": "Plugin"
+        "id": "Plugin",
+        "it": "plugin"
       },
       "forbidden": {
         "zh-CN": [
@@ -3120,7 +3435,8 @@
         "zh-TW": "匿名發布",
         "ja": "匿名で公開",
         "ko": "익명으로 게시",
-        "id": "Terbitkan secara anonim"
+        "id": "Terbitkan secara anonim",
+        "it": "Pubblica in forma anonima"
       },
       "note": "个人插件的公开署名开关，默认开启，原作者可随时修改；不改变固定账号归属，关闭后展示提审时保存的昵称。",
       "checkCase": false
@@ -3141,7 +3457,8 @@
         "pt-PT": "Comunidade",
         "zh-Hans-x-lzh": "社区",
         "zh-Hant-x-lzh": "社群",
-        "id": "Komunitas"
+        "id": "Komunitas",
+        "it": "Comunità"
       },
       "note": "插件公开来源下的社区发布者身份标识，与官方并列；用户于 2026-11-09 确认设计。社区作者继续不公开署名；不表示个人私有市场或运行时信任。",
       "checkCase": false
@@ -3154,7 +3471,8 @@
         "zh-CN": "插件引擎",
         "zh-TW": "插件引擎",
         "ja": "プラグインエンジン",
-        "ko": "플러그인 엔진"
+        "ko": "플러그인 엔진",
+        "it": "Motore dei plugin"
       },
       "checkCase": false,
       "note": "通过插件（manifest v3 harnesses / ACP 协议）接入 Cindy 的任务执行引擎（如 Antigravity、DeepSeek Harness），在「设置 → 模型供应商」与模型选择器中作为一类独立供应商与执行引擎呈现（docs/product-rules/plugin-engines-and-models.md）。不要与「插件路由模型」（仅本机新任务草稿里发首条消息前路由真实模型的 models.types: ['route']）混为一谈。"
@@ -3168,7 +3486,8 @@
         "zh-TW": "主視圖",
         "ja": "メインビュー",
         "ko": "메인 보기",
-        "id": "Tampilan utama"
+        "id": "Tampilan utama",
+        "it": "Vista principale"
       },
       "note": "Plugin 声明的应用级完整页面能力；区别于会话内 Panel。V1 由 Cindy 侧边栏入口打开，manifest/代码标识固定为 main-view。",
       "checkCase": false
@@ -3184,7 +3503,8 @@
         "id": "Panduan",
         "es": "Manual",
         "pt-PT": "Manual",
-        "pt-BR": "Manual"
+        "pt-BR": "Manual",
+        "it": "Manuale"
       },
       "note": "插件随包提供、由 ghost_manual 按需读取的渐进披露长文资料。它不是权限项，也不等同于插件随包的 Agent Skill；先登记为 proposed，待插件作者与用户实际使用后再固化。",
       "checkCase": false
@@ -3204,7 +3524,8 @@
         "pt-PT": "Instalação local",
         "pt-BR": "Instalação local",
         "zh-Hant-x-lzh": "本機裝入",
-        "zh-Hans-x-lzh": "本机装入"
+        "zh-Hans-x-lzh": "本机装入",
+        "it": "Installato localmente"
       },
       "checkCase": false,
       "note": "插件安装来源的展示文案，独立于签名与运行权限；由宿主安装事实生成。"
@@ -3224,7 +3545,8 @@
         "pt-PT": "Origem de terceiros",
         "pt-BR": "Origem de terceiros",
         "zh-Hant-x-lzh": "他方來源",
-        "zh-Hans-x-lzh": "他方来源"
+        "zh-Hans-x-lzh": "他方来源",
+        "it": "Fonte di terze parti"
       },
       "checkCase": false,
       "note": "插件安装来源的展示文案，独立于签名与运行权限；由宿主安装事实生成。"
@@ -3244,7 +3566,8 @@
         "pt-PT": "Origem desconhecida",
         "pt-BR": "Origem desconhecida",
         "zh-Hant-x-lzh": "來源未詳",
-        "zh-Hans-x-lzh": "来源未详"
+        "zh-Hans-x-lzh": "来源未详",
+        "it": "Fonte sconosciuta"
       },
       "checkCase": false,
       "note": "插件安装来源的展示文案，独立于签名与运行权限；由宿主安装事实生成。"
@@ -3257,7 +3580,8 @@
         "zh-CN": "可见范围",
         "zh-TW": "可見範圍",
         "ja": "公開範囲",
-        "ko": "공개 범위"
+        "ko": "공개 범위",
+        "it": "Visibilità"
       },
       "note": "企业插件对哪些成员可见：全部成员，或指定部门、成员、邮箱；发布确认屏和企业插件详情使用。与壁纸可见度（wallpaper-visibility）无关。"
     },
@@ -3273,7 +3597,8 @@
         "id": "Audio",
         "es": "Audio",
         "fr": "Audio",
-        "de": "Audio"
+        "de": "Audio",
+        "it": "Audio"
       },
       "note": "模型报价中的收费项类别，不是计价单位；用于类别名及类别与输入、输出、缓存读写的组合名称。",
       "checkCase": false
@@ -3291,7 +3616,8 @@
         "fr": "Image",
         "de": "Bild",
         "zh-Hant-x-lzh": "圖片",
-        "zh-Hans-x-lzh": "图片"
+        "zh-Hans-x-lzh": "图片",
+        "it": "Immagine"
       },
       "note": "模型报价中的收费项类别，不是计价单位；用于类别名及类别与输入、输出、缓存读写的组合名称。",
       "checkCase": false
@@ -3306,7 +3632,8 @@
         "ja": "テキスト",
         "ko": "텍스트",
         "id": "Teks",
-        "de": "Text"
+        "de": "Text",
+        "it": "Testo"
       },
       "note": "模型报价中的收费项类别，不是计价单位；用于类别名及类别与输入、输出、缓存读写的组合名称。",
       "checkCase": false
@@ -3322,7 +3649,8 @@
         "ko": "동영상",
         "id": "Video",
         "es": "Vídeo",
-        "de": "Video"
+        "de": "Video",
+        "it": "Video"
       },
       "note": "模型报价中的收费项类别，不是计价单位；用于类别名及类别与输入、输出、缓存读写的组合名称。",
       "checkCase": false
@@ -3343,7 +3671,8 @@
         "pt-PT": "Duração",
         "pt-BR": "Duração",
         "zh-Hant-x-lzh": "時長",
-        "zh-Hans-x-lzh": "时长"
+        "zh-Hans-x-lzh": "时长",
+        "it": "Durata"
       },
       "note": "模型价目表的时长收费项：Duration Input / Duration Output；不是请求耗时。",
       "checkCase": false
@@ -3364,7 +3693,8 @@
         "pt-BR": "Política de Privacidade",
         "zh-Hant-x-lzh": "隱私政策",
         "zh-Hans-x-lzh": "隐私政策",
-        "id": "Kebijakan Privasi"
+        "id": "Kebijakan Privasi",
+        "it": "Informativa sulla privacy"
       },
       "checkCase": false,
       "forbidden": {
@@ -3386,7 +3716,8 @@
         "zh-TW": "隱私畫面",
         "ja": "プライバシースクリーン",
         "ko": "프라이버시 화면",
-        "id": "Layar privasi"
+        "id": "Layar privasi",
+        "it": "Schermata privacy"
       },
       "note": "Cindy 用来代替锁屏的遮罩：盖住本机屏幕，有人碰电脑就转系统锁屏，AI 在后面继续工作。用于离开时、远程控制中和远程结束后三种场景（docs/product-rules/privacy-screen.md）。取代旧称「电脑防窥」「防窥遮罩」「黑色遮罩」；不是系统自带的锁屏，也不是显示器防窥膜。",
       "checkCase": false
@@ -3401,7 +3732,8 @@
         "ko": "프로세스",
         "id": "Proses",
         "pt-PT": "Processo",
-        "pt-BR": "Processo"
+        "pt-BR": "Processo",
+        "it": "Processo"
       },
       "note": "OS 进程语境(资源用量面板、浏览器 guest 进程、终端)。注意与 Thread→任务(消息流语境)区分:资源用量面板刻意不展示 OS 线程数,避免「线程」撞上 Thread 的既定裁决;若未来要展示,需为 OS thread 立同形异义条目再谈。",
       "checkCase": false
@@ -3422,7 +3754,8 @@
         "pt-BR": "Projeto",
         "zh-Hant-x-lzh": "案",
         "zh-Hans-x-lzh": "案",
-        "id": "Proyek"
+        "id": "Proyek",
+        "it": "Progetto"
       },
       "forbidden": {
         "zh-CN": [
@@ -3458,6 +3791,16 @@
             "text": "proyek",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "progetto",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "progetti",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       }
     },
@@ -3477,7 +3820,8 @@
         "pt-BR": "Provedor",
         "zh-Hant-x-lzh": "供方",
         "zh-Hans-x-lzh": "供方",
-        "id": "Penyedia"
+        "id": "Penyedia",
+        "it": "fornitore"
       },
       "alsoAllowed": {
         "zh-CN": [
@@ -3556,7 +3900,8 @@
         "zh-TW": "電腦組",
         "ja": "コンピューターグループ",
         "ko": "컴퓨터 그룹",
-        "id": "Grup komputer"
+        "id": "Grup komputer",
+        "it": "Gruppo di computer"
       },
       "checkCase": false,
       "note": "某台电脑上某个供应商的一组运行位置：本机、我的其他电脑、通过分享链接加入的电脑（docs/product-rules/provider-groups.md）。这个供应商的使用都按组的选法选一台组内电脑运行 Agent。2026-11-26 起面向用户叫「电脑组」（原「供应商组」，代码与协议字段 providerGroup 不变）：与「智能路由」（挑来源）、「订阅账号」（挑账号）一起，三个名字各说各挑什么。不单用「分组」，避免与模型列表和设置页的模型分组混淆；组里的电脑称「组内电脑」。"
@@ -3570,7 +3915,8 @@
         "zh-TW": "供應商分享",
         "ja": "プロバイダー共有",
         "ko": "제공자 공유",
-        "id": "Berbagi penyedia"
+        "id": "Berbagi penyedia",
+        "it": "Condivisione del fornitore"
       },
       "checkCase": false,
       "note": "把自己电脑上的某个供应商分享给其他 Cindy 账号使用(docs/product-rules/provider-sharing.md)。中文一律用「分享」，不用「共享」——「共享」留给共享任务，两者是独立的授权关系；ja / ko 两个功能都自然译作「共有 / 공유」，靠「プロバイダー / 제공자」与「セッション / 세션」区分。界面上「管理分享」「分享 {供应商}」「分享给我的供应商」都属于本词。"
@@ -3591,7 +3937,8 @@
         "pt-BR": "ID da transação do provedor",
         "zh-Hant-x-lzh": "渠道交易號",
         "zh-Hans-x-lzh": "渠道交易号",
-        "id": "ID transaksi penyedia"
+        "id": "ID transaksi penyedia",
+        "it": "ID transazione del fornitore"
       },
       "note": "支付渠道记录的交易号，用于开票弹窗和邮件；支付宝为实际交易号，Stripe 为 PaymentIntent ID 或 Charge ID，不是本地订单号或商户订单号。",
       "checkCase": false
@@ -3612,7 +3959,8 @@
         "pt-BR": "proxy",
         "zh-Hant-x-lzh": "Proxy",
         "zh-Hans-x-lzh": "Proxy",
-        "id": "Proxy"
+        "id": "Proxy",
+        "it": "Proxy"
       },
       "forbidden": {
         "zh-CN": [
@@ -3658,7 +4006,8 @@
         "pt-BR": "Cota",
         "zh-Hant-x-lzh": "限額",
         "zh-Hans-x-lzh": "限额",
-        "id": "Kuota"
+        "id": "Kuota",
+        "it": "quota"
       },
       "checkCase": false,
       "forbidden": {
@@ -3719,7 +4068,8 @@
         "zh-TW": "引用回覆",
         "ja": "引用して返信",
         "ko": "인용 답글",
-        "id": "Balasan kutipan"
+        "id": "Balasan kutipan",
+        "it": "Rispondi citando"
       },
       "checkCase": false,
       "note": "伙伴群聊消息操作：在当前时间线发一条带被引用者与原消息摘要的新消息，不创建话题（group-thread）；被引用的原消息作者是仍在群中的伙伴时，宿主自动将该伙伴加入接收人，与显式点名去重。引用正文中的名字不产生额外接收人。输入框上方的待发引用用「引用 {name}」，取消叫「取消引用」。与任务里「选中文字引用」（chat quote）是不同功能。"
@@ -3740,7 +4090,8 @@
         "pt-PT": "Qwen",
         "pt-BR": "Qwen",
         "zh-Hant-x-lzh": "千問",
-        "zh-Hans-x-lzh": "千问"
+        "zh-Hans-x-lzh": "千问",
+        "it": "Qwen"
       },
       "note": "模型显示品牌采用官方中文名称，版本号和变体原样保留；仅用于展示与搜索，不改模型 ID 或用户保存的名称。",
       "checkCase": false
@@ -3754,7 +4105,8 @@
         "zh-TW": "逐句朗讀",
         "ja": "文ごとに読み上げ",
         "ko": "문장별로 읽기",
-        "id": "Baca per kalimat"
+        "id": "Baca per kalimat",
+        "it": "Leggi frase per frase"
       },
       "checkCase": false,
       "note": "伙伴语音设置：默认在最终答复生成过程中按完整句子提前朗读；关闭后等待完整回复。需要回复后处理或无法识别最终答复阶段时延后。"
@@ -3767,7 +4119,8 @@
         "zh-CN": "区域徽标",
         "ja": "地域バッジ",
         "ko": "지역 배지",
-        "id": "Lencana wilayah"
+        "id": "Lencana wilayah",
+        "it": "Indicatore della regione"
       },
       "note": "桌面登录页标题旁的品牌红胶囊（DESIGN.md §16.3），指徽标这个 UI 元素本身。徽标上的标签值另立条目（region-code-cn / region-code-dev）——本条 en 为 Region badge、各语言译文均非英文原词，caseStandardFor 天然返回 null，所以本条约束不到标签值，也无需写 checkCase。作为待产品裁决术语登记：尚未拍板是否改为可译文案（如「中国大陆版 / Mainland China」），先登记以免后续界面自造“国内版／中国版／开发版”等多套说法。"
     },
@@ -3787,7 +4140,8 @@
         "pt-PT": "CN",
         "pt-BR": "CN",
         "zh-Hant-x-lzh": "CN",
-        "zh-Hans-x-lzh": "CN"
+        "zh-Hans-x-lzh": "CN",
+        "it": "CN"
       },
       "forbidden": {
         "zh-CN": [
@@ -3832,7 +4186,8 @@
         "pt-PT": "Dev",
         "pt-BR": "Dev",
         "zh-Hant-x-lzh": "Dev",
-        "zh-Hans-x-lzh": "Dev"
+        "zh-Hans-x-lzh": "Dev",
+        "it": "Sviluppo"
       },
       "forbidden": {
         "zh-CN": [
@@ -3870,7 +4225,8 @@
         "zh-TW": "遠端電腦",
         "ja": "リモートのパソコン",
         "ko": "원격 컴퓨터",
-        "id": "Komputer jarak jauh"
+        "id": "Komputer jarak jauh",
+        "it": "Computer remoto"
       },
       "note": "用户可见文案用具体对象说明连接与操作，避免被控端、被控电脑等实现术语；指当前电脑时用这台电脑，指保存密码的位置时用此设备。",
       "checkCase": false
@@ -3884,7 +4240,8 @@
         "zh-TW": "遠端桌面",
         "ja": "リモートデスクトップ",
         "ko": "원격 데스크톱",
-        "id": "Desktop jarak jauh"
+        "id": "Desktop jarak jauh",
+        "it": "Desktop remoto"
       },
       "note": "同账号手机查看和操作电脑真实桌面，独立于 Cindy 内部设备控制授权。",
       "checkCase": false
@@ -3898,7 +4255,8 @@
         "zh-TW": "背景執行",
         "ja": "バックグラウンド実行",
         "ko": "백그라운드 실행",
-        "id": "Jalankan di latar belakang"
+        "id": "Jalankan di latar belakang",
+        "it": "Esegui in background"
       },
       "note": "远程桌面的持续开关，用户已确认中文名。离开页面或切到后台时以小窗继续显示，回到全屏后仍保持开启；不是任意后台任务或强制退出后继续运行的承诺。其他语言译名登记为 proposed。",
       "checkCase": false
@@ -3912,7 +4270,8 @@
         "zh-TW": "電腦直連",
         "ja": "パソコンに直接接続",
         "ko": "컴퓨터에 직접 연결",
-        "id": "Langsung ke komputer"
+        "id": "Langsung ke komputer",
+        "it": "Connessione diretta al computer"
       },
       "note": "远程桌面传输状态，桌面端沿用手机端现有用语。表示画面不经过中转服务器；直连也可能穿过公网 NAT，不能据此标成内网直连。",
       "checkCase": false
@@ -3926,7 +4285,8 @@
         "zh-TW": "影音",
         "ja": "画面とサウンド",
         "ko": "화면 및 소리",
-        "id": "Tampilan & suara"
+        "id": "Tampilan & suara",
+        "it": "Schermo e audio"
       },
       "checkCase": false,
       "note": "Remote desktop panel containing picture and audio settings; icon-only toolbar trigger."
@@ -3940,7 +4300,8 @@
         "zh-TW": "鎖定畫面控制",
         "ja": "ロック画面の操作",
         "ko": "잠금 화면 제어",
-        "id": "Kontrol layar kunci"
+        "id": "Kontrol layar kunci",
+        "it": "Controllo della schermata di blocco"
       },
       "note": "Windows 远程桌面设置中的系统服务授权能力；不表示支持开机前解密或无人登录。",
       "checkCase": false
@@ -3954,7 +4315,8 @@
         "zh-TW": "原生解析度",
         "ja": "ネイティブ解像度",
         "ko": "기본 해상도",
-        "id": "Resolusi asli"
+        "id": "Resolusi asli",
+        "it": "Risoluzione nativa"
       },
       "note": "Remote display mode reported as native by the host OS; distinct from current and recommended. Compact option badge: Native / 原生.",
       "checkCase": false
@@ -3968,7 +4330,8 @@
         "zh-TW": "小窗模式",
         "ja": "ピクチャインピクチャ",
         "ko": "화면 속 화면",
-        "id": "Gambar dalam gambar"
+        "id": "Gambar dalam gambar",
+        "it": "Immagine nell'immagine"
       },
       "note": "Remote desktop display controls; resolution changes the host display, small window uses system picture in picture.",
       "checkCase": false
@@ -3982,7 +4345,8 @@
         "zh-TW": "電腦解析度",
         "ja": "パソコンの解像度",
         "ko": "컴퓨터 해상도",
-        "id": "Resolusi komputer"
+        "id": "Resolusi komputer",
+        "it": "Risoluzione del computer"
       },
       "note": "Remote desktop display controls; resolution changes the host display, small window uses system picture in picture.",
       "checkCase": false
@@ -3996,7 +4360,8 @@
         "zh-TW": "伺服器截圖中繼",
         "ja": "サーバー経由のスクリーンショット",
         "ko": "서버 스크린샷 중계",
-        "id": "Relay tangkapan layar server"
+        "id": "Relay tangkapan layar server",
+        "it": "Inoltro degli screenshot tramite server"
       },
       "note": "远程桌面退回通过现有设备连接逐张传送截图的方式，桌面端沿用手机端现有用语，避免仅写兼容模式而隐藏实际传输方式。",
       "checkCase": false
@@ -4010,7 +4375,8 @@
         "zh-TW": "接管連線",
         "ja": "接続を引き継ぐ",
         "ko": "연결 넘겨받기",
-        "id": "Ambil alih koneksi"
+        "id": "Ambil alih koneksi",
+        "it": "Assumi il controllo della connessione"
       },
       "note": "Explicit user action that replaces the current remote desktop viewer; never used for automatic recovery.",
       "checkCase": false
@@ -4024,7 +4390,8 @@
         "zh-TW": "伺服器影片中繼",
         "ja": "サーバー経由の映像",
         "ko": "서버 영상 중계",
-        "id": "Relay video server"
+        "id": "Relay video server",
+        "it": "Inoltro video tramite server"
       },
       "note": "远程桌面使用服务器中转实时视频，桌面与手机沿用同一用语；区别于逐张截图传输。",
       "checkCase": false
@@ -4038,7 +4405,8 @@
         "zh-TW": "遠端裝置",
         "ja": "リモートデバイス",
         "ko": "원격 기기",
-        "id": "Perangkat jarak jauh"
+        "id": "Perangkat jarak jauh",
+        "it": "Dispositivo remoto"
       },
       "note": "远程连接、任务与设备列表中的另一台设备；明确是电脑时优先说远程电脑。不要把本地浏览器内部控制器称为远程设备。",
       "checkCase": false
@@ -4058,7 +4426,8 @@
         "pt-PT": "Repositório",
         "pt-BR": "Repositório",
         "zh-Hant-x-lzh": "儲存庫",
-        "zh-Hans-x-lzh": "仓库"
+        "zh-Hans-x-lzh": "仓库",
+        "it": "Repository"
       },
       "checkCase": false,
       "note": "Git 等版本库（GitHub / GitLab 仓库、Hugging Face 仓库）。插件安装确认里自定义市场的来源行写「仓库 host/owner/repo」。现有文案以表中译法为主；zh-TW 与 zh-Hant-x-lzh 的插件市场来源说明里另有「倉庫」，ko 的插件市场说明里另有「리포지토리」。先按现有多数译法登记为 proposed，待术语评审后统一。"
@@ -4079,7 +4448,8 @@
         "pt-BR": "Solicitar reembolso",
         "zh-Hant-x-lzh": "請退款",
         "zh-Hans-x-lzh": "请退款",
-        "id": "Ajukan pengembalian dana"
+        "id": "Ajukan pengembalian dana",
+        "it": "Richiedi un rimborso"
       },
       "note": "订单行的邮件退款申请入口；由用户确认使用客服邮件处理，不代表自动退款。",
       "checkCase": false
@@ -4092,7 +4462,8 @@
         "zh-CN": "资源监视器",
         "ja": "アクティビティモニタ",
         "ko": "활성 상태 보기",
-        "id": "Monitor Aktivitas"
+        "id": "Monitor Aktivitas",
+        "it": "Monitoraggio attività"
       },
       "note": "独立窗口/兼容页签,展示本机进程 CPU/内存并可终止 Agent 进程。不可叫「任务管理器」——Session→任务 已 decided,会被读成管理左侧任务列表。不叫「用量」——会和 token / 账号 Usage→用量 混淆(#3183)。「资源监视器」是窗口标题,看的是本机资源占用,不是输入监控;输入监控权限仍用「监听权限」。",
       "checkCase": false
@@ -4106,7 +4477,8 @@
         "zh-TW": "角色名",
         "ja": "ロール名",
         "ko": "역할 이름",
-        "id": "Nama peran"
+        "id": "Nama peran",
+        "it": "Nome del ruolo"
       },
       "checkCase": false,
       "note": "Orca Worker 创建卡上的命名字段。它只是派活用的名字，不改变 Agent、模型、权限或能力。先登记为 proposed，避免「角色 / 名称 / Role」多套说法并存。"
@@ -4122,7 +4494,8 @@
         "ko": "루틴",
         "id": "Rutinitas",
         "fr": "Routine",
-        "de": "Routine"
+        "de": "Routine",
+        "it": "Routine"
       },
       "note": "伙伴的长期指令，可由多个时间或事件条件触发；沿用 Chris 提供的 Grok Bot 界面用语。2026-11-08 起伙伴 V2 的定时工作改为项目里的普通自动化，例行任务的管理界面已下线；条目保留以核对存量文案与 V1 运行任务的历史显示，新文案用「自动化」。",
       "checkCase": false
@@ -4143,7 +4516,8 @@
         "pt-PT": "Acionador",
         "pt-BR": "Acionador",
         "zh-Hant-x-lzh": "觸發器",
-        "zh-Hans-x-lzh": "触发器"
+        "zh-Hans-x-lzh": "触发器",
+        "it": "Attivatore"
       },
       "note": "例行任务的时间或事件触发条件（例行任务 2026-11-08 起随伙伴 V2 下线，见 Routine 条目）。",
       "checkCase": false
@@ -4156,7 +4530,8 @@
         "zh-CN": "运行记录",
         "ja": "動作記録",
         "ko": "실행 기록",
-        "id": "Catatan operasi"
+        "id": "Catatan operasi",
+        "it": "Registri di esecuzione"
       },
       "note": "日志上报文案里对「App 自身运行日志」的用户可见说法。刻意不直接叫「日志」: 设置页同屏已有「日志目录」「Debug 日志」两处指本地文件, 而这里要表达的是被上报的那部分内容(基础设施运行记录, 不含对话)。proposed: 与「日志」的分工尚未产品裁决。",
       "checkCase": false
@@ -4177,7 +4552,8 @@
         "pt-BR": "Em execução",
         "zh-Hant-x-lzh": "方行",
         "zh-Hans-x-lzh": "方行",
-        "id": "Berjalan"
+        "id": "Berjalan",
+        "it": "In esecuzione"
       },
       "checkCase": false,
       "alsoAllowed": {
@@ -4244,6 +4620,20 @@
             "text": "berjalan",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "in esecuzione",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "In corso",
+            "when": "状态标签用 In corso。"
+          },
+          {
+            "text": "in corso",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          }
         ]
       },
       "minorityByDesign": {
@@ -4278,7 +4668,8 @@
         "zh-TW": "捲動截圖",
         "ja": "スクロールスクリーンショット",
         "ko": "스크롤 스크린샷",
-        "id": "Tangkapan layar bergulir"
+        "id": "Tangkapan layar bergulir",
+        "it": "Screenshot a scorrimento"
       },
       "checkCase": false,
       "note": "2026-10-26 用户指定截图功能统一称为滚动截图，突出滚动操作，不再使用长截图作为功能名称。"
@@ -4292,7 +4683,8 @@
         "zh-TW": "中繼服務",
         "ja": "リレーサービス",
         "ko": "중계 서비스",
-        "id": "Layanan relay"
+        "id": "Layanan relay",
+        "it": "Servizio di inoltro"
       },
       "note": "远程连接设置里选择设备之间经 Cindy 官方中转，还是用户自己的中转（这台电脑当中转 / 加入别的中转）。官方一侧称「Cindy 官方中转」（Cindy relay）。方案见 docs/self-hosted-relay-plan.md。",
       "checkCase": false
@@ -4313,7 +4705,8 @@
         "pt-BR": "Sessão",
         "zh-Hant-x-lzh": "差事",
         "zh-Hans-x-lzh": "差事",
-        "id": "Sesi"
+        "id": "Sesi",
+        "it": "sessione"
       },
       "checkCase": false,
       "forbidden": {
@@ -4429,7 +4822,8 @@
         "zh-TW": "訊息免打擾",
         "ja": "通知をミュート",
         "ko": "알림 끄기",
-        "id": "Bisukan notifikasi"
+        "id": "Bisukan notifikasi",
+        "it": "Silenzia le notifiche"
       },
       "checkCase": false,
       "note": "任务右键菜单里的通知开关，是普通句子不是品牌词，故 checkCase 为 false。开关两态成对出现：未静音时显示「消息免打扰」（点了就静音），已静音时显示「允许消息通知」（点了就恢复）；英文对为 Mute notifications / Allow notifications。与设置里的全局通知开关（ccAgent.settings.notifications）区分：这个是单个任务的。中文不用「免打扰模式」「静音」。「允许消息通知」是反面文案，未列入 translations，待五语用例变多后一并裁决。"
@@ -4443,7 +4837,8 @@
         "zh-TW": "分享連結",
         "ja": "共有リンク",
         "ko": "공유 링크",
-        "id": "Tautan berbagi"
+        "id": "Tautan berbagi",
+        "it": "Condividi link"
       },
       "checkCase": false,
       "note": "供应商分享的一次性链接：生成后 5 分钟内有效、只能使用一次。与共享任务的「邀请链接 / 邀请码」是不同的东西，不要混用。"
@@ -4457,7 +4852,8 @@
         "zh-TW": "分享申請",
         "ja": "共有の申請",
         "ko": "공유 요청",
-        "id": "Permintaan berbagi"
+        "id": "Permintaan berbagi",
+        "it": "Condividi richiesta"
       },
       "checkCase": false,
       "note": "受邀者打开分享链接、确认后发给分享者的请求；分享者「同意分享 / 拒绝申请」。受邀者可以「撤回申请」。"
@@ -4471,7 +4867,8 @@
         "zh-TW": "共享任務",
         "ja": "共有セッション",
         "ko": "공유 세션",
-        "id": "Sesi bersama"
+        "id": "Sesi bersama",
+        "it": "Sessione condivisa"
       },
       "note": "远程连接的多人版本，按单个任务共享完整上下文和同一 Agent，不作为独立会议产品。",
       "checkCase": false
@@ -4484,7 +4881,8 @@
         "zh-CN": "监听权限",
         "ja": "ショートカット監視の許可",
         "ko": "단축키 감지 권한",
-        "id": "（待定）"
+        "id": "（待定）",
+        "it": "autorizzazione al rilevamento delle scorciatoie"
       },
       "checkCase": false,
       "forbidden": {
@@ -4518,7 +4916,8 @@
         "zh-TW": "側邊追問",
         "ja": "サイドチャット",
         "ko": "사이드 채팅",
-        "id": "Obrolan samping"
+        "id": "Obrolan samping",
+        "it": "Chat laterale"
       },
       "checkCase": false,
       "note": "在右侧独立提问，继承主任务已完成的上下文；追问不自动写回主任务。"
@@ -4540,7 +4939,8 @@
         "pt-BR": "Login",
         "id": "Masuk",
         "zh-Hant-x-lzh": "登入",
-        "zh-Hans-x-lzh": "登录"
+        "zh-Hans-x-lzh": "登录",
+        "it": "Accesso"
       },
       "note": "家族合并条目：涵盖 sign-in（名词形）/ signed-in（状态形）/ Sign-ins（复数形）。一致性核对：en 语料 142 键，非英语种均已自然翻译。id 用 Masuk / 已登录。"
     },
@@ -4560,7 +4960,8 @@
         "pt-BR": "Skill",
         "zh-Hant-x-lzh": "技藝",
         "zh-Hans-x-lzh": "技艺",
-        "id": "Skill"
+        "id": "Skill",
+        "it": "skill"
       },
       "alsoAllowed": {
         "zh-CN": [
@@ -4613,7 +5014,8 @@
         "pt-BR": "SkillHub",
         "zh-Hant-x-lzh": "SkillHub",
         "zh-Hans-x-lzh": "SkillHub",
-        "id": "SkillHub"
+        "id": "SkillHub",
+        "it": "SkillHub"
       },
       "forbidden": {
         "ja": [
@@ -4633,7 +5035,8 @@
         "zh-CN": "跳过登录",
         "ja": "ログインをスキップ",
         "ko": "로그인 건너뛰기",
-        "id": "Lewati masuk"
+        "id": "Lewati masuk",
+        "it": "Salta l'accesso"
       },
       "note": "登录页免账号入口的动作名（面板内文字按钮 + 登录服务不可用时的 error 步逃生按钮，#697 起取代原游客圆钮）。与 not-signed-in 成对：动作叫「跳过登录」，进入后的状态叫「未登录」。历史说法「本地模式」「游客登录」已废弃——前者暗示另一种服务端连接方式，后者在本产品里没有对应的 guest 账号概念（代码里 GuestRoute 等内部标识不受本条约束）。先登记 proposed：en 的 Title Case 形态（Skip Sign-In）与本仓其它按钮的句首大写风格不一致，待随登录页文案统一时裁决。",
       "checkCase": false
@@ -4647,7 +5050,8 @@
         "zh-TW": "智慧調配",
         "ja": "スマートルーティング",
         "ko": "스마트 라우팅",
-        "id": "Perutean pintar"
+        "id": "Perutean pintar",
+        "it": "Instradamento intelligente"
       },
       "note": "Codex Subagent 的可选扩展调配开关。默认关闭以保留 Codex 原生 Sol/Terra 调配；开启后允许 Codex 从 Cindy 已连接的更多模型中按任务选择。",
       "checkCase": false
@@ -4661,7 +5065,8 @@
         "zh-TW": "語速",
         "ja": "読み上げ速度",
         "ko": "읽기 속도",
-        "id": "Kecepatan bicara"
+        "id": "Kecepatan bicara",
+        "it": "Velocità del parlato"
       },
       "checkCase": false,
       "note": "伙伴语音设置的合成语速；按伙伴保存，通话朗读、消息朗读和试听共用。区别于播放器倍速和语音输入停顿时间。"
@@ -4682,7 +5087,8 @@
         "pt-BR": "Subagent",
         "zh-Hant-x-lzh": "Subagent",
         "zh-Hans-x-lzh": "Subagent",
-        "id": "Subagent"
+        "id": "Subagent",
+        "it": "Subagent"
       },
       "forbidden": {
         "zh-CN": [
@@ -4728,7 +5134,8 @@
         "pt-BR": "Tarefa",
         "zh-Hant-x-lzh": "差事",
         "zh-Hans-x-lzh": "差事",
-        "id": "Tugas"
+        "id": "Tugas",
+        "it": "attività"
       },
       "checkCase": false,
       "note": "指 Agent 正在执行的一件活，与 Session（也叫「任务」）同名。**同一句里同时出现两者时必须消解歧义**：task 一侧优先动词化（\"当前任务正在运行\" / \"执行完成\"），确需名词时用「执行」或「作业」——\"当前任务正在执行任务\" 这类写法一律不可接受。不同句、语境清晰时沿用「任务」（现状 104 处）。定时任务（Schedule）与后台作业各有限定词，不歧义。判定规则见 docs/product-rules/task-and-conversation-naming.md §3。",
@@ -4775,7 +5182,8 @@
         "fr": "en-tête",
         "pt-BR": "cabeçalho",
         "pt-PT": "cabeçalho",
-        "id": "Bilah atas"
+        "id": "Bilah atas",
+        "it": "Intestazione"
       },
       "note": "任务 PR/MR 关联展示的顶栏。沿用 ccAgent.gitContext.pr.manage.pin/hint 的既有译法；区别于系统窗口标题栏。",
       "checkCase": false
@@ -4795,7 +5203,8 @@
         "pt-PT": "Caixa de entrada",
         "pt-BR": "Caixa de entrada",
         "zh-Hant-x-lzh": "收件匣",
-        "zh-Hans-x-lzh": "收件箱"
+        "zh-Hans-x-lzh": "收件箱",
+        "it": "Posta in arrivo"
       },
       "note": "按状态整理任务的列表模式，由任务栏右上角按钮切换；分区为待处理、进行中、稍后处理、已处理。",
       "checkCase": false
@@ -4816,7 +5225,8 @@
         "pt-BR": "Pendentes",
         "zh-Hant-x-lzh": "待處理",
         "zh-Hans-x-lzh": "待处理",
-        "id": "Menunggu"
+        "id": "Menunggu",
+        "it": "In sospeso"
       },
       "note": "收件箱模式的第一个分区：需要用户处理的任务（新结果、等待回复、未归档的普通任务）。",
       "checkCase": false
@@ -4836,7 +5246,8 @@
         "pt-PT": "Tratadas",
         "pt-BR": "Tratadas",
         "zh-Hant-x-lzh": "已處理",
-        "zh-Hans-x-lzh": "已处理"
+        "zh-Hans-x-lzh": "已处理",
+        "it": "Elaborato"
       },
       "note": "任务列表底部已归档任务分区的名称，沿用归档生命周期。",
       "checkCase": false
@@ -4856,7 +5267,8 @@
         "pt-PT": "Indefinidamente",
         "pt-BR": "Indefinidamente",
         "zh-Hant-x-lzh": "無期",
-        "zh-Hans-x-lzh": "无期"
+        "zh-Hans-x-lzh": "无期",
+        "it": "A tempo indeterminato"
       },
       "note": "稍后处理的无限期选项。没有到期时间，手动取回或新输入（含自动化触发）提前唤回。"
     },
@@ -4875,7 +5287,8 @@
         "pt-PT": "Adiadas",
         "pt-BR": "Adiadas",
         "zh-Hant-x-lzh": "待後處理",
-        "zh-Hans-x-lzh": "待后处理"
+        "zh-Hans-x-lzh": "待后处理",
+        "it": "Rimandato"
       },
       "note": "任务暂时收起，到期回到当前执行状态对应的分区，不停止 Agent。",
       "checkCase": false
@@ -4895,7 +5308,8 @@
         "pt-PT": "Etiqueta",
         "pt-BR": "Etiqueta",
         "zh-Hant-x-lzh": "標籤",
-        "zh-Hans-x-lzh": "标签"
+        "zh-Hans-x-lzh": "标签",
+        "it": "Etichetta"
       },
       "checkCase": false,
       "note": "任务列表的 Finder 式颜色标签；仅标识任务，不改变运行状态。用户已确认显示为重叠色球，整合现有任务菜单，当前不增加筛选入口。"
@@ -4916,7 +5330,8 @@
         "pt-BR": "Amigo",
         "zh-Hans-x-lzh": "同伴",
         "zh-Hant-x-lzh": "同伴",
-        "id": "Rekan"
+        "id": "Rekan",
+        "it": "amico"
       },
       "checkCase": false,
       "forbidden": {
@@ -5049,7 +5464,8 @@
         "zh-TW": "核心技能",
         "ja": "コアスキル",
         "ko": "핵심 스킬",
-        "id": "Skill inti"
+        "id": "Skill inti",
+        "it": "Skill principale"
       },
       "checkCase": false,
       "note": "伙伴能力页的第一组：所有伙伴相同、常驻、随 Cindy 更新、不能关闭或修改的编排技能（内部名 teammate-guide；docs/product-rules/cindy-bots-runtime.md §6「伙伴技能分层」；2026-11-08 起 V2 伙伴的用户主对话不再挂载它）。不叫「基础技能」「基座」。先登记为 proposed，等 UI 走查后再定。"
@@ -5063,7 +5479,8 @@
         "zh-TW": "系統技能",
         "ja": "システムスキル",
         "ko": "시스템 스킬",
-        "id": "Skill sistem"
+        "id": "Skill sistem",
+        "it": "Skill di sistema"
       },
       "checkCase": false,
       "note": "（2026-11-08 起随伙伴 V2 下线，界面不再提供；条目保留以核对存量与历史文案，新文案不要再用。）伙伴能力页的第二组：待办、例行任务、工作台与跟进，默认开启，用户可按伙伴单独关闭；关闭时提示词、工具与后台动作一起停（同上）。不叫「内置技能」，以免与本机内置技能混淆。先登记为 proposed。"
@@ -5080,7 +5497,8 @@
         "id": "To-do",
         "es": "Pendiente",
         "pt-PT": "A hacer",
-        "pt-BR": "A hacer"
+        "pt-BR": "A hacer",
+        "it": "Da fare"
       },
       "checkCase": false,
       "note": "（2026-11-08 起随伙伴 V2 下线，界面不再提供；条目保留以核对存量与历史文案，新文案不要再用。）伙伴独立事务清单，含交办与获准信息中的主动发现；项目、执行任务与PR仅可选关联。不替代Session任务生命周期。V2 把未完成事项写进伙伴项目的 CARRYOVER.md；旧消息里的 Todo 引用照常渲染。"
@@ -5099,7 +5517,8 @@
         "de": "Nutzungsbedingungen",
         "pt-PT": "Termos de Serviço",
         "pt-BR": "Termos de Serviço",
-        "id": "Ketentuan Layanan"
+        "id": "Ketentuan Layanan",
+        "it": "Termini di servizio"
       },
       "checkCase": false,
       "note": "与 privacy-policy 成对的法律文件名，取自现有 termsOfServiceLabel 与 login.consentDialog.body。登录协议行与协议弹窗标题是单行槽（DESIGN.md §16.2），带两个全称的句子超出预算，所以这两处只缩写本条（privacy-policy 保持已裁决全称）：协议行 fr「CGU」；弹窗标题 es「Términos」、fr「CGU」、de「Bedingungen」、pt「Termos」（#8188 / #8181）。弹窗正文与设置页仍用全称。待裁决：这些单行槽简称（尤其 fr 用「CGU」还是其他写法）。"
@@ -5120,7 +5539,8 @@
         "pt-BR": "Tópico",
         "zh-Hant-x-lzh": "話題",
         "zh-Hans-x-lzh": "话题",
-        "id": "Thread"
+        "id": "Thread",
+        "it": "discussione"
       },
       "checkCase": false,
       "alsoAllowed": {
@@ -5199,7 +5619,8 @@
         "pt-PT": "Token Plan",
         "pt-BR": "Token Plan",
         "zh-Hant-x-lzh": "Token Plan",
-        "zh-Hans-x-lzh": "Token Plan"
+        "zh-Hans-x-lzh": "Token Plan",
+        "it": "Token Plan"
       },
       "note": "阿里云百炼与小米 MiMo 的外部订阅产品名称，四语统一保留官方英文写法；与 Coding Plan 是不同套餐和凭证类型，先登记为 proposed，避免供应商预设中混用产品名。",
       "checkCase": false
@@ -5220,7 +5641,8 @@
         "pt-BR": "Turno",
         "zh-Hant-x-lzh": "輪",
         "zh-Hans-x-lzh": "轮",
-        "id": "Giliran"
+        "id": "Giliran",
+        "it": "Turno"
       },
       "checkCase": false,
       "note": "一次提问到一次回答结束。**内部概念，不作为界面术语**：面向用户一律说「消息」，只在确实要强调一次完整往返时说「一轮」（如「上一轮」）。不要引入「轮次」作为界面用词。",
@@ -5260,7 +5682,8 @@
         "ko": "英文 Turn 的全词统计还包含大量 turn on/off（启用/关闭），录屏音频错误提示中的 turn it off / turn off audio 也属此义，不应译成表示完整问答往返的 턴。韩语按实际语境表达开关动作；不为提高占比改写开关文案。",
         "de": "英文 Turn 的全词统计还包含大量 turn on/off（启用/关闭），这些不是完整问答往返，不应译成此处术语。仅完整往返使用 Runde，普通界面沿用消息；不为提高占比改写开关文案。",
         "pt-PT": "英文 Turn 的全词统计还包含大量 turn on/off（启用/关闭），这些不是完整问答往返，不应译成此处术语。仅完整往返使用 turno，普通界面沿用消息；不为提高占比改写开关文案。",
-        "pt-BR": "英文 Turn 的全词统计还包含大量 turn on/off（启用/关闭），这些不是完整问答往返，不应译成此处术语。仅完整往返使用 turno，普通界面沿用消息；不为提高占比改写开关文案。"
+        "pt-BR": "英文 Turn 的全词统计还包含大量 turn on/off（启用/关闭），这些不是完整问答往返，不应译成此处术语。仅完整往返使用 turno，普通界面沿用消息；不为提高占比改写开关文案。",
+        "it": "EN 侧 Turn 与 turn on/off 同形，统计会把无关文案算进来；意语界面用 turno 指对话轮次，该值即审核基准。"
       }
     },
     {
@@ -5279,7 +5702,8 @@
         "pt-PT": "Ultra rápido",
         "pt-BR": "Ultra rápido",
         "zh-Hant-x-lzh": "超快",
-        "zh-Hans-x-lzh": "超快"
+        "zh-Hans-x-lzh": "超快",
+        "it": "Ultraveloce"
       },
       "checkCase": false,
       "note": "Codex 模型的第三档速度；与推理深度 Ultra 独立。标准、快速、超快分别对应默认、Fast、Ultrafast。"
@@ -5293,7 +5717,8 @@
         "zh-TW": "未分組",
         "ja": "未分類",
         "ko": "미분류",
-        "id": "Tanpa grup"
+        "id": "Tanpa grup",
+        "it": "Non raggruppato"
       },
       "note": "模型目录中没有可信厂商 group、但仍可用于对话的兜底分组。它不推断产地或厂商；服务端补充明确 group 后模型会自动归入对应分组。与不能用于对话、沿用原短名称的 Other（其它）分开。",
       "checkCase": false
@@ -5306,7 +5731,8 @@
         "zh-CN": "上传编号",
         "ja": "アップロード番号",
         "ko": "업로드 번호",
-        "id": "Kode unggahan"
+        "id": "Kode unggahan",
+        "it": "Carica codice"
       },
       "note": "客户端日志上报后返回给用户的短标识, 用户报障时口述给我们。zh-CN 取「编号」而不是「码」——它是一次上报的检索标识, 不是验证码或错误码, 「上传码」容易被读成验证码。proposed: 日志上报是新链路, 等实际排障流程跑一段后再固化。",
       "checkCase": false
@@ -5327,7 +5753,8 @@
         "pt-BR": "Uso",
         "zh-Hant-x-lzh": "耗用",
         "zh-Hans-x-lzh": "耗用",
-        "id": "Penggunaan"
+        "id": "Penggunaan",
+        "it": "Utilizzo"
       },
       "forbidden": {
         "zh-CN": [
@@ -5375,6 +5802,24 @@
             "text": "penggunaan",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "utilizzo",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "uso",
+            "when": "短标签用 uso。"
+          },
+          {
+            "text": "usi",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          },
+          {
+            "text": "utilizzi",
+            "when": "意语按性数变形，同一裁决下的屈折形。"
+          }
         ]
       }
     },
@@ -5387,7 +5832,8 @@
         "zh-TW": "用量均衡",
         "ja": "使用量で分散",
         "ko": "사용량 균형",
-        "id": "Penyeimbangan penggunaan"
+        "id": "Penyeimbangan penggunaan",
+        "it": "Bilanciamento dell'utilizzo"
       },
       "checkCase": false,
       "note": "原 Claude 订阅供应商组的分配策略。2026-10-15 起配额排序对所有组策略生效（2026-10-21 起比「剩下的配额 ÷ 剩下的时间」，最急的先用），设置里不再单列此选项，旧组存的此值按最少占用挑；不迁移正常运行的任务。"
@@ -5401,7 +5847,8 @@
         "zh-TW": "使用我的瀏覽器登入態",
         "ja": "ブラウザのログイン状態を使う",
         "ko": "내 브라우저 로그인 사용",
-        "id": "Gunakan login browser saya"
+        "id": "Gunakan login browser saya",
+        "it": "Usa i miei accessi del browser"
       },
       "note": "设置 → 自动操作里，把系统 Chrome / Edge / Brave 当前 profile 的 cookie 与保存的密码快照到 Agent 专用浏览器。不是接管日常窗口。不要译成 real profile / 真实配置文件。",
       "checkCase": false
@@ -5422,7 +5869,8 @@
         "pt-BR": "usuário",
         "zh-Hant-x-lzh": "使用者",
         "zh-Hans-x-lzh": "用户",
-        "id": "pengguna"
+        "id": "pengguna",
+        "it": "utente"
       },
       "checkCase": false,
       "forbidden": {
@@ -5500,7 +5948,8 @@
         "zh-CN": "语音词典",
         "ja": "音声辞書",
         "ko": "음성 사전",
-        "id": "Kamus suara"
+        "id": "Kamus suara",
+        "it": "Dizionario vocale"
       },
       "note": "语音输入的用户自定义术语表(人名、产品名、代号与其常见误识别写法),在同账号的电脑之间自动同步、手机只读查看。当前先采用四语直译并登记为待讨论术语,避免与「自定义词典」「术语表」「用户词库」等说法混用。",
       "checkCase": false
@@ -5514,7 +5963,8 @@
         "zh-TW": "語音模式",
         "ja": "音声モード",
         "ko": "음성 모드",
-        "id": "Mode suara"
+        "id": "Mode suara",
+        "it": "Modalità vocale"
       },
       "checkCase": false,
       "note": "桌面伙伴一对一的连续语音交互方式；停顿发送、最终回复朗读和插话，沿用伙伴主任务。"
@@ -5528,7 +5978,8 @@
         "zh-TW": "聲紋",
         "ja": "声紋",
         "ko": "성문",
-        "id": "Sidik suara"
+        "id": "Sidik suara",
+        "it": "Impronta vocale"
       },
       "checkCase": false,
       "note": "语音输入「识别我的声音」录入的本人声音特征，只存在本机、不同步。可写「录入声纹」「删除声纹」；不要写成声音指纹、声音模板。"
@@ -5542,7 +5993,8 @@
         "zh-TW": "桌布",
         "ja": "壁紙",
         "ko": "배경화면",
-        "id": "Wallpaper"
+        "id": "Wallpaper",
+        "it": "Sfondo"
       },
       "note": "Desktop appearance setting for an in-app visual background layer.",
       "checkCase": false
@@ -5556,7 +6008,8 @@
         "zh-TW": "桌布模糊",
         "ja": "壁紙のぼかし",
         "ko": "배경화면 흐림",
-        "id": "Buram wallpaper"
+        "id": "Buram wallpaper",
+        "it": "Sfocatura dello sfondo"
       },
       "note": "仅使应用壁纸柔化，不模糊文字或控件；0 为关闭，按用户选择应用于静态图片和视频。",
       "checkCase": false
@@ -5570,7 +6023,8 @@
         "zh-TW": "桌布可見度",
         "ja": "壁紙の表示濃度",
         "ko": "배경화면 표시 강도",
-        "id": "Visibilitas wallpaper"
+        "id": "Visibilitas wallpaper",
+        "it": "Visibilità dello sfondo"
       },
       "note": "壁纸背景层的实际可见程度，0% 隐藏，100% 原样显示；不改变文字或控件的不透明度。",
       "checkCase": false
@@ -5588,7 +6042,8 @@
         "fr": "WeChat",
         "de": "WeChat",
         "pt-PT": "WeChat",
-        "pt-BR": "WeChat"
+        "pt-BR": "WeChat",
+        "it": "WeChat"
       },
       "note": "个人微信连接的产品名称，沿用微信官方品牌写法；先登记为 proposed，待产品术语评审后再决定是否固化。",
       "checkCase": false
@@ -5607,7 +6062,8 @@
         "de": "WeCom",
         "pt-PT": "WeCom",
         "pt-BR": "WeCom",
-        "zh-Hant-x-lzh": "WeCom"
+        "zh-Hant-x-lzh": "WeCom",
+        "it": "WeCom"
       },
       "note": "企业微信官方英文品牌名，用于智能机器人和群机器人能力；先登记为 proposed，待产品术语评审后再决定是否固化。",
       "checkCase": false
@@ -5620,7 +6076,8 @@
         "zh-CN": "企微群机器人",
         "ja": "WeCom グループボット",
         "ko": "WeCom 그룹 봇",
-        "id": "Bot grup WeCom"
+        "id": "Bot grup WeCom",
+        "it": "Bot di gruppo WeCom"
       },
       "note": "企业微信群 Webhook 单向通知能力的名称；先登记为 proposed。",
       "checkCase": false
@@ -5633,7 +6090,8 @@
         "zh-CN": "企业微信智能机器人",
         "ja": "WeCom インテリジェントボット",
         "ko": "WeCom 지능형 봇",
-        "id": "Bot Cerdas WeCom"
+        "id": "Bot Cerdas WeCom",
+        "it": "Bot intelligente WeCom"
       },
       "note": "企业微信 WebSocket 长连接双向 IM 能力在设置页中的名称；先登记为 proposed。",
       "checkCase": false
@@ -5646,7 +6104,8 @@
         "zh-CN": "撤回",
         "ja": "取り消す",
         "ko": "철회",
-        "id": "Tarik kembali"
+        "id": "Tarik kembali",
+        "it": "ritira (una risposta)"
       },
       "note": "用户在 X 上让 Cindy 删掉它那条公开回帖的动作：原提问者在目标回帖下回复 `@askmycindy /delete`，正文中须手动带上 @askmycindy。中文说明也可展示 `/删除`，但命令本身不翻译为 `/刪除`。zh-CN 取「撤回」而不是「删除」——「删除」在本仓已大量用于删任务/删会话/删文件, 而这个动作的对象是「已经发出去的公开内容」, 与 IM 里的消息撤回同义。刻意登记为 proposed: X 撤回是新功能(server PR #288 / client 侧告知), 五语只有这一处用例, 等更多用例出现后再定 decided。",
       "checkCase": false
@@ -5660,7 +6119,8 @@
         "zh-TW": "分工",
         "ja": "役割分担",
         "ko": "역할 분담",
-        "id": "Pembagian kerja"
+        "id": "Pembagian kerja",
+        "it": "Suddivisione del lavoro"
       },
       "checkCase": false,
       "note": "伙伴群聊第二阶段：负责人把一件事分成几步派给群里的伙伴，用户点「开始」后伙伴一位接一位做，每做完一步停下等用户点「继续」（docs/product-rules/bot-group-chat.md §7）。英文动作说法 split the work（输入框「+」菜单「安排分工」= Split the Work），名词 work split；句中小写，故 checkCase 为 false。**不得**译作「协同 / 協同 / Collaboration」（Orca 多 Agent 协同的功能名，见 collaboration 条目）、「协作」（共享任务）或「接力」。分工里的每一步叫「一步 / step」，不叫「任务」（见 task-and-conversation-naming）；负责人出的方案叫「安排 / plan」。先登记为 proposed：第二阶段刚落地，等 UI 走查后再定。"
@@ -5681,7 +6141,8 @@
         "pt-BR": "Worker",
         "zh-Hant-x-lzh": "Worker",
         "zh-Hans-x-lzh": "Worker",
-        "id": "Worker"
+        "id": "Worker",
+        "it": "Worker"
       },
       "forbidden": {},
       "note": "Orca 协同角色名，五语统一保留英文。这里只钉大小写形态：首字母大写 Worker。小写 worker 由 guard 的大小写规则单独覆盖（desktop 26:13 混用、mobile 一律小写）。"
@@ -5702,7 +6163,8 @@
         "pt-BR": "Diretório de trabalho",
         "zh-Hant-x-lzh": "工作目錄",
         "zh-Hans-x-lzh": "工作目录",
-        "id": "Direktori kerja"
+        "id": "Direktori kerja",
+        "it": "Directory di lavoro"
       },
       "checkCase": false,
       "forbidden": {
@@ -5740,6 +6202,16 @@
             "text": "direktori kerja",
             "when": "印尼语 sentence case：该词在句中（非句首）出现时为小写。"
           }
+        ],
+        "it": [
+          {
+            "text": "directory di lavoro",
+            "when": "句中出现时用小写，与意语句中不大写普通名词一致。"
+          },
+          {
+            "text": "cartella di lavoro",
+            "when": "非技术读者更易理解的说法。"
+          }
         ]
       }
     },
@@ -5759,7 +6231,8 @@
         "pt-BR": "Worktree",
         "zh-Hant-x-lzh": "worktree",
         "zh-Hans-x-lzh": "worktree",
-        "id": "worktree"
+        "id": "worktree",
+        "it": "Albero di lavoro"
       },
       "checkCase": false,
       "forbidden": {
@@ -5811,6 +6284,16 @@
           {
             "text": "worktree",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          }
+        ],
+        "it": [
+          {
+            "text": "worktree",
+            "when": "界面沿用 git 术语 worktree。"
+          },
+          {
+            "text": "Worktree",
+            "when": "句首或标题。"
           }
         ]
       }

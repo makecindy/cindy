@@ -57,6 +57,15 @@ export const EDITABLE_CONTEXT_MENU_LABELS: Record<SupportedLocale, EditableConte
     "pasteAsPlainText": "Tempel sebagai teks biasa",
     "selectAll": "Pilih semua"
   },
+  it: {
+    undo: 'Annulla',
+    redo: 'Ripeti',
+    cut: 'Taglia',
+    copy: 'Copia',
+    paste: 'Incolla',
+    pasteAsPlainText: 'Incolla come testo semplice',
+    selectAll: 'Seleziona tutto',
+  },
   ja: {
     undo: '元に戻す',
     redo: 'やり直す',

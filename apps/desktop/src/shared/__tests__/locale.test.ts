@@ -29,9 +29,9 @@ describe('desktop locale resolution', () => {
   });
 
   it('uses the first supported locale in the OS preference list', () => {
-    expect(resolvePreferredSystemLocale(['it-IT', 'zh-Hant-TW', 'en-US'])).toBe('zh-TW');
-    expect(resolvePreferredSystemLocale(['it-IT', 'ja-JP'])).toBe('ja');
-    expect(resolvePreferredSystemLocale(['it-IT'])).toBe('en');
+    expect(resolvePreferredSystemLocale(['nl-NL', 'zh-Hant-TW', 'en-US'])).toBe('zh-TW');
+    expect(resolvePreferredSystemLocale(['nl-NL', 'ja-JP'])).toBe('ja');
+    expect(resolvePreferredSystemLocale(['nl-NL'])).toBe('en');
   });
 
   it('drops the POSIX codeset and modifier after the first dot', () => {

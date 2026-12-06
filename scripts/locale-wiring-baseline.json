@@ -1,0 +1,103 @@
+{
+  "$comment": "确属有意缺席的接线项：每条要写清为什么，避免把缺口当豁免。",
+  "exempt": [
+    {
+      "surface": "mac-permission-locales.json",
+      "locales": [
+        "zh-CN",
+        "zh-TW",
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "macOS 权限说明只覆盖非中文语种，中文系统由系统自带文案承担。"
+    },
+    {
+      "surface": "incoming-share-strings.json",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "分享扩展只有现代语种；文言版跟随其现代底本，不单独出资源。"
+    },
+    {
+      "surface": "usage-widgets text.json",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "同上：小组件只出六种现代语种。"
+    },
+    {
+      "surface": "apps/mobile/locales",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "Expo 的 locales 目录只映射现代语种，文言版复用其现代底本。"
+    },
+    {
+      "surface": "apps/mobile/plugins/usage-widgets",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "iOS 小组件 lproj 只有现代语种。"
+    },
+    {
+      "surface": "installer-directory-messages.nsh",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "安装器只有现代语种；文言版复用其现代底本。"
+    },
+    {
+      "surface": "desktop-widgets LOCALIZATIONS",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "桌面小组件只出六种现代语种。"
+    },
+    {
+      "surface": "usage-widgets iOS LOCALIZATIONS",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "iOS 小组件同上。"
+    },
+    {
+      "surface": "app.json locales",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "Expo 只映射现代语种。"
+    },
+    {
+      "surface": "cindy-updater copy.js",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "更新器只有现代语种；文言版复用其现代底本。"
+    },
+    {
+      "surface": "with-shortcuts LOCALIZATIONS",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "iOS 快捷指令与 Android 快捷方式只出八种现代语种；文言版跟随其现代底本，不单独出资源。"
+    },
+    {
+      "surface": "shortcuts/*.lproj",
+      "locales": [
+        "zh-Hant-x-lzh",
+        "zh-Hans-x-lzh"
+      ],
+      "reason": "iOS 快捷指令与 Android 快捷方式只出八种现代语种；文言版跟随其现代底本，不单独出资源。"
+    }
+  ]
+}

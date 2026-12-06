@@ -12,7 +12,7 @@ import { SUPPORTED_LOCALES, type SupportedLocale } from '../locale';
 
 const copyTable = installBundledForwardedRequestCopyTable();
 
-const WIRE_LOCALES = new Set<SupportedLocale>(['es', 'fr', 'de', 'pt-PT', 'pt-BR']);
+const WIRE_LOCALES = new Set<SupportedLocale>(['es', 'fr', 'de', 'pt-PT', 'pt-BR', 'it']);
 
 /** The pre-injection formatter, written against a table the test builds itself. */
 function formatBeforeInjection(
