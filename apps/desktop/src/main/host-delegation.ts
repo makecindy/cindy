@@ -655,6 +655,8 @@ export function startHostEventBridge(input: HostEventBridgeInput): (() => void) 
         input.onScheduleEvent?.(payload.event, payload.ownerStamp);
       } else if (payload?.type === 'plugin_push') {
         input.onPluginPush?.(payload.channel, payload.payload, payload.ownerStamp);
+      } else if (payload?.type === 'group_resource_changed' && typeof payload.groupId === 'string') {
+        input.onPluginPush?.('maker:bot-group:changed', { groupId: payload.groupId, change: 'updated' }, payload.ownerStamp);
       } else if (payload?.type === 'settings_changed') {
         input.onSettingsChanged?.(payload.domain, payload.value);
       } else if (payload?.type === 'appearance_changed') {

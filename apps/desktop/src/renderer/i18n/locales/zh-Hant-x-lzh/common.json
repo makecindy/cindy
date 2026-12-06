@@ -16877,6 +16877,7 @@
       "regionAria": "待遣之訊佇列",
       "listAria": "佇列之訊",
       "pausedFooter": "差事已止，佇列暫停",
+      "executionPausedFooter": "差事已暫歇，佇列暫停",
       "steerUnsupportedNotice": "此引擎不受插話，待遣之訊俟此輪畢乃遣。",
       "resumeAction": "續遣",
       "resumeAria": "續遣佇列之訊",
@@ -18259,6 +18260,7 @@
         "searched": "尋",
         "fetched": "訪",
         "used": "呼",
+        "waited": "候",
         "listed": "列",
         "inspect": "閱其內容",
         "inspectRepository": "察倉庫",
@@ -20173,6 +20175,10 @@
           "install": {
             "hint": "點此連 GitHub",
             "aria": "PR #{{number}} 狀態不可用：連 GitHub"
+          },
+          "refresh": {
+            "hint": "點擊重授 GitHub 組織之權",
+            "aria": "PR #{{number}} 須 SAML SSO 授權：重授 GitHub 組織之權"
           }
         },
         "setup": {
@@ -20181,7 +20187,7 @@
           "cancel": "罷",
           "retry": "再試",
           "done": "畢",
-          "openBrowser": "啟 GitHub 授權",
+          "openBrowser": "錄碼並啟 GitHub",
           "deviceCode": "一次性裝置碼",
           "copyCode": "錄裝置碼",
           "copied": "已錄",
@@ -20230,6 +20236,11 @@
             },
             "error": {
               "title": "連線未竟"
+            },
+            "refresh": {
+              "title": "重授 GitHub 之權",
+              "description": "重授此機 GitHub CLI，以通組織 SAML SSO 或更權界，舊有 Git 設不改。",
+              "descriptionOrg": "為組織 {{org}} 重授此機 GitHub CLI（SAML SSO），舊有 Git 設不改。"
             }
           },
           "errors": {
@@ -20311,7 +20322,10 @@
             "cliDescription": "可沿用本機登入；個人通知等 GitHub App 不支援的功能仍需要此方式。",
             "disconnect": "中斷 GitHub App 連線",
             "repositories": "正在關注 {{count}} 個儲存庫"
-          }
+          },
+          "refresh": "重新授權",
+          "ssoHint": "若訪啟 SAML SSO 之組織倉庫，授權頁須並點該組織旁 Authorize。",
+          "ssoHintOrg": "於 GitHub 授權頁見 {{org}} 旁 Authorize，須並點之，再允 GitHub CLI。"
         },
         "unresolved": "{{count}} 條未決之 review 評論",
         "checksFailed": "{{count}} 項查驗未成",
@@ -20370,7 +20384,8 @@
           "notFound": "MR 不存，或今之名籍無權柄覽之"
         },
         "merge": "合併",
-        "conflicts": "有衝突"
+        "conflicts": "有衝突",
+        "ghSsoRequired": "此組織須 GitHub SAML SSO 授權，今憑證未允，無從察 PR 狀"
       }
     },
     "schedule": {
@@ -24957,7 +24972,11 @@
     "autoTitle": "啟 Auto 自動審批",
     "autoMessage": "許「{{name}}」用 Auto 自動審批乎？",
     "autoDetail": "主差事與 Worker 之操作，將交 Cindy 自動審批。需人工確認或遭拒時仍會暫停；此非完全存取。此擇存於法器 AI 規制，不改他差事之全域權柄。",
-    "autoTaskDetail": "主差事與 Worker 之操作，將交 Cindy 自動審批。需人工確認或遭拒時仍會暫停；此非完全存取。僅改目前差事之權柄，不改法器預設規制。"
+    "autoTaskDetail": "主差事與 Worker 之操作，將交 Cindy 自動審批。需人工確認或遭拒時仍會暫停；此非完全存取。僅改目前差事之權柄，不改法器預設規制。",
+    "fullTitle": "開 Full access",
+    "fullMessage": "許「{{name}}」以 Full access 行事乎？",
+    "fullDetail": "主差事與 Worker 行命令、讀寫工區外之文件、聯網，皆不復審批；內置高危之操作仍需確認。唯信此法器方可開之。此擇存於法器 AI 規制，不改他差事之全域權柄。",
+    "fullTaskDetail": "主差事與 Worker 行命令、讀寫工區外之文件、聯網，皆不復審批；內置高危之操作仍需確認。唯信此法器方可開之。僅改此差事之權柄，不動法器之預設。"
   },
   "pluginCompanionAnswer": {
     "title": "確許",
@@ -25795,6 +25814,7 @@
     "refresh": "更新額度"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "此窗暫不可管理訂閱之帳號。",
     "pluginLoginTimeout": "登入逾時，請重試。",
     "pluginLoginBusy": "方登入，請俟其畢。",
     "pluginLoginUnsupported": "法器不支援此登入之法。",
@@ -25895,6 +25915,7 @@
     "ready": "已連線",
     "signedOut": "須登入",
     "unavailable": "狀態暫不可得",
+    "statusUnconfirmed": "狀態待確認",
     "limited": "限額已盡",
     "remove": "移出帳號",
     "removeTitle": "移出 {{name}}？",

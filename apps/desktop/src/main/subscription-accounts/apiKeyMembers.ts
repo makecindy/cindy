@@ -98,6 +98,10 @@ export function apiKeyPoolMembers(providerId?: string): ApiKeyPoolMember[] {
   return Object.values(read().members).filter(member => providerId === undefined || member.providerId === providerId);
 }
 
+export function apiKeySessionAccountNumber(accountId: string, routeNativeCount: number, members: readonly ApiKeyPoolMember[]): number {
+  return routeNativeCount + members.findIndex(member => member.id === accountId) + 1;
+}
+
 export function hasApiKeyPoolWithMultipleMembers(): boolean {
   const owners = new Set<string>();
   return Object.values(read().members).some(member => {

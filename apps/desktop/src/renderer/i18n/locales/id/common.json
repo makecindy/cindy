@@ -16938,6 +16938,7 @@
       "regionAria": "Antrean pesan yang menunggu dikirim",
       "listAria": "Pesan dalam antrean",
       "pausedFooter": "Tugas dihentikan, antrean dijeda",
+      "executionPausedFooter": "Tugas dijeda, antrean dijeda",
       "steerUnsupportedNotice": "Mesin saat ini tidak mendukung sisipan pesan; pesan yang mengantre akan dikirim setelah giliran ini selesai.",
       "resumeAction": "Lanjutkan pengiriman",
       "resumeAria": "Lanjutkan pengiriman pesan dalam antrean",
@@ -18345,6 +18346,7 @@
         "searched": "Dicari",
         "fetched": "Diambil",
         "used": "Digunakan",
+        "waited": "Menunggu",
         "listed": "Didaftar",
         "inspect": "Periksa konten",
         "inspectRepository": "Periksa repositori",
@@ -20265,6 +20267,10 @@
           "install": {
             "hint": "Klik untuk menyambungkan GitHub",
             "aria": "Status PR #{{number}} tidak tersedia: sambungkan GitHub"
+          },
+          "refresh": {
+            "hint": "Klik untuk memperbarui otorisasi organisasi GitHub",
+            "aria": "PR #{{number}} memerlukan otorisasi SAML SSO: perbarui otorisasi GitHub"
           }
         },
         "setup": {
@@ -20273,7 +20279,7 @@
           "cancel": "Batal",
           "retry": "Coba lagi",
           "done": "Selesai",
-          "openBrowser": "Buka otorisasi GitHub",
+          "openBrowser": "Salin kode dan buka GitHub",
           "deviceCode": "Kode perangkat sekali pakai",
           "copyCode": "Salin kode perangkat",
           "copied": "Disalin",
@@ -20322,6 +20328,11 @@
             },
             "error": {
               "title": "Penyambungan belum selesai"
+            },
+            "refresh": {
+              "title": "Perbarui otorisasi GitHub",
+              "description": "Otorisasi ulang GitHub CLI untuk akses organisasi SAML SSO atau pembaruan izin tanpa mengubah konfigurasi Git yang ada.",
+              "descriptionOrg": "Otorisasi ulang GitHub CLI untuk {{org}} (SAML SSO) tanpa mengubah konfigurasi Git yang ada."
             }
           },
           "errors": {
@@ -20403,7 +20414,10 @@
             "cliDescription": "Tetap pakai sesi masuk lokal kamu. Notifikasi pribadi dan fitur lain yang tidak didukung GitHub App masih memerlukannya.",
             "disconnect": "Putuskan GitHub App",
             "repositories": "Repositori yang dipantau: {{count}}"
-          }
+          },
+          "refresh": "Perbarui otorisasi",
+          "ssoHint": "Untuk organisasi dengan SAML SSO, klik Authorize di samping organisasi tersebut pada halaman otorisasi GitHub.",
+          "ssoHintOrg": "Pada halaman otorisasi GitHub, klik Authorize di samping {{org}} (SAML SSO), lalu setujui GitHub CLI."
         },
         "unresolved": "{{count}} komentar review yang belum selesai",
         "checksFailed": "Pemeriksaan yang gagal: {{count}}",
@@ -20462,7 +20476,8 @@
           "notFound": "MR tidak ada, atau akun saat ini tidak punya izin melihatnya"
         },
         "merge": "Merge",
-        "conflicts": "Ada konflik"
+        "conflicts": "Ada konflik",
+        "ghSsoRequired": "Organisasi ini mewajibkan GitHub SAML SSO, sehingga status PR tidak tersedia hingga diotorisasi"
       }
     },
     "schedule": {
@@ -25057,6 +25072,10 @@
     "autoMessage": "Izinkan “{{name}}” memakai Peninjauan otomatis Auto?",
     "autoDetail": "Cindy akan meninjau tindakan koordinator dan Worker secara otomatis. Tindakan yang butuh konfirmasi atau ditolak tetap berhenti. Ini bukan Akses penuh. Pilihan ini disimpan di pengaturan AI Plugin dan tidak mengubah izin global untuk tugas lain.",
     "autoTaskDetail": "Cindy akan meninjau tindakan koordinator dan Worker secara otomatis. Tindakan yang butuh konfirmasi atau ditolak tetap berhenti. Ini bukan Akses penuh. Hanya izin sesi ini yang berubah; default Plugin tetap.",
+    "fullTitle": "Aktifkan Akses penuh",
+    "fullMessage": "Izinkan “{{name}}” berjalan dengan Akses penuh?",
+    "fullDetail": "Perintah, perubahan file di luar ruang kerja, dan akses jaringan oleh koordinator dan Worker tidak lagi meminta persetujuan. Operasi berisiko tinggi bawaan tetap memerlukan konfirmasi. Aktifkan hanya jika Anda memercayai Plugin ini. Pilihan ini disimpan di pengaturan AI Plugin dan tidak mengubah izin global untuk tugas lain.",
+    "fullTaskDetail": "Perintah, perubahan file di luar ruang kerja, dan akses jaringan oleh koordinator dan Worker tidak lagi meminta persetujuan. Operasi berisiko tinggi bawaan tetap memerlukan konfirmasi. Aktifkan hanya jika Anda memercayai Plugin ini. Hanya izin sesi ini yang berubah; pengaturan default Plugin tetap sama.",
     "title": "Izinkan AI Plugin ini mengubah berkas?",
     "message": "Izinkan AI di “{{name}}” mengubah berkas dan melanjutkan?",
     "detail": "Ini menyetel izin AI Plugin ke Izinkan mengubah untuk tugas berikutnya juga. Direktori kerja terpisah bukan sandbox sistem; perintah tetap mengikuti pemeriksaan izin Cindy. Kamu bisa kembali ke hanya-baca di pengaturan AI Plugin.",
@@ -25905,6 +25924,7 @@
     "refresh": "Segarkan kuota"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "Akun langganan tidak dapat dikelola di jendela ini.",
     "pluginLoginTimeout": "Waktu untuk masuk habis. Coba masuk lagi.",
     "pluginLoginBusy": "Proses masuk sedang berlangsung. Tunggu sampai selesai.",
     "pluginLoginUnsupported": "Plugin tidak mendukung metode masuk ini.",
@@ -26005,6 +26025,7 @@
     "ready": "Terhubung",
     "signedOut": "Perlu login",
     "unavailable": "Status tidak tersedia",
+    "statusUnconfirmed": "Status belum dikonfirmasi",
     "limited": "Kuota habis",
     "remove": "Keluarkan akun",
     "removeTitle": "Keluarkan {{name}}?",

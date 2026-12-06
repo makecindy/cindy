@@ -83,6 +83,10 @@ export function parsePackageArgs(argv, defaults = {}) {
     skipSmoke: false,
     allowUnsigned: false,
     noSign: false,
+    // Agent 运行时版本来源:latest | pinned | <build-info.json>。有版本打包缺省 pinned
+    // (只下载并按 pin 校验,不执行上游代码);latest 与 <build-info.json> 会在本机运行上游
+    // 二进制,只用于不持有签名密钥的机器。版本无关包缺省 null(不处理,行为同前)。
+    vendors: null,
   };
   let archFlag = null;
   let regionSpecified = false;
@@ -112,8 +116,9 @@ export function parsePackageArgs(argv, defaults = {}) {
       // 环境,不具备该环境的机器打版本无关包时用它;与 --allow-unsigned
       // (放行"缺配置")语义互补。
       case '--no-sign': out.noSign = true; out.allowUnsigned = true; break;
+      case '--vendors': out.vendors = takeValue(a, i); i++; break;
       default:
-        throw new Error(`未知参数: ${a}(支持 --platform/--arch/--region/--version/--skip-smoke/--allow-unsigned/--no-sign)`);
+        throw new Error(`未知参数: ${a}(支持 --platform/--arch/--region/--version/--skip-smoke/--allow-unsigned/--no-sign/--vendors)`);
     }
   }
 
@@ -160,6 +165,8 @@ export function parsePackageArgs(argv, defaults = {}) {
   ) {
     throw new Error(`非法 --version: ${out.versionSpec}(可选 x.y.z / major / minor / patch)`);
   }
+  // Release builds run on the signing machine: ship the reviewed, gated pins without executing them.
+  out.vendors ??= out.versionSpec !== null ? 'pinned' : null;
   return out;
 }
 
@@ -255,6 +262,10 @@ export function buildBuildInfo(ctx) {
     // 打进安装包的《Cindy MCP Apps 页面生成手册》;发布脚本据此核对上传的字节。
     // 版本无关包与没有内置手册的构建记 null。
     mcpAppsManual: ctx.versionless ? null : (ctx.mcpAppsManual ?? null),
+    // 本次打包实际带上的 Agent 运行时(Claude Code / Agent SDK / Codex / Pi / ripgrep):
+    // 版本 + 各平台上游 URL 与 SHA-256,以及测试门结果。发布侧据此把同一组版本推到 CDN;
+    // 其它平台用 --vendors <本文件> 复用同一组版本。未浮动(版本无关默认)时为 null。
+    vendors: ctx.vendors ?? null,
   };
 }
 
@@ -273,4 +284,24 @@ export function assertPageManualCommitted({ porcelain, versionless, manualPath }
   throw new Error(
     `${manualPath} 有未提交改动,不能打有版本的包:安装包会内置未提交的手册,发布的手册就对不上。请先提交或还原。`,
   );
+}
+
+function escapePowerShellSingleQuoted(value) {
+  return String(value).replace(/'/g, "''");
+}
+
+/**
+ * 组装 Windows 打包后校验包内 PE 签名状态的 PowerShell 命令:
+ * 覆盖 packagedDir 下全部 `.exe` 及 resourcesDir 下全部 `.dll` / `.node`
+ * (含 app.asar.unpacked 原生模块与动态库;排除 Electron 根目录自有 DLL)。
+ * 仅判定 NotSigned 与 HashMismatch 为失败,兼容不信任发布证书链的构建机。
+ */
+export function buildWindowsAuthenticodeAuditCommand(packagedDir, resourcesDir) {
+  const pkg = escapePowerShellSingleQuoted(packagedDir);
+  const res = escapePowerShellSingleQuoted(resourcesDir);
+  return [
+    `$rootExes = @(Get-ChildItem -Path '${pkg}' -Recurse -File -Filter *.exe)`,
+    `$resourceBins = @(if (Test-Path -LiteralPath '${res}') { Get-ChildItem -Path '${res}' -Recurse -File | Where-Object { $_.Extension -in '.dll','.node' } })`,
+    `@($rootExes + $resourceBins) | Get-AuthenticodeSignature | Where-Object { $_.Status -eq 'NotSigned' -or $_.Status -eq 'HashMismatch' } | ForEach-Object { $_.Status.ToString() + ' ' + $_.Path }`,
+  ].join('; ');
 }

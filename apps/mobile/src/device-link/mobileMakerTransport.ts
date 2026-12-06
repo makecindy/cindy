@@ -951,7 +951,7 @@ export interface MobileMakerTransport {
       sessionId: string,
       opts?: { keepQueue?: boolean; pauseQueue?: boolean },
     ): Promise<InputProjection>;
-    resume(sessionId: string): Promise<InputProjection>;
+    resume(sessionId: string, opts?: { resumeExecution?: boolean }): Promise<InputProjection>;
     retryImageDelivery(sessionId: string, imageId: string): Promise<void>;
     retryLastError(
       sessionId: string,
@@ -1743,7 +1743,7 @@ export function createMobileMakerTransport({
         mobileDebugLog("info", "device-link", "explicit stop sent", { request: stopRequestId });
         return call("maker:input:stop", [sessionId, { ...opts, stopRequestId }]);
       },
-      resume: (sessionId) => call("maker:input:resume", [sessionId]),
+      resume: (sessionId, opts) => call("maker:input:resume", opts === undefined ? [sessionId] : [sessionId, opts]),
       retryImageDelivery: (sessionId, imageId) => call("maker:images:retry", [sessionId, imageId]),
       retryLastError: (sessionId, opts) => {
         const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === "string"

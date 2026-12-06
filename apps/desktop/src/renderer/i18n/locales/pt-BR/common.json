@@ -17104,6 +17104,7 @@
       "regionAria": "Fila de mensagens pendentes",
       "listAria": "Mensagens na fila",
       "pausedFooter": "Tarefa interrompida, fila pausada",
+      "executionPausedFooter": "Tarefa pausada, fila pausada",
       "steerUnsupportedNotice": "Este motor não permite orientar. As mensagens na fila serão enviadas quando o turno atual terminar.",
       "resumeAction": "Continuar envio",
       "resumeAria": "Continuar enviando mensagens da fila",
@@ -18508,6 +18509,7 @@
         "searched": "Pesquisa realizada",
         "fetched": "Obtido",
         "used": "Usado",
+        "waited": "Aguardado",
         "listed": "Listado",
         "inspect": "Inspecionar conteúdo",
         "inspectRepository": "Inspecionar repositório",
@@ -20540,6 +20542,10 @@
           "install": {
             "hint": "Clique para conectar o GitHub",
             "aria": "Status do PR #{{number}} indisponível: conecte o GitHub"
+          },
+          "refresh": {
+            "hint": "Clique para atualizar a autorização da organização no GitHub",
+            "aria": "A PR #{{number}} exige autorização SAML SSO: atualizar autorização do GitHub"
           }
         },
         "setup": {
@@ -20548,7 +20554,7 @@
           "cancel": "Cancelar",
           "retry": "Tentar novamente",
           "done": "Concluído",
-          "openBrowser": "Abrir GitHub para autorizar",
+          "openBrowser": "Copiar código e abrir GitHub",
           "deviceCode": "Código de dispositivo",
           "copyCode": "Copiar código",
           "copied": "Copiado",
@@ -20597,6 +20603,11 @@
             },
             "error": {
               "title": "Conexão não concluída"
+            },
+            "refresh": {
+              "title": "Atualizar autorização do GitHub",
+              "description": "Reautorize o GitHub CLI para conceder acesso SAML SSO à organização ou atualizar permissões sem alterar sua configuração atual do Git.",
+              "descriptionOrg": "Reautorize o GitHub CLI para {{org}} (SAML SSO) sem alterar sua configuração atual do Git."
             }
           },
           "errors": {
@@ -20678,7 +20689,10 @@
             "cliDescription": "Você pode continuar usando o login local. Notificações pessoais e funções não suportadas por GitHub Apps ainda precisam dele.",
             "disconnect": "Desconectar GitHub App",
             "repositories": "Repositórios acompanhados: {{count}}"
-          }
+          },
+          "refresh": "Atualizar autorização",
+          "ssoHint": "Para organizações com SAML SSO, clique em Authorize ao lado da organização na página de autorização do GitHub.",
+          "ssoHintOrg": "Na página de autorização do GitHub, clique em Authorize ao lado de {{org}} (SAML SSO) e aprove o GitHub CLI."
         },
         "unresolved": "Discussões de revisão não resolvidas: {{count}}",
         "checksFailed": "Verificações com falha: {{count}}",
@@ -20737,7 +20751,8 @@
           "notFound": "MR não encontrado ou a conta atual não tem permissão para visualizá-lo"
         },
         "merge": "Mesclagem",
-        "conflicts": "Com conflitos"
+        "conflicts": "Com conflitos",
+        "ghSsoRequired": "Esta organização exige SAML SSO do GitHub; o status da PR fica indisponível até ser autorizado"
       }
     },
     "schedule": {
@@ -25369,6 +25384,10 @@
     "autoMessage": "Permitir que “{{name}}” use aprovação automática?",
     "autoDetail": "O Cindy revisará automaticamente as ações do coordenador e dos Workers. Ações que exigem confirmação ou que são negadas ainda pausam a execução. Isso não é Acesso total. A escolha é salva nas configurações de IA do plugin, sem alterar as permissões globais de outras tarefas.",
     "autoTaskDetail": "O Cindy revisará automaticamente as ações do coordenador e dos Workers. Ações que exigem confirmação ou que são negadas ainda pausam a execução. Isso não é Acesso total. Apenas a permissão desta sessão muda; os padrões do plugin permanecem inalterados.",
+    "fullTitle": "Ativar acesso total",
+    "fullMessage": "Permitir que “{{name}}” seja executado com Acesso total?",
+    "fullDetail": "Comandos, alterações de arquivos fora do espaço de trabalho e acesso à rede do coordenador e dos Workers deixarão de pedir aprovação. Operações internas de alto risco ainda exigem confirmação. Ative apenas se você confia neste plugin. A escolha é salva nas configurações de IA do plugin, sem alterar as permissões globais de outras tarefas.",
+    "fullTaskDetail": "Comandos, alterações de arquivos fora do espaço de trabalho e acesso à rede do coordenador e dos Workers deixarão de pedir aprovação. Operações internas de alto risco ainda exigem confirmação. Ative apenas se você confia neste plugin. Somente a permissão desta sessão muda; os padrões do plugin continuam iguais.",
     "title": "Permitir que a IA deste plugin edite arquivos?",
     "message": "Permitir que a IA de “{{name}}” edite arquivos e continue?",
     "detail": "Isso define a permissão de IA do plugin como Permitir edições também para tarefas futuras. Um diretório de trabalho separado não é um sandbox do sistema; os comandos continuam sujeitos às verificações de permissão do Cindy. Você pode voltar ao modo somente leitura nas configurações de IA do plugin.",
@@ -26245,6 +26264,7 @@
     "refresh": "Atualizar cota"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "Não é possível gerenciar contas de assinatura nesta janela.",
     "pluginLoginTimeout": "O tempo para fazer login acabou. Tente novamente.",
     "pluginLoginBusy": "Já há um login em andamento. Aguarde a conclusão.",
     "pluginLoginUnsupported": "O plugin não oferece suporte a este método de login.",
@@ -26345,6 +26365,7 @@
     "ready": "Conectada",
     "signedOut": "Login necessário",
     "unavailable": "Status indisponível",
+    "statusUnconfirmed": "Status não confirmado",
     "limited": "Cota esgotada",
     "remove": "Remover conta",
     "removeTitle": "Remover {{name}}?",

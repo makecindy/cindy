@@ -16877,6 +16877,7 @@
       "regionAria": "待发送消息队列",
       "listAria": "队列消息",
       "pausedFooter": "任务已停止，队列暂停",
+      "executionPausedFooter": "任务已暂停，队列暂停",
       "steerUnsupportedNotice": "当前引擎不支持插话，排队的消息会在当前这一轮结束后发送。",
       "resumeAction": "继续发送",
       "resumeAria": "继续发送队列消息",
@@ -18268,6 +18269,7 @@
         "searched": "搜索",
         "fetched": "访问",
         "used": "调用",
+        "waited": "等待",
         "listed": "列出",
         "inspect": "查阅内容",
         "inspectRepository": "检查仓库",
@@ -20173,6 +20175,10 @@
           "install": {
             "hint": "点击连接 GitHub",
             "aria": "PR #{{number}} 状态不可用：连接 GitHub"
+          },
+          "refresh": {
+            "hint": "点击刷新 GitHub 组织授权",
+            "aria": "PR #{{number}} 需要 SAML SSO 授权：刷新 GitHub 组织授权"
           }
         },
         "setup": {
@@ -20181,7 +20187,7 @@
           "cancel": "取消",
           "retry": "重试",
           "done": "完成",
-          "openBrowser": "打开 GitHub 授权",
+          "openBrowser": "复制验证码并打开 GitHub",
           "deviceCode": "一次性设备码",
           "copyCode": "复制设备码",
           "copied": "已复制",
@@ -20230,6 +20236,11 @@
             },
             "error": {
               "title": "连接未完成"
+            },
+            "refresh": {
+              "title": "刷新 GitHub 授权",
+              "description": "重新授权本机 GitHub CLI，以完成组织 SAML SSO 授权或更新权限范围，原有 Git 配置不受影响。",
+              "descriptionOrg": "为组织 {{org}} 重新授权本机 GitHub CLI（SAML SSO），原有 Git 配置不受影响。"
             }
           },
           "errors": {
@@ -20311,7 +20322,10 @@
             "cliDescription": "可沿用本机登录；个人通知等 GitHub App 不支持的功能仍需要此方式。",
             "disconnect": "断开 GitHub App 连接",
             "repositories": "正在关注 {{count}} 个仓库"
-          }
+          },
+          "refresh": "刷新授权",
+          "ssoHint": "如需访问开启 SAML SSO 的组织仓库，授权页一并点击该组织旁的 Authorize。",
+          "ssoHintOrg": "在 GitHub 授权页看到 {{org}} 旁的 Authorize 时一并点击，再确认授权 GitHub CLI。"
         },
         "unresolved": "{{count}} 条未解决的 review 评论",
         "checksFailed": "{{count}} 项检查失败",
@@ -20370,7 +20384,8 @@
           "notFound": "MR 不存在，或当前账号无权限查看"
         },
         "merge": "合并",
-        "conflicts": "有冲突"
+        "conflicts": "有冲突",
+        "ghSsoRequired": "该组织要求 GitHub SAML SSO 授权，当前凭证尚未授权，看不到 PR 状态"
       }
     },
     "schedule": {
@@ -24952,6 +24967,10 @@
     "autoMessage": "允许“{{name}}”使用 Auto 自动审批？",
     "autoDetail": "主任务和 Worker 的操作将交由 Cindy 自动审批。审批要求人工确认或拒绝时仍会暂停；这不是完全访问。此选择保存到插件 AI 设置，不改变其他任务的全局权限。",
     "autoTaskDetail": "主任务和 Worker 的操作将交由 Cindy 自动审批。审批要求人工确认或拒绝时仍会暂停；这不是完全访问。仅更改当前任务的权限，不改动插件默认设置。",
+    "fullTitle": "开启 Full access",
+    "fullMessage": "允许“{{name}}”以 Full access 运行？",
+    "fullDetail": "主任务和 Worker 执行命令、读写工作区外的文件和联网时都不再审批，内置高风险操作仍会要求确认。只在信任此插件时开启。此选择保存到插件 AI 设置，不改变其他任务的全局权限。",
+    "fullTaskDetail": "主任务和 Worker 执行命令、读写工作区外的文件和联网时都不再审批，内置高风险操作仍会要求确认。只在信任此插件时开启。仅更改当前任务的权限，不改动插件默认设置。",
     "title": "允许插件的 AI 修改文件？",
     "message": "允许“{{name}}”的 AI 修改文件并继续？",
     "detail": "将此插件的 AI 权限设为“允许修改”，后续任务沿用此选择。独立的工作目录不是系统沙箱；命令仍遵循 Cindy 的权限检查。你可以随时在插件 AI 设置中改回只读。",
@@ -25795,6 +25814,7 @@
     "refresh": "刷新配额"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "此窗口暂不支持管理订阅账号。",
     "pluginLoginTimeout": "登录超时，请重新登录。",
     "pluginLoginBusy": "正在登录，请等待本次登录结束。",
     "pluginLoginUnsupported": "插件不支持这种登录方式。",
@@ -25895,6 +25915,7 @@
     "ready": "已连接",
     "signedOut": "需要登录",
     "unavailable": "无法获取状态",
+    "statusUnconfirmed": "状态待确认",
     "limited": "配额已用完",
     "remove": "移出账号",
     "removeTitle": "移出 {{name}}？",

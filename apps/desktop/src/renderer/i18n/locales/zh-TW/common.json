@@ -16877,6 +16877,7 @@
       "regionAria": "待傳送訊息佇列",
       "listAria": "佇列訊息",
       "pausedFooter": "任務已停止，佇列暫停",
+      "executionPausedFooter": "任務已暫停，佇列暫停",
       "steerUnsupportedNotice": "目前引擎不支援插話，排隊中的訊息會在目前回合結束後送出。",
       "resumeAction": "繼續傳送",
       "resumeAria": "繼續傳送佇列訊息",
@@ -18267,6 +18268,7 @@
         "searched": "搜尋",
         "fetched": "擷取",
         "used": "呼叫",
+        "waited": "等待",
         "listed": "列出",
         "inspect": "查閱內容",
         "inspectRepository": "檢查儲存庫",
@@ -20173,6 +20175,10 @@
           "install": {
             "hint": "點擊連接 GitHub",
             "aria": "PR #{{number}} 狀態不可用：連接 GitHub"
+          },
+          "refresh": {
+            "hint": "點擊重新整理 GitHub 組織授權",
+            "aria": "PR #{{number}} 需要 SAML SSO 授權：重新整理 GitHub 組織授權"
           }
         },
         "setup": {
@@ -20181,7 +20187,7 @@
           "cancel": "取消",
           "retry": "重試",
           "done": "完成",
-          "openBrowser": "開啟 GitHub 授權",
+          "openBrowser": "複製驗證碼並開啟 GitHub",
           "deviceCode": "一次性裝置碼",
           "copyCode": "複製裝置碼",
           "copied": "已複製",
@@ -20230,6 +20236,11 @@
             },
             "error": {
               "title": "連接未完成"
+            },
+            "refresh": {
+              "title": "重新整理 GitHub 授權",
+              "description": "重新授權本機 GitHub CLI，以完成組織 SAML SSO 授權或更新權限範圍，原有 Git 設定不受影響。",
+              "descriptionOrg": "為組織 {{org}} 重新授權本機 GitHub CLI（SAML SSO），原有 Git 設定不受影響。"
             }
           },
           "errors": {
@@ -20311,7 +20322,10 @@
             "cliDescription": "可沿用本機登入；個人通知等 GitHub App 不支援的功能仍需要此方式。",
             "disconnect": "中斷 GitHub App 連線",
             "repositories": "正在關注 {{count}} 個儲存庫"
-          }
+          },
+          "refresh": "重新整理授權",
+          "ssoHint": "如需存取開啟 SAML SSO 的組織儲存庫，授權頁一併點擊該組織旁的 Authorize。",
+          "ssoHintOrg": "在 GitHub 授權頁看到 {{org}} 旁的 Authorize 時一併點擊，再確認授權 GitHub CLI。"
         },
         "unresolved": "{{count}} 條未解決的 review 評論",
         "checksFailed": "{{count}} 項檢查失敗",
@@ -20370,7 +20384,8 @@
           "notFound": "MR 不存在，或目前帳號無權限檢視"
         },
         "merge": "合併",
-        "conflicts": "有衝突"
+        "conflicts": "有衝突",
+        "ghSsoRequired": "此組織要求 GitHub SAML SSO 授權，目前憑證尚未授權，無法查看 PR 狀態"
       }
     },
     "schedule": {
@@ -24957,7 +24972,11 @@
     "autoTitle": "啟用 Auto 自動審批",
     "autoMessage": "允許「{{name}}」使用 Auto 自動審批？",
     "autoDetail": "主任務與 Worker 的操作將交由 Cindy 自動審批。需要人工確認或遭拒時仍會暫停；這不是完全存取。此選擇儲存到插件 AI 設定，不變更其他任務的全域權限。",
-    "autoTaskDetail": "主任務與 Worker 的操作將交由 Cindy 自動審批。需要人工確認或遭拒時仍會暫停；這不是完全存取。僅變更目前任務的權限，不變更插件預設設定。"
+    "autoTaskDetail": "主任務與 Worker 的操作將交由 Cindy 自動審批。需要人工確認或遭拒時仍會暫停；這不是完全存取。僅變更目前任務的權限，不變更插件預設設定。",
+    "fullTitle": "開啟完全存取",
+    "fullMessage": "允許「{{name}}」以完全存取執行？",
+    "fullDetail": "主任務與 Worker 執行命令、讀寫工作區外的檔案和連網時都不再審核，內建高風險操作仍會要求確認。只在信任此插件時開啟。此選擇儲存到插件 AI 設定，不變更其他任務的全域權限。",
+    "fullTaskDetail": "主任務與 Worker 執行命令、讀寫工作區外的檔案和連網時都不再審核，內建高風險操作仍會要求確認。只在信任此插件時開啟。僅變更目前任務的權限，不改動插件預設設定。"
   },
   "pluginCompanionAnswer": {
     "title": "確認允許",
@@ -25795,6 +25814,7 @@
     "refresh": "重新整理配額"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "此視窗暫不支援管理訂閱帳號。",
     "pluginLoginTimeout": "登入逾時，請重新登入。",
     "pluginLoginBusy": "正在登入，請等候本次登入結束。",
     "pluginLoginUnsupported": "插件不支援此登入方式。",
@@ -25895,6 +25915,7 @@
     "ready": "已連線",
     "signedOut": "需要登入",
     "unavailable": "暫時讀不到狀態",
+    "statusUnconfirmed": "狀態待確認",
     "limited": "配額已用完",
     "remove": "移出帳號",
     "removeTitle": "移出 {{name}}？",

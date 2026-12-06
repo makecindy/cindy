@@ -17104,6 +17104,7 @@
       "regionAria": "File d'attente des messages",
       "listAria": "Messages en file d'attente",
       "pausedFooter": "Tâche arrêtée, file d'attente en pause",
+      "executionPausedFooter": "Tâche en pause, file d'attente en pause",
       "steerUnsupportedNotice": "Ce moteur ne permet pas de réorienter. Les messages en attente seront envoyés à la fin du tour en cours.",
       "resumeAction": "Reprendre l'envoi",
       "resumeAria": "Reprendre l'envoi des messages en file d'attente",
@@ -18508,6 +18509,7 @@
         "searched": "Recherché",
         "fetched": "Récupéré",
         "used": "Utilisé",
+        "waited": "Attendu",
         "listed": "Listé",
         "inspect": "Inspecter le contenu",
         "inspectRepository": "Inspecter le dépôt",
@@ -20540,6 +20542,10 @@
           "install": {
             "hint": "Cliquez pour connecter GitHub",
             "aria": "Statut de la PR #{{number}} indisponible : connectez GitHub"
+          },
+          "refresh": {
+            "hint": "Cliquer pour actualiser l’autorisation d’organisation GitHub",
+            "aria": "La PR #{{number}} nécessite une autorisation SSO SAML : actualiser l’autorisation GitHub"
           }
         },
         "setup": {
@@ -20548,7 +20554,7 @@
           "cancel": "Annuler",
           "retry": "Réessayer",
           "done": "Terminé",
-          "openBrowser": "Ouvrir GitHub pour autoriser",
+          "openBrowser": "Copier le code et ouvrir GitHub",
           "deviceCode": "Code d'appareil",
           "copyCode": "Copier le code",
           "copied": "Copié",
@@ -20597,6 +20603,11 @@
             },
             "error": {
               "title": "Connexion non finalisée"
+            },
+            "refresh": {
+              "title": "Actualiser l’autorisation GitHub",
+              "description": "Réautorisez GitHub CLI pour accorder l’accès SSO SAML ou mettre à jour les permissions tout en conservant votre configuration Git actuelle.",
+              "descriptionOrg": "Réautorisez GitHub CLI pour {{org}} (SSO SAML) tout en conservant votre configuration Git actuelle."
             }
           },
           "errors": {
@@ -20678,7 +20689,10 @@
             "cliDescription": "Vous pouvez conserver votre connexion locale. Les notifications personnelles et les fonctions non prises en charge par GitHub Apps en ont toujours besoin.",
             "disconnect": "Déconnecter GitHub App",
             "repositories": "Dépôts suivis : {{count}}"
-          }
+          },
+          "refresh": "Actualiser l’autorisation",
+          "ssoHint": "Pour les organisations utilisant le SSO SAML, cliquez sur Authorize à côté de l’organisation sur la page d’autorisation GitHub.",
+          "ssoHintOrg": "Sur la page d’autorisation GitHub, cliquez sur Authorize à côté de {{org}} (SSO SAML), puis approuvez GitHub CLI."
         },
         "unresolved": "Fils de revue non résolus : {{count}}",
         "checksFailed": "Vérifications en échec : {{count}}",
@@ -20737,7 +20751,8 @@
           "notFound": "MR introuvable, ou le compte actuel ne peut pas la consulter"
         },
         "merge": "Fusion",
-        "conflicts": "Conflits"
+        "conflicts": "Conflits",
+        "ghSsoRequired": "Cette organisation impose le SSO SAML GitHub ; l’état de la PR reste indisponible tant qu’elle n’est pas autorisée"
       }
     },
     "schedule": {
@@ -25369,6 +25384,10 @@
     "autoMessage": "Autoriser « {{name}} » à utiliser l'approbation automatique ?",
     "autoDetail": "Cindy soumettra automatiquement les actions du coordinateur et des Workers à une revue. Les actions nécessitant une confirmation ou refusées entraînent toujours une pause. Ce n'est pas un accès complet. Ce choix est enregistré dans les paramètres IA du plugin, sans modifier les autorisations globales des autres tâches.",
     "autoTaskDetail": "Cindy soumettra automatiquement les actions du coordinateur et des Workers à une revue. Les actions nécessitant une confirmation ou refusées entraînent toujours une pause. Ce n'est pas un accès complet. Seules les autorisations de cette session changent ; les valeurs par défaut du plugin restent inchangées.",
+    "fullTitle": "Activer l'accès complet",
+    "fullMessage": "Autoriser « {{name}} » à s'exécuter avec un accès complet ?",
+    "fullDetail": "Les commandes, les modifications de fichiers hors de l'espace de travail et l'accès réseau du coordinateur et des Workers ne demanderont plus d'approbation. Les opérations intégrées à haut risque nécessitent toujours une confirmation. N'activez cette option que si vous faites confiance à ce plugin. Ce choix est enregistré dans les paramètres IA du plugin, sans modifier les autorisations globales des autres tâches.",
+    "fullTaskDetail": "Les commandes, les modifications de fichiers hors de l'espace de travail et l'accès réseau du coordinateur et des Workers ne demanderont plus d'approbation. Les opérations intégrées à haut risque nécessitent toujours une confirmation. N'activez cette option que si vous faites confiance à ce plugin. Seule l'autorisation de cette session change ; les valeurs par défaut du plugin restent inchangées.",
     "title": "Autoriser l'IA de ce plugin à modifier des fichiers ?",
     "message": "Autoriser l'IA de « {{name}} » à modifier des fichiers et continuer ?",
     "detail": "L'autorisation IA du plugin passe à « Autoriser les modifications », y compris pour les tâches futures. Un répertoire de travail distinct n'est pas un bac à sable système ; les commandes restent soumises aux vérifications d'autorisation de Cindy. Vous pouvez revenir en lecture seule dans les paramètres IA du plugin.",
@@ -26244,6 +26263,7 @@
     "refresh": "Actualiser le quota"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "Les comptes d’abonnement ne peuvent pas être gérés dans cette fenêtre.",
     "pluginLoginTimeout": "Le délai de connexion a expiré. Réessayez de vous connecter.",
     "pluginLoginBusy": "Une connexion est déjà en cours. Attendez la fin de celle-ci.",
     "pluginLoginUnsupported": "Le plugin ne prend pas en charge ce mode de connexion.",
@@ -26344,6 +26364,7 @@
     "ready": "Connecté",
     "signedOut": "Connexion requise",
     "unavailable": "État indisponible",
+    "statusUnconfirmed": "État non confirmé",
     "limited": "Quota atteint",
     "remove": "Retirer le compte",
     "removeTitle": "Retirer {{name}} ?",

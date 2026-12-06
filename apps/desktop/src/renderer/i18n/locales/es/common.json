@@ -17104,6 +17104,7 @@
       "regionAria": "Cola de mensajes pendientes",
       "listAria": "Mensajes en cola",
       "pausedFooter": "Tarea detenida, cola en pausa",
+      "executionPausedFooter": "Tarea en pausa, cola en pausa",
       "steerUnsupportedNotice": "Este motor no admite incorporar mensajes. Los mensajes en cola se enviarán cuando termine el turno actual.",
       "resumeAction": "Continuar enviando",
       "resumeAria": "Continuar enviando mensajes en cola",
@@ -18508,6 +18509,7 @@
         "searched": "Buscado",
         "fetched": "Obtenido",
         "used": "Usado",
+        "waited": "Esperado",
         "listed": "Enumerado",
         "inspect": "Inspeccionar contenido",
         "inspectRepository": "Inspeccionar repositorio",
@@ -20540,6 +20542,10 @@
           "install": {
             "hint": "Haz clic para conectar GitHub",
             "aria": "Estado del PR #{{number}} no disponible: conecta GitHub"
+          },
+          "refresh": {
+            "hint": "Haz clic para renovar la autorización de la organización en GitHub",
+            "aria": "El PR #{{number}} requiere autorización SAML SSO: renovar autorización de GitHub"
           }
         },
         "setup": {
@@ -20548,7 +20554,7 @@
           "cancel": "Cancelar",
           "retry": "Reintentar",
           "done": "Listo",
-          "openBrowser": "Abrir GitHub para autorizar",
+          "openBrowser": "Copiar código y abrir GitHub",
           "deviceCode": "Código del dispositivo",
           "copyCode": "Copiar código",
           "copied": "Copiado",
@@ -20597,6 +20603,11 @@
             },
             "error": {
               "title": "Conexión no completada"
+            },
+            "refresh": {
+              "title": "Renovar autorización de GitHub",
+              "description": "Vuelve a autorizar GitHub CLI para otorgar acceso SAML SSO a la organización o actualizar permisos sin cambiar tu configuración actual de Git.",
+              "descriptionOrg": "Vuelve a autorizar GitHub CLI para {{org}} (SAML SSO) sin cambiar tu configuración actual de Git."
             }
           },
           "errors": {
@@ -20678,7 +20689,10 @@
             "cliDescription": "Puedes seguir usando tu sesión local. Las notificaciones personales y otras funciones no compatibles con GitHub Apps aún la necesitan.",
             "disconnect": "Desconectar GitHub App",
             "repositories": "Repositorios seguidos: {{count}}"
-          }
+          },
+          "refresh": "Renovar autorización",
+          "ssoHint": "En organizaciones con SAML SSO, haz clic en Authorize junto a la organización en la página de autorización de GitHub.",
+          "ssoHintOrg": "En la página de autorización de GitHub, haz clic en Authorize junto a {{org}} (SAML SSO) y aprueba GitHub CLI."
         },
         "unresolved": "Hilos de revisión sin resolver: {{count}}",
         "checksFailed": "Verificaciones con errores: {{count}}",
@@ -20737,7 +20751,8 @@
           "notFound": "No se encontró la MR o la cuenta actual no tiene permiso para verla"
         },
         "merge": "Fusión",
-        "conflicts": "Con conflictos"
+        "conflicts": "Con conflictos",
+        "ghSsoRequired": "Esta organización exige SAML SSO de GitHub; el estado del PR no estará disponible hasta autorizarlo"
       }
     },
     "schedule": {
@@ -25369,6 +25384,10 @@
     "autoMessage": "¿Permitir que «{{name}}» use la aprobación automática?",
     "autoDetail": "Cindy revisará automáticamente las acciones del coordinador y de Worker. Las acciones que requieran confirmación o se denieguen seguirán pausándose. Esto no es acceso completo. La elección se guarda en la configuración de IA del complemento sin cambiar los permisos globales de otras tareas.",
     "autoTaskDetail": "Cindy revisará automáticamente las acciones del coordinador y de Worker. Las acciones que requieran confirmación o se denieguen seguirán pausándose. Esto no es acceso completo. Solo cambia el permiso de esta sesión; los valores predeterminados del complemento no cambian.",
+    "fullTitle": "Activar acceso completo",
+    "fullMessage": "¿Permitir que «{{name}}» se ejecute con acceso completo?",
+    "fullDetail": "Los comandos, los cambios de archivos fuera del espacio de trabajo y el acceso a la red del coordinador y de Worker dejarán de pedir aprobación. Las operaciones integradas de alto riesgo seguirán requiriendo confirmación. Actívalo solo si confías en este complemento. La elección se guarda en la configuración de IA del complemento sin cambiar los permisos globales de otras tareas.",
+    "fullTaskDetail": "Los comandos, los cambios de archivos fuera del espacio de trabajo y el acceso a la red del coordinador y de Worker dejarán de pedir aprobación. Las operaciones integradas de alto riesgo seguirán requiriendo confirmación. Actívalo solo si confías en este complemento. Solo cambia el permiso de esta sesión; los valores predeterminados del complemento no cambian.",
     "title": "¿Permitir que la IA de este complemento edite archivos?",
     "message": "¿Permitir que la IA de «{{name}}» edite archivos y continúe?",
     "detail": "Esto establece el permiso de IA del complemento en Permitir ediciones también para futuras tareas. Un directorio de trabajo separado no es un entorno aislado del sistema; los comandos siguen sujetos a las comprobaciones de permisos de Cindy. Puedes volver al modo de solo lectura en la configuración de IA del complemento.",
@@ -26244,6 +26263,7 @@
     "refresh": "Actualizar cuota"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "Las cuentas de suscripción no se pueden gestionar en esta ventana.",
     "pluginLoginTimeout": "Se agotó el tiempo de inicio de sesión. Vuelve a intentarlo.",
     "pluginLoginBusy": "Ya hay un inicio de sesión en curso. Espera a que termine.",
     "pluginLoginUnsupported": "El complemento no admite este método de inicio de sesión.",
@@ -26344,6 +26364,7 @@
     "ready": "Conectada",
     "signedOut": "Requiere iniciar sesión",
     "unavailable": "Estado no disponible",
+    "statusUnconfirmed": "Estado sin confirmar",
     "limited": "Cuota agotada",
     "remove": "Quitar cuenta",
     "removeTitle": "¿Quitar {{name}}?",
