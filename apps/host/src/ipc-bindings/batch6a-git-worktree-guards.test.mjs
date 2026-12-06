@@ -431,7 +431,8 @@ test('old Git treats a promisor-only clone as partial and never fetches objects'
   assert.equal(cloneGit('config', '--get', 'remote.origin.promisor').trim(), 'true');
   harness.insertSession('session-a', clone);
 
-  const shim = installGitShim(root, { version: '2.41.0', stripNoLazyFetch: true });
+  // 2.44.x is the last release line that silently ignores GIT_NO_LAZY_FETCH (added in 2.45.0).
+  const shim = installGitShim(root, { version: '2.44.4', stripNoLazyFetch: true });
   try {
     const packDir = path.join(clone, '.git', 'objects', 'pack');
     const packs = () => fs.readdirSync(packDir).sort().map(name => name + ':' + sha256(path.join(packDir, name)));
