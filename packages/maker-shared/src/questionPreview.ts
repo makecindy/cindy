@@ -32,10 +32,26 @@ export function parseOrcaCommunicationContent(content: string): OrcaCommunicatio
  * 过渡期 hook 消息的兜底:剥正文开头的 <thread_context> 块与紧随的提示行。
  * 刻意不带 /m:^ 只匹配字符串起始(主机拼装的块必在串首),带 /m 会让正文
  * 中间恰好以 <thread_context> 开头的行也被误剥(Copilot review;旧实现的
- * /m 系历史遗留,原样迁入本文件后一并修正)。
+ * /m 系历史遗留，现改为串首定位与单次扫描)。
  */
-const THREAD_CONTEXT_PREFIX_RE =
-  /^<thread_context>[\s\S]*?<\/thread_context>\s*(?:\(thread 历史中的.*?\)\s*)?/;
+function stripThreadContextPrefix(text: string): string {
+  const opening = '<thread_context>';
+  const closing = '</thread_context>';
+  if (!text.startsWith(opening)) return text;
+  const end = text.indexOf(closing, opening.length);
+  if (end < 0) return text;
+  const rest = text.slice(end + closing.length).trimStart();
+  // Only the optional, single-line host hint immediately after the block.
+  const hint = '(thread 历史中的';
+  if (rest.startsWith(hint)) {
+    for (let i = hint.length; i < rest.length; i++) {
+      const char = rest[i];
+      if (char === ')') return rest.slice(i + 1).trimStart();
+      if (char === '\r' || char === '\n' || char === '\u2028' || char === '\u2029') break;
+    }
+  }
+  return rest;
+}
 
 export function isFeishuIm(im: string | undefined): boolean {
   return im === 'feishu' || im === 'lark';
@@ -43,12 +59,32 @@ export function isFeishuIm(im: string | undefined): boolean {
 
 const paragraphFormattingTags = /<\/?(?:p|strong|b|em|i|s|u|del|sub|sup|span)\s*>|<br\s*\/?>/gi;
 const remainingMarkup = /<(?:[!?]|\/?[a-z][\w:-]*(?:[\s/>]|$))/i;
-const codeWithMarkup = /```|`[^`\r\n]*<[^`\r\n]*`/;
+/** Preserve code examples rather than interpreting their markup as rich text.
+ * Inspect each character once, without backtracking across code spans. */
+function hasCodeWithMarkup(text: string): boolean {
+  if (text.includes('```')) return true;
+  let inCode = false;
+  let hasMarkup = false;
+  for (const char of text) {
+    if (char === '`') {
+      if (inCode && hasMarkup) return true;
+      // A closing backtick can also be the start of the next candidate span.
+      inCode = true;
+      hasMarkup = false;
+    } else if (char === '\r' || char === '\n') {
+      inCode = false;
+      hasMarkup = false;
+    } else if (inCode && char === '<') {
+      hasMarkup = true;
+    }
+  }
+  return false;
+}
 
 export function paragraphsAsText(fragment: string): string {
   // Old producers flatten both text and rich text, with no format marker.
   // Only decode the paragraph compatibility subset and keep other examples intact.
-  if (codeWithMarkup.test(fragment) || remainingMarkup.test(fragment.replace(paragraphFormattingTags, ''))) {
+  if (hasCodeWithMarkup(fragment) || remainingMarkup.test(fragment.replace(paragraphFormattingTags, ''))) {
     return fragment;
   }
   const text = mailTextParagraphs(fragment, { preserveMultilineWhitespace: true })
@@ -84,7 +120,7 @@ export function resolveUserDisplayText(
     ? forwardedRequestDisplayText(rawDisplayContent) : rawDisplayContent;
   return displayImParagraphs(
     source.hookSource.im,
-    source.hookSource.userText ?? rawDisplayContent.replace(THREAD_CONTEXT_PREFIX_RE, '').trim(),
+    source.hookSource.userText ?? stripThreadContextPrefix(rawDisplayContent).trim(),
   );
 }
 
