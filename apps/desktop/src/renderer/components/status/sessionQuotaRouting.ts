@@ -254,7 +254,7 @@ function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
     agentDeviceId: side === 'to' && data.toAgentDeviceId === undefined
       ? text('fromAgentDeviceId')
       : text(`${side}AgentDeviceId`),
-    deviceName: text(`${side}AgentDeviceName`),
+    deviceName: text(`${side}AgentDeviceId`) ? text(`${side}AgentDeviceName`) : undefined,
   });
   const attribution = data.attribution as { at?: unknown; by?: unknown; reason?: unknown } | null | undefined;
   const by = typeof attribution?.by === 'string' ? attribution.by.trim() : '';
@@ -334,6 +334,18 @@ function resolveQuotaProvider(
   return { key: `p:id:${canonicalId}`, label };
 }
 
+function savedDeviceName(deviceId: string, messages: readonly ChatMessage[]): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const change = readQuotaRouteChange(messages[index]);
+    if (!change) continue;
+    const knownEndpoint = [change.to, change.from].find(
+      (endpoint) => endpoint.agentDeviceId === deviceId && endpoint.deviceName,
+    );
+    if (knownEndpoint) return knownEndpoint.deviceName ?? undefined;
+  }
+  return undefined;
+}
+
 export function buildQuotaSwitchNotice(input: QuotaProviderDirectory & {
   lastRouteChange?: Session['runtimeLastRouteChange'] | null;
   messages?: readonly ChatMessage[];
@@ -367,13 +379,7 @@ export function buildQuotaSwitchNotice(input: QuotaProviderDirectory & {
     const id = endpoint.agentDeviceId;
     if (!id) return taskHostDeviceName ?? t('settings.devices.thisDevice');
 
-    const boundary = messages.findLast(
-      ({ systemCardType, systemCardData }) => systemCardType === 'agent-switch' &&
-        systemCardData?.toAgentDeviceId === id && typeof systemCardData.toAgentDeviceName === 'string' &&
-        systemCardData.toAgentDeviceName.trim(),
-    );
-    const persistedName = boundary?.systemCardData?.toAgentDeviceName;
-    return endpoint.deviceName ?? (typeof persistedName === 'string' ? persistedName.trim() : null) ??
+    return endpoint.deviceName ?? savedDeviceName(id, messages) ??
       deviceNameFor?.(id) ?? t('bots.cloud.unknownDevice');
   };
   const origin = deviceChanged ? `${fromTarget} · ${deviceLabel(from)}` : fromTarget;
@@ -403,7 +409,8 @@ interface RawBucket {
   models: Set<string>;
   tokens: number;
   amountsByCurrency: Map<'USD' | 'CNY', { amount: number; approximate: boolean; isEstimate: boolean }>;
-  lastConversationOrder: number;
+  hasConversationUsage: boolean;
+  lastReceiptOrder: number;
 }
 
 interface UsageFact {
@@ -412,10 +419,14 @@ interface UsageFact {
   category: UsageCostRow['category'];
   tokens: number;
   money?: RegionalMoney;
+  receiptOrder?: number;
 }
 
 function createBucket(key: string, label: string): RawBucket {
-  return { key, label, models: new Set(), tokens: 0, amountsByCurrency: new Map(), lastConversationOrder: 0 };
+  return {
+    key, label, models: new Set(), tokens: 0, amountsByCurrency: new Map(),
+    hasConversationUsage: false, lastReceiptOrder: 0,
+  };
 }
 
 function mergeBuckets(target: RawBucket, buckets: Iterable<RawBucket>) {
@@ -436,7 +447,7 @@ function mergeBuckets(target: RawBucket, buckets: Iterable<RawBucket>) {
 function projectUsageBuckets(facts: readonly UsageFact[], scope: 'provider' | 'model', t: TFunction) {
   const buckets = new Map<string, RawBucket>();
   // Every fact contributes exactly once, including additional costs and missing model IDs.
-  for (const [index, fact] of facts.entries()) {
+  for (const fact of facts) {
     const modelKey = modelBucketKey(fact.model);
     const modelLabel = fact.model && modelKey ? formatItemizedUsageModelLabel(fact.model) : null;
     const additional = fact.category === 'additional';
@@ -446,7 +457,8 @@ function projectUsageBuckets(facts: readonly UsageFact[], scope: 'provider' | 'm
         : [modelKey ?? 'unrecorded-model', modelLabel ?? t('usageCost.unknownModel')];
     const bucket = buckets.get(key) ?? createBucket(key, label);
     if (!additional) {
-      bucket.lastConversationOrder = index + 1;
+      bucket.hasConversationUsage = true;
+      bucket.lastReceiptOrder = Math.max(bucket.lastReceiptOrder, fact.receiptOrder ?? 0);
       if (scope === 'provider' && modelLabel) bucket.models.add(modelLabel);
     }
     bucket.tokens += fact.tokens;
@@ -696,13 +708,14 @@ export function buildProviderConsumptionSummary(input: {
   const initialRouteChange = firstSwitch ? readQuotaRouteChange(firstSwitch) : null;
   let activeSegmentProvider = initialRouteChange ? providerFor(initialRouteChange.from) : null;
 
-  for (const msg of messages) {
+  for (const [index, msg] of messages.entries()) {
     const change = readQuotaRouteChange(msg);
     if (change) {
       if (!change.modelOnly) activeSegmentProvider = providerFor(change.to);
       continue;
     }
     if (msg.role !== 'assistant' || !msg.turnUsageDetails) continue;
+    const receiptOrder = index + 1;
     const details = msg.turnUsageDetails;
     const msgProvider =
       providerFor(details) ?? activeSegmentProvider ?? billingProviderFor(details) ?? unknownSource;
@@ -716,13 +729,13 @@ export function buildProviderConsumptionSummary(input: {
       for (const receipt of details.perModelTokens) {
         const tokens = receipt.inputTokens + receipt.outputTokens + receipt.cacheReadTokens + receipt.cacheCreateTokens;
         if (tokens > 0) facts.push({
-          source: receiptProvider(receipt), model: receipt.model, category: 'conversation', tokens,
+          source: receiptProvider(receipt), model: receipt.model, category: 'conversation', tokens, receiptOrder,
         });
       }
     } else {
       const tokens = Number.isFinite(details.totalTokens) ? Math.max(0, details.totalTokens) : 0;
       if (tokens > 0) facts.push({
-        source: msgProvider, model: msgModel, category: 'conversation', tokens,
+        source: msgProvider, model: msgModel, category: 'conversation', tokens, receiptOrder,
       });
     }
 
@@ -734,7 +747,7 @@ export function buildProviderConsumptionSummary(input: {
       turnUsageDetails: details,
     }, msg.role);
     for (const row of rows) {
-      if (row.money.amount > 0) facts.push({ ...row, source: receiptProvider(row), tokens: 0 });
+      if (row.money.amount > 0) facts.push({ ...row, source: receiptProvider(row), tokens: 0, receiptOrder });
     }
   }
 
@@ -760,20 +773,18 @@ export function buildProviderConsumptionSummary(input: {
 
   const otherBuckets = [...sourceMap.values()]
     .filter((b) => b.key !== currentKey)
-    .sort((a, b) => {
-      if (previousKey) {
-        if (a.key === previousKey) return -1;
-        if (b.key === previousKey) return 1;
-      }
-      return b.lastConversationOrder - a.lastConversationOrder;
-    });
+    .sort((a, b) => b.lastReceiptOrder - a.lastReceiptOrder);
 
   if (currentIsPending && otherBuckets.length === 0) return null;
-  const previousIndex = otherBuckets.findIndex((bucket) =>
-    bucket.lastConversationOrder > 0 && bucket.key !== unknownSource.key && bucket.key !== 'unrecorded-model',
+  const previousCandidates = otherBuckets.filter((bucket) =>
+    bucket.hasConversationUsage && bucket.key !== unknownSource.key && bucket.key !== 'unrecorded-model',
   );
-  const previousBucket = previousIndex >= 0 ? otherBuckets.splice(previousIndex, 1)[0] : null;
-  const earlierBuckets = otherBuckets;
+  // Grouped ledger rows carry money, without evidence of their last use.
+  const [firstCandidate, secondCandidate] = previousCandidates;
+  const mostRecent = !secondCandidate || (firstCandidate && firstCandidate.lastReceiptOrder > secondCandidate.lastReceiptOrder)
+    ? firstCandidate : undefined;
+  const previousBucket = previousCandidates.find((bucket) => bucket.key === previousKey) ?? mostRecent;
+  const earlierBuckets = otherBuckets.filter((bucket) => bucket !== previousBucket);
 
   const displayBuckets: Array<{ bucket: RawBucket; role: 'current' | 'previous' | 'earlier'; foldedCount?: number }> = [
     { bucket: currentBucket, role: 'current' },

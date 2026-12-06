@@ -3,7 +3,7 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { render, renderHook, screen, within } from '@testing-library/react';
 import type { TFunction } from 'i18next';
-import type { UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
+import { groupUsageCostRows, type UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import zhCN from '@/i18n/locales/zh-CN/common.json';
 import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import { turnEstimateAmounts } from '../../../../shared/turnEstimateAmounts';
@@ -77,6 +77,20 @@ function taskOverview(...amounts: RegionalMoney[]): SessionUsageMoney {
     actualMoney: actualAmounts[0] ?? null,
     estimatedValueMoney: estimatedAmounts[0] ?? null,
     totalMoney: null,
+  };
+}
+
+function receiptMessage(
+  { providerId, providerName, model }: Pick<UsageCostRow, 'providerId' | 'providerName' | 'model'>,
+  index: number,
+): ChatMessage {
+  return {
+    clientId: `receipt-${index}`, content: '', role: 'assistant',
+    turnUsageDetails: {
+      providerId, providerName, model,
+      inputTokens: 1_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, totalTokens: 1_000,
+      cacheHitRate: null,
+    },
   };
 }
 
@@ -325,6 +339,20 @@ describe('sessionQuotaRouting projections', () => {
     expect(buildQuotaSwitchNotice({ lastRouteChange, messages, t: mockT })).toMatchObject({
       summary: '配额受限，已从 Anthropic · 本机 回退至 Anthropic · 工作室 Mac',
     });
+    const returnedToHost = { ...lastRouteChange, from: to, to: from, at: '2026-12-06T03:03:00.000Z' };
+    const departure = {
+      ...namedSwitch('destination', '工作室 Mac', lastRouteChange.at),
+      systemCardData: {
+        fromProviderId: to.providerId, toProviderId: from.providerId,
+        fromModel: to.model, toModel: from.model,
+        fromAgentDeviceId: 'destination', fromAgentDeviceName: '工作室 Mac', toAgentDeviceId: null,
+      },
+    };
+    expect(buildQuotaSwitchNotice({
+      lastRouteChange: returnedToHost, messages: [departure], t: mockT,
+    })).toMatchObject({
+      summary: '配额受限，已从 Anthropic · 工作室 Mac 回退至 Anthropic · 本机',
+    });
     expect(buildQuotaSwitchNotice({
       lastRouteChange, deviceNameFor: (id) => id === 'destination' ? '另一台测试电脑' : null,
       taskHostDeviceName: '任务所在电脑', t: mockT,
@@ -496,8 +524,12 @@ describe('sessionQuotaRouting projections', () => {
       { category: 'conversation', providerId: from.providerId, model: from.model, money: usd(1) },
       { category: 'conversation', providerId: to.providerId, model: to.model, money: usd(2) },
     ];
+    const [firstReceipt, secondReceipt] = costDetails.map(receiptMessage);
     const input = { costDetails, sessionUsage: taskOverview(usd(3)), t: mockT };
-    for (const history of [{ lastRouteChange }, { messages }]) {
+    for (const history of [
+      { lastRouteChange, messages: [firstReceipt, secondReceipt] },
+      { messages: [firstReceipt, ...messages, secondReceipt] },
+    ]) {
       expect(buildProviderConsumptionSummary({
         ...input, ...history, currentProviderId: to.providerId, currentModelId: to.model,
       })?.segments).toMatchObject([
@@ -540,6 +572,40 @@ describe('sessionQuotaRouting projections', () => {
         { key: 'p:id:account-b', role: 'current', scope: 'provider', pending: true, costText: null },
         { key: 'p:id:account-a', role: 'previous', scope: 'provider', costText: '$3.00' },
       ]);
+  });
+
+  it('uses receipt chronology for the previous source and keeps uncertain usage in earlier history', () => {
+    const rows: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1) },
+      { category: 'conversation', providerId: 'deepseek', model: 'deepseek-r1', money: usd(2) },
+      { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(3) },
+    ];
+    const messages = rows.map(receiptMessage);
+    const input = {
+      costDetails: groupUsageCostRows(rows), currentProviderId: 'xai',
+      sessionUsage: taskOverview(usd(6)), t: mockT,
+    };
+    expect(buildProviderConsumptionSummary({ ...input, messages })?.segments).toMatchObject([
+      { role: 'current', label: 'xAI', pending: true },
+      { role: 'previous', label: 'OpenAI', costText: '$4.00' },
+      { role: 'earlier', label: 'DeepSeek', costText: '$2.00' },
+    ]);
+    expect(buildProviderConsumptionSummary({ ...input, historyComplete: false })?.segments).toMatchObject([
+      { role: 'current', label: 'xAI', pending: true },
+      { role: 'earlier', foldedCount: 2, costText: '$6.00' },
+    ]);
+    expect(buildProviderConsumptionSummary({
+      ...input,
+      lastRouteChange: {
+        at: '2026-12-06T03:00:00Z', by: 'user', reason: 'explicit',
+        from: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5', agentDeviceId: null },
+        to: { agentKind: 'pi', providerId: 'xai', model: 'grok-4', agentDeviceId: null },
+      },
+    })?.segments).toMatchObject([
+      { role: 'current', label: 'xAI', pending: true },
+      { role: 'previous', label: 'OpenAI', costText: '$4.00' },
+      { role: 'earlier', label: 'DeepSeek', costText: '$2.00' },
+    ]);
   });
 
   it('uses token shares without summing incompatible currencies across providers', () => {
@@ -863,6 +929,7 @@ describe('sessionQuotaRouting projections', () => {
     ];
     const summary = buildProviderConsumptionSummary({
       costDetails,
+      messages: costDetails.map(receiptMessage),
       sessionUsage: taskOverview(...costDetails.map((row) => row.money)),
       currentProviderName: 'Google Gemini',
       t: mockT,

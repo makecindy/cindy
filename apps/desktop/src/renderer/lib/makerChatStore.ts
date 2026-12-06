@@ -22291,6 +22291,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
             ? { nativeHistory: c.nativeHistory } : {}),
           ...(c.fromAgentDeviceId === null || typeof c.fromAgentDeviceId === 'string'
             ? { fromAgentDeviceId: c.fromAgentDeviceId } : {}),
+          ...(typeof c.fromAgentDeviceName === 'string'
+            ? { fromAgentDeviceName: c.fromAgentDeviceName } : {}),
           ...(c.toAgentDeviceId === null || typeof c.toAgentDeviceId === 'string'
             ? { toAgentDeviceId: c.toAgentDeviceId } : {}),
           ...(typeof c.toAgentDeviceName === 'string'
