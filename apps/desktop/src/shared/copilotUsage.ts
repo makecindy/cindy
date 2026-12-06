@@ -58,9 +58,9 @@ export function parseCopilotUsage(value: unknown, fetchedAt: number): CopilotUsa
     || /(?:^|[_-])(business|enterprise)(?:$|[_-])/i.test(plan);
   const total = count(quota.entitlement);
   const remaining = count(quota.quota_remaining) ?? count(quota.remaining);
-  const used = count(quota.credits_used);
-  const unit = category === 'premium_interactions' ? data.token_based_billing === true ? 'credits'
-    : data.token_based_billing === false ? 'premiumRequests' : null
+  const billing = typeof data.token_based_billing === 'boolean' ? data.token_based_billing : quota.token_based_billing;
+  const unit = category === 'premium_interactions' ? billing === true ? 'credits'
+    : billing === false ? 'premiumRequests' : null
     : category === 'chat' ? 'chatRequests' : category === 'completions' ? 'completions' : null;
   const personal = quota.unlimited === false && total !== null && total > 0;
   const personalRemaining = personal && remaining !== null && remaining <= total ? remaining : null;
@@ -72,7 +72,8 @@ export function parseCopilotUsage(value: unknown, fetchedAt: number): CopilotUsa
     kind: 'copilot-quota', plan, unit,
     state: personal ? 'personal' : shared ? 'shared' : quota.unlimited === true && !org ? 'unlimited' : 'unknown',
     hasQuota,
-    used: personal ? used ?? (personalRemaining === null ? null : total - personalRemaining) : null,
+    // credits_used is not on the finite allowance denominator. Match the same basis as remaining.
+    used: personal && personalRemaining !== null ? total - personalRemaining : null,
     remaining: personalRemaining,
     percentRemaining: personal && percentage !== null && percentage <= 100 ? percentage : null,
     resetsAt: resetSeconds !== null && resetSeconds > 0 && resetSeconds < 8.64e12 ? resetSeconds * 1000

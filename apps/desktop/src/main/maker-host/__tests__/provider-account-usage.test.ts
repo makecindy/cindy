@@ -1511,11 +1511,11 @@ describe('Copilot local account quota', () => {
     } }, now)).toMatchObject({ unit: 'chatRequests', used: 20, remaining: 30, percentRemaining: null });
   });
 
-  it('reads the current entitlement fields and prefers authoritative per-quota reset and usage', () => {
-    expect(parseCopilotUsage({ ...personal, quota_reset_date_utc: '2027-01-02T00:00:00Z', quota_snapshots: {
+  it('uses the finite allowance basis and the precise per-quota reset', () => {
+    expect(parseCopilotUsage({ ...personal, token_based_billing: undefined, quota_reset_date_utc: '2027-01-02T00:00:00Z', quota_snapshots: {
       premium_interactions: { entitlement: '1000', credits_used: '32.5', quota_remaining: 870.25,
-        quota_reset_at: Date.parse(reset) / 1000, percent_remaining: 87, unlimited: false, has_quota: false },
-    } }, now)).toMatchObject({ state: 'personal', used: 32.5, remaining: 870.25, resetsAt: Date.parse(reset) });
+        quota_reset_at: Date.parse(reset) / 1000, percent_remaining: 87, unlimited: false, has_quota: false, token_based_billing: true },
+    } }, now)).toMatchObject({ state: 'personal', unit: 'credits', used: 129.75, remaining: 870.25, resetsAt: Date.parse(reset) });
   });
 
   it('skips unallocated premium quota and does not guess a missing organization pool', () => {
