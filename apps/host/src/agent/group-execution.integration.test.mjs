@@ -600,7 +600,8 @@ async function outboxFixture(t, afterService, options = {}) {
   let document = { id: 'window-1', signal: windowAbort.signal };
   const cmd = (action, fields, caller = document) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], caller);
   const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: 'Fixture', mentions: { all: false, botIds: [] },
-    ...(options.conversationKind ? { conversationKind: options.conversationKind } : {}) };
+    ...(options.conversationKind ? { conversationKind: options.conversationKind } : {}),
+    ...(options.division ? { division: true } : {}) };
   async function submit(input, enqueueOperationId, createdAt, files = []) {
     const { entry } = await cmd('enqueue', { enqueueOperationId, entry: {
       input, status: 'sending', createdAt, after: 0, draft: input.text, tracked: [], attachments: [],
@@ -729,6 +730,34 @@ test('outbox prepares a local file before passing it to the media uploader', asy
   assert.equal(send.posts(), 1);
   assert.deepEqual(uploads, [{ roomId: h.f.scope.id, source: 'outbox-with-files', text: 'picked file',
     attachment: { id: 'file-id', name: 'picked.txt', path: file, category: 'text', mimeType: 'text/plain', size: 11, url: null } }]);
+});
+
+test('outbox arranges an acknowledged request only under its original profile lease', async t => {
+  for (const scenario of ['unchanged lease', 'hold and release']) await t.test(scenario, async t => {
+    const h = await outboxFixture(t, undefined, { division: true });
+    const { f } = h;
+    const queue = { id: randomUUID(), kind: 'talk', status: 'waiting', creator_id: f.human.id, revision: 1 };
+    f.plans.push(queue);
+    if (scenario === 'hold and release') f.afterMessagePost(() => {
+      f.hold(true);
+      f.hold(false);
+    });
+    const result = await h.send();
+    assert.equal(result.ok, true);
+    assert.equal(h.posts(), 1);
+    assert.equal(f.requests.find(({ body }) => body?.operationId === 'outbox-live-message').body.deferExecution, true);
+    if (scenario === 'unchanged lease') {
+      await until(() => f.plans.some(plan => plan.source_message_id === result.messageId), 'the acknowledged request arrangement');
+      assert.equal(queue.status, 'stopped');
+    } else {
+      await h.recover();
+      assert.equal((await h.cmd('snapshot')).entries[0].messageId, result.messageId);
+      assert.equal(queue.status, 'waiting');
+      assert.equal(f.plans.length, 1);
+      assert.deepEqual(f.failures.filter(item => item.message === 'Waiting queue could not be ended'), []);
+      assert.equal(h.posts(), 1);
+    }
+  });
 });
 
 // Regression: an accepted POST returning while held used to fail the window, and a

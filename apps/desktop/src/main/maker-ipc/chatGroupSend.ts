@@ -389,10 +389,12 @@ export function createChatGroupSend(ports: {
     const roomId = i.groupId;
     const messageId = result.id;
     void (async () => {
+      if (!current()) return;
       // Installing the intent is synchronous, so a newer send or control action still
       // supersedes this one in order; only the cancels of replaced decisions are awaited.
       const installed = intentVersion > (acceptedIntentVersions.get(roomId) ?? 0) ? installPlanIntent(roomId, intentVersion) : null;
       if (installed) await cancelPlanningWithRetry(roomId, () => flushPlanCancels(roomId, installed.previousSourceId));
+      if (!current()) return;
       const intent = installed?.intent ?? null;
       if (shouldPlan) {
         // Overtaken by a newer message or control action: this message must not stay deferred,
