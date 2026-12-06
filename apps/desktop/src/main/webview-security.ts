@@ -40,12 +40,13 @@ import { GHOST_PARTITION_PREFIX, ghostInstallApprovalToken, type GhostPanelMedia
 import { installedGhostStoragePart } from '../shared/pluginIdentity';
 import { getActiveAppSession, type AppSessionMode } from './appSessionState.js';
 import {
+  isCompanionShortcutId,
   matchesElectronInput,
   voiceInputShortcutToAppShortcutCombo,
   type AppShortcutCombo,
   type AppShortcutId,
 } from '../shared/appShortcuts';
-import { getAppShortcutStore } from './app-shortcuts/index.js';
+import { getAppShortcutStore, isAppShortcutRecordingActive } from './app-shortcuts/index.js';
 import { voiceInputDataStore } from './voice-input/VoiceInputDataStore.js';
 import {
   attachGhostPanelGuestWebContents,
@@ -417,6 +418,8 @@ export type RsbGuestShortcutAction =
   | { kind: 'app-shortcut'; shortcutId: AppShortcutId };
 
 interface GuestKeyInput {
+  isAutoRepeat?: boolean;
+  isComposing?: boolean;
   code?: string;
   key?: string;
   meta: boolean;
@@ -476,16 +479,22 @@ const GUEST_SHORTCUT_ACTIONS: ReadonlyArray<{
 
 /**
  * webview guest 内一次 keyDown 应触发的 host 动作;不命中返回 null。
- * 抽成纯函数供单测直接喂 input + combos 断言 (getCombos 由调用方注入,
- * 生产路径来自 app-shortcuts store 的实时生效值)。
+ * 使用当前生效表；未绑定、已清除的伙伴快捷键不会接管网页输入。
  */
 export function resolveGuestShortcutAction(
   input: GuestKeyInput,
-  getCombos: (id: AppShortcutId) => AppShortcutCombo[],
+  bindings: ReadonlyMap<AppShortcutId, readonly AppShortcutCombo[]>,
 ): RsbGuestShortcutAction | null {
   for (const entry of GUEST_SHORTCUT_ACTIONS) {
-    if (getCombos(entry.id).some((c) => matchesGuestShortcutInput(input, c))) {
+    if (bindings.get(entry.id)?.some((c) => matchesGuestShortcutInput(input, c))) {
       return entry.action;
+    }
+  }
+  if (!input.isAutoRepeat && !input.isComposing) {
+    for (const [id, combos] of bindings) {
+      if (isCompanionShortcutId(id) && combos.some(combo => matchesGuestShortcutInput(input, combo))) {
+        return { kind: 'app-shortcut', shortcutId: id };
+      }
     }
   }
   return null;
@@ -909,11 +918,11 @@ export function installBrowserGuestHandlers(
   // browser-level shortcuts through the existing host channel for both
   // ordinary webviews and adopted popup WebContents.
   guestContents.on('before-input-event', (event, input) => {
-    if (!isGuestShortcutKeyDownType(input.type)) return;
+    if (!isGuestShortcutKeyDownType(input.type) || isAppShortcutRecordingActive()) return;
     const voiceShortcut = voiceInputDataStore.getLoadedShortcut();
     const voiceCombo = voiceShortcut && voiceInputShortcutToAppShortcutCombo(voiceShortcut);
     const bindings = getAppShortcutStore().getEffectiveMap(voiceCombo ? [voiceCombo] : []);
-    const action = resolveGuestShortcutAction(input, (id) => bindings.get(id) ?? []);
+    const action = resolveGuestShortcutAction(input, bindings);
     if (!action) return;
     event.preventDefault();
     let target: WebContents | null = null;

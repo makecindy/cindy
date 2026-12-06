@@ -208,7 +208,7 @@ enum StatusButtonTests {
       // The quota alert is judged per layer like the expiring items: the scope's alert is about its own tubes.
       let scope: [String: Any] = ["id": "merged", "label": "Providers", "headlinePrimary": "", "headlineAlert": false,
                                   "nodeIds": ["provider", "sibling"],
-                                  "quotaAlert": ["level": "error", "badge": "1 used up", "detail": "Sibling resets in 3 days."],
+                                  "quotaAlert": ["level": "error", "badge": "Everything is used up", "detail": "Sibling resets in 3 days."],
                                   "expiringItems": parentExpiring ? [item("account"), item("sibling")] : [item("sibling")]]
       return try view(extra: ["routing": ["defaultScope": "merged", "scopes": [scope],
                                           "nodes": ["provider": parent, "account": leaf, "sibling": sibling]],
@@ -231,7 +231,7 @@ enum StatusButtonTests {
     check(store.routeLayer(after.routing!)?.expiringItems.isEmpty == true, "drilled-in layer never borrows sibling expiring accounts")
     store.popRoute(to: 0)
     check(store.routeLayer(after.routing!)?.expiringItems.map { $0.id } == ["sibling"], "scope root still lists its expiring accounts")
-    check(store.routeLayer(after.routing!)?.quotaAlert?.badge == "1 used up", "scope root shows its own quota alert")
+    check(store.routeLayer(after.routing!)?.quotaAlert?.badge == "Everything is used up", "scope root shows its own quota alert")
     print("PASS: expiring refresh and quota alert stay in the selected route layer")
   }
 

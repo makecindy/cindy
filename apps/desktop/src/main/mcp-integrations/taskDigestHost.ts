@@ -503,12 +503,24 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         if (!projection || typeof projection !== 'object' || Array.isArray(projection)) {
           return { queuedCount: null };
         }
-        // Older hosts ignore summary and still return the full projection.
-        const record = projection as { queuedCount?: unknown; pendingQueue?: unknown; queuePaused?: unknown };
+        // Older hosts (and Node Host) ignore summary and return the full projection.
+        const record = projection as {
+          queuedCount?: unknown;
+          pendingQueue?: unknown;
+          queuePaused?: unknown;
+          queueInteractionLocks?: unknown;
+        };
+        const executionPaused = Array.isArray(record.queueInteractionLocks)
+          && record.queueInteractionLocks.includes('execution-pause');
+        const queuePaused = record.queuePaused === true || executionPaused
+          ? true
+          : record.queuePaused === false
+            ? false
+            : undefined;
         return {
           queuedCount: typeof record.queuedCount === 'number' && Number.isSafeInteger(record.queuedCount) && record.queuedCount >= 0
             ? record.queuedCount : Array.isArray(record.pendingQueue) ? record.pendingQueue.length : null,
-          ...(typeof record.queuePaused === 'boolean' ? { queuePaused: record.queuePaused } : {}),
+          ...(queuePaused !== undefined ? { queuePaused } : {}),
         };
       },
       prStatus: async (deviceId, sessionId) => {

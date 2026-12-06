@@ -1,3 +1,4 @@
+import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 import '@/styles/chatContentDirection.css';
 import {
   useCallback,
@@ -24,6 +25,7 @@ import { useStableTranslation as useTranslation } from '@/hooks/useStableTransla
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
 import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { AttachmentRejectionStrip, ThumbnailStrip } from './ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from './ComposerCard';
@@ -55,6 +57,16 @@ import {
 } from './ComposerListNodes';
 import { WindowsSelectionReplacement } from './WindowsSelectionReplacement';
 import { ComposerLineEdgeKeymap } from './ComposerLineEdgeKeymap';
+import {
+  ComposerVimExtension,
+  handleComposerVimKeyDown,
+  resetComposerVimToInsert,
+  setComposerVimEnabled,
+  type ComposerVimSnapshot,
+} from './composerVim';
+import { Badge } from '@/components/ui/badge';
+import { isVimHintsActive, useVimModeEnabled } from '@/lib/vimModePreference';
+import { scrollMainPane } from '@/lib/vimiumHints';
 import { useVoiceProcessingIndicator } from '../../voice-input/useVoiceProcessingIndicator';
 import { EmptyDocSelectionGuard } from './EmptyDocSelectionGuard';
 import { restoreComposerDocument } from './restoreComposerDocument';
@@ -80,6 +92,8 @@ import {
   replaceSlashCommandRunWithText,
   resolveSlashCommandRunEnd,
   setSlashCommandRoster,
+  selectedWindowSlashCommand,
+  selectWindowSlashCommand,
   SlashCommandDecoration,
 } from './SlashCommandDecoration';
 import { detectTrigger, type TriggerState } from './composerTrigger';
@@ -166,7 +180,7 @@ import {
   type PluginEngineSessionPickerProps,
   type PluginEnginesPickerProps,
 } from './PluginEnginesSection';
-import { PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES, isSamePluginEngineChoice } from '@/lib/pluginEngineSelection';
+import { PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES, findPluginEngineForDisplay, isSamePluginEngineChoice } from '@/lib/pluginEngineSelection';
 import type { ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import {
   enqueueEffortChange,
@@ -587,6 +601,7 @@ interface ChatInputProps {
       pastedTextRanges?: PastedTextRange[];
       /** Exact local display ranges for slash commands confirmed by this composer. */
       slashCommandRanges?: SlashCommandRange[];
+      selectedSlashCommand?: UnifiedCommand;
       /**
        * New Maker 会异步创建会话并自己清理草稿，onSend 为保留编辑器
        * 始终返回 false。它在消息真正移交给新会话后调本回调，与
@@ -608,7 +623,7 @@ interface ChatInputProps {
    * 用户开始往输入框里放内容：键盘 / 输入法输入、粘贴、开始语音输入（不含草稿恢复、
    * 语音回填、发送后清空等程序写入）。父组件据此提前启动 Agent；每次都会调用，节流由接收方负责。
    */
-  onComposerTyping?: () => void;
+  onComposerTyping?: (leadingSlash?: boolean) => void;
   /** Includes recording, transcription and refinement, before preview text becomes a saved draft. */
   onComposerVoiceBusyChange?: (busy: boolean) => void;
   /** Capture source ownership before unmount; returned callback runs after detached ASR settles. */
@@ -680,6 +695,8 @@ interface ChatInputProps {
   /** Initial model from session data. When provided, overrides activeModel. */
   initialModel?: string;
   draftModelPending?: boolean;
+  /** Incrementing nonce to play a one-shot border highlight on the model selector pill (e.g. per-workdir auto-switch). */
+  modelChangeCue?: number;
   /** Initial effort from session data. null explicitly means the model has no effort selector. */
   initialEffort?: Effort | null;
   /** 持久化基线档（session.runtimeBaseline.effort）。投影把 effort 折成 null→''（如远程
@@ -746,9 +763,11 @@ interface ChatInputProps {
   voiceConversationActive?: boolean;
   /**
    * Pending messages live in MessageStream. This snapshot supports the
-   * empty-composer steer shortcut.
+   * empty-composer steer shortcut and paused-queue jump-the-queue sends.
    */
   pendingQueue?: QueuedMessage[];
+  /** True while the session's input queue is paused (Stop / restore / uncertain steer). */
+  queuePaused?: boolean;
   /** Queue row currently loaded into this shared composer. */
   queueEditingClientId?: string | null;
   /** Save the shared composer's complete text/reference/attachment snapshot. */
@@ -893,6 +912,7 @@ interface ChatInputProps {
    * 「回复」 on a companion message puts its quote above this composer, ready to type the reply.
    */
   focusRequest?: unknown;
+  shortcutFocusKey?: string;
   /**
    * Whether this composer should consume hardware send / voice / text commands.
    * Split panes keep every ChatInput mounted; only the focused owner may act.
@@ -1275,6 +1295,7 @@ export function ChatInput({
   modelMemoryOverride,
   initialModel,
   draftModelPending,
+  modelChangeCue = 0,
   initialEffort,
   baselineEffort,
   initialProviderId,
@@ -1301,6 +1322,7 @@ export function ChatInput({
   voiceConversationDisabledReason,
   voiceConversationActive = false,
   pendingQueue,
+  queuePaused = false,
   queueEditingClientId = null,
   onQueueEditSubmit,
   onQueueEditCancel,
@@ -1327,6 +1349,7 @@ export function ChatInput({
   disableAutofocus = false,
   focusOnStorageKeyChange = false,
   focusRequest,
+  shortcutFocusKey,
   ownsHardwareComposerActions = true,
   extraDirs,
   writableDirs,
@@ -1436,6 +1459,14 @@ export function ChatInput({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { preference: composerSendShortcutPreference } = useComposerSendShortcutPreference();
+  const [vimModeEnabled] = useVimModeEnabled();
+  const [composerVimState, setComposerVimState] = useState<ComposerVimSnapshot>({
+    enabled: vimModeEnabled,
+    mode: 'insert',
+    pendingKeys: '',
+  });
+  const onComposerVimStateChangeRef = useRef(setComposerVimState);
+  onComposerVimStateChangeRef.current = setComposerVimState;
   const { preference: followUpBehavior, setPreference: setFollowUpBehavior } =
     useComposerFollowUpPreference();
   // 发送键上的投递提示指向「另一种方式」时为 true,发送键图标随之变化。
@@ -1463,7 +1494,7 @@ export function ChatInput({
   const onComposerTypingRef = useRef(onComposerTyping);
   onComposerTypingRef.current = onComposerTyping;
   // session 切换时 ChatInput/Editor 会复用；推荐资格必须等目标草稿完成水合后再判断。
-  const [, setComposerHydrationGeneration] = useState(0);
+  const [composerHydrationGeneration, setComposerHydrationGeneration] = useState(0);
   // 完整输入框空判断:不仅检查 ProseMirror 文档是否为空,还检查附件、浏览器评论和语音稿。
   // 避免在用户放好了附件/评论/语音稿但正文为空时,仍发起付费的 predictNextPrompt 调用。
   const voiceDraftTextRef = useRef('');
@@ -1578,16 +1609,23 @@ export function ChatInput({
   }, [onStop]);
   const showStopButtonRef = useRef(showStopButton);
   showStopButtonRef.current = showStopButton;
-  // Only surfaces that can steer a running turn (the task view) honor a steer default.
-  const runningDeliveryMode: MessageDeliveryMode = onQueueSteer ? followUpBehavior : 'queue';
+  const visibleQueueHead = pendingQueue?.find((item) => !isHiddenPendingQueueClientId(item.clientId));
+  const hasPausedQueue = Boolean(visibleQueueHead && (queuePaused || visibleQueueHead.held === true));
+  const hasPausedQueueRef = useRef(hasPausedQueue);
+  hasPausedQueueRef.current = hasPausedQueue;
+  // Running turns require engine same-turn steer support (`onQueueSteer`), whereas
+  // an idle paused queue jumps ahead as a normal turn regardless of same-turn steer.
+  const deliveryChoiceContext = showStopButton || hasPausedQueue;
+  const canSteerInCurrentContext = showStopButton ? Boolean(onQueueSteer) : hasPausedQueue;
+  const runningDeliveryMode: MessageDeliveryMode = canSteerInCurrentContext ? followUpBehavior : 'queue';
   const alternateDeliveryMode: MessageDeliveryMode = runningDeliveryMode === 'steer' ? 'queue' : 'steer';
   // The same surfaces offer both modes for one message: with Enter as the send key,
   // modifier+Enter (and modifier+click) sends it the other way. Key handlers read the ref.
-  const canSteerRunningTurnRef = useRef(Boolean(onQueueSteer));
-  canSteerRunningTurnRef.current = Boolean(onQueueSteer);
+  const canSteerRunningTurnRef = useRef(canSteerInCurrentContext);
+  canSteerRunningTurnRef.current = canSteerInCurrentContext;
   // What a click or the configured submit command sends: the follow-up default
-  // while a turn runs, an ordinary send otherwise.
-  const defaultDeliveryMode: MessageDeliveryMode = showStopButton ? runningDeliveryMode : 'queue';
+  // while a turn runs or the queue is paused, an ordinary send otherwise.
+  const defaultDeliveryMode: MessageDeliveryMode = deliveryChoiceContext ? runningDeliveryMode : 'queue';
 
   // turnGen 继续作为 renderer 侧请求代次；跨 session / 新 turn 的真实归属由
   // promptRecommendationStore 的 sessionId + completion revision + requestSeq 保证。
@@ -1918,8 +1956,7 @@ export function ChatInput({
     const targetDeviceId = pluginEngineSwitchIntent.agentDeviceId === undefined
       ? (agentDeviceId ?? null)
       : pluginEngineSwitchIntent.agentDeviceId;
-    const engine = pluginEngines?.engines.find((item) =>
-      isSamePluginEngineChoice(item, { providerId, deviceId: targetDeviceId })) ?? null;
+    const engine = findPluginEngineForDisplay(pluginEngines?.engines, { providerId, deviceId: targetDeviceId }) ?? null;
     return {
       providerId,
       engine,
@@ -2373,8 +2410,12 @@ export function ChatInput({
     (activeProviderId ?? null) === (composerSelection.display.providerId ?? null);
 
   const canAttemptBaselineRecovery = unchangedHostSelection && !!runtimeEffective && allowBaselineRecovery;
+  // Local source-disconnected flags are intentionally skipped when `catalogDeviceId` is set
+  // (readiness lives on the remote peer). Keep managed recovery active for smart-routed tasks
+  // sitting on another computer so send bypasses the stale remote vendor auth probe and reaches
+  // the host's pre-send model-group failover when that computer is offline or lost its source.
   const canRecoverManagedSource = ((unchangedHostSelection && allowManagedSourceSwitch) || pendingManagedRouteSwitch) &&
-    !sshCodexSourceUnsupported && (selectedSourceDisconnected || noConnectedSource);
+    !sshCodexSourceUnsupported && (selectedSourceDisconnected || noConnectedSource || !!catalogDeviceId);
 
   // 当前**生效来源 id**(= ModelSelector 高亮的 activeSourceId 同口径):显式选中且仍可连、
   // 且提供当前模型 → 用它;否则只在“提供当前模型”的来源里取原生默认。providerModelMemory
@@ -2565,6 +2606,11 @@ export function ChatInput({
       ComposerLineEdgeKeymap.configure({
         enabled: window.electronAPI.platform === 'darwin',
       }),
+      // 可选 Vim 模式（默认关闭）：支持 Esc 进入 Normal 模式及 w/b/e/$/^/d/y/c 等经典操作。
+      ComposerVimExtension.configure({
+        enabled: vimModeEnabled,
+        onStateChange: (snapshot) => onComposerVimStateChangeRef.current(snapshot),
+      }),
       // 空输入框全选 / 全选后删空都会在行首留一块幽灵高亮(空 paragraph 被整体框进
       // AllSelection,删空后 Chromium 的 DOM selection 也不跟着折叠)。见模块头注释。
       EmptyDocSelectionGuard,
@@ -2580,9 +2626,10 @@ export function ChatInput({
       clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),
       // typing-first：键盘字符输入是唯一开窗入口（handleTextInput 不会在程序性
       // dispatch / 语音回填时触发）；IME 组合输入在 onUpdate 里补（见该处注释）。
-      handleTextInput: () => {
+      handleTextInput: (view, from, _to, text) => {
         markComposerTypingActivity();
-        onComposerTypingRef.current?.();
+        const leadingSlash = (from === 1 ? text : view.state.doc.textContent).startsWith('/');
+        onComposerTypingRef.current?.(leadingSlash);
         return false; // 不拦截默认插入
       },
       attributes: {
@@ -2647,9 +2694,12 @@ export function ChatInput({
         }
         return false;
       },
-      handlePaste(view, event) {
+      handlePaste(view, event, slice) {
         if (composerMutationLockedRef.current) return true;
-        onComposerTypingRef.current?.();
+        const pastedStart = slice.content.firstChild?.textContent;
+        const leadingSlash = (view.state.selection.from <= 1 && pastedStart
+          ? pastedStart : view.state.doc.textContent).startsWith('/');
+        onComposerTypingRef.current?.(leadingSlash);
         // Intercept clipboard file/folder/image. Three sources to handle,
         // matching the onDrop logic below:
         //   1. Folder copied from OS file manager  → addFolderPath (@dir chip)
@@ -2950,9 +3000,26 @@ export function ChatInput({
           return true;
         }
 
+        // Vim 模式（默认关闭）：位于 palette / Tab / 权限轮切之后、原有 Esc 停止任务之前。
+        // - Insert 模式下第 1 次 Esc 切回 Normal 模式，不停止运行中的任务；
+        // - Normal 模式下再按 Esc（无挂起操作符时）交回下方原有逻辑（取消排队编辑 / 停止任务）；
+        // - Vimium 快速导航提示层或预览浮层打开时让位给顶层浮层。
+        if (!isVimHintsActive() && !(event.key === 'Escape' && hasOpenLightboxLayer())) {
+          if (
+            handleComposerVimKeyDown(view, event, {
+              editor: editorRef.current,
+              onBoundaryVerticalScroll: (direction) => {
+                scrollMainPane(direction, 'step');
+              },
+            })
+          ) {
+            return true;
+          }
+        }
+
         // ESC — back out of the topmost thing the user is interacting with.
         if (event.key === 'Escape') {
-          if (hasOpenLightboxLayer()) return false;
+          if (isVimHintsActive() || hasOpenLightboxLayer()) return false;
           if (
             queueEditingClientIdRef.current &&
             queueEditCancelAllowedRef.current &&
@@ -3097,6 +3164,7 @@ export function ChatInput({
         // send and voice state machines.
         const enterIntent = resolveComposerEnterIntent(event, getComposerSendShortcutPreference(), {
           turnRunning: showStopButtonRef.current,
+          queuePaused: hasPausedQueueRef.current,
           platform: window.electronAPI?.platform,
           followUpBehavior: getComposerFollowUpBehavior(),
           alternateOnModifier: canSteerRunningTurnRef.current,
@@ -3187,7 +3255,7 @@ export function ChatInput({
         (ed.view.composing || transaction.getMeta('composition') === true)
       ) {
         markComposerTypingActivity();
-        onComposerTypingRef.current?.();
+        onComposerTypingRef.current?.(ed.getText().startsWith('/'));
       }
       // composer-draft-mount-race 修复 (issue #40):hydration 还没跑过 → 这次
       // onUpdate 是 Tiptap mount 期间的初始触发(空 editor),不能写 store。
@@ -3339,6 +3407,16 @@ export function ChatInput({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    setComposerVimEnabled(editor.view, vimModeEnabled);
+  }, [editor, vimModeEnabled]);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    resetComposerVimToInsert(editor.view);
+  }, [editor, sessionId]);
 
   useEffect(() => {
     if (!editor) return;
@@ -3826,7 +3904,8 @@ export function ChatInput({
       // 应先消费 Esc；它们的 handler 注册在 document 或组件层，晚于本 window capture handler 执行。
       if (
         event.key === 'Escape' &&
-        (hasOpenLightboxLayer() || (
+        (isVimHintsActive() ||
+          hasOpenLightboxLayer() || (
           event.target instanceof Element &&
           event.target.closest('[role="alertdialog"], [data-morph-side]')
         ))
@@ -3856,6 +3935,7 @@ export function ChatInput({
       const editorForEnter = editorRef.current;
       const enterIntent = resolveComposerEnterIntent(event, sendShortcutPreference, {
         turnRunning: showStopButtonRef.current,
+        queuePaused: hasPausedQueueRef.current,
         platform,
         followUpBehavior: getComposerFollowUpBehavior(),
         alternateOnModifier: canSteerRunningTurnRef.current,
@@ -4603,6 +4683,17 @@ export function ChatInput({
       })();
     }
   }, [editor, storageKey]);
+
+  // A shortcut can arrive before the session gate, editor or draft is ready.
+  // Focus only this hydrated editor. Native typing then uses its normal draft path.
+  const consumedShortcutFocus = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!shortcutFocusKey || consumedShortcutFocus.current === shortcutFocusKey ||
+        !editor || editor.isDestroyed || composerTypingLocked || !editor.isEditable ||
+        !hasHydratedRef.current || editorStorageKeyRef.current !== storageKey) return;
+    consumedShortcutFocus.current = shortcutFocusKey;
+    editor.view.focus();
+  }, [shortcutFocusKey, editor, composerTypingLocked, storageKey, composerHydrationGeneration]);
 
   // A focus request from the owner (see the `focusRequest` prop). The caret goes back to where
   // it was; an editor that already has focus (mid IME composition included) is left alone.
@@ -5622,6 +5713,8 @@ export function ChatInput({
           } else {
             // 展示层写入人类名(`/git`);Pi 线路名(`/skill:git`)只在发送期改写。
             replaceSlashCommandRunWithText(tr, editor.schema, from, runEnd, cmd.name);
+            if (window.electronAPI.hostClientMode && from === 1 && isWindowSlashCommand(cmd.name))
+              selectWindowSlashCommand(tr, cmd);
           }
           return true;
         })
@@ -5903,6 +5996,8 @@ export function ChatInput({
       // 语音发送等所有入口，确保 host 已登记切换意图后才允许 maker:send。
       if (sessionId && hasPendingAgentSendDispatch(sessionId)) return;
       const sourceSessionId = sessionId;
+      const selectedSlashCommand = window.electronAPI.hostClientMode
+        ? selectedWindowSlashCommand(editor.state) : undefined;
       const sourceRemoteGhosts = deviceLinkDeviceId ? composerGhostsRef.current : null;
       const sourceStorageKey = storageKey;
       const sourceWorkingDir = workingDirRef.current;
@@ -6736,6 +6831,7 @@ export function ChatInput({
               ...(agentReferences.length > 0 ? { agentReferences } : {}),
               ...(pastedTextRanges.length > 0 ? { pastedTextRanges } : {}),
               slashCommandRanges,
+              ...(selectedSlashCommand ? { selectedSlashCommand } : {}),
               ...(usedGhost ? { onAccepted: markRecentPluginUsage } : {}),
               ...(onRemoteOptimisticFailure ? { onRemoteOptimisticFailure } : {}),
               onDeferredAccepted,
@@ -9724,11 +9820,11 @@ export function ChatInput({
       !hasVoiceDraftText &&
       !voiceBusyOnCurrentComposer,
   );
-  // 任务运行中、主槽是可用的发送键、当前界面能插话时,这条消息有「排队 / 插话」两种发法:
+  // 任务运行中（或队列暂停）、主槽是可用的发送键、当前界面能插话时,这条消息有「排队 / 插话」两种发法:
   // 发送键的悬停提示换成 SendDeliveryTip。录音、编辑排队消息、松手发送期间保持原有提示。
   const deliveryChoiceAvailable =
-    showStopButton &&
-    Boolean(onQueueSteer) &&
+    deliveryChoiceContext &&
+    canSteerInCurrentContext &&
     !queueEditActive &&
     !mainSlotIsStop &&
     !mainSlotIsVoice &&
@@ -10448,6 +10544,7 @@ export function ChatInput({
                   {!sessionModelLoading && <ModelSelector
                     purpose="chat"
                     draftModelPending={draftModelPending}
+                    changeCue={modelChangeCue}
                     openRequest={modelPickerRequest}
                     toggleRequest={shortcutModelPickerToggleRequest}
                     shortcut={
@@ -10700,6 +10797,19 @@ export function ChatInput({
                       : 'flex items-center gap-2'
                   }
                 >
+                  {vimModeEnabled && composerVimState.mode === 'normal' && (
+                    <Badge
+                      tone="accent"
+                      size="xs"
+                      mono
+                      data-testid="composer-vim-mode-badge"
+                      aria-live="polite"
+                    >
+                      {composerVimState.pendingKeys
+                        ? `${t('newChat.vim.normalBadge')} ${composerVimState.pendingKeys}`
+                        : t('newChat.vim.normalBadge')}
+                    </Badge>
+                  )}
                   {/* 次槽 Stop 必须在语音按钮左边 —— 见 showSecondaryStop 定义处的
                  双槽语义与"语音按钮位置守恒"说明, 不要挪到语音与 Send 之间。 */}
                   {showSecondaryStop && (
@@ -10803,7 +10913,7 @@ export function ChatInput({
                             ? t('newChat.chatInput.voiceInput.releaseToSend')
                             : voiceInput.isListening && !sendButtonDisabled
                               ? `${t('newChat.chatInput.voiceInput.finishAndSend')} · ${composerSendShortcutLabel}`
-                              : showStopButton
+                              : deliveryChoiceContext
                                 ? `${t(`newChat.sendButton.${runningDeliveryMode}`)} · ${composerSendShortcutLabel}`
                                 : !sendButtonDisabled
                                   ? composerSendShortcutPreference === 'modifier-enter'
@@ -10853,7 +10963,7 @@ export function ChatInput({
                                 ? t('bots.voiceMode.startConversation')
                                 : queueEditActive
                                 ? t('newChat.pendingQueue.editSaveAria')
-                                : showStopButton
+                                : deliveryChoiceContext
                                   ? t(`newChat.sendButton.${runningDeliveryMode}`)
                                   : [t('newChat.sendButton.send'), draftModelStatus].filter(Boolean).join(' · ')
                             }

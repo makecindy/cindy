@@ -6,6 +6,7 @@
  * 相同:外部宿主服务全部惰性,编辑器、输入框状态与发送派发真实运行。
  */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import * as cindyImport from '@/cindy-brain/importCindyFile';
@@ -246,6 +247,23 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, t
   const view = render(taskRoster ? <TaskComposer {...props} /> : <ChatInput {...props} />);
   return { ...view, props };
 }
+
+it('reports a leading slash when pasted over selected draft text', async () => {
+  supplyRangeGeometry();
+  const onComposerTyping = vi.fn();
+  renderComposer({ onComposerTyping });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => {
+    h.editor!.commands.setContent('<p>draft</p>');
+    h.editor!.commands.selectAll();
+  });
+  onComposerTyping.mockClear();
+  fireEvent.paste(h.editor!.view.dom, { clipboardData: {
+    items: [], getData: (format: string) => format === 'text/plain' ? '/help' : '',
+  } });
+  expect(onComposerTyping).toHaveBeenCalledWith(true);
+  expect(h.editor!.getText()).toBe('/help');
+});
 
 // #13622 / unit: exercise the real editor, send dispatch and queue serialization.
 // With nine distinct links the old composer reached the enqueue port and briefly
@@ -608,6 +626,27 @@ it('keeps unsaved editor text when an unmounted composer finishes caching an ima
   } finally {
     vi.useRealTimers();
   }
+});
+
+// #15768, unit. A shortcut arriving while the destination is read-only must
+// survive until that editor can accept input, even with another composer mounted.
+it('types one character only in the newly writable shortcut destination without sending', async () => {
+  supplyRangeGeometry();
+  const previous = renderComposer({ draftKey: 'shortcut-a', shortcutFocusKey: 'entry-a' });
+  const first = await waitFor(() => {
+    expect(previous.container.querySelector('.ProseMirror')).toBe(document.activeElement);
+    return document.activeElement!;
+  });
+  const next = renderComposer({ draftKey: 'shortcut-b', shortcutFocusKey: 'entry-b', disabled: true });
+  expect(first).toBe(document.activeElement);
+  next.rerender(<ChatInput {...next.props} disabled={false} />);
+  const destination = next.container.querySelector('.ProseMirror');
+  await waitFor(() => expect(document.activeElement).toBe(destination));
+  await userEvent.keyboard('x');
+  expect(destination?.textContent).toBe('x');
+  expect(first.textContent).toBe('');
+  expect(next.props.onSend).not.toHaveBeenCalled();
+  expect(previous.props.onSend).not.toHaveBeenCalled();
 });
 
 // Companion chat 「回复」 bug: the quote appeared above the composer but focus stayed on the

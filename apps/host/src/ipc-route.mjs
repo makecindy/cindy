@@ -26,6 +26,7 @@
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
+  HOST_IPC_CALLER_DOCUMENT_HEADER,
   HOST_IPC_ENTRIES,
   HOST_IPC_PROTOCOL,
   HOST_IPC_REJECTION,
@@ -117,8 +118,13 @@ export function createHostIpcRoute(deps) {
     if (problem) return reject(400, 'INVALID_PARAMS', problem);
     const signal = callerSignal ?? new AbortController().signal;
     if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
+    const callerDocument = headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
+    if (callerDocument !== undefined && (typeof callerDocument !== 'string' || !/^[0-9A-Za-z_-]{1,64}$/.test(callerDocument))) {
+      return reject(400, 'INVALID_PARAMS', 'Invalid caller document');
+    }
     const ctx = Object.freeze({
       caller: audience,
+      ...(callerDocument !== undefined ? { callerDocument } : {}),
       owner: Object.freeze({ dataOwnerId: ingress.dataOwnerId, ownerGeneration: ingress.ownerGeneration }),
       signal,
     });
@@ -127,8 +133,17 @@ export function createHostIpcRoute(deps) {
       if (entry.access !== 'read') deps.assertWritable();
       result = await deps.bindings[channel](body.args, ctx);
     } catch (error) {
+      // A failure that straddled an account switch must not deliver the previous owner's
+      // business code either: the desktop proxy refreshes only on owner_scope_changed.
+      if (!signal.aborted) {
+        const egress = ownerStamp();
+        if (!egress || !sameOwner(ingress, egress)) {
+          return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
+        }
+      }
       return handlerFailure(error, signal);
     }
+    if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
     // A call that straddled an account switch must never return data across accounts.
     const egress = ownerStamp();
     if (!egress || !sameOwner(ingress, egress)) {

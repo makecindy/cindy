@@ -1490,7 +1490,7 @@ export interface AgentHandoffPendingRegistry {
   /** 取当前 clear 纪元(只由 `/clear` 推进),配合 `set` 的 `expectedGeneration` 使用。 */
   readGeneration(sessionId: string): number;
   peek(sessionId: string, retryClientId?: string): Promise<string | null>;
-  consume(sessionId: string): void;
+  consume(sessionId: string, assertCommit?: () => void): void;
   /**
    * 丢弃内存里的待注入交接并推进 clear 纪元,**允许后续 peek 回落 DB 重建**。
    *
@@ -1539,7 +1539,7 @@ export interface AgentHandoffPendingRegistry {
 
 export function createAgentHandoffPendingRegistry(
   queryPending: (sessionId: string) => Promise<string | null>,
-  onConsume?: (sessionId: string) => void,
+  onConsume?: (sessionId: string, assertCommit?: () => void) => void,
   /**
    * 内存命中时的补充组合钩子。存在的理由:交接不只由 queryPending 产出——
    * agent-switch / 消息删除会直接 `set` 进内存(register.ts 的 setPendingHandoff),
@@ -1622,10 +1622,12 @@ export function createAgentHandoffPendingRegistry(
       pending.set(sessionId, { text: fromDb, decorated: true });
       return fromDb;
     },
-    consume(sessionId) {
+    consume(sessionId, assertCommit) {
+      assertCommit?.();
       pending.set(sessionId, { text: null });
       // 不推进 clear 纪元:消费的是"这一份"交接,不代表别处正在构造的新交接作废。
-      onConsume?.(sessionId);
+      if (assertCommit) onConsume?.(sessionId, assertCommit);
+      else onConsume?.(sessionId);
     },
     clear(sessionId) {
       pending.delete(sessionId);

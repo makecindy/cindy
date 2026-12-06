@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { stageProviderOrderClear } from '../maker-host/provider-order-store.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { isGeneratedSubscriptionProviderName } from '../../shared/subscriptionProviderName.js';
@@ -189,6 +190,13 @@ export function readMergedProviderAccount(providerId: string): string | undefine
 export function readCreatedSubscriptionProviders(): Readonly<Record<string, CreatedSubscriptionProvider>> {
   file.invalidateIfChanged(PLACEMENT_CACHE_MS);
   return file.read().providers ?? {};
+}
+
+/** A drag can arrive after deletion commits but before the catalog republishes. */
+export function orderableProviderIds(providers: readonly { id: string; subscriptionPool?: SubscriptionProvider }[]): string[] {
+  const created = readCreatedSubscriptionProvidersIfReadable();
+  return providers.filter(provider => !provider.subscriptionPool || provider.id === provider.subscriptionPool
+    || created?.[provider.id]?.kind === provider.subscriptionPool).map(provider => provider.id);
 }
 
 /** Preserve an already-published list on an unreadable file; missing or valid empty files clear it. */
@@ -369,9 +377,11 @@ export async function writeProviderStrategy(providerId: string, strategy: RouteS
  */
 export async function deleteCreatedSubscriptionProvider(providerId: string): Promise<void> {
   const owner = activeOwnerScopeKey();
+  let restoreOrder: (() => boolean) | undefined;
   await file.updateAtomic(({ value }) => {
     assertOwner(owner);
     if (!value.providers?.[providerId]) return {};
+    restoreOrder = stageProviderOrderClear(providerId);
     const providers = { ...value.providers };
     delete providers[providerId];
     const strategies = { ...(value.strategies ?? {}) };
@@ -385,6 +395,11 @@ export async function deleteCreatedSubscriptionProvider(providerId: string): Pro
       accounts,
       accountNames: Object.keys(accountNames).length > 0 ? accountNames : undefined,
     };
+  }).catch(error => {
+    if (restoreOrder && !restoreOrder()) {
+      throw new Error('Subscription provider order could not be restored', { cause: error });
+    }
+    throw error;
   });
 }
 

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginMarketApi } from '../api';
+import { createDesktopPluginMarketApi } from '../api.desktop';
 import {
   PLUGIN_MARKET_PERIODIC_SYNC_JITTER_MS,
   PLUGIN_MARKET_PERIODIC_SYNC_MS,
@@ -228,7 +229,7 @@ describe('PluginMarketRateLimitTracker & PluginMarketApi hooks', () => {
       });
     });
 
-    const api = new PluginMarketApi();
+    const api = createDesktopPluginMarketApi();
     await expect(runWithPluginMarketRateLimitHooks(hooks, () => api.defaults())).rejects.toMatchObject({
       statusCode: 429,
     });

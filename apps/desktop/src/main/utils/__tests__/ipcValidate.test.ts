@@ -8,7 +8,14 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { optionalNullableString, requireNullableString } from '../ipcValidate.js';
+import {
+  optionalBoundedString,
+  optionalNullableString,
+  requireBoundedString,
+  requireNonNegativeInt,
+  requireNullableString,
+  requireObject,
+} from '../ipcValidate.js';
 
 describe('requireNullableString', () => {
   it('接受显式 null 与非空字符串', () => {
@@ -38,5 +45,32 @@ describe('requireNullableString', () => {
   it('空串与纯空白拒 —— 别名不能是空的', () => {
     expect(() => requireNullableString('', 'alias')).toThrow('INVALID_PARAMS');
     expect(() => requireNullableString('   ', 'alias')).toThrow('INVALID_PARAMS');
+  });
+});
+
+describe('requireObject / requireNonNegativeInt / bounded string validators', () => {
+  it('requireObject rejects null, primitives, and arrays with INVALID_PARAMS', () => {
+    expect(requireObject({ ok: true })).toEqual({ ok: true });
+    for (const bad of [null, undefined, 'str', 42, true, []]) {
+      expect(() => requireObject(bad, 'input')).toThrow(/\[INVALID_PARAMS\]/);
+    }
+  });
+
+  it('requireNonNegativeInt rejects unsafe integers >= 2^53', () => {
+    expect(requireNonNegativeInt(0, 'idx')).toBe(0);
+    expect(requireNonNegativeInt(Number.MAX_SAFE_INTEGER, 'idx')).toBe(Number.MAX_SAFE_INTEGER);
+    expect(() => requireNonNegativeInt(Number.MAX_SAFE_INTEGER + 1, 'idx')).toThrow(/\[INVALID_PARAMS\]/);
+    expect(() => requireNonNegativeInt(-1, 'idx')).toThrow(/\[INVALID_PARAMS\]/);
+  });
+
+  it('requireBoundedString & optionalBoundedString enforce type and upper length bounds', () => {
+    expect(requireBoundedString('abc', 'modelId', 3)).toBe('abc');
+    expect(() => requireBoundedString('abcd', 'modelId', 3)).toThrow(/\[INVALID_PARAMS\]/);
+    expect(() => requireBoundedString('   ', 'modelId', 10)).toThrow(/\[INVALID_PARAMS\]/);
+    expect(optionalBoundedString(undefined, 'providerId', 4)).toBeUndefined();
+    expect(optionalBoundedString('   ', 'providerId', 4)).toBeUndefined();
+    expect(optionalBoundedString('acp', 'providerId', 4)).toBe('acp');
+    expect(() => optionalBoundedString('12345', 'providerId', 4)).toThrow(/\[INVALID_PARAMS\]/);
+    expect(() => optionalBoundedString(123, 'providerId', 4)).toThrow(/\[INVALID_PARAMS\]/);
   });
 });

@@ -117,7 +117,7 @@ export function projectBotGroupProcess(messages: readonly BotGroupProcessMessage
     else if (row.role === 'tool_use') {
       const tool = parseMessageToolUse(row);
       const result = pairing.resultContentFor(row, tool);
-      const message: WorkActivityMessageLike = { clientId: key, content: '', toolName: tool.toolName, toolInput: tool.input };
+      const message: WorkActivityMessageLike = { clientId: key, content: '', toolName: tool.mcpToolName ?? tool.toolName, toolInput: tool.input, acp: tool.acp };
       items.push({ kind: 'tools', key, toolCalls: [message],
         resultMap: result === undefined ? new Map() : new Map([[key, result]]),
         settledIds: pairing.hasResultFor(row, tool) ? new Set([key]) : new Set() });

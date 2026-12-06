@@ -48,8 +48,9 @@ function parsePreference(raw: string | null): ComposerSendShortcutPreference | n
  * therefore share the same preference semantics while keeping their own
  * event-target and delivery plumbing.
  *
- * The send shortcut only decides which key sends. While a turn runs, the
- * sending key delivers `followUpBehavior` (queue or steer); when idle it is an
+ * The send shortcut only decides which key sends. While a turn runs or the
+ * message queue is paused behind pending items, the sending key delivers
+ * `followUpBehavior` (queue or steer); when idle with no paused queue it is an
  * ordinary send. Composers that do not expose the preference omit it and keep
  * the legacy mapping: Enter queues, modifier+Enter in Enter mode steers.
  *
@@ -67,6 +68,7 @@ export function resolveComposerEnterIntent(
   preference: ComposerSendShortcutPreference,
   options: {
     turnRunning: boolean;
+    queuePaused?: boolean;
     platform: string | undefined;
     followUpBehavior?: ComposerFollowUpBehavior;
     alternateOnModifier?: boolean;
@@ -84,8 +86,10 @@ export function resolveComposerEnterIntent(
   }
 
   const { followUpBehavior } = options;
-  // Idle sends are ordinary sends; queue/steer only differ while a turn runs.
-  const deliver = (mode: ComposerFollowUpBehavior) => (options.turnRunning ? mode : 'queue');
+  // Idle sends without a paused queue are ordinary sends; queue/steer only
+  // differ while a turn runs or the queue is paused behind pending messages.
+  const deliver = (mode: ComposerFollowUpBehavior) =>
+    options.turnRunning || options.queuePaused ? mode : 'queue';
 
   if (preference === 'modifier-enter') {
     return hasModifier ? deliver(followUpBehavior ?? 'queue') : 'native';

@@ -25,7 +25,10 @@ export async function runPiPackageMutationIpcBoundary<T>(
   try {
     return await operation();
   } catch (error) {
-    if (isIpcError(error) && error.code === 'MUTATION_CANCELLED') throw error;
+    if (
+      isIpcError(error)
+      && (error.code === 'MUTATION_CANCELLED' || error.code === 'PRECONDITION_FAILED' || error.code === 'OWNER_CHANGED')
+    ) throw error;
     onUnexpectedError(error);
     const message = typeof failureMessage === 'function' ? failureMessage(error) : failureMessage;
     const diagnostic = piPackageCommandDiagnostic(error);

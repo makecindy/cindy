@@ -6,6 +6,7 @@ import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device
 
 const h = vi.hoisted(() => ({
   params: { botId: 'bot', sessionId: 'chat', deviceId: undefined as string | undefined },
+  location: { key: '', state: null as null | { companionShortcut: true } },
   redirect: vi.fn(),
   get: vi.fn(), list: vi.fn(), history: vi.fn(), invoke: vi.fn(),
   profiles: [] as Array<{ id: string; name: string; avatar: string; avatarColor: string; invitation?: { stage: string } }>,
@@ -32,7 +33,7 @@ vi.mock('../botStore', async () => {
 });
 vi.mock('react-router-dom', () => ({
   useParams: () => h.params,
-  useLocation: () => ({ state: null }),
+  useLocation: () => h.location,
   useNavigate: () => vi.fn(),
   Navigate: (props: unknown) => { h.redirect(props); return <div>unavailable</div>; },
 }));
@@ -41,13 +42,13 @@ vi.mock('../useBotIslandVisibleSession', () => ({ useBotIslandVisibleSession: ()
 // The private-chat topic host belongs to the chat surface these tests isolate.
 vi.mock('../BotDmThreadHost', () => ({ BotDmThreadHost: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ botIdentity, botInvitationStage, readOnly, botMentions }: { botIdentity?: BotChatBinding; botInvitationStage?: string; readOnly?: boolean; botMentions?: Array<{ id: string }> }) => {
+  CCAgentSessionView: ({ botIdentity, botInvitationStage, readOnly, botMentions, shortcutFocusKey }: { shortcutFocusKey?: string; botIdentity?: BotChatBinding; botInvitationStage?: string; readOnly?: boolean; botMentions?: Array<{ id: string }> }) => {
     const sessions = useRemoteProjectSessions();
     const identity = resolveBotChatIdentity(botIdentity, h.params.sessionId);
     // The real chat header requires session metadata from this mirror. Keep the
     // production gate/store path; omit the unrelated editor and transcript tree.
     if (h.params.deviceId && !sessions.some(row => row.id === h.params.sessionId)) return <div>metadata-loading</div>;
-    return <div data-name={identity?.name} data-avatar={identity?.avatar} data-device-id={identity?.deviceId} data-read-only={readOnly} data-invitation-stage={botInvitationStage ?? ''} data-mentions={(botMentions ?? []).map(item => item.id).join(',')}>{identity ? `companion:${identity.id}` : 'task controls'}</div>;
+    return <div data-shortcut-focus={shortcutFocusKey} data-name={identity?.name} data-avatar={identity?.avatar} data-device-id={identity?.deviceId} data-read-only={readOnly} data-invitation-stage={botInvitationStage ?? ''} data-mentions={(botMentions ?? []).map(item => item.id).join(',')}>{identity ? `companion:${identity.id}` : 'task controls'}</div>;
   },
 }));
 import { BotSessionView } from '../BotSessionView';
@@ -55,6 +56,7 @@ import { BotHistorySessionView } from '../BotHistorySessionView';
 
 beforeEach(() => {
   h.params = { botId: 'bot', sessionId: 'chat', deviceId: undefined };
+  h.location = { key: '', state: null };
   h.redirect.mockClear();
   h.get.mockReset(); h.list.mockReset().mockResolvedValue([]); h.history.mockReset();
   h.invoke.mockReset(); remoteProjectsStore.clear(); remoteProjectsStore.__resetPinnedOriginsForTest();
@@ -72,6 +74,28 @@ it('mounts the simplified chat only after verifying the durable link, without an
   ] }));
   expect(screen.getByText('companion:bot')).toBeTruthy();
 });
+// #15768 / unit. A late read for the first shortcut must never arm the
+// destination composer after a second shortcut has selected another Buddy.
+it('arms focus only for the last shortcut after its canonical link is verified', async () => {
+  const result = (id: string) => ({ id, status: 'active', sessions: [
+    { id: 'main-' + id, kind: 'chat', status: 'active', role: 'canonical' },
+  ] });
+  let finishFirst!: (value: unknown) => void;
+  let finishSecond!: (value: unknown) => void;
+  h.get.mockReturnValueOnce(new Promise(done => { finishFirst = done; }))
+    .mockReturnValueOnce(new Promise(done => { finishSecond = done; }));
+  h.params = { botId: 'a', sessionId: 'main-a', deviceId: undefined };
+  h.location = { key: 'entry-a', state: { companionShortcut: true } };
+  const view = render(<BotSessionView />);
+  h.params = { botId: 'b', sessionId: 'main-b', deviceId: undefined };
+  h.location = { key: 'entry-b', state: { companionShortcut: true } };
+  view.rerender(<BotSessionView />);
+  await act(async () => finishFirst(result('a')));
+  expect(view.container.querySelector('[data-shortcut-focus]')).toBeNull();
+  await act(async () => finishSecond(result('b')));
+  expect(screen.getByText('companion:b').getAttribute('data-shortcut-focus')).toBe('entry-b');
+});
+
 it('does not accept an arbitrary task id from a Bot URL', async () => {
   h.get.mockResolvedValue({ id: 'bot', status: 'active', sessions: [
     { id: 'different', kind: 'chat', status: 'active' },

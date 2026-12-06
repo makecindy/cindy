@@ -111,6 +111,9 @@ export function normalizeDesktopRestartArgv(argv = [], env = process.env) {
 }
 
 export function desktopRestartArgvConflictMessage(argv = [], env = process.env) {
+  if (argv.includes('--detach-terminal') && argv.includes('--reuse-terminal')) {
+    return '--detach-terminal cannot be combined with --reuse-terminal';
+  }
   if (argv.includes(UI_MOCK_ARG)
     && (argv.includes(SHARED_USERDATA_ARG) || argv.includes('--preserve-running'))) {
     return '--mock writes demo tasks and only runs in an isolated sandbox; drop --shared / --preserve-running';

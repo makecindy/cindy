@@ -28,12 +28,20 @@ class HostPiCoreUpdateUnsupportedError extends Error {
  * the desktop's runtime retirement around a mutation (maker-host/index.ts) and after a change another
  * process made (maker-ipc/register.ts, without the renderer broadcast, which is M2).
  */
-export function createHostPiPackages(options: { userDataDir: string; piBinaryPath: string | null }) {
+export function createHostPiPackages(options: {
+  userDataDir: string;
+  piBinaryPath: string | null;
+  onChanged?: () => void;
+  assertWritable?: () => void;
+  isProfileHeld?: () => boolean;
+}) {
   const store = createPiPackageStore({
     getUserDataDir: () => options.userDataDir,
     getReadyBinaryPath: () => options.piBinaryPath ?? undefined,
     updateReadyPiBinary: async () => { throw new HostPiCoreUpdateUnsupportedError(); },
     piBinaryUpdateFailureStage: (error) => (error instanceof HostPiCoreUpdateUnsupportedError ? 'unsupported' : undefined),
+    assertWritable: options.assertWritable,
+    isProfileHeld: options.isProfileHeld,
   });
   const mutation = createPiManagedPackageMutation(store);
   let _maker: Maker | null = null;
@@ -74,6 +82,7 @@ export function createHostPiPackages(options: { userDataDir: string; piBinaryPat
 
   return {
     store,
+    getMaker: () => _maker,
     deps: {
       resolvePiManagedPackageResources: store.resolveManagedPiPackageResources,
       resolvePiNativePackagePaths: store.resolveManagedPiNativePackagePaths,
@@ -90,6 +99,7 @@ export function createHostPiPackages(options: { userDataDir: string; piBinaryPat
       // As the desktop (maker-ipc/register.ts): a change another process made (the window's Settings
       // in client mode) retires this process's local Pi runtimes after their current turn.
       stopObserving = store.onPiPackagesChanged((origin) => {
+        options.onChanged?.();
         void invalidateLocalPiPackageRuntimesForObservedChange(maker, origin)
           .then((invalidation) => {
             if (invalidation && invalidation.failedSessionIds.length > 0) {
@@ -105,10 +115,11 @@ export function createHostPiPackages(options: { userDataDir: string; piBinaryPat
           });
       });
     },
-    close(): void {
+    close(): Promise<void> {
       stopObserving?.();
       stopObserving = null;
       _maker = null;
+      return store.close();
     },
   };
 }

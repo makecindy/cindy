@@ -9,7 +9,7 @@
  * - 最小失败输入：一个混合组(本机 OpenAI + 一个 API key 账号)，选法为「按顺序」。
  * - tier：unit(jsdom，假 IPC 与假目录)。
  */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
@@ -40,6 +40,7 @@ vi.mock('@/hooks/useProviders', () => ({
 }));
 vi.mock('@/hooks/usePluginEngines', () => ({
   usePluginEngines: () => h.localPluginEngines,
+  usePluginEnginesSettled: (enabled = true) => enabled,
   useDevicesPluginEngines: () => ({ catalogues: h.remotePluginCatalogues, read: vi.fn() }),
   useRemotePluginEngines: () => [],
 }));
@@ -718,9 +719,8 @@ it('shows standalone received shared plugin engines in ProviderAllocationRows an
   }
 });
 
-// 2026-12-03 用户裁决：自动选法下每个来源默认归为「主力(订阅) / 备用(企业 BYOK、分享) / 兜底(个人按量 API Key)」，
-// 且允许用户逐个来源调整档位；改回默认时删除 tier 覆盖字段，非自动选法不展示档位选择器。
-it('displays default priority tiers per source in automatic routes and persists only non-default overrides', async () => {
+// 模型组 §3：没有档位的旧配置中，订阅、组织和按量来源都显示主力；单改一行只影响这一行。
+it('starts every source at primary and saves only the selected row in automatic routes', async () => {
   const prevProviders = h.providers;
   const prevGroups = h.groups;
   Element.prototype.scrollIntoView ??= () => undefined;
@@ -769,23 +769,19 @@ it('displays default priority tiers per source in automatic routes and persists 
     }
     const view = render(<Harness />);
     const tiers = () => [...document.querySelectorAll<HTMLElement>('[data-model-group-source-tier]')].map((el) => el.dataset.modelGroupSourceTier);
-    expect(tiers()).toEqual(['primary', 'secondary', 'fallback']);
+    expect(tiers()).toEqual(['primary', 'primary', 'primary']);
 
-    // 把企业 BYOK 从默认「备用」改为「主力」→ 保存 tier: 'primary' 到 autoSources
-    const byokCombo = screen.getAllByRole('combobox').find((el) => el.getAttribute('aria-label')?.includes('modelGroups.settings.tierAria') && el.closest('[data-source-route-provider="byok-1"]'));
-    expect(byokCombo).toBeTruthy();
-    fireEvent.click(byokCombo!);
-    fireEvent.click(await screen.findByRole('option', { name: /modelGroups\.settings\.tierOptions\.primary/ }));
+    const byok = within(document.querySelector<HTMLElement>('[data-source-route-provider="byok-1"]')!);
+    fireEvent.click(byok.getByRole('combobox', { name: /modelGroups.settings.tierAria/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'modelGroups.settings.tierOptions.secondary' }));
     expect(save).toHaveBeenCalledTimes(1);
-    expect(latestConfig.autoSources?.['auto:openai']?.find((s) => s.providerId === 'byok-1')?.tier).toBe('primary');
-
-    // 重新渲染后切回默认「备用」→ 清除 tier 覆盖字段
+    expect(latestConfig.autoSources?.['auto:openai']).toEqual([
+      { providerId: 'openai' },
+      { providerId: 'byok-1', tier: 'secondary' },
+      { providerId: 'openai-api' },
+    ]);
     view.rerender(<Harness />);
-    expect(tiers()).toEqual(['primary', 'primary', 'fallback']);
-    const byokComboAfter = screen.getAllByRole('combobox').find((el) => el.getAttribute('aria-label')?.includes('modelGroups.settings.tierAria') && el.closest('[data-source-route-provider="byok-1"]'));
-    fireEvent.click(byokComboAfter!);
-    fireEvent.click(await screen.findByRole('option', { name: /modelGroups\.settings\.tierOptions\.secondary/ }));
-    expect(latestConfig.autoSources?.['auto:openai']?.find((s) => s.providerId === 'byok-1')?.tier).toBeUndefined();
+    expect(tiers()).toEqual(['primary', 'secondary', 'primary']);
 
     // 切到「按顺序用」策略时不渲染优先级档位控件
     view.rerender(<Harness strategy="order" />);
@@ -797,7 +793,7 @@ it('displays default priority tiers per source in automatic routes and persists 
   }
 });
 
-it.each([true, false])('can pin any tier and restore per-engine defaults for a mixed source (auto: %s)', async (auto) => {
+it.each([true, false])('keeps the selected tier when a mixed source changes its billing endpoints (auto: %s)', async (auto) => {
   const previousProviders = h.providers;
   Element.prototype.scrollIntoView ??= () => undefined;
   const coding = { upstream: 'https://api.kimi.com/coding/v1' };
@@ -831,23 +827,16 @@ it.each([true, false])('can pin any tier and restore per-engine defaults for a m
       fireEvent.click(await screen.findByRole('option', { name: label }));
       rendered.rerender(<Harness />);
     };
-    expect(control().textContent).toContain('modelGroups.settings.tierFollowSource');
+    expect(control().textContent).toContain('modelGroups.settings.tierOptions.primary');
     expect(source().tier).toBeUndefined();
-    for (const tier of ['primary', 'fallback', 'secondary', 'primary'] as const) {
+    for (const tier of ['fallback', 'primary', 'secondary'] as const) {
       await choose('modelGroups.settings.tierOptions.' + tier);
       expect(source().tier).toBe(tier);
     }
 
     h.providers = [{ ...mixed, routing: { 'claude-code': coding, pi: coding } }];
     rendered.rerender(<Harness />);
-    expect(source().tier).toBe('primary');
-    await choose('modelGroups.settings.tierFollowSource');
-    expect(source().tier).toBeUndefined();
-    expect(control().textContent).toContain('modelGroups.settings.tierOptions.primary');
-
-    h.providers = [mixed];
-    rendered.rerender(<Harness />);
-    expect(control().textContent).toContain('modelGroups.settings.tierFollowSource');
+    expect(control().textContent).toContain('modelGroups.settings.tierOptions.secondary');
   } finally {
     h.providers = previousProviders;
   }

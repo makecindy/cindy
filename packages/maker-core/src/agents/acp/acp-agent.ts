@@ -136,6 +136,7 @@ export interface AcpEndpointConnectOptions {
    * guest-workspace mode and refuses an engine whose plugin has not declared guest isolation.
    */
   guestWorkspace?: boolean;
+  hostToolsOnly?: boolean;
   /**
    * The task runs on one of the accounts Cindy added for this engine (not the agent's original
    * login): the host starts the entry with that account's directory.
@@ -292,6 +293,9 @@ export class AcpAgent extends BaseAgent {
   }
 
   async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
+    if (opts.readOnlyTools) {
+      throw new AgentStartupStoppedError(new Error('Read-only project access is not supported by plugin engines'));
+    }
     // SSH workspaces are not offered. Shared-user tasks require guest-workspace support, enforced
     // by the endpoint launcher against the plugin's live published capabilities.
     if (opts.remoteHostId) {
@@ -303,6 +307,15 @@ export class AcpAgent extends BaseAgent {
     }
     const hosted = opts.deviceHosted;
     const reviewMode = opts.reviewMode === true;
+    const client = opts[LOCAL_AGENT_CLIENT];
+    const application = client?.hostToolsOnly && client.mcpName && client.storageDirectory
+      ? { mcpName: client.mcpName, storageDirectory: client.storageDirectory }
+      : undefined;
+    if (client && (!application || !hosted || hosted.guest || reviewMode
+      || application.mcpName === DEVICE_HOSTED_EXEC_MCP_SERVER
+      || hosted.mcpServers.length !== 1 || hosted.mcpServers[0] !== application.mcpName)) {
+      throw new AgentStartupStoppedError(new Error('[REMOTE_AGENT_UNSUPPORTED] Plugin engines require an isolated remote application MCP server.'));
+    }
     if (reviewMode && hosted) {
       throw new AgentStartupStoppedError(new NotSupportedError('reviewMode', {
         supported: false,
@@ -342,7 +355,7 @@ export class AcpAgent extends BaseAgent {
     // `setVendorOptions` calls (e.g. upgrading a live task to Orca Lead) take effect immediately.
     const liveVendorOptions: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
     const initialOrcaRole = liveVendorOptions.orcaRole;
-    const requiredRoleServers = requiredOrcaMcpServers(reviewMode ? undefined : liveVendorOptions.orcaRole);
+    const requiredRoleServers = requiredOrcaMcpServers(reviewMode || application ? undefined : liveVendorOptions.orcaRole);
     const memoryEnabled = (opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled) === true;
     const memoryScopeKey = memoryEnabled && !hosted
       ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
@@ -394,7 +407,10 @@ export class AcpAgent extends BaseAgent {
       }
     };
 
-    const mcpServers = reviewMode ? [] : hosted ? acpMcpServersForHostedTask(hosted) : acpMcpServersFromBridge(extra);
+    const mcpServers: AcpMcpServer[] = application && client ? [{
+      type: 'http', name: application.mcpName, url: client.url,
+      headers: [{ name: 'Authorization', value: `Bearer ${client.token}` }],
+    }] : reviewMode ? [] : hosted ? acpMcpServersForHostedTask(hosted) : acpMcpServersFromBridge(extra);
     const missingRoleServers = requiredRoleServers.filter((name) => !mcpServers.some((server) => server.name === name));
     if (missingRoleServers.length > 0) {
       disposeBridge();
@@ -435,7 +451,7 @@ export class AcpAgent extends BaseAgent {
       }
     };
     const loadCapabilitiesForBriefing = async (): Promise<{ pluginRoster: string; skills: readonly PluginEngineBriefingSkill[] } | null> => {
-      if (reviewMode || isolatedBotProfile(opts.botRuntimeProfile)) return null;
+      if (reviewMode || application || isolatedBotProfile(opts.botRuntimeProfile)) return null;
       if (hosted) {
         return { pluginRoster: deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => ''), skills: [] };
       }
@@ -472,11 +488,11 @@ export class AcpAgent extends BaseAgent {
     const skillCommandNames = capabilities ? collectPluginEngineSkillNames(capabilities.skills) : [];
     // The workspace note comes first: without it the agent has no way to know where the project is.
     const briefing = (acceptedMcpServers: readonly string[]): string => reviewMode ? '' : [
-      hosted ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
+      hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
       companionBriefing,
       renderMemoryText(memoryContext, acceptedMcpServers, skillCommandNames),
       capabilities ? renderPluginEngineCapabilityBriefing(capabilities, acceptedMcpServers) : '',
-      opts.pluginEngineBriefing ?? '',
+      application ? '' : opts.pluginEngineBriefing ?? '',
     ].filter((part) => part.trim()).join('\n\n');
     const refreshDurableBriefing = reviewMode ? undefined : async (acceptedMcpServers: readonly string[]) => {
       const [freshMemory, freshCapabilities] = await Promise.all([
@@ -485,7 +501,7 @@ export class AcpAgent extends BaseAgent {
       ]);
       const freshSkillNames = freshCapabilities ? collectPluginEngineSkillNames(freshCapabilities.skills) : [];
       const body = [
-        hosted ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
+        hosted && !application ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
         companionBriefing,
         renderMemoryText(freshMemory, acceptedMcpServers, freshSkillNames),
         freshCapabilities ? renderPluginEngineCapabilityBriefing(freshCapabilities, acceptedMcpServers) : '',
@@ -519,6 +535,7 @@ export class AcpAgent extends BaseAgent {
     const connectOptions: AcpEndpointConnectOptions = {
       ...(hosted ? { remoteWorkspace: true } : {}),
       ...(hosted?.guest ? { guestWorkspace: true } : {}),
+      ...(application ? { hostToolsOnly: true } : {}),
       ...(accountDir ? { accountDir } : {}),
       ...(hostProviderId ? { hostModelRoute: { providerId: hostProviderId, ...(opts.model ? { model: opts.model } : {}) } } : {}),
       ...(!hosted && opts.sessionId ? { sessionId: opts.sessionId } : {}),
@@ -543,10 +560,11 @@ export class AcpAgent extends BaseAgent {
           clientInfo: this.acpDeps.clientInfo,
           ...(!hosted && opts.sessionId ? { recoverVerification: this.acpDeps.verificationForTask?.(harnessKey, opts.sessionId) } : {}),
           mcpServers,
+          ...(application ? { hostToolsOnly: application } : {}),
           // A role is not hydrated until the negotiated ACP transport can carry its tools.
-          requiredMcpServers: [...(hosted ? [DEVICE_HOSTED_EXEC_MCP_SERVER] : []), ...requiredRoleServers],
-          getOrcaRole: reviewMode ? undefined : () => liveVendorOptions.orcaRole,
-          getPersistentRoleBriefing: reviewMode ? undefined : () =>
+          requiredMcpServers: [...(application ? [application.mcpName] : hosted ? [DEVICE_HOSTED_EXEC_MCP_SERVER] : []), ...requiredRoleServers],
+          getOrcaRole: reviewMode || application ? undefined : () => liveVendorOptions.orcaRole,
+          getPersistentRoleBriefing: reviewMode || application ? undefined : () =>
             initialOrcaRole && liveVendorOptions.orcaRole === initialOrcaRole ? opts.pluginEngineBriefing : undefined,
           ...(!reviewMode && opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
           ...(opts.model ? { model: opts.model } : {}),
@@ -584,7 +602,7 @@ export class AcpAgent extends BaseAgent {
             : {}),
           bindOrcaDiscoveryBriefing: !reviewMode && !hosted && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT] &&
             !opts.pluginEngineBriefing && !liveVendorOptions.orcaRemoteWorker ? opts.bindPluginEngineOrcaDiscoveryBriefing : undefined,
-          readRoleBriefing: reviewMode ? undefined : opts.readPluginEngineRoleBriefing,
+          readRoleBriefing: reviewMode || application ? undefined : opts.readPluginEngineRoleBriefing,
           ...(companionBriefing ? { resumedCompanionBriefing: companionBriefing } : {}),
           ...(skillCommandNames.length > 0 ? { skillCommandNames } : {}),
           ...(expandSlashInvocation ? { expandSlashInvocation } : {}),

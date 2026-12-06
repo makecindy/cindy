@@ -8,6 +8,7 @@ import {
   formatShareCountdown,
   formatShareMoney,
   formatShareTokens,
+  formatShareUnitPrice,
   pendingRequestCountByProvider,
   pendingRequestsFromOwned,
   pendingRequestsFromOwnerState,
@@ -69,6 +70,14 @@ describe('providerShareFormat', () => {
     expect(formatShareTokens(-3)).toBe('0');
     expect(formatShareMoney({ amount: 31.2, currency: 'USD' })).toBe('$31.20');
     expect(formatShareMoney({ amount: 4.7, currency: 'CNY' })).toBe('¥4.70');
+  });
+
+  it('formats the blended price per million tokens', () => {
+    expect(formatShareUnitPrice({ amount: 31_645.16, currency: 'USD' }, 28_900_000_000)).toBe('$1.09');
+    expect(formatShareUnitPrice({ amount: 12, currency: 'CNY' }, 2_000_000)).toBe('¥6.00');
+    expect(formatShareUnitPrice({ amount: 0.001, currency: 'USD' }, 1_000_000_000)).toBe('<$0.01');
+    expect(formatShareUnitPrice(null, 1_000_000)).toBeNull();
+    expect(formatShareUnitPrice({ amount: 3, currency: 'USD' }, 0)).toBeNull();
   });
 
   it('derives an avatar initial from the nickname', () => {

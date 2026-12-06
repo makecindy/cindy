@@ -704,7 +704,7 @@ describe('mobile home desktop-first surface', () => {
     expect(sessionRowSource).toContain('buildRemoteSessionCardPreview(');
     expect(sessionRowSource).toContain('useRemoteSessionMessagePreview(item.session.id)');
     expect(sessionRowSource).toContain('testID={`home.sessionRowPreview.${item.session.id}`}');
-    expect(sessionRowSource).toContain('const showPreviewLine = !textMode && (!!group || !!preview?.trim() || showSchedule || showPinned);');
+    expect(sessionRowSource).toContain('const showPreviewLine = !textMode && (!!group || !!preview?.trim() || showScheduleIcon);');
     expect(sessionRowSource).toContain('!showPreviewLine && styles.sessionListRowSingleLine');
     expect(sessionRowSource).toContain('singleLine={!showPreviewLine}');
     expect(listStyles).toContain('singleLine && styles.sessionIconCellSingleLine');
@@ -718,7 +718,7 @@ describe('mobile home desktop-first surface', () => {
     expect(infoMeta).toContain('formatRemoteSessionSidebarTime(lastActivityAt)');
     expect(sessionRowSource).toContain('item.pendingInteractionCount');
     expect(sessionRowSource).toContain('item.scheduleInfo?.unreadCount');
-    expect(sessionRowSource).toContain('item.session.pinnedAt');
+    expect(sessionRowSource).not.toContain('<Pin ');
     expect(sessionRowSource).toContain('styles.sessionTrailingIcons');
     expect(sessionRowSource).toContain('<AutomationTimerIcon');
     expect(sessionRowSource).toContain('paused={scheduleStopped}');
@@ -732,8 +732,8 @@ describe('mobile home desktop-first surface', () => {
     expect(automationTimerSource).toContain('backgroundColor: colors.surfaceChip');
     expect(automationTimerSource).toContain('borderColor: colors.border');
     expect(sessionRowSource).not.toContain('SessionBadge');
-    expect(source).toContain('const HOME_SESSION_ROW_HEIGHT = 78;');
-    expect(source).toContain('const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 60;');
+    expect(source).toContain('const HOME_SESSION_ROW_HEIGHT = 70;');
+    expect(source).toContain('const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 52;');
     // 列表行只保留通栏 legacy 一套皮,不再双轨 cindyList 变体。
     expect(source).not.toContain('variant="legacy"');
     expect(source).not.toContain('variant="cindyList"');

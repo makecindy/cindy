@@ -1249,7 +1249,7 @@ describe('renderer input queue facade', () => {
       { touchUserSend: true },
     );
     expect(input.stop).toHaveBeenCalledWith(sid, { keepQueue: true, pauseQueue: true, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/) });
-    expect(input.resume).toHaveBeenCalledWith(sid);
+    expect(input.resume).toHaveBeenCalledWith(sid, { resumeExecution: true });
     expect(input.retryLastError).toHaveBeenCalledWith(sid);
     expect(input.clearError).toHaveBeenCalledWith(sid);
     expect(legacySend).not.toHaveBeenCalled();

@@ -150,6 +150,10 @@ export interface HostAgentGraphOptions {
   reportGatewayKeyRejected?: (key: string) => void;
   /** The account realm (main.ts), as the desktop's getActiveAuthRealm for the Codex token reader. */
   readAuthRealm?: () => string | null;
+  /** Notified when managed Pi packages change (local or cross-process), for client push fanout. */
+  onPiPackagesChanged?: () => void;
+  /** Re-checked before and inside Pi package mutation locks (Coexistence Plan A). */
+  assertWritable?: () => void;
   /** Coexistence plan A: whether a desktop uses this profile. While it does, reading a login state
    * writes nothing the desktop shares and starts no CLI: Codex skips its reconciliation with the
    * system login, Claude answers from the CLI status already read. */
@@ -936,7 +940,13 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     officialBaseUrl: options.piKernelOfficialBaseUrl,
     current: () => options.piBinaryPath,
   });
-  const piPackages = createHostPiPackages({ userDataDir: options.userDataDir, piBinaryPath: options.piBinaryPath ?? null });
+  const piPackages = createHostPiPackages({
+    userDataDir: options.userDataDir,
+    piBinaryPath: options.piBinaryPath ?? null,
+    onChanged: options.onPiPackagesChanged,
+    assertWritable: options.assertWritable,
+    isProfileHeld: options.isProfileHeld,
+  });
   const piNativeProviders = createHostPiNativeProviders({
     getCatalog: () => modelContext.getRoutingCatalog(),
     userDataDir: options.userDataDir, piBinaryPath: options.piBinaryPath ?? null, endpoint: engineEndpoint,
@@ -1245,6 +1255,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   };
   return { maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service,
     applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
+    refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,
     capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
     contextRecovery, modelContext, modelWindow, disposePluginEngines, hasEngine,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),

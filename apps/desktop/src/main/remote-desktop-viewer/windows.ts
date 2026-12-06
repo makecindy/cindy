@@ -3,11 +3,11 @@ import {
   clipboard,
   ipcMain,
   nativeImage,
-  powerMonitor,
   screen,
   type IpcMainInvokeEvent,
   type WebContents,
 } from 'electron';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import {
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
@@ -150,6 +150,7 @@ export class RemoteDesktopViewerWindows {
     ice: loadDesktopVideoIceConfig,
   });
   private locale: SupportedLocale | null = null;
+  private disposePowerMonitorListeners: (() => void) | null = null;
   constructor(
     private readonly isOpenSender: (sender: WebContents) => boolean,
     private readonly isRelayHost: (sender: WebContents) => boolean = isOpenSender,
@@ -268,6 +269,11 @@ export class RemoteDesktopViewerWindows {
   setLocale(locale: SupportedLocale): void {
     this.locale = locale;
     for (const e of this.entries) e.controller.setLocale(locale);
+  }
+  dispose(): void {
+    this.disposePowerMonitorListeners?.();
+    this.disposePowerMonitorListeners = null;
+    this.reset();
   }
   reset(): void {
     this.pluginViews?.endAll();
@@ -511,8 +517,13 @@ export class RemoteDesktopViewerWindows {
         pluginViews.frame(event.sender, relayId, kind, bytes),
       );
     }
-    powerMonitor.on('lock-screen', this.endForLocalLock);
-    powerMonitor.on('suspend', this.endForLocalLock);
+    this.disposePowerMonitorListeners?.();
+    const stopLockScreen = onPowerMonitorEvent('lock-screen', this.endForLocalLock);
+    const stopSuspend = onPowerMonitorEvent('suspend', this.endForLocalLock);
+    this.disposePowerMonitorListeners = () => {
+      stopLockScreen();
+      stopSuspend();
+    };
     ipcMain.handle(REMOTE_VIEWER.OPEN, (event, target) => {
       assertTrustedAppRendererEvent(event);
       this.open(event.sender, target);

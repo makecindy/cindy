@@ -1,9 +1,8 @@
-import { app } from 'electron';
 import { PLUGIN_USAGE_BUCKET_FORMAT, PLUGIN_USAGE_BUCKET_FORMAT_V2 } from '@cindy/plugin-protocol';
 import { getAccessToken, getActiveAuthRealm, getCurrentUserId, isLocalMode } from '../authManager.js';
 import { isAnalyticsAllowed } from '../analytics-settings-store.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
-import { PluginMarketApi } from '../plugin-market/api.js';
+import { createDesktopPluginMarketApi } from '../plugin-market/api.desktop.js';
 import type { PluginUsageIdentity, PluginUsageReportTarget } from '../../shared/pluginUsage.js';
 import type { PluginUsageBuckets } from './buckets.js';
 
@@ -16,7 +15,7 @@ export interface PluginUsageReporting {
 
 /** The installed release's verified origin is frozen into each event, never inferred on retry. */
 export function createPluginUsageReporting(ownerId: string): PluginUsageReporting {
-  const api = new PluginMarketApi(undefined, () => app.getVersion());
+  const api = createDesktopPluginMarketApi();
   const root = () => {
     try {
       return getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '');
