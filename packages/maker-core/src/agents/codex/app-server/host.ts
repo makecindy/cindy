@@ -400,6 +400,10 @@ interface ThreadResumeClaim {
 
 type ThreadResumeOwnership = (() => boolean) & { owner?: object };
 
+type HostRequestOptions = Omit<AppServerRequestOptions, 'beforeDispatch'> & {
+  beforeDispatch?: (process: object) => void;
+};
+
 export class AppServerHost {
   private readonly externalAuth: CodexExternalAuthSession | undefined;
   private readonly connectionId = randomUUID();
@@ -1039,7 +1043,7 @@ export class AppServerHost {
   async request<R = unknown>(
     method: string,
     params?: unknown,
-    opts?: AppServerRequestOptions & { threadOwner?: object },
+    opts?: HostRequestOptions & { threadOwner?: object },
   ): Promise<R> {
     const threadId = method === Method.ThreadResume ? (params as { threadId?: unknown } | undefined)?.threadId : undefined;
     if (typeof threadId !== 'string') {
@@ -1048,8 +1052,8 @@ export class AppServerHost {
       this.beginThreadOwnerAcquisition(owner);
       let dispatched = false;
       try {
-        const result = await this.dispatchRequest<R>(method, params, { ...opts, beforeDispatch: () => {
-          opts?.beforeDispatch?.();
+        const result = await this.dispatchRequest<R>(method, params, { ...opts, beforeDispatch: process => {
+          opts?.beforeDispatch?.(process);
           this.beginThreadOwnerAcquisition(owner);
           dispatched = true;
         } });
@@ -1081,8 +1085,8 @@ export class AppServerHost {
       const remaining = opts?.timeoutMs == null ? undefined : opts.timeoutMs - (Date.now() - beganAt);
       if (remaining !== undefined && remaining <= 0) throw new Error('Codex thread cleanup consumed the resume timeout budget');
       claim.phase = 'pending';
-      const result = await this.dispatchRequest<R>(method, params, { ...opts, ...(remaining === undefined ? {} : { timeoutMs: remaining }), beforeDispatch: () => {
-        opts?.beforeDispatch?.();
+      const result = await this.dispatchRequest<R>(method, params, { ...opts, ...(remaining === undefined ? {} : { timeoutMs: remaining }), beforeDispatch: process => {
+        opts?.beforeDispatch?.(process);
         if (this.threadResumeOwners.get(threadId) !== claim) throw new Error('Codex thread resume was superseded before dispatch');
         this.beginThreadOwnerAcquisition(claim.owner);
         dispatched = true;
@@ -1116,7 +1120,7 @@ export class AppServerHost {
 
   private async dispatchRequest<R>(
     method: string, params?: unknown,
-    opts?: AppServerRequestOptions,
+    opts?: HostRequestOptions,
   ): Promise<R> {
     // 冷启动 / transport 重建时 ensureStarted 本身也可能永不返回 (远端 daemon
     // bootstrap 挂死 / SSH 通道无响应) — 调用方显式给 timeoutMs 时同样给它
@@ -1151,7 +1155,6 @@ export class AppServerHost {
       if (remaining <= 0) {
         throw new Error(`app-server startup (for ${method}) consumed the entire ${opts.timeoutMs}ms timeout budget`);
       }
-      if (!this.client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
       return this.requestOnStartedClient<R>(method, params, { ...opts, timeoutMs: remaining });
     }
     await started;
@@ -1159,12 +1162,12 @@ export class AppServerHost {
   }
 
   private requestOnStartedClient<R>(
-    method: string, params?: unknown, opts?: AppServerRequestOptions,
+    method: string, params?: unknown, opts?: HostRequestOptions,
   ): Promise<R> {
     const client = this.client;
     if (!client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
     return client.request<R>(method, params, { ...opts, beforeDispatch: () => {
-      opts?.beforeDispatch?.();
+      opts?.beforeDispatch?.(client);
       if (method !== 'thread/loaded/list') this.writerCandidates.add(client);
     } });
   }

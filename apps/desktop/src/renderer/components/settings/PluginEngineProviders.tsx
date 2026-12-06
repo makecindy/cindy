@@ -53,6 +53,7 @@ import { ProviderAccountHeader } from './ProviderAccountHeader';
 import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksInUse';
 import { SettingsTextInput } from './SettingsTextInput';
 import { SubscriptionAccountsSection } from './SubscriptionAccountsSection';
+import { useProvidersPageApi, type ProvidersPageApi } from './providersPageApi';
 
 const AVATAR_STYLE = {
   backgroundColor: 'var(--settings-integration-avatar-bg)',
@@ -67,8 +68,8 @@ export function pluginEngineRailGroup(engine: Pick<PluginEngineView, 'hidden' | 
 }
 
 /** 写一项设置；失败时提示并返回 false。新的列表由主进程推回来，这里不改本地状态。 */
-function writePluginEnginePrefs(input: PluginEnginePrefsInput, errorText: string): Promise<boolean> {
-  const write = window.electronAPI?.maker?.setPluginEnginePrefs;
+function writePluginEnginePrefs(pageApi: ProvidersPageApi, input: PluginEnginePrefsInput, errorText: string): Promise<boolean> {
+  const write = pageApi.maker?.setPluginEnginePrefs;
   if (!write) {
     toast.error(errorText);
     return Promise.resolve(false);
@@ -102,6 +103,7 @@ function EngineNameInput({ initialName, onChange }: { initialName: string; onCha
 
 /** 重命名：只改这台电脑上的显示名；改回插件声明的名字就不再记。 */
 function usePluginEngineRename(): (engine: PluginEngineView) => Promise<void> {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   return async (engine) => {
@@ -116,6 +118,7 @@ function usePluginEngineRename(): (engine: PluginEngineView) => Promise<void> {
     const next = name.trim();
     if (!confirmed || !isDataOwnerGenerationCurrent(ownerGeneration) || !next || next === engine.name) return;
     await writePluginEnginePrefs(
+      pageApi,
       {
         key: engine.key,
         name: next === (engine.declaredName ?? engine.name) ? null : next,
@@ -385,6 +388,7 @@ function ModelRow({
 
 /** 引擎列出的模型，逐个可关；关掉的收在下面的「已停用」里。引擎还没列出模型时用一句话说明。 */
 function EngineModels({ engine }: { engine: PluginEngineView }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const off = engine.disabledModels ?? [];
   const total = engine.models.length + off.length;
@@ -403,6 +407,7 @@ function EngineModels({ engine }: { engine: PluginEngineView }) {
     if (!isDataOwnerGenerationCurrent(owner)) return;
     setPending(prior => ({ owner, ids: [...(prior?.owner === owner ? prior.ids : []), id] }));
     void writePluginEnginePrefs(
+      pageApi,
       { key: engine.key, models: { ids: [id], disabled: !next }, ownerStamp },
       t('settings.providers.models.accessWriteFailed'),
     ).finally(() => {
@@ -471,7 +476,7 @@ function EngineModels({ engine }: { engine: PluginEngineView }) {
           onToggle={next => setModelEnabled(currentModel.id, next)}
           onSave={effort => {
             if (!isDataOwnerGenerationCurrent(owner)) return Promise.resolve(false);
-            return writePluginEnginePrefs({
+            return writePluginEnginePrefs(pageApi, {
               key: engine.key,
               modelEffort: { id: currentModel.id, effort },
               ownerStamp,
@@ -522,6 +527,7 @@ export function PluginEngineProviderDetail({
   pendingShareRequests: number;
   onManageShare: () => void;
 }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const rename = usePluginEngineRename();
@@ -594,7 +600,7 @@ export function PluginEngineProviderDetail({
                 {engine.declaredName ? (
                   <DropdownMenuItem
                     onClick={() => void writePluginEnginePrefs(
-                      { key: engine.key, name: null }, t('settings.providers.custom.toast.saveFailed'))}
+                      pageApi, { key: engine.key, name: null }, t('settings.providers.custom.toast.saveFailed'))}
                   >
                     <RotateCcw size={18} className="mr-2.5" />
                     {t('settings.providers.plugin.resetName')}
@@ -602,13 +608,13 @@ export function PluginEngineProviderDetail({
                 ) : null}
                 {/* 与普通供应商同一组词：隐藏只收起模型选择器里的那一项，停用是不再让新任务用它。 */}
                 <DropdownMenuItem
-                  onClick={() => void writePluginEnginePrefs({ key: engine.key, hidden: !engine.hidden }, visibilityError)}
+                  onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, hidden: !engine.hidden }, visibilityError)}
                 >
                   {engine.hidden ? <Eye size={18} className="mr-2.5" /> : <EyeOff size={18} className="mr-2.5" />}
                   {t(engine.hidden ? 'settings.providers.menu.showProvider' : 'settings.providers.menu.hideProvider')}
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  onClick={() => void writePluginEnginePrefs({ key: engine.key, suspended: !engine.suspended }, accessError)}
+                  onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, suspended: !engine.suspended }, accessError)}
                 >
                   <Power size={18} className="mr-2.5" />
                   {t(engine.suspended ? 'settings.providers.menu.enableProvider' : 'settings.providers.menu.disableProvider')}
@@ -643,7 +649,7 @@ export function PluginEngineProviderDetail({
                 data-settings-search-action="Hide a provider that a plugin offers instead of turning it off"
                 variant="secondary"
                 size="md"
-                onClick={() => void writePluginEnginePrefs({ key: engine.key, hidden: true, suspended: false }, accessError)}
+                onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, hidden: true, suspended: false }, accessError)}
               >
                 {t('settings.providers.button.hideInstead')}
               </Button>
@@ -652,7 +658,7 @@ export function PluginEngineProviderDetail({
               data-settings-search-action="Turn a provider that a plugin offers on again"
               variant="secondary"
               size="md"
-              onClick={() => void writePluginEnginePrefs({ key: engine.key, suspended: false }, accessError)}
+              onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, suspended: false }, accessError)}
             >
               {t('settings.providers.button.enableProvider')}
             </Button>
@@ -664,7 +670,7 @@ export function PluginEngineProviderDetail({
               data-settings-search-action="Show a provider that a plugin offers in the model picker again"
               variant="secondary"
               size="md"
-              onClick={() => void writePluginEnginePrefs({ key: engine.key, hidden: false }, visibilityError)}
+              onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, hidden: false }, visibilityError)}
             >
               {t('settings.providers.button.showProvider')}
             </Button>

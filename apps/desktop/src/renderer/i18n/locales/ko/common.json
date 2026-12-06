@@ -5888,6 +5888,7 @@
       "aria": "로그아웃"
     },
     "memory": {
+      "migrationPending": "메모리 설정을 마이그레이션할 때까지 기다리는 중입니다.",
       "title": "메모리",
       "description": "워크스페이스 단위 메모리를 구현합니다. 설정 변경 후에는 일반적으로 새 Agent 세션을 시작해야 적용됩니다. 메모리에 문제가 있다면 재설정하거나 끄세요.",
       "maker": {
@@ -23153,7 +23154,21 @@
         "deviceOutdated": "{{device}}의 Cindy 버전이 오래되었습니다. 업데이트해야 Worker를 실행할 수 있습니다.",
         "dirRejected": "{{device}}에서 이 폴더를 찾을 수 없거나 사용할 수 없습니다. Worker가 생성되지 않았습니다.",
         "dirUnavailable": "{{device}}의 폴더를 일시적으로 사용할 수 없습니다. 연결 또는 네트워크 드라이브를 확인한 후 다시 시도하세요. Worker가 생성되지 않았습니다."
-      }
+      },
+      "memberLabel": "멤버",
+      "temporaryWorker": "임시 Worker",
+      "companionHint": "이 동반자의 모델, 메모리, 스킬 및 기능을 그대로 사용합니다.",
+      "enableBotCollabTitle": "{{name}}와 협업 시작",
+      "enableBotCollabDescription": "{{name}}님이 이끄는 독립 협업 작업을 만들고, 참여할 동반자 또는 임시 Worker를 선택하세요.",
+      "companionLeadDefaultTitle": "{{name}} · 협업",
+      "companionGoalLabel": "함께 진행할 작업",
+      "carrySourceContext": "{{name}}님과의 최근 대화 맥락 포함 ({{count}}개)",
+      "companionGoalPlaceholderWithContext": "목표나 역할을 입력하세요 (비워 두면 {{name}}님과의 최근 대화를 이어갑니다)",
+      "companionGoalPlaceholderNoContext": "함께 해결할 작업이나 맡길 내용을 입력하세요…",
+      "companionDefaultContinueTask": "위 {{name}}님과의 최근 대화 맥락을 바탕으로 전문 의견이나 다음 단계를 정리해 {{name}}님에게 보고해 주세요.",
+      "companionNeedsUpdate": "업데이트 필요",
+      "companionNeedsUpdateTip": "\"{{device}}\"의 Cindy를 업데이트하면 해당 컴퓨터의 동반자를 협업에 초대할 수 있습니다.",
+      "remoteCompanionHint": "\"{{device}}\"에서 이 동반자로 실행되며 해당 컴퓨터의 기억, Skill 및 모델 설정을 그대로 사용합니다."
     },
     "rolePill": {
       "unread": "읽지 않은 업데이트",
@@ -23204,7 +23219,11 @@
       "viewWorkerInMainWindow": "메인 창에서 보기",
       "remoteWorkerLoading": "{{device}}의 작업을 불러오는 중…",
       "remoteWorkerUnreachable": "{{device}}에 지금 연결할 수 없습니다. 다시 연결되면 이 Worker의 작업이 다시 표시됩니다.",
-      "closeAria": "닫기"
+      "closeAria": "닫기",
+      "leadCompanionLabel": "리더 · {{name}}",
+      "expandSplitWorkers": "Worker 창 2개 나란히 보기",
+      "collapseSplitWorkers": "단일 Worker 창으로 돌아가기",
+      "carriedSourceContextBadge": "최근 대화 맥락 포함됨"
     },
     "workerProject": {
       "missingDirectory": "이 디렉터리가 더 이상 존재하지 않습니다. 다른 디렉터리를 선택해 주세요.",
