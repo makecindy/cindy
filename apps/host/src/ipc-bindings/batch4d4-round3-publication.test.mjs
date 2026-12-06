@@ -120,7 +120,7 @@ async function fixture(context, controls = {}) {
     const bytes = Buffer.concat(chunks);
     const reply = (value, status = 200) => res.writeHead(status, {'content-type':'application/json'}).end(JSON.stringify(value));
     if (route.endsWith('/publish/init') && controls.bInit) {controls.bInit.resolve(); await controls.bRelease.promise;}
-    if (route.endsWith('/publish/init')) return reply({nextVersion:'1.1.0', ossKey:'fixture-oss', uploadUrl:hubUrl + '/oss'});
+    if (route.endsWith('/publish/init')) return reply({nextVersion:controls.nextVersion ?? '1.1.0', ossKey:'fixture-oss', uploadUrl:hubUrl + '/oss'});
     if (route === '/oss') {
       ossBytes.push(bytes.length);
       if (controls.duringPut === 'desktop') { desktops.push(DESKTOP_PID); await coexistence.monitor.scanNow(); }
@@ -167,7 +167,8 @@ async function fixture(context, controls = {}) {
       }
       return reply({slug:name,version:'1.1.0',files});
     }
-    return reply({slug:name,version:controls.hubVersion ?? '1.1.0',visibility:'public',owner:{slug:'fixture-author',name:'Fixture'},isMine:true});
+    return reply({slug:name,version:controls.hubVersion ?? '1.1.0',pendingVersion:controls.pendingVersion,
+      moderationStatus:controls.moderationStatus,visibility:'public',owner:{slug:'fixture-author',name:'Fixture'},isMine:true});
   });
   const hubUrl = await listen(t, hub);
   const logs = [];
@@ -582,7 +583,7 @@ test('source removal immediately after the registry write does not interrupt the
   assert.equal(f.commits.length, 1);
 });
 
-for (const state of ['current', 'superseded', 'newer baseline']) {
+for (const state of ['current', 'superseded', 'newer baseline', 'rejected']) {
   test('recovery after the registry write, with no source and a ' + state + ' publication', { timeout: 5000 }, async t => {
     const controls = {};
     const f = await fixture(t, controls);
@@ -604,7 +605,12 @@ for (const state of ['current', 'superseded', 'newer baseline']) {
     assert.equal(applied?.version, '1.1.0');
 
     fs.renameSync(f.absolutePath, f.absolutePath + '-moved');
-    if (state !== 'current') controls.hubVersion = '1.2.0';
+    if (state === 'rejected') {
+      controls.hubVersion = '1.0.0';
+      controls.pendingVersion = { version: '1.1.0', status: 'rejected' };
+    } else if (state !== 'current') {
+      controls.hubVersion = '1.2.0';
+    }
     const snapshotMd = path.join(snapshot, 'SKILL.md');
     if (state === 'newer baseline') {
       fs.mkdirSync(snapshot, { recursive: true });
@@ -740,6 +746,47 @@ test('recovery gives an untried receipt priority over entries whose cooldown has
   }
 });
 
+for (const result of ['rejected pending', 'rejected latest', 'different pending version']) {
+  test('recovery checks moderation for the exact version: ' + result, { timeout: 5000 }, async t => {
+    const controls = { holdCommit: true };
+    const f = await fixture(t, controls);
+    const liveMd = path.join(f.absolutePath, 'SKILL.md');
+    const original = fs.readFileSync(liveMd, 'utf8');
+    assert.equal((await f.publish()).success, true);
+    assert.equal(f.stages().length, 1);
+
+    if (result === 'rejected pending') {
+      controls.hubVersion = '1.0.0';
+      controls.pendingVersion = { version: '1.1.0', status: 'rejected' };
+    } else if (result === 'rejected latest') {
+      controls.moderationStatus = 'blocked';
+    } else {
+      controls.pendingVersion = { version: '1.2.0', status: 'rejected' };
+    }
+    assert.equal((await f.resetRoute()).success, true);
+    assert.deepEqual(f.stages(), []);
+    assert.equal(f.requestsOf('GET', '/files?version=1.1.0&includeHashes=1'), 1);
+    const installed = await registry.getInstall(f.name, f.absolutePath);
+    const snapshot = getSnapshotPath(f.name, f.owner.dataOwnerId);
+    if (result === 'different pending version') {
+      assert.equal(installed?.version, '1.1.0');
+      assert.equal(fs.existsSync(snapshot), true);
+    } else {
+      assert.equal(installed, null);
+      assert.equal(fs.existsSync(snapshot), false);
+      assert.equal(fs.readFileSync(liveMd, 'utf8'), original);
+    }
+    assert.equal(f.commits.length, 1);
+    if (result === 'rejected pending') {
+      controls.holdCommit = false;
+      controls.nextVersion = '1.2.0';
+      assert.equal((await f.publish('1.2.0')).success, true);
+      assert.deepEqual(f.commits.map(commit => commit.version), ['1.1.0', '1.2.0']);
+      assert.deepEqual(f.stages(), []);
+    }
+  });
+}
+
 test('an exact historical match releases the slug without creating an old local baseline', { timeout: 5000 }, async t => {
   const controls = { holdCommit: true };
   const f = await fixture(t, controls);
@@ -764,6 +811,12 @@ for (const [label, hubVersion, history] of [
   ['missing history', '1.2.0', { historyUnavailable: true }],
   ['an older release', '1.0.0', {}],
   ['an ambiguous version', '1_2_0', {}],
+  ['rejected version with different contents', '1.0.0', {
+    pendingVersion: { version: '1.1.0', status: 'failed' }, historyMismatch: true,
+  }],
+  ['rejected version without historical files', '1.0.0', {
+    pendingVersion: { version: '1.1.0', status: 'rejected' }, historyUnavailable: true,
+  }],
 ]) {
   test('inconclusive supersession (' + label + ') retains the receipt', { timeout: 5000 }, async t => {
     const controls = { holdCommit: true };
@@ -774,6 +827,7 @@ for (const [label, hubVersion, history] of [
 
     Object.assign(controls, history, { hubVersion });
     assert.equal((await f.resetRoute()).success, true);
+    if (history.pendingVersion) assert.equal(f.requestsOf('GET', '/files?version=1.1.0&includeHashes=1'), 1);
     assert.deepEqual(f.stages(), stages);
     assert.equal((await capture(f.publish())).code, 'REMOTE_RESULT_UNKNOWN');
     assert.equal(await registry.getInstall(f.name, f.absolutePath), null);

@@ -5,7 +5,7 @@ import matter from 'gray-matter';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
-import { activePublishedReviewVersion } from '../../../desktop/src/shared/skillhubPublishedStatus.js';
+import { activePublishedReviewVersion, effectivePublishedStatus, effectivePublishedStatusVersion } from '../../../desktop/src/shared/skillhubPublishedStatus.js';
 import { physicalIdentity } from '../../../desktop/src/main/skillhub/skillScanGrants.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -71,7 +71,7 @@ type Pending = PendingPublication | PendingVisibility;
 
 class PublicationSourceUnavailable extends Error {}
 
-type PublicationProof = { state: 'current' | 'superseded'; authorId: string };
+type PublicationProof = { mode: 'apply' | 'repair-only'; authorId: string };
 
 function isLaterRelease(current: string | null | undefined, previous: string): boolean {
   const release = /^\d+\.\d+\.\d+$/;
@@ -245,7 +245,7 @@ export function createSkillhubPublication(
 
   async function finalize(ctx: Context, dir: string, receipt: PendingPublication, checkScope: () => void, proof?: PublicationProof) {
     const source = path.join(dir, 'snapshot');
-    const repairOnly = proof?.state === 'superseded';
+    const repairOnly = proof?.mode === 'repair-only';
     const checkSource = () => {
       checkScope();
       if (!service.isPublicationSourceCurrent(ctx, receipt.source, receipt.identity, receipt.project)) {
@@ -325,14 +325,15 @@ export function createSkillhubPublication(
     const input = { name: receipt.name, catalogScope: receipt.catalogScope ?? undefined };
     const info = await market.info(input.name, input.catalogScope);
     if (!('info' in info) || !(info.info?.isMine || info.info?.canManage) || !info.info.authorId) return null;
-    const effectiveVersion = activePublishedReviewVersion(info.info) ?? info.info.latestVersion;
-    const state = effectiveVersion === receipt.version ? 'current'
-      : isLaterRelease(effectiveVersion, receipt.version) ? 'superseded' : null;
-    if (!state) return null;
+    const currentVersion = activePublishedReviewVersion(info.info) ?? info.info.latestVersion;
+    const rejectedVersion = effectivePublishedStatus(info.info) === 'rejected' ? effectivePublishedStatusVersion(info.info) : null;
+    const mode = rejectedVersion === receipt.version || isLaterRelease(currentVersion, receipt.version) ? 'repair-only'
+      : currentVersion === receipt.version ? 'apply' : null;
+    if (!mode) return null;
     const response = await market.getPublishedFiles({ ...input, version: receipt.version, includeHashes: true });
     return response.version === receipt.version
       && hashFolderManifest(publishedManifest(response.files, { forPublication: true })) === receipt.folderHash
-      ? { state, authorId: info.info.authorId } : null;
+      ? { mode, authorId: info.info.authorId } : null;
   }
 
   async function finalizeVisibility(dir: string, receipt: PendingVisibility, check: () => void) {
