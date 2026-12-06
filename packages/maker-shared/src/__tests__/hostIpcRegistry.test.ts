@@ -152,18 +152,18 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:usage:subscription-capacity': '238f88262720be64',
   'maker:usage:today': 'e23a90332558ed8c',
   'maker:usage:xai-subscription': '1a15a9912fc4159c',
-  'plugin-author:add-maintainer': '3ba09e1fc78d11ea',
+  'plugin-author:add-maintainer': '2e8e45658fafd562',
   'plugin-author:cancel-review': 'fd70fe4d0a11c454',
-  'plugin-author:department-members': '019c0f72a5cd888f',
-  'plugin-author:departments': '33492cdf2dbad93c',
-  'plugin-author:list-plugins': '3624ccc9b84f9011',
-  'plugin-author:lookup-colleagues': '6451d5e940fb3d51',
-  'plugin-author:maintainers': '9a4deb6aee4c23c9',
-  'plugin-author:plugin': '5459bcca944e14ad',
-  'plugin-author:releases': '9c19d85289cf67cd',
+  'plugin-author:department-members': '7ecb3e2492edeac8',
+  'plugin-author:departments': '2db8c891c0b34cd9',
+  'plugin-author:list-plugins': 'e674df0635b3253d',
+  'plugin-author:lookup-colleagues': '6a5110bd55988ba4',
+  'plugin-author:maintainers': '9825abcd7d7ba526',
+  'plugin-author:plugin': 'dac57233ded21bdb',
+  'plugin-author:releases': 'b5d50720fb8f0fd5',
   'plugin-author:remove-maintainer': '79611685eb5f65a6',
-  'plugin-author:search-colleagues': '44003cdae8915d47',
-  'plugin-author:update-plugin': '6af2f73474a66ab5',
+  'plugin-author:search-colleagues': '58953e96ba8aa9c6',
+  'plugin-author:update-plugin': '7cb7254ae4289f13',
   'plugin-market:author-usage': '3f86b60f29787b93',
   'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
   'skillhub:compare-published': '3cfe0733cb3dc4f3',
@@ -276,6 +276,32 @@ describe('host IPC registry', () => {
     expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: '1' }])).toBe('argument 1.page must be a finite number');
     expect(checkHostIpcValue({ type: 'object', properties: {} }, { [identity]: 1 }, 'result'))
       .toBe(`result.${identity} is not part of the contract`);
+  });
+
+  it('checks the plugin author result fields without requiring optional server fields', () => {
+    const member = { membershipId: 'm1', displayName: null, email: null };
+    const colleague = { ...member, active: true };
+    const maintainer = { ...member, id: 'a1', authorizationRole: 'maintainer' };
+    const plugin = { id: 'p1', ghostId: 'fixture.ghost', myRole: 'creator', status: 'active', name: 'Fixture' };
+    const detail = { ...plugin, visibilityAudience: { type: 'all' }, lastRejection: null };
+    const results = {
+      'add-maintainer': maintainer,
+      'department-members': { members: [colleague], total: 1 },
+      departments: [{ id: 'd1', name: 'Design', parentId: null, sortOrder: 0 }],
+      'list-plugins': { plugins: [plugin], nextCursor: null },
+      'lookup-colleagues': [colleague],
+      maintainers: [maintainer],
+      plugin: detail,
+      releases: { releases: [{ id: 'r1', version: '1.0.0' }], nextCursor: null },
+      'search-colleagues': [colleague],
+      'update-plugin': detail,
+    };
+    for (const [channel, payload] of Object.entries(results)) {
+      const { result } = findHostIpcEntry(`plugin-author:${channel}`)!;
+      expect(checkHostIpcValue(result, payload)).toBeNull();
+      const drifted = Array.isArray(payload) ? [{ ...payload[0], unknownField: true }] : { ...payload, unknownField: true };
+      expect(checkHostIpcValue(result, drifted)).toContain('unknownField is not part of the contract');
+    }
   });
 
   it('requires the author usage fields and keeps hidden counts distinct from exact counts', () => {

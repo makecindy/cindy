@@ -101,7 +101,7 @@ import {
   makerTaskProjectionsIpcBindings,
   type MakerTaskProjectionsDeps,
 } from './maker-task-projections.js';
-import { pluginAuthorIpcBindings, type PluginAuthorIpcDeps } from './plugin-author.js';
+import { PLUGIN_AUTHOR_RESULT_FIELDS, pluginAuthorIpcBindings, type PluginAuthorIpcDeps } from './plugin-author.js';
 import {
   MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS,
   makerSubscriptionAccountsIpcBindings,
@@ -165,6 +165,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_TASK_PROJECTIONS_RESULT_FIELDS,
   ...MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS,
   ...MAKER_USAGE_RESULT_FIELDS,
+  ...PLUGIN_AUTHOR_RESULT_FIELDS,
   ...PLUGIN_MARKET_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
   ...SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS,

@@ -69,7 +69,7 @@ export function agentResourceSettingsIpcBindings(
     // declares the trusted-renderer sender kind; there is no renderer event here.
     assertTrustedSender: () => {},
     readState: readAgentResourceSettingsState,
-    write: writeAgentResourceSetting as Parameters<typeof createAgentResourceSettingsIpc>[0]['write'],
+    write: (key, value) => writeAgentResourceSetting(key, value, { repairMalformedFile: true }),
     reset: resetAgentResourceSettings,
   });
 

@@ -21,6 +21,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import '../boot-settings.ts';
 
 import { HOST_IPC_FAMILIES, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -340,6 +341,25 @@ test('plugin author drops a response that arrives after the account changed', { 
     body: { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } },
   });
   assert.equal(h.events.at(-1)?.outcome, 'owner_scope_changed');
+  h.assertNoMismatch();
+});
+
+test('colleague lookup stays a read during and across a profile hold', { timeout: 10000 }, async t => {
+  let cycle = false;
+  const member = { membershipId: 'member-1', displayName: 'Fixture', email: null, active: true };
+  const h = await fixture(t, {
+    tokenHook: () => {
+      if (cycle) queueMicrotask(() => { h.hold(true); h.hold(false); });
+    },
+    upstream: () => ({ body: { members: [member] } }),
+  });
+  h.hold(true);
+  assert.deepEqual(await h.invoke('plugin-author:lookup-colleagues', [['member-1']]), [member]);
+  h.hold(false);
+  cycle = true;
+  assert.deepEqual(await h.invoke('plugin-author:lookup-colleagues', [['member-1']]), [member]);
+  assert.deepEqual(h.upstreamCalls.map(({ method, url, body }) => [method, url, body]),
+    Array.from({ length: 2 }, () => ['POST', '/api/me/colleagues/lookup', { membershipIds: ['member-1'] }]));
   h.assertNoMismatch();
 });
 

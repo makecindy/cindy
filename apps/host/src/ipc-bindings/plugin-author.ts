@@ -35,8 +35,9 @@ import {
 } from '../../../desktop/src/main/plugin-author/handlersCore.js';
 import { RequestNotSentError } from '../../../desktop/src/main/serverApiClient.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import type { AuthorDepartment, AuthorMemberReference, AuthorVisibilityAudience, Colleague, PersonalPluginDetail, PersonalPluginPage, PersonalPluginSummary, PersonalReleasePage, PluginMaintainer } from '../../../desktop/src/shared/pluginAuthor.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import type { HostIpcBinding, HostIpcHandlerContext } from './index.js';
+import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 
 export interface PluginAuthorIpcDeps {
   pluginAuthor: {
@@ -57,6 +58,93 @@ export interface PluginAuthorIpcDeps {
 
 type Handlers = ReturnType<typeof createPluginAuthorManagementHandlers>
   & ReturnType<typeof createPluginAuthorPickerHandlers>;
+
+type ReleaseReference = NonNullable<PersonalPluginSummary['currentRelease']>;
+type PersonalRelease = PersonalReleasePage['releases'][number];
+
+const memberFields = {
+  membershipId: 'required', displayName: 'required', email: 'required', department: 'optional',
+} as const satisfies ResultFields<AuthorMemberReference>;
+const colleagueFields = { ...memberFields, active: 'required' } as const satisfies ResultFields<Colleague>;
+const maintainerFields = {
+  ...memberFields, id: 'required', authorizationRole: 'required', authorizedAt: 'optional',
+} as const satisfies ResultFields<PluginMaintainer>;
+const memberDepartmentFields = { id: 'required', name: 'required' } as const satisfies
+  ResultFields<NonNullable<AuthorMemberReference['department']>> & ResultFields<NonNullable<Colleague['department']>>
+  & ResultFields<NonNullable<PluginMaintainer['department']>>;
+const pluginSummaryFields = {
+  id: 'required', ghostId: 'required', namespace: 'optional', name: 'required', description: 'optional',
+  myRole: 'required', status: 'required', disabledBy: 'optional', disabledByAdmin: 'optional',
+  latestReviewEvent: 'optional', currentRelease: 'optional', latestRelease: 'optional', pendingRelease: 'optional',
+  downloadStatistics: 'optional', usageStatistics: 'optional', createdAt: 'optional', updatedAt: 'optional',
+} as const satisfies ResultFields<PersonalPluginSummary>;
+const releaseReferenceFields = {
+  id: 'required', version: 'required', reviewStatus: 'optional', sha256: 'optional', sizeBytes: 'optional',
+  publishedAt: 'optional', displayUpdatedAt: 'optional', icon: 'optional',
+} as const satisfies ResultFields<ReleaseReference>;
+const releaseIconFields = { url: 'required' } as const satisfies ResultFields<NonNullable<ReleaseReference['icon']>>;
+
+const summaryChildren = (path: string) => ({
+  [path + '.latestReviewEvent']: {
+    id: 'required', kind: 'required', at: 'required', releaseId: 'required', actorType: 'required',
+  } satisfies ResultFields<NonNullable<PersonalPluginSummary['latestReviewEvent']>>,
+  [path + '.downloadStatistics']: { requestCount: 'required', last7DaysRequestCount: 'optional' } satisfies
+    ResultFields<NonNullable<PersonalPluginSummary['downloadStatistics']>>,
+  [path + '.usageStatistics']: { usageCount: 'required', usageCountLast7Days: 'optional' } satisfies
+    ResultFields<NonNullable<PersonalPluginSummary['usageStatistics']>>,
+  ...Object.fromEntries(['currentRelease', 'latestRelease', 'pendingRelease'].flatMap(key => [
+    [path + '.' + key, releaseReferenceFields], [path + '.' + key + '.icon', releaseIconFields],
+  ])),
+});
+
+const pluginDetailFields = {
+  result: {
+    ...pluginSummaryFields, visibilityAudience: 'optional', visibilityAudienceMembers: 'optional', lastRejection: 'optional',
+  } satisfies ResultFields<PersonalPluginDetail>,
+  ...summaryChildren('result'),
+  'result.visibilityAudience|0': { type: 'required' } satisfies ResultFields<Extract<AuthorVisibilityAudience, { type: 'all' }>>,
+  'result.visibilityAudience|1': {
+    type: 'required', membershipIds: 'optional', departmentIds: 'optional', emails: 'optional', roles: 'optional',
+  } satisfies ResultFields<Extract<AuthorVisibilityAudience, { type: 'matchAny' }>>,
+  'result.visibilityAudienceMembers[]': memberFields,
+  'result.visibilityAudienceMembers[].department': memberDepartmentFields,
+  'result.lastRejection': { createdAt: 'required', detail: 'optional' } satisfies ResultFields<NonNullable<PersonalPluginDetail['lastRejection']>>,
+} as const;
+
+const colleagueListFields = { 'result[]': colleagueFields, 'result[].department': memberDepartmentFields };
+
+export const PLUGIN_AUTHOR_RESULT_FIELDS: HostIpcResultFields = {
+  'plugin-author:add-maintainer': { result: maintainerFields, 'result.department': memberDepartmentFields },
+  'plugin-author:department-members': {
+    result: { members: 'required', total: 'required' } satisfies ResultFields<Awaited<ReturnType<Handlers['departmentMembers']>>>,
+    'result.members[]': colleagueFields,
+    'result.members[].department': memberDepartmentFields,
+  },
+  'plugin-author:departments': {
+    'result[]': { id: 'required', name: 'required', parentId: 'required', sortOrder: 'required' } satisfies ResultFields<AuthorDepartment>,
+  },
+  'plugin-author:list-plugins': {
+    result: { plugins: 'required', nextCursor: 'required' } satisfies ResultFields<PersonalPluginPage>,
+    'result.plugins[]': pluginSummaryFields,
+    ...summaryChildren('result.plugins[]'),
+  },
+  'plugin-author:lookup-colleagues': colleagueListFields,
+  'plugin-author:maintainers': { 'result[]': maintainerFields, 'result[].department': memberDepartmentFields },
+  'plugin-author:plugin': pluginDetailFields,
+  'plugin-author:releases': {
+    result: { releases: 'required', nextCursor: 'required' } satisfies ResultFields<PersonalReleasePage>,
+    'result.releases[]': {
+      id: 'required', version: 'required', reviewStatus: 'optional', status: 'optional',
+      publishedAt: 'optional', createdAt: 'optional', review: 'optional', uploadFailure: 'optional',
+    } satisfies ResultFields<PersonalRelease>,
+    'result.releases[].review': {
+      outcome: 'required', decidedAt: 'required', reason: 'required', actorType: 'required',
+    } satisfies ResultFields<NonNullable<PersonalRelease['review']>>,
+    'result.releases[].uploadFailure': { code: 'required', message: 'required' } satisfies ResultFields<NonNullable<PersonalRelease['uploadFailure']>>,
+  },
+  'plugin-author:search-colleagues': colleagueListFields,
+  'plugin-author:update-plugin': pluginDetailFields,
+};
 
 export function pluginAuthorIpcBindings(
   { pluginAuthor: deps, assertWritable, profileHoldGeneration }: PluginAuthorIpcDeps,
@@ -81,13 +169,15 @@ export function pluginAuthorIpcBindings(
       }
       assertWritable();
     };
-    const fetch: AuthorFetch = (apiPath, options) => deps.fetch(apiPath, {
-      ...options,
-      signal: options.signal ? AbortSignal.any([options.signal, ctx.signal]) : ctx.signal,
-      // Reads stay allowed during a hold (a write's preceding detail read included);
-      // anything else changes the server and needs the write admission.
-      beforeDispatch: (options.method ?? 'GET').toUpperCase() === 'GET' ? admitRead : admitWrite,
-    });
+    const fetch: AuthorFetch = (apiPath, options) => {
+      const method = (options.method ?? 'GET').toUpperCase();
+      const isRead = method === 'GET' || (method === 'POST' && apiPath === '/api/me/colleagues/lookup');
+      return deps.fetch(apiPath, {
+        ...options,
+        signal: options.signal ? AbortSignal.any([options.signal, ctx.signal]) : ctx.signal,
+        beforeDispatch: isRead ? admitRead : admitWrite,
+      });
+    };
     const api = new PluginAuthorApi({
       fetch,
       pluginBaseUrl: deps.pluginBaseUrl,

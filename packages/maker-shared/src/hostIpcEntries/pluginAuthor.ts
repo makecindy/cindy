@@ -20,7 +20,69 @@
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const RESOURCE_ID: HostIpcSchema = { type: 'string', nonBlank: true, maxLength: 256 };
-const JSON_RESULT: HostIpcSchema = { type: 'json' };
+const text = { type: 'string' } as const;
+const number = { type: 'number' } as const;
+const boolean = { type: 'boolean' } as const;
+const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties }) as const;
+const array = (items: HostIpcSchema) => ({ type: 'array', items }) as const;
+const nullable = <T extends HostIpcSchema>(schema: T) => ({ ...schema, nullable: true }) as const;
+const optional = <T extends HostIpcSchema>(schema: T) => ({ ...schema, optional: true }) as const;
+const enumText = (...values: string[]) => ({ type: 'string', enum: values }) as const;
+
+const member = {
+  membershipId: text,
+  displayName: nullable(text),
+  email: nullable(text),
+  department: optional(nullable(object({ id: text, name: text }))),
+};
+const colleague = object({ ...member, active: boolean });
+const department = object({ id: text, name: text, parentId: nullable(text), sortOrder: number });
+const maintainer = object({
+  ...member, id: text, authorizationRole: enumText('creator', 'maintainer'), authorizedAt: optional(text),
+});
+const reviewStatus = enumText('pending', 'approved', 'rejected', 'cancelled');
+const releaseReference = object({
+  id: text, version: text, reviewStatus: optional(nullable(reviewStatus)),
+  sha256: optional(text), sizeBytes: optional(number), publishedAt: optional(nullable(text)),
+  displayUpdatedAt: optional(nullable(text)), icon: optional(nullable(object({ url: text }))),
+});
+const release = object({
+  id: text, version: text, reviewStatus: optional(nullable(reviewStatus)), status: optional(text),
+  publishedAt: optional(nullable(text)), createdAt: optional(text),
+  review: optional(nullable(object({
+    outcome: enumText('approved', 'rejected', 'cancelled'), decidedAt: text,
+    reason: nullable(text), actorType: text,
+  }))),
+  uploadFailure: optional(nullable(object({ code: text, message: text }))),
+});
+const pluginSummary = {
+  id: text, ghostId: text, namespace: optional(nullable(text)), name: text, description: optional(nullable(text)),
+  myRole: enumText('creator', 'maintainer'), status: enumText('active', 'disabled', 'archived'),
+  disabledBy: optional(nullable(enumText('author', 'organization', 'platform'))), disabledByAdmin: optional(boolean),
+  latestReviewEvent: optional(nullable(object({
+    id: text, kind: enumText('approved', 'rejected', 'disabled'), at: text, releaseId: nullable(text), actorType: text,
+  }))),
+  currentRelease: optional(nullable(releaseReference)), latestRelease: optional(nullable(releaseReference)),
+  pendingRelease: optional(nullable(releaseReference)),
+  downloadStatistics: optional(object({ requestCount: text, last7DaysRequestCount: optional(text) })),
+  usageStatistics: optional(object({ usageCount: text, usageCountLast7Days: optional(text) })),
+  createdAt: optional(text), updatedAt: optional(text),
+};
+const visibilityAudienceResult = {
+  type: 'oneOf', variants: [
+    object({ type: enumText('all') }),
+    object({
+      type: enumText('matchAny'), membershipIds: optional(array(text)), departmentIds: optional(array(text)),
+      emails: optional(array(text)), roles: optional(array(text)),
+    }),
+  ],
+} as const;
+const pluginDetail = object({
+  ...pluginSummary,
+  visibilityAudience: optional(visibilityAudienceResult),
+  visibilityAudienceMembers: optional(array(object(member))),
+  lastRejection: optional(nullable(object({ createdAt: text, detail: optional({ type: 'json' }) }))),
+});
 
 const VISIBILITY_AUDIENCE: HostIpcSchema = {
   type: 'object',
@@ -57,7 +119,7 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
         },
       },
     ],
-    result: JSON_RESULT,
+    result: maintainer,
   },
   {
     channel: 'plugin-author:cancel-review',
@@ -88,7 +150,7 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
         },
       },
     ],
-    result: JSON_RESULT,
+    result: object({ members: array(colleague), total: { type: 'number', integer: true } }),
   },
   {
     channel: 'plugin-author:departments',
@@ -97,7 +159,7 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
     access: 'read',
     sender: 'trusted-app-renderer',
     params: [],
-    result: JSON_RESULT,
+    result: array(department),
   },
   {
     channel: 'plugin-author:list-plugins',
@@ -106,7 +168,7 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
     access: 'read',
     sender: 'trusted-app-renderer',
     params: [{ type: 'string', maxLength: 4096, optional: true, nullable: true }],
-    result: JSON_RESULT,
+    result: object({ plugins: array(object(pluginSummary)), nextCursor: nullable(text) }),
   },
   {
     channel: 'plugin-author:lookup-colleagues',
@@ -117,7 +179,7 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
     params: [
       { type: 'array', items: { type: 'string', nonBlank: true, maxLength: 128 }, maxItems: 500 },
     ],
-    result: JSON_RESULT,
+    result: array(colleague),
   },
   {
     channel: 'plugin-author:maintainers',
@@ -126,7 +188,7 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
     access: 'read',
     sender: 'trusted-app-renderer',
     params: [RESOURCE_ID],
-    result: JSON_RESULT,
+    result: array(maintainer),
   },
   {
     channel: 'plugin-author:plugin',
@@ -135,7 +197,7 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
     access: 'read',
     sender: 'trusted-app-renderer',
     params: [RESOURCE_ID],
-    result: JSON_RESULT,
+    result: pluginDetail,
   },
   {
     channel: 'plugin-author:releases',
@@ -152,7 +214,7 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
         },
       },
     ],
-    result: JSON_RESULT,
+    result: object({ releases: array(release), nextCursor: nullable(text) }),
   },
   {
     channel: 'plugin-author:remove-maintainer',
@@ -175,7 +237,7 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
     access: 'read',
     sender: 'trusted-app-renderer',
     params: [{ type: 'string', nonBlank: true, maxLength: 254 }],
-    result: JSON_RESULT,
+    result: array(colleague),
   },
   {
     channel: 'plugin-author:update-plugin',
@@ -189,6 +251,6 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
         properties: { pluginId: RESOURCE_ID, update: PLUGIN_UPDATE },
       },
     ],
-    result: JSON_RESULT,
+    result: pluginDetail,
   },
 ];
