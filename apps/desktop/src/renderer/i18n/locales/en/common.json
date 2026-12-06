@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Read quota for the Baidu account you sign in to. This does not verify a match with the model key. The connection lasts until Cindy closes.",
+      "connect": "Connect Qianfan quota",
+      "disconnect": "Disconnect Qianfan quota",
+      "tokensLine": "{{remaining}} / {{total}} tokens left"
+    },
     "bailianCodingConfirm": "Confirm account binding",
     "bailianCodingNote": "Confirm that the Coding Plan under the Bailian account you signed into is the one used by this connection. Quota comes from the account you bind for this app session.",
     "stepFunPlan": {
@@ -2435,6 +2442,8 @@
         "failed": "Failed to install {{agent}} on {{hostId}}: {{message}}. Open Settings → Remote → expand {{hostId}} for the full log."
       },
       "hostKey": {
+        "firstCheck": "Compare this fingerprint with the server administrator or another trusted source before connecting.",
+        "trustFingerprint": "Trust Fingerprint",
         "title": "SSH Host Key Changed",
         "review": "Review Host Key",
         "explanation": "The identity key for {{host}} no longer matches the key Cindy saved. Verify the new fingerprint with the server administrator before updating trust.",
@@ -10664,6 +10673,8 @@
         "updateRequired": "Update Cindy on {{device}} to read its plugins.",
         "fileInstallUnavailable": "{{device}} cannot install plugins from a file right now. Installed plugins keep their enabled and approval settings. Plugins that need a browser cannot run for now.",
         "managingTarget": "Managing {{device}}",
+        "managingDeviceCaption": "Managing remotely",
+        "managingCloudCaption": "Managing Cloud Cindy",
         "managingDescription": "Changes are saved on this computer.",
         "viewingTarget": "Installed on {{device}}",
         "unsupported": "The Cindy version on {{device}} does not support remote management yet. You can view its installed plugins here. To install, update, uninstall, enable, disable or configure plugins and manage project settings, update Cindy on that computer.",
@@ -16810,6 +16821,7 @@
         "favoriteConfig": "Saved setup",
         "recommended": "Recommended",
         "deviceCatalog": "Models on {{device}}",
+        "manageDeviceProvidersAria": "Configure models on {{device}}",
         "recommendedConfig": "Recommended setup",
         "customized": "Customized",
         "reset": "Reset to recommended",
@@ -19706,6 +19718,12 @@
         "offline": "Offline",
         "collapse": "Collapse this device",
         "expand": "Expand this device"
+      },
+      "deviceView": {
+        "label": "List layout",
+        "list": "Single list",
+        "devices": "By device",
+        "moreDevices": "More devices"
       },
       "foldAll": {
         "collapseGroups": "Collapse all groups",
@@ -26773,6 +26791,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "The result could not be confirmed. Check the cloud computer status before trying again.",
     "badge": "Cloud computer",
     "defaultNameWithPlace": "Cloud computer · {{place}}",
     "specs": {

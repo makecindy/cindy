@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Mostra a quota da conta Baidu com sessão iniciada, sem verificar se corresponde à chave do modelo. A ligação termina ao fechar a Cindy.",
+      "connect": "Ligar quota do Qianfan",
+      "disconnect": "Desligar quota do Qianfan",
+      "tokensLine": "Restam {{remaining}} de {{total}} tokens"
+    },
     "bailianCodingConfirm": "Confirmar associação da conta",
     "bailianCodingNote": "Confirme que esta ligação usa o Coding Plan da conta Bailian em que iniciou sessão. A quota vem da conta associada nesta sessão.",
     "stepFunPlan": {
@@ -2483,6 +2490,8 @@
         "failed": "Falha ao instalar {{agent}} em {{hostId}}: {{message}}. Abra Definições → Máquinas remotas → expanda {{hostId}} para ver o registo completo."
       },
       "hostKey": {
+        "firstCheck": "Antes de ligar, confirme esta impressão digital com o administrador do servidor ou outra fonte de confiança.",
+        "trustFingerprint": "Confiar na impressão digital",
         "title": "Chave do anfitrião SSH alterada",
         "review": "Rever chave do anfitrião",
         "explanation": "A chave de identidade de {{host}} já não corresponde à chave guardada pelo Cindy. Confirme a nova impressão digital com o administrador do servidor antes de atualizar a confiança.",
@@ -10766,6 +10775,8 @@
         "updateRequired": "Atualize Cindy em {{device}} para ler os plugins.",
         "fileInstallUnavailable": "{{device}} não consegue instalar plugins a partir de um ficheiro neste momento. Os plugins instalados mantêm o seu estado de ativação e aprovação. Os que precisam de um navegador não podem ser executados de momento.",
         "managingTarget": "A gerir {{device}}",
+        "managingDeviceCaption": "A gerir remotamente",
+        "managingCloudCaption": "A gerir a Cloud Cindy",
         "managingDescription": "As alterações são guardadas neste computador.",
         "viewingTarget": "Instalado em {{device}}",
         "unsupported": "A versão do Cindy em {{device}} ainda não suporta gestão remota. Pode ver aqui os plugins instalados. Para instalar, atualizar, desinstalar, ativar, desativar ou configurar plugins e gerir as definições dos projetos, atualize o Cindy nesse computador.",
@@ -16962,6 +16973,7 @@
         "favoriteConfig": "Configuração guardada",
         "recommended": "Recomendado",
         "deviceCatalog": "Modelos em {{device}}",
+        "manageDeviceProvidersAria": "Configurar modelos em {{device}}",
         "recommendedConfig": "Configuração recomendada",
         "customized": "Personalizada",
         "reset": "Repor configuração recomendada",
@@ -19913,6 +19925,12 @@
         "offline": "Offline",
         "collapse": "Recolher este dispositivo",
         "expand": "Expandir este dispositivo"
+      },
+      "deviceView": {
+        "label": "Vista da lista",
+        "list": "Uma única lista",
+        "devices": "Por dispositivo",
+        "moreDevices": "Mais dispositivos"
       },
       "foldAll": {
         "collapseGroups": "Recolher todos os grupos",
@@ -27089,6 +27107,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Não foi possível confirmar o resultado. Verifique o estado do computador na nuvem antes de tentar novamente.",
     "badge": "Computador na nuvem",
     "defaultNameWithPlace": "Computador na nuvem · {{place}}",
     "specs": {

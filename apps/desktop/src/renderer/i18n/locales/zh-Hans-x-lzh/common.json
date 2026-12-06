@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "百度千帆 Token Plan",
+      "note": "显所登入百度账号之余额，未验模型密钥是否相符。退出 Cindy 则断。",
+      "connect": "连接千帆用量",
+      "disconnect": "断开千帆用量",
+      "tokensLine": "余 {{remaining}} / {{total}} Token"
+    },
     "bailianCodingConfirm": "确认系属账号",
     "bailianCodingNote": "请核所登百炼账号之 Coding Plan 为此连接所用。余量取自此次启用应用所系账号。",
     "stepFunPlan": {
@@ -2397,6 +2404,8 @@
         "failed": "远程 {{hostId}} 装 {{agent}} 未成：{{message}}。请至 规制 → 远方之机 → 展开 {{hostId}} 观完整日志。"
       },
       "hostKey": {
+        "firstCheck": "连线之前，请向服务器管理员或可信之源核验此指纹。",
+        "trustFingerprint": "信此指纹",
         "title": "SSH 主机密钥已变",
         "review": "核主机密钥",
         "explanation": "{{host}} 之身分密钥与 Cindy 所存之录不符。请先向服务器管理员核实新指纹，再更新信任之录。",
@@ -10588,6 +10597,8 @@
         "updateRequired": "请于 {{device}} 更新 Cindy，乃可读法器之录。",
         "fileInstallUnavailable": "{{device}} 暂不得由文件安装法器。既装法器之启用及批准照旧，须用浏览器者暂不能行。",
         "managingTarget": "方理「{{device}}」",
+        "managingDeviceCaption": "方遥理",
+        "managingCloudCaption": "方理云端 Cindy",
         "managingDescription": "变更将存于此机。",
         "viewingTarget": "「{{device}}」已纳之法器",
         "unsupported": "「{{device}}」之 Cindy 版本尚不支持远程管理。今可观其已纳之法器；若欲安装、升级、卸载、启用、禁用、设置或理案，请先于彼机更新 Cindy。",
@@ -16733,6 +16744,7 @@
         "favoriteConfig": "珍藏之设",
         "recommended": "荐",
         "deviceCatalog": "此列「{{device}}」之模型",
+        "manageDeviceProvidersAria": "设「{{device}}」之模型",
         "recommendedConfig": "所荐之设",
         "customized": "已自择",
         "reset": "复所荐",
@@ -19605,6 +19617,12 @@
         "offline": "失联",
         "collapse": "收此设备",
         "expand": "展此设备"
+      },
+      "deviceView": {
+        "label": "陈列之式",
+        "list": "合为一列",
+        "devices": "分机而观",
+        "moreDevices": "余机"
       },
       "foldAll": {
         "collapseGroups": "尽收诸组",
@@ -26625,6 +26643,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "操作之果尚未确认。请先察云电脑状态，再试。",
     "badge": "云主机",
     "defaultNameWithPlace": "云主机 · {{place}}",
     "specs": {

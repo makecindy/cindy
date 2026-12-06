@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { deliverHostPluginPush, type HostPluginPushWindow } from '../hostPluginPushDelivery';
+import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
+import { deliverHostPluginPush, deliverHostSkillhubRefresh, type HostPluginPushWindow } from '../hostPluginPushDelivery';
 
 const activeOwner = { dataOwnerId: 'account-a', ownerGeneration: 7 };
 
@@ -105,5 +106,42 @@ describe('deliverHostPluginPush', () => {
     expect(windows[0].webContents.send).toHaveBeenCalledWith('usage:today-spend-changed', { card: 'fixture' });
     expect(windows[0].webContents.send).toHaveBeenLastCalledWith('usage:today-spend-changed', { card: 'fixture' },
       { dataOwnerId: 'account-b', ownerGeneration: 1 });
+  });
+
+  it('only refreshes companion profiles for a trusted window on the producing owner generation', () => {
+    const windows = [windowFixture(true), windowFixture(false)];
+    const event = { channel: 'maker:bot-profile:changed', payload: { botId: 'cindy-default', change: 'created' } };
+    expect(deliver(windows, { ...event, ownerStamp: undefined })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
+    expect(deliver(windows, { ...event, boundaryPending: true })).toBe(0);
+    expect(deliver(windows, event)).toBe(1);
+    expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(windows[1].webContents.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('deliverHostSkillhubRefresh', () => {
+  it.each([
+    [SKILLHUB_LOCAL_STATE_CHANGED, []],
+    ['skillhub:usage-analytics-refreshed', [{}]],
+  ] as const)('delivers %s only to trusted windows with its existing payload', (channel, args) => {
+    const trusted = windowFixture(true);
+    const untrusted = windowFixture(false);
+    deliverHostSkillhubRefresh({ channel, ownerStamp: activeOwner, activeOwner,
+      windows: [trusted, untrusted], isTrusted: window => window.trusted, boundaryPending: false });
+    expect(trusted.webContents.send).toHaveBeenCalledExactlyOnceWith(channel, ...args);
+    expect(untrusted.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ownerStamp: activeOwner, boundaryPending: true },
+    { ownerStamp: { ...activeOwner, dataOwnerId: 'account-b' }, boundaryPending: false },
+    { ownerStamp: { ...activeOwner, ownerGeneration: 6 }, boundaryPending: false },
+    { ownerStamp: undefined, boundaryPending: false },
+  ])('drops a refresh outside its active owner scope (%j)', ({ ownerStamp, boundaryPending }) => {
+    const window = windowFixture(true);
+    deliverHostSkillhubRefresh({ channel: SKILLHUB_LOCAL_STATE_CHANGED, ownerStamp, activeOwner,
+      windows: [window], isTrusted: candidate => candidate.trusted, boundaryPending });
+    expect(window.webContents.send).not.toHaveBeenCalled();
   });
 });

@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Affiche le quota du compte Baidu connecté, sans vérifier la correspondance avec la clé du modèle. La connexion se termine à la fermeture de Cindy.",
+      "connect": "Connecter le quota Qianfan",
+      "disconnect": "Déconnecter le quota Qianfan",
+      "tokensLine": "{{remaining}} jetons restants sur {{total}}"
+    },
     "bailianCodingConfirm": "Confirmer le compte associé",
     "bailianCodingNote": "Confirmez que cette connexion utilise le Coding Plan du compte Bailian connecté. Le quota provient du compte associé pendant cette session.",
     "stepFunPlan": {
@@ -2483,6 +2490,8 @@
         "failed": "Impossible d'installer {{agent}} sur {{hostId}} : {{message}}. Ouvrez Paramètres → Machines distantes → développez {{hostId}} pour consulter le journal complet."
       },
       "hostKey": {
+        "firstCheck": "Avant la connexion, vérifiez cette empreinte auprès de l’administrateur du serveur ou d’une autre source fiable.",
+        "trustFingerprint": "Approuver l’empreinte",
         "title": "La clé d'hôte SSH a changé",
         "review": "Vérifier la clé d'hôte",
         "explanation": "La clé d'identité de {{host}} ne correspond plus à celle enregistrée par Cindy. Vérifiez la nouvelle empreinte auprès de l'administrateur du serveur avant de mettre à jour la confiance.",
@@ -10766,6 +10775,8 @@
         "updateRequired": "Mettez Cindy à jour sur {{device}} pour lire ses plugins.",
         "fileInstallUnavailable": "{{device}} ne peut pas installer de plugins depuis un fichier pour le moment. L’état d’activation et d’approbation des plugins installés est conservé. Les plugins qui nécessitent un navigateur ne peuvent temporairement pas fonctionner.",
         "managingTarget": "Gestion de {{device}}",
+        "managingDeviceCaption": "Gestion à distance",
+        "managingCloudCaption": "Gestion de Cloud Cindy",
         "managingDescription": "Les modifications sont enregistrées sur cet ordinateur.",
         "viewingTarget": "Installé sur {{device}}",
         "unsupported": "La version de Cindy sur {{device}} ne prend pas encore en charge la gestion à distance. Vous pouvez voir ici ses plugins installés. Pour installer, mettre à jour, désinstaller, activer, désactiver ou configurer des plugins et gérer les paramètres des projets, mettez à jour Cindy sur cet ordinateur.",
@@ -16962,6 +16973,7 @@
         "favoriteConfig": "Configuration enregistrée",
         "recommended": "Recommandé",
         "deviceCatalog": "Modèles sur {{device}}",
+        "manageDeviceProvidersAria": "Configurer les modèles sur {{device}}",
         "recommendedConfig": "Configuration recommandée",
         "customized": "Personnalisé",
         "reset": "Réinitialiser",
@@ -19913,6 +19925,12 @@
         "offline": "Hors ligne",
         "collapse": "Réduire cet appareil",
         "expand": "Développer cet appareil"
+      },
+      "deviceView": {
+        "label": "Affichage de la liste",
+        "list": "Une seule liste",
+        "devices": "Par appareil",
+        "moreDevices": "Autres appareils"
       },
       "foldAll": {
         "collapseGroups": "Réduire tous les groupes",
@@ -27089,6 +27107,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Le résultat n’a pas pu être confirmé. Vérifiez l’état de l’ordinateur cloud avant de réessayer.",
     "badge": "Hôte Cloud",
     "defaultNameWithPlace": "Hôte Cloud · {{place}}",
     "specs": {

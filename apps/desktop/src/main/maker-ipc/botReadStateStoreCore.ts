@@ -183,13 +183,17 @@ function writeDocument(dir: string, document: BotReadStateShape): void {
   }
 }
 
+export function readBotReadStateSnapshotAt(dir: string) {
+  const { positions, acknowledgedPositions } = readDocumentForDisplay(dir);
+  return { positions, acknowledgedPositions: acknowledgedPositions ?? positions };
+}
+
 export function loadBotReadStateAt(dir: string): BotReadStateMap {
-  return readDocumentForDisplay(dir).positions;
+  return readBotReadStateSnapshotAt(dir).positions;
 }
 
 export function loadAcknowledgedBotReadStateAt(dir: string): BotReadStateMap {
-  const document = readDocumentForDisplay(dir);
-  return document.acknowledgedPositions ?? document.positions;
+  return readBotReadStateSnapshotAt(dir).acknowledgedPositions;
 }
 
 function changedKeysBetween(before: BotReadStateMap, after: BotReadStateMap): string[] {

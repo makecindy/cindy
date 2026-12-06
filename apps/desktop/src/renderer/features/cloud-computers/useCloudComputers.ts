@@ -16,6 +16,7 @@ import {
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { extractIpcError } from '@/utils/ipcError';
 import { recordKnownCloudDeviceIds } from '@/features/remote-device/deviceIconStore';
 import {
   hasActiveReconnectWindow,
@@ -54,13 +55,15 @@ function writeCloudComputersCache(api: object, entry: CachedCloudComputers): voi
 
 type PendingPower = { action: CloudComputerPowerAction; revision: number; afterRead: number };
 
+type CloudComputerWriteError = 'ACCOUNT_REAUTH_REQUIRED' | 'PRECONDITION_FAILED' | 'PERMISSION_DENIED' | 'RESULT_UNKNOWN' | 'FAILED';
+
 export type CloudComputerPowerOutcome =
   | { ok: true }
-  | { ok: false; code: 'STATE_CHANGED' | 'PERMISSION_DENIED' | 'FAILED' };
+  | { ok: false; code: 'STATE_CHANGED' | CloudComputerWriteError };
 
 export type CloudComputerReconnectOutcome =
   | { ok: true; expiresAt: string }
-  | { ok: false; code: 'UNAVAILABLE' | 'PERMISSION_DENIED' | 'FAILED' };
+  | { ok: false; code: 'UNAVAILABLE' | CloudComputerWriteError };
 
 export interface UseCloudComputersState {
   supported: boolean;
@@ -78,11 +81,19 @@ export interface UseCloudComputersState {
   requestReconnect: (machine: CloudComputerMachine) => Promise<CloudComputerReconnectOutcome>;
 }
 
-function classifyError(error: unknown): 'STATE_CHANGED' | 'PERMISSION_DENIED' | 'FAILED' {
-  const message = error instanceof Error ? error.message : String(error);
-  if (message.includes('[PRECONDITION_FAILED]')) return 'STATE_CHANGED';
-  if (message.includes('[PERMISSION_DENIED]')) return 'PERMISSION_DENIED';
-  return 'FAILED';
+function classifyError(error: unknown): 'STATE_CHANGED' | CloudComputerWriteError {
+  const code = extractIpcError(error)?.code;
+  switch (code) {
+    case 'CLOUD_COMPUTER_STATE_CHANGED':
+      return 'STATE_CHANGED';
+    case 'ACCOUNT_REAUTH_REQUIRED':
+    case 'PRECONDITION_FAILED':
+    case 'PERMISSION_DENIED':
+    case 'RESULT_UNKNOWN':
+      return code;
+    default:
+      return 'FAILED';
+  }
 }
 
 function createOperationId(): string {
@@ -358,7 +369,10 @@ export function useCloudComputers(options: {
         return { ok: true };
       } catch (error) {
         const code = classifyError(error);
-        if (code === 'STATE_CHANGED') {
+        if (code === 'RESULT_UNKNOWN' && ownerRef.current === targetOwner) {
+          void refresh(true);
+        }
+        if (code === 'STATE_CHANGED' && ownerRef.current === targetOwner) {
           operationIdsRef.current.delete(opKey);
           void refresh();
         }
@@ -400,10 +414,13 @@ export function useCloudComputers(options: {
       } catch (error) {
         const code = classifyError(error);
         if (code === 'STATE_CHANGED') {
-          void refresh();
+          if (ownerRef.current === targetOwner) void refresh();
           return { ok: false, code: 'UNAVAILABLE' };
         }
-        return { ok: false, code: code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'FAILED' };
+        if (code === 'RESULT_UNKNOWN' && ownerRef.current === targetOwner) {
+          void refresh(true);
+        }
+        return { ok: false, code };
       }
     },
     [refresh],

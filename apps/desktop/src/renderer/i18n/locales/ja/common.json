@@ -46,6 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "qianfan": {
+      "title": "百度千帆 Token Plan",
+      "note": "ログインした百度アカウントの残り枠を表示します。モデルキーとの一致は確認しません。Cindy を閉じると接続が終了します。",
+      "connect": "千帆の使用枠を接続",
+      "disconnect": "千帆の使用枠を切断",
+      "tokensLine": "残り {{remaining}} / {{total}} トークン"
+    },
     "bailianCodingConfirm": "アカウントの紐付けを確認",
     "bailianCodingNote": "この接続で、ログインした Bailian アカウントの Coding Plan を使用していることを確認してください。クォータは、このセッションで紐付けたアカウントのものです。",
     "stepFunPlan": {
@@ -2397,6 +2404,8 @@
         "failed": "{{hostId}} への {{agent}} インストールに失敗: {{message}}。設定 → リモートマシン → {{hostId}} を展開して完全なログを確認してください。"
       },
       "hostKey": {
+        "firstCheck": "接続する前に、サーバー管理者など信頼できる情報源でこのフィンガープリントを確認してください。",
+        "trustFingerprint": "フィンガープリントを信頼",
         "title": "SSH ホスト鍵が変更されました",
         "review": "ホスト鍵を確認",
         "explanation": "{{host}} のホスト鍵が Cindy に保存された鍵と一致しません。信頼する鍵を更新する前に、サーバー管理者に新しいフィンガープリントを確認してください。",
@@ -10602,6 +10611,8 @@
         "updateRequired": "{{device}} の Cindy を更新してから、プラグイン一覧を読み込んでください。",
         "fileInstallUnavailable": "{{device}} では現在、ファイルからプラグインをインストールできません。インストール済みのプラグインの有効化と承認の状態は変わりません。ブラウザーが必要なプラグインは一時的に実行できません。",
         "managingTarget": "管理対象：{{device}}",
+        "managingDeviceCaption": "リモートで管理中",
+        "managingCloudCaption": "クラウド Cindy を管理中",
         "managingDescription": "変更はこのコンピューターに保存されます。",
         "viewingTarget": "{{device}} にインストール済み",
         "unsupported": "{{device}} の Cindy は、まだリモート管理に対応していません。インストール済みプラグインはここで確認できます。インストール、更新、アンインストール、有効・無効の切り替え、設定、プロジェクト管理を行うには、そのコンピューターの Cindy を更新してください。",
@@ -16734,6 +16745,7 @@
         "favoriteConfig": "保存した設定",
         "recommended": "推奨",
         "deviceCatalog": "{{device}} のモデルを表示しています",
+        "manageDeviceProvidersAria": "「{{device}}」のモデルを設定",
         "recommendedConfig": "推奨設定",
         "customized": "カスタム済み",
         "reset": "推奨に戻す",
@@ -19605,6 +19617,12 @@
         "offline": "オフライン",
         "collapse": "このデバイスを折りたたむ",
         "expand": "このデバイスを展開"
+      },
+      "deviceView": {
+        "label": "リストの表示方法",
+        "list": "1 つのリスト",
+        "devices": "デバイスごとに表示",
+        "moreDevices": "その他のデバイス"
       },
       "foldAll": {
         "collapseGroups": "すべてのグループを折りたたむ",
@@ -26625,6 +26643,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "結果を確認できませんでした。再試行する前にクラウドコンピューターの状態を確認してください。",
     "badge": "クラウドホスト",
     "defaultNameWithPlace": "クラウドホスト · {{place}}",
     "specs": {
