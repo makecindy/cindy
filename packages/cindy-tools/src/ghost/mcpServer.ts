@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import type {
   CindyEvaluateToolRequest,
-  CindyForgeScaffoldTemplate,
+  CindyForgeScaffoldRequest,
   CindyGhostInfo,
   CindyGhostSetupAllowedAction,
   CindyGhostSetupAssessment,
@@ -18,6 +18,7 @@ import {
   buildForgeGuideToc,
   extractForgeGuideSection,
 } from "./forgeGuideSections.js";
+import { CINDY_FORGE_SCAFFOLD_TEMPLATES, forgeConnectorInputSchema } from "./forgeConnectorInput.js";
 import { parseForgeSimulationScenario } from "./forgeSimulationSchema.js";
 
 /**
@@ -201,8 +202,10 @@ const D_GHOST_FORGE_SCAFFOLD = [
   "template 可选:plain(普通沙箱工具)、agent-action(卡片点击后让 Agent 继续/分叉/新建)、",
   "node-json-rpc(普通随包 Node 服务)、node-mcp(随包 stdio MCP)。Node 模板只写零依赖示例",
   "源码，不会执行 npm install / npx / postinstall。修改源码后按需求选择 ghost_forge_pack 或 ghost_forge_install。",
+  "connector 根据提供者声明、作者文档或结构化元数据生成 HTTPS MCP 或随包 CLI 连接器。先读 §7.5。必须传 connector 元数据，缺项时向用户核实，不猜端点、scope 或授权方式。",
+  "连接器草案由用户在 Cindy 确认后才写入。密钥、访问令牌和 OAuth client secret 只走 Host 可信连接卡与保险库，永远不要放在聊天、参数或源码中。",
   "骨架留空 icon。新插件按用途主动推荐一个图标方案，沿用用户已选来源，经用户同意后才生成图标。见手册 §7.1。",
-  "四种模板均可叠加 withUi:true，生成标准 MCP Apps 交互页面和 main.js 工具；不需要页面构建。参见 §4.23。",
+  "普通模板可叠加 withUi:true，生成标准 MCP Apps 交互页面和 main.js 工具；不需要页面构建。参见 §4.23。",
   "骨架不自动填写 ghost.json.releaseNotes；首次上架可省略，后续更新须补写相对上一已上架版本完整变化的纯文本说明，见 ghost_forge_guide 的第 2、7.3 章。",
   "会话工作目录内直接生成；工作目录外(例如相邻 worktree)走当前会话权限:",
   "本地 Full Access 自动放行,Auto 交审阅,Ask 向用户确认。不要因为目录在工作目录外就改换目录或空转重试。",
@@ -1228,18 +1231,13 @@ export async function handleForgeGuide(
 /** ghost_forge_scaffold 的 handler 主体(导出供单测)。 */
 export async function handleForgeScaffold(
   deps: CindyGhostsMcpDeps,
-  input: {
-    dir: string;
-    template: CindyForgeScaffoldTemplate;
-    withUi?: boolean;
-    id: string;
-    name: string;
-    description?: string;
-    minCindyVersion?: string;
-  },
+  input: CindyForgeScaffoldRequest,
+  signal?: AbortSignal,
 ): Promise<McpTextResult> {
   try {
-    const result = await deps.forgeScaffold(input);
+    const result = input.template === "connector"
+      ? await deps.forgeScaffold(input, signal)
+      : await deps.forgeScaffold(input);
     if (!result.ok) {
       deps.logger?.warn("ghost_forge_scaffold rejected", {
         dir: input.dir,
@@ -1253,7 +1251,8 @@ export async function handleForgeScaffold(
       {
         ok: false,
         errorCode: "INTERNAL",
-        message: err instanceof Error ? err.message : String(err),
+        message: input.template === "connector" ? "Connector scaffold failed."
+          : err instanceof Error ? err.message : String(err),
       },
       true,
     );
@@ -1750,10 +1749,11 @@ export function createCindyGhostsMcpServer(
         .string()
         .describe("要新建的插件源码目录绝对路径；目标已存在时会拒绝，不覆盖"),
       template: z
-        .enum(["plain", "agent-action", "node-json-rpc", "node-mcp"])
+        .enum(CINDY_FORGE_SCAFFOLD_TEMPLATES)
         .describe(
-          "起步模板:普通插件 / Agent 交互卡 / 普通 Node 服务 / stdio MCP",
+          "起步模板:普通插件 / Agent 交互卡 / 普通 Node 服务 / stdio MCP / 连接器",
         ),
+      connector: forgeConnectorInputSchema.optional().describe("仅用于 connector 模板。仅传有出处的公开元数据，不传任何凭证值。"),
       withUi: z.boolean().optional().describe("可选：叠加 MCP Apps 交互页面，最低版本不低于 0.1.122-beta"),
       id: z.string().describe("插件 id:小写字母、数字、连字符，1–32 位"),
       name: z.string().describe("给用户看的插件名称"),
@@ -1766,7 +1766,7 @@ export function createCindyGhostsMcpServer(
         .optional()
         .describe("插件实际依赖的首个 Cindy 正式版本；省略时使用当前正式版，开发构建必须明确填写"),
     },
-    async (input) => handleForgeScaffold(deps, input),
+    async (input, { signal }) => handleForgeScaffold(deps, input, signal),
   );
 
   server.tool(

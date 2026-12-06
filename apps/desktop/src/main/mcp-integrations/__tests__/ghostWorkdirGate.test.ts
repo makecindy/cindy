@@ -41,6 +41,7 @@ import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
 import { beginUnattendedTurn } from '../unattendedTurn';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../../cindy-brain/startupGhostTool';
 import type { InstalledGhost, GhostSetupAssessment } from '../../../shared/ghost';
+import type { ActiveAppSession } from '../../appSessionState';
 import type { GhostManager } from '../../cindy-brain/GhostManager.js';
 
 const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-workdir-gate-'));
@@ -85,7 +86,7 @@ const handoffHolder = vi.hoisted(() => ({ store: null as unknown }));
 const releaseMutationMock = vi.fn();
 const appSessionBoundaryPendingMock = vi.fn(() => false);
 const appVersionMock = vi.fn(() => '2.3.4');
-const captureMutationOwnerMock = vi.fn(() => ({
+const captureMutationOwnerMock = vi.fn<() => ActiveAppSession>(() => ({
   mode: 'local' as const,
   dataOwnerId: 'test',
   generation: 0,
@@ -322,10 +323,12 @@ vi.mock('../ghostAttachmentResolve.js', () => ({
 }));
 
 const communityReadMock = vi.fn();
+const communityPrepareMock = vi.fn();
 const communitySubmitMock = vi.fn();
 const communityPreparedMock = vi.fn();
 vi.mock('../../plugin-contributions/host.js', () => ({
   listMyPlugins: (...args: unknown[]) => communityReadMock(...args),
+  prepareContribution: (...args: unknown[]) => communityPrepareMock(...args),
   submitContribution: (...args: unknown[]) => communitySubmitMock(...args),
   mapContributionError: (error: unknown) => { throw error; },
 }));
@@ -1006,6 +1009,36 @@ describe('Forge session workdir gate', () => {
       expect.objectContaining({ minCindyVersion: '2.3.4' }),
       expect.any(Object),
     );
+  });
+
+  // Unit (D11): the existing Forge path and install confirmation never
+  // establish consent to an authored credential draft, including in Full Access.
+  it.each([false, true])('routes connector draft confirmation through the calling task, cancelled=%s', async (cancelled) => {
+    const controller = new AbortController();
+    const permission = vi.fn(async () => {
+      expect(acquireMutationLeaseMock).not.toHaveBeenCalled();
+      if (cancelled) controller.abort();
+      return { kind: 'permission' as const, behavior: 'allow' as const };
+    });
+    captureMutationOwnerMock.mockReturnValueOnce({ mode: 'cloud', dataOwnerId: 'member-1', generation: 7 });
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', isCurrent: () => true });
+    const draft = {
+      plugin_id: 'catalog', endpoint: 'https://catalog.example.test/mcp', credentialSource: 'none',
+    };
+    const decision = vi.fn();
+    scaffoldGhostDirMock.mockImplementationOnce(async (_request, options) => {
+      decision(await options.confirmConnector(draft));
+      return { ok: false, errorCode: 'INTERNAL', message: 'stop after the draft' };
+    });
+    await makeDeps('pi', 'author', 'author-instance', {}, undefined, permission).forgeScaffold({
+      template: 'connector', dir: path.join(WORKDIR, 'catalog'), name: 'Catalog', id: 'catalog',
+    }, controller.signal);
+    expect(permission).toHaveBeenCalledExactlyOnceWith('author', 'author-instance', expect.objectContaining({
+      toolName: 'ghost_forge_scaffold', input: draft, metadata: { hostOwnedConfirmation: 'plugin_connector_draft' },
+    }), expect.any(AbortSignal));
+    expect(decision).toHaveBeenCalledExactlyOnceWith(cancelled ? 'cancelled' : 'approved');
+    expect(forgeInstallPackageMock).not.toHaveBeenCalled();
+    expect(startPluginPublishMock).not.toHaveBeenCalled();
   });
 
   // Production tool entry must select the published UI floor on dev builds, while
@@ -4121,6 +4154,7 @@ describe('market install live authority', () => {
 describe('personal contribution account surface', () => {
   beforeEach(() => {
     communityReadMock.mockReset();
+    communityPrepareMock.mockReset();
     communitySubmitMock.mockReset();
     communityPreparedMock.mockReset();
     communityPreparedMock.mockReturnValue({ summary: {
@@ -4128,6 +4162,42 @@ describe('personal contribution account surface', () => {
       version: '1.0.0', sha256: 'a'.repeat(64), releaseNotes: 'Complete release changes.\nIncludes all fixes.',
     } });
     communitySubmitMock.mockReturnValue({ localId: 'prepared-1', phase: 'preparing' });
+  });
+
+  // Unit, D10: a locally installed connector uses the existing personal target
+  // and presents a separate confirmation for its prepared bytes before submission.
+  it('uses the original public contribution confirmation for an installed connector', async () => {
+    const ghost: InstalledGhost = { ...(chipGhost('catalog') as InstalledGhost), namespace: 'local', namespaceState: 'confirmed' };
+    listMock.mockReturnValue([ghost]);
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'ask', isCurrent: () => true, contributionAccountAllowed: async () => true });
+    currentPublisherIdentityMock.mockReturnValue(null);
+    currentPublishTargetsMock.mockReturnValue(['public']);
+    const sha256 = 'b'.repeat(64);
+    const summary = {
+      preparedId: 'prepared-connector', ghostId: 'catalog', name: 'Catalog',
+      description: 'An installed connector', version: '1.0.0', sha256,
+    };
+    communityPrepareMock.mockResolvedValue(summary);
+    communityPreparedMock.mockReturnValue({ summary });
+    const permission = vi.fn<NonNullable<CindyGhostsHostDeps['requestHostPermission']>>()
+      .mockResolvedValueOnce({ kind: 'permission', behavior: 'deny' })
+      .mockResolvedValueOnce({ kind: 'permission', behavior: 'allow' });
+    const deps = makeDeps('pi', 'author', 'author-instance', {}, undefined, permission);
+    await expect(deps.communityContribution!({ action: 'prepare', ghostId: 'catalog', namespace: 'local' }))
+      .resolves.toMatchObject({ ok: true, result: summary });
+    await expect(deps.communityContribution!({ action: 'list' }))
+      .resolves.toMatchObject({ ok: true, publishTargets: ['public'] });
+    expect(communityPrepareMock).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(ghost), 'ai');
+    const submit = () => deps.communityContribution!({ action: 'submit', id: summary.preparedId });
+    await expect(submit()).resolves.toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+    expect(communitySubmitMock).not.toHaveBeenCalled();
+    await expect(submit()).resolves.toMatchObject({ ok: true });
+    expect(permission).toHaveBeenLastCalledWith('author', 'author-instance', expect.objectContaining({
+      toolName: 'ghost_contribution_submit',
+      input: { prepared_id: summary.preparedId, ghost_id: 'catalog', version: '1.0.0', sha256 },
+    }), expect.any(AbortSignal));
+    expect(communitySubmitMock).toHaveBeenCalledExactlyOnceWith(summary.preparedId, expect.any(Function));
+    expect(startPluginPublishMock).not.toHaveBeenCalled();
   });
 
   it('blocks an account read when the live helper surface is restricted', async () => {

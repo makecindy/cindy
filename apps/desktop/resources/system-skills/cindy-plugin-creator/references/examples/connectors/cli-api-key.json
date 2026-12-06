@@ -1,0 +1,25 @@
+{
+  "kind": "cli",
+  "evidence": { "kind": "declaration", "reference": "fixture-cli.cjs#catalog/status" },
+  "bundle": {
+    "path": "fixture-cli.cjs",
+    "sha256": "60d54a3e3049ff0507d7576bf2bfd9e97ff1f19a1bf2dfdfa0155ea8c27636c5"
+  },
+  "tools": [
+    {
+      "name": "catalog_status",
+      "target": "catalog/status",
+      "description": "Check the synthetic CLI catalog status.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "catalog": { "type": "string" } },
+        "required": ["catalog"],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "auth": {
+    "kind": "api-key",
+    "evidence": { "kind": "documentation", "reference": "https://docs.example.test/catalog/cli#api-key" }
+  }
+}

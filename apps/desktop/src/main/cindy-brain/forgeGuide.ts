@@ -51,6 +51,7 @@ import panels from '../../../resources/system-skills/cindy-plugin-creator/refere
 import mobilePages from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-mobile-pages.md?raw';
 import sandbox from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-sandbox.md?raw';
 import packaging from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-packaging.md?raw';
+import connectorRecipe from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-connector-recipe.md?raw';
 import publishing from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-publishing.md?raw';
 import compatibility from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-compatibility.md?raw';
 import pageGeneration from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/PAGE-GENERATION.md?raw';
@@ -106,6 +107,7 @@ export const FORGE_GUIDE = [
   mobilePages,
   sandbox,
   packaging,
+  connectorRecipe,
   publishing,
   compatibility,
 ].join('\n');

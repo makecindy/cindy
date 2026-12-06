@@ -3240,11 +3240,11 @@ function getCindyGhostsMcpDeps(
     async forgePageManual(): Promise<string> {
       return FORGE_PAGE_MANUAL;
     },
-    async forgeScaffold(request): Promise<CindyForgeScaffoldResult> {
-      // C-4:owner lease 在首个 await 前捕获并持到副作用结束;workingDir 取权威
-      // session snapshot(远程/只读/plan fail closed),不用裸 MCP workingDir。
-      return withForgeOwnerLease(async () => {
-        const gate = await getForgeSessionFsGate(resolveSessionContext());
+    async forgeScaffold(request, signal): Promise<CindyForgeScaffoldResult> {
+      // C-4: use the authoritative session workdir and keep the owner lease during writes.
+      const scaffold = async (owner: ActiveAppSession): Promise<CindyForgeScaffoldResult> => {
+        const context = resolveSessionContext();
+        const gate = await getForgeSessionFsGate(context);
         if (!gate.ok) return gate;
         const declaredMinCindyVersion = request.minCindyVersion?.trim();
         const stableCindyVersionPattern =
@@ -3284,7 +3284,7 @@ function getCindyGhostsMcpDeps(
         const access = await authorizeForgeOutsideWorkdir({
           dir: request.dir,
           sessionWorkdir: gate.workingDir,
-          sessionContext: resolveSessionContext(),
+          sessionContext: context,
           toolName: 'ghost_forge_scaffold',
           operation: 'write',
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
@@ -3292,11 +3292,54 @@ function getCindyGhostsMcpDeps(
         if (!access.ok) return access;
         const currentAccess = assertForgeGrantCurrent(access);
         if (!currentAccess.ok) return currentAccess;
+        const writer = requireService('writeForgeScaffoldWithStableParent');
+        const connector = request.template === 'connector';
+        const confirmConnector = async (draft: Record<string, unknown>) => {
+          if (signal?.aborted) return 'cancelled';
+          const currentOwner = getActiveAppSession();
+          if (!context?.sessionId || !context.sessionInstanceId || !hostDeps.requestHostPermission
+            || currentOwner.generation !== owner.generation || currentOwner.mode !== owner.mode
+            || currentOwner.dataOwnerId !== owner.dataOwnerId || isAppSessionBoundaryPending()
+            || currentAccess.isCurrent?.() !== true) return 'unavailable';
+          const timeout = AbortSignal.timeout(10 * 60_000);
+          const consentSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+          const answer = await hostDeps.requestHostPermission(context.sessionId, context.sessionInstanceId, {
+            kind: 'permission',
+            requestId: randomUUID(),
+            toolName: 'ghost_forge_scaffold',
+            title: `Forge · ${request.name}`,
+            description: JSON.stringify(draft, null, 2),
+            input: draft,
+            metadata: { hostOwnedConfirmation: 'plugin_connector_draft' },
+          }, consentSignal);
+          if (consentSignal.aborted || !answer || answer.kind !== 'permission') return 'cancelled';
+          if (answer.behavior === 'allow') return 'approved';
+          return answer.reason && ['no_interaction_route', 'interaction_handler_failed', 'duplicate_request_id'].includes(answer.reason)
+            ? 'unavailable' : 'denied';
+        };
         const result = await scaffoldGhostDir({ ...request, minCindyVersion }, {
           sessionWorkdir: gate.workingDir,
           forbiddenRootDirs: requireService('ghostForgeForbiddenRootDirs')(),
-          writeScaffold: requireService('writeForgeScaffoldWithStableParent'),
           ...forgeOutsidePackFlags(currentAccess),
+          ...(connector ? {
+            confirmConnector,
+            writeScaffold: async (snapshot) => {
+              if (signal?.aborted || currentAccess.isCurrent?.() !== true) return {
+                ok: false, errorCode: 'PERMISSION_DENIED', message: GRANT_AUTHORIZATION_CHANGED_MESSAGE,
+              };
+              let release: () => void;
+              try {
+                release = acquireGhostMutationLeaseForMcp(owner);
+              } catch {
+                return { ok: false, errorCode: 'PERMISSION_DENIED', message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
+              }
+              try {
+                return await writer(snapshot);
+              } finally {
+                release();
+              }
+            },
+          } : { writeScaffold: writer }),
         });
         if (result.ok) {
           log.info('ghost forge scaffold created', {
@@ -3306,7 +3349,11 @@ function getCindyGhostsMcpDeps(
           });
         }
         return result;
-      });
+      };
+      // Wait for the draft outside the lease. The writer reacquires the same owner after confirmation.
+      return request.template === 'connector'
+        ? scaffold(captureGhostMutationOwnerForMcp())
+        : withForgeOwnerLease(scaffold);
     },
     async forgePack({ dir, iconSource, intent }): Promise<CindyForgePackResult> {
       return withForgeOwnerLease(async () => {

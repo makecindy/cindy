@@ -21,11 +21,13 @@ import { PLUGIN_UI_MIN_CINDY_VERSION, compareCindyVersions, pluginHasToolUi } fr
  */
 
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { promisify } from 'node:util';
 
 import JSZip from 'jszip';
+import { CINDY_FORGE_SCAFFOLD_TEMPLATES, type CindyForgeScaffoldRequest, type CindyForgeScaffoldResult } from 'cindy-tools';
 
 import {
   authorDeclaredNamespaceReason,
@@ -64,6 +66,7 @@ import {
 import { isPathInsideDir } from './dirDeposit.js';
 import { brokerRedirectPortDeclarationIssue } from './ghostBrokerRedirectPort.js';
 import { checkSkillMdConsistency } from './skillSlot.js';
+import { prepareForgeConnector, type ForgeConnectorRecipe } from './forgeConnector.js';
 
 /**
  * `fs.promises.realpath` 没有 native 变体,promisify 一次(scaffold/pack 的受管根
@@ -189,38 +192,16 @@ export type ForgePackResult =
       message: string;
     };
 
-/** 对话制作插件时可直接生成的四种安全起步模板。 */
-export const FORGE_SCAFFOLD_TEMPLATES = [
-  'plain',
-  'agent-action',
-  'node-json-rpc',
-  'node-mcp',
-] as const;
+export const FORGE_SCAFFOLD_TEMPLATES = CINDY_FORGE_SCAFFOLD_TEMPLATES;
 export type ForgeScaffoldTemplate = (typeof FORGE_SCAFFOLD_TEMPLATES)[number];
 
-export type ForgeScaffoldResult =
-  | {
-      ok: true;
-      dir: string;
-      template: ForgeScaffoldTemplate;
-      files: string[];
-      nextSteps: string[];
-    }
-  | {
-      ok: false;
-      errorCode: 'INVALID_INPUT' | 'TARGET_EXISTS' | 'PERMISSION_DENIED' | 'INTERNAL';
-      message: string;
-    };
+export type ForgeScaffoldResult = CindyForgeScaffoldResult;
 
-interface ForgeScaffoldInput {
-  dir: string;
-  template: ForgeScaffoldTemplate;
-  withUi?: boolean;
-  id: string;
-  name: string;
-  description?: string;
+interface ForgeScaffoldInput extends CindyForgeScaffoldRequest {
   minCindyVersion: string;
 }
+
+type ForgeConnectorDecision = 'approved' | 'denied' | 'cancelled' | 'unavailable';
 
 /**
  * scaffold 落盘能力(C-4):实际写盘委托给隔离的稳定父目录写入器(main 侧
@@ -541,8 +522,11 @@ readline.createInterface({ input: process.stdin }).on('line', function (line) {
 }
 
 /** 按模板产出相对路径到源码内容的完整映射。 */
-function scaffoldFiles(input: ForgeScaffoldInput): Record<string, string | Buffer> {
-  const manifest = scaffoldManifest(input);
+function scaffoldFiles(input: ForgeScaffoldInput, connector?: ForgeConnectorRecipe): Record<string, string | Buffer> {
+  const manifest = { ...scaffoldManifest(input), ...connector?.manifest };
+  if (connector) {
+    return { [GHOST_MANIFEST_FILE]: `${JSON.stringify(manifest, null, 2)}\n`, ...connector.files };
+  }
   if (input.withUi) {
     const example = JSON.parse(interactiveExampleManifest) as { tools: unknown[]; mcpApps: unknown };
     manifest.tools = [...(manifest.tools as unknown[]), ...example.tools];
@@ -577,6 +561,29 @@ function hasFsErrorCode(err: unknown, code: string): boolean {
   return Boolean(err && typeof err === 'object' && 'code' in err && err.code === code);
 }
 
+/** Snapshot one explicitly selected, pre-bundled adapter without loading or running it. */
+async function readConnectorBundle(
+  bundle: NonNullable<ForgeConnectorRecipe['bundle']>,
+  realWorkdir: string,
+  forbiddenRoots: readonly string[],
+): Promise<Buffer | null> {
+  const segments = bundle.path.split('/');
+  if (!bundle.path.endsWith('.cjs') ||
+      segments.some(segment => !/^[a-z\d_-][a-z\d_.-]*$/i.test(segment) || segment.endsWith('.'))) return null;
+  const source = path.join(realWorkdir, ...segments);
+  try {
+    if (await pathHasLinkSegment(source)) return null;
+    const parent = await realpathNative(path.dirname(source));
+    if (!isPathInsideDir(realWorkdir, parent) || forbiddenRoots.some(root => isPathInsideDir(root, parent))) return null;
+    const bytes = await readBoundedFileNoFollow(path.join(parent, path.basename(source)), 8 * 1024 * 1024, {
+      containWithin: parent, nonBlocking: true, rejectHardLinks: true,
+    });
+    return bytes?.length && createHash('sha256').update(bytes).digest('hex') === bundle.sha256 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 创建一份不覆盖任何现有内容的插件源码骨架。
  *
@@ -592,6 +599,7 @@ export async function scaffoldGhostDir(
     allowOutsideWorkdir?: boolean;
     authorizedDir?: string;
     isCurrent?: () => boolean;
+    confirmConnector?: (draft: Record<string, unknown>) => Promise<ForgeConnectorDecision>;
   },
 ): Promise<ForgeScaffoldResult> {
   if (input.withUi !== undefined && typeof input.withUi !== 'boolean')
@@ -601,6 +609,20 @@ export async function scaffoldGhostDir(
   const template = input.template;
   if (!FORGE_SCAFFOLD_TEMPLATES.includes(template)) {
     return { ok: false, errorCode: 'INVALID_INPUT', message: `不认识的模板:${String(template)}` };
+  }
+  let connector: ForgeConnectorRecipe | undefined;
+  if (template === 'connector') {
+    if (input.withUi) return { ok: false, errorCode: 'INVALID_INPUT', message: 'The connector recipe supplies its own setup flow.' };
+    if (!input.connector) return {
+      ok: false, errorCode: 'CONNECTOR_METADATA_INCOMPLETE',
+      message: 'Provide the connector source and credential metadata. See Forge guide §7.5.',
+      missingFields: ['connector'],
+    };
+    const prepared = prepareForgeConnector(input.connector);
+    if (!prepared.ok) return prepared;
+    connector = prepared.recipe;
+  } else if (input.connector !== undefined) {
+    return { ok: false, errorCode: 'INVALID_INPUT', message: 'connector metadata requires the connector template.' };
   }
   if (
     !path.isAbsolute(input.dir) ||
@@ -655,6 +677,7 @@ export async function scaffoldGhostDir(
       return { ok: false, errorCode: 'INVALID_INPUT', message: 'dir 必须在当前会话工作目录内' };
     }
   }
+  const forbiddenRoots: string[] = [];
   for (const forbiddenRoot of options?.forbiddenRootDirs ?? []) {
     let resolvedForbiddenRoot: string;
     try {
@@ -666,6 +689,7 @@ export async function scaffoldGhostDir(
         message: err instanceof Error ? err.message : String(err),
       };
     }
+    forbiddenRoots.push(resolvedForbiddenRoot);
     // 与打包侧同形的双向判定:骨架目标既不能落进受管根(已装插件 / 状态根 / seed 根),
     // 也不能是它们的祖先。祖先方向此处是纵深防御(该目录必已存在,最终 rename 会
     // TARGET_EXISTS 拒掉),但判定不散落、两半都覆盖,才不会靠读者去推断下游语义。
@@ -684,7 +708,7 @@ export async function scaffoldGhostDir(
   const targetDir = options?.allowOutsideWorkdir && options.authorizedDir
     ? path.resolve(options.authorizedDir)
     : path.resolve(input.dir);
-  const files = scaffoldFiles(input);
+  const files = scaffoldFiles(input, connector);
   const manifestRaw = files[GHOST_MANIFEST_FILE];
   if (typeof manifestRaw !== 'string') {
     return { ok: false, errorCode: 'INTERNAL', message: 'scaffold manifest 必须是 JSON 字符串' };
@@ -795,6 +819,28 @@ export async function scaffoldGhostDir(
       message: 'Forge scaffold stable-directory capability is unavailable',
     };
   }
+  if (connector) {
+    const decision = await options.confirmConnector?.({
+      plugin_id: input.id, name: input.name, dir: targetDir, ...connector.draft,
+    });
+    if (decision !== 'approved') return {
+      ok: false,
+      errorCode: decision === 'cancelled' ? 'MUTATION_CANCELLED' : 'PERMISSION_DENIED',
+      message: decision === 'denied' ? 'The user declined the connector draft.'
+        : decision === 'cancelled' ? 'Connector confirmation was cancelled.'
+          : 'Connector confirmation requires a current Cindy task with a trusted confirmation surface.',
+    };
+    const staleAfterConfirmation = staleForgeGrant(options);
+    if (staleAfterConfirmation) return staleAfterConfirmation;
+    if (connector.bundle) {
+      const bytes = await readConnectorBundle(connector.bundle, realWorkdir, forbiddenRoots);
+      if (!bytes) return {
+        ok: false, errorCode: 'INVALID_INPUT',
+        message: 'The CLI adapter must be a regular .cjs bundle in the task workdir and match the confirmed SHA-256.',
+      };
+      files['node/connector.cjs'] = bytes;
+    }
+  }
   const staleBeforeWrite = staleForgeGrant(options);
   if (staleBeforeWrite) return staleBeforeWrite;
   const writeResult = await options.writeScaffold({
@@ -817,7 +863,9 @@ export async function scaffoldGhostDir(
     template,
     files: Object.keys(files).sort(),
     nextSteps: [
-      '按需要修改 ghost.json、main.js 和 worker 源码。',
+      connector
+        ? 'Use Forge pack to validate and package this connector. Use Forge install only when the user asks to install it. After installation, use connect_account for declared credentials, and keep the normal publication workflow.'
+        : '按需要修改 ghost.json、main.js 和 worker 源码。',
       '图标尚未设置。按插件用途推荐一个图形，沿用用户已选来源。用户同意后才生成插件图标。',
       '只交付 .cindy 时调用 ghost_forge_pack。用户要求安装或更新时调用 ghost_forge_install，它会校验并打包。',
       'Node 模板不允许在安装或首次运行时执行 npm install、npx 或 postinstall。',

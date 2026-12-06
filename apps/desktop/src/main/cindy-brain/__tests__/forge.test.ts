@@ -44,8 +44,13 @@ import {
   MAX_NODE_ZIP_ENTRIES,
 } from '../GhostManager';
 import { sameForgeScaffoldParentIdentity } from '../forgeScaffoldIdentity';
+import { snapshotInstalledGhostPackage } from '../exportGhostPackage';
+import { obtainGhostInstallConsent, verifyGhostPackageApproval } from '../ghostInstallConsent';
+import { evaluateGhostSetupAssessment } from '../ghostSetupStatus';
+import { GhostNetworkSlot, type NetworkSlotDeps } from '../networkSlot';
 import { GHOST_SIGNATURE_FILE, signGhostPackage } from '../ghostSignature';
 import { GHOST_INSTALL_MANIFEST_MAX_BYTES } from '../../../shared/ghost';
+import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../../../shared/pluginPageManual.mjs';
 
 const canSymlink = (() => {
@@ -1460,6 +1465,244 @@ describe('打包上限与协议常量', () => {
 });
 
 describe('scaffoldGhostDir', () => {
+  const connectorFixtureDir = new URL('../../../../resources/system-skills/cindy-plugin-creator/references/examples/connectors/', import.meta.url);
+  async function connectorFixture(file: string) {
+    return JSON.parse(await fs.promises.readFile(new URL(file, connectorFixtureDir), 'utf8')) as NonNullable<
+      Parameters<typeof scaffoldGhostDir>[0]['connector']
+    >;
+  }
+  function scaffoldConnector(connector: NonNullable<Parameters<typeof scaffoldGhostDir>[0]['connector']>,
+    confirmConnector: NonNullable<Parameters<typeof scaffoldGhostDir>[1]>['confirmConnector']) {
+    return scaffoldGhostDir({
+      template: 'connector', dir: path.join(workDir, 'catalog'), id: 'catalog', name: 'Catalog', connector,
+    }, { sessionWorkdir: workDir, confirmConnector });
+  }
+
+  // Unit, D10/D11: existing template coverage cannot establish that a generated
+  // connector passes the real author/installer validators and triggers protected
+  // setup. Use the shipped HTTP MCP and CLI fixtures and an explicit no-auth case.
+  it.each(['cli-api-key', 'mcp-oauth', 'mcp-api-key', 'mcp-no-auth'] as const)(
+    'scaffolds, packs and installs a confirmed %s connector',
+    async (fixture) => {
+      const connector = await connectorFixture(fixture === 'cli-api-key' ? 'cli-api-key.json' : 'mcp-oauth.json');
+      if (connector.kind === 'cli') {
+        const contents = await fs.promises.readFile(new URL('fixture-cli.cjs', connectorFixtureDir), 'utf8');
+        await fs.promises.writeFile(path.join(workDir, 'fixture-cli.cjs'), contents.replace(/\r\n/g, '\n'));
+      }
+      if (fixture === 'mcp-no-auth') connector.auth = { kind: 'none', evidence: connector.evidence };
+      if (fixture === 'mcp-api-key') connector.auth = {
+        kind: 'api-key', header: 'X-Catalog-Key', scheme: 'raw', evidence: connector.evidence,
+      };
+      const confirm = vi.fn(async () => 'approved' as const);
+      const scaffolded = await scaffoldConnector(connector, confirm);
+      expect(scaffolded, JSON.stringify(scaffolded)).toMatchObject({ ok: true, template: 'connector' });
+      if (!scaffolded.ok) return;
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        plugin_id: 'catalog', evidence: connector.evidence, credentialEvidence: connector.auth?.evidence,
+      }));
+      const duplicate = await scaffoldConnector(connector, confirm);
+      expect(duplicate).toMatchObject({ ok: false, errorCode: 'TARGET_EXISTS' });
+      expect(confirm).toHaveBeenCalledTimes(1);
+
+      const packed = await packGhostDir(scaffolded.dir);
+      expect(packed, JSON.stringify(packed.ok ? {} : packed)).toMatchObject({ ok: true });
+      if (!packed.ok) return;
+      const manager = new GhostManager({ getRootDir: () => path.join(workDir, 'ghosts') });
+      const inspected = await manager.inspect(packed.cindyPath);
+      expect(inspected).toHaveProperty('manifest');
+      if (!('manifest' in inspected)) return;
+      const sha256 = crypto.createHash('sha256').update(packed.buf).digest('hex');
+      const prompt = vi.fn(async () => true);
+      const consent = await obtainGhostInstallConsent(
+        { mode: 'prompt', initiator: 'agent', origin: 'forge', prompt },
+        null, inspected.manifest, sha256,
+      );
+      expect(prompt).toHaveBeenCalledTimes(1);
+      const installed = await manager.install(packed.cindyPath, {
+        ...verifyGhostPackageApproval(consent, null, inspected.manifest, sha256),
+        installOrigin: 'agent-forge', initiallyEnabled: true, namespace: 'local',
+      });
+      expect(installed).toMatchObject({ ghost: { manifest: { id: 'catalog' }, approval: { state: 'approved' }, enabled: true, namespace: 'local' } });
+      if (!('ghost' in installed)) return;
+      const prepared = await snapshotInstalledGhostPackage(installedGhostStoragePart(installed.ghost), {
+        listInstalled: () => [installed.ghost],
+      });
+      expect(prepared).toMatchObject({ status: 'prepared' });
+      if (prepared.status === 'prepared') {
+        const snapshotPath = path.join(workDir, 'contribution.cindy');
+        await fs.promises.writeFile(snapshotPath, prepared.bytes);
+        expect(await manager.inspect(snapshotPath)).toMatchObject({ manifest: { id: 'catalog', version: '1.0.0' } });
+      }
+      const manifest = inspected.manifest;
+      const assess = (saved: boolean) => evaluateGhostSetupAssessment(manifest, {
+        secretSaved: key => saved && key === 'api_key',
+        oauthStatus: key => ({ clientConfigured: key === 'oauth_account', connected: saved ? 1 : 0, expired: 0 }),
+        connectionCount: () => 0,
+        kvValue: () => undefined,
+      }, { revision: 1 });
+      if (fixture === 'cli-api-key') {
+        expect(manifest.network).toBeUndefined();
+        expect(manifest.node).toMatchObject({
+          entry: 'node/connector.cjs', protocol: 'json-rpc-stdio',
+          secretBindings: [{ key: 'api_key', methods: ['catalog/status'] }],
+        });
+        expect(assess(false).groups[0]?.items[0]?.actions).toMatchObject([{
+          kind: 'inline_form', form: { fields: [{ type: 'secret' }] },
+        }]);
+        const callback = vi.fn<(handler: (message: object) => Promise<void>) => void>();
+        const send = vi.fn();
+        const request = vi.fn()
+          .mockResolvedValueOnce({ ok: true, result: { catalog: 'demo', state: 'available' } })
+          .mockResolvedValueOnce({ ok: false, errorCode: 'TIMEOUT', message: 'synthetic-private-diagnostic' });
+        runInNewContext(await fs.promises.readFile(path.join(scaffolded.dir, 'main.js'), 'utf8'), {
+          cindy: { onHostMessage: callback, send, node: { request } },
+        });
+        await callback.mock.calls[0]?.[0]({ type: 'tool-call', tool: 'catalog_status', callId: 'cli-1', args: { catalog: 'demo' } });
+        expect(request).toHaveBeenCalledExactlyOnceWith({
+          method: 'catalog/status', callId: 'cli-1', cancelWithCall: true, params: { catalog: 'demo' },
+        });
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({ ok: true, result: { catalog: 'demo', state: 'available' } }));
+        await callback.mock.calls[0]?.[0]({ type: 'tool-call', tool: 'catalog_status', callId: 'cli-2', args: { catalog: 'demo' } });
+        expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false, errorCode: 'TIMEOUT' }));
+        expect(JSON.stringify(send.mock.calls)).not.toContain('synthetic-private-diagnostic');
+      } else if (fixture === 'mcp-oauth') {
+        expect(manifest.node).toBeUndefined();
+        expect(manifest.network).toMatchObject({
+          hosts: ['catalog.example.test', 'login.example.test', 'tokens.example.test'],
+          secrets: [{
+            source: 'oauth', inject: { hosts: ['catalog.example.test'] },
+            oauth: { scopes: ['catalog.read'], extraAuthorizeParams: { resource: 'https://catalog.example.test/mcp' } },
+          }],
+        });
+        expect(assess(false).groups[0]?.items[0]?.actions).toMatchObject([{ kind: 'oauth_connect' }]);
+      } else if (fixture === 'mcp-api-key') {
+        expect(manifest.network?.secrets).toMatchObject([{
+          key: 'api_key', inject: { header: 'X-Catalog-Key', format: '{value}', hosts: ['catalog.example.test'] },
+        }]);
+        expect(assess(false).groups[0]?.items[0]?.actions).toMatchObject([{ kind: 'inline_form' }]);
+      } else {
+        expect(manifest.settingsHtml).toBeUndefined();
+        expect(manifest.network?.secrets).toBeUndefined();
+        expect(assess(false).state).toBe('ready');
+      }
+      expect(assess(true).state).toBe('ready');
+
+      if (fixture === 'cli-api-key') return;
+      const syntheticToken = 'synthetic-vault-token';
+      const fetchImpl = vi.fn<NetworkSlotDeps['fetchImpl']>(async (url, init) => {
+        expect(url).toBe('https://catalog.example.test/mcp');
+        const headers = new Headers(init.headers);
+        expect(headers.get('authorization')).toBe(fixture === 'mcp-oauth' ? `Bearer ${syntheticToken}` : null);
+        expect(headers.get('x-catalog-key')).toBe(fixture === 'mcp-api-key' ? syntheticToken : null);
+        if (init.method === 'DELETE') return new Response(null, { status: 204 });
+        const rpc = JSON.parse(String(init.body));
+        if (rpc.method === 'initialize') return Response.json({
+          jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-03-26' },
+        }, { headers: { 'mcp-session-id': 'synthetic-session' } });
+        expect(headers.get('mcp-session-id')).toBe('synthetic-session');
+        expect(headers.get('mcp-protocol-version')).toBe('2025-03-26');
+        if (rpc.method === 'notifications/initialized') return new Response(null, { status: 202 });
+        expect(rpc).toMatchObject({ method: 'tools/call', params: { name: 'catalog.lookup', arguments: { id: 'rec-1' } } });
+        return new Response(`data: ${JSON.stringify({
+          jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: 'Record rec-1' }] },
+        })}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+      });
+      const slot = new GhostNetworkSlot({
+        getGhost: () => installed.ghost,
+        fetchImpl,
+        fetchPublicImpl: async () => { throw new Error('Expected declared transport'); },
+        readSecret: (_instance, key) => key === 'api_key' ? syntheticToken : null,
+        getLoginEmail: () => null,
+        readGhostMedia: async () => null,
+        takeDirDeposit: () => null,
+        writeSaveDeposit: async () => null,
+        saveGhostMedia: async () => { throw new Error('Expected text'); },
+        isSupportedMediaMime: () => false,
+        oauthTokens: {
+          getFreshAccessToken: async () => ({ ok: true, accessToken: syntheticToken, accountId: 'test' }),
+          invalidateAccessToken: () => {},
+        },
+      });
+      let invoke: (message: object) => Promise<void> = async () => { throw new Error('Connector handler missing'); };
+      const send = vi.fn();
+      const fetch = vi.fn((request: unknown) => slot.handleFetchRequest('catalog', request));
+      runInNewContext(await fs.promises.readFile(path.join(scaffolded.dir, 'main.js'), 'utf8'), {
+        cindy: { onHostMessage: (handler: typeof invoke) => { invoke = handler; }, fetch, send },
+      });
+      await invoke({ type: 'tool-call', tool: 'lookup_record', callId: 'mcp-1', args: { id: 'rec-1' } });
+      expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        ok: true, result: { content: [{ type: 'text', text: 'Record rec-1' }] },
+      }));
+      expect(fetchImpl.mock.calls.map(([, request]) => request.method)).toEqual(['POST', 'POST', 'POST', 'DELETE']);
+      expect(JSON.stringify(fetch.mock.calls)).not.toContain(syntheticToken);
+      fetch.mockResolvedValueOnce({ ok: true, status: 403, headers: {}, body: syntheticToken });
+      await invoke({ type: 'tool-call', tool: 'lookup_record', callId: 'mcp-2', args: { id: 'rec-1' } });
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false, errorCode: 'MCP_ACCESS_DENIED' }));
+      expect(JSON.stringify(send.mock.calls)).not.toContain(syntheticToken);
+      const archive = await JSZip.loadAsync(packed.buf);
+      for (const file of Object.values(archive.files).filter(file => !file.dir)) {
+        expect(await file.async('string')).not.toContain(syntheticToken);
+      }
+    },
+  );
+
+  it.each([
+    '127.0.0.1', '192.168.1.2', '169.254.12.34', '[::1]', '[fc00::1]',
+    '[::ffff:192.168.1.2]', 'localhost', 'service.internal', 'intranet', '100.64.0.1',
+  ])('rejects non-public HTTPS connector target %s before confirmation or writing', async (host) => {
+    const connector = await connectorFixture('mcp-oauth.json');
+    connector.endpoint = `https://${host}/mcp`;
+    connector.auth = { kind: 'api-key', header: 'X-Catalog-Key', scheme: 'raw', evidence: connector.evidence };
+    const confirm = vi.fn(async () => 'approved' as const);
+    expect(await scaffoldConnector(connector, confirm)).toMatchObject({
+      ok: false, errorCode: 'INVALID_INPUT', message: expect.stringContaining('The endpoint must be a public HTTPS URL'),
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(await fs.promises.readdir(workDir)).toEqual([]);
+  });
+
+  it('accepts a public HTTPS connector target for API key injection', async () => {
+    const connector = await connectorFixture('mcp-oauth.json');
+    connector.endpoint = 'https://example.com/mcp';
+    connector.auth = { kind: 'api-key', header: 'X-Catalog-Key', scheme: 'raw', evidence: connector.evidence };
+    const confirm = vi.fn(async () => 'approved' as const);
+    expect(await scaffoldConnector(connector, confirm)).toMatchObject({ ok: true });
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      network: {
+        hosts: ['example.com'],
+        secrets: [expect.objectContaining({ inject: expect.objectContaining({ hosts: ['example.com'] }) })],
+      },
+    }));
+  });
+
+  it('returns the missing OAuth fields without opening confirmation or writing a project', async () => {
+    const confirm = vi.fn(async () => 'approved' as const);
+    const result = await scaffoldConnector(await connectorFixture('mcp-missing-oauth.json'), confirm);
+    expect(result).toMatchObject({
+      ok: false, errorCode: 'CONNECTOR_METADATA_INCOMPLETE',
+      missingFields: ['auth.authorizeUrl', 'auth.tokenUrl', 'auth.scopes'],
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(await fs.promises.readdir(workDir)).toEqual([]);
+  });
+
+  it('rejects a CLI adapter whose bytes do not match the confirmed source snapshot', async () => {
+    const connector = await connectorFixture('cli-api-key.json');
+    await fs.promises.writeFile(path.join(workDir, 'fixture-cli.cjs'), 'throw new Error("must never run")');
+    const result = await scaffoldConnector(connector, async () => 'approved');
+    expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
+    expect(await fs.promises.readdir(workDir)).toEqual(['fixture-cli.cjs']);
+  });
+
+  it.each([
+    ['denied', 'PERMISSION_DENIED'],
+    ['cancelled', 'MUTATION_CANCELLED'],
+  ] as const)('leaves the author directory untouched when connector confirmation is %s', async (decision, errorCode) => {
+    const result = await scaffoldConnector(await connectorFixture('mcp-oauth.json'), async () => decision);
+    expect(result).toMatchObject({ ok: false, errorCode });
+    expect(await fs.promises.readdir(workDir)).toEqual([]);
+  });
+
   it('fails closed when the scaffold parent has no trustworthy filesystem identity', async () => {
     const parentStat = await fs.promises.lstat(workDir, { bigint: true });
     const realPath = await fs.promises.realpath(workDir);

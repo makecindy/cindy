@@ -1,0 +1,11 @@
+{
+  "kind": "mcp",
+  "evidence": { "kind": "metadata", "reference": "fixture-mcp.json#/server" },
+  "endpoint": "https://catalog.example.test/mcp",
+  "tools": [{ "name": "lookup_record", "description": "Look up a synthetic record.", "inputSchema": { "type": "object" } }],
+  "auth": {
+    "kind": "oauth",
+    "evidence": { "kind": "documentation", "reference": "https://docs.example.test/catalog/oauth" },
+    "clientId": "synthetic-catalog-desktop"
+  }
+}

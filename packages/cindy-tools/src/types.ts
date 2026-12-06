@@ -14,6 +14,7 @@
  */
 
 import type { z } from 'zod';
+import type { CINDY_FORGE_SCAFFOLD_TEMPLATES, CindyForgeConnectorInput } from './ghost/forgeConnectorInput.js';
 import type { ForgeSimulationScenario } from './ghost/forgeSimulationSchema.js';
 
 /** 意识注册的单个工具(来自 ghost.json 的 tools 声明,host 透传)。 */
@@ -339,12 +340,18 @@ export type CindyForgePublishStatusResult =
     }
   | { ok: false; errorCode: 'NOT_FOUND' | 'INTERNAL'; message: string };
 
-/** ghost_forge_scaffold 可生成的四种起步模板。 */
-export type CindyForgeScaffoldTemplate =
-  | 'plain'
-  | 'agent-action'
-  | 'node-json-rpc'
-  | 'node-mcp';
+export type CindyForgeScaffoldTemplate = (typeof CINDY_FORGE_SCAFFOLD_TEMPLATES)[number];
+
+export interface CindyForgeScaffoldRequest {
+  dir: string;
+  template: CindyForgeScaffoldTemplate;
+  withUi?: boolean;
+  connector?: CindyForgeConnectorInput;
+  id: string;
+  name: string;
+  description?: string;
+  minCindyVersion?: string;
+}
 
 export type CindyForgeScaffoldResult =
   | {
@@ -357,8 +364,10 @@ export type CindyForgeScaffoldResult =
     }
   | {
       ok: false;
-      errorCode: 'INVALID_INPUT' | 'TARGET_EXISTS' | 'WORKDIR_NOT_LOCAL' | 'WORKDIR_READ_ONLY' | 'PERMISSION_DENIED' | 'INTERNAL';
+      errorCode: 'INVALID_INPUT' | 'TARGET_EXISTS' | 'WORKDIR_NOT_LOCAL' | 'WORKDIR_READ_ONLY' |
+        'PERMISSION_DENIED' | 'MUTATION_CANCELLED' | 'CONNECTOR_METADATA_INCOMPLETE' | 'INTERNAL';
       message: string;
+      missingFields?: string[];
     };
 
 /** Cindy Core 原生媒体能力；模型目录与调用说明均由 Model Access 动态下发。 */
@@ -556,17 +565,7 @@ export interface CindyGhostsMcpDeps {
    * 在新的目标目录创建一份安全起步骨架。目标已存在时必须拒绝，绝不覆盖
    * 用户文件；Node 模板只生成随包源码，不安装依赖。
    */
-  forgeScaffold(request: {
-    dir: string;
-    template: CindyForgeScaffoldTemplate;
-    /** Add a standard MCP Apps page bridging the existing main.js runtime. */
-    withUi?: boolean;
-    id: string;
-    name: string;
-    description?: string;
-    /** 省略时由正式版 Host 使用自身版本；开发构建必须明确填写。 */
-    minCindyVersion?: string;
-  }): Promise<CindyForgeScaffoldResult>;
+  forgeScaffold(request: CindyForgeScaffoldRequest, signal?: AbortSignal): Promise<CindyForgeScaffoldResult>;
   /**
    * 把一个源码目录校验并打包成 .cindy。只生成产物，不安装或更新插件；
    * publish 意图额外签发一次性发布票据。

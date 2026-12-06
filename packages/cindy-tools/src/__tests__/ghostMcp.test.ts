@@ -2640,6 +2640,34 @@ describe('personal community author MCP transport', () => {
     }
   });
 
+  // Unit: the existing handler tests bypass MCP validation. D11 requires a
+  // metadata-only wire contract and specific guidance for an incomplete draft.
+  it('accepts connector metadata on the Forge tool and rejects secret values before dispatch', async () => {
+    const forgeScaffold = vi.fn<CindyGhostsMcpDeps['forgeScaffold']>(async () => ({
+      ok: false, errorCode: 'CONNECTOR_METADATA_INCOMPLETE',
+      message: 'Missing OAuth scopes', missingFields: ['auth.scopes'],
+    }));
+    const { client, close } = await connected(fakeDeps({ forgeScaffold }));
+    try {
+      const args = {
+        dir: '/src/connector', template: 'connector', id: 'connector', name: 'Connector',
+        connector: { kind: 'mcp', auth: { kind: 'oauth' } },
+      };
+      const valid = await client.callTool({ name: 'ghost_forge_scaffold', arguments: args });
+      expect(valid).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('auth.scopes') }] });
+      expect(forgeScaffold).toHaveBeenCalledWith(args, expect.any(AbortSignal));
+
+      const invalid = await client.callTool({ name: 'ghost_forge_scaffold', arguments: {
+        ...args, connector: { kind: 'mcp', auth: { kind: 'oauth', clientSecret: 'synthetic-secret' } },
+      } });
+      expect(invalid.isError).toBe(true);
+      expect(JSON.stringify(invalid)).not.toContain('synthetic-secret');
+      expect(forgeScaffold).toHaveBeenCalledTimes(1);
+    } finally {
+      await close();
+    }
+  });
+
   // Unit: the real MCP catalog pins the startup definition and sends only the
   // approved target and validated arguments to the shared ghost_call handler.
   // The existing ghost_call tests do not cover a startup MCP definition.
