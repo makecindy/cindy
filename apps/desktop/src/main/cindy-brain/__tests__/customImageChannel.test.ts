@@ -177,6 +177,25 @@ describe('standalone custom OpenAI Images', () => {
     expect(resolveCustomMediaConnection(options, MODEL, 'image', { guideDriven: true, agent: 'codex' })).toBeNull();
     expect(readApiKey).toHaveBeenCalledTimes(1);
   });
+
+  // #12091 (unit): the native model override on Google's host needs key-only
+  // auth, while a sibling /openai model keeps the existing Images protocol.
+  it.each([
+    ['', 'google-generative-ai', 'gemini', { 'x-goog-api-key': 'fake-key' }],
+    ['/openai', 'openai-chat', 'openai', { authorization: 'Bearer fake-key' }],
+  ] as const)('uses the correct Guide and auth for the Google /v1beta%s model route', (suffix, wireProtocol, protocol, auth) => {
+    const root = 'https://generativelanguage.googleapis.com/v1beta';
+    const modelId = 'gemini-3.1-flash-image';
+    const source = provider(`${root}/openai`);
+    Object.assign(source.models.pi![0]!, { id: modelId, route: { baseUrl: `${root}${suffix}`, wireProtocol } });
+    expect(customMediaGuideProtocol(source, modelId, 'pi')).toBe(protocol);
+    const connection = resolveCustomMediaConnection({
+      getProvider: () => source, readApiKey: () => 'fake-key', isOwnerBoundaryPending: () => false,
+    }, modelId, 'image', { guideDriven: true, agent: 'pi' });
+    expect(connection?.baseUrl).toBe(`${root}${suffix}`);
+    expect(connection?.headers).toEqual({ 'x-team': 'drawing', ...auth });
+  });
+
   it.each([
     ['runtime', 'google-generative-ai', 'x-goog-api-key'],
     ['model', 'google-generative-ai', 'x-goog-api-key'],

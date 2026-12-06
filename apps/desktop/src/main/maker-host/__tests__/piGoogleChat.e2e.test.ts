@@ -96,6 +96,60 @@ describe.skipIf(!existsSync(binary))('MiMo thinking switch through real Pi', () 
 });
 
 describe.skipIf(!existsSync(binary))('Google Chat launch through real Pi', () => {
+  // #15028, E2E: only the SDK request proves which version path an inherited
+  // model endpoint produces. Exercise both models on one saved connection.
+  it.each(['native-gemini', 'chat'])('streams %s on its own protocol path', async model => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-pi-protocol-'));
+    const seen: string[] = [];
+    const expected = model === 'chat' ? '/v1/chat/completions'
+      : '/v1beta/models/native-gemini:streamGenerateContent?alt=sse';
+    const server = createServer((req, res) => {
+      req.resume();
+      seen.push(req.url ?? '');
+      if (req.url !== expected) {
+        res.writeHead(404).end('Unknown fixture route');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = model === 'chat'
+        ? { choices: [{ index: 0, delta: { content: 'fixture-ok' }, finish_reason: 'stop' }] }
+        : { candidates: [{ content: { role: 'model', parts: [{ text: 'fixture-ok' }] }, finishReason: 'STOP' }] };
+      res.end(`data: ${JSON.stringify(chunk)}\n\n` + (model === 'chat' ? 'data: [DONE]\n\n' : ''));
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const endpoint = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
+      const config = { id: 'mixed', name: 'Mixed', runtimes: { pi: {
+        baseUrl: endpoint + '/v1', wireProtocol: 'openai-chat' as const,
+        models: [{ id: 'native-gemini', name: 'Gemini', api: 'google-generative-ai' as const }, { id: 'chat', name: 'Chat' }],
+      } } };
+      const native = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key');
+      handle = await new PiAgent({
+        binaryPath: binary, logger, runtimeConfig: { endpoint },
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+          triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        resolvePiAgentHome: () => path.join(root, 'agent'), resolvePiGlobalContextHome: () => root,
+        resolvePiNativeProviders: async () => native,
+      }).startSession({ sessionId: 'mixed-gateway', workingDir: root, providerId: native.providers[0].id, model });
+      await handle.send({ type: 'user', content: 'Hello' });
+      const events: AgentEvent[] = [];
+      for await (const event of handle.events()) {
+        events.push(event);
+        if (event.type === 'done') break;
+      }
+      expect(seen).toEqual([expected]);
+      expect(events.at(-1)?.data).toMatchObject({ status: 'completed' });
+      expect(events.some(event => event.type === 'text' && JSON.stringify(event.data).includes('fixture-ok'))).toBe(true);
+    } finally {
+      try { await handle?.close(); } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }, 30_000);
+
   it.each([
     { status: 200, staleRoute: false },
     // #10225: the route resolver drops this legacy path before the request.

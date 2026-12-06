@@ -538,16 +538,38 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
   const SETTLED_PAGE_TTL_MS = 30_000;
   const settledPages = new Map<
     string,
-    { page: HistoryViewPage<T>; shape?: HistoryPageShape; bytes: number; cachedAt: number }
+    { page: HistoryViewPage<T>; shape?: HistoryPageShape; bytes: number; expiresAt: number }
   >();
   let settledPageBytes = 0;
+  let expiryTimer: NodeJS.Timeout | undefined;
+  const removeSettledPage = (key: string, bytes: number) => {
+    settledPages.delete(key);
+    settledPageBytes -= bytes;
+    if (!settledPages.size && expiryTimer) {
+      clearTimeout(expiryTimer);
+      expiryTimer = undefined;
+    }
+  };
+  // Map order follows reads (LRU), while deadlines follow admission. Only
+  // inspect the bounded cache when the earliest scheduled deadline arrives.
+  const expireSettledPages = () => {
+    expiryTimer = undefined;
+    const now = performance.now();
+    let next = Infinity;
+    for (const [key, entry] of settledPages) {
+      if (entry.expiresAt <= now) removeSettledPage(key, entry.bytes);
+      else next = Math.min(next, entry.expiresAt);
+    }
+    if (Number.isFinite(next)) {
+      expiryTimer = setTimeout(expireSettledPages, Math.ceil(next - now)).unref();
+    }
+  };
   const evictSettledPages = () => {
     while (settledPages.size > SETTLED_PAGE_MAX_ENTRIES || settledPageBytes > SETTLED_PAGE_MAX_BYTES) {
       const oldest = settledPages.keys().next().value as string | undefined;
       if (oldest === undefined) break;
       const entry = settledPages.get(oldest);
-      settledPages.delete(oldest);
-      if (entry) settledPageBytes -= entry.bytes;
+      if (entry) removeSettledPage(oldest, entry.bytes);
     }
   };
   return {
@@ -569,9 +591,8 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         // revision only moves when a write succeeds: serving the settled page
         // then hides the newest message until the TTL expires. Re-read instead.
         const liveNow = (deps.live?.(sessionId) ?? []).length > 0;
-        if (Date.now() - settled.cachedAt >= SETTLED_PAGE_TTL_MS || liveNow || deps.running(sessionId)) {
-          settledPages.delete(key);
-          settledPageBytes -= settled.bytes;
+        if (performance.now() >= settled.expiresAt || liveNow || deps.running(sessionId)) {
+          removeSettledPage(key, settled.bytes);
         } else {
           settledPages.delete(key); settledPages.set(key, settled);
           if (settled.shape) options.onShape?.(settled.shape);
@@ -606,9 +627,10 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           if (!volatile && !deps.running(sessionId)) {
             const bytes = Buffer.byteLength(JSON.stringify(page), 'utf8');
             if (bytes <= SETTLED_PAGE_MAX_BYTES) {
-              settledPages.set(key, { page, shape, bytes, cachedAt: Date.now() });
+              settledPages.set(key, { page, shape, bytes, expiresAt: performance.now() + SETTLED_PAGE_TTL_MS });
               settledPageBytes += bytes;
               evictSettledPages();
+              expiryTimer ??= setTimeout(expireSettledPages, SETTLED_PAGE_TTL_MS).unref();
             }
           }
           return { page, shape };

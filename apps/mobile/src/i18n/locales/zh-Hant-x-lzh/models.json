@@ -174,7 +174,9 @@
       "autoBalance": "他源限額偏緊或正繁忙，故先以此分擔",
       "autoBalanceQuota": "權衡餘量與負載，先擇此源（尚餘 {{left}}%）",
       "lessBusy": "他源方有事務在行，先用此閒源",
-      "paygFallback": "訂閱與共享皆暫不可用，暫以按量之源兜底"
+      "paygFallback": "訂閱與共享皆暫不可用，暫以按量之源兜底",
+      "secondaryFallback": "主力之源暫不可用或方緊，改用備用之源",
+      "tierFallback": "主力與備用皆暫不可用，改用兜底之源"
     },
     "picker": {
       "switched": "「{{name}}」已將此差事易為 {{model}}",
@@ -186,8 +188,9 @@
       "detached": "已解智慧路由常管，仍用今之模型",
       "autoTab": "自動",
       "routeDefault": "路定",
-      "taskEffortHint": "獨施此務，路「{{name}}」常設不易",
-      "draftEffortHint": "獨施此新務，路「{{name}}」常設不易"
+      "taskEffortHint": "僅此務",
+      "draftEffortHint": "僅此務",
+      "customEffort": "自定"
     },
     "anotherDevice": "他機",
     "sourceRouteTitle_one": "{{name}} · 智慧路由（{{count}} 源）",

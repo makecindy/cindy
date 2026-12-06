@@ -9,7 +9,7 @@ export async function writeMessageContentRow(
   sessionId: string,
   clientId: string,
   content: unknown,
-  autoReviewAnswer?: { text: string; acceptedAt: number },
+  autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
 ): Promise<typeof messages.$inferSelect | undefined> {
   const db = client.drizzle;
   const serialized = safeStringify(content);

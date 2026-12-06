@@ -1,6 +1,7 @@
 import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_PING_INTERVAL_MS,
+  remoteVoiceExitIntent,
   type RemoteVoiceCallProbeResult,
   type RemoteVoiceCallPushPayload,
   type RemoteVoiceCallRecord,
@@ -16,7 +17,6 @@ import type {
   MobileVoiceCallAudioHandle,
 } from '@/session/mobileRealtimeAudio';
 import { classifyMobileVoiceFailure, logMobileVoice } from '@/session/mobileVoiceDiagnostics';
-import { mobileVoiceExitIntent } from './voiceExitIntent';
 
 export type MobileVoiceCallPhase =
   | 'idle'
@@ -38,7 +38,8 @@ export type MobileVoiceCallErrorCode =
   | 'model_unavailable'
   | 'host_offline'
   | 'connection'
-  | 'invalid_companion';
+  | 'invalid_companion'
+  | 'invalid_session';
 
 export type MobileVoiceCallExitCountdown = {
   reason: 'farewell';
@@ -48,6 +49,7 @@ export type MobileVoiceCallExitCountdown = {
 export type MobileVoiceCallSnapshot = {
   phase: MobileVoiceCallPhase;
   callId: string | null;
+  mode?: 'realtime' | 'speech';
   muted: boolean;
   level: number;
   transcript: string;
@@ -66,7 +68,7 @@ export type MobileVoiceCallQuestionTarget = {
 
 export type MobileVoiceCallControllerDeps = {
   deviceId: string;
-  botId: string;
+  botId?: string;
   sessionId: string;
   locale?: string;
   isAudioSupported(): boolean;
@@ -91,6 +93,8 @@ export type MobileVoiceCallControllerDeps = {
   }): Promise<MobileVoiceCallAudioHandle>;
   createSpeakerGate?(onFiltered: () => void): Promise<AudioGate | undefined>;
   shouldPlayCue?(): boolean;
+  /** Return false when a client screen reader (VoiceOver/TalkBack) should suppress the spoken greeting. */
+  shouldPlayOpeningGreeting?(): boolean;
   shouldEmitLevel?(): boolean;
   isQuestionPending?(): boolean;
   getQuestionTarget?(): MobileVoiceCallQuestionTarget | null;
@@ -98,6 +102,8 @@ export type MobileVoiceCallControllerDeps = {
   createCallId?(): string;
   pingIntervalMs?: number;
   micRecoveryDelayMs?: number;
+  /** Delay after the native entry chime before requesting the opening greeting (test override). */
+  openingGreetingDelayMs?: number;
 };
 
 const PCM_SAMPLE_RATE = 16_000;
@@ -110,6 +116,9 @@ const MIC_RECOVERY_MAX_ATTEMPTS = 2;
 const MIC_RECOVERY_DEFAULT_DELAY_MS = 350;
 const MIC_HEALTHY_RESET_MS = 10_000;
 const FAREWELL_COUNTDOWN_SECONDS = 5;
+// Native iOS/Android entry chime lasts ~160ms on the shared full-duplex engine;
+// wait slightly past the chime so the spoken opening greeting starts cleanly after it.
+const ENTRY_CUE_GREETING_DELAY_MS = 180;
 
 const INITIAL_SNAPSHOT: MobileVoiceCallSnapshot = {
   phase: 'idle',
@@ -155,7 +164,7 @@ function computePcm16Level(pcm: ArrayBuffer): number {
   return Math.min(1, rms * 3.8);
 }
 
-function classifyStartError(error: unknown): MobileVoiceCallErrorCode {
+function classifyStartError(error: unknown, isOrdinarySession = false): MobileVoiceCallErrorCode {
   const code =
     error && typeof error === 'object' && 'code' in error
       ? String((error as { code?: unknown }).code ?? '')
@@ -163,7 +172,8 @@ function classifyStartError(error: unknown): MobileVoiceCallErrorCode {
   const msg = error instanceof Error ? error.message : String(error ?? '');
   if (
     code === 'CHANNEL_NOT_ALLOWED' ||
-    msg.includes('CHANNEL_NOT_ALLOWED')
+    msg.includes('CHANNEL_NOT_ALLOWED') ||
+    (isOrdinarySession && msg.includes('invalid_request'))
   ) {
     return 'unsupported_host';
   }
@@ -177,12 +187,16 @@ function classifyStartError(error: unknown): MobileVoiceCallErrorCode {
   if (
     code === 'VOICE_MODEL_UNAVAILABLE' ||
     msg.includes('VOICE_MODEL_UNAVAILABLE') ||
-    msg.includes('model_unavailable')
+    msg.includes('model_unavailable') ||
+    msg.includes('speech_format_unsupported')
   ) {
     return 'model_unavailable';
   }
   if (msg.includes('invalid_companion')) {
     return 'invalid_companion';
+  }
+  if (msg.includes('invalid_session')) {
+    return 'invalid_session';
   }
   if (
     code === 'DEVICE_OFFLINE' ||
@@ -219,6 +233,10 @@ export class MobileVoiceCallController {
   private speakerFilteredTimer: ReturnType<typeof setTimeout> | null = null;
   private farewellTimer: ReturnType<typeof setInterval> | null = null;
   private micRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private openingGreetingTimer: ReturnType<typeof setTimeout> | null = null;
+  private hostPlayInteractionSound = true;
+  private hostOpeningGreeting = false;
+  private openingGreetingBlocked = false;
   private micRecoveryAttempts = 0;
   private micHealthySince = 0;
   private activePlaybackItemId: string | null = null;
@@ -252,9 +270,73 @@ export class MobileVoiceCallController {
     }
   }
 
-  private playCue(kind: 'connected' | 'disconnect' | 'reconnected'): void {
-    if (this.deps.shouldPlayCue && !this.deps.shouldPlayCue()) return;
-    void this.audio?.playCue(kind).catch(() => undefined);
+  private playCue(kind: 'connected' | 'disconnect' | 'reconnected'): boolean {
+    if (!this.hostPlayInteractionSound) return false;
+    if (this.deps.shouldPlayCue && !this.deps.shouldPlayCue()) return false;
+    if (!this.audio) return false;
+    void this.audio.playCue(kind).catch(() => undefined);
+    return true;
+  }
+
+  private clearOpeningGreetingTimer(): void {
+    if (this.openingGreetingTimer) {
+      clearTimeout(this.openingGreetingTimer);
+      this.openingGreetingTimer = null;
+    }
+  }
+
+  private blockOpeningGreeting(): void {
+    this.openingGreetingBlocked = true;
+    this.clearOpeningGreetingTimer();
+  }
+
+  /**
+   * Trigger the host's brief opening greeting once strictly after the native
+   * entry chime finishes, when enabled by both the host setting and the local
+   * accessibility policy (e.g. VoiceOver/TalkBack may suppress spoken greeting).
+   */
+  private scheduleOpeningGreeting(epoch: number, callId: string, cuePlayed: boolean): void {
+    this.clearOpeningGreetingTimer();
+    if (!this.hostOpeningGreeting) return;
+    if (this.deps.shouldPlayOpeningGreeting && !this.deps.shouldPlayOpeningGreeting()) return;
+    if (
+      this.openingGreetingBlocked ||
+      this.lastQuestionPending ||
+      this.deps.isQuestionPending?.()
+    ) {
+      return;
+    }
+    const trigger = () => {
+      this.openingGreetingTimer = null;
+      if (
+        this.epoch !== epoch ||
+        this.callId !== callId ||
+        this.openingGreetingBlocked ||
+        this.snapshot.muted ||
+        this.snapshot.reconnecting ||
+        this.lastQuestionPending ||
+        this.deps.isQuestionPending?.()
+      ) {
+        return;
+      }
+      this.openingGreetingBlocked = true;
+      void this.deps
+        .invoke(
+          this.deps.deviceId,
+          DL_VOICE_CALL_CHANNEL,
+          [{ op: 'play-opening-greeting', callId }],
+          { noResultCache: true },
+        )
+        .catch(() => undefined);
+    };
+    const delayMs = cuePlayed
+      ? (this.deps.openingGreetingDelayMs ?? ENTRY_CUE_GREETING_DELAY_MS)
+      : 0;
+    if (delayMs <= 0) {
+      trigger();
+      return;
+    }
+    this.openingGreetingTimer = setTimeout(trigger, delayMs);
   }
 
   async start(): Promise<void> {
@@ -302,6 +384,10 @@ export class MobileVoiceCallController {
     this.micHealthySince = 0;
     this.activePlaybackItemId = null;
     this.activePlaybackPlayedMs = 0;
+    this.hostPlayInteractionSound = true;
+    this.hostOpeningGreeting = false;
+    this.openingGreetingBlocked = false;
+    this.clearOpeningGreetingTimer();
     this.lastQuestionPending = Boolean(this.deps.isQuestionPending?.());
 
     // Subscribe to push events BEFORE `start` resolves so early `call-record` / `realtime-audio-chunk` frames never drop.
@@ -321,7 +407,7 @@ export class MobileVoiceCallController {
           {
             op: 'start',
             callId,
-            botId: this.deps.botId,
+            ...(this.deps.botId ? { botId: this.deps.botId } : {}),
             sessionId: this.deps.sessionId,
             ...(this.deps.locale ? { locale: this.deps.locale } : {}),
           },
@@ -332,7 +418,7 @@ export class MobileVoiceCallController {
       if (!isCurrent()) return;
       this.cleanupPush();
       this.callId = null;
-      this.fail(classifyStartError(error));
+      this.fail(classifyStartError(error, !this.deps.botId));
       return;
     }
 
@@ -342,9 +428,12 @@ export class MobileVoiceCallController {
     }
 
     this.inputGeneration = started.inputGeneration ?? 0;
+    this.hostPlayInteractionSound = started.playInteractionSound !== false;
+    this.hostOpeningGreeting = started.openingGreeting === true;
     this.patch({
       phase: 'microphone',
       callId,
+      mode: started.mode ?? 'realtime',
       modelName: started.modelName,
       voice: started.voice,
     });
@@ -395,7 +484,8 @@ export class MobileVoiceCallController {
 
     this.startKeepalive(epoch);
     this.patch({ phase: 'listening', error: null });
-    this.playCue('connected');
+    const cuePlayed = this.playCue('connected');
+    this.scheduleOpeningGreeting(epoch, callId, cuePlayed);
   }
 
   private async openNativeAudio(epoch: number): Promise<void> {
@@ -609,15 +699,19 @@ export class MobileVoiceCallController {
         this.patch({ callRecord: ev.record });
         return;
       case 'draft':
-        if (ev.text.trim()) this.cancelExitCountdown();
+        if (ev.text.trim()) {
+          this.blockOpeningGreeting();
+          this.cancelExitCountdown();
+        }
         this.patch({ transcript: ev.text });
         return;
       case 'utterance': {
+        this.blockOpeningGreeting();
         this.cancelExitCountdown();
         const text = ev.text.trim();
         this.patch({ transcript: '' });
         if (!text) return;
-        const intent = mobileVoiceExitIntent(text);
+        const intent = remoteVoiceExitIntent(text);
         if (intent === 'command') {
           void this.end();
           this.deps.onAutoEnd?.();
@@ -634,13 +728,15 @@ export class MobileVoiceCallController {
         return;
       }
       case 'realtime-input-start':
+        this.blockOpeningGreeting();
         this.cancelExitCountdown();
         this.patch({ phase: 'listening', level: 0 });
         return;
       case 'realtime-utterance': {
+        this.blockOpeningGreeting();
         const text = ev.text.trim();
         if (!text) return;
-        const intent = mobileVoiceExitIntent(text);
+        const intent = remoteVoiceExitIntent(text);
         if (intent === 'command') {
           void this.end();
           this.deps.onAutoEnd?.();
@@ -656,6 +752,7 @@ export class MobileVoiceCallController {
         return;
       }
       case 'realtime-thinking':
+        this.blockOpeningGreeting();
         this.pendingThinking = true;
         if (
           !this.activePlaybackItemId &&
@@ -671,8 +768,10 @@ export class MobileVoiceCallController {
           const callId = this.callId;
           const itemId = this.activePlaybackItemId;
           const playedMs = this.activePlaybackPlayedMs;
+          const isSpeechMode = this.snapshot.mode === 'speech';
           void Promise.resolve(this.audio?.stopPlayback())
             .then((stopped) => {
+              if (isSpeechMode) return;
               if (!callId || this.callId !== callId || this.epoch !== epoch) return;
               const positionItemId = stopped?.itemId ?? itemId;
               return this.deps.invoke(this.deps.deviceId, DL_VOICE_CALL_CHANNEL, [{
@@ -690,6 +789,7 @@ export class MobileVoiceCallController {
         this.patch({ phase: 'listening', level: 0 });
         return;
       case 'realtime-audio-chunk': {
+        this.blockOpeningGreeting();
         if (this.deps.isQuestionPending?.()) {
           void this.interrupt();
           return;
@@ -708,6 +808,7 @@ export class MobileVoiceCallController {
         return;
       }
       case 'realtime-reconnecting':
+        this.blockOpeningGreeting();
         this.cancelExitCountdown();
         this.pendingThinking = false;
         this.activePlaybackItemId = null;
@@ -759,6 +860,7 @@ export class MobileVoiceCallController {
       this.epoch === epoch && this.callId === callId && this.muteToggleEpoch === toggleEpoch;
 
     if (nextMuted) {
+      this.blockOpeningGreeting();
       this.unmutingInFlight = false;
       this.patch({ muted: true, level: 0 });
       this.clearUplink();
@@ -814,6 +916,7 @@ export class MobileVoiceCallController {
 
   async interrupt(): Promise<void> {
     if (!this.callId) return;
+    this.blockOpeningGreeting();
     const callId = this.callId;
     const stopped = await this.audio?.stopPlayback().catch(() => ({
       itemId: this.activePlaybackItemId,
@@ -843,10 +946,23 @@ export class MobileVoiceCallController {
       .catch(() => undefined);
   }
 
+  async finishUtterance(): Promise<void> {
+    if (!this.callId || this.snapshot.mode !== 'speech') return;
+    await this.deps
+      .invoke(
+        this.deps.deviceId,
+        DL_VOICE_CALL_CHANNEL,
+        [{ op: 'finish-utterance', callId: this.callId }],
+        { noResultCache: true },
+      )
+      .catch(() => undefined);
+  }
+
   refreshQuestion(): void {
     const pending = Boolean(this.deps.isQuestionPending?.());
     if (pending === this.lastQuestionPending) return;
     this.lastQuestionPending = pending;
+    if (pending) this.blockOpeningGreeting();
     if (!this.callId) return;
     void this.deps
       .invoke(
@@ -982,6 +1098,7 @@ export class MobileVoiceCallController {
   private async teardownResources(notifyHost: boolean): Promise<void> {
     ++this.muteToggleEpoch;
     this.unmutingInFlight = false;
+    this.blockOpeningGreeting();
     this.cancelExitCountdown();
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
@@ -1017,13 +1134,13 @@ export class MobileVoiceCallController {
 export async function probeMobileVoiceCall(
   invoke: MobileVoiceCallControllerDeps['invoke'],
   deviceId: string,
-  botId: string,
+  botId: string | undefined,
   sessionId: string,
 ): Promise<RemoteVoiceCallProbeResult> {
   return invoke<RemoteVoiceCallProbeResult>(
     deviceId,
     DL_VOICE_CALL_CHANNEL,
-    [{ op: 'probe', botId, sessionId }],
+    [{ op: 'probe', ...(botId ? { botId } : {}), sessionId }],
     { noResultCache: true },
   );
 }

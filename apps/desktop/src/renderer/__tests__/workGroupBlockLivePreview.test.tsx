@@ -704,33 +704,38 @@ describe('WorkGroupBlock — running latest-five preview', () => {
     expect(thinkingButton.textContent).toContain('first line\nsecond line');
   });
 
-  it('always reserves the 18px trailing chevron slot on thinking rows', () => {
-    render(
-      createElement(WorkGroupBlock, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
-        blockId: 'work:t1',
-        isStreaming: true,
-        childItems: [
-          thinking(mkThinking('short', 'brief')),
+  // Basis: after a fast tool returns, the current step stays visible until work moves on.
+  // Gap: the old icon/slot assertions could pass with a stale marker or an inert disclosure.
+  // Minimum: a settled thinking tail behind an overlapping call. Tier: unit.
+  it('marks executing tools before the latest thinking row and only discloses readable detail', () => {
+    const slow = mkTool('slow');
+    const view = (running: boolean, results = new Map<string, string>()) =>
+      createElement(WorkGroupBlock, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, blockId: 'work:overlap',
+        isStreaming: running, childItems: [
+          tools('tools', [slow], results), thinking(mkThinking('short', 'brief')),
           thinking(mkThinking('long', 'first line\nsecond line')),
-        ],
-      }),
-    );
+        ] });
+    const { container, rerender } = render(view(true));
+    const current = () => container.querySelectorAll('[aria-current="step"]');
+    expect(current()).toHaveLength(1);
+    expect(current()[0].textContent).toContain('slow');
+    const short = screen.getByText('brief').closest('button')!;
+    expect(short.disabled).toBe(true);
+    expect(short.querySelector('svg')).toBeNull();
 
-    const rows = document.querySelectorAll<HTMLButtonElement>(
-      '[data-live-work-activity="thinking"]',
-    );
-    expect(rows).toHaveLength(2);
-    for (const row of rows) {
-      expect(row.className).toContain('rounded-lg');
-      const slot = row.lastElementChild;
-      expect(slot?.className).toContain('w-[18px]');
-      expect(slot?.className).toContain('h-[18px]');
-      expect(slot?.className).toContain('ml-auto');
-      expect(slot?.className).toContain('rounded-lg');
-      expect(slot?.className).toContain('group-hover:bg-[var(--cmd-palette-item-hover)]');
-    }
-    expect(rows[0]?.querySelector('svg.lucide-chevron-right')).toBeNull();
-    expect(rows[1]?.querySelector('svg.lucide-chevron-right')).toBeTruthy();
+    rerender(view(true, new Map([['slow', 'ok']])));
+    expect(current()).toHaveLength(1);
+    const long = screen.getByText('first line second line').closest('button')!;
+    expect(current()[0].contains(long)).toBe(true);
+    expect(long.querySelector('.work-step-chevron')).not.toBeNull();
+    fireEvent.click(long);
+    expect(long.getAttribute('aria-expanded')).toBe('true');
+
+    rerender(view(false));
+    expect(current()).toHaveLength(0);
+    fireEvent.click(screen.getByText('chat.workGroup.workDetails'));
+    expect(container.querySelector('[data-step-state="empty"]')?.textContent).toContain('slow');
+    expect(current()).toHaveLength(0);
   });
 
   it('drops empty thinking and renders redacted thinking directly', () => {

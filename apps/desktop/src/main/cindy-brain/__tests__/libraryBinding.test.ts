@@ -8,7 +8,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { LibraryBindingStore, assertLibraryMetaOwner, relocateLibraryMetaOwner, validateLibraryCandidateLocation, type LibraryBindingDeps } from '../libraryBinding.js';
+import { LibraryBindingStore, assertLibraryMetaOwner, relocateLibraryMetaOwner, toLibraryValidationMessage, validateLibraryCandidateLocation, type LibraryBindingDeps } from '../libraryBinding.js';
+import { createMainI18n } from '../../i18n.js';
+import { SUPPORTED_LOCALES } from '../../../shared/locale.js';
 
 const GHOST_ID = 'mivo-canvas';
 
@@ -583,6 +585,7 @@ describe('validateLibraryCandidateLocation', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await fs.promises.rm(tmp, { recursive: true, force: true });
   });
 
@@ -640,5 +643,130 @@ describe('validateLibraryCandidateLocation', () => {
     });
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.errorCode).toBe('DISK_FULL');
+  });
+
+  it('探针文件 stat 返回 ino=0n → PATH_INVALID（提示换到本机硬盘）且关闭并删除探针', async () => {
+    const targetDir = path.join(tmp, 'zero-ino-disk');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    let probedPath: string | null = null;
+    let statOptions: unknown;
+    const events: string[] = [];
+
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (filePath, ...rest) => {
+      const fh = await realOpen(filePath, ...rest);
+      const p = String(filePath);
+      if (path.basename(p).startsWith('.cindy-probe-')) {
+        probedPath = p;
+        const realStat = fh.stat.bind(fh);
+        vi.spyOn(fh, 'stat').mockImplementation((async (opts?: fs.StatOptions) => {
+          events.push('stat');
+          statOptions = opts;
+          if (opts?.bigint) {
+            const st = await realStat({ bigint: true });
+            return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { ino: 0n });
+          }
+          return realStat(opts);
+        }) as typeof fh.stat);
+        const realClose = fh.close.bind(fh);
+        vi.spyOn(fh, 'close').mockImplementation(async () => {
+          events.push('close');
+          return realClose();
+        });
+      }
+      return fh;
+    });
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (filePath) => {
+      if (probedPath !== null && String(filePath) === probedPath) {
+        events.push('unlink');
+      }
+      return realUnlink(filePath);
+    });
+
+    const res = await validateLibraryCandidateLocation({
+      candidate: targetDir,
+      ghostId: GHOST_ID,
+      deps,
+    });
+    expect(res).toEqual({
+      ok: false,
+      errorCode: 'PATH_INVALID',
+      reason: 'NO_FILE_IDENTITY',
+      message: '该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）',
+    });
+    // 界面文案按界面语言取（main 的 t 与 renderer 共用 common.json），英文界面不能出现中文提示。
+    const i18n = createMainI18n(() => ['en']);
+    expect(toLibraryValidationMessage(res as Exclude<typeof res, { ok: true }>, (key) => i18n.t(key, 'en'))).toBe(
+      'This disk does not provide file IDs, so the library cannot be read or written reliably here. Choose a location on a local drive (NTFS / APFS).',
+    );
+    expect(statOptions).toEqual({ bigint: true });
+    expect(probedPath).not.toBeNull();
+    expect(fs.existsSync(probedPath!)).toBe(false);
+    expect(await fs.promises.readdir(targetDir)).toEqual([]);
+    expect(events).toEqual(['stat', 'close', 'unlink']);
+  });
+
+  it('探针文件 stat 失败 → LIBRARY_UNAVAILABLE 且关闭并清理探针', async () => {
+    const targetDir = path.join(tmp, 'stat-fail-disk');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    let probedPath: string | null = null;
+    const events: string[] = [];
+
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (filePath, ...rest) => {
+      const fh = await realOpen(filePath, ...rest);
+      const p = String(filePath);
+      if (path.basename(p).startsWith('.cindy-probe-')) {
+        probedPath = p;
+        vi.spyOn(fh, 'stat').mockImplementation((async () => {
+          events.push('stat');
+          throw Object.assign(new Error('probe stat EIO'), { code: 'EIO' });
+        }) as typeof fh.stat);
+        const realClose = fh.close.bind(fh);
+        vi.spyOn(fh, 'close').mockImplementation(async () => {
+          events.push('close');
+          return realClose();
+        });
+      }
+      return fh;
+    });
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (filePath) => {
+      if (probedPath !== null && String(filePath) === probedPath) {
+        events.push('unlink');
+      }
+      return realUnlink(filePath);
+    });
+
+    const res = await validateLibraryCandidateLocation({
+      candidate: targetDir,
+      ghostId: GHOST_ID,
+      deps,
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.errorCode).toBe('LIBRARY_UNAVAILABLE');
+      expect(res.message).toContain('probe stat EIO');
+    }
+    expect(probedPath).not.toBeNull();
+    expect(fs.existsSync(probedPath!)).toBe(false);
+    expect(await fs.promises.readdir(targetDir)).toEqual([]);
+    expect(events).toEqual(['stat', 'close', 'unlink']);
+  });
+
+  it('换盘提示在每种界面语言都有译文；没有 reason 的失败沿用原 message', () => {
+    const i18n = createMainI18n(() => ['en']);
+    const key = 'settings.ghosts.library.noFileIdentity';
+    const zhCN = i18n.t(key, 'zh-CN');
+    expect(zhCN).toBe('该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）');
+    for (const locale of SUPPORTED_LOCALES) {
+      const text = toLibraryValidationMessage(
+        { message: '中文兜底', reason: 'NO_FILE_IDENTITY' },
+        (k) => i18n.t(k, locale),
+      );
+      expect(text, locale).not.toBe(key);
+      expect(text, locale).toContain('NTFS / APFS');
+      if (!locale.startsWith('zh')) expect(text, locale).not.toBe(zhCN);
+    }
+    expect(toLibraryValidationMessage({ message: '目录必须是绝对路径' }, (k) => i18n.t(k, 'en'))).toBe('目录必须是绝对路径');
   });
 });

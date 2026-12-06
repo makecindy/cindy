@@ -23,6 +23,7 @@ import {
   saveCancelledInputDelivery,
   hasInputDeliveryCancellation,
   readInputDeliveryReceipts,
+  readExpiredSessionInput,
 } from '../agentInputQueueSnapshots.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 
@@ -72,6 +73,22 @@ function installDb(
 }
 
 describe('agent input queue snapshot durability boundary', () => {
+  // #15217, db tier: an empty queue previously gave senders no terminal evidence.
+  // One expired ID survives a new owner epoch and remains private to its sender.
+  it('reads the sender expiry receipt after queue removal and restart', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+      tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));`);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    try {
+      await saveCancelledInputDelivery('receiver', 'A', { senderSessionId: 'sender', expiresAtMs: 1000 });
+      mocks.epoch += 1;
+      expect(await readExpiredSessionInput('receiver', 'A', 'sender')).toEqual({
+        status: 'expired', source: 'sender', expires_at: '1970-01-01T00:00:01.000Z',
+      });
+      expect(await readExpiredSessionInput('receiver', 'A', 'other')).toBeNull();
+    } finally { sqlite.close(); }
+  });
   // #9346, db tier: real writer/readers must not retire B before the [A+B]
   // snapshot owns B's body. Existing tests only cover single delivery IDs.
   // Two rows and an injected snapshot/alias failure expose both crash windows.
@@ -151,6 +168,30 @@ describe('agent input queue snapshot durability boundary', () => {
       expect(await listQueuedOrcaReportSessionIds()).toEqual([sid]);
       await saveAgentInputQueueSnapshot(sid, []);
       expect(sqlite.prepare('SELECT * FROM agent_input_queue_snapshots').all()).toEqual([]);
+    } finally { sqlite.close(); }
+  });
+
+  // DB tier, PR #15296 review: a requeued retry copy must keep replaying its accepted row's
+  // attachments after restart. The mark is a separate record older readers drop; an inline
+  // message field is untrusted and never grants it.
+  it('round-trips the accepted replay mark as a separate record and ignores an inline mark', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+    `);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    const sid = 'accepted-replay';
+    const copy = queued('two', 'copy'), next = queued('three', 'next');
+    const payload = () => JSON.parse((sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots').get() as { payload: string }).payload);
+    try {
+      await saveAgentInputQueueSnapshot(sid, [{ ...copy, acceptedReplay: true }, next]);
+      expect(payload()).toEqual([copy, { type: 'accepted-history-replay', clientId: 'copy' }, next]);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([{ ...copy, acceptedReplay: true }, next]);
+      sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ?')
+        .run(JSON.stringify([{ ...copy, acceptedReplay: true }, next]));
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([copy, next]);
     } finally { sqlite.close(); }
   });
 

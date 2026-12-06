@@ -4,6 +4,7 @@ import path from 'node:path';
 import nodeFs, { promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { scanPiCustomizations } from '@cindy/maker-core/customization-scanner';
 
 const lockRoot = nodeFs.mkdtempSync(path.join(os.tmpdir(), 'cindy-projection-locks-'));
 configureAppDataDir(lockRoot);
@@ -11,6 +12,10 @@ vi.mock('electron', () => ({ app: { getPath: () => lockRoot } }));
 vi.mock('../logger', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }) }));
 import { acquireSharedSkillMutationLease } from '../skillhub/sharedMutationLease';
 import * as skillMutationLease from '../skillhub/sharedMutationLease';
+import * as projectionBoundary from '../authBoundaryQuarantine';
+import * as builtInSkills from '../maker-host/built-in-skills';
+import * as globalSkills from '../maker-host/shared-global-skills';
+import { createSharedGlobalSkillsPreparation } from '../maker-host/sharedGlobalSkillsPreparationCore';
 
 import {
   prepareSharedGlobalSkillLinks,
@@ -60,6 +65,143 @@ afterEach(async () => {
 afterAll(() => nodeFs.rmSync(lockRoot, { recursive: true, force: true }));
 
 describe('shared Skill projection mutations', () => {
+  // Unit regression for PR #14842: incomplete projection could be cached while
+  // the directory fingerprint stayed stable. Earlier tests released the lease
+  // and called the projector directly, bypassing its preparation cache.
+  it.each(['held', 'unavailable-directory', 'source-read'] as const)('retries preparation after %s recovers', async (blocked) => {
+    const root = await makeTmpDir();
+    const paths = sharedGlobalSkillsPaths(root);
+    const name = randomUUID();
+    const source = await writeSkill(blocked === 'source-read' ? paths.codexSkillsDir : paths.claudeSkillsDir, name);
+    const fingerprint = globalSkills.sharedGlobalSkillLinksFingerprint;
+    const project = globalSkills.prepareSharedGlobalSkillLinks;
+    vi.spyOn(globalSkills, 'sharedGlobalSkillLinksFingerprint').mockImplementation(() =>
+      fingerprint({ homeDir: root, isCrossAgentSyncEnabled: () => true }));
+    vi.spyOn(globalSkills, 'prepareSharedGlobalSkillLinks').mockImplementation(opts =>
+      project({ ...opts, homeDir: root, isCrossAgentSyncEnabled: () => true }));
+    // Only owner plumbing and unrelated built-in publication are fixture ports;
+    // directory discovery, per-Skill leases, projection and cache are production.
+    vi.spyOn(projectionBoundary, 'withSharedGlobalSkillProjectionMutation').mockImplementation((_owner, run) => run());
+    vi.spyOn(projectionBoundary, 'assertGhostSkillProjectionBoundaryStableForOwner').mockImplementation(() => {});
+    vi.spyOn(builtInSkills, 'prepareBuiltInSkills').mockResolvedValue({
+      descriptors: [], projectionSafe: false, changed: false, warnings: [], persistentWarnings: [],
+    });
+    const preparation = createSharedGlobalSkillsPreparation({
+      preparationScope: () => ({ key: 'fixture-generation', ownerId: 'fixture-owner', current: () => true }),
+      bundledSystemSkillsRoot: () => path.join(root, 'unused-bundle'),
+      userDataDir: () => path.join(root, 'user-data'),
+      appDataDir: () => lockRoot,
+    });
+    const unavailableRoot = path.join(root, 'lease-app-data');
+    const lockDirectory = path.join(unavailableRoot, 'Cindy', 'shared-skill-mutation-locks');
+    const lease = blocked === 'held' ? (await acquireSharedSkillMutationLease([name]))! : null;
+    let restoreRead = () => {};
+    try {
+      if (blocked === 'unavailable-directory') {
+        await fs.mkdir(path.dirname(lockDirectory), { recursive: true });
+        await fs.writeFile(lockDirectory, 'temporary non-directory');
+        configureAppDataDir(unavailableRoot);
+      }
+      if (blocked === 'source-read') {
+        const readdir = fs.readdir;
+        const reader = vi.spyOn(fs, 'readdir').mockImplementation(async (...args: Parameters<typeof readdir>) => {
+          if (String(args[0]) === paths.codexSkillsDir) throw Object.assign(new Error('temporary read failure'), { code: 'EACCES' });
+          return readdir(...args);
+        });
+        restoreRead = () => reader.mockRestore();
+      }
+      await preparation.ensureSharedGlobalSkills();
+      await expect(fs.lstat(path.join(paths.sharedSkillsDir, name))).rejects.toMatchObject({ code: 'ENOENT' });
+      if (lease) await lease();
+      else if (blocked === 'unavailable-directory') await fs.unlink(lockDirectory);
+      restoreRead();
+      await preparation.ensureSharedGlobalSkills();
+      expect(await sameRealPath(path.join(paths.sharedSkillsDir, name), source)).toBe(true);
+    } finally {
+      await lease?.();
+      restoreRead();
+      configureAppDataDir(lockRoot);
+    }
+  });
+
+  it.each(['lease', 'unlink-error'] as const)('reports blocked %s cleanup as transient and repairs after recovery', async (blocked) => {
+    const root = await makeTmpDir();
+    const paths = sharedGlobalSkillsPaths(root);
+    const name = randomUUID();
+    const source = await writeSkill(paths.claudeSkillsDir, name);
+    const target = path.join(paths.sharedSkillsDir, name);
+    await fs.mkdir(paths.sharedSkillsDir, { recursive: true });
+    await fs.symlink(path.join(paths.codexSkillsDir, name), target, process.platform === 'win32' ? 'junction' : 'dir');
+    const lease = blocked === 'lease' ? (await acquireSharedSkillMutationLease([name]))! : null;
+    const unlink = nodeFs.unlinkSync;
+    const writer = blocked === 'unlink-error' ? vi.spyOn(nodeFs, 'unlinkSync').mockImplementation(file => {
+      if (String(file) === target) throw Object.assign(new Error('temporary unlink failure'), { code: 'EACCES' });
+      return unlink(file);
+    }) : null;
+    try {
+      const pending = await prepareSharedGlobalSkillLinks({ homeDir: root, isCrossAgentSyncEnabled: () => true });
+      expect(pending.warnings.filter(warning => !pending.persistentWarnings.includes(warning)))
+        .toContain(blocked === 'lease'
+          ? 'could not clean Skill projection because its mutation lease is unavailable'
+          : 'could not verify or remove Skill projection during cleanup');
+      expect((await fs.lstat(target)).isSymbolicLink()).toBe(true);
+    } finally { await lease?.(); writer?.mockRestore(); }
+    const repaired = await prepareSharedGlobalSkillLinks({ homeDir: root, isCrossAgentSyncEnabled: () => true });
+    expect(repaired.warnings).toEqual([]);
+    expect(await sameRealPath(target, source)).toBe(true);
+  });
+
+  it('reports a source replaced before projection as transient and retries the new identity', async () => {
+    const root = await makeTmpDir();
+    const paths = sharedGlobalSkillsPaths(root);
+    const name = randomUUID();
+    const source = await writeSkill(paths.claudeSkillsDir, name);
+    const mutate = skillMutationLease.withSkillMutation;
+    let replaced = false;
+    vi.spyOn(skillMutationLease, 'withSkillMutation').mockImplementation((names, operation, opts) =>
+      mutate(names, async () => {
+        if (!replaced && names.includes(name)) {
+          replaced = true;
+          await fs.rename(source, `${source}-old`);
+          await writeSkill(paths.claudeSkillsDir, name);
+        }
+        return operation();
+      }, opts));
+    const first = await prepareSharedGlobalSkillLinks({ homeDir: root, isCrossAgentSyncEnabled: () => true });
+    expect(first.warnings.some(warning => warning.includes('Skill source changed before projection'))).toBe(true);
+    expect(first.persistentWarnings).toEqual([]);
+    await expect(fs.lstat(path.join(paths.sharedSkillsDir, name))).rejects.toMatchObject({ code: 'ENOENT' });
+    await prepareSharedGlobalSkillLinks({ homeDir: root, isCrossAgentSyncEnabled: () => true });
+    expect(await sameRealPath(path.join(paths.sharedSkillsDir, name), source)).toBe(true);
+  });
+
+  it('distinguishes absent Skill candidates from repeated source access failures', async () => {
+    const root = await makeTmpDir();
+    const paths = sharedGlobalSkillsPaths(root);
+    await fs.mkdir(path.join(paths.codexSkillsDir, 'namespace'), { recursive: true });
+    await fs.writeFile(path.join(paths.codexSkillsDir, 'notes.txt'), 'ordinary file');
+    await fs.writeFile(path.join(paths.codexSkillsDir, 'namespace', 'notes.txt'), 'ordinary nested file');
+    const project = () => prepareSharedGlobalSkillLinks({ homeDir: root, isCrossAgentSyncEnabled: () => true });
+    expect((await project()).warnings).toEqual([]);
+    const names = [randomUUID(), randomUUID()];
+    const sources = await Promise.all(names.map(name => writeSkill(paths.codexSkillsDir, name)));
+    const denied = new Set(sources.map(source => path.join(source, 'SKILL.md')));
+    const stat = fs.stat;
+    const reader = vi.spyOn(fs, 'stat').mockImplementation(async (...args: Parameters<typeof stat>) => {
+      if (denied.has(String(args[0]))) throw Object.assign(new Error('temporary stat failure'), { code: 'EACCES' });
+      return stat(...args);
+    });
+    try {
+      const incomplete = await project();
+      expect(incomplete.warnings).toEqual(['could not inspect Skill source file']);
+      expect(incomplete.persistentWarnings).toEqual([]);
+    } finally { reader.mockRestore(); }
+    expect((await project()).warnings).toEqual([]);
+    for (let index = 0; index < names.length; index++) {
+      expect(await sameRealPath(path.join(paths.sharedSkillsDir, names[index]!), sources[index]!)).toBe(true);
+    }
+  });
+
   it.each(['global', 'project'] as const)('blocks %s projection for a pending uninstall, then permits its installing caller', async (scope) => {
     const root = await makeTmpDir();
     const name = randomUUID();
@@ -144,7 +286,8 @@ describe('shared Skill projection mutations', () => {
       }
       return result;
     });
-    await prepareSharedProjectSkillLinks({ workingDir: root });
+    const result = await prepareSharedProjectSkillLinks({ workingDir: root });
+    expect(result.warningsToReport).toContain('Skill projection changed during cleanup');
     expect(replaced).toBe(true);
     expect((await fs.lstat(link)).isSymbolicLink()).toBe(true);
     expect(await readlink(link)).toContain(`${name}-new`);
@@ -810,6 +953,264 @@ describe('prepareSharedProjectSkillLinks', () => {
     expect(result.changed).toBe(false);
     expect(result.warnings.some((warning) => warning.includes('deep-link'))).toBe(true);
     expect(await fs.readlink(userLink)).toBe(externalTarget);
+  });
+
+  // Unit regression (maker:list-agent-skills project-links perf): warm repeated project
+  // reads must reuse the fingerprint-verified completion without re-resolving every skill
+  // entry, while immediately invalidating on added skills, SKILL.md appearing in an
+  // existing subdirectory, or deleted skills.
+  it('reuses unchanged project link fingerprints and invalidates immediately on skill add/edit-dir/delete', async () => {
+    const workingDir = await makeTmpDir();
+    const paths = sharedProjectSkillsPaths(workingDir);
+    await writeSkill(paths.claudeSkillsDir, 'alpha');
+    const pendingDir = path.join(paths.claudeSkillsDir, 'pending-skill');
+    await fs.mkdir(pendingDir, { recursive: true });
+
+    const first = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(first.changed).toBe(true);
+    expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'alpha'), path.join(paths.claudeSkillsDir, 'alpha'))).toBe(true);
+
+    // Settled read populates the fingerprint cache; mutating runs never cache.
+    const settled = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(settled.changed).toBe(false);
+
+    // Warm repeat: unchanged fingerprint avoids per-skill realpath resolution.
+    const realpathSpy = vi.spyOn(fs, 'realpath');
+    try {
+      const warm = await prepareSharedProjectSkillLinks({ workingDir });
+      expect(warm.changed).toBe(false);
+      expect(realpathSpy).not.toHaveBeenCalled();
+    } finally {
+      realpathSpy.mockRestore();
+    }
+
+    // 1) Adding a brand new skill invalidates immediately.
+    await writeSkill(paths.claudeSkillsDir, 'beta');
+    const afterAdd = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(afterAdd.changed).toBe(true);
+    expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'beta'), path.join(paths.claudeSkillsDir, 'beta'))).toBe(true);
+
+    // 2) Creating SKILL.md inside a previously empty watched subdir invalidates immediately.
+    await fs.writeFile(path.join(pendingDir, 'SKILL.md'), '---\nname: pending-skill\n---\nbody\n', 'utf8');
+    const afterPending = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(afterPending.changed).toBe(true);
+    expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'pending-skill'), pendingDir)).toBe(true);
+
+    // 3) Deleting a skill while a mutation lease is held must not cache the skipped cleanup;
+    //    once the lease is released, the next call immediately removes the broken link.
+    await fs.rm(path.join(paths.claudeSkillsDir, 'beta'), { recursive: true, force: true });
+    const lease = (await acquireSharedSkillMutationLease(['beta']))!;
+    try {
+      const whileLocked = await prepareSharedProjectSkillLinks({ workingDir });
+      expect(whileLocked.changed).toBe(false);
+      expect((await fs.lstat(path.join(paths.sharedSkillsDir, 'beta'))).isSymbolicLink()).toBe(true);
+    } finally {
+      await lease();
+    }
+    const afterDelete = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(afterDelete.changed).toBe(true);
+    await expect(fs.lstat(path.join(paths.sharedSkillsDir, 'beta'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  // Unit regression (PR #14866 review): creating SKILL.md inside an already-existing empty
+  // nested candidate directory (`<root>/<namespace>/<demo>/`) only bumps `<demo>`'s mtime,
+  // not `<namespace>` or `<root>`. The project cache must watch nested candidate subdirs so
+  // the new skill is projected on the very next call.
+  it('invalidates cached project links when SKILL.md is created inside an existing nested candidate dir', async () => {
+    const workingDir = await makeTmpDir();
+    const paths = sharedProjectSkillsPaths(workingDir);
+    const nestedDemoDir = path.join(paths.claudeSkillsDir, 'team', 'demo');
+    await fs.mkdir(nestedDemoDir, { recursive: true });
+
+    // Populate cache while `.claude/skills/team/demo/` exists without SKILL.md.
+    const settled = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(settled.changed).toBe(false);
+
+    // Confirm cache is warm before creating SKILL.md.
+    const warmSpy = vi.spyOn(fs, 'realpath');
+    try {
+      const warm = await prepareSharedProjectSkillLinks({ workingDir });
+      expect(warm.changed).toBe(false);
+      expect(warmSpy).not.toHaveBeenCalled();
+    } finally {
+      warmSpy.mockRestore();
+    }
+
+    // Add SKILL.md inside the pre-existing nested candidate dir; next call must project `.agents/skills/demo`.
+    await fs.writeFile(path.join(nestedDemoDir, 'SKILL.md'), '---\nname: demo\n---\nbody\n', 'utf8');
+    const afterNestedSkill = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(afterNestedSkill.changed).toBe(true);
+    expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'demo'), nestedDemoDir)).toBe(true);
+  });
+
+  // Unit regression (PR #14866 review): a transient namespace readdir failure during project
+  // scanning must not be cached as an empty/clean result; once the failure clears, the next
+  // call must immediately discover and project the missed skill without waiting for TTL expiry.
+  it('does not cache project link scans when a namespace readdir fails transiently', async () => {
+    const workingDir = await makeTmpDir();
+    const paths = sharedProjectSkillsPaths(workingDir);
+    const namespaceDir = path.join(paths.claudeSkillsDir, 'team');
+    const nestedSkillDir = await writeSkill(namespaceDir, 'recovered');
+
+    const origReaddir = fs.readdir.bind(fs);
+    let failOnce = true;
+    const readdirSpy = vi.spyOn(fs, 'readdir').mockImplementation((async (
+      target: Parameters<typeof fs.readdir>[0],
+      options?: Parameters<typeof fs.readdir>[1],
+    ) => {
+      if (failOnce && path.resolve(String(target)) === path.resolve(namespaceDir)) {
+        failOnce = false;
+        const err = new Error('transient access denied') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      }
+      return origReaddir(target, options as never);
+    }) as typeof fs.readdir);
+
+    try {
+      const failedRun = await prepareSharedProjectSkillLinks({ workingDir });
+      expect(failedRun.changed).toBe(false);
+      await expect(fs.lstat(path.join(paths.sharedSkillsDir, 'recovered'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      readdirSpy.mockRestore();
+    }
+
+    // Root fingerprint did not change, yet the next call must rescan and project the skill.
+    const recoveredRun = await prepareSharedProjectSkillLinks({ workingDir });
+    expect(recoveredRun.changed).toBe(true);
+    expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'recovered'), nestedSkillDir)).toBe(true);
+  });
+
+  // Unit regression (PR #14866 review, engineering-conventions §3.4): 64-bit file inodes
+  // above Number.MAX_SAFE_INTEGER must stay exact via `{ bigint: true }` so replacing a
+  // source directory with an adjacent 64-bit inode is still detected before linking.
+  it('preserves 64-bit bigint inode precision when verifying source identity before linking', async () => {
+    const workingDir = await makeTmpDir();
+    const paths = sharedProjectSkillsPaths(workingDir);
+    const skillDir = await writeSkill(paths.claudeSkillsDir, 'bigino');
+
+    const origStat = fs.stat.bind(fs);
+    const origStatSync = nodeFs.statSync.bind(nodeFs);
+    const bigInoBefore = 9007199254740992n; // 2^53 (Number.MAX_SAFE_INTEGER + 1)
+    const bigInoAfter = 9007199254740993n;  // collapses to same Number as bigInoBefore
+
+    const statSpy = vi.spyOn(fs, 'stat').mockImplementation((async (
+      target: Parameters<typeof fs.stat>[0],
+      options?: Parameters<typeof fs.stat>[1],
+    ) => {
+      const result = await origStat(target, options as never);
+      if (
+        options
+        && typeof options === 'object'
+        && 'bigint' in options
+        && options.bigint
+        && path.resolve(String(target)) === path.resolve(skillDir)
+      ) {
+        return Object.assign(Object.create(Object.getPrototypeOf(result)), result, { ino: bigInoBefore });
+      }
+      return result;
+    }) as typeof fs.stat);
+
+    const statSyncSpy = vi.spyOn(nodeFs, 'statSync').mockImplementation(((
+      target: Parameters<typeof nodeFs.statSync>[0],
+      options?: Parameters<typeof nodeFs.statSync>[1],
+    ) => {
+      const result = origStatSync(target, options as never);
+      if (
+        result
+        && options
+        && typeof options === 'object'
+        && 'bigint' in options
+        && options.bigint
+        && path.resolve(String(target)) === path.resolve(skillDir)
+      ) {
+        return Object.assign(Object.create(Object.getPrototypeOf(result)), result, { ino: bigInoAfter });
+      }
+      return result;
+    }) as typeof nodeFs.statSync);
+
+    try {
+      const result = await prepareSharedProjectSkillLinks({ workingDir });
+      expect(result.changed).toBe(false);
+      expect(result.actions).toContainEqual(
+        expect.objectContaining({
+          name: 'bigino',
+          status: 'error',
+          reason: 'Skill source changed before projection',
+        }),
+      );
+      await expect(fs.lstat(path.join(paths.sharedSkillsDir, 'bigino'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      statSpy.mockRestore();
+      statSyncSpy.mockRestore();
+    }
+  });
+
+  // Unit regression (PR #14866 review, MagicLizi P1): warming the 60s global completion
+  // cache must still immediately project nested Skills added inside an already-existing
+  // global namespace (`~/.claude/skills/team/new/SKILL.md`) or inside an already-existing
+  // empty nested candidate dir (`~/.claude/skills/team/empty-demo/SKILL.md`), so Pi's
+  // `scanPiCustomizations` discovers them immediately without waiting for TTL expiry.
+  it('invalidates the global preparation cache and surfaces nested Skills under an existing namespace to Pi immediately', async () => {
+    const homeDir = await makeTmpDir();
+    const paths = sharedGlobalSkillsPaths(homeDir);
+    const namespaceDir = path.join(paths.claudeSkillsDir, 'team');
+    await writeSkill(namespaceDir, 'initial');
+    const emptyNestedDir = path.join(namespaceDir, 'empty-demo');
+    await fs.mkdir(emptyNestedDir, { recursive: true });
+
+    const origFingerprint = globalSkills.sharedGlobalSkillLinksFingerprint;
+    const origProject = globalSkills.prepareSharedGlobalSkillLinks;
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(homeDir);
+    const fpSpy = vi.spyOn(globalSkills, 'sharedGlobalSkillLinksFingerprint').mockImplementation(() =>
+      origFingerprint({ homeDir, isCrossAgentSyncEnabled: () => true }));
+    const projectSpy = vi.spyOn(globalSkills, 'prepareSharedGlobalSkillLinks').mockImplementation((opts) =>
+      origProject({ ...opts, homeDir, isCrossAgentSyncEnabled: () => true }));
+    const boundarySpy = vi.spyOn(projectionBoundary, 'withSharedGlobalSkillProjectionMutation')
+      .mockImplementation((_owner, run) => run());
+    const stableSpy = vi.spyOn(projectionBoundary, 'assertGhostSkillProjectionBoundaryStableForOwner')
+      .mockImplementation(() => {});
+    const builtInSpy = vi.spyOn(builtInSkills, 'prepareBuiltInSkills').mockResolvedValue({
+      descriptors: [], projectionSafe: false, changed: false, warnings: [], persistentWarnings: [],
+    });
+
+    try {
+      const preparation = createSharedGlobalSkillsPreparation({
+        preparationScope: () => ({ key: 'nested-global-ns-test', ownerId: 'owner-1', current: () => true }),
+        bundledSystemSkillsRoot: () => path.join(homeDir, 'unused-bundle'),
+        userDataDir: () => path.join(homeDir, 'user-data'),
+        appDataDir: () => lockRoot,
+      });
+
+      // Warm global completion cache.
+      await preparation.ensureSharedGlobalSkills();
+      const callsAfterWarm = projectSpy.mock.calls.length;
+      await preparation.ensureSharedGlobalSkills();
+      expect(projectSpy).toHaveBeenCalledTimes(callsAfterWarm);
+
+      const initialPi = await scanPiCustomizations({ workingDirs: [] }, { includeFiles: false });
+      expect(initialPi.items.map((item) => item.name)).toContain('initial');
+
+      // 1) Add `team/new/SKILL.md` under existing `~/.claude/skills/team/` (root mtime unchanged).
+      await writeSkill(namespaceDir, 'new');
+      await preparation.ensureSharedGlobalSkills();
+      const afterNewPi = await scanPiCustomizations({ workingDirs: [] }, { includeFiles: false });
+      expect(afterNewPi.items.map((item) => item.name)).toContain('new');
+
+      // 2) Add `SKILL.md` inside pre-existing empty `~/.claude/skills/team/empty-demo/`
+      //    (neither root nor `team/` mtime changes).
+      await fs.writeFile(path.join(emptyNestedDir, 'SKILL.md'), '---\nname: empty-demo\n---\nbody\n', 'utf8');
+      await preparation.ensureSharedGlobalSkills();
+      const afterEmptyDirPi = await scanPiCustomizations({ workingDirs: [] }, { includeFiles: false });
+      expect(afterEmptyDirPi.items.map((item) => item.name)).toContain('empty-demo');
+    } finally {
+      homedirSpy.mockRestore();
+      fpSpy.mockRestore();
+      projectSpy.mockRestore();
+      boundarySpy.mockRestore();
+      stableSpy.mockRestore();
+      builtInSpy.mockRestore();
+    }
   });
 });
 

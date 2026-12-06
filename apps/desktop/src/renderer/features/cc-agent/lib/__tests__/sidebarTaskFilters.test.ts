@@ -24,6 +24,8 @@ import {
   persistProjects,
   persistVendor,
   sidebarContentFilterCount,
+  sidebarHideCount,
+  sidebarNarrowFilterCount,
   subscribeSidebarFilterChanges,
 } from '../../hooks/helpers/sidebarFilterCore';
 import {
@@ -163,14 +165,26 @@ describe('hideTaskCreated persistence and filter count', () => {
     expect(loadHideTaskCreated('tasks')).toBe(false);
     expect(loadHideTaskCreated('inbox')).toBe(true);
 
-    expect(sidebarContentFilterCount({
-      projects: 'all',
-      vendor: 'all',
-      lastActivity: 'all',
-      creators: 'all',
-      hideAutomations: false,
+    const hideOnly = {
+      projects: 'all' as const,
+      vendor: 'all' as const,
+      lastActivity: 'all' as const,
+      creators: 'none' as const,
+      hideAutomations: true,
       hideTaskCreated: true,
-    })).toBe(1);
+    };
+    expect(sidebarNarrowFilterCount(hideOnly)).toBe(0);
+    expect(sidebarHideCount(hideOnly)).toBe(3);
+    expect(sidebarContentFilterCount(hideOnly)).toBe(3);
+
+    const combined = {
+      ...hideOnly,
+      projects: ['local:/repo'],
+      creators: ['cindy'],
+    };
+    expect(sidebarNarrowFilterCount(combined)).toBe(2);
+    expect(sidebarHideCount(combined)).toBe(2);
+    expect(sidebarContentFilterCount(combined)).toBe(4);
   });
 
   // 测试价值

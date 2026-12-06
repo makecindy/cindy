@@ -126,7 +126,7 @@ export default function DeviceInformationScreen() {
 function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const { apiFetch } = useAuth();
   const focused = useIsFocused();
-  const manager = useDeviceManagement(apiFetch, focused);
+  const manager = useDeviceManagement(apiFetch, focused, 'management');
   const { status: linkStatus } = useDeviceLink();
   const revoked = useRevokedDevices();
   const unresponsiveDevices = useUnresponsiveDevices();
@@ -332,6 +332,8 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       params: { sessionId, deviceId, deviceName },
     });
   }, [deviceId, deviceName, push]);
+  // 这台电脑分享出去的供应商：与设置里的「我分享的供应商」同一页，只看这一台。
+  const openProviderShares = () => push({ pathname: '/provider-shares', params: { deviceId } });
   const onCheckUpdateAgain = () => {
     setUpdateFeedback(null);
     void monitoring.checkUpdate();
@@ -399,6 +401,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           statusText={heroStatusText}
           power={powerLabel ? { label: powerLabel, onBattery: liveStatus?.onBattery === true } : null}
           onImportSessions={canOpen ? openImportSessions : null}
+          onOpenProviderShares={canOpen ? openProviderShares : null}
           update={monitoring.updateEligible ? {
             entry: monitoring.updateEntry,
             feedback: updateFeedback,
@@ -554,6 +557,16 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
                 label={t('devices.sessionImport.entry')}
                 onPress={openImportSessions}
                 testID="deviceInformation.sessionImport"
+              />
+            ) : null}
+            {canOpen ? (
+              <ActionInfoRow
+                accessibilityLabel={t('providerShare.manage.list.title')}
+                chevron
+                disabled={busy}
+                label={t('providerShare.manage.list.title')}
+                onPress={openProviderShares}
+                testID="deviceInformation.providerShares"
               />
             ) : null}
             <ActionInfoRow

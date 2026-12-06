@@ -9,6 +9,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 
 /**
@@ -94,13 +95,27 @@ class IncomingShareSlot(
     return inProcessLocks.computeIfAbsent(key) { ReentrantLock() }
   }
 
-  private fun <T> withLock(wait: Boolean, operation: () -> T): T {
+  private fun <T> withLock(wait: Boolean, retryTimeoutMs: Long = 0L, operation: () -> T): T {
     if (!containerDir.exists() && !containerDir.mkdirs() && !containerDir.exists()) {
       throw IOException("Could not create incoming share directory")
+    }
+    val hasDeadline = !wait && retryTimeoutMs > 0L
+    val deadlineNanos = if (hasDeadline) {
+      System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(retryTimeoutMs)
+    } else {
+      0L
     }
     val jvmLock = threadLock()
     if (wait) {
       jvmLock.lock()
+    } else if (retryTimeoutMs > 0L) {
+      val acquired = try {
+        jvmLock.tryLock(retryTimeoutMs, TimeUnit.MILLISECONDS)
+      } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        false
+      }
+      if (!acquired) throw IOException("Incoming share slot is busy")
     } else if (!jvmLock.tryLock()) {
       throw IOException("Incoming share slot is busy")
     }
@@ -111,7 +126,19 @@ class IncomingShareSlot(
         val fileLock = if (wait) {
           channel.lock()
         } else {
-          channel.tryLock() ?: throw IOException("Incoming share slot is locked")
+          var acquiredLock = channel.tryLock()
+          while (acquiredLock == null && hasDeadline) {
+            val remainingNanos = deadlineNanos - System.nanoTime()
+            if (remainingNanos <= 0L) break
+            try {
+              Thread.sleep(minOf(5L, maxOf(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos))))
+            } catch (_: InterruptedException) {
+              Thread.currentThread().interrupt()
+              break
+            }
+            acquiredLock = channel.tryLock()
+          }
+          acquiredLock ?: throw IOException("Incoming share slot is locked")
         }
         try {
           return operation()
@@ -187,14 +214,15 @@ class IncomingShareSlot(
     if (snapshot == rejected) null else snapshot
   }
 
-  fun clear(expected: String, wait: Boolean = false): Boolean = withLock(wait = wait) {
-    clearLocked(expected)
-  }
+  fun clear(expected: String, wait: Boolean = false, retryTimeoutMs: Long = 0L): Boolean =
+    withLock(wait = wait, retryTimeoutMs = retryTimeoutMs) {
+      clearLocked(expected)
+    }
 
-  fun discard(expected: String): Boolean {
+  fun discard(expected: String, retryTimeoutMs: Long = 0L): Boolean {
     // Persist the exact tombstone before touching the locked slot store.
     persistRejection(expected)
-    val cleared = clear(expected, wait = false)
+    val cleared = clear(expected, wait = false, retryTimeoutMs = retryTimeoutMs)
     // A false comparison means the old bytes are already absent or replaced; finish rejection.
     removeRejection(expected)
     return cleared

@@ -38,7 +38,7 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 import type { PluginEngineView } from '../../../shared/pluginEngines';
-import { PluginEngineUsage, PluginTag } from './PluginEngineProviders';
+import { PluginEngineUsage, PluginHarnessTag, PluginTag } from './PluginEngineProviders';
 import { PROVIDER_PANE_HEADER_CLASS } from './ProviderAccountHeader';
 import { ReadOnlyProviderModelSection } from './ReadOnlyProviderModels';
 
@@ -206,6 +206,7 @@ export function OwnRemotePluginEngineDetail({
                   {engine.name}
                 </span>
                 <PluginTag size="detail" />
+                <PluginHarnessTag engine={engine} />
               </div>
               <span className="truncate text-13 leading-tight" style={{ color: 'var(--settings-integration-subtitle)' }}>
                 {entry.deviceName}

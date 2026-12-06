@@ -92,6 +92,35 @@ export interface MenubarSourceCell {
   stale?: boolean;
   /** A long window will reset with quota unused at the current pace; `whenLevel` colors the time. */
   unusedAtReset?: boolean;
+  /** Counted by the quota verdict as running low; a pooled provider always lists it. */
+  low?: boolean;
+  /** `MenubarSourceGroup.id` when the macOS panel pools this account into its provider's row. */
+  groupId?: string;
+  accessibilityLabel: string;
+}
+
+/** The one line above the macOS panel's account rows: is anything wrong, before any numbers. */
+export interface MenubarQuotaVerdict {
+  text: string;
+  /** `normal` reads as a quiet all-clear; `warn` and `error` get the colored dot. */
+  level: MenubarLevel;
+  /** What still works or when quota is back, when subscriptions are used up. */
+  detail: string | null;
+  /** "11 accounts", beside a verdict that does not already say how many there are. */
+  count: string | null;
+}
+
+/** A provider whose accounts share one row in the macOS panel once the list gets long. */
+export interface MenubarSourceGroup {
+  id: string;
+  logoSvg: string;
+  /** Brand: Claude, Codex. */
+  name: string;
+  /** The members' average level, for the one bar that stands in for a bar each past ten accounts. */
+  fill: number;
+  level: MenubarLevel;
+  /** Replaces the list of low accounts when too many are low to list each. */
+  summary: { text: string; when: string; level: MenubarLevel } | null;
   accessibilityLabel: string;
 }
 
@@ -177,6 +206,7 @@ export interface MenubarTask {
 }
 
 export interface MenubarModelUsage {
+  engineName?: string;
   name: string;
   harness: MenubarTask['harness'];
   money: number;
@@ -198,6 +228,8 @@ export interface MenubarActivity {
 }
 
 export interface MenubarUsageScopeData {
+  /** The two month amounts on one line, for the macOS panel's spend row. */
+  monthLine?: string;
   monthSummary?: string[];
   /** One entry per day, oldest first, aligned with `MenubarUsage.days`. */
   daily: {
@@ -258,6 +290,10 @@ export interface MenubarView {
   /** The second line is about sources running low or resetting, so it carries the warning mark. */
   headlineAlert: boolean;
   sources: MenubarSourceCell[];
+  /** macOS panel only; the Windows tray and the status item keep reading the headline. */
+  quotaVerdict?: MenubarQuotaVerdict;
+  /** Providers pooled into one row; a cell joins through `groupId`. */
+  sourceGroups?: MenubarSourceGroup[];
   details: Record<string, MenubarDetail>;
   taskSummary: string;
   tasks: MenubarTask[];

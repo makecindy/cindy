@@ -237,6 +237,11 @@ export interface AutoResumeInfo {
    * 旧端忽略该字段，显示成「重新连接中」。
    */
   groupSwitchPending?: AutoResumeGroupSwitch;
+  /**
+   * 只出现在进行中等待行：已收到对端供应商重启通知，静默等待其恢复并自动重试。
+   * 旧端忽略该字段，退回既有的「重新连接中 attempt/maxAttempts」。
+   */
+  providerRestarting?: true;
 }
 
 export interface AutoResumeGroupSwitch {
@@ -305,6 +310,8 @@ export interface RecoveryCheckpoint {
 export const HOST_ONLY_AGENT_PREFIX = Symbol('host-only-agent-prefix');
 
 export interface AgentInputQueuedMessage {
+  /** Absolute start deadline of a session delivery, preserved across queue restore. */
+  expiresAtMs?: number;
   /** A recovered direct agent message retains the original turn's lack of account authority. */
   directSessionRecovery?: { permissionMode: string | null; planMode: boolean };
   waitingForRemoteAccount?: true;

@@ -11,7 +11,11 @@
  *   每个自然日一条日期分隔。
  * - 多人群的显示名「伙伴名 (主人昵称)」与人类成员的「某某的主人」小标。
  */
-import { collectBotTimelineDateDividers, isSameBotTimelineDay } from '@cindy/maker-shared/botTimeline';
+import {
+  collectBotGroupTimelineMarks,
+  isSameBotTimelineDay,
+  type BotGroupTimelineMarkOptions,
+} from '@cindy/maker-shared/botTimeline';
 import type {
   BotGroupAttachment,
   BotGroupDetail,
@@ -264,8 +268,10 @@ export function settleBotGroupPendingSends<T extends BotGroupPendingSend>(
 export interface BotGroupRowLayout {
   /** Same author as the row above, within the merge window: no avatar or name. */
   continued: boolean;
-  /** First message of a local day: the date to show above it. */
+  /** First message of an active local day: the centered date divider to show above it. */
   dateDivider: number | null;
+  /** Folded compact date + clock shown inline on sparse days, unread boundaries, or cross-day thread replies. */
+  inlineDate: boolean;
 }
 
 function authorKey(message: BotGroupTimelineMessage): string | null {
@@ -275,20 +281,34 @@ function authorKey(message: BotGroupTimelineMessage): string | null {
   return `${message.authorKind}:${message.authorBotId ?? ''}:${message.authorName}`;
 }
 
+function isConversationalTimelineRow(message: BotGroupTimelineMessage): boolean {
+  return (message.kind === 'message' || message.kind === 'plan') && message.authorKind !== 'system';
+}
+
 export function layoutBotGroupTimeline(
   messages: readonly BotGroupTimelineMessage[],
+  options?: BotGroupTimelineMarkOptions,
 ): ReadonlyMap<string, BotGroupRowLayout> {
-  const dividers = collectBotTimelineDateDividers(messages.map((message) => ({ clientId: message.id, createdAt: message.createdAt })));
+  const marks = collectBotGroupTimelineMarks(
+    messages.map((message) => ({
+      clientId: message.id,
+      createdAt: message.createdAt,
+      conversational: isConversationalTimelineRow(message),
+    })),
+    options,
+  );
   const layout = new Map<string, BotGroupRowLayout>();
   let previous: BotGroupTimelineMessage | null = null;
   for (const message of messages) {
-    const dateDivider = dividers.get(message.id) ?? null;
+    const mark = marks.get(message.id);
+    const dateDivider = mark?.dateDivider ?? null;
+    const inlineDate = mark?.inlineDate ?? false;
     const key = authorKey(message);
-    const continued = previous !== null && dateDivider === null && key !== null && key === authorKey(previous)
+    const continued = previous !== null && dateDivider === null && !inlineDate && key !== null && key === authorKey(previous)
       && message.createdAt - previous.createdAt >= 0
       && message.createdAt - previous.createdAt < BOT_GROUP_MERGE_WINDOW_MS
       && isSameBotTimelineDay(previous.createdAt, message.createdAt);
-    layout.set(message.id, { continued, dateDivider });
+    layout.set(message.id, { continued, dateDivider, inlineDate });
     previous = message;
   }
   return layout;

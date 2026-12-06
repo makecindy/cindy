@@ -3,7 +3,11 @@ import { mapMembershipToAuthUser, type User, type CurrentUser } from '../shared/
 import { HOST_NOT_STARTED, readHostUnavailableReason, type HostUnavailable } from '../shared/hostStartFailure.js';
 import { createIpcError } from '../shared/ipc-errors.js';
 export type { User } from '../shared/authUser.js';
-import { resolveRuntimeDeviceIdentity, writeReplacementDeviceId } from './deviceId.js';
+import {
+  isFreshCloudDesktopProfile,
+  resolveRuntimeDeviceIdentity,
+  writeReplacementDeviceId,
+} from './deviceId.js';
 /**
  * authManager.ts
  * ---------------------------------------------------------------------------
@@ -401,11 +405,20 @@ function isOwnerChangeShellPending(): boolean {
  * desktop 实例模拟「多设备」(device-link 跨设备远程控制本地联调)。deviceId 只是
  * 同账号下区分设备的标识、非鉴权凭证(鉴权走 auth-server 签发的 JWT),覆盖无安全风险。
  *
- * 用户在设备身份冲突提示里给这台电脑换过身份时，用 profile 根下记录的新身份
+ * 用户在设备身份冲突提示里给这台电脑换过身份，或全新 Linux 云桌面在首次报到前自动
+ * 分配每次安装独立的随机身份时，用 profile 根下记录的新身份
  * (deviceId.ts `DEVICE_IDENTITY_FILE`，只在原硬件身份上生效)。
  */
-const deviceIdentity = resolveRuntimeDeviceIdentity(machineIdSync, undefined, profileDirForDeviceIdentity());
+const deviceIdentity = resolveDesktopDeviceIdentity();
 const deviceId = deviceIdentity.deviceId;
+
+function resolveDesktopDeviceIdentity() {
+  const profileDir = profileDirForDeviceIdentity();
+  return resolveRuntimeDeviceIdentity(machineIdSync, undefined, profileDir, {
+    shouldProvisionReplacement: () =>
+      Boolean(profileDir) && !isPassiveSharedUserDataInstance() && isFreshCloudDesktopProfile(profileDir!),
+  });
+}
 
 function profileDirForDeviceIdentity(): string | undefined {
   try {

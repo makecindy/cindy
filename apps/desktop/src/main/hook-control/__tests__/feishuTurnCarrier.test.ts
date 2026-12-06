@@ -27,13 +27,16 @@ const log = { info: vi.fn(), warn: vi.fn() };
 
 type CardElement = { tag: string; content?: string; expanded?: boolean; header?: { title: { content: string } } };
 
-function harness() {
+function harness(opts: { directMessage?: boolean; ownerName?: string | null; locale?: string } = {}) {
   const router = createMsgOpResultRouter();
   const sent: HookMessageOpMessage[] = [];
   const carrier = createOfficialFeishuTurnCarrier({
     connectionId: 'conn-1',
     requestId: 'req-1',
-    externalKey: LANE,
+    externalKey: opts.directMessage === false ? 'feishu:topic:cli_app:oc_chat:om_root:ou_alice:g1' : LANE,
+    ...(opts.directMessage !== undefined ? { directMessage: opts.directMessage } : {}),
+    ...(opts.ownerName !== undefined ? { ownerName: opts.ownerName } : {}),
+    ...(opts.locale !== undefined ? { locale: opts.locale } : {}),
     getSend: () => (m: HookMessage): boolean => {
       sent.push(m as HookMessageOpMessage);
       return true;
@@ -214,5 +217,47 @@ describe('官方飞书 / Lark 轮次载体(msg.op)', () => {
     const h = harness();
     await expect(h.carrier.publishFinal(input)).resolves.toBe(false);
     expect(h.sent).toHaveLength(0);
+  });
+
+  it('群聊卡片在进度与末张终稿底部附加主人署名，私聊与裸 open_id 不加', async () => {
+    const group = harness({ directMessage: false, ownerName: '@Dash', locale: 'zh-CN' });
+    group.carrier.update('处理中');
+    await advance(THROTTLE_MS);
+    expect(group.elements(0)).toEqual([
+      { tag: 'markdown', content: '处理中' },
+      { tag: 'markdown', content: "<font color='grey'>— Dash 的 Cindy</font>", text_size: 'notation' },
+    ]);
+    group.reply({ ok: true, messageId: 'om_p' });
+    await flushMicrotasks();
+
+    const long = Array.from({ length: 4000 }, (_, i) => `第 ${i} 段内容，足够长。`).join('\n\n');
+    const published = group.carrier.publishFinal({ status: 'ok', finalText: long });
+    let count = 0;
+    for (; ; count += 1) {
+      await flushMicrotasks();
+      if (group.sent.length <= 1 + count) break;
+      group.reply({ ok: true, messageId: `om_f_${count}` }, 1 + count);
+    }
+    await expect(published).resolves.toBe(true);
+    expect(count).toBeGreaterThan(1);
+    for (let i = 0; i < count - 1; i += 1) {
+      const cardText = group.elements(1 + i).map((e) => e.content ?? '').join('\n');
+      expect(cardText).not.toContain('— Dash 的 Cindy');
+    }
+    const lastCardText = group.elements(count).map((e) => e.content ?? '').join('\n');
+    expect(lastCardText).toContain('— Dash 的 Cindy');
+
+    const dm = harness({ directMessage: true, ownerName: 'Dash', locale: 'zh-CN' });
+    dm.carrier.update('私聊进度');
+    await advance(THROTTLE_MS);
+    expect(dm.elements(0)).toEqual([{ tag: 'markdown', content: '私聊进度' }]);
+
+    const rawId = harness({
+      directMessage: false,
+      ownerName: 'ou_0123456789abcdef0123456789abcdef',
+    });
+    rawId.carrier.update('无可读名');
+    await advance(THROTTLE_MS);
+    expect(rawId.elements(0)).toEqual([{ tag: 'markdown', content: '无可读名' }]);
   });
 });

@@ -28,7 +28,9 @@ export { isValidEmail } from "./email.js";
 export {
   decodeQrLoginUrl,
   encodeQrLoginUrl,
+  QR_LOGIN_PATH,
   QR_LOGIN_QUERY_PARAM,
+  resolveQrLoginBaseUrl,
 } from "./qrLoginPayload.js";
 export type { QrLoginPayload } from "./qrLoginPayload.js";
 export type {

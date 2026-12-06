@@ -336,7 +336,7 @@ IM 里的一个提问，Agent 常常用 `send_to_session` 开一件任务去做�
 任务里会再起一轮，但这一轮不是插件发的，插件原本读不到它，结果就停在 Cindy 里。
 `tasks.capabilities().followUps === true` 时，`tasks.send` 可以另传 `followUps: true`（只接受 `true`）：
 
-- 这一轮里用 `send_to_session` **新开**的任务会被记下。它之后发回本任务的每条消息，宿主都排成单独的一轮，
+- 这一轮里用 `send_to_session` **新开**的任务会被记下。支持跨电脑关联的宿主也会记下在同账号另一台电脑上新开的任务。它之后发回本任务的每条消息，宿主都排成单独的一轮，
   并为本插件记一条**后续轮次**：`getRun` / `listRuns` 照常能读到，带 `followUpOf`（开出那件任务的 runId），
   进展（`progressForRun`）和最终回答（`outputMessageId`）的读法与普通 run 相同。
 - 只认那件任务的来信：用户在 Cindy 里对本任务说的话、别的任务发来的消息、这一轮之外开的任务都不会变成后续轮次。
@@ -485,7 +485,7 @@ const page = await cindy.tasks.readMessages({ taskId: task.taskId, limit: 50 });
 Codex 使用已结束的 commentary，Claude 和 Pi 使用明确以调用工具结束的助手文本。
 没有明确进展的轮次可以只发最终答复。旧宿主继续按原有的 outputMessageId 读取最终答复。
 
-**边生成边显示（新增接口，尚未发布）**：`capabilities().runPreview === true` 时，`getRun` 在
+**边生成边显示**：`capabilities().runPreview === true` 时，`getRun` 在
 `status === 'running'` 且任务当前执行的正是这次输入时，可额外返回 `preview: { text }`：
 Agent 正在输出的那一段回答（最多 32768 个 UTF-16 字符，超出只保留开头），已去掉内部引用标记。
 它只是过程中的草稿：一次工具调用后会从新的一段重新开始，不是完整回答，也不是最终结果；

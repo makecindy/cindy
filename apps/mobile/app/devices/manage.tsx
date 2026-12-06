@@ -15,6 +15,8 @@ import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { toDeviceListItems } from '@/device-link/devices';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
+import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { DeviceManagementList } from '@/device-link/DeviceManagementList';
 import { DeviceManagementDialogs } from '@/device-link/DeviceManagementDialogs';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
@@ -30,6 +32,7 @@ import {
 } from '@/platform/chrome';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useGuardedPush } from '@/utils/useGuardedPush';
+import { useStableValue } from '@/utils/useStableValue';
 import { useTheme, useThemedStyles, iconSize, iconStroke, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
@@ -120,7 +123,8 @@ function CloudComputerAction() {
 function DeviceManagementContent() {
   const { apiFetch } = useAuth();
   const focused = useIsFocused();
-  const manager = useDeviceManagement(apiFetch, focused);
+  const manager = useDeviceManagement(apiFetch, focused, 'management');
+  const { getDeviceConnections } = useDeviceLink();
   const revoked = useRevokedDevices();
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -128,6 +132,11 @@ function DeviceManagementContent() {
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const rows = toDeviceListItems(manager.devices, Date.now(), revoked);
+  const onlineIds = useStableValue(
+    rows.filter(row => row.device.online).map(row => row.device.deviceId),
+    (previous, next) => previous.length === next.length && previous.every((id, index) => id === next[index]),
+  );
+  const connections = useDeviceConnectionReadings(focused, onlineIds, getDeviceConnections);
   const monitoring = useMultiDeviceLiveMonitoring(rows, focused);
 
   const [updateTarget, setUpdateTarget] = useState<PeerUpdateConfirmTarget | null>(null);
@@ -223,6 +232,7 @@ function DeviceManagementContent() {
       ) : null}
       <DeviceManagementList
         rows={rows}
+        connections={connections}
         busy={manager.loading || manager.renameSaving || manager.deleteSaving}
         liveStatuses={monitoring.statuses}
         peerUpdates={monitoring.updates}

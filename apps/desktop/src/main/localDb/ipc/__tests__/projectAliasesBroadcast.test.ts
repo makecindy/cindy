@@ -127,7 +127,7 @@ describe('project alias remote snapshot and owner boundary', () => {
       ],
       icons: {},
       settingsSupported: true,
-      settingsVersion: 7,
+      settingsVersion: 8,
       creationRoot: '/Projects',
       directories: {},
       platform: process.platform,

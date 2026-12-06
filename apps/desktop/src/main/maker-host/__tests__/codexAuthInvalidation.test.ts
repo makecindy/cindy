@@ -2019,7 +2019,8 @@ describe('Codex system credential suppression marker', () => {
       fs.renameSync(replacement, systemAuth);
       expect(fs.readFileSync(localAuth, 'utf8')).toContain('system-f1-token');
       const systemBeforeReconcile = fs.readFileSync(systemAuth);
-      const systemStatBeforeReconcile = fs.statSync(systemAuth);
+      // Windows file IDs can exceed Number.MAX_SAFE_INTEGER.
+      const systemStatBeforeReconcile = fs.statSync(systemAuth, { bigint: true });
 
       const { DesktopCodexAuthAdapter } = await import('../auth-adapters.js');
       await expect(
@@ -2038,8 +2039,8 @@ describe('Codex system credential suppression marker', () => {
       expect(fs.statSync(systemAuth).nlink).toBe(1);
       expect(fs.readFileSync(localAuth, 'utf8')).toContain('system-f1-token');
       expect(fs.readFileSync(localAuth, 'utf8')).not.toContain('system-f2-token');
-      const localStat = fs.statSync(localAuth);
-      const systemStatAfterReconcile = fs.statSync(systemAuth);
+      const localStat = fs.statSync(localAuth, { bigint: true });
+      const systemStatAfterReconcile = fs.statSync(systemAuth, { bigint: true });
       expect({ dev: localStat.dev, ino: localStat.ino }).not.toEqual({
         dev: systemStatAfterReconcile.dev,
         ino: systemStatAfterReconcile.ino,

@@ -172,13 +172,31 @@ describe('Telegram-style layout', () => {
     expect(rows.map((row) => layout.get(row.id)!.continued)).toEqual([false, true, false, false, false, false, false]);
   });
 
-  it('starts every local day with a date divider and never merges across it', () => {
+  it('folds dates inline on sparse 1–2 message days, promotes 3+ message days to a centered divider, and never merges across midnight', () => {
     const late = new Date(2026, 9, 14, 23, 58).getTime();
-    const rows = [msg({ id: 'a', createdAt: late }), msg({ id: 'b', createdAt: late + 4 * 60_000 })];
-    const layout = layoutBotGroupTimeline(rows);
-    expect(layout.get('a')!.dateDivider).toBe(late);
-    expect(layout.get('b')!.dateDivider).toBe(late + 4 * 60_000);
-    expect(layout.get('b')!.continued).toBe(false);
+    const nextDay = late + 4 * 60_000;
+    const sparse = [msg({ id: 'a', createdAt: late }), msg({ id: 'b', createdAt: nextDay })];
+    const sparseLayout = layoutBotGroupTimeline(sparse);
+    expect(sparseLayout.get('a')).toEqual({ continued: false, dateDivider: null, inlineDate: true });
+    expect(sparseLayout.get('b')).toEqual({ continued: false, dateDivider: null, inlineDate: true });
+
+    const active = [
+      msg({ id: 'd1-1', createdAt: late }),
+      msg({ id: 'd2-notice', kind: 'notice', authorKind: 'system', createdAt: nextDay - 60_000 }),
+      msg({ id: 'd2-1', createdAt: nextDay }),
+      msg({ id: 'd2-2', createdAt: nextDay + 10 * 60_000 }),
+      msg({ id: 'd2-3', createdAt: nextDay + 20 * 60_000 }),
+    ];
+    const activeLayout = layoutBotGroupTimeline(active);
+    expect(activeLayout.get('d1-1')).toEqual({ continued: false, dateDivider: null, inlineDate: true });
+    expect(activeLayout.get('d2-notice')).toEqual({ continued: false, dateDivider: null, inlineDate: false });
+    expect(activeLayout.get('d2-1')).toEqual({ continued: false, dateDivider: nextDay, inlineDate: false });
+    expect(activeLayout.get('d2-2')).toEqual({ continued: false, dateDivider: null, inlineDate: false });
+
+    // When NEW unread boundary lands on an active day's first message, fold the date inline to avoid stacking dividers.
+    const unreadLayout = layoutBotGroupTimeline(active, { unreadBoundaryId: 'd2-1' });
+    expect(unreadLayout.get('d2-1')).toEqual({ continued: false, dateDivider: null, inlineDate: true });
+
     expect([...collectBotTimelineDateDividers([{ clientId: 'x', createdAt: DAY }, { clientId: 'y', createdAt: DAY + 1 }]).keys()]).toEqual(['x']);
   });
 

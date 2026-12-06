@@ -8,7 +8,7 @@
 
 import { getAppCapabilities } from '../appCapabilities.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
-import { ghostRequiresCindyAccount, type InstalledGhost } from '../../shared/ghost.js';
+import { ghostRequiresCindyAccount, type GhostManifest, type InstalledGhost } from '../../shared/ghost.js';
 import {
   findInstalledGhostByInstanceId,
   installedGhostStoragePart,
@@ -21,6 +21,7 @@ import type { GhostOwnerScope } from './ghostOwnerScope.js';
 /** The GhostManager reads these checks use. */
 export interface GhostAvailabilityManager {
   findInstalledInstance(id: string): InstalledGhost | null | undefined;
+  readInstalledInstanceApproval?(id: string): { revision: string; manifest: GhostManifest } | undefined;
   list(): InstalledGhost[];
   listAsync(): Promise<InstalledGhost[]>;
 }
@@ -38,6 +39,8 @@ export function isGhostAvailableForSessionIn(managerSingleton: GhostAvailability
   const identity = parsePluginStoragePart(id) ?? parsePluginInstallRelId(id);
   const ghostId = identity?.ghostId ?? id;
   if (getAppCapabilities().canUseCindyAccountServices) return true;
+  const approved = managerSingleton?.readInstalledInstanceApproval?.(id);
+  if (approved) return !ghostRequiresCindyAccount(approved.manifest);
   const exact = managerSingleton?.findInstalledInstance(id);
   if (exact) return !ghostRequiresCindyAccount(exact.manifest);
   const ghosts = managerSingleton?.list() ?? [];

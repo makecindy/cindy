@@ -1,5 +1,5 @@
 import { companyModelTokens, takeCompanyTurn } from '../usage/companyTokenFacts.js';
-import { captureTurnUsageContext, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
+import { captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isOpenAiSubscriptionProviderId } from './turnUsagePorts.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 
@@ -387,7 +387,8 @@ export function recordSessionClaudeTurnUsage(
               sessionId: session.id,
               agentKind: 'claude-code',
               recordedAt,
-              attribution: session.remoteHostId || session.agentDeviceId ? undefined
+              attribution: session.agentDeviceId ? undefined
+                : session.remoteHostId ? sshTokenAttribution
                 : tokenAttribution(claudeModelBilling(m, billing), turnContext),
               model:
                 isSubscriptionValueRow

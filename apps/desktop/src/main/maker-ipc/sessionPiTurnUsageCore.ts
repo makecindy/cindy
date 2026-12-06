@@ -1,6 +1,6 @@
 import { recordCompanyPiRoots } from '../usage/companyPiReceipts.js';
 import { takeCompanyTurn } from '../usage/companyTokenFacts.js';
-import { piModelBilling, captureTurnUsageContext, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
+import { piModelBilling, captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isOpenAiSubscriptionProviderId } from './turnUsagePorts.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -217,10 +217,11 @@ export function recordSessionPiTurnUsage(
             : undefined;
         const billing = turnBillingSource(turnContext, billingRoute);
         if (billing.billingSource === 'subscription' && !billing.providerId && effectiveProvider) billing.providerId = effectiveProvider;
-        const attributionFor = (model: string) => session.remoteHostId || session.agentDeviceId ? undefined
+        const attributionFor = (model: string) => session.agentDeviceId ? undefined
           : {
-            ...tokenAttribution(piModelBilling(turnContext, model).billing, turnContext),
-            ...(!piSegmentsReliable || !groupedSegments.get(model)?.segments.every(s => s.model)
+            ...(session.remoteHostId ? sshTokenAttribution : tokenAttribution(piModelBilling(turnContext, model).billing, turnContext)),
+            ...(!piSegmentsReliable || !groupedSegments.get(model)?.segments.every(segment =>
+              segment.model && (!session.remoteHostId || segment.modelConfirmed !== false))
               ? { modelUnconfirmed: true } : {}),
           };
         const perModelTokens = piSegmentsReliable

@@ -5,9 +5,11 @@
 既有队列 / 消息 `origin.kind='orca'` 增量追加可选 `autoBridge?: true` 与 `autoBridgeBatchCount?: number`，
 正文仍用 `{orcaSource:'worker',content}` 信封，批次头为 `[Auto-bridged batch: N worker reports]`。
 只有任务所属 Desktop 的系统兜底入口盖章；`INPUT_ENQUEUE` / `INPUT_STEER` 的 wire 自报同名字段一律剥掉。
-合批只发生在 Lead 输入协调器 drain 前的连续同配置队首，不新增 channel、allowlist、relay 帧或能力位；官方与自建中转
+旧宿主曾在 Lead drain 前合并队列行；新宿主改为Orca 协同消息的下一轮派发合批（真人输入与其他任务来源逐条派发），只组合引擎输入，每条仍独立落库。
+不新增 channel、allowlist、relay 帧或能力位；官方与自建中转
 沿用通用 invoke / push 转发，无需同步修改中转内核。旧控制端忽略新增字段，仍能看到完整批次正文；新控制端连接旧宿主时
-没有批次字段，按单条 Worker 回报显示。无数据库 migration；旧快照缺字段按单条处理，恢复后的连续批次可再次扁平合批。
+没有批次字段，按单条 Worker 回报显示。无数据库 migration；旧快照缺字段按单条处理，已有批次行原样恢复，不能再次合并。
+下列批次 origin 与可见正文约定继续适用于旧宿主创建的历史及队列行。
 
 - 模型侧正文保留批次头与每段 `[From Orca Worker <role> (worker_id: …)]` 路由标识；可见 / 持久化正文剥掉批次头与
   `worker_id`，保留 role 行、状态与完整报告，数量由标题表达。
@@ -18,3 +20,6 @@
 
 回归见 Desktop `orcaInterAgentDispatcher.test.ts`、`orcaAutoBridgeBatch.contract.test.ts`、`messageAutomationOrigin.test.ts`、
 `pendingQueueRowPresentation.test.ts`、`messageLinkActions.test.tsx` 与 Mobile `orcaCollab.test.ts`、`pendingSendItems.test.ts`。
+新宿主的协同派发批次每条历史新增可选 `agentMeta.queuedBatchHeadClientId`，指向该批首行。既有 `delivery` 不改义；
+旧宿主、普通消息与既有插话不写该字段。回退到批次之前的消息时，宿主按一个原生轮次计数；协同批次成员不支持直接回退或编辑。
+既有插话行的回退计数行为不改，Codex 插话回退的已知问题见 #15286。无需 DB schema migration 或 relay 扩展。

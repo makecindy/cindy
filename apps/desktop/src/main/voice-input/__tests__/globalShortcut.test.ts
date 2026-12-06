@@ -2541,4 +2541,69 @@ describe('voice input global shortcut registration', () => {
       });
     });
   });
+
+  // Production entry: registerGlobalVoiceInputIpc -> voice-input:global-shortcut:set on Linux.
+  // Basis: Linux X11 desktop parity enables Electron globalShortcut combo registration on X11
+  // while rejecting Wayland/XWayland/headless sessions with errorCode: 'unavailable'.
+  // Gap: global.ts previously rejected every Linux shortcut unconditionally.
+  // Minimal failing input: process.platform='linux', DISPLAY=':0', XDG_SESSION_TYPE='x11', Ctrl+Shift+Space.
+  // Tier: unit.
+  describe('Linux global voice shortcut session gating', () => {
+    const originalDisplay = process.env.DISPLAY;
+    const originalWayland = process.env.WAYLAND_DISPLAY;
+    const originalSessionType = process.env.XDG_SESSION_TYPE;
+
+    afterEach(() => {
+      if (originalDisplay === undefined) delete process.env.DISPLAY;
+      else process.env.DISPLAY = originalDisplay;
+      if (originalWayland === undefined) delete process.env.WAYLAND_DISPLAY;
+      else process.env.WAYLAND_DISPLAY = originalWayland;
+      if (originalSessionType === undefined) delete process.env.XDG_SESSION_TYPE;
+      else process.env.XDG_SESSION_TYPE = originalSessionType;
+    });
+
+    const ctrlShiftSpace: VoiceInputShortcut = {
+      trigger: 'keyboard',
+      code: 'Space',
+      key: ' ',
+      modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false },
+    };
+
+    it('registers Electron globalShortcut on Linux X11 sessions', async () => {
+      setPlatform('linux');
+      process.env.DISPLAY = ':0';
+      process.env.XDG_SESSION_TYPE = 'x11';
+      delete process.env.WAYLAND_DISPLAY;
+
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      mocks.setStoredShortcut(ctrlShiftSpace);
+
+      const result = await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, ctrlShiftSpace);
+
+      expect(result).toEqual({ ok: true });
+      expect(mocks.registeredShortcuts.has('Ctrl+Shift+Space')).toBe(true);
+    });
+
+    it.each([
+      { label: 'Wayland session', env: { DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' } },
+      { label: 'XWayland session', env: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' } },
+      { label: 'headless session', env: {} },
+    ])('rejects global voice shortcut on Linux $label with unavailable', async ({ env }) => {
+      setPlatform('linux');
+      delete process.env.DISPLAY;
+      delete process.env.WAYLAND_DISPLAY;
+      delete process.env.XDG_SESSION_TYPE;
+      Object.assign(process.env, env);
+
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      mocks.setStoredShortcut(ctrlShiftSpace);
+
+      const result = await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, ctrlShiftSpace);
+
+      expect(result).toMatchObject({ ok: false, errorCode: 'unavailable' });
+      expect(mocks.registeredShortcuts.size).toBe(0);
+    });
+  });
 });

@@ -184,6 +184,7 @@ vi.mock('../subscriptionRefcount', () => ({
   recordSubscribe: vi.fn(),
   recordUnsubscribe: vi.fn(() => []),
   recordWindowGone: vi.fn(() => []),
+  snapshotSubscriptions: vi.fn(() => []),
   resetDevice: vi.fn(),
   resetAll: vi.fn(),
 }));

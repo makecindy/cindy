@@ -354,10 +354,14 @@ Desktop 测试按成本拆成默认层与显式层：
 远端 `client-ci` 以独立并行 job 在每个 PR、`main` push 和手动触发时运行完整
 `git-integration` 层；本地按改动风险选测，默认入口为 `test:unit:related`。
 
-同一仓库的多个 worktree 默认独立执行测试，不共享单任务配额。需要主动排队时，在根级
-测试命令后传 `--lock`；它只协调同样选择排队的本地重型 runner，不能限制其它入口。
+同一仓库的多个 worktree 默认独立执行测试，不共享单任务配额。需要主动排队时，可在根级
+测试命令后传 `--lock`，或在本机环境显式设置 `CINDY_TEST_GATE_LOCK=1`（非空且非
+`0`/`false`，大小写不敏感，见 `scripts/test-gate-lock.mjs`）让重型测试默认排队；
+它只协调同样选择排队的本地重型 runner，不能限制其它入口。
 锁按 Git common-dir 区分 clone，只监听 `127.0.0.1`，退出后自动释放，等待上限为
-15 分钟；CI 与 guard 不参与。`--no-lock` 仍接受为兼容参数，两个选项不能同时使用。
+15 分钟；CI（`CI` / `GITHUB_ACTIONS`）与 `guard` 始终不参与。`--no-lock` 可在单次运行
+中显式关闭排队（优先级高于 `CINDY_TEST_GATE_LOCK`），且不能与 `--lock` 同时使用；
+`test-workspaces.mjs` 派生子进程时会剥离 `CINDY_TEST_GATE_LOCK`，避免嵌套调用自锁或污染单测。
 单次运行的 worker 默认值与并发限制保持不变，可按本机预算选择定向 Vitest 参数。
 
 测试分层仍需满足：

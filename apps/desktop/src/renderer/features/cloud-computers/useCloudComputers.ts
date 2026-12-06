@@ -10,6 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useOptionalAuthUser, useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   hasActiveReconnectWindow,
   isCloudComputerTransitioning,
@@ -19,6 +20,31 @@ import {
 } from '../../../shared/cloudComputer';
 
 const TRANSITION_POLL_MS = 10_000;
+
+interface CachedCloudComputers {
+  ownerKey: string;
+  supported: boolean;
+  machines: CloudComputerMachine[];
+  maxComputers: number;
+}
+
+// 按 deviceLink bridge 引用与账号归属隔离的云主机缓存（stale-while-revalidate），
+// 避免弹窗开关（Dialog.Portal 卸载重建）或弹窗↔设置页切换时云主机卡片先闪空再重拉。
+let cloudComputersCacheByApi = new WeakMap<object, CachedCloudComputers>();
+subscribeDataOwnerGeneration(() => {
+  cloudComputersCacheByApi = new WeakMap<object, CachedCloudComputers>();
+});
+
+function readCloudComputersCache(ownerKey: string): CachedCloudComputers | null {
+  const api = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+  if (!api) return null;
+  const cached = cloudComputersCacheByApi.get(api);
+  return cached && cached.ownerKey === ownerKey ? cached : null;
+}
+
+function writeCloudComputersCache(api: object, entry: CachedCloudComputers): void {
+  cloudComputersCacheByApi.set(api, entry);
+}
 
 type PendingPower = { action: CloudComputerPowerAction; revision: number; afterRead: number };
 
@@ -70,10 +96,16 @@ export function useCloudComputers(options: {
   const generation = useOptionalDataOwnerGeneration();
   const member = enabled && user?.membershipKind === 'org' ? user.id : undefined;
   const org = enabled ? user?.orgId : undefined;
+  const accountOwnerKey = JSON.stringify([
+    user?.membershipKind === 'org' ? user.id : undefined,
+    user?.orgId,
+    generation,
+  ]);
   const ownerKey = JSON.stringify([member, org, generation]);
   const ownerRef = useRef<string | null>(ownerKey);
   ownerRef.current = ownerKey;
 
+  const initialCache = member && org ? readCloudComputersCache(accountOwnerKey) : null;
   const [state, setState] = useState<{
     owner: string;
     supported: boolean;
@@ -83,11 +115,11 @@ export function useCloudComputers(options: {
     maxComputers: number;
   }>({
     owner: ownerKey,
-    supported: false,
-    loading: Boolean(member && org),
+    supported: initialCache?.supported ?? false,
+    loading: Boolean(member && org) && !initialCache,
     error: false,
-    machines: [],
-    maxComputers: 0,
+    machines: initialCache?.machines ?? [],
+    maxComputers: initialCache?.maxComputers ?? 0,
   });
 
   const [pending, setPending] = useState<Record<string, PendingPower>>({});
@@ -97,8 +129,19 @@ export function useCloudComputers(options: {
   const readSequence = useRef(0);
   const prevOnlineRef = useRef<ReadonlySet<string>>(new Set());
 
-  const applyResult = useCallback((targetOwner: string, result: CloudComputerListResult, readNumber: number) => {
+  const applyResult = useCallback((
+    targetOwner: string,
+    api: object,
+    result: CloudComputerListResult,
+    readNumber: number,
+  ) => {
     if (ownerRef.current !== targetOwner) return;
+    writeCloudComputersCache(api, {
+      ownerKey: targetOwner,
+      supported: result.supported,
+      machines: result.machines,
+      maxComputers: result.maxComputers,
+    });
     setState({
       owner: targetOwner,
       supported: result.supported,
@@ -130,8 +173,9 @@ export function useCloudComputers(options: {
 
   const refresh = useCallback(async (afterPowerWrite = false) => {
     if (!member || !org) return;
-    const read = window.electronAPI?.deviceLink?.cloudComputerList;
-    if (!read) return;
+    const api = window.electronAPI?.deviceLink;
+    const read = api?.cloudComputerList;
+    if (!api || !read) return;
     const targetOwner = ownerRef.current;
     if (targetOwner !== ownerKey) return;
     if (afterPowerWrite && inflightRef.current) await inflightRef.current;
@@ -143,7 +187,7 @@ export function useCloudComputers(options: {
     task = (async () => {
       try {
         const result = await read();
-        applyResult(targetOwner, result, readNumber);
+        applyResult(targetOwner, api, result, readNumber);
       } catch {
         if (ownerRef.current === targetOwner) {
           setState((prev) =>
@@ -183,19 +227,20 @@ export function useCloudComputers(options: {
       });
       return;
     }
+    const cached = readCloudComputersCache(accountOwnerKey);
     setState({
       owner: ownerKey,
-      supported: false,
-      loading: true,
+      supported: cached?.supported ?? false,
+      loading: !cached,
       error: false,
-      machines: [],
-      maxComputers: 0,
+      machines: cached?.machines ?? [],
+      maxComputers: cached?.maxComputers ?? 0,
     });
     void refresh();
     return () => {
       if (ownerRef.current === ownerKey) ownerRef.current = null;
     };
-  }, [member, org, ownerKey, refresh]);
+  }, [accountOwnerKey, member, org, ownerKey, refresh]);
 
   const currentMachines = state.owner === ownerKey ? state.machines : [];
   const pendingPower = useMemo(() => Object.fromEntries(

@@ -18,6 +18,7 @@ import {
   buildForgeGuideToc,
   extractForgeGuideSection,
 } from "./forgeGuideSections.js";
+import { parseForgeSimulationScenario } from "./forgeSimulationSchema.js";
 
 /**
  * ghost 总机(docs/dev-rules/plugin-security-and-authoring.md 的网关模式):
@@ -1768,6 +1769,29 @@ export function createCindyGhostsMcpServer(
         ),
     },
     async (input) => handleForgeInstall(deps, input),
+  );
+
+  if (deps.forgeSimulate) server.registerTool(
+    "ghost_forge_simulate",
+    {
+      description: "预演当前账号通过 ghost_forge_install 安装的一个自测插件。使用安装回执的 instanceId。只传合成事件、控制点载荷和示例裁决，格式见 ghost_forge_guide 第 4.6.5 章。返回是否会投递和宿主会采用的结果类型，模拟只在内存中派发。",
+      inputSchema: z.strictObject({
+        instance_id: z.string().min(1).max(256).describe("ghost_forge_install 安装回执中的确切 instanceId"),
+        scenario: z.record(z.string(), z.unknown()).describe("合成场景，含 kind、name、data，控制点另含 reply"),
+      }),
+    },
+    async ({ instance_id, scenario }, extra) => {
+      const parsed = parseForgeSimulationScenario(scenario);
+      if (!parsed) return textResult({
+        ok: false, errorCode: "INVALID_SIMULATION", message: "合成样例不符合格式或超过 32,768 字符，请参照 Forge 手册第 4.6.5 章。",
+      }, true);
+      try {
+        const result = await deps.forgeSimulate!({ instanceId: instance_id, scenario: parsed }, extra.signal);
+        return textResult(result, result.ok === false);
+      } catch {
+        return textResult({ ok: false, errorCode: "SIMULATION_UNAVAILABLE", message: "当前无法预演该安装实例。" }, true);
+      }
+    },
   );
 
   server.registerTool(

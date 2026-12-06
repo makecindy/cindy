@@ -45,6 +45,8 @@
     "exit": "Salir del modo de plan"
   },
   "panel": {
+    "recommended": "Recomendado",
+    "recommendedOption": "{{label}} (Recomendado)",
     "questionUnanswered": "Sin respuesta",
     "questionWithdrawn": "Ya no necesita respuesta",
     "withdrawnDraft": "Esta pregunta ya no necesita respuesta.\n{{reason}}\nTu borrador se conserva y puedes enviarlo como información adicional.",

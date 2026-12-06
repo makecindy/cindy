@@ -28,10 +28,24 @@ export function getSharedPayloadId(payloads: SharePayload[]): string | undefined
 }
 let rejectedSnapshot: string | null = null;
 
+function describeNativeError(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const code = 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code : '';
+    const name = 'name' in error && typeof (error as { name?: unknown }).name === 'string'
+      ? (error as { name: string }).name : '';
+    if (code || name) return [name, code].filter(Boolean).join(':');
+  }
+  return 'unknown';
+}
+
 /** Account-boundary discard persists an exact tombstone before App Group I/O. */
 export function discardSharedPayloads(expected: SharePayload[]): void {
   const snapshot = snapshots.get(expected);
-  if (snapshot === undefined) return;
+  if (snapshot === undefined) {
+    if (expected.length === 0) return;
+    throw new Error('INCOMING_SHARE_ACK_FAILED');
+  }
   rejectedSnapshot = snapshot;
   if (native?.discardSnapshot) {
     native.discardSnapshot(snapshot);
@@ -105,13 +119,16 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
 
 export function clearSharedPayloads(expected: SharePayload[]): void {
   const snapshot = snapshots.get(expected);
-  if (snapshot === undefined) return;
+  if (snapshot === undefined) {
+    if (expected.length === 0) return;
+    throw new Error('INCOMING_SHARE_ACK_FAILED');
+  }
   try {
     if (native?.clearSnapshot(snapshot)) return;
     // False normally means a newer share replaced this one. Never clear it.
     if (native?.readSnapshot() !== snapshot) return;
-  } catch {
-    mobileDebugLog('warn', 'files', 'Incoming share acknowledgement failed');
+  } catch (error) {
+    mobileDebugLog('warn', 'files', `Incoming share acknowledgement failed (${describeNativeError(error)})`);
   }
   // Never hand off an unacknowledged batch or mutate individual copies: a partial
   // filesystem fallback could hide unclaimed files after a failed rollback.

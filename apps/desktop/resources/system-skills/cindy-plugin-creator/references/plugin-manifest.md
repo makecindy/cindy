@@ -1,5 +1,12 @@
 ## 2. ghost.json 身份卡
 
+新版 `ghost.json` 的编辑器检查可使用同一公开版本 v3.0.0 的
+[TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.0.0/ghost.d.ts)和
+[JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.0.0/ghost.schema.json)。
+将声明文件复制进自己的项目并用 `import type` 导入 `GhostManifest`，或在 `ghost.json` 中将
+`"$schema"` 设为 Schema 链接。清单内仍写 `"schemaVersion": 3`。Forge 打包和安装还会核对包内文件、
+字段间引用、字节数和宿主批准要求。
+
 ```json
 {
   "schemaVersion": 3,
@@ -277,6 +284,12 @@ Host 能力字段。v2 的 `slots` 只用于存量包兼容，新插件不得再
 要读取并修改用户的**模型收藏**、读取**最近使用的模型**（例如在自己的页面里画一份与 Cindy
 一致的模型选择器），另写 `"agent": { "modelPreferences": true }`（§4.0.3c）。它不依赖 tasks，
 安装/更新确认与详情页单列一行权限，更新新增即「权限变多」；必须是布尔值，否则拒装。
+此外，`agent` 还支持：
+- `"observe": true`：只读查看项目任务列表与状态并打开任务（不含任务内容，独立批准）；
+- `"companions": true`：只读查看伙伴名单、实时状态、待处理请求摘要与最新回复并打开伙伴（独立批准）；
+- `"delegation": true`：向已有伙伴发起受限 Auto 委派（必须同时声明 `tasks: true` 与 `targets: true`，独立批准）；
+- `"checks": true` 与 `"checkSources": string[]`：插件间无内容三态变更检查（独立批准，`checkSources` 需配合 `checks: true`）；
+- `"hostTools": string[]`：调用宿主工具组（见 `plugin-host-tools.md`，随整包安装/更新确认）。
 
 **node 工作进程详单**(声明 node 时必写,详见 §4.12):
 
@@ -300,7 +313,8 @@ Host 能力字段。v2 的 `slots` 只用于存量包兼容，新插件不得再
 }
 ```
 
-node 详单**不接受** `command` / `args` / `shell` / `env` 或其它自造字段；
+node 详单中的未知字段（包括 `command` / `args` / `shell` / `env` 等）仅保留为兼容数据，
+**绝不会**传入进程启动器；
 入口固定使用 Cindy 随包运行时启动，用户不需要另装 Node、CLI 或 MCP。
 **不要在 worker 里用 `process.execPath` / `child_process.fork` 再生 Node 子进程**
 ——正式包关闭了 RunAsNode,那样生出来的不是 Node;要多进程就把入口申报进
@@ -394,6 +408,7 @@ node 详单**不接受** `command` / `args` / `shell` / `env` 或其它自造字
   "connections": [{                                 // 可选 0–2 条:多连接声明——"地址 + 凭证成对多条"(自建实例场景如 GitLab,详见 §4.7「多连接」)。声明了 connections 时 hosts 可缺省/为空(静态域名与动态连接至少有其一);声明 connections 必须同时声明 settingsHtml
     "key": "gitlab",                                // 小写字母开头,小写/数字/下划线,1–32;禁用宿主保留键;与 secrets[].key 共用命名空间,撞名拒装
     "label": "GitLab 实例",                          // 给用户看的连接类型名(1–64 字;详情页与设置页展示)
+    "source": "glab-cli",                           // 可选:"user"(缺省)/"glab-cli"(未添加同域名连接时回退复用本机 glab 登录)
     "hint": "填实例域名与 Personal Access Token",     // 可选 ≤200 字提示(建议写进你的 settingsHtml 文案)
     "inject": { "header": "Private-Token", "format": "{value}" },  // 凭证注入形态(规则同 secrets 的 inject);**不允许**声明 inject.hosts——凭证恒只注入对应连接自身的地址,写了拒装
     "maxConnections": 4                             // 可选:每种连接可添加的地址数上限(1–8 整数,缺省 8)

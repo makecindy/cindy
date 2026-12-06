@@ -85,7 +85,7 @@ import {
   applyVisibleProjectReorder,
   normalizeManualProjectOrder,
   snapshotManualProjectOrder,
-  sidebarContentFilterCount,
+  sidebarNarrowFilterCount,
   loadDeviceGroupCollapsedKeys,
   persistDeviceGroupCollapsedKeys,
   loadDialogueGroupCollapsedKeys,
@@ -1506,7 +1506,7 @@ export function ProjectsSection({
         <TaskInbox
           now={inboxNow}
           sessions={inboxSessions}
-          contentFiltered={sidebarContentFilterCount(filter) > 0}
+          contentFiltered={sidebarNarrowFilterCount(filter) > 0}
           isTeammateTask={isInboxTeammateTask}
           healthAlerts={inboxHealthAlerts}
           onHealthAlertAction={onInboxHealthAlertAction}
@@ -1563,6 +1563,7 @@ export function SessionGroupNode({
   parentSectionCollapsed,
   disableSessionCollapse,
   activeSessionId,
+  navigationActiveSessionId,
   runningSessionIds,
   attachedSessionIds,
   notifications,
@@ -1606,6 +1607,7 @@ export function SessionGroupNode({
   parentSectionCollapsed: boolean;
   disableSessionCollapse: boolean;
   activeSessionId?: string;
+  navigationActiveSessionId?: string | null;
   runningSessionIds: ReadonlySet<string>;
   attachedSessionIds: ReadonlySet<string>;
   notifications: ReadonlySet<string>;
@@ -1751,6 +1753,7 @@ export function SessionGroupNode({
           <SessionEntryList
             sessions={sessions}
             activeSessionId={activeSessionId}
+            navigationActiveSessionId={navigationActiveSessionId}
             runningSessionIds={runningSessionIds}
             attachedSessionIds={attachedSessionIds}
             notifications={notifications}

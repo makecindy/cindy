@@ -20,7 +20,7 @@ import { getDbClient } from '../localDb/client/current.js';
 import type { SessionRuntimeProjector } from '../localDb/mapper.js';
 import { sessions } from '../localDb/schema.js';
 import { clearModelGroupSessionState } from '../model-groups/sessionBindings.js';
-import type { ScheduledModelSelection } from './scheduledModelSelection';
+import type { ScheduledModelPreferencePatch } from './scheduledModelSelection';
 import { clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import {
@@ -44,6 +44,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
   const broadcastSessionRuntimeProjection = async (
     sessionId: string,
     baselineOverride?: SessionRuntimeProfile,
+    opts?: { publishRowRoute?: boolean },
   ): Promise<void> => {
     const [saved] = await getDbClient().drizzle
       .select({ value: sessions.scheduledModelBaseline, pendingModelChoice: sessions.pendingModelChoice }).from(sessions)
@@ -67,6 +68,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
     }
     let baseline = baselineOverride;
     let agentDeviceId = baseline?.agentDeviceId;
+    let rowPermissionMode: string | null | undefined;
     if (!baseline) {
       const [row] = await getDbClient()
         .drizzle.select({
@@ -76,22 +78,43 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
           providerId: sessions.providerId,
           effort: sessions.effort,
           fastMode: sessions.fastMode,
+          permissionMode: sessions.permissionMode,
         })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
       if (!row) return;
+      rowPermissionMode = row.permissionMode;
       // Plugin-engine tasks have no catalog runtime profile, but they still carry smart-routing
       // binding state (e.g. pending switch into a route, ACP member in a route, or detaching after
       // switching to ACP) so the renderer refreshes its managed-route indicator immediately.
       if (row.agentKind === 'acp') {
         const binding = projectModelGroupBinding?.(sessionId, {
-        pendingModelChoice: saved?.pendingModelChoice,
+          pendingModelChoice: saved?.pendingModelChoice,
           agentKind: row.agentKind,
           providerId: row.providerId?.trim() || null,
           model: row.model,
           agentDeviceId: row.agentDeviceId ?? null,
         });
+        if (opts?.publishRowRoute) {
+          broadcastSessionPatched(sessionId, {
+            agentKind: 'acp',
+            agentDeviceId: row.agentDeviceId ?? null,
+            model: row.model,
+            providerId: row.providerId?.trim() || null,
+            effort: row.effort ?? '',
+            fastMode: false as const,
+            ...(row.permissionMode ? { permissionMode: row.permissionMode } : {}),
+            // Explicit null survives JSON serialization over Device Link / Node Host SSE
+            // so remote controllers clear stale built-in runtime projections instead of retaining them.
+            runtimeBaseline: null,
+            runtimeEffective: null,
+            runtimePending: null,
+            runtimeBaselineRecoveryPending: false,
+            ...(binding !== undefined ? { modelGroupBinding: binding } : {}),
+          });
+          return;
+        }
         if (binding !== undefined) {
           broadcastSessionPatched(sessionId, { modelGroupBinding: binding });
         }
@@ -109,15 +132,25 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
     const projected = projectSessionRuntimeControl(sessionId, baseline, agentDeviceId) as Record<string, unknown>;
     const effective = (projected.runtimeEffective as SessionRuntimeProfile | undefined) ?? baseline;
     const binding = projectModelGroupBinding?.(sessionId, {
-        pendingModelChoice: saved?.pendingModelChoice,
+      pendingModelChoice: saved?.pendingModelChoice,
       agentKind: makerToDbAgentKind(effective.agentKind),
       providerId: effective.providerId,
       model: effective.model,
       agentDeviceId: effective.agentDeviceId ?? agentDeviceId ?? null,
     });
+    const rowRoutePatch = opts?.publishRowRoute
+      ? {
+          agentDeviceId: agentDeviceId ?? null,
+          ...(rowPermissionMode ? { permissionMode: rowPermissionMode } : {}),
+        }
+      : null;
     broadcastSessionPatched(
       sessionId,
-      binding === undefined ? projected : { ...projected, modelGroupBinding: binding },
+      {
+        ...projected,
+        ...(rowRoutePatch ?? {}),
+        ...(binding !== undefined ? { modelGroupBinding: binding } : {}),
+      },
     );
   };
   const projectScheduledPreferences = (sessionId: string, saved: ScheduledModelBaseline): ReturnType<SessionRuntimeProjector> => {
@@ -131,8 +164,8 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
         effort: saved.effort ?? '',
         fastMode: false as const,
         ...permissionProjection,
-        runtimeBaseline: undefined,
-        runtimeEffective: undefined,
+        runtimeBaseline: null,
+        runtimeEffective: null,
         runtimePending: null,
         runtimeBaselineRecoveryPending: false,
       };
@@ -263,7 +296,8 @@ export function createUpdateScheduledPreference(ports: {
 }) {
   const { broadcastSessionRuntimeProjection } = ports;
   const updateScheduledPreference = async (
-    sessionId: string, patch: { effort?: ScheduledModelSelection['effort']; fastMode?: ScheduledModelSelection['fastMode'] } | null,
+    sessionId: string,
+    patch: ScheduledModelPreferencePatch | null,
     expectedBaseline?: string | null,
   ) => {
     const db = getDbClient().drizzle;
@@ -277,7 +311,11 @@ export function createUpdateScheduledPreference(ports: {
     }).where(and(eq(sessions.id, sessionId), eq(sessions.scheduledModelBaseline, row.baseline!)))
       .returning({ id: sessions.id });
     if (!updated.length) return false;
-    await broadcastSessionRuntimeProjection(sessionId);
+    await broadcastSessionRuntimeProjection(
+      sessionId,
+      undefined,
+      patch === null ? { publishRowRoute: true } : undefined,
+    );
     return true;
   };
   return updateScheduledPreference;

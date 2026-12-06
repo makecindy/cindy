@@ -2,6 +2,13 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { messages, sessions } from '../../localDb/schema.js';
+import type { VoiceCallLiveSessionState } from '@cindy/maker-core';
+import type {
+  VoiceSessionQueueManageInput,
+  VoiceSessionQueueManageResult,
+  VoiceTaskDispatchInput,
+  VoiceTaskDispatchResult,
+} from '../taskBridge.js';
 import { tx as runInprocTx } from '../../localDb/worker/opHandlers/tx.js';
 
 // Regression: a real call could not start because its createMessage options
@@ -27,6 +34,14 @@ const h = vi.hoisted(() => ({
   warn: vi.fn(),
   generate: vi.fn(),
   dispatch: vi.fn(),
+  dispatchWithReceipt: null as ((input: VoiceTaskDispatchInput) => Promise<VoiceTaskDispatchResult>) | null,
+  liveState: null as VoiceCallLiveSessionState | null,
+  stopTurn: vi.fn(async () => ({ ok: true as const, status: 'stopped' as const })),
+  manageQueue: vi.fn(async (input: VoiceSessionQueueManageInput): Promise<VoiceSessionQueueManageResult> => ({
+    ok: true as const,
+    action: input.action,
+    queuedMessageId: input.queuedMessageId,
+  })),
   emit: vi.fn(),
 }));
 vi.mock('electron', () => ({
@@ -80,10 +95,17 @@ vi.mock('../../utility-model/oneShotCandidates.js', () => ({
 }));
 vi.mock('../semanticExit.js', () => ({
   readVoiceCompanionRoute: async () => h.route,
+  readVoiceSessionRoute: async () => h.route,
+  isVoiceSessionBindingValid: async () => h.bindingValid,
   isVoiceCompanionBindingValid: async () => h.bindingValid,
 }));
 vi.mock('../taskBridge.js', () => ({
   dispatchVoiceTask: h.dispatch,
+  dispatchVoiceTaskWithReceipt: async (input: VoiceTaskDispatchInput) =>
+    h.dispatchWithReceipt ? h.dispatchWithReceipt(input) : { ok: await h.dispatch(input) },
+  readVoiceSessionState: async () => h.liveState,
+  stopVoiceSessionTurn: h.stopTurn,
+  manageVoiceSessionQueue: h.manageQueue,
   readVoiceCallMemory: async () => 'Read-only facts',
   readVoiceCallUserMemory: async () => 'Call user Dash and reply in Chinese',
   readVoiceCallUserName: () => 'Dash',
@@ -104,6 +126,14 @@ beforeEach(() => {
   h.afterInsert = undefined;
   h.route = { providerId: 'selected', agentKind: 'codex', model: 'chosen' };
   h.bindingValid = true;
+  h.dispatchWithReceipt = null;
+  h.liveState = null;
+  h.stopTurn.mockReset().mockResolvedValue({ ok: true, status: 'stopped' });
+  h.manageQueue.mockReset().mockImplementation(async (input: VoiceSessionQueueManageInput) => ({
+    ok: true,
+    action: input.action,
+    queuedMessageId: input.queuedMessageId,
+  }));
   const sqlite = new Database(':memory:');
   h.sqlite = sqlite;
   sqlite.exec(`
@@ -224,6 +254,44 @@ it('persists one UI-only record and uses the selected route with read-only conte
         session === 'main' && body.content === '' && body.clientId === 'voice-call:call',
     ),
   ).toBe(true);
+});
+// A task model change can happen before an utterance or while its request is
+// waiting to dispatch. A superseded request fails only its own reply.
+it('uses the current task route per reply and rejects a route superseded before dispatch', async () => {
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    sessionId: 'main',
+    mode: 'speech',
+    emit: h.emit,
+  });
+  calls.push(call);
+  await call.start();
+
+  const nextRoute = { providerId: 'next-provider', agentKind: 'pi', model: 'next-model' } as const;
+  const finalRoute = { providerId: 'final-provider', agentKind: 'claude-code', model: 'final-model' } as const;
+  h.route = nextRoute;
+  h.generate.mockImplementationOnce(async (_prompt, options) => {
+    h.route = finalRoute;
+    return (await options.beforeDispatch())
+      ? { ok: true, text: '{"say":"Stale reply."}' }
+      : { ok: false };
+  }).mockImplementationOnce(async (_prompt, options) => (
+    await options.beforeDispatch()
+      ? { ok: true, text: '{"say":"Current reply."}' }
+      : { ok: false }
+  ));
+
+  await call.submit('first', 'First question', false);
+  await vi.waitFor(() => expect(h.emit.mock.lastCall?.[0].turns.at(-1)).toMatchObject({
+    role: 'assistant', failed: true, complete: true, text: '',
+  }));
+  expect(h.generate.mock.calls[0]?.[1]).toMatchObject(nextRoute);
+
+  await call.submit('second', 'Second question', false);
+  await vi.waitFor(() => expect(h.emit.mock.lastCall?.[0].turns.at(-1)).toMatchObject({
+    role: 'assistant', complete: true, text: 'Current reply.',
+  }));
+  expect(h.generate.mock.calls[1]?.[1]).toMatchObject(finalRoute);
 });
 it('ordinary input acceptance does not wait for model generation', async () => {
   h.generate.mockReturnValue(new Promise(() => {}));
@@ -850,4 +918,237 @@ it('splices local ASR sidecar subtitles into chronological native slots and keep
   expect(call.sidecarUserTurn('asr-2', '那 Anthropic 股票现在多少钱')).toBe(false);
   const finalTurns = h.emit.mock.calls.at(-1)?.[0].turns;
   expect(finalTurns.filter((t: { role: string }) => t.role === 'user')).toHaveLength(2);
+});
+
+it('injects liveSessionState at start, continuously syncs non-voice chat messages, and updates reconnect context', async () => {
+  h.liveState = {
+    phase: 'running',
+    activeTurnRunning: true,
+    currentActionSummary: '正在跑测试',
+    pendingInteractionCount: 0,
+    canSteer: true,
+    canStop: true,
+    queuePaused: false,
+    queue: [
+      { id: 'q-1', position: 0, consuming: false, source: 'user', text: '顺便看下日志', editable: true },
+    ],
+  };
+  const syncUpdates: Array<{ messages: Array<{ role: string; text: string }>; state: unknown }> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call-live',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    nativeChatSync: (update) => syncUpdates.push(update),
+  });
+  calls.push(call);
+  await call.start();
+
+  expect(call.nativeContext().liveSessionState).toEqual(h.liveState);
+
+  // User types a message directly in main chat (not via voice): broadcast syncs it cleanly.
+  await messageStore.createMessage('main', {
+    clientId: 'typed-u1',
+    role: 'user',
+    content: '手动发的文字消息',
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(syncUpdates).toHaveLength(1);
+  expect(syncUpdates[0].messages).toEqual([
+    expect.objectContaining({ role: 'user', text: '手动发的文字消息' }),
+  ]);
+
+  // Streaming assistant reply starts (not turnCompleted yet): must NOT sync prematurely,
+  // and must sync once updated to turnCompleted: true.
+  await messageStore.createMessage('main', {
+    clientId: 'typed-a1',
+    role: 'assistant',
+    content: '正在处理中...',
+    agentMeta: { replyToClientId: 'typed-u1', turnCompleted: false },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(syncUpdates).toHaveLength(1);
+
+  // Mid-stream getChatState exposes the in-progress assistant text with completed: false.
+  const midState = await call.getChatState(5);
+  expect(midState.session).toEqual(h.liveState);
+  expect(midState.recentMessages.at(-1)).toEqual(
+    expect.objectContaining({ role: 'assistant', text: '正在处理中...', completed: false }),
+  );
+
+  // Assistant row completes in-place and broadcasts again -> now synced once!
+  h.sqlite!.prepare(
+    `UPDATE messages SET content = ?, agent_meta = ? WHERE session_id = 'main' AND client_id = 'typed-a1'`,
+  ).run('处理完了，测试全绿。', JSON.stringify({ replyToClientId: 'typed-u1', turnCompleted: true }));
+  await messageStore.broadcastMessageAgentMetaUpdate('main', 'typed-a1', { ownerScopeKey: h.owner });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(syncUpdates).toHaveLength(2);
+  expect(syncUpdates[1].messages).toEqual([
+    expect.objectContaining({ role: 'assistant', text: '处理完了，测试全绿。', completed: true }),
+  ]);
+
+  // Reconnect context preserves newly observed chat turns.
+  const reconnect = call.nativeReconnectContext();
+  expect(reconnect.mainChat?.some((m) => m.content.includes('处理完了，测试全绿。'))).toBe(true);
+});
+
+it('settles a chain of voice steers once and removes a cancelled queued handoff', async () => {
+  const results: Array<{ taskId: string; text: string }> = [];
+  const syncedTexts: string[] = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call-steer',
+    botId: 'bot',
+    sessionId: 'main',
+    emit: h.emit,
+    nativeResult: (taskId, text) => results.push({ taskId, text }),
+    nativeChatSync: (payload) => {
+      for (const m of payload.messages) syncedTexts.push(m.text);
+    },
+  });
+  calls.push(call);
+  await call.start();
+
+  // Turn 1 starts normally.
+  h.dispatchWithReceipt = async (input) => ({
+    ok: true,
+    delivery: 'started',
+    activeTurnRunning: true,
+    canSteer: true,
+    queuedMessageId: input.clientId,
+  });
+  call.nativeTurn('u1', 'user', '先改桌面端', true);
+  const r1 = await call.nativeHandoffWithReceipt('u1', '', '先改桌面端');
+  expect(r1).toEqual(
+    expect.objectContaining({ accepted: true, delivery: 'started', taskId: 'voice-task:call-steer:u1' }),
+  );
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-steer:u1',
+    role: 'user',
+    content: '先改桌面端',
+  });
+
+  // Turn 2 steers directly into Turn 1's active turn.
+  h.dispatchWithReceipt = async () => ({
+    ok: true,
+    delivery: 'steered',
+    activeTurnRunning: true,
+    canSteer: true,
+    activeTurnClientId: 'voice-task:call-steer:u1',
+  });
+  call.nativeTurn('u2', 'user', '顺便把移动端也改了', true);
+  const r2 = await call.nativeHandoffWithReceipt('u2', '', '顺便把移动端也改了', 'steer');
+  expect(r2).toEqual(
+    expect.objectContaining({ accepted: true, delivery: 'steered', taskId: 'voice-task:call-steer:u2' }),
+  );
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-steer:u2',
+    role: 'user',
+    content: '顺便把移动端也改了',
+  });
+
+  h.dispatchWithReceipt = async (input) => ({
+    ok: true,
+    delivery: 'queued',
+    queuedMessageId: input.clientId,
+    queuePosition: 0,
+    activeTurnRunning: true,
+    canSteer: true,
+  });
+  call.nativeTurn('u3', 'user', '也检查一下测试结果', true);
+  expect((await call.nativeHandoffWithReceipt('u3', '', '也检查一下测试结果')).delivery).toBe('queued');
+  const thirdId = 'voice-task:call-steer:u3';
+  h.manageQueue.mockResolvedValueOnce({
+    ok: true,
+    action: 'steer',
+    queuedMessageId: thirdId,
+    delivery: 'steered',
+    activeTurnClientId: 'voice-task:call-steer:u2',
+  });
+  expect(await call.manageQueue({ action: 'steer', queuedMessageId: thirdId })).toMatchObject({
+    ok: true,
+    delivery: 'steered',
+  });
+  await messageStore.createMessage('main', {
+    clientId: thirdId,
+    role: 'user',
+    content: '也检查一下测试结果',
+  });
+
+  // The original receipt chain has two edges, and the final reply is attributed to the last input.
+  await messageStore.createMessage('main', {
+    clientId: 'a-combined',
+    role: 'assistant',
+    content: '桌面端和移动端都已改完，测试已通过。',
+    agentMeta: { replyToClientId: thirdId, turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+
+  expect(results).toEqual([{ taskId: thirdId, text: '桌面端和移动端都已改完，测试已通过。' }]);
+  expect(syncedTexts).not.toContain('桌面端和移动端都已改完，测试已通过。');
+  const latestRecord = h.emit.mock.calls.at(-1)?.[0];
+  expect(latestRecord.handoffs.map((item: { state: string }) => item.state)).toEqual([
+    'completed', 'completed', 'completed',
+  ]);
+
+  call.nativeTurn('u4', 'user', '等下再查 PR', true);
+  expect((await call.nativeHandoffWithReceipt('u4', '', '等下再查 PR')).delivery).toBe('queued');
+  const cancelRes = await call.manageQueue({
+    action: 'cancel',
+    queuedMessageId: 'voice-task:call-steer:u4',
+  });
+  expect(cancelRes.ok).toBe(true);
+  const afterCancel = h.emit.mock.calls.at(-1)?.[0];
+  expect(
+    afterCancel.handoffs.some((item: { id: string }) => item.id === 'voice-task:call-steer:u4'),
+  ).toBe(false);
+
+  // Chained steers onto a non-voice turn settle together even when the reply attributes the root turn.
+  h.dispatchWithReceipt = async () => ({
+    ok: true,
+    delivery: 'steered',
+    activeTurnRunning: true,
+    canSteer: true,
+    activeTurnClientId: 'typed-root-1',
+  });
+  call.nativeTurn('u5', 'user', '顺手看一下日志', true);
+  expect((await call.nativeHandoffWithReceipt('u5', '', '顺手看一下日志', 'steer')).delivery).toBe('steered');
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-steer:u5',
+    role: 'user',
+    content: '顺手看一下日志',
+  });
+  h.dispatchWithReceipt = async () => ({
+    ok: true,
+    delivery: 'steered',
+    activeTurnRunning: true,
+    canSteer: true,
+    activeTurnClientId: 'voice-task:call-steer:u5',
+  });
+  call.nativeTurn('u6', 'user', '把错误原因也总结出来', true);
+  expect((await call.nativeHandoffWithReceipt('u6', '', '把错误原因也总结出来', 'steer')).delivery).toBe('steered');
+  await messageStore.createMessage('main', {
+    clientId: 'voice-task:call-steer:u6',
+    role: 'user',
+    content: '把错误原因也总结出来',
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'a-typed-root',
+    role: 'assistant',
+    content: '日志已查完，原因是端口冲突。',
+    agentMeta: { replyToClientId: 'typed-root-1', turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(results.at(-1)).toEqual({
+    taskId: 'voice-task:call-steer:u6',
+    text: '日志已查完，原因是端口冲突。',
+  });
+  expect(results).toHaveLength(2);
+  expect(syncedTexts).not.toContain('日志已查完，原因是端口冲突。');
+  const afterRootReply = h.emit.mock.calls.at(-1)?.[0];
+  expect(afterRootReply.handoffs.every((item: { state: string }) => item.state === 'completed')).toBe(true);
+
+  // stopCurrentTurn forwards authorizationGuard cleanly.
+  const stopRes = await call.stopCurrentTurn();
+  expect(stopRes).toEqual({ ok: true, status: 'stopped' });
+  expect(h.stopTurn).toHaveBeenCalledTimes(1);
 });

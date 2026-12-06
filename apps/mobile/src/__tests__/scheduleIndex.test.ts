@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
-import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import {
   getScheduleIndexInvalidationVersion,
@@ -8,6 +8,7 @@ import {
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
   invalidateScheduleIndexesAfterLinkRecovery,
+  loadDeviceSessionScheduleIndex,
   loadLightweightSessionScheduleIndex,
   loadSessionScheduleIndex,
   loadSharedSessionScheduleIndex,
@@ -874,4 +875,17 @@ it('publishes a follow-up binding change even when the latest run metadata is un
   const updated = replaceSessionScheduleIndexEntries(current, ['task'], next);
   expect(updated).not.toBe(current);
   expect(updated.get('task')?.hasActiveFollowUp).toBe(false);
+});
+
+// Unit regression: loadSessionScheduleIndex previously called maker.schedule.list() without
+// summaryOnly, pulling multi-KB prompts/scripts on every index refresh.
+it('requests summaryOnly schedule payloads when building the sidebar schedule index', async () => {
+  resetScheduleIndexThrottleForTesting();
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'maker:schedule:list') return [{ id: 's1', name: 'Heartbeat', status: 'active', targetSessionId: 'task-1' }];
+    if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+    throw new Error(channel);
+  });
+  await loadDeviceSessionScheduleIndex('dev-summary', invoke as unknown as RemoteInvoke);
+  expect(invoke).toHaveBeenCalledWith('dev-summary', 'maker:schedule:list', [null, { summaryOnly: true }]);
 });

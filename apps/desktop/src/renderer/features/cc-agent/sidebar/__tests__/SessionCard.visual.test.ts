@@ -1671,7 +1671,8 @@ describe('SessionCard visual cases', () => {
       };
 
       it.each(['text', 'list', 'card'] as const)(
-        '%s: 收件箱断线任务右键显示稍后处理、悬停保留完成，其余写操作仍禁用',
+        // 2026-12-03 用户决定：离线电脑的任务可直接归档（离线意图，上线后补做）；置顶、重命名、删除仍需在线。
+        '%s: 收件箱断线任务右键显示稍后处理与归档、悬停保留完成，其余写操作仍禁用',
         (variant) => {
           const onAction = vi.fn();
           const { container } = renderVariant(variant, {
@@ -1690,9 +1691,13 @@ describe('SessionCard visual cases', () => {
           fireEvent.contextMenu(row);
           const menu = screen.getByRole('menu');
           expect(within(menu).getByText('ccAgent.sidebar.inbox.snooze')).toBeTruthy();
-          for (const label of ['置顶', '重命名', '归档', '删除']) {
+          for (const label of ['置顶', '重命名', '删除']) {
             expect(within(menu).getByRole('menuitem', { name: label }).getAttribute('aria-disabled')).toBe('true');
           }
+          const archiveItem = within(menu).getByRole('menuitem', { name: '归档' });
+          expect(archiveItem.getAttribute('aria-disabled')).toBeNull();
+          fireEvent.click(archiveItem);
+          expect(onAction).toHaveBeenCalledWith(disconnectedRemoteTask.id, 'archive');
         },
       );
 

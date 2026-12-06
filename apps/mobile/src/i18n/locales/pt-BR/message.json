@@ -38,18 +38,24 @@
     },
     "hint": {
       "speakNow": "Fale quando quiser",
-      "muted": "Silenciado — toque no microfone para falar"
+      "muted": "Silenciado — toque no microfone para falar",
+      "tapForMore": "Fale quando quiser · Toque para histórico e ajustes"
     },
     "actions": {
       "mute": "Silenciar",
       "unmute": "Ativar som",
       "interrupt": "Interromper",
+      "stopTask": "Parar tarefa atual",
       "end": "Encerrar",
       "reconnect": "Reconectar",
       "dismiss": "Fechar",
       "showTranscript": "Ver transcrição",
       "hideTranscript": "Ocultar transcrição",
-      "openConversation": "Abrir conversa"
+      "openConversation": "Abrir conversa",
+      "collapse": "Recolher barra de chamada",
+      "expand": "Expandir barra de chamada",
+      "sendUtterance": "Enviar frase agora",
+      "more": "Mais"
     },
     "notice": {
       "reconnecting": "Conexão de voz perdida — reconectando ({{attempt}}/{{max}})…",
@@ -66,10 +72,11 @@
       "permission": "Permissão de microfone necessária. Ative nos ajustes do sistema e tente novamente.",
       "microphone": "Não foi possível iniciar o microfone. Verifique o dispositivo de áudio e tente novamente.",
       "busy": "Já existe outra chamada de voz ativa. Encerre-a primeiro.",
-      "modelUnavailable": "Nenhum modelo de voz em tempo real está disponível no computador. Verifique os ajustes de voz no desktop.",
+      "modelUnavailable": "Nenhum modelo de voz configurado no computador. Verifique Configurações → Voz.",
       "hostOffline": "Seu computador está offline ou desconectado. Reconecte e tente novamente.",
       "invalidCompanion": "Chamadas de voz não estão disponíveis nesta conversa.",
-      "connection": "Conexão de voz perdida. Toque em Reconectar para tentar novamente."
+      "connection": "Conexão de voz perdida. Toque em Reconectar para tentar novamente.",
+      "invalidSession": "Esta tarefa não está disponível ou não oferece chamada de voz."
     },
     "settings": {
       "title": "Configurações de chamada de voz",
@@ -79,8 +86,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "Voz em tempo real · Cindy AI",
       "cindyPro": "Voz em tempo real Pro · Cindy AI",
-      "cindyStandardHint": "Nível padrão · resposta rápida e menor custo",
-      "cindyProHint": "Nível Pro · compreensão mais forte, tarifa mais alta cobrada conforme o uso",
+      "cindyStandardHint": "Nível padrão · cerca de {{price}}/min (resposta rápida, cobrado por uso)",
+      "cindyProHint": "Nível Pro · cerca de {{price}}/min (compreensão mais forte, tarifa maior por uso)",
       "byokBadge": "Chave de API própria (BYOK)",
       "modelSection": "Modelo de voz em tempo real",
       "protocolSection": "Protocolo da API em tempo real",
@@ -101,7 +108,19 @@
       "hostUpgrade": "O Cindy em “{{device}}” ainda não oferece suporte a configurações de voz pelo celular. Atualize o app para computador.",
       "loadFailed": "Não foi possível carregar as configurações de voz. Tente novamente.",
       "saveFailed": "Não foi possível salvar. Tente novamente.",
-      "retry": "Tentar novamente"
+      "retry": "Tentar novamente",
+      "globalCurrentSection": "Configurações globais de voz atuais",
+      "editGlobalVoice": "Editar configurações globais",
+      "voiceFallbackNotice": "A voz personalizada salva não é compatível com o modelo global atual e voltou para a voz global.",
+      "companionModeSection": "Modo de conversa do amigo",
+      "companionVoiceSection": "Voz do amigo",
+      "followGlobal": "Seguir global",
+      "modeRealtime": "Voz em tempo real",
+      "modeRealtimeShort": "Áudio bidirecional de baixa latência",
+      "modeSpeech": "Síntese de voz",
+      "modeSpeechShort": "Usa o modelo de chat com TTS",
+      "restoreFollowGlobal": "Restaurar seguir global",
+      "companionOverrideFootnote": "Apenas modo e voz ficam salvos aqui. Modelos e velocidade ficam nas configurações globais de voz."
     }
   },
   "piSubagentControl": {
@@ -421,7 +440,7 @@
       "handoffTitleEnglishSource": "Transferência — o resumo do contexto enviado à próxima etapa desta conversa (não faz parte do histórico da conversa; exibido apenas aqui)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} tokens economizados",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "Compactação manual",
       "auto": "Compactação automática",
       "aria": "Conversa compactada"

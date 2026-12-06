@@ -25,6 +25,7 @@ import { useTranslation } from 'react-i18next';
 import { useSyncExternalStore } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { getAppShortcutLinuxX11 } from '@/lib/appShortcutStore';
 import { TAB_IDS, isSettingsTab } from '@/lib/tabLabels';
 import type { SettingsTab } from '@/lib/tabLabels';
 import { SettingsSidebar } from './SettingsSidebar';
@@ -72,6 +73,8 @@ import { useVoiceSpeakerFilterStatus } from '@/hooks/useVoiceSpeakerFilterStatus
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { getAgentIslandEnabled, getAgentIslandLiveActivity, getAgentIslandSoundSettings, isAgentIslandSupported, loadAgentIslandLiveActivitySupport, subscribeAgentIslandSettings } from '@/hooks/useAgentIslandSettings';
 import { useCloudInstanceAccess } from '@/features/cloud-settings/CloudInstanceAccess';
+import { useMenubarSetting } from '@/hooks/useMenubarSetting';
+import { hasCachedSmartRoutes } from '@/features/model-groups/modelGroupsClient';
 
 // Keep General available with the route; load other sections only when opened.
 const VoiceInputSection = lazy(() => import('./VoiceInputSection').then(module => ({ default: module.VoiceInputSection })));
@@ -129,7 +132,6 @@ function SettingsViewContent() {
     (wallpaperId === 'custom' && isCustomWallpaperVideo(customWallpaperUrl));
   const voiceModelSelection = useVoiceInputModelSelection();
   const { status: speakerFilterStatus } = useVoiceSpeakerFilterStatus(
-    (window.electronAPI?.platform === 'darwin' || window.electronAPI?.platform === 'win32') &&
     Boolean(window.electronAPI?.voiceInput?.speakerFilter),
   );
   const voiceRefinementEnabled = useSyncExternalStore(subscribeVoiceSettings, getVoiceRefinementEnabled);
@@ -159,6 +161,7 @@ function SettingsViewContent() {
   const managedCloudInstance = window.electronAPI?.hostSettings?.hostOwned === true;
   const menuWidth = outletContext?.sidebarWidth ?? DEFAULT_SETTINGS_MENU_WIDTH;
   const isMac = window.electronAPI?.platform === 'darwin';
+  const linuxTrayCard = useMenubarSetting(window.electronAPI?.platform === 'linux');
   const [helpAssistantOpen, setHelpAssistantOpen] = useState(false);
   const workingDir = useSyncExternalStore(
     subscribeToLastWorkingDir,
@@ -258,6 +261,10 @@ function SettingsViewContent() {
   const handleSelectTab = useCallback(
     (tab: SettingsTab) => {
       if (tab === activeTab && !piExtensionsPanelOpen && !isTabPending && !searchParams.has('plugin')) return;
+      const targetTab: SettingsTab =
+        tab === 'providers' && activeTab !== 'providers' && activeTab !== 'model-groups' && hasCachedSmartRoutes()
+          ? 'model-groups'
+          : tab;
       const next = new URLSearchParams(searchParams);
       next.delete('openPanel');
       next.delete('ghost');
@@ -271,14 +278,20 @@ function SettingsViewContent() {
       next.delete('connect');
       next.delete('wizard');
       next.delete('intent');
-      if (tab === 'general') {
+      next.delete('route');
+      if (targetTab === 'general') {
         next.delete('tab');
       } else {
-        next.set('tab', tab);
+        next.set('tab', targetTab);
       }
       startTransition(() => setSearchParams(next, { replace: true }));
     },
     [activeTab, isTabPending, piExtensionsPanelOpen, searchParams, setSearchParams],
+  );
+
+  const handleProviderRoutingChange = useCallback(
+    (next: boolean) => handleSelectTab(next ? 'model-groups' : 'providers'),
+    [handleSelectTab],
   );
 
   const selectPluginPage = useCallback((page: PluginSettingsPage, sectionId?: string) => {
@@ -295,7 +308,7 @@ function SettingsViewContent() {
       const pluginResult = pluginSearchDocuments.find(document => document.entry.id === sectionId);
       if (tab === 'ghosts' && pluginResult) { selectPluginPage(pluginResult.page, sectionId); return; }
       const next = new URLSearchParams(searchParams);
-      for (const key of ['openPanel', 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'plugin', 'pluginView']) {
+      for (const key of ['openPanel', 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
         next.delete(key);
       }
       if (tab === 'general') next.delete('tab');
@@ -358,8 +371,11 @@ function SettingsViewContent() {
     mode,
     membershipKind: user?.membershipKind ?? null,
     platform: window.electronAPI?.platform ?? '',
+    linuxX11: getAppShortcutLinuxX11(),
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
+    linuxTrayCardAvailable: linuxTrayCard.available,
     voiceRefinementEnabled,
+    voiceGlobalShortcutSupported: window.electronAPI?.voiceInput?.supportsGlobalShortcut,
     speakerFilter: speakerFilterStatus ? {
       supported: speakerFilterStatus.supported, enrolled: speakerFilterStatus.enrolled,
     } : undefined,
@@ -376,7 +392,7 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, linuxTrayCard.available, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));
@@ -712,7 +728,7 @@ function SettingsViewContent() {
                 >
                   <ProvidersSection
                     routing={activeTab === 'model-groups'}
-                    onRoutingChange={(next) => handleSelectTab(next ? 'model-groups' : 'providers')}
+                    onRoutingChange={handleProviderRoutingChange}
                   />
                 </section>
               </div>
@@ -858,7 +874,7 @@ function SettingsViewContent() {
                 <button data-settings-search-action="Return from settings or close the extensions subpage"
                   type="button"
                   onClick={handleClosePiExtensions}
-                  className="mb-5 inline-flex h-8 items-center gap-2 rounded-full px-2 text-13 font-medium text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  className="mb-5 inline-flex h-8 items-center gap-2 whitespace-nowrap rounded-full px-2 text-13 font-medium text-[var(--settings-section-sublabel)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] [&_svg]:shrink-0"
                 >
                   <ArrowLeft size={16} />
                   {t('settings.piPackages.backToGeneral')}

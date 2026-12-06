@@ -428,8 +428,8 @@ it('applies group notification settings to macOS Dock badge and sidebar navigati
 
 // bot-group-chat.md, section 8.5: Windows taskbar suppresses muted and unmentioned
 // mentions-only groups, flashes on new @mentions, and stays quiet when relaxing settings (unit).
-it('suppresses muted groups in Windows taskbar and navigation without replaying alerts on unmute', () => {
-  vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+it.each(['win32', 'linux'] as const)('suppresses muted groups in %s taskbar and navigation without replaying alerts on unmute', (platform) => {
+  vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
   const group = { id: 'group', archived: false, notificationMode: 'all', lastReplyAt: 100 };
   botState.groups = [group];
   botState.unreadGroups = new Set([group.id]);
@@ -497,10 +497,10 @@ it('suppresses muted groups in Windows taskbar and navigation without replaying 
   }));
 });
 
-// PR #13211: a new unread group must request a Windows flash even when another
+// PR #13211: a new unread group must request a taskbar flash on Windows and Linux even when another
 // group is muted in the same refresh. The total alone can stay unchanged (unit).
-it('requests a Windows flash for a new unread group in a mixed refresh', () => {
-  vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+it.each(['win32', 'linux'] as const)('requests a %s taskbar flash for a new unread group in a mixed refresh', (platform) => {
+  vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
   const restored = { id: 'restored', notificationMode: 'none' };
   const silenced = { id: 'silenced', notificationMode: 'all' };
   const arriving = { id: 'arriving', notificationMode: 'all' };

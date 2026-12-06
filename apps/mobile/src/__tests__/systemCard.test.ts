@@ -141,8 +141,10 @@ describe('formatMobileSystemCard — goal 续跑卡按原因分说法', () => {
 });
 
 describe('compact and context-rebuild notices', () => {
-  it('only reports savings when both token counts are known', () => {
-    for (const postTokens of [undefined, NaN, Infinity, -1, '1000']) {
+  // 2026-12-04: the divider shows the context before and after (plugin engines' own compaction
+  // reports both); a size after that is missing or zero (Codex) is unknown, never "all saved".
+  it('shows the context before and after only when both token counts are known', () => {
+    for (const postTokens of [undefined, NaN, Infinity, -1, 0, '1000']) {
       expect(formatMobileSystemCard('compact', { preTokens: 25000, postTokens }).title)
         .toBe(i18n.t('message.systemCard.compact.auto'));
     }
@@ -150,9 +152,14 @@ describe('compact and context-rebuild notices', () => {
       trigger: 'manual', preTokens: 25000, postTokens: 1000, durationMs: 2400,
     }).title).toBe([
       i18n.t('message.systemCard.compact.manual'),
-      i18n.t('message.systemCard.compact.savedTokens', { tokens: '24.0k' }),
+      i18n.t('message.systemCard.compact.tokensBeforeAfter', { before: '25.0k', after: '1.0k' }),
       '2.4s',
     ].join(' · '));
+    expect(formatMobileSystemCard('compact', { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 }).title)
+      .toBe([
+        i18n.t('message.systemCard.compact.auto'),
+        i18n.t('message.systemCard.compact.tokensBeforeAfter', { before: '486.7k', after: '45.2k' }),
+      ].join(' · '));
   });
 
   it.each([

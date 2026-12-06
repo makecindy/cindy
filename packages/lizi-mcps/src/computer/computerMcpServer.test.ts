@@ -2274,3 +2274,229 @@ describe('thrown window identity failures carry the same reason', () => {
     } finally { await h.cleanup(); }
   });
 });
+
+describe('window utilities, schema alignment, and guarded run_steps', () => {
+  it('exposes invoke_menu, bring_to_front, set_window_frame and accepts session on read tools', async () => {
+    const callTool = vi.fn(async (name: string, _args: Record<string, unknown>) =>
+      name === 'verify_state' ? { status: 'satisfied' } : { ok: true, effect: 'confirmed' },
+    );
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'util-sess' });
+    try {
+      for (const [name, args] of [
+        ['invoke_menu', { pid: 7, window_id: 9, path: ['File', 'Save'] }],
+        ['bring_to_front', { pid: 7, window_id: 9 }],
+        ['set_window_frame', { pid: 7, window_id: 9, x: 10, y: 20, width: 800, height: 600 }],
+        ['list_windows', { process_name: 'Notes', session: 'caller-ignored' }],
+        ['verify_state', { pid: 7, window_id: 9, expect: [{ window: { exists: true } }], session: 'caller-ignored' }],
+        ['get_agent_cursor_state', { session: 'caller-ignored' }],
+      ] as const) {
+        const res = textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name, args } })) as { ok: boolean; errorCode?: string };
+        expect(res.ok, `${name} should succeed`).toBe(true);
+      }
+
+      // Invalid click.action such as "raise" is rejected at schema validation before dispatch.
+      const badAction = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'click', args: { pid: 7, window_id: 9, x: 10, y: 10, action: 'raise' } },
+      })) as { ok: boolean; errorCode?: string };
+      expect(badAction).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(callTool).not.toHaveBeenCalledWith('click', expect.anything(), expect.anything());
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('runs bounded window-scoped run_steps through Cindy guards with one final observation', async () => {
+    const dispatched: Array<{ name: string; args: Record<string, unknown> }> = [];
+    let reads = 0;
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      dispatched.push({ name, args });
+      if (name === 'get_window_state') {
+        reads += 1;
+        return {
+          snapshot_id: `drv-${reads}`,
+          tree_markdown: '[0] AXTextField "Name"\n[1] AXButton "Submit"',
+          elements: [
+            { element_index: 0, element_token: `drv-${reads}:0`, role: 'AXTextField', frame: { x: 10, y: 10, w: 80, h: 20 } },
+            { element_index: 1, element_token: `drv-${reads}:1`, role: 'AXButton', frame: { x: 10, y: 40, w: 80, h: 20 } },
+          ],
+        };
+      }
+      return { ok: true, effect: 'confirmed' };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'batch-ok' });
+    try {
+      const initial = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'get_window_state', args: { pid: 7, window_id: 9, query: 'AXTextField', include_screenshot: false } },
+      })) as { snapshot_id: string };
+      expect(initial.snapshot_id).toBeTruthy();
+
+      const batch = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: 7,
+            window_id: 9,
+            session_goal: 'Submit form',
+            steps: [
+              { tool: 'set_value', args: { element_token: 'drv-1:0', value: 'Alice' } },
+              { tool: 'click', args: { element_token: 'drv-1:1' } },
+            ],
+            observe: {},
+          },
+        },
+      })) as {
+        ok: boolean;
+        outcome?: { status: string };
+        data?: { attempted: number; succeeded: number; failed: number };
+        observation?: { ok: boolean; snapshot_id?: string };
+      };
+
+      expect(batch).toMatchObject({
+        ok: true,
+        outcome: { status: 'confirmed', next_step: 'done' },
+        data: { attempted: 2, succeeded: 2, failed: 0 },
+        observation: { ok: true },
+      });
+      expect(batch.observation?.snapshot_id).toBeTruthy();
+      // Only initial read + set_value + click + ONE final observe (no intermediate auto postcheck).
+      expect(dispatched.map((call) => call.name)).toEqual([
+        'get_window_state',
+        'set_value',
+        'click',
+        'get_window_state',
+      ]);
+      expect(dispatched[1]?.args).toMatchObject({ pid: 7, window_id: 9, session_goal: 'Submit form', value: 'Alice' });
+      expect(dispatched[2]?.args).not.toHaveProperty('session_goal');
+      // Final observe inherits the initial explicit read scope.
+      expect(dispatched[3]?.args).toMatchObject({ pid: 7, window_id: 9, query: 'AXTextField', include_screenshot: false });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it.each([
+    { effect: 'unverifiable' },
+    { effect: 'confirmed', summary: 'Selected nearest AXRow; confirmed AXSelected=true.' },
+  ])('stops run_steps on an unknown click result ($effect) and returns the requested observation', async (clickResult) => {
+    const callTool = vi.fn(async (name: string) => name === 'get_window_state'
+      ? {
+          snapshot_id: 'batch-view',
+          tree_markdown: '[0] AXRow',
+          elements: [{ element_index: 0, element_token: 'batch-view:0', role: 'AXRow' }],
+        }
+      : clickResult);
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'batch-unknown' });
+    try {
+      await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'get_window_state', args: { pid: 7, window_id: 9, include_screenshot: false } },
+      });
+      const batch = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: 7,
+            window_id: 9,
+            steps: [
+              { tool: 'click', args: { element_token: 'batch-view:0' } },
+              { tool: 'press_key', args: { key: 'Enter' } },
+            ],
+            observe: {},
+          },
+        },
+      }));
+      expect(callTool.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'click', 'get_window_state']);
+      expect(batch).toMatchObject({
+        ok: false,
+        errorCode: 'ACTION_OUTCOME_UNKNOWN',
+        outcome: { status: 'unknown', next_step: 'fresh_state' },
+        data: { attempted: 1, succeeded: 0, failed: 1, stopped_at_step: 0, outcome_unknown: true },
+        observation: { ok: true },
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('rejects invalid or forbidden run_steps upfront and halts immediately on runtime refusal', async () => {
+    const callTool = vi.fn(async (name: string) => {
+      if (name === 'get_window_state') {
+        return {
+          snapshot_id: 'drv-1',
+          tree_markdown: '[0] AXTextField\n[1] AXSecureTextField',
+          elements: [
+            { element_index: 0, element_token: 'drv-1:0', role: 'AXTextField' },
+            { element_index: 1, element_token: 'drv-1:1', role: 'AXSecureTextField' },
+          ],
+        };
+      }
+      return { ok: true, effect: 'confirmed' };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'batch-guard' });
+    try {
+      // Upfront rejection: blocked hotkey in step 2 prevents step 1 from executing.
+      const blocked = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: 7,
+            window_id: 9,
+            steps: [
+              { tool: 'click', args: { x: 10, y: 10 } },
+              { tool: 'hotkey', args: { keys: ['cmd', 'ctrl', 'q'] } },
+            ],
+          },
+        },
+      })) as { ok: boolean; errorCode?: string };
+      expect(blocked).toMatchObject({ ok: false, errorCode: 'HOTKEY_BLOCKED' });
+      expect(callTool).not.toHaveBeenCalled();
+
+      // Upfront rejection: desktop target and mismatched window_id cannot run.
+      for (const badSteps of [
+        [{ tool: 'click', args: { target: { kind: 'desktop', display_id: 'primary' }, x: 1, y: 1, delivery_mode: 'foreground', capture_id: 'c1' } }],
+        [{ tool: 'click', args: { window_id: 99, x: 1, y: 1 } }],
+      ]) {
+        const res = textPayload(await h.client.callTool({
+          name: 'call_tool',
+          arguments: { name: 'run_steps', args: { pid: 7, window_id: 9, steps: badSteps } },
+        })) as { ok: boolean; errorCode?: string };
+        expect(res).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      }
+      expect(callTool).not.toHaveBeenCalled();
+
+      // Runtime halt: step 2 hits SECURE_FIELD, so step 3 is never dispatched.
+      await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'get_window_state', args: { pid: 7, window_id: 9, include_screenshot: false } },
+      });
+      const halted = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: 7,
+            window_id: 9,
+            steps: [
+              { tool: 'set_value', args: { element_token: 'drv-1:0', value: 'user' } },
+              { tool: 'set_value', args: { element_token: 'drv-1:1', value: 'secret' } },
+              { tool: 'click', args: { x: 5, y: 5 } },
+            ],
+          },
+        },
+      })) as { ok: boolean; errorCode?: string; data?: { attempted: number; succeeded: number; failed: number; stopped_at_step: number } };
+      expect(halted).toMatchObject({
+        ok: false,
+        errorCode: 'SECURE_FIELD',
+        data: { attempted: 2, succeeded: 1, failed: 1, stopped_at_step: 1 },
+      });
+      expect(callTool).not.toHaveBeenCalledWith('click', expect.anything(), expect.anything());
+    } finally {
+      await h.cleanup();
+    }
+  });
+});

@@ -98,6 +98,15 @@ export function modelGroupSourceLabel(
     : entry.sourceName;
 }
 
+/** 横幅「换到 X 继续」与失败提示里的模型与来源名：跨电脑或分享时标出位置名，避免与本机同名供应商混淆。 */
+export function modelGroupSwitchOfferModelLabel(
+  offer: { modelName: string; sourceName: string; agentDeviceId?: string | null },
+  locationName: ModelGroupLocationName,
+  t: ModelGroupTranslate,
+): string {
+  return `${offer.modelName} · ${modelGroupSourceLabel(offer, locationName, t)}`;
+}
+
 /** 说明卡内容；组已被删除时不写(返回 null)。 */
 export function buildModelGroupRouteNote(
   result: ModelGroupResolveResult | null,

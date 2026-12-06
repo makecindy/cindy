@@ -14,6 +14,7 @@
 /** 结构化错误码 —— renderer 按 `providerError.<code>` 取 i18n 文案。 */
 import { isContextOverflowErrorMessage } from '@cindy/maker-shared/context-overflow-error';
 import {
+  isTlsCertificateErrorCode,
   matchesDeterministicUsageExhaustionText,
   readProviderBillingCode,
   redactSensitiveText,
@@ -93,39 +94,6 @@ const UNREACHABLE_CODES = new Set([
 /** 超时类错误码（AbortSignal.timeout 抛 TimeoutError / AbortError）。 */
 const TIMEOUT_CODES = new Set(['ETIMEDOUT', 'ABORT_ERR', 'TimeoutError', 'AbortError']);
 
-/** Node TLS certificate validation codes (https://nodejs.org/api/tls.html).
- * Exclude protocol/cipher errors and OUT_OF_MEM, which is a resource failure. */
-const CERTIFICATE_CODES = new Set([
-  'CERT_HAS_EXPIRED',
-  'CERT_NOT_YET_VALID',
-  'CERT_REJECTED',
-  'CERT_REVOKED',
-  'CERT_CHAIN_TOO_LONG',
-  'CERT_SIGNATURE_FAILURE',
-  'CRL_HAS_EXPIRED',
-  'CRL_NOT_YET_VALID',
-  'CRL_SIGNATURE_FAILURE',
-  'ERROR_IN_CERT_NOT_AFTER_FIELD',
-  'ERROR_IN_CERT_NOT_BEFORE_FIELD',
-  'ERROR_IN_CRL_LAST_UPDATE_FIELD',
-  'ERROR_IN_CRL_NEXT_UPDATE_FIELD',
-  'HOSTNAME_MISMATCH',
-  'INVALID_CA',
-  'INVALID_PURPOSE',
-  'PATH_LENGTH_EXCEEDED',
-  'UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY',
-  'UNABLE_TO_DECRYPT_CERT_SIGNATURE',
-  'UNABLE_TO_DECRYPT_CRL_SIGNATURE',
-  'UNABLE_TO_GET_CRL',
-  'CERT_UNTRUSTED',
-  'DEPTH_ZERO_SELF_SIGNED_CERT',
-  'ERR_TLS_CERT_ALTNAME_INVALID',
-  'SELF_SIGNED_CERT_IN_CHAIN',
-  'UNABLE_TO_GET_ISSUER_CERT',
-  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
-  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
-]);
-
 /** Preserve transport codes through fetch/SDK causes and AggregateError without
  * exposing messages, URLs or certificate contents. Bound both cycles and breadth.
  */
@@ -140,7 +108,7 @@ export function providerNetworkErrorCode(error: unknown): string {
     seen.add(item);
     const { code, cause, errors } = item as { code?: unknown; cause?: unknown; errors?: unknown };
     if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code)) {
-      if (CERTIFICATE_CODES.has(code) || TIMEOUT_CODES.has(code) || UNREACHABLE_CODES.has(code)) return code;
+      if (isTlsCertificateErrorCode(code) || TIMEOUT_CODES.has(code) || UNREACHABLE_CODES.has(code)) return code;
       fallback ??= code;
     }
     if (cause && queue.length < 32) queue.push(cause);
@@ -204,7 +172,7 @@ export function classifyProviderError(input: ProviderErrorInput): ProviderErrorC
   const detail = body ? redactSensitiveText(body.slice(0, 500)) : undefined;
 
   if (networkErrorCode) {
-    if (CERTIFICATE_CODES.has(networkErrorCode)) {
+    if (isTlsCertificateErrorCode(networkErrorCode)) {
       return { code: 'CERT_ERROR', retryable: false, detail: networkErrorCode };
     }
     if (TIMEOUT_CODES.has(networkErrorCode)) return { code: 'TIMEOUT', retryable: true, detail: networkErrorCode };

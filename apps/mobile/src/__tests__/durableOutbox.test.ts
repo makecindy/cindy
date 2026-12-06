@@ -222,7 +222,7 @@ it('hands a retained input to the host timeline without retrying delivery or che
 // Unit: a killed phone can have a submitted first input but no host task.
 // Existing receipt tests start with the task present. Restart from the persisted record
 // and distinguish a missing host task, a lost create ACK and a deletion tombstone.
-it.each(['missing', 'existing', 'deleted'] as const)('resumes an interrupted dialogue after restart: %s', async state => {
+it.each(['missing', 'existing', 'archived', 'deleted'] as const)('resumes an interrupted dialogue after restart: %s', async state => {
   const { store, storage, deps } = await setup();
   const record = message();
   record.creation = {
@@ -238,14 +238,17 @@ it.each(['missing', 'existing', 'deleted'] as const)('resumes an interrupted dia
     ...deps, store: cold, createMissingDialogue, onHostSessionReady,
     session: async () => {
       if (state === 'missing') throw Object.assign(new Error('Session absent'), { code: 'NOT_FOUND' });
-      return { id: record.item.sessionId, status: state === 'deleted' ? 'deleted' : 'active' };
+      return { id: record.item.sessionId, status: state === 'existing' ? 'active' : state };
     },
   }).run();
   expect(createMissingDialogue).toHaveBeenCalledTimes(state === 'missing' ? 1 : 0);
-  expect(onHostSessionReady).toHaveBeenCalledTimes(state === 'existing' ? 1 : 0);
+  expect(onHostSessionReady).toHaveBeenCalledTimes(state === 'existing' || state === 'archived' ? 1 : 0);
   if (state === 'deleted') {
     expect(deps.enqueue).not.toHaveBeenCalled();
     expect(cold.getSnapshot()).toEqual([]);
+  } else if (state === 'archived') {
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(cold.getSnapshot()[0]).toMatchObject({ state: 'failed', item: record.item, creation: { hostCreated: true } });
   } else {
     expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       item: record.item,
@@ -253,6 +256,29 @@ it.each(['missing', 'existing', 'deleted'] as const)('resumes an interrupted dia
     }));
     expect(deps.enqueue.mock.calls[0]?.[0].creation?.needsHostCreation).toBeUndefined();
   }
+});
+
+// Unit regression: after the app restarts mid-create, a project has no live
+// creator. An exact missing row must return the unsent text to the editor.
+it('recovers an interrupted project creation as an editable draft after restart', async () => {
+  const { store, storage, deps } = await setup();
+  const record = message();
+  record.creation = {
+    draft: { workspaceKind: 'project', workingDir: '/repo', firstMessage: record.item.text } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+    deviceName: 'PC', planModeArm: false, restorePermissionMode: null,
+  };
+  await store.add(record);
+  const cold = createDurableOutbox(storage);
+  await cold.activate('alice');
+  await createDurableOutboxDelivery({
+    ...deps, store: cold, sessionPolicy: async () => 'wait',
+    session: async () => { throw new Error('[NOT_FOUND] Session 不存在'); },
+  }).run();
+  expect(cold.getSnapshot()[0]).toMatchObject({
+    state: 'failed', suspended: true,
+    creation: { editReady: true, draft: { firstMessage: record.item.text } },
+  });
+  expect(deps.enqueue).not.toHaveBeenCalled();
 });
 
 // Unit: if host creation succeeds via outbox recovery and a later
@@ -322,6 +348,33 @@ it('stops at a known refusal and does not dispatch the next message', async () =
   expect(store.getSnapshot()[1].state).toBe('queued');
   expect(deps.history).not.toHaveBeenCalled();
   expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['id-1']);
+});
+
+// Unit: archiving while the transport waits to send must leave the input
+// known unsent. A local refusal is distinct from a lost remote reply.
+it.each([false, true])('stops a delayed enqueue after archive (first request already written: %s)', async written => {
+  const { store, deps } = await setup();
+  const record = message();
+  record.creation = { draft: {} as NonNullable<DurableOutboxRecord['creation']>['draft'],
+    deviceName: 'PC', planModeArm: false, restorePermissionMode: null, hostCreated: true };
+  await store.add(record);
+  let current = true;
+  const wire = vi.fn();
+  const runner = createDurableOutboxDelivery({
+    ...deps,
+    observeCreationStatus: () => () => current,
+    enqueue: async (_, preSend, onRequestWritten) => {
+      if (written) onRequestWritten?.();
+      current = false;
+      preSend?.();
+      wire();
+      return { ...EMPTY_INPUT_PROJECTION, sessionId: record.item.sessionId };
+    },
+  });
+  await runner.run();
+  expect(wire).not.toHaveBeenCalled();
+  expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: written, item: record.item });
+  expect(store.getSnapshot()[0].historyConfirmation).toBe(written ? 'unconfirmed' : undefined);
 });
 
 // The first reply was lost. A retry refusal cannot tell us whether the first write landed.

@@ -144,9 +144,14 @@ export function mobileAgentNetPeerState(peer: string): 'online' | 'offline' | nu
   if (!socket || !isMobileAgentNetActive() || !socket.knowsPeer(peer)) return null;
   return socket.canConnectSession(peer) ? 'online' : 'offline';
 }
-export function mobileAgentNetPeerRoute(peer: string): { path: 'direct' | 'relay' | null; rttMs: number | null } {
-  const socket = live();
-  return { path: socket?.pathTo(peer) ?? null, rttMs: socket?.peerSnapshot(peer)?.rttMs ?? null };
+export function mobileAgentNetPeerRoute(peer: string, mode?: 'passive') {
+  const snapshot = live()?.peerSnapshot(peer, mode);
+  return {
+    path: snapshot?.path ?? null,
+    rttMs: snapshot?.rttMs ?? null,
+    directTransport: snapshot?.directTransport,
+    peerRelayVia: snapshot?.peerRelayVia,
+  };
 }
 export function mobileAgentNetRelayStalled(peer: string): void {
   if (!isScopedPeer(peer)) live()?.relayStalled();

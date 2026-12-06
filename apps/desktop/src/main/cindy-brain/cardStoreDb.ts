@@ -10,13 +10,14 @@
  * DbClient 的 drizzle 代理,测试注入内存库直测。
  */
 
-import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import { getDbClient, getCurrentDbClientSnapshot } from '../localDb/client/current';
 import type * as schema from '../localDb/schema';
 import { ghostCards } from '../localDb/schema';
 import type { GhostCardRow } from './cardService';
+import { GHOST_CARD_SPAWN_SEP } from '../../shared/ghost';
 
 export type GhostCardDb = BetterSQLite3Database<typeof schema>;
 
@@ -112,6 +113,21 @@ export async function listGhostCardsBySession(
     })
     .from(ghostCards)
     .where(eq(ghostCards.sessionId, sessionId));
+}
+
+/** Lightweight keyset discovery; never ships stored HTML in a catalog response. */
+export async function listGhostSpawnCallIds(
+  sessionId: string, rootCallId: string, ghostId: string,
+  after: string | undefined, limit: number, db: GhostCardDb = defaultDb(),
+): Promise<string[]> {
+  const prefix = rootCallId + GHOST_CARD_SPAWN_SEP;
+  const rows = await db.select({ callId: ghostCards.callId }).from(ghostCards)
+    .where(and(
+      eq(ghostCards.sessionId, sessionId), eq(ghostCards.ghostId, ghostId),
+      sql`substr(${ghostCards.callId}, 1, length(${prefix})) = ${prefix}`,
+      after ? gt(ghostCards.callId, after) : undefined,
+    )).orderBy(asc(ghostCards.callId)).limit(Math.min(201, Math.max(1, limit)));
+  return rows.map(row => row.callId);
 }
 
 /**

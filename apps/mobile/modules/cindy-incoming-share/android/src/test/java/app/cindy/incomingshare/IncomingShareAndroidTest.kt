@@ -538,4 +538,33 @@ class IncomingShareAndroidTest {
       assertEquals("Too many items", IncomingShareStrings.get(parsed, Locale.US, "tooManyTitle"))
     }
   }
+
+  @Test
+  fun clearWithBoundedRetryAbsorbsBriefLockContention() {
+    val container = File(tempRoot, "retry-slot")
+    val acquired = java.util.concurrent.CountDownLatch(1)
+    val basePrefs = InMemorySlotPreferences()
+    var holdNextRead = false
+    val slotPrefs = object : SlotPreferences by basePrefs {
+      override fun getString(key: String): String? {
+        if (holdNextRead) {
+          holdNextRead = false
+          acquired.countDown()
+          Thread.sleep(30)
+        }
+        return basePrefs.getString(key)
+      }
+    }
+    val rejectionPrefs = InMemorySlotPreferences()
+    val slot = IncomingShareSlot(container, slotPrefs, rejectionPrefs)
+    val snapshot = slot.write("""[{"type":"text","value":"brief contention"}]""")
+
+    holdNextRead = true
+    val reader = Thread { slot.read(wait = true) }
+    reader.start()
+    assertTrue(acquired.await(2, java.util.concurrent.TimeUnit.SECONDS))
+    assertTrue(slot.clear(snapshot, wait = false, retryTimeoutMs = 300L))
+    reader.join(2_000)
+    assertNull(slot.read(wait = true))
+  }
 }

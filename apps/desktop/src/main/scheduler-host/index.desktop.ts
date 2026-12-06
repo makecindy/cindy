@@ -1,6 +1,7 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { app } from 'electron';
+import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
 import type { BrowserWindow } from 'electron';
 import { eq } from 'drizzle-orm';
@@ -61,7 +62,12 @@ import { ownTeammateProjectPrimaryModel, ownTeammateProjectState } from './ownTe
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
 import { resolveTeammateScheduleModel } from './teammateScheduleModel.js';
 import { withQuietRunArchive } from './quietRunArchive.js';
-import { archiveQuietScheduledTarget, readScheduledTargetArchivedAt, readScheduledTargetStatus } from './quietRunArchive.desktop.js';
+import {
+  archiveQuietScheduledTarget,
+  deleteUnusedScheduledTask,
+  readScheduledTargetArchivedAt,
+  readScheduledTargetStatus,
+} from './quietRunArchive.desktop.js';
 import { createLogger } from '../logger';
 import type { ScheduleRunner } from '@cindy/maker-scheduler';
 import { pluginAutomationAccount } from '../device-link/pluginAutomationHost.desktop.js';
@@ -204,6 +210,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       isRunSilenced: (runId): boolean => getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false,
       isRunQuietFailure: (runId): boolean => getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false,
       archiveIfUntouched: archiveQuietScheduledTarget,
+      deleteUnusedIfUntouched: deleteUnusedScheduledTask,
       warn: (message, meta) => quietRunLog.warn(message, meta),
     },
   ),
@@ -211,6 +218,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
+  beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),
   onStarted(scheduler, deps, passive) {
     startRewoundSchedulerPromptCleanup({ logger: deps.logger });
     if (!passive) void startScheduleWebhooks(scheduler, deps.logger).catch(error =>

@@ -1,8 +1,10 @@
-import type {
-  VoiceCallSnapshot,
-  VoiceConversationApi,
-  VoiceCallSelection,
-  VoiceExitDecision,
+import {
+  DEFAULT_VOICE_CALL_OPENING_GREETING,
+  type VoiceCallSnapshot,
+  type VoiceConversationApi,
+  type VoiceCallSelection,
+  type VoiceExitDecision,
+  type VoiceOpeningGreetingResult,
 } from '@/../shared/voiceConversation';
 import { SPEAKER_FILTER_NOTICE_MS } from '@cindy/voice-input-core';
 
@@ -26,6 +28,10 @@ const FAREWELL_COUNTDOWN_MS = 3_000;
 const MIC_RECOVERY_MAX_ATTEMPTS = 2;
 const MIC_RECOVERY_DEFAULT_DELAY_MS = 300;
 const MIC_HEALTHY_RESET_MS = 10_000;
+// Short post-chime acoustic decay window during which uplink PCM is suppressed
+// (without stopping capture) so speaker bleed never falsely triggers server VAD.
+const ENTRY_CUE_ECHO_GUARD_MS = 120;
+const ENTRY_CUE_MAX_WAIT_MS = 1_000;
 type ExitReason =
   | 'user'
   | 'idle_timeout'
@@ -92,6 +98,9 @@ export class VoiceConversationController {
   private speechCandidate = false;
   private replyPhase: 'thinking' | 'preparing' | 'speaking' | null = null;
   private sentencePlayback = true;
+  private openingGreeting = DEFAULT_VOICE_CALL_OPENING_GREETING;
+  private entryCueEchoGuard = false;
+  private cancelEntryCueGuard?: () => void;
   private replyComplete = false;
   private deferringSpeech = false;
   private playback: SpeechPlaybackQueue | null = null;
@@ -122,7 +131,7 @@ export class VoiceConversationController {
   constructor(
     private readonly deps: {
       api: VoiceConversationApi;
-      botId: string;
+      botId?: string;
       sessionId: string;
       /** Read the latest task/queue/background activity, including at expiry. */
       isTaskBusy(): boolean;
@@ -136,10 +145,12 @@ export class VoiceConversationController {
         onStateChange: (event: string, details?: Record<string, unknown>) => void,
       ): Microphone;
       player(onLevel: (level: number) => void): SpeechPlayer;
-      /** Optional non-blocking sound cue for call drop and recovery. */
-      playCue?(cue: 'disconnect' | 'reconnected'): void;
+      /** Optional sound cue for call start, drop, and recovery. Returning false skips echo-guard waiting. */
+      playCue?(cue: 'connected' | 'disconnect' | 'reconnected'): void | boolean | Promise<void | boolean>;
       /** Delay before retrying a stalled microphone mid-call (test override). */
       micRecoveryDelayMs?: number;
+      /** Post-entry-chime uplink echo-guard tail in ms (test override). */
+      entryCueEchoGuardMs?: number;
       send(
         text: string,
         onCreated: (id: string) => void,
@@ -357,10 +368,12 @@ export class VoiceConversationController {
   async start(
     selection: VoiceCallSelection,
     sentencePlayback = this.sentencePlayback,
+    openingGreeting = this.openingGreeting,
   ): Promise<void> {
     if (this.blocked || this.callId || this.state.phase === 'connecting') return;
     this.selection = selection;
     this.sentencePlayback = sentencePlayback;
+    this.openingGreeting = openingGreeting;
     this.enabled = true;
     const epoch = ++this.epoch;
     this.inputGeneration = 0;
@@ -588,7 +601,7 @@ export class VoiceConversationController {
       const opening = this.deps.api.start({
         ...selection,
         callId: this.callId,
-        botId: this.deps.botId,
+        ...(this.deps.botId ? { botId: this.deps.botId } : {}),
         sessionId: this.deps.sessionId,
       });
       this.pendingStart = opening
@@ -617,6 +630,7 @@ export class VoiceConversationController {
       if (!current()) return;
       this.setReplyPhase(this.pendingInput ? 'thinking' : null);
       this.updateMessages(this.latestMessages);
+      void this.runOpeningPrompt(epoch, result.callId);
     } catch (error) {
       if (current())
         this.fail(extractIpcError(error)?.code === 'VOICE_CONVERSATION_BUSY' ? 'busy' : 'connection');
@@ -673,6 +687,7 @@ export class VoiceConversationController {
       ) {
         this.micRecoveryAttempts = 0;
       }
+      if (this.entryCueEchoGuard) return;
       this.deps.api.audio({
         callId: this.callId,
         pcm: pcm16k,
@@ -696,6 +711,122 @@ export class VoiceConversationController {
       // getUserMedia can resolve after End. Its eventual tracks still need stopping.
       if (!current()) await mic.stop();
     }
+  }
+
+  private clearEntryCueGuard(): void {
+    this.entryCueEchoGuard = false;
+    const cancel = this.cancelEntryCueGuard;
+    this.cancelEntryCueGuard = undefined;
+    cancel?.();
+  }
+
+  private waitBounded(epoch: number, delayMs: number): Promise<void> {
+    if (delayMs <= 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        if (this.cancelEntryCueGuard === done) this.cancelEntryCueGuard = undefined;
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        if (epoch !== this.epoch) {
+          done();
+          return;
+        }
+        done();
+      }, delayMs);
+      this.cancelEntryCueGuard = done;
+    });
+  }
+
+  /**
+   * Play the entry sound cue while keeping the microphone stream continuously
+   * open (preventing OS recording-indicator flicker), gate uplink PCM across
+   * the chime and brief acoustic tail so speaker bleed cannot falsely trigger
+   * server VAD, then trigger the brief AI opening greeting once ready.
+   */
+  private async runOpeningPrompt(epoch: number, callId: string): Promise<void> {
+    const isEligible = () =>
+      this.enabled &&
+      epoch === this.epoch &&
+      this.callId === callId &&
+      !this.blocked &&
+      !this.suspendedForDictation &&
+      !this.state.muted &&
+      !this.state.reconnecting;
+
+    if (this.deps.playCue && isEligible()) {
+      const guardMs = this.deps.entryCueEchoGuardMs ?? ENTRY_CUE_ECHO_GUARD_MS;
+      this.entryCueEchoGuard = true;
+      let cuePlayed = true;
+      try {
+        const raw = this.deps.playCue('connected');
+        if (raw === false) {
+          cuePlayed = false;
+        } else if (raw && typeof (raw as PromiseLike<unknown>).then === 'function') {
+          const settled = await Promise.race([
+            (raw as Promise<void | boolean>).catch(() => false),
+            this.waitBounded(epoch, ENTRY_CUE_MAX_WAIT_MS).then(() => true),
+          ]);
+          this.cancelEntryCueGuard?.();
+          if (settled === false) cuePlayed = false;
+        }
+      } catch {
+        cuePlayed = false;
+      }
+      if (!isEligible()) {
+        this.clearEntryCueGuard();
+        return;
+      }
+      if (cuePlayed && guardMs > 0) {
+        await this.waitBounded(epoch, guardMs);
+      }
+      this.clearEntryCueGuard();
+    }
+
+    if (!this.openingGreeting || !this.deps.api.playOpeningGreeting) return;
+    if (
+      !isEligible() ||
+      this.deps.isQuestionPending?.() ||
+      this.speechCandidate ||
+      this.state.transcript.trim() ||
+      this.pendingInput ||
+      this.sending ||
+      this.queued.length > 0 ||
+      this.realtimeItem ||
+      this.realtimeQueue.length > 0 ||
+      this.realtimeThinking ||
+      this.playback ||
+      this.hasIntentCountdown()
+    ) {
+      return;
+    }
+
+    let greeting: VoiceOpeningGreetingResult | undefined;
+    try {
+      greeting = await this.deps.api.playOpeningGreeting(callId);
+    } catch {
+      return;
+    }
+    if (
+      this.realtime ||
+      !greeting?.played ||
+      !greeting.text ||
+      !isEligible() ||
+      this.deps.isQuestionPending?.() ||
+      this.speechCandidate ||
+      this.state.transcript.trim() ||
+      this.pendingInput ||
+      this.sending ||
+      this.queued.length > 0 ||
+      this.playback ||
+      this.hasIntentCountdown()
+    ) {
+      return;
+    }
+    this.replyStartedAt = Date.now();
+    this.playback = this.createPlayback({ bestEffort: true });
+    this.playback?.append([greeting.text], true);
   }
 
   private async recoverMicrophone(epoch: number, stalledMic: Microphone): Promise<void> {
@@ -1168,12 +1299,13 @@ export class VoiceConversationController {
     } catch { if (current()) this.fail('speech'); }
   }
 
-  private createPlayback(): SpeechPlaybackQueue | null {
+  private createPlayback(options?: { bestEffort?: boolean }): SpeechPlaybackQueue | null {
     const epoch = this.epoch;
     const speechEpoch = ++this.speechEpoch;
     const callId = this.callId;
     const player = this.player;
     if (!callId || !player) return null;
+    const bestEffort = options?.bestEffort === true;
     const current = () =>
       epoch === this.epoch && speechEpoch === this.speechEpoch && this.enabled && !this.blocked;
     return new SpeechPlaybackQueue({
@@ -1194,6 +1326,12 @@ export class VoiceConversationController {
       },
       deferred: (alreadyPlayed) => {
         if (!current()) return;
+        if (bestEffort) {
+          this.playback = null;
+          this.setReplyPhase(null);
+          this.refreshActivity();
+          return;
+        }
         if (alreadyPlayed || !this.pendingInput) {
           this.interrupt();
           return;
@@ -1219,8 +1357,15 @@ export class VoiceConversationController {
           });
       },
       failed: (error) => {
-        if (current())
-          this.fail(extractIpcError(error)?.code === 'VOICE_SPEECH_TIMEOUT' ? 'speechTimeout' : 'speech');
+        if (!current()) return;
+        if (bestEffort) {
+          log.warn('opening greeting playback failed', { callId });
+          this.playback = null;
+          this.setReplyPhase(null);
+          this.refreshActivity();
+          return;
+        }
+        this.fail(extractIpcError(error)?.code === 'VOICE_SPEECH_TIMEOUT' ? 'speechTimeout' : 'speech');
       },
       diagnostic: (event, details) => {
         if (current())
@@ -1275,6 +1420,7 @@ export class VoiceConversationController {
       if (this.suspendedForDictation) return;
       this.suspendedForDictation = true;
       this.inputGeneration = inputGeneration;
+      this.clearEntryCueGuard();
       this.cancelCountdown('control', false);
       this.cancelMicRecovery?.();
       this.micRecovering = false;
@@ -1349,6 +1495,7 @@ export class VoiceConversationController {
       this.enabled && epoch === this.epoch && this.callId === callId && !this.blocked;
     this.patch({ microphonePending: true, microphoneError: false });
     if (!unmuting) {
+      this.clearEntryCueGuard();
       const questionDraft = this.retainQuestionDraft();
       ++this.captureVersion;
       const unsent = [
@@ -1484,6 +1631,7 @@ export class VoiceConversationController {
   }
 
   private release(): void {
+    this.clearEntryCueGuard();
     this.suspendedForDictation = false;
     this.realtimeInputs.clear();
     this.realtimeItem = null;

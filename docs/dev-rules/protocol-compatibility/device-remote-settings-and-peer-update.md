@@ -20,13 +20,13 @@
 - **请求扩展**：
   - `{ action: 'status', forceRefresh?: boolean }`：`forceRefresh: true` 跳过 30s 本地 manifest 缓存，用于更新弹窗的「重新检查」。
   - `{ action: 'set-policy', autoRelaunchOnIdle?: boolean, autoUpdateWindow?: AutoUpdateWindow | null }`：至少携带一个字段；校验 `startHour`（整数 `0..23`）与 `durationHours`（整数 `1..24`），在账号代次有效时写入目标设备的 `auto-update-settings.json` 并重新评估空闲自动重启策略，随后返回最新 `PeerAppUpdateStatus`。
-- **响应扩展（全部可选）**：`PeerAppUpdateStatus` 追加 `autoRelaunchOnIdle?`、`autoUpdateWindow?`、`unattendedInstallSupported?`、`canManageAutoUpdate?`、`timeZone?`、`runtimeKind?`。
+- **响应扩展（全部可选）**：`PeerAppUpdateStatus` 追加 `autoRelaunchOnIdle?`、`autoUpdateWindow?`、`unattendedInstallSupported?`、`canManageAutoUpdate?`、`timeZone?`、`runtimeKind?`、`activeTaskCount?`（非负整数，统计目标设备上当前正在运行的普通与伙伴任务数，更新重启后可通过「继续任务」继续）与 `hasNonResumableBackgroundWork?`（布尔值，标识是否存在会被重启终止的后台 Bash / Ghost 生成 / 定时脚本 / 游离子任务等不可恢复后台工作）。
 - **无界面 Host**：`apps/host/src/device-link.ts` 对 `status` 返回 `state: 'unsupported'`、`runtimeKind: 'host'`、`currentVersion`、`unattendedInstallSupported: false`、`canManageAutoUpdate: false`，对 `install` / `set-policy` 返回 `[PEER_APP_UPDATE_UNSUPPORTED]`，控制端更新弹窗据此清晰展示 Host 版本与升级指引。
 
 ## 3. 旧端与混用兼容性
 
 - **新控制端 → 旧被控端**：
   - 远程设置：`device-link:remote-settings:v1` 返回 `CHANNEL_NOT_ALLOWED` 时，`deviceLinkClient.ts` 降级为空域列表（仍可打开「定时任务」与既有远程资源页签，不报错崩溃）。
-  - 远程更新：`status` 缺少 `canManageAutoUpdate` 时，更新弹窗保留立即更新能力，并在策略区域提示升级目标设备 Cindy 后可远程配置自动更新时段。
+  - 远程更新：`status` 缺少 `canManageAutoUpdate` 时，更新弹窗保留立即更新能力，并在策略区域提示升级目标设备 Cindy 后可远程配置自动更新时段；`status` 缺少 `activeTaskCount` / `hasNonResumableBackgroundWork` 时，回落到既有 `busy` 布尔提示，不报错也不误报 0 个任务。
 - **旧控制端 → 新被控端**：新增响应字段均为可选，旧解析器自动忽略，不影响 Agent-Net 既有更新按钮。
 - **中转（含自建）**：无新帧类型或能力位变更，官方与自建中转按普通 invoke 透传，`packages/device-link-relay` 无需修改。

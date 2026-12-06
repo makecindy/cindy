@@ -366,7 +366,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       if (index >= 0) { controlItems.splice(targetIndex, 0, controlItems.splice(index, 1)[0]); controlMutations.push('queue-move'); } },
     setExecutionPaused: (_id, paused) => { controlPaused = paused; controlMutations.push(paused ? 'pause' : 'resume'); },
     isExecutionPaused: () => controlPaused, getWorkdirBlockedQueueHead: () => undefined,
-    resume: () => {}, retryLastError: async () => { controlMutations.push('retry'); },
+    resume: () => {}, retryLastErrorWithOutcome: async () => { controlMutations.push('retry'); return { outcome: 'resumed' }; },
   };
   const controlInput = {
     profileHoldReason: () => held, profileHoldGeneration: () => 0,
@@ -399,6 +399,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const control = createHostSessionControl({ input: controlInput, runtime: controlRuntime,
     getMaker: () => ({ getSessionMeta: async id => {
       beforeControlMetaRead?.();
+      if (id === 'acp-control') return { ...controlProfile, agentKind: 'acp', permissionMode: 'ask' };
       return ['task', 'worker-control', 'proxy-control', 'deleted-control', 'deleted-with-error'].includes(id) ? { ...controlProfile, permissionMode: 'ask' } : null;
     },
       getSession: id => id === 'task' ? controlLive : null }),
@@ -2105,6 +2106,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         assert.deepEqual(read.runtime.routeSource, {
           kind: 'local', providerDeviceId: 'local', providerDeviceName: readHostDeviceName(), managedBy: null,
         });
+        // #14179 / PR #15212 review: a plugin-engine task on the Host is not missing. set_session_runtime
+        // must say the engine is unsupported (not NOT_FOUND) and must not write a runtime change.
+        await db.drizzle.insert(sessions).values({ id: 'acp-control', source: 'desktop', status: 'active',
+          agentKind: 'acp', model: 'fixture-model', title: 'Plugin engine fixture',
+          workingDir: '/project', createdAt: 1, updatedAt: 1 }).run();
+        const writesBefore = controlMutations.length;
+        const pluginWrite = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'acp-control',
+          patch: { effort: 'high' } });
+        assert.equal(pluginWrite.ok, false, JSON.stringify(pluginWrite));
+        assert.equal(pluginWrite.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(pluginWrite));
+        assert.equal(controlMutations.length, writesBefore, 'no runtime write for a plugin-engine task');
       });
 
       // Integration on the existing live relay: the earlier v1 matrix exercised only
@@ -4101,4 +4113,141 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   const dismissMissing = await c1.invoke('host', { channel: 'local-db:messages:dismiss-error', args: ['task-1', 'c-reply'] });
   assert.equal(dismissMissing.ok, false);
   assert.match(dismissMissing.error?.message ?? '', /NOT_FOUND/);
+});
+
+// Regression (R6-B #2): Node Host `stop()` must snapshot active remote-agent controllers
+// before unbinding `remoteAgentHandler`, so even when 64 idle controllers registered earlier,
+// an active executing remote-agent controller still receives `link-close('shutdown')`.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host stop() prioritizes active executing remote-agent controller for shutdown notice over 64 idle peers', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-shutdown-priority-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-shutdown-priority-owner' });
+  const sockets = new Map();
+  const shutdownTargets = [];
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  let activeClient;
+  t.after(async () => {
+    activeClient?.stop();
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    sockets.set(id, socket);
+    socket.on('close', () => { if (sockets.get(id) === socket) sockets.delete(id); });
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-close' && id === 'host' && frame.payload?.reason === 'shutdown') {
+        shutdownTargets.push(frame.dst);
+        if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+          sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+        }
+      } else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+        sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+    remoteAgentPluginEngines: {
+      isOffered: () => true,
+      getMaker: () => ({
+        startHostedAgentSession: async (_kind, options) => ({
+          id: options.sessionId || 'hosted-session-1',
+          model: 'fixture-model',
+          onEvent: () => () => {},
+          send: async () => {},
+          abort: async () => {},
+          close: async () => {},
+        }),
+      }),
+    },
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+
+  // Register 64 idle controllers first via real `link-open` frames over the loopback relay.
+  const hostSocket = sockets.get('host');
+  assert.ok(hostSocket);
+  for (let i = 0; i < 64; i += 1) {
+    hostSocket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: `link-idle-${i}`,
+      src: `idle-${i}`,
+      dst: 'host',
+      payload: { controllerName: `idle-${i}`, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+    }));
+  }
+  await waitFor(() => host.state().controllers.length >= 64);
+
+  // Connect the 65th controller and open an active executing remote-agent run.
+  activeClient = new DeviceLinkClient({
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-active-ctrl',
+    getHello: () => ({ deviceName: 'active-ctrl', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  activeClient.start();
+  await waitFor(() => activeClient.getStatus() === 'online');
+  await activeClient.openLink('host', { controllerName: 'active-ctrl', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+  const opened = await activeClient.invoke('host', {
+    channel: REMOTE_AGENT_CHANNEL,
+    args: [{
+      op: 'open',
+      runId: randomUUID(),
+      agentKind: 'acp',
+      payload: {
+        json: {
+          sessionId: 'sess-shutdown-1',
+          virtualWorkspace: true,
+          workspace: {
+            workingDir: profile,
+            platform: process.platform,
+          },
+          options: {
+            providerId: 'plugin-engine-1',
+            model: 'fixture-model',
+            permissionMode: 'ask',
+            workingDir: profile,
+          },
+        },
+      },
+    }],
+  });
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+
+  await host.stop();
+  assert.ok(
+    shutdownTargets.includes('active-ctrl'),
+    `expected active-ctrl in shutdown targets (got ${shutdownTargets.length} targets, first 3: ${shutdownTargets.slice(0, 3).join(',')})`,
+  );
 });

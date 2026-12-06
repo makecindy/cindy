@@ -1,6 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { isDarkBackground } from '../../../shared/theme-import/color';
-import { themeService } from '@/themes/theme-service';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { useProviderShareWeeklyQuota } from '@/features/provider-share/useProviderShareWeeklyQuota';
 import { History, LayoutGrid, Share2, Sparkles, Star } from 'lucide-react';
@@ -522,45 +521,7 @@ function RailButtonView({
   mixed?: RouteBalance;
 }) {
   const { t } = useTranslation();
-  const mark = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const el = mark.current;
-    if (!el || !selectedUpload) return;
-    const applyPalette = () => {
-      // Read the destination token, not an intermediate frame of the button transition.
-      // Chromium resolves CSS color expressions and composites translucent theme colors.
-      const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = 1;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return;
-      canvas.hidden = true;
-      canvas.style.backgroundColor = 'var(--accent-cta-bg)';
-      const button = el.parentElement!;
-      button.append(canvas);
-      const layers = [getComputedStyle(canvas).backgroundColor];
-      // A translucent button shows the rail and panel surfaces underneath.
-      for (let parent = button.parentElement; parent && !layers[0].startsWith('rgb('); parent = parent.parentElement) {
-        layers.unshift(getComputedStyle(parent).backgroundColor);
-      }
-      if (!layers[0].startsWith('rgb(')) {
-        canvas.style.backgroundColor = 'Canvas';
-        layers.unshift(getComputedStyle(canvas).backgroundColor);
-      }
-      canvas.remove();
-      for (const color of layers) {
-        ctx.fillStyle = color;
-        ctx.fillRect(0, 0, 1, 1);
-      }
-      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-      el.style.colorScheme = isDarkBackground({ r, g, b }) ? 'dark' : 'light';
-    };
-    applyPalette();
-    const unsubscribe = themeService.onDidChangeTheme(applyPalette);
-    return () => {
-      unsubscribe();
-      el.style.removeProperty('color-scheme');
-    };
-  }, [selectedUpload]);
+  const mark = useSelectedSourceIconScheme(selectedUpload);
   const quota = mixed?.left != null ? { usedPercent: 100 - mixed.left, resetsAt: null } : ownQuota;
   const remaining = quota ? Math.round(100 - quota.usedPercent) : null;
   const quotaLabel = pool?.hasAccountDetails

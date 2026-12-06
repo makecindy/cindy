@@ -188,8 +188,25 @@ export interface LibraryBindingDeps {
 export type LocationValidationFailure = {
   ok: false;
   errorCode: 'PATH_INVALID' | 'LIBRARY_UNAVAILABLE' | 'DISK_FULL';
+  /** 中文诊断文案(日志与无 i18n 的调用方兜底);界面展示先经 toLibraryValidationMessage 翻译。 */
   message: string;
+  /** 有对应多语言文案的失败原因;界面按它取 i18n key,不直接展示 message。 */
+  reason?: LibraryLocationFailureReason;
 };
+
+/** 候选位置失败原因 → 多语言 key(renderer common.json,main 的 t 与 renderer 共用同一份)。 */
+export const LIBRARY_LOCATION_REASON_KEYS = {
+  NO_FILE_IDENTITY: 'settings.ghosts.library.noFileIdentity',
+} as const;
+export type LibraryLocationFailureReason = keyof typeof LIBRARY_LOCATION_REASON_KEYS;
+
+/** 给界面的失败文案:有 reason 时按当前界面语言翻译,否则沿用 message。 */
+export function toLibraryValidationMessage(
+  failure: Pick<LocationValidationFailure, 'message' | 'reason'>,
+  translate: (key: string) => string,
+): string {
+  return failure.reason ? translate(LIBRARY_LOCATION_REASON_KEYS[failure.reason]) : failure.message;
+}
 
 /** 候选位置校验结果:ok 时可能带云盘等警告(允许但必须向用户如实展示)。 */
 export type LocationValidation =
@@ -264,18 +281,40 @@ export async function validateLibraryCandidateLocation(req: {
       break;
     }
   }
-  // 可写探针:创建+删除一个临时文件(目录可能尚不存在 → mkdir 该父目录)。
+  // 可写探针与文件 ID 探测:创建临时文件并用 bigint stat 确认磁盘提供非零文件 ID
+  // (与 libraryVault 读路径 fail-closed 口径对齐),关闭后删除(目录可能尚不存在 → mkdir 该父目录)。
+  let probeIno: bigint;
   try {
     await fs.promises.mkdir(candidate, { recursive: true });
     const probe = path.join(candidate, `.cindy-probe-${randomUUID()}`);
     const fh = await fs.promises.open(probe, 'wx', 0o600);
-    await fh.close();
+    try {
+      try {
+        const st = await fh.stat({ bigint: true });
+        probeIno = st.ino;
+      } catch (statErr) {
+        await fh.close().catch(() => {});
+        throw statErr;
+      }
+      await fh.close();
+    } catch (err) {
+      await fs.promises.unlink(probe).catch(() => {});
+      throw err;
+    }
     await fs.promises.unlink(probe);
   } catch (err) {
     return {
       ok: false,
       errorCode: 'LIBRARY_UNAVAILABLE',
       message: `目录不可写(${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
+  if (probeIno === 0n) {
+    return {
+      ok: false,
+      errorCode: 'PATH_INVALID',
+      reason: 'NO_FILE_IDENTITY',
+      message: '该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）',
     };
   }
   if (req.getDiskFreeBytes) {

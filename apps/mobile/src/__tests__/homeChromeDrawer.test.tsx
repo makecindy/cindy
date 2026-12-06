@@ -82,6 +82,10 @@ vi.mock('react-native-reanimated', async () => {
     runOnUI: (fn: (...args: never[]) => void) => fn,
     cancelAnimation: () => {},
     // 退场完成回调由测试手动投递,用来模拟退出动画结束。
+    withSpring: (value: number, _config?: unknown, done?: (finished: boolean) => void) => {
+      if (done) h.timing.push(done);
+      return value;
+    },
     withTiming: (value: number, _config?: unknown, done?: (finished: boolean) => void) => {
       if (done) h.timing.push(done);
       return value;

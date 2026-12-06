@@ -11,7 +11,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { _electron } from 'playwright-core';
-import { runPlan, sweepScratch } from './run.mjs';
+import { chunkOverviewRows, overviewHtml, runPlan, sweepScratch } from './run.mjs';
 import { adhocPage } from './registry.mjs';
 import { parseOptions, variantsFor } from './options.mjs';
 import { scanPage, buildPage, inputsChanged } from './build.mjs';
@@ -710,4 +710,103 @@ test('clipping audit ignores accessible-only text but retains visible clipping w
   const warnings = report.variants.flatMap(variant => variant.warnings);
   assert.ok(warnings.some(warning => warning.includes('Visible quota warning clipped')));
   assert.ok(!warnings.some(warning => warning.includes('Accessible quota warning')));
+});
+
+test('button audit warns on overflowing or wrapped fixed-height buttons and passes truncated ones', async () => {
+  const file = await entry('button-overflow-audit', `mountPage({render:()=> <main style={{width:140}}>
+    <button type="button" className="cindy-button inline-flex h-9 w-full items-center justify-center whitespace-nowrap rounded-full px-6 text-13">
+      Import from local apps overflowing
+    </button>
+    <button type="button" className="cindy-button inline-flex h-9 w-full min-w-0 items-center justify-center whitespace-nowrap rounded-full px-3 text-13" title="Import from local apps truncated">
+      <span className="min-w-0 truncate">Import from local apps truncated</span>
+    </button>
+    <button type="button" className="cindy-button inline-flex h-9 w-full items-center justify-center whitespace-normal rounded-full px-3 text-13">
+      Wrapped fixed-height button label
+    </button>
+    <button type="button" className="cindy-button inline-flex h-auto min-h-9 w-full items-center justify-center whitespace-normal rounded-full px-3 py-1.5 text-13">
+      Adaptive multiline button label that grows vertically
+    </button>
+  </main>});`);
+  const result = await run(['--entry', file, '--json']);
+  assert.equal(result.code, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  const warnings = report.variants.flatMap(variant => variant.warnings);
+  assert.ok(warnings.some(warning => warning.includes('button overflow-x') && warning.includes('Import from local apps overflowing')));
+  assert.ok(!warnings.some(warning => warning.includes('Import from local apps truncated')));
+  assert.ok(warnings.some(warning => warning.includes('button ') && warning.includes('wrapped') && warning.includes('Wrapped fixed-height button label')));
+  assert.ok(!warnings.some(warning => warning.includes('Adaptive multiline button label')));
+});
+
+// UI integration tier: multi-stage `--compare` overviews previously flattened all stages
+// into one 6–9 column strip with a hardcoded 440px img height and 1x scale, making text
+// unreadable. Verify 2-column before/after pairs, natural aspect ratio, visual-row paging,
+// and real 2x Retina PNG output through the CLI.
+test('overview layout keeps 2-column before/after pairs, natural height, and visual-row paging', () => {
+  const makeCompareRow = (index) => ({
+    title: `providers · case-${index}`,
+    subtitle: 'light · en · 1280×760',
+    status: 'passed',
+    warnings: 0,
+    compare: true,
+    viewportWidth: 1280,
+    pairs: [
+      [
+        { src: `v${index}/before/initial.png`, label: 'initial · origin/main' },
+        { src: `v${index}/initial.png`, label: 'initial · now' },
+      ],
+      [
+        { src: `v${index}/before/final.png`, label: 'final · origin/main' },
+        { src: `v${index}/final.png`, label: 'final · now' },
+      ],
+      [{ src: `v${index}/new-only.png`, label: 'new-only · now' }],
+    ],
+  });
+  const rows = Array.from({ length: 6 }, (_, index) => makeCompareRow(index));
+  const chunks = chunkOverviewRows(rows);
+  assert.deepEqual(
+    chunks.map((chunk) => chunk.length),
+    [2, 2, 2],
+    '6 variants × 3 compare pairs split into 3 sheets of 6 visual rows each',
+  );
+  const html = overviewHtml(chunks[0]);
+  assert.match(html, /\.pair\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.doesNotMatch(html, /height:440px/);
+  assert.match(html, /height:auto/);
+  assert.match(html, /<div class="pair"><figure class="empty" aria-hidden="true"><\/figure><figure><figcaption>new-only · now<\/figcaption>/);
+});
+
+test('overview pages split a single long variant without losing its title, order, or columns', () => {
+  for (const { compare, viewportWidth, columns, pairsPerPage } of [
+    { compare: true, viewportWidth: 760, columns: 2, pairsPerPage: 6 },
+    { compare: false, viewportWidth: 1280, columns: 2, pairsPerPage: 12 },
+    { compare: false, viewportWidth: 760, columns: 3, pairsPerPage: 18 },
+  ]) {
+    const pairs = Array.from({ length: pairsPerPage + 1 }, (_, index) => [
+      ...(compare && index < pairsPerPage ? [{ src: 'before/step-' + index + '.png', label: 'before ' + index }] : []),
+      { src: 'step-' + index + '.png', label: 'now ' + index },
+    ]);
+    const row = { title: 'chat-bidi · lists', compare, viewportWidth, pairs };
+    const pages = chunkOverviewRows([row]);
+    assert.deepEqual(pages.map(([part]) => part.pairs), [pairs.slice(0, pairsPerPage), pairs.slice(pairsPerPage)]);
+    const continuation = overviewHtml(pages[1]);
+    assert.match(continuation, /chat-bidi · lists/);
+    if (compare) {
+      assert.ok(continuation.includes('<div class="pair"><figure class="empty" aria-hidden="true"></figure><figure>'));
+    } else {
+      assert.ok(continuation.includes('grid-template-columns:repeat(' + columns + ',minmax(0,1fr))'));
+    }
+  }
+});
+
+test('overview.png renders at 2x Retina width without giant vertical whitespace', async () => {
+  const file = await entry('overview-retina', `mountPage({render:()=> <main className="p-6 text-14">Readable overview check</main>});`);
+  const result = await run(['--entry', file, '--viewport', '1280x760', '--json']);
+  assert.equal(result.code, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.ok(report.overview && existsSync(report.overview));
+  const png = await readFile(report.overview);
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  assert.equal(width, 3200, '1600px overview viewport renders at 2x device scale');
+  assert.ok(height > 800 && height < 2000, `expected compact natural height at 2x, got ${height}`);
 });

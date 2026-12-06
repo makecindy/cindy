@@ -54,6 +54,7 @@ export function DeviceInformationNativeList({
   statusText,
   power,
   onImportSessions,
+  onOpenProviderShares,
   update,
   liveStatus,
   appVersion,
@@ -253,7 +254,7 @@ export function DeviceInformationNativeList({
           ))}
         </Section>
 
-        {/* 5. 管理操作:导入与重命名为普通行,删除为系统 destructive 行。 */}
+        {/* 5. 管理操作:导入、我分享的供应商与重命名为普通行,删除为系统 destructive 行。 */}
         <Section title={t('devices.management.manageSection')}>
           {onImportSessions ? (
             <Button
@@ -261,6 +262,14 @@ export function DeviceInformationNativeList({
               onPress={onImportSessions}
               modifiers={[disabled(busy), tint(colors.textPrimary)]}
               testID="deviceInformation.sessionImport"
+            />
+          ) : null}
+          {onOpenProviderShares ? (
+            <Button
+              label={t('providerShare.manage.list.title')}
+              onPress={onOpenProviderShares}
+              modifiers={[disabled(busy), tint(colors.textPrimary)]}
+              testID="deviceInformation.providerShares"
             />
           ) : null}
           <Button

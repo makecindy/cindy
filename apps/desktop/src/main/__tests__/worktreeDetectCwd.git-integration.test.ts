@@ -8,7 +8,7 @@ import { AcpAgent, type AcpLineTransport, type Logger } from '@cindy/maker-core'
 
 import { createCheckoutService } from '../worktree/checkout';
 import '../worktree/WorktreeManagerPorts.desktop';
-import { awaitBackgroundCheckout, createWorktree, detectCwd } from '../worktree/WorktreeManager';
+import { awaitBackgroundCheckout, createWorktree, detectCwd, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
 import { createWorkerWorktree } from '../maker-ipc/orcaWorkerProject';
 import { app } from 'electron';
 import type { WorktreeMeta } from '../worktree/types';
@@ -360,6 +360,111 @@ it.each(['fresh', 'offline', 'other-source', 'legacy', 'checkout-fails'] as cons
   },
   30_000,
 );
+
+// #14547 review: a cancelled native creation has no index yet and Git refuses
+// normal removal. Exercise the real create/rollback path with two occupied slots;
+// successful sparse creation alone cannot show a leaked registration or lost files.
+it.each([
+  { sparse: false, userFile: false },
+  { sparse: true, userFile: false },
+  { sparse: true, userFile: true },
+])('rolls back queued checkout and preserves user changes (sparse=$sparse userFile=$userFile)', async ({ sparse, userFile }) => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-queued-wt-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const refs = await import('../worktree/liveSessionRefs');
+  vi.spyOn(refs, 'loadLiveSessionPathKeys').mockResolvedValue(new Set());
+  const repo = path.join(fixture, 'repo');
+  await fs.mkdir(repo);
+  const git = (...args: string[]) => exec('git', args, { cwd: repo, windowsHide: true });
+  await git('init', '-b', 'main');
+  await fs.writeFile(path.join(repo, 'AGENTS.md'), 'tracked');
+  await git('add', '.');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+  if (sparse) await git('sparse-checkout', 'set', '--no-cone', '/AGENTS.md');
+
+  const queue = await import('../worktree/worktreeConcurrency');
+  const hold = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const enqueue = queue.withCheckoutQueue;
+  const occupied = [enqueue(() => hold.promise), enqueue(() => hold.promise)];
+  vi.spyOn(queue, 'withCheckoutQueue').mockImplementation((fn, signal, onWait) => {
+    const result = enqueue(fn, signal, onWait);
+    entered.resolve();
+    return result;
+  });
+  const controller = new AbortController();
+  const creating = createWorktree(
+    { sessionId: 'queued', baseRepo: repo, name: 'queued', sourceBranch: 'main' },
+    { signal: controller.signal },
+  );
+  const worktree = path.join(repo, '.cindy-worktrees', 'queued');
+  try {
+    await Promise.race([entered.promise, creating.then(() => { throw new Error('creation ended before checkout'); })]);
+    if (userFile) await fs.writeFile(path.join(worktree, 'notes'), 'keep');
+    controller.abort();
+    expect(await creating).toMatchObject({ ok: false });
+    expect(metadata.has('queued')).toBe(false);
+    const { stdout } = await git('worktree', 'list', '--porcelain');
+    expect(stdout.includes('branch refs/heads/cindy/queued')).toBe(userFile);
+    if (userFile) expect(await fs.readFile(path.join(worktree, 'notes'), 'utf8')).toBe('keep');
+    else await expect(fs.access(worktree)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    controller.abort();
+    hold.resolve();
+    await Promise.allSettled([creating, ...occupied]);
+  }
+});
+
+// #14532: the existing createWorktree git-integration cases start with dense indexes.
+// A single excluded file must stay absent and tracked after either startup mode is ready.
+it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async (awaitFullCheckout) => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sparse-wt-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const repo = path.join(fixture, 'repo');
+  await fs.mkdir(repo);
+  const git = async (cwd: string, ...args: string[]) =>
+    (await exec('git', args, { cwd, windowsHide: true })).stdout.trim();
+  await git(repo, 'init', '-b', 'main');
+  await fs.mkdir(path.join(repo, '.agents'));
+  await fs.writeFile(path.join(repo, '.agents', 'excluded'), 'outside');
+  await fs.writeFile(path.join(repo, 'AGENTS.md'), 'inside');
+  await git(repo, 'add', '.');
+  await git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+  await git(repo, 'sparse-checkout', 'set', '--no-cone', '/AGENTS.md');
+
+  // #14547: read-tree must finish the same configured post-checkout hook as a path
+  // checkout before the caller can use the sparse tree, including when the hook fails.
+  const hookDir = path.join(fixture, 'custom hooks');
+  await fs.mkdir(hookDir);
+  await git(repo, 'config', 'core.hooksPath', hookDir);
+  const hook = path.join(hookDir, 'post-checkout');
+  const shellHeader = '#!' + '/bin' + '/sh';
+  const hookBody = [shellHeader, 'test -f AGENTS.md && test ! -e .agents/excluded || exit 12', 'echo "$@" >> hook-calls'];
+  await fs.writeFile(hook, hookBody.join('\n') + '\n', { mode: 0o755 });
+  const head = await git(repo, 'rev-parse', 'HEAD');
+
+  const created = await createWorktree(
+    { sessionId: 'sparse', baseRepo: repo, name: 'sparse', sourceBranch: 'main' },
+    { awaitFullCheckout, trackBackgroundCheckout: true },
+  );
+  expect(created.ok).toBe(true);
+  if (!created.ok) return;
+  expect(await fs.readFile(path.join(created.meta.path, 'hook-calls'), 'utf8')).toBe(`${head} ${head} 0\n`);
+  await ensureBackgroundCheckoutReady('sparse');
+  expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('inside');
+  await expect(fs.access(path.join(created.meta.path, '.agents', 'excluded'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await git(created.meta.path, 'ls-files', '-t', '.agents/excluded')).toBe('S .agents/excluded');
+
+  if (awaitFullCheckout) {
+    await fs.writeFile(hook, [shellHeader, 'exit 7', ''].join('\n'));
+    const failed = await createWorktree(
+      { sessionId: 'hook-failure', baseRepo: repo, name: 'hook-failure', sourceBranch: 'main' },
+      { awaitFullCheckout },
+    );
+    expect(failed.ok).toBe(false);
+    expect(metadata.has('hook-failure')).toBe(false);
+  }
+});
 
 // 测试价值
 // - 生产入口与可观察结果：真实 Git 仓库下 createWorktree({ trackBackgroundCheckout: true }) +

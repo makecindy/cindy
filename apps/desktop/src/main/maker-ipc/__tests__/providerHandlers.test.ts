@@ -7260,3 +7260,50 @@ describe('receiving-client remote provider disable', () => {
     expect(deps.listRemoteProviders).not.toHaveBeenCalled();
   });
 });
+
+// Unit / #15341: a manually configured route absent from discovery has a catalog
+// fallback. The registered tools must distinguish it from the stored window.
+it('reads and clears a manual route context override through the model tools', async () => {
+  const target = { providerId: 'custom', agent: 'pi', modelId: 'group/unlisted' };
+  const model = { id: target.modelId, name: 'Unlisted group', contextWindow: 500_000 };
+  const provider = { ...catalogView(target.providerId, {}), models: { pi: [model], codex: [model] } } as ProviderView;
+  const limits: Record<string, number> = {};
+  const key = (t: typeof target) => `${t.agent}:${t.providerId}:${t.modelId}`;
+  configureModelSettingsActions(registerProviderHandlers(new IpcHarness(), makeDeps({
+    currentOwnerSession: () => ({ dataOwnerId: 'test-user', generation: 1 }),
+    listProviders: async () => [provider],
+    readModelImageInputOverride: () => null,
+    readModelContextLimits: () => limits,
+    readModelContextLimit: t => ({ limit: limits[key(t)] ?? null, isCustomized: key(t) in limits }),
+    writeModelContextLimit: (targets, value) => {
+      for (const t of targets) {
+        if (value === null) delete limits[key(t)];
+        else limits[key(t)] = value;
+      }
+    },
+  })));
+  const server = createXdtHelperMcpServer({ modelSettings: { call: input => manageAppModels(input, async () => {}) } },
+    { agentKind: 'pi', workingDir: '/fixture', sessionId: 'test-task' });
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await server.hostTools.call(name, args);
+    const payload = JSON.parse((result.content as Array<{ text: string }>)[0]!.text);
+    expect(payload.ok).toBe(true);
+    return payload;
+  };
+  const check = async (limit: number | null) => {
+    const list = await call('list_model_providers', { providerId: target.providerId, agent: target.agent, limit: 1 });
+    const config = await call('get_model_configuration', { target });
+    expect(config.context).toMatchObject({ limit, isCustomized: limit !== null });
+    expect(list).toMatchObject({ total: 1, nextOffset: null, models: [{ id: target.modelId, contextWindow: 500_000 }] });
+    expect(list.models[0].contextLimitOverride).toBe(config.context.limit ?? undefined);
+  };
+  try {
+    await check(null);
+    await call('set_model_configuration', { target, change: { setting: 'contextLimit', value: 128_000 } });
+    await check(128_000);
+    const other = await call('list_model_providers', { providerId: target.providerId, agent: 'codex' });
+    expect(other.models[0]).not.toHaveProperty('contextLimitOverride');
+    await call('set_model_configuration', { target, change: { setting: 'contextLimit', value: null } });
+    await check(null);
+  } finally { await server.close(); }
+});

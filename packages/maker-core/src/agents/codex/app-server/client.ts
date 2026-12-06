@@ -238,6 +238,8 @@ export class AppServerRequestTimeoutError extends Error {
 export interface RequestProgressDeadline {
   /** 最近一次有进展的时间(Date.now 毫秒)；没有记录时为 null。 */
   lastProgressAt(): number | null;
+  /** Only a freshly renewed local user prompt can extend the absolute cap. */
+  lastApprovalAt?(): number | undefined;
   idleMs: number;
   maxMs: number;
   /** 超时时附在错误消息里的诊断。 */
@@ -695,16 +697,21 @@ export class AppServerClient {
           if (progress) {
             const now = Date.now();
             let last: number | null = null;
+            let approvalAt: number | undefined;
             try {
               last = progress.lastProgressAt();
+              approvalAt = progress.lastApprovalAt?.();
             } catch {
               last = null;
             }
             const idleLeft = last === null ? 0 : progress.idleMs - (now - last);
             const capLeft = progress.maxMs - (now - startedAt);
-            if (idleLeft > 0 && capLeft > 0) {
+            const approvalLeft = approvalAt !== undefined && approvalAt >= startedAt && approvalAt <= now
+              ? progress.idleMs - (now - approvalAt) : 0;
+            const remaining = Math.max(Math.min(idleLeft, capLeft), approvalLeft);
+            if (remaining > 0) {
               extended = true;
-              pending.timeoutId = setTimeout(expire, Math.min(idleLeft, capLeft));
+              pending.timeoutId = setTimeout(expire, remaining);
               pending.timeoutId.unref?.();
               return;
             }

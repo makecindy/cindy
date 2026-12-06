@@ -1475,8 +1475,30 @@ describe('commitRewindAtMessage', () => {
     expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
   });
 
-  it('Codex: withholds the thread-start marker when a prior switch has no fromSdkSessionId (#4994)', async () => {
+  it('Codex: withholds the thread-start marker when an earlier user turn precedes a switch with no fromSdkSessionId (#4994)', async () => {
     useFakeSession('codex');
+    selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
+    selectQueue.push([]);
+    selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
+    enqueueCodexClearGeneration();
+    selectQueue.push([
+      agentSwitchRow(2800, 'cc', ''),
+      makeUserMessageRow({ rowid: 8, clientId: 'earlier-user', createdAt: 2000 }),
+    ]);
+    selectQueue.push([
+      { role: 'user', content: '', createdAt: 2000 },
+      agentSwitchRow(2800, 'cc', ''),
+    ]);
+    selectQueue.push([makeSessionRow({ agentKind: 'codex' })]);
+
+    await commitRewindAtMessage('sess-1', 'client-id');
+
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+  });
+
+  it('Codex: marks the thread start when a pre-first-turn switch has no fromSdkSessionId and no earlier user turn', async () => {
+    useFakeSession('codex');
+    commitRewindFilesMock.mockResolvedValueOnce({ sdkSessionId: 'fresh-thread-id' });
     selectQueue.push([makeUserMessageRow({ agentMeta: null })]);
     selectQueue.push([]);
     selectQueue.push([makeUserMessageRow({ clientId: 'client-id', createdAt: 3000 })]);
@@ -1487,7 +1509,10 @@ describe('commitRewindAtMessage', () => {
 
     await commitRewindAtMessage('sess-1', 'client-id');
 
-    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+      tailTurnsToDrop: 1,
+      rewindsToNativeThreadStart: true,
+    });
   });
 
   it('Pi: executes rewind after lazy activation establishes a live session', async () => {

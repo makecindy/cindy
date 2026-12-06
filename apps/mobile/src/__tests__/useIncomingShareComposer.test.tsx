@@ -19,8 +19,11 @@ let root: Root;
 const appendText = vi.fn(), enqueueUploads = vi.fn(), onError = vi.fn();
 const link: ResolvedSharePayload = { value: 'https://example.com', shareType: 'url', contentUri: 'https://example.com', contentType: 'website', contentMimeType: 'text/uri-list', originalName: 'example.com', contentSize: null };
 const file: ResolvedSharePayload = { value: 'file:///share/report.pdf', shareType: 'file', contentUri: 'file:///share/report.pdf', contentType: 'file', contentMimeType: 'application/pdf', originalName: 'report.pdf', contentSize: 20 };
-function Composer({ destination = 'chosen', ready = true, count = 0 }: { destination?: string | readonly string[]; ready?: boolean; count?: number }) {
-  useIncomingShareComposer({ destination, ready, attachmentCount: count, appendText, enqueueUploads, onError, getPendingUploadCount: () => 0 });
+function Composer({ destination = 'chosen', ready = true, count = 0, attachmentsSupported, deviceSelection }: {
+  destination?: string | readonly string[]; ready?: boolean; count?: number; attachmentsSupported?: boolean;
+  deviceSelection?: Parameters<typeof useIncomingShareComposer>[0]['deviceSelection'];
+}) {
+  useIncomingShareComposer({ destination, ready, attachmentsSupported, deviceSelection, attachmentCount: count, appendText, enqueueUploads, onError, getPendingUploadCount: () => 0 });
   return null;
 }
 beforeEach(() => {
@@ -45,6 +48,28 @@ it('waits for the chosen focused composer to hydrate, then appends text and uplo
   act(() => root.render(<Composer />));
   expect(ack).toHaveBeenCalledOnce();
 });
+it('switches the reused new-task composer before consuming an explicitly targeted share', () => {
+  const acknowledge = vi.fn();
+  const batch = stageIncomingShareBatch([link, file], acknowledge)!;
+  const destinationDevice = { deviceId: 'computer-b', name: 'Computer B' };
+  selectIncomingShareDestination(batch.id, 'new', destinationDevice);
+  const selectDevice = vi.fn();
+  act(() => root.render(<Composer destination="new" ready={false} deviceSelection={{ selectedId: 'computer-a', select: selectDevice }} />));
+  expect(selectDevice).not.toHaveBeenCalled();
+
+  act(() => root.render(<Composer destination="new" deviceSelection={{ selectedId: 'computer-a', select: selectDevice }} />));
+  expect(selectDevice).toHaveBeenCalledExactlyOnceWith(destinationDevice);
+  expect(acknowledge).not.toHaveBeenCalled();
+  expect(appendText).not.toHaveBeenCalled();
+  expect(enqueueUploads).not.toHaveBeenCalled();
+
+  act(() => root.render(<Composer destination="new" deviceSelection={{ selectedId: 'computer-b', select: selectDevice }} />));
+  expect(selectDevice).toHaveBeenCalledOnce();
+  expect(acknowledge).toHaveBeenCalledOnce();
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(enqueueUploads).toHaveBeenCalledOnce();
+});
+
 it('keeps every file pending when the destination tray is full', () => {
   const ack = share();
   act(() => root.render(<Composer count={20} />));
@@ -53,14 +78,23 @@ it('keeps every file pending when the destination tray is full', () => {
   act(() => root.render(<Composer count={19} />));
   expect(ack).toHaveBeenCalledOnce(); expect(enqueueUploads).toHaveBeenCalledOnce();
 });
-it('does not expose unacknowledged content, and retries when the composer refocuses', () => {
-  const ack = share(vi.fn().mockImplementationOnce(() => { throw new Error('disk'); }));
+it('retries a transient acknowledgement failure once automatically before reporting an error', () => {
+  const ack = share(vi.fn().mockImplementationOnce(() => { throw new Error('EWOULDBLOCK'); }));
+  act(() => root.render(<Composer />));
+  expect(ack).toHaveBeenCalledTimes(2);
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(onError).toHaveBeenCalledWith(null);
+});
+it('does not expose unacknowledged content after repeated failure, and retries when the composer refocuses', () => {
+  const ack = share(vi.fn()
+    .mockImplementationOnce(() => { throw new Error('disk'); })
+    .mockImplementationOnce(() => { throw new Error('disk'); }));
   act(() => root.render(<Composer />));
   expect(appendText).not.toHaveBeenCalled();
   expect(onError).toHaveBeenCalledWith('composer.upload.shareReceiveFailed');
   h.focused = false; act(() => root.render(<Composer />));
   h.focused = true; act(() => root.render(<Composer />));
-  expect(appendText).toHaveBeenCalledOnce(); expect(ack).toHaveBeenCalledTimes(2);
+  expect(appendText).toHaveBeenCalledOnce(); expect(ack).toHaveBeenCalledTimes(3);
 });
 it('never hands a previous account share to the current composer', () => {
   share(); setMobileAuthOwner('b');
@@ -78,7 +112,8 @@ it('receives a native text-only share as text instead of a fictitious file', () 
 });
 
 it('cancels an unclaimed share so sharing the same text again can open a fresh chooser', () => {
-  const ack = share();
+  const ack = vi.fn();
+  stageIncomingShareBatch([link, file], ack);
   expect(discardIncomingShareBatch(incomingShareBatchId([link, file]))).toBe(true);
   act(() => root.render(<Composer />));
   expect(ack).toHaveBeenCalledOnce(); expect(appendText).not.toHaveBeenCalled();
@@ -132,4 +167,21 @@ it('does not re-run the intake effect when re-rendered with an equivalent fresh 
   expect(onError).toHaveBeenCalledTimes(1);
   act(() => root.render(<Composer destination={['chosen', 'alias']} count={20} />));
   expect(onError).toHaveBeenCalledTimes(1);
+});
+
+it('retains file batches when a target composer does not support attachments, while still delivering text-only shares', () => {
+  const fileAck = share();
+  act(() => root.render(<Composer destination="chosen" attachmentsSupported={false} />));
+  expect(fileAck).not.toHaveBeenCalled();
+  expect(enqueueUploads).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledWith('composer.upload.noFileRead');
+
+  __resetIncomingShareForTest();
+  vi.clearAllMocks();
+  const textAck = vi.fn();
+  const textBatch = stageIncomingShareBatch([link], textAck, 'text-only')!;
+  selectIncomingShareDestination(textBatch.id, 'chosen');
+  act(() => root.render(<Composer destination="chosen" attachmentsSupported={false} />));
+  expect(textAck).toHaveBeenCalledOnce();
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
 });

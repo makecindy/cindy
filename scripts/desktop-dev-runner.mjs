@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { withoutInheritedCliProxyBridgeEnv } from './shared/cli-proxy-bridge-env.mjs';
 import { resolvePnpmInvocation, usablePnpmExecPath } from './shared/pnpm-invocation.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -40,7 +41,7 @@ function startChild() {
   const child = spawn(command, args, {
     cwd: rootDir,
     env: {
-      ...process.env,
+      ...withoutInheritedCliProxyBridgeEnv(process.env),
       COREPACK_ENABLE_AUTO_PIN: '0',
       XDT_DESKTOP_DEV_RELAUNCH_SIGNAL_FILE: relaunchSignalPath,
       ...(invocation.env ?? {}),

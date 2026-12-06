@@ -20,6 +20,8 @@ export interface AutoResumeCardInfo {
   groupSwitch?: AutoResumeGroupSwitch;
   /** 进行中：供应商组正在为这次失败换电脑(错误先不呈现)。 */
   groupSwitchPending?: AutoResumeGroupSwitch;
+  /** 进行中：已收到对端供应商重启通知，静默等待其恢复并自动重试。 */
+  providerRestarting?: true;
   error?: string;
   attempt?: number;
   maxAttempts?: number;
@@ -54,6 +56,7 @@ export function readAutoResumeInfo(data?: Record<string, unknown>): AutoResumeCa
     ...(readGroupSwitch(data?.groupSwitchPending)
       ? { groupSwitchPending: readGroupSwitch(data?.groupSwitchPending)! }
       : {}),
+    ...(data?.providerRestarting === true ? { providerRestarting: true as const } : {}),
     ...(typeof data?.error === 'string' && data.error.length > 0 ? { error: data.error } : {}),
     ...(num(data?.attempt) !== undefined ? { attempt: num(data?.attempt) } : {}),
     ...(num(data?.maxAttempts) !== undefined ? { maxAttempts: num(data?.maxAttempts) } : {}),

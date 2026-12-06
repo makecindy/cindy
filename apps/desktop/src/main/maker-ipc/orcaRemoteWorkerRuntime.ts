@@ -403,7 +403,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     return {
       states,
       blockedHead: recovery?.kind === 'queue-head' && pendingQueue[0]?.clientId === recovery.clientId
-        && projection?.error?.startsWith('LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')
+        && /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): \[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\]/.test(projection?.error ?? '')
         && states[clientIds.indexOf(recovery.clientId)] === 'pending' ? recovery.clientId : undefined,
       dispatchedInput: projection?.dispatchedInput,
       // autoResumePending covers backoff and preparation; it is absent while the
@@ -528,7 +528,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       const receipt = await deps.readLeadReportReceipt(state.ref.leadSessionId, noticeId);
       const isCurrent = () => current(state) && state.awaiting === awaiting && awaiting.clientIds === pendingIds;
       if (!isCurrent()) return;
-      const message = `运行设备上的订阅账号不可用，派活消息 ${blocked} 仍在 Worker 队首。请在运行设备的任务中检查账号后重试原消息，避免重复派活。`;
+      const message = `运行设备上的订阅账号不可用，派活消息 ${blocked} 仍在 Worker 队首。可在本机打开该 Worker 的任务，重试原消息或撤回它，让后续消息继续。`;
       if (receipt !== 'unknown' || await deps.notifyBlockedInput(state.ref, noticeId, message, isCurrent)) {
         notice.retryAt = Infinity;
       }

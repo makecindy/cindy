@@ -277,6 +277,12 @@ describe('Ghost manifest contract', () => {
       expect(stored.ok).toBe(true);
       if (stored.ok) expect(stored.manifest.subscribe?.defaultOn).toBeUndefined();
     }
+    const legacy = { ...base, subscribe: { defaultOn: false } };
+    const stored = validateStoredGhostManifest(legacy);
+    expect(stored.ok).toBe(true);
+    if (stored.ok) expect(stored.manifest.subscribe).toBeUndefined();
+    expect(validateStoredGhostManifest({ ...base, subscribe: {} }).ok).toBe(false);
+    expect(validateGhostManifest(legacy).ok).toBe(false);
   });
 
   it.each([2, 3])('preserves the optional Host task card visibility flag in schema v%s', (schemaVersion) => {
@@ -2436,6 +2442,32 @@ describe('interactive page declarations', () => {
             file: 'ui/planner.html',
             csp: { connectDomains: ['https://api.example.com'] }
         }], tools: { help: { resourceUri: "ui://planner", visibility: ['model', 'app'] } } } } };
+  // Unit: the manifest validator must accept an explicitly declared origin without
+  // granting another protocol, host or port. Existing domain-only tests did not
+  // cover the loopback HTTP/WS grant that was rejected by hostname-only matching.
+  it.each([
+    { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'], allowed: true },
+    { hosts: ['https://api.example.com:8443'], connectDomains: ['https://api.example.com:8443'], allowed: true },
+    { hosts: ['wss://stream.example.com'], connectDomains: ['wss://stream.example.com', 'wss://stream.example.com:443', 'wss://STREAM.example.com/'], allowed: true },
+    { hosts: ['http://[::1]:8080'], connectDomains: ['http://[::1]:8080'], allowed: true },
+    { hosts: ['api.example.com'], connectDomains: ['https://api.example.com'], allowed: true },
+    { hosts: ['*.example.com'], connectDomains: ['https://a.example.com'], allowed: true },
+    { hosts: ['api.example.com'], connectDomains: ['wss://api.example.com:9999'], allowed: true },
+    { hosts: ['ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48732'], allowed: false },
+    { hosts: ['ws://127.0.0.1:48731'], connectDomains: ['http://127.0.0.1:48731'], allowed: false },
+    { hosts: ['ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:*'], allowed: false },
+    { hosts: ['ws://127.0.0.1:48731'], connectDomains: ['ws://localhost:48731'], allowed: false },
+    { hosts: ['http://[::1]:8080'], connectDomains: ['http://[::1]:8081'], allowed: false },
+    { hosts: ['wss://stream.example.com'], connectDomains: ['wss://stream.example.com:*'], allowed: false },
+    { hosts: ['https://api.example.com'], connectDomains: ['https://*.example.com'], allowed: false },
+  ])('matches CSP origins against network.hosts (%j)', ({ hosts, connectDomains, resourceDomains, allowed }) => {
+    const resource = { ...base.mcpApps.ui.resources[0], csp: { connectDomains, resourceDomains } };
+    const raw = { ...base, network: { hosts }, mcpApps: { ui: { ...base.mcpApps.ui, resources: [resource] } } };
+    const result = validateGhostManifest(raw);
+    expect(result.ok).toBe(allowed);
+    if (result.ok) expect(getPluginToolUi(result.manifest)?.resources).toEqual([resource]);
+    else expect(result.reason).toContain('页面域名必须在 network.hosts 内');
+  });
   // #11918, unit: a new declaration must be valid at install, while historical
   // snapshots keep their original approval data and all valid page declarations.
   it.each(['240', NaN, Infinity, -Infinity, {}, null])('rejects an invalid initialHeight %s only for a new package', initialHeight => {

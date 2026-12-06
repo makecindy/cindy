@@ -1,4 +1,5 @@
 import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
 import { ChatVideoView } from './ChatVideoView';
@@ -14,8 +15,8 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon';
  * expanded Tool Block, e.g. node `UXwq7` "Item Edited 1"):
  *   - Row chrome: cornerRadius 6, padding [4,8], gap 6, hover lifts to
  *     `--msg-code-inline-bg`.
- *   - Status icon (issue #450): 固定 16px 首槽位,running = LoaderCircle
- *     spin / done = Check,同色 `--msg-tool-card-chevron`。
+ *   - Standalone rows use a 16px status slot (issue #450). Work groups supply
+ *     their own timeline node and keep the disclosure next to the description.
  *   - Verb label: Inter 14 / weight normal / `--msg-tool-card-chevron`,
  *     capitalized ("Edited", "Ran"),i18n 化;command 行有模型 description
  *     时隐藏(description 独立成句,见 extractDisplayParam)。
@@ -341,8 +342,8 @@ interface ToolResultMetadata {
 const EMPTY_TOOL_METADATA: ToolResultMetadata = { cardId: null, anchorId: null, media: [] };
 // Bound both count and retained text. Large historical tool outputs must not turn
 // a small entry-count cache into unbounded retention. Parsed JSON is never kept.
-const TOOL_METADATA_MAX_ENTRIES = 512;
-const TOOL_METADATA_MAX_CHARACTERS = 32 * 1024 * 1024;
+const TOOL_METADATA_MAX_ENTRIES = 128;
+const TOOL_METADATA_MAX_CHARACTERS = 4 * 1024 * 1024;
 const toolMetadataCache = new Map<string, ToolResultMetadata>();
 let toolMetadataCharacters = 0;
 let toolMetadataOwner = getDataOwnerGeneration();
@@ -355,6 +356,10 @@ function getToolResultMetadata(toolResult: string): ToolResultMetadata {
     toolMetadataOwner = owner;
   }
   if (!toolResult || typeof toolResult !== 'string') return EMPTY_TOOL_METADATA;
+  // Ordinary bash/read/grep outputs never contain xdt_ metadata markers.
+  // Short-circuit before touching the cache so multi-MB tool outputs are not
+  // pinned as Map keys in V8 old-space after sessions are trimmed or evicted.
+  if (!toolResult.includes('xdt_')) return EMPTY_TOOL_METADATA;
   const cached = toolMetadataCache.get(toolResult);
   if (cached) {
     toolMetadataCache.delete(toolResult);
@@ -786,6 +791,7 @@ export interface AgentActionRowProps {
    * isSessionStreaming 计算后传入;缺省按已完成渲染(历史消息路径)。
    */
   status?: 'running' | 'done';
+  timelineState?: WorkStepState;
   /** Number of contiguous non-error polling calls collapsed into this row (rendered when > 1). */
   repeatCount?: number;
   /**
@@ -832,6 +838,7 @@ export function AgentActionRow({
   showRawCommand = false,
   intentOverride,
   status = 'done',
+  timelineState,
   repeatCount,
   descriptorOverride,
   onActivateOverride,
@@ -1139,14 +1146,14 @@ export function AgentActionRow({
     // 身份视觉(头像/印记)由结果位的意识卡片头部承担(2026-07-12 Lizi 定案)。
     if (ghostInfo) {
       return (
-        <span className="truncate text-14 font-medium text-[var(--msg-tool-card-chevron)]">
+        <span className="work-step-label truncate text-14 font-medium text-[var(--msg-tool-card-chevron)]">
           「{ghostInfo.name}」· {ghostInfo.tool}
         </span>
       );
     }
     if (fileChangeCountText) {
       return (
-        <span className="min-w-0 truncate text-14 font-medium text-[var(--msg-tool-card-chevron)]">
+        <span className="work-step-label min-w-0 truncate text-14 font-medium text-[var(--msg-tool-card-chevron)]">
           {fileChangeCountText}
         </span>
       );
@@ -1176,7 +1183,7 @@ export function AgentActionRow({
     }
     return (
       <span
-        className="text-14 font-medium text-[var(--msg-tool-card-chevron)] truncate min-w-0 cursor-pointer"
+        className="work-step-label text-14 font-medium text-[var(--msg-tool-card-chevron)] truncate min-w-0 cursor-pointer"
         title={displayParam.fullTitle ?? displayParam.text}
       >
         {displayParam.text}
@@ -1210,6 +1217,7 @@ export function AgentActionRow({
     <div className="flex flex-col" data-message-client-id={message.clientId}>
       <ToolActivityButton
         status={status}
+        timelineState={timelineState}
         chevronExpanded={isInlineExpand && expanded}
         onClick={(e) => {
           const anchor = e.currentTarget;
@@ -1235,7 +1243,7 @@ export function AgentActionRow({
         }
       >
         {!hideVerb && (
-          <span className="text-14 text-[var(--msg-tool-card-chevron)] shrink-0">
+          <span className="work-step-label text-14 text-[var(--msg-tool-card-chevron)] shrink-0">
             {rowVerbLabel}
           </span>
         )}
@@ -1248,7 +1256,7 @@ export function AgentActionRow({
             ×{repeatCount}
           </span>
         )}
-        <span className="flex-1" />
+        {!timelineState && <span className="flex-1" />}
         {stats && (
           <span className="font-mono text-13 font-medium shrink-0 flex gap-1">
             <span className="text-[var(--diff-add-fg)]">+{stats.add}</span>

@@ -10,6 +10,8 @@
 
 import { createHostChannelHandlers, unsupportedHostChannel } from '@cindy/maker-shared/host-channel-contract';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
 import { TAPDB_EVENT_URL_BY_REGION } from '../desktop/src/shared/endpoints.ts';
 import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
 
@@ -287,6 +289,11 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     // shape so the composer reports its existing unsupported-upload message,
     // rather than sending a Promise as a filesystem path.
     'getFilePath': () => '',
+    'workerPrefsOwnerScopeKey': ([ownerId]) => {
+      if (typeof ownerId !== 'string' || !ownerId || ownerId.length > 256) throw new Error('Invalid owner id');
+      // Match Desktop's dataOwnerStorageKey, including on plain HTTP LAN pages.
+      return bytesToHex(sha256(ownerId)).slice(0, 20);
+    },
     'maker.openSessionInNewWindow': ([sessionId, deviceId]) => {
       if (typeof sessionId !== 'string' || !sessionId || deviceId) {
         return unsupported('maker.openSessionInNewWindow');
@@ -968,6 +975,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
   const SYNC_CHANNEL = /(Sync$|getSync$|listSync$|getDataSnapshot$)/;
   const SYNC_CHANNELS = {
     'getFilePath': true,
+    'workerPrefsOwnerScopeKey': true,
     'sidebarSettings.loadSnapshot': true,
     'layout.getStateSync': true,
     'appearanceSettings.getSync': true,
@@ -1200,7 +1208,9 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       if (!handler) return unsupported(path);
       const sync = SYNC_CHANNEL.test(path) || SYNC_CHANNELS[path] === true
         || path === 'maker.claimLegacyModelVisibilityOwner';
-      const cacheKey = sync ? `${path}\u0000${JSON.stringify(args)}` : null;
+      // Owner scope derivation is cheap and should validate the actual argument
+      // on every call without keeping raw account IDs in the snapshot cache.
+      const cacheKey = sync && path !== 'workerPrefsOwnerScopeKey' ? `${path}\u0000${JSON.stringify(args)}` : null;
       if (cacheKey !== null && syncSnapshots.has(cacheKey)) return syncSnapshots.get(cacheKey);
       let value;
       try {

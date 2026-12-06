@@ -7,6 +7,17 @@ export interface UsageLimitRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';
   item: AgentInputQueuedMessage;
   error: string;
+  /** Stored members behind a failed batch head; older readers ignore this optional field. */
+  batch?: { source: string; followers: AgentInputQueuedMessage[] };
+}
+
+function readRecoveryBatch(value: unknown): UsageLimitRecoverySnapshot['batch'] {
+  const batch = value as { source?: unknown; followers?: unknown } | null | undefined;
+  if (!batch || typeof batch.source !== 'string' || !batch.source || !Array.isArray(batch.followers)
+    || batch.followers.length === 0 || batch.followers.length > 16
+    || !batch.followers.every(member => isRestorableQueuedMessage(member) && !member.sharedTaskAuthor)) return undefined;
+  return { source: batch.source,
+    followers: (batch.followers as AgentInputQueuedMessage[]).map(member => sanitizeQueuedMessageForPersistence(member)) };
 }
 
 export interface SavedUsageLimitWait extends UsageLimitRecoverySnapshot {
@@ -50,8 +61,10 @@ export function createUsageLimitRecoveryStore(options: {
             typeof v.route !== 'string' || !Number.isFinite(v.resumeAt) || v.resumeAt <= 0 ||
             !Number.isFinite(v.savedAt) || !Number.isInteger(v.attempts) || v.attempts < 0 ||
             !isRestorableQueuedMessage(v.item) || v.item.sharedTaskAuthor) continue;
+          const { batch: rawBatch, ...wait } = v;
+          const batch = v.kind === 'active-turn' ? readRecoveryBatch(rawBatch) : undefined;
           Object.defineProperty(waits, sid, { enumerable: true, configurable: true, writable: true,
-            value: { ...v, item: sanitizeQueuedMessageForPersistence(v.item) } });
+            value: { ...wait, item: sanitizeQueuedMessageForPersistence(v.item), ...(batch ? { batch } : {}) } });
         }
       }
       return { waits };
@@ -67,7 +80,9 @@ export function createUsageLimitRecoveryStore(options: {
         if (!isCurrent()) return { waits: current.value.waits };
         saved = true;
         return { waits: { ...current.value.waits,
-          [value.sessionId]: { ...value, item: sanitizeQueuedMessageForPersistence(value.item) },
+          [value.sessionId]: { ...value, item: sanitizeQueuedMessageForPersistence(value.item),
+            ...(value.batch ? { batch: { source: value.batch.source,
+              followers: value.batch.followers.map(member => sanitizeQueuedMessageForPersistence(member)) } } : {}) },
         } };
       }));
       return saved;

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   VoiceCallContext,
+  buildVoiceOpeningGreeting,
   buildRealtimeTranscriptionPrompt,
   formatVoiceCallHandoffMessage,
   nativeVoiceCallInstructions,
@@ -635,5 +636,156 @@ describe("realtime voice AI harness helpers", () => {
     expect(stampedEn).toContain("Avoid duplicate in-flight handoffs");
     expect(stampedEn).toContain("invoke the tool silently with zero spoken preamble");
     expect(stampedEn).toContain("NEVER claim it is done");
+  });
+
+  it("generates ordinary-task session instructions and summarizes test/build commands", () => {
+    const zhSession = nativeVoiceCallInstructions({
+      targetKind: "session",
+      companionName: "修复登录态失效",
+      taskTitle: "修复登录态失效",
+      projectName: "Cindy",
+      workingDir: "/Users/dash/Code/Cindy",
+      locale: "zh-CN",
+      identity: "",
+      mainChat: [
+        { role: "user", content: "先跑一下单测" },
+        { role: "assistant", content: "测试已通过。" },
+      ],
+    });
+    expect(zhSession).toContain("修复登录态失效");
+    expect(zhSession).toContain("Cindy");
+    expect(zhSession).toContain("/Users/dash/Code/Cindy");
+    expect(zhSession).toContain("助手: 测试已通过。");
+
+    const enSession = nativeVoiceCallInstructions({
+      targetKind: "session",
+      companionName: "Fix auth expiry",
+      taskTitle: "Fix auth expiry",
+      projectName: "Cindy",
+      locale: "en-US",
+      identity: "",
+    });
+    expect(enSession).toContain("Fix auth expiry");
+    expect(enSession).toContain("Cindy");
+
+    for (const command of ["pnpm vitest run src/auth.test.ts", "pnpm --filter desktop run test:unit"]) {
+      expect(
+        summarizeVoiceCallTaskProgress([
+          {
+            role: "tool_use",
+            content: JSON.stringify({ toolName: "Bash", input: { command } }),
+          },
+        ]),
+      ).toEqual({
+        key: "tool:run-tests",
+        summary: "正在运行测试验证改动",
+      });
+    }
+    expect(
+      summarizeVoiceCallTaskProgress([
+        {
+          role: "tool_use",
+          content: JSON.stringify({
+            toolName: "Bash",
+            input: { command: "pnpm build" },
+          }),
+        },
+      ]),
+    ).toEqual({
+      key: "tool:run-typecheck-build",
+      summary: "正在执行类型检查和构建",
+    });
+  });
+
+  it("renders liveSessionState in nativeVoiceCallInstructions and supports steer delivery, cancelHandoff, and silent result settling", async () => {
+    const zh = nativeVoiceCallInstructions({
+      companionName: "Cindy",
+      locale: "zh-CN",
+      identity: "你是 Cindy",
+      liveSessionState: {
+        phase: "running",
+        activeTurnRunning: true,
+        currentActionSummary: "正在运行单测",
+        canSteer: true,
+        canStop: true,
+        queue: [
+          { id: "q-1", position: 0, consuming: false, source: "user", text: "改一下移动端卡片" },
+        ],
+      },
+    });
+    expect(zh).toContain("## 当前对话实时状态");
+    expect(zh).toContain("正在运行单测");
+    expect(zh).toContain("id=q-1");
+    expect(zh).toContain("get_chat_state");
+    expect(zh).toContain("manage_queue");
+
+    const handoffCalls: Array<{ id: string; delivery?: string }> = [];
+    const results: Array<{ id: string; text: string }> = [];
+    const ctx = new VoiceCallContext({
+      callId: "c-live",
+      identity: "Cindy",
+      reference: "",
+      generate: vi.fn(async () => '{"say":"ok"}'),
+      handoff: vi.fn(async (input) => {
+        handoffCalls.push({ id: input.id, delivery: input.delivery });
+        return true;
+      }),
+      changed: () => {},
+      result: (id, text) => results.push({ id, text }),
+    });
+
+    ctx.recordNativeTurn("u1", "user", "第一件事", true);
+    ctx.recordNativeTurn("u2", "user", "中途插话", true);
+    ctx.recordNativeTurn("u3", "user", "排队待取消", true);
+    expect(await ctx.handoffNativeTurn("u1", "", "第一件事")).toBe(true);
+    expect(await ctx.handoffNativeTurn("u2", "", "中途插话", "steer")).toBe(true);
+    expect(await ctx.handoffNativeTurn("u3", "", "排队待取消", "queue")).toBe(true);
+    expect(handoffCalls).toEqual([
+      { id: "voice-task:c-live:u1", delivery: undefined },
+      { id: "voice-task:c-live:u2", delivery: "steer" },
+      { id: "voice-task:c-live:u3", delivery: "queue" },
+    ]);
+
+    expect(ctx.cancelHandoff("voice-task:c-live:u3")).toBe(true);
+    expect(ctx.record.handoffs.map((h) => h.id)).toEqual([
+      "voice-task:c-live:u1",
+      "voice-task:c-live:u2",
+    ]);
+
+    ctx.deliverResult("voice-task:c-live:u1", "合并结果", true);
+    ctx.deliverResult("voice-task:c-live:u2", "合并结果", false);
+    expect(results).toEqual([{ id: "voice-task:c-live:u2", text: "合并结果" }]);
+    expect(ctx.record.handoffs.every((h) => h.state === "completed")).toBe(true);
+  });
+
+  it("builds concise localized opening greetings with sanitized user names and safe fallbacks", () => {
+    expect(buildVoiceOpeningGreeting({ locale: "zh-CN", userName: "Dash" })).toBe(
+      "Dash，我在，可以开始了。",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "zh-TW", userName: "Dash" })).toBe(
+      "Dash，我在，可以開始了。",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "en", userName: "Dash" })).toBe(
+      "Dash, I'm here—go ahead.",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "ja", userName: "Dash" })).toBe(
+      "Dashさん、準備できました。どうぞ。",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "ko", userName: "Dash" })).toBe(
+      "Dash님, 준비됐어요. 말씀하세요.",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "zh-CN" })).toBe("我在，可以开始了。");
+    expect(buildVoiceOpeningGreeting({ locale: "en", userName: "user@example.com" })).toBe(
+      "I'm here—go ahead.",
+    );
+    expect(buildVoiceOpeningGreeting({ locale: "zh-CN", userName: "a1b2c3d4e5f6" })).toBe(
+      "我在，可以开始了。",
+    );
+    expect(buildVoiceOpeningGreeting({ companionName: "小助手", identity: "" })).toBe(
+      "我在，可以开始了。",
+    );
+    expect(buildVoiceOpeningGreeting({ companionName: "Cindy", identity: "" })).toBe(
+      "I'm here—go ahead.",
+    );
   });
 });

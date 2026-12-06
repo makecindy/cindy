@@ -120,8 +120,12 @@ function snapshot(c, release, dataDir = c.runtime.dataDir) {
     cwd: release.directory, encoding: 'utf8', timeout: 15000, maxBuffer: 4 * 1024 * 1024,
     env: { ...runtimeEnv(c, cli), XDT_USER_DATA_DIR: dataDir },
   });
-  let report; try { report = JSON.parse(result.stdout); } catch { return { unknown: true }; }
-  if (!report.processScan?.ok) return { unknown: true };
+  if (result.error || result.signal) return { unknown: true, reason: result.error?.code ?? result.signal };
+  let report;
+  try { report = JSON.parse(result.stdout); }
+  catch { return { unknown: true, reason: `invalid whoami output (exit ${result.status})` }; }
+  if (report?.processScan?.ok !== true || !Array.isArray(report.instances))
+    return { unknown: true, reason: report?.processScan?.code ?? 'invalid process scan' };
   const instance = report.instances?.find(i => i.rootDir === release.directory && i.commit === release.head && i.commitVerified && i.userDataDir === dataDir && i.region === c.region);
   return { pid: instance?.pid, ready: instance?.ready === true, unknown: false };
 }
@@ -292,12 +296,14 @@ export async function waitForOwnedShutdown(pid, {
   inspect, runnerActive, isAlive = alive, wait = sleep, now = Date.now, timeoutMs = 60000,
 }) {
   const deadline = now() + timeoutMs;
+  let observed;
   while (now() < deadline) {
-    const observed = inspect();
-    check(!observed.unknown, 'Process state unknown during shutdown');
-    if (!isAlive(pid) && !observed.pid && !runnerActive()) return;
+    observed = inspect();
+    // A failed scan supplies no shutdown evidence. Poll again within the same deadline.
+    if (!observed.unknown && !isAlive(pid) && !observed.pid && !runnerActive()) return;
     await wait(1000);
   }
+  if (observed?.unknown) throw new Error(`Process state unknown during shutdown of PID ${pid}: ${observed.reason ?? 'scan unavailable'}`);
   throw new Error(`Application PID ${pid} did not exit normally; no forced kill or version switch`);
 }
 

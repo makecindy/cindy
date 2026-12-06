@@ -608,6 +608,32 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
   }
 }
 
+/** 「筛选」一级行计数：只数「只看哪些」的维度，不含「隐藏」开关（自动化 / 由其他任务创建 / 伙伴的任务）。 */
+export function sidebarNarrowFilterCount(filter: {
+  projects: FilterProjects;
+  vendor: FilterVendor;
+  lastActivity: FilterLastActivity;
+  creators: FilterCreators;
+  pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
+}): number {
+  return Number(filter.projects !== 'all')
+    + Number(filter.vendor !== 'all')
+    + Number((filter.pluginSources ?? 'all') !== 'all')
+    + Number(filter.lastActivity !== 'all')
+    + Number(Array.isArray(filter.creators) && filter.creators.length > 0);
+}
+
+/** 「隐藏」一级行生效项数：自动化任务 / 由其他任务创建的任务 / 伙伴的任务（creators === 'none'）。 */
+export function sidebarHideCount(filter: {
+  creators: FilterCreators;
+  hideAutomations: boolean;
+  hideTaskCreated?: boolean;
+}): number {
+  return (filter.hideAutomations ? 1 : 0)
+    + (filter.hideTaskCreated ? 1 : 0)
+    + (filter.creators === 'none' ? 1 : 0);
+}
+
 export function sidebarContentFilterCount(filter: {
   projects: FilterProjects;
   vendor: FilterVendor;
@@ -617,10 +643,7 @@ export function sidebarContentFilterCount(filter: {
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   hideTaskCreated?: boolean;
 }): number {
-  return Number(filter.projects !== 'all') + Number(filter.vendor !== 'all')
-    + Number((filter.pluginSources ?? 'all') !== 'all')
-    + Number(filter.lastActivity !== 'all') + Number(filter.creators !== 'all')
-    + (filter.hideAutomations ? 1 : 0) + (filter.hideTaskCreated ? 1 : 0);
+  return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter);
 }
 
 /* ============================== groupDevice load/persist ============================== */

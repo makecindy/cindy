@@ -27,12 +27,69 @@ export const RELAUNCH_BLOCKING_SUMMARY_CHANNEL = 'update-relaunch:blocking-summa
 const log = createLogger('relaunch-activity');
 let currentSources: (() => RelaunchBusyActivitySources) | undefined;
 let currentDescribeTurns: (() => Promise<RelaunchTurnFacts | null>) | undefined;
+let currentListInTurnSessionIds: (() => readonly string[]) | undefined;
+
+export interface RelaunchActivityStatus {
+  busy: boolean;
+  activeTaskCount?: number;
+  hasNonResumableBackgroundWork?: boolean;
+}
 
 /** Shared by local version switching; unknown activity must not permit a restart. */
 export async function readRelaunchBlockingActivity() {
   return currentSources
     ? evaluateRelaunchBusyActivity(currentSources())
     : { busy: true, reasons: ['not-ready'] };
+}
+
+/**
+ * Richer activity probe for the update dialog: reports how many agent turns are running
+ * alongside whether non-resumable background work (Bash, generation, scheduler, subagents) is active.
+ */
+export async function readRelaunchActivityStatus(): Promise<RelaunchActivityStatus> {
+  if (!currentSources) return { busy: true };
+  const sources = currentSources();
+  const result = await evaluateRelaunchBusyActivity(sources);
+  if (!result.busy) {
+    return { busy: false, activeTaskCount: 0, hasNonResumableBackgroundWork: false };
+  }
+  let activeTaskCount: number | undefined;
+  if (!result.reasons.includes('session-in-turn-probe-failed') && currentListInTurnSessionIds) {
+    try {
+      const unique = new Set<string>();
+      for (const id of currentListInTurnSessionIds()) {
+        if (typeof id === 'string' && id.length > 0) unique.add(id);
+      }
+      activeTaskCount = unique.size;
+    } catch {
+      activeTaskCount = undefined;
+    }
+  }
+  let hasNonResumableBackgroundWork = result.reasons.some((reason) => reason !== 'session-in-turn');
+  if (!hasNonResumableBackgroundWork) {
+    try {
+      hasNonResumableBackgroundWork = await sources.anySchedulerRunRunning();
+    } catch {
+      hasNonResumableBackgroundWork = true;
+    }
+  }
+  // If the only in-turn session finished between evaluateRelaunchBusyActivity and listing
+  // active session ids, re-check once so we neither report idle falsely nor claim background work.
+  if (activeTaskCount === 0 && !hasNonResumableBackgroundWork) {
+    const recheck = await evaluateRelaunchBusyActivity(sources);
+    if (!recheck.busy) {
+      return { busy: false, activeTaskCount: 0, hasNonResumableBackgroundWork: false };
+    }
+    return {
+      busy: true,
+      hasNonResumableBackgroundWork: recheck.reasons.some((reason) => reason !== 'session-in-turn'),
+    };
+  }
+  return {
+    busy: true,
+    ...(activeTaskCount !== undefined ? { activeTaskCount } : {}),
+    hasNonResumableBackgroundWork,
+  };
 }
 
 /**
@@ -73,11 +130,13 @@ export function registerRelaunchBusyActivityIpc(
   resolveSources: () => RelaunchBusyActivitySources,
   options?: {
     describeTurns?: () => Promise<RelaunchTurnFacts | null>;
+    listInTurnSessionIds?: () => readonly string[];
     readPiActivityForBanner?: () => Promise<boolean>;
   },
 ): void {
   currentSources = resolveSources;
   currentDescribeTurns = options?.describeTurns;
+  currentListInTurnSessionIds = options?.listInTurnSessionIds;
   // 幂等注册,不是防御性冗余:调用点(bootstrap-electron 的 registerMakerIpcsAfterSplash)
   // 在它之后还有会抛的初始化,而那个 try 的 catch 明写下次 splash retry 再尝试,重试时
   // makerIpcsRegistered 仍是 false —— 于是这行会被执行第二次。ipcMain.handle 对同一 channel

@@ -329,6 +329,21 @@ Claude 保留官方 `subscriptionType` 与 `planTier`，另存可选 `planDispla
   Anthropic 保持窗口准入；重置卡提前唤醒仍须确认实际账号的套餐额度恢复。实现与回归见
   `subscription-accounts/runtime.ts`、`provider-group/usage.ts`、`subscription-accounts/__tests__/runtime.test.ts`
   及 `provider-group/__tests__/router.usage.test.ts`。
+- **Claude Extra Usage / Usage credits 防静默消耗与暂停／移出即时生效（2026-12-04 事故修复）**：
+  - 开启 Extra Usage / Usage credits 的 Claude 订阅账号在 5 小时、7 天或分模型周窗口达到 100%（剩余 0%）后，
+    Anthropic 不会返回 HTTP 429，而是静默按量扣减付费 credits。为杜绝未经用户允许静默烧钱：
+    1. 解析 SDK `rate_limit_event` 时同时识别 `isUsingOverage` / `overageInUse` / `rateLimitType='overage'` 及
+       `status='rejected'` 附带 `overageStatus` 的超额计费状态（`usingOverage`）；当实时事件报告窗口达 100% 且未以 `rejected` 拒流时，
+       `mergeHeaderWindow` 不得用较早的 `<100%` OAuth 端点快照掩盖 100% 耗尽信号。
+    2. `claudeAccountUsageLimit` 在任意有效的适用窗口达到 100% 或 `usingOverage === true` 时即判定 `limited: true`；
+       已知关联窗口到达重置时刻后，旧的超额标记不再拦截，也不随仅更新窗口的新事件续期。
+    3. 本机多账号池与未建池的单账号 Claude 运行时（含本机与远端托管／分享的存活会话句柄）在每次派发新回合前均实时核对缓存可信额度：
+       一旦套餐窗口耗尽即直接抛出 `[SUBSCRIPTION_ACCOUNT_LIMITED]`（携带已知重置时刻），自动切往同池或组内其他尚有套餐额度的账号／电脑，
+       无替补时停下等待重置，绝不在存活句柄上继续向 Anthropic 发请求烧 credits。
+  - 订阅账号池内暂停或移出任意账号后，本机、同账号远端与分享托管会话均在下一轮立即拦截（抛出 `[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]`），
+    `canSwitchHostedSubscriptionAccount` 与直连 `direct-switch` 同机换号同时识别 `paused` 与已移出（`unavailable`）账号，
+    有其他可用账号时自动交接换号，无可用账号时明确报错停止，无需用户手动切模型。
+    （上述规则只收紧 Claude 套餐耗尽与所有池账号的暂停／移出，不影响下方 ChatGPT 的 credits 兜底约定。）
 - **ChatGPT 套餐用完先换号（2026-11-24 用户裁决）**：用户反馈一个供应商里两个 ChatGPT 账号，套餐周额度
   明显到 0% 的那个仍在接新任务、已有任务也一直留在上面花 credits，另一个账号还剩 49%。credits 只作最后手段：
   - 新分配按原策略、并发上限、权重和冷却选择账号，用**可信快照**（10 分钟内）确认该模型的套餐窗口是否用完。

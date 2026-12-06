@@ -409,6 +409,9 @@ export interface ThreadContextEntry {
   text: string;
   /** 该条目是否为 bot 自身的回复(渲染时可视觉区分)。 */
   isBot?: boolean;
+  /** 共享官方 Bot 消息的归属主人平台标识与可读显示名(可选, 向后兼容; 仅 isBot=true 时使用)。 */
+  ownerPrincipalId?: string;
+  ownerName?: string;
 }
 
 /**
@@ -1968,6 +1971,12 @@ export interface GroupMessageAuthor {
   id?: string;
   /** Telegram @handle(不含 @ 前缀, [A-Za-z0-9_]{1,32}); 拿不到时省略。 */
   username?: string;
+  /**
+   * 共享官方 Bot 回流消息的归属主人平台标识(与 recipient.principalId 同一 id 空间)与
+   * 可读显示名(可选, 向后兼容; 老服务端缺省时桌面端从 author.name 兼容读取)。
+   */
+  ownerPrincipalId?: string;
+  ownerName?: string;
 }
 
 /** server 针对单个 desktop 扇出 group.message 时的权威接收方绑定。 */

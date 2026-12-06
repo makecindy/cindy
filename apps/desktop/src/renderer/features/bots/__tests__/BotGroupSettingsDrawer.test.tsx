@@ -25,7 +25,8 @@ vi.mock('react-i18next', () => ({
       options && 'name' in options ? `${key}:${String(options.name)}` : key,
   }),
 }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({
+vi.mock('@/contexts/dataOwnerGeneration', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/contexts/dataOwnerGeneration')>(),
   getDataOwnerGeneration: () => 1,
   isDataOwnerGenerationCurrent: () => true,
 }));

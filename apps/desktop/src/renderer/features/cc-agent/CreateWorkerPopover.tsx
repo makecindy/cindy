@@ -10,6 +10,7 @@ import {
   ORCA_WORKER_ROLES_APPLY,
   ORCA_WORKER_ROLES_GET,
   isOrcaWorkerPrefsWindowUnavailable,
+  isSharedTaskPeer,
   parseOrcaWorkerRoles,
   parseOrcaWorkerPermissionPreference,
   type OrcaWorkerPermissionPreference,
@@ -219,6 +220,13 @@ export interface CreateWorkerPopoverProps {
    */
   leadAgentDeviceId?: string | null;
   /**
+   * 省略 agentDeviceId 时主进程实际会继承的 Lead 位置：string = 远端电脑或分享，
+   * null = 任务所在电脑，'unknown' = 尚未解析（不可假定等同宿主）。
+   * 目录降级（如旧宿主 Lead 在控制端本机或仅宿主收到的分享）时与 leadAgentDeviceId 可能不同，
+   * 插件引擎校验能否省略 agentDeviceId 提交时以它为准；缺省时回退到 leadAgentDeviceId ?? null。
+   */
+  actualLeadAgentDeviceId?: string | null | 'unknown';
+  /**
    * 可以放 Worker Agent 的其他电脑与分享(与任务输入框模型面板同一份候选，不含任务所在电脑)。
    * 传了且任务所在电脑支持时，模型面板左侧栏列出这些远程供应商；缺省 = 不提供(SSH 等)。
    */
@@ -245,6 +253,7 @@ export function CreateWorkerPopover({
   requireWorkerPermissionModeSupport = false,
   executionDevicesEnabled = false,
   leadAgentDeviceId,
+  actualLeadAgentDeviceId,
   remoteAgentDevices,
   catalogHostDeviceId,
   pluginEnginesEnabled = false,
@@ -342,7 +351,7 @@ export function CreateWorkerPopover({
   const [pluginEngine, setPluginEngine] = useState<PluginEngineSelection | null>(null);
   useEffect(() => { if (!open) setPluginEngine(null); }, [open]);
   useEffect(() => { setPluginEngine(null); }, [executionDeviceId]);
-  const pluginEnginesAllowed = pluginEnginesEnabled && !sshRemote;
+  const pluginEnginesAllowed = pluginEnginesEnabled && !sshRemote && !isSharedTaskPeer(workerHostDeviceId ?? '');
   const rememberedPluginDeviceIds = useMemo(
     () => (pluginEngine?.deviceId ? [pluginEngine.deviceId] : []),
     [pluginEngine?.deviceId],
@@ -353,42 +362,6 @@ export function CreateWorkerPopover({
     hostDeviceId: workerHostDeviceId,
     rememberedDeviceIds: rememberedPluginDeviceIds,
   });
-  const activePluginEngine = useMemo(
-    () => (pluginEnginesAllowed ? resolveActivePluginEngine(pickerPluginEngines.engines, pluginEngine) : null),
-    [pluginEnginesAllowed, pickerPluginEngines.engines, pluginEngine],
-  );
-  const pluginEnginePicker = useMemo(
-    () => pluginEnginesAllowed && (pickerPluginEngines.hasSources || !!pluginEngine)
-      ? {
-          engines: pickerPluginEngines.engines,
-          active: activePluginEngine
-            ? {
-                providerId: activePluginEngine.engine.providerId,
-                modelId: activePluginEngine.modelId,
-                ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
-                ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
-              }
-            : null,
-          readCatalogue: pickerPluginEngines.readCatalogue,
-          onSelect: (selection: PluginEngineSelection) => {
-            setModelGroup(null);
-            setAgentDeviceId(selection.deviceId ?? null);
-            setPluginEngine((previous) => {
-              const sameChoice = previous?.providerId === selection.providerId
-                && (previous?.deviceId ?? null) === (selection.deviceId ?? null);
-              const effort = selection.effort ?? (sameChoice ? previous?.effort : undefined);
-              return {
-                providerId: selection.providerId,
-                modelId: selection.modelId,
-                ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
-                ...(effort ? { effort } : {}),
-              };
-            });
-          },
-        }
-      : undefined,
-    [pluginEnginesAllowed, pickerPluginEngines.hasSources, pickerPluginEngines.engines, pickerPluginEngines.readCatalogue, pluginEngine, activePluginEngine],
-  );
   const trimmedRemoteDir = remoteDir.trim();
   const remoteDirInvalid =
     !!executionDevice && remoteDirMode === 'path' && !isAbsoluteRemoteDir(trimmedRemoteDir);
@@ -433,6 +406,60 @@ export function CreateWorkerPopover({
     && sshRemote !== true
     && (!executionDeviceId || executionDevice?.supportsAgentDevice === true)
     && (!leadDeviceId || hostCaps.capabilities?.supportsOrcaWorkerAgentDevice === true);
+  const inheritedLeadAgentDeviceId =
+    actualLeadAgentDeviceId !== undefined
+      ? actualLeadAgentDeviceId
+      : (leadAgentDeviceId ?? null);
+  const hostPluginEnginesAllowed =
+    agentLocationSelectable || !!executionDeviceId || inheritedLeadAgentDeviceId === null;
+  const visiblePluginEngines = useMemo(
+    () => (agentLocationSelectable
+      ? pickerPluginEngines.engines
+      : pickerPluginEngines.engines.filter((engine) => {
+          // 能力降级时保留已选中的插件引擎锚点（含远端项），交由位置校验阻断提交，避免静默回退到内置 Agent。
+          const matchesSelected = pluginEngine !== null
+            && (engine.deviceId ?? null) === (pluginEngine.deviceId ?? null)
+            && engine.providerId === pluginEngine.providerId;
+          return matchesSelected || (!engine.deviceId && hostPluginEnginesAllowed);
+        })),
+    [agentLocationSelectable, hostPluginEnginesAllowed, pickerPluginEngines.engines, pluginEngine],
+  );
+  const activePluginEngine = useMemo(
+    () => (pluginEnginesAllowed ? resolveActivePluginEngine(visiblePluginEngines, pluginEngine) : null),
+    [pluginEnginesAllowed, visiblePluginEngines, pluginEngine],
+  );
+  const pluginEnginePicker = useMemo(
+    () => pluginEnginesAllowed && (visiblePluginEngines.length > 0 || (agentLocationSelectable && pickerPluginEngines.hasSources) || !!activePluginEngine)
+      ? {
+          engines: visiblePluginEngines,
+          active: activePluginEngine
+            ? {
+                providerId: activePluginEngine.engine.providerId,
+                modelId: activePluginEngine.modelId,
+                ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
+                ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
+              }
+            : null,
+          readCatalogue: pickerPluginEngines.readCatalogue,
+          onSelect: (selection: PluginEngineSelection) => {
+            setModelGroup(null);
+            setAgentDeviceId(selection.deviceId ?? null);
+            setPluginEngine((previous) => {
+              const sameChoice = previous?.providerId === selection.providerId
+                && (previous?.deviceId ?? null) === (selection.deviceId ?? null);
+              const effort = selection.effort ?? (sameChoice ? previous?.effort : undefined);
+              return {
+                providerId: selection.providerId,
+                modelId: selection.modelId,
+                ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
+                ...(effort ? { effort } : {}),
+              };
+            });
+          },
+        }
+      : undefined,
+    [pluginEnginesAllowed, visiblePluginEngines, agentLocationSelectable, pickerPluginEngines.hasSources, pickerPluginEngines.readCatalogue, activePluginEngine],
+  );
   const modelGroupsAllowed = open
     && (!leadDeviceId || taskHostCaps?.supportsOrcaWorkerModelGroup === true)
     && (!executionDeviceId || executionDevice?.supportsModelGroup === true);
@@ -698,8 +725,8 @@ export function CreateWorkerPopover({
     return () => { active = false; };
   }, [open, sshRemote, owner, permissionScope, permissionRequest]);
   useEffect(() => {
-    if (open && !executionDeviceId && !modelSelectionChosenRef.current) setAgentDeviceId(leadAgentDeviceId ?? null);
-  }, [leadAgentDeviceId, executionDeviceId, open]);
+    if (open && !executionDeviceId && !modelSelectionChosenRef.current && !pluginEngine) setAgentDeviceId(leadAgentDeviceId ?? null);
+  }, [leadAgentDeviceId, executionDeviceId, open, pluginEngine]);
 
   // 可选运行设备：每次打开读一次；读不到就只有这台电脑，不提示错误。
   useEffect(() => {
@@ -1173,8 +1200,20 @@ export function CreateWorkerPopover({
     [builtinRoleName, confirmDialog, leadDeviceId, listedRoles, selectRole, selectedRole, t],
   );
   // 选了 Lead 之外的位置、但任务所在电脑现在不能带这个字段(能力还在读 / 已降级)：不能悄悄按 Lead 的位置建。
-  const agentLocationUnsendable =
-    !agentLocationSelectable && agentDeviceId !== (executionDeviceId ? null : leadAgentDeviceId ?? null);
+  // 插件引擎无法显式发送 agentDeviceId 时，只允许「宿主引擎且主进程继承位置为宿主」通过；已选远端项也须阻断。
+  const selectedAgentDeviceId = activePluginEngine
+    ? (activePluginEngine.engine.deviceId ?? null)
+    : agentDeviceId;
+  const inheritedAgentDeviceId = executionDeviceId
+    ? null
+    : activePluginEngine
+      ? inheritedLeadAgentDeviceId
+      : (leadAgentDeviceId ?? null);
+  const agentLocationUnsendable = !agentLocationSelectable && (
+    activePluginEngine
+      ? selectedAgentDeviceId !== null || inheritedAgentDeviceId !== null
+      : selectedAgentDeviceId !== inheritedAgentDeviceId
+  );
   // Keep the remembered route intact; explain the blocked form only after its catalog settles.
   const savedModelUnavailable = !modelGroup && prefsRestored && !modelCatalogLoading
     && (activeCaps !== null || activeCapabilitiesState.error !== null)
@@ -1188,9 +1227,9 @@ export function CreateWorkerPopover({
     activeRole.length <= 32 &&
     !remoteDirInvalid &&
     (!requireWorkerPermissionModeSupport || !remoteWorkerPermissionModeUnsupported) &&
-    // 插件引擎不读内置模型目录与来源。
+    // 插件引擎不读内置模型目录与来源，仍须确认所选位置可发送。
     (activePluginEngine
-      ? true
+      ? !agentLocationUnsendable
       : modelGroup
         ? modelGroupsAllowed
         : !remoteModelListBlocked && !agentLocationUnsendable && !rememberedSourceUnavailable && !!currentModel);

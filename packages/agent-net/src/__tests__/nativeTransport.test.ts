@@ -1,3 +1,4 @@
+import { PathRouter } from '../pathRouter.js';
 import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate } from '@cindy/agent-net-relay';
@@ -875,6 +876,96 @@ it.each([true, false])('reports the relay route, request timeouts and UDP traffi
       ? { via: 'websocket', rttMs: null, udpSuspension: { reason: 'request-timeouts', cooldownMs: 30_000 } }
       : { via: 'websocket', rttMs: null });
   } finally { await transport.close(); vi.useRealTimers(); }
+});
+
+// P1-1 / unit: reading the topology of a newly direct peer used to send a measurement
+// packet. A UI sample must show the RTT and leave the transport's first standby probe intact.
+it('reads a newly direct route without probing the relay or consuming its route change', () => {
+  const measure = vi.fn();
+  const router = new PathRouter({
+    closed: () => false, path: () => 'direct', directAddress: () => null, activeRttMs: () => 18,
+    relayAddress: () => 'relay', measure, probe: vi.fn(), setPreferRelay: vi.fn(), writeControl: vi.fn(),
+  }, 1000);
+  expect(router.pathMetrics('passive').directRttMs).toBe(18);
+  expect(measure).not.toHaveBeenCalled();
+  router.pathMetrics();
+  expect(measure).toHaveBeenCalledExactlyOnceWith('relay');
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：设备管理通过 AgentNetSocket.peerSnapshot 读取当前路径的 RTT 和信号质量。
+ * - Bug 依据：PR #14689 的 P1 评审发现 WebRTC 接管后，卡片显示的仍是原生中转腿的延迟。
+ * - 现有覆盖缺口：PathRouter 的被动读取测试只覆盖原生 UDP。设备卡片的测试直接注入已计算的 RTT。
+ * - 最小失败输入：一个原生中转腿的 180 ms 样本和同一对端 WebRTC 的 24 ms 样本。
+ * - tier：unit，真实 NativeTransport 和 AgentNetSocket，原生引擎与 WebRTC 测量输入用替身。
+ * - 实测耗时：该文件单独运行 1.51 秒（Vitest）。
+ */
+it('reports the active carrier RTT in the passive native peer snapshot', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const local = generateIdentity('native'), remote = generateIdentity('remote');
+  const { root, bootstrap } = createPrivateNetwork('carrier RTT', local);
+  const certificate = issueCertificate(root, {
+    networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member',
+  });
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [{ certificate, name: 'Remote', online: false, remoteControlEnabled: true, capabilities: [] }],
+    delegations: [], send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  const measure = vi.fn();
+  let nextStream = 0;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      let result: unknown;
+      if (command.op === 'identity') result = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: null, features: ['path-routing'] };
+      if (command.op === 'poll') result = { packets: [], connections: [{ id: 1, established: true,
+        dead: false, closedByPeer: false, unacked: false, remoteKey: remote.transportKey, path: { link: 1 },
+        events: [], data: [], rttUs: 180_000, sent: 0, received: 0, rotations: 0 }] };
+      if (command.op === 'openStream') result = ++nextStream;
+      if (command.op === 'write') result = Buffer.from(command.data as string, 'base64url').length;
+      if (command.op === 'measure') measure();
+      return result as T;
+    },
+    async destroy() {},
+  };
+  let socket: AgentNetSocket | undefined, transport: NativeTransport | undefined;
+  try {
+    socket = await AgentNetSocket.openWithBindings({
+      client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate, identity: local, connect: async () => uplink },
+      userId: bootstrap.ownerCertificate.subject,
+      bindings: { verifyCertificate, async createTransport(options) {
+        transport = await NativeTransport.create(engine, { ...options,
+          webrtcRuntime: { create: () => { throw new Error('Unexpected RTC negotiation'); } },
+        }, undefined, true);
+        return transport;
+      } },
+    });
+    await vi.advanceTimersByTimeAsync(8);
+    const overlay = transport!.webrtcOverlay!;
+    const route = vi.spyOn(overlay, 'webrtcRoute');
+    const rtt = vi.spyOn(overlay, 'rttMs');
+    vi.spyOn(overlay, 'isActive').mockImplementation(() => overlay.webrtcRoute(remote.deviceId) !== null);
+    const snapshot = () => socket!.peerSnapshot(remote.deviceId, 'passive');
+    expect(snapshot()).toMatchObject({ path: 'relay', rttMs: 180, usesSharedRelay: true });
+    route.mockReturnValue('direct');
+    rtt.mockReturnValue(24);
+    expect(snapshot()).toMatchObject({ path: 'direct', directTransport: 'webrtc', rttMs: 24 });
+    route.mockReturnValue('turn');
+    rtt.mockReturnValue(67);
+    expect(snapshot()).toMatchObject({ path: 'relay', peerRelayVia: 'webrtc', rttMs: 67, usesSharedRelay: false });
+    for (const activeRoute of ['direct', 'turn'] as const) {
+      route.mockReturnValue(activeRoute);
+      rtt.mockReturnValue(null);
+      expect(snapshot()?.rttMs).toBeNull();
+    }
+    route.mockReturnValue(null);
+    expect(snapshot()).toMatchObject({ path: 'relay', rttMs: 180, usesSharedRelay: true });
+    expect(measure).not.toHaveBeenCalled();
+  } finally {
+    socket?.close();
+    await transport?.close();
+    vi.useRealTimers();
+  }
 });
 
 /** 测试价值

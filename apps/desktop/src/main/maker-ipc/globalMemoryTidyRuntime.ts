@@ -260,6 +260,9 @@ async function countHumanMessagesSince(botId: string, sinceMs: number, untilMs: 
   let count = 0;
 
   type UserMessageRow = { id: string; created_at: number; content: string; agent_meta: string | null };
+  // Most messages are not rewound. Disqualify that low-selectivity index so SQLite
+  // can narrow by this teammate's sessions and their message timestamps instead.
+  // Unary + preserves the IS NULL result (and does not require a schema migration).
   while (count < TIDY_MIN_HUMAN_MESSAGES) {
     const rows: UserMessageRow[] = cursorId === null
       ? await getDbClient().query<UserMessageRow>(
@@ -268,7 +271,7 @@ async function countHumanMessagesSince(botId: string, sinceMs: number, untilMs: 
          JOIN messages m ON m.session_id = l.session_id
          WHERE l.bot_id = ?
            AND m.role = 'user'
-           AND m.rewind_at IS NULL
+           AND +m.rewind_at IS NULL
            AND m.created_at > ?
            AND m.created_at <= ?
          ORDER BY m.created_at DESC, m.id DESC
@@ -281,7 +284,7 @@ async function countHumanMessagesSince(botId: string, sinceMs: number, untilMs: 
          JOIN messages m ON m.session_id = l.session_id
          WHERE l.bot_id = ?
            AND m.role = 'user'
-           AND m.rewind_at IS NULL
+           AND +m.rewind_at IS NULL
            AND m.created_at > ?
            AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))
          ORDER BY m.created_at DESC, m.id DESC

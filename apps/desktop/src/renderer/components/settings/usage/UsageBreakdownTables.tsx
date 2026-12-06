@@ -1,3 +1,4 @@
+import { usageEngineKey } from '../../../../shared/usagePluginEngine';
 /**
  * UsageBreakdownTables — 用量历史页的两张明细表: 按 agent / harness 与按模型。
  *
@@ -59,6 +60,12 @@ export function ShareCell({ share, color }: { share: number; color: string }): R
   );
 }
 
+function engineLabel(row: { agentKind: string; engineName?: string }, t: ReturnType<typeof useTranslation>['t']) {
+  if (row.agentKind === 'acp') return row.engineName || t('newChat.pluginEngines.genericName');
+  if (row.agentKind === 'auxiliary') return t('usageHistory.auxiliary.label');
+  return row.agentKind;
+}
+
 export function UsageAgentTable({
   rows,
   rangeLabel,
@@ -79,8 +86,8 @@ export function UsageAgentTable({
       <div className="mb-3 flex h-2 overflow-hidden rounded-[2px]">
         {rows.map((row) => (
           <div
-            key={row.agentKind}
-            title={`${row.agentKind === 'auxiliary' ? t('usageHistory.auxiliary.label') : row.agentKind} · ${t(
+            key={usageEngineKey(row.agentKind, row.providerId)}
+            title={`${engineLabel(row, t)} · ${t(
               'usageDashboard.tokensOnly',
               {
                 tokens: formatCompactTokens(row.tokens),
@@ -88,7 +95,7 @@ export function UsageAgentTable({
             )}`}
             style={{
               width: `${total > 0 ? (row.tokens / total) * 100 : 0}%`,
-              backgroundColor: usageHistoryAgentColor(row.agentKind),
+              backgroundColor: usageHistoryAgentColor(row.agentKind, row.providerId),
             }}
           />
         ))}
@@ -114,23 +121,19 @@ export function UsageAgentTable({
         </thead>
         <tbody>
           {rows.map((row) => {
-            const color = usageHistoryAgentColor(row.agentKind);
+            const color = usageHistoryAgentColor(row.agentKind, row.providerId);
             return (
-              <tr key={row.agentKind}>
+              <tr key={usageEngineKey(row.agentKind, row.providerId)}>
                 <td className={cn(TD_CLASS, FIRST_COL_CLASS, 'text-left')}>
                   <span className="flex min-w-0 items-center gap-2">
                     <Swatch color={color} />
                     <span
                       className="truncate font-medium"
                       title={
-                        row.agentKind === 'auxiliary'
-                          ? t('usageHistory.auxiliary.label')
-                          : row.agentKind
+                        engineLabel(row, t)
                       }
                     >
-                      {row.agentKind === 'auxiliary'
-                        ? t('usageHistory.auxiliary.label')
-                        : row.agentKind}
+                      {engineLabel(row, t)}
                     </span>
                   </span>
                 </td>
@@ -193,13 +196,12 @@ export function UsageModelTable({
                 <span className="flex min-w-0 items-center gap-2">
                   <Swatch color={color} />
                   <span className="truncate font-medium" title={row.model}>
-                    {formatModelShort(row.model)}
+                    {row.modelLabel ?? formatModelShort(row.model)}
                   </span>
                   {/* 同一模型 id 可能跨 agent 撞名, 标签让两行区分得开 */}
                   <Badge tone="outline">
-                    {row.agentKind === 'auxiliary'
-                      ? t('usageHistory.auxiliary.label')
-                      : row.agentKind}
+                    {row.agentKind === 'acp' && <Swatch color={usageHistoryAgentColor(row.agentKind, row.providerId)} />}
+                    {engineLabel(row, t)}
                   </Badge>
                 </span>
                 {row.agentKind === 'acp' && (

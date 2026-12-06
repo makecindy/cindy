@@ -318,11 +318,33 @@ describe('provider group guest relay planner', () => {
     const cooled = env.router.markCooling.mock.calls.length;
     expect(env.relay.noteRunFailure('anthropic', mini, { reason: 'remote_agent_closed' })).toBe(true);
     expect(env.router.markCooling.mock.calls.length).toBe(cooled);
-    // 没有组的供应商，或那台已被移出组：不冷却、不换(成为普通的远程 Agent 任务)。
+    // 没有组的供应商不换；成员被移出或暂停但组仍在且开启自动切换时允许切往其他成员，但不污染冷却表(2026-12-04)。
     const calls = env.router.markCooling.mock.calls.length;
     expect(env.relay.noteRunFailure('openai', mini, { usageLimit: true })).toBe(false);
-    expect(env.relay.noteRunFailure('anthropic', { ...mini, memberKey: 'device:gone:anthropic' }, { usageLimit: true })).toBe(false);
+    expect(env.relay.noteRunFailure('anthropic', { ...mini, memberKey: 'device:gone:anthropic' }, { usageLimit: true })).toBe(true);
     expect(env.router.markCooling.mock.calls.length).toBe(calls);
+  });
+
+  // Unit, 2026-12-04 incident (provider-groups.md §4/§9): pausing or removing any member
+  // (including pausing local for external guests) must immediately deny further guest turns.
+  it('enforces member pause and removal in isMemberAllowed and allows switching paused members without cooling', () => {
+    const config: ProviderGroupConfig = {
+      strategy: 'order',
+      autoSwitch: true,
+      members: [{ ...LOCAL, paused: true }, { ...MINI, paused: true }, FRIEND],
+    };
+    const env = setup([FRIEND], config);
+    expect(env.relay.isMemberAllowed?.('anthropic', LOCAL.key)).toBe(false);
+    expect(env.relay.isMemberAllowed?.('anthropic', MINI.key)).toBe(false);
+    expect(env.relay.isMemberAllowed?.('anthropic', 'device:removed:anthropic')).toBe(false);
+    expect(env.relay.isMemberAllowed?.('anthropic', FRIEND.key)).toBe(true);
+    // Deleted group: plain local host share stays allowed, formerly relayed members are denied.
+    expect(env.relay.isMemberAllowed?.('openai', LOCAL.key)).toBe(true);
+    expect(env.relay.isMemberAllowed?.('openai', MINI.key)).toBe(false);
+    // Paused member still permits switching to an active sibling when autoSwitch is on, without cooling.
+    const mini = { memberKey: MINI.key, agentDeviceId: 'mini', providerId: MINI.providerId, sameAccount: true };
+    expect(env.relay.noteRunFailure('anthropic', mini, { message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] paused' })).toBe(true);
+    expect(env.router.markCooling).not.toHaveBeenCalled();
   });
 
   it('does not switch or cool a member when Claude reaches its output limit', () => {

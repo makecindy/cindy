@@ -219,6 +219,11 @@ export const markRemoteResourceRead = (userId: string, deviceId: string, resourc
     if (sequences[key] === undefined || BigInt(sequence) > BigInt(sequences[key])) sequences[key] = sequence;
   }
 });
+/** Undefined until this account's snapshot has been restored. */
+export function peekRemoteResourceReadAt(userId: string, deviceId: string, resourceId: string): number | null | undefined {
+  const snapshot = snapshots.get(userId);
+  return snapshot && (snapshot.read[remoteResourceReadKey(deviceId, resourceId)] ?? null);
+}
 export async function readRemoteResourceReadAt(userId: string, deviceId: string, resourceId: string): Promise<number | null> {
   const snapshot = await readRemoteResourceSnapshot(userId);
   return snapshot.read[remoteResourceReadKey(deviceId, resourceId)] ?? null;

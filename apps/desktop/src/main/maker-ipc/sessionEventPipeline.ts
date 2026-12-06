@@ -1,4 +1,5 @@
 import { turnUsageAdmission } from '../usage/turnUsageAdmission.js';
+import { observePluginEngineEvent } from '../maker-host/claude-session-background-activity.js';
 import { observeBotLearningEvent } from './botLearningFeedback.js';
 import { projectQuietScheduledOutput } from '../scheduler-host/silent-output.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -61,7 +62,12 @@ export function handleSessionEvent(
   const stream = persistSessionStreamEvent(deps, session, prepared);
   // The existing durable row push carries ACP input patches to all clients. Broadcasting a
   // second tool_use on the live stream would add a second card on older controllers.
-  if (stream.persistedOnly) return;
+  // Still feed plugin-engine background-activity tracking so late daemon/service flags
+  // (`IsDaemon: true`, `pnpm dev`) on `tool_call_update` retract previously opened ids.
+  if (stream.persistedOnly) {
+    if (session.agentKind === 'acp') observePluginEngineEvent(session.id, prepared.event);
+    return;
+  }
   const delivery = deliverSessionEvent(deps, session, prepared, stream);
   const terminal = finishSessionTerminalEvent(deps, session, prepared, delivery);
   recordSessionEventSnapshots(session, prepared);

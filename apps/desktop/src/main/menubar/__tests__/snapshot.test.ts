@@ -39,6 +39,13 @@ function codex(id: string, usedPercent: number, extra: Partial<MenubarSubscripti
   };
 }
 
+function cindyBalance(): MenubarSourceInput {
+  return {
+    kind: 'balance', id: 'cindy', logoSvg: MENUBAR_CINDY_LOGO, available: 12, fullAmount: 20,
+    burnPerDay: null, observedAtMs: NOW, currency: 'USD', quota: null,
+  };
+}
+
 function input(sources: MenubarSourceInput[], options: { locale?: SupportedLocale; settings?: Partial<MenubarSettings> } = {}): MenubarBuildInput {
   const locale = options.locale ?? 'en';
   const raw = (key: string) => rawMainString(key, locale);
@@ -400,6 +407,88 @@ describe('buildMenubarView', () => {
   it('localizes the headline', () => {
     const view = buildMenubarView(input([codex('alpha', 80), codex('beta', 20)], { locale: 'zh-CN' }));
     expect(view.headlinePrimary).toBe('beta 余量最足。');
+  });
+
+  // Rule: docs/design-rules/macos-menu-bar-quota.md, "Verdict" (the panel says whether anything
+  // is wrong before any number). Real entry: buildMenubarView. Gap: the headline tests above
+  // cover the recommendation sentence only, which the macOS panel no longer shows. Minimal
+  // failing inputs: one low account among two (named, counted), one empty (says when it is
+  // back, or "used up" when no reset time is known, not "running low"), an unreachable
+  // computer's reading (not counted as having room), an empty window whose account still has
+  // a balance (recommended, so not "used up"; PR #97 review), the same account beside a Cindy
+  // balance (subscriptions are not "used up"; PR #14974 review), a used-up account that
+  // credits keep working (not low), used-up subscriptions beside a Cindy balance, and nothing
+  // left while an unreachable computer's account resets first (the reset named is one that
+  // can be used from here; PR #14974 review). Tier: unit.
+  it.each([
+    { name: 'one low', sources: () => [codex('alpha', 80), codex('beta', 20)], verdict: { text: 'alpha is running low', level: 'warn', detail: null, count: '2 accounts' } },
+    { name: 'several low', sources: () => [codex('alpha', 95), codex('beta', 80), codex('gamma', 20)], verdict: { text: '2 accounts are running low', level: 'error', detail: null, count: '3 accounts' } },
+    { name: 'one used up', sources: () => [codex('alpha', 100), codex('beta', 20)], verdict: { text: 'alpha resets in 3 days', level: 'error', detail: null, count: '2 accounts' } },
+    { name: 'one used up, reset unknown', sources: () => [codex('alpha', 100, { windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: null, windowMinutes: 10_080 }] }), codex('beta', 20)], verdict: { text: 'alpha is used up', level: 'error', detail: null, count: '2 accounts' } },
+    { name: 'several used up', sources: () => [codex('alpha', 100), codex('beta', 100), codex('gamma', 20)], verdict: { text: '2 accounts are used up', level: 'error', detail: null, count: '3 accounts' } },
+    { name: 'all fine', sources: () => [codex('alpha', 69), codex('beta', 20)], verdict: { text: 'Both accounts have room', level: 'normal', detail: null, count: null } },
+    { name: 'credits in reserve', sources: () => [codex('alpha', 100, { credits: 500 }), codex('beta', 20)], verdict: { text: 'Both accounts have room', level: 'normal', detail: null, count: null } },
+    { name: 'only account on credits', sources: () => [codex('alpha', 100, { credits: 500 })], verdict: { text: 'alpha has room', level: 'normal', detail: null, count: null } },
+    { name: 'credits beside a balance', sources: () => [codex('alpha', 100, { credits: 500 }), cindyBalance()], verdict: { text: 'Both accounts have room', level: 'normal', detail: null, count: null } },
+    { name: 'offline reading', sources: () => [codex('alpha', 20), codex('beta', 100, { lastSeenAtMs: NOW - HOUR })], verdict: { text: 'alpha has room', level: 'normal', detail: null, count: null } },
+    { name: 'empty window backed by a balance', sources: () => [codex('alpha', 100, { windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: null, windowMinutes: 10_080 }], balances: [{ currency: 'USD', amount: 5 }] })], verdict: { text: 'alpha has room', level: 'normal', detail: null, count: null } },
+    { name: 'empty window backed by a balance, beside a Cindy balance', sources: () => [codex('alpha', 100, { balances: [{ currency: 'USD', amount: 5 }] }), cindyBalance()], verdict: { text: 'Both accounts have room', level: 'normal', detail: null, count: null } },
+    { name: 'balance only', sources: () => [codex('alpha', 100), cindyBalance()], verdict: { text: 'Subscriptions are used up', level: 'error', detail: 'Your Cindy balance still works.', count: '2 accounts' } },
+    { name: 'nothing left', sources: () => [codex('alpha', 100)], verdict: { text: 'Everything is used up', level: 'error', detail: 'alpha resets in 3 days.', count: null } },
+    { name: 'nothing left, soonest reset on an unreachable computer', sources: () => [codex('alpha', 100), codex('beta', 100, { lastSeenAtMs: NOW - HOUR, windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: NOW + DAY, windowMinutes: 10_080 }] })], verdict: { text: 'Everything is used up', level: 'error', detail: 'alpha resets in 3 days.', count: '2 accounts' } },
+    { name: 'not read yet', sources: () => [codex('alpha', 0, { windows: [] })], verdict: { text: 'Quota not read yet', level: 'normal', detail: null, count: null } },
+  ])('opens the quota list with a verdict: $name', ({ sources, verdict }) => {
+    expect(buildMenubarView(input(sources())).quotaVerdict).toEqual(verdict);
+  });
+
+  // Rule: same document, "Pooled providers" (above six measured accounts a provider with three
+  // or more shares one row; its low accounts stay listed, or one line sums them up past two).
+  // Real entry: buildMenubarView, whose `groupId` and `sourceGroups` the Swift panel only
+  // arranges. Gap: no test built more than three sources. Minimal failing inputs: six accounts
+  // (flat), seven with a two-account provider (stays flat), three low of four (summed up
+  // with the first reset) and one member read from an unreachable computer (keeps its own
+  // row). Tier: unit.
+  it('pools a provider into one row only once the list is long', () => {
+    const claude = (id: string, usedPercent: number) =>
+      codex(id, usedPercent, { family: 'claude', brand: 'Claude', providerId: `claude-${id}`, logoSvg: familyLogo('claude') });
+    const soon = { windows: [{ kind: 'week' as const, usedPercent: 95, resetsAtMs: NOW + 45 * 60_000, windowMinutes: 10_080 }] };
+    const six = buildMenubarView(input([codex('a', 10), codex('b', 10), codex('c', 10), codex('d', 10), claude('e', 10), claude('f', 10)]));
+    expect(six.sourceGroups).toBeUndefined();
+    expect(six.sources.some((cell) => cell.groupId)).toBe(false);
+
+    const seven = buildMenubarView(input([
+      cindyBalance(), codex('a', 10), codex('b', 75), codex('c', 80), codex('d', 95, soon), claude('e', 10), claude('f', 85),
+    ]));
+    // The pool's own level (one bar past ten accounts) follows the shared thresholds: the four
+    // members average 35% left, the two of `two` below 46% (PR #14974 review).
+    expect(seven.sourceGroups).toEqual([expect.objectContaining({
+      id: 'pool:codex:Codex', name: 'Codex', summary: { text: '3 running low · first reset', when: '45m', level: 'error' },
+      fill: expect.closeTo(0.35, 5), level: 'normal',
+    })]);
+    const drained = buildMenubarView(input([cindyBalance(), codex('a', 95), codex('b', 95), codex('c', 95), codex('d', 95), claude('e', 10), claude('f', 10)]));
+    expect(drained.sourceGroups?.[0]).toMatchObject({ level: 'error' });
+    expect(drained.sourceGroups?.[0]?.fill).toBeCloseTo(0.05);
+    // Fifteen accounts at exactly 10% left average to 10.000000000000002 in floating point:
+    // the pool must still read red like each of its members (PR #14974 review).
+    const edge = buildMenubarView(input(Array.from({ length: 15 }, (_, i) => codex(`p${i}`, 90))));
+    expect(edge.sourceGroups?.[0]).toMatchObject({ level: 'error' });
+    expect(seven.sources.map((cell) => [cell.id, cell.groupId ?? null, cell.low ?? false])).toEqual([
+      ['cindy', null, false], ['a', 'pool:codex:Codex', false], ['b', 'pool:codex:Codex', true], ['c', 'pool:codex:Codex', true],
+      ['d', 'pool:codex:Codex', true], ['e', null, false], ['f', null, true],
+    ]);
+    expect(seven.quotaVerdict).toMatchObject({ text: '4 accounts are running low', count: '7 accounts' });
+
+    const two = buildMenubarView(input([cindyBalance(), codex('a', 10), codex('b', 10), codex('c', 80), codex('d', 95, soon), claude('e', 10), claude('f', 10)]));
+    expect(two.sourceGroups).toEqual([expect.objectContaining({ id: 'pool:codex:Codex', summary: null })]);
+
+    // PR #97 review: an offline reading inside the pooled row looked like quota available now.
+    const offline = buildMenubarView(input([cindyBalance(), codex('a', 10), codex('b', 10), codex('c', 10), codex('d', 10, { lastSeenAtMs: NOW - HOUR }), claude('e', 10), claude('f', 10)]));
+    expect(offline.sources.map((cell) => [cell.id, cell.groupId ?? null])).toEqual([
+      ['cindy', null], ['a', 'pool:codex:Codex'], ['b', 'pool:codex:Codex'], ['c', 'pool:codex:Codex'], ['d', null], ['e', null], ['f', null],
+    ]);
+
+    const used = buildMenubarView(input([cindyBalance(), codex('a', 100), codex('b', 100), codex('c', 100), codex('d', 100), claude('e', 10), claude('f', 10)]));
+    expect(used.sourceGroups?.[0]?.summary).toEqual({ text: 'All used up · first reset', when: '3d', level: 'error' });
   });
 });
 

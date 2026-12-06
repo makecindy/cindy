@@ -70,7 +70,9 @@ Telegram、Discord、钉钉和官方 hook 共用调度器，Telegram 长轮询�
   这些项目并提供「添加项目」（登记进侧栏），改名与移除在侧栏做。升级前手动配置的目录在第一次整理时
   登记成项目，原别名改为侧栏名字，旧别名留作查找；按名称存的偏好与默认项目跟着改名。这份表同时是
   「IM 能驱动哪些目录」的边界：一个项目要被执行，仍须由主人在 IM 里用 `/project` 选中，或在设置里设为
-  默认项目。项目选择只授权目录，伙伴私有任务仍按其专用入口校验。协议约定见 [`protocol-compatibility/hook-project-names.md`](protocol-compatibility/hook-project-names.md)。
+  默认项目。项目选择只授权目录，伙伴私有任务仍按其专用入口校验：普通渠道显式接管伙伴任务被拒绝；
+  会话线的旧绑定指着伙伴任务时（连接从伙伴收回后留下的）断开绑定，在点名的项目里新建任务，不复用
+  也不读取伙伴任务的历史（2026-12-03 前这里拒单，该会话线此后每条消息都被拒）。协议约定见 [`protocol-compatibility/hook-project-names.md`](protocol-compatibility/hook-project-names.md)。
 - **官方机器人共用一套项目配置**：每个项目的 Agent、模型、思考强度、权限档与模型来源只有一份
   （`hook-control/sharedProjectPrefs.ts`，存在本机偏好文件里渠道键为 `shared` 的行），飞书、Telegram、
   Slack、X 用到同一个项目时都按它跑；默认项目同样只有一个（Telegram / 飞书 / X 共用，Slack 仍在每个

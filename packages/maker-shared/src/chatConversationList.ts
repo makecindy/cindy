@@ -25,22 +25,26 @@ export function createConversationListState() {
   // Reconnects force a full authoritative read; ordinary refreshes share the initial
   // read and then rely on account events, rather than downloading every page again.
   const sync = (request: Request, force = true): Promise<void> => {
-    if (syncing) return syncing;
     if (!force && synced) return Promise.resolve();
+    if (syncing) return syncing;
     const epoch = generation;
-    synced = false;
     syncing = (async () => {
-      let after: string | undefined;
-      do {
-        const page = await request<unknown[]>(`/conversation-list-state?limit=100${after ? `&after=${after}` : ''}`);
-        if (epoch !== generation) throw new Error('CHAT_READ_INTERRUPTED');
-        if (!Array.isArray(page)) throw new Error('INVALID_CHAT_LIST_STATE');
-        for (const value of page) merge(value);
-        const next = page.length === 100 ? state(page.at(-1)).conversationId : undefined;
-        if (next && after && next <= after) throw new Error('INVALID_CHAT_PAGE');
-        after = next;
-      } while (after);
-      synced = true;
+      try {
+        let after: string | undefined;
+        do {
+          const page = await request<unknown[]>(`/conversation-list-state?limit=100${after ? `&after=${after}` : ''}`);
+          if (epoch !== generation) throw new Error('CHAT_READ_INTERRUPTED');
+          if (!Array.isArray(page)) throw new Error('INVALID_CHAT_LIST_STATE');
+          for (const value of page) merge(value);
+          const next = page.length === 100 ? state(page.at(-1)).conversationId : undefined;
+          if (next && after && next <= after) throw new Error('INVALID_CHAT_PAGE');
+          after = next;
+        } while (after);
+        synced = true;
+      } catch (error) {
+        if (generation === epoch) synced = false;
+        throw error;
+      }
     })().finally(() => { if (generation === epoch) syncing = null; });
     return syncing;
   };

@@ -2173,6 +2173,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       offPluginAccess();
       pluginManagement?.invalidate();
       offRemoteAgentAccess?.(); offRemoteAgentAccess = null;
+      // Snapshot active remote-agent controllers before closing inbound admission so
+      // `dropAllControllers('shutdown')` still prioritizes live task peers over idle links.
+      const activeRemoteControllers = (() => {
+        try {
+          return remoteAgentHost?.activeControllers?.() ?? [];
+        } catch {
+          return [];
+        }
+      })();
       dispatch.setRemoteAgentHandler(null);
       dispatch.setDeviceRemoteSettingsRemoteHandler(null);
       dispatch.setPeerAppUpdateRemoteHandler(null);
@@ -2180,7 +2189,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
-      dispatch.dropAllControllers(client, 'shutdown'); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();
+      dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();
       await Promise.allSettled([releaseApps(), remoteAgentHost?.dispose()]);
       remoteAgentHost = null;
       // Admission is closed before waiting; no handler may write after storage closes.

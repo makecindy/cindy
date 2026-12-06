@@ -205,5 +205,5 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
     : 'providerId' in input.change ? input.change.providerId : undefined;
   // Plugin code keeps the catalog shape it was written against; an Agent reads the compact form.
   if (input.catalog === 'full') return { scope: 'local', ...fullModelCatalog(state, providerId) };
-  return { scope: 'local', ...projectModelCatalog(state, input.operation === 'list' ? input : { providerId }) };
+  return { scope: 'local', ...projectModelCatalog(state, input.operation === 'list' ? input : { providerId }, api.readContextLimits) };
 }

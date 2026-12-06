@@ -248,7 +248,9 @@ function isStartedTaskTurnBoundary(item: MobileMessageRenderItem): boolean {
   return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType;
 }
 
-function attachCompanionStartedTasks(items: MobileMessageRenderItem[]): MobileMessageRenderItem[] {
+export function attachCompanionStartedTasks(items: MobileMessageRenderItem[]): MobileMessageRenderItem[];
+export function attachCompanionStartedTasks(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[];
+export function attachCompanionStartedTasks(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[] {
   const tasks = new Map<string, MobileBotStartedTask>();
   let output: MobileMessageRenderItem[] | undefined;
   let firstKey: string | undefined;

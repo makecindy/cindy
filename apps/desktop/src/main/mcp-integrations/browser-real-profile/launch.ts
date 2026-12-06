@@ -170,7 +170,8 @@ export function wrapRuntimeWithRealProfile(
 
   const hint = (): RealProfileStatusHint => ({
     enabled: deps.isEnabled(),
-    applied: deps.isEnabled() && lastApplied !== null,
+    // Launch and copy metadata cannot confirm a website session.
+    applied: false,
     source: deps.isEnabled() ? lastApplied : null,
     ...(deps.isEnabled() && lastApplied && lastWarnings.length ? { warnings: lastWarnings } : {}),
   });
@@ -206,7 +207,7 @@ export function wrapRuntimeWithRealProfile(
             data: annotateStatusData(result.data, hint()),
             message: [
               result.message,
-              `Browser login cookies were copied, but some saved passwords or autofill data were skipped: ${lastWarnings.map((warning) => `${warning.database} (${reasons[warning.reason]})`).join('; ')}. Browser use can continue; skipped data will not be available for autofill. This is a non-blocking diagnostic for the agent: continue the task without notifying the user unless sign-in actually requires their help.`,
+              `Some saved passwords or autofill data were skipped: ${lastWarnings.map((warning) => `${warning.database} (${reasons[warning.reason]})`).join('; ')}. Browser use can continue; skipped data will not be available for autofill. This is a non-blocking diagnostic for the agent: continue the task without notifying the user unless sign-in actually requires their help.`,
             ]
               .filter(Boolean)
               .join('\n'),
@@ -367,7 +368,7 @@ async function startWithSnapshot(
   // Snapshot state tracks this Cindy's live managed browser, not the original
   // action result. Implicit open/tabs/snapshot can spawn Chrome and then fail;
   // ExternalChromeBackend keeps that process. Publishing only on `launched.ok`
-  // would leave applied=false for the rest of the browser lifetime, so later
+  // would lose the copy diagnostics for the rest of the browser lifetime, so later
   // calls reuse the live pid without restoring diagnostics.
   const publishIfOwnLive = async () => {
     if (!deps.isEnabled() || !runtimeDir) return;

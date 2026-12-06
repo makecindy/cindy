@@ -16,6 +16,7 @@ import {
   type WorkerCreationPrefs,
 } from '@/state/workerCreationPrefs';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
@@ -58,10 +59,12 @@ const mocks = vi.hoisted(() => ({
     codex: null as {
       availableModels: Array<{ id: string }>;
       supportsOrcaWorkerPermissionMode?: boolean;
+      supportsOrcaWorkerAgentDevice?: boolean;
     } | null,
     'claude-code': null as {
       availableModels: Array<{ id: string }>;
       supportsOrcaWorkerPermissionMode?: boolean;
+      supportsOrcaWorkerAgentDevice?: boolean;
     } | null,
   },
   capabilitiesLoading: false,
@@ -113,24 +116,36 @@ const mocks = vi.hoisted(() => ({
   deviceProvidersFor: undefined as string | undefined,
   // 每次渲染时面板是否订阅本机插件引擎列表。
   pluginEngineSubscriptions: [] as boolean[],
+  pluginEngineCalls: [] as Array<{ enabled: boolean; hostDeviceId?: string | null }>,
+  pluginEngines: null as Array<{
+    key: string; providerId: string; ghostId: string; harnessId: string; name: string;
+    deviceId?: string; deviceName?: string;
+    availability: { state: 'available' };
+    models: Array<{ id: string; displayName: string }>;
+    permissionModes: Array<{ id: string }>;
+    defaultPermissionMode: string;
+  }> | null,
 }));
 
 // 本机与远端插件引擎(docs/plans/acp-plugin-bridge.md)：只在弹窗要读引擎列表时给出一个可用引擎。
 vi.mock('@/hooks/usePickerPluginEngines', () => ({
-  usePickerPluginEngines: (opts: { enabled?: boolean } = {}) => {
+  usePickerPluginEngines: (opts: { enabled?: boolean; hostDeviceId?: string | null } = {}) => {
     const enabled = opts.enabled ?? true;
     mocks.pluginEngineSubscriptions.push(enabled);
-    const engines = enabled ? [{
-      key: 'dsh-acp:dsh', providerId: 'acp-plugin:dsh-acp:dsh', ghostId: 'dsh-acp', harnessId: 'dsh', name: 'DSH',
-      availability: { state: 'available' }, models: [{ id: 'dsh-pro', displayName: 'DSH Pro' }],
-      permissionModes: [{ id: 'ask' }, { id: 'bypassPermissions' }], defaultPermissionMode: 'ask',
-    }] : [];
+    mocks.pluginEngineCalls.push({ enabled, hostDeviceId: opts.hostDeviceId });
+    const engines = enabled
+      ? (mocks.pluginEngines ?? [{
+          key: 'dsh-acp:dsh', providerId: 'acp-plugin:dsh-acp:dsh', ghostId: 'dsh-acp', harnessId: 'dsh', name: 'DSH',
+          availability: { state: 'available' }, models: [{ id: 'dsh-pro', displayName: 'DSH Pro' }],
+          permissionModes: [{ id: 'ask' }, { id: 'bypassPermissions' }], defaultPermissionMode: 'ask',
+        }])
+      : [];
     return {
       engines,
       hasSources: engines.length > 0,
       readCatalogue: () => {},
-      findEngine: (providerId: string | null | undefined) =>
-        engines.find((e) => e.providerId === providerId) ?? null,
+      findEngine: (providerId: string | null | undefined, deviceId?: string | null) =>
+        engines.find((e) => e.providerId === providerId && (e.deviceId ?? null) === (deviceId ?? null)) ?? null,
     };
   },
 }));
@@ -228,7 +243,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     modelMemory?: unknown;
     remoteAgent?: { selectedDeviceId: string | null; homeDeviceId?: string; devices: Array<{ deviceId: string }> };
     agentDevice?: { deviceId: string } | null;
-    pluginEngines?: { engines: readonly unknown[]; active: { providerId: string } | null; onSelect(selection: { providerId: string; modelId: string }): void };
+    pluginEngines?: { engines: readonly unknown[]; active: { providerId: string } | null; onSelect(selection: { providerId: string; modelId: string; deviceId?: string }): void };
   }) => (
     <div
       data-testid="model-selector"
@@ -249,6 +264,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     >
       {props.modelId}
       <button data-testid="pick-plugin-engine" onClick={() => props.pluginEngines?.onSelect({ providerId: 'acp-plugin:dsh-acp:dsh', modelId: 'dsh-pro' })} />
+      <button data-testid="pick-remote-plugin-engine" onClick={() => props.pluginEngines?.onSelect({ providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', deviceId: 'agent-pc' })} />
       <button data-testid="pick-claude-model" onClick={() => props.onUnifiedSelect?.({ engine: 'cc', modelId: 'claude-sonnet-4-6', providerId: 'anthropic', effort: 'high', fast: false, favoriteUid: null })} />
       <button data-testid="pick-codex-config" onClick={() => props.onUnifiedSelect?.({ engine: 'codex', modelId: 'gpt-5.5', providerId: 'xd', effort: 'low', fast: false, favoriteUid: null })} />
       {/* 远程供应商栏里的行带着它所属的电脑(null = 任务所在电脑)。 */}
@@ -361,6 +377,8 @@ describe('CreateWorkerPopover', () => {
     mocks.remoteUnsupported = false;
     mocks.hiddenModels = [];
     mocks.sidebarWindow = false;
+    mocks.pluginEngineCalls.length = 0;
+    mocks.pluginEngines = null;
     mocks.confirm.mockReset();
     mocks.confirm.mockResolvedValue(true);
   });
@@ -421,6 +439,164 @@ describe('CreateWorkerPopover', () => {
     await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(3));
     expect(onCreate.mock.calls[2]![0]).toMatchObject({ role: 'reviewer', agent: 'claude-code' });
+  });
+
+  // 远控 Lead 放开插件引擎后的安全与旧宿主护栏：支持位置选择时提交带 agentDeviceId 的远端引擎；旧宿主过滤远端引擎并拦截不可发位置；共享任务访客关闭订阅。
+  it('guards remote-Lead plugin engines by host capability and shared-task peer boundary', async () => {
+    const user = userEvent.setup();
+    mocks.pluginEngines = [
+      {
+        key: 'dsh-acp:dsh', providerId: 'acp-plugin:dsh-acp:dsh', ghostId: 'dsh-acp', harnessId: 'dsh', name: 'DSH',
+        availability: { state: 'available' }, models: [{ id: 'dsh-pro', displayName: 'DSH Pro' }],
+        permissionModes: [{ id: 'ask' }, { id: 'bypassPermissions' }], defaultPermissionMode: 'ask',
+      },
+      {
+        key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+        deviceId: 'agent-pc', deviceName: 'Mac Mini',
+        availability: { state: 'available' }, models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+        permissionModes: [{ id: 'ask' }, { id: 'bypassPermissions' }], defaultPermissionMode: 'ask',
+      },
+    ];
+    mocks.capabilitiesByAgent['claude-code'] = {
+      availableModels: [{ id: 'claude-opus-4-7' }],
+      supportsOrcaWorkerPermissionMode: true,
+      supportsOrcaWorkerAgentDevice: true,
+    };
+    const onCreate = vi.fn();
+    const modern = render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        deviceId="host-b"
+        catalogHostDeviceId="host-b"
+        remoteAgentDevices={[{ deviceId: 'agent-pc', name: 'Mac Mini' }]}
+        onClose={vi.fn()}
+        onCreate={onCreate}
+      />,
+    );
+    expect(mocks.pluginEngineCalls).toContainEqual({ enabled: true, hostDeviceId: 'host-b' });
+    expect(screen.getByTestId('model-selector').getAttribute('data-plugin-engines')).toBe('2');
+    await user.click(screen.getByTestId('pick-remote-plugin-engine'));
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({
+      agent: 'acp',
+      providerId: 'acp-plugin:agy:agy',
+      model: 'gemini-4-neon',
+      agentDeviceId: 'agent-pc',
+    });
+    modern.unmount();
+
+    // 旧宿主未声明 supportsOrcaWorkerAgentDevice：滤掉远端插件引擎，且 Lead 在他机时（含异步更新）禁止静默落错位置。
+    mocks.capabilitiesByAgent['claude-code'] = {
+      availableModels: [{ id: 'claude-opus-4-7' }],
+      supportsOrcaWorkerPermissionMode: true,
+      supportsOrcaWorkerAgentDevice: false,
+    };
+    const legacyProps = {
+      open: true,
+      pluginEnginesEnabled: true,
+      deviceId: 'host-b',
+      catalogHostDeviceId: 'host-b',
+      remoteAgentDevices: [{ deviceId: 'agent-pc', name: 'Mac Mini' }],
+      onClose: vi.fn(),
+      onCreate,
+    };
+    const legacy = render(<CreateWorkerPopover {...legacyProps} leadAgentDeviceId={null} />);
+    expect(screen.getByTestId('model-selector').getAttribute('data-plugin-engines')).toBe('1');
+    await user.click(screen.getByTestId('pick-plugin-engine'));
+    legacy.rerender(<CreateWorkerPopover {...legacyProps} leadAgentDeviceId="agent-pc" />);
+    expect(screen.getByTestId('model-selector').getAttribute('data-agent-device')).toBe('');
+    const submitButton = screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
+    expect(submitButton.disabled).toBe(true);
+    await user.click(submitButton);
+    expect(onCreate).toHaveBeenCalledOnce();
+    legacy.unmount();
+
+    // 旧宿主目录降级（useModelRouteDevices 把 leadAgentDeviceId 降成 null、devices=undefined），
+    // 但真实 Lead 位置在控制端本机/仅宿主分享或尚未解析：不得放行宿主 ACP，也不能静默用内置模型替提交。
+    const degradedProps = {
+      open: true,
+      pluginEnginesEnabled: true,
+      deviceId: 'host-b',
+      leadAgentDeviceId: null,
+      remoteAgentDevices: undefined,
+      onClose: vi.fn(),
+      onCreate,
+    };
+    const degradedOpen = render(
+      <CreateWorkerPopover {...degradedProps} actualLeadAgentDeviceId="self-pc" />,
+    );
+    expect(screen.getByTestId('model-selector').getAttribute('data-plugin-engines')).toBe('0');
+    degradedOpen.unmount();
+
+    const degradedAsync = render(
+      <CreateWorkerPopover {...degradedProps} actualLeadAgentDeviceId={null} />,
+    );
+    expect(screen.getByTestId('model-selector').getAttribute('data-plugin-engines')).toBe('1');
+    await user.click(screen.getByTestId('pick-plugin-engine'));
+    degradedAsync.rerender(
+      <CreateWorkerPopover {...degradedProps} actualLeadAgentDeviceId="share:only-host" />,
+    );
+    const degradedSubmit = screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
+    expect(degradedSubmit.disabled).toBe(true);
+    await user.click(degradedSubmit);
+    expect(onCreate).toHaveBeenCalledOnce();
+    degradedAsync.rerender(
+      <CreateWorkerPopover {...degradedProps} actualLeadAgentDeviceId="unknown" />,
+    );
+    expect((screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement).disabled).toBe(true);
+    degradedAsync.unmount();
+
+    // 已选中与 Lead 同机的远端 ACP 引擎后，若宿主能力刷新降级为 supportsOrcaWorkerAgentDevice=false：
+    // 必须保留已选远端锚点并禁提，不得静默退回内置模型放行提交。
+    mocks.capabilitiesByAgent['claude-code'] = {
+      availableModels: [{ id: 'claude-opus-4-7' }],
+      supportsOrcaWorkerPermissionMode: true,
+      supportsOrcaWorkerAgentDevice: true,
+    };
+    const remoteDegradeProps = {
+      open: true,
+      pluginEnginesEnabled: true,
+      deviceId: 'host-b',
+      catalogHostDeviceId: 'host-b',
+      leadAgentDeviceId: 'agent-pc',
+      actualLeadAgentDeviceId: 'agent-pc',
+      remoteAgentDevices: [{ deviceId: 'agent-pc', name: 'Mac Mini' }],
+      onClose: vi.fn(),
+      onCreate,
+    };
+    const remoteDegrade = render(<CreateWorkerPopover {...remoteDegradeProps} />);
+    await user.click(screen.getByTestId('pick-remote-plugin-engine'));
+    expect(screen.getByTestId('model-selector').getAttribute('data-plugin-engine-active')).toBe('acp-plugin:agy:agy');
+    mocks.capabilitiesByAgent['claude-code'] = {
+      availableModels: [{ id: 'claude-opus-4-7' }],
+      supportsOrcaWorkerPermissionMode: true,
+      supportsOrcaWorkerAgentDevice: false,
+    };
+    remoteDegrade.rerender(<CreateWorkerPopover {...remoteDegradeProps} />);
+    expect(screen.getByTestId('model-selector').getAttribute('data-plugin-engine-active')).toBe('acp-plugin:agy:agy');
+    const remoteDegradeSubmit = screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
+    expect(remoteDegradeSubmit.disabled).toBe(true);
+    await user.click(remoteDegradeSubmit);
+    expect(onCreate).toHaveBeenCalledOnce();
+    remoteDegrade.unmount();
+
+    // 共享任务访客：即使调用方传入 pluginEnginesEnabled，仍不得订阅或暴露宿主插件目录。
+    mocks.pluginEngineCalls.length = 0;
+    const sharedPeer = sharedTaskHostPeer('st-1', 'host-b');
+    const guest = render(
+      <CreateWorkerPopover
+        open
+        pluginEnginesEnabled
+        deviceId={sharedPeer}
+        onClose={vi.fn()}
+        onCreate={onCreate}
+      />,
+    );
+    expect(mocks.pluginEngineCalls.some((c) => c.enabled)).toBe(false);
+    expect(screen.getByTestId('model-selector').getAttribute('data-plugin-engines')).toBe('0');
+    guest.unmount();
   });
 
   it('centers the setup and uses one model picker without a competing Harness control', () => {

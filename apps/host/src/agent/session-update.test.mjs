@@ -131,7 +131,7 @@ async function fixture(t, opts = {}) {
     },
     codexProxyAuthInjectionState: () => null,
     inputQueue: { contextRecoveryRollover: () => null, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
-      wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
+      isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
   // The move's ports as main.ts binds them; the executor is the fixture's: its turns still settling, and
@@ -617,7 +617,7 @@ function closeFixture(t) {
     contextWindowBudgetChangesEffectiveWindow: () => false,
     codexProxyAuthInjectionState: () => null,
     inputQueue: { contextRecoveryRollover: () => null, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
-      wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
+      isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
   // Called detached, as a caller may destructure it: the subscription does not depend on `this`.
@@ -1442,4 +1442,37 @@ test('soft delete receipts settle through the Host and Device Link without repla
   await assertBlockedAfterBoundary(desktop, 'owner-delete', async () => {
     configureHostOwner({ userDataDir: f.profile, ownerId: 'other-owner-fixture' });
   });
+});
+
+// 2026-12-03 regression (Host parity, architecture-invariants.md §5): runtime-selection.ts wraps
+// broadcastSessionRuntimeProjection and previously forwarded only (id, baseline), dropping
+// opts ({ publishRowRoute: true }) when updateScheduledPreference(id, null) cleared a remote
+// scheduledModelBaseline. Production entry: createHostRuntimeSelection + createHostSessionUpdate.
+test('scheduled baseline clear on Host forwards publishRowRoute and publishes explicit local agentDeviceId', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'host-sched-clear';
+  await f.task(id);
+  f.runtime(id, { usage: { contextWindow: 200_000 } });
+  const remoteBaseline = JSON.stringify({
+    scopeId: 'sched-host',
+    agentKind: 'codex',
+    agentDeviceId: 'remote-mac',
+    model: 'gpt-5.4',
+    providerId: 'openai',
+    effort: 'high',
+    fastMode: false,
+  });
+  await f.database.drizzle.update(sessions).set({ scheduledModelBaseline: remoteBaseline }).where(eq(sessions.id, id));
+
+  await f.update(id, { model: 'small' });
+  assert.equal(intentOf(f)?.agentDeviceId, null, 'staged intent overrides the projected remote device');
+
+  f.events.length = 0;
+  await f.selection.applyPendingAgentSwitch(id);
+  assert.equal((await f.row(id)).scheduledModelBaseline, null, 'landing clears scheduledModelBaseline');
+  const routePatches = sessionPatchEvents(f, id).filter(event => Object.hasOwn(event.patch ?? {}, 'agentDeviceId'));
+  assert.ok(routePatches.length > 0, 'Host broadcastSessionRuntimeProjection must forward publishRowRoute');
+  const serialized = JSON.parse(JSON.stringify(routePatches.at(-1).patch));
+  assert.equal(serialized.agentDeviceId, null);
+  assert.equal(serialized.model, 'small');
 });

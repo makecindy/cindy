@@ -4,6 +4,8 @@ import type { HistoryDetailPage, HistoryMessageSource, HistoryViewPage, HistoryW
 import { renderHistoryView } from '../historyViewRender.js';
 import { HISTORY_WORK_LINE_LIMIT, HISTORY_WORK_LINE_MAX_BYTES, HISTORY_WORK_LINES_MAX_BYTES, projectHistoryWorkLines } from '../historyWorkLines.js';
 
+import { projectRecentWorkActivities, projectWorkTimeline } from '../workActivityProjection.js';
+
 let n = 0;
 function row(role: string, content: unknown, extra: Partial<HistoryMessageSource> = {}): HistoryMessageSource {
   n += 1;
@@ -37,6 +39,42 @@ describe('projectHistoryWorkLines', () => {
     ]);
     expect(lines.at(-1)).toMatchObject({ kind: 'tool', status: 'running' });
     expect(lines[0]).toMatchObject({ kind: 'tool', status: 'done', descriptor: { intent: { action: 'search' } } });
+  });
+
+  // Basis: both renderers use the same nodes for full tool rows and compact Host lines.
+  // Gap: a settled tail used to lose all activity feedback, or steal it from a slower tool.
+  // Minimum: one executing tool followed by a settled result. Tier: unit.
+  it('keeps outcome and current position consistent across Host previews and expanded activities', () => {
+    const slow = tool('Bash', {}), read = tool('Read', { file_path: '/README.md' }), empty = tool('Bash', {}), failed = tool('Bash', {});
+    const uses = [slow, read, empty, failed];
+    const outputs = new Map([[read.clientId, 'Release notes mention a past error'], [empty.clientId, '  '], [failed.clientId, 'exit code 2']]);
+    const local = () => projectRecentWorkActivities([{
+      kind: 'tools', key: 'group', resultMap: outputs,
+      toolCalls: uses.map(use => {
+        const { toolName, input } = use.content as { toolName: string; input: unknown };
+        return { clientId: use.clientId, content: '', toolName, toolInput: input };
+      }),
+    }], true, 5);
+    const remote = () => projectHistoryWorkLines(uses.flatMap(use =>
+      outputs.has(use.clientId) ? [use, result(use, outputs.get(use.clientId)!)] : [use]), true);
+    const timeline = () => {
+      const nodes = projectWorkTimeline(remote(), true);
+      expect(nodes).toEqual(projectWorkTimeline(local(), true));
+      return [...nodes.values()].map(node => [node.state, node.live, node.last]);
+    };
+
+    expect(timeline()).toEqual([
+      ['running', true, false], ['completed', false, false], ['empty', false, false], ['error', false, true],
+    ]);
+    outputs.set(slow.clientId, 'ok');
+    expect(timeline()).toEqual([
+      ['completed', false, false], ['completed', false, false], ['empty', false, false], ['error', true, true],
+    ]);
+    const settled = remote();
+    expect([...projectWorkTimeline(settled, false).values()].some(node => node.live)).toBe(false);
+    // An older Host has no emptyResult fact; missing bytes do not imply an empty result.
+    const legacy = settled.map(line => line.kind === 'tool' ? { ...line, emptyResult: undefined } : line);
+    expect(projectWorkTimeline(legacy, true).get(empty.clientId)?.state).toBe('completed');
   });
 
   it('keeps child-agent rows inside their own card', () => {

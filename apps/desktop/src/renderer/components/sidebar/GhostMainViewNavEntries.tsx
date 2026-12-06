@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { useMatch, useNavigate } from 'react-router-dom';
 
 import { useGhostMainViews, type GhostMainViewItem } from '@/cindy-brain/ghostMainViews';
+import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -69,7 +70,9 @@ export function GhostMainViewNavEntry({
       className="shrink-0"
     />
   );
-  const openPage = () => navigate(`/apps/${encodeURIComponent(item.instanceId)}`);
+  const openPage = () => navigate(`/apps/${encodeURIComponent(item.instanceId)}`, {
+    state: pluginViewNavigationState(item.instanceId, 'main-view'),
+  });
   // 点击:已在侧边栏 / 窗口里就聚焦;否则按用户放置记忆 → 插件声明 → 内置默认(页面)。
   const open = () => {
     if (focusExistingPluginTab(item.installedGhost)) return;

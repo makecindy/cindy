@@ -61,6 +61,35 @@ export function pluginNodeEnvironment(ghostId: string, inherited: NodeJS.Process
 return env;
 }
 
+/**
+ * Merges optional extra env vars (such as local toolchain thread caps for ACP harnesses)
+ * into a prepared environment without overwriting keys already defined. Matches keys
+ * case-insensitively on Windows where environment variable names are case-insensitive.
+ */
+export function mergeMissingEnv(
+  env: NodeJS.ProcessEnv,
+  extraEnv: Record<string, string> | undefined,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  if (!extraEnv) return env;
+  const entries = Object.entries(extraEnv);
+  if (entries.length === 0) return env;
+  const existingUpper = platform === 'win32'
+    ? new Set(Object.keys(env).filter((k) => env[k] !== undefined).map((k) => k.toUpperCase()))
+    : null;
+  for (const [key, value] of entries) {
+    if (existingUpper) {
+      const upper = key.toUpperCase();
+      if (existingUpper.has(upper)) continue;
+      env[key] = value;
+      existingUpper.add(upper);
+    } else if (env[key] === undefined) {
+      env[key] = value;
+    }
+  }
+  return env;
+}
+
 export function adaptPluginNodeProcess(
   child: PluginNodeProcess,
   isChild: boolean,

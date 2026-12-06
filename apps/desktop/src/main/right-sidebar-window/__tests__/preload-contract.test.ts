@@ -181,6 +181,8 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
     expect(topLevel).toEqual(expect.arrayContaining(['platform']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowMinimize']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowMaximize']));
+    expect(topLevel).toEqual(expect.arrayContaining(['onWindowMaximizedChange']));
+    expect(topLevel).toEqual(expect.arrayContaining(['getWindowMaximizedState']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowClose']));
     expect(topLevel).toEqual(expect.arrayContaining(['logToMain']));
     expect(topLevel).toEqual(expect.arrayContaining(['appearanceSettings']));
@@ -261,7 +263,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'claim', 'setBounds', 'command', 'close', 'onEvent',
     ]));
     expect(ghostKeys).toEqual(expect.arrayContaining([
-      'listSync', 'reload', 'setEnabled', 'resolvePanelMedia', 'runtimeStates',
+      'listSync', 'reload', 'setEnabled', 'resolvePanelMedia', 'acquirePanelSlot', 'releasePanelSlot', 'runtimeStates',
       'onChanged', 'onRuntimeChanged', 'onPreviewMedia',
       'unreadSync', 'clearUnread', 'onBadge', 'onUnreadSnapshot',
     ]));
@@ -366,9 +368,23 @@ describe('sidebar nested namespace contract', () => {
   it('maker capability contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
       'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
-      'getPendingInteractions',
+      'getPendingInteractions', 'listBotGroups', 'getBotGroup', 'stopBotGroupRound',
+      'onBotGroupChanged', 'chatServer', 'send', 'input',
     ]));
+    expect(localDbKeys).toEqual(expect.arrayContaining(['bots']));
     expect(makerKeys).not.toContain('iosSimulator');
+    // Least-privilege & owner-stamp contracts for detached topic windows:
+    // chatServer.manage must allowlist only retryAttachment, and live maker pushes must preserve ownerStamp.
+    expect(source).toContain("action?.type !== 'retryAttachment'");
+    for (const channel of [
+      'maker:event',
+      'maker:status-changed',
+      'maker:input:projection',
+      'maker:interaction-request',
+      'maker:interaction-dismissed',
+    ]) {
+      expect(source).toContain(`onPayloadWithMetadata('${channel}', cb)`);
+    }
   });
 });
 

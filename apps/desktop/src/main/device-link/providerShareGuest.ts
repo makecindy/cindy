@@ -335,11 +335,41 @@ export function onReceivedShareCatalogChanged(listener: (agentDeviceId: string) 
   };
 }
 
+export interface ProviderSharePeerRestartEvent {
+  type: 'restarting' | 'recovered' | 'terminally-closed';
+  peer: string;
+}
+
+const peerRestartListeners = new Set<(event: ProviderSharePeerRestartEvent) => void>();
+
+function notifyProviderSharePeerRestart(event: ProviderSharePeerRestartEvent): void {
+  for (const listener of peerRestartListeners) {
+    try {
+      listener(event);
+    } catch (error) {
+      log.warn('provider share peer restart listener failed', { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+}
+
+export function onProviderSharePeerRestart(listener: (event: ProviderSharePeerRestartEvent) => void): () => void {
+  peerRestartListeners.add(listener);
+  return () => {
+    peerRestartListeners.delete(listener);
+  };
+}
+
 /** The group can prune missing members only after both regions confirm membership. */
 export function getConfirmedReceivedShareIds(): ReadonlySet<string> | null {
   const rt = runtime;
   if (!rt || !current(rt) || membershipConfirmedRegions(rt).length !== 2) return null;
   return new Set(allReceived(rt).map(share => share.shareId));
+}
+
+/** True when this computer explicitly left `shareId` during the current runtime. */
+export function isReceivedShareExplicitlyLeft(shareId: string): boolean {
+  const rt = runtime;
+  return Boolean(rt && current(rt) && rt.leftShareIds.has(shareId));
 }
 
 // ─── 任务绑定 ────────────────────────────────────────────────────
@@ -356,11 +386,16 @@ export function parseProviderShareAgentDeviceId(value: string | null | undefined
   return SHARE_ID.test(shareId) ? shareId : null;
 }
 
-export function findReceivedShare(shareId: string, options?: { existingLease: true }): ProviderShareReceived | null {
+export function findReceivedShare(
+  shareId: string,
+  options?: { existingLease?: true; retainUnavailable?: true },
+): ProviderShareReceived | null {
   if (!runtime || !current(runtime)) return null;
-  if (runtime && isShareLocallyUnavailable(runtime, shareId)) return null;
-  if (!options?.existingLease && runtime?.listUnavailable && runtime.received.some(share => share.shareId === shareId)) return null;
-  if (!options?.existingLease && isCrossRegionShareListUnavailable(shareId)) return null;
+  if (!options?.retainUnavailable) {
+    if (runtime && isShareLocallyUnavailable(runtime, shareId)) return null;
+    if (!options?.existingLease && runtime?.listUnavailable && runtime.received.some(share => share.shareId === shareId)) return null;
+    if (!options?.existingLease && isCrossRegionShareListUnavailable(shareId)) return null;
+  }
   return allReceived(runtime).find((share) => share.shareId === shareId) ?? null;
 }
 
@@ -591,6 +626,7 @@ export function startProviderShareGuest(events: ProviderShareGuestEvents, option
   void refreshReceivedShares('start');
   if (options.userDataDir) startProviderShareCrossRegion({ changed: () => emitChanged(rt),
     catalogChanged: device => { if (current(rt)) rt.events.catalogChanged?.(device); },
+    peerRestart: event => { if (current(rt)) notifyProviderSharePeerRestart(event); },
   }, { userDataDir: options.userDataDir });
 }
 

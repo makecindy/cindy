@@ -1,5 +1,5 @@
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
-import { createProjectToolCallbacks } from './projectToolCallbacks.js';
+import { createProjectToolCallbacks, type ProjectToolPorts } from './projectToolCallbacks.js';
 import { resolveAutomaticProjectIcon } from '../projectAutomaticIcon.desktop.js';
 import { readSubscriptionSessionAccount, readSubscriptionUsage } from '../subscription-accounts/runtime.js';
 import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
@@ -126,6 +126,9 @@ import { readChannelToolScope } from '../im/shared/channelToolScope';
 import { readGroupHistoryAccess } from '../im/shared/groupHistoryAccess.js';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
+import { getRemoteFileBrowser } from '../file-browser/remote-deps.js';
+import { slackShareJournal } from '../hook-control/slackShareReceipt.js';
+import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { getSlackToolBridge } from '../hook-control/slackToolBridge.js';
 import { getImOutboundBridge } from '../hook-control/imOutboundBridge.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
@@ -143,8 +146,10 @@ import {
   tryGetOrcaCollabService,
   readLocalTaskQueuePaused,
   getHandoffProvisioningService,
+  captureRemotePluginTaskOpener,
   isSessionInTurn,
   getTaskActionInputState,
+  getSessionInputProvenance,
   isActiveInputAccountScoped,
   getTaskActionSession,
   resolveSessionRuntimeRoute,
@@ -182,10 +187,16 @@ import { createGroupChatToolCallbacks } from './groupChatToolCallbacks.js';
 import { createSharedTaskTools, type SharedTaskCallerAccess } from './sharedTaskTools.js';
 import { createSharedTaskProgressReader } from './sharedTaskProgress.js';
 import { createSharedTaskDelivery } from './sharedTaskDelivery.js';
-import { assertTaskActionCurrent, captureTaskActionSyncGuard, taskActionRevocationCode } from '../maker-ipc/taskActionAuthorization.js';
+import {
+  assertTaskActionCurrent,
+  captureTaskActionSyncGuard,
+  TaskActionAuthorizationError,
+  taskActionRevocationCode,
+} from '../maker-ipc/taskActionAuthorization.js';
 import {
   getSessionRowSnapshot,
   getSessionRowSnapshotStrict,
+  autoRenameSessionTitleInDb,
   patchSessionMetaInDb,
   renameSessionTitlesInDb,
   setSessionsStatusInDb,
@@ -202,6 +213,7 @@ import {
 } from './remoteChatHistory.js';
 import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
+import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
 import { createRemoteSessionHandoff } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
 import { createRemoteHostDiagnostics } from './hostDiagnosticsRemote.js';
@@ -221,6 +233,7 @@ import { resolveSessionTeammate } from '../maker-ipc/sessionTeammate.js';
 import { readModelGroupsConfig } from '../model-groups/store.js';
 
 export interface DesktopMcpProvidersDeps {
+  beginProjectImportWait?: ProjectToolPorts['beginProjectImportWait'];
   askUserQuestionAsync?: XdtHelperMcpDeps['askUserQuestionAsync'];
   manageUserQuestions?: XdtHelperMcpDeps['manageUserQuestions'];
   runtimeCapabilities?: XdtHelperMcpDeps['runtimeCapabilities'];
@@ -707,6 +720,28 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     // 注册表取用(静态 import ipc.ts 会与 maker-host 闭环, 见 slackToolBridge
     // 模块头); 未注册 = null, provider isEnabled fail-closed。
     slackHook: {
+      // Byte uploads must follow the user's system/HTTP proxy like the Slack hook itself.
+      outboundFetch,
+      remoteFile: {
+        inspect: (host, workdir, file, beforeSend) => getRemoteFileBrowser().request(host, 'inspectSlackFile', { workdir, file }, { beforeSend }),
+        post: async (host, workdir, file, snapshot, url, beforeSend) => {
+          await getRemoteFileBrowser().request(host, 'postSlackFile', { workdir, file, snapshot, url }, { beforeSend });
+        },
+      },
+      captureFileAction: context => {
+        const caller = sharedTaskCallerAccess.caller(context);
+        const sessionId = context.sessionId ?? '';
+        const accepted = getSessionInputProvenance(sessionId).input;
+        const lane = readChannelToolScope({ sessionId, sessionInstanceId: context.sessionInstanceId });
+        const original = accepted?.retrySourceClientId ?? accepted?.delegatedRequest?.clientId ??
+          (accepted?.autoResume ? undefined : accepted?.clientId) ?? (lane?.requesterIsOwner ? lane.inputClientId : undefined);
+        const journal = original && caller.current && caller.accountScoped
+          ? slackShareJournal(ownerScopedUserDataPath('slack-file-receipts'), sessionId, original) : undefined;
+        return { key: caller.key, journal, current: () => {
+          const live = sharedTaskCallerAccess.caller(context);
+          return live.key === caller.key && live.current && live.accountScoped && !live.planMode;
+        } };
+      },
       compressInlineImage,
       withAccountDataAccess,
       getBridge: () => getSlackToolBridge(),
@@ -1181,6 +1216,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         return ['update', 'delete'].includes(request.action) ? { ...result, sessions: [] } : result;
       },
       ...createProjectToolCallbacks({
+        beginProjectImportWait: deps.beginProjectImportWait,
         deviceId: () => getDeviceId(),
         withAccountDataAccess: (sessionId, operation) => {
           // Capture the caller before the async account gate so Device Link can
@@ -1305,6 +1341,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         return surface;
       },
       sessionQueue: {
+        readExpiredSessionInput: async (id, clientId, senderId) => {
+          const service = tryGetOrcaCollabService();
+          if (!service) throw new Error('Session queue is unavailable');
+          return service.readExpiredSessionInput(id, clientId, senderId);
+        },
         listSessionQueue: async (sessionId: string, callerSessionId?: string) => {
           const target = splitControlTarget(sessionId);
           if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
@@ -1459,11 +1500,14 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           });
         },
       },
-      setCurrentSessionTitle: async ({ sessionId, title }) => {
+      setCurrentSessionTitle: async ({ sessionId, title, mode }) => {
         if (!tryGetDbClient()) {
           return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
         }
         try {
+          if (mode === 'auto') {
+            return await autoRenameSessionTitleInDb(sessionId, title);
+          }
           const updated = await patchSessionMetaInDb(sessionId, { title });
           return { ok: true, sessionId: updated.id, title: updated.title ?? title };
         } catch (err) {
@@ -1702,6 +1746,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         : {}),
       sendToSharedTask: createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent }),
       sendToSession: async ({
+        expiresAtMs,
         device,
         targetSessionId,
         message,
@@ -1750,7 +1795,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const id = randomUUID();
           const qualifiedId = `${device}::${id}`;
           let recordCreation: Awaited<ReturnType<typeof captureBotCreatedTaskResponsibility>> = null;
-          const result = await remoteSessionHandoff({ deviceId: device, sessionId: id }, {
+          const openedByPlugin = captureRemotePluginTaskOpener(dispatcherSessionId);
+          const create = () => remoteSessionHandoff({ deviceId: device, sessionId: id }, {
             message, sender: () => remoteHandoffSender(dispatcherSessionId),
             create: async () => {
               if (isSessionSharedTaskActive(dispatcherSessionId)) throw new Error('Shared tasks cannot create remote tasks');
@@ -1764,6 +1810,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                 permissionMode: permissionModeOrAsk(source.permissionMode) };
             },
           });
+          const result = await withRemotePluginTaskCreation(qualifiedId, openedByPlugin, create);
           if (!result.ok) return { ...result,
             ...(['DELIVERY_UNKNOWN', 'CREATED_NOT_DELIVERED'].includes(result.errorCode)
               ? { recoverySessionId: qualifiedId, message: `${result.message} Recovery target_session_id: ${qualifiedId}. Do not repeat create.` } : {}) };
@@ -1797,6 +1844,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             || fast !== undefined;
           const recordCreation = targetSessionId ? null : await captureBotCreatedTaskResponsibility(dispatcherSessionId);
           const result = await svc.sendToSession({
+            ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
             targetSessionId,
             message,
             dispatcherSessionId,
@@ -1829,7 +1877,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           }
           return result;
         } catch (err) {
-          return { ok: false, errorCode: 'INTERNAL', message: err instanceof Error ? err.message : String(err) };
+          const errorCode = err instanceof TaskActionAuthorizationError ? err.code : 'INTERNAL';
+          return { ok: false, errorCode, message: err instanceof Error ? err.message : String(err) };
         }
       },
       botMessaging: {

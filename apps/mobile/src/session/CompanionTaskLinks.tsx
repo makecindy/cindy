@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import { resolveRemoteText } from '@cindy/device-link';
+import { isSharedTaskPeer, resolveRemoteText } from '@cindy/device-link';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 
 import { useAuth } from '@/auth/AuthContext';
@@ -144,6 +144,7 @@ export function CompanionStartedTasks({ tasks, standalone = false, ...navigation
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  if (tasks.length === 0 || isSharedTaskPeer(navigation.hostDeviceId ?? '')) return null;
   const rows = tasks.map(task => <StartedTaskRow key={task.sessionId} task={task} standalone={standalone} {...navigation} />);
   if (!standalone) return <View style={styles.footerContainer} testID="companion.startedTasksFooter">{rows}</View>;
   return (
@@ -152,6 +153,62 @@ export function CompanionStartedTasks({ tasks, standalone = false, ...navigation
         {t(tasks.some(task => task.created) ? 'message.botStartedTasks.started' : 'message.botStartedTasks.handedTo')}
       </Text>
       <View style={styles.chipWrap}>{rows}</View>
+    </View>
+  );
+}
+
+/**
+ * Quiet origin pill under the task header when this task was opened by another task via
+ * `send_to_session` (create mode); tapping navigates straight to the exact originating session.
+ */
+export function SessionOriginBanner({
+  origin,
+  hostDeviceId,
+  onOpenSession,
+}: {
+  origin: { sessionId: string; title?: string } | null | undefined;
+  hostDeviceId?: string;
+  onOpenSession?: (sessionId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const fill = useWallpaperPillFill();
+  const target = parseSourceSessionTarget(origin?.sessionId);
+  const { title } = useTaskReference(target, hostDeviceId, origin?.title ?? null, false);
+  if (!origin || !target || isSharedTaskPeer(hostDeviceId ?? '')) return null;
+  const untitled = t('message.botStartedTasks.untitled');
+  const named = Boolean(origin.title?.trim()) || title !== untitled;
+  const label = named
+    ? t('devices.list.a11y.createdByTaskNamed', { title })
+    : t('devices.list.a11y.createdByTask');
+  const content = (
+    <>
+      <CornerDownRight color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.thin} style={styles.icon} />
+      <Text numberOfLines={1} style={styles.originText}>{label}</Text>
+      {onOpenSession ? (
+        <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.thin} style={styles.icon} />
+      ) : null}
+    </>
+  );
+  return (
+    <View style={styles.originBannerRow}>
+      {onOpenSession ? (
+        <Pressable
+          accessibilityLabel={label}
+          accessibilityRole="button"
+          hitSlop={ROW_HIT_SLOP}
+          onPress={() => onOpenSession(origin.sessionId)}
+          style={({ pressed }) => [styles.pill, fill, pressed && styles.pressed]}
+          testID="session.originBanner"
+        >
+          {content}
+        </Pressable>
+      ) : (
+        <View style={[styles.pill, fill]} testID="session.originBanner">
+          {content}
+        </View>
+      )}
     </View>
   );
 }
@@ -335,6 +392,18 @@ const makeStyles = (colors: ThemeColors) =>
     },
     openTaskText: {
       color: colors.textSecondary,
+      fontSize: typeScale.footnote,
+      fontWeight: fontWeight.medium,
+      lineHeight: lineHeight.caption,
+    },
+    originBannerRow: {
+      alignItems: 'flex-start',
+      paddingBottom: spacing.xs,
+      paddingHorizontal: spacing.lg,
+    },
+    originText: {
+      color: colors.textSecondary,
+      flexShrink: 1,
       fontSize: typeScale.footnote,
       fontWeight: fontWeight.medium,
       lineHeight: lineHeight.caption,

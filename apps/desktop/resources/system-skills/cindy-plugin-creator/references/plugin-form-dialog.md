@@ -42,7 +42,7 @@ if (r.ok && r.outcome === 'submit') {
 
 | type | 画成 | 值 | 额外参数 |
 | --- | --- | --- | --- |
-| `text` / `textarea` | 单行 / 多行输入 | 字符串 | `placeholder`、`required`、`maxLength`(1–2000,缺省 200) |
+| `text` / `textarea` | 单行 / 多行输入(多行至少 2 行,随内容长高,约 10 行后在框里滚动,可往下拖大) | 字符串 | `placeholder`、`required`、`maxLength`(1–2000,缺省 200) |
 | `select` | 下拉 | 选项的 value;不在选项里时为空串 | `options`(≤50,value ≤512 字)、`placeholder`、`required` |
 | `choice` | 分段单选 | 选项的 value;缺省第一个 | `options`(≤5,label ≤12 字) |
 | `switch` | 开关 | 布尔 | — |

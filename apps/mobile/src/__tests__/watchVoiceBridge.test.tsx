@@ -71,24 +71,59 @@ const api = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('react-native', () => ({
-  Platform: {
-    OS: 'ios',
-    select: (map: Record<string, unknown>) => map.ios ?? map.default,
-  },
-  StyleSheet: { create: (styles: unknown) => styles },
-  View: ({ children }: { children?: unknown }) => children ?? null,
-  Image: { resolveAssetSource: () => null },
-  AppState: {
-    get currentState() {
-      return h.appState;
+vi.mock('react-native', () => {
+  class FakeAnimatedValue {
+    value: number;
+    constructor(v: number) { this.value = v; }
+    setValue(v: number) { this.value = v; }
+  }
+  class FakeAnimatedValueXY {
+    x: FakeAnimatedValue;
+    y: FakeAnimatedValue;
+    constructor(v?: { x: number; y: number }) {
+      this.x = new FakeAnimatedValue(v?.x ?? 0);
+      this.y = new FakeAnimatedValue(v?.y ?? 0);
+    }
+    setValue(v: { x: number; y: number }) {
+      this.x.setValue(v.x);
+      this.y.setValue(v.y);
+    }
+    getTranslateTransform() {
+      return [{ translateX: this.x }, { translateY: this.y }];
+    }
+  }
+  return {
+    Platform: {
+      OS: 'ios',
+      select: (map: Record<string, unknown>) => map.ios ?? map.default,
     },
-    addEventListener: (_event: string, listener: (state: string) => void) => {
-      h.appStateListeners.add(listener);
-      return { remove: () => h.appStateListeners.delete(listener) };
+    StyleSheet: { create: (styles: unknown) => styles },
+    View: ({ children }: { children?: unknown }) => children ?? null,
+    useWindowDimensions: () => ({ width: 390, height: 844, scale: 3, fontScale: 1 }),
+    Keyboard: {
+      addListener: () => ({ remove: () => undefined }),
     },
-  },
-}));
+    PanResponder: {
+      create: () => ({ panHandlers: {} }),
+    },
+    Animated: {
+      Value: FakeAnimatedValue,
+      ValueXY: FakeAnimatedValueXY,
+      View: ({ children }: { children?: unknown }) => children ?? null,
+      spring: () => ({ start: () => undefined }),
+    },
+    Image: { resolveAssetSource: () => null },
+    AppState: {
+      get currentState() {
+        return h.appState;
+      },
+      addEventListener: (_event: string, listener: (state: string) => void) => {
+        h.appStateListeners.add(listener);
+        return { remove: () => h.appStateListeners.delete(listener) };
+      },
+    },
+  };
+});
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));

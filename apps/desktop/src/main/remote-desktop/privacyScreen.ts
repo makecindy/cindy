@@ -6,6 +6,8 @@ import { privacyScreenHtml } from './privacyScreenHtml';
 import { watchPrivacyInput, type PrivacyInputMonitor } from './privacyInput';
 import { loadWindowsTaskbarNative } from '../windowsTaskbarNative';
 import { scheduleMainAppPresenceRestore } from '../appPresence';
+import { configureMacPrivacyMask } from '../macosDesktopBlur';
+import { setLocalPrivacyScreenActive } from './privacyScreenPresence';
 
 /** Below 1 so windows behind stay "visible" to macOS; high enough to hide them from people. */
 const AWAY_MASK_OPACITY = 0.99;
@@ -131,6 +133,7 @@ export class PrivacyScreen {
       if (generation === this.generation) {
         window.setIgnoreMouseEvents(true);
         window.setFocusable(false);
+        configureMacPrivacyMask(window, false);
         try {
           // Restore input while the native fence is still up. Only then re-arm
           // local exit; a fresh physical click cannot be lost during resume.
@@ -265,6 +268,7 @@ export class PrivacyScreen {
           ...(nonActivating ? { skipTransformProcessType: true } : {}),
         });
         window.setAlwaysOnTop(true, 'screen-saver', 1);
+        configureMacPrivacyMask(window, false);
         window.webContents.on('render-process-gone', () => {
           windowFailed();
         });
@@ -284,6 +288,7 @@ export class PrivacyScreen {
         throw new Error('DESKTOP_LEASE_EXPIRED');
       }
       this.monitor = monitor;
+      setLocalPrivacyScreenActive(this, true);
       for (const [index, window] of this.windows.entries()) {
         const target = screen
           .getAllDisplays()
@@ -291,6 +296,7 @@ export class PrivacyScreen {
         if (!target) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
         window.showInactive();
         window.setBounds(target, false);
+        configureMacPrivacyMask(window, false);
         // Initialize the layered HWND's opacity explicitly so it paints the
         // full-strength curtain even though the composition surface supports alpha.
         if (windowsTaskbarWorkaround) window.setOpacity(1);
@@ -379,8 +385,10 @@ export class PrivacyScreen {
    */
   lowerForSystemPrompt(lowered: boolean): void {
     for (const window of this.windows)
-      if (!window.isDestroyed())
+      if (!window.isDestroyed()) {
         window.setAlwaysOnTop(true, lowered ? 'pop-up-menu' : 'screen-saver', 1);
+        configureMacPrivacyMask(window, lowered);
+      }
   }
 
   /** Native handle Windows anchors its verification prompt to. */
@@ -420,6 +428,7 @@ export class PrivacyScreen {
     const windows = this.windows;
     this.windows = [];
     for (const window of windows) if (!window.isDestroyed()) window.destroy();
+    setLocalPrivacyScreenActive(this, false);
     this.excluded([]);
     // visibleOnFullScreen hides the Dock tile and never brings it back by itself.
     if (windows.length && process.platform === 'darwin')

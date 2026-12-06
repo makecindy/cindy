@@ -10,6 +10,8 @@
 
 2026-12-03 主动外发与表格渲染对齐（`cindy_im` / `im-outbound-v2`）：个人 Telegram（`packages/lizi-im/src/telegram/{markdown.ts,chunk.ts,index.ts}`）与官方 Telegram 服务端（`telegram-hook-server/src/telegram/{markdown.ts,chunk.ts,client.ts,imOutbound.ts}`）同步支持 GFM 表格渲染与表头续段分片——主动外发优先 `sendRichMessage` 渲染原生表格并返回 `renderedMode`，4xx 回落时 HTML 渲染器将 GFM 表格转为按 CJK 宽对齐的 `<pre>` 等宽表格，超长表格跨段切分自动在续段重复表头与分隔线；`cindy_im` 对两侧统一开放编辑、批量撤回（校验 bot 归属）、表情回应、置顶、本地群窗口读历史（`source: 'local_cache'`）与原生投票，并在 `list_targets` 下发逐渠道 `formatting` 指南与逐目标 `capabilities`。官方新能力需两端协商 `im-outbound-v2`，未升级服务端优雅降级回 `im-outbound-v1`。
 
+共享官方 Bot 群聊署名与群上下文身份标注（仅官方共享 Bot 群聊）：多位成员在同一群中共用同一个官方 Cindy 账号时，本端经 `msg.op` 直发的群聊过程消息、终稿（分片仅末片一次，代码块外空一行斜体 `*— <主人名> 的 Cindy*` / `*— <主人名>'s Cindy*`）、群内提问卡与独立通知只附带清洗后的主人可读名（不带 `@`、不含模型名/设备名、拿不到可读名或为裸数字 ID 时安全降级不署名、防双署名）；私聊与个人独立自建 Bot 一律不加署名。官方飞书 / Lark 群聊本端排版卡片同样在底部附注主人归属（多卡片仅末卡一次）。官方群窗口 `<group_chat_context>` 渲染时区分「自己的 Cindy」（`[Cindy(bot · <主人名> · 你的)]`）与「其他成员的 Cindy」（`[Cindy(bot · <主人名>)]`），兼容 `group.message.author` 可选结构化 `ownerPrincipalId` / `ownerName` 与旧服务端格式，剥离 bot 回复末尾的系统署名噪音，并在尾部说明不同主人的 Cindy 拥有独立会话、权限与记忆。实现见 `packages/lizi-im/src/sharedBotAttribution.ts`、`apps/desktop/src/main/hook-control/{telegramTurnCarrier,feishuTurnCarrier,telegramNoticeOps,groupWindow,dispatcher}.ts` 与 `apps/desktop/src/main/im/shared/groupWindowCore.ts`。
+
 2026-11-13 统一提问：普通中断式与 `delivery: async` 共用 Telegram inline keyboard 卡片。
 群里发起的问题留在原群/话题，只接受该轮原提问者点选或引用回复；不转私聊，不允许其他
 成员或个人 bot 账号本人代答。单题单选/文字直接提交，多题/多选填好后提交；不预选，不提交
@@ -195,7 +197,9 @@ App 完成未读与提醒统一由 `renderer/hooks/useSessionRunningStatus.ts` �
 开始计时，包含在途进度、终稿分段与过程消息清理。期限内沿用共享发送判据；超时关闭
 该轮载体、取消退避，返回 `clientFinal.complete=false`，完整正文经既有 `turn.end`
 出箱交回服务端，释放同任务队列。不会截短 `retry_after` 后继续由旧载体重发，也不重新
-调用模型；实际送达仍取决于服务端与 Telegram 状态。个人 bot 没有服务端出箱，不套用
+调用模型；实际送达仍取决于服务端与 Telegram 状态。限流给出的等待（在途进度或终稿段，
+渠道 429 与服务端自判 `RATE_LIMITED` 同样）本身就越过期限时不把期限等满，立即按同一方式
+交回（2026-12-03）；期限内等得完的退避仍由本端等完后重试。个人 bot 没有服务端出箱，不套用
 此期限。实现与回归：`hook-control/telegramTurnCarrier.ts`、
 `__tests__/telegramTurnCarrier.test.ts`、`__tests__/dispatcher.test.ts`。
 

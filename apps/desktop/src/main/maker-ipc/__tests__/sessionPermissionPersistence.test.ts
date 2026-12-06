@@ -23,7 +23,7 @@ vi.mock('../../localDb/client/current.js', () => ({
 
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from '../botPermissionSync.js';
 import { persistPermissionModeWithoutRuntime, profilePermissionForSessionMode } from '../sessionPermissionPersistence.js';
-import { prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
+import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { withSendToSessionLock } from '../sendToSessionLock.js';
 import { Session, type AgentSessionHandle } from '@cindy/maker-core';
 
@@ -100,6 +100,115 @@ describe('permission persistence without a live runtime', () => {
   });
 
   afterEach(() => { sqlite.close(); h.owner = null; });
+
+  // #14901, unit: ordinary admission -> real Session.send/final guard. Existing
+  // welcome tests only cover replay of tools-disabled greetings. A pending writer
+  // needing the send fence must finish before any runtime/plugin preparation.
+  it('admits an ordinary input once after the writer releases its send fence', async () => {
+    vi.useFakeTimers();
+    const { session, send } = welcomeRuntime();
+    await persistPermissionModeWithoutRuntime('chat', 'bypassPermissions');
+    await session.setPermissionMode('bypassPermissions');
+    const gate = deferred();
+    const entered = deferred();
+    const write = withBotPermissionChangeForBot('bot-1', async () => {
+      entered.resolve();
+      await gate.promise;
+      await withSendToSessionLock('chat', async () => {
+        runWorkerTx(sqlite, { name: 'bots.persistSessionPermission', args: { sessionId: 'chat', mode: 'ask' } });
+      });
+    });
+    // Use the worker transaction here: the writer already owns the Bot queue.
+    await entered.promise;
+    let guard!: () => void;
+    session.setTurnLifecycleObserver({
+      beforeProviderStart: async () => { guard = await prepareBotPermissionDispatch(session); },
+      onDispatching: () => guard(), onUndispatched() {}, onTerminal() {},
+    });
+    const preparation = vi.fn();
+    const persist = vi.fn();
+    const result = (async () => {
+      await awaitBotPermissionDispatch('chat', new AbortController().signal);
+      preparation();
+      const mode = sqlite.prepare("SELECT permission_mode FROM sessions WHERE id = 'chat'").pluck().get();
+      await session.setPermissionMode(mode as 'ask');
+      return withSendToSessionLock('chat', () => session.send('ordinary input', {
+        messageUuid: 'ordinary-input', onAccepted: persist,
+      }));
+    })().then(value => ({ value }), error => ({ error }));
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(preparation).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      gate.resolve();
+      await write;
+      expect(await result).toMatchObject({ value: { accepted: true } });
+      expect(preparation).toHaveBeenCalledOnce();
+      expect(persist).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0]?.[1]).toMatchObject({ messageUuid: 'ordinary-input' });
+      expect(session.stablePermissionModeState?.mode).toBe('ask');
+    } finally { gate.resolve(); await write; await result; await session.close(); vi.useRealTimers(); }
+  });
+
+  it.each(['failed-write', 'timeout', 'stop', 'account', 'archive', 'relink', 'missing-profile'] as const)(
+    'rejects ordinary permission admission after %s without preparing or sending', async boundary => {
+      vi.useFakeTimers();
+      const gate = deferred();
+      const write = withBotPermissionChangeForBot('bot-1', async () => {
+        await gate.promise;
+        if (boundary === 'failed-write') throw new Error('write failed');
+      }).catch(() => undefined);
+      const abort = new AbortController();
+      const prepare = vi.fn();
+      const result = awaitBotPermissionDispatch('chat', abort.signal).then(prepare);
+      const rejected = expect(result).rejects.toThrow();
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(prepare).not.toHaveBeenCalled();
+        if (boundary === 'stop') abort.abort();
+        if (boundary === 'timeout') await vi.advanceTimersByTimeAsync(5_000);
+        if (boundary === 'account') h.owner = {};
+        if (boundary === 'archive') sqlite.exec("UPDATE bot_session_links SET archived_at = 1");
+        if (boundary === 'relink') sqlite.exec("UPDATE bot_session_links SET bot_id = 'other'");
+        if (boundary === 'missing-profile') sqlite.exec('DELETE FROM bot_profiles');
+        if (boundary === 'stop' || boundary === 'timeout') await rejected;
+        gate.resolve();
+        await write;
+        await rejected;
+        expect(prepare).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally { gate.resolve(); await write; vi.useRealTimers(); }
+    },
+  );
+
+  it('waits for a sibling writer added during admission within the same bounded window', async () => {
+    vi.useFakeTimers();
+    const first = deferred();
+    const second = deferred();
+    const write1 = withBotPermissionChangeForBot('bot-1', () => first.promise);
+    const admitted = vi.fn();
+    const result = awaitBotPermissionDispatch('chat').then(admitted);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const write2 = withBotPermissionChangeForBot('bot-1', () => second.promise);
+      first.resolve(); await write1;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admitted).not.toHaveBeenCalled();
+      second.resolve(); await write2; await result;
+      expect(admitted).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { first.resolve(); second.resolve(); await result; vi.useRealTimers(); }
+  });
+
+  it('refuses permission admission under an existing send fence', async () => {
+    const gate = deferred();
+    const write = withBotPermissionChangeForBot('bot-1', () => gate.promise);
+    try {
+      await expect(withSendToSessionLock('chat', () => awaitBotPermissionDispatch('chat')))
+        .rejects.toThrow('Bot permissions are changing before dispatch');
+    } finally { gate.resolve(); await write; }
+  });
 
   it('maps only the teammate permission values', () => {
     expect(profilePermissionForSessionMode('bypassPermissions')).toBe('trusted');

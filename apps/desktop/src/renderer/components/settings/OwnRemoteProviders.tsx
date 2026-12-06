@@ -229,7 +229,18 @@ export function OwnRemoteProviderRows({
               >
                 {name}
               </span>
-              <span className="shrink-0 select-none text-11 tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+              <span
+                className={cn(
+                  'select-none text-11 tabular-nums',
+                  !entry.provider.suspended && entry.group ? 'min-w-0 max-w-[55%] truncate' : 'shrink-0',
+                )}
+                title={
+                  !entry.provider.suspended && entry.group
+                    ? t('settings.providers.remote.groupBadge', { count: providerGroupDeviceCount(entry.group.members) })
+                    : undefined
+                }
+                style={{ color: 'var(--text-tertiary)' }}
+              >
                 {entry.provider.suspended ? t('settings.providers.pill.suspended') : entry.group
                   ? t('settings.providers.remote.groupBadge', { count: providerGroupDeviceCount(entry.group.members) })
                   : t('settings.providers.models.modelCount', {

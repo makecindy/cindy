@@ -988,6 +988,12 @@ export async function readClaudeSubscriptionUsageSnapshot(): Promise<ClaudeSubsc
   return legacyClaudeAccountPresent() ? claudeSubscriptionUsageSnapshot : null;
 }
 
+/** Synchronous in-memory read of the current owner's legacy Claude subscription snapshot (no I/O). */
+export function peekClaudeSubscriptionUsageSnapshot(): ClaudeSubscriptionUsageSnapshot | null {
+  resetClaudeSubscriptionUsageCacheIfOwnerChanged();
+  return legacyClaudeAccountPresent() ? claudeSubscriptionUsageSnapshot : null;
+}
+
 function legacyClaudeAccountPresent(): boolean {
   const pool = readPool('anthropic');
   return !pool || pool.accounts.some(account => account.id === 'default');

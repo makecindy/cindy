@@ -37,7 +37,7 @@ export interface ImCompanionRouteDeps {
    * 发送前守卫(伙伴暂停 / 归档 → 返回原因, 不发送; 否则对齐模型链、刷新能力纪元)。
    * 必须在拿 send 锁之前调用。
    */
-  prepareSend?(sessionId: string): Promise<string | null>;
+  prepareSend?(sessionId: string, signal?: AbortSignal): Promise<string | null>;
 }
 
 /** 一条连接下所有专线共用的 route key 前缀(整条连接收回 / 改绑时按它归档)。 */

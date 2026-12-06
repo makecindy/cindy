@@ -1,7 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { PluginEngineMark } from '@/session/PluginEngineMark';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import Svg, { ClipPath, Defs, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
 import type { MobileUsageWidgetSnapshot, MobileUsageWidgetSource as Source } from '@cindy/maker-shared/device-link-contract';
@@ -120,7 +119,7 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
             <View style={[s.identity, compact && s.compactIdentity]}>
               <View style={s.markSlot}>
                 {isAntigravityProviderId(source.id, source.detail?.title) || isAntigravityProviderId(source.id, source.name)
-                  ? <PluginEngineMark iconDataUrl={ANTIGRAVITY_MARK_DATA_URL} tint={colors.textPrimary} />
+                  ? <MobileProviderMark name={source.monogram || source.name} color={colors.textPrimary} logoKind="google" />
                   : <MobileProviderMark name={source.monogram || source.name} color={colors.textPrimary}
                       logoKind={source.logo ? providerMarks[source.logo] : undefined} providerId={source.logo === 'kimi' ? 'kimi-coding' : undefined} />}
               </View>

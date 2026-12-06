@@ -4,7 +4,7 @@ export default {
   real: 'UserMessage, AssistantMessage, MessageActionBar, companion read-aloud actions and useForkAtMessage with native fork capabilities',
   notCovered: 'Native remote execution, database writes and real speech playback; plugin cards are absent from these messages',
   stubs: {
-    'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ mode: "local", deviceId: null, user: null });' },
+    // Keep AuthContext real: the global recovery dialog is outside AuthProvider.
     'src/renderer/components/chat/GhostToolCard': 'export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle"; export const GhostToolCard = () => null; export const MailCardEditor = () => null;',
   },
   cases: {
@@ -59,7 +59,8 @@ export default {
       await page.getByRole('button', { name: await ui.t('chat.forkRecovery.choose'), exact: true }).waitFor();
       await ui.capture('offline-recovery');
       await page.getByRole('button', { name: await ui.t('chat.forkRecovery.choose'), exact: true }).click();
-      await page.getByText('Example Model', { exact: true }).waitFor();
+      const model = page.getByRole('alertdialog').getByRole('listbox').getByText('Example Model', { exact: true });
+      await model.waitFor();
       const overflow = await page.getByRole('alertdialog').evaluate(dialog =>
         [dialog, ...dialog.querySelectorAll('*')].filter(node => {
           const style = getComputedStyle(node);
@@ -67,7 +68,7 @@ export default {
         }).map(node => node.className));
       assert.deepEqual(overflow, [], 'recovery picker fits the dialog without horizontal scrolling');
       await ui.capture('history-target-picker');
-      await page.getByText('Example Model', { exact: true }).click();
+      await model.click();
       await ui.capture('selected-target');
       return;
     }

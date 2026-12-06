@@ -142,10 +142,15 @@ export const DEVICE_LINK_PUSH = {
   OFFLINE_INBOX_INTENTS_CHANGED: 'device-link:offline-inbox-intents:changed',
 } as const;
 
+/** 控制本机的活动强度：viewing = 仅查看；executing = 已发出命令且本机正在执行或操控桌面。 */
+export type ControlledByActivity = 'viewing' | 'executing';
+
 /** 控制本机的控制端信息(同 main/device-link/dispatch.ts ActiveController) */
 export interface ControlledByDevice {
   deviceId: string;
   name: string;
+  /** 省略时等价于 `'viewing'`。 */
+  activity?: ControlledByActivity;
 }
 
 /** 本机 relay 连接状态(同 @cindy/device-link 的 DeviceLinkStatus) */

@@ -17,6 +17,8 @@
       旧控制端／旧手机忽略未知字段，沿用原有模型显示与来源处理；不带 `includeSourceRoutes: true` 的旧请求仍不收到这些字段。
       `modelShown`（本机设置的显示开关）与 `stoppedModels`（本机展示的停用模型名单）只供本机使用，`modelGroupsConfigForRemote` 从 `sourceRoutes` 显式剥离它们；
       显示结果已体现在展开路由的 `hidden` / `shown` 上。
+    - 2026-12-03 增补可选优先级档位字段 `tier?: 'primary' | 'secondary' | 'fallback'`（`ModelGroupSource` 与 `ModelGroupCandidate`），及 `ModelGroupTraceWhy` 新增 `secondaryFallback` / `secondaryReserve` / `tierFallback` / `tierReserve`：
+      选路始终在宿主端执行，旧控制端／旧手机忽略未知 `tier` 字段；发往远端的 `resolve` 结果经 `LEGACY_WHY` 把新增原因映射为旧端认识的 `order` / `standby`，真实原因放在 `pickWhy`，新版 Desktop / Mobile 读 `pickWhy` 展示精准文案。
   - `model-groups:resolve`：请那台按自己的模式选。选择只带 `{ type: 'route', id }`(控制端去掉位置字段，被控端也会去掉)；
     `context` 支持 `hasImages`、`effort`、`fastMode`；`location.agentDeviceId`(进行中的任务在指定位置内选，省略时支持跨位置重选) 与可选 `sshHostId`(仅限目标 SSH 主机可运行的来源) 沿用本机接口语义。
     可选 `remoteInvocableOnly: true`：Agent 将在这台为另一台电脑运行，只用这台开了「允许被远程调用」的连接。

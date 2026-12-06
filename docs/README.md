@@ -20,6 +20,7 @@
 | [design-rules/DESIGN.md](design-rules/DESIGN.md) | 设计规范 | authoritative | Desktop 与 Mobile 的视觉语言、Token、组件和交互约定 | — |
 | [dev-rules/README.md](./dev-rules/README.md) | 开发规则索引 | authoritative | Cindy 客户端工程规则 | — |
 | [DSH harness 接入计划](./plans/dsh-harness-integration.md) | 接入提案与证据入口 | 参考 | 第四种 Agent 的现状、F0–F11 依赖与验收条件；尚未实现 | — |
+| [远程使用的电脑：按需了解情况与负载收尾](./plans/machine-management-design.md) | 设计草稿 | 参考 | 按需查看机器负载、进程归属与收尾规则、项目声明 `.cindy/resources.json`；尚未实现 | — |
 | [environment-setup.md](./dev-rules/environment-setup.md) | 开发环境 | authoritative | 公共依赖、submodule 与首次安装 | — |
 | [model-catalog-maintenance.md](./dev-rules/model-catalog-maintenance.md) | 模型配置与下发入口 | authoritative | 架构、配置层级、修改位置、代码导航与发布验收 | — |
 | [model-metadata-precedence.md](./product-rules/model-metadata-precedence.md) | 模型资料合同 | authoritative | 继承、用户覆盖、多账号与成员语义 | — |
@@ -38,6 +39,7 @@
 | [maker-core-and-agent-behavior.md](./dev-rules/maker-core-and-agent-behavior.md) | maker-core 规则 | authoritative | `packages/maker-core` 的 Agent 编排、prompt 组装、translator、model 映射、缓存率/性能/准确性指标与 system prompt 门禁 | — |
 | [acp-plugin-harness.md](./dev-rules/acp-plugin-harness.md) | ACP 引擎规则 | authoritative | ACP 插件执行引擎与插件模型的类型、准入、进程、协议扩展、防回落不变量与回归入口 | — |
 | [plugin-security-and-authoring.md](./dev-rules/plugin-security-and-authoring.md) | 插件安全规则 | authoritative | 插件（`.cindy`）运行时沙箱、直接能力声明、网络/凭证/资源交接、存量插件向下兼容与无感升级、作者契约与编写手册同步 | — |
+| [host-capabilities-plan.md](./host-capabilities-plan.md) | 架构规划与准入规范 | authoritative | 宿主能力逐步放开（界面全可改、信息全可取）的整体分层架构、三级作用域、能力协商、通道收口、五问准入闸与分阶段路线 | — |
 | [cindy-updater.md](./dev-rules/cindy-updater.md) | 更新器规则 | authoritative | 客户端自动更新链路（`cindy-updater` + Electron 更新服务）的 owner 确认门禁 | — |
 | [engineering-conventions.md](./dev-rules/engineering-conventions.md) | 通用工程规范 | authoritative | Desktop 日志、IPC 错误协议、main 侧测试、跨平台双端兼容与 UI 文案 i18n | — |
 | [log-upload-and-redaction.md](./dev-rules/log-upload-and-redaction.md) | 日志上报规则 | authoritative | 客户端日志采集/脱敏/上报：记录边界不变量、来源白名单方向、标记代次与原子清除、区域绑定与崩溃时序 | — |

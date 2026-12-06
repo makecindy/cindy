@@ -388,8 +388,29 @@ test('shutdown waits for the original PID even after instance metadata disappear
   tick = 0;
   await assert.rejects(waitForOwnedShutdown(42, { inspect: () => ({}), runnerActive: () => false,
     isAlive: () => true, now: () => tick, wait: async () => { tick++; }, timeoutMs: 3 }), /PID 42 did not exit normally/);
-  await assert.rejects(waitForOwnedShutdown(42, { inspect: () => ({unknown:true}),
-    runnerActive: () => false, isAlive: () => false }), /Process state unknown/);
+});
+
+// Regression: a single transient whoami process-scan failure during shutdown must retry within the
+// deadline instead of aborting the switch immediately, while persistent failures still block at deadline.
+test('shutdown requires a successful scan after a transient process lookup failure', async () => {
+  let tick = 0;
+  await waitForOwnedShutdown(42, {
+    inspect: () => ({unknown: tick < 2}),
+    isAlive: () => { assert.equal(tick, 2); return false; },
+    runnerActive: () => false,
+    now: () => tick, wait: async () => { tick++; }, timeoutMs: 3,
+  });
+  assert.equal(tick, 2);
+});
+
+test('persistent scan failures stop the handover at its deadline even when the PID is gone', async () => {
+  let tick = 0;
+  await assert.rejects(waitForOwnedShutdown(42, {
+    inspect: () => ({unknown:true, reason:'ETIMEDOUT'}),
+    isAlive: () => false, runnerActive: () => false,
+    now: () => tick, wait: async () => { tick++; }, timeoutMs: 3,
+  }), /Process state unknown during shutdown of PID 42: ETIMEDOUT/);
+  assert.equal(tick, 3);
 });
 
 // The fixed signed app is a macOS bundle; its ownership check only runs on darwin with POSIX paths.

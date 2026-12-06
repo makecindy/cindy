@@ -1,11 +1,11 @@
 import { normalizeBotToolCapabilities } from '../../shared/botCapabilitySelection.js';
-import { companionImportReasonKey } from '@cindy/maker-shared/companion-import';
+import { companionImportReasonKey, companionImportSourceLabel } from '@cindy/maker-shared/companion-import';
 import { createMessage } from '../localDb/ipc/messages.js';
 import { t } from '../i18n.desktop.js';
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { app } from 'electron';
+import { app, dialog, shell, type BrowserWindow } from 'electron';
 import sharp from 'sharp';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import type { RoutineInput } from '@cindy/maker-scheduler';
@@ -14,7 +14,7 @@ import { listBotRemoteResourceSources } from '../localDb/ipc/bots.js';
 import { validateBotAvatarBuffer, decodeBotAvatarImage } from '../localDb/ipc/botAvatarSelection.js';
 import { toSdrAvatarImage } from '../hdrAvatarToSdr.js';
 import { COMPANION_IMPORT_CHUNK_LENGTH, COMPANION_IMPORT_READ_MAX_LENGTH, COMPANION_IMPORT_SELECTION_CHUNK_LENGTH } from '@cindy/maker-shared/companion-import';
-import type { CompanionImportPreview, CompanionImportResult, CompanionImportSelection, CompanionImportSubmission, CompanionImportSource } from '@cindy/maker-shared/companion-import';
+import type { CompanionImportPreview, CompanionImportResult, CompanionImportSelection, CompanionImportSourceKind, CompanionImportSubmission, CompanionImportSource, GrokBotImportGuide } from '@cindy/maker-shared/companion-import';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createBotCanonicalSession, createBotProfile, getBotMemoryService, getBotRemoteResourceSource, reconcileBotProfileFolder, prepareImportedBotInvitation } from '../localDb/ipc/bots.js';
 import { ensureBotWorkspaceDir, readBotProfileFolder, writeBotProfileFolder, BOT_PROFILE_TEXT_MAX_BYTES } from '../maker-ipc/botProfileFolder.js';
@@ -39,13 +39,31 @@ import { importMemoryMedia } from './memoryMedia.js';
 import { projectImportedSkill } from './skillResources.js';
 import { captureSkillArchive, materializeSkillArchive } from './skillArchive.js';
 import { BOT_PACKAGE_IDS, applyNativeLocale, readNativeBotPackage } from './nativePackage.js';
+import { GROK_BOT_EXPORT_PROMPT, detectGrokBotInstallation, parseGrokBotExportFromFile, parseGrokBotExportFromText, renderGrokBotReviewMarkdown } from './grokBot.js';
 import type { BotMarketEntry, BotPackageIdentity } from '../../shared/botMarket.js';
 
 /** Bot tokens saved resolved, so delivery and the companion's own connection read the real value. */
 const IM_BOT_CREDENTIAL_FORMATS = new Set(['telegram', 'discord', 'feishu', 'wecom', 'dingtalk']);
+const GROK_REVIEW_FILENAME = 'grok-bot-migration-review.md';
+
+/** Publish a complete draft once. Retrying setup never edits a user-owned file. */
+async function createGrokReviewFile(directory: string, markdown: string, assertOwner: () => void) {
+  const target = path.join(directory, GROK_REVIEW_FILENAME);
+  const temporary = path.join(directory, `.${GROK_REVIEW_FILENAME}.${randomUUID()}.tmp`);
+  assertOwner();
+  try {
+    await fs.writeFile(temporary, markdown, { flag: 'wx', mode: 0o600 });
+    assertOwner();
+    try { await fs.link(temporary, target); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+  } finally {
+    await fs.unlink(temporary).catch(() => {});
+  }
+}
 
 interface Owned<T> { owner: string; controller: string; value: T; createdAt: number }
 const sources = new Map<string, Owned<ImportSource>>();
+const grokSourceNamespace = randomUUID();
 const previews = new Map<string, Owned<ImportSnapshot> & { bytes: number }>();
 const remoteReads = new Map<string, Owned<string>>();
 const remoteSelections = new Map<string, Owned<{ parts: string[]; offset: number; total: number }>>();
@@ -60,7 +78,7 @@ function owner() {
   assert();
   return { scope, root, assert };
 }
-function migrationKind(source: ImportSource): 'hermes' | 'openclaw' {
+function migrationKind(source: ImportSource): CompanionImportSourceKind {
   if (source.kind === 'cindy') throw new CompanionImportError('INVALID_REQUEST');
   return source.kind;
 }
@@ -144,7 +162,17 @@ function owned<T>(entries: Map<string, Owned<T>>, id: string, controller: string
   return result.value;
 }
 
-export async function listCompanionImportSources(controller: string): Promise<CompanionImportSource[]> {
+function registerSource(source: ImportSource, controller: string, scopeKey: string): string {
+  // Handle identity is scoped to this host run and caller, independent of the
+  // display name and of whether a Grok export was picked or auto-discovered.
+  const id = source.kind === 'grok-bot'
+    ? fingerprint([grokSourceNamespace, scopeKey, controller, source.agentId])
+    : randomUUID();
+  sources.set(id, { owner: scopeKey, controller, value: source, createdAt: Date.now() });
+  return id;
+}
+
+export async function listCompanionImportSources(controller: string, options: { grokBot?: boolean } = {}): Promise<CompanionImportSource[]> {
   const scope = owner();
   const deps = readers();
   const reader = createImportSourceReader(deps);
@@ -154,7 +182,9 @@ export async function listCompanionImportSources(controller: string): Promise<Co
   // Only credential metadata contributes to the list; full snapshots are built
   // for the selected preview. Name masking shares cached config/token reads.
   for (const source of found) {
-    let name = `${source.kind === 'hermes' ? 'Hermes' : 'OpenClaw'} · ${result.length + 1}`;
+    if (options.grokBot === false && source.kind === 'grok-bot') continue;
+    const kind = migrationKind(source);
+    let name = `${companionImportSourceLabel(kind)} · ${result.length + 1}`;
     try {
       name = await reader.readName(source);
     } catch {
@@ -162,11 +192,61 @@ export async function listCompanionImportSources(controller: string): Promise<Co
       // public. Preview reports the underlying failure through its usual path.
     }
     scope.assert();
-    const id = randomUUID();
-    sources.set(id, { owner: scope.scope, controller, value: source, createdAt: Date.now() });
-    result.push({ id, kind: migrationKind(source), name });
+    const id = registerSource(source, controller, scope.scope);
+    result.push({ id, kind, name });
   }
   return result;
+}
+
+export async function getGrokBotImportGuide(): Promise<GrokBotImportGuide> {
+  const scope = owner();
+  const info = await detectGrokBotInstallation(app.getPath('home'), process.env, process.platform);
+  scope.assert();
+  return { installed: info.installed, canOpenApp: Boolean(info.appPath), prompt: GROK_BOT_EXPORT_PROMPT };
+}
+
+export async function openGrokBotApp(): Promise<boolean> {
+  const scope = owner();
+  const info = await detectGrokBotInstallation(app.getPath('home'), process.env, process.platform);
+  scope.assert();
+  if (!info.appPath) return false;
+  const error = await shell.openPath(info.appPath);
+  return !error;
+}
+
+function registerGrokBotSources(found: ImportSource[], controller: string, scopeKey: string): CompanionImportSource[] {
+  prune(sources);
+  return found.map(source => {
+    const id = registerSource(source, controller, scopeKey);
+    return { id, kind: 'grok-bot', name: source.name };
+  });
+}
+
+export async function pickGrokBotExportFile(controller: string, parentWindow?: BrowserWindow | null): Promise<CompanionImportSource[] | undefined> {
+  const scope = owner();
+  const options: Electron.OpenDialogOptions = {
+    properties: ['openFile'],
+    defaultPath: app.getPath('downloads'),
+    filters: [
+      { name: 'Grok Bot Export', extensions: ['json', 'zip', 'md', 'txt'] },
+    ],
+  };
+  const picked = parentWindow
+    ? await dialog.showOpenDialog(parentWindow, options)
+    : await dialog.showOpenDialog(options);
+  scope.assert();
+  if (picked.canceled || !picked.filePaths[0]) return undefined;
+  const parsed = await parseGrokBotExportFromFile(picked.filePaths[0]);
+  scope.assert();
+  return registerGrokBotSources(parsed.sources, controller, scope.scope);
+}
+
+export async function importGrokBotExportText(text: string, controller: string): Promise<CompanionImportSource[]> {
+  const scope = owner();
+  if (typeof text !== 'string') throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+  const parsed = await parseGrokBotExportFromText(text);
+  scope.assert();
+  return registerGrokBotSources(parsed.sources, controller, scope.scope);
 }
 
 /** Keep at most one preview per controller, four total, within one snapshot byte budget. */
@@ -213,13 +293,17 @@ export async function previewCompanionImport(sourceId: string, controller: strin
   const redact = createEnvironmentRedactor(secrets);
   return { id, selectionRanges: true, selectionChunks: true, source: { id: sourceId, kind: migrationKind(source), name: redact(source.name) }, name: redact(source.name),
     ...(snapshot.avatarImageBase64 ? { avatarImageBase64: snapshot.avatarImageBase64 } : {}),
-    entries: snapshot.items.map(({ view }) => ({ ...view, name: redact(view.name),
-      ...(view.description === undefined ? {} : { description: redact(view.description) }) })) };
+    entries: snapshot.items.map(({ view }) => {
+      const issue = source.kind === 'grok-bot' && view.category === 'skills' ? view.issues?.[0] : undefined;
+      const description = issue === 'SKILL_ATTACHMENT_UNSUPPORTED' ? t('bots.import.attachmentUnsupported')
+        : issue === 'IMPORT_ITEM_FAILED' ? t('bots.import.itemFailed') : view.description;
+      return { ...view, name: redact(view.name), ...(description === undefined ? {} : { description: redact(description) }) };
+    }) };
 }
 
 /** Freeze each public read while transferring it; never re-inspect a source between chunks.
  * UTF-16 slices are at most 1.5 MiB after JSON escaping, well below a 2 MiB frame. */
-export async function readRemoteCompanionImport(id: string, controller: string, chunked: boolean, bots = false): Promise<Record<string, unknown>> {
+export async function readRemoteCompanionImport(id: string, controller: string, chunked: boolean, bots = false, grokBot = false): Promise<Record<string, unknown>> {
   const scope = owner();
   const chunk = (token: string, text: string, offset: number) => ({
     chunk: { id: token, offset, total: text.length, text: text.slice(offset, offset + COMPANION_IMPORT_CHUNK_LENGTH) },
@@ -232,7 +316,7 @@ export async function readRemoteCompanionImport(id: string, controller: string, 
     if (!Number.isSafeInteger(offset) || offset >= text.length || offset % COMPANION_IMPORT_CHUNK_LENGTH) throw new CompanionImportError('INVALID_REQUEST');
     return chunk(match[1]!, text, offset);
   }
-  const data = id === 'sources' ? { sources: await listCompanionImportSources(controller) }
+  const data = id === 'sources' ? { sources: await listCompanionImportSources(controller, { grokBot }) }
     : id.startsWith('preview:') ? { preview: await previewCompanionImport(id.slice(8), controller, bots) }
       : id.startsWith('result:') ? { result: await getCompanionImportResult(id.slice(7)) ?? null } : undefined;
   scope.assert();
@@ -432,14 +516,49 @@ export async function cancelCompanionImportsForDeletion(botId: string): Promise<
   }
 }
 
+/** The same idempotent file publication serves initial setup and completed recovery. */
+async function publishGrokReview(
+  root: string, result: CompanionImportResult, draft: ImportSnapshot['grokBotReview'], items: ImportItem[], assertOwner: () => void,
+): Promise<string | undefined> {
+  if (!draft) return undefined;
+  const savedIds = new Set(result.savedEntryIds);
+  const count = (category: ImportItem['view']['category']) =>
+    items.filter(item => item.view.category === category && savedIds.has(item.view.id)).length;
+  const review = renderGrokBotReviewMarkdown(draft, savedIds, {
+    personality: count('personality'), skills: count('skills'), memories: count('memory'), automations: count('automations'),
+  });
+  if (!review) return undefined;
+  const directory = await ensureBotWorkspaceDir(root, result.botId, app.getPath('userData')); assertOwner();
+  await createGrokReviewFile(directory, review.markdown, assertOwner); assertOwner();
+  return t('bots.import.chatGrokBotReview')
+    .replaceAll('{{memories}}', String(review.pendingMemories))
+    .replaceAll('{{automations}}', String(review.pendingAutomations))
+    .replaceAll('{{file}}', GROK_REVIEW_FILENAME);
+}
+
 /** Caller holds the profile lock; acknowledge only after cleanup has committed. */
 async function clearCompletedCheckpoint(root: string, receipt: ImportReceipt, assertOwner: () => void) {
   if (receipt.cancelled || receipt.result.status !== 'complete' || receipt.checkpointCleared) return;
   const { botId, requestId } = receipt.result;
   const environment = await companionEnvironmentStore.read(root, botId, assertOwner);
-  if (environment?.pendingImport?.selection.requestId === requestId) await companionEnvironmentStore.update(root, botId, assertOwner, env => {
-    if (env.pendingImport?.selection.requestId === requestId) delete env.pendingImport;
-  });
+  const pending = environment?.pendingImport;
+  if (pending?.selection.requestId === requestId) {
+    // A process can exit after persisting complete and before publishing the
+    // draft. The checkpoint is the durable, already-redacted input.
+    if (environment?.source?.kind === 'grok-bot' && receipt.result.canonicalSessionId) {
+      const snapshot = await deserializeImportSnapshotAsync(pending.snapshotJson, assertOwner); assertOwner();
+      const message = await publishGrokReview(root, receipt.result, snapshot.grokBotReview, snapshot.items, assertOwner);
+      await createMessage(receipt.result.canonicalSessionId, {
+        clientId: `companion-import:${requestId}:${message ? 'grok-review' : 'ready'}`,
+        role: 'assistant',
+        content: message ?? t('bots.import.chatReady'),
+      });
+      assertOwner();
+    }
+    await companionEnvironmentStore.update(root, botId, assertOwner, env => {
+      if (env.pendingImport?.selection.requestId === requestId) delete env.pendingImport;
+    });
+  }
   assertOwner();
   receipt.checkpointCleared = true;
   await saveReceipt(root, receipt); assertOwner();
@@ -604,7 +723,13 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
     : Object.fromEntries(Object.values(previewImportRedactions(snapshot.items)).map((value, index) => [`content_credential_${index}`, value]));
   const knownValues = new Set(Object.values(contentSecrets));
   let nextMask = 0;
-  for (const value of [...Object.values(selectedImportRedactions(selected)), ...Object.values(freshMasks)]) {
+  // Review-only connectors can be absent from checkpoint items (including legacy
+  // checkpoints). Derive their masks from the draft before sanitizing it.
+  const reviewMasks = snapshot.grokBotReview ? importedContentRedactions({
+    env: {}, credentials: [],
+    mcp: snapshot.grokBotReview.apps.flatMap(app => app.url ? [{ name: app.name, url: app.url, enabled: true }] : []),
+  }) : {};
+  for (const value of [...Object.values(selectedImportRedactions(selected)), ...Object.values(freshMasks), ...Object.values(reviewMasks)]) {
     if (knownValues.has(value)) continue;
     while (`content_retry_${nextMask}` in contentSecrets) nextMask++;
     contentSecrets[`content_retry_${nextMask++}`] = value;
@@ -614,10 +739,24 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
   const publicRoutine = (input: RoutineInput): RoutineInput => ({ ...input, name: redactText(input.name), prompt: redactText(input.prompt) });
   // Resource capture finishes before saveCheckpoint; retain only selected embedded values.
   const publicationRedactions = (items: ImportSnapshot['items']) => retainedImportRedactions(items, contentSecrets);
+  const reviewDraft = (): ImportSnapshot['grokBotReview'] => snapshot.grokBotReview && JSON.parse(JSON.stringify(
+    snapshot.grokBotReview,
+    (key, value: unknown) => typeof value === 'string' && key !== 'entryId' ? redactText(value) : value,
+  ));
+  const checkpoint = async (items: ImportItem[]) => ({
+    selection,
+    snapshotJson: await serializeImportSnapshotAsync({
+      ...snapshot, grokBotReview: reviewDraft(), avatarImageBase64: selection.avatarImageBase64, items,
+      publicationRedactions: publicationRedactions(items),
+    }, scope.assert),
+  });
   let entryNames = setupEntryNames(selected, redactText);
   const skillSlug = (item: ImportSnapshot['items'][number]) => {
     const original = item.view.name;
     if (redactText(original) !== original) return `import-${fingerprint(item.view.id).slice(0, 16)}`;
+    if (snapshot.source.kind === 'grok-bot' && item.sourceAlias && normalizeBotSkillSlug(item.sourceAlias) === item.sourceAlias) {
+      return item.sourceAlias;
+    }
     const normalized = normalizeBotSkillSlug(original);
     return normalized === original ? original : `${normalized?.slice(0, 35) || 'import'}-${fingerprint(item.view.id).slice(0, 8)}`;
   };
@@ -837,7 +976,7 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
     async saveCheckpoint(botId, items) {
       const previous = await companionEnvironmentStore.read(scope.root, botId, scope.assert);
       entryNames = setupEntryNames(items, redactText);
-      const pendingImport = { selection, snapshotJson: await serializeImportSnapshotAsync({ ...snapshot, avatarImageBase64: selection.avatarImageBase64, items, publicationRedactions: publicationRedactions(items) }, scope.assert) };
+      const pendingImport = await checkpoint(items);
       if (previous) await companionEnvironmentStore.update(scope.root, botId, scope.assert, environment => { environment.pendingImport = pendingImport; });
       else await companionEnvironmentStore.write(scope.root, botId, { version: 1, env: {}, mcp: [], credentials: [], pendingImport }, scope.assert);
     },
@@ -877,8 +1016,8 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
           .flatMap(item => { const slug = skillSlug(item); const ref = previous?.skillArchives?.[slug]; return ref ? [[slug, ref]] : []; })),
         documents,
         contentRedactions: publicationRedactions(items),
-        sourceAutomations: snapshot.source.kind === 'cindy' ? [] : items.flatMap(item => item.automation ? [{ entryId: item.view.id, kind: snapshot.source.kind as 'hermes' | 'openclaw', original: item.automation.original }] : []),
-        pendingImport: previous?.pendingImport ?? { selection, snapshotJson: await serializeImportSnapshotAsync({ ...snapshot, avatarImageBase64: selection.avatarImageBase64, items, publicationRedactions: publicationRedactions(items) }, scope.assert) },
+        sourceAutomations: snapshot.source.kind === 'cindy' ? [] : items.flatMap(item => item.automation ? [{ entryId: item.view.id, kind: snapshot.source.kind as CompanionImportSourceKind, original: item.automation.original }] : []),
+        pendingImport: previous?.pendingImport ?? await checkpoint(items),
         automations: previous?.automations ?? {},
       }, scope.assert);
       await applyProfile(botId, items, undefined, documents);
@@ -898,7 +1037,7 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
       // takeover checks it before resuming the automations.
       if (snapshot.source.kind !== 'cindy') await companionEnvironmentStore.update(scope.root, botId, scope.assert, environment => {
         environment.automations ??= {};
-        environment.automations[creationId] ??= { kind: snapshot.source.kind as 'hermes' | 'openclaw',
+        environment.automations[creationId] ??= { kind: snapshot.source.kind as CompanionImportSourceKind,
           handover: item.view.enabled ? 'pending' : 'ready',
           original: item.automation!.original, sourceId: item.automation!.sourceId, sourceRoot: snapshot.source.root, sourceWorkspace: snapshot.source.workspace, deliveries: item.automation!.deliveries,
           issues: [...(item.view.issues ?? []), ...(item.view.dependsOn?.some(id => !selected.some(item => item.view.id === id)) ? ['AUTOMATION_DEPENDENCY_NOT_SELECTED'] : [])] };
@@ -992,17 +1131,25 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
           if (receipt) { receipt.result.status = 'needs-attention'; await saveReceipt(scope.root, receipt); }
           result.status = 'needs-attention';
         }
-        if (!snapshot.nativePackage && selection.deferSetup && result.saved && result.canonicalSessionId) {
+        const grok = snapshot.source.kind === 'grok-bot';
+        // Completed Grok notices always publish from the durable checkpoint in
+        // clearCompletedCheckpoint. Partial imports retain their live notice.
+        if (!snapshot.nativePackage && (selection.deferSetup || grok) && result.saved && result.canonicalSessionId
+          && !(grok && result.status === 'complete')) {
           const pending = result.checks.some(check => check.status === 'needs-attention');
           // Keep the legacy setup ID across upgrades, but do not let its
           // idempotency key swallow the later successful completion message.
           const savedIds = new Set(result.savedEntryIds);
+          const reviewMessage = grok ? await publishGrokReview(scope.root, result, reviewDraft(), selected, scope.assert) : undefined;
           const unsaved = new Map(selected.filter(item => !savedIds.has(item.view.id)).map(item => [item.view.id, item]));
           const failures = result.checks.filter(check => unsaved.has(check.entryId));
           const details = failures.slice(0, 20).map(check => `${redactText(unsaved.get(check.entryId)?.view.name ?? check.entryId).slice(0, 160)} · ${t(`bots.import.${check.progress?.saved ? 'partlySaved' : 'notSaved'}`)} · ${t(`bots.import.${companionImportReasonKey(check.message)}`)}`).join('\n');
           const partialKey = unsaved.size ? `:partial:${fingerprint(failures).slice(0, 16)}` : '';
-          await createMessage(result.canonicalSessionId, { clientId: `companion-import:${selection.requestId}${partialKey || (pending ? '' : ':ready')}`, role: 'assistant',
-            content: unsaved.size ? `${t('bots.import.chatPartial')}\n\n${details}${failures.length > 20 ? `\n… (${failures.length})` : ''}` : t(`bots.import.${pending ? 'chatSetup' : 'chatReady'}`) });
+          const messageContent = unsaved.size
+            ? `${t('bots.import.chatPartial')}\n\n${details}${failures.length > 20 ? `\n… (${failures.length})` : ''}${reviewMessage ? `\n\n${reviewMessage}` : ''}`
+            : reviewMessage ?? t(`bots.import.${pending ? 'chatSetup' : 'chatReady'}`);
+          await createMessage(result.canonicalSessionId, { clientId: `companion-import:${selection.requestId}${partialKey || (reviewMessage ? ':grok-review' : pending ? '' : ':ready')}`, role: 'assistant',
+            content: messageContent });
           scope.assert();
         }
         if (snapshot.nativePackage && nativeOpeningReady(result)) {

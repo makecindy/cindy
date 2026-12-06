@@ -54,6 +54,36 @@
       "lastSeen": "Última vez online",
       "deviceId": "ID do dispositivo"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "Computador em nuvem",
+      "unknown": "Computador"
+    },
+    "connection": {
+      "direct": "E2EE direto",
+      "relay": "E2EE via retransmissor",
+      "deviceLink": "Device Link",
+      "offline": "Offline",
+      "pending": "Rota desconhecida"
+    },
+    "signal": {
+      "excellent": "Excelente",
+      "good": "Boa",
+      "fair": "Regular",
+      "slow": "Lenta",
+      "unavailable": "Latência indisponível",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "Remoto · {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "Ações rápidas",
     "infoSection": "Informações do dispositivo",
     "manageSection": "Gerenciar",
@@ -1005,7 +1035,7 @@
   "companionImport": {
     "title": "Importar um amigo",
     "entry": "Importar um Agent",
-    "description": "Escolha o que trazer do Hermes ou do OpenClaw.",
+    "description": "Escolha o que trazer do Hermes, OpenClaw ou Grok Bot.",
     "empty": "Nenhum Agent instalado foi encontrado neste computador.",
     "personality": "Personalidade e hábitos",
     "memory": "Memórias",
@@ -1069,7 +1099,12 @@
     "bots": "Bots de mensagens",
     "botsNote": "Após a importação, estes bots são parados em {{source}} e o amigo assume o controle deles.",
     "sourceDisabled": "Já desativado",
-    "botOwner": "ID do proprietário {{id}}"
+    "botOwner": "ID do proprietário {{id}}",
+    "grokBotExportInvalid": "Não foi possível ler uma exportação válida do Grok Bot. Copie a resposta JSON completa do Bot ou escolha um arquivo (.json / .zip).",
+    "grokBotExportSecrets": "Esta exportação parece conter chaves ou tokens e foi bloqueada. Remova os dados sensíveis e exporte novamente.",
+    "grokBotReviewNote": "Memórias e automações desmarcadas não serão gravadas cegamente—seu novo amigo ajudará a revisar e adaptar o contexto no chat.",
+    "grokBotPausedNote": "Automações importadas diretamente começam pausadas. Desative as originais no Grok Bot antes de ativá-las aqui.",
+    "loading": "Verificando Agents instalados…"
   },
   "glance": {
     "open": "Visão geral de {{name}}",

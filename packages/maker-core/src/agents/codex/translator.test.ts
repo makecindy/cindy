@@ -1135,10 +1135,13 @@ describe('translateErrorNotification', () => {
     expect(classified.reason).toBeUndefined();
   });
 
-  it('classifies Codex premature SSE close as upstream-stream-interrupted while preserving reconnect and HTTP 5xx handling', async () => {
+  it.each([
+    'stream disconnected before completion: stream closed before response.completed',
+    'The request failed during streaming.',
+  ])('classifies Codex stream-interrupt "%s" as upstream-stream-interrupted while preserving reconnect and HTTP 5xx handling', async message => {
     const q = createAsyncQueue<AgentEvent>();
     const error = {
-      message: 'stream disconnected before completion: stream closed before response.completed',
+      message,
       codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } as never,
     };
     expect(classifyCodexError(error)).toMatchObject({
@@ -1163,7 +1166,7 @@ describe('translateErrorNotification', () => {
     })]);
     // Reconnecting progress must stay on the live reconnect path, and explicit HTTP 502 stays network-recoverable.
     expect(classifyCodexError({
-      message: 'Reconnecting... 1/5 (stream disconnected before completion: stream closed before response.completed)',
+      message: `Reconnecting... 1/5 (${message})`,
     }).reason).toBeUndefined();
     const with502 = classifyCodexError({
       message: error.message,

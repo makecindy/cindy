@@ -3062,8 +3062,14 @@ class McpHttpClient {
     return new McpBridgeError(fallback);
   }
 
-  private nextRequestTimeoutMs(method: string | undefined): number {
-    if (this.startupDeadlineAt === null) return this.requestTimeoutMs;
+  private nextRequestTimeoutMs(method: string | undefined, params?: any): number {
+    if (this.startupDeadlineAt === null) {
+      const call = params?.arguments;
+      if (!this.server.remote && this.server.name === 'cindy_helper' && method === 'tools/call'
+        && params?.name === 'call_tool' && call?.name === 'create_project'
+        && typeof call.args?.repository_url === 'string' && call.args.repository_url.trim()) return 62 * 60_000;
+      return this.requestTimeoutMs;
+    }
     const remaining = this.startupDeadlineAt - Date.now();
     if (remaining <= 0) throw this.timeoutError(method, 'startup timed out');
     return Math.max(1, Math.min(this.requestTimeoutMs, remaining));
@@ -3102,8 +3108,8 @@ class McpHttpClient {
   }
 
   private async post<T>(body: unknown, consume: (response: Response) => Promise<T>, signal?: AbortSignal, notificationTimeoutMs?: number): Promise<T> {
-    const request = body as { id?: number; method?: string };
-    const requestTimeoutMs = notificationTimeoutMs ?? this.nextRequestTimeoutMs(request.method);
+    const request = body as { id?: number; method?: string; params?: unknown };
+    const requestTimeoutMs = notificationTimeoutMs ?? this.nextRequestTimeoutMs(request.method, request.params);
     this.inFlight += 1;
     const controller = new AbortController();
     const cancel = () => controller.abort();

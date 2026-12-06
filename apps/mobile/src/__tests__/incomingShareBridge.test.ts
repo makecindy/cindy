@@ -190,3 +190,13 @@ it('does not re-hijack navigation for an already presented retained batch after 
   mock.batch = { id: 'first' }; await render();
   expect(mock.navigate).toHaveBeenCalledTimes(2);
 });
+
+it('waits while add-account is active and opens the chooser once the user leaves it', async () => {
+  mock.batch = { id: 'while-adding' };
+  mock.segments = ['add-account'];
+  await render();
+  expect(mock.navigate).not.toHaveBeenCalled();
+  mock.segments = [];
+  await render();
+  expect(mock.navigate).toHaveBeenCalledExactlyOnceWith('/incoming-share');
+});

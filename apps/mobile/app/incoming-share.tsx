@@ -1,6 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Image, KeyboardAvoidingView, Platform, Pressable, FlatList, ScrollView, StyleSheet, View } from 'react-native';
-import { ChevronRight, Link, MessageSquare, Plus, Search, X } from 'lucide-react-native';
+import {
+  ActivityIndicator,
+  FlatList,
+  Image,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+} from 'react-native';
+import {
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Laptop,
+  Link,
+  MessageSquare,
+  Pin,
+  Plus,
+  X,
+} from 'lucide-react-native';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { useIsFocused, useNavigation, useRouter } from 'expo-router';
 import { usePreventRemove } from 'expo-router/react-navigation';
@@ -8,48 +27,144 @@ import { goBackGuarded } from '@/utils/backGuard';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
-import { Text, TextInput } from '@/components/AppText';
+import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
+import { Text } from '@/components/AppText';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
-import { SimpleStackHeader, simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { toDeviceListItems } from '@/device-link/devices';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useAuth } from '@/auth/AuthContext';
 import {
+  discardIncomingShareBatch,
   incomingShareDestination,
+  incomingShareGroupDestination,
   incomingShareText,
   leaveIncomingShareChooser,
+  removeIncomingSharePayload,
   selectIncomingShareDestination,
-  useIncomingShareBatch,
   useIncomingShareBatchById,
+  useUnassignedIncomingShareBatches,
 } from '@/session/incomingShare';
+import { useHomeRosterReader } from '@/session/HomeRosterContext';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
-import { teammateResourceRoute } from '@/session/teammateNavigation';
+import { useBotGroupRoster } from '@/session/useBotGroupRoster';
+import { BotGroupDuoAvatar, useBotGroupIdentities } from '@/session/BotGroupAvatars';
+import { OFFLINE_AVATAR_OPACITY } from '@/session/BotGroupList';
+import { botGroupMemberLinks, orderedBotGroups } from '@/session/botGroupRemote';
+import { botGroupRoute } from '@/session/botGroupNavigation';
+import { orderedTeammates, teammateResourceRoute } from '@/session/teammateNavigation';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
+import { readNewSessionPreferences } from '@/session/newSessionPreferenceStore';
 import { serializeNewSessionDeviceOptions, type NewSessionDeviceOption } from '@/session/newSession';
-import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import {
+  fontWeight,
+  iconSize,
+  iconStroke,
+  lineHeight,
+  radius,
+  spacing,
+  typeScale,
+  useTheme,
+  useThemedStyles,
+  type ThemeColors,
+} from '@/theme';
 
-type Task = { deviceId: string; deviceName: string; session: RemoteSession };
+type TaskStatus = 'awaiting' | 'running' | 'idle';
+
+type Task = {
+  deviceId: string;
+  deviceName: string;
+  session: RemoteSession;
+};
+
+type PeopleEntry =
+  | { kind: 'bot'; row: HostedRemoteCollectionItem }
+  | { kind: 'group'; row: HostedRemoteCollectionItem };
 
 type Row = { key: string } & (
   | { kind: 'new' }
   | { kind: 'heading'; label: string }
   | { kind: 'status'; label?: string; loading?: boolean; retry?: 'roster' | 'tasks' }
-  | { kind: 'companions'; items: ReturnType<typeof useTeammateRoster>['items'] }
-  | { kind: 'task'; item: Task }
+  | { kind: 'people'; items: PeopleEntry[] }
+  | { kind: 'task'; item: Task; status: TaskStatus }
 );
+
+const REMOVE_BADGE_HIT_SLOP = { top: 11, right: 11, bottom: 11, left: 11 } as const;
+const DEVICE_CHIP_HIT_SLOP = { top: 8, right: 8, bottom: 8, left: 8 } as const;
+
+function resolveTaskStatus(sessionId: string, deviceId: string): TaskStatus {
+  const phase = remoteSessionStore.getSessionLiveActivity?.(sessionId, deviceId)?.phase;
+  if (phase === 'needs-interaction') return 'awaiting';
+  if (phase === 'running' || remoteSessionStore.isSessionRunning?.(sessionId, deviceId)) return 'running';
+  return 'idle';
+}
+
+function taskStatusRank(status: TaskStatus): number {
+  return status === 'awaiting' ? 2 : status === 'running' ? 1 : 0;
+}
+
+function isUrlText(text: string): boolean {
+  return text.split('\n').some((line) => /^https?:\/\/\S+$/i.test(line.trim()));
+}
+
+function IncomingShareGroupTile({
+  row,
+  online,
+  subtitle,
+  onPress,
+}: {
+  row: HostedRemoteCollectionItem;
+  online: boolean;
+  subtitle: string;
+  onPress(): void;
+}) {
+  const { t, i18n } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const identityFor = useBotGroupIdentities(row.host.deviceId);
+  const name = resolveRemoteText(row.item.display.title, i18n.language);
+  const members = botGroupMemberLinks(row.item, i18n.language).map((member) =>
+    identityFor(member.botId, member.label, row.groupMembers?.find((identity) => identity.botId === member.botId)),
+  );
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${name}, ${subtitle}`}
+      accessibilityHint={online ? undefined : t('composer.incomingShare.unavailable')}
+      disabled={!online}
+      testID={`incomingShare.group.${row.host.deviceId}.${row.item.ref.id}`}
+      style={({ pressed }) => [
+        styles.companion,
+        !online && styles.disabledTile,
+        pressed && mobileInteractionStyles.pressed,
+      ]}
+      onPress={onPress}
+    >
+      <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} variant="row" />
+      <Text numberOfLines={1} style={styles.companionName}>{name}</Text>
+      <Text numberOfLines={1} style={styles.metadata}>{subtitle}</Text>
+    </Pressable>
+  );
+}
 
 /** A destination chooser, not a second sending pipeline. Nothing is sent by selecting a row. */
 export default function IncomingShareScreen() {
-  const batch = useIncomingShareBatch();
+  const unassignedBatches = useUnassignedIncomingShareBatches();
+  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
   const [handoffBatchId, setHandoffBatchId] = useState<string | null>(null);
   const handoffBatchIdRef = useRef<string | null>(null);
   const pinnedBatch = useIncomingShareBatchById(handoffBatchId);
-  const activeBatch = pinnedBatch ?? batch;
+  const selectedBatch = selectedBatchId
+    ? unassignedBatches.find((item) => item.id === selectedBatchId) ?? null
+    : null;
+  const activeBatch = pinnedBatch ?? selectedBatch ?? unassignedBatches[0];
+  const hasActiveBatch = !!activeBatch;
+  const activeQueueIndex = activeBatch
+    ? Math.max(0, unassignedBatches.findIndex((item) => item.id === activeBatch.id))
+    : 0;
   const focused = useIsFocused();
   const router = useRouter();
   const navigation = useNavigation();
@@ -59,17 +174,46 @@ export default function IncomingShareScreen() {
   const { accountGeneration } = useAuth();
   const { readDeviceList, openLink, invoke, status, presenceVersion } = useDeviceLink();
   const revoked = useRevokedDevices();
-  const roster = useTeammateRoster(focused && !!activeBatch);
-  const [query, setQuery] = useState('');
+  const sharedHomeRoster = useHomeRosterReader(focused && !!activeBatch);
+  const useFallbackRoster = !sharedHomeRoster;
+  const fallbackRoster = useTeammateRoster(useFallbackRoster && focused && !!activeBatch);
+  const fallbackGroups = useBotGroupRoster(
+    fallbackRoster.groupTargets ?? [],
+    useFallbackRoster && focused && !!activeBatch,
+  );
+  const roster = sharedHomeRoster?.roster ?? fallbackRoster;
+  const groups = sharedHomeRoster?.groups ?? fallbackGroups;
   const [directory, setDirectory] = useState<{ owner: number; devices: NewSessionDeviceOption[]; tasks: Task[] } | null>(null);
-  const tasks = directory?.owner === accountGeneration ? directory.tasks.filter(item => !revoked.has(item.deviceId)) : [];
-  const devices = directory?.owner === accountGeneration ? directory.devices.filter(item => !revoked.has(item.deviceId)) : [];
+  const tasks = directory?.owner === accountGeneration ? directory.tasks.filter((item) => !revoked.has(item.deviceId)) : [];
+  const devices = directory?.owner === accountGeneration ? directory.devices.filter((item) => !revoked.has(item.deviceId)) : [];
+  const [preferredDeviceId, setPreferredDeviceId] = useState<string | null>(null);
+  const [pickedDeviceId, setPickedDeviceId] = useState<string | null>(null);
+  const [textExpanded, setTextExpanded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const loadedDirectoryRef = useRef<{ owner: number; attempt: number } | null>(null);
+
   useEffect(() => {
-    if (!focused || !activeBatch) return;
+    setTextExpanded(false);
+  }, [activeBatch?.id]);
+
+  useEffect(() => {
+    if (!focused || !hasActiveBatch) return;
+    const owner = getMobileAuthOwner();
+    let disposed = false;
+    void readNewSessionPreferences()
+      .then((prefs) => {
+        if (!disposed && isMobileAuthOwnerCurrent(owner)) {
+          setPreferredDeviceId(prefs.device?.deviceId ?? null);
+        }
+      })
+      .catch(() => undefined);
+    return () => { disposed = true; };
+  }, [focused, hasActiveBatch, accountGeneration]);
+
+  useEffect(() => {
+    if (!focused || !hasActiveBatch) return;
     const owner = getMobileAuthOwner();
     let disposed = false;
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
@@ -77,24 +221,24 @@ export default function IncomingShareScreen() {
       || loadedDirectoryRef.current.attempt !== attempt;
     if (shouldShowLoading) setLoading(true);
     setError(false);
-    void readDeviceList().then(async response => {
-      const devices = toDeviceListItems(response.devices, Date.now(), revoked);
-      const options = devices.filter(item => item.canOpen).map(({ device }) => ({ deviceId: device.deviceId, name: device.name }));
-      const groups: Task[][] = devices.map(({ device, canOpen }) => canOpen
+    void readDeviceList().then(async (response) => {
+      const listed = toDeviceListItems(response.devices, Date.now(), revoked);
+      const options = listed.filter((item) => item.canOpen).map(({ device }) => ({ deviceId: device.deviceId, name: device.name }));
+      const taskGroups: Task[][] = listed.map(({ device, canOpen }) => (canOpen
         ? remoteSessionStore.getSessions()
-          .filter(session => session.deviceLinkDeviceId === device.deviceId && session.status === 'active'
+          .filter((session) => session.deviceLinkDeviceId === device.deviceId && session.status === 'active'
             && session.source !== 'bot' && session.orcaRole !== 'worker')
-          .map(session => ({ deviceId: device.deviceId, deviceName: device.name, session }))
-        : []);
+          .map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }))
+        : []));
       const publishDirectory = () => {
-        if (current()) setDirectory({ owner: accountGeneration, devices: options, tasks: groups.flat() });
+        if (current()) setDirectory({ owner: accountGeneration, devices: options, tasks: taskGroups.flat() });
       };
       publishDirectory();
       let failed = false;
-      await Promise.all(devices.map(async ({ device, canOpen }, index) => {
+      await Promise.all(listed.map(async ({ device, canOpen }, index) => {
         const publish = (sessions: RemoteSession[]) => {
-          groups[index] = sessions.filter(session => session.status === 'active' && session.source !== 'bot'
-            && session.orcaRole !== 'worker').map(session => ({ deviceId: device.deviceId, deviceName: device.name, session }));
+          taskGroups[index] = sessions.filter((session) => session.status === 'active' && session.source !== 'bot'
+            && session.orcaRole !== 'worker').map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }));
           publishDirectory();
         };
         if (!current()) return;
@@ -115,178 +259,809 @@ export default function IncomingShareScreen() {
     }).catch(() => { if (current()) setError(true); })
       .finally(() => { if (current()) setLoading(false); });
     return () => { disposed = true; };
-  }, [focused, activeBatch?.id, accountGeneration, readDeviceList, openLink, invoke, status, presenceVersion, attempt, revoked]);
-  const needle = query.normalize('NFKC').trim().toLocaleLowerCase(i18n.language);
+  }, [focused, hasActiveBatch, accountGeneration, readDeviceList, openLink, invoke, status, presenceVersion, attempt, revoked]);
+
+  const selectedDevice = useMemo(() => (
+    devices.find((item) => item.deviceId === pickedDeviceId)
+    ?? devices.find((item) => item.deviceId === preferredDeviceId)
+    ?? devices[0]
+    ?? null
+  ), [devices, pickedDeviceId, preferredDeviceId]);
+
   const rows = useMemo<Row[]>(() => {
-    const matches = (title: string) => title.normalize('NFKC').toLocaleLowerCase(i18n.language).includes(needle);
-    const companions = roster.items.filter(item => matches(`${resolveRemoteText(item.item.display.title, i18n.language)} ${item.host.deviceName}`));
-    const matchingTasks = tasks.filter(item => matches(`${item.session.title} ${item.deviceName}`))
-      .sort((a, b) => (Date.parse(getSessionListActivityAt(b.session)) || 0) - (Date.parse(getSessionListActivityAt(a.session)) || 0));
+    const bots = orderedTeammates(roster.items, '', i18n.language)
+      .map((row): PeopleEntry => ({ kind: 'bot', row }));
+    const groupItems = orderedBotGroups(groups.items, '', i18n.language)
+      .map((row): PeopleEntry => ({ kind: 'group', row }));
+    const people = [...bots, ...groupItems].sort((a, b) =>
+      (b.row.item.display.timestamp ?? 0) - (a.row.item.display.timestamp ?? 0)
+      || a.row.key.localeCompare(b.row.key),
+    );
+    const rankedTasks = tasks
+      .map((item) => ({ item, status: resolveTaskStatus(item.session.id, item.deviceId) }))
+      .sort((a, b) => {
+        const pinnedDiff = Number(Boolean(b.item.session.pinnedAt)) - Number(Boolean(a.item.session.pinnedAt));
+        if (pinnedDiff !== 0) return pinnedDiff;
+        if (a.item.session.pinnedAt && b.item.session.pinnedAt) {
+          const pinTimeDiff = (Date.parse(b.item.session.pinnedAt) || 0) - (Date.parse(a.item.session.pinnedAt) || 0);
+          if (pinTimeDiff !== 0) return pinTimeDiff;
+        }
+        const statusDiff = taskStatusRank(b.status) - taskStatusRank(a.status);
+        if (statusDiff !== 0) return statusDiff;
+        return (Date.parse(getSessionListActivityAt(b.item.session)) || 0)
+          - (Date.parse(getSessionListActivityAt(a.item.session)) || 0);
+      });
+
+    const peopleHeading = groupItems.length
+      ? `${t('composer.incomingShare.companions')} · ${t('groupChat.title')}`
+      : t('composer.incomingShare.companions');
+    const peopleLoading = (roster.loading || groups.loading) && people.length === 0;
+    const peopleError = Boolean(roster.error || groups.error);
+
     const result: Row[] = [{ key: 'new', kind: 'new' }];
-    if (companions.length || !needle) result.push({ key: 'companions', kind: 'heading', label: t('composer.incomingShare.companions') });
-    if (companions.length) result.push({ key: 'companion-strip', kind: 'companions', items: companions });
-    if (roster.loading) result.push({ key: 'companions-loading', kind: 'status', loading: true });
-    else if (!companions.length && !needle) result.push({ key: 'companions-empty', kind: 'status', label: t('composer.incomingShare.noCompanions') });
-    if (roster.error) result.push({ key: 'companions-retry', kind: 'status', retry: 'roster', label: t('composer.incomingShare.retry') });
-    if (matchingTasks.length || !needle) result.push({ key: 'tasks', kind: 'heading', label: t('composer.incomingShare.tasks') });
-    for (const item of matchingTasks)
-      result.push({ key: `task:${incomingShareDestination(item.deviceId, item.session.id)}`, kind: 'task', item });
-    if (loading) result.push({ key: 'tasks-loading', kind: 'status', loading: true });
-    else if (!matchingTasks.length && !needle) result.push({ key: 'tasks-empty', kind: 'status', label: t('composer.incomingShare.noTasks') });
+    result.push({ key: 'companions', kind: 'heading', label: peopleHeading });
+    if (people.length) result.push({ key: 'companion-strip', kind: 'people', items: people });
+    if (peopleLoading) result.push({ key: 'companions-loading', kind: 'status', loading: true });
+    else if (!people.length) result.push({ key: 'companions-empty', kind: 'status', label: t('composer.incomingShare.noCompanions') });
+    if (peopleError) result.push({ key: 'companions-retry', kind: 'status', retry: 'roster', label: t('composer.incomingShare.retry') });
+
+    result.push({ key: 'tasks', kind: 'heading', label: t('composer.incomingShare.tasks') });
+    for (const entry of rankedTasks) {
+      result.push({
+        key: `task:${incomingShareDestination(entry.item.deviceId, entry.item.session.id)}`,
+        kind: 'task',
+        item: entry.item,
+        status: entry.status,
+      });
+    }
+    if (loading && rankedTasks.length === 0) result.push({ key: 'tasks-loading', kind: 'status', loading: true });
+    else if (!rankedTasks.length) result.push({ key: 'tasks-empty', kind: 'status', label: t('composer.incomingShare.noTasks') });
     if (error) result.push({ key: 'tasks-retry', kind: 'status', retry: 'tasks', label: t('composer.incomingShare.retry') });
-    if (needle && !loading && !roster.loading && !error && !roster.error && !companions.length && !matchingTasks.length)
-      result.push({ key: 'no-matches', kind: 'status', label: t('composer.incomingShare.noMatches') });
     return result;
-  }, [needle, i18n.language, t, roster.items, roster.loading, roster.error, tasks, loading, error]);
+  }, [i18n.language, t, roster.items, roster.loading, roster.error, groups.items, groups.loading, groups.error, tasks, loading, error]);
+
   const text = activeBatch ? incomingShareText(activeBatch.payloads) : '';
-  const files = activeBatch?.payloads.filter(item => item.shareType !== 'text' && item.shareType !== 'url') ?? [];
+  const hasUrlPayload = Boolean(
+    activeBatch?.payloads.some((item) => item.shareType === 'url')
+    || (text && isUrlText(text)),
+  );
+  const fileEntries = useMemo(() => (
+    activeBatch
+      ? activeBatch.payloads
+        .map((payload, payloadIndex) => ({ payload, payloadIndex }))
+        .filter(({ payload }) => payload.shareType !== 'text' && payload.shareType !== 'url')
+      : []
+  ), [activeBatch]);
+  const textExpandable = text.length > 90 || text.includes('\n');
+
   const [leaving, setLeaving] = useState(false);
+  const [releaseError, setReleaseError] = useState(false);
+  // Explicit cancel releases this screen's batch before popping. Guard against
+  // discarding a different queued share if the mailbox advances during removal.
+  const cancelReleasedRef = useRef(false);
   useEffect(() => {
     if (focused) {
       handoffBatchIdRef.current = null;
       setHandoffBatchId(null);
+      cancelReleasedRef.current = false;
       setLeaving(false);
+      setReleaseError(false);
+      setPickedDeviceId(null);
     }
   }, [focused]);
-  const choose = (destination: string, action: () => void) => {
-    // A queued second press must not replace the destination during transition.
-    if (!activeBatch || !navigation.isFocused() || handoffBatchIdRef.current === activeBatch.id) return;
+
+  const isChooserClosing = () => handoffBatchIdRef.current !== null || cancelReleasedRef.current;
+
+  const choose = (destination: string, action: () => void, newSessionDevice?: NewSessionDeviceOption) => {
+    if (!activeBatch || !navigation.isFocused() || isChooserClosing()) return;
     handoffBatchIdRef.current = activeBatch.id;
     setHandoffBatchId(activeBatch.id);
-    if (selectIncomingShareDestination(activeBatch.id, destination)) action();
+    if (selectIncomingShareDestination(activeBatch.id, destination, newSessionDevice)) action();
     else {
       handoffBatchIdRef.current = null;
       setHandoffBatchId(null);
     }
   };
+
   // Removing the chooser during a handoff retains the batch for its composer.
-  // Header/gesture cancellation still acknowledges and cleans the owned copies.
+  // Header/gesture cancellation releases owned copies through the native tombstone.
   usePreventRemove(!!activeBatch && !leaving, ({ repeat }) => {
     // repeat releases this screen's prevention before replaying the action.
     // The batch deliberately survives handoff or a failed native cancellation.
     setLeaving(true);
-    leaveIncomingShareChooser(handoffBatchIdRef.current ? null : (activeBatch?.id ?? null), repeat);
+    leaveIncomingShareChooser(
+      isChooserClosing() ? null : (activeBatch?.id ?? null),
+      repeat,
+    );
   });
+
   const back = () => goBackGuarded(router);
-  return <SafeAreaView edges={simpleScreenSafeAreaEdges()} style={styles.root}>
-    <SimpleStackHeader title={t('composer.incomingShare.title')} onBack={back} />
-    {!activeBatch ? <Text style={styles.status}>{t('composer.incomingShare.empty')}</Text> : <KeyboardAvoidingView
-      style={styles.content} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View style={styles.preview} testID="incomingShare.preview">
-        <View style={styles.previewContent}>
-          {files.length ? files[0]!.shareType === 'image'
-            ? <Image source={{ uri: files[0]!.contentUri ?? files[0]!.value }} style={styles.previewImage}
-              accessibilityLabel={files[0]!.originalName || t('composer.incomingShare.file')} />
-            : <View style={styles.previewIcon}><FileTypeIcon name={files[0]!.originalName || ''} size={iconSize.action} /></View>
-            : <View style={styles.previewIcon}><Link color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} /></View>}
-          <View style={styles.rowContent}>
-            {!!text && <Text numberOfLines={2} style={styles.body}>{text.replace(/\n{2,}/g, '\n')}</Text>}
-            {!!files.length && <Text numberOfLines={1} style={styles.title}>{files[0]!.originalName || t('composer.incomingShare.file')}</Text>}
-            {files.length > 1 && <Text style={styles.note}>{t('composer.incomingShare.fileCount', { count: files.length })}</Text>}
-          </View>
+
+  const cancel = () => {
+    if (isChooserClosing()) return;
+    if (!activeBatch) { back(); return; }
+    const hasAnotherQueued = unassignedBatches.length > 1;
+    try {
+      if (!discardIncomingShareBatch(activeBatch.id)) {
+        setReleaseError(true);
+        return;
+      }
+    } catch {
+      setReleaseError(true);
+      return;
+    }
+    setReleaseError(false);
+    setSelectedBatchId(null);
+    if (!hasAnotherQueued) {
+      cancelReleasedRef.current = true;
+      back();
+    }
+  };
+
+  const removeItem = (payloadIndex: number) => {
+    if (!activeBatch || isChooserClosing()) return;
+    const isLastPayload = activeBatch.payloads.length <= 1;
+    const hasAnotherQueued = unassignedBatches.length > 1;
+    try {
+      if (!removeIncomingSharePayload(activeBatch.id, payloadIndex)) {
+        setReleaseError(true);
+        return;
+      }
+    } catch {
+      setReleaseError(true);
+      return;
+    }
+    setReleaseError(false);
+    if (isLastPayload && !hasAnotherQueued) {
+      cancelReleasedRef.current = true;
+      back();
+    }
+  };
+
+  const cycleQueuedBatch = () => {
+    if (unassignedBatches.length <= 1) return;
+    const next = unassignedBatches[(activeQueueIndex + 1) % unassignedBatches.length];
+    if (next) setSelectedBatchId(next.id);
+  };
+
+  const cycleNewTaskDevice = () => {
+    if (devices.length <= 1 || !selectedDevice) return;
+    const index = devices.findIndex((item) => item.deviceId === selectedDevice.deviceId);
+    const next = devices[(index + 1) % devices.length];
+    if (next) setPickedDeviceId(next.deviceId);
+  };
+
+  const safeEdges = Platform.OS === 'ios'
+    ? (['bottom', 'left', 'right'] as const)
+    : (['top', 'bottom', 'left', 'right'] as const);
+
+  return (
+    <SafeAreaView edges={safeEdges} style={styles.root}>
+      {Platform.OS === 'ios' && (
+        <View style={styles.grabberWrap} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          <View style={styles.grabber} />
         </View>
-        <Text style={styles.note}>{t('composer.incomingShare.hint')}</Text>
+      )}
+      <View style={styles.header}>
+        <View style={styles.headerSide}>
+          <Pressable
+            accessibilityRole="button"
+            testID="incomingShare.cancel"
+            style={({ pressed }) => [styles.headerAction, pressed && mobileInteractionStyles.pressed]}
+            onPress={cancel}
+          >
+            <Text style={styles.headerActionLabel}>{t('session.common.cancel')}</Text>
+          </Pressable>
+        </View>
+        <Text numberOfLines={1} accessibilityRole="header" style={styles.headerTitle}>
+          {t('composer.incomingShare.title')}
+        </Text>
+        <View style={[styles.headerSide, styles.headerSideRight]}>
+          {unassignedBatches.length > 1 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${t('composer.incomingShare.title')} ${activeQueueIndex + 1} / ${unassignedBatches.length}`}
+              testID="incomingShare.queueSwitch"
+              hitSlop={DEVICE_CHIP_HIT_SLOP}
+              style={({ pressed }) => [styles.queuePill, pressed && mobileInteractionStyles.pressed]}
+              onPress={cycleQueuedBatch}
+            >
+              <Text style={styles.queuePillLabel}>
+                {activeQueueIndex + 1} / {unassignedBatches.length}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
-      <View style={styles.search}>
-        <Search color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-        <TextInput value={query} onChangeText={setQuery} style={styles.searchInput} testID="incomingShare.search"
-          placeholder={t('composer.incomingShare.search')} accessibilityLabel={t('composer.incomingShare.search')}
-          placeholderTextColor={colors.textPlaceholder} autoCorrect={false} autoCapitalize="none" returnKeyType="search" />
-        {!!query && <Pressable accessibilityRole="button" accessibilityLabel={t('composer.incomingShare.clearSearch')}
-          style={({ pressed }) => [styles.clear, pressed && mobileInteractionStyles.pressed]} onPress={() => setQuery('')}>
-          <X size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
-        </Pressable>}
-      </View>
-      <FlatList<Row> data={rows} keyExtractor={row => row.key} style={styles.content}
-        keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.list}
-        initialNumToRender={12} maxToRenderPerBatch={12} windowSize={7}
-        renderItem={({ item: row }) => {
-          if (row.kind === 'heading') return <Text style={styles.sectionLabel}>{row.label}</Text>;
-          if (row.kind === 'status') {
-            if (row.loading) return <View style={styles.status}><ActivityIndicator color={colors.textSecondary} /></View>;
-            if (row.retry) return <Pressable style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-              accessibilityRole="button" onPress={() => row.retry === 'roster'
-                ? void roster.refresh() : setAttempt(value => value + 1)}><Text style={styles.note}>{row.label}</Text></Pressable>;
-            return <Text style={styles.status}>{row.label}</Text>;
-          }
-          if (row.kind === 'new') return <Pressable accessibilityRole="button" testID="incomingShare.newTask"
-            disabled={!devices.length} style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-            onPress={() => {
-              const first = devices[0];
-              if (!first) return;
-              const hasOpenNewTask = navigation.getState?.()?.routes?.some((route) => route.name === 'sessions/new') ?? false;
-              choose('new', () => router.dismissTo(hasOpenNewTask ? '/sessions/new' : {
-                pathname: '/sessions/new',
-                params: {
-                  deviceId: first.deviceId,
-                  deviceName: first.name,
-                  deviceOptions: serializeNewSessionDeviceOptions(devices),
-                },
-              }));
-            }}>
-            <View style={styles.rowIcon}><Plus color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} /></View>
-            <View style={styles.rowContent}>
-              <Text style={styles.title}>{t('composer.incomingShare.newTask')}</Text>
-              {!devices.length && <Text style={styles.note}>{t(loading ? 'composer.incomingShare.loadingDevices' : 'devices.list.error.noDevice')}</Text>}
-            </View>
-            <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-          </Pressable>;
-          if (row.kind === 'companions') return <ScrollView horizontal showsHorizontalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled" contentContainerStyle={styles.companions}>
-            {row.items.map(item => {
-              const name = resolveRemoteText(item.item.display.title, i18n.language);
-              const conversation = item.item.links.find(link => link.rel === 'conversation')?.target;
-              const hostOnline = devices.some(device => device.deviceId === item.host.deviceId);
-              const available = conversation?.kind === 'session' && hostOnline;
-              return <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={`${name}, ${item.host.deviceName}`}
-                accessibilityHint={available ? undefined : t('composer.incomingShare.unavailable')} disabled={!available}
-                style={({ pressed }) => [styles.companion, pressed && mobileInteractionStyles.pressed]} onPress={() => {
-                  if (available && conversation?.kind === 'session') choose(incomingShareDestination(item.host.deviceId, conversation.sessionId, item.item.ref),
-                    () => router.dismissTo(teammateResourceRoute(item, i18n.language)));
-                }}>
-                <RemoteCompanionAvatar avatar={item.item.display.avatar} deviceId={item.host.deviceId} name={name} online={hostOnline} size={iconSize.hero} framed />
-                <Text numberOfLines={1} style={styles.companionName}>{name}</Text>
-                <Text numberOfLines={1} style={styles.metadata}>{available ? item.host.deviceName : t('composer.incomingShare.unavailable')}</Text>
-              </Pressable>;
-            })}
-          </ScrollView>;
-          const item = row.item;
-          return <Pressable accessibilityRole="button" style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-            onPress={() => choose(incomingShareDestination(item.deviceId, item.session.id), () => router.dismissTo({
-              pathname: '/sessions/[sessionId]', params: { deviceId: item.deviceId, deviceName: item.deviceName, sessionId: item.session.id },
-            }))}>
-            <View style={styles.rowIcon}><MessageSquare color={colors.textTertiary} size={iconSize.md} strokeWidth={iconStroke.regular} /></View>
-            <View style={styles.rowContent}><Text numberOfLines={1} style={styles.title}>{item.session.title}</Text>
-              <Text numberOfLines={1} style={styles.metadata}>{item.deviceName}</Text></View>
-            <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-          </Pressable>;
-        }} />
-    </KeyboardAvoidingView>}
-  </SafeAreaView>;
+
+      {!activeBatch ? (
+        <Text style={styles.emptyState}>{t('composer.incomingShare.empty')}</Text>
+      ) : (
+        <View style={styles.content}>
+          {releaseError && (
+            <Text accessibilityRole="alert" style={styles.releaseError} testID="incomingShare.releaseError">
+              {t('composer.attachments.tryAgain')}
+            </Text>
+          )}
+
+          <FlatList<Row>
+            data={rows}
+            keyExtractor={(row) => row.key}
+            style={styles.content}
+            contentContainerStyle={styles.list}
+            initialNumToRender={12}
+            maxToRenderPerBatch={12}
+            windowSize={7}
+            ListHeaderComponent={(
+              <View style={styles.previewCard} testID="incomingShare.preview">
+                {fileEntries.length > 0 && (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.thumbStrip}
+                  >
+                    {fileEntries.map(({ payload, payloadIndex }) => {
+                      const fileName = payload.originalName || t('composer.incomingShare.file');
+                      return (
+                        <View key={`${activeBatch.id}:${payloadIndex}:${payload.value}`} style={styles.thumbWrap}>
+                          {payload.shareType === 'image' ? (
+                            <Image
+                              source={{ uri: payload.contentUri ?? payload.value }}
+                              style={styles.thumbImage}
+                              accessibilityLabel={fileName}
+                            />
+                          ) : (
+                            <View style={styles.thumbFileTile}>
+                              <FileTypeIcon name={fileName} size={iconSize.action} />
+                              <Text numberOfLines={1} style={styles.thumbFileName}>{fileName}</Text>
+                            </View>
+                          )}
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('composer.attachments.removeAttachment', { name: fileName })}
+                            testID={`incomingShare.removeItem.${payloadIndex}`}
+                            hitSlop={REMOVE_BADGE_HIT_SLOP}
+                            style={({ pressed }) => [styles.removeBadge, pressed && mobileInteractionStyles.pressed]}
+                            onPress={() => removeItem(payloadIndex)}
+                          >
+                            <X color={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.bold} />
+                          </Pressable>
+                        </View>
+                      );
+                    })}
+                  </ScrollView>
+                )}
+
+                {!!text && (
+                  <Pressable
+                    disabled={!textExpandable}
+                    accessibilityRole={textExpandable ? 'button' : undefined}
+                    testID="incomingShare.previewText"
+                    style={({ pressed }) => [styles.previewTextRow, pressed && textExpandable && mobileInteractionStyles.pressed]}
+                    onPress={() => { if (textExpandable) setTextExpanded((value) => !value); }}
+                  >
+                    {fileEntries.length === 0 && (
+                      <View style={styles.previewIcon} testID={hasUrlPayload ? 'incomingShare.icon.url' : 'incomingShare.icon.text'}>
+                        {hasUrlPayload ? (
+                          <Link color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+                        ) : (
+                          <FileText color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+                        )}
+                      </View>
+                    )}
+                    <View style={styles.rowContent}>
+                      <Text
+                        numberOfLines={textExpanded ? undefined : 3}
+                        style={styles.body}
+                      >
+                        {textExpanded ? text : text.replace(/\n{2,}/g, '\n')}
+                      </Text>
+                    </View>
+                  </Pressable>
+                )}
+
+                <View style={styles.previewFooter}>
+                  {fileEntries.length > 0 && (
+                    <Text numberOfLines={1} style={styles.previewMeta}>
+                      {fileEntries.length > 1
+                        ? t('composer.incomingShare.fileCount', { count: fileEntries.length })
+                        : (fileEntries[0]!.payload.originalName || t('composer.incomingShare.file'))}
+                    </Text>
+                  )}
+                  <Text style={styles.note}>{t('composer.incomingShare.hint')}</Text>
+                </View>
+              </View>
+            )}
+            renderItem={({ item: row }) => {
+              if (row.kind === 'heading') {
+                return <Text style={styles.sectionLabel}>{row.label}</Text>;
+              }
+              if (row.kind === 'status') {
+                if (row.loading) {
+                  return (
+                    <View style={styles.status}>
+                      <ActivityIndicator color={colors.textSecondary} />
+                    </View>
+                  );
+                }
+                if (row.retry) {
+                  return (
+                    <Pressable
+                      style={({ pressed }) => [styles.retryRow, pressed && styles.pressed]}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        if (row.retry === 'roster') {
+                          void roster.refresh();
+                          void groups.refresh();
+                        } else {
+                          setAttempt((value) => value + 1);
+                        }
+                      }}
+                    >
+                      <Text style={styles.note}>{row.label}</Text>
+                    </Pressable>
+                  );
+                }
+                return <Text style={styles.status}>{row.label}</Text>;
+              }
+              if (row.kind === 'new') {
+                const openNewTask = () => {
+                  if (!selectedDevice) return;
+                  const explicitDevice = pickedDeviceId === selectedDevice.deviceId ? selectedDevice : undefined;
+                  const hasOpenNewTask = navigation.getState?.()?.routes?.some((route) => route.name === 'sessions/new') ?? false;
+                  choose('new', () => router.dismissTo(hasOpenNewTask && !explicitDevice ? '/sessions/new' : {
+                    pathname: '/sessions/new',
+                    params: {
+                      deviceId: selectedDevice.deviceId,
+                      deviceName: selectedDevice.name,
+                      deviceOptions: serializeNewSessionDeviceOptions(devices),
+                      ...(explicitDevice ? { deviceExplicit: '1' } : {}),
+                    },
+                  }), explicitDevice);
+                };
+                return (
+                  <View style={styles.newTaskRowWrap}>
+                    <View style={[styles.newTaskRow, !selectedDevice && styles.disabledTile]}>
+                      <Pressable
+                        accessibilityRole="button"
+                        testID="incomingShare.newTask"
+                        disabled={!selectedDevice}
+                        style={({ pressed }) => [styles.newTaskMain, pressed && styles.pressed]}
+                        onPress={openNewTask}
+                      >
+                        <View style={styles.newTaskIcon}>
+                          <Plus color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+                        </View>
+                        <View style={styles.rowContent}>
+                          <Text style={styles.title}>{t('composer.incomingShare.newTask')}</Text>
+                          {!selectedDevice && (
+                            <Text style={styles.note}>
+                              {t(loading ? 'composer.incomingShare.loadingDevices' : 'devices.list.error.noDevice')}
+                            </Text>
+                          )}
+                        </View>
+                      </Pressable>
+                      {selectedDevice && (
+                        devices.length > 1 ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={selectedDevice.name}
+                            testID="incomingShare.newTaskDevice"
+                            hitSlop={DEVICE_CHIP_HIT_SLOP}
+                            style={({ pressed }) => [styles.deviceChip, pressed && mobileInteractionStyles.pressed]}
+                            onPress={cycleNewTaskDevice}
+                          >
+                            <Laptop color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                            <Text numberOfLines={1} style={styles.deviceChipLabel}>{selectedDevice.name}</Text>
+                            <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                          </Pressable>
+                        ) : (
+                          <View testID="incomingShare.newTaskDevice" style={styles.deviceChip}>
+                            <Laptop color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                            <Text numberOfLines={1} style={styles.deviceChipLabel}>{selectedDevice.name}</Text>
+                          </View>
+                        )
+                      )}
+                      <Pressable
+                        accessibilityElementsHidden
+                        importantForAccessibility="no-hide-descendants"
+                        disabled={!selectedDevice}
+                        style={styles.newTaskChevron}
+                        onPress={openNewTask}
+                      >
+                        <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                      </Pressable>
+                    </View>
+                  </View>
+                );
+              }
+              if (row.kind === 'people') {
+                return (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.companions}
+                  >
+                    {row.items.map((entry) => {
+                      if (entry.kind === 'group') {
+                        const groupRow = entry.row;
+                        const groupOnline = !groupRow.host.deviceId
+                          ? groups.isOnline(groupRow.host)
+                          : devices.some((device) => device.deviceId === groupRow.host.deviceId) && groups.isOnline(groupRow.host);
+                        const subtitle = !groupOnline
+                          ? t('composer.incomingShare.unavailable')
+                          : (groupRow.host.deviceName || t('groupChat.title'));
+                        return (
+                          <IncomingShareGroupTile
+                            key={`group:${groupRow.key}`}
+                            row={groupRow}
+                            online={groupOnline}
+                            subtitle={subtitle}
+                            onPress={() => {
+                              if (!groupOnline) return;
+                              choose(
+                                incomingShareGroupDestination(groupRow.host.deviceId, groupRow.item.ref.id),
+                                () => router.dismissTo(botGroupRoute(groupRow.host, groupRow.item.ref.id)),
+                              );
+                            }}
+                          />
+                        );
+                      }
+                      const item = entry.row;
+                      const name = resolveRemoteText(item.item.display.title, i18n.language);
+                      const conversation = item.item.links.find((link) => link.rel === 'conversation')?.target;
+                      const hostOnline = devices.some((device) => device.deviceId === item.host.deviceId);
+                      const available = conversation?.kind === 'session' && hostOnline;
+                      return (
+                        <Pressable
+                          key={`bot:${item.key}`}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${name}, ${item.host.deviceName}`}
+                          accessibilityHint={available ? undefined : t('composer.incomingShare.unavailable')}
+                          disabled={!available}
+                          style={({ pressed }) => [
+                            styles.companion,
+                            !available && styles.disabledTile,
+                            pressed && mobileInteractionStyles.pressed,
+                          ]}
+                          onPress={() => {
+                            if (available && conversation?.kind === 'session') {
+                              choose(
+                                incomingShareDestination(item.host.deviceId, conversation.sessionId, item.item.ref),
+                                () => router.dismissTo(teammateResourceRoute(item, i18n.language)),
+                              );
+                            }
+                          }}
+                        >
+                          <RemoteCompanionAvatar
+                            avatar={item.item.display.avatar}
+                            deviceId={item.host.deviceId}
+                            name={name}
+                            online={hostOnline}
+                            size={iconSize.hero}
+                            framed
+                          />
+                          <Text numberOfLines={1} style={styles.companionName}>{name}</Text>
+                          <Text numberOfLines={1} style={styles.metadata}>
+                            {available ? item.host.deviceName : t('composer.incomingShare.unavailable')}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                );
+              }
+              const item = row.item;
+              const isPinned = Boolean(item.session.pinnedAt);
+              const metaParts = [
+                item.deviceName,
+                isPinned ? t('devices.presentation.sessionList.section.pinned') : '',
+                row.status === 'awaiting'
+                  ? t('devices.presentation.sessionList.preview.attention')
+                  : row.status === 'running'
+                    ? t('devices.presentation.sessionList.preview.running')
+                    : '',
+              ].filter(Boolean);
+              return (
+                <Pressable
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+                  onPress={() => choose(incomingShareDestination(item.deviceId, item.session.id), () => router.dismissTo({
+                    pathname: '/sessions/[sessionId]',
+                    params: { deviceId: item.deviceId, deviceName: item.deviceName, sessionId: item.session.id },
+                  }))}
+                >
+                  <View style={styles.rowIcon}>
+                    <MessageSquare color={colors.textTertiary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+                    {row.status !== 'idle' && (
+                      <View
+                        style={[
+                          styles.statusDot,
+                          row.status === 'awaiting' ? styles.statusDotAwaiting : styles.statusDotRunning,
+                        ]}
+                      />
+                    )}
+                  </View>
+                  <View style={styles.rowContent}>
+                    <View style={styles.taskTitleRow}>
+                      {isPinned && (
+                        <Pin color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                      )}
+                      <Text numberOfLines={1} style={[styles.title, styles.taskTitleText]}>{item.session.title}</Text>
+                    </View>
+                    <Text numberOfLines={1} style={styles.metadata}>{metaParts.join(' · ')}</Text>
+                  </View>
+                  <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+                </Pressable>
+              );
+            }}
+          />
+        </View>
+      )}
+    </SafeAreaView>
+  );
 }
+
 const makeStyles = (c: ThemeColors) => StyleSheet.create({
   root: { flex: 1, backgroundColor: c.surface },
   content: { flex: 1 },
-  preview: { marginHorizontal: spacing.lg, marginVertical: spacing.md, gap: spacing.sm },
-  previewContent: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  previewIcon: { width: 44, height: 44, borderRadius: radius.container, backgroundColor: c.surfaceChip, alignItems: 'center', justifyContent: 'center' },
-  previewImage: { width: 44, height: 44, borderRadius: radius.container },
-  search: { marginHorizontal: spacing.lg, flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
-    paddingLeft: spacing.md, borderRadius: radius.pill, minHeight: 48, backgroundColor: c.surfaceChip },
-  searchInput: { flex: 1, minWidth: 0, paddingVertical: spacing.md, color: c.textPrimary, fontSize: typeScale.bodySmall, fontWeight: fontWeight.regular },
-  clear: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  grabberWrap: { alignItems: 'center', paddingTop: spacing.sm, paddingBottom: spacing.xs },
+  grabber: { width: 36, height: 4, borderRadius: radius.pill, backgroundColor: c.sheetGrabber },
+  header: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.md,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: c.border,
+  },
+  headerSide: { minWidth: 72, alignItems: 'flex-start', justifyContent: 'center' },
+  headerSideRight: { alignItems: 'flex-end' },
+  headerAction: { minHeight: 44, justifyContent: 'center', paddingHorizontal: spacing.xs },
+  headerActionLabel: {
+    fontSize: typeScale.body,
+    lineHeight: lineHeight.body,
+    fontWeight: fontWeight.regular,
+    color: c.textSecondary,
+  },
+  headerTitle: {
+    flex: 1,
+    textAlign: 'center',
+    fontSize: typeScale.body,
+    lineHeight: lineHeight.body,
+    fontWeight: fontWeight.semibold,
+    color: c.textPrimary,
+  },
+  queuePill: {
+    minHeight: 28,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.pill,
+    backgroundColor: c.surfaceChip,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  queuePillLabel: {
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.medium,
+    color: c.textSecondary,
+  },
+  emptyState: {
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.lg,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.regular,
+    color: c.textSecondary,
+  },
+  previewCard: {
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.md,
+    marginBottom: spacing.sm,
+    padding: spacing.md,
+    gap: spacing.sm,
+    borderRadius: radius.container,
+    backgroundColor: c.surfaceElevated,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+  },
+  thumbStrip: { gap: spacing.sm, paddingTop: spacing.sm, paddingRight: spacing.sm },
+  thumbWrap: { position: 'relative' },
+  thumbImage: {
+    width: 64,
+    height: 64,
+    borderRadius: radius.control,
+    backgroundColor: c.surfaceChip,
+  },
+  thumbFileTile: {
+    width: 72,
+    height: 64,
+    paddingHorizontal: spacing.xs,
+    borderRadius: radius.control,
+    backgroundColor: c.surfaceChip,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+  },
+  thumbFileName: {
+    maxWidth: '100%',
+    fontSize: typeScale.micro,
+    lineHeight: lineHeight.micro,
+    fontWeight: fontWeight.regular,
+    color: c.textSecondary,
+  },
+  removeBadge: {
+    position: 'absolute',
+    top: -6,
+    right: -6,
+    width: 22,
+    height: 22,
+    borderRadius: radius.pill,
+    backgroundColor: c.cta,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  previewTextRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  previewIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.control,
+    backgroundColor: c.surfaceChip,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  previewFooter: { gap: spacing.xs },
+  previewMeta: {
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.medium,
+    color: c.textPrimary,
+  },
   list: { paddingHorizontal: spacing.lg, paddingBottom: spacing.lg },
-  row: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: spacing.sm },
-  rowIcon: { width: 44, alignItems: 'center', justifyContent: 'center' },
+  newTaskRowWrap: { marginTop: spacing.sm },
+  newTaskRow: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.container,
+    backgroundColor: c.surfaceElevated,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+  },
+  newTaskMain: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  newTaskChevron: {
+    minHeight: 44,
+    justifyContent: 'center',
+  },
+  newTaskIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.control,
+    backgroundColor: c.surfaceChip,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deviceChip: {
+    maxWidth: 136,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.pill,
+    backgroundColor: c.surfaceChip,
+  },
+  deviceChipLabel: {
+    flexShrink: 1,
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.medium,
+    color: c.textSecondary,
+  },
+  row: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  retryRow: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingVertical: spacing.xs,
+  },
+  rowIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.control,
+    backgroundColor: c.surfaceChip,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  statusDot: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 10,
+    height: 10,
+    borderRadius: radius.pill,
+    borderWidth: 2,
+    borderColor: c.surface,
+  },
+  statusDotRunning: { backgroundColor: c.statusAccent },
+  statusDotAwaiting: { backgroundColor: c.statusAwaiting },
   rowContent: { flex: 1, minWidth: 0, gap: spacing.xs },
+  taskTitleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  taskTitleText: { flex: 1, minWidth: 0 },
   pressed: { backgroundColor: c.surfaceChip, borderRadius: radius.container },
   companions: { gap: spacing.sm, paddingVertical: spacing.sm },
-  companion: { width: 88, alignItems: 'center', gap: spacing.xs, paddingVertical: spacing.sm },
-  companionName: { maxWidth: '100%', fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium, color: c.textPrimary },
-  title: { fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium, color: c.textPrimary },
-  body: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular, color: c.textPrimary },
-  note: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: c.textSecondary },
-  metadata: { maxWidth: '100%', fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: c.textTertiary },
-  status: { paddingVertical: spacing.md, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: c.textSecondary },
-  sectionLabel: { marginTop: spacing.md, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, color: c.textTertiary },
+  companion: { width: 84, alignItems: 'center', gap: spacing.xs, paddingVertical: spacing.sm },
+  disabledTile: { opacity: OFFLINE_AVATAR_OPACITY },
+  companionName: {
+    maxWidth: '100%',
+    fontSize: typeScale.bodySmall,
+    lineHeight: lineHeight.bodySmall,
+    fontWeight: fontWeight.medium,
+    color: c.textPrimary,
+  },
+  title: {
+    fontSize: typeScale.body,
+    lineHeight: lineHeight.body,
+    fontWeight: fontWeight.medium,
+    color: c.textPrimary,
+  },
+  body: {
+    fontSize: typeScale.bodySmall,
+    lineHeight: lineHeight.bodySmall,
+    fontWeight: fontWeight.regular,
+    color: c.textPrimary,
+  },
+  note: {
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.regular,
+    color: c.textSecondary,
+  },
+  releaseError: {
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.md,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.regular,
+    color: c.textSecondary,
+  },
+  metadata: {
+    maxWidth: '100%',
+    fontSize: typeScale.caption,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.regular,
+    color: c.textTertiary,
+  },
+  status: {
+    paddingVertical: spacing.md,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.regular,
+    color: c.textSecondary,
+  },
+  sectionLabel: {
+    marginTop: spacing.md,
+    marginBottom: spacing.xs,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.semibold,
+    color: c.textTertiary,
+  },
 });

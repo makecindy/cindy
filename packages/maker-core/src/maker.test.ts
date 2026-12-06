@@ -139,6 +139,28 @@ describe('Maker agent status', () => {
     });
   });
 
+  // Unit regression: binaryOnly status checks on the send hot path must not invoke
+  // agent.getAuthState() (which can spawn CLI auth status / reconcile system auth).
+  // Existing tests only exercised full status; minimal input: binaryOnly: true with
+  // a throwing getAuthState().
+  it('skips agent.getAuthState when binaryOnly is requested', async () => {
+    const getAuthState = vi.fn(async () => {
+      throw new Error('auth probe should not run');
+    });
+    const agent = createAgent(async () => undefined, 'claude-code');
+    Object.assign(agent, {
+      getBinaryPath: () => '/usr/local/bin/claude',
+      getAuthState,
+    });
+    const maker = new Maker({ agents: { 'claude-code': agent }, storage: createStorage(), logger: createLogger() });
+    await expect(maker.getAgentStatus('claude-code', { binaryOnly: true })).resolves.toEqual({
+      binaryReady: true,
+      binaryPath: '/usr/local/bin/claude',
+      authReady: false,
+    });
+    expect(getAuthState).not.toHaveBeenCalled();
+  });
+
   it('registers an optional agent after construction idempotently', () => {
     const maker = new Maker({
       agents: {},

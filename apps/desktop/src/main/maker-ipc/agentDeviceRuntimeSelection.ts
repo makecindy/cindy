@@ -2,6 +2,7 @@ import type { AgentKind } from '@cindy/maker-core';
 import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
@@ -95,10 +96,17 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         (previousIntent.targetAgentDeviceId === undefined || previousIntent.targetAgentDeviceId === runtimeStatus.agentDeviceId)
           ? previousIntent.confirmedContextWindow : undefined);
       const deviceLinkModelSelectionOrigin = readDeviceLinkModelSelectionOrigin();
+      const scheduledBaseline = parseScheduledModelBaseline(runtimeStatus.scheduledModelBaseline);
+      const currentAgentDeviceId = runtimeStatus.agentDeviceId ?? null;
+      const projectedAgentDeviceId =
+        scheduledBaseline?.agentDeviceId !== undefined
+          ? scheduledBaseline.agentDeviceId
+          : currentAgentDeviceId;
       const intent = {
         ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
         ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
         ...(internalOptions.configStaged === true ? { configStaged: true } : {}),
+        ...(internalOptions.preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
         ...(internalOptions.modelGroupPickedKey ? { modelGroupPickedKey: internalOptions.modelGroupPickedKey } : {}),
         ...(internalOptions.routeChangeAttribution ? { routeChangeAttribution: internalOptions.routeChangeAttribution } : {}),
         sameAgentSelection: true,
@@ -107,6 +115,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         providerId: targetProviderId,
         effort: targetEffort ?? undefined,
         fastMode: targetFastMode,
+        ...(currentAgentDeviceId !== projectedAgentDeviceId ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
         ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
       };
       const remoteChoice = {
@@ -348,6 +357,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         if (!axisOnly) await live.setModel?.(model, {
           providerId: targetProviderId,
           ...(targetEffort ? { effort: targetEffort } : {}),
+          ...(agentKind === 'pi' && atomicSelection?.thinking !== undefined ? { thinkingEnabled: atomicSelection.thinking } : {}),
         });
         if (atomicSelection) {
           // Codex setModel changes only the route. Axis-only updates need setEffort for every
@@ -369,8 +379,15 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       if (startSelectedDeviceRuntime || targetEffort !== null) patch.effort = targetEffort;
       patch.fastMode = targetFastMode;
     }
-    await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit
-      ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
+    try {
+      await input.applyModelChoicePermission?.();
+      await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit
+        ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
+    } catch (error) {
+      const current = internalOptions.modelChoiceCommit && maker.getSession(sessionId);
+      if (current) await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(current, 'runtime-refresh'));
+      throw error;
+    }
     if (internalOptions.source === 'user' && !internalOptions.configStaged) {
       await updateScheduledPreference(sessionId, null);
       await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});

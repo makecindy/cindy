@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import { MAIN_OWNED_SEND_CONTEXT, TurnDispatchRejectedError, type AgentDeps } fr
 import type { Logger } from '../../../interfaces/logger.js';
 
 const fixture = vi.hoisted(() => ({
+  historyFixture: false,
   transport: null as PiTransport | null,
   child: null as import('node:child_process').ChildProcess | null,
   packageToken: undefined as string | undefined,
@@ -55,10 +56,14 @@ vi.mock('../transport.js', async (importOriginal) => {
           closeSync(outputFd);
         };
         const result = { content: [{ type: 'text', text: 'fixture build complete' }] };
+        const fs = require('node:fs');
+        const history = require('node:path').join(process.cwd(), 'fixture-session.jsonl');
+        let restored = '';
         let rpcLost = false;
         let eofOnAbort = false;
         let retryEndOnAbort = false;
         let loseNextPrompt = false;
+        let rejectNextPrompt = false;
         const finish = (omit) => {
           if (omit !== 'tool_execution_end') output({ type: 'tool_execution_end', toolCallId: 'build-1', toolName: 'bash', result });
           if (omit !== 'message_end') output({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'Build finished.' }],
@@ -100,6 +105,7 @@ vi.mock('../transport.js', async (importOriginal) => {
             loseNextPrompt = true;
             return;
           }
+          if (cmd.type === 'fixture_reject_next_prompt') { rejectNextPrompt = true; return; }
           if (cmd.type === 'fixture_lose_rpc') {
             rpcLost = true;
             output({ type: 'fixture_rpc_losing' });
@@ -122,15 +128,39 @@ vi.mock('../transport.js', async (importOriginal) => {
             });
             return;
           }
-          if (cmd.type === 'fixture_exit') return process.exit(23);
-          output({ type: 'response', id: cmd.id, command: cmd.type, success: true,
+          if (cmd.type === 'fixture_exit') {
+            if (cmd.stderr) writeSync(2, cmd.stderr);
+            return process.exit(23);
+          }
+          if (cmd.type === 'switch_session' && process.env.FIXTURE_HISTORY) {
+            restored = fs.readFileSync(cmd.sessionPath, 'utf8').trim();
+          }
+          const rejectedPrompt = cmd.type === 'prompt' && rejectNextPrompt;
+          if (rejectedPrompt) rejectNextPrompt = false;
+          output({ type: 'response', id: cmd.id, command: cmd.type, success: !rejectedPrompt,
+            ...(rejectedPrompt ? { error: 'fixture rejected prompt' } : {}),
             data: cmd.type === 'get_state'
-              ? { sessionFile: '/fixture/session.jsonl', model: { id: 'm', provider: 'cindy', contextWindow: 200000 } }
+              ? { sessionFile: process.env.FIXTURE_HISTORY ? history : '/fixture/session.jsonl', model: { id: 'm', provider: 'cindy', contextWindow: 200000 } }
               : { commands: [], entries: [] } });
           if (cmd.type === 'prompt') {
+            if (rejectedPrompt) return;
             if (loseNextPrompt) return endOutput();
             output({ type: 'agent_start' });
+            if (restored && cmd.message === 'Continue') {
+              output({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop',
+                content: [{ type: 'text', text: restored }] } });
+              output({ type: 'agent_settled' });
+              return;
+            }
             output({ type: 'tool_execution_start', toolCallId: 'build-1', toolName: 'bash', args: { command: 'fixture-build', timeout: 1800 } });
+            if (process.env.FIXTURE_HISTORY) {
+              fs.appendFileSync(history, result.content[0].text + '\\n');
+              output({ type: 'tool_execution_end', toolCallId: 'build-1', toolName: 'bash', result });
+              output({ type: 'message_start', message: { role: 'toolResult' } });
+              output({ type: 'message_end', message: { role: 'toolResult', content: result.content } });
+              output({ type: 'message_start', message: { role: 'assistant', content: [] } });
+              output({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'private reply' } });
+            }
           }
           if (cmd.type === 'abort') {
             if (eofOnAbort) endOutput();
@@ -143,6 +173,7 @@ vi.mock('../transport.js', async (importOriginal) => {
       for (const key of ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TMPDIR', 'TEMP', 'TMP']) {
         if (process.env[key] !== undefined) env[key] = process.env[key];
       }
+      if (fixture.historyFixture) env.FIXTURE_HISTORY = '1';
       fixture.packageToken = opts.env.CINDY_PI_PACKAGE_MANAGEMENT;
       fixture.transport = actual.createPiStdioTransport({
         ...opts, binaryPath: process.execPath, args: ['-e', program], env,
@@ -153,7 +184,7 @@ vi.mock('../transport.js', async (importOriginal) => {
 });
 
 import { PiAgent } from '../index.js';
-import { Session } from '../../../session.js';
+import { Session, type SessionSendOptions } from '../../../session.js';
 
 const logger: Logger = {
   trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger,
@@ -188,9 +219,20 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     fixture.transport = null;
     fixture.child = null;
     fixture.packageToken = undefined;
+    fixture.historyFixture = false;
   });
 
-  async function start(
+  function nextSessionEvent(source: Session, type: AgentEvent['type']): Promise<void> {
+    return new Promise(resolve => {
+      const unsubscribe = source.onEvent(event => {
+        if (event.type !== type) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+  }
+
+  async function prepare(
     fakeClock = false,
     overrides: Partial<AgentDeps> = {},
     sessionOpts: Partial<Parameters<PiAgent['startSession']>[0]> = {},
@@ -225,10 +267,84 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       capabilities: agent.capabilities, logger,
     });
     session.onEvent(event => events.push(event));
-    await session.send('Build the fixture');
-    await vi.waitFor(() => expect(events.some(event => event.type === 'tool_use')).toBe(true));
-    return { events, transport, handle, nativeFrames };
+    return { agent, events, transport, handle, nativeFrames };
   }
+
+  async function start(
+    fakeClock = false,
+    overrides: Partial<AgentDeps> = {},
+    sessionOpts: Partial<Parameters<PiAgent['startSession']>[0]> = {},
+    readyEvent: AgentEvent['type'] = 'tool_use',
+    sendOpts: SessionSendOptions = {},
+  ) {
+    const prepared = await prepare(fakeClock, overrides, sessionOpts);
+    const ready = nextSessionEvent(session!, readyEvent);
+    await session!.send('Build the fixture', sendOpts);
+    await ready;
+    return prepared;
+  }
+
+  // 三个 harness 的 send 入口共用同一份短语池: 从 send 到 pi 第一个事件之间状态条
+  // 必须已经有带昵称的文案, pi 自己的事件一到就把它覆盖掉。
+  it('pushes the personalized turn-start status before pi emits any event', async () => {
+    const { events } = await start(false, {}, {}, 'tool_use', { userName: '我是来买贵司股票的' });
+    const statuses = events.filter(event => event.type === 'status');
+    // 第一条状态文案就是昵称短语, 且早于 pi 自己的第一个回合事件。
+    expect(statuses[0]).toMatchObject({
+      source: 'pi',
+      data: { isRunning: true, status: expect.stringContaining('我是来买贵司股票的') },
+    });
+    expect(events.indexOf(statuses[0])).toBeLessThan(events.findIndex(event => event.type === 'tool_use'));
+    // pi 的事件随后接管状态条: 同一轮不会停在 turn-start 文案上。
+    expect(statuses.length).toBeGreaterThan(1);
+    expect((statuses.at(-1)!.data as { status: string }).status).not.toContain('我是来买贵司股票的');
+  });
+
+  // 派发阶段被明确拒收(pi 回了 success:false): 状态条要收回, 不能停在昵称短语上。
+  it('retracts the turn-start status when pi rejects the prompt before acceptance', async () => {
+    const { events, transport } = await prepare();
+    await transport.writeLine(JSON.stringify({ type: 'fixture_reject_next_prompt' }));
+    const result = await session!.send('Build the fixture', { userName: '我是来买贵司股票的' });
+    expect(result).toMatchObject({ accepted: false, reason: 'provider-rejected-before-dispatch' });
+    const statuses = events.filter(event => event.type === 'status');
+    expect(statuses[0]).toMatchObject({ data: { isRunning: true, status: expect.stringContaining('我是来买贵司股票的') } });
+    expect(statuses.at(-1)).toMatchObject({ data: { status: 'Done', isRunning: false } });
+  });
+
+  // #15066, stdio integration: earlier exit cases lack a completed side effect
+  // and a new process that reads its receipt through the native resume key.
+  it.each(['', 'TypeError: private-stderr /private/path token=private-value'])(
+    'preserves the completed tool and diagnoses exit before message_end (%#)', async stderr => {
+      fixture.historyFixture = true;
+      const { agent, events, transport, handle } = await start(false, {}, {}, 'tool_result_full');
+      const exited = nextSessionEvent(session!, 'error');
+      await transport.writeLine(JSON.stringify({ type: 'fixture_exit', stderr }));
+      await exited;
+      const terminals = events.filter(e => e.type === 'done' || e.type === 'error');
+      expect(terminals).toMatchObject([{ type: 'error', data: {
+        isTerminal: true, message: expect.stringContaining('code=23'),
+      } }]);
+      const message = (terminals[0].data as { message: string }).message;
+      expect(message).toContain('A tool result was received. The following assistant reply was interrupted.');
+      if (!stderr) expect(message).toContain('Exit cause unknown');
+      expect(message).toContain(stderr ? 'stderr: TypeError' : 'stderr: none observed');
+      expect(message).not.toMatch(/private|fixture build complete/);
+
+      await session!.close();
+      const resumed = await agent.startSession({ sessionId: 'long-tool', workingDir: root,
+        model: 'm', resumeSessionId: handle.id });
+      session = new Session({ id: 'long-tool', agentKind: 'pi', workDir: root, handle: resumed,
+        capabilities: agent.capabilities, logger });
+      const next: AgentEvent[] = [];
+      session.onEvent(event => next.push(event));
+      const completed = nextSessionEvent(session, 'done');
+      await session.send('Continue');
+      await completed;
+      expect(next.find(e => e.type === 'text')?.data).toMatchObject({ text: 'fixture build complete' });
+      expect(next.some(e => e.type === 'tool_use')).toBe(false);
+      expect(readFileSync(handle.id, 'utf8').trim().split('\n')).toEqual(['fixture build complete']);
+    },
+  );
 
   // #10651: cover host-only termination as well as translator completion using
   // the production queue/Session. The fixture never executes markup as a tool.

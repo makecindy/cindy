@@ -19,6 +19,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ mode: 'remote' }) }
 vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn(), debug: vi.fn() }) }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('../../components/settings/VoiceConversationGlobalSettingsCard', () => ({ VoiceConversationGlobalSettingsCard: () => null }));
 vi.mock('../../components/settings/VoiceSpeakerFilterCard', () => ({ VoiceSpeakerFilterCard: () => null }));
 vi.mock('../../components/settings/VoiceOfflineAsrCard', () => ({ VoiceOfflineAsrCard: () => null }));
 const serviceModel = vi.hoisted(() => ({ current: {

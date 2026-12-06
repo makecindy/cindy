@@ -1,5 +1,6 @@
 import type { KeyObject } from 'node:crypto';
 import type { AgentNetUplink } from '@cindy/agent-net-relay/client';
+import type { PathRouteEvent } from './pathRouter.js';
 import type { AgentNetRtcRuntime } from './webrtcOverlay.js';
 export type PathPreference = 'auto' | 'direct' | 'relay';
 export type PeerRelayVia = RelayRoute['via'] | 'webrtc';
@@ -16,6 +17,8 @@ export interface PeerPathMetrics {
   peerRelayVia?: PeerRelayVia | null;
   /** Underlying direct transport (`'webrtc'` when direct P2P uses WebRTC DataChannel instead of native UDP). */
   directTransport?: 'udp' | 'webrtc';
+  /** Present while WebRTC carries traffic (P2P or TURN); null until that carrier has an RTT sample. */
+  webrtcRttMs?: number | null;
 }
 
 export interface RosterEntry { id: string; dial: unknown; }
@@ -46,8 +49,8 @@ export interface PeerChannel {
    */
   readonly sessionBodies?: boolean;
   path?(): 'direct' | 'relay' | null;
-  /** Live RTT of both direct and relay paths (when measured) plus the local path preference. */
-  pathMetrics?(): PeerPathMetrics;
+  /** Live RTT and preference. A passive read leaves standby probing and route observations to the transport. */
+  pathMetrics?(mode?: 'passive'): PeerPathMetrics;
   /** Change the local path preference (`auto` / `direct` / `relay`) and sync it with the peer on the control stream. */
   setPathPreference?(preference: PathPreference): void;
   /** The peer's authenticated direct UDP address while `path()` is `'direct'`, so a fast foreground resume can dial it first. */
@@ -199,9 +202,18 @@ export function candidatePriorityRank(address: string): number {
   if (priv && !v6) return 2;
   return 3;
 }
-/** Short non-sensitive peer reference matching workerSocket.ts log formatting. */
+/**
+ * Short non-sensitive peer reference matching workerSocket.ts log formatting (device-link `shortDeviceRef`): eight identifying
+ * characters, after a readable prefix such as `dev-dev-` that development computers share (2026-12-03: every development peer
+ * logged as `dev-dev-`, so the stay-on-relay lines could not be told apart).
+ */
 export function shortPeerLogRef(deviceId: string): string {
-  return deviceId.startsWith('guest:') ? deviceId.slice(0, 8) : deviceId.slice(0, 8);
+  const split = deviceId.lastIndexOf('-');
+  if (split > 0 && split <= 48) {
+    const tail = deviceId.slice(split + 1);
+    if (/^[a-f\d]{16,}$/i.test(tail)) return deviceId.slice(0, split + 1) + tail.slice(0, 8);
+  }
+  return deviceId.slice(0, 8);
 }
 /**
  * Classifies NAT mapping behavior from STUN responses observed on a single local UDP socket.
@@ -237,6 +249,19 @@ export function formatTransportDiagnosticsLog(diagnostics: TransportDiagnostics)
     + ` stun=${diagnostics.stunResponses}`
     + ` portMap=${diagnostics.portMapped ?? 'none'}`
     + ` candidates=public:${diagnostics.publicCandidates},local:${diagnostics.localCandidates}`;
+}
+export function formatPeerRouteEventLog(peer: string, event: PathRouteEvent): string {
+  const action = event.kind === 'auto-switch'
+    ? `auto-switch to=${event.to}`
+    : `return-to-relay attempt=${event.attempt} offRelayMs=${Math.round(event.offRelayMs)}`;
+  const parts = [`agent-net peer ${shortPeerLogRef(peer)} ${action}`];
+  if (event.directRttMs !== null && Number.isFinite(event.directRttMs)) {
+    parts.push(`directRtt=${Math.round(event.directRttMs)}ms`);
+  }
+  if (event.relayRttMs !== null && Number.isFinite(event.relayRttMs)) {
+    parts.push(`relayRtt=${Math.round(event.relayRttMs)}ms`);
+  }
+  return parts.join(' ');
 }
 /** Formats non-sensitive per-peer stay-on-relay diagnostics for `onLog` (never IPs, ports, or keys). */
 export function formatPeerRelayDiagnosticsLog(info: PeerRelayDiagnostics): string {

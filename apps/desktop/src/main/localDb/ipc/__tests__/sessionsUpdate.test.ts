@@ -213,7 +213,13 @@ vi.mock('../../../maker-host/session-context-budget-store.js', async (importOrig
 });
 
 import { PendingCredentialSwitchService } from '../../../maker-ipc/pendingCredentialSwitch.js';
-import { createSessionRuntimeCleanup, createSessionRuntimeProjection, createSessionRuntimeProjector } from '../../../maker-ipc/sessionRuntimeProjection.js';
+import {
+  createSessionRuntimeCleanup,
+  createSessionRuntimeProjection,
+  createSessionRuntimeProjector,
+  createUpdateScheduledPreference,
+} from '../../../maker-ipc/sessionRuntimeProjection.js';
+import { readAgentSwitchSessionRow } from '../../../maker-ipc/agentSwitchDepsCore.js';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../../maker-ipc/sessionRuntimeControl.js';
 
 import {
@@ -285,6 +291,7 @@ function createDb(): void {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New CCS',
+      title_source TEXT,
       working_dir TEXT,
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
@@ -1472,8 +1479,8 @@ describe('local-db:sessions:update handler wiring', () => {
       effort: 'high',
       fastMode: false,
       permissionMode: 'bypassPermissions',
-      runtimeBaseline: undefined,
-      runtimeEffective: undefined,
+      runtimeBaseline: null,
+      runtimeEffective: null,
       runtimePending: null,
       runtimeBaselineRecoveryPending: false,
     });
@@ -3252,6 +3259,88 @@ describe('task snooze persistence', () => {
     } finally {
       setSessionRuntimeProjector(null);
     }
+  });
+
+  // 2026-12-03 regression: clearing an un-restored remote scheduledModelBaseline after a user
+  // switch lands on local ACP or local built-in must publish the real DB route (including
+  // agentKind='acp' and agentDeviceId=null) so the renderer exits the stale remote projection.
+  // Also verifies readAgentSwitchSessionRow returns scheduledModelBaseline for switch intent logic.
+  // Production entry: readAgentSwitchSessionRow + createUpdateScheduledPreference. Tier: unit.
+  it.each([
+    {
+      name: 'local ACP row after clearing remote baseline',
+      sessionId: 'acp-after-sched',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+      effort: 'high',
+      expectedPatch: {
+        agentKind: 'acp',
+        agentDeviceId: null,
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:agy:agy',
+        effort: 'high',
+        fastMode: false,
+        runtimeBaseline: null,
+        runtimeEffective: null,
+        runtimePending: null,
+        runtimeBaselineRecoveryPending: false,
+      },
+    },
+    {
+      name: 'local built-in row after clearing remote baseline',
+      sessionId: 'codex-after-sched',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      effort: 'medium',
+      expectedPatch: {
+        agentKind: 'codex',
+        agentDeviceId: null,
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'medium',
+        runtimeBaselineRecoveryPending: false,
+      },
+    },
+  ])('publishes persisted route when updateScheduledPreference clears baseline: $name', async (example) => {
+    const remoteBaseline = JSON.stringify({
+      scopeId: 'sched-clear',
+      agentKind: 'claude-code',
+      agentDeviceId: 'remote-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'acceptEdits',
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'After sched', 'active', ?, NULL, ?, ?, ?, 0, 'default', ?, 1, 1)`,
+    ).run(example.sessionId, example.agentKind, example.model, example.providerId, example.effort, remoteBaseline);
+
+    const switchRow = await readAgentSwitchSessionRow(example.sessionId);
+    expect(switchRow?.scheduledModelBaseline).toBe(remoteBaseline);
+
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const updateScheduledPreference = createUpdateScheduledPreference({
+      broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
+    });
+    const cleared = await updateScheduledPreference(example.sessionId, null);
+    expect(cleared).toBe(true);
+    const lastBroadcast = h.tapWindowBroadcast.mock.calls.at(-1);
+    expect(lastBroadcast).toEqual([
+      'local-db:sessions:patched',
+      {
+        sessionId: example.sessionId,
+        patch: expect.objectContaining(example.expectedPatch),
+      },
+    ]);
+    // Verify JSON wire round-trip (Device Link / Node Host SSE) retains explicit null clearing fields.
+    const serializedPatch = JSON.parse(
+      JSON.stringify((lastBroadcast?.[1] as { patch: Record<string, unknown> }).patch),
+    ) as Record<string, unknown>;
+    expect(serializedPatch).toMatchObject(example.expectedPatch);
   });
 
   // 2026-11-27 回归：globalMemoryTidyRuntime 曾向 broadcastSessionPatched 传数字 updatedAt，

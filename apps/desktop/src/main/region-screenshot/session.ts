@@ -32,6 +32,7 @@ import {
   type RegionScreenshotAction,
   type RegionScreenshotBegin,
   type RegionScreenshotBitmap,
+  type RegionScreenshotComposeTarget,
   type RegionScreenshotWindow,
   type RegionScreenshotHit,
 } from '../../shared/regionScreenshot';
@@ -54,6 +55,8 @@ export interface DisplayCapture {
 export interface RegionScreenshotResult {
   translationLanguage?: ScreenshotTranslationLanguage;
   ownerScope?: string;
+  /** 从输入框发起的截图要回到的输入框。 */
+  composerTarget?: RegionScreenshotComposeTarget | null;
   action: RegionScreenshotAction;
   image: NativeImage;
   display: Display;

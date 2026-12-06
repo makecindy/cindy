@@ -19,10 +19,12 @@ import {
   REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS,
   REMOTE_AGENT_MAX_PAYLOAD_BYTES,
   REMOTE_AGENT_MAX_UPLOAD_CHUNKS,
+  REMOTE_AGENT_PLUGIN_ENGINE_KIND,
   REMOTE_AGENT_UPLOAD_CHUNK_BYTES,
   parseRemoteAgentCaps,
   parseRemoteAgentStreamItem,
   shortDeviceRef,
+  type RemoteAgentWalkApproval,
   type RemoteAgentCaps,
   type RemoteAgentErrorInfo,
   type RemoteAgentEngineKind,
@@ -117,8 +119,10 @@ export interface RemoteAgentRunHandlers {
   onClosed(reason: string, error?: RemoteAgentErrorInfo, idleReclaimed?: boolean): void;
   /** 本机还有这个任务的工作在进行、对方看不到(拉取时报 hold，对方不按闲置收回)。 */
   holdsRemote?(): boolean;
+  walkApproval?(): RemoteAgentWalkApproval | undefined;
   onSend?(): void;
-  recoverAuthorization?(): Promise<void>;
+  recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
+  canRecoverAuthorization?(): boolean;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -164,7 +168,11 @@ export class RemoteAgentRunClient implements PolledRun {
   /** 正在回答的反向请求(从收到到回包交付完)。 */
   private answering = 0;
   private readonly pendingCalls = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
-  private started: { resolve(handle: Record<string, unknown>): void; reject(error: Error): void } | null = null;
+  private started: {
+    resolve(handle: Record<string, unknown>): void;
+    reject(error: Error): void;
+    replied?: Map<string, AbortController>;
+  } | null = null;
   private readonly splitter = new LineSplitter(MAX_LINE_BYTES);
   private readonly inflight = new Map<string, AbortController>();
   private readonly deliveryAbort = new AbortController();
@@ -191,8 +199,12 @@ export class RemoteAgentRunClient implements PolledRun {
     });
   }
 
-  async recoverAuthorization(): Promise<void> {
-    if (!this.closed) await this.handlers.recoverAuthorization?.();
+  async recoverAuthorization(options?: { force?: boolean }): Promise<void> {
+    if (!this.closed) await this.handlers.recoverAuthorization?.(options);
+  }
+
+  canRecoverAuthorization(): boolean {
+    return !this.closed && (this.handlers.canRecoverAuthorization?.() ?? Boolean(this.handlers.recoverAuthorization));
   }
 
   static async caps(invoke: RemoteAgentInvoke): Promise<RemoteAgentCaps> {
@@ -316,7 +328,11 @@ export class RemoteAgentRunClient implements PolledRun {
       if (this.closed) throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
       requireActive?.();
       const started = new Promise<Record<string, unknown>>((resolve, reject) => {
-        this.started = { resolve, reject };
+        this.started = {
+          resolve,
+          reject,
+          ...(agentKind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? { replied: new Map() } : {}),
+        };
       });
       try {
         await timing.measure('open-request', () => {
@@ -456,6 +472,10 @@ export class RemoteAgentRunClient implements PolledRun {
     return this.closed;
   }
 
+  walkApproval(): RemoteAgentWalkApproval | undefined {
+    return this.closed ? undefined : this.handlers.walkApproval?.();
+  }
+
   holdsRemote(): boolean {
     return !this.closed && this.handlers.holdsRemote?.() === true;
   }
@@ -540,8 +560,9 @@ export class RemoteAgentRunClient implements PolledRun {
         void this.answer(item.requestId, item.request);
         return;
       case 'cancel':
-        this.inflight.get(item.requestId)?.abort();
+        (this.inflight.get(item.requestId) ?? this.started?.replied?.get(item.requestId))?.abort();
         this.inflight.delete(item.requestId);
+        this.started?.replied?.delete(item.requestId);
         return;
       case 'ws':
         this.handlers.onWs(item);
@@ -566,7 +587,11 @@ export class RemoteAgentRunClient implements PolledRun {
       if (this.closed || abort.signal.aborted) return;
       await this.deliverReply(requestId, reply, abort.signal);
     } finally {
-      if (this.inflight.get(requestId) === abort) this.inflight.delete(requestId);
+      if (this.inflight.get(requestId) === abort) {
+        this.inflight.delete(requestId);
+        // 已取消的回包也会收到 RPC 回执。启动结果之前仍须认领事件流中后到的 cancel。
+        if (!abort.signal.aborted) this.started?.replied?.set(requestId, abort);
+      }
       this.answering -= 1;
     }
   }
@@ -603,7 +628,10 @@ export class RemoteAgentRunClient implements PolledRun {
           attempt,
           error: String(error),
         });
-        if (!retryable) return;
+        if (!retryable) {
+          this.inflight.get(requestId)?.abort();
+          return;
+        }
         if (!isDeliveryBackpressure(error)) await sleep(delay);
         delay = Math.min(delay * 2, 5_000);
       }

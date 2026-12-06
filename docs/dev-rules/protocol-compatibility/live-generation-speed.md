@@ -23,7 +23,7 @@
 - `latest.kind = stream` 为最近有效窗口的估算。可见正文、工具参数、原样输出的推理文本、按 token 计数的推理流可采样。压缩摘要的字数与真实推理量没有稳定比例，只用于暂估累计输出。
 - `latest.kind = request` 为时长至少 1 秒、可配对请求的结算均速（有供应商计时的请求不限时长，见下），供界面标为「上次请求均速」。首个有效样本前 `latest` 为 null。状态栏和浮窗使用同一读数：状态栏只在采样后 60 秒内把它当作实时速度显示（只显示数值，不加「最近」字样）；浮窗一直显示本轮最后一次读数，新的一轮开始才清空。Desktop 与 Mobile 同一口径：有 `tokenSpeed` 时以它为准，不受 `generationReliable`（只描述旧的用量计数，Claude／Pi 一轮有子代理输出时即为 false）或状态条是否可见影响；主机撤回速度时会同时去掉 `tokenSpeed`。
   `measurement.sampleAgeMs` 可选，由宿主计算，发送远程状态时计入宿主离线队列和微批等待的时间。查看端在接收时换算成自己的时间，连接两端无需对时。重复读数只缩短有效期，暂停与重新打开视图不续期。`measuredAt` 仍标识宿主采样，未带样本年龄的旧宿主沿用原时间戳逻辑。自建中转透传既有状态事件，帧、鉴权和重投规则保持原样。
-- `measurement.average` 按所有满足计量条件的已结算请求汇总：可配对输出 token 之和除以对应生成秒数。分子排除首包积压与未流出的推理，分母排除补估生成时间、工具执行和等待。首次结算前为 null。Pi 缺用量的请求保留累计输出估算，单独结束计时。ACP 插件执行引擎同样接入这套 `CalibratedTokenSpeedMeter` 链路：`agent_message_chunk` 与 `agent_thought_chunk` 驱动流式测速（Claude／Gemini／GPT-5 等摘要思考模型按 `summarizedThinking` 处理，避免摘要突发污染流速），工具调用、权限审批、表单问答与账号验证期间暂停生成时钟；普通的 `usage_update` 仅含上下文窗口与可选费用，不据此计算速度，若插件经可选扩展 `usage_update._meta.cindy.requestUsage` 在单次模型请求结束时上报 `{ outputTokens, thoughtTokens?, durationMs? }`，宿主立即在回合中途结算该请求并在速度图打点；否则在 `session/prompt` 结束时按 `PromptResponse.usage`（含 `thoughtTokens`）结算，包含未流式工具调用且无逐请求上报的混合回合对整轮 `durationMs` 保持 fail-closed，避免把多步输出除以部分流式时长。`acp/prompt_end` 另附可选的 `durationMs`、`turnDurationMs` 与 `generationTrace`，由桌面与 Node Host 写入消息级 `turnUsageDetails`。
+- `measurement.average` 按所有满足计量条件的已结算请求汇总：可配对输出 token 之和除以对应生成秒数。分子排除首包积压与未流出的推理，分母排除补估生成时间、工具执行和等待。首次结算前为 null。Pi 缺用量的请求保留累计输出估算，单独结束计时。ACP 插件执行引擎同样接入这套 `CalibratedTokenSpeedMeter` 链路：`agent_message_chunk` 与 `agent_thought_chunk` 驱动流式测速（Claude／Gemini／GPT-5 等摘要思考模型按 `summarizedThinking` 处理，避免摘要突发污染流速），工具调用、权限审批、表单问答与账号验证期间暂停生成时钟；普通的 `usage_update` 仅含上下文窗口与可选费用，不据此计算速度，若插件经可选扩展 `usage_update._meta.cindy.requestUsage` 在单次模型请求结束时上报 `{ outputTokens, thoughtTokens?, durationMs? }`（亦兼容 `reasoningTokens` 别名），宿主立即在回合中途结算该请求并在速度图打点；否则在 `session/prompt` 结束时按 `PromptResponse.usage`（含 `thoughtTokens` / `reasoningTokens`）结算，包含未流式工具调用且无逐请求上报的混合回合对整轮 `durationMs` 保持 fail-closed，避免把多步输出除以部分流式时长。`acp/prompt_end` 另附可选的 `durationMs`、`turnDurationMs` 与 `generationTrace`，由桌面与 Node Host 写入消息级 `turnUsageDetails`。
 - `trace.requestRateTimes` 标记宿主曲线上来自请求结算的位置。新端首次在暂停期间收到状态也可还原已有曲线。以上字段均可选，兼容旧端；不增加请求、订阅或持久化操作。
 口径来自真实录制的流：改动计数、窗口或校准前后，用 `pnpm exec tsx scripts/token-speed-replay.ts`
 回放（不带参数时回放测试用的 Claude Code 与 Codex 录制，也可传入 `scripts/token-speed-capture.ts`
@@ -65,8 +65,8 @@ Codex 流出的思考摘要从文字估算、按真实推理用量校准；同�
 曲线裁剪不再丢峰值。旧主机没有它时使用客户端已观察到的峰值，旧客户端忽略此字段。
 
 
-`tokenSpeed.trace` 为可选的有界本轮轨迹，随既有状态快照发送。Claude Code 与 Pi 结束时保存的轨迹只看测速器自身是否有效（时钟异常时它自行作废），不看旧计数的可靠标记：测速器只按主线程自己的请求配对，子代理输出让结果总量与逐次统计对不上时，曾使约四分之一的真实 Claude 轮次结束后没有速度图。客户端的速度图和下方统计（本轮平均、累计输出、峰值、推理占比）同属当前一轮：新的一轮开始时图从空白重画，不接着画上一轮的曲线与推理笔画。新客户端用其请求标记与
-累计输出恢复整轮推理占比，切换任务或首次打开运行中任务后也能恢复。旧客户端忽略该字段，
-新客户端连旧宿主时继续按观察到的 `request` 累计。轨迹的速度读数、请求标记各最多 48 项，
+`tokenSpeed.trace` 为可选的有界本轮轨迹，随既有状态快照发送。Claude Code 与 Pi 结束时保存的轨迹只看测速器自身是否有效（时钟异常时它自行作废），不看旧计数的可靠标记：测速器只按主线程自己的请求配对，子代理输出让结果总量与逐次统计对不上时，曾使约四分之一的真实 Claude 轮次结束后没有速度图。客户端的速度图和下方统计（本轮平均、累计输出、峰值、推理占比）同属当前一轮：新的一轮开始时图从空白重画，不接着画上一轮的曲线与推理笔画。桌面与手机速度浮窗均不绘制常驻圆点，并在宿主上报推理拆分后显示「推理占比」。新客户端用其请求标记、可选的整轮 `reportedThinkingTokens`（仅在引擎上报了整轮思考总量但部分或全部中间步骤缺少逐请求拆分时填充，例如多步 ACP 插件回合，不伪造逐次推理笔画）与
+累计输出恢复整轮推理占比，切换任务或首次打开运行中任务后也能恢复。旧客户端忽略新增字段，
+新客户端连旧宿主时继续按观察到的 `request` 或 `marks` 累计。轨迹的速度读数、请求标记各最多 48 项，
 不会随轮次长度无限增长。长轮次合并覆盖时间范围最小的相邻标记，位置为请求数加权中心，
 保留总推理量与请求数，图中位置属于限长采样近似。无服务端协议或中转适配变化。

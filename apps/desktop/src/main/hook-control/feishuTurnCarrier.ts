@@ -28,7 +28,11 @@ import {
   type MessageOpPurpose,
   type MessageOpResultPayload,
 } from '@cindy/slack-hook-protocol';
-import { startFeishuTurnCarrier, type FeishuStreamingDeps } from '@cindy/im';
+import {
+  formatSharedBotPlainSignature,
+  startFeishuTurnCarrier,
+  type FeishuStreamingDeps,
+} from '@cindy/im';
 
 import {
   abortableSleep,
@@ -64,6 +68,12 @@ export interface OfficialFeishuTurnCarrierDeps {
   connectionId: string;
   requestId: string;
   externalKey: string;
+  /** 私聊 lane（私聊绝不加共享 Bot 群聊署名）。 */
+  directMessage?: boolean;
+  /** 群聊共享 Bot 的绑定主人可读显示名（私聊忽略；拿不到或为裸 ID 时安全降级不署名）。 */
+  ownerName?: string | null;
+  /** 当前桌面界面语言（用于署名中英文文案，缺省按中文）。 */
+  locale?: string;
   /** 该连接**当前**的发送函数; 断线时 undefined。每次出站现取, 不缓存旧 socket。 */
   getSend: () => MsgOpSendFn | undefined;
   router: MsgOpResultRouter;
@@ -219,8 +229,14 @@ export function createOfficialFeishuTurnCarrier(
     }
   }
 
+  const footerNote =
+    deps.directMessage === false
+      ? formatSharedBotPlainSignature(deps.ownerName, deps.locale) ?? undefined
+      : undefined;
+
   const streamingDeps: FeishuStreamingDeps = {
     isCurrent: isLive,
+    ...(footerNote ? { footerNote } : {}),
     async createCard(card) {
       const text = JSON.stringify(card);
       const pending = unresolvedProgressSend?.action;

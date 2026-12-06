@@ -5,6 +5,12 @@
  * Keep this module free of runtime dependencies so all client layers can use it.
  */
 export const CONTEXT_OVERFLOW_REASON = 'context-overflow';
+export const PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON = 'context_length_exceeded';
+
+/** Persisted provider errors may retain the upstream code instead of the translator reason. */
+export function isContextOverflowReason(reason: unknown): boolean {
+  return reason === CONTEXT_OVERFLOW_REASON || reason === PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON;
+}
 
 // Azure/LiteLLM may say "input exceeds ... context window" without a structured code.
 const CONTEXT_OVERFLOW_RE =

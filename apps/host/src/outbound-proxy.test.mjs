@@ -17,9 +17,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { getHostOutboundPathSnapshotFor, resolveHostOutboundProxy } from './outbound-proxy.ts';
+import { describeHostOutboundProxy, getHostOutboundPathSnapshotFor, resolveHostOutboundProxy } from './outbound-proxy.ts';
 
-const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'];
+const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy', 'CINDY_CLI_PROXY_BRIDGE_URL'];
 
 /** Runs fn with exactly the given proxy variables set (the runner's own proxy variables removed). */
 async function withProxyEnv(t, env, fn) {
@@ -46,6 +46,7 @@ const ENV_ROWS = [
   ['a loopback upstream is never proxied', { HTTPS_PROXY: 'http://127.0.0.1:7890' }, 'https://127.0.0.1:8443/v1', null],
   ['no proxy variable at all', {}, 'https://api.example.test/v1', null],
   ['only NO_PROXY', { NO_PROXY: 'other.example' }, 'https://api.example.test/v1', null],
+  ['inherited Cindy cli-proxy-bridge is ignored', { HTTPS_PROXY: 'http://127.0.0.1:54620', https_proxy: 'http://127.0.0.1:54620', CINDY_CLI_PROXY_BRIDGE_URL: 'http://127.0.0.1:54620' }, 'https://api.example.test/v1', null],
 ];
 
 test('the Host forwards through the same proxy for every proxy-variable setting as before', async t => {
@@ -73,5 +74,16 @@ test('without proxy variables the Host records an unresolved path, not a confirm
     await resolveHostOutboundProxy('https://env.example.test/v1');
     const { at: _at, ...snapshot } = getHostOutboundPathSnapshotFor(['https://env.example.test']);
     assert.deepEqual(snapshot, { source: 'env', kind: 'proxy', proxy: 'http://127.0.0.1:7890', upstream: 'https://env.example.test' });
+  });
+  // Inherited Cindy cli-proxy-bridge env vars are ignored in both resolution and status reporting.
+  await withProxyEnv(t, {
+    HTTPS_PROXY: 'http://127.0.0.1:54620',
+    https_proxy: 'http://127.0.0.1:54620',
+    CINDY_CLI_PROXY_BRIDGE_URL: 'http://127.0.0.1:54620',
+  }, async () => {
+    assert.equal(describeHostOutboundProxy().environmentVariables, false);
+    assert.equal(await resolveHostOutboundProxy('https://bridge-leak.example.test/v1'), null);
+    const { at: _at, ...snapshot } = getHostOutboundPathSnapshotFor(['https://bridge-leak.example.test']);
+    assert.deepEqual(snapshot, { source: 'system', kind: 'unknown', reason: 'session_unavailable', upstream: 'https://bridge-leak.example.test' });
   });
 });

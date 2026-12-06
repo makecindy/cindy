@@ -38,18 +38,24 @@
     },
     "hint": {
       "speakNow": "そのまま話しかけてください",
-      "muted": "ミュート中 — マイクをタップして解除"
+      "muted": "ミュート中 — マイクをタップして解除",
+      "tapForMore": "話しかけて開始 · タップで記録と設定"
     },
     "actions": {
       "mute": "ミュート",
       "unmute": "ミュート解除",
       "interrupt": "割り込む",
+      "stopTask": "現在のタスクを停止",
       "end": "通話を終了",
       "reconnect": "再接続",
       "dismiss": "閉じる",
       "showTranscript": "通話記録を表示",
       "hideTranscript": "通話記録を閉じる",
-      "openConversation": "会話を開く"
+      "openConversation": "会話を開く",
+      "collapse": "通話バーを折りたたむ",
+      "expand": "通話バーを展開",
+      "sendUtterance": "今すぐ送信",
+      "more": "詳細"
     },
     "notice": {
       "reconnecting": "音声接続が切断されました。自動再接続中（{{attempt}}/{{max}}）…",
@@ -66,10 +72,11 @@
       "permission": "マイクの権限が必要です。端末の設定で許可してから再試行してください。",
       "microphone": "マイクの起動または収音に失敗しました。オーディオ機器を確認して再試行してください。",
       "busy": "別の音声通話が進行中です。先に終了してから開始してください。",
-      "modelUnavailable": "PC 側で利用可能なリアルタイム音声モデルが設定されていません。PC の仲間の音声設定を確認してください。",
+      "modelUnavailable": "パソコンに利用可能な音声モデルがありません。設定 → 音声で確認してください。",
       "hostOffline": "PC がオフラインまたは未接続です。接続回復後に再試行してください。",
       "invalidCompanion": "この会話では仲間との音声通話を利用できません。",
-      "connection": "音声接続が切断されました。「再接続」をタップしてください。"
+      "connection": "音声接続が切断されました。「再接続」をタップしてください。",
+      "invalidSession": "このタスクは利用できないか、音声通話に対応していません。"
     },
     "settings": {
       "title": "音声通話設定",
@@ -79,8 +86,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "リアルタイム音声 · Cindy AI",
       "cindyPro": "リアルタイム音声 Pro · Cindy AI",
-      "cindyStandardHint": "標準プラン · 高速応答・低コスト",
-      "cindyProHint": "Pro プラン · 理解力が高く、標準より単価が高くなります（実使用量で課金）",
+      "cindyStandardHint": "標準プラン · 目安 {{price}}/分（高速応答・実使用量で課金）",
+      "cindyProHint": "Pro プラン · 目安 {{price}}/分（理解力重視・標準より高単価、実使用量で課金）",
       "byokBadge": "独自 API キー（BYOK）",
       "modelSection": "リアルタイム音声モデル",
       "protocolSection": "リアルタイム API プロトコル",
@@ -101,7 +108,19 @@
       "hostUpgrade": "「{{device}}」の Cindy はモバイルからの音声設定変更に未対応です。デスクトップ版を更新してください。",
       "loadFailed": "音声設定を読み込めませんでした。再試行してください。",
       "saveFailed": "保存できませんでした。再試行してください。",
-      "retry": "再試行"
+      "retry": "再試行",
+      "globalCurrentSection": "現在のグローバル音声設定",
+      "editGlobalVoice": "グローバル音声設定を変更",
+      "voiceFallbackNotice": "保存済みのカスタム音色は現在のグローバルモデルと非互換のため、グローバル音色にフォールバックしました。",
+      "companionModeSection": "仲間の会話方式",
+      "companionVoiceSection": "仲間の音色",
+      "followGlobal": "グローバルに従う",
+      "modeRealtime": "リアルタイム音声",
+      "modeRealtimeShort": "低遅延の双方向通話",
+      "modeSpeech": "音声合成",
+      "modeSpeechShort": "チャットモデルと TTS 読み上げ",
+      "restoreFollowGlobal": "グローバル設定に戻す",
+      "companionOverrideFootnote": "ここでは会話方式と音色の上書きのみ保存されます。モデルや話速はグローバル音声設定で管理します。"
     }
   },
   "piSubagentControl": {
@@ -420,7 +439,7 @@
       "handoffTitleEnglishSource": "引き継ぎ内容——整理後にこの会話の続きへ渡したコンテキスト要約。原文は英語(チャット履歴には含まれず、ここでのみ表示)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} トークンを節約",
+      "tokensBeforeAfter": "{{before}} → {{after}} トークン",
       "manual": "手動圧縮",
       "auto": "自動圧縮",
       "aria": "会話を圧縮しました"

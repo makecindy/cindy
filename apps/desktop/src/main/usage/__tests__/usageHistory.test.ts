@@ -353,6 +353,78 @@ describe('getSubscriptionValuePriceFor', () => {
 });
 
 describe('readUsageHistoryWith', () => {
+  // Unit, PR #14779: alias coverage must keep two separately priced catalog models
+  // apart through history, menu and widget projection even when one has a variant-shaped suffix.
+  it.each([
+    {
+      base: 'gpt-5.1-codex', variant: 'gpt-5.1-codex-max', vendor: 'openai',
+      baseAlias: '-xhigh', variantAlias: ':beta', variantName: /Codex Max$/i,
+    },
+    {
+      base: 'qwen3-235b-a22b', variant: 'qwen3-235b-a22b-2507', vendor: 'qwen',
+      baseAlias: '-2601', variantAlias: '-v1:0', variantName: /2507$/i,
+    },
+    {
+      base: 'gemma-4-31b-it', variant: 'gemma-4-31b-it:free', vendor: 'google',
+      baseAlias: '-xhigh', variantAlias: '-xhigh', variantName: /free/i,
+    },
+  ])('retains the catalog identity of $variant through unlisted wire variants', async ({ base, variant, vendor, baseAlias, variantAlias, variantName }) => {
+    const result = await readUsageHistoryWith(makeDeps({
+      getModelUsageSince: async () => [
+        modelRow(TODAY, 'pi', vendor + '/' + base + '#billing=api', actual(2), { inputTokens: 10 }),
+        modelRow(TODAY, 'pi', vendor + '/' + variant + '[200k]#billing=api', actual(2), { inputTokens: 15 }),
+        modelRow(TODAY, 'pi', vendor + '/' + base + baseAlias, actual(1), { inputTokens: 5 }),
+        modelRow(TODAY, 'pi', vendor + '/' + variant + variantAlias, actual(1), { inputTokens: 5 }),
+      ],
+    }), { currency: 'USD' });
+    expect(result.models.map(({ model, money, inputTokens }) => [model, money.amount, inputTokens])).toEqual([
+      [variant, 3, 20], [base, 3, 15],
+    ]);
+    const [variantLabel, baseLabel] = result.models.map(({ modelLabel }) => modelLabel);
+    expect(variantLabel).toMatch(variantName);
+    expect(baseLabel).toBeTruthy();
+    expect(baseLabel).not.toBe(variantLabel);
+    const scope = usageScope(result, [TODAY], []);
+    expect(scope.models['30']).toEqual([
+      { name: variantLabel, harness: 'pi', money: 3, tokens: 20 },
+      { name: baseLabel, harness: 'pi', money: 3, tokens: 15 },
+    ]);
+    expect(scope.modelSeries?.models.map(({ name }) => name)).toEqual([variantLabel, baseLabel]);
+    expect(scope.modelSeries?.tokens).toEqual([[20, 15, 0]]);
+  });
+
+  // Unit, usage history contract: an API variant and a subscription spelling share a
+  // model row, with each amount retained. Previous tests used different model ids.
+  it('merges Claude wire variants without merging payment and reference value', async () => {
+    const estimate: RegionalMoney = { ...actual(3), kind: 'value-estimate', approximate: true };
+    const result = await readUsageHistoryWith(makeDeps({
+      getModelUsageSince: async () => [
+        modelRow(TODAY, 'claude-code', 'claude-opus-5.5#billing=api', actual(2), { inputTokens: 10 }),
+        modelRow(TODAY, 'claude-code', 'global.anthropic.claude-opus-5-5[1m]#billing=subscription', estimate, { outputTokens: 20 }),
+      ],
+    }), { currency: 'USD' });
+    expect(result.models).toMatchObject([{
+      model: 'claude-opus-5-5', money: { amount: 2 }, estimatedMoney: { amount: 3 },
+      inputTokens: 10, outputTokens: 20,
+    }]);
+    expect(result.modelDaily.map(row => [row.apiMoney.amount, row.subscriptionEstimateMoney.amount])).toEqual([[2, 0], [0, 3]]);
+  });
+
+  // Unit, usage-device-rows-v1: an old row and two engines can all report one model.
+  // The wire sanitizer and history grouping must preserve both named engines and the legacy bucket.
+  it('keeps two named plugin engines distinct from legacy ACP rows after sync', async () => {
+    const row = modelRow(TODAY, 'acp', 'google/gemini-4-neon-xhigh', actual(0), { inputTokens: 10 });
+    const peer = sanitizeUsageDeviceRows({ spendDays: [], modelRows: [
+      row,
+      { ...row, providerId: 'acp-plugin:one:engine', engineName: 'Antigravity' },
+      { ...row, providerId: 'acp-plugin:two:engine', engineName: 'My plugin engine' },
+    ] });
+    const result = await readUsageHistoryWith(makeDeps({ getModelUsageSince: async () => peer!.modelRows }));
+    expect(result.models.map(model => [model.model, model.engineName, model.inputTokens])).toEqual([
+      ['gemini-4-neon', undefined, 10], ['gemini-4-neon', 'Antigravity', 10], ['gemini-4-neon', 'My plugin engine', 10],
+    ]);
+  });
+
   // Unit: an XD account switches from a USD key to a CNY gateway. The historical
   // USD day must reappear unchanged when switching the mixed window back to USD.
   it('selects the only source currency, then the settlement currency in a mixed window', async () => {
@@ -431,7 +503,7 @@ describe('readUsageHistoryWith', () => {
     expect(view.usage.scopes.all.daily).toEqual([expectedDay]);
     const widget = buildUsageWidgetSnapshot(view, Date.now(), () => null, scope.modelSeries)?.usage;
     expect(widget?.daily).toEqual([{ ...expectedDay, models: [amount ?? 0, 2, 0], modelTokens: [11635, 1, 0] }]);
-    expect(widget?.models).toEqual([{ name: usage.model, harness: 'acp' }, { name: 'other-model', harness: 'pi' }]);
+    expect(widget?.models).toEqual([{ name: 'Gemini 4 Hydrogen', harness: 'acp' }, { name: 'other-model', harness: 'pi' }]);
   });
 
   it('keeps media fees in actual totals and model detail without inventing chat tokens', async () => {
@@ -943,7 +1015,7 @@ describe('readUsageHistoryWith', () => {
 describe('production cache and empty payload', () => {
   // 单测：v5 曾把旧 USD 缓存为 0，升级必须重算；v6 则继续走原有磁盘复用路径。
   // 真实 readUsageHistory 读取临时磁盘文件；旧覆盖只检查写出的版本号，不能发现误复用。
-  it.each([5, 6, 7, 8])('recomputes old caches and reuses v8 cache (version %i)', async (version) => {
+  it.each([5, 6, 7, 8, 9, 10])('recomputes old caches and reuses v10 cache (version %i)', async (version) => {
     setActiveLedgerCurrency('CNY');
     const usd: RegionalMoney = { amount: 10, currency: 'USD', approximate: false, kind: 'actual-cost' };
     const cached = emptyUsageHistoryPayload();
@@ -955,8 +1027,8 @@ describe('production cache and empty payload', () => {
     await writeFile(file, JSON.stringify({ version, optsKey: 'user=user-a|days=30', payload: cached }));
     vi.mocked(getAllSpendDays).mockResolvedValue([{ day: TODAY, monies: [usd] }]);
     const result = await readUsageHistory({ days: 30 });
-    expect(result.totals.today.amount).toBe(version === 8 ? 67 : 10);
-    expect(result.stale).toBe(version === 8);
+    expect(result.totals.today.amount).toBe(version === 10 ? 67 : 10);
+    expect(result.stale).toBe(version === 10);
     // 等待既有后台刷新完成，避免清理临时目录时还有写入。
     await readUsageHistory({ days: 30, forceRefresh: true });
   });
@@ -1031,7 +1103,7 @@ describe('production cache and empty payload', () => {
       );
       expect(raw).toMatchObject({
         // v6 作废曾丢弃旧 USD 的展示缓存。
-        version: 8,
+        version: 10,
         optsKey: 'user=user-a|days=30',
         payload: {
           totals: {

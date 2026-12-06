@@ -10,6 +10,8 @@ export interface DeviceInformationNativeListProps {
   power: { label: string; onBattery: boolean } | null;
   /** 可远程打开时的「从其他工具导入」入口;不可打开时为 null。 */
   onImportSessions: (() => void) | null;
+  /** 可远程打开时:这台电脑分享出去的供应商(与设置里的「我分享的供应商」同一页,只看这一台),排在「管理」分组的导入之后;不可打开时为 null。 */
+  onOpenProviderShares: (() => void) | null;
   /** 远程更新;设备不支持远程更新时为 null。 */
   update: {
     entry: PeerUpdateEntry | undefined;

@@ -130,6 +130,18 @@ describe('mapServerMessages — persisted terminal error rows', () => {
     });
   });
 
+  // 桥接关闭的英文终态在历史恢复后仍需显示本地化文案；最小输入为携带 reason 的错误行，tier: unit。
+  it.each(['bridge_stream_closed'])('maps the %s terminal reason to existing localized copy', (reason) => {
+    const mapped = makerChatStore.__mapServerMessagesForTest([
+      errorRow(reason, { message: 'raw English failure', reason }),
+    ]);
+    expect(mapped[0]).toMatchObject({ role: 'error', errorReason: reason });
+    expect(ERROR_REASON_I18N_KEYS[mapped[0]!.errorReason!]).toBe('chat.errorBanner.replyFailed');
+    expect(errorReasonI18nKey(mapped[0]!.errorReason, 'raw English failure')).toBe(
+      'chat.errorBanner.replyFailed',
+    );
+  });
+
   it('restores message text and errorReason from structured content', () => {
     const mapped = makerChatStore.__mapServerMessagesForTest([
       errorRow('e1', {

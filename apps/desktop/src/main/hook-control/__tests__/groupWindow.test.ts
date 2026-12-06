@@ -33,6 +33,8 @@ vi.mock('../../localDb/client/current.js', () => ({
   }),
 }));
 
+import { SHARED_BOT_GROUP_IDENTITY_NOTE } from '@cindy/im';
+import { resolveOfficialOwnerDisplayName } from '../providerRouting.js';
 import {
   buildGroupContextPrefix,
   groupLaneOf,
@@ -1031,5 +1033,124 @@ describe('buildGroupContextPrefix', () => {
     // Stale account generation stops immediately.
     const expired = await collectOfficialGroupHistoryImages(imageServices, payload, assembly, () => false);
     expect(expired.images).toEqual([]);
+  });
+});
+
+describe('共享 Bot 群上下文身份标注与降噪', () => {
+  it('区分自己的 Cindy 与其他成员的 Cindy，剥离 bot 末尾署名噪音并附共享 Bot 提示语', async () => {
+    const now = Date.now();
+    // 1) 新服务端仅用 author.name 标明主人 + 正文末尾带系统署名
+    await recordGroupMessage(
+      frame({
+        messageId: 'bot-dash',
+        author: { name: 'Cindy(bot · Dash)', isBot: true },
+        text: '我帮你把 PR 建好了。\n\n*— Dash 的 Cindy*',
+        sentAt: now - 40_000,
+      }),
+    );
+    await recordGroupMessage(
+      frame({
+        messageId: 'bot-fico',
+        author: { name: 'Cindy(bot · Fico)', isBot: true },
+        text: '这是 Fico 那边的查询结果。\n\n— Fico 的 Cindy',
+        sentAt: now - 30_000,
+      }),
+    );
+    // 2) 结构化 ownerPrincipalId 在同群重名时仍精确区分「你的」vs「其他成员」
+    await recordGroupMessage(
+      frame({
+        messageId: 'bot-same-name-other',
+        author: {
+          name: 'Cindy(bot · Dash)',
+          isBot: true,
+          ownerPrincipalId: '888',
+          ownerName: 'Dash',
+        },
+        text: '另一位同名 Dash 的回复\n\n— Dash 的 Cindy',
+        sentAt: now - 25_000,
+      }),
+    );
+    // 3) 老服务端仅发裸 Cindy(bot) + 正文末尾带署名（兜底识别）
+    await recordGroupMessage(
+      frame({
+        messageId: 'bot-legacy-signed',
+        author: { name: 'Cindy(bot)', isBot: true },
+        text: '老服务端回流\n\n— Alice 的 Cindy',
+        sentAt: now - 20_000,
+      }),
+    );
+    // 4) 人类消息末尾带相似署名文字不被当作 bot 剥离或标注
+    await recordGroupMessage(
+      frame({
+        messageId: 'human-quote',
+        author: { name: 'Fico', isBot: false },
+        text: '刚才看到\n\n— Dash 的 Cindy',
+        sentAt: now - 10_000,
+      }),
+    );
+
+    const assembly = await buildGroupContextPrefix(
+      {
+        requestId: 'shared-bot-ctx',
+        externalKey: `telegram:group:1:-900:${PRINCIPAL_ID}:g1`,
+        workspace: 'chat',
+        sessionId: null,
+        prompt: '总结一下刚才谁说了什么',
+      },
+      true,
+      { ownerName: '@Dash' },
+    );
+
+    const [contextBody, footer] = assembly.prefix.split('</group_chat_context>');
+    expect(contextBody).toContain('[Cindy(bot · Dash · 你的)]');
+    expect(contextBody).toContain('我帮你把 PR 建好了。');
+    expect(contextBody).not.toContain('*— Dash 的 Cindy*');
+
+    expect(contextBody).toContain('[Cindy(bot · Fico)]');
+    expect(contextBody).toContain('这是 Fico 那边的查询结果。');
+    expect(contextBody).not.toContain('— Fico 的 Cindy');
+
+    expect(contextBody).toContain('[Cindy(bot · Dash · 其他成员)]');
+    expect(contextBody).toContain('另一位同名 Dash 的回复');
+
+    expect(contextBody).toContain('[Cindy(bot · Alice)]');
+    expect(contextBody).toContain('老服务端回流');
+
+    // 人类消息保留原文
+    expect(contextBody).toContain('[Fico]');
+    expect(contextBody).toContain('刚才看到\n\n— Dash 的 Cindy');
+
+    expect(footer).toContain(SHARED_BOT_GROUP_IDENTITY_NOTE);
+  });
+
+  it('resolveOfficialOwnerDisplayName 仅在已确认且主体匹配该 lane 时返回主人名', () => {
+    const snapshot = {
+      telegram: {
+        binding: { state: 'confirmed', principalId: '9', principalName: '@Dash' },
+      },
+      feishu: {
+        bindings: [
+          { state: 'confirmed', scopeId: 'cli_a', principalId: 'ou_1', principalName: 'Alice' },
+          { state: 'confirmed', scopeId: 'cli_b', principalId: 'ou_2', principalName: 'Bob' },
+        ],
+      },
+    };
+    expect(resolveOfficialOwnerDisplayName(snapshot, 'telegram:group:1:-900:9:g1')).toBe('@Dash');
+    // principalId 不匹配时 fail-closed
+    expect(resolveOfficialOwnerDisplayName(snapshot, 'telegram:group:1:-900:999:g1')).toBeNull();
+    // 未确认绑定 fail-closed
+    expect(
+      resolveOfficialOwnerDisplayName(
+        { telegram: { binding: { state: 'pending', principalId: '9', principalName: 'Dash' } } },
+        'telegram:group:1:-900:9:g1',
+      ),
+    ).toBeNull();
+    // 飞书多绑定精确按 appId + openId 匹配
+    expect(
+      resolveOfficialOwnerDisplayName(snapshot, 'feishu:topic:cli_b:oc_1:om_1:ou_2:g1'),
+    ).toBe('Bob');
+    expect(
+      resolveOfficialOwnerDisplayName(snapshot, 'feishu:topic:cli_a:oc_1:om_1:ou_2:g1'),
+    ).toBeNull();
   });
 });

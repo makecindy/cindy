@@ -1178,13 +1178,15 @@ function CloudProviderCatalogPage({
                   <Button
                     variant="secondary"
                     size="lg"
+                    compact
                     type="button"
                     disabled={!online}
                     onClick={() => void openAdd(null)}
-                    className="w-full"
+                    title={t('settings.providers.addProvider')}
+                    className="w-full min-w-0"
                   >
                     <Plus size={15} />
-                    {t('settings.providers.addProvider')}
+                    <span className="min-w-0 truncate">{t('settings.providers.addProvider')}</span>
                   </Button>
                 </div>
               </div>

@@ -181,6 +181,11 @@ export async function isExactRemoteSessionClaimed(
   }
 }
 
+/** Exact local-db session read/write error; hidden resources can also report NOT_FOUND. */
+export function isMissingRemoteSessionRow(error: unknown): error is Error {
+  return error instanceof Error && error.message === '[NOT_FOUND] Session 不存在';
+}
+
 /**
  * Only an exact structured code, or the anchored Electron IPC error prefix,
  * proves absence. Incidental text containing NOT_FOUND remains unknown.

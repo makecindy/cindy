@@ -66,12 +66,17 @@ import { initPopupRouter, setPopupFallbackSession } from './lib/popupRouter';
 import { TabBodyErrorBoundary } from './TabBodyErrorBoundary';
 import { useRetainedBrowserTabHosts } from './hooks/useRetainedBrowserTabHosts';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
+import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
 import { useTabCreationMenu } from './lib/useTabCreationMenu';
+import { openGroupThreadListTab } from './lib/openTopicTab';
+import { groupIdFromBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
 import {
   isTabPoppedOut,
   summarizeSidebarTabWindows,
   useSidebarTabWindowsState,
 } from '@/lib/sidebarTabWindowState';
+import { getHostedTabIds } from './lib/tabHosting';
 import {
   isGlobalTabId,
   removeGlobalTab,
@@ -595,6 +600,16 @@ export function RightSidebarShell({
         log.warn('handleAdd ignored: Subagents surface is unavailable for this harness');
         return;
       }
+      // 群聊话题列表走专用入口，确保跨弹出窗口 topicKey 去重与聚焦。
+      if (kind === 'group-thread-list') {
+        const groupIdForList = groupIdFromBotGroupSidebarSessionId(sessionId);
+        if (groupIdForList) {
+          void openGroupThreadListTab({ groupId: groupIdForList }).catch((err) => {
+            log.error('handleAdd group-thread-list failed', { sessionId, err });
+          });
+          return;
+        }
+      }
       const plugin = getTabKind(kind);
       // Plugin 未注册的 kind(早期 Phase 还没接的 web-browser / terminal):
       // 仍允许建 tab,但 TabBody 会落到 PlaceholderBody。用户体感上点了「+」总有
@@ -689,13 +704,22 @@ export function RightSidebarShell({
 
   const handleActivate = useCallback(
     (tabId: string) => {
+      const selection = tabId === activeTabId ? undefined : tabs.find(tab => tab.id === tabId);
+      const kind = selection?.kind === 'plugin-view' ? 'panel'
+        : selection?.kind === 'plugin-task' && !deviceLinkDeviceId && !remoteHostId ? 'task-view' : undefined;
+      const instanceId = (selection?.state as { instanceId?: unknown } | null)?.instanceId;
+      const ghost = kind && typeof instanceId === 'string' ? findInstalledGhostByInstanceId(installedGhosts, instanceId) : null;
+      const activation = ghost && kind && typeof instanceId === 'string' ? capturePluginViewIntent(instanceId, kind) : undefined;
+      const noteActivation = () => acceptPluginViewIntent(activation, ghost);
       if (soloMode) {
         setHostedActiveTabId(tabId);
+        noteActivation();
         return;
       }
       setGroupActiveTabId(groupId, sessionId, tabId);
       if (isGlobalTabId(tabId)) {
         setActiveGlobalTabId(tabId);
+        noteActivation();
         return;
       }
       // 选中本组的任务页签 = 离开本组里的全局页签(别的组里的全局页签不受影响);
@@ -705,11 +729,11 @@ export function RightSidebarShell({
         setActiveGlobalTabId(null);
       }
       if (!sessionId) return;
-      void setActiveTab(sessionId, tabId).catch((err) => {
+      void setActiveTab(sessionId, tabId).then(noteActivation).catch((err) => {
         log.error('handleActivate failed', { sessionId, tabId, err });
       });
     },
-    [activeGlobalTabId, groupId, pinnedTabs, sessionId, soloMode],
+    [activeGlobalTabId, activeTabId, deviceLinkDeviceId, groupId, installedGhosts, pinnedTabs, remoteHostId, sessionId, soloMode, tabs],
   );
 
   // 程序打开的任务页签(插件任务页)要露出来:与用户点选同口径离开本组的全局页签。
@@ -721,7 +745,9 @@ export function RightSidebarShell({
       if (targetSessionId !== sessionId) return;
       const context = revealContextRef.current;
       if (soloMode) {
-        if (context.hostedTabIds?.has(tabId)) setHostedActiveTabId(tabId);
+        if (context.hostedTabIds?.has(tabId) || getHostedTabIds().has(tabId)) {
+          setHostedActiveTabId(tabId);
+        }
         return;
       }
       // 与页签投影共用弹出归属镜像;不要依赖尚未重渲染的新页签列表。

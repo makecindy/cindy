@@ -1,3 +1,4 @@
+import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 /**
  * Builds the menu bar view model from normalized usage inputs.
  *
@@ -11,6 +12,11 @@
  */
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import {
+  selectPluginWindowsForModel,
+  type PluginQuotaModelRef,
+  type PluginQuotaWindow,
+} from '@cindy/maker-shared/plugin-engine-quota';
 import { ANTIGRAVITY_LOGO } from './logos.js';
 import {
   QUOTA_CRIT_REMAINING_PERCENT,
@@ -30,8 +36,10 @@ import {
   type MenubarLevel,
   type MenubarManageRow,
   type MenubarModelUsage,
+  type MenubarQuotaVerdict,
   type MenubarSettings,
   type MenubarSourceCell,
+  type MenubarSourceGroup,
   type MenubarStatusTextMode,
   type MenubarStrings,
   type MenubarTask,
@@ -96,6 +104,12 @@ export interface MenubarSubscriptionInput {
   pooled?: boolean;
   /** A running task on this computer uses this account. */
   consuming?: boolean;
+  /**
+   * Plugin models the account has been spending on lately. When it meters several model groups
+   * (Antigravity: Gemini vs Claude and GPT), the tube reads only the groups these models draw
+   * from; the detail page still lists every window.
+   */
+  focusModels?: readonly PluginQuotaModelRef[];
   /** Set when the account is signed in on another of the user's computers. */
   device?: MenubarRemoteDevice | null;
   /** Codex rate-limit resets the user can redeem. */
@@ -107,6 +121,35 @@ export interface MenubarSubscriptionInput {
 export interface MenubarRemoteDevice {
   id: string;
   name: string;
+}
+
+export type QuotaRoutingPoolAccountStatus = 'ready' | 'limited' | 'signed-out' | 'unavailable';
+
+/** Per-account routing/health projection for a subscription or plugin-engine pool (not rendered by menubar UI). */
+export interface QuotaRoutingPoolAccount {
+  id: string;
+  paused: boolean;
+  status: QuotaRoutingPoolAccountStatus;
+  windows: MenubarWindowInput[];
+  balances?: readonly MenubarCurrencyBalance[];
+  /** Active cooldown expiry timestamps keyed by normalized cooling scope (`''` = account-wide). */
+  coolingScopes?: Record<string, number>;
+  /** OpenAI API key slot merged into a subscription pool. */
+  payAsYouGo?: boolean;
+}
+
+export interface QuotaRoutingPoolSummary {
+  /** Undefined for local pools; set for another computer of the same Cindy account. */
+  deviceId?: string;
+  providerId: string;
+  accounts: QuotaRoutingPoolAccount[];
+}
+
+export interface QuotaRoutingSnapshot {
+  /** All fresh subscription readings before menubar deduplication (local + fresh remote + received shares). */
+  subscriptions: MenubarSubscriptionInput[];
+  /** Complete per-account pool summaries (local + fresh remote) including paused/signed-out/unavailable/limited accounts. */
+  pools: QuotaRoutingPoolSummary[];
 }
 
 export interface MenubarResetCredits {
@@ -172,6 +215,7 @@ export interface MenubarTaskInput {
   title: string;
   harness: MenubarHarness;
   logoSvg?: string;
+  engineName?: string;
   model: string;
   tokensToday: number;
   valueToday: number;
@@ -244,6 +288,12 @@ const RESTORE_HORIZON_MS = 7 * DAY_MS;
 const MIN_PACE_ELAPSED = 0.03;
 /** Up to this many visible cells have room for the full "resets in …" phrase. */
 const ROOMY_CELL_LIMIT = 4;
+/** Above this many measured accounts the macOS panel pools a provider's accounts into one row. */
+const POOL_ACCOUNT_LIMIT = 6;
+/** A provider needs this many measured accounts to be worth a pooled row. */
+const POOL_MIN_MEMBERS = 3;
+/** A pooled row lists up to this many low accounts beneath it; more are summed up in one line. */
+const POOL_LISTED_LOW = 2;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
 const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, zhipu: 5, plugin: 6, shared: 7 };
@@ -308,20 +358,51 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
 /**
  * Every account reads on its weekly window, so the tubes compare like with like and a short
  * window that has not started (no reset time yet) never blanks the countdown. Accounts without
- * a weekly window fall back to their tightest one.
+ * a weekly window fall back to their tightest one. A plugin account metering several model
+ * groups reads the groups of the models it has been spending on, so an idle group's low
+ * quota does not stand for the one in use.
  */
 function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): SubscriptionState {
   const windows = source.windows.map((window) => windowState(window, nowMs));
   const limits = windows.filter((state) => state.window.kind !== 'scoped');
-  const weekly = limits.filter((state) => state.window.kind === 'week');
+  const focused = focusedPluginLimits(source, limits, nowMs);
+  const weekly = focused.filter((state) => state.window.kind === 'week');
   const tightestOf = (candidates: WindowState[]) =>
     candidates.reduce<WindowState | null>(
       (tightest, state) => (!tightest || state.remaining < tightest.remaining ? state : tightest),
       null,
     );
   const tightest = tightestOf(limits);
-  const limit = tightestOf(weekly.length > 0 ? weekly : limits);
+  const limit = tightestOf(weekly.length > 0 ? weekly : focused);
   return { windows, limit, remaining: limit ? limit.remaining : null, tightest };
+}
+
+/** The windows governing `focusModels`, but only when every model maps to a quota group. */
+function focusedPluginLimits(source: MenubarSubscriptionInput, limits: WindowState[], nowMs: number): WindowState[] {
+  if (source.family !== 'plugin' || !source.focusModels?.length || limits.length < 2) return limits;
+  const stateOf = new Map<PluginQuotaWindow, WindowState>();
+  const rows = limits.map((state) => {
+    const { window } = state;
+    const row: PluginQuotaWindow = {
+      label: window.label ?? '',
+      remainingPercent: state.remaining,
+      ...(window.resetsAtMs !== null ? { resetsAt: window.resetsAtMs } : {}),
+      ...(window.windowMinutes > 0 ? { windowMinutes: window.windowMinutes } : {}),
+      ...(window.models !== undefined ? { models: window.models } : {}),
+    };
+    stateOf.set(row, state);
+    return row;
+  });
+  const picked = new Set<WindowState>();
+  for (const model of source.focusModels) {
+    const selected = selectPluginWindowsForModel(rows, model, nowMs, { strictModelMatch: true });
+    if (!selected.matchedModel) return limits;
+    for (const row of selected.windows) {
+      const state = stateOf.get(row);
+      if (state) picked.add(state);
+    }
+  }
+  return picked.size > 0 ? limits.filter((state) => picked.has(state)) : limits;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -695,6 +776,13 @@ class Builder {
     return source.lastSeenAtMs ? null : this.remaining(source);
   }
 
+  /** An empty window whose reachable account still has a balance keeps working, as `recommended()` reads it. */
+  private balanceBacked(source: MenubarSourceInput): boolean {
+    if (source.kind !== 'subscription' || source.lastSeenAtMs) return false;
+    const remaining = this.remaining(source);
+    return remaining !== null && remaining <= 0 && (this.primaryBalance(source)?.amount ?? 0) > 0;
+  }
+
   /** The subscription with the most room left, else a balance with money on it. */
   private recommended(): MenubarSourceInput | null {
     // An offline computer's account cannot be used from here until it is back.
@@ -723,14 +811,17 @@ class Builder {
   /**
    * When nearly-empty sources get their limiting window back, within a week, grouped when the
    * same family resets within 6 hours. Sources with plenty left are not worth a headline.
+   * `usableOnly` leaves out what cannot be used from here when it resets: an unreachable
+   * computer's account, and a reset time that has already passed.
    */
-  private restores(): { atMs: number; sources: MenubarSubscriptionInput[] }[] {
+  private restores(usableOnly = false): { atMs: number; sources: MenubarSubscriptionInput[] }[] {
     const events: { atMs: number; source: MenubarSubscriptionInput }[] = [];
     for (const source of this.visibleSubscriptions()) {
       const { limit, remaining } = this.state(source);
       const atMs = limit?.window.resetsAtMs ?? null;
       if (remaining === null || remaining > QUOTA_WARN_REMAINING_PERCENT || atMs === null) continue;
       if (atMs - this.input.nowMs > RESTORE_HORIZON_MS) continue;
+      if (usableOnly && (source.lastSeenAtMs || atMs <= this.input.nowMs)) continue;
       events.push({ atMs, source });
     }
     events.sort((a, b) => a.atMs - b.atMs);
@@ -746,9 +837,19 @@ class Builder {
     return groups;
   }
 
-  private headline(): { primary: string; secondary: string | null; alert: boolean } {
+  /** Why nothing is recommended: used up (`none`), not read yet, or nothing connected. */
+  private unusable(): 'none' | 'unread' | 'empty' {
+    // "Used up" is only true when something was actually measured empty.
+    const measured =
+      this.visible.some((source) => source.kind === 'balance')
+      || this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null || (!source.lastSeenAtMs && this.primaryBalance(source) !== null));
+    if (measured) return 'none';
+    return this.visibleSubscriptions().length > 0 ? 'unread' : 'empty';
+  }
+
+  private headline(usableOnly = false): { primary: string; secondary: string | null; alert: boolean } {
     const recommended = this.recommended();
-    const groups = this.restores();
+    const groups = this.restores(usableOnly);
     const soon = this.visibleSubscriptions()
       .filter((source) => !source.lastSeenAtMs)
       .map((source) => ({ source, eta: this.state(source).limit?.etaMs ?? null }))
@@ -766,13 +867,9 @@ class Builder {
     const sentence = (items: string[]): string | null =>
       items.length ? this.t('headline.sentence', { text: items.join(this.t('headline.joiner')) }) : null;
     if (!recommended) {
-      // "Used up" is only true when something was actually measured empty.
-      const measured =
-        this.visible.some((source) => source.kind === 'balance')
-        || this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null || (!source.lastSeenAtMs && this.primaryBalance(source) !== null));
-      if (!measured) {
-        const unread = this.visibleSubscriptions().length > 0;
-        return unread
+      const state = this.unusable();
+      if (state !== 'none') {
+        return state === 'unread'
           ? { primary: this.t('headline.unread'), secondary: null, alert: false }
           : { primary: this.t('headline.empty'), secondary: this.t('headline.emptyHint'), alert: false };
       }
@@ -797,12 +894,129 @@ class Builder {
     };
   }
 
+  // ── Verdict and pooled rows (macOS panel) ─────────────────────────────────
+
+  /**
+   * Says whether anything needs the user before any number does. The colored states name
+   * what the rows beneath show in color; the all-clear stays quiet.
+   */
+  private quotaVerdict(cells: MenubarSourceCell[]): MenubarQuotaVerdict {
+    const measured = cells.filter((cell) => cell.fill !== null);
+    const count = measured.length > 1 ? this.t('verdict.count', { n: measured.length }) : null;
+    // A reading from a computer that cannot be reached stays listed but says nothing about now.
+    const reachable = measured.filter((cell) => !cell.stale);
+    // A used-up window that credits or the account's own balance keep working is neither
+    // "used up" nor "running low".
+    const onCredits = reachable.some((cell) => cell.reserve) || this.visible.some((source) => this.balanceBacked(source));
+    const recommended = this.recommended();
+    if (!recommended && !onCredits) {
+      const state = this.unusable();
+      if (state === 'unread') return { text: this.t('verdict.unread'), level: 'normal', detail: null, count: null };
+      if (state === 'empty') return { text: this.t('verdict.empty'), level: 'normal', detail: this.t('headline.emptyHint'), count: null };
+      // The headline's second line already says which reset comes first; here it names only a
+      // reset that brings quota back to this computer.
+      return { text: this.t('verdict.none'), level: 'error', detail: this.headline(true).secondary, count };
+    }
+    const subscriptionsMeasured = this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null);
+    if (recommended?.kind === 'balance' && subscriptionsMeasured && !onCredits) {
+      return {
+        text: this.t('headline.subscriptionsUsed'),
+        level: 'error',
+        detail: this.t(recommended.quota ? 'headline.quota' : 'headline.balance'),
+        count,
+      };
+    }
+    const low = measured.filter((cell) => cell.low);
+    if (low.length > 0) {
+      const only = low.length === 1 ? low[0]! : null;
+      // Empty accounts are past "running low": say so, and when a single one is back if known.
+      const used = low.every((cell) => cell.fill === 0);
+      const backAtMs = only && used ? only.resetsAtMs ?? null : null;
+      return {
+        text: !only
+          ? this.t(used ? 'verdict.usedMany' : 'verdict.low', { n: low.length })
+          : backAtMs !== null
+            ? this.t('headline.restore', { name: only.name, duration: this.duration(backAtMs - this.input.nowMs) })
+            : this.t(used ? 'verdict.usedOne' : 'headline.soon', { name: only.name }),
+        level: low.some((cell) => cell.level === 'error') ? 'error' : 'warn',
+        detail: null,
+        count,
+      };
+    }
+    const n = reachable.length;
+    const text = n === 1
+      ? this.t('verdict.fineOne', { name: reachable[0]!.name })
+      : n === 2
+        ? this.t('verdict.fineBoth')
+        : this.t('verdict.fineAll', { n });
+    return { text, level: 'normal', detail: null, count: null };
+  }
+
+  /**
+   * Pools a provider's accounts into one row once the list is long. Marks the member cells
+   * and returns the rows; a short list, or a provider with a couple of accounts, stays flat.
+   */
+  private pool(cells: MenubarSourceCell[]): MenubarSourceGroup[] {
+    const byId = new Map(cells.map((cell) => [cell.id, cell]));
+    const measured = cells.filter((cell) => cell.fill !== null);
+    if (measured.length <= POOL_ACCOUNT_LIMIT) return [];
+    const pools = new Map<string, { source: MenubarSubscriptionInput; members: MenubarSourceCell[] }>();
+    for (const source of this.visibleSubscriptions()) {
+      const cell = byId.get(source.id);
+      // An unreachable computer's reading keeps its own row, where its age shows: a short bar
+      // in the pooled row would pass an old level off as quota available now.
+      if (!cell || cell.fill === null || cell.stale) continue;
+      const id = `pool:${source.family}:${source.brand}`;
+      const entry = pools.get(id) ?? { source, members: [] };
+      entry.members.push(cell);
+      pools.set(id, entry);
+    }
+    const groups: MenubarSourceGroup[] = [];
+    for (const [id, { source, members }] of pools) {
+      if (members.length < POOL_MIN_MEMBERS) continue;
+      for (const cell of members) cell.groupId = id;
+      const low = members.filter((cell) => cell.low);
+      let summary: MenubarSourceGroup['summary'] = null;
+      if (low.length > POOL_LISTED_LOW) {
+        const resets = low.map((cell) => cell.resetsAtMs ?? null).filter((at): at is number => at !== null);
+        const used = low.every((cell) => cell.fill === 0);
+        const text = low.length === members.length
+          ? this.t(used ? 'pool.usedAll' : 'pool.lowAll')
+          : this.t(used ? 'pool.used' : 'pool.low', { n: low.length });
+        summary = {
+          text: resets.length ? `${text} · ${this.t('pool.nextReset')}` : text,
+          when: resets.length ? this.shortDuration(Math.min(...resets) - this.input.nowMs) : '',
+          level: low.some((cell) => cell.level === 'error') ? 'error' : 'warn',
+        };
+      }
+      // Averaged in whole millionths of a percent: summing fractions leaves 15 accounts at 10%
+      // a hair above 10, which would color the pool milder than every one of its members.
+      const percent = Math.round(members.reduce((sum, cell) => sum + (cell.fill ?? 0), 0) / members.length * 1e8) / 1e6;
+      const fill = percent / 100;
+      groups.push({
+        id,
+        logoSvg: source.logoSvg,
+        name: source.brand,
+        fill,
+        level: levelOf(percent),
+        summary,
+        accessibilityLabel: `${source.brand} · ${this.t('verdict.count', { n: members.length })}`,
+      });
+    }
+    return groups;
+  }
+
   // ── Cells ─────────────────────────────────────────────────────────────────
 
   private cells(): MenubarSourceCell[] {
     const recommended = this.recommended();
     const roomy = this.visible.length <= ROOMY_CELL_LIMIT;
-    return this.visible.map((source) => this.cell(source, source === recommended, roomy));
+    return this.visible.map((source) => {
+      const cell = this.cell(source, source === recommended, roomy);
+      // Low: colored, read from a computer that is reachable, and not kept working by credits or a balance.
+      if (cell.fill !== null && cell.level !== 'normal' && !cell.reserve && !cell.stale && !this.balanceBacked(source)) cell.low = true;
+      return cell;
+    });
   }
 
   /** A quota counts down to its reset like a subscription; a wallet says how long it lasts. */
@@ -1463,11 +1677,11 @@ class Builder {
     return {
       summary: count ? summary : '',
       tasks: sorted.map((task) => {
-        const metaParts = [task.model, this.tokens(task.tokensToday)];
+        const metaParts = [task.harness === 'acp' ? this.harnessName(task.harness, task.engineName) : '', task.model, this.tokens(task.tokensToday)];
         if (task.contextPercent !== null) metaParts.push(this.t('tasks.context', { n: Math.round(task.contextPercent) }));
         return {
           sessionId: task.sessionId,
-          title: this.input.settings.privacy ? this.t('tasks.private', { harness: this.harnessName(task.harness) }) : task.title,
+          title: this.input.settings.privacy ? this.t('tasks.private', { harness: this.harnessName(task.harness, task.engineName) }) : task.title,
           harness: task.harness,
           logoSvg: task.logoSvg ?? (isAntigravityProviderId(task.providerId) ? ANTIGRAVITY_LOGO : this.input.harnessLogos[task.harness]),
           value: task.valueToday,
@@ -1481,8 +1695,10 @@ class Builder {
     };
   }
 
-  private harnessName(harness: MenubarHarness): string {
-    if (harness === 'acp') return 'ACP';
+  private harnessName(harness: MenubarHarness, engineName?: string): string {
+    if (harness === 'acp') {
+      return engineName || this.t('harness.acp');
+    }
     return this.t(`harness.${harness}`);
   }
 
@@ -1500,6 +1716,9 @@ class Builder {
           this.t('usage.recordedSpend', { amount: amount(data.monthAmounts?.recorded) }),
           this.t('usage.subscriptionEstimate', { amount: amount(data.monthAmounts?.estimated) }),
         ],
+        monthLine: this.t('usage.spendLine', {
+          spent: amount(data.monthAmounts?.recorded), value: amount(data.monthAmounts?.estimated),
+        }),
       };
     }
     return { days: this.input.usage.days, scopes };
@@ -1585,6 +1804,8 @@ class Builder {
   build(): MenubarView {
     const headline = this.headline();
     const tasks = this.tasks();
+    const sources = this.cells();
+    const sourceGroups = this.pool(sources);
     return {
       locale: this.input.locale,
       moneySymbol: this.input.moneySymbol,
@@ -1595,7 +1816,9 @@ class Builder {
       headlinePrimary: headline.primary,
       headlineSecondary: headline.secondary,
       headlineAlert: headline.alert,
-      sources: this.cells(),
+      sources,
+      ...(this.input.gate ? {} : { quotaVerdict: this.quotaVerdict(sources) }),
+      ...(sourceGroups.length ? { sourceGroups } : {}),
       details: this.details(),
       taskSummary: tasks.summary,
       tasks: tasks.tasks,
@@ -1650,16 +1873,22 @@ export function isLowOnEverything(input: MenubarBuildInput): boolean {
  * Merges per-harness model rows into the menu's top models list: the leaders by money and by
  * tokens, so the panel can rank either metric without losing a model that leads only one.
  */
-export function topModels(rows: readonly MenubarModelUsage[], limit = 8): MenubarModelUsage[] {
+export interface MenubarModelUsageInput extends MenubarModelUsage {
+  modelKey?: string;
+  providerId?: string;
+}
+
+export function topModels(rows: readonly MenubarModelUsageInput[], limit = 8): MenubarModelUsage[] {
   const merged = new Map<string, MenubarModelUsage>();
   for (const row of rows) {
-    const key = `${row.harness}:${row.name}`;
+    const key = JSON.stringify([usageEngineKey(row.harness, row.providerId), row.modelKey ?? row.name]);
     const existing = merged.get(key);
     if (existing) {
       existing.money += row.money;
       existing.tokens += row.tokens;
     } else {
-      merged.set(key, { ...row });
+      const { modelKey: _modelKey, providerId: _providerId, ...display } = row;
+      merged.set(key, display);
     }
   }
   const used = [...merged.values()].filter((row) => row.money > 0 || row.tokens > 0);

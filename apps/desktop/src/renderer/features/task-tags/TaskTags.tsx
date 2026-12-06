@@ -1,4 +1,5 @@
 import './taskTags.css';
+import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import { subscribeTaskTagCatalog, readTaskTagCatalog, captureTaskTagScope } from './taskTagEvents';
 import { useEffect, useLayoutEffect, useState, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -60,13 +61,21 @@ export function TaskTagDots({ tags = [] }: { tags?: TaskTag[] }) {
 async function execute(session: Session, request: TaskTagRequest): Promise<TaskTagResult> {
   if (isRemoteSessionWriteBlocked(session)) throw new Error('OFFLINE');
   const scope = captureTaskTagScope(session.deviceLinkDeviceId);
-  const result = await (session.deviceLinkDeviceId
-    ? ((await window.electronAPI.deviceLink.invoke(
-        session.deviceLinkDeviceId,
-        'local-db:task-tags:execute',
-        [request],
-      )) as TaskTagResult)
-    : window.electronAPI.localDb.taskTags.execute(request));
+  let result: TaskTagResult;
+  if (session.deviceLinkDeviceId) {
+    result = (await window.electronAPI.deviceLink.invoke(
+      session.deviceLinkDeviceId,
+      'local-db:task-tags:execute',
+      [request],
+    )) as TaskTagResult;
+  } else {
+    invalidateLocalSessionReadFlight();
+    try {
+      result = await window.electronAPI.localDb.taskTags.execute(request);
+    } finally {
+      invalidateLocalSessionReadFlight();
+    }
+  }
   scope.store(result.tags, result.supportedColors);
   const catalog = scope.current() ? readTaskTagCatalog(session.deviceLinkDeviceId) : undefined;
   return catalog

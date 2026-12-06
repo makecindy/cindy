@@ -62,6 +62,11 @@ import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import * as ledger from '../../../desktop/src/main/cindy-media/ledger.js';
 import { createHeadlessPluginSandbox } from './chromium-sandbox.js';
 import type { HostChromiumReadiness } from './chromium-readiness.js';
+import {
+  buildGhostHostCapabilities,
+  type GhostHostCapabilitiesResult,
+  type GhostHostCatalogServiceEntry,
+} from '@cindy/plugin-protocol';
 import { createHostNodeRuntimeBroker } from './node-process.js';
 import { createHostPluginSecrets } from './secrets.js';
 import { createHostPluginIdentity } from './identity.js';
@@ -99,6 +104,11 @@ interface PluginRuntimeOptions {
   account?: PluginAccountPorts;
   confirmConnectionHost?(id: string, label: string, host: string): Promise<boolean>;
   appContext(): GhostAppContextResult;
+  /** Optional Tier 0 capability builder; defaults to honest headless baseline without host tool catalog. */
+  hostCapabilities?(ghost: InstalledGhost): GhostHostCapabilitiesResult;
+  hostVersion?: string;
+  catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
+  hasScheduler?: boolean;
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   publish(channel: string, payload: unknown): void;
@@ -408,6 +418,37 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
       if (request?.type === 'card-update') { cards.handleCardUpdate(id, payload); return Promise.resolve({ ok: true }); }
       if (request?.type === 'host-request' && request.kind === 'app-context') return Promise.resolve(options.appContext());
+      if (request?.type === 'host-request' && request.kind === 'capabilities') {
+        if (options.hostCapabilities) return Promise.resolve(options.hostCapabilities(ghost));
+        const hasScheduler = options.hasScheduler === true;
+        return Promise.resolve(buildGhostHostCapabilities({
+          hostVersion: options.hostVersion ?? '0.0.0',
+          hostKind: 'headless',
+          surfaces: {
+            card: true,
+            mcpApps: true,
+            nativeUi: false,
+            pick: false,
+            form: false,
+            mobileRelay: true,
+          },
+          features: {
+            'task.autoRenameGuard': false,
+            'task.contextSnapshot': true,
+            'scheduler.dedicatedSession': hasScheduler,
+            'scheduler.modelGroup': hasScheduler,
+            'scheduler.prTrigger': false,
+            'models.remoteRoutes': false,
+            'tasks.hiddenTasks': false,
+            'tasks.pluginDefaultModel': false,
+            'card.liveSlots': true,
+            'card.taskArchive': true,
+            'card.copyLink': true,
+          },
+          manifest: ghost.manifest,
+          catalogServices: options.catalogServicesForCapabilities?.() ?? [],
+        }));
+      }
       if (request?.type === 'notify') return Promise.resolve(notify.handleNotify(id, payload));
       return Promise.reject(new Error('UNSUPPORTED_CAPABILITY: this Host service is not connected'));
     },

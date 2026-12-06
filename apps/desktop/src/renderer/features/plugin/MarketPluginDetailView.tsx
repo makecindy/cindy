@@ -34,6 +34,7 @@ interface MarketPluginDetailViewProps {
    * Plugin page turns it on; a remote computer's market view is not about installs here.
    */
   showInstallProgress?: boolean;
+  showAuthorUsage?: boolean;
   onBack: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
@@ -49,6 +50,7 @@ export function MarketPluginDetailView({
   onRetry,
   busy,
   showInstallProgress = false,
+  showAuthorUsage = false,
   onBack,
   backLabel,
   relatedCatalog,
@@ -143,6 +145,7 @@ export function MarketPluginDetailView({
           author={pluginPresentationAuthor(detail)}
           version={detail.version}
           marketItem={detail}
+          showAuthorUsage={showAuthorUsage && Boolean(manifest) && !error}
           origin={presentationOrigin}
           publisherKind={detail.publisherKind}
           iconContainerRef={marketIcon.containerRef}

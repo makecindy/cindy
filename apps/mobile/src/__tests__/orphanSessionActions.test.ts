@@ -4,7 +4,7 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
-import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
+import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from '@/session/newSessionWorktree';
 import { createLatestWriteGuard, pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { createDisclosureController, commitRegisteredLevel, detachDisclosureScope, runDisclosure } from '@/session/listDisclosureController';
 import { cacheHomeListSnapshot, getCachedHomeListSnapshot, removeMissingHomeSession } from '@/session/mobileHomeListCache';
@@ -62,7 +62,7 @@ function fixture() {
     invoke: () => pending, retryPatchWhileLatest, patchSessionWithDeleteTarget,
     getMobileAuthOwner: () => ({ accountId: 'owner' }), removeMissingHomeSession: vi.fn(),
     sessionPendingWrites: { track: () => release, consumeMaskedPush: () => false },
-    remoteSessionStore: store, isExplicitRemoteNotFoundError, isRemoteSessionDeletionUnknown, pickWriteFields, writeGuardFields,
+    remoteSessionStore: store, isExplicitRemoteNotFoundError, isMissingRemoteSessionRow, isRemoteSessionDeletionUnknown, pickWriteFields, writeGuardFields,
     captureMobileRemoteControlScope: () => () => true,
     goBackToHome: vi.fn(), prepareSessionRemovalAdvance: undefined as undefined | ((target: unknown, options?: unknown) => { commit: () => boolean; cancel: () => void }),
     Alert: { alert: vi.fn() }, humanizeRemoteError: String,

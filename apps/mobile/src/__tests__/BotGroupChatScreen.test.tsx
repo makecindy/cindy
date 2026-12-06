@@ -7,6 +7,8 @@ import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type Bo
 import { chatGroupView, chatRoomRow, createChatServerClient, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { clearDeviceAccessRevoked, markDeviceAccessRevoked } from '@/device-link/accessRevoked';
 import type { ConversationShareMessage } from '@/session/conversationShareWebViewHtml';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
@@ -256,7 +258,7 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: h.leave }));
 vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children }: any) => children }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, readRemoteResourceReadAt: h.localReadAt }));
+vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, peekRemoteResourceReadAt: () => undefined, readRemoteResourceReadAt: h.localReadAt }));
 vi.mock('@/device-link/remoteResourceAvailability', () => ({ readRemoteCollectionCache: () => [] }));
 vi.mock('@/platform/chrome', async () => ({ showConfirm: h.confirm, ...(await import('@/platform/chrome/NativeSwitch')) }));
 vi.mock('@/platform/chrome/NativeSwitch', () => ({ NativeSwitch: ({ testID, value, disabled, onValueChange }: any) =>
@@ -1391,6 +1393,41 @@ describe('group timeline', () => {
     expect(byId('botGroup.assistantDevice.computerButton')).toBeNull();
     await click('botGroup.assistantDevice.cancel');
     expect(h.chat.act).toHaveBeenCalledWith('cancelAssistantDeviceWait', { executionId: 'e1' });
+  });
+
+  // Unit: Mobile's waiting card shares the device directory naming, stale-device filtering,
+  // online-first ordering, and self label with group settings instead of showing raw hostnames.
+  it('resolves directory names, filters retired computers, and picks the online computer first on the waiting card', async () => {
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'offline-pc', name: 'Office PC', online: false, isSelf: false },
+      { deviceId: 'online-mac', name: 'Dash Studio', online: true, isSelf: false },
+    ], true);
+    try {
+      await render(group({
+        serverBacked: true,
+        assistantDeviceId: null,
+        assistantComputers: [
+          { id: 'old-vm', name: 'VM-0-26-ubuntu' },
+          { id: 'offline-pc', name: 'DESKTOP-RAW.local' },
+          { id: 'online-mac', name: 'DashdeMac-Studio.local' },
+        ],
+        assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }],
+      }));
+      expect(byId('botGroup.assistantDevice.computerButton')?.textContent).toBe('Dash Studio');
+      expect(byId('botGroup.assistantDevice.computer.action.old-vm')).toBeNull();
+      expect(byId('botGroup.assistantDevice.computer.action.online-mac')?.textContent).toContain('Dash Studio');
+      expect(byId('botGroup.assistantDevice.computer.action.offline-pc')?.textContent).toContain('Office PC');
+      // PR #15182: revoking phone control leaves the computer registered for cloud group execution.
+      act(() => markDeviceAccessRevoked('offline-pc'));
+      expect(byId('botGroup.assistantDevice.computer.action.offline-pc')?.textContent).toContain('Office PC');
+      await click('botGroup.assistantDevice.continue');
+      expect(h.chat.act).toHaveBeenLastCalledWith('assistantDevice', { deviceId: 'online-mac' });
+    } finally {
+      act(() => {
+        clearDeviceAccessRevoked('offline-pc');
+        remoteSessionStore.clear();
+      });
+    }
   });
 
   it('starts, dismisses and edits a proposed plan through the group actions', async () => {
@@ -3296,6 +3333,30 @@ describe('direct server group presentation', () => {
     expect(byId('botGroup.settings.delete')?.disabled).toBe(true);
     expect(byId('botGroup.settings.replyMode.mentioned')?.disabled).toBe(true);
   });
+  // Regression: server-backed groups keep canQueue=true even while merely viewing, so the top
+  // offline banner previously reused message.queue.waitingForNetwork ("Sends when you're back
+  // online") with no pending send. Unit via real BotGroupChatScreen; existing offline test only
+  // checked non-null banner presence for a computer-bridged group.
+  it('shows server connection copy in the top offline banner while keeping queue copy on pending rows', async () => {
+    vi.useFakeTimers();
+    const pendingRow = {
+      accountId: 'acc',
+      createdAt: 1,
+      item: { clientId: 'c1', text: 'queued hi', createdAt: 1 },
+      state: 'queued' as const,
+      chat: { roomId: 'g1', after: 2, input: { text: 'queued hi', mentions: [] } },
+    };
+    h.chat = { pending: [], ...h.chat, server: true, online: false, canQueue: true };
+    await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
+    expect(h.row.editable).toBe(true);
+    h.chat = { ...h.chat, pending: [pendingRow] };
+    await render();
+    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
+    expect(byId('botGroup.pending.c1')?.textContent).toContain('message.queue.waitingForNetwork');
+    vi.useRealTimers();
+  });
   // PR #7145 r4371434691: a pushed task leaves the group mounted. Unit,
   // real page + native layout/focus/AppState events; old tests only scrolled rows.
   it.each(['ios', 'android'])('suspends previews on blur/background and restores the viewport (%s)', async platform => {
@@ -3934,8 +3995,9 @@ describe('mobile group threads', () => {
     await openTopicMenu(rootId);
     expect(byId(`botGroup.thread.context.${rootId}.action.quote`)).not.toBeNull();
     // Timestamp stays next to the author name on the timeline and is omitted from the long-press action menu.
+    const { formatBotTimelineClock } = await import('@cindy/maker-shared/botTimeline');
     expect(byId(`botGroup.row.${rootId}`)?.textContent)
-      .toContain(new Date(rootMessage().createdAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
+      .toContain(formatBotTimelineClock(rootMessage().createdAt, 'zh-CN'));
     expect(byId(`botGroup.thread.context.${rootId}`)?.textContent)
       .not.toContain(new Date(rootMessage().createdAt).toLocaleString('zh-CN'));
   });
@@ -4446,9 +4508,9 @@ it('locates unmounted rows and forgets their old content coordinates', async () 
   expect(h.scrollTo).not.toHaveBeenCalled();
 });
 
-it('reuses history time grouping across unrelated UI renders and invalidates for messages', async () => {
+it('reuses history date dividers across unrelated UI renders and invalidates for messages', async () => {
   const timeline = await import('@cindy/maker-shared/botTimeline');
-  const grouping = vi.spyOn(timeline, 'collectBotMessageTimeGroups');
+  const grouping = vi.spyOn(timeline, 'collectBotGroupTimelineMarks');
   const data = group();
   await render(data);
   const before = grouping.mock.calls.length;
@@ -4675,6 +4737,149 @@ it.each([undefined, 'topic-a'])('keeps group stopping when only topic work exist
 });
 
 describe('main group timeline unread divider', () => {
+  const inReadingTimeline = (testId: string) =>
+    [...node.querySelectorAll('[data-testid="botGroup.timeline"]')].at(-1)?.querySelector(`[data-testid="${testId}"]`) ?? null;
+
+  // Unit: a user with 1,000 unread can skip directly to the latest page while another page is in flight.
+  it('starts at unread and keeps the latest page after a delayed forward read completes', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const nextPage = { messages: rows(251, 50), plans: [], next: '300' };
+    let complete!: (value: typeof nextPage) => void;
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' })
+      .mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    const markRead = vi.fn();
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, markRead, threadMeta: { shares: {}, readSeq: '200' } });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('200');
+    expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
+    expect(h.scroll.initialScrollIndex).toMatchObject({ index: 0 });
+    expect(inReadingTimeline('botGroup.row.msg1200')).toBeNull();
+    await act(async () => h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 1800 },
+      contentSize: { height: 2400 }, layoutMeasurement: { height: 600 } } }));
+    expect(loadForward).toHaveBeenLastCalledWith('250');
+    expect(markRead).not.toHaveBeenCalled();
+    await click('botGroup.jumpToLatest');
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+    await act(async () => complete(nextPage));
+    expect(byId('botGroup.row.msg251')).toBeNull();
+    expect(loadForward).toHaveBeenCalledTimes(2);
+  });
+
+  // Unit regression: pre-warmed latest timeline must stay silent while reading unread backlog,
+  // then reveal the exact mounted tail row without remounting and acknowledge read once visible.
+  it('pre-warms the latest page in the background and reveals it without remounting on jump to bottom', async () => {
+    vi.useFakeTimers();
+    try {
+      const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+        message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+      const loadForward = vi.fn().mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' });
+      const markRead = vi.fn();
+      const threadMeta = { shares: {}, readSeq: '200' };
+      Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, markRead, threadMeta });
+      await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+      expect(byId('botGroup.row.msg1200')).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(40); });
+      const warmedRow = byId('botGroup.row.msg1200');
+      expect(warmedRow).not.toBeNull();
+      // Background latest list settling at the tail must not mark the room read while the unread overlay is active.
+      const timelines = [...node.querySelectorAll('[data-testid="botGroup.timeline"]')];
+      expect(timelines).toHaveLength(2);
+      const latestScroll = h.scrolls['botGroup.timeline'];
+      expect(latestScroll).toBeDefined();
+      expect(markRead).not.toHaveBeenCalled();
+      const rendersBeforeJump = h.textRender.mock.calls.length;
+      await click('botGroup.jumpToLatest');
+      // Same DOM node proves the pre-warmed latest list was revealed in place instead of remounting.
+      expect(byId('botGroup.row.msg1200')).toBe(warmedRow);
+      expect(h.textRender.mock.calls.length).toBe(rendersBeforeJump);
+      await act(async () => { vi.advanceTimersByTime(150); });
+      expect(byId('botGroup.row.msg201')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit, PR #14844 Greptile P1 #2: existing paging tests keep latestGroup fixed at 1101..1200.
+  // Minimal input: edit msg201 prepended to latestGroup while reading 201..250; must stay in separate mode and page 251..300.
+  it('keeps paging unread history when an older message edit is prepended to the latest group', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn()
+      .mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' })
+      .mockResolvedValueOnce({ messages: rows(251, 50), plans: [], next: '300' });
+    const threadMeta = { shares: {}, readSeq: '200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    const tail = rows(1101, 100);
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg201')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+
+    // Simulate an out-of-window edit to msg201 arriving in latestGroup.messages.
+    const edited201 = message('msg201', 201, { content: 'Edited 201', serverSequence: '201' });
+    await render(group({ serverBacked: true, messages: [edited201, ...tail], hasMoreBefore: true }), 'ready', undefined, '');
+    // Separate reading window must NOT collapse into 1101..1200 (skipping 251..1100), even if the hidden pre-warmed latest pane has mounted.
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+    expect(byId('botGroup.jumpToLatest')).not.toBeNull();
+
+    // Reaching the bottom of 201..250 continues forward paging from cursor 250.
+    await act(async () => h.scroll.onScroll({
+      nativeEvent: {
+        contentOffset: { y: 1800 },
+        contentSize: { height: 2400 },
+        layoutMeasurement: { height: 600 },
+      },
+    }));
+    expect(loadForward).toHaveBeenLastCalledWith('250');
+    expect(inReadingTimeline('botGroup.row.msg251')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+  });
+
+  // Unit, PR #14844 Greptile P1 (PRRT_kwDOTgdRUs6-o57W): reading window previously never merged live updates.
+  // Minimal input: edit+react msg201 and delete msg202 (quoted by msg203) via latestGroup.messageUpdates while reading 201..250.
+  it('patches edited, reacted, and deleted messages inside the unread reading window from live messageUpdates', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const readingRows = rows(201, 50);
+    readingRows[2] = message('msg203', 203, {
+      content: 'Reply to 202',
+      serverSequence: '203',
+      quote: { messageId: 'msg202', authorName: 'A', authorKind: 'user', excerpt: 'Seq 202', attachmentCount: 0, attachmentName: null, sequence: 202 },
+    });
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: readingRows, plans: [], next: '250' });
+    const threadMeta = { shares: {}, readSeq: '200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    const tail = rows(1101, 100);
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true, pageOldestSequence: 1101 }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg201')?.textContent).toContain('Seq 201');
+    expect(inReadingTimeline('botGroup.row.msg202')).not.toBeNull();
+
+    const edited201 = message('msg201', 201, {
+      content: 'Edited 201 live',
+      serverSequence: '201',
+      reactions: [{ emoji: '👍', count: 2, me: true }],
+    });
+    const deleted202 = message('msg202', 202, {
+      content: '',
+      serverSequence: '202',
+      deleted: true,
+    });
+    await render(group({
+      serverBacked: true,
+      messages: tail,
+      messageUpdates: [edited201, deleted202],
+      hasMoreBefore: true,
+      pageOldestSequence: 1101,
+    }), 'ready', undefined, '');
+
+    expect(inReadingTimeline('botGroup.row.msg201')?.textContent).toContain('Edited 201 live');
+    expect(inReadingTimeline('botGroup.row.msg201')?.textContent).toContain('👍');
+    expect(inReadingTimeline('botGroup.row.msg202')).toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg203')?.textContent).toContain('groupChat.quote.deleted');
+    expect(inReadingTimeline('botGroup.row.msg1101')).toBeNull();
+    expect(byId('botGroup.jumpToLatest')).not.toBeNull();
+  });
+
   it('shows the unread divider before the first unread main message on server groups and suppresses it for live arrivals after an already-read entry', async () => {
     const messages = [
       message('m1', 1, { serverSequence: '1', authorBotId: 'mimi', authorName: '咪咪', content: 'Already read', createdAt: 1_000 }),
@@ -4689,6 +4894,13 @@ describe('main group timeline unread divider', () => {
     expect(divider?.textContent).toBe('groupChat.newMessagesBoundary');
     expect(divider?.children).toHaveLength(3);
     expect(divider?.children[1]?.textContent).toBe('groupChat.newMessagesBoundary');
+
+    expect(h.scroll.initialScrollIndex).toMatchObject({ index: 1 });
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } });
+      h.scroll.onContentSizeChange(400, 2400);
+    });
+    expect(h.scrollToEnd).not.toHaveBeenCalled();
 
     // Staying on the same screen after server read catches up keeps the divider fixed for this visit.
     h.chat.threadMeta = { shares: {}, readSeq: '2' };
@@ -4741,14 +4953,17 @@ describe('main group timeline unread divider', () => {
     h.localReadAt.mockImplementationOnce(() => new Promise(resolve => { restore = resolve; }));
     const messages = [message('read', 1, { createdAt: 1000 }), message('unread', 2, { createdAt: 2000 })];
     await render(group({ messages }));
-    await act(async () => {
-      h.scroll.onLayout({ nativeEvent: { layout: { height: 700 } } });
-      h.scroll.onContentSizeChange(400, 300);
-    });
+    expect(byId('botGroup.timeline')).toBeNull();
     expect(h.markRead).not.toHaveBeenCalled();
     await act(async () => restore(1000));
     expect(byId('botGroup.newMessagesDivider')).not.toBeNull();
-    await act(async () => h.scroll.onContentSizeChange(400, 300));
+    expect(h.scroll.initialScrollIndex).toMatchObject({ index: 1 });
+    await act(async () => {
+      h.scroll.onLoad();
+      h.scroll.onScroll({ nativeEvent: {
+        contentOffset: { y: 0 }, contentSize: { height: 300 }, layoutMeasurement: { height: 700 },
+      } });
+    });
     expect(h.markRead).toHaveBeenCalledWith('owner', 'mac', 'g1', 2000);
   });
 
@@ -4925,6 +5140,7 @@ it('keeps time group dividers outside ShareMessageCheckbox so share checkboxes a
     messages: [
       message('m-time-1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '第一条消息', createdAt: 1_700_000_000_000 }),
       message('m-time-2', 2, { authorKind: 'bot', authorBotId: 'abu', authorName: '阿布', content: '第二条消息', createdAt: 1_700_000_060_000 }),
+      message('m-time-3', 3, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '第三条消息', createdAt: 1_700_000_120_000 }),
     ],
   }), 'ready', undefined, '');
   await openTopicMenu('m-time-1');
@@ -5255,4 +5471,101 @@ it('waits for a verified read before alerting or paging backwards when locating 
   await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
     el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1', messageId: missingId, notificationResponse: 'id:push-2' }))));
   expect(h.alert).toHaveBeenCalledWith('groupChat.quote.unavailable');
+});
+
+// #15046 review, unit: a quiet group shows one clock for two own messages in the same minute, then gains Yesterday
+// while the same timeline stays open or on foreground resume. Prior tests only loaded static dates.
+it.each(['foreground', 'background'])('updates a quiet group after midnight (%s)', async state => {
+  vi.useFakeTimers();
+  const sentAt = new Date(2026, 11, 3, 23, 59, 55).getTime();
+  vi.setSystemTime(sentAt + 2_000);
+  try {
+    h.chat.server = true;
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'zh-CN' });
+    await render(group({ serverBacked: true, messages: [
+      message('late', 1, { authorKind: 'user', isSelf: true, createdAt: sentAt }),
+      message('same-minute', 2, { authorKind: 'user', isSelf: true, createdAt: sentAt + 2_000 }),
+    ] }), 'ready', undefined, '');
+    const time = () => byId('botGroup.selfInlineTime')?.textContent;
+    expect(time()).toBe('23:59');
+    expect(node.querySelectorAll('[data-testid="botGroup.selfInlineTime"]')).toHaveLength(1);
+
+    if (state === 'background') {
+      await act(async () => { h.appState = 'background'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+      vi.setSystemTime(sentAt + 5_000);
+      await act(async () => { h.appState = 'active'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+    } else {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    }
+
+    expect(time()).toBe('昨天 23:59');
+    expect(byId('botGroup.dateDivider')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// User feedback (2026-12-03), unit: active days get one centered date divider (never 5-minute cuts),
+// sparse 1–2 message days (including self bubbles) fold date + clock inline with zero dividers,
+// system notices across days never create date dividers, and same-speaker messages within 5 minutes merge.
+it('renders active-day date dividers, folds sparse 1-message days inline, and merges same-speaker messages within 5 minutes', async () => {
+  vi.useFakeTimers();
+  const todayBase = new Date(2026, 11, 3, 9, 25, 0).getTime();
+  const yesterday = new Date(2026, 11, 2, 18, 10, 0).getTime();
+  const twoDaysAgo = new Date(2026, 11, 1, 14, 20, 0).getTime();
+  const threeDaysAgo = new Date(2026, 10, 30, 10, 0, 0).getTime();
+  vi.setSystemTime(todayBase + 40 * 60_000);
+  try {
+    h.chat.server = true;
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'zh-CN' });
+    const { formatBotTimelineClock, formatBotTimelineInlineTime } = await import('@cindy/maker-shared/botTimeline');
+    await render(group({
+      serverBacked: true,
+      members: [
+        { botId: 'u-xl', actorId: 'u-xl', actorKind: 'human', name: 'xl huang', avatar: '', avatarColor: '', status: 'active', external: true },
+        { botId: 'u-gu', actorId: 'u-gu', actorKind: 'human', name: '古代鑫', avatar: '', avatarColor: '', status: 'active', external: true },
+        { botId: 'u-join', actorId: 'u-join', actorKind: 'human', name: 'join', avatar: '', avatarColor: '', status: 'active', external: true },
+      ],
+      messages: [
+        message('d-join', 1, { kind: 'notice', authorKind: 'system', noticeCode: 'member-joined', authorName: '新成员', content: '新成员加入了群聊', createdAt: threeDaysAgo }),
+        message('d-self-sparse', 2, { authorKind: 'user', isSelf: true, authorName: '我', content: '前天自己发的一句', createdAt: twoDaysAgo }),
+        message('d-prev', 3, { authorKind: 'user', isSelf: false, authorBotId: 'u-xl', authorName: 'xl huang', content: '昨天的一条消息', createdAt: yesterday }),
+        message('d-1', 4, { authorKind: 'user', isSelf: false, authorBotId: 'u-xl', authorName: 'xl huang', content: '9:25 的消息', createdAt: todayBase }),
+        message('d-2', 5, { authorKind: 'user', isSelf: false, authorBotId: 'u-gu', authorName: '古代鑫', content: '9:33 的消息', createdAt: todayBase + 8 * 60_000 }),
+        message('d-2b', 6, { authorKind: 'user', isSelf: false, authorBotId: 'u-gu', authorName: '古代鑫', content: '9:34 同一人连发', createdAt: todayBase + 9 * 60_000 }),
+        message('d-2c', 7, { authorKind: 'user', isSelf: false, authorBotId: 'u-gu', authorName: '古代鑫', content: '9:41 超过五分钟再发', createdAt: todayBase + 16 * 60_000 }),
+        message('d-3', 8, { authorKind: 'user', isSelf: false, authorBotId: 'u-join', authorName: 'join', content: '9:45 的消息', createdAt: todayBase + 20 * 60_000 }),
+        message('d-invalid', 9, { authorKind: 'user', isSelf: false, authorBotId: 'u-join', authorName: 'join', content: '无时间消息', createdAt: 0 }),
+      ],
+    }), 'ready', undefined, '');
+
+    // Only Today (active day with >= 3 messages) gets a centered date divider.
+    // The 3-days-ago join notice, 2-days-ago single self message, and yesterday single message do NOT stack dividers.
+    const dividers = Array.from(node.querySelectorAll('[data-testid="botGroup.dateDivider"]'));
+    expect(dividers.map(el => el.textContent)).toEqual(['今天']);
+
+    // Sparse self message carries a quiet inline date+clock above its bubble; sparse other message folds Yesterday inline.
+    expect(byId('botGroup.row.d-self-sparse')?.querySelector('[data-testid="botGroup.selfInlineTime"]')?.textContent)
+      .toBe(formatBotTimelineInlineTime(twoDaysAgo, 'zh-CN', todayBase + 40 * 60_000, { today: '今天', yesterday: '昨天' }));
+    expect(byId('botGroup.row.d-prev')?.textContent)
+      .toContain(formatBotTimelineInlineTime(yesterday, 'zh-CN', todayBase + 40 * 60_000, { today: '今天', yesterday: '昨天' }));
+
+    // Same-day messages 8 and 12 minutes apart must not receive extra centered dividers.
+    expect(byId('botGroup.row.d-1')?.querySelector('[data-testid="botGroup.dateDivider"]')?.textContent).toBe('今天');
+    expect(byId('botGroup.row.d-2')?.querySelector('[data-testid="botGroup.dateDivider"]')).toBeNull();
+    expect(byId('botGroup.row.d-3')?.querySelector('[data-testid="botGroup.dateDivider"]')).toBeNull();
+
+    // Inline clock time stays beside each speaker's name once (not duplicated as a centered divider).
+    expect(byId('botGroup.row.d-2')?.textContent).toContain(formatBotTimelineClock(todayBase + 8 * 60_000, 'zh-CN'));
+    expect(byId('botGroup.row.d-3')?.textContent).toContain(formatBotTimelineClock(todayBase + 20 * 60_000, 'zh-CN'));
+
+    // Same human speaker within 5 minutes merges (no repeated author name/clock); >5 minutes starts a new header.
+    expect(byId('botGroup.row.d-2b')?.textContent).not.toContain('古代鑫');
+    expect(byId('botGroup.row.d-2c')?.textContent).toContain('古代鑫');
+
+    // Invalid timestamp never leaks "Invalid Date".
+    expect(byId('botGroup.row.d-invalid')?.textContent).not.toContain('Invalid Date');
+  } finally {
+    vi.useRealTimers();
+  }
 });

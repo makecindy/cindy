@@ -16,7 +16,7 @@ describe('Bot named worker transactions', () => {
     db.pragma('foreign_keys = ON');
     db.exec(`
       CREATE TABLE sessions (
-        id TEXT PRIMARY KEY, title TEXT NOT NULL, working_dir TEXT, project_dir TEXT, workspace_kind TEXT NOT NULL,
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, title_source TEXT, working_dir TEXT, project_dir TEXT, workspace_kind TEXT NOT NULL,
         model TEXT NOT NULL, effort TEXT NOT NULL, permission_mode TEXT NOT NULL, status TEXT NOT NULL,
         scheduled_model_baseline TEXT,
         sdk_session_id TEXT, total_token_usage INTEGER NOT NULL, total_cost_usd REAL NOT NULL,
@@ -534,8 +534,8 @@ describe('Bot named worker transactions', () => {
     } })).toEqual({
       created: false, canonicalSessionId: 'session-1', archivedCanonicalSessionId: null,
     });
-    expect(db.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get('session-1'))
-      .toBe('active');
+    expect(db.prepare('SELECT status, title_source FROM sessions WHERE id = ?').get('session-1'))
+      .toEqual({ status: 'active', title_source: 'default' });
     expect(db.prepare("SELECT session_id FROM bot_session_links WHERE role = 'canonical'").pluck().get())
       .toBe('session-1');
     expect(db.prepare('SELECT COUNT(*) FROM sessions').pluck().get()).toBe(1);
@@ -560,7 +560,7 @@ describe('Bot named worker transactions', () => {
     // `routine` lanes of the removed V1 routines remain in older databases.
     for (const [id, role] of [['group', 'group'], ['thread', 'thread'], ['delegation', 'delegation'], ['history', 'history'],
       ['routine', 'routine'], ['second-routine', 'routine']]) {
-      db.prepare(`INSERT INTO sessions SELECT ?, title, working_dir, project_dir, workspace_kind, model, effort, permission_mode, status,
+      db.prepare(`INSERT INTO sessions SELECT ?, title, title_source, working_dir, project_dir, workspace_kind, model, effort, permission_mode, status,
         scheduled_model_baseline, sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode,
         plan_mode_enabled, cleared_at, pinned_at, snoozed_until, snoozed_at, archived_at, user_send_at, agent_kind, orca_role, parent_session_id, forked_at_message_id,
         worktree_path, extra_dirs, remote_host_id, provider_id, agent_device_id, source, created_at, updated_at FROM sessions WHERE id = 'main'`).run(id);
@@ -639,7 +639,7 @@ describe('Bot named worker transactions', () => {
       ['routine-lane', 'routine', 'routine:r3', 'archived'],
     ];
     for (const [id, role, routeKey, status] of rows) {
-      db.prepare(`INSERT INTO sessions SELECT ?, title, working_dir, project_dir, workspace_kind, model, effort, permission_mode, ?,
+      db.prepare(`INSERT INTO sessions SELECT ?, title, title_source, working_dir, project_dir, workspace_kind, model, effort, permission_mode, ?,
         scheduled_model_baseline, sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode,
         plan_mode_enabled, cleared_at, pinned_at, snoozed_until, snoozed_at, archived_at, user_send_at, agent_kind, orca_role, parent_session_id, forked_at_message_id,
         worktree_path, extra_dirs, remote_host_id, provider_id, agent_device_id, source, created_at, updated_at FROM sessions WHERE id = 'main'`).run(id, status);

@@ -13,7 +13,7 @@ import { ChevronRight } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type { PluginTaskPreferences } from "@cindy/device-link";
 import { Text } from "@/components/AppText";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import { useDeviceProviders } from "@/device-link/useDeviceProviders";
 import { useMobileMakerTransport } from "@/device-link/useMobileMakerTransport";
 import {
@@ -65,7 +65,7 @@ export function PluginTaskSettings({
   pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation(),
-    { invoke } = useDeviceLink(),
+    { invoke } = useDeviceLinkActions(),
     { colors } = useTheme(),
     styles = useThemedStyles(makeStyles);
   const maker = useMobileMakerTransport(deviceId),

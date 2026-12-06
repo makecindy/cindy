@@ -120,9 +120,10 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
 import { cleanupSessionLayoutPrefs } from '@/lib/sessionLayoutPrefs';
 import {
-  countDirtyWorktreesForRemoval,
-  isDirtyWorktree,
+  deleteWorktreeWarningKey,
   resolveWorktreeRemovalPreflight,
+  summarizeWorktreesForRemoval,
+  type DeleteWorktreeWarningKey,
 } from '@/lib/worktreeRemovalWarning';
 import { isOrdinaryViewedSessionSource, useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useAttachedSessionIds } from '@/hooks/useAttachedSessionIds';
@@ -284,6 +285,7 @@ import {
   railPanelStore,
 } from './sidebar/railPanelStore';
 import { SessionEntryList } from './sidebar/SessionEntryList';
+import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
@@ -353,6 +355,8 @@ import {
   queueOfflineInboxComplete,
   removeOfflineInboxIntent,
 } from '@/features/device-link/offlineInboxIntentsStore';
+import { isOfflineArchiveIntent } from '@cindy/maker-shared/offline-inbox-intent';
+import { canQueueOfflineSessionArchive } from './lib/offlineSessionArchive';
 import {
   selectRemoteSessionBootstrapFailures,
   selectRemoteSessionBootstrapLoadingDevices,
@@ -1037,8 +1041,8 @@ interface ConfirmState {
   open: boolean;
   sessionId: string;
   action: 'delete';
-  /** P1: 会话 worktree 有未提交更改 → 确认文案追加警告(打开前预检)。 */
-  dirtyWorktree: boolean;
+  /** P1: 删除前预检对应的警告文案键（区分文件改动、进行中 Git 操作、未确认状态）。 */
+  worktreeWarningKey: DeleteWorktreeWarningKey | null;
   /** Owned shared task to close before the confirmed delete. */
   sharedTaskId?: string;
   /** Fallback session snapshot for search results outside the loaded sidebar buckets. */
@@ -1049,7 +1053,7 @@ const CONFIRM_INITIAL: ConfirmState = {
   open: false,
   sessionId: '',
   action: 'delete',
-  dirtyWorktree: false,
+  worktreeWarningKey: null,
   sharedTaskId: undefined,
   session: undefined,
 };
@@ -3367,7 +3371,7 @@ function ExpandedView({
    */
   // includeArchived 跟随当前列表桶（filter.status）—— archived / all 桶里
   // 删除后要刷对应桶，否则已删行残留（见 hook 文件头注释）。
-  const { runSessionAction, unarchiveSession, archiveBlockedByRunning } = useSessionLifecycleActions({
+  const { runSessionAction, unarchiveSession, archiveBlockedByRunning, queueOfflineArchive } = useSessionLifecycleActions({
     includeArchived: filter.status,
   });
 
@@ -3406,7 +3410,7 @@ function ExpandedView({
         isRemoteSessionWriteBlocked(session) &&
         !isSharedTaskPeer(offlineDeviceId ?? '');
       if (action === 'unarchive' && canHandleOfflineInbox && offlineDeviceId) {
-        if (getOfflineInboxIntent(offlineDeviceId, sessionId)?.kind === 'complete') {
+        if (isOfflineArchiveIntent(getOfflineInboxIntent(offlineDeviceId, sessionId))) {
           try {
             await removeOfflineInboxIntent(offlineDeviceId, sessionId);
           } catch {
@@ -3415,7 +3419,11 @@ function ExpandedView({
           return;
         }
       }
-      if (isRemoteSessionWriteBlocked(session) && !(action === 'complete' && canHandleOfflineInbox)) {
+      const isArchiveAction = action === 'archive' || action === 'archive-now';
+      if (
+        isRemoteSessionWriteBlocked(session) &&
+        !((action === 'complete' || isArchiveAction) && canHandleOfflineInbox)
+      ) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return;
       }
@@ -3453,6 +3461,15 @@ function ExpandedView({
           toast.error(t('ccAgent.sidebar.archiveFailed'));
         }
         return;
+      }
+      // Explicit archive while the task's computer is offline: queue it and replay on reconnect.
+      if (isArchiveAction && canHandleOfflineInbox && session) {
+        if (attachedSessionIdsRef.current.has(sessionId)) {
+          toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+          return;
+        }
+        const queued = await queueOfflineArchive(session, viewedSessionIdRef.current);
+        return queued ? 'handled' as const : undefined;
       }
       const isArchiveLike = action === 'archive' || action === 'archive-now' || action === 'complete';
       // 执行中的 session 不允许归档 —— 让用户先停下当前任务
@@ -3553,14 +3570,12 @@ function ExpandedView({
         return archived ? 'handled' as const : undefined;
       }
       if (action === 'delete') {
-        // 删除不可逆,始终弹确认框 —— 所以这里用不到三态:预检失败时少一行警告文案,
-        // 不会变成静默放行。
-        // P1 预检:worktree 有未提交更改时确认文案追加警告(查询失败降级为不提示)
-        const dirtyWorktree =
-          isDirtyWorktree(await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId));
+        const worktreeWarningKey = deleteWorktreeWarningKey(
+          await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId),
+        );
         // Keep the existing confirm-state shape for the normal delete flow, then attach
         // optional shared-task or out-of-window session scope in a functional update.
-        setConfirm({ open: true, sessionId, action, dirtyWorktree });
+        setConfirm({ open: true, sessionId, action, worktreeWarningKey });
         if (sharedTaskId || sessionOverride) {
           setConfirm((previous) => ({
             ...previous,
@@ -3579,6 +3594,7 @@ function ExpandedView({
       handleSessionClick,
       navigate,
       markSessionsRead,
+      queueOfflineArchive,
       runSessionAction,
       unarchiveSession,
       t,
@@ -3603,9 +3619,12 @@ function ExpandedView({
           const session = sessionsByIdRef.current.get(sessionId);
           if (session?.status === 'archived') return false;
           const isInbox = taskListModeRef.current === 'inbox';
+          const rowKey = sessionRowKey(session ?? { id: sessionId });
+          if (isInbox && (!session || getInboxWorkingRow(rowKey) !== false)) return false;
           const action = isInbox ? 'complete' : 'archive';
+          const queuesOfflineArchive = !isInbox && canQueueOfflineSessionArchive(session);
           void handleActionClick(sessionId, action, undefined, session).then((result) => {
-            if (result === 'handled') {
+            if (result === 'handled' && !queuesOfflineArchive) {
               toast.info(
                 t(
                   isInbox
@@ -3742,21 +3761,33 @@ function ExpandedView({
       return;
     }
 
-    // P1 预检:统计有未提交更改 worktree 的会话数,确认文案追加警告
-    const dirtyCount = await countDirtyWorktreesForRemoval(candidates);
+    // P1 预检:汇总有未提交更改、进行中 Git 操作与未确认状态的 worktree 数
+    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates);
 
     const ok = await confirmDialog({
       title: t('ccAgent.sidebar.bulkSelection.confirmDelete.title'),
-      description:
+      description: [
         t('ccAgent.sidebar.bulkSelection.confirmDelete.description', {
           count: candidates.length,
-        }) +
-        (dirtyCount > 0
-          ? ' ' +
-            t('ccAgent.sidebar.bulkSelection.confirmDelete.dirtyWorktreeWarning', {
+        }),
+        dirtyCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmDelete.dirtyWorktreeWarning', {
               count: dirtyCount,
             })
-          : ''),
+          : '',
+        gitOperationCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmDelete.gitOperationWorktreeWarning', {
+              count: gitOperationCount,
+            })
+          : '',
+        unverifiedCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmDelete.unverifiedWorktreeWarning', {
+              count: unverifiedCount,
+            })
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
       confirmText: t('ccAgent.sidebar.bulkSelection.confirmDelete.confirm'),
       cancelText: t('ccAgent.sidebar.bulkSelection.confirmDelete.cancel'),
       confirmVariant: 'destructive',
@@ -4375,8 +4406,8 @@ function ExpandedView({
         title={t('ccAgent.sidebar.confirmDelete.title')}
         description={
           t('ccAgent.sidebar.confirmDelete.description') +
-            (confirm.dirtyWorktree
-              ? ' ' + t('ccAgent.sidebar.confirmDelete.dirtyWorktreeWarning')
+            (confirm.worktreeWarningKey
+              ? ' ' + t(confirm.worktreeWarningKey)
               : '')
         }
         confirmText={t('ccAgent.sidebar.confirmDelete.confirm')}
@@ -5047,6 +5078,7 @@ function RailPanels({
 
   const entryListShared = {
     activeSessionId: visibilityActiveId,
+    navigationActiveSessionId: activeSessionId ?? null,
     runningSessionIds,
     attachedSessionIds,
     notifications: panelNotifications,

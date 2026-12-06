@@ -112,6 +112,75 @@ enum StatusButtonTests {
     ])
     check(listed.map(\.name) == ["Claude", "Gemini", "GPT"], "token-only models listed after valued ones")
     print("PASS: usage model list keeps token-only models")
+
+    // Integration: the production chart accessor must accept snapshots with three slots,
+    // and account for the fifth token slot and separate estimate on new snapshots.
+    let old = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0]}"#.utf8))
+    let plugin = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0,0,40],"acpEstimate":4,"acpMissingPrice":true}"#.utf8))
+    precondition(old.usage(at: 4, money: false) == 0 && old.usage(at: 4, money: true) == 0)
+    precondition(plugin.usage(at: 4, money: false) == 40 && plugin.usage(at: 4, money: true) == 4)
+    precondition(plugin.acpMissingPrice == true)
+    print("PASS: legacy and plugin usage chart amounts")
+
+    // Pooled providers (docs/design-rules/macos-menu-bar-quota.md, "Pooled providers"): main
+    // marks which accounts share a provider row; the helper decides which lines that makes.
+    // Entry: the JSON main sends, decoded as in production, then `QuotaRow.build`. Nothing else
+    // checks the arrangement: the snapshot tests stop at `groupId`. Minimal failures: a low
+    // account hidden while its pool is closed, a member split from its pool by the user's
+    // order listed twice, and a cell from an older main (no `low`, no `groupId`) or naming a
+    // group that was not sent dropped instead of staying a plain row.
+    let cells = try quotaCells([("cindy", nil, false), ("a", "g", false), ("x", nil, false), ("b", "g", true), ("c", "g", false)])
+    let plain = try JSONDecoder().decode(MBGroup.self, from: JSONSerialization.data(withJSONObject: [
+      "id": "g", "logoSvg": "", "name": "Codex", "accessibilityLabel": "Codex",
+    ]))
+    let summed = try JSONDecoder().decode(MBGroup.self, from: JSONSerialization.data(withJSONObject: [
+      "id": "g", "logoSvg": "", "name": "Codex", "accessibilityLabel": "Codex",
+      "summary": ["text": "3 running low", "when": "45m", "level": "error"],
+    ]))
+    func lines(_ groups: [MBGroup], open: Set<String> = []) -> [String] {
+      QuotaRow.build(cells: cells, groups: groups, open: open).map { row in
+        if case .account(_, let child) = row, child { return "  " + row.id }
+        return row.id
+      }
+    }
+    check(lines([plain]) == ["cindy", "g", "  b", "x"], "closed pool lists only its low account")
+    check(lines([plain], open: ["g"]) == ["cindy", "g", "  a", "  b", "  c", "x"], "open pool lists every account once")
+    check(lines([summed]) == ["cindy", "g", "g:summary", "x"], "summary line replaces the low accounts")
+    check(lines([]) == ["cindy", "a", "x", "b", "c"], "accounts of an unknown group stay plain rows")
+    print("PASS: pooled provider rows")
+
+    // Task list (same document, main page order): the menu bar count is the island's attention
+    // candidates, so the list must show every one of them. Entry: activities decoded as main
+    // sends them, then `TaskZone.groups`. Gap: nothing covered which group a task lands in.
+    // Minimal failure: a chat with an unread reply that is running again (`attention` with
+    // phase running) sat in the folded running row while the panel said "All caught up".
+    let activities = try JSONDecoder().decode([MBActivity].self, from: JSONSerialization.data(withJSONObject: [
+      ("ask", "needs-interaction", true), ("done", "completed", true), ("chat", "running", true),
+      ("busy", "running", false), ("seen", "completed", false),
+    ].map { (id: String, phase: String, attention: Bool) -> [String: Any] in
+      ["sessionId": id, "title": id, "logoSvg": "", "companion": false, "attention": attention, "phase": phase,
+       "preview": "", "status": "", "lastActivityAtMs": 1]
+    }))
+    let groups = TaskZone.groups(activities)
+    check(groups.waiting.map(\.id) == ["ask"], "waiting tasks")
+    check(groups.unread.map(\.id) == ["done", "chat"], "unread tasks include one that runs again")
+    check(groups.running.map(\.id) == ["busy"], "running tasks are listed once")
+    print("PASS: task groups")
+  }
+
+  static func quotaCells(_ specs: [(id: String, group: String?, low: Bool)]) throws -> [MBCell] {
+    let json: [[String: Any]] = specs.map { spec in
+      var cell: [String: Any] = [
+        "id": spec.id, "kind": "subscription", "logoSvg": "", "name": spec.id, "value": "50", "valueUnit": "%",
+        "level": spec.low ? "warn" : "normal", "fill": 0.5, "reserve": false, "emphasized": false,
+        "when": "3d", "whenLevel": "normal", "accessibilityLabel": spec.id,
+      ]
+      // Left out entirely otherwise, as an older main sends it.
+      if let group = spec.group { cell["groupId"] = group }
+      if spec.low { cell["low"] = true }
+      return cell
+    }
+    return try JSONDecoder().decode([MBCell].self, from: JSONSerialization.data(withJSONObject: json))
   }
 
   static func check(_ condition: @autoclosure () -> Bool, _ message: String) {

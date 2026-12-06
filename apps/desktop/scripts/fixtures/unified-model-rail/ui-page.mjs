@@ -93,6 +93,8 @@ export default {
       };
       await source.click();
       await expectPalette(ui.theme === 'dark' ? 'light' : 'dark');
+      await page.mouse.move(0, 0);
+      await ui.capture('selected-upload');
       await page.locator('[data-rail-item="provider:openai"]').click();
       await expectPalette(ui.theme);
       // A translucent accent leaves the selected surface in the page's own scheme.

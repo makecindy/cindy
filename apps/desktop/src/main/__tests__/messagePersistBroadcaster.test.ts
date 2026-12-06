@@ -4794,6 +4794,30 @@ describe('ask_user persist first-write-wins', () => {
       { text: 'Clarifications:\n- Pick one → Keep going', acceptedAt: expect.any(Number) },
     );
   });
+
+  it('stamps Host pending marker on created interaction rows and forwards replyClientId on answered async cards', async () => {
+    const request = { kind: 'ask_user_question', requestId: 'ask-async-pair', questions: [{ question: 'DB?' }] };
+    const persistId = onInteractionMessage(SESSION, request);
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledWith(
+      SESSION,
+      expect.objectContaining({
+        clientId: persistId,
+        role: 'ask_user',
+        agentMeta: expect.objectContaining({ autoReviewUserText: { kind: 'pending' } }),
+      }),
+      expect.anything(),
+    );
+    const replyClientId = 'question-reply:answered:ask-async-pair:deadbeef';
+    onInteractionResolved(SESSION, persistId, 'ask_user_question', request, { answers: { 'DB?': 'prod' } }, replyClientId);
+    await flushWrites();
+    expect(updateMessageContent).toHaveBeenCalledWith(
+      SESSION,
+      persistId,
+      expect.objectContaining({ status: 'answered', answers: { 'DB?': 'prod' } }),
+      { text: 'Clarifications:\n- DB? → prod', acceptedAt: expect.any(Number), replyClientId },
+    );
+  });
 });
 
 

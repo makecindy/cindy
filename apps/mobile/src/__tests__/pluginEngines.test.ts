@@ -18,7 +18,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
-import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
+import { ANTIGRAVITY_MARK_DATA_URL, GOOGLE_GEMINI_MARK_DATA_URL, pluginEngineHarnessIconDataUrl, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
@@ -73,11 +73,16 @@ const desktopView = {
 };
 
 // Unit / #12735: old desktops can send generic engine IDs and stale artwork
-// to the model picker and task metadata. The exact engine name identifies the mark.
-it('projects the legacy Antigravity engine mark and preserves other artwork', () => {
+// to the model picker and task metadata. The exact engine name normalizes the
+// provider identity to Google Gemini without changing the task-row harness.
+it('projects the legacy Antigravity engine as Google Gemini and preserves other artwork', () => {
   const legacy = { ...desktopView, providerId: 'acp-plugin:legacy:cli', ghostId: 'legacy', name: 'Antigravity' };
   const [antigravity, other] = normalizePluginEngines([legacy, desktopView]);
-  expect(antigravity?.iconDataUrl).toBe(ANTIGRAVITY_MARK_DATA_URL);
+  expect(antigravity?.name).toBe('Google Gemini');
+  expect(antigravity?.iconDataUrl).toBe(GOOGLE_GEMINI_MARK_DATA_URL);
+  const [roundTripped] = normalizePluginEngines([antigravity]);
+  expect(pluginEngineHarnessName(roundTripped!)).toBe('Antigravity');
+  expect(pluginEngineHarnessIconDataUrl(roundTripped!)).toBe(ANTIGRAVITY_MARK_DATA_URL);
   expect(other?.iconDataUrl).toBe(desktopView.iconDataUrl);
 });
 
@@ -365,7 +370,7 @@ describe('a task running on a plugin engine', () => {
       '',
       { ...labels, unavailable: (name, hint) => `${name} unavailable: ${hint}` },
     );
-    expect(activeUnavailable[0]?.rows[0]).toMatchObject({ disabled: true, notice: 'Antigravity unavailable: Install agy', selected: true });
+    expect(activeUnavailable[0]?.rows[0]).toMatchObject({ disabled: true, notice: 'Google Gemini unavailable: Install agy', selected: true });
     expect(buildPluginEngineGroups({ engines: [engine], active: null }, 'nothing matches', {
       ...labels, unavailable: () => '',
     })).toEqual([]);
@@ -385,8 +390,8 @@ describe('a task running on a plugin engine', () => {
     const picker = (active: { providerId: string; modelId: string } | null) =>
       buildPluginEngineGroups({ engines: [hidden!, notHidden!], active }, '', { ...labels, unavailable: () => '' })
         .map((group) => group.title);
-    expect(picker(null)).toEqual(['Antigravity']);
-    expect(picker({ providerId: DSH, modelId: 'deepseek-v4' })).toEqual(['DeepSeek Harness', 'Antigravity']);
+    expect(picker(null)).toEqual(['Google Gemini']);
+    expect(picker({ providerId: DSH, modelId: 'deepseek-v4' })).toEqual(['DeepSeek Harness', 'Google Gemini']);
   });
 
   // Unit: Mobile model picker plugin engine group header + Sources quota formatting aligned

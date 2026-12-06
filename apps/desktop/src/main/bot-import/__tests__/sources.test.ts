@@ -16,6 +16,20 @@ afterEach(async () => { vi.restoreAllMocks(); await fs.rm(home, { recursive: tru
 async function write(name: string, text: string) { const file = path.join(home, name); await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, text); }
 const deps = () => ({ home, env: {}, readCronDatabase: vi.fn(async () => []) });
 
+// Unit, PR #14873: denied optional Downloads discovery must not fail the
+// production source catalog for users who already have readable agents.
+it.each(['EPERM', 'EACCES'])('lists Hermes and OpenClaw when Downloads returns %s', async code => {
+  await write('.hermes/config.yaml', 'name: Hermes Fixture');
+  await write('.openclaw/openclaw.json', JSON.stringify({ agents: { list: [{ id: 'main', name: 'OpenClaw Fixture' }] } }));
+  const readdir = fs.readdir.bind(fs);
+  vi.spyOn(fs, 'readdir').mockImplementation(((directory: unknown, ...options: unknown[]) =>
+    directory === path.join(home, 'Downloads')
+      ? Promise.reject(Object.assign(new Error('Downloads permission denied'), { code }))
+      : Reflect.apply(readdir, fs, [directory, ...options])) as typeof fs.readdir);
+  const sources = await discoverImportSources(deps());
+  expect(sources.map(source => source.kind)).toEqual(['hermes', 'openclaw']);
+});
+
 it.each(['hermes', 'openclaw'] as const)('previews 20,000 %s jobs with complete shared dependencies', async kind => {
   await write(`.${kind}/${kind === 'hermes' ? 'config.yaml' : 'openclaw.json'}`, JSON.stringify({
     mcpServers: { data: { url: 'https://example.invalid/mcp' } },

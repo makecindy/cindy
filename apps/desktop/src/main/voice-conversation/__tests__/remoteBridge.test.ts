@@ -10,7 +10,8 @@ import {
   type RealtimeVoiceModel,
   type RealtimeVoiceSelection,
 } from '../../../shared/realtimeVoice.js';
-import type { VoiceConversationEvent } from '../../../shared/voiceConversation.js';
+import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
+import type { VoiceConversationEvent, VoiceConversationModel } from '../../../shared/voiceConversation.js';
 import type { CompanionCallDialogue } from '../dialogue.js';
 import { RemoteVoiceCallBridge, resolveRemoteRealtimeSelection } from '../remoteBridge.js';
 import { VoiceConversationService } from '../service.js';
@@ -350,12 +351,30 @@ describe('RemoteVoiceCallBridge', () => {
           ...(previous ? { previousRealtimeSelection: previous } : {}),
         };
       },
-      realtimeModels: () => [gatewayModel(), proModel, byokModel],
+      realtimeModels: () => [
+        gatewayModel(),
+        {
+          ...proModel,
+          estimatedPerMinute: {
+            tier: 'pro',
+            currency: 'USD',
+            min: 0.06,
+            max: 0.15,
+            rangeLabel: '$0.06–$0.15',
+            source: 'live',
+          },
+        },
+        byokModel,
+      ],
     });
     bridges.push(bridge);
 
     const initial = await bridge.handleInvoke('mobile-1', { op: 'get-settings', botId: 'bot-1' }, () => undefined) as {
-      models: Array<{ id: string; systemVoices: Array<{ id: string }> }>;
+      models: Array<{
+        id: string;
+        systemVoices: Array<{ id: string }>;
+        estimatedPerMinute?: { currency: string; min: number; max: number; rangeLabel: string; source?: string };
+      }>;
       selection: RealtimeVoiceSelection | null;
       resolvedDefault: RealtimeVoiceSelection | null;
     };
@@ -365,6 +384,14 @@ describe('RemoteVoiceCallBridge', () => {
       'gpt-realtime-2',
     ]);
     expect(initial.models[0]!.systemVoices.map((v) => v.id)).toContain('marin');
+    expect(initial.models[1]!.estimatedPerMinute).toEqual({
+      currency: 'USD',
+      min: 0.06,
+      max: 0.15,
+      rangeLabel: '$0.06–$0.15',
+      source: 'live',
+    });
+    expect(initial.models[2]!.estimatedPerMinute).toBeUndefined();
     expect(initial.selection).toBeNull();
     expect(initial.resolvedDefault?.modelId).toBe(CINDY_REALTIME_MODEL_ID);
 
@@ -404,5 +431,633 @@ describe('RemoteVoiceCallBridge', () => {
     ) as { selection: RealtimeVoiceSelection | null; previousSelection: RealtimeVoiceSelection | null };
     expect(afterReset.selection).toBeNull();
     expect(afterReset.previousSelection).toEqual(byokChoice);
+  });
+
+  it('supports ordinary local sessions, remote speech/TTS streaming with barge-in, get-voices, and v2 global/companion settings', async () => {
+    const pushed: Array<{ channel: string; payload: RemoteVoiceCallPushPayload }> = [];
+    const submitTurn = vi.fn<VoiceConversationService['submitTurn']>().mockResolvedValue(true);
+    const speak = vi.fn(async (_sender: string, _callId: string, _requestId: string, text: string, streaming: boolean) =>
+      streaming && text === '初稿。' ? { deferred: true as const } : { sampleRate: 24_000 },
+    );
+    let readCount = 0;
+    const readSpeech = vi.fn(async () => {
+      readCount += 1;
+      if (readCount === 1) return { pcm: new Uint8Array(4800).fill(3).buffer, done: false };
+      return { pcm: new ArrayBuffer(0), done: true };
+    });
+    const interrupt = vi.fn(async () => undefined);
+    const finishUtterance = vi.fn(async () => undefined);
+    const start = vi.fn(async (_sender: string, _input: unknown, _opts?: unknown) => undefined);
+    const speechModel = {
+      id: 'gpt-4o-mini-tts',
+      name: 'GPT-4o Mini TTS',
+      providerId: 'openai',
+      providerName: 'OpenAI',
+      agent: 'codex' as const,
+      protocol: 'openai' as const,
+      protocolLocked: true,
+      defaultVoice: 'alloy',
+    };
+    const mp3Model = {
+      ...speechModel, id: 'minimax/speech-2.8-turbo', providerId: 'openrouter', outputFormat: 'mp3' as const,
+    };
+    const fakeService = {
+      isBusy: () => false,
+      models: () => [speechModel],
+      voices: vi.fn(async () => ({
+        voices: [{ id: 'alloy', name: 'Alloy' }, { id: 'coral', name: 'Coral' }],
+        source: 'reference' as const,
+      })),
+      start,
+      submitTurn,
+      speak,
+      readSpeech,
+      interrupt,
+      finishUtterance,
+      setRealtimeQuestion: vi.fn(),
+      audio: vi.fn(),
+      setInputMuted: vi.fn(async () => ({ inputGeneration: 1 })),
+      end: vi.fn(async () => undefined),
+    } as unknown as VoiceConversationService;
+
+    let settings = normalizeVoiceInputSettings({
+      voiceCallMode: 'speech',
+      conversationSelection: {
+        providerId: 'openai',
+        agent: 'codex',
+        modelId: 'gpt-4o-mini-tts',
+        protocol: 'openai',
+        voice: 'alloy',
+      },
+    });
+    const assertSession = vi.fn(async () => undefined);
+
+    const bridge = new RemoteVoiceCallBridge({
+      service: fakeService,
+      assertCompanion: async () => undefined,
+      assertCompanionBot: async () => undefined,
+      assertSession,
+      isChangingAccount: () => false,
+      readPreference: (botId) => ({
+        selection: null,
+        customized: false,
+        sentencePlayback: true,
+        ...(settings.companionVoiceOverrides?.[botId]
+          ? { companionOverride: settings.companionVoiceOverrides[botId] }
+          : {}),
+      }),
+      readSettings: () => settings,
+      writeGlobalSettings: async (patch) => {
+        settings = normalizeVoiceInputSettings({
+          ...settings,
+          ...(patch.mode !== undefined ? { voiceCallMode: patch.mode ?? undefined } : {}),
+          ...(patch.speechSelection !== undefined
+            ? { conversationSelection: patch.speechSelection ?? undefined }
+            : {}),
+          ...(patch.openingGreeting !== undefined
+            ? { defaultOpeningGreetingOverride: patch.openingGreeting ?? undefined }
+            : {}),
+          ...(patch.playInteractionSound !== undefined
+            ? { playInteractionSound: patch.playInteractionSound }
+            : {}),
+        });
+        return {
+          mode: settings.voiceCallMode ?? 'realtime',
+          modeCustomized: Boolean(settings.voiceCallMode),
+          realtimeSelection: settings.defaultRealtimeSelection ?? null,
+          speechSelection: settings.conversationSelection ?? null,
+          sentencePlayback: settings.defaultSentencePlaybackOverride ?? true,
+          sentencePlaybackCustomized: settings.defaultSentencePlaybackOverride !== undefined,
+          openingGreeting: settings.defaultOpeningGreetingOverride ?? true,
+          openingGreetingCustomized: settings.defaultOpeningGreetingOverride !== undefined,
+          customized: true,
+        };
+      },
+      writeCompanionOverride: async (botId, next) => {
+        const nextOverrides = { ...(settings.companionVoiceOverrides ?? {}) };
+        if (next) nextOverrides[botId] = next;
+        else delete nextOverrides[botId];
+        settings = normalizeVoiceInputSettings({
+          ...settings,
+          companionVoiceOverrides: nextOverrides,
+        });
+        return {
+          selection: null,
+          customized: false,
+          sentencePlayback: true,
+          ...(next ? { companionOverride: next } : {}),
+        };
+      },
+      realtimeModels: () => [gatewayModel()],
+      speechModels: () => [mp3Model, speechModel],
+      idleTimeoutMs: 60_000,
+    });
+    bridges.push(bridge);
+
+    const sendPush = (channel: typeof DL_VOICE_CALL_EVENT_CHANNEL, payload: RemoteVoiceCallPushPayload) => {
+      pushed.push({ channel, payload });
+    };
+
+    // Global get-settings (no botId) + get-voices + companion override set-settings.
+    const globalSettings = await bridge.handleInvoke('mobile-1', { op: 'get-settings' }, sendPush) as {
+      globalMode?: string;
+      speechModels?: Array<{ id: string }>;
+    };
+    expect(globalSettings.globalMode).toBe('speech');
+    expect(globalSettings.speechModels?.map((m) => m.id)).toEqual(['gpt-4o-mini-tts']);
+
+    const voices = await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'get-voices', providerId: 'openai', agent: 'codex', modelId: 'gpt-4o-mini-tts', protocol: 'openai' },
+      sendPush,
+    ) as { voices: Array<{ id: string }> };
+    expect(voices.voices.map((v) => v.id)).toEqual(['alloy', 'coral']);
+
+    const override = {
+      mode: 'speech' as const, speechVoice: 'coral', realtimeVoice: 'saved-voice',
+      realtimeModelKey: '["dashscope","codex","qwen-audio-3.0-realtime-plus"]',
+      realtimeProtocol: 'qwen-audio-realtime' as const,
+    };
+    const updatedOverride = await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'set-settings', botId: 'bot-1', override },
+      sendPush,
+    );
+    expect(updatedOverride).toMatchObject({ companionOverride: override });
+
+    const pcmSettings = settings;
+    const mp3Selection = {
+      providerId: mp3Model.providerId, agent: mp3Model.agent, modelId: mp3Model.id, voice: 'custom',
+    };
+    settings = normalizeVoiceInputSettings({ ...settings, conversationSelection: mp3Selection });
+    await expect(bridge.handleInvoke('mobile-1', { op: 'probe', sessionId: 'sess-plain' }, sendPush))
+      .resolves.toEqual({ available: false, reason: 'model_unavailable' });
+    await expect(bridge.handleInvoke('mobile-1', {
+      op: 'start', callId: 'call-mp3', sessionId: 'sess-plain',
+    }, sendPush)).rejects.toThrow('model_unavailable');
+    expect(start).not.toHaveBeenCalled();
+    await expect(bridge.handleInvoke('mobile-1', {
+      op: 'set-settings', scope: 'global', speechSelection: mp3Selection,
+    }, sendPush)).rejects.toThrow('model_unavailable');
+    settings = pcmSettings;
+
+    // Ordinary local session probe & start (no botId) runs speech mode.
+    const probe = await bridge.handleInvoke('mobile-1', { op: 'probe', sessionId: 'sess-plain' }, sendPush);
+    expect(probe).toMatchObject({ available: true, mode: 'speech', modelName: 'GPT-4o Mini TTS' });
+    expect(assertSession).toHaveBeenCalledWith('sess-plain');
+
+    const started = await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'start', callId: 'call-speech-1', sessionId: 'sess-plain', locale: 'zh-CN' },
+      sendPush,
+    );
+    expect(started).toMatchObject({ callId: 'call-speech-1', mode: 'speech', modelName: 'GPT-4o Mini TTS' });
+
+    const sender = start.mock.calls[0]![0];
+    // The bridge forwards local voice controls for the mobile UI to handle.
+    for (const [id, text] of [['farewell', '再见。'], ['exit', '结束语音']]) {
+      bridge.handleServiceEvent(sender, {
+        callId: 'call-speech-1',
+        event: { type: 'utterance', id, text },
+      });
+      expect(pushed.at(-1)?.payload.event).toEqual({ type: 'utterance', id, text });
+    }
+    expect(submitTurn).not.toHaveBeenCalled();
+
+    // Trigger utterance -> pushes realtime-thinking and submits turn.
+    await bridge.handleInvoke('mobile-1', { op: 'set-question', callId: 'call-speech-1', pending: true }, sendPush);
+    bridge.handleServiceEvent(sender, {
+      callId: 'call-speech-1',
+      event: { type: 'utterance', id: 'q1', text: '使用默认设置' },
+    });
+    expect(pushed.some((p) => p.payload.event.type === 'utterance' && p.payload.event.id === 'q1')).toBe(true);
+    expect(submitTurn).not.toHaveBeenCalled();
+    await bridge.handleInvoke('mobile-1', { op: 'set-question', callId: 'call-speech-1', pending: false }, sendPush);
+    bridge.handleServiceEvent(sender, {
+      callId: 'call-speech-1',
+      event: { type: 'utterance', id: 'u1', text: '帮我查日志，再见' },
+    });
+    expect(submitTurn).toHaveBeenCalledWith(sender, 'call-speech-1', 'u1', '帮我查日志，再见', false);
+    expect(pushed.some((p) => p.payload.event.type === 'realtime-thinking')).toBe(true);
+
+    const partial = {
+      version: 1 as const,
+      callId: 'call-speech-1',
+      startedAt: Date.now(),
+      turns: [{ id: 'u1:reply', role: 'assistant' as const, text: '初稿。', createdAt: Date.now(), complete: false as const }],
+      handoffs: [],
+    };
+    for (const text of ['The value is 3.', 'The value is 3.14', 'See [unfinished label.']) {
+      bridge.handleServiceEvent(sender, {
+        callId: partial.callId,
+        event: { type: 'call-record', record: { ...partial, turns: [{ ...partial.turns[0]!, text }] } },
+      });
+    }
+    expect(speak).not.toHaveBeenCalled();
+
+    const decimalSentence = 'The value is 3.14.';
+    const sendReply = (text: string) => bridge.handleServiceEvent(sender, {
+      callId: partial.callId,
+      event: { type: 'call-record', record: { ...partial, turns: [{ ...partial.turns[0]!, text }] } },
+    });
+    sendReply(decimalSentence + ' Next');
+    await vi.waitFor(() => expect(pushed.some(({ payload: { event } }) =>
+      event.type === 'realtime-audio-chunk' && event.itemId === 'sp-1' && event.done === true,
+    )).toBe(true));
+    expect(speak.mock.calls.map((args) => args.slice(3))).toEqual([[decimalSentence, true]]);
+
+    sendReply(decimalSentence + ' 初稿。');
+    // ASR can detect a brief sound during synthesis and settle with no text.
+    const beforeNoise = interrupt.mock.calls.length;
+    bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'speech-started' } });
+    bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'speech-idle' } });
+    bridge.handleServiceEvent(sender, {
+      callId: partial.callId,
+      event: { type: 'utterance', id: 'noise', text: ' ' },
+    });
+    expect(interrupt).toHaveBeenCalledTimes(beforeNoise);
+
+    // The final record arrives before the incremental synthesis returns deferred.
+    bridge.handleServiceEvent(sender, {
+      callId: 'call-speech-1',
+      event: {
+        type: 'call-record',
+        record: {
+          version: 1,
+          callId: 'call-speech-1',
+          startedAt: Date.now(),
+          turns: [
+            {
+              id: 'u1:reply',
+              role: 'assistant',
+              text: decimalSentence + ' 日志一切正常。\n\n[状态](https://example.test/status) ![图](https://example.test/a.png)\n\n```js\nsecret();\n```',
+              createdAt: Date.now(),
+              complete: true,
+            },
+          ],
+          handoffs: [],
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(
+        pushed.some(
+          (p) =>
+            p.payload.event.type === 'realtime-audio-chunk' &&
+            p.payload.event.sampleRate === 24_000 &&
+            p.payload.event.itemId === 'sp-3' &&
+            p.payload.event.done === true,
+        ),
+      ).toBe(true),
+    );
+
+    expect(speak.mock.calls.map((args) => args.slice(3))).toEqual([
+      [decimalSentence, true],
+      ['初稿。', true],
+      ['日志一切正常。 状态', false],
+    ]);
+
+    // finish-utterance forwards to service.finishUtterance.
+    await bridge.handleInvoke('mobile-1', { op: 'finish-utterance', callId: 'call-speech-1' }, sendPush);
+    expect(finishUtterance).toHaveBeenCalledWith(sender, 'call-speech-1');
+
+    // A confirmed utterance stops audio still buffered on Mobile. An older
+    // client can acknowledge it after the new turn is already active.
+    bridge.handleServiceEvent(sender, {
+      callId: partial.callId,
+      event: { type: 'utterance', id: 'u2', text: '再检查一次' },
+    });
+    const stopEvent = pushed.map((push) => push.payload.event).reverse().find(
+      (event) => event.type === 'realtime-interrupt',
+    );
+    expect(stopEvent).toMatchObject({ type: 'realtime-interrupt' });
+    if (stopEvent?.type !== 'realtime-interrupt') throw new Error('missing stop event');
+    const beforeAck = interrupt.mock.calls.length;
+    for (let i = 0; i < 2; i += 1) {
+      await expect(bridge.handleInvoke('mobile-1', {
+        op: 'interrupt', callId: partial.callId,
+        throughResponse: stopEvent.throughResponse,
+        position: { itemId: 'sp-3', playedMs: 50 },
+      }, sendPush)).resolves.toEqual({ ok: true });
+    }
+    expect(interrupt).toHaveBeenCalledTimes(beforeAck);
+
+    // A new explicit stop suppresses the interrupted reply and result, while
+    // the bridge continues forwarding their final text.
+    const streaming = {
+      ...partial,
+      turns: [
+        { ...partial.turns[0]!, id: 'u2:reply' },
+        { ...partial.turns[0]!, id: 'earlier:reply:result', text: '任务结果。' },
+      ],
+    };
+    bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'call-record', record: streaming } });
+    await vi.waitFor(() => expect(speak).toHaveBeenCalledTimes(5));
+    await bridge.handleInvoke('mobile-1', { op: 'interrupt', callId: partial.callId }, sendPush);
+    const completed = {
+      ...streaming,
+      turns: streaming.turns.map((turn) => ({ ...turn, text: turn.text + '补充内容。', complete: true })),
+    };
+    bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'call-record', record: completed } });
+    expect(pushed.at(-1)?.payload.event).toEqual({ type: 'call-record', record: completed });
+
+    bridge.handleServiceEvent(sender, {
+      callId: partial.callId,
+      event: { type: 'utterance', id: 'u3', text: '继续' },
+    });
+    bridge.handleServiceEvent(sender, {
+      callId: partial.callId,
+      event: {
+        type: 'call-record',
+        record: {
+          ...completed,
+          turns: [...completed.turns, { ...completed.turns[0]!, id: 'u3:reply', text: '新的回复。' }],
+        },
+      },
+    });
+    await vi.waitFor(() => expect(speak).toHaveBeenLastCalledWith(
+      sender, partial.callId, expect.any(String), '新的回复。', false,
+    ));
+    expect(speak.mock.calls.slice(5).map((args) => args[3])).toEqual(['新的回复。']);
+  });
+
+  // Unit regression: every terminal outcome that produces no new audio releases
+  // mobile thinking, and an old snapshot cannot interrupt a newer turn.
+  it.each([
+    'empty failed reply', 'streaming failed reply', 'inaudible reply',
+    'failed handoff', 'accepted handoff', 'completed handoff', 'rejected input',
+  ] as const)('settles a remote speech turn (%s)', async (outcome) => {
+    const withAudio = outcome === 'streaming failed reply';
+    const rejectedInput = outcome === 'rejected input';
+    const resultPendingAtSettlement = outcome === 'completed handoff';
+    const handoffState = outcome === 'accepted handoff' ? 'accepted'
+      : outcome === 'completed handoff' ? 'completed'
+      : outcome === 'failed handoff' ? 'failed' : undefined;
+    const speechModel: VoiceConversationModel = {
+      id: 'gpt-4o-mini-tts', name: 'GPT-4o Mini TTS', providerId: 'xd', providerName: 'Cindy AI',
+      protocol: 'openai', protocolLocked: true, defaultVoice: 'alloy',
+    };
+    const speak = vi.fn<VoiceConversationService['speak']>().mockResolvedValue({ sampleRate: 24_000 });
+    const chunk = { pcm: new Uint8Array(4800).buffer, done: true };
+    const readSpeech = vi.fn<VoiceConversationService['readSpeech']>().mockResolvedValue(chunk);
+    let releaseAudio = () => {};
+    if (withAudio) readSpeech.mockResolvedValueOnce({ ...chunk, done: false });
+    if (withAudio || resultPendingAtSettlement) {
+      readSpeech.mockImplementationOnce(() => new Promise((resolve) => {
+        releaseAudio = () => resolve(chunk);
+      }));
+    }
+    const interrupt = vi.fn();
+    const bridge = new RemoteVoiceCallBridge({
+      service: {
+        isBusy: () => false, start: vi.fn(), end: vi.fn(), interrupt,
+        submitTurn: vi.fn().mockResolvedValueOnce(!rejectedInput).mockResolvedValue(true), speak, readSpeech,
+      } as unknown as VoiceConversationService,
+      assertCompanion: async () => {},
+      assertSession: async () => {},
+      isChangingAccount: () => false,
+      readPreference: () => ({ selection: null, customized: false, sentencePlayback: true }),
+      readSettings: () => normalizeVoiceInputSettings({ voiceCallMode: 'speech' }),
+      realtimeModels: () => [],
+      speechModels: () => [speechModel],
+    });
+    bridges.push(bridge);
+
+    const callId = 'speech-settlement';
+    const events: Array<RemoteVoiceCallPushPayload['event']> = [];
+    await bridge.handleInvoke('mobile-1', { op: 'start', callId, sessionId: 'session' },
+      (_channel, payload) => { events.push(payload.event); });
+    const emit = (event: VoiceConversationEvent['event']) =>
+      bridge.handleServiceEvent('remote:mobile-1', { callId, event });
+    type CallRecord = Extract<VoiceConversationEvent['event'], { type: 'call-record' }>['record'];
+    const publish = (turns: CallRecord['turns'], handoffs: CallRecord['handoffs'] = []) =>
+      emit({ type: 'call-record', record: { version: 1, callId, startedAt: 1, turns, handoffs } });
+
+    emit({ type: 'utterance', id: 'failed', text: 'First question' });
+    expect(events.at(-1)?.type).toBe('realtime-thinking');
+    const partial = { id: 'failed:reply', role: 'assistant' as const, text: 'Partial answer.', createdAt: 1, complete: false };
+    if (withAudio) {
+      publish([{ ...partial, text: 'Partial answer. More' }]);
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'realtime-audio-chunk' }));
+      publish([{ ...partial, text: 'Partial answer. Queued sentence. More' }]);
+    }
+
+    const input: CallRecord['turns'][number] = {
+      id: 'failed', role: 'user', text: 'First question', createdAt: 1, complete: true,
+    };
+    const handoff = { id: 'task', inputId: input.id, text: input.text };
+    const backgroundResult = {
+      ...partial, id: 'earlier:reply:result', text: 'Background result.', complete: true,
+    };
+    const pendingTurns = resultPendingAtSettlement ? [input, backgroundResult] : [input];
+    if (handoffState) {
+      publish(pendingTurns, [{ ...handoff, state: 'sending' }]);
+      expect(events.at(-1)?.type).toBe('call-record');
+      if (resultPendingAtSettlement) await vi.waitFor(() => expect(readSpeech).toHaveBeenCalledOnce());
+    }
+    const terminalTurns: CallRecord['turns'] = rejectedInput ? [] : handoffState
+      ? handoffState === 'failed' ? [{ ...input, failed: true }] : pendingTurns
+      : [{
+        ...partial,
+        text: withAudio ? partial.text : outcome === 'inaudible reply' ? '...' : '',
+        failed: outcome !== 'inaudible reply',
+        complete: true,
+      }];
+    const terminalHandoffs: CallRecord['handoffs'] = handoffState
+      ? [{ ...handoff, state: handoffState }]
+      : [];
+    if (rejectedInput) {
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('realtime-interrupt'));
+    } else {
+      publish(terminalTurns, terminalHandoffs);
+      expect(events.at(-1)).toMatchObject({ type: 'realtime-interrupt' });
+      expect(events.at(-2)).toMatchObject({
+        type: 'call-record', record: { turns: terminalTurns, handoffs: terminalHandoffs },
+      });
+    }
+    expect(interrupt).toHaveBeenCalledTimes(outcome.endsWith('failed reply') ? 2 : 1);
+    const firstAudio = events.find((event) => event.type === 'realtime-audio-chunk');
+    releaseAudio();
+    expect(events.some((event) => event.type === 'error' || event.type === 'ended')).toBe(false);
+
+    if (handoffState === 'accepted') {
+      publish([...terminalTurns, { ...backgroundResult, id: 'failed:reply:result' }], [{ ...handoff, state: 'completed' }]);
+      expect(events.at(-1)?.type).toBe('call-record');
+    }
+    const hasBackgroundResult = handoffState === 'accepted' || resultPendingAtSettlement;
+    if (hasBackgroundResult) {
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('realtime-audio-chunk'));
+    }
+
+    emit({ type: 'utterance', id: 'next', text: 'Next question' });
+    const stopCount = events.filter((event) => event.type === 'realtime-interrupt').length;
+    publish([...terminalTurns, { ...partial, id: 'next:reply', text: 'Recovered answer.', complete: true }], terminalHandoffs);
+    await vi.waitFor(() => expect(speak).toHaveBeenLastCalledWith(
+      'remote:mobile-1', callId, expect.any(String), 'Recovered answer.', false,
+    ));
+    expect(events.filter((event) => event.type === 'realtime-interrupt')).toHaveLength(stopCount);
+    expect(speak.mock.calls.map((args) => args[3])).toEqual(
+      [...(withAudio ? ['Partial answer.'] : []), ...(hasBackgroundResult ? ['Background result.'] : []), 'Recovered answer.'],
+    );
+    if (firstAudio) {
+      expect(events.filter((event) => event.type === 'realtime-audio-chunk' &&
+        event.itemId === firstAudio.itemId)).toEqual([firstAudio]);
+    }
+  });
+
+  it('exposes openingGreeting/playInteractionSound in global settings and start, and streams speech-mode opening greeting best-effort', async () => {
+    let settings = normalizeVoiceInputSettings({
+      voiceCallMode: 'speech',
+      playInteractionSound: true,
+    });
+    const pushed: Array<{ channel: string; payload: RemoteVoiceCallPushPayload }> = [];
+    const speak = vi.fn(async () => ({ sampleRate: 24_000 }));
+    const readSpeech = vi
+      .fn<() => Promise<{ pcm: ArrayBuffer; done: boolean }>>()
+      .mockResolvedValueOnce({ pcm: new Uint8Array([1, 2, 3, 4]).buffer, done: true });
+    const playOpeningGreeting = vi.fn(() => ({ played: true, text: 'Dash，我在，可以开始了。' }));
+
+    const speechModel: VoiceConversationModel = {
+      id: 'gpt-4o-mini-tts',
+      name: 'GPT-4o Mini TTS',
+      providerId: 'xd',
+      providerName: 'Cindy AI',
+      protocol: 'openai',
+      protocolLocked: true,
+      defaultVoice: 'alloy',
+    };
+    const service = {
+      isBusy: () => false,
+      start: vi.fn(async () => ({ callId: 'call-open-1' })),
+      end: vi.fn(async () => {}),
+      audio: vi.fn(),
+      finishUtterance: vi.fn(),
+      setInputMuted: vi.fn(async () => ({ inputGeneration: 1 })),
+      setRealtimeQuestion: vi.fn(),
+      interrupt: vi.fn(),
+      submitTurn: vi.fn(async () => true),
+      speak,
+      readSpeech,
+      playOpeningGreeting,
+      models: () => [speechModel],
+      voices: vi.fn(async () => ({ source: 'reference' as const, voices: [{ id: 'alloy', name: 'Alloy' }] })),
+    } as unknown as VoiceConversationService;
+
+    const bridge = new RemoteVoiceCallBridge({
+      service,
+      assertCompanion: async () => {},
+      assertSession: async () => {},
+      isChangingAccount: () => false,
+      readPreference: () => ({ selection: null, customized: false, sentencePlayback: true }),
+      readSettings: () => settings,
+      writeGlobalSettings: async (patch) => {
+        settings = normalizeVoiceInputSettings({
+          ...settings,
+          ...(patch.openingGreeting !== undefined
+            ? { defaultOpeningGreetingOverride: patch.openingGreeting ?? undefined }
+            : {}),
+          ...(patch.playInteractionSound !== undefined
+            ? { playInteractionSound: patch.playInteractionSound }
+            : {}),
+        });
+        return {
+          mode: settings.voiceCallMode ?? 'realtime',
+          modeCustomized: Boolean(settings.voiceCallMode),
+          realtimeSelection: null,
+          speechSelection: null,
+          sentencePlayback: true,
+          sentencePlaybackCustomized: false,
+          openingGreeting: settings.defaultOpeningGreetingOverride ?? true,
+          openingGreetingCustomized: settings.defaultOpeningGreetingOverride !== undefined,
+          customized: settings.defaultOpeningGreetingOverride !== undefined,
+        };
+      },
+      realtimeModels: () => [],
+      speechModels: () => [speechModel],
+      idleTimeoutMs: 60_000,
+    });
+    bridges.push(bridge);
+
+    const sendPush = (channel: typeof DL_VOICE_CALL_EVENT_CHANNEL, payload: RemoteVoiceCallPushPayload) => {
+      pushed.push({ channel, payload });
+    };
+
+    // Global settings default on for both playInteractionSound and openingGreeting.
+    await expect(bridge.handleInvoke('mobile-1', { op: 'get-settings' }, sendPush)).resolves.toMatchObject({
+      openingGreeting: true,
+      openingGreetingCustomized: false,
+      playInteractionSound: true,
+    });
+
+    // Global set-settings updates both toggles and reflects in start response.
+    await expect(
+      bridge.handleInvoke(
+        'mobile-1',
+        { op: 'set-settings', scope: 'global', openingGreeting: false, playInteractionSound: false },
+        sendPush,
+      ),
+    ).resolves.toMatchObject({
+      openingGreeting: false,
+      openingGreetingCustomized: true,
+      playInteractionSound: false,
+    });
+    await expect(
+      bridge.handleInvoke(
+        'mobile-1',
+        { op: 'start', callId: 'call-open-0', sessionId: 'sess-1' },
+        sendPush,
+      ),
+    ).resolves.toMatchObject({
+      callId: 'call-open-0',
+      playInteractionSound: false,
+      openingGreeting: false,
+    });
+    await bridge.handleInvoke('mobile-1', { op: 'end', callId: 'call-open-0' }, sendPush);
+
+    // Re-enable openingGreeting & start speech call -> play-opening-greeting streams audio chunk.
+    await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'set-settings', scope: 'global', openingGreeting: null, playInteractionSound: true },
+      sendPush,
+    );
+    await expect(
+      bridge.handleInvoke(
+        'mobile-1',
+        { op: 'start', callId: 'call-open-1', sessionId: 'sess-1' },
+        sendPush,
+      ),
+    ).resolves.toMatchObject({
+      callId: 'call-open-1',
+      mode: 'speech',
+      playInteractionSound: true,
+      openingGreeting: true,
+    });
+    await expect(
+      bridge.handleInvoke(
+        'mobile-1',
+        { op: 'play-opening-greeting', callId: 'call-open-1' },
+        sendPush,
+      ),
+    ).resolves.toEqual({ played: true, text: 'Dash，我在，可以开始了。' });
+    await vi.waitFor(() =>
+      expect(pushed.some((p) => p.payload.event.type === 'realtime-audio-chunk')).toBe(true),
+    );
+    expect(speak).toHaveBeenCalledWith(
+      'remote:mobile-1',
+      'call-open-1',
+      expect.any(String),
+      'Dash，我在，可以开始了。',
+      false,
+    );
+
+    // Best-effort synthesis error during opening greeting must NOT emit fatal speech error.
+    speak.mockRejectedValueOnce(new Error('transient_tts_error'));
+    await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'play-opening-greeting', callId: 'call-open-1' },
+      sendPush,
+    );
+    await Promise.resolve();
+    expect(pushed.some((p) => p.payload.event.type === 'error')).toBe(false);
   });
 });

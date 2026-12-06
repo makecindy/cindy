@@ -63,7 +63,7 @@ function makeSnapshot(
   };
 }
 
-describe('ProjectSettingsDialog rename save payload', () => {
+describe('ProjectSettingsDialog', () => {
   const invoke = vi.fn();
   const deleteLocalAlias = vi.fn();
   const updateLocalInfo = vi.fn();
@@ -119,6 +119,51 @@ describe('ProjectSettingsDialog rename save payload', () => {
     });
     return view;
   }
+
+  // #15174, unit: a Windows host may allocate a numbered folder after the preview renders.
+  it('previews the target location and opens the actual directory from the remote creation receipt', async () => {
+    const snap = { ...makeSnapshot(), platform: 'win32', settingsVersion: 8, creationRoot: 'D:\\Projects\\' };
+    const candidate = 'D:\\Projects\\Demo-3';
+    const actual = 'D:\\Projects\\Demo-4';
+    invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) =>
+      channel === PROJECT_ALIASES_GET_CHANNEL
+        ? args?.length ? { ...snap, folderAvailability: { requestedPath: 'D:\\Projects\\Demo', existingKind: 'directory', availablePath: candidate } } : snap
+        : { createdProjectKey: `local:${actual}` },
+    );
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+    const onCreated = vi.fn();
+    const view = render(
+      <ProjectSettingsDialog
+        project={makeProject({ workingDir: '', displayName: '' })}
+        create
+        onClose={vi.fn()}
+        onCreated={onCreated}
+      />,
+    );
+    const input = view.getByLabelText('projectSettings.name') as HTMLInputElement;
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.change(input, { target: { value: 'Demo' } });
+    expect(view.getByText('D:\\Projects\\Demo')).toBeTruthy();
+    expect(view.getByText('projectSettings.automaticMain')).toBeTruthy();
+    expect(view.getByRole('button', { name: 'projectSettings.chooseExistingFolder' })).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createAction' }));
+    expect(await view.findByText(candidate)).toBeTruthy();
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(view.getByRole('button', { name: 'projectSettings.useExistingFolder' })).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.changeIcon' }));
+    fireEvent.click(view.getByRole('button', { name: 'Folder' }));
+    const applyIcon = view.getByRole('button', { name: 'projectSettings.applyIcon' }) as HTMLButtonElement;
+    expect(applyIcon.disabled).toBe(false);
+    fireEvent.click(applyIcon);
+    expect((view.getByRole('button', { name: 'projectSettings.createAction' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(view.getByText(candidate)).toBeTruthy();
+    expect(onCreated).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole('button', { name: 'projectSettings.createNamedFolder' }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(actual));
+    expect(invoke).toHaveBeenCalledWith(DEVICE_ID, PROJECT_SETTINGS_SET_CHANNEL, [
+      expect.objectContaining({ projectKey: 'local:', create: true }),
+    ]);
+  });
 
   it('saves explicit basename alias when renaming a disambiguated project back to its folder name', async () => {
     await seedRemoteSnapshot([]);

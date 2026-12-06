@@ -20,7 +20,6 @@ import { Switch } from '@/components/ui/switch';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { ProfileEditDialog } from '@/components/settings/ProfileEditDialog';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { cn } from '@/lib/utils';
 import { chatGroupHumanDisplayName } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupMemberView, BotGroupSummary, ChatGroupAction } from '../../../shared/botGroupChat';
@@ -40,8 +39,9 @@ import { chatErrorKey } from './chatError';
 import { refreshBotGroups } from './botGroupStore';
 import { unpinBotGroup } from './teammatesSectionPrefs';
 import { toast } from '@/lib/toast';
-import { chatGroupMembership, groupAssistantComputerOptions } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupMembership } from '@cindy/maker-shared/botGroupPresentation';
 import { BOT_GROUP_SETTINGS_PAGE_PARAM, BOT_GROUP_SETTINGS_PARAM, botGroupPathBasename } from './botGroupPresentation';
+import { useAssistantComputerOptions } from './useAssistantComputerOptions';
 
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
 /** Labels shared with the local group settings, so both read the same. */
@@ -80,8 +80,7 @@ export function chatGroupSettingsPageTitle(page: ChatGroupSettingsPage, t: TFunc
 /** Shared group identity and companion grants are server-authoritative. */
 export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
   const { t } = useTranslation();
-  const directory = useDeviceLinkDeviceList();
-  const computers = useMemo(() => groupAssistantComputerOptions(group.assistantComputers, directory, t('bots.cloud.unknownDevice')), [group.assistantComputers, directory, t]);
+  const { computers, selectOptions: computerOptions, triggerAdornmentFor: computerTriggerAdornmentFor } = useAssistantComputerOptions(group);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { confirm } = useConfirmDialog();
@@ -453,7 +452,8 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
                   <Select size="compact" width="sm" label={t(key('assistantComputer'))} placeholder={t(key('chooseComputer'))} value={group.assistantDeviceId ?? ''}
                     truncateOptions
                     disabled={busy || !!group.archived || !computers.length}
-                    options={computers.map(device => ({ value: device.id, label: device.name }))}
+                    triggerAdornment={computerTriggerAdornmentFor(group.assistantDeviceId)}
+                    options={computerOptions}
                     onValueChange={deviceId => void mutate({ type: 'assistantDevice', deviceId })} />} />}
                 {group.supportsNotificationSettings && group.notificationMode && <ChatGroupNotificationSettings key={group.id}
                   groupId={group.id} mode={group.notificationMode} inherited={group.notificationModeInherited} disabled={busy || !!group.archived} />}

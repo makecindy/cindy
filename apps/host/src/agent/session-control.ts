@@ -29,6 +29,7 @@ import { readSessionSubscriptionAccountBinding } from '../../../desktop/src/main
 import { accountIdValid } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { readTaskPoolAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { isPluginEngineTask } from '../../../desktop/src/main/maker-host/engineKind.js';
 import { assertHostTaskExecutionSupported } from './send-preflight.js';
 import { holdError } from './profile-hold.js';
 import { readHostDeviceName } from '../platform/machine-status.js';
@@ -110,6 +111,7 @@ export function createHostSessionControl(ports: {
       }), { resumeInteractions: params.action === 'resume' });
     },
     sessionExists: async id => Boolean(await ports.getMaker()?.getSessionMeta(id)),
+    isPluginEngineTask: async id => isPluginEngineTask(await ports.getMaker()?.getSessionMeta(id)),
     getLiveSession: getLive,
     getSessionActivitySnapshot: activity,
     getSessionRuntimeDetails: async id => {

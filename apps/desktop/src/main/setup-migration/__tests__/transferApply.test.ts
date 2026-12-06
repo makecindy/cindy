@@ -23,10 +23,10 @@ const source = snapshot({
   ],
 });
 
-function setup(transfer: Partial<SetupTransferApplyDeps> = {}) {
+function setup(transfer: Partial<SetupTransferApplyDeps> = {}, sourceSnapshot = source) {
   const plan = buildSetupPlan(
     planInputs({
-      snapshot: source,
+      snapshot: sourceSnapshot,
       ghosts: [{ ghostId: 'gmail', namespace: null, instanceKey: '_root__gmail', enabled: true, builtin: false }],
       builtinKeys: new Set(['tavily']),
     }),
@@ -138,25 +138,42 @@ describe('setup keys and SSH step', () => {
     ]);
   });
 
-  it('leaves everything to the ordinary steps when the other computer says no', async () => {
+  it('keeps credential-bearing connections retryable when the other computer declines', async () => {
+    const sourceWithMcp = snapshot({
+      ...source,
+      mcpServers: [{ id: 'docs', name: 'Docs', transport: 'http', url: 'https://example.test/mcp', headers: {}, hasToken: true }],
+    });
     const { plan, applyDeps, writes } = setup({
       transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async () => {
         throw new Error('SETUP_TRANSFER_DECLINED');
       }),
-    });
+    }, sourceWithMcp);
     const result = await applySetupPlan(
-      { plan, snapshot: source, keys: new Set(['provider:or', 'secrets', 'ssh:web']), approvedPluginKeys: new Set(), emit: () => {} },
+      { plan, snapshot: sourceWithMcp, keys: new Set(['provider:or', 'mcp:docs', 'secrets', 'ssh:web']), approvedPluginKeys: new Set(), emit: () => {} },
       applyDeps,
     );
     expect(writes).toEqual([]);
-    expect(result.handledKeys).toEqual([]);
+    expect(result.handledKeys).toEqual(['provider:or', 'mcp:docs']);
     expect(result.results).toEqual([
       { key: 'secrets', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' },
+      { key: 'provider:or', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' },
+      { key: 'mcp:docs', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' },
       { key: 'ssh:web', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' },
     ]);
     expect(result.checklist.map((item) => item.id)).toEqual(
-      expect.arrayContaining(['provider-key:or', 'builtin-key:brave', 'ssh-host:web']),
+      expect.arrayContaining(['provider-key:or', 'mcp-token:docs', 'builtin-key:brave', 'ssh-host:web']),
     );
+  });
+
+  it('reports unfinished plugin keys even when other keys were written', async () => {
+    const { plan, deps, applyDeps } = setup({ pluginInstanceKey: () => null });
+    const result = await applySetupPlan(
+      { plan, snapshot: source, keys: new Set(['provider:or', 'secrets']), approvedPluginKeys: new Set(), emit: () => {} },
+      applyDeps,
+    );
+    expect(deps.storeBuiltinKey).toHaveBeenCalled();
+    expect(deps.storePluginSecrets).not.toHaveBeenCalled();
+    expect(result.results).toContainEqual({ key: 'secrets', outcome: 'failed', code: 'CREDENTIAL_STORAGE_FAILED' });
   });
 });
 

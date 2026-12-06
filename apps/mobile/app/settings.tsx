@@ -71,6 +71,10 @@ import { AgentNetSettingsGroup } from '@/device-link/AgentNetSettingsGroup';
 import { openManualGiftCard } from '@/gift-card/giftCardIntent';
 import { buildMobileSettingsOverview } from '@/settings/mobileSettings';
 import {
+  resolveMobileDownloadPageUrl,
+  shouldShowIosBetaWebsiteHint,
+} from '@/settings/betaPreviewHint';
+import {
   isPushSupported,
   readPushEnabled,
   syncPushRegistration,
@@ -80,12 +84,6 @@ import {
   writePushPreviewEnabled,
 } from '@/notifications/pushNotifications';
 import { CHAT_BACKGROUND_MODES, type ChatBackgroundMode, isChatBackgroundSupported, readChatBackgroundMode, writeChatBackgroundMode } from '@/notifications/chatBackground';
-import {
-  hydrateMobileVoiceDictionary,
-  readCachedMobileVoiceDictionarySnapshot,
-  subscribeMobileVoiceDictionaryCache,
-} from '@/session/mobileVoiceDictionaryCache';
-import { buildMobileVoiceDictionaryEntryViews } from '@/session/mobileVoiceDictionaryView';
 import { AppIconSettings, useAppIconChoice } from '@/settings/AppIconSettings';
 import { ReadingAppearancePreview, ReadingSizeSetting, StatusColorsSetting } from '@/settings/ReadingAppearanceSettings';
 import { UserBubbleSettings } from '@/settings/UserBubbleSettings';
@@ -115,12 +113,8 @@ import {
   SettingsSwitchRow,
   useSettingsRowStyles,
 } from '@/session/SettingsGroupRows';
-import {
-  getMobileSpeakerFilterSnapshot,
-  hydrateMobileSpeakerFilter,
-  subscribeMobileSpeakerFilter,
-} from '@/session/mobileSpeakerFilter';
 import { useSettingsDeviceDirectory } from '@/session/settingsDeviceDirectory';
+import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { isHandheldModeSupported, useHandheldSettings } from '@/handheld/handheldMode';
 import { confirmLogout } from '@/session/confirmLogout';
 import { THEME_PREFERENCES, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -211,10 +205,8 @@ export default function SettingsScreen() {
   const { enabled: betaEnabled, ready: betaReady } = useBetaChannel();
   const showBetaBadge = betaReady && betaEnabled;
   const updateCheckInFlightRef = useRef(false);
-  // 语音词典:手机只读展示被控桌面的词典快照(正本在桌面,手机不参与合并)。查看页是独立路由。
-  const { desktopDevices, selfDeviceName } = useSettingsDeviceDirectory();
-  /** 缓存在模块里,组件用这个计数强制重渲染。 */
-  const [dictionaryRevision, setDictionaryRevision] = useState(0);
+  const { selfDeviceName } = useSettingsDeviceDirectory();
+  const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
 
   const systemDeviceName = buildMobileDeviceName({
     constantsDeviceName: Constants.deviceName,
@@ -649,34 +641,8 @@ export default function SettingsScreen() {
     }
   }, [analyticsBusy, resumeAnalyticsReporting, t]);
 
-  // 词条数来自本机缓存:进入设置时先把盘上缓存读进内存,查看页刷新后经缓存订阅同步回来。
-  useEffect(() => {
-    if (desktopDevices.length === 0) return;
-    let cancelled = false;
-    void Promise.all(desktopDevices.map((host) => hydrateMobileVoiceDictionary(host.deviceId)))
-      .then(() => {
-        if (!cancelled) setDictionaryRevision((value) => value + 1);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [desktopDevices]);
-
-  useEffect(() => subscribeMobileVoiceDictionaryCache(() => {
-    setDictionaryRevision((value) => value + 1);
-  }), []);
-
-  const openVoiceDictionary = useCallback(() => {
-    push('/settings/voice-dictionary');
-  }, [push]);
-
-  const speakerFilter = useSyncExternalStore(subscribeMobileSpeakerFilter, getMobileSpeakerFilterSnapshot);
-  useEffect(() => {
-    void hydrateMobileSpeakerFilter();
-  }, []);
-  const openVoiceSpeakerFilter = useCallback(() => {
-    push('/settings/voice-speaker-filter');
+  const openVoiceSettings = useCallback(() => {
+    push('/settings/voice');
   }, [push]);
 
   // 掌机模式:只有带 cindy-handheld 原生模块的 Android 包显示入口。
@@ -685,15 +651,6 @@ export default function SettingsScreen() {
   const openHandheldSettings = useCallback(() => {
     push('/settings/handheld');
   }, [push]);
-
-  // dictionaryRevision 只作为依赖存在:缓存是模块级的,刷新完成后靠它触发重算。
-  const dictionaryEntries = useMemo(
-    () =>
-      buildMobileVoiceDictionaryEntryViews(
-        desktopDevices.map((host) => readCachedMobileVoiceDictionarySnapshot(host.deviceId)),
-      ),
-    [desktopDevices, dictionaryRevision],
-  );
 
   const updateBusy = updatePhase === 'checking' || updatePhase === 'downloading';
   const updateActionLabel = t(
@@ -715,6 +672,14 @@ export default function SettingsScreen() {
             ? t('settings.version.updateMethodPackage')
             : t('settings.version.updateMethodUnavailable');
   const showUpdateCheck = !REVIEW_MODE && updateCheckEnabled;
+  const showIosBetaWebsiteHint = shouldShowIosBetaWebsiteHint({
+    platform: Platform.OS,
+    isReviewMode: REVIEW_MODE,
+    isTestFlightBuild: IS_TESTFLIGHT_BUILD,
+  });
+  const openIosBetaWebsite = useCallback(() => {
+    void Linking.openURL(resolveMobileDownloadPageUrl()).catch(() => undefined);
+  }, []);
   const openDeveloperSettings = useCallback(() => {
     push('/settings/developer');
   }, [push]);
@@ -731,7 +696,14 @@ export default function SettingsScreen() {
       />
 
       <SettingsCardFill.Provider value={wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode)}>
-      <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="settings.scroll">
+      <ScrollView
+        {...simpleScrollInsetProps}
+        contentContainerStyle={[
+          styles.content,
+          floatingVoiceTopInset > 0 && { paddingTop: spacing.lg + floatingVoiceTopInset },
+        ]}
+        testID="settings.scroll"
+      >
         {/* 账号头部:身份 + 连接状态一次性呈现,下面分组不再重复 */}
         <View style={styles.headerCard} testID="settings.accountHeader">
           <MobileUserAvatar imageUrl={auth.user?.avatar} name={overview.header.name} size="large" />
@@ -807,6 +779,13 @@ export default function SettingsScreen() {
             更新方式与检查结果写在分组下方。检查不可用或审核模式时不显示检查行。 */}
         <SettingsGroup
           footer={updateMethodHint}
+          footerAction={showIosBetaWebsiteHint ? {
+            accessibilityLabel: t('settings.version.tryBetaHintAccessibility'),
+            accessibilityRole: 'link',
+            label: t('settings.version.tryBetaHint'),
+            onPress: openIosBetaWebsite,
+            testID: 'settings.version.betaWebsiteHint',
+          } : null}
           footerTestID="settings.updateMethod"
           messages={[updateMessage ? { text: updateMessage, testID: 'settings.updateMessage' } : null]}
           testID="settings.version"
@@ -895,37 +874,21 @@ export default function SettingsScreen() {
           </SettingsGroup>
         ) : null}
 
-        {/* 语音词典:只读查看电脑上的词典(正本在电脑,增删改回电脑做) */}
+        {/* 语音:统一承载全局语音对话配置(与电脑同步)、语音词典与识别我的声音 */}
         <SettingsGroup
-          footer={t('settings.voiceDictionary.hint')}
-          title={t('settings.voiceDictionary.sectionTitle')}
+          footer={t('settings.voice.entryHint')}
+          testID="settings.voice.group"
+          title={t('settings.voice.sectionTitle')}
         >
           <ActionInfoRow
-            accessibilityLabel={t('settings.voiceDictionary.openAccessibility')}
-            key="voice-dictionary"
-            label={t('settings.voiceDictionary.label')}
-            onPress={openVoiceDictionary}
-            testID="settings.voiceDictionary.row"
-            value={t('settings.voiceDictionary.entryCount', { count: dictionaryEntries.length })}
+            accessibilityLabel={t('settings.voice.openAccessibility')}
+            key="voice-settings"
+            label={t('settings.voice.label')}
+            onPress={openVoiceSettings}
+            testID="settings.voice.row"
+            value=""
           />
         </SettingsGroup>
-
-        {/* 识别我的声音:声纹只在本机;老安装包缺原生推理模块时不显示入口 */}
-        {speakerFilter.supported ? (
-          <SettingsGroup
-            footer={t('settings.voiceSpeakerFilter.entryHint')}
-            title={t('settings.voiceSpeakerFilter.sectionTitle')}
-          >
-            <ActionInfoRow
-              accessibilityLabel={t('settings.voiceSpeakerFilter.openAccessibility')}
-              key="voice-speaker-filter"
-              label={t('settings.voiceSpeakerFilter.label')}
-              onPress={openVoiceSpeakerFilter}
-              testID="settings.voiceSpeakerFilter.row"
-              value={t(speakerFilter.enabled ? 'settings.voiceSpeakerFilter.on' : 'settings.voiceSpeakerFilter.off')}
-            />
-          </SettingsGroup>
-        ) : null}
 
         {handheldSupported ? (
           <SettingsGroup
@@ -961,6 +924,16 @@ export default function SettingsScreen() {
             value=""
             onPress={() => router.push({ pathname: '/shared-session', params: { mode: 'manage' } })}
             testID="settings.sharedTasks.row"
+          />
+        </SettingsGroup>
+
+        {/* 供应商分享:查看配额、生成分享链接、处理申请(分享保存在供应商所在的电脑上)。 */}
+        <SettingsGroup testID="settings.providerShares" title={t('providerShare.link.title')}>
+          <ActionInfoRow
+            accessibilityLabel={t('providerShare.manage.list.title')}
+            label={t('providerShare.manage.list.title')}
+            onPress={() => router.push('/provider-shares')}
+            testID="settings.providerShares.row"
           />
         </SettingsGroup>
 

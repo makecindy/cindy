@@ -28,12 +28,18 @@ export function MobileUserAvatar({
   name,
   size = 'regular',
   inset = 0,
+  bordered = true,
+  transparentSurface = false,
+  dimImage = false,
   testID,
 }: {
   imageUrl?: string | null;
   name: string | null | undefined;
   size?: MobileUserAvatarSize;
   inset?: number;
+  bordered?: boolean;
+  transparentSurface?: boolean;
+  dimImage?: boolean;
   testID?: string;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -42,11 +48,16 @@ export function MobileUserAvatar({
     <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      style={[styles.avatar, { height: dimension, width: dimension }]}
+      style={[
+        styles.avatar,
+        bordered && styles.avatarBorder,
+        transparentSurface && !imageUrl && styles.transparentSurface,
+        { height: dimension, width: dimension },
+      ]}
       testID={testID}
     >
       {imageUrl ? (
-        <Image source={{ uri: imageUrl }} style={{ height: dimension, width: dimension }} />
+        <Image source={{ uri: imageUrl }} style={[{ height: dimension, width: dimension }, dimImage && styles.dimImage]} />
       ) : (
         <Text style={{ large: styles.initialLarge, regular: styles.initialRegular, compact: styles.initialCompact }[size]}>
           {mobileUserAvatarInitial(name)}
@@ -61,12 +72,20 @@ const makeStyles = (colors: ThemeColors) =>
     avatar: {
       alignItems: 'center',
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
       borderRadius: radius.pill,
-      borderWidth: StyleSheet.hairlineWidth,
       flexShrink: 0,
       justifyContent: 'center',
       overflow: 'hidden',
+    },
+    avatarBorder: {
+      borderColor: colors.border,
+      borderWidth: StyleSheet.hairlineWidth,
+    },
+    transparentSurface: {
+      backgroundColor: 'transparent',
+    },
+    dimImage: {
+      opacity: 0.72,
     },
     initialLarge: {
       color: colors.textPrimary,

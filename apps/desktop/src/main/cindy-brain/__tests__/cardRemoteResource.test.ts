@@ -18,6 +18,28 @@ const audio = `cindy-media://blobs/${'c'.repeat(64)}.mp3`;
 const request = { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['s', 'c']) }, client: { protocolVersion: 1, primitives: [] } };
 const context = { controllerDeviceId: 'phone' };
 
+// #14908, unit: list the persisted children of an authorized root without
+// exporting markup or another task/plugin's cards. Existing get tests cannot
+// detect an unmounted child; the smallest failure is one root and one child.
+it('discovers persisted spawned cards through the scoped resource list', async () => {
+  let current = true;
+  const list = vi.fn(async () => ['c::sp1', 'c::sp2']);
+  const authorize = vi.fn(async () => {});
+  const provider = createGhostCardRemoteProvider({
+    readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'plugin', html: '<p>root</p>', height: 80, v: 1 }),
+    listSpawnCallIds: list,
+    authorize, captureScope: () => () => current,
+  });
+  const query = { client: request.client, collectionId: 'plugin-results', query: '["s","c"]', limit: 1 };
+  const page = await provider.list(context, query);
+  expect(page.items.map(item => item.ref.id)).toEqual(['["s","c::sp1"]']);
+  expect(page.items[0]).not.toHaveProperty('blocks');
+  expect(list).toHaveBeenCalledWith('s', 'c', 'plugin', undefined, 2);
+  expect(authorize).toHaveBeenCalledWith('s');
+  current = false;
+  await expect(provider.list(context, query)).rejects.toThrow('Card does not exist');
+});
+
 // Unit: the same card viewed by old and new phones must expose exactly one usable
 // entry. Host version alone cannot establish the viewing phone's navigation support.
 it('negotiates native task navigation per reader and retains the fallback action for old phones', async () => {

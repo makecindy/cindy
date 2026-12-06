@@ -1,4 +1,4 @@
-import { prepareNewProject, projectCreationRoot } from './projectCreation.js';
+import { inspectProjectFolder, prepareNewProject, projectCreationRoot } from './projectCreation.js';
 import {
   validateLocalProjectDirectory,
   validateExistingLocalProjectDirectory,
@@ -48,12 +48,13 @@ import {
   type ProjectInfoAuthorization,
 } from './projectInfoAuthorization.js';
 
-export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
+export async function readProjectInfo(previewName?: unknown): Promise<HostProjectAliasesSnapshot> {
   const ownerStamp = getActiveDataOwnerPushStamp();
   if (!ownerStamp.dataOwnerId || isAppSessionBoundaryPending())
     throwIpcError('PRECONDITION_FAILED', 'No active account');
   const aliases = await core.listProjectAliases();
   const creationRoot = await projectCreationRoot();
+  const folderAvailability = previewName === undefined ? undefined : await inspectProjectFolder(previewName, creationRoot);
   const current = getActiveDataOwnerPushStamp();
   if (
     isAppSessionBoundaryPending() ||
@@ -71,6 +72,7 @@ export async function readProjectInfo(): Promise<HostProjectAliasesSnapshot> {
     settingsSupported: true,
     settingsVersion: HOST_PROJECT_SETTINGS_VERSION,
     creationRoot,
+    ...(folderAvailability && { folderAvailability }),
     directories: readProjectDirectories(),
     platform: process.platform,
     ownerStamp,

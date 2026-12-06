@@ -11,7 +11,7 @@
 //   依据：2026-11-28 云桌面掉登录后只能重装；主人在控制台发起重新连接后，机器需要自己在 15 分钟窗口内报到。
 // - 实测耗时：单独运行约 0.5 秒（7 条用例）。
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,9 +20,16 @@ import { AuthApiError } from "../index.js";
 import {
   cloudGuestAuthorization,
   cloudGuestFailureReason,
+  cloudGuestVerifierKey,
+  hasCloudGuestStateSync,
   markCloudGuestSaved,
   watchCloudGuestReconnect,
 } from "../linuxCloud.mjs";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, lstatSync: vi.fn(actual.lstatSync) };
+});
 
 const authBase = "https://auth.example.invalid/";
 
@@ -199,5 +206,52 @@ describe("watchCloudGuestReconnect", () => {
     await vi.advanceTimersByTimeAsync(300_000);
     await watch;
     expect(h.calls()).toBe(2);
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：hasCloudGuestStateSync / cloudGuestVerifierKey（云桌面首次启动决定是否自动生成替换设备号时调用），
+//   断言缺失状态返回 false、signed-in / linked / pkce 任一存在返回 true、非 ENOENT 路径异常直接上抛以便调用方 fail-closed。
+// - Bug／规则依据：2026-12-01 正式服云桌面原地重装撞上宿主机固定 machine-id 导致 401；存量已报到或已登录过的云桌面原地升级时
+//   绝不能轮换 deviceId。
+// - 现有覆盖缺口：原模块仅有异步 cloudGuestSaved，缺少启动期同步状态探测与 verifier key 契约单测。
+// - 最小失败输入：状态目录下存在 signed-in/linked/pkce，或首次探测返回 EACCES。
+// - tier：unit（显式传入临时 homeDir，不依赖 HOME 环境变量，不碰真实个人目录）。
+// - 实测耗时：与本文件其余用例合计约 0.5 秒。
+describe("hasCloudGuestStateSync", () => {
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "cindy-cloud-state-sync-"));
+  });
+  afterEach(() => {
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const makeGuest = () => ({
+    requestId: randomUUID(),
+    receipt: "r".repeat(43),
+    membershipId: "member",
+    organizationId: "org",
+  });
+
+  it("returns false when no marker exists and true as soon as any enrollment marker is present", () => {
+    const guest = makeGuest();
+    expect(cloudGuestVerifierKey(guest)).toBe(`cloud-guest-pkce-${guest.requestId}`);
+    expect(hasCloudGuestStateSync(guest, home)).toBe(false);
+
+    for (const marker of ["signed-in", "linked", "pkce"]) {
+      const markerGuest = makeGuest();
+      const dir = join(home, ".local", "state", "cindy-cloud", markerGuest.requestId);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, marker), markerGuest.membershipId);
+      expect(hasCloudGuestStateSync(markerGuest, home)).toBe(true);
+    }
+  });
+
+  it("throws on non-ENOENT errors so callers fail closed instead of rotating an existing desktop", () => {
+    const guest = makeGuest();
+    const accessDenied = Object.assign(new Error("cannot read cloud guest state"), { code: "EACCES" });
+    vi.mocked(lstatSync).mockImplementationOnce(() => { throw accessDenied; });
+    expect(() => hasCloudGuestStateSync(guest, home)).toThrow(accessDenied);
   });
 });

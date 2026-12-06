@@ -12,6 +12,54 @@ interface PermissionRevision {
   changes: Promise<void>;
 }
 const revisions = new WeakMap<object, Map<string, PermissionRevision>>();
+
+/** Admission runs before runtime preparation and before acquiring a send fence. */
+export async function awaitBotPermissionDispatch(sessionId: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const owner = getCurrentDbClientSnapshot();
+  if (!owner) return;
+  const [link] = await owner.client.query<{ botId: string }>(`SELECT l.bot_id AS botId FROM bot_session_links l
+    JOIN sessions s ON s.id = l.session_id WHERE l.session_id = ?
+    AND l.role IN ('canonical', 'channel', 'group', 'thread', 'routine') AND l.archived_at IS NULL
+    AND s.source = 'bot' AND s.status = 'active'`, [sessionId]);
+  if (owner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before dispatch');
+  signal?.throwIfAborted();
+  if (!link) return;
+  const state = revisionFor(owner, link.botId);
+  if (!state.pending) return;
+  const error = createIpcError('PRECONDITION_FAILED', 'Bot permissions are changing before dispatch');
+  // Some internal callers already hold a restart fence. Never block the writer
+  // they are waiting for, and never replay their runtime/plugin preparation.
+  if (isSendToSessionLockHeldByCurrentCall(sessionId)) throw error;
+  const failures = state.failures;
+  const deadline = Date.now() + 5_000;
+  do {
+    await new Promise<void>((resolve, reject) => {
+      const done = (failed = false) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+        if (failed) reject(error); else resolve();
+      };
+      const abort = () => done(true);
+      const timer = setTimeout(() => done(true), Math.max(0, deadline - Date.now()));
+      signal?.addEventListener('abort', abort, { once: true });
+      void state.changes.then(() => done(), () => done(true));
+      if (signal?.aborted) abort();
+    });
+    if (signal?.aborted || owner !== getCurrentDbClientSnapshot()
+      || state.failures !== failures || Date.now() >= deadline) throw error;
+  } while (state.pending);
+  const [active] = await owner.client.query(`SELECT 1 FROM bot_session_links l
+    JOIN sessions s ON s.id = l.session_id JOIN bot_profiles p ON p.id = l.bot_id
+    JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version
+    WHERE l.session_id = ? AND l.bot_id = ? AND l.archived_at IS NULL
+    AND l.role IN ('canonical', 'channel', 'group', 'thread', 'routine')
+    AND s.source = 'bot' AND s.status = 'active' AND p.status = 'active'`, [sessionId, link.botId]);
+  if (!active || signal?.aborted || owner !== getCurrentDbClientSnapshot()
+    || state.failures !== failures || state.pending) throw error;
+  // The caller now reads current permissions and prepares once. A later race is
+  // still rejected by prepareBotPermissionDispatch and its final synchronous guard.
+}
 // Only an error emitted by the local pre-provider guard is retryable. Neither
 // IPC error text nor a provider's PRECONDITION_FAILED is evidence of non-dispatch.
 const undispatched = new WeakMap<object, {

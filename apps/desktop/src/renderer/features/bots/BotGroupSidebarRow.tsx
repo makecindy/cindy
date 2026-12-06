@@ -1,3 +1,4 @@
+import { preloadBotGroupDetail } from './botGroupDetailCache';
 import { companionDragProps } from './companionDragProps';
 import {
   preventMiddleClickAutoscroll,
@@ -166,6 +167,7 @@ export function BotGroupSidebarRow({
     <div className="relative">
     <div
       data-bot-group-id={group.id}
+      onPointerDown={event => { if (!selected && event.button === 0 && group.serverBacked) void preloadBotGroupDetail(group.id, group.conversationKind === 'direct'); }}
       onMouseDown={preventMiddleClickAutoscroll}
       onClick={(event) => onOpenGroup(group.id, event)}
       onAuxClick={(event) => {

@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   defaultModel: 'cindy-selected-model',
   withDefaultBackup: false,
   navigate: vi.fn(),
+  search: '',
   onboarding: false,
   availableVendors: new Set(['cc', 'codex', 'pi']),
   profiles: [] as Array<{ id: string; name: string; invitation: { stage: string } }>,
@@ -112,7 +113,7 @@ vi.mock('@/components/new-chat/ModelSelector', async () => {
     ),
   };
 });
-vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
+vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate, useSearchParams: () => [new URLSearchParams(mocks.search), vi.fn()] as const }));
 
 vi.mock('../BotPortraitPicker', () => ({
   BOT_PORTRAIT_COUNT: 26,
@@ -142,6 +143,7 @@ beforeEach(() => {
   mocks.addBotProfileAndWait.mockReset();
   mocks.addBotProfileAndWait.mockResolvedValue({ id: 'bot-new', name: 'Ops buddy' });
   mocks.navigate.mockReset();
+  mocks.search = '';
   mocks.profiles = [];
   mocks.onboarding = false;
   mocks.availableVendors = new Set(['cc', 'codex', 'pi']);
@@ -343,5 +345,24 @@ describe('name-only creation', () => {
     fireEvent(document.body, backgroundWheel);
     expect(backgroundWheel.defaultPrevented).toBe(true);
     expect(screen.getByRole('dialog', { name: 'bots.guided.title' })).toBeTruthy();
+  });
+
+  it('opens the companion import form directly when ?import=1 is present in the route search', async () => {
+    mocks.search = '?import=1&source=openclaw%3Amain';
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        localDb: { bots: { generateDraft: mocks.generateDraft } },
+        companionImport: {
+          sources: vi.fn(async () => [{ id: 'openclaw:main', name: 'Atlas', kind: 'openclaw' as const }]),
+          preview: vi.fn(async () => ({ id: 'p1', name: 'Atlas', source: { id: 'openclaw:main', name: 'Atlas', kind: 'openclaw' as const }, entries: [] })),
+          status: vi.fn(async () => undefined),
+          start: vi.fn(),
+        },
+      },
+    });
+    render(<BotRosterView />);
+    expect(screen.getByRole('dialog', { name: 'bots.import.title' })).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'bots.import.submit' })).toBeTruthy());
   });
 });

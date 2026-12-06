@@ -9,9 +9,15 @@
  * 状态以 main 为准(`window.electronAPI.selfHostedRelay`):命令返回最新状态,另有 CHANGED 推送;
  * 连接问题(被移出中转)来自 device-link 链路,低频轮询兜底。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import {
   ArrowRightLeft,
   Check,
@@ -69,51 +75,77 @@ import {
 
 const STATE_POLL_MS = 3_000;
 
+let relayStateCacheByApi = new WeakMap<object, { owner: DataOwnerGeneration; state: SelfHostedRelayState }>();
+subscribeDataOwnerGeneration(() => {
+  relayStateCacheByApi = new WeakMap<object, { owner: DataOwnerGeneration; state: SelfHostedRelayState }>();
+});
+
+function readCachedRelayState(api: object | undefined): SelfHostedRelayState | null {
+  if (!api) return null;
+  const cached = relayStateCacheByApi.get(api);
+  return cached && isDataOwnerGenerationCurrent(cached.owner) ? cached.state : null;
+}
+
 export function useSelfHostedRelayState(enabled: boolean) {
-  const [state, setState] = useState<SelfHostedRelayState | null>(null);
+  const owner = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
+  const [state, setState] = useState<SelfHostedRelayState | null>(() => {
+    const api = typeof window !== 'undefined' ? window.electronAPI?.selfHostedRelay : undefined;
+    return readCachedRelayState(api);
+  });
   const [error, setError] = useState<SelfHostedRelayErrorCode | null>(null);
   const [errorDetail, setErrorDetail] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const api = window.electronAPI?.selfHostedRelay;
-    if (!enabled || !api) return;
+    const cached = readCachedRelayState(api);
+    if (!enabled || !api) {
+      if (!cached) setState(null);
+      return;
+    }
+    setState(cached);
     let active = true;
+    const commit = (next: SelfHostedRelayState) => {
+      if (!active || !isDataOwnerGenerationCurrent(owner)) return;
+      relayStateCacheByApi.set(api, { owner, state: next });
+      setState(next);
+    };
     const refresh = () => {
       void api
         .command({ type: 'state' })
-        .then((result) => {
-          if (active) setState(result.state);
-        })
+        .then((result) => commit(result.state))
         .catch(() => undefined);
     };
     refresh();
     // 打开中转页时重读一次同账号其他电脑正在用的中转;之后的变化由 main 推送。
     void api
       .command({ type: 'refresh-account-relays' })
-      .then((result) => {
-        if (active) setState(result.state);
-      })
+      .then((result) => commit(result.state))
       .catch(() => undefined);
-    const off = api.onChanged((next) => {
-      if (active) setState(next);
-    });
+    const off = api.onChanged((next) => commit(next));
     const timer = setInterval(refresh, STATE_POLL_MS);
     return () => {
       active = false;
       off();
       clearInterval(timer);
     };
-  }, [enabled]);
+  }, [enabled, owner]);
 
   const request = useCallback(async (command: SelfHostedRelayCommand): Promise<SelfHostedRelayCommandResult | null> => {
     const api = window.electronAPI?.selfHostedRelay;
     if (!api) return null;
+    const ownerAtStart = getDataOwnerGeneration();
     setBusy(true);
     setError(null);
     setErrorDetail(undefined);
     try {
       const result = await api.command(command);
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return null;
+      relayStateCacheByApi.set(api, { owner: ownerAtStart, state: result.state });
       setState(result.state);
       if (result.error) {
         setError(result.error);
@@ -121,7 +153,7 @@ export function useSelfHostedRelayState(enabled: boolean) {
       }
       return result;
     } catch {
-      setError('FAILED');
+      if (isDataOwnerGenerationCurrent(ownerAtStart)) setError('FAILED');
       return null;
     } finally {
       setBusy(false);

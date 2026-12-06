@@ -717,9 +717,11 @@ keeps it, and its disconnect confirmation, out of the viewer's picture:
   capture and in the two previous frames, covering a compositor still showing
   a dragged notice at its old place. Anything unreadable stays black, never the
   notice. A helper built without `xcomposite`, a server without Composite, an
-  older viewer (Chromium capture), mixed monitor scaling or a relay screenshot
-  fallback keeps the overlay off; the screenshot fallback removes a visible
-  overlay and skips that frame first.
+  older viewer (Chromium capture), ambiguous/unresolvable mixed monitor scaling
+  (when RandR is unavailable or cannot uniquely match the monitor by physical
+  size, connector name and primary flag) or a relay screenshot fallback keeps
+  the overlay off; the screenshot fallback removes a visible overlay and skips
+  that frame first.
 - Elsewhere there is no Cindy notice: GNOME and portal desktops show the
   system's own screen-sharing/remote-control indicators; Hyprland, older macOS
   and Windows, privacy masks, plugin screens and an overlay that failed to open
@@ -1699,9 +1701,22 @@ Viewers that do not request the overlay keep the previous capture unchanged.
 **X11** (Ubuntu on Xorg, the managed XFCE desktop). With a negotiating viewer,
 `cindy-linux-desktop-capture` reads the selected monitor's root-window rectangle
 (MIT-SHM when available, otherwise GetImage). The rectangle is the same one the
-XTest input helper uses (`x11InputGeometry`), so pointer and clicks share one
-mapping; mixed monitor scaling, and monitors beyond the helper's buffer bound
-(8192 per side, 16777216 pixels, e.g. an 8K monitor), keep Chromium capture. GetImage never contains
+XTest input helper uses (`resolveX11InputGeometry`), so pointer and clicks share
+one mapping. Uniform-scale layouts derive the rectangle directly from Electron's
+bounds; mixed monitor scaling queries RandR CRTC physical bounds via the fixed
+`/usr/bin/xrandr` binary and succeeds only when the target display maps uniquely
+by physical pixel dimensions (`DIP * scale` within rounding tolerance), exact
+connector name equality, and primary flag. Capture resolution caches the parsed
+RandR result keyed by Electron's display layout signature (re-querying on cold
+start or layout/session changes, while never caching transient RandR read
+failures so subsequent frames can recover) so screenshot fallback polling does
+not spawn `xrandr` per frame. Display-mode reads convert RandR physical sizes to Electron
+DIP logical sizes so mode waiting and lease geometry share one coordinate space,
+and temporary mode switches pin their pre-switch RandR output identity only for
+restorable changes (permanent switches clear any saved identity). Ambiguous
+mixed-scaling layouts, missing RandR output, and monitors beyond the helper's
+buffer bound (8192 per side, 16777216 pixels, e.g. an 8K monitor) reject XTest
+input and keep Chromium capture. GetImage never contains
 the pointer. XFIXES supplies the cursor raster, hotspot, position and theme name;
 names map to shape keywords in `linux-capture/cursor_shape.h` (CSS names from
 GTK/Chromium and legacy cursor-font names from Qt/Xt). A fully transparent raster

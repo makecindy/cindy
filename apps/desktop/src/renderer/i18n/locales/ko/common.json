@@ -961,6 +961,11 @@
       "deleted": "{{provider}} 컴퓨터 그룹을 삭제했습니다"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Node.js를 설치하고 실행 파일이 있는 디렉터리를 Cindy를 시작할 때 사용하는 PATH에 추가하세요. Cindy를 다시 시작한 뒤 사전 검사를 다시 생성하세요.",
+    "title": "다음 자동화에 Node.js가 필요합니다",
+    "repair": "Cindy의 PATH에서 node를 찾을 수 없습니다. 필요한 경우 Node.js를 설치하고 터미널에서 node -p process.execPath를 실행하세요. 각 자동화에서 xdt-node만 따옴표로 감싼 절대 경로로 바꾸고 인수는 유지하세요. 사전 검사를 테스트한 후 저장하세요."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "너비에 맞추기",
@@ -970,6 +975,7 @@
     "hint": "클릭하여 창이나 요소 선택, 드래그하여 영역 선택 · 스크롤로 범위 변경 · Space 창 전체 선택 · C 색상 복사 · Esc 종료",
     "hintWithLast": "클릭하여 창이나 요소 선택, 드래그하여 영역 선택 · 스크롤로 범위 변경 · Space 창 전체 선택 · R 이전 영역 · C 색상 복사 · Esc 종료",
     "copy": "복사",
+    "composerEntry": "스크린샷 찍기…",
     "cancel": "스크린샷 종료",
     "captureFailed": "화면을 캡처하지 못했습니다",
     "permission": {
@@ -1008,6 +1014,7 @@
     },
     "ai": {
       "ask": "{{appName}}에 묻기",
+      "attach": "입력창에 추가",
       "translate": "번역",
       "explain": "설명",
       "extract": "텍스트 추출"
@@ -1349,6 +1356,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "이 작업을 시작한 컴퓨터에서 원격 제어가 꺼져 있습니다. 대상 작업을 열고 거기에서 직접 조작하세요.",
     "DEVICE_LINK_STANDBY": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
+    "DEVICE_LINK_NOT_CONNECTED": "원격 연결이 아직 준비되지 않았습니다. 네트워크를 확인한 후 다시 시도해 주세요.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "이 SSH 작업에서는 Harness를 전환할 수 없습니다. 현재 Harness의 모델을 선택하거나 필요한 Harness로 새 SSH 작업을 만드세요.",
@@ -1580,6 +1588,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "모두 다 썼어요",
+      "unread": "남은 양을 아직 읽지 못했어요",
+      "empty": "남은 양을 보여 줄 계정이 아직 없어요",
+      "low": "계정 {{n}}개 곧 소진",
+      "usedOne": "{{name}} 다 썼어요",
+      "usedMany": "계정 {{n}}개 다 썼어요",
+      "fineOne": "{{name}} 여유 있어요",
+      "fineBoth": "두 계정 모두 여유 있어요",
+      "fineAll": "계정 {{n}}개 모두 여유 있어요",
+      "count": "계정 {{n}}개"
+    },
+    "pool": {
+      "lowAll": "모두 곧 소진",
+      "low": "{{n}}개 곧 소진",
+      "usedAll": "모두 다 씀",
+      "used": "{{n}}개 다 씀",
+      "nextReset": "가장 빠른 초기화"
+    },
     "cell": {
       "payg": "종량",
       "plan": "플랜",
@@ -1719,7 +1746,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "플러그인 엔진"
     },
     "usage": {
       "recordedSpend": "기록된 지출 {{amount}}",
@@ -1729,7 +1757,8 @@
       "deviceSynced": "{{name}}({{date}}까지 동기화)",
       "deviceNotSynced": "{{name}}(아직 동기화 안 됨)",
       "deviceJoiner": " + ",
-      "allDevices": "모든 기기 = {{list}}."
+      "allDevices": "모든 기기 = {{list}}.",
+      "spendLine": "지출 {{spent}} · 구독 환산 {{value}}"
     },
     "manage": {
       "balance": "잔액 · 자동으로 채워지지 않음",
@@ -1790,7 +1819,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "플러그인 엔진"
       },
       "dailyAverage": "하루 평균",
       "paid": "실제 결제",
@@ -1821,11 +1851,16 @@
       "showSource": "메뉴에 {{name}} 표시",
       "reorderHint": "드래그하거나 작업 메뉴로 순서를 바꿔요",
       "moveUp": "위로 이동",
-      "moveDown": "아래로 이동"
+      "moveDown": "아래로 이동",
+      "needsInput_other": "작업 {{n}}개 확인 대기",
+      "unreadCount_other": "읽지 않음 {{n}}개",
+      "moreRunning": "+{{n}}개 실행 중",
+      "runningCount_other": "{{n}}개 실행 중"
     }
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "이전 선택 사용",
       "title": "새 작업의 기본 권한"
     },
     "imConnection": {
@@ -1855,7 +1890,7 @@
       "usage": "사용 기록",
       "personalization": "개인화",
       "apiKeys": "도구 키",
-      "voiceInput": "음성 입력",
+      "voiceInput": "음성",
       "shortcuts": "키보드 단축키",
       "agentIsland": "Dynamic Island",
       "import": "세션 가져오기",
@@ -1898,7 +1933,7 @@
       "linkOpen": "링크 열기",
       "streamFade": "답변 애니메이션",
       "compatMode": "팁",
-      "voiceInput": "음성 입력",
+      "voiceInput": "음성",
       "import": "세션 가져오기",
       "providers": "제공자",
       "remote": "원격 머신",
@@ -2193,6 +2228,18 @@
         "trust": "새 키 신뢰 및 다시 연결",
         "updateFailed": "호스트 신뢰 기록을 업데이트할 수 없습니다. 연결 정보나 저장된 키가 변경되었거나 기록 파일에 쓸 수 없을 수 있습니다. 다시 연결하여 지문을 새로 확인하고 파일 권한을 확인하세요."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "{{target}} 인증에 실패했습니다. 설정된 키{{identitySet}}가 하나도 ssh-agent 에 로드되어 있지 않아 제시된 키가 없습니다. `ssh-add` 로 로드하거나, 로드된 키로 이 호스트를 다시 추가하세요.",
+        "agentSignFailed": "{{target}} 인증에 실패했습니다. ssh-agent 가 설정된 키{{identitySet}}로 서명하지 못했습니다(ssh-agent 잠김, 하드웨어 키 확인 거부 또는 서명 오류). ssh-agent 잠금을 해제하거나 키 확인을 다시 한 뒤 재시도하세요.",
+        "agentSignedNotAccepted": "{{target}} 인증에 실패했습니다. 원격 서버가 설정된 키{{identitySet}} 중 하나를 받아들일 수 있다고 응답했고 ssh-agent 도 그 키로 서명했지만, 인증이 완료되지 않았습니다. 서버가 추가 인증 방식을 요구하거나 서명을 거부했을 수 있습니다. 서버의 sshd 로그를 확인하세요.",
+        "agentPinned": "설정된 키{{identitySet}}로 {{target}} 인증에 실패했습니다. 해당 키의 공개 키가 원격 서버에 설치되어 있는지 확인하거나 올바른 키로 이 호스트를 다시 추가하세요. 해당 키가 ssh-agent 에 없으면 `ssh-add` 로 로드하세요.",
+        "agentUnpinned": "ssh-agent 에 원격 서버가 허용하는 키가 없습니다. 터미널에서 `{{command}}` 를 실행해 공개 키를 설치하거나, “개인 키 파일” 인증으로 이 호스트를 다시 추가하세요.",
+        "keyRejected": "설정된 개인 키 파일{{identitySet}}이 원격 서버에서 거부되었습니다. {{target}} 에 맞는 키인지 확인하거나, 짝이 되는 공개 키로 `{{command}}` 를 실행하세요.",
+        "generic": "{{target}}(으)로 연결하는 중 인증에 실패했습니다."
+      },
       "fromMyDevice": "내 기기에서",
       "fromMyDeviceKeyPinned": "내 기기에서 · 호스트 지문 확인됨",
       "deviceUnavailable": "사용 불가"
@@ -2454,6 +2501,10 @@
         "label": "트레이 호버 카드",
         "hint": "트레이의 Cindy 아이콘에 마우스를 올리면 남은 할당량과 읽지 않은 작업이 표시됩니다."
       },
+      "linuxTrayCard": {
+        "label": "트레이 할당량 카드",
+        "hint": "트레이의 Cindy 아이콘을 클릭하면 남은 할당량과 읽지 않은 작업이 표시됩니다."
+      },
       "menubar": {
         "label": "메뉴 막대에 남은 양 표시",
         "hint": "macOS 메뉴 막대에 Cindy 아이콘을 둬요. 클릭하면 구독의 남은 양, Cindy 잔액, 오늘 사용량을 볼 수 있어요."
@@ -2484,6 +2535,7 @@
         "linuxDetail": "창이 화면에 보이지 않아도 작업은 계속 실행됩니다. Cindy를 다시 열면 창이 복원되며, 나중에 설정에서 이 선택을 변경할 수도 있습니다."
       },
       "trayMenu": {
+        "quota": "할당량 및 작업",
         "show": "Cindy 열기",
         "quit": "Cindy 종료"
       },
@@ -2856,7 +2908,39 @@
         "errorFailed": "로그 업로드에 실패했습니다. 네트워크를 확인한 후 다시 시도해 주세요",
         "unavailableNotConfigured": "이 빌드에는 로그 업로드가 구성되지 않았습니다.",
         "unavailableNoConsent": "먼저 「개인정보 처리방침」에 동의해야 합니다.",
-        "consentPrompt": "업로드하기 전에 <policy>개인정보 처리방침</policy>을 읽고 <accept>동의</accept>를 선택하세요."
+        "consentPrompt": "업로드하기 전에 <policy>개인정보 처리방침</policy>을 읽고 <accept>동의</accept>를 선택하세요.",
+        "previewButton": "미리 보기",
+        "previewTooltip": "업로드 전에 실제로 전송될 마스킹된 실행 기록과 기기 환경 정보를 확인합니다",
+        "errorPreviewExpired": "미리 보기가 만료되었거나 계정이 변경되어 새로 고쳤습니다. 확인 후 다시 업로드해 주세요",
+        "preview": {
+          "title": "업로드할 진단 데이터 미리 보기",
+          "description": "허용 목록 필터링과 마스킹을 거친 실제 업로드 내용입니다. 로컬 미리 보기는 네트워크 요청을 보내지 않습니다.",
+          "loading": "실행 기록을 수집하고 마스킹하는 중…",
+          "loadFailed": "진단 데이터 미리 보기를 불러오지 못했습니다",
+          "refresh": "새로 고침",
+          "confirmUpload": "이 로그 업로드",
+          "summaryKept": "기록 {{count}}개",
+          "summaryLookback": "최근 {{days}}일",
+          "summaryFiltered": "비허용 기록 {{count}}개 제외됨",
+          "summaryTrimmed": "상한 초과 {{count}}개 잘림",
+          "metaAppVersion": "앱 버전",
+          "metaPlatform": "플랫폼",
+          "metaOsVersion": "OS 버전",
+          "metaRegion": "지역",
+          "metaLanguage": "언어",
+          "metaDeviceId": "기기 ID",
+          "metaUserId": "계정 ID",
+          "metaSignedOut": "로그인 안 됨(비어 있음)",
+          "readOnlyNotice": "현재 로컬 미리 보기만 가능하며 업로드할 수 없습니다.",
+          "empty": "최근 기간 내에 업로드할 수 있는 허용 실행 기록이 없습니다.",
+          "searchPlaceholder": "범위, 수준 또는 내용 검색…",
+          "levelFilterAria": "로그 수준별 필터",
+          "filterAll": "전체 ({{count}})",
+          "filterWarn": "경고 ({{count}})",
+          "filterError": "오류 ({{count}})",
+          "noMatches": "일치하는 기록이 없습니다.",
+          "showMore": "더 보기 ({{count}}개 남음)"
+        }
       },
       "openLogsDirError": "로그 디렉터리를 열지 못했습니다",
       "autoUpdateLabel": "유휴 상태일 때 업데이트 설치",
@@ -3087,8 +3171,8 @@
       "hideKey": "키 숨기기"
     },
     "voiceInput": {
-      "title": "음성 입력",
-      "description": "인식 언어, 마이크, 단축키, 음성 정리, 음성 입력 중 음소거를 설정합니다.",
+      "title": "음성",
+      "description": "전역 음성 대화, 공유 인식 기능(마이크, 언어, 성문, 사전) 및 음성 입력 기본 설정을 구성합니다.",
       "saveFailed": "음성 입력 설정을 저장하지 못했습니다: {{message}}",
       "sections": {
         "serviceSource": "서비스 소스",
@@ -3097,7 +3181,11 @@
         "preferences": "환경설정",
         "usageData": "사용량",
         "speakerFilter": "성문 필터",
-        "offlineAsr": "오프라인 인식"
+        "offlineAsr": "오프라인 인식",
+        "conversation": "음성 대화",
+        "shared": "공유 인식 및 오디오",
+        "dictionary": "개인 음성 사전",
+        "dictation": "음성 받아쓰기"
       },
       "serviceSource": {
         "label": "음성 서비스",
@@ -3217,7 +3305,7 @@
       "shortcut": {
         "label": "단축키",
         "hint": "조합 키, F1-F24 단일 키, 또는 왼쪽/오른쪽 Command, Option, Control, Fn 길게 누르기를 사용할 수 있습니다.",
-        "linuxUnsupported": "Linux 첫 버전에서는 전역 음성 입력 단축키를 아직 지원하지 않습니다. 대신 앱 내부의 음성 입력 버튼을 사용하세요.",
+        "linuxUnsupported": "Wayland 세션에서는 전역 음성 입력 단축키를 아직 지원하지 않습니다. 로그인할 때 X11(Xorg) 세션을 선택하거나 앱 내부의 음성 입력 버튼을 사용하세요.",
         "ariaLabel": "단축키 설정",
         "recording": "새 단축키를 누르세요",
         "none": "설정 안 됨",
@@ -3252,7 +3340,7 @@
       },
       "interactionSound": {
         "label": "알림음",
-        "hint": "음성 입력 시작과 종료 시 짧은 소리를 재생합니다.",
+        "hint": "음성 입력 시작·종료와 음성 통화 시작·끊김·재연결 시 짧은 소리를 재생합니다.",
         "ariaLabel": "알림음 전환"
       },
       "fastActivation": {
@@ -3281,7 +3369,7 @@
         },
         "dictionary": {
           "label": "사용자 지정 사전",
-          "hint": "자주 쓰는 이름, 제품명, 전문 용어, 잘못 인식되기 쉬운 단어를 넣으면 정리할 때 우선 참고합니다.",
+          "hint": "자주 쓰는 이름, 제품명, 전문 용어나 오인식 단어를 등록하면 음성 대화와 받아쓰기 다듬기에 우선 반영됩니다.",
           "ariaLabel": "사용자 지정 사전",
           "autoLearning": {
             "label": "자동 학습",
@@ -3514,6 +3602,41 @@
             "unavailable": "지금은 인식 모델을 가져올 수 없습니다. 잠시 후 다시 시도하세요."
           }
         }
+      },
+      "conversation": {
+        "caption": "모든 일반 작업의 음성 모드와 메시지 읽어주기에 적용됩니다. 동반자는 기본적으로 이를 따르며 대화 방식이나 음색만 개별 재정의할 수 있습니다.",
+        "mode": {
+          "label": "기본 대화 방식",
+          "hint": "실시간 음성은 저지연 양방향 통화를, 음성 합성은 작업 채팅 모델과 TTS 재생을 사용합니다.",
+          "realtime": "실시간 음성",
+          "speech": "음성 합성"
+        },
+        "realtimeModel": {
+          "label": "실시간 음성 모델",
+          "hint": "양방향 실시간 음성 통화에 사용됩니다."
+        },
+        "speechModel": {
+          "label": "음성 합성 모델",
+          "hint": "음성 합성 통화와 메시지 읽어주기에 사용됩니다."
+        },
+        "voice": {
+          "label": "기본 음색",
+          "hint": "선택 메뉴에서 바로 음색을 미리 들을 수 있습니다."
+        },
+        "sentencePlayback": {
+          "label": "문장 단위 재생"
+        },
+        "openingGreeting": {
+          "label": "시작 인사",
+          "hint": "입장 알림음이 끝난 뒤 AI가 짧은 인사로 말할 준비가 되었음을 알립니다."
+        },
+        "byok": {
+          "label": "모델 제공자 관리(BYOK)"
+        },
+        "secondarySpeechTitle": "보조: 음성 합성 및 메시지 읽어주기",
+        "secondarySpeechHint": "메시지 읽어주기와 음성 합성으로 재정의된 동반자에 사용됩니다.",
+        "secondaryRealtimeTitle": "보조: 실시간 음성 모델 및 음색",
+        "secondaryRealtimeHint": "실시간 음성으로 재정의된 동반자에 사용됩니다."
       }
     },
     "sessionImport": {
@@ -3600,7 +3723,13 @@
         "end": "위 내용은 {{source}}에서 가져온 기록입니다",
         "endHandoff": "위 내용은 {{source}}에서 가져온 기록입니다. 여기부터 {{harness}}(으)로 이어서 작업합니다."
       },
-      "projectMenu": "작업 가져오기…"
+      "projectMenu": "작업 가져오기…",
+      "timeRangeAria": "기간",
+      "timeRangeAll": "전체 기간",
+      "timeRange7d": "최근 7일",
+      "timeRange30d": "최근 30일",
+      "quickSelect7d": "최근 7일 선택 ({{count}})",
+      "quickSelectExistingDir": "폴더가 남아 있는 항목만"
     },
     "connections": {
       "codex": {
@@ -4362,6 +4491,7 @@
           "engines": "엔진 지원",
           "enginesHint": "호환 모드에서는 Cindy가 로컬에서 요청을 변환합니다. 기본적으로 꺼져 있으며 필요할 때 켤 수 있습니다.",
           "engineUnsupported": "지원 안 함",
+          "searchModelUnavailable": "이 모델은 Chat Completions 요청에 web_search_options가 필요합니다. Cindy의 채팅 엔진은 이 매개변수를 전송하지 않습니다.",
           "engineNotConfigured": "설정되지 않음",
           "engineNoFast": "Fast 없음",
           "vision": {
@@ -4607,7 +4737,22 @@
         },
         "retryPlugin": "다시 시도",
         "officialModelPlugins": "공식 모델 플러그인",
-        "moreLocal": "기타 로컬 서버"
+        "moreLocal": "기타 로컬 서버",
+        "googleGeminiSubscription": {
+          "subtitle": "공식 Antigravity 플러그인으로 Google Gemini 구독에 연결합니다(API key 불필요).",
+          "preparing": "Antigravity 플러그인을 준비하고 있습니다…",
+          "enabling": "Antigravity 플러그인을 활성화하고 있습니다…",
+          "installing": "Antigravity 플러그인을 설치하고 있습니다…",
+          "awaitingConsent": "확인 창에서 Antigravity 플러그인 설치를 허용하세요.",
+          "cancelledNote": "Google Gemini 구독을 연결하려면 Antigravity 플러그인을 설치하세요.",
+          "installAction": "Antigravity 플러그인 설치",
+          "detecting": "Google Gemini 실행 환경을 확인하고 있습니다…",
+          "connectedHeading": "연결된 Google 계정",
+          "signInWithGoogle": "Google 계정으로 로그인",
+          "addAnotherAccount": "다른 Google 계정으로 로그인",
+          "signingInHint": "열린 브라우저 창에서 Google 로그인을 완료하세요.",
+          "cliSetupHint": "아래에서 로컬 Antigravity CLI를 설치하면 자동으로 Google 로그인으로 넘어갑니다."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -6050,6 +6195,8 @@
         "userDefaultToggleHint": "브라우저 기본값을 바꾸면 로컬 Codex가 작업을 마치고 유휴 상태일 때 자동으로 새로고침됩니다. 기존 세션과 채팅 기록은 유지됩니다. Codex는 모든 기본 제공 도구 설정을 다시 불러오며 프로젝트 설정을 우선 적용합니다. Pi 등 다른 Agent에는 세션을 시작하거나 다시 시작할 때 브라우저 기본값이 적용됩니다.",
         "noProjectHint": "프로젝트 세션에서 설정을 열면 해당 프로젝트의 브라우저 자동화를 전환할 수 있습니다.",
         "detected": "{{browser}} 감지됨",
+        "snapDetected": "Snap 버전 {{browser}}가 감지되었습니다. Snap 샌드박스 제한으로 독립 브라우저가 Cindy 전용 프로필 디렉터리에 접근할 수 없습니다. 사이드바 브라우저로 전환하거나 네이티브 패키지(예: Google Chrome .deb)를 설치하세요.",
+        "switchToSidebarBrowser": "사이드바 브라우저 사용",
         "notDetected": "로컬 브라우저를 찾을 수 없습니다. Chrome을 설치하면 브라우저 자동화를 사용할 수 있습니다.",
         "download": "Chrome 다운로드",
         "toast": {
@@ -7213,7 +7360,9 @@
             "title": "자동 경로 선택 규칙",
             "faster": "지연이 더 낮은 경로를 우선 선택하며, 미세한 차이일 때는 직접 연결을 선호합니다.",
             "thresholds": "릴레이가 직접 연결보다 25–50 ms 이상 빠르면 릴레이로 전환하고, 직접 연결이 15 ms 이내로 회복되면 돌아옵니다.",
-            "cooldown": "일반 전환은 30초 쿨다운으로 튐을 방지하며, 현재 경로가 크게 나빠지면(2배 이상 느리고 100 ms 이상 차이) 즉시 전환합니다.",
+            "idle": "두 경로 모두 유휴 시 측정한 지연으로 비교하며, 큰 파일 전송처럼 바쁠 때는 지연 때문에 경로를 바꾸지 않습니다.",
+            "cooldown": "두 번 연속 같은 판단이 나와야 전환하며, 일반 전환은 30초 간격을 두고 크게 나빠지면(2배 이상 느리고 100 ms 이상 차이) 기다리지 않습니다.",
+            "returnToRelay": "릴레이를 써야 하는데 릴레이가 잠시 끊겨 직접 연결로 돌아간 경우 약 30초 뒤 자동으로 릴레이로 복귀하며, 끊김이 반복되면 대기 시간을 늘려 최대 10분까지 기다립니다.",
             "peerOverride": "상대 기기가 경로를 직접 고정했거나 구버전인 경우 상대 설정이나 기능을 따릅니다."
           }
         },
@@ -7693,7 +7842,9 @@
         "updateAria": "{{name}} 업데이트 확인 및 관리",
         "offlineReason": "기기가 오프라인입니다",
         "controlOffReason": "이 기기 제어가 꺼져 있습니다",
-        "notReadyReason": "현재 상태에서 사용할 수 없습니다"
+        "notReadyReason": "현재 상태에서 사용할 수 없습니다",
+        "menuAria": "{{name}} 추가 작업",
+        "deleteOnlineReason": "기기가 오프라인이 되면 삭제할 수 있습니다"
       },
       "updateDialog": {
         "title": "업데이트 · {{name}}",
@@ -7712,7 +7863,7 @@
         "hostNote": "Cindy 백그라운드 서비스는 해당 컴퓨터의 패키지 관리자 또는 명령줄에서 업데이트하세요. Pi 커널은 원격 설정에서 업데이트할 수 있습니다.",
         "openRemoteSettings": "원격 설정 열기",
         "availableNote": "{{current}}에서 {{target}}(으)로 업데이트할 수 있습니다. 지금 업데이트하면 해당 기기에서 다운로드 후 Cindy를 재시작합니다.",
-        "busyHint": "이 기기에 실행 중인 작업 또는 백그라운드 작업이 있습니다. 지금 업데이트하면 중단됩니다.",
+        "busyHint": "이 기기에서 진행 중인 작업이나 백그라운드 작업이 있습니다. 지금 업데이트하면 일시 중단되며, 대화 작업은 업데이트 후 “작업 계속”으로 이어갈 수 있습니다.",
         "downloadingNote": "이 기기에서 {{version}}을(를) 다운로드 중입니다. 완료되면 자동으로 재시작됩니다. 창을 닫아도 계속 진행됩니다.",
         "relaunchingNote": "{{version}}을(를) 적용하기 위해 재시작 중입니다. 연결이 잠시 끊어집니다.",
         "upToDateNote": "현재 {{version}} 버전이 이 기기 업데이트 채널의 최신 버전입니다.",
@@ -7725,7 +7876,13 @@
         "legacyPolicyNote": "이 기기의 Cindy를 최신 버전으로 업데이트하면 여기에서 유휴 자동 업데이트와 시간대를 직접 설정할 수 있습니다.",
         "policySaveFailed": "이 기기의 자동 업데이트 설정을 저장하지 못했습니다",
         "installNow": "지금 {{version}}(으)로 업데이트",
-        "done": "완료"
+        "done": "완료",
+        "activityIdle": "현재 진행 중인 작업이 없습니다. 바로 업데이트할 수 있습니다.",
+        "activityTasksOnly_one": "현재 {{count}}개의 작업이 진행 중입니다. 업데이트 재시작 시 잠시 중단되며, 완료 후 해당 작업에서 “작업 계속”을 눌러 이어갈 수 있습니다.",
+        "activityTasksOnly_other": "현재 {{count}}개의 작업이 진행 중입니다. 업데이트 재시작 시 잠시 중단되며, 완료 후 각 작업에서 “작업 계속”을 눌러 이어갈 수 있습니다.",
+        "activityTasksAndBackground_one": "현재 {{count}}개의 작업과 백그라운드 명령·생성·예약 작업이 진행 중입니다. 대화 작업은 업데이트 후 이어갈 수 있지만 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
+        "activityTasksAndBackground_other": "현재 {{count}}개의 작업과 백그라운드 명령·생성·예약 작업이 진행 중입니다. 대화 작업은 업데이트 후 이어갈 수 있지만 백그라운드 명령과 진행 중인 생성은 중단됩니다.",
+        "activityBackgroundOnly": "진행 중인 대화 작업은 없지만 백그라운드 명령·생성·예약 작업이 실행 중이며, 재시작 시 중단됩니다."
       }
     },
     "imBot": {
@@ -9526,8 +9683,8 @@
         "subscribeStartTask": "새 작업의 모델을 선택할 수 있음",
         "subscribeStartTaskDetail": "새 작업에서 이 플러그인의 모델을 고르면 첫 메시지를 읽고 연결된 모델 중 하나를 고릅니다. 이 단계는 첫 메시지를 보내기 전에 한 번만 실행됩니다.",
         "card": "메시지 카드 렌더링",
-        "cardExternalLink": "카드에서 외부 링크를 선언할 수 있으며, 확인 후 브라우저에서 열립니다",
-        "cardExternalLinkDetail": "카드의 링크를 클릭하면 확인 대화 상자가 표시되며, 승인 후에만 시스템 브라우저에서 열립니다. http/https 주소만 허용됩니다.",
+        "cardExternalLink": "카드의 외부 링크를 누르면 브라우저에서 바로 열립니다",
+        "cardExternalLinkDetail": "카드의 링크를 클릭하면 시스템 브라우저에서 URL이 바로 열립니다. http/https 주소만 허용됩니다.",
         "notify": "시스템 알림 표시 가능(화면 상단의 가벼운 알림)",
         "notifyDetail": "알림 내용은 이 플러그인이 제공하며 알림에는 이름이 표시됩니다. 자동으로 사라지며 작업을 방해하지 않습니다.",
         "badge": "플러그인 항목에 읽지 않음 표시를 켤 수 있음",
@@ -9953,6 +10110,7 @@
         "deleteDone": "작업 데이터를 휴지통으로 옮겼습니다",
         "deleteFailed": "삭제 실패",
         "pickFailed": "선택한 위치를 사용할 수 없습니다",
+        "noFileIdentity": "이 디스크는 파일 ID를 제공하지 않아 이곳에서는 라이브러리를 안정적으로 읽고 쓸 수 없습니다. 로컬 드라이브의 위치(NTFS / APFS)를 선택해 주세요.",
         "installLocationLabel": "라이브러리 저장 위치",
         "installLocationDefault": "기본(Cindy 관리 위치)",
         "installLocationPickedPrefix": "선택됨:",
@@ -10148,7 +10306,27 @@
         "downloadExplanation": "누적 다운로드 URL 요청 수입니다. 패키지 URL 발급 성공마다 1회로 집계하며 업데이트, 재설치, 새 URL을 요청하는 재시도도 포함합니다. 설치 완료 횟수가 아닙니다.",
         "downloadsValue": "{{value}} 다운로드",
         "usesValue": "{{value}} 사용",
-        "usesExplanation": "허용된 공유 범위의 모든 버전에서 누적된 도구 호출 수입니다."
+        "usesExplanation": "허용된 공유 범위의 모든 버전에서 누적된 도구 호출 수입니다.",
+        "author": {
+          "title": "활성 기기",
+          "average": "최근 7일 일평균",
+          "caption": "날짜는 UTC 기준입니다. 한 기기가 여러 항목에 포함될 수 있습니다. 전체 수에는 기기당 하루에 한 번만 집계됩니다.",
+          "kind": "항목",
+          "below_minimum": "5 미만",
+          "suppressed": "숨김",
+          "unavailable": "데이터 없음",
+          "kinds": {
+            "total": "전체",
+            "tool": "도구 호출",
+            "execution": "실행",
+            "main-view": "플러그인 페이지",
+            "panel": "사이드 패널",
+            "task-view": "작업 페이지",
+            "card-action": "카드 동작",
+            "control-point": "제어 지점",
+            "engine-turn": "엔진 턴"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "새 처리 결과가 있습니다",
@@ -10720,6 +10898,30 @@
     },
     "navigation": {
       "unavailable": "대상 컴퓨터의 설정을 열 수 없습니다. 온라인 상태이고 원격 제어가 허용되어 있는지 확인하세요. 이전 버전이라면 Cindy를 업데이트하세요."
+    },
+    "worktreeStorage": {
+      "title": "worktree 저장 공간",
+      "description": "로컬 프로젝트의 유휴 worktree를 관리하고 필요 시 자동 정리를 설정합니다.",
+      "autoCleanTitle": "유휴 worktree 자동 정리",
+      "autoCleanDesc": "푸시 또는 병합되었고 미커밋 변경 및 실행 중인 작업이 없는 유휴 worktree만 정리합니다.",
+      "idleDaysTitle": "유휴 기간 초과",
+      "idleDaysDesc": "설정한 기간보다 오래 변경되지 않은 경우에만 자동 정리합니다.",
+      "daysOption": "{{days}}일",
+      "daysRecommended": "{{days}}일 (권장)",
+      "deleteBranchesTitle": "병합된 브랜치도 삭제",
+      "deleteBranchesDesc": "정리 시 안전하게 병합된 cindy/* 브랜치도 함께 삭제합니다.",
+      "overviewTitle": "로컬 프로젝트 사용량",
+      "overviewNotScanned": "로컬 프로젝트의 유휴 worktree를 스캔합니다.",
+      "overviewEmpty": "유휴 worktree가 없습니다.",
+      "overviewSummary": "유휴 worktree {{count}}개 (약 {{size}}), 그중 안전 정리 가능 {{safeCount}}개 (약 {{safeSize}}).",
+      "rescan": "다시 스캔",
+      "cleanAllSafe": "안전 항목 모두 정리",
+      "repoSummary": "유휴 {{idle}}개 (약 {{size}}) · 안전 {{safe}}개 (약 {{safeSize}})",
+      "cleanRepoSafe": "안전 항목 정리",
+      "cleanedToast": "worktree {{count}}개 정리, 약 {{size}} 확보",
+      "nothingCleanedToast": "안전하게 정리할 worktree가 없습니다",
+      "cleanFailed": "worktree 정리에 실패했습니다",
+      "policySaveFailed": "자동 정리 설정을 저장하지 못했습니다"
     }
   },
   "remoteDevice": {
@@ -10779,9 +10981,11 @@
     "indicator": {
       "tooltipOnline": "상태 · {{count}}대 온라인",
       "tooltipNone": "상태 · 온라인인 다른 기기 없음",
-      "tooltipControllingOne": "{{name}}이(가) 이 컴퓨터에 연결됨",
-      "tooltipControllingMany": "{{name}} 외 {{count}}대가 이 컴퓨터에 연결됨",
-      "tooltipManage": "클릭하여 기기 관리 열기"
+      "tooltipManage": "클릭하여 기기 관리 열기",
+      "tooltipViewingOne": "{{name}}이(가) 이 컴퓨터의 작업을 보는 중",
+      "tooltipViewingMany": "{{name}} 포함 {{count}}대가 이 컴퓨터의 작업을 보는 중",
+      "tooltipExecutingOne": "{{name}}이(가) 이 컴퓨터에서 작업을 실행 중",
+      "tooltipExecutingMany": "{{name}} 포함 {{count}}대가 이 컴퓨터에서 작업을 실행 중"
     },
     "newDeviceNotice": {
       "title": "새 기기 연결됨",
@@ -10816,15 +11020,19 @@
         "connected": "연결됨",
         "revoked": "접근 취소됨",
         "remoteControlOff": "원격 꺼짐",
-        "controllingThisMac": "본 기기 연결 중",
         "newBadge": "신규",
-        "controllingBadge": "본 기기 연결 중"
+        "viewingThisMac": "보는 중",
+        "viewingBadge": "보는 중",
+        "executingThisMac": "여기서 실행 중",
+        "executingBadge": "여기서 실행 중"
       },
       "drawer": {
         "ariaLabel": "기기 상세: {{name}}",
         "close": "상세 닫기",
         "status": "상태",
-        "permissions": "접근 권한"
+        "permissions": "접근 권한",
+        "viewingThisMac": "이 컴퓨터의 작업을 보는 중",
+        "executingThisMac": "이 컴퓨터에서 작업을 실행 중"
       },
       "thisDeviceTitle": "이 기기 설정",
       "thisDeviceDisabledHint": "위에서 원격 제어 허용을 켜면 원격 데스크톱 및 SSH 액세스를 설정할 수 있습니다.",
@@ -11101,7 +11309,14 @@
     "confirm": "계속",
     "migrating": "데이터를 마이그레이션하는 중입니다. 잠시 기다려 주세요…",
     "failedTitle": "마이그레이션이 완료되지 않았습니다",
-    "failedDescription": "이번에는 데이터 마이그레이션을 완료하지 못했습니다. {{appName}}은(는) 계속 사용할 수 있으며, 다음 로그인 시 자동으로 다시 시도합니다."
+    "failedDescription": "이번에는 데이터 마이그레이션을 완료하지 못했습니다. {{appName}}은(는) 계속 사용할 수 있으며, 다음 로그인 시 자동으로 다시 시도합니다.",
+    "continueUsing": "계속 사용",
+    "stage": {
+      "db": "데이터베이스 마이그레이션 중…",
+      "media": "미디어 파일 마이그레이션 중…",
+      "dialogues": "대화 기록 마이그레이션 중…",
+      "browser": "브라우저 로그인 상태 마이그레이션 중…"
+    }
   },
   "splash": {
     "tips": {
@@ -11519,7 +11734,8 @@
     "historyBackUnavailable": "이전 세션이 없습니다",
     "historyForwardUnavailable": "다음 세션이 없습니다",
     "minimize": "최소화",
-    "maximizeOrRestore": "창 최대화 또는 복원",
+    "maximize": "최대화",
+    "restore": "복원",
     "close": "닫기",
     "menuItems": {
       "settings": "설정",
@@ -13282,6 +13498,7 @@
         "threadRecent": "스레드의 최근 메시지",
         "threadNew": "스레드의 새 메시지",
         "replyingTo": "\"{{name}}\" 님에게 답장: {{text}}",
+        "filesUnavailable": "폴더, 빈 파일 또는 더 이상 존재하지 않는 파일을 가리키는 링크가 있어 해당 항목은 첨부하지 않았습니다.",
         "filesOutsideWorkingDir": "작업 디렉터리 밖의 파일은 첨부되지 않았습니다.",
         "modelFallback": "선택한 모델이 이 컴퓨터에 없어 이번에는 {{model}}(으)로 답합니다.",
         "modelFallbackUnnamed": "선택한 모델이 이 컴퓨터에 없어 이번에는 이 컴퓨터에서 쓸 수 있는 모델로 답합니다.",
@@ -13452,6 +13669,7 @@
         "settings": {
           "assistantComputer": "실행할 컴퓨터",
           "chooseComputer": "컴퓨터 선택",
+          "thisComputer": "이 컴퓨터",
           "notifications": {
             "title": "메시지 알림",
             "all": "모든 메시지",
@@ -13766,7 +13984,7 @@
     "import": {
       "title": "동반자 가져오기",
       "entry": "Agent에서 가져오기",
-      "description": "Hermes 또는 OpenClaw에서 가져올 내용을 선택하세요.",
+      "description": "Hermes, OpenClaw 또는 Grok Bot에서 가져올 항목을 선택하세요.",
       "empty": "이 컴퓨터에서 설치된 Agent를 찾지 못했습니다.",
       "personality": "성격과 업무 습관",
       "memory": "기억",
@@ -13833,7 +14051,23 @@
       "bots": "메시지 봇",
       "botsNote": "가져온 후 {{source}}의 이 봇들은 중지되고 동반자가 이어받습니다.",
       "sourceDisabled": "원래 사용 중지됨",
-      "botOwner": "소유자 ID {{id}}"
+      "botOwner": "소유자 ID {{id}}",
+      "grokBotTitle": "Grok Bot에서 가져오기",
+      "grokBotHint": "Grok Bot의 기억과 스킬은 클라우드에 저장됩니다. 내보내기 프롬프트를 복사해 Bot에 보내면 다운로드 폴더에 저장된 파일이 자동으로 표시되며, 답변을 붙여넣거나 파일을 직접 선택할 수도 있습니다.",
+      "grokBotCopyPrompt": "내보내기 프롬프트 복사",
+      "grokBotPromptCopied": "프롬프트 복사됨",
+      "grokBotOpenApp": "Grok Bot 열기",
+      "grokBotImportClipboard": "클립보드에서 가져오기",
+      "grokBotPasteToggle": "답변 붙여넣기",
+      "grokBotPastePlaceholder": "Grok Bot이 보낸 JSON 답변을 붙여넣으세요…",
+      "grokBotPasteSubmit": "분석하고 계속",
+      "grokBotChooseFile": "내보내기 파일 선택",
+      "grokBotExportInvalid": "유효한 Grok Bot 내보내기 데이터를 읽지 못했습니다. Bot의 전체 JSON 답변을 복사하거나 내보내기 파일(.json / .zip)을 선택하세요.",
+      "grokBotExportSecrets": "내보내기 데이터에 키 또는 토큰이 포함되어 있어 차단되었습니다. 민감한 정보를 제거한 뒤 다시 내보내세요.",
+      "grokBotReviewNote": "선택하지 않은 기억과 자동화는 바로 기록되지 않으며, 생성 후 대화에서 동반자가 맥락을 함께 검토해 정리합니다.",
+      "grokBotPausedNote": "직접 가져온 자동화는 일시 중지 상태로 생성됩니다. 여기에서 켜기 전에 Grok Bot의 기존 작업을 먼저 꺼 주세요.",
+      "chatGrokBotReview": "동반자가 생성되었고 성격과 선택한 스킬을 가져왔습니다. 오래된 기억이나 맥락이 맞지 않는 자동화를 그대로 넣지 않도록 나머지 기억 {{memories}}개와 자동화 {{automations}}개(및 기존 연결 목록)는 작업 공간의 {{file}}에 정리해 두었습니다.\n\n“정리 시작”이라고 답장하시면 남길 기억을 함께 고르고, 각 자동화를 Cindy의 도구·작업 디렉터리·전달 방식에 맞게 다시 구성해 드리겠습니다.",
+      "loading": "설치된 Agent 확인 중…"
     },
     "learning": {
       "memory": "기억했어요: {{title}}",
@@ -14204,11 +14438,15 @@
         "add": "실시간 음성 모델 추가",
         "off": "음성 합성 사용",
         "proTitle": "실시간 음성 Pro",
-        "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 표준 등급보다 단가가 높고 실제 사용량에 따라 요금이 부과됩니다.",
+        "standardCostHint": "표준 등급은 응답이 빠르고 비용이 낮으며, 보통 분당 약 {{price}} 수준입니다(실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
+        "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 보통 분당 약 {{price}} 수준입니다(표준 등급보다 높은 단가로 실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
+        "standardOptionHint": "약 {{price}}/분 · 표준 등급, 빠른 응답·사용량 과금",
+        "proOptionHint": "약 {{price}}/분 · Pro 등급, 더 높은 이해력·사용량 과금",
         "byokHint": "OpenAI, Alibaba Cloud Model Studio, Zhipu GLM 또는 호환 프록시의 자체 API 키도 사용할 수 있습니다.",
         "manageByok": "자체 API 키"
       },
       "openConversation": "대화 열기",
+      "dragFloatingBar": "드래그하여 이동, 더블클릭하여 위치 초기화",
       "inCallWith": "{{name}}와(과) 통화 중",
       "showDetails": "통화 기록 펼치기",
       "hideDetails": "통화 기록 접기",
@@ -14228,6 +14466,9 @@
       },
       "settingsTitle": "음성",
       "openSettings": "음성 설정",
+      "expand": "펼치기",
+      "collapse": "접기",
+      "tapForMoreHint": "클릭하여 통화 기록 및 설정 보기",
       "startConversation": "음성 대화 시작",
       "settingsHint": "음성 합성으로 통화할 때는 통화와 메시지 읽어주기에 아래 모델과 목소리를 함께 사용합니다.",
       "previewNeedsChat": "동반자와 대화를 시작하면 음성을 미리 들을 수 있습니다.",
@@ -14324,6 +14565,20 @@
       "callHistoryTitle": "음성 통화",
       "you": "나",
       "companion": "동반자",
+      "companionOverride": {
+        "globalSummaryTitle": "현재 전역 음성 설정",
+        "globalUnconfigured": "구성된 음성 모델이 없습니다",
+        "openGlobalSettings": "전역 음성 설정 수정",
+        "modeLabel": "대화 방식",
+        "modeHint": "기본적으로 전역 설정을 따릅니다. 이 동반자만 실시간 음성 또는 음성 합성으로 고정할 수 있습니다.",
+        "followGlobalMode": "전역 따르기({{mode}})",
+        "voiceLabel": "동반자 음색",
+        "followGlobalVoice": "전역 따르기({{voice}})",
+        "voiceFallbackNotice": "저장된 사용자 지정 음색이 현재 전역 모델과 호환되지 않아 전역 음색으로 대체되었습니다.",
+        "modeModelUnavailable": "이 대화 방식에 구성된 모델이 없습니다. 전역 음성 설정에서 구성하세요.",
+        "resetToGlobal": "전역 따르기로 복원",
+        "footerHint": "여기에는 이 동반자의 대화 방식과 음색 재정의만 저장됩니다. 모델, 속도, 문장 재생은 설정 → 음성에서 관리합니다."
+      },
       "callInProgress": "통화 중",
       "callSendFailed": "전송하지 못했습니다. 말한 내용은 보관됩니다.",
       "handoff": {
@@ -14336,7 +14591,15 @@
       "taskFromCall": "통화에서 전달한 작업",
       "viewTaskProgress": "진행 상황 보기",
       "liveDraft": "음성 인식 중",
-      "questionDraft": "확인 대기 중"
+      "questionDraft": "확인 대기 중",
+      "refreshModels": "음성 모델 새로고침",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "새 답장",
@@ -16472,12 +16735,12 @@
       "moreFiles_many": "그 외 파일 {{count}}개",
       "question": "변경 사항을 어떻게 할까요?",
       "noLoss": "어느 쪽이든 변경 사항은 보존돼요",
-      "worktree": "그대로 두고 worktree 사용",
-      "worktreeDescription": "별도 복사본에서 {{branch}}부터 시작하고 여기는 그대로 유지",
+      "worktree": "메인 유지, 이번만 worktree 사용",
+      "worktreeDescription": "{{branch}} 기준으로 일회성 복사본을 만들며 메인과 기본 설정은 유지됩니다",
       "carryConfirm": "변경 사항과 함께 전환",
       "stashConfirm": "저장하고 전환",
       "startWorktree": "worktree로 시작",
-      "remoteAutoWorktreeSub": "최신 병합 코드에서 새 worktree로 시작",
+      "remoteAutoWorktreeSub": "이번만 최신 코드로 worktree 시작 (기본 설정 유지)",
       "autoWorktreeEnabled": "worktree를 켰습니다({{branch}}에서 시작)",
       "autoWorktreeSaveFailed": "worktree 설정을 저장하지 못했습니다",
       "showFiles": "보기",
@@ -16497,7 +16760,8 @@
       "runningWithWorktree": "모두 완료되기 전에는 브랜치를 전환할 수 없습니다. worktree를 사용하면 서로 영향을 주지 않고 별도 복사본에서 바로 시작할 수 있습니다.",
       "runningWithWorktree_one": "완료되기 전에는 브랜치를 전환할 수 없습니다. worktree를 사용하면 서로 영향을 주지 않고 별도 복사본에서 바로 시작할 수 있습니다.",
       "runningWithWorktree_other": "모두 완료되기 전에는 브랜치를 전환할 수 없습니다. worktree를 사용하면 서로 영향을 주지 않고 별도 복사본에서 바로 시작할 수 있습니다.",
-      "runningWithWorktree_many": "모두 완료되기 전에는 브랜치를 전환할 수 없습니다. worktree를 사용하면 서로 영향을 주지 않고 별도 복사본에서 바로 시작할 수 있습니다."
+      "runningWithWorktree_many": "모두 완료되기 전에는 브랜치를 전환할 수 없습니다. worktree를 사용하면 서로 영향을 주지 않고 별도 복사본에서 바로 시작할 수 있습니다.",
+      "oneOffWorktreeEnabled": "이번만 worktree 사용 (기준 {{branch}}, 기본 설정 유지)"
     },
     "sendDelivery": {
       "menuAria": "이 메시지를 보내는 방법",
@@ -16525,18 +16789,18 @@
       "checkUpdatesAria": "원격 브랜치 최신 상태 확인",
       "openGuideAria": "브랜치와 worktree 간단 가이드 보기",
       "back": "뒤로",
-      "worktreeTitle": "격리 복사본에서 실행",
-      "worktreeOnDesc": "별도의 작업 복사본을 만들어 현재 폴더의 파일을 건드리지 않습니다",
-      "worktreeOffDesc": "현재 프로젝트 폴더를 직접 수정합니다(브랜치 전환 시 로컬 파일 변경)",
-      "worktreeCompareToggle": "켜기와 끄기의 차이는?",
-      "compareDirectTitle": "끄기 · 직접 수정",
-      "compareIsolatedTitle": "켜기 · 격리 복사본",
+      "worktreeTitle": "새 독립 복사본",
+      "worktreeOnDesc": "별도 복사본에서 작업하며 메인 디렉터리는 그대로 둡니다",
+      "worktreeOffDesc": "메인 디렉터리를 직접 수정하거나 기존 worktree로 들어갑니다",
+      "worktreeCompareToggle": "세 가지 모드의 차이",
+      "compareDirectTitle": "메인 디렉터리",
+      "compareIsolatedTitle": "새 worktree",
       "badgeCurrent": "현재",
       "badgeOff": "꺼짐",
       "badgeRecommended": "추천",
       "compareMainDir": "기본 폴더",
       "compareDirectWrite": "직접 쓰기",
-      "compareDirectNote": "단일 작업은 빠르지만 동시 작업 시 서로 덮어쓸 수 있습니다",
+      "compareDirectNote": "원본 디렉터리를 직접 수정 (단일 작업에 적합)",
       "compareUntouched": "유지됨",
       "compareTaskCopy": "작업 복사본",
       "compareIsolatedRun": "독립 실행",
@@ -16566,7 +16830,7 @@
       "branchSwitchReadOnly": "현재 {{branch}} 브랜치입니다. 위 격리 복사본을 켜면 시작 브랜치를 선택할 수 있습니다",
       "remoteGroupHint": "팀 최신 병합 코드",
       "localGroupHint": "이 PC의 브랜치",
-      "remoteOptionSub": "최신 병합 코드에서 새 작업 시작",
+      "remoteOptionSub": "최신 병합 코드에서 시작",
       "footerGuideCta": "브랜치와 worktree가 처음인가요? 30초 가이드",
       "guideTitle": "브랜치 및 worktree 가이드",
       "guideBranchTitle": "1. ‘브랜치’란?",
@@ -16580,11 +16844,45 @@
       "guideRemoteDesc": "팀의 최신 병합 코드로 새 작업을 시작할 때 가장 안전합니다.",
       "guideLocalLabel": "로컬 브랜치:",
       "guideLocalDesc": "내 PC에만 있는 미업로드 작업을 이어서 진행할 때 선택합니다.",
-      "guideProHint": "Git에 익숙하다면 상태 영역의 ‘상세 정보’에서 ref와 명령을 언제든 확인할 수 있습니다."
+      "guideProHint": "Git에 익숙하다면 상태 영역의 ‘상세 정보’에서 ref와 명령을 언제든 확인할 수 있습니다.",
+      "worktreeOneOffDesc": "이번 작업에만 새 복사본을 만들며 프로젝트 기본 설정은 바뀌지 않습니다",
+      "worktreeExistingDesc": "새 복사본 없이 선택한 기존 worktree에서 바로 작업합니다",
+      "oneOffBadge": "이번만",
+      "oneOffDefaultUnchanged": "기본 설정 유지",
+      "setAsDefault": "기본값으로 설정",
+      "perProjectScopeHint": "프로젝트별로 저장",
+      "compareExistingTitle": "기존 worktree",
+      "compareExistingNote": "커밋하지 않은 변경을 유지하며 이어서 작업",
+      "compareIsolatedNote": "별도 복사본을 만들어 여러 작업을 동시에 진행",
+      "pillExisting": "기존 worktree",
+      "pillNew": "새 worktree",
+      "pillOneOff": "일회성 worktree",
+      "exitExistingAria": "worktree에서 나와 메인 디렉터리로 돌아가기",
+      "exitNewAria": "새 worktree를 끄고 메인 디렉터리로 돌아가기",
+      "exitOneOffAria": "이번 worktree를 취소하고 메인 디렉터리로 돌아가기",
+      "tooltipExisting": "기존 worktree({{path}})에서 바로 실행합니다",
+      "tooltipOneOff": "이번 작업에만 worktree를 생성하며 프로젝트 기본 설정은 그대로 유지됩니다",
+      "dirtySourceTitle": "이 브랜치의 기존 worktree에 커밋되지 않은 변경이 {{count}}개 있습니다",
+      "dirtySourceDesc": "새 복사본에는 커밋된 코드만 포함됩니다. 이어서 수정하려면 기존 worktree로 들어가세요.",
+      "dirtySourceEnterAction": "기존 worktree로 들어가기",
+      "existingWorktreeGroup": "기존 worktree",
+      "existingGroupHintEnter": "클릭하여 들어가기",
+      "existingGroupHintCopy": "클릭하여 기준 선택",
+      "badgeExistingWorktree": "worktree",
+      "badgeMainDir": "메인",
+      "uncommittedCount": "미커밋 {{count}}개",
+      "workingTreeClean": "변경 없음",
+      "notCarriedOverShort": "복사 안 됨",
+      "existingBusyHint": "이 worktree에서 작업이 실행 중입니다. 어떻게 할까요?",
+      "useOnceNewCopy": "이번만 새 복사본",
+      "enterAnyway": "그래도 들어가기",
+      "enteredExistingToast": "{{branch}}의 기존 worktree를 선택했습니다",
+      "enteredExistingDirtyToast": "{{branch}}의 기존 worktree 선택됨 (미커밋 {{count}}개)",
+      "returnedToMainToast": "메인 디렉터리({{branch}})로 돌아왔습니다"
     },
     "workspaceCleanup": {
-      "entrySuggestTitle": "AI로 로컬 브랜치 및 worktree 정리",
-      "entryUrgentTitle": "로컬 브랜치 및 worktree 정리 권장",
+      "entrySuggestTitle": "유휴 worktree 및 브랜치 정리",
+      "entryUrgentTitle": "유휴 worktree 정리 권장",
       "entrySub": "이전 브랜치 {{cindyBranches}}개 · 유휴 복사본 {{idleWorktrees}}개 누적",
       "entrySubWithFailed": "이전 브랜치 {{cindyBranches}}개 · 유휴 {{idleWorktrees}}개 · 회수 대기 {{failed}}건",
       "entryCountBadge": "{{branches}} 브랜치 · {{worktrees}} 유휴",
@@ -16615,7 +16913,38 @@
       "promptStepFocus": "1. 중점 점검: {{focus}}.",
       "promptStepProtect": "2. 3중 검증으로 자동 보호: (a) 보관되지 않은 Cindy 활성 작업(방금 생성되어 clean·ahead=0인 작업 포함, 종료된 이전 Worker와 구분) (b) 실행 중 프로세스가 점유한 디렉터리(lsof 등)와 .worktree-keep (c) OPEN/DRAFT PR 연결 또는 미커밋/미병합 변경 항목.",
       "promptStepOutput": "3. ‘안전 정리 가능 / 확인 필요 / 활성 보호’ 3가지로 알기 쉽게 보고하고, 항목이 많으면 접두사·디렉터리별로 묶어 용량 상위 항목을 표시한 뒤 번호가 붙은 정리 선택지를 제시하고 내 확인을 기다려 주세요.",
-      "promptProtectedList": "4. 보관되지 않은 활성 작업에서 사용 중인 worktree {{count}}개가 감지되었습니다. 반드시 ‘활성 보호’에 포함하세요: {{paths}}."
+      "promptProtectedList": "4. 보관되지 않은 활성 작업에서 사용 중인 worktree {{count}}개가 감지되었습니다. 반드시 ‘활성 보호’에 포함하세요: {{paths}}.",
+      "entrySubWithSize": "유휴 worktree {{idleWorktrees}}개 · 약 {{size}}",
+      "entryCountBadgeWithSize": "{{worktrees}}개 · {{size}}",
+      "tabDirect": "직접 정리",
+      "tabAi": "AI 점검",
+      "scanning": "유휴 worktree 스캔 중…",
+      "reclaimableLabel": "안전 정리 가능",
+      "safeCountLabel": "안전 {{count}}개",
+      "apfsEstimateNote": "macOS 용량은 추정치이며 복제 블록이 파일별로 집계됩니다.",
+      "selectSafeOnly": "안전 항목만 선택",
+      "clearSelection": "선택 해제",
+      "groupSafe": "안전하게 정리 가능 ({{count}})",
+      "groupCaution": "확인 필요 ({{count}})",
+      "noSafeItems": "현재 안전하게 정리할 유휴 worktree가 없습니다.",
+      "badgeMerged": "병합됨",
+      "badgeClean": "변경 없음",
+      "badgeDirty": "미커밋 {{count}}개 (먼저 처리)",
+      "badgeUnpushed": "미푸시 {{count}}개",
+      "badgeUnmanaged": "외부 생성",
+      "badgeResidual": "잔여",
+      "idleDaysLabel": "{{days}}일 유휴",
+      "protectedSummary": "사용 중이거나 보관 중인 worktree {{count}}개 자동 보호됨",
+      "autoPolicyOffSummary": "자동 정리: 꺼짐",
+      "autoPolicyOnSummary": "자동 정리: {{days}}일 초과 유휴",
+      "autoPolicyConfigure": "설정",
+      "confirmUnpushedDesc": "푸시되지 않은 커밋이 있는 worktree {{count}}개가 포함되어 있습니다. 정리 전 로컬 복구 스냅샷을 저장하고 계속할까요?",
+      "confirmCleanAction": "스냅샷 저장 후 정리",
+      "directCleanAction": "선택한 {{count}}개 정리 (약 {{size}})",
+      "selectFirstHint": "정리할 worktree를 선택하세요",
+      "directDoneToast": "worktree {{count}}개 정리, 약 {{size}} 확보",
+      "directNothingRemoved": "선택한 worktree는 현재 자동 정리할 수 없습니다",
+      "directFailed": "worktree 정리에 실패했습니다"
     }
   },
   "onboarding": {
@@ -16650,6 +16979,15 @@
       },
       "detectedLabel": "감지됨",
       "oauthSub": "브라우저에서 인증 페이지가 열리며, 로그인 후 자동으로 연결됩니다"
+    },
+    "homeEmptyImport": {
+      "title": "다른 도구의 최근 세션 이어서 하기",
+      "desc": "이 컴퓨터에서 최근 작업을 찾았습니다. 원본 기록은 변경되지 않습니다.",
+      "dismiss": "닫기",
+      "pick": "설정에서 선택",
+      "importRecent_other": "최근 세션 {{count}}개 가져오기",
+      "started_other": "백그라운드에서 세션 {{count}}개를 가져오고 있습니다.",
+      "startFailed": "가져오기를 시작하지 못했습니다. 설정 → 세션 가져오기에서 다시 시도할 수 있습니다."
     }
   },
   "voiceInputOverlay": {
@@ -16785,6 +17123,7 @@
     "prevMessageJump": "이전 질문으로 이동: {{preview}}",
     "sessionLoading": "세션 불러오는 중",
     "askUserQuestion": {
+      "recommended": "추천",
       "unanswered": "답변 없음",
       "withdrawn": "더 이상 답변이 필요하지 않습니다",
       "withdrawnDraft": "이 질문에 더 이상 답변할 필요가 없습니다.\n{{reason}}\n초안은 보관되며 추가 정보로 보낼 수 있습니다.",
@@ -16919,11 +17258,15 @@
       "label_other": "새 메시지 {{count}}개"
     },
     "messageNavRail": {
+      "onlyMine": "내 질문만 보기",
+      "showAll": "모든 질문 보기",
       "you": "나",
       "aria": "질문 탐색",
       "jumpAria": "{{index}}번째 질문으로 이동: {{preview}}",
       "attachmentOnly_one": "첨부파일 {{count}}개",
       "attachmentOnly_other": "첨부파일 {{count}}개",
+      "hiddenEarlierOwn_one": "이전 내 질문 {{count}}개",
+      "hiddenEarlierOwn_other": "이전 내 질문 {{count}}개",
       "hiddenEarlier_one": "이전 질문 {{count}}개",
       "hiddenEarlier_other": "이전 질문 {{count}}개"
     },
@@ -17081,7 +17424,7 @@
       "piManagerUnavailable": "원격 Pi 관리자가 준비되지 않았습니다. 잠시 후 다시 시도하세요. 계속 실패하면 「설정 → 원격 머신」에서 Pi를 다시 설치하세요.",
       "piBundledNodeMissing": "원격 호스트에 런타임(Node.js)이 없습니다. 「설정 → 원격 머신」에서 호스트를 펼쳐 먼저 Claude Code 또는 Codex의 「설치」를 클릭하세요(Node.js가 함께 설치됨). 그런 다음 Pi 작업을 시작하세요.",
       "remoteCompactEncryptedContent": "모델이 기록의 암호화된 내용을 읽지 못해 컨텍스트 압축에 실패했습니다. 자동으로 이어가지 못했습니다. 다시 시도하여 복구할 수 있습니다.",
-      "contextOverflow": "이 메시지 자체가 모델 컨텍스트 한도를 초과해서, 같은 세션에서 새 Agent 세션으로 자동 이어갈 수 없습니다. 입력을 줄이거나 큰 첨부파일을 제거한 뒤 다시 시도하세요.",
+      "contextOverflow": "이번 요청이 모델의 컨텍스트 한도를 초과했습니다. 새 작업에 목표와 계속 진행하는 데 필요한 정보를 입력하세요. 입력이나 첨부 파일이 크다면 나누어 보내세요.",
       "attachmentAccessDeniedTitle": "Cindy가 원본 첨부 파일을 읽을 수 없어 메시지가 전송되지 않았습니다.",
       "attachmentAccessDeniedRecovery": "다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요.",
       "providerSafetyRefusalWithProvider": "{{provider}}의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정한 뒤 다시 보내세요.",
@@ -17555,7 +17898,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} 토큰 절약",
+        "tokensBeforeAfter": "{{before}} → {{after}} 토큰",
         "manual": "수동 압축",
         "auto": "자동 압축",
         "aria": "대화가 압축되었습니다"
@@ -17590,7 +17933,9 @@
         "label": "다시 연결하는 중",
         "continuingWithProgress": "자동으로 계속하는 중({{attempt}}/{{total}})…",
         "labelWithProgress": "다시 연결하는 중 {{attempt}}/{{total}}",
-        "groupSwitch": "다른 컴퓨터로 전환하는 중"
+        "groupSwitch": "다른 컴퓨터로 전환하는 중",
+        "providerRestarting": "제공자가 다시 시작 중입니다 — 다시 연결되기를 기다리는 중…",
+        "providerRestartingWithProgress": "제공자가 다시 시작 중입니다 — 다시 연결 후 자동 재시도 중 ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "{{from}}에서 {{to}}(으)로 전환됨",
@@ -17728,6 +18073,7 @@
       "botSentNamed": "동반자 \"{{name}}\"에서 보냄",
       "groupThreadSent": "\"{{name}}\" 님이 그룹 채팅 \"{{group}}\"의 스레드에서 보냄",
       "groupRequestSent": "그룹 \"{{group}}\"에서 · {{name}}",
+      "groupViewChat": "그룹 채팅 보기",
       "orcaFromLead": "Lead에서 온 메시지",
       "orcaFromWorker": "Worker에서 온 메시지",
       "orcaFromWorkerBatch": "시스템이 반환한 Worker 결과 {{count}}개",
@@ -18738,6 +19084,17 @@
       "deleteFailed": "삭제 실패, 다시 시도하세요",
       "deleteUnconfirmed": "아직 삭제를 확인하지 못했어요. 잠시 후 세션 목록을 새로고침해 확인해 주세요.",
       "archiveFailed": "보관 실패, 다시 시도하세요",
+      "offlineArchive": {
+        "queued": "이 컴퓨터에서 보관했습니다. 해당 컴퓨터가 다시 온라인이 되면 동기화됩니다.",
+        "queuedMany": "그중 {{count}}개는 오프라인 컴퓨터에 있으며, 다시 온라인이 되면 동기화됩니다.",
+        "automationNeedsOnline": "이 작업은 활성 자동화에 연결되어 있습니다. 해당 컴퓨터가 다시 온라인이 된 뒤 보관하세요.",
+        "rejectedDirty": "“{{title}}”을(를) 보관하지 않았습니다: worktree에 커밋되지 않은 변경 사항이 있어 확인이 필요합니다.",
+        "rejectedNewActivity": "“{{title}}”을(를) 보관하지 않았습니다: 오프라인 동안 이 작업에 새 활동이 있었습니다.",
+        "rejectedRunning": "“{{title}}”을(를) 보관하지 않았습니다: 작업이 현재 실행 중입니다.",
+        "rejectedAttached": "“{{title}}”을(를) 보관하지 않았습니다: 작업이 연결되어 있거나 공유 중입니다.",
+        "rejectedPreflight": "“{{title}}”을(를) 보관하지 않았습니다: worktree 상태를 확인할 수 없습니다. 다시 보관해 확인하세요.",
+        "rejectedAutomation": "“{{title}}”을(를) 보관하지 않았습니다: 활성 자동화에 연결되어 있습니다. 다시 보관해 확인하세요."
+      },
       "unarchiveFailed": "복원 실패, 다시 시도하세요",
       "archiveBlocked": {
         "running": "현재 세션이 실행 중입니다. 보관 전에 먼저 중지하세요",
@@ -18747,6 +19104,8 @@
         "title": "세션 삭제",
         "description": "이 세션을 삭제하시겠습니까? 삭제 후에는 복구할 수 없습니다.",
         "dirtyWorktreeWarning": "이 세션의 worktree에 커밋되지 않은 변경 사항이 있습니다. 삭제 전에 git 스냅샷으로 자동 저장됩니다(브랜치는 유지되며 git으로 복구할 수 있습니다).",
+        "gitOperationWorktreeWarning": "이 세션의 worktree에 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 삭제 전에 git 스냅샷으로 저장됩니다(브랜치는 유지되며 git으로 복구할 수 있습니다).",
+        "unknownWorktreeWarning": "이 세션의 worktree 상태를 확인하지 못했습니다. 커밋되지 않은 변경 사항이 있으면 삭제 전에 보호됩니다.",
         "confirm": "확인",
         "cancel": "취소"
       },
@@ -18755,6 +19114,9 @@
         "description": "이 세션을 보관하시겠습니까? 보관 후 목록에서 사라집니다.",
         "dirtyWorktreeWarning": "이 작업에는 아직 커밋하지 않은 파일 변경 사항이 있습니다. 보관할 때 기본적으로 변경 사항이 저장되며, 나중에 작업에서 복원할 수 있습니다.",
         "unmergedWorktreeWarning": "이 작업에는 해결되지 않은 Git 병합 충돌이 있습니다. 보관 시 나중에 해결할 수 있도록 worktree 디렉터리를 유지하며, 아래 옵션을 선택해 커밋하지 않은 변경 사항을 버릴 수도 있습니다.",
+        "gitOperationWorktreeWarning": "이 작업에는 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 보관 시 기본적으로 이 상태가 저장되며 나중에 작업에서 복원할 수 있습니다.",
+        "timedOutWorktreeWarning": "시간 내에 이 작업의 worktree 상태를 확인하지 못했습니다. 보관 시 기본적으로 worktree가 안전하게 유지되며 나중에 복원할 수 있습니다.",
+        "unknownWorktreeWarning": "이 작업의 worktree 상태를 확인하지 못했습니다. 보관 시 기본적으로 worktree가 안전하게 유지되며 나중에 복원할 수 있습니다.",
         "discardChanges": "커밋하지 않은 변경 사항 삭제",
         "discardWarning": "커밋하지 않은 변경 사항과 새 파일은 복원할 수 없습니다.",
         "discardAndArchive": "삭제하고 보관",
@@ -18850,6 +19212,8 @@
           "title": "선택한 세션 삭제",
           "description": "선택한 {{count}}개 세션을 삭제합니다. 삭제 후에는 복구할 수 없습니다.",
           "dirtyWorktreeWarning": "그중 {{count}}개 세션의 worktree에 커밋되지 않은 변경 사항이 있습니다. 삭제 전에 git 스냅샷으로 자동 저장됩니다.",
+          "gitOperationWorktreeWarning": "그중 {{count}}개 세션의 worktree에 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 삭제 전에 git 스냅샷으로 자동 저장됩니다.",
+          "unverifiedWorktreeWarning": "그중 {{count}}개의 worktree 상태를 확인하지 못했습니다. 변경 사항이 있으면 삭제 전에 보호됩니다.",
           "confirm": "삭제",
           "cancel": "취소"
         },
@@ -18858,6 +19222,8 @@
           "description": "선택한 {{count}}개 세션을 보관합니다. 보관 후 목록에서 사라집니다.",
           "descriptionWithSkip": "선택한 {{count}}개 세션을 보관합니다({{skip}}는 건너뜁니다). 보관 후 목록에서 사라집니다.",
           "dirtyWorktreeWarning": "그중 {{count}}개 세션의 worktree에 커밋되지 않은 변경 사항이 있습니다. 보관 전에 git 스냅샷으로 자동 저장되며 나중에 각 세션에서 복원할 수 있습니다.",
+          "gitOperationWorktreeWarning": "그중 {{count}}개 세션의 worktree에 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 보관 전에 git 스냅샷으로 자동 저장되며 나중에 각 세션에서 복원할 수 있습니다.",
+          "unverifiedWorktreeWarning": "그중 {{count}}개의 worktree 상태를 확인하지 못했습니다. 보관 시 기본적으로 worktree가 안전하게 유지됩니다.",
           "confirm": "보관",
           "cancel": "취소"
         }
@@ -21780,6 +22146,7 @@
       "dingtalkBotDisconnectFailed": "DingTalk 봇 연동 해제 실패"
     },
     "errors": {
+      "malformedToolMarkup": "모델이 잘못된 형식의 도구 호출을 반환하여 이번 턴에서는 도구가 실행되지 않았습니다. 메시지를 다시 보내 재시도하세요.",
       "piStartupCloudFile": "클라우드에만 있는 지침 파일 때문에 Pi 시작이 지연될 수 있습니다: {{path}}. Finder에서 이 파일을 다운로드하고 로컬에서 사용할 수 있는지 확인한 후 다시 시도하세요. 시간 초과의 원인이 다를 수도 있습니다.",
       "remoteEngineMissing": "원격 컴퓨터에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 Cindy를 다시 시작한 뒤 다시 시도하세요.",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
@@ -23810,6 +24177,12 @@
     "presetReference": "자료"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Slack 파일 전송 허용",
+    "slackAccess": "{{team}}에서 파일을 보낼 수 있도록 허용합니다.",
+    "slackDm": "선택한 다이렉트 메시지",
+    "slackChannel": "선택한 채널",
+    "slackSendThread": "승인하면 {{team}}의 {{target}} 스레드에 {{file}} 파일을 첨부해 답장합니다.",
+    "slackSend": "승인하면 {{file}} 파일을 {{team}}의 {{target}}에 보냅니다.",
     "title": "플러그인 로그인 인증",
     "description": "이 기기에서 {{host}}를 열어 이 작업을 실행하는 플러그인을 인증하세요. 인증 정보는 인증을 시작한 기기에 저장됩니다."
   },
@@ -24107,7 +24480,9 @@
       "mcpTokenCopy": "MCP · {{url}} · 인증 정보는 \"키\"와 함께 복사할 수 있습니다",
       "checklistDescriptionWithKeys": "로그인 상태와 시스템 권한은 원래 컴퓨터에 남습니다. 키는 ‘{{name}}’에서 허용한 후에만 복사됩니다. 옮긴 뒤 이 목록에 따라 나머지를 완료하세요.",
       "partialSections": "그 컴퓨터의 일부 내용은 이번에 읽지 못했습니다({{sections}}). 읽은 내용만 아래에 표시합니다.",
-      "skillLocalTransfer": "‘{{name}}’에서 암호화하여 전송(상대 컴퓨터에서 확인 필요)"
+      "skillLocalTransfer": "‘{{name}}’에서 암호화하여 전송(상대 컴퓨터에서 확인 필요)",
+      "expandDetails": "세부 정보 펼치기",
+      "collapseDetails": "세부 정보 접기"
     },
     "permissions": {
       "title": "플러그인 권한 확인",
@@ -24115,13 +24490,15 @@
       "description_other": "아래 플러그인 {{count}}개는 설치 후 이 권한을 갖게 됩니다. 확인하면 함께 설치합니다.",
       "pluginTitle": "{{name}} · 버전 {{version}}",
       "confirm_one": "허용하고 플러그인 {{count}}개 설치",
-      "confirm_other": "허용하고 플러그인 {{count}}개 설치"
+      "confirm_other": "허용하고 플러그인 {{count}}개 설치",
+      "skipAll": "플러그인 건너뛰고 계속"
     },
     "running": {
       "progress": "옮기는 중: {{total}}개 중 {{completed}}개 완료",
       "label": "옮기는 중…",
       "confirm": "\"{{name}}\"에서 허용을 선택하세요.",
-      "confirmCode": "두 컴퓨터에 같은 코드가 표시되어야 합니다:"
+      "confirmCode": "두 컴퓨터에 같은 코드가 표시되어야 합니다:",
+      "confirmRemaining": "{{time}} 남음"
     },
     "done": {
       "summary_one": "‘{{name}}’에서 {{count}}개 항목을 옮겼습니다",
@@ -24134,7 +24511,9 @@
       "checklistDescription": "이 목록은 나중에 ‘설정 → 일반’에서도 볼 수 있습니다.",
       "restartHint": "일부 설정은 Cindy를 다시 열면 적용됩니다.",
       "finish": "완료",
-      "finishReload": "완료하고 화면 새로 고침"
+      "finishReload": "완료하고 화면 새로 고침",
+      "retryFailed_one": "실패한 {{count}}개 다시 시도",
+      "retryFailed_other": "실패한 {{count}}개 다시 시도"
     },
     "failure": {
       "generic": "옮기지 못했습니다({{code}})",
@@ -24253,6 +24632,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "완료됨 {{count}}개",
+      "completedGroup_other": "완료됨 {{count}}개",
+      "android-automation": {
+        "title": "Android 기기 자동화 켜기",
+        "detail": "이 컴퓨터에서 ADB를 설정하고 Android 기기를 승인해야 합니다",
+        "action": "켜기"
       }
     },
     "settingsGroups": {
@@ -24392,7 +24778,8 @@
     "legacy": {
       "title": "이전 버전의 데이터를 가져왔습니다",
       "body": "이전 세션, 미디어 파일, Agent 브라우저의 로그인 상태를 이 버전으로 옮겼습니다. 그대로 이어서 사용할 수 있습니다.",
-      "note": "승인한 서드파티 키와 자격 증명은 데이터와 함께 옮겨지지 않습니다. 설정에서 다시 승인하거나 입력하세요."
+      "note": "승인한 서드파티 키와 자격 증명은 데이터와 함께 옮겨지지 않습니다. 설정에서 다시 승인하거나 입력하세요.",
+      "openSettings": "설정에서 자격 증명 확인"
     },
     "intro": {
       "lead": "Cindy는 마음먹은 일을 이루도록 돕는 AI 어시스턴트입니다.",
@@ -24417,7 +24804,28 @@
       "manualBody": "다른 컴퓨터에서 Cindy를 사용했다면 마이그레이션 지원으로 그 컴퓨터의 플러그인, 스킬, 설정, 연결을 이 컴퓨터로 복사할 수 있습니다.",
       "done": "“{{name}}”에서 마이그레이션함",
       "from": "이전 컴퓨터",
-      "to": "이 컴퓨터"
+      "to": "이 컴퓨터",
+      "readyBody": "계정의 “{{name}}”이(가) 이미 설정되어 있습니다. 마이그레이션 지원으로 이 컴퓨터에 복사할 수 있으며, 키는 해당 컴퓨터에서 허용을 선택한 경우에만 복사됩니다.",
+      "unavailableBody": "계정의 다른 컴퓨터가 오프라인이거나 원격 연결이 꺼져 있습니다. 다른 컴퓨터에서 Cindy를 연 뒤 다시 확인하거나 마이그레이션 지원을 여세요.",
+      "startFrom": "“{{name}}”에서 마이그레이션",
+      "chooseOther": "다른 컴퓨터 선택",
+      "recheck": "다시 확인",
+      "finishChecklist_one": "남은 {{count}}개 차례로 완료",
+      "finishChecklist_other": "남은 {{count}}개 차례로 완료",
+      "summary": {
+        "plugins_one": "플러그인 {{count}}개",
+        "plugins_other": "플러그인 {{count}}개",
+        "skills_one": "스킬 {{count}}개",
+        "skills_other": "스킬 {{count}}개",
+        "providers_one": "제공자 {{count}}개",
+        "providers_other": "제공자 {{count}}개",
+        "mcpServers_one": "MCP {{count}}개",
+        "mcpServers_other": "MCP {{count}}개",
+        "sshHosts_one": "SSH 서버 {{count}}개",
+        "sshHosts_other": "SSH 서버 {{count}}개",
+        "settings_one": "설정 {{count}}개 그룹",
+        "settings_other": "설정 {{count}}개 그룹"
+      }
     },
     "models": {
       "title": "Cindy에 모델 연결",
@@ -24441,13 +24849,20 @@
       "body": "이 컴퓨터의 다른 AI 도구에서 찾은 내용입니다. 원본 기록은 읽기만 하고 변경하지 않습니다.",
       "empty": "이 컴퓨터에서 가져올 내용을 찾지 못했습니다.",
       "tasksHeading": "세션",
-      "tasksHint": "도구를 선택하면 해당 세션을 Cindy로 가져와 이어서 작업할 수 있습니다.",
+      "tasksHint": "최근 세션이나 도구를 선택해 Cindy로 가져와 이어서 작업하세요.",
       "pick": "하나씩 선택",
       "started": "백그라운드에서 가져오기를 시작했습니다. 진행 상황은 “설정 → 세션 가져오기”에서 확인할 수 있습니다.",
       "startFailed": "가져오기를 시작하지 못했습니다. “설정 → 세션 가져오기”에서 다시 가져올 수 있습니다.",
       "teammatesHeading": "동반자",
       "teammatesHint": "다른 도구의 Agent를 기억, 스킬, 자동화와 함께 동반자로 가져옵니다.",
-      "importTeammate": "동반자로 가져오기"
+      "importTeammate": "동반자로 가져오기",
+      "viewModeAria": "세션 보기 모드",
+      "recentTab": "최근 활성 ({{count}})",
+      "byToolTab": "도구별 전체 ({{count}})",
+      "clearSelection": "선택 해제",
+      "runningProgress": "백그라운드에서 가져오는 중…",
+      "readySummary_other": "{{count}}개 세션을 바로 이어서 할 수 있습니다",
+      "buddyImported_other": "동반자 {{count}}명을 가져왔습니다"
     },
     "finish": {
       "title": "준비를 마쳤습니다",
@@ -24455,8 +24870,13 @@
       "modelReady": "모델이 연결되었습니다",
       "modelMissing": "아직 모델이 연결되지 않았습니다. 세션을 시작할 때 언제든 연결할 수 있습니다.",
       "importStarted": "다른 도구의 세션을 백그라운드에서 가져오는 중입니다",
-      "native": "Claude Code와 Codex의 스킬과 MCP는 바로 사용할 수 있으며 가져올 필요가 없습니다.",
-      "start": "첫 세션 시작"
+      "native": "Claude Code, Codex, Pi의 스킬과 MCP는 여기에서 바로 사용할 수 있어 가져올 필요가 없습니다.",
+      "start": "첫 세션 시작",
+      "importReady_other": "가져온 세션 {{count}}개를 바로 이어서 할 수 있습니다",
+      "importRunning": "백그라운드에서 세션 가져오는 중 ({{done}} / {{total}})",
+      "buddyImported_other": "다른 도구에서 동반자 {{count}}명을 가져왔습니다",
+      "openImported": "최근 가져온 세션 열기",
+      "newBlank": "새 빈 세션 시작"
     },
     "resume": {
       "label": "가이드 진행 중 · {{step}}",
@@ -24465,6 +24885,12 @@
     "settings": {
       "title": "시작 가이드",
       "description": "Cindy 알아보기, 다른 컴퓨터에서 마이그레이션, 모델 연결, 기존 내용 가져오기를 다시 살펴봅니다.",
+      "open": "가이드 열기"
+    },
+    "offerBanner": {
+      "ready": "“{{name}}”의 설정을 이 컴퓨터로 옮길 수 있습니다.",
+      "generic": "이 컴퓨터의 시작 설정을 완료하세요.",
+      "migrate": "마이그레이션 시작",
       "open": "가이드 열기"
     }
   },
@@ -24829,8 +25255,11 @@
       "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
       "autoTab": "자동",
       "routeDefault": "경로 기본",
-      "taskEffortHint": "이 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다",
-      "draftEffortHint": "이 새 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다"
+      "taskEffortHint": "이 작업만",
+      "draftEffortHint": "이 작업만",
+      "routeSettings": "라우팅 설정",
+      "customEffort": "사용자 지정",
+      "restoreCustomEffort": "사용자 지정으로 복원"
     },
     "why": {
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",
@@ -24866,7 +25295,11 @@
       "lessBusy": "다른 소스가 작업 실행 중이어서 여유 있는 이 소스를 먼저 사용",
       "paygFallback": "구독 및 공유 소스를 사용할 수 없어 종량제 소스로 대체",
       "paygReserve": "종량제 예비 소스(다른 소스를 사용할 수 없을 때만 사용)",
-      "standbyQuotaNeutral": "할당량 {{left}}% 남음({{reset}} 초기화 예정), 이번에는 미선택"
+      "standbyQuotaNeutral": "할당량 {{left}}% 남음({{reset}} 초기화 예정), 이번에는 미선택",
+      "secondaryFallback": "주력 소스를 사용할 수 없거나 여유가 부족해 예비 소스를 사용",
+      "secondaryReserve": "예비 단계. 주력 소스를 사용할 수 있는 동안 대기",
+      "tierFallback": "주력 및 예비 소스를 사용할 수 없어 폴백 소스를 사용",
+      "tierReserve": "폴백 단계. 상위 단계를 사용할 수 없을 때만 사용"
     },
     "settings": {
       "autoSwitch": {
@@ -24891,10 +25324,13 @@
       "moreStrategies": "기타 방식",
       "retiredStrategies": "더 이상 제공되지 않음",
       "effort": "추론 강도",
-      "effortUnset": "지정 안 함",
-      "effortHint": "선택된 모델이 이 단계를 지원하지 않으면 해당 모델의 기본값으로 실행합니다.",
+      "effortHint": "개별 설정이 없는 소스의 기본값입니다. 모델이 해당 단계를 지원하지 않으면 가장 가까운 지원 단계로 실행합니다.",
       "weight": "가중치",
       "weightAria": "“{{name}}”의 가중치",
+      "invalidKey": "유효하지 않은 API 키",
+      "temporarilyUnavailable": "일시적으로 사용할 수 없음",
+      "billingRecovery": "잔액이 부족합니다. 연결 테스트에 성공하면 재개됩니다",
+      "quotaResetTime": "한도를 모두 사용했습니다. {{time}}에 초기화됩니다",
       "weightHint": "비율대로 배분할 때 숫자가 클수록 새 작업을 더 많이 받습니다. 1–1000.",
       "sources": "쓸 수 있는 소스",
       "sourcesEmpty": "서로 다른 모델을 함께 넣을 수 있습니다 · 실제로 쓴 모델은 작업에 표시됩니다 · 아래에서 연결된 모델 추가",
@@ -24951,7 +25387,17 @@
         "needOtherRoute": "시간대별로 바꾸려면 라우트를 하나 더 만드세요."
       },
       "sourceEffortFollow": "경로 따르기",
-      "sourceEffort": "이 소스의 추론 강도"
+      "sourceEffort": "이 소스의 추론 강도",
+      "tier": "우선순위",
+      "tierAria": "“{{name}}” 우선순위",
+      "tierHint": "주력 → 예비 → 폴백 순으로 선택하며, 같은 단계 안에서는 할당량과 부하에 따라 자동으로 배분합니다.",
+      "tierDefault": "기본값",
+      "tierFollowSource": "소스 따르기",
+      "tierOptions": {
+        "primary": "주력",
+        "secondary": "예비",
+        "fallback": "폴백"
+      }
     },
     "overview": {
       "mapTitle": "새 작업이 모델을 정하는 방식",
@@ -25133,7 +25579,12 @@
     "sourceShort_blank": "새 프로젝트",
     "sourceShort_existing": "폴더",
     "sourceShort_repository": "저장소",
-    "automaticMain": "기본 · 자동 생성",
+    "folderExists": "같은 이름의 폴더가 있습니다",
+    "pathOccupied": "이미 사용 중인 이름입니다",
+    "useExistingFolder": "기존 폴더 사용",
+    "createNamedFolder": "{{name}} 만들기",
+    "checkLocationFailed": "위치를 확인할 수 없습니다. 다시 시도하세요.",
+    "automaticMain": "예상 위치입니다. 같은 이름의 폴더가 있으면 이름 뒤에 -2, -3 등의 번호가 붙습니다.",
     "source_local": "로컬 폴더",
     "sourceShort_local": "로컬 폴더",
     "sourceHint_local": "이름을 입력해 새로 만들거나 기존 폴더를 선택하세요.",

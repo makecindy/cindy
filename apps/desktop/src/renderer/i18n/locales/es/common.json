@@ -990,6 +990,11 @@
       "addedAccounts_many": "Se agregaron cuentas {{count}} al grupo de proveedores {{provider}}."
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "Instala Node.js, añade el directorio del ejecutable al PATH con el que se inicia Cindy y reinicia Cindy. Vuelve a generar la comprobación previa.",
+    "title": "Estas automatizaciones necesitan Node.js",
+    "repair": "Cindy no encuentra node en su PATH. Instala Node.js si hace falta. Ejecuta node -p process.execPath en un terminal. En cada automatización, sustituye solo xdt-node por esa ruta absoluta entre comillas y conserva los argumentos. Prueba la comprobación previa y guarda los cambios."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajustar al ancho",
@@ -999,6 +1004,7 @@
     "hint": "Haz clic para seleccionar una ventana o un elemento, o arrastra para seleccionar un área · Desplázate para cambiar el alcance · Espacio: seleccionar toda la ventana · C: copiar color · Esc: salir",
     "hintWithLast": "Haz clic para seleccionar una ventana o un elemento, o arrastra para seleccionar un área · Desplázate para cambiar el alcance · Espacio: seleccionar toda la ventana · R: última área · C: copiar color · Esc: salir",
     "copy": "Copiar",
+    "composerEntry": "Hacer una captura de pantalla…",
     "cancel": "Salir de la captura de pantalla",
     "captureFailed": "No se pudo capturar la pantalla",
     "permission": {
@@ -1037,6 +1043,7 @@
     },
     "ai": {
       "ask": "Pregunta a {{appName}}",
+      "attach": "Agregar al editor",
       "translate": "Traducir",
       "explain": "Explicar",
       "extract": "Extraer texto"
@@ -1380,6 +1387,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "El control remoto está desactivado en el ordenador que inició esta acción. Abre la tarea de destino y realiza la acción allí.",
     "DEVICE_LINK_STANDBY": "Otra instancia de Cindy en esta computadora está usando la conexión remota. Ciérrala y esta instancia tomará el control automáticamente.",
+    "DEVICE_LINK_NOT_CONNECTED": "La conexión remota no está lista. Revisa tu red e inténtalo de nuevo.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarea SSH no permite cambiar de Harness. Elige un modelo en su Harness actual o crea otra tarea SSH con el Harness que necesitas.",
@@ -1626,6 +1634,25 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
+    "verdict": {
+      "none": "Todo está agotado",
+      "unread": "Aún no se ha leído la cuota",
+      "empty": "Nada con cuota todavía",
+      "low": "{{n}} cuentas se están agotando",
+      "usedOne": "{{name}} se ha agotado",
+      "usedMany": "{{n}} cuentas se han agotado",
+      "fineOne": "{{name}} tiene margen",
+      "fineBoth": "Ambas cuentas tienen margen",
+      "fineAll": "Las {{n}} cuentas tienen margen",
+      "count": "{{n}} cuentas"
+    },
+    "pool": {
+      "lowAll": "Todas se están agotando",
+      "low": "{{n}} se están agotando",
+      "usedAll": "Todas agotadas",
+      "used": "{{n}} agotadas",
+      "nextReset": "primer reinicio"
+    },
     "cell": {
       "payg": "API",
       "plan": "Plan",
@@ -1775,7 +1802,8 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "Motor de complemento"
     },
     "usage": {
       "recordedSpend": "Gasto registrado {{amount}}",
@@ -1785,7 +1813,8 @@
       "deviceSynced": "{{name}} (sincronizado {{date}})",
       "deviceNotSynced": "{{name}} (aún no sincronizado)",
       "deviceJoiner": " + ",
-      "allDevices": "Todos los dispositivos = {{list}}."
+      "allDevices": "Todos los dispositivos = {{list}}.",
+      "spendLine": "{{spent}} gastado · valor de suscripción {{value}}"
     },
     "manage": {
       "balance": "Saldo · no se recarga solo",
@@ -1851,7 +1880,8 @@
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "Motor de complemento"
       },
       "dailyAverage": "Promedio diario",
       "paid": "Pagado",
@@ -1889,11 +1919,22 @@
       "updatedDays_many": "Actualizado {{n}} hace días",
       "moreTasks_many": "{{n}} más tareas",
       "wideCaptionMoney_many": "Últimos días de {{n}} · Valor de suscripción",
-      "listModels_many": "Modelos · {{n}} días"
+      "listModels_many": "Modelos · {{n}} días",
+      "needsInput_one": "{{n}} tarea necesita tu respuesta",
+      "needsInput_other": "{{n}} tareas necesitan tu respuesta",
+      "needsInput_many": "{{n}} tareas necesitan tu respuesta",
+      "unreadCount_one": "{{n}} no leída",
+      "unreadCount_other": "{{n}} no leídas",
+      "unreadCount_many": "{{n}} no leídas",
+      "moreRunning": "+{{n}} en ejecución",
+      "runningCount_one": "{{n}} en ejecución",
+      "runningCount_other": "{{n}} en ejecución",
+      "runningCount_many": "{{n}} en ejecución"
     }
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Usar la última selección",
       "title": "Permiso predeterminado para nuevas tareas"
     },
     "imConnection": {
@@ -1923,7 +1964,7 @@
       "usage": "Historial de uso",
       "personalization": "Personalización",
       "apiKeys": "Claves de herramientas",
-      "voiceInput": "Entrada de voz",
+      "voiceInput": "Voz",
       "shortcuts": "Atajos de teclado",
       "agentIsland": "Dynamic Island",
       "import": "Importación de sesión",
@@ -1966,7 +2007,7 @@
       "linkOpen": "Abrir enlaces",
       "streamFade": "Animación de respuesta",
       "compatMode": "Consejos",
-      "voiceInput": "Entrada de voz",
+      "voiceInput": "Voz",
       "import": "Importación de sesión",
       "providers": "Proveedores",
       "remote": "Máquinas remotas",
@@ -2261,6 +2302,18 @@
         "trust": "Confiar en la nueva clave y reconectar",
         "updateFailed": "No se pudo actualizar la confianza del host. Es posible que los detalles de conexión o la clave guardada hayan cambiado o que no se haya podido escribir el archivo de confianza. Vuelve a conectarte para actualizar las huellas digitales y revisa los permisos del archivo."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "Error de autenticación en {{target}}: ninguna de las identidades configuradas{{identitySet}} está cargada en ssh-agent, así que no se ofreció ninguna clave. Cárgala con `ssh-add` o vuelve a añadir este host con la identidad que está cargada.",
+        "agentSignFailed": "Error de autenticación en {{target}}: ssh-agent no pudo firmar con la identidad configurada{{identitySet}} (agente bloqueado, confirmación de la llave de hardware rechazada o error del firmante). Desbloquea el agente o vuelve a confirmar la clave y prueba de nuevo.",
+        "agentSignedNotAccepted": "Error de autenticación en {{target}}: el servidor remoto estaba dispuesto a aceptar una clave del conjunto de identidades configurado{{identitySet}} y ssh-agent firmó con ella, pero la autenticación no llegó a completarse. Puede que el servidor exija otro método de autenticación o que haya rechazado la firma; revisa el registro de sshd del servidor.",
+        "agentPinned": "Error de autenticación en {{target}} con el conjunto de identidades configurado{{identitySet}}. Comprueba que la clave pública de esa identidad esté instalada en el servidor remoto, vuelve a añadir este host con la identidad correcta o carga la clave correspondiente con `ssh-add` si no está en el agente.",
+        "agentUnpinned": "ssh-agent no tiene ninguna clave que acepte el servidor remoto. Ejecuta `{{command}}` en la terminal para instalar tu clave pública, o vuelve a añadir este host con la autenticación «Archivo de identidad».",
+        "keyRejected": "El servidor remoto rechazó el archivo de identidad configurado{{identitySet}}. Comprueba que sea la clave correcta para {{target}}, o ejecuta `{{command}}` con su clave pública correspondiente.",
+        "generic": "Error de autenticación al conectar como {{target}}."
+      },
       "fromMyDevice": "De mis dispositivos",
       "fromMyDeviceKeyPinned": "De mis dispositivos · Huella digital del host verificada",
       "deviceUnavailable": "No disponible"
@@ -2522,6 +2575,10 @@
         "label": "Tarjeta de la bandeja del sistema",
         "hint": "Sitúa el puntero sobre el icono de Cindy en la bandeja para ver la cuota restante y las tareas sin leer."
       },
+      "linuxTrayCard": {
+        "label": "Tarjeta de cuota en la bandeja",
+        "hint": "Haz clic en el icono de Cindy en la bandeja para ver la cuota restante y las tareas sin leer."
+      },
       "menubar": {
         "label": "Mostrar el uso restante en la barra de menú",
         "hint": "Agrega un icono de Cindy a la barra de menús de macOS. Haz clic en él para ver lo que te queda de tus suscripciones, tu saldo de Cindy y el uso de hoy."
@@ -2552,6 +2609,7 @@
         "linuxDetail": "Las tareas siguen ejecutándose con la ventana apartada. Vuelve a abrir Cindy para recuperar la ventana o cambia esta opción más adelante en Configuración."
       },
       "trayMenu": {
+        "quota": "Cuota y tareas",
         "show": "Abrir Cindy",
         "quit": "Salir de Cindy"
       },
@@ -2924,7 +2982,39 @@
         "errorFailed": "Error al cargar el registro. Comprueba tu red y vuelve a intentarlo.",
         "unavailableNotConfigured": "La carga de registros no está configurada en esta compilación.",
         "unavailableNoConsent": "Primero debes aceptar la Política de privacidad.",
-        "consentPrompt": "Antes de subir los registros, lee la <policy>Política de privacidad</policy> y selecciona <accept>Aceptar</accept>."
+        "consentPrompt": "Antes de subir los registros, lee la <policy>Política de privacidad</policy> y selecciona <accept>Aceptar</accept>.",
+        "previewButton": "Vista previa",
+        "previewTooltip": "Revisa los registros anonimizados y metadatos del dispositivo antes de subirlos",
+        "errorPreviewExpired": "La vista previa caducó o cambió la cuenta. Se actualizó la vista previa; revísala antes de subir.",
+        "preview": {
+          "title": "Vista previa de datos de diagnóstico",
+          "description": "Estos son exactamente los registros permitidos y anonimizados y los metadatos que se subirían. La vista previa es local y no envía nada.",
+          "loading": "Recopilando y anonimizando registros…",
+          "loadFailed": "No se pudo cargar la vista previa de diagnóstico",
+          "refresh": "Actualizar",
+          "confirmUpload": "Subir estos registros",
+          "summaryKept": "{{count}} registros",
+          "summaryLookback": "Últimos {{days}} días",
+          "summaryFiltered": "{{count}} filtrados fuera de lista",
+          "summaryTrimmed": "{{count}} recortados por límite",
+          "metaAppVersion": "Versión de la app",
+          "metaPlatform": "Plataforma",
+          "metaOsVersion": "Versión del SO",
+          "metaRegion": "Región",
+          "metaLanguage": "Idioma",
+          "metaDeviceId": "ID del dispositivo",
+          "metaUserId": "ID de la cuenta",
+          "metaSignedOut": "Sin sesión (vacío)",
+          "readOnlyNotice": "Solo vista previa local: la subida no está disponible por ahora.",
+          "empty": "No se encontraron registros permitidos en el período reciente.",
+          "searchPlaceholder": "Filtrar por origen, nivel o texto…",
+          "levelFilterAria": "Filtrar por nivel de registro",
+          "filterAll": "Todos ({{count}})",
+          "filterWarn": "Avisos ({{count}})",
+          "filterError": "Errores ({{count}})",
+          "noMatches": "No hay registros coincidentes.",
+          "showMore": "Mostrar más ({{count}} restantes)"
+        }
       },
       "openLogsDirError": "No se pudo abrir el directorio de registros",
       "autoUpdateLabel": "Instalar actualizaciones mientras está inactivo",
@@ -3155,8 +3245,8 @@
       "hideKey": "Ocultar clave"
     },
     "voiceInput": {
-      "title": "Entrada de voz",
-      "description": "Configura el idioma, el micrófono, el atajo, el refinamiento y el silencio durante la entrada de voz.",
+      "title": "Voz",
+      "description": "Configura la conversación por voz global, reconocimiento compartido (micrófono, idioma, huella vocal, diccionario) y dictado.",
       "saveFailed": "No se pudo guardar la configuración de entrada de voz: {{message}}",
       "sections": {
         "serviceSource": "Fuente de servicio",
@@ -3165,7 +3255,11 @@
         "preferences": "Preferencias",
         "usageData": "Uso",
         "speakerFilter": "Filtro de huella de voz",
-        "offlineAsr": "Reconocimiento sin conexión"
+        "offlineAsr": "Reconocimiento sin conexión",
+        "conversation": "Conversación por voz",
+        "shared": "Reconocimiento y audio compartidos",
+        "dictionary": "Diccionario de voz personal",
+        "dictation": "Dictado por voz"
       },
       "serviceSource": {
         "label": "Servicio de voz",
@@ -3285,7 +3379,7 @@
       "shortcut": {
         "label": "Atajo",
         "hint": "Usa una combinación de teclas, una tecla F1-F24 independiente o mantén pulsada la tecla Comando, Opción, Control o Fn izquierda/derecha.",
-        "linuxUnsupported": "La primera versión para Linux aún no admite el atajo global de entrada de voz. Usa el botón de entrada de voz de la aplicación.",
+        "linuxUnsupported": "Las sesiones de Wayland aún no admiten el atajo global de entrada de voz. Elige una sesión X11 (Xorg) al iniciar sesión o usa el botón de entrada de voz de la aplicación.",
         "ariaLabel": "Establecer atajo",
         "recording": "Pulsa un nuevo atajo",
         "none": "No establecido",
@@ -3320,7 +3414,7 @@
       },
       "interactionSound": {
         "label": "Señales de sonido",
-        "hint": "Reproduce sonidos breves al iniciar y finalizar la entrada de voz.",
+        "hint": "Reproduce sonidos breves al iniciar o finalizar la entrada de voz y al comenzar, cortarse o reconectar una llamada de voz.",
         "ariaLabel": "Alternar señales de sonido"
       },
       "fastActivation": {
@@ -3349,7 +3443,7 @@
         },
         "dictionary": {
           "label": "Diccionario personalizado",
-          "hint": "Añade nombres, términos de producto, jerga o errores de reconocimiento comunes para que el refinamiento los tenga en cuenta con prioridad.",
+          "hint": "Agrega nombres, términos o errores frecuentes para priorizarlos en la conversación por voz y el dictado.",
           "ariaLabel": "Diccionario personalizado",
           "autoLearning": {
             "label": "Autoaprendizaje",
@@ -3582,6 +3676,41 @@
             "unavailable": "El modelo de reconocimiento no está disponible ahora. Inténtalo de nuevo más tarde."
           }
         }
+      },
+      "conversation": {
+        "caption": "Se aplica al modo voz y la lectura en voz alta en todas las tareas. Los amigos heredan esta configuración y pueden anular modo o voz.",
+        "mode": {
+          "label": "Modo de conversación predeterminado",
+          "hint": "Voz en tiempo real usa audio bidireccional de baja latencia; síntesis de voz usa el modelo de chat con TTS.",
+          "realtime": "Voz en tiempo real",
+          "speech": "Síntesis de voz"
+        },
+        "realtimeModel": {
+          "label": "Modelo de voz en tiempo real",
+          "hint": "Usado en llamadas de voz bidireccionales."
+        },
+        "speechModel": {
+          "label": "Modelo de síntesis de voz",
+          "hint": "Usado en llamadas de síntesis y lectura de mensajes."
+        },
+        "voice": {
+          "label": "Voz predeterminada",
+          "hint": "Escucha una muestra directamente en el selector."
+        },
+        "sentencePlayback": {
+          "label": "Reproducción frase por frase"
+        },
+        "openingGreeting": {
+          "label": "Saludo inicial",
+          "hint": "Tras el sonido de entrada, reproduce un breve saludo hablado para indicar que la grabación está lista."
+        },
+        "byok": {
+          "label": "Gestionar proveedores de modelos (BYOK)"
+        },
+        "secondarySpeechTitle": "Respaldo: Síntesis de voz y lectura",
+        "secondarySpeechHint": "Usado para lectura de mensajes y amigos con síntesis de voz.",
+        "secondaryRealtimeTitle": "Respaldo: Modelo y voz en tiempo real",
+        "secondaryRealtimeHint": "Usado para amigos configurados en tiempo real."
       }
     },
     "sessionImport": {
@@ -3690,7 +3819,13 @@
       "hiddenCount_many": "{{count}} ocultas",
       "groupTasks_many": "{{count}} sesiones",
       "selectedSummary_many": "{{count}} seleccionadas · {{size}}",
-      "importCount_many": "Importar {{count}} sesiones"
+      "importCount_many": "Importar {{count}} sesiones",
+      "timeRangeAria": "Intervalo de tiempo",
+      "timeRangeAll": "Todo el tiempo",
+      "timeRange7d": "Últimos 7 días",
+      "timeRange30d": "Últimos 30 días",
+      "quickSelect7d": "Seleccionar últimos 7 días ({{count}})",
+      "quickSelectExistingDir": "Solo carpetas existentes"
     },
     "connections": {
       "codex": {
@@ -4458,6 +4593,7 @@
           "engines": "Soporte del motor",
           "enginesHint": "El modo de compatibilidad convierte las solicitudes localmente en Cindy. Está desactivado de forma predeterminada y puedes activarlo cuando lo necesites.",
           "engineUnsupported": "No compatible",
+          "searchModelUnavailable": "Este modelo requiere web_search_options en Chat Completions. Los motores de chat de Cindy no envían ese parámetro.",
           "engineNotConfigured": "No configurado",
           "engineNoFast": "Sin Fast",
           "vision": {
@@ -4706,7 +4842,22 @@
         },
         "retryPlugin": "Reintentar",
         "officialModelPlugins": "Complementos oficiales de modelos",
-        "moreLocal": "Más servidores locales"
+        "moreLocal": "Más servidores locales",
+        "googleGeminiSubscription": {
+          "subtitle": "Conecta tu suscripción de Google Gemini con el complemento oficial de Antigravity, sin API key.",
+          "preparing": "Preparando el complemento Antigravity…",
+          "enabling": "Activando el complemento Antigravity…",
+          "installing": "Instalando el complemento Antigravity…",
+          "awaitingConsent": "Confirma la instalación del complemento Antigravity en el diálogo de permisos.",
+          "cancelledNote": "Instala el complemento Antigravity para conectar tu suscripción de Google Gemini.",
+          "installAction": "Instalar complemento Antigravity",
+          "detecting": "Comprobando el entorno de Google Gemini…",
+          "connectedHeading": "Cuentas de Google conectadas",
+          "signInWithGoogle": "Iniciar sesión con Google",
+          "addAnotherAccount": "Iniciar sesión con otra cuenta de Google",
+          "signingInHint": "Completa el inicio de sesión de Google en la ventana del navegador.",
+          "cliSetupHint": "Instala la CLI local de Antigravity abajo para pasar automáticamente al inicio de sesión de Google."
+        }
       },
       "local": {
         "title": "Ollama",
@@ -6151,6 +6302,8 @@
         "userDefaultToggleHint": "Al cambiar el valor predeterminado del navegador, Codex local se actualiza automáticamente cuando queda inactivo. Se conservan tus sesiones y el historial del chat. Codex vuelve a cargar los ajustes de todas las herramientas integradas y da prioridad a los del proyecto. Pi y los demás Agents aplican el valor predeterminado del navegador al iniciar o reiniciar sus sesiones.",
         "noProjectHint": "Abre Configuración desde una sesión de proyecto para activar o desactivar la automatización del navegador en ese proyecto.",
         "detected": "Detectado {{browser}}",
+        "snapDetected": "Se detectó {{browser}} en formato Snap. El aislamiento de Snap impide que el navegador independiente acceda al directorio de perfil de Cindy; cambia al navegador de barra lateral o instala un paquete nativo (como Google Chrome .deb).",
+        "switchToSidebarBrowser": "Usar navegador de barra lateral",
         "notDetected": "No se detectó ningún navegador local. Instala Chrome para usar la automatización del navegador.",
         "download": "Descargar Chrome",
         "toast": {
@@ -7323,7 +7476,9 @@
             "title": "Reglas de enrutamiento automático",
             "faster": "Elige la ruta con menor latencia y prefiere conexión directa si la diferencia es mínima.",
             "thresholds": "Cambia a relay cuando es 25–50 ms+ más rápido; vuelve a directa cuando queda a ≤ 15 ms del relay.",
-            "cooldown": "Usa 30 s de enfriamiento para evitar oscilaciones; cambia de inmediato ante degradación grave (≥ 2× más lento y ≥ 100 ms peor).",
+            "idle": "Compara ambas rutas por su latencia en reposo; no cambia por latencia mientras hay mucha actividad, como al transferir un archivo grande.",
+            "cooldown": "Solo cambia si dos comprobaciones seguidas coinciden; los cambios normales se separan al menos 30 s, antes ante degradación grave (≥ 2× más lento y ≥ 100 ms peor).",
+            "returnToRelay": "Si debe usar relay pero un corte breve del relay pasó la conexión a directa, vuelve al relay tras unos 30 s; si los cortes se repiten, la espera se alarga hasta 10 minutos.",
             "peerOverride": "Si el otro equipo fijó directa/relay o usa una versión anterior, prevalece su ajuste o capacidad."
           }
         },
@@ -7803,7 +7958,9 @@
         "updateAria": "Comprobar y gestionar actualizaciones de {{name}}",
         "offlineReason": "El dispositivo está sin conexión",
         "controlOffReason": "El control remoto de este dispositivo está desactivado",
-        "notReadyReason": "No disponible en el estado actual"
+        "notReadyReason": "No disponible en el estado actual",
+        "menuAria": "Más acciones de {{name}}",
+        "deleteOnlineReason": "Disponible cuando el dispositivo esté sin conexión"
       },
       "updateDialog": {
         "title": "Actualizaciones · {{name}}",
@@ -7822,7 +7979,7 @@
         "hostNote": "Actualiza el servicio en segundo plano de Cindy con el gestor de paquetes o la línea de comandos del equipo. Para actualizar el núcleo Pi, abre los ajustes remotos.",
         "openRemoteSettings": "Abrir ajustes remotos",
         "availableNote": "Actualiza de {{current}} a {{target}}. Al actualizar ahora se descargará la versión en este dispositivo y se reiniciará Cindy.",
-        "busyHint": "Este dispositivo tiene tareas en ejecución o trabajo en segundo plano. Actualizar ahora los interrumpirá.",
+        "busyHint": "Este dispositivo tiene tareas o procesos en segundo plano activos. Actualizar ahora los interrumpirá; las tareas de conversación se pueden reanudar después con «Continuar tarea».",
         "downloadingNote": "Descargando {{version}} en este dispositivo. Cindy se reiniciará automáticamente al terminar. Puedes cerrar esta ventana.",
         "relaunchingNote": "Reiniciando para aplicar {{version}}. La conexión se interrumpirá brevemente.",
         "upToDateNote": "La versión {{version}} ya es la más reciente en el canal de este dispositivo.",
@@ -7835,7 +7992,15 @@
         "legacyPolicyNote": "Actualiza Cindy en este dispositivo a una versión más reciente para configurar remotamente las actualizaciones automáticas y su ventana horaria.",
         "policySaveFailed": "No se pudo guardar la configuración de actualización automática de este dispositivo",
         "installNow": "Actualizar ahora a {{version}}",
-        "done": "Listo"
+        "done": "Listo",
+        "activityIdle": "No hay tareas en curso. Listo para actualizar.",
+        "activityTasksOnly_one": "Hay {{count}} tarea en curso. Reiniciar para actualizar la pausará temporalmente y podrás reanudarla con «Continuar tarea» al terminar.",
+        "activityTasksOnly_other": "Hay {{count}} tareas en curso. Reiniciar para actualizar las pausará temporalmente y podrás reanudarlas con «Continuar tarea» al terminar.",
+        "activityTasksAndBackground_one": "Hay {{count}} tarea en curso y procesos en segundo plano (comandos, generación o programaciones). La tarea podrá reanudarse tras actualizar, pero los comandos y generaciones en curso se detendrán.",
+        "activityTasksAndBackground_other": "Hay {{count}} tareas en curso y procesos en segundo plano (comandos, generación o programaciones). Las tareas podrán reanudarse tras actualizar, pero los comandos y generaciones en curso se detendrán.",
+        "activityBackgroundOnly": "No hay tareas de conversación en curso, pero hay comandos, generaciones o ejecuciones programadas en segundo plano que se detendrán al reiniciar.",
+        "activityTasksOnly_many": "Hay {{count}} tareas en curso. Reiniciar para actualizar las pausará temporalmente y podrás reanudarlas con «Continuar tarea» al terminar.",
+        "activityTasksAndBackground_many": "Hay {{count}} tareas en curso y procesos en segundo plano (comandos, generación o programaciones). Las tareas podrán reanudarse tras actualizar, pero los comandos y generaciones en curso se detendrán."
       }
     },
     "imBot": {
@@ -9646,8 +9811,8 @@
         "subscribeStartTask": "Puede elegir el modelo de las tareas nuevas",
         "subscribeStartTaskDetail": "Cuando una tarea nueva usa un modelo que ofrece, lee el primer mensaje y elige uno de tus modelos conectados. Este punto solo se ejecuta antes del primer mensaje.",
         "card": "Representa tarjetas de mensajes",
-        "cardExternalLink": "Las tarjetas pueden declarar enlaces externos que abren tu navegador tras tu confirmación",
-        "cardExternalLinkDetail": "Al hacer clic en el enlace de una tarjeta se muestra un cuadro de diálogo de confirmación; la URL se abre en el navegador de tu sistema solo después de que lo apruebes. Solo se permiten direcciones http/https.",
+        "cardExternalLink": "Al pulsar un enlace externo de una tarjeta, se abre directamente en el navegador",
+        "cardExternalLinkDetail": "Al hacer clic en el enlace de una tarjeta, la URL se abre directamente en el navegador de tu sistema. Solo se permiten direcciones http/https.",
         "notify": "Puede mostrar avisos del sistema (un banner discreto en la parte superior de la pantalla)",
         "notifyDetail": "El texto del aviso lo proporciona este complemento y lleva su nombre; los avisos desaparecen automáticamente y nunca bloquean tu trabajo.",
         "badge": "Puede iluminar una marca de no leído en la entrada de Complementos",
@@ -10075,6 +10240,7 @@
         "deleteDone": "Datos de trabajo movidos a la papelera",
         "deleteFailed": "Error al eliminar",
         "pickFailed": "La ubicación seleccionada no se puede usar",
+        "noFileIdentity": "Este disco no proporciona identificadores de archivo, así que la biblioteca no puede leerse ni escribirse aquí de forma fiable. Elige una ubicación en una unidad local (NTFS / APFS).",
         "installLocationLabel": "Ubicación de almacenamiento de la biblioteca",
         "installLocationDefault": "Predeterminada (ubicación administrada por Cindy)",
         "installLocationPickedPrefix": "Seleccionada:",
@@ -10270,7 +10436,27 @@
         "downloadExplanation": "Solicitudes acumuladas de URL de descarga. Cada URL de paquete emitida correctamente se cuenta una vez, incluidas las actualizaciones, reinstalaciones y reintentos que solicitan una URL nueva. No es un recuento de instalaciones completadas.",
         "downloadsValue": "{{value}} descargas",
         "usesValue": "{{value}} usos",
-        "usesExplanation": "Llamadas compartidas acumuladas a herramientas en todas las versiones dentro del público autorizado."
+        "usesExplanation": "Llamadas compartidas acumuladas a herramientas en todas las versiones dentro del público autorizado.",
+        "author": {
+          "title": "Dispositivos activos",
+          "average": "Promedio diario de 7 días",
+          "caption": "Las fechas se rigen por UTC. Un dispositivo puede figurar en varias categorías. El total cuenta cada dispositivo una vez al día.",
+          "kind": "Categoría",
+          "below_minimum": "Menos de 5",
+          "suppressed": "Oculto",
+          "unavailable": "Sin datos",
+          "kinds": {
+            "total": "Total",
+            "tool": "Llamadas a herramientas",
+            "execution": "Ejecuciones",
+            "main-view": "Páginas del complemento",
+            "panel": "Paneles laterales",
+            "task-view": "Páginas de tareas",
+            "card-action": "Acciones de tarjetas",
+            "control-point": "Puntos de control",
+            "engine-turn": "Turnos del motor"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "Nuevo resultado del complemento",
@@ -10842,6 +11028,30 @@
     },
     "navigation": {
       "unavailable": "No se pudo abrir la configuración del equipo de destino. Comprueba que esté conectado y permita el control remoto; actualiza Cindy si usa una versión antigua."
+    },
+    "worktreeStorage": {
+      "title": "Espacio de worktrees",
+      "description": "Administra los worktrees inactivos de proyectos locales y la limpieza automática.",
+      "autoCleanTitle": "Limpiar worktrees inactivos automáticamente",
+      "autoCleanDesc": "Solo elimina worktrees limpios, subidos o fusionados y sin tareas en ejecución.",
+      "idleDaysTitle": "Inactivo más de",
+      "idleDaysDesc": "Solo se limpian worktrees sin cambios durante más de este periodo.",
+      "daysOption": "{{days}} días",
+      "daysRecommended": "{{days}} días (recomendado)",
+      "deleteBranchesTitle": "Eliminar ramas fusionadas",
+      "deleteBranchesDesc": "Elimina también las ramas cindy/* ya fusionadas.",
+      "overviewTitle": "Uso por proyecto local",
+      "overviewNotScanned": "Escanea worktrees inactivos en proyectos locales.",
+      "overviewEmpty": "No se encontraron worktrees inactivos.",
+      "overviewSummary": "{{count}} worktrees inactivos (~{{size}}), {{safeCount}} seguros para limpiar (~{{safeSize}}).",
+      "rescan": "Volver a escanear",
+      "cleanAllSafe": "Limpiar todos los seguros",
+      "repoSummary": "{{idle}} inactivos (~{{size}}) · {{safe}} seguros (~{{safeSize}})",
+      "cleanRepoSafe": "Limpiar seguros",
+      "cleanedToast": "Se limpiaron {{count}} worktree(s), liberados ~{{size}}",
+      "nothingCleanedToast": "No hay worktrees seguros para limpiar",
+      "cleanFailed": "No se pudieron limpiar los worktrees",
+      "policySaveFailed": "No se pudo guardar la política de limpieza automática"
     }
   },
   "remoteDevice": {
@@ -10901,9 +11111,11 @@
     "indicator": {
       "tooltipOnline": "Devices · {{count}} online",
       "tooltipNone": "Devices · No other devices online",
-      "tooltipControllingOne": "{{name}} is connected to this computer",
-      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
-      "tooltipManage": "Click to manage linked devices"
+      "tooltipManage": "Click to manage linked devices",
+      "tooltipViewingOne": "{{name}} está viendo tareas en este ordenador",
+      "tooltipViewingMany": "{{count}} dispositivos (incluido {{name}}) están viendo tareas en este ordenador",
+      "tooltipExecutingOne": "{{name}} está ejecutando una tarea en este ordenador",
+      "tooltipExecutingMany": "{{count}} dispositivos (incluido {{name}}) están ejecutando tareas en este ordenador"
     },
     "newDeviceNotice": {
       "title": "New device connected",
@@ -10938,15 +11150,19 @@
         "connected": "Connected",
         "revoked": "Access revoked",
         "remoteControlOff": "Remote off",
-        "controllingThisMac": "Connected here",
         "newBadge": "New",
-        "controllingBadge": "Connected here"
+        "viewingThisMac": "Viendo aquí",
+        "viewingBadge": "Viendo",
+        "executingThisMac": "Ejecutando aquí",
+        "executingBadge": "Ejecutando aquí"
       },
       "drawer": {
         "ariaLabel": "Device details: {{name}}",
         "close": "Close details",
         "status": "Status",
-        "permissions": "Permissions"
+        "permissions": "Permissions",
+        "viewingThisMac": "Viendo tareas en este ordenador",
+        "executingThisMac": "Ejecutando una tarea en este ordenador"
       },
       "thisDeviceTitle": "Este dispositivo",
       "thisDeviceDisabledHint": "Activa el control remoto arriba para configurar el Escritorio remoto y el acceso SSH.",
@@ -11223,7 +11439,14 @@
     "confirm": "Continuar",
     "migrating": "Migrando datos, espera…",
     "failedTitle": "Migración incompleta",
-    "failedDescription": "No se pudo completar la migración de datos esta vez. Puedes seguir usando {{appName}}; se volverá a intentar automáticamente la próxima vez que inicies sesión."
+    "failedDescription": "No se pudo completar la migración de datos esta vez. Puedes seguir usando {{appName}}; se volverá a intentar automáticamente la próxima vez que inicies sesión.",
+    "continueUsing": "Seguir usando",
+    "stage": {
+      "db": "Migrando la base de datos…",
+      "media": "Migrando archivos multimedia…",
+      "dialogues": "Migrando el historial de conversaciones…",
+      "browser": "Migrando la sesión del navegador…"
+    }
   },
   "splash": {
     "tips": {
@@ -11642,7 +11865,8 @@
     "historyBackUnavailable": "No hay tarea anterior",
     "historyForwardUnavailable": "No hay tarea siguiente",
     "minimize": "Minimizar",
-    "maximizeOrRestore": "Maximizar o restaurar ventana",
+    "maximize": "Maximizar",
+    "restore": "Restaurar",
     "close": "Cerrar",
     "menuItems": {
       "settings": "Configuración",
@@ -13434,6 +13658,7 @@
         "threadRecent": "Mensajes recientes del hilo",
         "threadNew": "Mensajes nuevos del hilo",
         "replyingTo": "En respuesta a “{{name}}”: {{text}}",
+        "filesUnavailable": "Algunos enlaces apuntan a carpetas o a archivos vacíos o que ya no existen. Esos elementos no se adjuntaron.",
         "filesOutsideWorkingDir": "No se adjuntaron los archivos fuera del directorio de trabajo.",
         "modelFallback": "El modelo seleccionado no está en este equipo, así que esta respuesta usa {{model}}.",
         "modelFallbackUnnamed": "El modelo seleccionado no está en este equipo, así que esta respuesta usa un modelo disponible aquí.",
@@ -13739,6 +13964,7 @@
           "accessMenu": "Permisos aquí",
           "assistantComputer": "Equipo de ejecución",
           "chooseComputer": "Elegir equipo",
+          "thisComputer": "Esta computadora",
           "notifications": {
             "title": "Notificaciones de mensajes",
             "all": "Todos los mensajes",
@@ -13926,7 +14152,7 @@
     "import": {
       "title": "Importar un amigo",
       "entry": "Importar un Agent",
-      "description": "Elige qué traer de Hermes o OpenClaw.",
+      "description": "Elige qué traer de Hermes, OpenClaw o Grok Bot.",
       "empty": "No se encontró ningún Agent instalado en esta computadora.",
       "personality": "Personalidad y hábitos",
       "memory": "Recuerdos",
@@ -13993,7 +14219,23 @@
       "bots": "Bots de mensajería",
       "botsNote": "Después de la importación, estos bots se detienen en {{source}} y el amigo se hace cargo de ellos.",
       "sourceDisabled": "Ya apagado",
-      "botOwner": "ID del propietario {{id}}"
+      "botOwner": "ID del propietario {{id}}",
+      "grokBotTitle": "Importar desde Grok Bot",
+      "grokBotHint": "Grok Bot guarda memorias y habilidades en la nube. Copia el prompt de exportación a tu Bot: los archivos guardados en Descargas aparecerán aquí automáticamente, o pega la respuesta o elige un archivo.",
+      "grokBotCopyPrompt": "Copiar prompt de exportación",
+      "grokBotPromptCopied": "Prompt copiado",
+      "grokBotOpenApp": "Abrir Grok Bot",
+      "grokBotImportClipboard": "Importar del portapapeles",
+      "grokBotPasteToggle": "Pegar respuesta",
+      "grokBotPastePlaceholder": "Pega la respuesta JSON de Grok Bot…",
+      "grokBotPasteSubmit": "Analizar y continuar",
+      "grokBotChooseFile": "Elegir archivo de exportación",
+      "grokBotExportInvalid": "No se pudo leer una exportación válida de Grok Bot. Copia la respuesta JSON completa del Bot o elige un archivo (.json / .zip).",
+      "grokBotExportSecrets": "Esta exportación parece contener claves o tokens y fue bloqueada. Elimina los datos sensibles y vuelve a exportar.",
+      "grokBotReviewNote": "Las memorias y automatizaciones sin marcar no se guardan a ciegas: tu nuevo amigo te ayudará a revisarlas y adaptar su contexto en el chat.",
+      "grokBotPausedNote": "Las automatizaciones importadas directamente comienzan en pausa. Desactiva las originales en Grok Bot antes de activarlas aquí.",
+      "chatGrokBotReview": "Tu amigo está listo con su personalidad y las habilidades seleccionadas. Para evitar recuerdos obsoletos o automatizaciones rotas, las {{memories}} memorias y {{automations}} automatizaciones restantes (y los conectores originales) se guardaron en {{file}} en este espacio de trabajo.\n\nResponde “empezar revisión” y revisaremos qué conservar en memoria y cómo adaptar cada automatización a las herramientas y entorno de Cindy.",
+      "loading": "Buscando Agents instalados…"
     },
     "learning": {
       "memory": "Recordado: {{title}}",
@@ -14366,11 +14608,15 @@
         "add": "Añadir modelos de audio en tiempo real",
         "off": "Usar síntesis de voz",
         "proTitle": "Voz en tiempo real Pro",
-        "proCostHint": "El nivel Pro ofrece mejor comprensión hablada y seguimiento de instrucciones con una tarifa de uso más alta a cargo de tu cuenta.",
+        "standardCostHint": "El nivel estándar ofrece respuestas rápidas a menor costo, normalmente alrededor de {{price}}/min (se cobra según el consumo real de tokens y varía según la densidad del habla y la duración).",
+        "proCostHint": "El nivel Pro ofrece mejor comprensión hablada y seguimiento de instrucciones, normalmente alrededor de {{price}}/min (se cobra según el consumo real de tokens a una tarifa más alta que el estándar; varía según la densidad del habla y la duración).",
+        "standardOptionHint": "Aprox. {{price}}/min · Nivel estándar, respuesta rápida, cobro por uso",
+        "proOptionHint": "Aprox. {{price}}/min · Nivel Pro, mayor comprensión, cobro por uso",
         "byokHint": "También puedes usar tu propia clave API (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM o proxies compatibles).",
         "manageByok": "Usar clave propia"
       },
       "openConversation": "Abrir conversación",
+      "dragFloatingBar": "Arrastra para mover, haz doble clic para restablecer",
       "inCallWith": "En llamada con {{name}}",
       "showDetails": "Mostrar transcripción de la llamada",
       "hideDetails": "Ocultar transcripción de la llamada",
@@ -14390,6 +14636,9 @@
       },
       "settingsTitle": "Voz",
       "openSettings": "Configuración de voz",
+      "expand": "Expandir",
+      "collapse": "Ocultar",
+      "tapForMoreHint": "Haz clic para ver transcripción y ajustes",
       "startConversation": "Iniciar conversación de voz",
       "settingsHint": "Cuando las llamadas usan síntesis de voz, comparten el modelo y la voz de abajo con la lectura de mensajes.",
       "previewNeedsChat": "Inicia una conversación con este amigo para escuchar una muestra de voz.",
@@ -14486,6 +14735,20 @@
       "callHistoryTitle": "Llamada de voz",
       "you": "Tú",
       "companion": "Amigo",
+      "companionOverride": {
+        "globalSummaryTitle": "Configuración global de voz actual",
+        "globalUnconfigured": "Sin modelo de voz configurado",
+        "openGlobalSettings": "Editar configuración global",
+        "modeLabel": "Modo de conversación",
+        "modeHint": "Sigue la configuración global por defecto; anúlalo aquí solo para este amigo.",
+        "followGlobalMode": "Seguir global ({{mode}})",
+        "voiceLabel": "Voz del amigo",
+        "followGlobalVoice": "Seguir global ({{voice}})",
+        "voiceFallbackNotice": "La voz personalizada guardada no es compatible con el modelo global actual y volvió a la voz global.",
+        "modeModelUnavailable": "No hay modelo configurado para este modo. Configúralo en Ajustes → Voz.",
+        "resetToGlobal": "Volver a seguir global",
+        "footerHint": "Aquí solo se guardan el modo y la voz del amigo. Modelos, velocidad y lectura por frases se gestionan en Ajustes → Voz."
+      },
       "callInProgress": "En llamada",
       "callSendFailed": "No se pudo enviar. Se conservó lo que dijiste.",
       "handoff": {
@@ -14498,7 +14761,15 @@
       "taskFromCall": "Trabajo de esta llamada",
       "viewTaskProgress": "Ver progreso",
       "liveDraft": "Transcribiendo",
-      "questionDraft": "Esperando confirmación"
+      "questionDraft": "Esperando confirmación",
+      "refreshModels": "Actualizar modelos de voz",
+      "protocols": {
+        "openai": "OpenAI TTS",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope TTS"
+      }
     },
     "dmThread": {
       "newReply": "Nueva respuesta",
@@ -16676,12 +16947,12 @@
       "moreFiles_many": "{{count}} archivos más",
       "question": "¿Qué hacemos con estos cambios?",
       "noLoss": "Los cambios se conservan",
-      "worktree": "No tocar nada, usar worktree",
-      "worktreeDescription": "Empezar desde {{branch}} en una copia separada, sin tocar esta",
+      "worktree": "Mantener principal y usar worktree solo esta vez",
+      "worktreeDescription": "Crea una copia única desde {{branch}}; la carpeta principal y el predeterminado no cambian",
       "carryConfirm": "Cambiar con los cambios",
       "stashConfirm": "Guardar y cambiar",
       "startWorktree": "Empezar con worktree",
-      "remoteAutoWorktreeSub": "Inicia un nuevo worktree desde el último código fusionado",
+      "remoteAutoWorktreeSub": "Crea un worktree único desde el último código; predeterminado sin cambios",
       "autoWorktreeEnabled": "Worktree activado: se iniciará desde {{branch}}",
       "autoWorktreeSaveFailed": "No se pudo guardar la configuración del worktree",
       "showFiles": "Ver",
@@ -16701,7 +16972,8 @@
       "runningWithWorktree": "Espera a que terminen para cambiar de rama. Con worktree puedes empezar ahora en una copia separada, sin interferencias.",
       "runningWithWorktree_one": "Espera a que termine para cambiar de rama. Con worktree puedes empezar ahora en una copia separada, sin interferencias.",
       "runningWithWorktree_other": "Espera a que terminen para cambiar de rama. Con worktree puedes empezar ahora en una copia separada, sin interferencias.",
-      "runningWithWorktree_many": "Espera a que terminen para cambiar de rama. Con worktree puedes empezar ahora en una copia separada, sin interferencias."
+      "runningWithWorktree_many": "Espera a que terminen para cambiar de rama. Con worktree puedes empezar ahora en una copia separada, sin interferencias.",
+      "oneOffWorktreeEnabled": "Usando worktree solo esta vez (desde {{branch}}); predeterminado sin cambios"
     },
     "sendDelivery": {
       "menuAria": "Cómo enviar este mensaje",
@@ -16729,18 +17001,18 @@
       "checkUpdatesAria": "Comprobar estado remoto más reciente",
       "openGuideAria": "¿Nuevo en ramas y worktree? Guía rápida",
       "back": "Volver",
-      "worktreeTitle": "Ejecutar en copia aislada",
-      "worktreeOnDesc": "Crea una copia separada sin alterar los archivos de tu carpeta actual",
-      "worktreeOffDesc": "Edita la carpeta actual directamente; cambiar de rama afecta los archivos locales",
-      "worktreeCompareToggle": "¿Cuál es la diferencia?",
-      "compareDirectTitle": "Desactivado · Directo",
-      "compareIsolatedTitle": "Activado · Aislado",
+      "worktreeTitle": "Nueva copia independiente",
+      "worktreeOnDesc": "Trabaja en una copia nueva sin tocar la carpeta principal",
+      "worktreeOffDesc": "Edita la carpeta principal o entra en un worktree existente",
+      "worktreeCompareToggle": "¿En qué se diferencian los 3 modos?",
+      "compareDirectTitle": "Carpeta principal",
+      "compareIsolatedTitle": "Nuevo worktree",
       "badgeCurrent": "Actual",
       "badgeOff": "No",
       "badgeRecommended": "Recomendado",
       "compareMainDir": "Principal",
       "compareDirectWrite": "Directo",
-      "compareDirectNote": "Rápido para una tarea, pero tareas en paralelo pueden pisarse",
+      "compareDirectNote": "Edita la carpeta principal; ideal para una sola tarea",
       "compareUntouched": "Intacto",
       "compareTaskCopy": "Copia",
       "compareIsolatedRun": "Aislado",
@@ -16770,7 +17042,7 @@
       "branchSwitchReadOnly": "En la rama {{branch}}; activa la copia aislada arriba para elegir otra rama",
       "remoteGroupHint": "Último código fusionado",
       "localGroupHint": "Ramas en este equipo",
-      "remoteOptionSub": "Empezar desde lo último fusionado del equipo",
+      "remoteOptionSub": "Empieza desde el último código fusionado",
       "footerGuideCta": "¿Nuevo en ramas y worktree? Guía en 30 s",
       "guideTitle": "Guía rápida de ramas y worktree",
       "guideBranchTitle": "1. ¿Qué es una rama?",
@@ -16784,11 +17056,45 @@
       "guideRemoteDesc": "Ideal para iniciar una tarea nueva desde el código ya fusionado.",
       "guideLocalLabel": "Rama local:",
       "guideLocalDesc": "Ideal para continuar cambios que aún solo están en tu equipo.",
-      "guideProHint": "Si dominas Git, abre «Detalles técnicos» para ver refs y comandos en cualquier momento."
+      "guideProHint": "Si dominas Git, abre «Detalles técnicos» para ver refs y comandos en cualquier momento.",
+      "worktreeOneOffDesc": "Crea una copia solo para esta tarea sin cambiar el valor predeterminado del proyecto",
+      "worktreeExistingDesc": "Trabaja directamente en el worktree seleccionado sin crear otra copia",
+      "oneOffBadge": "Solo esta vez",
+      "oneOffDefaultUnchanged": "Predeterminado sin cambios",
+      "setAsDefault": "Usar siempre",
+      "perProjectScopeHint": "Guardado por proyecto",
+      "compareExistingTitle": "worktree existente",
+      "compareExistingNote": "Sigue en la copia existente conservando cambios sin confirmar",
+      "compareIsolatedNote": "Crea una copia aparte para tareas en paralelo",
+      "pillExisting": "worktree existente",
+      "pillNew": "Nuevo worktree",
+      "pillOneOff": "worktree único",
+      "exitExistingAria": "Salir del worktree y volver a la carpeta principal",
+      "exitNewAria": "Desactivar nuevo worktree y volver a la carpeta principal",
+      "exitOneOffAria": "Cancelar este worktree y volver a la carpeta principal",
+      "tooltipExisting": "Se ejecutará en el worktree existente ({{path}})",
+      "tooltipOneOff": "Crea un worktree solo para esta tarea; el valor del proyecto no cambia",
+      "dirtySourceTitle": "{{count}} cambios sin confirmar en el worktree existente de esta rama",
+      "dirtySourceDesc": "Una copia nueva solo incluye código confirmado. Entra al worktree existente para seguir editando.",
+      "dirtySourceEnterAction": "Entrar al worktree existente",
+      "existingWorktreeGroup": "worktrees existentes",
+      "existingGroupHintEnter": "Clic para entrar",
+      "existingGroupHintCopy": "Clic como base",
+      "badgeExistingWorktree": "worktree",
+      "badgeMainDir": "Principal",
+      "uncommittedCount": "{{count}} sin confirmar",
+      "workingTreeClean": "Limpio",
+      "notCarriedOverShort": "No se copian",
+      "existingBusyHint": "Hay una tarea en ejecución en este worktree. ¿Qué quieres hacer?",
+      "useOnceNewCopy": "Nueva copia (esta vez)",
+      "enterAnyway": "Entrar de todos modos",
+      "enteredExistingToast": "worktree existente seleccionado para {{branch}}",
+      "enteredExistingDirtyToast": "worktree existente seleccionado para {{branch}} ({{count}} sin confirmar)",
+      "returnedToMainToast": "De vuelta a la carpeta principal ({{branch}})"
     },
     "workspaceCleanup": {
-      "entrySuggestTitle": "Pedir a la IA ordenar ramas locales y worktrees",
-      "entryUrgentTitle": "Se recomienda ordenar ramas y worktrees",
+      "entrySuggestTitle": "Limpiar worktrees y ramas inactivos",
+      "entryUrgentTitle": "Limpiar worktrees inactivos",
       "entrySub": "{{cindyBranches}} ramas históricas y {{idleWorktrees}} copias inactivas acumuladas",
       "entrySubWithFailed": "{{cindyBranches}} ramas históricas, {{idleWorktrees}} inactivas y {{failed}} pendientes",
       "entryCountBadge": "{{branches}} ramas · {{worktrees}} libres",
@@ -16819,7 +17125,38 @@
       "promptStepFocus": "1. Alcance: {{focus}}.",
       "promptStepProtect": "2. Triple protección obligatoria: (a) tareas activas no archivadas de Cindy (incluidas tareas limpias ahead=0 recién creadas, diferenciando Workers antiguos finalizados); (b) directorios usados por procesos activos (lsof) y .worktree-keep; (c) PRs OPEN/DRAFT o cambios sin fusionar/commitear.",
       "promptStepOutput": "3. Informa en tres bloques («Seguro limpiar», «Requiere confirmación», «Protegido activo»); agrupa por prefijo/carpeta destacando los mayores consumos de espacio si hay muchos elementos, ofrece opciones numeradas y espera mi confirmación.",
-      "promptProtectedList": "4. Cindy detectó {{count}} worktrees de tareas activas sin archivar que DEBEN mantenerse en «Protegido activo»: {{paths}}."
+      "promptProtectedList": "4. Cindy detectó {{count}} worktrees de tareas activas sin archivar que DEBEN mantenerse en «Protegido activo»: {{paths}}.",
+      "entrySubWithSize": "{{idleWorktrees}} worktrees inactivos · ~{{size}}",
+      "entryCountBadgeWithSize": "{{worktrees}} · {{size}}",
+      "tabDirect": "Limpieza directa",
+      "tabAi": "Revisión AI",
+      "scanning": "Escaneando worktrees inactivos…",
+      "reclaimableLabel": "Recuperable con seguridad",
+      "safeCountLabel": "{{count}} seguros",
+      "apfsEstimateNote": "En macOS los tamaños son estimaciones; los bloques clonados cuentan por archivo.",
+      "selectSafeOnly": "Solo seguros",
+      "clearSelection": "Quitar selección",
+      "groupSafe": "Seguros para limpiar ({{count}})",
+      "groupCaution": "Revisar antes ({{count}})",
+      "noSafeItems": "No hay worktrees inactivos seguros para limpiar ahora.",
+      "badgeMerged": "Fusionado",
+      "badgeClean": "Limpio",
+      "badgeDirty": "{{count}} sin confirmar (tratar antes)",
+      "badgeUnpushed": "{{count}} sin subir",
+      "badgeUnmanaged": "Externo",
+      "badgeResidual": "Restante",
+      "idleDaysLabel": "Inactivo {{days}} d",
+      "protectedSummary": "{{count}} worktrees activos o protegidos",
+      "autoPolicyOffSummary": "Limpieza automática: Desactivada",
+      "autoPolicyOnSummary": "Limpieza automática: Inactivo > {{days}} d",
+      "autoPolicyConfigure": "Ajustar",
+      "confirmUnpushedDesc": "Incluye {{count}} worktree(s) con commits sin subir. Se guardará una instantánea local de recuperación antes de limpiar. ¿Continuar?",
+      "confirmCleanAction": "Guardar instantánea y limpiar",
+      "directCleanAction": "Limpiar {{count}} seleccionados (~{{size}})",
+      "selectFirstHint": "Selecciona worktrees para limpiar",
+      "directDoneToast": "Se limpiaron {{count}} worktree(s), liberados ~{{size}}",
+      "directNothingRemoved": "Los worktrees seleccionados no se pueden limpiar con seguridad",
+      "directFailed": "No se pudieron limpiar los worktrees"
     }
   },
   "onboarding": {
@@ -16854,6 +17191,19 @@
       },
       "detectedLabel": "Detectado",
       "oauthSub": "Abre una página de verificación en tu navegador y se conecta automáticamente"
+    },
+    "homeEmptyImport": {
+      "title": "Continuar sesiones recientes de otras herramientas",
+      "desc": "Cindy encontró trabajo reciente en este equipo. Los archivos originales no se modifican.",
+      "dismiss": "Cerrar",
+      "pick": "Elegir en Ajustes",
+      "importRecent_one": "Importar esta sesión reciente",
+      "importRecent_other": "Importar estas {{count}} sesiones recientes",
+      "importRecent_many": "Importar estas {{count}} sesiones recientes",
+      "started_one": "Importando 1 sesión en segundo plano.",
+      "started_other": "Importando {{count}} sesiones en segundo plano.",
+      "started_many": "Importando {{count}} sesiones en segundo plano.",
+      "startFailed": "No se pudo iniciar la importación. Vuelve a intentarlo en Ajustes → Importación de sesiones."
     }
   },
   "voiceInputOverlay": {
@@ -16953,6 +17303,7 @@
     "prevMessageJump": "Ir al prompt anterior: {{preview}}",
     "sessionLoading": "Cargando tarea",
     "askUserQuestion": {
+      "recommended": "Recomendado",
       "unanswered": "Sin respuesta",
       "withdrawn": "Ya no necesita respuesta",
       "withdrawnDraft": "Esta pregunta ya no necesita respuesta.\n{{reason}}\nTu borrador se conserva y puedes enviarlo como información adicional.",
@@ -17092,11 +17443,16 @@
       "label_many": "{{count}} nuevos mensajes"
     },
     "messageNavRail": {
+      "onlyMine": "Mostrar solo mis preguntas",
+      "showAll": "Mostrar todas las preguntas",
       "you": "Tú",
       "aria": "Navegación de prompts",
       "jumpAria": "Ir al prompt {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} archivo adjunto",
       "attachmentOnly_other": "{{count}} archivos adjuntos",
+      "hiddenEarlierOwn_one": "No se muestra {{count}} pregunta tuya anterior",
+      "hiddenEarlierOwn_other": "No se muestran {{count}} preguntas tuyas anteriores",
+      "hiddenEarlierOwn_many": "No se muestran {{count}} preguntas tuyas anteriores",
       "hiddenEarlier_one": "No se muestra {{count}} prompt anterior",
       "hiddenEarlier_other": "No se muestran {{count}} prompts anteriores",
       "attachmentOnly_many": "{{count}} archivos adjuntos",
@@ -17264,7 +17620,7 @@
       "piManagerUnavailable": "El administrador de Pi remoto no está listo. Reintenta en un momento; si sigue fallando, reinstala Pi en Configuración → Equipos remotos.",
       "piBundledNodeMissing": "Falta el entorno de ejecución (Node.js) en el equipo remoto. Expande el equipo en Configuración → Equipos remotos y primero haz clic en Instalar en Claude Code o Codex (incluyen Node.js); luego inicia una tarea de Pi.",
       "remoteCompactEncryptedContent": "No se pudo compactar el contexto porque el modelo no pudo leer el historial cifrado. La continuación automática no se completó. Vuelve a intentarlo para tratar de recuperar la sesión.",
-      "contextOverflow": "Este mensaje por sí solo supera la ventana de contexto del modelo, por lo que Cindy no puede continuarlo en una sesión nueva de Agent. Acorta el texto de entrada o quita un archivo adjunto grande y vuelve a intentarlo.",
+      "contextOverflow": "Esta solicitud supera el límite de contexto del modelo. Crea una tarea con tu objetivo y los datos necesarios para continuar. Si el texto o los archivos adjuntos son grandes, envíalos por partes.",
       "attachmentAccessDeniedTitle": "Cindy no puede leer el archivo adjunto original; el mensaje no se envió.",
       "attachmentAccessDeniedRecovery": "Guarda una copia en Descargas o en otra carpeta accesible, quita el archivo adjunto original y agrega la copia con el botón de adjuntar antes de volver a enviar.",
       "providerSafetyRefusalWithProvider": "La política de seguridad de {{provider}} bloqueó esta respuesta. Ajusta tu solicitud y vuelve a enviarla.",
@@ -17752,7 +18108,7 @@
         }
       },
       "compact": {
-        "savedTokens": "{{tokens}} tokens ahorrados",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "Compactación manual",
         "auto": "Compactación automática",
         "aria": "Chat compactado"
@@ -17787,7 +18143,9 @@
         "label": "Reconectando",
         "continuingWithProgress": "Continuando automáticamente ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconectando {{attempt}}/{{total}}",
-        "groupSwitch": "Cambiando a otra computadora"
+        "groupSwitch": "Cambiando a otra computadora",
+        "providerRestarting": "El proveedor se está reiniciando — esperando para reconectar…",
+        "providerRestartingWithProgress": "El proveedor se está reiniciando — esperando para reconectar ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Cambiado de {{from}} a {{to}}",
@@ -17925,6 +18283,7 @@
       "botSentNamed": "Enviado por el amigo “{{name}}”",
       "groupThreadSent": "Enviado por “{{name}}” en un hilo de “{{group}}”",
       "groupRequestSent": "Del grupo “{{group}}” · {{name}}",
+      "groupViewChat": "Ver chat grupal",
       "orcaFromLead": "Mensaje de Lead",
       "orcaFromWorker": "Mensaje de Worker",
       "orcaFromWorkerBatch": "Informe del sistema: {{count}} resultados de Worker",
@@ -18996,6 +19355,17 @@
       "deleteFailed": "No se pudo eliminar. Vuelve a intentarlo",
       "deleteUnconfirmed": "Aún no se ha confirmado la eliminación. Actualiza la lista de tareas más tarde para comprobarlo.",
       "archiveFailed": "No se pudo archivar. Vuelve a intentarlo",
+      "offlineArchive": {
+        "queued": "Archivada en este ordenador. Se sincronizará cuando su ordenador vuelva a estar en línea.",
+        "queuedMany": "{{count}} de ellas están en un ordenador sin conexión y se sincronizarán cuando vuelva a estar en línea.",
+        "automationNeedsOnline": "Esta tarea está vinculada a una automatización activa. Archívala cuando su ordenador vuelva a estar en línea.",
+        "rejectedDirty": "«{{title}}» no se archivó: hay cambios sin confirmar en su worktree que requieren confirmación.",
+        "rejectedNewActivity": "«{{title}}» no se archivó: hubo actividad nueva mientras su ordenador estaba sin conexión.",
+        "rejectedRunning": "«{{title}}» no se archivó: la tarea está en ejecución.",
+        "rejectedAttached": "«{{title}}» no se archivó: la tarea está conectada o compartida.",
+        "rejectedPreflight": "«{{title}}» no se archivó: no se pudo verificar su worktree. Vuelve a archivarla para confirmar.",
+        "rejectedAutomation": "«{{title}}» no se archivó: está vinculada a una automatización activa. Vuelve a archivarla para confirmar."
+      },
       "unarchiveFailed": "No se pudo restaurar. Vuelve a intentarlo",
       "archiveBlocked": {
         "running": "La sesión actual está en ejecución. Detenla antes de archivarla",
@@ -19005,6 +19375,8 @@
         "title": "Eliminar sesión",
         "description": "¿Eliminar esta sesión? Esta acción no se puede deshacer.",
         "dirtyWorktreeWarning": "El worktree de esta sesión tiene cambios sin commit; se guardarán como una instantánea de git antes de eliminarla (la rama se conserva y se puede recuperar mediante git).",
+        "gitOperationWorktreeWarning": "El worktree de esta sesión tiene una operación de Git en curso o conflictos sin resolver; este estado se guardará como una instantánea de git antes de eliminar (la rama se conserva y se puede recuperar mediante git).",
+        "unknownWorktreeWarning": "No se pudo verificar el estado del worktree de esta sesión; cualquier cambio sin confirmar quedará protegido antes de eliminar.",
         "confirm": "Confirmar",
         "cancel": "Cancelar"
       },
@@ -19013,6 +19385,9 @@
         "description": "¿Archivar esta sesión? Se quitará de la lista.",
         "dirtyWorktreeWarning": "Esta tarea contiene cambios en archivos que aún no se han confirmado. Al archivar la tarea, estos cambios se guardan de forma predeterminada y podrás restaurarlos más adelante desde la tarea.",
         "unmergedWorktreeWarning": "Esta tarea tiene conflictos de fusión de Git sin resolver. Al archivar se conservará el directorio del worktree para que puedas resolverlos, o marca abajo para descartar los cambios sin confirmar.",
+        "gitOperationWorktreeWarning": "Esta tarea tiene una operación de Git en curso o conflictos sin resolver. Al archivar se guarda este estado de forma predeterminada para que puedas restaurarlo más tarde desde la tarea.",
+        "timedOutWorktreeWarning": "No se pudo comprobar a tiempo el estado del worktree de esta tarea. Al archivar se mantiene protegido de forma predeterminada para que puedas restaurarlo más tarde.",
+        "unknownWorktreeWarning": "No se pudo verificar el estado del worktree de esta tarea. Al archivar se mantiene protegido de forma predeterminada para que puedas restaurarlo más tarde.",
         "discardChanges": "Descartar cambios sin confirmar",
         "discardWarning": "Los cambios sin confirmar y los archivos nuevos se perderán.",
         "discardAndArchive": "Descartar y archivar",
@@ -19115,6 +19490,8 @@
           "title": "Eliminar sesiones seleccionadas",
           "description": "¿Eliminar {{count}} sesiones seleccionadas? Esta acción no se puede deshacer.",
           "dirtyWorktreeWarning": "{{count}} de ellas tienen worktrees con cambios sin commit; los cambios se guardarán como instantáneas de git antes de eliminarlas.",
+          "gitOperationWorktreeWarning": "{{count}} de ellas tienen worktrees con una operación de Git en curso o conflictos sin resolver; este estado se guardará como instantánea de git antes de eliminarlas.",
+          "unverifiedWorktreeWarning": "En {{count}} de ellas no se pudo verificar el estado del worktree; cualquier cambio quedará protegido antes de eliminar.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
         },
@@ -19123,6 +19500,8 @@
           "description": "¿Archivar {{count}} sesiones seleccionadas? Se quitarán de la lista.",
           "descriptionWithSkip": "Archivar {{count}} sesiones seleccionadas; se omitirán {{skip}}. Las sesiones archivadas se quitarán de la lista.",
           "dirtyWorktreeWarning": "{{count}} de ellas tienen worktrees con cambios sin commit; los cambios se guardarán como instantáneas de git antes de archivarlas y se podrán restaurar desde sus sesiones más adelante.",
+          "gitOperationWorktreeWarning": "{{count}} de ellas tienen worktrees con una operación de Git en curso o conflictos sin resolver; este estado se guardará como instantánea de git antes de archivarlas y se podrá restaurar desde sus sesiones más adelante.",
+          "unverifiedWorktreeWarning": "En {{count}} de ellas no se pudo verificar el estado del worktree; al archivar se mantienen protegidos de forma predeterminada.",
           "confirm": "Archivar",
           "cancel": "Cancelar"
         },
@@ -22106,6 +22485,7 @@
       "registrationFailed": "No se pudo crear, inténtalo de nuevo más tarde",
       "silentStopExhausted": "Se ha detectado una respuesta vacía. La continuación automática está en pausa.",
       "executionResultUnavailable": "No se puede recuperar el resultado de la ejecución. La continuación automática se ha detenido. Pídele al asistente que verifique el resultado de la ejecución existente.",
+      "malformedToolMarkup": "El modelo devolvió una llamada a herramienta con formato incorrecto, así que en este turno no se ejecutó ninguna herramienta. Vuelve a enviar tu mensaje para reintentarlo.",
       "unexecutedToolMarkup": "El modelo escribió una llamada a una herramienta como texto. No se pudo confirmar la ejecución, por lo que este turno no se completó.",
       "outputLimit": "El modelo alcanzó su límite de salida, por lo que esta respuesta puede estar incompleta. Envía un nuevo mensaje para continuar. Si se repite, reduce la intensidad de razonamiento o compacta primero el historial de la conversación.",
       "outputLimitReasoning": "El razonamiento consumió la mayor parte del presupuesto de salida de esta solicitud, por lo que la respuesta puede estar incompleta. Reduce la intensidad de razonamiento o compacta el historial de la conversación antes de continuar.",
@@ -24138,6 +24518,12 @@
     "presetReference": "Referencia"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "Permitir subir archivos a Slack",
+    "slackAccess": "Permitir subir archivos en {{team}}.",
+    "slackDm": "la conversación directa seleccionada",
+    "slackChannel": "el canal seleccionado",
+    "slackSendThread": "Tras la autorización en {{team}}, se enviará {{file}} como respuesta en el hilo de {{target}}.",
+    "slackSend": "Tras la autorización, se enviará {{file}} a {{target}} en {{team}}.",
     "title": "Autorizar inicio de sesión del complemento",
     "description": "Abre {{host}} en este dispositivo para autorizar el complemento que ejecuta esta tarea. Sus credenciales permanecen en el dispositivo de origen."
   },
@@ -24443,7 +24829,9 @@
       "mcpTokenCopy": "MCP · {{url}} · Las credenciales se pueden copiar con Claves",
       "checklistDescriptionWithKeys": "Los inicios de sesión y los permisos del sistema se quedan en la computadora original; las claves solo se copian después de que «{{name}}» lo permita. Después de transferir, completa el resto desde esta lista.",
       "partialSections": "Esta vez no se pudo leer parte del contenido de esa computadora ({{sections}}). Abajo solo aparece lo que se leyó.",
-      "skillLocalTransfer": "Transferencia cifrada desde «{{name}}» (con confirmación allí)"
+      "skillLocalTransfer": "Transferencia cifrada desde «{{name}}» (con confirmación allí)",
+      "expandDetails": "Mostrar detalles",
+      "collapseDetails": "Ocultar detalles"
     },
     "permissions": {
       "title": "Confirmar permisos de los complementos",
@@ -24453,13 +24841,15 @@
       "pluginTitle": "{{name}} · Versión {{version}}",
       "confirm_one": "Permitir e instalar {{count}} complemento",
       "confirm_other": "Permitir e instalar {{count}} complementos",
-      "confirm_many": "Permitir e instalar {{count}} plugins"
+      "confirm_many": "Permitir e instalar {{count}} plugins",
+      "skipAll": "Omitir complementos y continuar"
     },
     "running": {
       "progress": "Transfiriendo: {{completed}} de {{total}} listos",
       "label": "Transfiriendo…",
       "confirm": "Elige Permitir en «{{name}}».",
-      "confirmCode": "Ambas computadoras deben mostrar el mismo código:"
+      "confirmCode": "Ambas computadoras deben mostrar el mismo código:",
+      "confirmRemaining": "Caduca en {{time}}"
     },
     "done": {
       "summary_one": "Se transfirió {{count}} elemento de «{{name}}»",
@@ -24474,7 +24864,10 @@
       "checklistDescription": "También encontrarás esta lista más adelante en Configuración → General.",
       "restartHint": "Algunos ajustes surten efecto después de volver a abrir Cindy.",
       "finish": "Listo",
-      "finishReload": "Terminar y recargar"
+      "finishReload": "Terminar y recargar",
+      "retryFailed_one": "Reintentar {{count}} elemento fallido",
+      "retryFailed_other": "Reintentar {{count}} elementos fallidos",
+      "retryFailed_many": "Reintentar {{count}} elementos fallidos"
     },
     "failure": {
       "generic": "No se pudo transferir ({{code}})",
@@ -24595,6 +24988,14 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "{{count}} elemento completado",
+      "completedGroup_other": "{{count}} elementos completados",
+      "completedGroup_many": "{{count}} elementos completados",
+      "android-automation": {
+        "title": "Activar la automatización de Android",
+        "detail": "Configura ADB y autoriza tu dispositivo Android en esta computadora",
+        "action": "Activar"
       }
     },
     "settingsGroups": {
@@ -24735,7 +25136,8 @@
     "legacy": {
       "title": "Tus datos de la versión anterior ya están aquí",
       "body": "Las sesiones anteriores, los archivos multimedia y los inicios de sesión del navegador del Agent se han trasladado a esta versión y están listos para usar.",
-      "note": "Las claves y credenciales de terceros que autorizaste no se trasladan con los datos. Autorízalas o introdúcelas de nuevo en Ajustes."
+      "note": "Las claves y credenciales de terceros que autorizaste no se trasladan con los datos. Autorízalas o introdúcelas de nuevo en Ajustes.",
+      "openSettings": "Revisar credenciales en Ajustes"
     },
     "intro": {
       "lead": "Cindy es el asistente de IA que te ayuda a hacer realidad lo que tienes en mente.",
@@ -24760,7 +25162,35 @@
       "manualBody": "Si has usado Cindy en otra computadora, el Asistente de migración puede copiar sus complementos, habilidades, ajustes y conexiones a esta computadora.",
       "done": "Migrado desde «{{name}}»",
       "from": "Computadora anterior",
-      "to": "Esta computadora"
+      "to": "Esta computadora",
+      "readyBody": "«{{name}}» ya está configurado en tu cuenta. El asistente de migración puede copiar su configuración a esta computadora; las claves solo se copian cuando seleccionas Permitir en esa computadora.",
+      "unavailableBody": "Las demás computadoras de tu cuenta están sin conexión o tienen la conexión remota desactivada. Abre Cindy en la otra computadora y vuelve a comprobar, o abre el asistente de migración.",
+      "startFrom": "Migrar desde «{{name}}»",
+      "chooseOther": "Elegir otra computadora",
+      "recheck": "Comprobar de nuevo",
+      "finishChecklist_one": "Completar {{count}} elemento pendiente",
+      "finishChecklist_other": "Completar {{count}} elementos pendientes",
+      "finishChecklist_many": "Completar {{count}} elementos pendientes",
+      "summary": {
+        "plugins_one": "{{count}} complemento",
+        "plugins_other": "{{count}} complementos",
+        "plugins_many": "{{count}} complementos",
+        "skills_one": "{{count}} habilidad",
+        "skills_other": "{{count}} habilidades",
+        "skills_many": "{{count}} habilidades",
+        "providers_one": "{{count}} proveedor",
+        "providers_other": "{{count}} proveedores",
+        "providers_many": "{{count}} proveedores",
+        "mcpServers_one": "{{count}} MCP",
+        "mcpServers_other": "{{count}} MCP",
+        "mcpServers_many": "{{count}} MCP",
+        "sshHosts_one": "{{count}} servidor SSH",
+        "sshHosts_other": "{{count}} servidores SSH",
+        "sshHosts_many": "{{count}} servidores SSH",
+        "settings_one": "{{count}} grupo de ajustes",
+        "settings_other": "{{count}} grupos de ajustes",
+        "settings_many": "{{count}} grupos de ajustes"
+      }
     },
     "models": {
       "title": "Dale un modelo a Cindy",
@@ -24784,13 +25214,24 @@
       "body": "Esto es lo que Cindy encontró en otras herramientas de IA de esta computadora. Cindy solo lee los originales y nunca los modifica.",
       "empty": "No se encontró nada para importar en esta computadora.",
       "tasksHeading": "Sesiones",
-      "tasksHint": "Selecciona herramientas para traer sus sesiones a Cindy y seguir trabajando.",
+      "tasksHint": "Selecciona sesiones recientes o herramientas para traerlas a Cindy y seguir trabajando.",
       "pick": "Elegir una a una",
       "started": "La importación comenzó en segundo plano. Consulta el progreso en Ajustes → Importación de sesión.",
       "startFailed": "La importación no comenzó. Importa de nuevo desde Ajustes → Importación de sesión.",
       "teammatesHeading": "Amigos",
       "teammatesHint": "Importa un Agent de otra herramienta como amigo, con su memoria, sus habilidades y sus automatizaciones.",
-      "importTeammate": "Importar como amigo"
+      "importTeammate": "Importar como amigo",
+      "viewModeAria": "Modo de vista de sesiones",
+      "recentTab": "Recientes ({{count}})",
+      "byToolTab": "Por herramienta ({{count}})",
+      "clearSelection": "Limpiar selección",
+      "runningProgress": "Importando en segundo plano…",
+      "readySummary_one": "1 sesión lista para continuar",
+      "readySummary_other": "{{count}} sesiones listas para continuar",
+      "readySummary_many": "{{count}} sesiones listas para continuar",
+      "buddyImported_one": "1 amigo importado",
+      "buddyImported_other": "{{count}} amigos importados",
+      "buddyImported_many": "{{count}} amigos importados"
     },
     "finish": {
       "title": "Todo listo",
@@ -24798,8 +25239,17 @@
       "modelReady": "Hay un modelo conectado",
       "modelMissing": "Aún no hay ningún modelo conectado. Puedes conectar uno cuando inicies una sesión.",
       "importStarted": "Las sesiones de otras herramientas se están importando en segundo plano",
-      "native": "Tus habilidades y servidores MCP de Claude Code y Codex funcionan aquí directamente; no hay nada que importar.",
-      "start": "Iniciar tu primera sesión"
+      "native": "Tus habilidades y servidores MCP de Claude Code, Codex y Pi funcionan aquí directamente; no hace falta importarlos.",
+      "start": "Iniciar tu primera sesión",
+      "importReady_one": "1 sesión importada está lista para continuar",
+      "importReady_other": "{{count}} sesiones importadas están listas para continuar",
+      "importReady_many": "{{count}} sesiones importadas están listas para continuar",
+      "importRunning": "Importando sesiones en segundo plano ({{done}} / {{total}})",
+      "buddyImported_one": "1 amigo importado de otra herramienta",
+      "buddyImported_other": "{{count}} amigos importados de otras herramientas",
+      "buddyImported_many": "{{count}} amigos importados de otras herramientas",
+      "openImported": "Abrir la última sesión importada",
+      "newBlank": "Iniciar sesión en blanco"
     },
     "resume": {
       "label": "Guía en curso · {{step}}",
@@ -24809,6 +25259,12 @@
       "title": "Guía de inicio",
       "description": "Vuelve a ver cómo conocer Cindy, migrar desde otra computadora, conectar un modelo y traer lo que ya tienes.",
       "open": "Abrir la guía"
+    },
+    "offerBanner": {
+      "ready": "«{{name}}» está listo para migrar a esta computadora.",
+      "generic": "Termina de configurar Cindy en esta computadora.",
+      "migrate": "Migrar ahora",
+      "open": "Abrir guía"
     }
   },
   "forwardedRequest": {
@@ -25175,8 +25631,11 @@
       "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual.",
       "autoTab": "Auto",
       "routeDefault": "Predet. de ruta",
-      "taskEffortHint": "Solo para esta tarea; la ruta «{{name}}» mantiene su valor predeterminado",
-      "draftEffortHint": "Solo para esta nueva tarea; la ruta «{{name}}» mantiene su valor predeterminado"
+      "taskEffortHint": "Solo esta tarea",
+      "draftEffortHint": "Solo esta tarea",
+      "routeSettings": "Ajustes de ruta",
+      "customEffort": "Personalizado",
+      "restoreCustomEffort": "Volver a personalizado"
     },
     "why": {
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",
@@ -25212,7 +25671,11 @@
       "lessBusy": "Otras fuentes están ejecutando tareas, así que esta libre va primero",
       "paygFallback": "Suscripciones y fuentes compartidas no disponibles; se usa pago por uso",
       "paygReserve": "Reserva de pago por uso; solo se usa si las demás fuentes no están disponibles",
-      "standbyQuotaNeutral": "Le queda un {{left}}% de cuota y se restablece el {{reset}}; no elegida esta vez"
+      "standbyQuotaNeutral": "Le queda un {{left}}% de cuota y se restablece el {{reset}}; no elegida esta vez",
+      "secondaryFallback": "Las fuentes principales no están disponibles o van justas; se usa una fuente de respaldo",
+      "secondaryReserve": "Nivel de respaldo; se reserva mientras haya fuentes principales disponibles",
+      "tierFallback": "Las fuentes principales y de respaldo no están disponibles; se usa una fuente de reserva",
+      "tierReserve": "Nivel de reserva; solo se usa cuando los niveles superiores no están disponibles"
     },
     "settings": {
       "autoSwitch": {
@@ -25237,10 +25700,13 @@
       "moreStrategies": "Más opciones",
       "retiredStrategies": "Ya no se ofrece",
       "effort": "Intensidad de razonamiento",
-      "effortUnset": "Sin especificar",
-      "effortHint": "Si el modelo elegido no admite este nivel, se ejecuta con su valor predeterminado.",
+      "effortHint": "Valor predeterminado para fuentes que siguen la ruta; si un modelo no admite un nivel, usa el más cercano compatible.",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
+      "invalidKey": "Clave API no válida",
+      "temporarilyUnavailable": "Temporalmente no disponible",
+      "billingRecovery": "Saldo insuficiente. La asignación se reanuda tras una prueba de conexión correcta.",
+      "quotaResetTime": "Cuota agotada, se restablece a las {{time}}",
       "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas nuevas. 1–1000.",
       "sources": "Fuentes que puede usar",
       "sourcesEmpty": "Puede haber modelos distintos · La tarea indica cuál se usó · Añade abajo un modelo conectado",
@@ -25297,7 +25763,17 @@
         "needOtherRoute": "Crea otra ruta para poder cambiar a ella por horario."
       },
       "sourceEffortFollow": "Seguir la ruta",
-      "sourceEffort": "Esfuerzo de razonamiento de esta fuente"
+      "sourceEffort": "Esfuerzo de razonamiento de esta fuente",
+      "tier": "Prioridad",
+      "tierAria": "Prioridad de «{{name}}»",
+      "tierHint": "Usa Principal, luego Respaldo y por último Reserva. Dentro de cada nivel, elige según cuota y carga.",
+      "tierDefault": "Predeterminado",
+      "tierFollowSource": "Según origen",
+      "tierOptions": {
+        "primary": "Principal",
+        "secondary": "Respaldo",
+        "fallback": "Reserva"
+      }
     },
     "overview": {
       "mapTitle": "Cómo eligen modelo las tareas nuevas",
@@ -25489,7 +25965,12 @@
     "sourceShort_blank": "Nuevo",
     "sourceShort_existing": "Carpeta",
     "sourceShort_repository": "Repositorio",
-    "automaticMain": "Principal · Automático",
+    "folderExists": "La carpeta ya existe",
+    "pathOccupied": "Nombre en uso",
+    "useExistingFolder": "Usar carpeta existente",
+    "createNamedFolder": "Crear {{name}}",
+    "checkLocationFailed": "No se pudo comprobar la ubicación. Inténtalo de nuevo.",
+    "automaticMain": "Ubicación prevista. Si la carpeta ya existe, Cindy añade -2, -3, etc. al nombre.",
     "source_local": "Carpeta local",
     "sourceShort_local": "Carpeta local",
     "sourceHint_local": "Escribe un nombre para crear una carpeta o elige una existente.",

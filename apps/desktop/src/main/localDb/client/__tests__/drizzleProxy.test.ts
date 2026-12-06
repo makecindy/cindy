@@ -16,6 +16,7 @@ const DRIZZLE_PROXY_SCHEMA = [
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL DEFAULT 'New Maker',
+      title_source TEXT,
       summary TEXT,
       provider_id TEXT,
       working_dir TEXT,

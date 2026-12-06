@@ -97,6 +97,7 @@ export interface RuntimePluginHostPorts extends DeliveryPorts {
   modelRouteSources(): Parameters<typeof isGhostCardModelRouteAvailable>[1];
   /** Optional best-effort Node worker pre-warm for latency-sensitive runtime hooks. */
   warmNodeWorker?(ghost: InstalledGhost): Promise<void>;
+  onRuntimeControlApplied?(pluginId: string, sessionId: string): void;
 }
 
 /** 花名册广播时刷新默认生效快照:只在装卸/启停/换版的通知点做一次全量,派发不扫描。 */
@@ -278,6 +279,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
           return () => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending();
         },
         screen: (point, data, target, timeoutMs) => screenGhostControlPoint(point, data, target, timeoutMs),
+        onApplied: ports.onRuntimeControlApplied,
         warmSession: warmSessionPlugins,
       });
       ghostRuntimeControl = {

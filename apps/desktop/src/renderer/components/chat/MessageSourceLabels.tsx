@@ -14,11 +14,15 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
+import {
+  useSessionNavigationIntent,
+  useSessionNavigationMode,
+} from '@/features/cc-agent/embeddedSessionNavigation';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import type { MessageAutomationOrigin } from '@/lib/ccAgent.types';
 import {
+  botGroupSourcePath,
   joinSourceTooltip,
   myDevicesFocusPath,
   resolveSourceDeviceDisplay,
@@ -208,10 +212,33 @@ export function MessageSourceLabels({
 
 function MessageSourceGroupBadge({ group }: { group: MessageSourceGroup }) {
   const { t } = useTranslation();
-  return <MessageSourceLabelShell
-    kind="group"
-    icon={<Users size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />}
-    label={group.name ? t('chat.userMessage.groupSentNamed', { name: group.name }) : t('chat.userMessage.groupSent')}
-    tooltip={t('chat.userMessage.sourceIds.group', { id: group.groupId })}
-  />;
+  const navigate = useNavigate();
+  const navigationMode = useSessionNavigationMode();
+  const reportSessionNavigation = useSessionNavigationIntent();
+  const groupPath = botGroupSourcePath(group.groupId);
+  const interactive = navigationMode !== 'sidebar-embedded' && groupPath !== null;
+  return (
+    <MessageSourceLabelShell
+      kind="group"
+      icon={<Users size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />}
+      label={
+        group.name
+          ? t('chat.userMessage.groupSentNamed', { name: group.name })
+          : t('chat.userMessage.groupSent')
+      }
+      tooltip={joinSourceTooltip([
+        interactive && t('chat.userMessage.groupViewChat'),
+        t('chat.userMessage.sourceIds.group', { id: group.groupId }),
+      ])}
+      underlined={interactive}
+      onOpen={
+        interactive
+          ? () => {
+              reportSessionNavigation?.(groupPath, groupPath);
+              navigate(groupPath);
+            }
+          : null
+      }
+    />
+  );
 }

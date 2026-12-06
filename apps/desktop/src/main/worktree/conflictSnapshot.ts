@@ -3,20 +3,29 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { gitExec, GitExecError } from './gitExec';
+import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 
 const OID_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const SHORT_OID_PATTERN = /^[a-f0-9]{7,64}$/;
 const UNMERGED_MODE_PATTERN = /^(?:100644|100755|120000|160000)$/;
-const GIT_OP_TRIGGER_FILES = ['MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD'] as const;
+// Matches Git wt-status.c semantics: active rebase is indicated by `rebase-merge/` or
+// `rebase-apply/`, NOT an isolated `REBASE_HEAD` (which Git leaves behind after `rebase --continue`).
+const GIT_OP_TRIGGER_FILES = ['MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'] as const;
 const GIT_OP_TRIGGER_DIRS = ['rebase-merge', 'rebase-apply', 'sequencer'] as const;
-const GIT_OP_COMPANION_FILES = ['MERGE_MSG', 'MERGE_MODE', 'MERGE_RR', 'AUTO_MERGE', 'SQUASH_MSG', 'ORIG_HEAD'] as const;
+/**
+ * Historical markers left by Git after a completed operation. They do NOT indicate an active
+ * operation for archive preflight, but ARE captured and restored during worktree recycling so
+ * historical commit references (like pre-rebase `REBASE_HEAD`) are never lost.
+ */
+const GIT_OP_ORPHAN_HISTORY_FILES = ['REBASE_HEAD'] as const;
+const GIT_OP_COMPANION_FILES = ['MERGE_MSG', 'MERGE_MODE', 'MERGE_RR', 'AUTO_MERGE', 'SQUASH_MSG', 'ORIG_HEAD', 'REBASE_HEAD'] as const;
 const GIT_OP_SINGLE_FILES: ReadonlySet<string> = new Set([
   ...GIT_OP_TRIGGER_FILES,
   ...GIT_OP_COMPANION_FILES,
 ]);
 const GIT_OP_DIR_SET: ReadonlySet<string> = new Set(GIT_OP_TRIGGER_DIRS);
+const MAX_DOT_GIT_FILE_BYTES = 16 * 1024;
 const COMMIT_OID_LINE_FILES: ReadonlySet<string> = new Set([
   'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD', 'ORIG_HEAD',
   'rebase-merge/orig-head', 'rebase-merge/onto', 'rebase-merge/stopped-sha',
@@ -90,15 +99,43 @@ function gitBlobSha(content: Buffer, oidLength: number): string {
     .digest('hex');
 }
 
-export async function resolveWorktreeGitDir(worktreePath: string): Promise<string> {
+export async function resolveWorktreeGitDir(
+  worktreePath: string,
+  opts?: Pick<GitExecOpts, 'repairSafeDirectory' | 'timeoutMs' | 'deadlineAtMs' | 'signal'>,
+): Promise<string> {
   const { stdout } = await gitExec(
     ['rev-parse', '--path-format=absolute', '--git-dir'],
     worktreePath,
-    { extraEnv: { GIT_OPTIONAL_LOCKS: '0' } },
+    { ...opts, extraEnv: { GIT_OPTIONAL_LOCKS: '0' } },
   );
   const gitDir = stdout.trim();
   if (!gitDir) throw new Error('unable to resolve worktree git-dir');
   return gitDir;
+}
+
+/**
+ * Fast-path `<gitdir>` resolution reading `<worktreePath>/.git` directly without spawning Git.
+ * Returns `null` when `GIT_DIR` overrides resolution or `.git` is missing, a symlink, or non-standard,
+ * letting callers fall back to {@link resolveWorktreeGitDir}.
+ */
+export async function resolveWorktreeGitDirFast(worktreePath: string): Promise<string | null> {
+  if (process.env.GIT_DIR) return null;
+  const dotGitPath = path.join(worktreePath, '.git');
+  try {
+    const stat = await fs.lstat(dotGitPath);
+    if (stat.isSymbolicLink()) return null;
+    if (stat.isDirectory()) return dotGitPath;
+    if (!stat.isFile() || stat.size > MAX_DOT_GIT_FILE_BYTES) return null;
+    const raw = await fs.readFile(dotGitPath, 'utf8');
+    const match = /^gitdir:\s*(.+?)\r?\n?$/.exec(raw);
+    if (!match?.[1]) return null;
+    const candidate = path.resolve(worktreePath, match[1].trim());
+    const gdStat = await fs.lstat(candidate);
+    if (gdStat.isSymbolicLink() || !gdStat.isDirectory()) return null;
+    return candidate;
+  } catch {
+    return null;
+  }
 }
 
 /** Read all unmerged (stage 1/2/3) entries from a temporary copy of the live index. */
@@ -141,22 +178,56 @@ export async function resolveWorktreeIndexAndGitDir(
   return { indexPath, gitDir };
 }
 
-/** Whether a resolved `<gitdir>` has an active merge, cherry-pick, revert, rebase, or sequencer state. */
-export async function hasActiveGitOperationInDir(gitDir: string): Promise<boolean> {
+export type GitOperationStateKind = 'none' | 'active' | 'orphan-rebase-head';
+
+/**
+ * Inspect `<gitdir>` for active Git operations vs. orphan historical markers.
+ * Active triggers match Git `wt-status.c` (`MERGE_HEAD`, `MERGE_AUTOSTASH`, `CHERRY_PICK_HEAD`,
+ * `REVERT_HEAD`, `rebase-merge/`, `rebase-apply/`, `sequencer/`). An isolated `REBASE_HEAD`
+ * without `rebase-merge/` or `rebase-apply/` is classified as `'orphan-rebase-head'`.
+ */
+export async function inspectGitOperationStateInDir(gitDir: string): Promise<GitOperationStateKind> {
   for (const name of [...GIT_OP_TRIGGER_FILES, ...GIT_OP_TRIGGER_DIRS]) {
     try {
       await fs.lstat(path.join(gitDir, name));
-      return true;
+      return 'active';
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
-  return false;
+  for (const name of GIT_OP_ORPHAN_HISTORY_FILES) {
+    try {
+      await fs.lstat(path.join(gitDir, name));
+      return 'orphan-rebase-head';
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return 'none';
+}
+
+export async function inspectGitOperationState(
+  worktreePath: string,
+  opts?: Pick<GitExecOpts, 'repairSafeDirectory' | 'timeoutMs' | 'deadlineAtMs' | 'signal'>,
+): Promise<GitOperationStateKind> {
+  const gitDir = (await resolveWorktreeGitDirFast(worktreePath))
+    ?? await resolveWorktreeGitDir(worktreePath, opts);
+  return inspectGitOperationStateInDir(gitDir);
+}
+
+/** Whether a resolved `<gitdir>` has an active merge, cherry-pick, revert, rebase, or sequencer state. */
+export async function hasActiveGitOperationInDir(gitDir: string): Promise<boolean> {
+  return (await inspectGitOperationStateInDir(gitDir)) === 'active';
+}
+
+/** Whether a resolved `<gitdir>` has an active operation or historical markers to preserve on recycle. */
+export async function hasPreservableGitDirStateInDir(gitDir: string): Promise<boolean> {
+  return (await inspectGitOperationStateInDir(gitDir)) !== 'none';
 }
 
 /** Whether `<gitdir>` has an active merge, cherry-pick, revert, rebase, or sequencer state. */
 export async function hasActiveGitOperation(worktreePath: string): Promise<boolean> {
-  return hasActiveGitOperationInDir(await resolveWorktreeGitDir(worktreePath));
+  return (await inspectGitOperationState(worktreePath)) === 'active';
 }
 
 interface GitOperationFilesResult {
@@ -193,7 +264,10 @@ async function readRewrittenRefs(worktreePath: string): Promise<Map<string, stri
 async function readGitOperationFiles(
   worktreePath: string,
   gitDir: string,
-  { collectCompanions }: { collectCompanions: boolean },
+  {
+    collectCompanions,
+    collectOrphanHistory = false,
+  }: { collectCompanions: boolean; collectOrphanHistory?: boolean },
 ): Promise<GitOperationFilesResult> {
   let hasActiveOp = false;
   const presentTriggerFiles: string[] = [];
@@ -226,10 +300,6 @@ async function readGitOperationFiles(
   }
 
   const files = new Map<string, Buffer>();
-  if (!hasActiveOp && !collectCompanions) {
-    return { hasActiveOp: false, files };
-  }
-
   let totalBytes = 0;
   const checkBudget = (byteLength: number): void => {
     if (files.size + 1 > MAX_GIT_STATE_FILES || totalBytes + byteLength > MAX_GIT_STATE_BYTES) {
@@ -255,6 +325,22 @@ async function readGitOperationFiles(
     checkBudget(stat.size);
     recordBytes(relPosix, await fs.readFile(absPath));
   };
+
+  if (!hasActiveOp && !collectCompanions) {
+    if (collectOrphanHistory) {
+      for (const name of GIT_OP_ORPHAN_HISTORY_FILES) {
+        const absPath = path.join(gitDir, name);
+        try {
+          await fs.lstat(absPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          throw error;
+        }
+        await recordFile(name, absPath);
+      }
+    }
+    return { hasActiveOp: false, files };
+  }
 
   for (const name of presentTriggerFiles) {
     await recordFile(name, path.join(gitDir, name));
@@ -518,8 +604,9 @@ export async function captureWorktreeConflictState(
   const gitDir = resolvedGitDir ?? await resolveWorktreeGitDir(worktreePath);
   const { hasActiveOp, files: gitdirFiles } = await readGitOperationFiles(worktreePath, gitDir, {
     collectCompanions: unmergedEntries.length > 0,
+    collectOrphanHistory: true,
   });
-  if (unmergedEntries.length === 0 && !hasActiveOp) return null;
+  if (unmergedEntries.length === 0 && !hasActiveOp && gitdirFiles.size === 0) return null;
 
   const topEntries: Array<{ name: string; sha: string }> = [];
 
@@ -697,6 +784,7 @@ export async function liveConflictStateMatches(
 
     const { files: liveGitdir } = await readGitOperationFiles(worktreePath, gitDir, {
       collectCompanions: liveUnmerged.length > 0,
+      collectOrphanHistory: true,
     });
     if (allowPartialRestore) {
       for (const [relPosix, liveBuf] of liveGitdir) {

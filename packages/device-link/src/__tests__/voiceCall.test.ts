@@ -270,4 +270,155 @@ describe('remote voice call device-link contract', () => {
       }),
     ).toBeNull();
   });
+
+  it('supports v2 ordinary-session calls, get-voices, finish-utterance, global settings, and companion overrides', () => {
+    expect(parseRemoteVoiceCallRequest({ op: 'probe', sessionId: 'sess-1' })).toEqual({
+      op: 'probe',
+      sessionId: 'sess-1',
+    });
+    expect(parseRemoteVoiceCallRequest({ op: 'probe', botId: '', sessionId: 'sess-1' })).toBeNull();
+    expect(parseRemoteVoiceCallRequest({ op: 'start', callId: 'c1', sessionId: 'sess-1' })).toEqual({
+      op: 'start',
+      callId: 'c1',
+      sessionId: 'sess-1',
+    });
+    expect(parseRemoteVoiceCallRequest({ op: 'get-settings' })).toEqual({
+      op: 'get-settings',
+    });
+    expect(parseRemoteVoiceCallRequest({ op: 'finish-utterance', callId: 'c1' })).toEqual({
+      op: 'finish-utterance',
+      callId: 'c1',
+    });
+    expect(isInteractiveInvoke(DL_VOICE_CALL_CHANNEL, [{ op: 'finish-utterance', callId: 'c1' }])).toBe(true);
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'get-voices',
+        providerId: 'openai-byok',
+        agent: 'codex',
+        modelId: 'gpt-4o-mini-tts',
+        protocol: 'openai',
+      }),
+    ).toEqual({
+      op: 'get-voices',
+      providerId: 'openai-byok',
+      agent: 'codex',
+      modelId: 'gpt-4o-mini-tts',
+      protocol: 'openai',
+    });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        scope: 'global',
+        mode: 'speech',
+        speechSelection: {
+          mode: 'speech',
+          providerId: 'openai-byok',
+          agent: 'codex',
+          modelId: 'gpt-4o-mini-tts',
+          protocol: 'openai',
+          voice: 'coral',
+          speed: 1.1,
+        },
+        sentencePlayback: false,
+      }),
+    ).toEqual({
+      op: 'set-settings',
+      scope: 'global',
+      mode: 'speech',
+      speechSelection: {
+        mode: 'speech',
+        providerId: 'openai-byok',
+        agent: 'codex',
+        modelId: 'gpt-4o-mini-tts',
+        protocol: 'openai',
+        voice: 'coral',
+        speed: 1.1,
+      },
+      sentencePlayback: false,
+    });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        botId: 'bot-1',
+        override: {
+          mode: 'speech', speechVoice: 'nova', speechModelKey: 'openai-byok:gpt-4o-mini-tts',
+          realtimeVoice: 'voice-1', realtimeProtocol: 'qwen-audio-realtime',
+          realtimeModelKey: 'dashscope-qwen-realtime',
+          speechProtocol: 'openai',
+        },
+      }),
+    ).toEqual({
+      op: 'set-settings',
+      botId: 'bot-1',
+      override: {
+        mode: 'speech', speechVoice: 'nova', speechModelKey: 'openai-byok:gpt-4o-mini-tts',
+        realtimeVoice: 'voice-1', realtimeProtocol: 'qwen-audio-realtime',
+        realtimeModelKey: 'dashscope-qwen-realtime',
+        speechProtocol: 'openai',
+      },
+    });
+    expect(parseRemoteVoiceCallRequest({
+      op: 'set-settings', botId: 'bot-1', override: { speechVoice: 'nova', speechProtocol: 'unknown' },
+    })).toBeNull();
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        botId: 'bot-1',
+        override: null,
+      }),
+    ).toEqual({
+      op: 'set-settings',
+      botId: 'bot-1',
+      override: null,
+    });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        scope: 'global',
+        openingGreeting: false,
+        playInteractionSound: false,
+      }),
+    ).toEqual({
+      op: 'set-settings',
+      scope: 'global',
+      openingGreeting: false,
+      playInteractionSound: false,
+    });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        scope: 'global',
+        openingGreeting: null,
+      }),
+    ).toEqual({
+      op: 'set-settings',
+      scope: 'global',
+      openingGreeting: null,
+    });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        scope: 'global',
+        playInteractionSound: null,
+      }),
+    ).toBeNull();
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'play-opening-greeting',
+        callId: 'call-1',
+      }),
+    ).toEqual({
+      op: 'play-opening-greeting',
+      callId: 'call-1',
+    });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'play-opening-greeting',
+        callId: '',
+      }),
+    ).toBeNull();
+    expect(
+      isInteractiveInvoke(DL_VOICE_CALL_CHANNEL, [{ op: 'play-opening-greeting', callId: 'call-1' }]),
+    ).toBe(true);
+  });
 });

@@ -11,6 +11,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(),
                                     decoderFactory: RTCDefaultVideoDecoderFactory())
   }()
+  private static let videoCapabilities = factory.rtpReceiverCapabilities(forKind: kRTCMediaStreamTrackKindVideo).codecs
   let epoch: String
   let attempt = UUID().uuidString
   var emit: ([String: Any]) -> Void = { _ in }
@@ -159,7 +160,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     // Receive-only: never create microphone or camera capture tracks.
     let direction = RTCRtpTransceiverInit()
     direction.direction = .recvOnly
-    rtc.addTransceiver(of: .video, init: direction)
+    RemoteDesktopCodecPreference.apply(to: rtc.addTransceiver(of: .video, init: direction),
+                                       capabilities: Self.videoCapabilities)
     rtc.addTransceiver(of: .audio, init: direction)
     channel = rtc.dataChannel(forLabel: "input-v1", configuration: RTCDataChannelConfiguration())
     channel?.delegate = self

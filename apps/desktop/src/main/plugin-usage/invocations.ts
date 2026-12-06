@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { PluginUsageSource } from '@cindy/plugin-protocol';
 import type { PluginUsageEntryKind, PluginUsageOutcome } from '../../shared/pluginUsage.js';
 
 export type PluginInvocationKind = PluginUsageEntryKind;
@@ -27,6 +28,7 @@ interface InvocationSource {
   parentId?: string;
   operation?: string;
   sessionId?: string;
+  origin?: PluginUsageSource;
 }
 
 const LIFETIME_MS = 600_000;
@@ -88,6 +90,17 @@ export class PluginInvocations {
     if (entry.accepted) return;
     entry.accepted = true;
     entry.observer?.accepted(entry.id, entry.kind, this.now());
+  }
+
+  /** A one-shot Host acceptance needs no live parent-correlation slot of its own. */
+  recordAccepted(pluginId: string, kind: PluginInvocationKind, source: InvocationSource): void {
+    if (source.parentId !== undefined) {
+      if (!this.current(source.parentId, pluginId).accepted) return invalid();
+      return;
+    }
+    if (!this.deps.scope(pluginId)) return;
+    const observer = this.deps.observe(pluginId, source);
+    if (observer?.isCurrent()) observer.accepted(source.id ?? this.id(), kind, this.now());
   }
 
   settle(invocation: PluginInvocation, outcome: PluginUsageOutcome): void {

@@ -23,7 +23,9 @@ export async function loadSessionScheduleIndex(
   maker: Pick<MobileMakerTransport, 'schedule'>,
   options: LoadSessionScheduleIndexOptions = {},
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
-  const schedules = normalizeScheduleList(await maker.schedule.list());
+  // The sidebar index only needs schedule metadata/timing/targetSessionId;
+  // omit multi-KB prompts/scripts on hosts that support summaryOnly (older hosts ignore it).
+  const schedules = normalizeScheduleList(await maker.schedule.list(undefined, { summaryOnly: true }));
   if (maker.schedule.listSidebarIndexRuns) {
     try {
       return buildLightweightSessionScheduleIndex(await maker.schedule.listSidebarIndexRuns(), schedules);

@@ -280,13 +280,20 @@ export async function obtainGhostInstallConsent(
     ? Math.floor(rawRunningEngineTurnCount)
     : 0;
   const forced = policy.mode === 'prompt' && (policy.force === true || runningEngineTurnCount > 0);
-  const freshGrant = policy.mode === 'prompt' && policy.freshGrant === true;
+  const localReplacement = policy.mode === 'prompt' && (policy.origin === 'local-file' || policy.origin === 'forge') &&
+    policy.target?.sourceChanged === true;
+  const freshGrant = policy.mode === 'prompt' && (policy.freshGrant === true || localReplacement);
   const facts = evaluateGhostInstallConsent(freshGrant ? null : installed, manifest, forced);
   if (!facts) return { mode: 'unprompted' };
   if (policy.mode === 'automatic') throw new GhostInstallConsentRequiredError(facts);
   const nextUi = describeConsentUi(manifest);
   const previousUi = describeConsentUi(installed?.manifest);
-  const summary = (facts.kind === 'install' ? manifest.description : manifest.releaseNotes)?.trim();
+  // Keep the update/version and account-change context while asking for all new-source grants.
+  const update = localReplacement && installed ? evaluateGhostInstallConsent(installed, manifest, true) : null;
+  const displayed = update?.kind === 'update' && facts.kind === 'install'
+    ? { ...update, added: facts.permissions, unchangedCount: 0, risks: facts.risks }
+    : facts;
+  const summary = (displayed.kind === 'install' ? manifest.description : manifest.releaseNotes)?.trim();
   let confirmed: boolean;
   try {
     confirmed = await policy.prompt({
@@ -305,7 +312,7 @@ export async function obtainGhostInstallConsent(
       ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local' && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
       ...(runningEngineTurnCount > 0 ? { runningEngineTurnCount } : {}),
       facts: {
-        ...facts,
+        ...displayed,
         ...(summary ? { summary } : {}),
         ...(nextUi || previousUi ? { uiPresentation: { next: nextUi, previous: previousUi } } : {}),
       },
@@ -316,7 +323,7 @@ export async function obtainGhostInstallConsent(
   if (!confirmed) {
     throwIpcError(
       'MUTATION_CANCELLED',
-      facts.kind === 'install' ? '用户取消了插件安装' : '用户取消了插件更新',
+      displayed.kind === 'install' ? '用户取消了插件安装' : '用户取消了插件更新',
     );
   }
   return {

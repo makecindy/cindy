@@ -14,27 +14,42 @@ function harness() {
   let historyCurrent = true;
   let enabled = true;
   const events = new Map<string, { pluginId: string; kind: string; at: number }>();
+  const sources: unknown[] = [];
   const outcomes = new Map<string, string>();
   const invocations = new PluginInvocations({
     scope: pluginId => enabled ? `${epoch}:${pluginId}:approved-1` : null,
     id: () => `host-${++sequence}`,
     now: () => clock,
-    observe: pluginId => {
+    observe: (pluginId, source) => {
       const owner = epoch;
       return {
         isCurrent: () => owner === epoch && historyCurrent,
-        accepted: (id, kind, at) => events.set(id, { pluginId, kind, at }),
+        accepted: (id, kind, at) => {
+          events.set(id, { pluginId, kind, at });
+          sources.push(source.origin);
+        },
         settled: (id, outcome) => outcomes.set(id, outcome),
       };
     },
   });
-  return { invocations, events, outcomes, changeOwner: () => { epoch = 'owner-2'; },
+  return { invocations, events, outcomes, sources, changeOwner: () => { epoch = 'owner-2'; },
     clear: () => { historyCurrent = false; },
     disable: () => { enabled = false; },
     expire: () => { clock += 600_001; } };
 }
 
 describe('Host-owned plugin invocations', () => {
+  it('records a Host-accepted action with its source and preserves an existing parent', () => {
+    const { invocations, events, sources, disable } = harness();
+    const tool = invocations.begin('plugin-a', 'tool');
+    invocations.accept(tool);
+    invocations.recordAccepted('plugin-a', 'panel', { origin: 'automatic', parentId: tool.id });
+    invocations.recordAccepted('plugin-a', 'card-action', { origin: 'user' });
+    disable();
+    invocations.recordAccepted('plugin-a', 'main-view', { origin: 'user' });
+    expect([...events.values()].map(event => event.kind)).toEqual(['tool', 'card-action']);
+    expect(sources).toEqual([undefined, 'user']);
+  });
   it('counts a confirmed tool once and keeps its child input in the same invocation', () => {
     const h = harness();
     const tool = h.invocations.begin('plugin-a', 'tool');

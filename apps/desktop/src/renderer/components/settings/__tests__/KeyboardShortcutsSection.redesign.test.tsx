@@ -41,6 +41,7 @@ vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutGlobalFailures: () => [],
   getAppShortcutOverrides: () => storeState.overrides,
   getAppShortcutPlatform: () => 'darwin',
+  getAppShortcutLinuxX11: () => false,
   subscribeAppShortcuts: (cb: () => void) => {
     storeState.listeners.add(cb);
     return () => storeState.listeners.delete(cb);

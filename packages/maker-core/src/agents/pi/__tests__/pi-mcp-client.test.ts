@@ -16,7 +16,7 @@ const compiled = ts.transpileModule(
   { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
 ).outputText;
 
-function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask') {
+function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask', serverName = 'cindy') {
   const context: Record<string, any> = {
     fetch: fetchImpl, URL, Headers, AbortController, TextDecoder, process: { env: {} },
     // 沙箱没有模块系统：bridge 顶部的 node:crypto import 在切片后丢失，
@@ -33,7 +33,7 @@ function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask') {
   runInNewContext(compiled, context);
   // These unit cases inject fetch to verify response and cancellation semantics
   // on the HTTPS path. Loopback uses a direct socket and is covered by real Pi integration.
-  const client = new context.Client({ name: 'cindy', url: 'https://example.test/mcp' }, 'fake-token');
+  const client = new context.Client({ name: serverName, url: 'https://example.test/mcp' }, 'fake-token');
   client.finishStartup();
   const gateway = new context.Gateway();
   gateway.add('cindy', client, [{ name: 'ghost_call', inputSchema: {
@@ -689,6 +689,25 @@ describe('Pi MCP request lifecycle', () => {
     await expect(result).resolves.toMatchObject({ content: [{ text: 'clicked' }] });
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  // #15184: exercise the generated Pi client's actual request timer. Only
+  // the local repository import needs to outlive the normal ten-minute wait.
+  it.each([['https://example.test/repo.git', 62], [undefined, 10]] as const)(
+    'bounds create_project with repository URL %s at %i minutes', async (repository_url, minutes) => {
+      vi.useFakeTimers();
+      const fetchImpl = vi.fn(async (_url, options) => {
+        if (JSON.parse(options.body).method === 'notifications/cancelled') return new Response(null, { status: 202 });
+        return new Promise<Response>((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+      });
+      const { client } = gatewayWithFetch(fetchImpl, 'ask', 'cindy_helper');
+      const result = client.request('tools/call', { name: 'call_tool', arguments: { name: 'create_project', args: { repository_url } } });
+      const expected = expect(result).rejects.toThrow('request timed out');
+      await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
+      expect(fetchImpl.mock.calls[0][1].signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expected;
+    },
+  );
 
   it.each(['cancel', 'timeout'] as const)('aborts an in-flight response on %s without blaming its arguments', async (action) => {
     vi.useFakeTimers();

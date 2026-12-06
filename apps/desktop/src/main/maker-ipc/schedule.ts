@@ -522,6 +522,9 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
       );
       return { ok: true as const, ...installed };
     } catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === 'HOOK_NODE_REQUIRED') {
+        throwIpcError('INTERNAL', 'HOOK_NODE_REQUIRED');
+      }
       if (err instanceof HookScriptUtilityModelError) return err.failure;
       throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
     }

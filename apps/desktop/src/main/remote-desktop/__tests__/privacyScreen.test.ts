@@ -5,8 +5,12 @@ import { beforeEach, expect, it, vi } from 'vitest';
 vi.mock('node:os', { spy: true });
 const state = vi.hoisted(() => ({ windows: [] as any[], displays: [] as any[], confirm: vi.fn() }));
 const excludeMask = vi.hoisted(() => vi.fn((_handle: Buffer) => true));
+const configureMacMask = vi.hoisted(() => vi.fn((_win: unknown, _lowered: boolean) => true));
 vi.mock('../../windowsTaskbarNative', () => ({
   loadWindowsTaskbarNative: async () => ({ excludePrivacyMaskFromCapture: excludeMask }),
+}));
+vi.mock('../../macosDesktopBlur', () => ({
+  configureMacPrivacyMask: configureMacMask,
 }));
 const away = vi.hoisted(() => ({
   permission: vi.fn<() => Promise<'missing' | 'unknown' | 'granted'>>(),
@@ -117,10 +121,16 @@ vi.mock('electron', () => ({
 }));
 
 import { PrivacyScreen } from '../privacyScreen';
+import {
+  isLocalPrivacyScreenActive,
+  onLocalPrivacyScreenChange,
+  resetLocalPrivacyScreenPresenceForTests,
+} from '../privacyScreenPresence';
 import { AWAY_GUARD_GET_STATE_CHANNEL, AWAY_GUARD_PREVIEW_CHANNEL, AWAY_GUARD_PREVIEW_DELAY_MS } from '../../../shared/awayGuard';
 import { registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
 import { ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
+  resetLocalPrivacyScreenPresenceForTests();
   screen.removeAllListeners();
   state.displays = [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }];
   state.windows.length = 0;
@@ -641,5 +651,38 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     powerMonitor.removeAllListeners();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  }
+});
+
+it('configures macOS stationary shielding behavior and publishes local privacy presence across overlapping covers', async () => {
+  configureMacMask.mockClear();
+  const changes: boolean[] = [];
+  const unsub = onLocalPrivacyScreenChange((active) => changes.push(active));
+  const first = fixture();
+  const second = fixture();
+  try {
+    expect(isLocalPrivacyScreenActive()).toBe(false);
+    await first.masks.set(true, () => true);
+    expect(isLocalPrivacyScreenActive()).toBe(true);
+    expect(changes).toEqual([true]);
+    expect(configureMacMask).toHaveBeenCalledWith(state.windows[0], false);
+
+    first.masks.lowerForSystemPrompt(true);
+    expect(configureMacMask).toHaveBeenLastCalledWith(state.windows[0], true);
+    first.masks.lowerForSystemPrompt(false);
+    expect(configureMacMask).toHaveBeenLastCalledWith(state.windows[0], false);
+
+    await second.masks.set(true, () => true);
+    expect(changes).toEqual([true]);
+    first.masks.stop();
+    expect(isLocalPrivacyScreenActive()).toBe(true);
+    expect(changes).toEqual([true]);
+    second.masks.stop();
+    expect(isLocalPrivacyScreenActive()).toBe(false);
+    expect(changes).toEqual([true, false]);
+  } finally {
+    first.masks.stop();
+    second.masks.stop();
+    unsub();
   }
 });

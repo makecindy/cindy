@@ -251,7 +251,7 @@ describe('ChatInput 的入口门控与调用路由', () => {
     expect(sendFinish).toBeGreaterThan(onSend);
     expect(switchGuard).toBeGreaterThan(sendFinish);
     expect(source).toContain(
-      'disabled || settingsLocked || agentSendDispatchInFlight || agentSwitchInFlight',
+      'runtimeControlsDisabled || settingsLocked || agentSendDispatchInFlight || agentSwitchInFlight',
     );
   });
 

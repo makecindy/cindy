@@ -280,11 +280,10 @@ index c435fdd..bc4ed79 100644
  + (void)resolveImageFromConfig:(NSDictionary *)dict
                     imageLoader:(RCTImageLoader *)imageLoader
                 completionBlock:(void (^)(UIImage *_Nullable))completionBlock
-@@ -222,11 +453,21 @@ + (UIAction *)createActionItemFromConfig:(NSDictionary *)dict
+@@ -222,11 +453,14 @@ + (UIAction *)createActionItemFromConfig:(NSDictionary *)dict
                               imageLoader:(RCTImageLoader *)imageLoader
  {
    NSString *menuId = dict[@"menuId"];
-+  BOOL togglesInPlace = [dict[@"keepsMenuPresented"] boolValue];
  
 +  // Cindy patch: identify actions by menuId so the visible copy of an open menu can be found.
    UIAction *actionElement = [UIAction actionWithTitle:dict[@"title"]
@@ -292,14 +291,8 @@ index c435fdd..bc4ed79 100644
 -                                           identifier:nil
 +                                           identifier:menuId
                                                handler:^(__kindof UIAction *_Nonnull a) {
-+                                                // Cindy patch: a keepsMenuPresented toggle flips its own
-+                                                // checkmark; the JS round trip then writes the
-+                                                // authoritative values in place and refreshes the
-+                                                // menu on screen (rns_refreshVisibleMenusWithSource).
-+                                                if (togglesInPlace) {
-+                                                  a.state = a.state == UIMenuElementStateOn ? UIMenuElementStateOff
-+                                                                                            : UIMenuElementStateOn;
-+                                                }
++                                                // UIKit can pass an immutable action. The JS round trip
++                                                // refreshes the visible checkmark from the selected state.
                                                  menuAction(menuId);
                                                }];
  

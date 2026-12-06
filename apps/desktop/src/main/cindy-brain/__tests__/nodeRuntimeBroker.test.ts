@@ -4,6 +4,7 @@ import { session, utilityProcess } from 'electron';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { closeCliProxyBridge } from '../../maker-host/cli-proxy-bridge.js';
+import { resetOutboundProxyResolverStateForTest } from '../../maker-host/outbound-proxy-resolver.js';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,13 +13,14 @@ import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
 
-import { adaptPluginNodeProcess, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
+import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { withGhostResolvedLocale } from '../../../shared/ghost';
 import { handlePluginHostToolRequest, type PluginHostToolPorts } from '../hostToolSlot.js';
 import { authorizePluginHostToolCall } from '../../mcp-integrations/hostToolCaller.js';
 import { bindTaskActionInput } from '../../maker-ipc/taskActionAuthorization.js';
 import { createAcpProcessTransport } from '../../maker-host/acp-transport.js';
+import { computeToolchainThreadCapEnv } from '../../maker-host/toolchain-thread-cap.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
@@ -3650,6 +3652,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally {
       if (saved) Object.defineProperty(session.defaultSession, 'resolveProxy', saved);
       else Reflect.deleteProperty(session.defaultSession, 'resolveProxy');
+      resetOutboundProxyResolverStateForTest();
       await closeCliProxyBridge();
       for (const server of [upstream, direct]) {
         server.closeAllConnections();
@@ -3660,14 +3663,19 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
 
   // #14456 · unit: spawnHarness through the desktop fork. Bridge-only tests cannot
   // catch a missing HTTPS_PROXY in the actual engine environment after a GUI launch.
-  it.each(['system', 'explicit', 'remote'] as const)('selects the ACP child HTTPS proxy for %s', async mode => {
+  it.each(['system', 'stale-bridge', 'explicit', 'remote'] as const)('selects the ACP child HTTPS proxy for %s', async mode => {
     const original = process.env;
     process.env = { ...original };
-    for (const key of ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY']) {
+    for (const key of ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'CINDY_CLI_PROXY_BRIDGE_URL']) {
       delete process.env[key];
     }
     process.env.no_proxy = 'intranet.test';
     if (mode === 'explicit') process.env.https_proxy = 'http://explicit.test:8080';
+    if (mode === 'stale-bridge') {
+      process.env.HTTPS_PROXY = 'http://127.0.0.1:54620';
+      process.env.https_proxy = 'http://127.0.0.1:54620';
+      process.env.CINDY_CLI_PROXY_BRIDGE_URL = 'http://127.0.0.1:54620';
+    }
     const child = new FakeUtilityProcess();
     child.pid = undefined;
     const fork = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
@@ -3679,14 +3687,17 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     try {
       await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: mode === 'remote' });
       const env = fork.mock.calls[0][2]!.env as NodeJS.ProcessEnv;
-      if (mode === 'system') {
+      if (mode === 'system' || mode === 'stale-bridge') {
         expect(env.HTTPS_PROXY).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
         expect(env.https_proxy).toBe(env.HTTPS_PROXY);
+        expect(env.CINDY_CLI_PROXY_BRIDGE_URL).toBe(env.HTTPS_PROXY);
+        if (mode === 'stale-bridge') expect(env.HTTPS_PROXY).not.toBe('http://127.0.0.1:54620');
         await verifySystemRoutes(env.HTTPS_PROXY!);
         expect(env.NO_PROXY?.split(',')).toEqual(expect.arrayContaining(['intranet.test', '127.0.0.1', '::1']));
       } else {
         expect(env.https_proxy).toBe(mode === 'explicit' ? 'http://explicit.test:8080' : undefined);
         expect(env.HTTPS_PROXY).toBeUndefined();
+        expect(env.CINDY_CLI_PROXY_BRIDGE_URL).toBeUndefined();
       }
       expect(env.HTTP_PROXY ?? env.http_proxy).toBeUndefined();
     } finally {
@@ -3697,6 +3708,79 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       await closeCliProxyBridge();
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：GhostNodeRuntimeBroker.spawnHarness 与 listHarnessProcessPids 在本机
+  //   ACP 会话合并工具链限核 env(不覆盖用户已有变量,含 Windows 大小写不敏感键)、远端/访客会话跳过注入,
+  //   并准确暴露活体 harness PID 供 agent-process-priority 使用(退出即移除,绝不含共享 worker PID)。
+  // - Bug／规则依据：agent 资源占用治理第二/三层(toolchain-thread-cap.ts + agent-process-priority.ts)
+  //   补齐 ACP 插件引擎;跨平台 env 规则见 engineering-conventions.md §4。
+  // - 现有覆盖缺口：#14456 用例仅测代理 env,未覆盖限核 env 合并/远端隔离及 listHarnessProcessPids。
+  // - 最小失败输入：宿主有 CARGO_BUILD_JOBS、插件不继承环境时，本机 spawnHarness 仍应收到限核值；远端/访客不注入。
+  // - tier：unit(mock utilityProcess.fork,无真实子进程)。
+  it.each([['local', true], ['local', false], ['remote', true], ['guest', true]] as const)(
+    'applies the harness cap for %s workspace (inheritEnv=%s) and tracks live harness PIDs',
+    async (mode, inheritEnv) => {
+      const original = process.env;
+      process.env = { ...original, CARGO_BUILD_JOBS: '12' };
+      delete process.env.VITEST_MAX_FORKS;
+      delete process.env.MAKEFLAGS;
+      const child = new FakeUtilityProcess();
+      child.pid = 7766;
+      const fork = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
+        queueMicrotask(() => child.emit('message', { type: 'ready' }));
+        return child as never;
+      });
+      const resolveLocalHarnessExtraEnv = vi.fn((baseEnv: NodeJS.ProcessEnv = process.env) =>
+        computeToolchainThreadCapEnv({ capToolchainThreads: true, processPriority: 'low' }, baseEnv, 8));
+      const ghost = harnessGhost((g) => {
+        g.manifest.node!.inheritEnv = inheritEnv;
+      });
+      const broker = new GhostNodeRuntimeBroker({
+        getGhost: () => ghost,
+        prepareLocalHarnessProxy: () => undefined,
+        resolveLocalHarnessExtraEnv,
+      });
+      try {
+        await broker.spawnHarness(
+          'node-ghost',
+          'dsh',
+          mode === 'remote'
+            ? { remoteWorkspace: true }
+            : mode === 'guest'
+              ? { remoteWorkspace: true, guestWorkspace: true }
+              : undefined,
+        );
+        const env = fork.mock.calls[0][2]!.env as NodeJS.ProcessEnv;
+        expect(broker.listHarnessProcessPids()).toEqual([7766]);
+        if (mode === 'local') {
+          expect(resolveLocalHarnessExtraEnv).toHaveBeenCalledTimes(1);
+          expect(env.VITEST_MAX_FORKS).toBe('4');
+          expect(env.MAKEFLAGS).toBe(process.platform === 'win32' ? undefined : '-j4');
+          expect(env.CARGO_BUILD_JOBS).toBe(inheritEnv ? '12' : '4');
+          // Windows 环境变量大小写不敏感:已存在小写键时不重复注入大写键
+          expect(
+            mergeMissingEnv(
+              { vitest_max_forks: '9' },
+              { VITEST_MAX_FORKS: '4', CARGO_BUILD_JOBS: '4' },
+              'win32',
+            ),
+          ).toEqual({ vitest_max_forks: '9', CARGO_BUILD_JOBS: '4' });
+        } else {
+          expect(resolveLocalHarnessExtraEnv).not.toHaveBeenCalled();
+          expect(env.VITEST_MAX_FORKS).toBeUndefined();
+          expect(env.MAKEFLAGS).toBeUndefined();
+          expect(env.CARGO_BUILD_JOBS).toBe('12');
+        }
+        child.emit('exit', 0);
+        expect(broker.listHarnessProcessPids()).toEqual([]);
+      } finally {
+        broker.destroyAll();
+        fork.mockRestore();
+        process.env = original;
+      }
+    },
+  );
 
   // The async listener startup introduces a new pre-fork approval window.
   it('rechecks ACP approval after preparing the local bridge and before fork', async () => {

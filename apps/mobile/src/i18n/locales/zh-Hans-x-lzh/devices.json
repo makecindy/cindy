@@ -54,6 +54,36 @@
       "lastSeen": "近上线",
       "deviceId": "器 ID"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "云机",
+      "unknown": "电脑"
+    },
+    "connection": {
+      "direct": "E2EE 直连",
+      "relay": "E2EE 中继",
+      "deviceLink": "Device Link",
+      "offline": "离线",
+      "pending": "径未明"
+    },
+    "signal": {
+      "excellent": "甚佳",
+      "good": "良",
+      "fair": "平",
+      "slow": "缓",
+      "unavailable": "时延未测",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "彼端 {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "捷径",
     "infoSection": "器物详录",
     "manageSection": "治理",
@@ -997,7 +1027,7 @@
   "companionImport": {
     "title": "纳同伴",
     "entry": "自他 Agent 纳之",
-    "description": "择欲自 Hermes 或 OpenClaw 携来之物。",
+    "description": "择自 Hermes、OpenClaw 或 Grok Bot 携入之物。",
     "empty": "遍寻此机，未见已安装之 Agent。",
     "personality": "性情与行事之习",
     "memory": "关乎君之记忆",
@@ -1061,7 +1091,12 @@
     "bots": "讯之机器人",
     "botsNote": "纳后，{{source}} 中此等机器人将禁用，由同伴接掌。",
     "sourceDisabled": "原已禁用",
-    "botOwner": "主人 ID {{id}}"
+    "botOwner": "主人 ID {{id}}",
+    "grokBotExportInvalid": "未识有效之 Grok Bot 导出文。请录全篇 JSON 复语，或择 .json / .zip 档。",
+    "grokBotExportSecrets": "导出文中疑含密钥令牌，已拒纳。请去秘辛而复出之。",
+    "grokBotReviewNote": "未勾之忆与常课暂不径录，既立之后，由兹同伴与君核其脉络而后定。",
+    "grokBotPausedNote": "径入之常课初皆暂止，请先停 Grok Bot 旧课而后启。",
+    "loading": "方寻此机已安装之 Agent…"
   },
   "glance": {
     "open": "{{name}}之近况",

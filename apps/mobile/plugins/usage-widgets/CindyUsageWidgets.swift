@@ -473,6 +473,10 @@ struct CindyUsageWidgetsGlanceBundle: WidgetBundle {
     QuotaWidget()
     DailyUsageWidget()
     CindyAgentActivityGlanceWidget()
+    CindyVoiceTaskControl()
+    CindyVoiceCallControl()
+    CindyNewTaskControl()
+    CindyQuickOpenControl()
   }
 }
 

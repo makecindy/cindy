@@ -1,3 +1,7 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { app } from 'electron';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
@@ -17,13 +21,12 @@ vi.mock('../../usage/modelPricing', () => ({
   isModelPricingRefreshInFlight: vi.fn(),
 }));
 vi.mock('../../usage/referenceModelPricing', () => ({
-  getReferenceModelPricing: vi.fn(),
-  readModelPriceOverridesSnapshot: vi.fn(),
+  getReferenceModelPricing: vi.fn(() => ({})),
+  readModelPriceOverridesSnapshot: vi.fn(() => ({})),
 }));
 
-import { tx } from '../worker/opHandlers/tx.js';
+import { createDbClientForHandle } from '../client/createDbClientForHandle';
 import * as schema from '../schema';
-import type { DbClient } from '../client/DbClient';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current';
 import {
   collapseDayMonies,
@@ -32,8 +35,8 @@ import {
   incrementDailySpend,
   localDayKey,
 } from '../dailySpend';
-import { incrementDailyModelUsage } from '../dailyModelUsage';
-import { readUsageHistoryWith } from '../../usage/usageHistory';
+import { getModelUsageSince, incrementDailyModelUsage } from '../dailyModelUsage';
+import { __resetUsageHistoryCacheForTesting, readUsageHistory, readUsageHistoryWith } from '../../usage/usageHistory';
 import {
   __resetActiveLedgerCurrencyForTesting,
   setActiveLedgerCurrency,
@@ -70,7 +73,7 @@ function createHarness() {
   const sqlite = new Database(':memory:');
   sqlite.exec(DDL);
   const db = drizzle(sqlite, { schema });
-  const dbClient = { drizzle: db, tx: (name: string, args: unknown) => tx(sqlite, { name, args }) } as unknown as DbClient;
+  const dbClient = createDbClientForHandle({ db: sqlite, drizzle: db });
   setCurrentDbClient(dbClient, 'test-user');
   return {
     sqlite,
@@ -98,6 +101,28 @@ const cny = (amount: number) => ({
 });
 
 describe('daily ledger multi-currency rows', () => {
+  // Unit, local ledger compatibility: two plugins and a pre-upgrade row with
+  // the same day/model/currency used to upsert into one bucket.
+  it('round-trips independent plugin buckets through the SQLite writer and reader', async () => {
+    const harness = createHarness();
+    try {
+      harness.sqlite.exec(await readFile(new URL('../../../../drizzle/0151_opposite_nightcrawler.sql', import.meta.url), 'utf8'));
+      const delta = { agentKind: 'acp' as const, model: 'gemini-4-neon', inputTokensDelta: 10,
+        outputTokensDelta: 0, cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0 };
+      await incrementDailyModelUsage(delta);
+      await incrementDailyModelUsage({ ...delta, providerId: 'acp-plugin:example:first', engineName: 'Antigravity' });
+      await incrementDailyModelUsage({ ...delta, providerId: 'acp-plugin:example:second', engineName: 'Other engine' });
+      await incrementDailyModelUsage({ ...delta, providerId: 'acp-plugin:example:first', engineName: 'Antigravity' });
+      const rows = await getModelUsageSince('2026-01-01');
+      expect(rows.map(row => [row.model, row.providerId, row.engineName, row.inputTokens])).toEqual(expect.arrayContaining([
+        ['gemini-4-neon', undefined, undefined, 10],
+        ['gemini-4-neon', 'acp-plugin:example:first', 'Antigravity', 20],
+        ['gemini-4-neon', 'acp-plugin:example:second', 'Other engine', 10],
+      ]));
+      expect(rows).toHaveLength(3);
+    } finally { harness.close(); }
+  });
+
   it('never overwrites an existing day total when the ledger currency flips', async () => {
     // 回归护栏。此前 daily_spend 一天只有一行、币种冲突时直接用新金额覆盖旧累计,
     // 于是账本币种每翻转一次(换号、跨租户、上游漏发 currency)就静默丢掉当天已记的
@@ -245,6 +270,41 @@ describe('daily ledger multi-currency rows', () => {
       ).toMatchObject({ cost_amount: 2, cost_currency: 'USD' });
     } finally {
       harness.close();
+    }
+  });
+
+  // #13798 (Desktop unit): existing currency tests do not drive the panel refresh over both tables.
+  // One route key and a different spend total distinguish a fresh projection from a ledger rewrite.
+  it('refreshes the history cache while preserving model keys and independent daily spend', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'usage-history-ledger-'));
+    const harness = createHarness();
+    const getPath = vi.spyOn(app, 'getPath').mockReturnValue(root);
+    try {
+      harness.sqlite.exec(await readFile(new URL('../../../../drizzle/0151_opposite_nightcrawler.sql', import.meta.url), 'utf8'));
+      const timestamp = Date.now();
+      await incrementDailySpend(usd(7), timestamp);
+      await incrementDailyModelUsage({
+        agentKind: 'claude-code', model: 'group/fixture', money: usd(2),
+        inputTokensDelta: 10, outputTokensDelta: 3, cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0,
+      }, timestamp);
+      const ledger = () => ({
+        models: harness.sqlite.prepare('SELECT * FROM daily_model_usage').all(),
+        spend: harness.sqlite.prepare('SELECT * FROM daily_spend').all(),
+      });
+      const before = ledger();
+      const history = await readUsageHistory({ currency: 'USD', device: 'local', forceRefresh: true });
+      expect(history.totals.last30Days.amount).toBe(7);
+      expect(history.modelDaily).toMatchObject([{ model: 'group/fixture', tokens: 13, apiMoney: { amount: 2 } }]);
+      await vi.waitFor(async () => {
+        const cache = JSON.parse(await readFile(path.join(root, 'cache', 'usage-history.json'), 'utf8'));
+        expect(cache.payload.modelDaily).toEqual(history.modelDaily);
+      });
+      expect(ledger()).toEqual(before);
+    } finally {
+      getPath.mockRestore();
+      __resetUsageHistoryCacheForTesting();
+      harness.close();
+      await rm(root, { recursive: true, force: true });
     }
   });
 

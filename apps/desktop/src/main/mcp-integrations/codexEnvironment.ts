@@ -430,7 +430,10 @@ async function doStart(
     extraArgs.push('-c', `mcp_servers.${name}.bearer_token_env_var="${TOKEN_ENV}"`);
     if (appServerIds().includes(name)) extraArgs.push('-c', `mcp_servers.${name}.enabled=false`);
     extraArgs.push('-c', `mcp_servers.${name}.startup_timeout_sec=${MCP_TIMEOUT_SEC}`);
-    extraArgs.push('-c', `mcp_servers.${name}.tool_timeout_sec=${MCP_TIMEOUT_SEC}`);
+    // Codex configures tool deadlines per server. The built-in helper's create_project
+    // can wait for a 60-minute clone and the remote host's project registration.
+    const toolTimeoutSec = name === 'cindy_helper' ? 62 * 60 : MCP_TIMEOUT_SEC;
+    extraArgs.push('-c', `mcp_servers.${name}.tool_timeout_sec=${toolTimeoutSec}`);
   }
 
   log.info('codex MCP bridge wired', {

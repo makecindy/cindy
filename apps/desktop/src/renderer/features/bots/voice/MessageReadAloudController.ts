@@ -33,7 +33,7 @@ export class MessageReadAloudController {
   constructor(
     private readonly deps: {
       api: Pick<VoiceConversationApi, 'startPlayback' | 'speak' | 'readSpeech' | 'end' | 'onEvent'>;
-      botId: string;
+      botId?: string;
       sessionId: string;
       player(): SpeechPlayer;
     },
@@ -119,7 +119,7 @@ export class MessageReadAloudController {
       await this.deps.api.startPlayback({
         ...selection,
         callId: run.id,
-        botId: this.deps.botId,
+        ...(this.deps.botId ? { botId: this.deps.botId } : {}),
         sessionId: this.deps.sessionId,
       });
       if (!isCurrent()) return;

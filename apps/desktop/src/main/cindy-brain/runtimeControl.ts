@@ -47,6 +47,9 @@ export function createRuntimePluginControl(deps: {
   readTaskSettings?(sessionId: string): RuntimePluginSettings | undefined;
   captureOwner(): () => boolean;
   screen(point: RuntimeControlPoint, data: GhostControlPointData, target: RuntimePluginTarget, timeoutMs?: number): Promise<RuntimePluginControlResult>;
+  onApplied?(pluginId: string, sessionId: string): void;
+  /** Optional Forge observation before a host failure is handled by task policy. */
+  onHostFailure?(): void;
   warmSession?(sessionId: string): void;
   now?(): number;
 }) {
@@ -71,6 +74,7 @@ export function createRuntimePluginControl(deps: {
         result: GhostRuntimeControlPointResult,
         data: Data,
         assertCurrent: () => void,
+        markApplied: () => void,
       ) => Promise<Data | void>,
       signal?: AbortSignal,
       inputError?: Error,
@@ -103,6 +107,12 @@ export function createRuntimePluginControl(deps: {
       return (async () => {
         assertCurrent();
         let data = await readData();
+        const appliedControls = new Map<string, () => boolean>();
+        const noteApplied = (pluginId: string, current: () => boolean) => {
+          try {
+            if (deps.onApplied && current()) deps.onApplied(pluginId, sessionId);
+          } catch { /* Metering is optional. */ }
+        };
         const ask = async (target: RuntimePluginTarget) => {
           assertCurrent();
           if (inputError) throw inputError;
@@ -115,12 +125,14 @@ export function createRuntimePluginControl(deps: {
           } finally { for (const finish of release) finish(); }
         };
         const applyResult = async (target: RuntimePluginTarget, answer: { result?: RuntimePluginControlResult; error?: unknown }) => {
+          let decisionCurrent: (() => boolean) | undefined;
           try {
             if ('error' in answer) throw answer.error;
             const result = answer.result!;
+            const current = result[RUNTIME_PLUGIN_RESULT_CURRENT];
             const assertResultCurrent = () => {
               assertCurrent();
-              if (result[RUNTIME_PLUGIN_RESULT_CURRENT]?.() === false) {
+              if (current?.() === false) {
                 if (point === 'will-tool-call' || point === 'did-tool-result') {
                   throw new RuntimePluginControlError('block', target.pluginId, true, 'selection-changed');
                 }
@@ -128,6 +140,7 @@ export function createRuntimePluginControl(deps: {
               }
             };
             assertResultCurrent();
+            decisionCurrent = () => current?.() !== false;
             if (result.action === 'skip' || result.action === 'block' || result.action === 'skip-optimization') {
               // 默认生效的插件只做优化:`skip` 与 `block` 都不采用,一律降级为放行本次请求。
               const action = result.action !== 'skip-optimization' && !taskPicked.has(target.pluginId)
@@ -140,12 +153,22 @@ export function createRuntimePluginControl(deps: {
             const applied = result.action === 'tool' && !ownChoice && result.tool
               ? { ...result, tool: withoutDecision(result.tool) }
               : result;
-            data = await apply(applied, data, assertResultCurrent) ?? data;
+            let adopted = false;
+            const next = await apply(applied, data, assertResultCurrent, () => { adopted = true; });
             assertResultCurrent();
+            if (deps.onApplied && (adopted || (next !== undefined && next !== data))) {
+              appliedControls.set(target.pluginId, decisionCurrent);
+            }
+            data = next ?? data;
           } catch (error) {
             // An owner/selection/cancellation boundary always wins, including allow-on-failure.
             assertCurrent();
-            if (error instanceof RuntimePluginControlError) throw error;
+            if (error instanceof RuntimePluginControlError) {
+              if (!error.failure && error.action !== 'skip-optimization' && decisionCurrent)
+                noteApplied(target.pluginId, decisionCurrent);
+              throw error;
+            }
+            deps.onHostFailure?.();
             if (target.onFailure !== 'allow') {
               throw new RuntimePluginControlError(target.onFailure, target.pluginId, true);
             }
@@ -163,6 +186,9 @@ export function createRuntimePluginControl(deps: {
           try { answer = { result: await ask(target) }; }
           catch (error) { answer = { error }; }
           await applyResult(target, answer);
+        }
+        for (const [pluginId, current] of appliedControls) {
+          noteApplied(pluginId, current);
         }
         return data;
       })();

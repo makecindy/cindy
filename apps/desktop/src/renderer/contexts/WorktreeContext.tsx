@@ -14,6 +14,7 @@
  * Provider+hooks 范式，不引入新状态库。
  */
 
+import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import {
   createContext,
@@ -129,7 +130,7 @@ export function WorktreeProvider({ children }: { children: ReactNode }) {
         do {
           request.queued = false;
           try {
-            const session = await window.electronAPI.localDb.sessions.get(sessionId);
+            const session = await readLocalSessionInFlight(sessionId);
             if (!isCurrent()) return;
             if (!session || session.remoteHostId || session.deviceLinkDeviceId) return;
             let found: ObservedWorktree['info'] = null;

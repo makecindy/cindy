@@ -147,7 +147,12 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         ...(value.remoteInvocableOnly === true ? { remoteInvocableOnly: true } : {}),
         ...(sshHostId ? { sshHostId } : {}),
       };
-      const result = await ports.runtime().resolver.resolve(request);
+      const runtime = ports.runtime();
+      let result = await runtime.resolver.resolve(request);
+      if (result.outcome === 'missing') {
+        await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+        result = await runtime.resolver.resolve(request);
+      }
       if (value.existingSession === true && ports.saveDeferredRouteChoice) result.supportsDeferredSessionSelection = true;
       return remote ? modelGroupResolveResultForRemote(result) : result;
     },
@@ -177,6 +182,10 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           assertCurrent();
           if (!current || current.status === 'deleted' || current.status === 'archived') {
             throwIpcError('NOT_FOUND', 'Active task not found');
+          }
+          if (!findModelGroupRoute(readModelGroupsConfigForSelected(), selection)) {
+            await ports.runtime().refreshAutoModelGroupRoutes({ waitRemote: true });
+            assertCurrent();
           }
           if (!findModelGroupRoute(readModelGroupsConfigForSelected(), selection)) {
             throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route no longer exists');

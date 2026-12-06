@@ -38,18 +38,24 @@
     },
     "hint": {
       "speakNow": "Speak anytime",
-      "muted": "Muted — tap mic to speak"
+      "muted": "Muted — tap mic to speak",
+      "tapForMore": "Speak anytime · Tap for transcript & settings"
     },
     "actions": {
       "mute": "Mute",
       "unmute": "Unmute",
       "interrupt": "Interrupt",
+      "stopTask": "Stop current task",
       "end": "End call",
       "reconnect": "Reconnect",
       "dismiss": "Dismiss",
       "showTranscript": "Show call transcript",
       "hideTranscript": "Hide call transcript",
-      "openConversation": "Open conversation"
+      "openConversation": "Open conversation",
+      "collapse": "Collapse call bar",
+      "expand": "Expand call bar",
+      "sendUtterance": "Send utterance now",
+      "more": "More"
     },
     "notice": {
       "reconnecting": "Voice connection dropped — reconnecting ({{attempt}}/{{max}})…",
@@ -66,10 +72,11 @@
       "permission": "Microphone permission is required. Enable it in system settings and try again.",
       "microphone": "Could not start the microphone. Check your audio device and try again.",
       "busy": "Another voice call is already active. End it first to start a new one.",
-      "modelUnavailable": "No realtime voice model is available on your computer. Check companion voice settings on Desktop.",
+      "modelUnavailable": "No voice model is configured on your computer. Check Settings → Voice.",
       "hostOffline": "Your computer is offline or disconnected. Reconnect and try again.",
       "invalidCompanion": "Voice calls are not available in this conversation.",
-      "connection": "Voice connection dropped. Tap Reconnect to try again."
+      "connection": "Voice connection dropped. Tap Reconnect to try again.",
+      "invalidSession": "This task is unavailable or does not support voice calls."
     },
     "settings": {
       "title": "Voice Call Settings",
@@ -79,8 +86,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "Realtime Voice · Cindy AI",
       "cindyPro": "Realtime Voice Pro · Cindy AI",
-      "cindyStandardHint": "Standard tier · fast response and lower cost",
-      "cindyProHint": "Pro tier · stronger understanding at a higher usage rate billed to your account",
+      "cindyStandardHint": "Standard tier · ~{{price}}/min (fast response, billed by usage)",
+      "cindyProHint": "Pro tier · ~{{price}}/min (stronger understanding, higher rate billed by usage)",
       "byokBadge": "Bring Your Own Key (BYOK)",
       "modelSection": "Realtime Voice Model",
       "protocolSection": "Realtime API Protocol",
@@ -101,7 +108,19 @@
       "hostUpgrade": "Cindy on “{{device}}” does not support remote voice settings yet. Update the desktop app and try again.",
       "loadFailed": "Could not load voice settings. Try again.",
       "saveFailed": "Could not save voice settings. Try again.",
-      "retry": "Retry"
+      "retry": "Retry",
+      "globalCurrentSection": "Current global voice settings",
+      "editGlobalVoice": "Edit global voice settings",
+      "voiceFallbackNotice": "The saved buddy voice does not match the current global model and fell back to the global voice.",
+      "companionModeSection": "Buddy conversation mode",
+      "companionVoiceSection": "Buddy voice",
+      "followGlobal": "Follow global",
+      "modeRealtime": "Realtime voice",
+      "modeRealtimeShort": "Low-latency full-duplex audio",
+      "modeSpeech": "Speech synthesis",
+      "modeSpeechShort": "Uses the task chat model with TTS",
+      "restoreFollowGlobal": "Restore follow global",
+      "companionOverrideFootnote": "Only mode and voice overrides are saved for this buddy. Models, speed, and sentence playback live in global Voice settings."
     }
   },
   "piSubagentControl": {
@@ -420,7 +439,7 @@
       "handoffTitleEnglishSource": "Handoff — the context summary sent to the next stretch of this conversation (not part of the chat transcript; shown only here)"
     },
     "compact": {
-      "savedTokens": "saved {{tokens}} tokens",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "Manual compact",
       "auto": "Auto compact",
       "aria": "Chat compacted"

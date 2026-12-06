@@ -5,59 +5,126 @@
  * 这里读出本私聊的话题入口并保持更新；气泡侧的上下文见 botDmThreadsContext.tsx，
  * 面板见 BotDmThreadViews。
  */
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { BotDmThreadSummary } from '../../../shared/botDmThread';
 import { isBotDmThreadUnread, subscribeBotReadState } from './botReadState';
 
-/**
- * Load the topics opened on messages of `rootSessionId` (the companion's main Chat) and keep
- * them current: a topic message, a companion reply finishing, window focus or a read change.
- */
-export function useBotDmThreadList(botId: string | null, rootSessionId: string | null, topicSessionIds: readonly string[]) {
-  const [threads, setThreads] = useState<ReadonlyMap<string, BotDmThreadSummary>>(() => new Map());
-  const owner = getDataOwnerGeneration();
-  const latest = useRef(0);
-  const reload = useCallback(() => {
-    if (!botId || !rootSessionId) return;
-    const request = ++latest.current;
-    void window.electronAPI.localDb.bots.dmThread.list({ botId, rootSessionId })
-      .then(rows => {
-        if (request !== latest.current || !isDataOwnerGenerationCurrent(owner)) return;
-        setThreads(new Map(rows.map(row => [row.rootClientId, row])));
-      })
-      // A failed read keeps the rows already shown; the next change reads again.
-      .catch(() => undefined);
-  }, [botId, owner, rootSessionId]);
-  const topicIds = topicSessionIds.join(',');
-  // A sealed reply patches an existing message, so the running set is watched as well.
-  const running = useSyncExternalStore(makerChatStore.subscribeAll, makerChatStore.getRunningSnapshot, makerChatStore.getRunningSnapshot);
-  const runningTopics = topicIds ? topicIds.split(',').filter(id => running.get(id)?.isRunning).join(',') : '';
-  useEffect(() => { reload(); }, [reload, runningTopics, topicIds]);
+type ThreadSummaries = ReadonlyMap<string, BotDmThreadSummary>;
+type SummaryListener = (threads: ThreadSummaries) => void;
+const EMPTY_SUMMARIES: ThreadSummaries = new Map();
+const summaryReaders = new Map<string, ReturnType<typeof createSummaryReader>>();
+
+function createSummaryReader(botId: string, rootSessionId: string, owner: ReturnType<typeof getDataOwnerGeneration>, dispose: () => void) {
+  const listeners = new Map<SummaryListener, string[]>();
+  let topicIds = new Set<string>();
+  let runningTopics = '';
+  let snapshot: ThreadSummaries | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  let reading = false;
+  let dirty = false;
+  let visibilityCycle = 0;
+  const current = () => listeners.size > 0 && isDataOwnerGenerationCurrent(owner);
+
+  const read = async () => {
+    if (!current()) return;
+    if (reading) { dirty = true; return; }
+    reading = true;
+    const cycle = visibilityCycle;
+    try {
+      const rows = await window.electronAPI.localDb.bots.dmThread.list({ botId, rootSessionId });
+      if (!current() || cycle !== visibilityCycle) return;
+      snapshot = new Map(rows.map(row => [row.rootClientId, row]));
+      for (const listener of listeners.keys()) listener(snapshot);
+    } catch {
+      return;
+    } finally {
+      reading = false;
+      if (!listeners.size) dispose();
+      if (dirty) { dirty = false; void read(); }
+    }
+  };
+
+  const reload = () => {
+    if (timer !== undefined || !current()) return;
+    timer = setTimeout(() => { timer = undefined; void read(); }, 120);
+  };
+  const getRunningTopics = () => {
+    const running = makerChatStore.getRunningSnapshot();
+    return [...topicIds].filter(id => running.get(id)?.isRunning).join(',');
+  };
+  const updateTopics = () => {
+    const nextIds = new Set([...listeners.values()].flat());
+    const added = [...nextIds].some(id => !topicIds.has(id));
+    const removed = [...topicIds].some(id => !nextIds.has(id));
+    topicIds = nextIds;
+    runningTopics = getRunningTopics();
+    return added || removed;
+  };
+
+  return {
+    reload,
+    subscribe(listener: SummaryListener, ids: string[]) {
+      const first = !listeners.size;
+      listeners.set(listener, ids);
+      const topicsChanged = updateTopics();
+      if (snapshot) listener(snapshot);
+      if (first) {
+        const offCreated = window.electronAPI?.localDb?.messages?.onCreated?.((payload, stamp) => {
+          if (topicIds.has(payload.sessionId) && isDataOwnerPushCurrent(stamp)) reload();
+        });
+        const offRunning = makerChatStore.subscribeAll(() => {
+          const nextRunning = getRunningTopics();
+          if (nextRunning === runningTopics) return;
+          runningTopics = nextRunning;
+          reload();
+        });
+        window.addEventListener('focus', reload);
+        unsubscribe = () => { offCreated?.(); offRunning(); window.removeEventListener('focus', reload); };
+        void read();
+      } else if (topicsChanged) {
+        reload();
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size) {
+          updateTopics();
+          return;
+        }
+        if (timer !== undefined) clearTimeout(timer);
+        timer = undefined;
+        dirty = false;
+        snapshot = undefined;
+        topicIds.clear();
+        visibilityCycle++;
+        unsubscribe?.();
+        unsubscribe = undefined;
+        if (!reading) dispose();
+      };
+    },
+  };
+}
+
+export function useBotDmThreadList(botId: string | null, rootSessionId: string | null, topicSessionIds: readonly string[], visible: boolean) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, botId, rootSessionId]);
+  const [result, setResult] = useState<{ key: string; threads: ThreadSummaries }>();
+  const reload = useCallback(() => summaryReaders.get(key)?.reload(), [key]);
+  const topicIds = JSON.stringify(topicSessionIds);
   useEffect(() => {
-    const ids = new Set(topicIds ? topicIds.split(',') : []);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const later = () => {
-      if (timer || !isDataOwnerGenerationCurrent(owner)) return;
-      timer = setTimeout(() => { timer = undefined; reload(); }, 120);
-    };
-    const offCreated = window.electronAPI?.localDb?.messages?.onCreated?.((payload, stamp) => {
-      if (isDataOwnerPushCurrent(stamp) && ids.has(payload.sessionId)) later();
-    });
-    window.addEventListener('focus', later);
-    return () => {
-      if (timer) clearTimeout(timer);
-      offCreated?.();
-      window.removeEventListener('focus', later);
-    };
-  }, [owner, reload, topicIds]);
-  // Read positions live in local storage; `readVersion` changes the context value so the
-  // unread dots re-render when a topic is read here or in another window.
+    if (!botId || !rootSessionId || !visible || !isDataOwnerGenerationCurrent(owner)) return;
+    const reader = summaryReaders.get(key) ?? createSummaryReader(botId, rootSessionId, owner, () => summaryReaders.delete(key));
+    summaryReaders.set(key, reader);
+    return reader.subscribe(threads => setResult({ key, threads }), JSON.parse(topicIds) as string[]);
+  }, [botId, key, owner, rootSessionId, topicIds, visible]);
   const [readVersion, setReadVersion] = useState(0);
-  useEffect(() => subscribeBotReadState(() => setReadVersion(version => version + 1)), []);
-  return { threads, reload, readVersion };
+  useEffect(() => {
+    if (visible && botId && rootSessionId) return subscribeBotReadState(() => setReadVersion(version => version + 1));
+  }, [botId, rootSessionId, visible]);
+  return { threads: result?.key === key ? result.threads : EMPTY_SUMMARIES, reload, readVersion };
 }
 
 export { isBotDmThreadUnread };

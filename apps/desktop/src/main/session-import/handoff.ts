@@ -9,15 +9,15 @@
 
 import { getDbClient } from '../localDb/client/current.js';
 import { buildHandoffText, type HandoffSourceMessage } from '../maker-ipc/agentHandoff.js';
-import type { NativeHarness } from './types.js';
+import type { ImportTargetHarness } from './types.js';
 
-const HARNESS_LABEL: Record<NativeHarness, string> = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi' };
+const HARNESS_LABEL: Record<ImportTargetHarness, string> = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi', acp: 'Plugin Engine' };
 /** 交接只需要近期逐字与早期一行提要：近期取足够多的行，早期只取用户消息。 */
 const RECENT_ROWS = 600;
 const EARLY_USER_TEXT_CAP = 600;
 
-export function harnessLabel(kind: NativeHarness): string {
-  return HARNESS_LABEL[kind];
+export function harnessLabel(kind: ImportTargetHarness, customLabel?: string | null): string {
+  return customLabel?.trim() || HARNESS_LABEL[kind];
 }
 
 function parse(raw: string): unknown {
@@ -60,12 +60,13 @@ async function readHandoffSource(sessionId: string): Promise<HandoffSourceMessag
 export async function buildImportHandoffMarker(params: {
   sessionId: string;
   fromLabel: string;
-  toHarness: NativeHarness;
+  toHarness: ImportTargetHarness;
+  toLabel?: string | null;
 }): Promise<{ id: string; clientId: string; content: string; createdAt: number }> {
   const messages = await readHandoffSource(params.sessionId);
   const handoff = buildHandoffText(messages, {
     fromLabel: params.fromLabel,
-    toLabel: harnessLabel(params.toHarness),
+    toLabel: harnessLabel(params.toHarness, params.toLabel),
     sessionId: params.sessionId,
     reason: 'agent-switch',
   });

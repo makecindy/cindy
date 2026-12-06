@@ -663,3 +663,30 @@ describe('中间件不算成品(素材候选)', () => {
     expect(sourcePathCandidatesFromDescriptor(d)).toEqual([]);
   });
 });
+
+// Value: includeCommandIntent: false lets outline and projection callers read structural
+// tool metadata (command text, MCP createdPath, file edits) without running shell intent lexing.
+// Gap: new describeToolUse option; verifies command intent is omitted while all other fields stay intact.
+// Minimal input: Bash, exec, and MCP delivery tool_use rows; tier: unit.
+describe('describeToolUse includeCommandIntent option', () => {
+  it('omits command intent for shell tools while preserving command text and non-command descriptors', () => {
+    const bash = describeToolUse('Bash', { command: 'git status && git diff --stat', cwd: '/repo' }, { includeCommandIntent: false });
+    expect(bash).toEqual({ kind: 'command', toolName: 'Bash', command: 'git status && git diff --stat', cwd: '/repo' });
+    expect(bash).not.toHaveProperty('intent');
+
+    const exec = describeToolUse(
+      'exec',
+      { command: 'cat src/a.ts', commandActions: [{ type: 'read', command: 'cat src/a.ts', path: 'src/a.ts' }] },
+      { includeCommandIntent: false },
+    );
+    expect(exec).toEqual({ kind: 'command', toolName: 'exec', command: 'cat src/a.ts' });
+    expect(exec).not.toHaveProperty('intent');
+
+    const mcp = describeToolUse(
+      'cindy_mcp_call_tool',
+      { server: 'cindy_docs', tool: 'render_pdf', args: { outPath: 'out/report.pdf', htmlPath: 'in/draft.html' } },
+      { includeCommandIntent: false },
+    );
+    expect(mcp).toMatchObject({ kind: 'mcp', createdPath: 'out/report.pdf' });
+  });
+});

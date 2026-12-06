@@ -1479,6 +1479,37 @@ describe('dynamic lizi MCP session context', () => {
       sessionId: 'codex-current-session',
       title: 'PR #263 首页用量面板缓存与展示',
     });
+
+    // Host-enforced auto rename mode forwards mode:'auto' and surfaces skip_reason cleanly.
+    const autoRename: SetCurrentSessionTitleDeps['setCurrentSessionTitle'] = vi.fn(
+      async ({ sessionId }) => ({
+        ok: true as const,
+        sessionId,
+        title: 'Existing Tagged Title',
+        skipped: true,
+        skipReason: 'tagged' as const,
+      }),
+    );
+    const autoServer = createXdtHelperMcpServer(
+      { setCurrentSessionTitle: autoRename },
+      { agentKind: 'codex', workingDir: '/repo', sessionId: 'tagged-session', vendorOptions: {} },
+    );
+    const autoRes = await tools(autoServer).call_tool.handler({
+      name: 'set_current_session_title',
+      args: { title: 'PR #99 Auto Title', mode: 'auto' },
+    });
+    expect(autoRename).toHaveBeenCalledWith({
+      sessionId: 'tagged-session',
+      title: 'PR #99 Auto Title',
+      mode: 'auto',
+    });
+    expect(parse(autoRes as never)).toEqual({
+      ok: true,
+      session_id: 'tagged-session',
+      title: 'Existing Tagged Title',
+      skipped: true,
+      skip_reason: 'tagged',
+    });
   });
 
   it('requires a dry-run token before batch-renaming sessions', async () => {

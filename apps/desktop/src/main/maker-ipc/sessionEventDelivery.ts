@@ -51,6 +51,8 @@ export interface DeliverSessionEventDeps {
     'isSessionInTurn' | 'scheduleIdleAfterTerminalBroadcast' | 'scheduleIdleAfterStatusBroadcast'
   >;
   readonly notifyGoalIdleAfterTurnSettled: (sessionId: string) => void;
+  /** 智能体原生后台任务表变化：暂存的后台命令完成续跑可能在等它们结束（BackgroundWakeDeferral）。 */
+  readonly notifyBackgroundTasksChanged?: (sessionId: string) => void;
   readonly settlePendingCredentialSwitch: (sessionId: string, source: string) => void;
   readonly settlePendingSessionRuntimeControlHolder:
     ((sessionId: string, reason: string) => void) | null;
@@ -202,6 +204,7 @@ export function deliverSessionEvent(
     noteBackgroundActivityTurnEnded(session);
   } else if (event.type === 'agent_task_update') {
     syncBackgroundCommandWork(session);
+    deps.notifyBackgroundTasksChanged?.(session.id);
   }
   if (event.type === 'done' && !isContinuationBoundary) {
     void deps.gitSnapshotCoordinator?.onTurnEnd(session.id);

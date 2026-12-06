@@ -142,3 +142,44 @@ describe('Claude rejection claim belongs to its status event', () => {
     expect(partial.representativeClaim).toBe('seven_day');
   });
 });
+
+// Unit, 2026-12-04 incident (subscription-account-pools.md): Claude accounts with Extra Usage
+// keep status='allowed' after hitting 100% or report isUsingOverage/overageInUse without HTTP 429.
+// Existing merge tests only checked <100% oscillation and status='rejected'.
+describe('Claude Extra Usage / 100% plan exhaustion', () => {
+  it('does not suppress a live 100% allowed SDK event with an older <100% oauth-endpoint reading', () => {
+    const exhausted = merge(endpoint, parseClaudeSdkRateLimitInfo({
+      status: 'allowed', rateLimitType: 'five_hour', utilization: 1, resetsAt: reset,
+    }, now + 2000)!);
+    expect(exhausted.fiveHour?.utilization).toBe(100);
+    expect(claudeAccountUsageLimit(exhausted, 'claude-sonnet', now + 2000)).toEqual({
+      limited: true, resetAtMs: reset * 1000,
+    });
+  });
+
+  it.each([
+    ['isUsingOverage', { status: 'allowed', rateLimitType: 'five_hour', resetsAt: reset, isUsingOverage: true }],
+    ['overageInUse', { status: 'allowed', rateLimitType: 'seven_day', resetsAt: reset, overageInUse: true }],
+    ['rateLimitType=overage', { status: 'allowed', rateLimitType: 'overage', resetsAt: reset }],
+    ['rejected with overageStatus', { status: 'rejected', rateLimitType: 'five_hour', resetsAt: reset, overageStatus: 'allowed' }],
+  ] as const)('marks active overage (%s) as limited and clears it on full endpoint recovery', (_label, raw) => {
+    const parsed = parseClaudeSdkRateLimitInfo(raw, now + 2000);
+    expect(parsed?.usingOverage).toBe(true);
+    const merged = merge(endpoint, parsed!);
+    expect(claudeAccountUsageLimit(merged, 'claude-opus', now + 2000)?.limited).toBe(true);
+    // Full oauth-endpoint refresh with remaining plan quota clears stale transient overage flag.
+    const recovered = merge(merged, { ...endpoint, updatedAt: now + 4000 });
+    expect(recovered.usingOverage).toBeUndefined();
+    expect(claudeAccountUsageLimit(recovered, 'claude-opus', now + 4000)?.limited).toBe(false);
+  });
+
+  it('does not carry an expired overage signal into a replacement SDK window', () => {
+    const overage = merge(endpoint, parseClaudeSdkRateLimitInfo({
+      rateLimitType: 'five_hour', status: 'allowed', isUsingOverage: true,
+    }, now + 1000)!);
+    const recovered = merge(overage, parseClaudeSdkRateLimitInfo({
+      rateLimitType: 'five_hour', utilization: 0.1, resetsAt: reset + 18_000,
+    }, reset * 1000)!);
+    expect(claudeAccountUsageLimit(recovered, 'claude-sonnet', reset * 1000)?.limited).toBe(false);
+  });
+});

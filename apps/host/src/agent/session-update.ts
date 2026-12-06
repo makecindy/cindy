@@ -87,7 +87,8 @@ export function createHostSessionUpdate(deps: {
   onSoftDelete?(sessionId: string, owner: CurrentDbClientSnapshot): Promise<void>;
   onManualTitleWrite?(sessionId: string): void;
   /** A model or provider change: the desktop's set-model, with the desktop IPC's arguments. */
-  setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown): Promise<unknown>;
+  setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown,
+    settings: { useStoredRoute: true }): Promise<unknown>;
   /** The working-directory move's ports (session-move.ts). */
   move: {
     /** The desktop's worktree registry, read only. */
@@ -141,7 +142,7 @@ export function createHostSessionUpdate(deps: {
         .where(eq(sessionTable.id, sessionId)).limit(1);
       if (!before) throwIpcError('NOT_FOUND', 'Session 不存在');
       runtimeSelection = await deps.setModel(sessionId, typeof patch.model === 'string' ? patch.model : before.model,
-        Object.hasOwn(patch, 'providerId') ? patch.providerId : undefined, undefined, undefined);
+        Object.hasOwn(patch, 'providerId') ? patch.providerId : undefined, undefined, undefined, { useStoredRoute: true });
       patch = { ...patch };
       delete patch.model;
       delete patch.providerId;
@@ -174,7 +175,10 @@ export function createHostSessionUpdate(deps: {
       dbClient, setObj,
     }));
     const update: Record<string, unknown> = { ...(isSettingsOnly || terminal ? {} : { updatedAt: Date.now() }), ...setObj };
-    if (typeof patch.title === 'string') update.title = patch.title;
+    if (typeof patch.title === 'string') {
+      update.title = patch.title;
+      update.titleSource = 'user';
+    }
     if (patch.pinnedAt === null) { update.pinnedAt = null; update.summary = null; }
     else if (typeof patch.pinnedAt === 'string') update.pinnedAt = Date.parse(patch.pinnedAt) || null;
     if (typeof patch.notificationsMuted === 'boolean') update.notificationsMuted = patch.notificationsMuted;

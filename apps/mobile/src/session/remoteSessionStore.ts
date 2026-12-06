@@ -688,7 +688,7 @@ let nextPendingHostAnchorRoundId = 0;
 let streamingFallbackSequence = 0;
 const GENERATED_FALLBACK_MIN_PREFIX_LENGTH = 12;
 const INITIAL_TEXT_DELTA_BATCH_INTERVAL_MS = 32;
-const VISIBLE_DETAIL_TEXT_DELTA_BATCH_INTERVAL_MS = 64;
+const VISIBLE_DETAIL_TEXT_DELTA_BATCH_INTERVAL_MS = 32;
 const BACKGROUND_TEXT_DELTA_BATCH_INTERVAL_MS = 96;
 const DEVICE_LINK_TRUNCATED_FLAG = '__deviceLinkTruncated';
 const pendingTextDeltaBatches = new Map<string, {
@@ -1630,8 +1630,21 @@ function userMessageCanConsumePendingLiveReply(
 // 当前权威设备列表(由首页从设备列表 API reconcile 后注入)。每次重算会话时基于它 + 当前 shards(stale 侧)
 // 重建身份索引,用于给会话算展示用 canonicalDeviceId(把 re-link 后残留 stale shard 认领回当前设备);
 // 为 null 时不归一,安全退化。
+export interface RemoteDeviceDirectoryEntry {
+  deviceId: string;
+  name: string;
+  online?: boolean;
+  isSelf?: boolean;
+}
+
+export interface RemoteDeviceDirectorySnapshot {
+  devices: readonly RemoteDeviceDirectoryEntry[];
+  authoritative: boolean;
+}
+
 const EMPTY_DEVICE_IDENTITY: readonly { deviceId: string; name: string }[] = [];
 let deviceList: readonly { deviceId: string; name: string }[] | null = null;
+let deviceDirectory: RemoteDeviceDirectorySnapshot | null = null;
 let conversationSearchDeviceModels: readonly {
   canOpen: boolean;
   deviceId: string;
@@ -1881,7 +1894,7 @@ function isDetailOnlySession(session: RemoteSession): boolean {
 }
 
 function reconcileVisibleSessions(): void {
-  const next = mergedSessions.filter((session) => !isDetailOnlySession(session)
+  const next = mergedSessions.filter((session) => !session.creationPreviewOnly && !isDetailOnlySession(session)
     && sessionListRemovalPreviews.pendingFields(session.id).length === 0
     && (CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source)));
   if (!sameElementRefs(visibleSessions, next)) visibleSessions = next;
@@ -3480,6 +3493,37 @@ export const remoteSessionStore = {
     return deviceList ?? EMPTY_DEVICE_IDENTITY;
   },
 
+  /** Live device directory with online/self flags and authoritative status; null until populated. */
+  getDeviceDirectory(): RemoteDeviceDirectorySnapshot | null {
+    return deviceDirectory;
+  },
+
+  setDeviceDirectory(devices: readonly RemoteDeviceDirectoryEntry[], authoritative: boolean): void {
+    const normalized = devices.map((device) => ({
+      deviceId: device.deviceId,
+      name: device.name,
+      ...(typeof device.online === 'boolean' ? { online: device.online } : {}),
+      ...(typeof device.isSelf === 'boolean' ? { isSelf: device.isSelf } : {}),
+    }));
+    if (
+      deviceDirectory
+      && deviceDirectory.authoritative === authoritative
+      && deviceDirectoryEntriesEqual(deviceDirectory.devices, normalized)
+    ) return;
+    deviceDirectory = { devices: normalized, authoritative };
+    emit();
+  },
+
+  /** Apply a confirmed account-level deletion to the current directory. */
+  removeDeviceFromDirectory(deviceId: string): void {
+    if (!deviceDirectory?.devices.some((device) => device.deviceId === deviceId)) return;
+    deviceDirectory = {
+      ...deviceDirectory,
+      devices: deviceDirectory.devices.filter((device) => device.deviceId !== deviceId),
+    };
+    emit();
+  },
+
   getConversationSearchDeviceModels(): readonly {
     canOpen: boolean;
     deviceId: string;
@@ -3777,8 +3821,21 @@ export const remoteSessionStore = {
   },
 
   renameDevice(deviceId: string, deviceName: string): void {
+    let directoryChanged = false;
+    if (deviceDirectory?.devices.some((device) => device.deviceId === deviceId && device.name !== deviceName)) {
+      deviceDirectory = {
+        ...deviceDirectory,
+        devices: deviceDirectory.devices.map((device) =>
+          device.deviceId === deviceId ? { ...device, name: deviceName } : device,
+        ),
+      };
+      directoryChanged = true;
+    }
     const shard = shards.get(deviceId);
-    if (!shard || shard.deviceName === deviceName) return;
+    if (!shard || shard.deviceName === deviceName) {
+      if (directoryChanged) emit();
+      return;
+    }
     shard.deviceName = deviceName;
     shard.sessions = shard.sessions.map((session) => stamp(session, deviceId, deviceName));
     recomputeSessions();
@@ -5655,7 +5712,9 @@ export const remoteSessionStore = {
       && !removedSession
       && !hadWorktreePreference
       && !hadWorktreeBranchPreferences
-    ) return;
+    ) {
+      return;
+    }
     bumpMessageVersion();
     recomputeSessions();
   },
@@ -5740,6 +5799,7 @@ export const remoteSessionStore = {
       bumpHomeStatusVersion();
     }
     deviceList = null;
+    deviceDirectory = null;
     bumpMessageVersion();
     emit();
   },
@@ -6100,6 +6160,22 @@ function deviceListsEqual(
   if (!a || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
     if (a[i].deviceId !== b[i].deviceId || a[i].name !== b[i].name) return false;
+  }
+  return true;
+}
+
+function deviceDirectoryEntriesEqual(
+  a: readonly RemoteDeviceDirectoryEntry[],
+  b: readonly RemoteDeviceDirectoryEntry[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].deviceId !== b[i].deviceId
+      || a[i].name !== b[i].name
+      || a[i].online !== b[i].online
+      || a[i].isSelf !== b[i].isSelf
+    ) return false;
   }
   return true;
 }
@@ -6579,6 +6655,11 @@ export function useRemoteSessionUsage(sessionId: string, enabled = true): Remote
 /** Device identity can change without changing any session's reconciled reference. */
 export function useRemoteDeviceIdentity() {
   return usePausableRemoteSessionStoreSnapshot('device-identity', remoteSessionStore.getDeviceIdentity);
+}
+
+/** Live device directory (names, online state, authoritative flag) without re-computing session lists. */
+export function useRemoteDeviceDirectory() {
+  return usePausableRemoteSessionStoreSnapshot('device-directory', remoteSessionStore.getDeviceDirectory);
 }
 
 /** Search reachability changes independently of message and home-status updates. */

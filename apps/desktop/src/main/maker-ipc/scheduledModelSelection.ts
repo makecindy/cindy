@@ -4,6 +4,7 @@ import { actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdFo
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission';
 import { resolveCompatibleSessionRuntimeEffort } from './sessionRuntimeControl';
 import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
+import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
 
@@ -16,6 +17,7 @@ export interface ScheduledModelSelection {
   providerId: string | null;
   effort: Effort | null;
   fastMode: boolean | 'ultrafast';
+  thinking?: boolean;
   /** Restored when returning from a temporary scheduled switch that narrowed permissionMode. */
   permissionMode?: ScheduledModelBaseline['permissionMode'];
 }
@@ -23,6 +25,9 @@ export interface ScheduledModelSelection {
 export type BuiltinScheduledModelSelection = Omit<ScheduledModelSelection, 'agentKind'> & {
   agentKind: AgentKind;
 };
+
+export type ScheduledModelPreferencePatch = Partial<Pick<ScheduledModelSelection,
+  'model' | 'providerId' | 'effort' | 'fastMode' | 'thinking'>>;
 
 export interface ScheduledModelSelectionLease {
   release: () => void;
@@ -37,6 +42,7 @@ export function createScheduledModelScope(deps: {
     };
     baseline: string | null;
     profileRevision?: string | null;
+    pendingModelChoice?: string | null;
   } | null>;
   write: (sessionId: string, baseline: ScheduledModelBaseline | null, profileRevision?: string | null, expectedBaseline?: string | null, restoredProfile?: ScheduledModelSelection) => Promise<void | boolean>;
   isBusy: (sessionId: string) => boolean;
@@ -107,6 +113,11 @@ export function createScheduledModelScope(deps: {
       // A permanent save owns the next selection, including across restart.
       // Keep its old baseline for retries until reconciliation accepts the save.
       if (baseline.pendingBotProfileVersion) return;
+      // A deferred user model/route selection (e.g. smart route or persisted remote manual pick)
+      // supersedes the pre-schedule baseline. Do not restore the obsolete baseline before the
+      // send transaction lands the user's newer choice.
+      const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
+      if (choice?.kind === 'route' || choice?.kind === 'manual') return;
       let restoredProfile: void | ScheduledModelSelection;
       try {
         restoredProfile = await deps.apply(sessionId, baseline);

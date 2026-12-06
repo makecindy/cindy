@@ -446,4 +446,102 @@ describe('createChannelModelGroupOverloadFallback', () => {
       'bot-msg-anchor-1',
     );
   });
+
+  // 依据：真实事故任务 a27a0f86（Slack Hook 任务在 Antigravity 撞 Third-party quota reached，
+  // 同池仍有健康兄弟账号但未绑智能路由）。
+  // 覆盖缺口：此前 decideChannelFallbackRecovery 仅在过载路径使用 canSwitchAccount，
+  // 非过载账号限额 / 计费耗尽在 modelGroupAutoSwitch=false 时直接 stop。
+  // 最小失败输入：acp-request-failed + Third-party quota reached、acp-usage-limit、billing_error、
+  // REMOTE_AGENT_GROUP_USAGE_LIMIT、HTTP 400、fromStartupFailure。Tier: unit。
+  it('switches sibling pool account on non-overload usage limit when Smart Routing auto-switch is off', () => {
+    const thirdPartyQuota = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.',
+    };
+
+    // 普通多账号池（即使全局 interruptedTurnsResume 关闭）：同池有健康兄弟账号时走短延迟换号重试。
+    const unbindLocal = bindImRuntimeFixture({ interruptedTurnsResume: () => false });
+    try {
+      expect(decideChannelFallbackRecovery({
+        errorData: thirdPartyQuota,
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: true,
+        modelGroupAutoSwitch: false,
+      })).toEqual({
+        action: 'retry-same-source',
+        attempt: 1,
+        maxAttempts: CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
+        delayMs: CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
+        forceContinuation: true,
+        requireAccountSwitch: true,
+      });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: { sdkError: 'billing_error', message: 'credit balance too low' },
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: true,
+        modelGroupAutoSwitch: false,
+      })).toEqual({
+        action: 'retry-same-source',
+        attempt: 1,
+        maxAttempts: CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
+        delayMs: CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
+        forceContinuation: false,
+        requireAccountSwitch: true,
+      });
+    } finally {
+      unbindLocal();
+    }
+
+    // 同池无可切账号、整组耗尽、非法请求 400、首派启动失败、以及达到重试上限时均不得触发同池重试。
+    expect(decideChannelFallbackRecovery({
+      errorData: thirdPartyQuota,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: { errorStatus: 429, usageLimit: true, message: '[REMOTE_AGENT_GROUP_USAGE_LIMIT] exhausted' },
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: { errorStatus: 400, message: 'invalid_request: quota parameter invalid' },
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: thirdPartyQuota,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+      fromStartupFailure: true,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: thirdPartyQuota,
+      sameSourceAttempt: CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+    })).toEqual({ action: 'stop' });
+  });
 });

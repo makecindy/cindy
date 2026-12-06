@@ -836,7 +836,7 @@ export async function addTab(
   sessionId: string,
   kind: TabKindId,
   initialState: unknown = null,
-  opts?: { onOptimisticAdd?: (tabId: string) => void; activate?: boolean; groupId?: TabGroupId },
+  opts?: { onOptimisticAdd?: (tabId: string) => void; activate?: boolean; groupId?: TabGroupId; memoryOnlyTabId?: string },
 ): Promise<TabState> {
   const activate = opts?.activate !== false;
   const prev = getBucket(sessionId);
@@ -847,7 +847,7 @@ export async function addTab(
     );
   }
   validateTabStateSize(initialState);
-  const id = makeTabId();
+  const id = opts?.memoryOnlyTabId && !shouldPersist(sessionId) ? opts.memoryOnlyTabId : makeTabId();
   const position = prev.tabs.length;
   const newTab: TabState = { id, kind, state: initialState };
   if (opts?.groupId) setTabGroup(id, opts.groupId);

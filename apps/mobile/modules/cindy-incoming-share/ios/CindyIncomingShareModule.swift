@@ -24,7 +24,7 @@ public final class CindyIncomingShareModule: Module {
     AsyncFunction("readSnapshotAsync") { () throws -> String? in try read(true) }
       .runOnQueue(DispatchQueue(label: "cindy.incoming-share.read"))
     Function("clearSnapshot") { (expected: String) throws -> Bool in
-      try IncomingShareSlot.withDefaults(group: self.group, wait: false) { defaults in
+      try IncomingShareSlot.withDefaults(group: self.group, wait: false, retryTimeoutMs: 150) { defaults in
         try IncomingShareSlot.clear(Data(expected.utf8), from: defaults)
       }
     }
@@ -35,7 +35,7 @@ public final class CindyIncomingShareModule: Module {
     Function("discardSnapshot") { (expected: String) throws -> Bool in
       let bytes = Data(expected.utf8)
       return try IncomingShareSlot.discard(bytes) { expected in
-        try IncomingShareSlot.withDefaults(group: self.group, wait: false) { defaults in
+        try IncomingShareSlot.withDefaults(group: self.group, wait: false, retryTimeoutMs: 150) { defaults in
           try IncomingShareSlot.clear(expected, from: defaults)
         }
       }

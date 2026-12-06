@@ -110,7 +110,12 @@ module.exports = {
       {
         type: "dir",
         filePath: "plugins/usage-widgets",
-        reasons: ["home-screen widget extension native source"],
+        reasons: ["home-screen widget and action-button control extension native source"],
+      },
+      {
+        type: "dir",
+        filePath: "plugins/shortcuts",
+        reasons: ["iOS App Intents and App Shortcuts native source and localizations"],
       },
       ...[
         "../desktop/native/menubar/BarlowCondensed-Medium.ttf",

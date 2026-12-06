@@ -62,8 +62,8 @@ const bedrockRuntimeDnsSuffixes = new Set([
   'csp.hci.ic.gov', 'api.aws.hci.ic.gov',
 ]);
 
-/** SDK-owned transports cannot inject fetch. Observe their existing Node errors
- * before SDK string conversion, scoped to requests created by this probe. No
+/** Observe native request errors through body consumption, after fetch may have
+ * resolved but before SDK string conversion. Scope them to this probe. No
  * transport replacement, trust changes, extra requests or raw error retention.
  */
 async function withNativeProbeNetworkErrors<T>(baseUrl: string, api: string, run: () => Promise<T>, record: (code: string) => void): Promise<T> {

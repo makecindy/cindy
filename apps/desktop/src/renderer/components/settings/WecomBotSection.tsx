@@ -267,11 +267,12 @@ export function WecomBotSectionView({
               {t('settings.wecomBot.ownerHint')}
             </p>
           )}
-          <div className="flex flex-col gap-2 sm:flex-row">
+          <div className="flex flex-wrap gap-2">
             {botId.trim() && !secret.trim() ? (
               <ImReconnectButton
                 variant="cta"
                 size="lg"
+                compact
                 loading={isSaving || status.kind === 'connecting'}
                 onReconnect={reconnect}
                 disabled={!canReconnect}
@@ -283,6 +284,7 @@ export function WecomBotSectionView({
               <Button data-setting-id={imBotSettings.wecom.id}
                 variant="cta"
                 size="lg"
+                compact
                 loading={isSaving || status.kind === 'connecting'}
                 type="button"
                 onClick={() => void connect()}
@@ -296,6 +298,7 @@ export function WecomBotSectionView({
               <Button data-setting-id={imBotSettings.wecom.id}
                 variant="secondary"
                 size="lg"
+                compact
                 loading={isDisconnecting}
                 type="button"
                 onClick={() => void handleDisconnect()}
@@ -361,10 +364,11 @@ export function WecomGroupNotificationSectionView({
       </div>
 
       {wecomGroup.configured ? (
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button data-setting-id={imBotSettings.wecom.id}
             variant="secondary"
             size="lg"
+            compact
             loading={wecomGroup.busy}
             type="button"
             disabled={wecomGroup.busy}
@@ -382,6 +386,7 @@ export function WecomGroupNotificationSectionView({
           <Button data-setting-id={imBotSettings.wecom.id}
             variant="secondary"
             size="lg"
+            compact
             type="button"
             disabled={wecomGroup.busy}
             onClick={() => {
@@ -578,20 +583,20 @@ function WecomSetupForm({ bot, onDisconnect }: { bot: ReturnType<typeof useWecom
       ) : (
         <p className="text-12 text-[var(--settings-source-meta)]">{t('settings.wecomBot.ownerHint')}</p>
       )}
-      <div className="flex flex-col gap-2 sm:flex-row">
+      <div className="flex flex-wrap gap-2">
         {botId.trim() && !secret.trim() ? (
-          <ImReconnectButton variant="cta" size="lg" loading={isSaving || status.kind === 'connecting'}
+          <ImReconnectButton variant="cta" size="lg" compact loading={isSaving || status.kind === 'connecting'}
             onReconnect={reconnect} disabled={!canReconnect} className="flex-1">
             {t('settings.wecomBot.reconnect')}
           </ImReconnectButton>
         ) : (
-          <Button data-setting-id={imBotSettings.wecom.id} variant="cta" size="lg" loading={isSaving || status.kind === 'connecting'}
+          <Button data-setting-id={imBotSettings.wecom.id} variant="cta" size="lg" compact loading={isSaving || status.kind === 'connecting'}
             type="button" onClick={() => void connect()} disabled={!canConnect} className="flex-1">
             {t('settings.wecomBot.connect')}
           </Button>
         )}
         {botId.trim() ? (
-          <Button data-setting-id={imBotSettings.wecom.id} variant="secondary" size="lg" loading={isDisconnecting}
+          <Button data-setting-id={imBotSettings.wecom.id} variant="secondary" size="lg" compact loading={isDisconnecting}
             type="button" onClick={() => void onDisconnect()} disabled={isDisconnecting} className="flex-1">
             <Trash2 size={13} />
             {t('settings.wecomBot.disconnect')}

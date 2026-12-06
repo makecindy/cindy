@@ -44,6 +44,16 @@ function makeDispatcher(overrides: Partial<CardActionDispatchDeps> = {}) {
 }
 
 describe('cardActionDispatch owner boundary', () => {
+  it('meters only an accepted click, excluding passive edits and failed delivery', async () => {
+    const onDelivered = vi.fn();
+    const { dispatcher, sendToGhost } = makeDispatcher({ onDelivered });
+    await expect(dispatcher.dispatch('call', 'save')).resolves.toEqual({ ok: true });
+    await expect(dispatcher.dispatch('call', 'edit', undefined, undefined, { text: 'draft' }, true))
+      .resolves.toEqual({ ok: true });
+    sendToGhost.mockImplementationOnce(() => { throw new Error('unavailable'); });
+    await expect(dispatcher.dispatch('call', 'save')).resolves.toEqual({ ok: false, reason: 'deliver-failed' });
+    expect(onDelivered).toHaveBeenCalledExactlyOnceWith('cindy-mivo', null);
+  });
   it('delivers passive edits without minting a send/Agent ticket or starting activity', async () => {
     const issueUserActionToken = vi.fn(() => 'ticket'), onActivityStart = vi.fn();
     const { dispatcher, sendToGhost, reopenForAction } = makeDispatcher({

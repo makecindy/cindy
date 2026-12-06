@@ -265,6 +265,8 @@ export interface UnifiedMobileModelGroupQuickEffort {
   effort: string;
   effortLabel: string;
   recommendedEffort?: string;
+  /** 混合分来源路由使用：勾选后清除任务级覆写、恢复各来源自定义设置。 */
+  customOption?: { label: string; onSelect(): void };
   hint?: string | null;
   onChange(effort: string): void;
 }

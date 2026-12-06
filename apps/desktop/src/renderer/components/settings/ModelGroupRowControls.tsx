@@ -2,15 +2,36 @@
  * 路由编辑页里的小控件：按模型排的路由和合并整个供应商的路由共用同一套
  * (名字那一行；来源行尾的移出图标按钮，「按权重」时的权重输入)。
  */
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { Select } from '@/components/ui/select';
 import { SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
-import { MODEL_GROUP_LIMITS, modelGroupWeight } from '../../../shared/modelGroups';
+import {
+  MODEL_GROUP_LIMITS,
+  MODEL_GROUP_TIERS,
+  modelGroupWeight,
+  type ModelGroupTier,
+} from '../../../shared/modelGroups';
 import { SettingsTextInput } from './SettingsTextInput';
+import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
+
+export function sourceRowClassName(off: boolean | undefined, unavailable: boolean) {
+  if (off) return '[&>span:nth-child(-n+2)]:opacity-60';
+  if (unavailable) return '[&>span:first-child]:opacity-60 [&>span:nth-child(2)>span:first-child>span:first-child]:opacity-60';
+}
+
+export function sourceRowHint(hint: ReactNode, reason: string | false | null | undefined) {
+  if (!reason) return hint;
+  return (
+    <span className="whitespace-normal [overflow-wrap:anywhere]">
+      {hint}{hint && ' · '}<span className="text-[var(--form-field-hint)]">{reason}</span>
+    </span>
+  );
+}
 
 export type RouteKind = 'model' | 'provider';
 
@@ -216,6 +237,47 @@ export function WeightInput({ value, label, onCommit }: { value: number; label: 
       onKeyDown={(event) => { if (event.key === 'Enter') commit(); }}
       className="w-[64px] shrink-0"
       inputClassName="text-right tabular-nums"
+    />
+  );
+}
+
+/**
+ * 「自动」选法下每个来源的优先级档位(主力 / 备用 / 兜底)：合并供应商与自定义路由共用同一个控件(DESIGN.md §4)。
+ * 单一且与当前覆盖不同的默认档可以直接选回；不同引擎有不同默认档，或默认值追上已存覆盖时，单独提供「跟随来源」。
+ */
+export function TierSelect({
+  value,
+  defaultTier,
+  label,
+  onChange,
+}: {
+  value: ModelGroupTier | undefined;
+  defaultTier: ModelGroupTier | undefined;
+  label: string;
+  onChange(next: ModelGroupTier | undefined): void;
+}) {
+  const { t } = useTranslation();
+  const effective = value ?? defaultTier ?? 'follow';
+  const showFollow = defaultTier === undefined || value === defaultTier;
+  const options = useMemo(() => {
+    const fixed = MODEL_GROUP_TIERS.map((tier) => ({
+      value: tier,
+      label: t(`modelGroups.settings.tierOptions.${tier}`),
+      ...(!showFollow && tier === defaultTier ? { description: t('modelGroups.settings.tierDefault') } : {}),
+    }));
+    return showFollow ? [{ value: 'follow', label: t('modelGroups.settings.tierFollowSource') }, ...fixed] : fixed;
+  }, [defaultTier, showFollow, t]);
+  return (
+    <Select
+      data-setting-id={modelGroupsSettings.routes.id}
+      label={label}
+      value={effective}
+      options={options}
+      width="xs"
+      onValueChange={(next) => {
+        if (next === effective) return;
+        onChange(next === 'follow' || (!showFollow && next === defaultTier) ? undefined : next as ModelGroupTier);
+      }}
     />
   );
 }

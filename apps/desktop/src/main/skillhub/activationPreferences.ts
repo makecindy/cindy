@@ -57,6 +57,8 @@ const store = createOverrideSettingsFile<SkillActivationPreferences>({
 export function readDisabledSkillPaths(descriptors?: readonly BuiltInSkillDescriptor[]): readonly string[] {
   store.invalidateIfChanged();
   const value = store.read();
+  if (value.disabledPaths.length === 0) return [];
+  const disabledSet = new Set(value.disabledPaths);
   const paths = value.disabledPaths.flatMap((source) => [source,
     ...(value.discoveryPaths?.[source] ?? []).filter((alias) => {
       try { return fs.existsSync(alias) && skillActivationKey(alias) === source; }
@@ -70,12 +72,12 @@ export function readDisabledSkillPaths(descriptors?: readonly BuiltInSkillDescri
     getUserDataDir(),
     getAppDataDir(),
   )) {
-    if (value.disabledPaths.includes(skillActivationKey(descriptor.absolutePath))) {
+    const absoluteKey = skillActivationKey(descriptor.absolutePath);
+    if (disabledSet.has(absoluteKey)) {
       try {
-        if (
-          skillActivationKey(descriptor.nativeClaudePath) ===
-          skillActivationKey(descriptor.absolutePath)
-        ) paths.push(descriptor.nativeClaudePath);
+        if (skillActivationKey(descriptor.nativeClaudePath) === absoluteKey) {
+          paths.push(descriptor.nativeClaudePath);
+        }
       } catch {
         // A missing or user-owned projection must not disable a same-name user Skill.
       }
@@ -105,11 +107,14 @@ export function isCindyLearnSkillEnabledForListing(descriptors: readonly { name:
 }
 
 export function isCindyLearnSkillEnabled(): boolean {
-  const descriptor = builtInSkillDescriptors(
+  const descriptors = builtInSkillDescriptors(
     getUserDataDir(),
     getAppDataDir(),
-  ).find((skill) => skill.name === BUILT_IN_LEARN_SKILL_NAME);
-  return descriptor ? isCindySkillEnabled(descriptor.absolutePath) : false;
+  );
+  const descriptor = descriptors.find((skill) => skill.name === BUILT_IN_LEARN_SKILL_NAME);
+  return descriptor
+    ? !readDisabledSkillPaths(descriptors).includes(skillActivationKey(descriptor.absolutePath))
+    : false;
 }
 
 /** Listing reads user intent; execution checks the current Skill's integrity. */
