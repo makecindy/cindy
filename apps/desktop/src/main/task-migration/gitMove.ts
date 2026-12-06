@@ -226,17 +226,22 @@ async function changesOnlySource(root: string, check: () => void = () => {}) {
   if (!known.stdout.trim()) return null;
   check();
   const changes = await localChanges(root, remote.name, check);
-  if (changes.changed.size) {
-    // A filter (Git LFS, git-crypt) stores a stand-in in Git; its content stays on this computer.
-    const attributes = await gitExec(['check-attr', '-z', '--stdin', 'filter'], root, {
-      ...listing,
-      input: [...changes.changed].join('\0') + '\0',
-    });
-    const fields = attributes.stdout.split('\0');
-    for (let value = 2; value < fields.length; value += 3)
-      if (!['unspecified', 'unset', 'set'].includes(fields[value])) return null;
-  }
+  if (await anyFiltered(root, changes.changed)) return null;
   return { root, remote, ...changes };
+}
+
+/**
+ * Whether Git stores any of `paths` through a filter (Git LFS, git-crypt): a stand-in whose
+ * content stays on this computer.
+ */
+async function anyFiltered(root: string, paths: Iterable<string>): Promise<boolean> {
+  const input = [...paths].map((file) => file + '\0').join('');
+  if (!input) return false;
+  const { stdout } = await gitExec(['check-attr', '-z', '--stdin', 'filter'], root, { ...listing, input });
+  const fields = stdout.split('\0');
+  for (let value = 2; value < fields.length; value += 3)
+    if (!['unspecified', 'unset', 'set'].includes(fields[value])) return true;
+  return false;
 }
 
 /**
@@ -288,6 +293,16 @@ export async function snapshotGitMove(
       throw error;
     });
     await gitExec(['bundle', 'create', bundle, ref, '--not', `--remotes=${remote.name}`], root);
+    // Everything the bundle carries, including staged versions, masked commits, and racing edits.
+    const sent = await gitExec(
+      [
+        'log', '--format=', '--name-only', '--no-renames', '--no-show-signature',
+        '--diff-merges=first-parent', '-z', ref, '--not', `--remotes=${remote.name}`,
+      ],
+      root,
+      listing,
+    );
+    if (await anyFiltered(root, new Set(sent.stdout.split('\0').filter(Boolean)))) return null;
     prerequisites = await bundlePrerequisites(bundle);
   } finally {
     // The bundle owns these objects now; never retain recovery commits in the source.

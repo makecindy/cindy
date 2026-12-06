@@ -348,6 +348,13 @@ describe('moving only the changes of a repository', () => {
     await write(path.join(source, 'app.txt'), 'edited\n');
     expect(await snapshotGitMove(source, artifacts, randomUUID())).not.toBeNull();
 
+    // Only the index holds the new version; the working file is the pushed one again.
+    await write(path.join(source, 'model.bin'), 'staged, never pushed');
+    await git(source, 'add', 'model.bin');
+    await write(path.join(source, 'model.bin'), 'v1');
+    expect(await snapshotGitMove(source, artifacts, randomUUID())).toBeNull();
+    expect(await git(source, 'for-each-ref', 'refs/cindy')).toBe('');
+    await git(source, 'reset', '-q', '--', 'model.bin');
     await write(path.join(source, 'weights', 'new.bin'), 'new, never pushed');
     expect(await snapshotGitMove(source, artifacts, randomUUID())).toBeNull();
     await fs.rm(path.join(source, 'weights'), { recursive: true });
