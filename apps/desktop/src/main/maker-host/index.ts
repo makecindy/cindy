@@ -58,6 +58,8 @@ import {
   type McpProvider,
 } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
+import { MANAGED_OLLAMA_PROVIDER_ID } from '../../shared/localModelRuntime';
+import { resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow';
 import {
   getActiveCatalog,
   getActiveCatalogRevision,
@@ -1464,8 +1466,13 @@ export function getMaker(): Maker {
       resolveModelContextLimit: (providerId, modelId) => {
         const catalog = getDesktopSelectableCatalog();
         const source = resolveDesktopModelContextProviderId(catalog, 'claude-code', providerId, modelId);
-        return source ? readModelContextLimit('claude-code', source, modelId)
-          ?? resolveModelDefaultContextWindow(catalog, 'claude-code', source, modelId) : null;
+        if (!source) return null;
+        const configured = readModelContextLimit('claude-code', source, modelId)
+          ?? resolveModelDefaultContextWindow(catalog, 'claude-code', source, modelId);
+        const bounds = resolveRouteContextWindowBounds(catalog, 'claude-code', source, modelId);
+        return source === MANAGED_OLLAMA_PROVIDER_ID && bounds?.maxWindow && configured
+          ? Math.min(configured, bounds.maxWindow)
+          : configured;
       },
       resolveModelCompactionPct: (providerId, modelId) => {
         const source = resolveDesktopModelContextProviderId(getDesktopSelectableCatalog(), 'claude-code', providerId, modelId);
@@ -1842,11 +1849,16 @@ export function getMaker(): Maker {
       },
       resolveCodexLocalAuthPolicy: captureCodexLocalAuthPolicy,
       resolveCodexThreadContextWindow: (providerId, modelId) => {
-        const source = resolveDesktopModelContextProviderId(getDesktopSelectableCatalog(), 'codex', providerId, modelId);
-        const override = source ? readModelContextLimit('codex', source, modelId) : null;
-        return override ?? resolveModelDefaultContextWindow(
-          getDesktopSelectableCatalog(), 'codex', source, modelId,
-        );
+        const catalog = getDesktopSelectableCatalog();
+        const source = resolveDesktopModelContextProviderId(catalog, 'codex', providerId, modelId);
+        const configured = source ? readModelContextLimit('codex', source, modelId) : null;
+        const window = configured ?? resolveModelDefaultContextWindow(catalog, 'codex', source, modelId);
+        const bounds = source
+          ? resolveRouteContextWindowBounds(catalog, 'codex', source, modelId)
+          : null;
+        return source === MANAGED_OLLAMA_PROVIDER_ID && bounds?.maxWindow && window
+          ? Math.min(window, bounds.maxWindow)
+          : window;
       },
       isCodexAccountProvider,
       isolateCodexAccountSessions: true,
