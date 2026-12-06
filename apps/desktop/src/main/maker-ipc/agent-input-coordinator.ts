@@ -2132,7 +2132,8 @@ export class AgentInputCoordinator {
 
   /** Read the canonical pause bit without creating state or restoring a snapshot. */
   getQueuePausedIfRestored(sessionId: string): boolean | undefined {
-    return this.isQueueRestored(sessionId) ? this.states.get(sessionId)?.queuePaused : undefined;
+    const state = this.isQueueRestored(sessionId) ? this.states.get(sessionId) : undefined;
+    return state ? state.queuePaused || state.queueInteractionLocks.includes('execution-pause') : undefined;
   }
 
   /** Cold sessions return null for SQLite counting; live-but-unrestored sessions stay unknown. */

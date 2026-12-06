@@ -2,7 +2,7 @@ import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
-import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
@@ -11834,7 +11834,7 @@ function getPromptRecommendationCompletionStatus(
     hasBackgroundAgentWork: hasBackgroundAgentWork(sessionId, state),
     // 与 useCCAgentChat.isAgentBusy 对齐：暂停队列允许当前完成轮展示推荐，
     // 自动续跑队列则等最终一轮结束后再生成。
-    hasAutoDrainingQueue: state.pendingQueue.length > 0 && !state.queuePaused,
+    hasAutoDrainingQueue: state.pendingQueue.length > 0 && !isQueueEffectivelyPaused(state),
   };
 }
 
@@ -12159,7 +12159,7 @@ function hasSessionRecoveryPendingState(state: SessionChatState): boolean {
       message.clientId === AUTO_RESUME_PENDING_CLIENT_ID ||
       message.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID,
     ) ||
-    (!state.queuePaused && state.pendingQueue.some((item) => item.autoResume === true)) ||
+    (!isQueueEffectivelyPaused(state) && state.pendingQueue.some((item) => item.autoResume === true)) ||
     (state.inputRecovery?.kind === 'active-turn' && state.inputRecovery.item.autoResume === true)
   );
 }
@@ -16626,7 +16626,7 @@ function resumeQueue(sessionId: string): void {
   // 回滚为 no-op，不会复活条目）。
   const preResumeState = sessions.get(sessionId);
   const preResumeHeadClientId =
-    preResumeState?.queuePaused === true
+    preResumeState && isQueueEffectivelyPaused(preResumeState)
       ? (preResumeState.pendingQueue[0]?.clientId ?? null)
       : null;
   if (preResumeHeadClientId) {
@@ -16641,7 +16641,7 @@ function resumeQueue(sessionId: string): void {
         preResumeHeadClientId &&
         !(
           sessions.has(sessionId) &&
-          projection.queuePaused === false &&
+          !isQueueEffectivelyPaused(projection) &&
           projection.pendingQueue.some((item) => item.clientId === preResumeHeadClientId)
         )
       ) {

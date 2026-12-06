@@ -567,6 +567,7 @@ import {
 } from '@/session/composerAttachmentInbox';
 import {
   isHiddenPendingQueueClientId,
+  isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
 } from '@cindy/maker-shared/queue';
 import {
@@ -2972,7 +2973,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerSendUnavailableReason = canUseComposer ? null : composerDisabledReason;
   // 手机语音只保留官方托管路径,错误引导仅剩系统麦克风权限一条。
   const canStopQueue = !!stopOptionsForProjection(inputProjection)
-    && !inputProjection.queuePaused
+    && !isQueueEffectivelyPaused(inputProjection)
     && !inputProjection.queueAbortPending;
   const currentTurnStreaming = useMemo(
     () => currentTurnHasStreamingAssistant(latestMessagesRef.current),
@@ -12337,7 +12338,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               }}
               pendingCount={pending.length}
               queueCount={visiblePendingQueue.length}
-              queuePaused={(inputProjection?.queuePaused ?? false) && visiblePendingQueue.length > 0}
+              queuePaused={(inputProjection ? isQueueEffectivelyPaused(inputProjection) : false) && visiblePendingQueue.length > 0}
               remoteUnavailableReason={remoteUnavailableReason}
               searchOpen={searchOpen}
               title={isDeviceAccessRevoked
