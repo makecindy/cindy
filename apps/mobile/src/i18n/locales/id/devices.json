@@ -151,7 +151,75 @@
         "failed": "Tidak dapat memperbarui Cindy di “{{name}}”."
       }
     },
-    "systemSection": "Sistem & versi"
+    "systemSection": "Sistem & versi",
+    "wol": {
+      "wakeButton": "Bangunkan",
+      "wakeA11y": "Bangunkan {{name}} melalui LAN",
+      "wakingShort": "Membangunkan…",
+      "waitingShort": "Menunggu…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” sudah online.",
+        "proxyUpdateRequired": "Perbarui Cindy di komputer online pada LAN yang sama untuk menggunakan Wake-on-LAN.",
+        "rateLimited": "Terlalu banyak permintaan bangun. Tunggu sebentar lalu coba lagi.",
+        "noLanProxy": "Tidak ada komputer Cindy online di LAN yang sama untuk membangunkan perangkat ini.",
+        "failed": "Tidak dapat membangunkan “{{name}}”."
+      }
+    },
+    "iconEditor": {
+      "title": "Ubah ikon perangkat",
+      "edit": "Ubah ikon",
+      "sectionLabel": "Ikon",
+      "default": "Kembalikan ke bawaan",
+      "defaultPlatformHint": "Bawaan (platform OS)",
+      "defaultCloudHint": "Bawaan (Cindy Cloud)",
+      "ownImage": "Gambar kustom",
+      "saveError": "Ikon perangkat tidak dapat disimpan. Coba lagi.",
+      "imageError": "Gagal membaca gambar tersebut. Coba file PNG, JPG, atau WebP.",
+      "cancel": "Batal",
+      "save": "Simpan",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Laptop",
+        "desktop": "Desktop",
+        "pc-case": "Workstation",
+        "server": "Server",
+        "cloud": "Cloud",
+        "smartphone": "Ponsel",
+        "tablet": "Tablet",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Rumah",
+        "building": "Kantor",
+        "briefcase": "Kerja",
+        "globe": "Wilayah jarak jauh",
+        "sparkles": "Utama",
+        "rocket": "Build & rilis",
+        "wrench": "Pengembangan",
+        "shield": "Aman",
+        "bot": "Komputer AI",
+        "gamepad": "Perangkat uji",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Perangkat genggam"
+      },
+      "defaultDetectedHint": "Default · Terdeteksi {{label}}"
+    }
   },
   "common": {
     "cancel": "Batal",
@@ -367,7 +435,9 @@
     "projectActions": {
       "newTask": "Sesi baru",
       "allTasks": "Semua sesi",
-      "search": "Cari"
+      "search": "Cari",
+      "archiveAll": "Arsipkan semua tugas",
+      "unarchiveAll": "Pulihkan semua tugas terarsip"
     },
     "taskSuggestions": {
       "connected": "Komputer terhubung",
@@ -468,7 +538,8 @@
       "orcaRemoteLead": "Kolaborasi dari {{device}}",
       "createdByTask": "Dibuka oleh tugas lain",
       "createdByTaskNamed": "Dibuka oleh tugas “{{title}}”",
-      "unknownDevice": "komputer lain"
+      "unknownDevice": "komputer lain",
+      "im": "Grup IM"
     },
     "accounts": {
       "title": "Ganti akun",
@@ -546,9 +617,12 @@
       },
       "taskInfoHeading": "Info sesi",
       "taskInfo": {
-        "teammate": "Foto profil Rekan",
-        "project": "Ikon dan nama proyek",
+        "project": "Ikon proyek",
+        "projectName": "Nama proyek",
         "harness": "Ikon Harness",
+        "automation": "Ikon otomatisasi",
+        "teammate": "Foto profil Rekan",
+        "remote": "Ikon perangkat jarak jauh",
         "time": "Waktu",
         "pr": "Status PR",
         "tokens": "Token",
@@ -583,7 +657,7 @@
             "body": "Semua yang membutuhkan kamu sudah ditangani. Keluarlah sebentar dan nikmati sinar matahari."
           },
           "moon": {
-            "title": "Saatnya beristirahat dengan tenang",
+            "title": "Nikmati sejenak ketenangan",
             "body": "Tidak ada yang menunggu kamu. Hasil baru akan muncul di sini."
           },
           "sprout": {
@@ -625,7 +699,8 @@
       "groupHint": {
         "device": "Paling luar",
         "dialogue": "Sesi tanpa proyek",
-        "automation": "Eksekusi otomatisasi"
+        "automation": "Eksekusi otomatisasi",
+        "im": "Tugas dari kanal IM"
       },
       "sortByHint": {
         "priority": "Yang menunggu kamu lebih dulu",
@@ -641,12 +716,17 @@
       "hideOptions": {
         "automations": "Tugas otomatisasi",
         "taskCreated": "Tugas dari Tugas lain",
-        "teammates": "Tugas teman"
+        "teammates": "Tugas teman",
+        "im": "Tugas IM"
       },
       "taskInfoSection": {
         "identity": "Penanda sesi",
         "meta": "Detail di sisi kanan - ditampilkan sesuai urutan yang kamu pilih"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "Kelola perangkat",
+      "automationGenerated": "Dibuat oleh otomasi"
     },
     "search": {
       "placeholder": "Cari judul atau konten…",
@@ -701,9 +781,7 @@
       "title": "Ganti nama sesi",
       "placeholder": "Judul sesi",
       "savingA11y": "Menyimpan judul sesi",
-      "saveA11y": "Simpan judul sesi",
-      "aiAction": "Ganti nama dengan AI",
-      "aiGenerate": "Buat dengan AI"
+      "saveA11y": "Simpan judul sesi"
     },
     "revoked": {
       "title": "Akses dicabut",
@@ -723,6 +801,32 @@
       "nextRunDays": "Dalam {{count}} hari",
       "imminent": "Segera berjalan",
       "stopped": "Dihentikan"
+    },
+    "projectArchive": {
+      "manageSection": "Pengelolaan proyek",
+      "projectTitle": "Arsipkan semua tugas di “{{name}}”?",
+      "archiveTitle": "Arsipkan semua tugas?",
+      "unarchiveTitle": "Pulihkan semua tugas terarsip",
+      "archiveConfirm": "Arsipkan semua",
+      "unarchiveConfirm": "Pulihkan semua",
+      "archiveDescription": "Arsipkan {{count}} tugas di “{{name}}”. Tugas akan dihapus dari daftar.",
+      "archiveDescriptionWithSkip": "Arsipkan {{count}} tugas di “{{name}}” ({{skip}} akan tetap dipertahankan).",
+      "unarchiveDescription": "Pulihkan {{count}} tugas terarsip di proyek ini? Tugas akan keluar dari daftar Arsip dan kembali ke Aktif.",
+      "skipRunning": "{{count}} sedang berjalan",
+      "skipPinned": "{{count}} disematkan",
+      "skipAttached": "{{count}} terhubung ke IM",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "{{count}} worktree memiliki perubahan yang belum di-commit dan akan disimpan sebagai snapshot saat diarsipkan.",
+      "allPinnedOrRunning": "Semua tugas di proyek ini disematkan atau sedang berjalan, tidak ada yang dapat diarsipkan",
+      "allPinned": "Semua tugas di proyek ini disematkan, tidak ada yang akan diarsipkan",
+      "allRunning": "Semua tugas di proyek ini sedang berjalan. Hentikan terlebih dahulu sebelum mengarsipkan.",
+      "archiveEmpty": "Tidak ada tugas untuk diarsipkan di proyek ini",
+      "unarchiveEmpty": "Tidak ada tugas terarsip untuk dipulihkan di proyek ini",
+      "archivePartialFailure": "{{ok}} diarsipkan, {{fail}} gagal. Coba lagi.",
+      "unarchivePartialFailure": "{{ok}} dipulihkan, {{fail}} gagal. Coba lagi.",
+      "previewFailed": "Gagal memeriksa tugas proyek. Coba lagi.",
+      "unsupported": "Komputer ini memerlukan Cindy versi lebih baru untuk mengarsipkan seluruh proyek.",
+      "skippedNotice": "Melewati {{skip}}"
     }
   },
   "detail": {
@@ -1029,7 +1133,7 @@
   "companionImport": {
     "title": "Impor Rekan",
     "entry": "Impor dari Agent lain",
-    "description": "Pilih apa yang mau dibawa dari Hermes atau OpenClaw.",
+    "description": "Pilih yang ingin dibawa dari Hermes, OpenClaw, atau Grok Bot.",
     "empty": "Tidak ada Agent terpasang yang ditemukan di komputer ini.",
     "personality": "Kepribadian dan kebiasaan kerja",
     "memory": "Memori tentangmu",
@@ -1093,7 +1197,12 @@
     "bots": "Bot pesan",
     "botsNote": "Setelah impor, bot ini akan nonaktif di {{source}} dan diambil alih oleh Rekan.",
     "sourceDisabled": "Sudah nonaktif sebelumnya",
-    "botOwner": "ID pemilik {{id}}"
+    "botOwner": "ID pemilik {{id}}",
+    "grokBotExportInvalid": "Tidak dapat membaca ekspor Grok Bot yang valid. Salin balasan JSON lengkap dari Bot atau pilih file ekspor (.json / .zip).",
+    "grokBotExportSecrets": "Ekspor ini tampak berisi kunci atau token sehingga diblokir. Hapus data sensitif lalu ekspor ulang.",
+    "grokBotReviewNote": "Memori dan otomasi yang tidak dicentang tidak ditulis begitu saja—rekan baru Anda akan membantu meninjau dan menyesuaikan konteksnya di chat.",
+    "grokBotPausedNote": "Otomasi yang diimpor langsung dimulai dalam status dijeda. Matikan tugas aslinya di Grok Bot sebelum mengaktifkannya di sini.",
+    "loading": "Memeriksa Agent yang terpasang…"
   },
   "glance": {
     "open": "Sekilas {{name}}",

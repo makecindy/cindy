@@ -25,7 +25,9 @@ import type {
   SetupMigrationChecklistItem,
   SetupMigrationDismissRequest,
   SetupMigrationFirstRunGuide,
+  SetupMigrationFirstRunGuideOptions,
   SetupMigrationPlan,
+  SetupMigrationPreviewSummary,
   SetupMigrationProgress,
   SetupMigrationSource,
   SetupMigrationState,
@@ -44,6 +46,9 @@ import type { SetupTransferApplyDeps } from './transferApply.js';
 
 const PLAN_TTL_MS = 30 * 60_000;
 const MAX_PLANS = 4;
+/** Short-lived cache for snapshots read during returning-user sign-in detection. */
+const SNAPSHOT_CACHE_TTL_MS = 60_000;
+const MAX_CACHED_SNAPSHOTS = 3;
 /** Computers read for the sign-in question; the rest are not offered this time. */
 const MAX_FIRST_SIGN_IN_SOURCES = 3;
 
@@ -59,13 +64,19 @@ export interface SetupDeviceFact {
 }
 
 export interface PersistedSetupMigrationState {
-  lastRun: { sourceName: string; finishedAt: number; checklist: SetupMigrationChecklistItem[] } | null;
+  lastRun: { sourceDeviceId?: string; sourceName: string; finishedAt: number; checklist: SetupMigrationChecklistItem[] } | null;
   /**
    * The get-started guide was shown for this account on this computer (or an earlier version's
    * migration suggestion was answered). Never shown automatically again once true.
    * (Name kept from the earlier "not now" answer so existing state files keep their meaning.)
    */
   suggestionDismissed: boolean;
+  /**
+   * True when sign-in found other desktops on this account that were all unreachable then
+   * (offline / remote-control-off / outdated), so a non-intrusive offer can surface once one
+   * comes online while this computer still looks new.
+   */
+  pendingMigrationOffer?: boolean;
 }
 
 export interface SetupMigrationServiceDeps {
@@ -90,6 +101,8 @@ export interface SetupMigrationServiceDeps {
   /** Plugin keys (`plugin:<ns>:<ghostId>`) whose declared user keys are already saved here. */
   pluginSecretsComplete?(): ReadonlySet<string>;
   sshHostIds(): Promise<Set<string>>;
+  /** Built-in OAuth/subscription providers already connected on this computer. */
+  connectedBuiltinOAuthIds?(): Promise<Set<string>>;
   settingsGroups: readonly SetupSettingsGroup[];
   apply: Omit<SetupApplyDeps, 'windowPrompt' | 'assertCurrent' | 'settingsGroup' | 'transfer'>;
   /** Keys and SSH step bound to the computer the plan was read from. */
@@ -129,18 +142,35 @@ function isMobilePlatform(platform: string): boolean {
 
 /**
  * Whether another computer holds something the assistant can bring over that a new computer
- * lacks: plugins the user added, skills, custom providers, custom MCP, SSH servers or saved
- * built-in keys. Changed settings alone do not open the assistant by themselves.
+ * lacks: plugins the user added, skills, custom providers, built-in OAuth subscriptions,
+ * custom MCP, SSH servers, IM channels or saved built-in keys. Changed settings alone do not
+ * open the assistant by themselves.
  */
 export function isSetupSnapshotWorthMigrating(snapshot: SetupSnapshot): boolean {
   return (
     snapshot.plugins.some((plugin) => plugin.source === 'market' || plugin.source === 'custom-market')
     || snapshot.skills.length > 0
     || snapshot.providers.length > 0
+    || (snapshot.hints.builtinOAuthProviders?.length ?? 0) > 0
     || snapshot.mcpServers.length > 0
     || snapshot.sshHosts.length > 0
     || snapshot.hints.builtinKeys.length > 0
+    || snapshot.hints.imChannels.length > 0
   );
+}
+
+function summarizeSnapshot(source: SetupMigrationSource, snapshot: SetupSnapshot): SetupMigrationPreviewSummary {
+  return {
+    deviceId: source.deviceId,
+    name: source.name,
+    platform: source.platform,
+    plugins: snapshot.plugins.filter((plugin) => plugin.source === 'market' || plugin.source === 'custom-market').length,
+    skills: snapshot.skills.length,
+    providers: snapshot.providers.length + (snapshot.hints.builtinOAuthProviders?.length ?? 0),
+    mcpServers: snapshot.mcpServers.length,
+    sshHosts: snapshot.sshHosts.length,
+    settings: snapshot.settings.length,
+  };
 }
 
 function toSource(device: SetupDeviceFact): SetupMigrationSource {
@@ -167,11 +197,32 @@ function setupError(code: Parameters<typeof createIpcError>[0], message: string)
 
 export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
   const plans = new Map<string, StoredPlan>();
+  const snapshotCache = new Map<string, { owner: string; snapshot: SetupSnapshot; expiresAt: number }>();
 
   const requireOwner = (): string => {
     const owner = deps.ownerKey();
     if (!owner) setupError('PRECONDITION_FAILED', 'Sign in before setting up this computer');
     return owner;
+  };
+
+  const cacheSnapshot = (deviceId: string, owner: string, snapshot: SetupSnapshot) => {
+    const now = deps.now();
+    for (const [id, entry] of snapshotCache) {
+      if (entry.expiresAt <= now || entry.owner !== owner) snapshotCache.delete(id);
+    }
+    snapshotCache.set(deviceId, { owner, snapshot, expiresAt: now + SNAPSHOT_CACHE_TTL_MS });
+    while (snapshotCache.size > MAX_CACHED_SNAPSHOTS) {
+      const oldest = snapshotCache.keys().next().value;
+      if (oldest === undefined) break;
+      snapshotCache.delete(oldest);
+    }
+  };
+
+  const consumeCachedSnapshot = (deviceId: string, owner: string): SetupSnapshot | null => {
+    const entry = snapshotCache.get(deviceId);
+    snapshotCache.delete(deviceId);
+    if (!entry || entry.owner !== owner || entry.expiresAt <= deps.now()) return null;
+    return entry.snapshot;
   };
 
   const prune = () => {
@@ -225,7 +276,11 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       });
   }
 
-  async function preview(deviceId: string, senderId: number): Promise<SetupMigrationPlan> {
+  async function preview(
+    deviceId: string,
+    senderId: number,
+    options?: { forceRefresh?: boolean },
+  ): Promise<SetupMigrationPlan> {
     const owner = requireOwner();
     const device = (await deps.listDevices()).find(
       (candidate) => candidate.deviceId === deviceId && isSetupMigrationSourceCandidate(candidate),
@@ -236,9 +291,11 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     if (toSource(device).unavailable) {
       setupError('SETUP_SOURCE_UNAVAILABLE', 'This computer is not available for migration');
     }
-    const snapshot = await readSnapshot(deviceId);
+    if (options?.forceRefresh) snapshotCache.delete(deviceId);
+    const cached = options?.forceRefresh ? null : consumeCachedSnapshot(deviceId, owner);
+    const snapshot = cached ?? (await readSnapshot(deviceId));
     const installable = snapshot.plugins.filter((plugin) => plugin.pluginId !== null);
-    const [catalog, marketNames, localSkills, mcpIds, providerIds, builtinTools, sshHostIds] = await Promise.all([
+    const [catalog, marketNames, localSkills, mcpIds, providerIds, builtinTools, sshHostIds, connectedBuiltinOAuthIds] = await Promise.all([
       deps.catalog(installable).catch(() => new Map<string, TargetCatalogFact>()),
       deps.marketNames().catch(() => new Set<string>()),
       deps.localSkills().catch(() => new Map<string, { enabled: boolean }>()),
@@ -249,6 +306,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       snapshot.sshHosts.length > 0
         ? deps.sshHostIds().catch(() => new Set(snapshot.sshHosts.map((host) => host.id)))
         : Promise.resolve(new Set<string>()),
+      deps.connectedBuiltinOAuthIds?.().catch(() => new Set<string>()) ?? Promise.resolve(new Set<string>()),
     ]);
     let builtinKeys: ReadonlySet<string>;
     try {
@@ -291,6 +349,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       builtinKeys,
       pluginSecretsComplete,
       sshHostIds,
+      connectedBuiltinOAuthIds,
     });
     prune();
     plans.set(planId, {
@@ -343,12 +402,38 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
         },
       );
       // Items finished by this run (keys copied, servers added) are shown done right away.
-      const checklist = await evaluateChecklist(result.checklist);
-      if (deps.ownerKey() === owner) {
-        const current = deps.readState();
+      // When retrying / re-running from the same source, preserve still-pending items and manual
+      // done ticks from the prior run that the retry's preview skipped because their base config
+      // was already created in Run 1.
+      const current = deps.ownerKey() === owner ? deps.readState() : null;
+      const priorChecklist =
+        current?.lastRun?.sourceDeviceId === stored.plan.source.deviceId
+          ? current.lastRun.checklist
+          : [];
+      const succeededKeys = new Set(
+        result.results.filter((entry) => entry.outcome === 'done').map((entry) => entry.key),
+      );
+      const mergedInput: SetupMigrationChecklistItem[] = [];
+      const seenIds = new Set<string>();
+      for (const item of result.checklist) {
+        const prior = priorChecklist.find((candidate) => candidate.id === item.id);
+        mergedInput.push(prior?.done && !item.done && !item.sshAddedUnverified ? { ...item, done: true } : item);
+        seenIds.add(item.id);
+      }
+      for (const prior of priorChecklist) {
+        if (seenIds.has(prior.id)) continue;
+        if (prior.kind === 'ssh-host' && prior.ref && succeededKeys.has(`ssh:${prior.ref}`)) continue;
+        if (prior.kind === 'skill-manual' && prior.ref && succeededKeys.has(`skill:${prior.ref}`)) continue;
+        mergedInput.push(prior);
+        seenIds.add(prior.id);
+      }
+      const checklist = await evaluateChecklist(mergedInput);
+      if (deps.ownerKey() === owner && current) {
         await deps.writeState({
           ...current,
+          pendingMigrationOffer: false,
           lastRun: {
+            sourceDeviceId: stored.plan.source.deviceId,
             sourceName: stored.plan.source.name,
             finishedAt: deps.now(),
             checklist,
@@ -384,59 +469,150 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     const persisted = deps.readState();
     const lastRun = persisted.lastRun
       ? {
-          ...persisted.lastRun,
+          sourceName: persisted.lastRun.sourceName,
+          finishedAt: persisted.lastRun.finishedAt,
           checklist: await evaluateChecklist(persisted.lastRun.checklist),
         }
       : null;
-    return { lastRun };
+    return {
+      lastRun,
+      ...(persisted.pendingMigrationOffer === true && !lastRun ? { pendingMigrationOffer: true } : {}),
+    };
   }
 
-  /** Bounded read of the account's other computers: does one hold something to bring here? */
-  async function otherComputerWorthMigrating(owner: string): Promise<boolean> {
+  /**
+   * Bounded read of the account's other desktops: lists all other desktop devices (including
+   * offline / remote-control-off ones so returning users are still recognized) and probes up
+   * to `MAX_FIRST_SIGN_IN_SOURCES` readable computers for worthy content.
+   */
+  async function probeOtherComputers(owner: string): Promise<{
+    allSources: SetupMigrationSource[];
+    unreachableSources: SetupMigrationSource[];
+    recommended: SetupMigrationPreviewSummary | null;
+  }> {
+    let allSources: SetupMigrationSource[] = [];
+    const unreachableSources: SetupMigrationSource[] = [];
     try {
-      const readable = (await sources())
-        .filter((source) => !source.unavailable)
-        .slice(0, MAX_FIRST_SIGN_IN_SOURCES);
-      for (const source of readable) {
+      allSources = await sources();
+      const readableAll = allSources.filter((source) => !source.unavailable);
+      const readableToProbe = readableAll.slice(0, MAX_FIRST_SIGN_IN_SOURCES);
+      for (const source of allSources) {
+        if (source.unavailable) unreachableSources.push(source);
+      }
+      // Devices beyond the probe cap were not inspected; treat them as unprobed/unreachable.
+      for (const extra of readableAll.slice(MAX_FIRST_SIGN_IN_SOURCES)) {
+        unreachableSources.push({ ...extra, unavailable: 'offline' });
+      }
+      for (const source of readableToProbe) {
         let snapshot: SetupSnapshot;
         try {
           snapshot = await readSnapshot(source.deviceId);
         } catch {
+          unreachableSources.push({ ...source, unavailable: 'offline' });
           continue;
         }
-        if (deps.ownerKey() !== owner) return false;
-        if (isSetupSnapshotWorthMigrating(snapshot)) return true;
+        if (deps.ownerKey() !== owner) return { allSources: [], unreachableSources: [], recommended: null };
+        cacheSnapshot(source.deviceId, owner, snapshot);
+        if (isSetupSnapshotWorthMigrating(snapshot)) {
+          return { allSources, unreachableSources, recommended: summarizeSnapshot(source, snapshot) };
+        }
       }
     } catch {
       // No account directory (local mode, offline): nothing to offer from another computer.
     }
-    return false;
+    return { allSources, unreachableSources, recommended: null };
   }
 
   /**
    * After a sign-in or local-mode entry on this computer: show the get-started guide at most
    * once per account here. It is shown on a computer that looks new, or right after data of
    * an earlier app version was brought over; `migration` tells the guide to lead with the
-   * Migration Assistant. Other computers that cannot be read now are simply not offered.
+   * Migration Assistant, and `hasOtherDesktops` recognizes returning users whose other
+   * computers are currently offline or have remote control turned off so they get refreshable
+   * guidance and a deferred banner once a computer comes online.
    */
-  async function decideFirstRunGuide(): Promise<SetupMigrationFirstRunGuide> {
+  async function decideFirstRunGuide(options?: SetupMigrationFirstRunGuideOptions): Promise<SetupMigrationFirstRunGuide> {
     const hidden: SetupMigrationFirstRunGuide = { show: false, migration: false, legacyMigrated: false };
     const owner = deps.ownerKey();
     if (!owner) return hidden;
     const persisted = deps.readState();
+
+    if (options?.recheck) {
+      const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner);
+      if (deps.ownerKey() !== owner) return hidden;
+      const migration = recommended !== null;
+      const hasUnreachable = unreachableSources.length > 0;
+      const hasOtherDesktops = migration || hasUnreachable;
+      const reportedDesktops = migration ? allSources : unreachableSources;
+      return {
+        show: true,
+        migration,
+        legacyMigrated: deps.legacyMigrated(),
+        hasOtherDesktops,
+        ...(reportedDesktops.length > 0 ? { otherDesktops: reportedDesktops } : {}),
+        recommendedSource: recommended,
+      };
+    }
+
+    if (options?.pendingOnly) {
+      if (!persisted.pendingMigrationOffer || persisted.lastRun) return hidden;
+      if (!(await deps.looksNew())) {
+        if (deps.ownerKey() === owner) {
+          await deps.writeState({ ...deps.readState(), pendingMigrationOffer: false });
+        }
+        return hidden;
+      }
+      const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner);
+      if (deps.ownerKey() !== owner) return hidden;
+      if (!recommended) {
+        // Every other desktop was reachable and had nothing worth migrating: stop re-checking.
+        if (allSources.length > 0 && unreachableSources.length === 0) {
+          await deps.writeState({ ...deps.readState(), pendingMigrationOffer: false });
+        }
+        return hidden;
+      }
+      return {
+        show: true,
+        migration: true,
+        legacyMigrated: false,
+        hasOtherDesktops: true,
+        recommendedSource: recommended,
+        otherDesktops: allSources,
+      };
+    }
+
     if (persisted.lastRun || persisted.suggestionDismissed) return hidden;
     const legacyMigrated = deps.legacyMigrated();
     if (!legacyMigrated && !(await deps.looksNew())) return hidden;
-    const migration = await otherComputerWorthMigrating(owner);
+    const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner);
     if (deps.ownerKey() !== owner) return hidden;
-    await deps.writeState({ ...deps.readState(), suggestionDismissed: true });
-    return { show: true, migration, legacyMigrated };
+    const migration = recommended !== null;
+    const hasUnreachable = unreachableSources.length > 0;
+    const hasOtherDesktops = migration || hasUnreachable;
+    const reportedDesktops = migration ? allSources : unreachableSources;
+    await deps.writeState({
+      ...deps.readState(),
+      suggestionDismissed: true,
+      pendingMigrationOffer: !migration && hasUnreachable,
+    });
+    return {
+      show: true,
+      migration,
+      legacyMigrated,
+      ...(hasOtherDesktops ? { hasOtherDesktops: true, otherDesktops: reportedDesktops } : {}),
+      ...(recommended ? { recommendedSource: recommended } : {}),
+    };
   }
 
   let firstRunGuideInFlight: { owner: string | null; answer: Promise<SetupMigrationFirstRunGuide> } | null = null;
 
   /** One decision per account at a time; a failed read is "not now", never an error for the window. */
-  function firstRunGuide(): Promise<SetupMigrationFirstRunGuide> {
+  function firstRunGuide(options?: SetupMigrationFirstRunGuideOptions): Promise<SetupMigrationFirstRunGuide> {
+    if (options?.recheck || options?.pendingOnly) {
+      return decideFirstRunGuide(options).catch(
+        (): SetupMigrationFirstRunGuide => ({ show: false, migration: false, legacyMigrated: false }),
+      );
+    }
     const owner = deps.ownerKey();
     if (firstRunGuideInFlight?.owner === owner) return firstRunGuideInFlight.answer;
     const flight = {
@@ -454,8 +630,10 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
   async function dismiss(request: SetupMigrationDismissRequest): Promise<SetupMigrationState> {
     requireOwner();
     const current = deps.readState();
-    if (request.kind === 'checklist') {
-      await deps.writeState({ ...current, lastRun: null, suggestionDismissed: true });
+    if (request.kind === 'pending-offer') {
+      await deps.writeState({ ...current, pendingMigrationOffer: false });
+    } else if (request.kind === 'checklist') {
+      await deps.writeState({ ...current, lastRun: null, suggestionDismissed: true, pendingMigrationOffer: false });
     } else if (current.lastRun) {
       await deps.writeState({
         ...current,

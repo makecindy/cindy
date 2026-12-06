@@ -19,8 +19,10 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ mode: 'cloud', dataOwnerId: 'owner-a' }),
 }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({
-  getDataOwnerGeneration: () => ({ generation: 1 }),
+// Use the real stable snapshot/subscription contract, including discovery hooks
+// imported by the cloud provider wizard. A fresh object per read breaks useSyncExternalStore.
+vi.mock('@/contexts/dataOwnerGeneration', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/contexts/dataOwnerGeneration')>()),
   isDataOwnerGenerationCurrent: () => true,
 }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({

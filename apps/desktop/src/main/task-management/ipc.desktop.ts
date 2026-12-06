@@ -9,6 +9,7 @@ import {
 import { getKnownControllerIds } from '../device-link/subscriptions.js';
 import { isResourceUsageWebContentsId } from '../resource-usage-window/registry.js';
 import { isRemoteDesktopViewer } from '../remote-desktop-viewer/registry.js';
+import { isDeviceTerminalWindow } from '../device-terminal-window/registry.js';
 import { isRsbWindowWebContentsId } from '../right-sidebar-window/registry.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { createLogger } from '../logger.js';
@@ -70,6 +71,7 @@ export function registerTaskManagementIpc(): void {
         return (
           !isResourceUsageWebContentsId(id) &&
           !isRemoteDesktopViewer(id) &&
+          !isDeviceTerminalWindow(id) &&
           !isRsbWindowWebContentsId(id)
         );
       });

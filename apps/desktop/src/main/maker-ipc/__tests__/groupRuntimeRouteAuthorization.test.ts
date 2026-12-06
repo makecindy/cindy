@@ -85,7 +85,7 @@ it.each(['catalog', 'harness-read', 'native-preview', 'valid-harness', 'valid-mo
       },
     };
     const host = createSessionControlRuntimeWriter(deps as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
-    const control = createSessionControlService({ sessionExists: async () => true, getLiveSession: () => null, setSessionRuntime: host } as never);
+    const control = createSessionControlService({ sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => null, setSessionRuntime: host } as never);
     try {
       const authority = await authorizeGroupTool('route-group', 'bot-route', 'owner-action');
       const action = control.setSessionRuntime({ targetSessionId: 'route-child', expectedGeneration: controlSnapshot.generation,

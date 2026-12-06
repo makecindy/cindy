@@ -116,8 +116,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     switch message["type"] as? String {
     case "iceConfig":
       let servers = message["iceServers"] as? [[String: Any]] ?? []
+      let policy = message["iceTransportPolicy"] as? String
       diagnose(peer == nil ? "config-received" : "config-late-ignored", serverSummary(servers))
-      start(servers: servers, source: "bridge")
+      start(servers: servers, source: "bridge", transportPolicy: policy)
     case "answer":
       guard let peer, let sdp = message["sdp"] as? String, sdp.utf8.count <= 64_000 else { return }
       peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { [weak self] error in
@@ -135,7 +136,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     default: break
     }
   }
-  private func start(servers: [[String: Any]], source: String) {
+  private func start(servers: [[String: Any]], source: String, transportPolicy: String? = nil) {
     guard !stopped, peer == nil else { return }
     timer?.invalidate()
     let config = RTCConfiguration()
@@ -144,6 +145,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     // a full candidate set per media type, which on a phone with several networks
     // approached the 128-candidate limit that ends the attempt without a retry.
     config.bundlePolicy = .maxBundle
+    if transportPolicy == "relay" {
+      config.iceTransportPolicy = .relay
+    } else if transportPolicy == "all" {
+      config.iceTransportPolicy = .all
+    }
     config.iceServers = servers.compactMap { server in
       let urls = (server["urls"] as? [String]) ?? (server["urls"] as? String).map { [$0] } ?? []
       guard !urls.isEmpty else { return nil }
@@ -151,7 +157,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
                          credential: server["credential"] as? String)
     }
     configuredTurnCount = serverSummary(servers)["turnUrlCount"] as? Int ?? 0
-    diagnose("config-applied", ["source": source, "serverCount": config.iceServers.count])
+    diagnose("config-applied", [
+      "source": source,
+      "serverCount": config.iceServers.count,
+      "transportPolicy": transportPolicy == "relay" ? "relay" : "all",
+    ])
     let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
     guard let rtc = Self.factory.peerConnection(with: config, constraints: constraints, delegate: self) else {
       fail("setup"); return

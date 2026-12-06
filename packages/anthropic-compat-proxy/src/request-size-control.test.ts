@@ -1,6 +1,7 @@
 import { win32 } from 'node:path';
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { controlRequestSize, countInlineRequestImages, hasRequestMediaMarkers, readInlineImageBase64Hint, requestSizeBudgetAfterRejection, type InlineImagePreprocessor } from './request-size-control.js';
+import { controlRequestSize, countInlineRequestImages, hasRequestMediaMarkers, mergeRequestSizeBudgets, readInlineImageBase64Hint, requestSizeBudgetAfterRejection, type InlineImagePreprocessor } from './request-size-control.js';
 import { classifyRequestSizeError } from './request-size-errors.js';
 
 /**
@@ -512,5 +513,128 @@ describe('buffer-level media scanner and lazy base64 fast path', () => {
     expect(sawHint).toBe(true);
     expect(result?.removedImages).toBe(0);
     expect(result?.body.toString()).toContain(compressed.toString('base64'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Properties from fix history
+//
+// 测试价值
+// - 生产入口与可观察结果：requestSizeBudgetAfterRejection / mergeRequestSizeBudgets（上游拒收后学到、
+//   并对后续请求重放的大小规则）与 countInlineRequestImages（决定图数上限与诊断的实际 wire 图片数）。
+// - Bug／规则依据：b7d3da891c1（并发成功重试不得放宽已学规则）、16d2e5ed55e（网关宣称 100 MB 却拒
+//   14 MiB 时按宣称值学规则，重放仍超限）、557a9918490／805fff1b9a2（PDF/文件计入图数上限）、
+//   864e4411ccc（超大 data URL 走正则可能爆栈，计数被 catch 吞成 0；本处 revert 未复现）。
+// - 现有覆盖缺口：上面的表驱动只取了几个固定数值；这里对任意「先前规则 × 拒收类型 × 宣称上限 ×
+//   实际大小」断言：规则只收紧不放宽、学到的触发阈值一定排除被拒的那次请求、target ≤ trigger；
+//   对任意三种 wire 格式的混合内容（图片、PDF、无效 base64、远程 URL、超大图片）断言计数等于生成时
+//   记下的有效图片数。
+// - 最小失败输入（revert 验证得到）：见各 it 上方注释。
+// - tier：unit；纯函数，固定 seed。
+// - 实测耗时：整文件定向运行约 1s。
+// ---------------------------------------------------------------------------
+
+describe('properties from fix history (request size rules)', () => {
+  const MiB = 1024 * 1024;
+  const KEYS = ['triggerBytes', 'targetBytes', 'triggerImages', 'targetImages', 'singleImageMaxBytes'] as const;
+  const budgetArb = fc.record(
+    {
+      triggerBytes: fc.integer({ min: 1, max: 64 * MiB }),
+      targetBytes: fc.integer({ min: 1, max: 32 * MiB }),
+      triggerImages: fc.integer({ min: 0, max: 200 }),
+      targetImages: fc.integer({ min: 0, max: 100 }),
+      singleImageMaxBytes: fc.integer({ min: 1, max: 20 * MiB }),
+    },
+    { requiredKeys: [] },
+  );
+  const errorArb = fc.record(
+    {
+      kind: fc.constantFrom('request-too-large', 'image-count', 'single-image-too-large', 'other') as fc.Arbitrary<
+        'request-too-large' | 'image-count' | 'single-image-too-large' | 'other'
+      >,
+      limitBytes: fc.integer({ min: 1, max: 200 * MiB }),
+      limitCount: fc.integer({ min: 0, max: 300 }),
+    },
+    { requiredKeys: ['kind'] },
+  );
+  const actualArb = fc.record({ bytes: fc.integer({ min: 2, max: 120 * MiB }), images: fc.integer({ min: 1, max: 300 }) });
+
+  // Revert of 16d2e5ed55e → fails: limitBytes 100 MB above a rejected 14 MiB request is learned as
+  // a 32 MiB trigger, so the replayed request (14 MiB) is not controlled and is rejected again.
+  it('a learned rule never loosens and always excludes the rejected request', () => {
+    fc.assert(
+      fc.property(fc.option(budgetArb, { nil: undefined }), errorArb, actualArb, fc.constantFrom('gpt', 'claude', 'other') as fc.Arbitrary<'gpt' | 'claude' | 'other'>, (previous, error, actual, family) => {
+        const next = requestSizeBudgetAfterRejection(previous, error, actual, family);
+        for (const key of KEYS) {
+          if (previous?.[key] !== undefined) expect(next[key]).toBeLessThanOrEqual(previous[key]!);
+        }
+        if (error.kind === 'request-too-large' || (error.kind !== 'single-image-too-large' && error.limitBytes !== undefined)) {
+          expect(next.triggerBytes).toBeLessThan(actual.bytes);
+          expect(next.targetBytes).toBeLessThanOrEqual(next.triggerBytes!);
+        }
+        if (error.kind === 'image-count' || (error.kind !== 'single-image-too-large' && error.limitCount !== undefined)) {
+          expect(next.triggerImages).toBeLessThan(actual.images);
+          expect(next.targetImages).toBeLessThanOrEqual(next.triggerImages!);
+        }
+      }),
+      { seed: 0x16d2, numRuns: 1000 },
+    );
+  });
+
+  it('merging rules is a pointwise minimum: idempotent, commutative, never looser than either side', () => {
+    fc.assert(
+      fc.property(budgetArb, budgetArb, budgetArb, (a, b, c) => {
+        const ab = mergeRequestSizeBudgets(a, b);
+        expect(mergeRequestSizeBudgets(a, a)).toEqual(a);
+        expect(ab).toEqual(mergeRequestSizeBudgets(b, a));
+        expect(mergeRequestSizeBudgets(ab, c)).toEqual(mergeRequestSizeBudgets(a, mergeRequestSizeBudgets(b, c)));
+        for (const key of KEYS) {
+          if (a[key] !== undefined) expect(ab[key]).toBeLessThanOrEqual(a[key]!);
+          if (b[key] !== undefined) expect(ab[key]).toBeLessThanOrEqual(b[key]!);
+        }
+      }),
+      { seed: 0xb7d3, numRuns: 500 },
+    );
+  });
+
+  type Part = { kind: 'image' | 'pdf' | 'bad-image' | 'remote' | 'text'; size: number };
+  const partArb: fc.Arbitrary<Part> = fc.record({
+    kind: fc.constantFrom('image', 'pdf', 'bad-image', 'remote', 'text'),
+    size: fc.oneof({ weight: 20, arbitrary: fc.integer({ min: 1, max: 300 }) }, { weight: 1, arbitrary: fc.integer({ min: 3 * MiB, max: 7 * MiB }) }),
+  });
+  const b64 = (size: number) => Buffer.alloc(size, 7).toString('base64');
+  function block(format: 'responses' | 'anthropic' | 'chat', part: Part): Record<string, unknown> {
+    const data = part.kind === 'bad-image' ? `${b64(part.size).slice(0, -1)}!` : b64(part.size);
+    const mime = part.kind === 'pdf' ? 'application/pdf' : 'image/png';
+    if (part.kind === 'text') return format === 'responses' ? { type: 'input_text', text: 'hello "image"' } : { type: 'text', text: 'type: image' };
+    if (part.kind === 'remote') {
+      const url = 'https://example.invalid/a.png';
+      return format === 'responses' ? { type: 'input_image', image_url: url } : format === 'chat' ? { type: 'image_url', image_url: { url } } : { type: 'image', source: { type: 'url', url } };
+    }
+    if (format === 'responses') return part.kind === 'pdf' ? { type: 'input_file', file_data: `data:${mime};base64,${data}` } : { type: 'input_image', image_url: `data:${mime};base64,${data}` };
+    if (format === 'chat') return { type: 'image_url', image_url: { url: `data:${mime};base64,${data}` } };
+    return { type: part.kind === 'pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data } };
+  }
+
+  // Law introduced with 557a9918490 (only image MIME types count; files/PDFs do not) and the
+  // 864e4411ccc input class (multi-MiB inline data URLs must still be counted, never swallowed as 0).
+  // Honest note: reverting 805fff1b9a2 or 864e4411ccc does NOT fail this property (the former changed
+  // preprocessing rather than counting; the old regex at this site did not overflow up to ~9.5M chars).
+  it('countInlineRequestImages counts exactly the valid inline images of the wire format', () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom('responses', 'anthropic', 'chat') as fc.Arbitrary<'responses' | 'anthropic' | 'chat'>,
+        fc.array(fc.array(partArb, { minLength: 1, maxLength: 5 }), { minLength: 1, maxLength: 4 }),
+        fc.boolean(),
+        (format, turns, pretty) => {
+          const messages = turns.map((parts) => ({ role: 'user', content: parts.map((p) => block(format, p)) }));
+          const body = format === 'responses' ? { model: 'm', input: messages } : { model: 'm', messages };
+          const raw = Buffer.from(pretty ? JSON.stringify(body, null, 2) : JSON.stringify(body));
+          const expected = turns.flat().filter((p) => p.kind === 'image').length;
+          expect(countInlineRequestImages(raw, format)).toBe(expected);
+        },
+      ),
+      { seed: 0x864e, numRuns: 120 },
+    );
   });
 });

@@ -291,6 +291,20 @@ describe('serverApiFetch', () => {
     expect(h.transport).toHaveBeenCalledTimes(6);
   });
 
+  // Unit: plugin review withdrawal returns HTTP 204 with no JSON body. The shared
+  // client used to reject this successful mutation and leave the UI stale.
+  it('accepts 204 without a body while retaining malformed JSON rejection', async () => {
+    mocks.netFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(serverApiFetch<void>('/api/plugins/example/reviews/mine', {
+      baseUrl: 'https://api.example.invalid', method: 'DELETE',
+    })).resolves.toBeUndefined();
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
+    mocks.netFetch.mockResolvedValueOnce(new Response('', { status: 200 }));
+    await expect(serverApiFetch('/api/plugins/example/reviews/mine', {
+      baseUrl: 'https://api.example.invalid',
+    })).rejects.toMatchObject({ code: 'EMPTY_RESPONSE', statusCode: 200 });
+  });
+
   // Unit: cancellation must cover HTTP and a shared auth refresh. Existing retry
   // tests did not abort during either stage, allowing a late query after its deadline.
   it.each(['fetch', 'refresh'] as const)('cancels during %s without a late HTTP retry or logout', async stage => {

@@ -59,6 +59,13 @@ const MAX_PENDING_MUTATION_BYTES = 64 * 1024;
 const MAX_ICON_DATA_URL_BYTES = 768 * 1024;
 const MAX_MIGRATION_LEDGER_BYTES = 64 * 1024;
 
+export interface ApprovedPluginSkillSnapshot {
+  relId: string;
+  revision: string;
+  root: string;
+  skillContentSha256: Readonly<Record<string, string>>;
+}
+
 export function assertManagedPluginParentSync(
   root: string,
   relPath: string,

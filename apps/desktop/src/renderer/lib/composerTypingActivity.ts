@@ -23,6 +23,14 @@ export function isComposerTypingRecently(): boolean {
   return Date.now() < typingActivityUntil;
 }
 
+/**
+ * 用户点击发送 / 回车提交后立即清掉打字节流窗：此时用户已不再打字，
+ * 首字响应应立刻以全速发布，而不是被刚结束的敲键窗口压慢 800ms。
+ */
+export function clearComposerTypingActivity(): void {
+  typingActivityUntil = 0;
+}
+
 /** 测试专用：清掉打字窗口，避免模块级状态跨用例泄漏。 */
 export function __resetComposerTypingActivityForTest(): void {
   typingActivityUntil = 0;

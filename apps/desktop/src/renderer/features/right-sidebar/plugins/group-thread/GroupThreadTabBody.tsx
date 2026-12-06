@@ -1,0 +1,415 @@
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
+import type { BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import { Spinner } from '@/components/ui/spinner';
+import { Button } from '@/components/ui/button';
+import { useWindowShown } from '@/hooks/useWindowVisible';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
+import { toast } from '@/lib/toast';
+import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
+import {
+  emitBotGroupTimelineReveal,
+  formatTopicTabTitle,
+  groupIdFromBotGroupSidebarSessionId,
+  type GroupThreadListTabState,
+  type GroupThreadTabState,
+} from '@/features/bots/botGroupSidebarSession';
+import { cachedBotGroupDetail } from '@/features/bots/botGroupDetailCache';
+import { botGroupApi } from '@/features/bots/botGroupStore';
+import { botGroupErrorKey } from '@/features/bots/botGroupPresentation';
+import { botGroupMemberDisplayName } from '@/features/bots/BotGroupTimelineModel';
+import type { BotGroupLiveSpeaker } from '@/features/bots/BotGroupLiveStatus';
+import { useBotGroupWorkTargets } from '@/features/bots/useBotGroupWorkTargets';
+import { GroupMaskProvider } from '@/features/bots/GroupMaskProvider';
+import { ChatThreadPanel, type BotGroupSharedReplies } from '@/features/bots/ChatThreadPanel';
+import { ChatThreadListPanel } from '@/features/bots/ChatThreadListPanel';
+import type { BotGroupDetail, BotGroupMessageView } from '../../../../../shared/botGroupChat';
+import { closeTab } from '../../store';
+import { openGroupThreadTab } from '../../lib/openTopicTab';
+import type { TabKindBodyProps } from '../../types';
+
+type GroupDetailListener = (group: BotGroupDetail | null) => void;
+
+const groupDetailReaders = new Map<string, ReturnType<typeof createGroupDetailReader>>();
+
+function createGroupDetailReader(groupId: string, owner: ReturnType<typeof getDataOwnerGeneration>) {
+  const listeners = new Map<GroupDetailListener, boolean>();
+  let pending: boolean | undefined;
+  let dirty = false;
+
+  const reload = async (notification = false) => {
+    if (!listeners.size || !isDataOwnerGenerationCurrent(owner)) return;
+    const historical = [...listeners.values()].includes(true);
+    if (pending !== undefined) {
+      dirty ||= notification || (historical && !pending);
+      return;
+    }
+    pending = historical;
+    let group: BotGroupDetail | null = null;
+    try {
+      const result = await botGroupApi()?.getBotGroup(
+        groupId, historical ? { includeHistoricalThreads: true } : undefined,
+      );
+      if (result?.ok && result.group) group = result.group;
+    } catch {
+      group = null;
+    }
+    if (isDataOwnerGenerationCurrent(owner)) {
+      for (const [listener, wantsHistorical] of listeners) {
+        if (!wantsHistorical || historical) listener(group);
+      }
+    }
+    pending = undefined;
+    if (dirty) {
+      dirty = false;
+      void reload();
+    }
+  };
+
+  const unsubscribe = window.electronAPI?.maker?.onBotGroupChanged?.((payload, stamp) => {
+    if (!isDataOwnerPushCurrent(stamp) || (payload.groupId && payload.groupId !== groupId)) return;
+    void reload(true);
+  });
+  return { listeners, reload, dispose: () => unsubscribe?.() };
+}
+
+function useGroupDetailForTopicTab(groupId: string, includeHistoricalThreads: boolean, visible: boolean) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const ownerKey = `${owner.dataOwnerId ?? ''}:${owner.generation}`;
+  const key = JSON.stringify([ownerKey, groupId]);
+  const [result, setResult] = useState<{ key: string; group: BotGroupDetail | null; failed: boolean }>();
+  const reload = useCallback(() => groupDetailReaders.get(key)?.reload(), [key]);
+
+  useEffect(() => {
+    if (!groupId || !visible) return;
+    const reader = groupDetailReaders.get(key) ?? createGroupDetailReader(groupId, owner);
+    groupDetailReaders.set(key, reader);
+    const listener: GroupDetailListener = (group) => {
+      setResult(previous => ({ key, group: group ?? (previous?.key === key ? previous.group : null), failed: !group }));
+    };
+    reader.listeners.set(listener, includeHistoricalThreads);
+    void reader.reload();
+    return () => {
+      reader.listeners.delete(listener);
+      if (!reader.listeners.size) {
+        reader.dispose();
+        groupDetailReaders.delete(key);
+      }
+    };
+  }, [groupId, includeHistoricalThreads, key, owner, visible]);
+
+  const current = result?.key === key ? result : undefined;
+  return {
+    group: current?.group ?? (groupId ? (cachedBotGroupDetail(groupId, false) ?? null) : null),
+    failed: current?.failed ?? false,
+    reload,
+    ownerKey,
+  };
+}
+
+function useTopicTimelineReveal(groupId: string, tabId: string) {
+  const { t } = useTranslation();
+  return useCallback((messageId: string) => {
+    const navigate = window.electronAPI?.sidebarTabWindow?.navigateGroupTopic;
+    if (isSidebarTabWindow() && navigate) {
+      const unavailable = () => toast.info(t('bots.groupChat.server.thread.shareNotLoaded'));
+      void navigate(tabId, { type: 'message', messageId }).then(sent => {
+        if (!sent) unavailable();
+      }, unavailable);
+      return true;
+    }
+    return emitBotGroupTimelineReveal(groupId, messageId);
+  }, [groupId, tabId, t]);
+}
+
+export function GroupThreadTabBody({
+  state,
+  ctx,
+  active = true,
+  shellVisible = true,
+}: TabKindBodyProps<GroupThreadTabState>) {
+  const { t } = useTranslation();
+  const groupId = state.groupId || groupIdFromBotGroupSidebarSessionId(ctx.sessionId) || '';
+  const windowShown = useWindowShown();
+  const visible = active && shellVisible && windowShown;
+  const { group, failed, reload, ownerKey } = useGroupDetailForTopicTab(groupId, false, visible);
+  const [stopping, setStopping] = useState(false);
+  const workTargets = useBotGroupWorkTargets(group);
+  const remoteDevices = useRemoteDevices();
+  const timelineDay = useMemo(() => botTimelineDayStart(), []);
+
+  const memberById = useMemo(
+    () => new Map((group?.members ?? []).map((member) => [member.botId, member])),
+    [group?.members],
+  );
+
+  const speakers = useMemo<BotGroupLiveSpeaker[]>(() => {
+    if (!group || group.round.status !== 'running') return [];
+    return group.round.speakers
+      .filter((speaker) => speaker.threadRootId === state.rootId)
+      .flatMap((speaker) => {
+        const member = memberById.get(speaker.botId);
+        if (!member) return [];
+        const runsOn = speaker.executor;
+        const deviceName =
+          runsOn && !runsOn.here
+            ? (remoteDevices.find((device) => device.deviceId === runsOn.deviceId)?.deviceName ?? '')
+            : '';
+        const target =
+          (speaker.executionId ? workTargets.get(speaker.executionId) : undefined) ??
+          (runsOn && !runsOn.here && runsOn.sessionId
+            ? {
+                sessionId: runsOn.sessionId,
+                deviceId: runsOn.deviceId,
+                deviceName,
+                botId: speaker.botId,
+              }
+            : undefined);
+        const name = botGroupMemberDisplayName(member);
+        const displayName = speaker.requesterName
+          ? t('bots.groupChat.assistant.actingFor', { name, person: speaker.requesterName })
+          : name;
+        return [
+          {
+            ...speaker,
+            isSelfRequested:
+              speaker.isSelfRequested ?? (!group.serverBacked && !speaker.executionId),
+            member,
+            displayName,
+            sessionId: speaker.sessionId || target?.sessionId || null,
+            target,
+            executor: runsOn
+              ? {
+                  deviceName,
+                  ...(runsOn.here ? { here: true } : {}),
+                  ...(runsOn.model ? { model: runsOn.model } : {}),
+                }
+              : undefined,
+          },
+        ];
+      });
+  }, [group, memberById, remoteDevices, state.rootId, t, workTargets]);
+
+  const sharedReplies = useMemo<BotGroupSharedReplies>(() => {
+    const map = new Map<string, { messageId: string; bySelf: boolean }>();
+    for (const message of group?.messages ?? []) {
+      if (message.threadShare?.threadRootId === state.rootId && message.threadShare.messageId) {
+        map.set(message.threadShare.messageId, {
+          messageId: message.id,
+          bySelf: message.isSelf !== false,
+        });
+      }
+    }
+    return map;
+  }, [group?.messages, state.rootId]);
+
+  const handleStop = useCallback(
+    async (scope?: 'all') => {
+      if (!groupId || stopping) return;
+      setStopping(true);
+      try {
+        const api = botGroupApi();
+        if (!api) return;
+        const result = await (scope
+          ? api.stopBotGroupRound(groupId, scope)
+          : api.stopBotGroupRound(groupId));
+        if (!result.ok) {
+          toast.error(t(botGroupErrorKey(result.errorCode, 'bots.groupChat.composer.stopFailed')));
+        }
+      } catch {
+        toast.error(t('bots.groupChat.composer.stopFailed'));
+      } finally {
+        setStopping(false);
+      }
+    },
+    [groupId, stopping, t],
+  );
+
+  const handleClose = useCallback(() => {
+    void closeTab(ctx.sessionId, ctx.tabId).catch(() => undefined);
+  }, [ctx.sessionId, ctx.tabId]);
+
+  const handleRevealShare = useTopicTimelineReveal(groupId, ctx.tabId);
+  const handleViewSession = useCallback((sessionId: string, deviceId?: string) => {
+    void window.electronAPI?.sidebarTabWindow?.navigateGroupTopic?.(ctx.tabId, { type: 'session', sessionId, deviceId })
+      .catch(() => undefined);
+  }, [ctx.tabId]);
+
+  const handleRootResolved = useCallback(
+    (root: BotGroupMessageView) => {
+      const nextTitle = formatTopicTabTitle(root.content);
+      if (nextTitle && nextTitle !== state.title) {
+        ctx.patchState({ title: nextTitle });
+      }
+    },
+    [ctx, state.title],
+  );
+
+  const focus = useMemo(
+    () =>
+      state.focusMessageId && state.focusNonce
+        ? { messageId: state.focusMessageId, nonce: state.focusNonce }
+        : null,
+    [state.focusMessageId, state.focusNonce],
+  );
+
+  if (!groupId || !state.rootId) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-4 text-12 text-[var(--text-tertiary)]">
+        {t('bots.groupChat.unavailableDescription')}
+      </div>
+    );
+  }
+
+  if (!group) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4">
+        {failed ? (
+          <>
+            <p className="text-12 text-[var(--text-secondary)]">
+              {t('bots.groupChat.loadFailedTitle')}
+            </p>
+            <Button variant="secondary" size="sm" onClick={() => void reload()}>
+              {t('bots.retry')}
+            </Button>
+          </>
+        ) : (
+          <Spinner size={18} className="text-[var(--text-tertiary)]" />
+        )}
+      </div>
+    );
+  }
+
+  const content = (
+    <GroupMaskProvider key={`${group.id}:${ownerKey}`} groupId={group.id} visible={visible}>
+      <ChatThreadPanel
+        key={`${group.id}:${state.rootId}:${ownerKey}`}
+        embedded
+        visible={visible}
+        timelineDay={timelineDay}
+        group={group}
+        rootId={state.rootId}
+        speakers={speakers}
+        onStop={(scope) => void handleStop(scope)}
+        stopping={stopping}
+        quoteSources={group.messages}
+        focus={focus}
+        sharedReplies={sharedReplies}
+        onRevealShare={handleRevealShare}
+        onViewSession={isSidebarTabWindow() ? handleViewSession : undefined}
+        onClose={handleClose}
+        onRootResolved={handleRootResolved}
+      />
+    </GroupMaskProvider>
+  );
+
+  // Pop-out sidebar windows do not mount a React Router; ChatThreadPanel's
+  // progress strip calls useNavigate(), so supply an isolated MemoryRouter.
+  if (isSidebarWindow()) {
+    return (
+      <MemoryRouter initialEntries={[`/bots/groups/${encodeURIComponent(group.id)}`]}>
+        {content}
+      </MemoryRouter>
+    );
+  }
+  return content;
+}
+
+export function GroupThreadListTabBody({
+  state,
+  ctx,
+  active = true,
+  shellVisible = true,
+}: TabKindBodyProps<GroupThreadListTabState>) {
+  const { t } = useTranslation();
+  const groupId = state.groupId || groupIdFromBotGroupSidebarSessionId(ctx.sessionId) || '';
+  const windowShown = useWindowShown();
+  const visible = active && shellVisible && windowShown;
+  const { group, failed, reload, ownerKey } = useGroupDetailForTopicTab(groupId, true, visible);
+  const filter: BotGroupThreadFilter = state.filter === 'all' ? 'all' : 'mine';
+
+  const handleFilterChange = useCallback(
+    (next: BotGroupThreadFilter) => {
+      ctx.patchState({ groupId, filter: next });
+    },
+    [ctx, groupId],
+  );
+
+  const handleOpenThread = useCallback(
+    (rootId: string, focusMessageId?: string) => {
+      const summary = group?.threads?.find((item) => item.rootId === rootId);
+      const title = formatTopicTabTitle(summary?.rootText);
+      void openGroupThreadTab({ groupId, rootId, focusMessageId, title });
+    },
+    [group?.threads, groupId],
+  );
+
+  const handleLocateRoot = useTopicTimelineReveal(groupId, ctx.tabId);
+
+  const handleClose = useCallback(() => {
+    void closeTab(ctx.sessionId, ctx.tabId).catch(() => undefined);
+  }, [ctx.sessionId, ctx.tabId]);
+
+  if (!groupId) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-4 text-12 text-[var(--text-tertiary)]">
+        {t('bots.groupChat.unavailableDescription')}
+      </div>
+    );
+  }
+
+  if (!group) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4">
+        {failed ? (
+          <>
+            <p className="text-12 text-[var(--text-secondary)]">
+              {t('bots.groupChat.loadFailedTitle')}
+            </p>
+            <Button variant="secondary" size="sm" onClick={() => void reload()}>
+              {t('bots.retry')}
+            </Button>
+          </>
+        ) : (
+          <Spinner size={18} className="text-[var(--text-tertiary)]" />
+        )}
+      </div>
+    );
+  }
+
+  const content = (
+    <ChatThreadListPanel
+      key={`${group.id}:list:${ownerKey}`}
+      embedded
+      visible={visible}
+      groupId={group.id}
+      threads={group.threads ?? []}
+      members={group.members}
+      filter={filter}
+      onFilterChange={handleFilterChange}
+      syncing={group.threadsSyncing === true}
+      onOpenThread={handleOpenThread}
+      onLocateRoot={handleLocateRoot}
+      onRefresh={() => void reload()}
+      onClose={handleClose}
+    />
+  );
+
+  if (isSidebarWindow()) {
+    return (
+      <MemoryRouter initialEntries={[`/bots/groups/${encodeURIComponent(group.id)}`]}>
+        {content}
+      </MemoryRouter>
+    );
+  }
+  return content;
+}

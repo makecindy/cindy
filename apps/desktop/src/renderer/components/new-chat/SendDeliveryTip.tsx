@@ -56,6 +56,11 @@ export interface SendDeliveryTipProps {
    * 修饰键+Enter 本身是发送键时为 false，另一种方式只能点提示里的那一行。
    */
   modifierSendsAlternate: boolean;
+  /**
+   * 当前草稿按普通 Enter 是否会按默认方式发送（未传时沿用 `modifierSendsAlternate`）。
+   * 智能模式下单行为 true、多行为 false，使默认行键帽与实际按键一致。
+   */
+  defaultSendsWithEnter?: boolean;
   platform: string | undefined;
   onSend: (mode: ComposerFollowUpBehavior) => void;
   onDefaultChange: (mode: ComposerFollowUpBehavior) => void;
@@ -83,6 +88,7 @@ export function SendDeliveryTip({
   defaultMode,
   disabledMode,
   modifierSendsAlternate,
+  defaultSendsWithEnter = modifierSendsAlternate,
   platform,
   onSend,
   onDefaultChange,
@@ -348,7 +354,7 @@ export function SendDeliveryTip({
   const modifierKey = platform === 'darwin' ? '⌘' : 'Ctrl';
   const modifierAria = platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter';
   const keysOf = (row: Row): { caps: string[]; aria: string } | null => {
-    const sendsWithEnter = row === 'default' ? modifierSendsAlternate : false;
+    const sendsWithEnter = row === 'default' ? defaultSendsWithEnter : false;
     if (sendsWithEnter) return { caps: ['↵'], aria: 'Enter' };
     if (row === 'default' || modifierSendsAlternate) return { caps: [modifierKey, '↵'], aria: modifierAria };
     return null;

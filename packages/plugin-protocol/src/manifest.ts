@@ -268,7 +268,7 @@ export function parseGhostAgentSettings(value: unknown, tools: readonly GhostToo
 /**
  * Card 槽能力详单。card 槽默认仅允许渲染静态/交互卡片(含按钮动作);
  * externalLinks: true 额外允许卡片声明 data-ghost-link 外链,点击经宿主
- * 确认框后 openExternal——这是独立加档权限,插件详情中单列。
+ * openExternal 直接在系统浏览器打开——这是独立加档权限,插件详情中单列。
  */
 export interface GhostCardNeeds {
   externalLinks?: boolean;
@@ -290,7 +290,7 @@ export function declaredGhostHostToolGroups(manifest: { agent?: { hostTools?: un
 }
 
 export interface GhostAgentNeeds {
-  /** Independently approved groups of the same Host tools exposed to Agents. */
+  /** Whole-package install/update approved groups of the same Host tools exposed to Agents. */
   hostTools?: string[];
   background?: boolean;
   errand?: boolean;
@@ -304,7 +304,7 @@ export interface GhostAgentNeeds {
   schedule?: boolean;
   /** 只读查看项目任务的列表与状态并打开任务;不含任务内容,需独立批准。 */
   observe?: boolean;
-  /** 只读查看伙伴(含主人其他电脑上的)名单、实时状态、待处理请求摘要与最新回复,并在主窗口打开;需独立批准。 */
+  /** 只读查看伙伴(含用户其他电脑上的)名单、实时状态、待处理请求摘要与最新回复,并在主窗口打开;需独立批准。 */
   companions?: boolean;
   /** 读取并修改本机模型收藏、只读最近使用的模型;不依赖 tasks,安装/更新确认中单列。 */
   modelPreferences?: boolean;
@@ -482,7 +482,7 @@ export interface GhostCindyNeeds {
  * message = 已保存的用户/助手消息内容，task-state = 任务与运行状态字段。
  * 两项分别展示权限并记录显式批准；旧元数据主题的批准语义保持。
  */
-export const GHOST_SUBSCRIBE_TOPICS = ['turn', 'session', 'message', 'task-state', 'tool-execution', 'native-recovery'] as const;
+export const GHOST_SUBSCRIBE_TOPICS = ['turn', 'session', 'activity', 'message', 'task-state', 'tool-execution', 'native-recovery'] as const;
 export type GhostSubscribeTopic = (typeof GHOST_SUBSCRIBE_TOPICS)[number];
 
 /**
@@ -525,7 +525,7 @@ export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['w
 /** network 槽:域名白名单条数上限(声明面越小越好,超了说明设计有问题)。 */
 export const GHOST_NETWORK_MAX_HOSTS = 8;
 /** network 槽:凭证声明条数上限。 */
-export const GHOST_NETWORK_MAX_SECRETS = 4;
+export const GHOST_NETWORK_MAX_SECRETS = 6;
 /** network 槽:多连接(connections)声明条数上限(一段意识通常只对接一种自建服务)。 */
 export const GHOST_NETWORK_MAX_CONNECTION_DECLS = 2;
 /** network 槽:每条连接声明下用户可添加的连接数上限(同时是 maxConnections 缺省值)。 */
@@ -1106,7 +1106,7 @@ export interface GhostManifest {
   slots?: LegacyGhostSlot[];
   /**
    * card 能力；v3 空对象表示仅渲染、无外链。
-   * externalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主确认框后打开浏览器。
+   * externalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主直接在系统浏览器打开。
    */
   card?: GhostCardNeeds;
   /** 注册给 agent 的工具声明；字段本身就是能力声明。 */
@@ -2312,9 +2312,11 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       }
     }
     if (Object.keys(subscribe).length === 0) {
-      return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      if (subRaw.defaultOn === undefined) return { ok: false, reason: 'subscribe 订阅详单不能是空对象' };
+      // The only field was a discarded historical defaultOn: no subscription remains.
+      subscribe = undefined;
     }
-    if (subscribe.hooks?.some((hook) => (GHOST_SUBSCRIBE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
+    if (subscribe?.hooks?.some((hook) => (GHOST_SUBSCRIBE_HOOKS as readonly string[]).includes(hook)) && raw.launch !== 'resident') {
       return {
         ok: false,
         reason:

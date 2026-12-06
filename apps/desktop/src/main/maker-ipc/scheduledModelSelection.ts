@@ -17,6 +17,7 @@ export interface ScheduledModelSelection {
   providerId: string | null;
   effort: Effort | null;
   fastMode: boolean | 'ultrafast';
+  thinking?: boolean;
   /** Restored when returning from a temporary scheduled switch that narrowed permissionMode. */
   permissionMode?: ScheduledModelBaseline['permissionMode'];
 }
@@ -24,6 +25,9 @@ export interface ScheduledModelSelection {
 export type BuiltinScheduledModelSelection = Omit<ScheduledModelSelection, 'agentKind'> & {
   agentKind: AgentKind;
 };
+
+export type ScheduledModelPreferencePatch = Partial<Pick<ScheduledModelSelection,
+  'model' | 'providerId' | 'effort' | 'fastMode' | 'thinking'>>;
 
 export interface ScheduledModelSelectionLease {
   release: () => void;
@@ -49,11 +53,13 @@ export function createScheduledModelScope(deps: {
   /** Caller holds the send lock; true means the saved companion route was
    * applied and the exact failed baseline was retired without restoring it. */
   recoverUnavailableBaseline?: (sessionId: string, expectedBaseline: string) => Promise<boolean>;
+  /** A send went out on the current route because the saved baseline could not be restored yet. */
+  onRestoreDeferred?: (sessionId: string, error: unknown) => void;
 }) {
   const assertOwner = (owner: string | undefined) => {
     if (owner !== deps.ownerEpoch?.()) throw new Error('Account changed during scheduled model selection');
   };
-  return {
+  const scope = {
     async begin(sessionId: string): Promise<string | undefined> {
       const owner = deps.ownerEpoch?.();
       let row = await deps.read(sessionId);
@@ -133,7 +139,23 @@ export function createScheduledModelScope(deps: {
       assertOwner(owner);
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
     },
+    /**
+     * The restore every send runs first (#15218). A baseline that cannot be restored yet — its
+     * computer is unreachable, or its model is not offered right now — must not hold the message:
+     * the send goes out on the current route and the baseline stays saved for the next send.
+     * A busy task and an account change keep their own handling.
+     */
+    async restoreBeforeSend(sessionId: string): Promise<void> {
+      const owner = deps.ownerEpoch?.();
+      try {
+        await scope.restore(sessionId);
+      } catch (error) {
+        if (error instanceof ScheduledModelSelectionBusyError || owner !== deps.ownerEpoch?.()) throw error;
+        deps.onRestoreDeferred?.(sessionId, error);
+      }
+    },
   };
+  return scope;
 }
 
 /** Fence even lanes linked after the settings save took its send-lock snapshot.

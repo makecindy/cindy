@@ -11,6 +11,7 @@ import * as drizzleUtils from 'drizzle-orm/utils';
 import * as schema from '../schema.js';
 import type { DbTransport } from './DbTransport.js';
 import type { DbClient } from './DbClient.js';
+import { invalidateSessionGetFlight, sqlMayAffectSessionGet } from '../ipc/sessionGetSingleFlight.js';
 
 type AnyObject = Record<PropertyKey, unknown>;
 type SelectedField = { path: string[]; field: unknown };
@@ -93,6 +94,16 @@ function terminalExecutor(prop: string, builder: AnyObject, transport: QueryTran
   return () => executeRun(builder, getTransport());
 }
 
+async function withSessionGetWriteBarrier<T>(sql: string, run: () => Promise<T>): Promise<T> {
+  if (!sqlMayAffectSessionGet(sql)) return run();
+  invalidateSessionGetFlight();
+  try {
+    return await run();
+  } finally {
+    invalidateSessionGetFlight();
+  }
+}
+
 async function executeAll<T>(builder: AnyObject, transport: QueryTransport): Promise<T[]> {
   if (hasSelectFields(builder)) {
     const { sql, params } = toSql(builder);
@@ -110,14 +121,16 @@ async function executeAll<T>(builder: AnyObject, transport: QueryTransport): Pro
   const returningFields = returningFieldsList(builder);
   const { sql, params } = toSql(builder);
   if (returningFields) {
-    const rawRows = await transport.send<unknown[][]>('rawAll', { sql, params });
+    const rawRows = await withSessionGetWriteBarrier(sql, () =>
+      transport.send<unknown[][]>('rawAll', { sql, params }),
+    );
     return rawRows.map((row) => mapResultRow(returningFields, row, undefined) as T);
   }
   // 非 SELECT 且无 RETURNING:走 'run' op(worker 'query' 用 stmt.all(),
   // better-sqlite3 对纯写语句 .all() 会抛 "This statement does not return
   // data")。await db.insert(...) / db.update(...) 这种隐式 terminal 落到
   // executeAll,调用方忽略返回值。
-  await transport.send('run', { sql, params });
+  await withSessionGetWriteBarrier(sql, () => transport.send('run', { sql, params }));
   return [];
 }
 
@@ -145,10 +158,14 @@ async function executeGet<T>(builder: AnyObject, transport: QueryTransport): Pro
   const returningFields = returningFieldsList(builder);
   const { sql, params } = toSql(builder);
   if (returningFields) {
-    const row = await transport.send<unknown[] | undefined>('rawGet', { sql, params });
+    const row = await withSessionGetWriteBarrier(sql, () =>
+      transport.send<unknown[] | undefined>('rawGet', { sql, params }),
+    );
     return row ? (mapResultRow(returningFields, row, undefined) as T) : undefined;
   }
-  return transport.send<T | undefined>('queryOne', { sql, params });
+  return withSessionGetWriteBarrier(sql, () =>
+    transport.send<T | undefined>('queryOne', { sql, params }),
+  );
 }
 
 function normalizeJoins(value: unknown): Record<string, boolean> | undefined {
@@ -157,7 +174,7 @@ function normalizeJoins(value: unknown): Record<string, boolean> | undefined {
 
 async function executeValues(builder: AnyObject, transport: QueryTransport): Promise<unknown[][]> {
   const { sql, params } = toSql(builder);
-  return transport.send<unknown[][]>('rawAll', { sql, params });
+  return withSessionGetWriteBarrier(sql, () => transport.send<unknown[][]>('rawAll', { sql, params }));
 }
 
 async function executeRun(
@@ -165,7 +182,7 @@ async function executeRun(
   transport: QueryTransport,
 ): Promise<{ changes: number; lastInsertRowid: number | bigint }> {
   const { sql, params } = toSql(builder);
-  return transport.send('run', { sql, params });
+  return withSessionGetWriteBarrier(sql, () => transport.send('run', { sql, params }));
 }
 
 function canBuildSql(value: AnyObject): boolean {

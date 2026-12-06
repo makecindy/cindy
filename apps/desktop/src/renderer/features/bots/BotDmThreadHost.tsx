@@ -3,18 +3,28 @@
  * and shows the open topic beside the chat (docs/product-rules/cindy-bots-runtime.md「私聊话题」).
  * Only the companion's own main Chat on this computer has topics.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
+import {
+  useRightSidebarCollapsed,
+  useRightSidebarVisibleTabId,
+  useRightSidebarHost,
+} from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
+import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import { BotDmThreadPanel, type BotDmThreadPanelState } from './BotDmThreadViews';
 import { isBotDmThreadUnread, useBotDmThreadList } from './botDmThreads';
 import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsContext';
+import { formatTopicTabTitle, hydrateDmThreadTabState } from './botGroupSidebarSession';
 import { useBotProfiles } from './botStore';
 import { useThreadPanelResize } from './useThreadPanelResize';
 import { BOT_DM_THREAD_PARAM } from './botDmThreadRoute';
@@ -40,18 +50,66 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   children: ReactNode;
 }) {
   const { t } = useTranslation();
+  const windowShown = useWindowShown();
+  const focused = useSplitPaneFocus();
+  const rightSidebarHost = useRightSidebarHost();
+  const rightSidebarCollapsed = useRightSidebarCollapsed(rightSidebarHost);
+  const useNativeSidebar = Boolean(enabled && rightSidebarHost && focused);
   const [searchParams, setSearchParams] = useSearchParams();
   const profile = useBotProfiles().find((candidate) => candidate.id === bot.id);
   const topicProjections = useMemo(() => (profile?.sessions ?? []).filter((session) =>
     session.role === 'thread' && session.status !== 'deleted' && session.threadRoot?.rootSessionId === rootSessionId), [profile?.sessions, rootSessionId]);
   const topicSessionIds = useMemo(() => topicProjections.map((session) => session.id).sort(), [topicProjections]);
-  const { threads, reload, readVersion } = useBotDmThreadList(enabled ? bot.id : null, enabled ? rootSessionId : null, topicSessionIds);
+  const { threads, reload, readVersion } = useBotDmThreadList(bot.id, rootSessionId, topicSessionIds, enabled && windowShown);
+
+  const sidebarBucket = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) =>
+        useNativeSidebar
+          ? subscribeSidebarTabs((changedId) => {
+              if (changedId === rootSessionId) listener();
+            })
+          : () => {},
+      [rootSessionId, useNativeSidebar],
+    ),
+    () => (useNativeSidebar ? getSidebarTabBucket(rootSessionId) : null),
+    () => null,
+  );
+  const visibleTopicTabId = useRightSidebarVisibleTabId(rightSidebarHost, rootSessionId);
+  const nativeActiveTab = !rightSidebarCollapsed
+    ? sidebarBucket?.tabs.find((tab) => tab.id === (visibleTopicTabId === undefined ? sidebarBucket.activeTabId : visibleTopicTabId))
+    : undefined;
+  const nativeOpenRootClientId =
+    nativeActiveTab?.kind === 'dm-thread'
+      ? hydrateDmThreadTabState(nativeActiveTab.state).rootClientId || null
+      : null;
 
   const [open, setOpen] = useState<{ rootClientId: string; state: BotDmThreadPanelState } | null>(null);
-  // Same drag handle and arrow-key sizing as group topics. A private topic opens without a
-  // width animation, so there is nothing to cancel when the reader starts dragging.
+  // Same drag handle and arrow-key sizing as group topics when rendered inline.
   const threadLayoutRef = useRef<HTMLDivElement>(null);
-  const threadResize = useThreadPanelResize(threadLayoutRef, open?.rootClientId ?? null, NO_THREAD_OPEN_ANIMATION);
+  const threadResize = useThreadPanelResize(
+    threadLayoutRef,
+    useNativeSidebar ? null : (open?.rootClientId ?? null),
+    NO_THREAD_OPEN_ANIMATION,
+  );
+  const openNativeThread = useCallback(
+    (rootClientId: string, knownSessionId?: string | null) => {
+      const root = makerChatStore
+        .getSnapshot(rootSessionId)
+        .messages.find((message) => message.clientId === rootClientId);
+      const existingProjection = topicProjections.find(
+        (session) => session.threadRoot?.rootClientId === rootClientId,
+      );
+      void openDmThreadTab({
+        botId: bot.id,
+        rootSessionId,
+        rootClientId,
+        threadSessionId: knownSessionId ?? existingProjection?.id ?? null,
+        title: formatTopicTabTitle(root?.content),
+      });
+    },
+    [bot.id, rootSessionId, topicProjections],
+  );
   const attempt = useRef(0);
   const ensure = useCallback((rootClientId: string) => {
     const request = ++attempt.current;
@@ -105,8 +163,18 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     const projection = topicProjections.find((session) => session.id === linked);
     if (!projection?.threadRoot) return;
     handledLink.current = linked;
+    if (useNativeSidebar) {
+      openNativeThread(projection.threadRoot.rootClientId, linked);
+      setSearchParams((params) => {
+        if (!params.has(BOT_DM_THREAD_PARAM)) return params;
+        const next = new URLSearchParams(params);
+        next.delete(BOT_DM_THREAD_PARAM);
+        return next;
+      }, { replace: true });
+      return;
+    }
     if (openSessionId !== linked) ensure(projection.threadRoot.rootClientId);
-  }, [enabled, ensure, linked, openSessionId, topicProjections]);
+  }, [enabled, ensure, linked, openNativeThread, openSessionId, setSearchParams, topicProjections, useNativeSidebar]);
 
   const value = useMemo<BotDmThreadsValue | null>(() => enabled ? {
     botId: bot.id,
@@ -114,20 +182,27 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     bot,
     rootSessionId,
     threads,
-    openRootClientId: open?.rootClientId ?? null,
+    openRootClientId: useNativeSidebar ? nativeOpenRootClientId : (open?.rootClientId ?? null),
     isUnread: (thread) => isBotDmThreadUnread(thread),
-    openThread: (rootClientId) => { if (open?.rootClientId !== rootClientId || open.state.kind === 'failed') ensure(rootClientId); },
+    openThread: (rootClientId) => {
+      if (useNativeSidebar) {
+        openNativeThread(rootClientId);
+        return;
+      }
+      if (open?.rootClientId !== rootClientId || open.state.kind === 'failed') ensure(rootClientId);
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- readVersion re-renders the unread dots
-  } : null, [bot, enabled, ensure, open, rootSessionId, threads, readVersion]);
+  } : null, [bot, enabled, ensure, nativeOpenRootClientId, open, openNativeThread, rootSessionId, threads, readVersion, useNativeSidebar]);
 
   const openThread = open ? threads.get(open.rootClientId) : undefined;
   return (
     <BotDmThreadsProvider value={value}>
       <div ref={threadLayoutRef} className="flex h-full min-w-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">{children}</div>
-        {enabled && open ? (
+        {!useNativeSidebar && enabled && open ? (
           <BotDmThreadPanel
             key={open.rootClientId}
+            visible={windowShown}
             bot={bot}
             rootSessionId={rootSessionId}
             rootClientId={open.rootClientId}

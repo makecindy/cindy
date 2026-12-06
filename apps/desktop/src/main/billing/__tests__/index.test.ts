@@ -1016,4 +1016,96 @@ describe('gift card purchase IPC', () => {
       claimUrl: null,
     });
   });
+
+  // 生产入口：CREATE_TAX_INVOICE / CANCEL_TAX_INVOICE IPC 边界的参数校验、错误映射与旧服务端 404 降级。
+  // 覆盖缺口：既有测试未覆盖新增的开票申请与撤回通道。最小失败输入：非法邮箱、404 未上线端点、已发财务 409 禁撤回；tier: unit。
+  it('validates tax invoice creation and maps unsupported, conflict, and cancel errors', async () => {
+    const { fetch } = harness();
+    const sender = { mainFrame: {} };
+    const event = { sender, senderFrame: sender.mainFrame } as never;
+    const handlers = createBillingHandlers({
+      getMainWindow: () => ({ isDestroyed: () => false, webContents: sender }) as never,
+      requirePersonalAccount: () => undefined,
+      getBaseUrl: () => 'https://model-access.example',
+      fetch,
+    });
+    const create = handlers[BILLING_INVOKE.CREATE_TAX_INVOICE]!;
+    const cancel = handlers[BILLING_INVOKE.CANCEL_TAX_INVOICE]!;
+
+    await expect(create(event, {
+      sourceType: 'CREDIT_TOPUP',
+      sourceId: 'order_1',
+      titleType: 'personal',
+      title: '张三',
+      deliveryEmail: 'bad-email',
+    })).resolves.toEqual({ ok: false, reason: 'INVALID_PARAMS' });
+    expect(fetch).not.toHaveBeenCalled();
+
+    const invoice = {
+      id: 'inv_1',
+      sourceType: 'CREDIT_TOPUP',
+      sourceId: 'order_1',
+      status: 'REQUESTED',
+      titleType: 'personal',
+      title: '张三',
+      deliveryEmail: 'user@example.com',
+      amount: '100.00',
+      currency: 'cny',
+      invoiceNumber: null,
+      issuedAt: null,
+      createdAt: '2026-12-04T08:00:00.000Z',
+      updatedAt: '2026-12-04T08:00:00.000Z',
+    };
+    fetch.mockResolvedValueOnce({ invoice });
+    await expect(create(event, {
+      sourceType: 'CREDIT_TOPUP',
+      sourceId: 'order_1',
+      titleType: 'personal',
+      title: ' 张三 ',
+      deliveryEmail: 'user@example.com',
+    })).resolves.toEqual({ ok: true, invoice });
+    expect(fetch).toHaveBeenLastCalledWith(
+      '/api/billing/tax-invoices',
+      expect.objectContaining({
+        method: 'POST',
+        body: {
+          sourceType: 'CREDIT_TOPUP',
+          sourceId: 'order_1',
+          titleType: 'personal',
+          title: '张三',
+          deliveryEmail: 'user@example.com',
+        },
+      }),
+    );
+
+    fetch.mockRejectedValueOnce(new ServerApiError('NOT_FOUND', 404, 'not found'));
+    await expect(create(event, {
+      sourceType: 'CREDIT_TOPUP',
+      sourceId: 'order_1',
+      titleType: 'personal',
+      title: '张三',
+      deliveryEmail: 'user@example.com',
+    })).resolves.toEqual({ ok: false, reason: 'UNSUPPORTED' });
+
+    fetch.mockRejectedValueOnce(new ServerApiError('TAX_INVOICE_NOT_AVAILABLE', 409, 'conflict'));
+    await expect(create(event, {
+      sourceType: 'CREDIT_TOPUP',
+      sourceId: 'order_1',
+      titleType: 'personal',
+      title: '张三',
+      deliveryEmail: 'user@example.com',
+    })).resolves.toEqual({ ok: false, reason: 'NOT_AVAILABLE' });
+
+    fetch.mockResolvedValueOnce({ invoice: { ...invoice, status: 'CANCELED' } });
+    await expect(cancel(event, { invoiceId: 'inv_1' })).resolves.toEqual({
+      ok: true,
+      invoice: { ...invoice, status: 'CANCELED' },
+    });
+
+    fetch.mockRejectedValueOnce(new ServerApiError('TAX_INVOICE_CANCEL_NOT_ALLOWED', 409, 'locked'));
+    await expect(cancel(event, { invoiceId: 'inv_1' })).resolves.toEqual({
+      ok: false,
+      reason: 'NOT_ALLOWED',
+    });
+  });
 });

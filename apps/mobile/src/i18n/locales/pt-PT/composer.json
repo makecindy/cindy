@@ -44,7 +44,7 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "Não foi possível concluir a receção dos ficheiros partilhados. Liberte espaço de armazenamento e reabra este ecrã para tentar novamente.",
+    "shareReceiveFailed": "Não foi possível concluir a receção do conteúdo partilhado. Reabra este ecrã para tentar novamente.",
     "emptyFile": "Este ficheiro está vazio e não pode ser enviado como anexo.",
     "fileTooLarge": "O ficheiro excede {{limit}}, pelo que só pode ser enviado através de uma ligação direta ao computador, que não está disponível neste momento. Certifique-se de que o Cindy do computador está atualizado, mantenha esta aplicação aberta e tente novamente.",
     "cancelled": "Carregamento do anexo cancelado.",
@@ -103,7 +103,6 @@
     "missingRefinerTargetProvider": "O aperfeiçoamento da transcrição está indisponível. Inicie sessão novamente em {{appName}} e tente novamente.",
     "emptyTranscript": "O reconhecimento de voz não devolveu texto. Grave novamente.",
     "speakerFiltered": "Voz de outra pessoa ignorada",
-    "undoRefinement": "Repor original",
     "connectionInterrupted": "A ligação de voz foi interrompida. Verifique a rede e tente novamente.",
     "recognitionStalled": "O reconhecimento de voz deixou de devolver resultados. Tente novamente.",
     "transcriptKept": "{{message}} O texto reconhecido até agora foi mantido — pode editá-lo diretamente.",

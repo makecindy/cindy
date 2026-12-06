@@ -1,16 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { layoutTelegramCard } from '@cindy/im';
+import { appendTelegramGroupHtmlSignature, layoutTelegramCard } from '@cindy/im';
 import { makeMessageOp } from '@cindy/slack-hook-protocol';
 import { TELEGRAM_OP_MARKER, MSG_OP_UNKNOWN_REPLAYS, isMsgOpOutcomeUnknown,
   type MsgOpResultRouter, type MsgOpSendFn } from './telegramMsgOp';
 import { createQuestionCard, type QuestionRequest } from '../im/shared/questionCard';
 import type { QuestionControls } from '../maker-ipc/interactionRouter';
 
+const TELEGRAM_HTML_MAX_CHARS = 4096;
+
 /** Shared question transport; blocking closure drains with the turn, async cards remain alive. */
 export function createTelegramNoticePublisher(deps: {
   connectionId: string;
   requestId: string;
   externalKey: string;
+  directMessage?: boolean;
+  ownerName?: string | null;
+  locale?: string;
   getSend(): MsgOpSendFn | undefined;
   router: MsgOpResultRouter;
   register(id: string, click: (button: string, text?: string) => Promise<boolean>): () => void;
@@ -27,7 +32,12 @@ export function createTelegramNoticePublisher(deps: {
         if (!messageId && attempted) throw new Error('question send already attempted');
         const send = deps.getSend();
         if (!send) throw new Error('question channel unavailable');
-        const { html, rows } = layoutTelegramCard(spec);
+        const { html: rawHtml, rows } = layoutTelegramCard(spec);
+        const signedHtml =
+          deps.directMessage === false
+            ? appendTelegramGroupHtmlSignature(rawHtml, deps.ownerName, deps.locale)
+            : rawHtml;
+        const html = signedHtml.length <= TELEGRAM_HTML_MAX_CHARS ? signedHtml : rawHtml;
         const opId = `${deps.requestId}${TELEGRAM_OP_MARKER.notice}${randomUUID()}`;
         attempted = true;
         const frame = makeMessageOp({

@@ -42,6 +42,11 @@ export function getHostedTabIds(): ReadonlySet<string> {
   return hosted;
 }
 
+export function removeHostedTabId(tabId: string): void {
+  if (!hosted.has(tabId)) return;
+  setHostedTabIds([...hosted].filter(id => id !== tabId));
+}
+
 export function isTabHostedHere(tabId: string): boolean {
   if (isSidebarTabWindow()) return hosted.has(tabId);
   return !isTabPoppedOut(tabId);

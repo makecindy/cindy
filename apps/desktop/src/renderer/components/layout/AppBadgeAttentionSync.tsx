@@ -62,7 +62,8 @@ export function AppBadgeAttentionSync() {
     [groups, groupReadRevision],
   );
   const teammates = unreadLocalBots + unreadAttentionGroups.length + remoteBots.filter(isRemoteBotUnread).length;
-  const isWindows = window.electronAPI?.platform === 'win32';
+  const platform = window.electronAPI?.platform;
+  const usesTaskbarAttention = platform === 'win32' || platform === 'linux';
   const owner = getDataOwnerGeneration();
   const previousBadge = useRef<{
     owner: typeof owner;
@@ -73,8 +74,8 @@ export function AppBadgeAttentionSync() {
     nonGroupCount: number;
   } | null>(null);
   const { sessions, isLoading, error } = useCCSessions({ includeArchived: 'active' });
-  // all 桶保留已归档目录 ID 用于通知去重；不能让它的历史上限挤掉 active 桶。
-  const history = useCCSessions({ includeArchived: 'all' });
+  // 复用已加载的 archived 桶补齐已归档目录 ID 用于通知去重，避免启动时额外多拉一份全量 all 桶。
+  const history = useCCSessions({ includeArchived: 'archived' });
   const remoteSessions = useSyncExternalStore(remoteProjectsStore.subscribe, remoteProjectsStore.getMergedRemoteSessions);
   const allSessions = useMemo(
     () => [...sessions, ...remoteSessions].filter(session => CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source)),
@@ -121,13 +122,13 @@ export function AppBadgeAttentionSync() {
     if (isLoading || error) return;
     const previous = previousBadge.current?.owner === owner ? previousBadge.current : null;
     const groupNotificationModes = new Map<string, ChatGroupNotificationMode | undefined>(
-      isWindows ? groups.map(group => [group.id, group.notificationMode]) : [],
+      usesTaskbarAttention ? groups.map(group => [group.id, group.notificationMode]) : [],
     );
     const unreadBadgeGroupIds = new Set(unreadAttentionGroups.map(group => group.id));
     const nonGroupCount = count + unreadLocalBots;
     const badgeCount = nonGroupCount + unreadBadgeGroupIds.size;
     // Batch refreshes can restore previously suppressed unread and remove old attention while new unread arrives.
-    const windowsHasNewAttention = isWindows && previous
+    const windowsHasNewAttention = usesTaskbarAttention && previous
       ? nonGroupCount > previous.nonGroupCount || unreadAttentionGroups.some(
           group => !previous.unreadBadgeGroupIds.has(group.id)
             && !isRelaxedNotificationRestore(group, previous.groupNotificationModes),
@@ -149,6 +150,6 @@ export function AppBadgeAttentionSync() {
         log.warn('failed to update app attention count', err);
       });
     // 卸载/切路由不是已读，不清图标；下次挂载会重新提交完整投影。
-  }, [count, unreadLocalBots, groups, unreadAttentionGroups, isWindows, isLoading, error, catalogSessionIds, owner]);
+  }, [count, unreadLocalBots, groups, unreadAttentionGroups, usesTaskbarAttention, isLoading, error, catalogSessionIds, owner]);
   return null;
 }

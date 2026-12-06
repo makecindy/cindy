@@ -23,6 +23,8 @@ export interface ImageCompressionBudget {
   maxEdgePx?: number;
 }
 
+export const MODEL_IMAGE_PREVIEW_BUDGET = { maxEdgePx: 1568, maxBytes: 300_000 } as const;
+
 export interface ImageCompressionRequest {
   bytes: Buffer;
   mimeType: string;
@@ -102,7 +104,7 @@ export function imageCompressionCacheKey(
       rejectsWebp: request.route?.rejectsWebp === true,
     },
     budget: { maxBytes: request.budget?.maxBytes ?? null, maxEdgePx: request.budget?.maxEdgePx ?? null },
-    policy: { revision: 4, quality: 90, mozjpeg: true, chromaSubsampling: '4:4:4', pngLevel: 9, adaptiveFiltering: true, palette: false, colourspace: 'srgb', autoOrient: true, minSaving: 0.15, scale: 0.75, steps: 4 },
+    policy: { revision: 5, quality: 90, previewQuality: 82, mozjpeg: true, chromaSubsampling: '4:4:4', previewChroma: '4:2:0', pngLevel: 9, adaptiveFiltering: true, palette: false, colourspace: 'srgb', autoOrient: true, minSaving: 0.15, scale: 0.75, steps: 4 },
     versions: versions(sharp),
   });
   return createHash('sha256').update(bytes).update('\0').update(params).digest('hex');
@@ -129,16 +131,15 @@ export async function compressImageBuffer(request: ImageCompressionRequest): Pro
     const budget = maxBytes !== undefined;
     if (budget && (!Number.isFinite(maxBytes) || maxBytes <= 0)) return unchanged();
     const maxEdge = request.budget?.maxEdgePx;
-    // Ordinary proxy preparation preserves JPEG bytes. The attachment resizer
-    // supplies maxEdgePx and retains its existing q90 policy; tighten supplies
-    // maxBytes and may still encode the original to meet an upstream limit.
+    const preview = budget && maxEdge !== undefined;
+    // Without an explicit preview or recovery budget, keep the original JPEG.
     if (!budget && maxEdge === undefined && originalMime === 'image/jpeg') return unchanged();
     const resize = maxEdge !== undefined && Number.isFinite(maxEdge) && maxEdge > 0 && Math.max(width, height) > maxEdge;
-    const convertRejectedWebp = request.budget === undefined && originalMime === 'image/webp' && request.route?.rejectsWebp === true;
+    const convertRejectedWebp = (request.budget === undefined || preview) && originalMime === 'image/webp' && request.route?.rejectsWebp === true;
     if (!budget && !resize && !convertRejectedWebp && (originalMime === 'image/webp' || originalMime === 'image/gif')) return unchanged();
-    if (budget && bytes.length <= maxBytes) return unchanged();
+    if (budget && !resize && !convertRejectedWebp && bytes.length <= maxBytes) return unchanged();
     const webp = request.route?.acceptsWebp === true;
-    let edge = resize && !budget ? Math.floor(maxEdge) : Math.max(width, height);
+    let edge = resize ? Math.floor(maxEdge) : Math.max(width, height);
     for (let step = 0; step <= (budget ? 4 : 0); step++) {
       let pipeline = sharp(bytes, { failOn: 'error', limitInputPixels: 100_000_000 }).rotate().toColourspace('srgb');
       if (edge < Math.max(width, height)) pipeline = pipeline.resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true });
@@ -147,19 +148,20 @@ export async function compressImageBuffer(request: ImageCompressionRequest): Pro
         mimeType = 'image/png';
       } else if (originalMime === 'image/jpeg') {
         mimeType = 'image/jpeg';
-      } else if (originalMime === 'image/webp' && !budget) {
+      } else if (originalMime === 'image/webp' && (!budget || preview)) {
         mimeType = 'image/webp';
       } else if (webp && originalMime !== 'image/gif') {
         mimeType = 'image/webp';
       } else {
-        mimeType = budget && !meta.hasAlpha ? 'image/jpeg' : 'image/png';
+        mimeType = budget && !preview && !meta.hasAlpha ? 'image/jpeg' : 'image/png';
       }
-      if (mimeType === 'image/jpeg') pipeline = pipeline.jpeg({ quality: 90, mozjpeg: true, chromaSubsampling: '4:4:4' });
-      else if (mimeType === 'image/webp') pipeline = pipeline.webp(budget || originalMime === 'image/webp' ? { quality: 90 } : { lossless: true });
+      if (mimeType === 'image/jpeg') pipeline = pipeline.jpeg({ quality: preview ? 82 : 90, mozjpeg: true, chromaSubsampling: preview ? '4:2:0' : '4:4:4' });
+      else if (mimeType === 'image/webp') pipeline = pipeline.webp((budget && !preview) || originalMime === 'image/webp' ? { quality: 90 } : { lossless: true });
       else pipeline = pipeline.png({ compressionLevel: 9, adaptiveFiltering: true, palette: false });
       const output = await pipeline.toBuffer({ resolveWithObject: true });
       if (budget && output.data.length > maxBytes) {
-        edge = Math.max(1, Math.floor(edge * 0.75));
+        const scale = maxEdge === undefined ? 0.75 : Math.min(0.85, 0.95 * Math.sqrt(maxBytes / output.data.length));
+        edge = Math.max(1, Math.floor(edge * scale));
         continue;
       }
       if (!budget && !resize && !convertRejectedWebp && output.data.length > Math.floor(bytes.length * 0.85)) return unchanged();

@@ -9596,7 +9596,170 @@ describe('codex proxy host', () => {
     expect(line).not.toContain('TRUNCATED_SECRET_TEXT');
   });
 
-  it('does not falsely warn on terminal Responses SSE events, compressed streams, or oversized streams', async () => {
+  it('logs safe structural diagnostics for response.failed and error terminal SSE frames without leaking error messages or secrets', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210',
+      dispose: vi.fn(async () => undefined),
+    });
+    await host.ensureCodexProxyReady();
+    host.registerComposed('session-sse-fail', 'thread-sse-fail', 'PRODUCT_PROMPT');
+
+    const observer = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.responseObserver;
+    const cases: Array<{
+      terminal: 'response.failed' | 'error';
+      includeEventLine?: boolean;
+      payload: string;
+      expectedCode: string;
+      expectedType: string;
+      expectedUnparsed: number;
+      trailingDuplicateTerminal?: boolean;
+    }> = [
+      {
+        terminal: 'response.failed',
+        payload: JSON.stringify({
+          type: 'response.failed',
+          response: {
+            id: 'resp_fail_1',
+            error: {
+              code: 'server_error',
+              type: 'stream_error',
+              message: 'SECRET_UPSTREAM_MESSAGE_SHOULD_NOT_LOG',
+            },
+          },
+        }),
+        expectedCode: 'server_error',
+        expectedType: 'stream_error',
+        expectedUnparsed: 1,
+        trailingDuplicateTerminal: true,
+      },
+      {
+        terminal: 'response.failed',
+        includeEventLine: false,
+        payload: JSON.stringify({
+          type: 'response.failed',
+          response: {
+            error: {
+              code: 500,
+              type: 'server_error',
+              message: 'SECRET_UPSTREAM_MESSAGE_SHOULD_NOT_LOG',
+            },
+          },
+        }),
+        expectedCode: '500',
+        expectedType: 'server_error',
+        expectedUnparsed: 1,
+      },
+      {
+        terminal: 'error',
+        payload: JSON.stringify({
+          type: 'error',
+          code: 'gateway_stream_abort',
+          error: {
+            type: 'api_error',
+            message: 'SECRET_UPSTREAM_MESSAGE_SHOULD_NOT_LOG',
+          },
+        }),
+        expectedCode: 'gateway_stream_abort',
+        expectedType: 'api_error',
+        expectedUnparsed: 1,
+      },
+      {
+        terminal: 'response.failed',
+        payload: JSON.stringify({
+          type: 'response.failed',
+          response: {
+            error: {
+              code: 'freeform secret prompt leak with spaces',
+              type: 'bad\nmultiline_secret',
+              message: 'SECRET_UPSTREAM_MESSAGE_SHOULD_NOT_LOG',
+            },
+          },
+        }),
+        expectedCode: '',
+        expectedType: '',
+        expectedUnparsed: 1,
+      },
+      {
+        terminal: 'error',
+        payload: 'NON_JSON_SECRET_STREAM_ERROR_BODY',
+        expectedCode: '',
+        expectedType: '',
+        expectedUnparsed: 2,
+      },
+    ];
+
+    for (const tc of cases) {
+      mockState.logger.warn.mockClear();
+      const sink = observer({
+        reqId: 49,
+        method: 'POST',
+        url: '/v1/responses',
+        upstreamBase: 'https://llm-api.cindy.com.cn/v1',
+        status: 200,
+        requestHeaders: { 'thread-id': 'thread-sse-fail' },
+        responseHeaders: {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'x-litellm-call-id': 'outer-litellm-call-1',
+          'llm_provider-x-litellm-call-id': 'inner-litellm-call-1',
+          'llm_provider-x-aigateway-request-id': 'aigw-req-fail-1',
+          'llm_provider-x-request-id': 'upstream-req-fail-1',
+          'set-cookie': 'SECRET_COOKIE_SHOULD_NOT_LOG',
+          authorization: 'Bearer SECRET_TOKEN_SHOULD_NOT_LOG',
+        },
+        requestBody: Buffer.from(JSON.stringify({ model: 'auto', stream: true })),
+      });
+      const frames = [
+        'data: MALFORMED_SSE_SECRET_BODY',
+        '',
+        'event: response.output_item.added',
+        'data: {"type":"response.output_item.added","item":{"type":"custom_tool_call"}}',
+        '',
+        ...(tc.includeEventLine === false ? [] : [`event: ${tc.terminal}`]),
+        `data: ${tc.payload}`,
+        '',
+        ...(tc.trailingDuplicateTerminal
+          ? [`event: ${tc.terminal}`, `data: ${tc.payload}`, '']
+          : []),
+      ];
+      sink?.onData?.(Buffer.from(frames.join('\n')));
+      sink?.onEnd?.();
+
+      expect(mockState.logger.warn).toHaveBeenCalledTimes(1);
+      const line = String(mockState.logger.warn.mock.calls[0]?.[0] ?? '');
+      expect(line).toContain('codex responses SSE stream terminal failure');
+      expect(line).not.toContain('codex responses SSE stream closed before terminal event');
+      expect(line).toMatch(new RegExp(`terminalEvent\\s+:\\s+${tc.terminal.replace('.', '\\.')}`));
+      expect(line).toMatch(/previousEventName\s+:\s+response\.output_item\.added/);
+      expect(line).toMatch(/previousEventType\s+:\s+response\.output_item\.added/);
+      if (tc.expectedCode) {
+        expect(line).toMatch(new RegExp(`errorCode\\s+:\\s+${tc.expectedCode}`));
+      } else {
+        expect(line).not.toContain('errorCode');
+      }
+      if (tc.expectedType) {
+        expect(line).toMatch(new RegExp(`errorType\\s+:\\s+${tc.expectedType}`));
+      } else {
+        expect(line).not.toContain('errorType');
+      }
+      expect(line).not.toContain('freeform secret prompt leak');
+      expect(line).not.toContain('multiline_secret');
+      expect(line).not.toContain('NON_JSON_SECRET_STREAM_ERROR_BODY');
+      expect(line).toMatch(/sessionId\s+:\s+session-sse-fail/);
+      expect(line).toMatch(/frameCount\s+:\s+3/);
+      expect(line).toMatch(new RegExp(`unparsedFrameCount\\s+:\\s+${tc.expectedUnparsed}`));
+      expect(line).toContain('outer-litellm-call-1');
+      expect(line).toContain('inner-litellm-call-1');
+      expect(line).toContain('aigw-req-fail-1');
+      expect(line).toContain('upstream-req-fail-1');
+      expect(line).not.toContain('SECRET_UPSTREAM_MESSAGE_SHOULD_NOT_LOG');
+      expect(line).not.toContain('MALFORMED_SSE_SECRET_BODY');
+      expect(line).not.toContain('SECRET_COOKIE_SHOULD_NOT_LOG');
+      expect(line).not.toContain('SECRET_TOKEN_SHOULD_NOT_LOG');
+    }
+  });
+
+  it('does not falsely warn premature close on response.incomplete, compressed streams, or oversized streams', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
       url: 'http://127.0.0.1:43210',
@@ -9605,22 +9768,20 @@ describe('codex proxy host', () => {
     await host.ensureCodexProxyReady();
     const observer = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.responseObserver;
 
-    for (const terminal of ['response.failed', 'response.incomplete', 'error']) {
-      mockState.logger.warn.mockClear();
-      const sink = observer({
-        reqId: 50,
-        method: 'POST',
-        url: '/v1/responses',
-        upstreamBase: 'https://api.openai.com/v1',
-        status: 200,
-        requestHeaders: { 'thread-id': 'thread-ok' },
-        responseHeaders: { 'content-type': 'text/event-stream' },
-        requestBody: Buffer.from(JSON.stringify({ model: 'gpt-6.2-sol', stream: true })),
-      });
-      sink?.onData?.(Buffer.from(`event: ${terminal}\ndata: {"type":"${terminal}"}\n\n`));
-      sink?.onEnd?.();
-      expect(mockState.logger.warn).not.toHaveBeenCalled();
-    }
+    mockState.logger.warn.mockClear();
+    const incompleteSink = observer({
+      reqId: 50,
+      method: 'POST',
+      url: '/v1/responses',
+      upstreamBase: 'https://api.openai.com/v1',
+      status: 200,
+      requestHeaders: { 'thread-id': 'thread-ok' },
+      responseHeaders: { 'content-type': 'text/event-stream' },
+      requestBody: Buffer.from(JSON.stringify({ model: 'gpt-6.2-sol', stream: true })),
+    });
+    incompleteSink?.onData?.(Buffer.from('event: response.incomplete\ndata: {"type":"response.incomplete"}\n\n'));
+    incompleteSink?.onEnd?.();
+    expect(mockState.logger.warn).not.toHaveBeenCalled();
 
     // Compressed SSE is skipped by the plaintext observer (no false premature-close warning).
     mockState.logger.warn.mockClear();
@@ -11628,15 +11789,16 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toBeUndefined();
 
     // HTTP 503 response with Retry-After also records capacity signal and pushes to subscriber.
+    const startRequest = async (reqId: number) => {
+      const requestHeaders = { 'thread-id': 'cap-root' };
+      const ctx = { method: 'POST', url: '/v1/responses', reqId };
+      await proxy.routingTransform({}, { ...ctx, headers: requestHeaders });
+      return { ...ctx, requestHeaders, requestBody: Buffer.from('{}'), upstreamBase: 'https://chatgpt.com/backend-api/codex' };
+    };
     const httpObs = proxy.responseObserver({
+      ...await startRequest(99),
       status: 503,
-      reqId: 99,
-      method: 'POST',
-      url: '/v1/responses',
-      requestHeaders: { 'thread-id': 'cap-root' },
       responseHeaders: { 'content-type': 'application/json', 'retry-after': '320' },
-      requestBody: Buffer.from('{}'),
-      upstreamBase: 'https://chatgpt.com/backend-api/codex',
     });
     httpObs?.onData?.(Buffer.from(JSON.stringify({ error: { code: 'slow_down', message: 'Selected model is at capacity.' } })));
     httpObs?.onEnd?.();
@@ -11663,10 +11825,7 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     mockState.logger.info.mockClear();
     const sseObs = proxy.responseObserver({
       status: 200,
-      reqId: 100,
-      method: 'POST',
-      url: '/responses',
-      requestHeaders: { 'thread-id': 'cap-root' },
+      ...await startRequest(100),
       responseHeaders: { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' },
       requestBody: Buffer.from('{}'),
       upstreamBase: 'https://user:pass@custom.example.com:8443/secret-path?api_key=sk-secret-query',
@@ -11691,10 +11850,7 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
 
     const compressed503Obs = proxy.responseObserver({
       status: 503,
-      reqId: 101,
-      method: 'POST',
-      url: '/responses',
-      requestHeaders: { 'thread-id': 'cap-root' },
+      ...await startRequest(101),
       responseHeaders: { 'content-type': 'application/json', 'content-encoding': 'br', 'retry-after': '310' },
       requestBody: Buffer.from('{}'),
       upstreamBase: 'https://chatgpt.com/backend-api/codex',
@@ -11710,11 +11866,93 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     });
     expect(pushed).toHaveLength(4);
 
+    // Observe headers before supersession, then finish the old gzip stream after the
+    // new request starts. Wait for its real decoder so a late notification cannot escape the assertion.
+    const stale = await startRequest(100);
+    const response = { status: 200, responseHeaders: {
+      'content-type': 'text/event-stream', 'content-encoding': 'gzip', 'retry-after': '368',
+    } };
+    const frame = gzipSync('data: {"type":"error","code":"server_overloaded"}\n\n');
+    const pricing = await import('../model-usage-pricing.js');
+    const decoder = pricing.createStreamingDecompressor('gzip');
+    const closed = once(decoder, 'close');
+    const factory = vi.spyOn(pricing, 'createStreamingDecompressor').mockReturnValueOnce(decoder);
+    try {
+      const prior = proxy.responseObserver({ ...stale, ...response });
+      prior?.onData?.(frame.subarray(0, 2));
+      // Two proxy handles may assign the same numeric request ID.
+      const current = await startRequest(100);
+      prior?.onData?.(frame.subarray(2));
+      prior?.onEnd?.();
+      await closed;
+      expect(pushed).toHaveLength(4);
+      expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toBeUndefined();
+
+      for (const request of [stale, current]) {
+        const observer = proxy.responseObserver({ ...request, ...response });
+        observer?.onData?.(frame);
+        observer?.onEnd?.();
+      }
+    } finally {
+      factory.mockRestore();
+      decoder.destroy();
+    }
+    await vi.waitFor(() => expect(pushed).toHaveLength(5));
+    expect(pushed[4]).toEqual({ threadId: 'cap-root', signal: {
+      code: 'server_overloaded', retryAfterMs: 368_000, observedAt: expect.any(Number),
+    } });
+
+
     // Unregister clears stored signal for the session.
     host.unregister('cap-session');
     expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toBeUndefined();
   } finally {
     unsubscribe();
     await host.disposeCodexProxy();
+  }
+});
+
+// Loopback integration: a proxy callback fixture cannot catch transport paths that skip
+// observers or transparently decode bodies. One request per turn, including unrelated errors.
+it('observes a compressed 200 SSE capacity error through the listening Codex proxy', async () => {
+  const host = await freshCodexProxyHost(true);
+  const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+  let requests = 0;
+  const upstream = createServer((_req, res) => {
+    requests++;
+    const code = requests === 1 ? 'server_overloaded' : 'invalid_model';
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': 'gzip', 'retry-after': '368' });
+    res.end(gzipSync(`data: ${JSON.stringify({ type: 'error', code })}\n\n`));
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  mockState.createAnthropicCompatProxy.mockImplementation((opts: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+    actual.createAnthropicCompatProxy({
+      ...opts, upstream: upstreamUrl, resolveOutboundProxy: () => null,
+      routingTransform: async (body, ctx) => ({ ...await opts.routingTransform?.(body, ctx), upstreamOverride: upstreamUrl }),
+    }));
+  try {
+    await host.ensureCodexProxyReady();
+    host.registerComposed('session-14917', 'thread-14917', '');
+    for (const code of ['server_overloaded', 'invalid_model']) {
+      const result = await fetch(host.getCodexProxyEndpoint() + '/v1/responses', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'thread-14917' },
+        body: JSON.stringify({ model: 'test', input: [] }),
+      });
+      expect(result.status).toBe(200);
+      expect(await result.text()).toContain(code);
+      if (code === 'server_overloaded') {
+        await vi.waitFor(() => expect(host.getObservedCodexUpstreamCapacity('session-14917', 'thread-14917'))
+          .toMatchObject({ code: 'server_overloaded', retryAfterMs: 368_000 }));
+      }
+    }
+    expect(requests).toBe(2);
+    expect(host.getObservedCodexUpstreamCapacity('session-14917', 'thread-14917')).toBeUndefined();
+  } finally {
+    host.unregister('session-14917');
+    await host.disposeCodexProxy();
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+    mockState.realStripTransforms = false;
   }
 });

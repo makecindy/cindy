@@ -22,21 +22,30 @@ export function createHostAgentHandoffPending(deps: {
 }) {
   const scopeKey = (owner: CurrentDbClientSnapshot | null) => (owner ? `${owner.userId}:${owner.clientEpoch}` : undefined);
   return createAgentHandoffPending({
-    markLatestAgentHandoffConsumed: sessionId => markLatestAgentHandoffConsumedWithPorts({
-      captureOwnerBroadcastScope: () => ({ ownerScopeKey: scopeKey(deps.getOwner()) }),
-      // As the desktop: the rewrite goes to the current database; only the owner of the moment
-      // of the call is shown it.
-      async updateAgentSwitchBoundaryContent(id, clientId, content, scope) {
-        const owner = deps.getOwner();
-        if (!owner) throw new Error('DbClient not ready');
-        const row = await writeMessageContentRow(owner.client, id, clientId, content);
-        if (!row) return;
-        await hostChatAttachments.commitMessageMediaRefs({ sessionId: id, role: row.role, content: row.content }, owner.client.drizzle);
-        if (scope?.ownerScopeKey !== scopeKey(deps.getOwner())) return;
-        const message = messageToCamel(row);
-        deps.publish({ type: 'message_created', sessionId: id, messageId: message.id, message });
-      },
-    }, sessionId),
+    markLatestAgentHandoffConsumed: (sessionId, assertCommit) => {
+      const owner = deps.getOwner();
+      if (!owner) throw new Error('DbClient not ready');
+      const check = () => {
+        assertCommit?.();
+        if (deps.getOwner() !== owner) throw new Error('Handoff owner changed');
+      };
+      return markLatestAgentHandoffConsumedWithPorts({
+        captureOwnerBroadcastScope: () => ({ ownerScopeKey: scopeKey(owner) }),
+        async updateAgentSwitchBoundaryContent(id, clientId, content, scope) {
+          const row = await writeMessageContentRow(owner.client, id, clientId, content, undefined, check);
+          if (!row) return;
+          // A guarded Goal consumption changes only the boolean on a previously
+          // indexed message. Its already committed media references are unchanged.
+          if (!assertCommit) {
+            await hostChatAttachments.commitMessageMediaRefs({ sessionId: id, role: row.role, content: row.content }, owner.client.drizzle);
+          }
+          if (scope?.ownerScopeKey !== scopeKey(deps.getOwner())) return;
+          check();
+          const message = messageToCamel(row);
+          deps.publish({ type: 'message_created', sessionId: id, messageId: message.id, message });
+        },
+      }, sessionId, check);
+    },
     log: deps.log,
   });
 }

@@ -795,6 +795,49 @@ describe('Claude Code tool-loop guard runtime integration', () => {
     }
   });
 
+  // #15687: replay SDK tool_use and tool_result blocks through ClaudeCodeAgent.
+  it.each([true, false])('scheduler replay with no auxiliary candidate (invalidArgs=%s)', async invalidArgs => {
+    const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+    const { handle, stream, events, fakeQuery, collected } = await startSessionWithStream(undefined, reviewer);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      await handle.send({ type: 'user', content: 'Check my scheduled task' });
+      const text = JSON.stringify(invalidArgs
+        ? { ok: false, errorCode: 'INVALID_ARGS', data: { tool: 'schedule_get', validation_errors: [{ path: ['id'] }] } }
+        : { ok: true, status: 'running' });
+      const count = invalidArgs ? 4 : 24;
+      for (let i = 1; i <= count; i++) {
+        const id = `scheduler-${i}`;
+        stream.emit({
+          type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{
+            type: 'tool_use', id, name: 'mcp__cindy_scheduler__call_tool',
+            input: invalidArgs ? { name: 'schedule_get' } : { name: 'schedule_get', args: { id: 'job' } },
+          }] },
+        });
+        stream.emit({
+          type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{
+            type: 'tool_result', tool_use_id: id, is_error: invalidArgs, content: [{ type: 'text', text }],
+          }] },
+        });
+        await pumpUntil(() => events.filter(e => e.type === 'tool_result_full').length === i, 'result delivered');
+      }
+      expect(reviewer).toHaveBeenCalledOnce();
+      expect(reviewer.mock.calls[0]?.[0].verdict).toMatchObject({ reason: 'consecutive', count: 4 });
+      if (invalidArgs) {
+        await pumpUntil(() => fakeQuery.interrupt.mock.calls.length === 1, 'invalid arguments stopped');
+        expect(toolLoopError(events)).toMatchObject({ data: { loopCount: 4 } });
+      } else {
+        expect(fakeQuery.interrupt).not.toHaveBeenCalled();
+        expect(toolLoopError(events)).toBeUndefined();
+      }
+    } finally {
+      vi.useRealTimers();
+      stream.end();
+      await handle.close().catch(() => undefined);
+      await collected;
+    }
+  });
+
   it('受邀者会话同样交本机辅助模型复核', async () => {
     const reviewer = vi.fn<ToolLoopReviewer>(async () => 'continue');
     const { handle, stream, events, collected } = await startSessionWithStream('shared/model-a', reviewer, {

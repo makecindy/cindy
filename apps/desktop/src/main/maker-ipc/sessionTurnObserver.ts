@@ -33,7 +33,10 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
   let assertPermissionDispatch: (() => void) | undefined;
   const channelTurn = createChannelTurnObserver(session);
   session.setTurnLifecycleObserver({
-    onTurnReserved: usage?.reserve,
+    onTurnReserved: (generation) => {
+      channelTurn.onTurnReserved();
+      return usage?.reserve(generation);
+    },
     onDispatching: () => {
       assertPermissionDispatch?.();
       channelTurn.onDispatching();

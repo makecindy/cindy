@@ -151,7 +151,75 @@
         "failed": "“{{name}}”의 Cindy를 업데이트하지 못했습니다."
       }
     },
-    "systemSection": "시스템 및 버전"
+    "systemSection": "시스템 및 버전",
+    "wol": {
+      "wakeButton": "원격 깨우기",
+      "wakeA11y": "LAN으로 {{name}} 깨우기",
+      "wakingShort": "깨우는 중…",
+      "waitingShort": "연결 대기 중…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}”이(가) 이미 온라인 상태입니다.",
+        "proxyUpdateRequired": "Wake-on-LAN을 사용하려면 같은 LAN의 온라인 컴퓨터에서 Cindy를 업데이트하세요.",
+        "rateLimited": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
+        "noLanProxy": "같은 LAN에서 이 기기를 깨울 수 있는 온라인 Cindy 컴퓨터가 없습니다.",
+        "failed": "“{{name}}”을(를) 깨우지 못했습니다."
+      }
+    },
+    "iconEditor": {
+      "title": "기기 아이콘 편집",
+      "edit": "아이콘 편집",
+      "sectionLabel": "아이콘",
+      "default": "기본값으로 복원",
+      "defaultPlatformHint": "기본값(OS 플랫폼)",
+      "defaultCloudHint": "기본값(Cindy 클라우드)",
+      "ownImage": "사용자 지정 이미지",
+      "saveError": "기기 아이콘을 저장하지 못했습니다. 다시 시도하세요.",
+      "imageError": "이미지를 읽을 수 없습니다. PNG, JPG 또는 WebP 파일을 선택하세요.",
+      "cancel": "취소",
+      "save": "저장",
+      "presets": {
+        "cindy": "Cindy 클라우드",
+        "laptop": "노트북",
+        "desktop": "데스크톱",
+        "pc-case": "워크스테이션",
+        "server": "서버",
+        "cloud": "클라우드",
+        "smartphone": "휴대폰",
+        "tablet": "태블릿",
+        "terminal": "터미널",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "집",
+        "building": "사무실",
+        "briefcase": "업무",
+        "globe": "해외 리전",
+        "sparkles": "주 기기",
+        "rocket": "빌드 및 배포",
+        "wrench": "개발 및 디버그",
+        "shield": "보안 전용",
+        "bot": "AI 호스트",
+        "gamepad": "테스트 기기",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "미니 PC",
+        "handheld": "핸드헬드"
+      },
+      "defaultDetectedHint": "기본값 · {{label}} 자동 인식"
+    }
   },
   "common": {
     "cancel": "취소",
@@ -367,7 +435,9 @@
     "projectActions": {
       "newTask": "새 작업",
       "allTasks": "모든 작업",
-      "search": "검색"
+      "search": "검색",
+      "archiveAll": "모든 작업 보관",
+      "unarchiveAll": "보관된 작업 모두 복원"
     },
     "taskSuggestions": {
       "connected": "컴퓨터에 연결됨",
@@ -468,7 +538,8 @@
       "orcaRemoteLead": "{{device}}에서 온 협업",
       "createdByTask": "다른 작업에서 생성됨",
       "createdByTaskNamed": "「{{title}}」 작업에서 생성됨",
-      "unknownDevice": "다른 컴퓨터"
+      "unknownDevice": "다른 컴퓨터",
+      "im": "IM 그룹"
     },
     "accounts": {
       "title": "계정 전환",
@@ -546,9 +617,12 @@
       },
       "taskInfoHeading": "작업 정보",
       "taskInfo": {
-        "teammate": "동반자 아바타",
-        "project": "프로젝트 아이콘 및 이름",
+        "project": "프로젝트 아이콘",
+        "projectName": "프로젝트 이름",
         "harness": "Harness 아이콘",
+        "automation": "자동화 아이콘",
+        "teammate": "동반자 아바타",
+        "remote": "원격 기기 아이콘",
         "time": "시간",
         "pr": "PR 상태",
         "tokens": "토큰",
@@ -583,7 +657,7 @@
             "body": "직접 처리할 일은 모두 끝났어요. 잠깐 나가서 햇볕을 쬐어 보세요."
           },
           "moon": {
-            "title": "편히 쉬어도 돼요",
+            "title": "잠시 고요함을 즐겨요",
             "body": "기다리는 작업이 없어요. 새 결과가 생기면 여기에 표시돼요."
           },
           "sprout": {
@@ -625,7 +699,8 @@
       "groupHint": {
         "device": "최상위",
         "dialogue": "프로젝트가 없는 세션",
-        "automation": "자동화 실행"
+        "automation": "자동화 실행",
+        "im": "IM 채널의 작업"
       },
       "sortByHint": {
         "priority": "확인이 필요한 항목 먼저",
@@ -641,12 +716,17 @@
       "hideOptions": {
         "automations": "자동화 작업",
         "taskCreated": "다른 작업에서 만든 작업",
-        "teammates": "동반자의 작업"
+        "teammates": "동반자의 작업",
+        "im": "IM 작업"
       },
       "taskInfoSection": {
         "identity": "세션 표시",
         "meta": "오른쪽 정보 · 선택한 순서대로 표시"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "기기 관리",
+      "automationGenerated": "자동화로 생성됨"
     },
     "search": {
       "placeholder": "제목 또는 내용 검색…",
@@ -721,6 +801,32 @@
       "nextRunDays": "{{count}}일 후 실행",
       "imminent": "곧 실행",
       "stopped": "중지됨"
+    },
+    "projectArchive": {
+      "manageSection": "프로젝트 관리",
+      "projectTitle": "‘{{name}}’의 모든 작업을 보관할까요?",
+      "archiveTitle": "모든 작업을 보관할까요?",
+      "unarchiveTitle": "모든 세션 보관 해제",
+      "archiveConfirm": "모두 보관",
+      "unarchiveConfirm": "모두 보관 해제",
+      "archiveDescription": "‘{{name}}’의 작업 {{count}}개를 보관합니다.",
+      "archiveDescriptionWithSkip": "‘{{name}}’의 작업 {{count}}개를 보관합니다({{skip}} 제외).",
+      "unarchiveDescription": "이 프로젝트의 보관된 세션 {{count}}개를 복원합니다. 복원 후에는 '보관됨' 목록에서 사라지고 '활성' 목록으로 돌아갑니다.",
+      "skipRunning": "{{count}}개 실행 중",
+      "skipPinned": "{{count}}개 고정됨",
+      "skipAttached": "IM 연결됨 {{count}}개",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "worktree {{count}}개에 커밋되지 않은 변경 사항이 있습니다. 보관 시 스냅샷으로 저장됩니다.",
+      "allPinnedOrRunning": "이 프로젝트의 모든 세션이 고정되었거나 실행 중이라 보관할 항목이 없습니다",
+      "allPinned": "이 프로젝트의 모든 세션이 고정되어 보관되지 않습니다",
+      "allRunning": "이 프로젝트의 모든 세션이 실행 중입니다. 중지한 뒤 보관하세요",
+      "archiveEmpty": "이 프로젝트에 보관할 수 있는 세션이 없습니다",
+      "unarchiveEmpty": "이 프로젝트에 보관을 해제할 세션이 없습니다",
+      "archivePartialFailure": "{{ok}}개 보관, {{fail}}개 실패. 다시 시도하세요",
+      "unarchivePartialFailure": "{{ok}}개 복원, {{fail}}개 실패. 다시 시도하세요",
+      "previewFailed": "프로젝트 작업을 불러오지 못했습니다. 다시 시도해 주세요.",
+      "unsupported": "이 컴퓨터의 Cindy 버전에서는 프로젝트 일괄 보관을 지원하지 않습니다.",
+      "skippedNotice": "{{skip}} 세션을 건너뛰었습니다"
     }
   },
   "detail": {
@@ -1027,7 +1133,7 @@
   "companionImport": {
     "title": "동반자 가져오기",
     "entry": "Agent에서 가져오기",
-    "description": "Hermes 또는 OpenClaw에서 가져올 내용을 선택하세요.",
+    "description": "Hermes, OpenClaw 또는 Grok Bot에서 가져올 항목을 선택하세요.",
     "empty": "이 컴퓨터에서 설치된 Agent를 찾지 못했습니다.",
     "personality": "성격과 업무 습관",
     "memory": "기억",
@@ -1091,7 +1197,12 @@
     "bots": "메시지 봇",
     "botsNote": "가져온 후 {{source}}의 이 봇들은 중지되고 동반자가 이어받습니다.",
     "sourceDisabled": "이미 사용 중지됨",
-    "botOwner": "소유자 ID {{id}}"
+    "botOwner": "소유자 ID {{id}}",
+    "grokBotExportInvalid": "유효한 Grok Bot 내보내기 데이터를 읽지 못했습니다. Bot의 전체 JSON 답변을 복사하거나 내보내기 파일(.json / .zip)을 선택하세요.",
+    "grokBotExportSecrets": "내보내기 데이터에 키 또는 토큰이 포함되어 있어 차단되었습니다. 민감한 정보를 제거한 뒤 다시 내보내세요.",
+    "grokBotReviewNote": "선택하지 않은 기억과 자동화는 바로 기록되지 않으며, 생성 후 대화에서 동반자가 맥락을 함께 검토해 정리합니다.",
+    "grokBotPausedNote": "직접 가져온 자동화는 일시 중지 상태로 생성됩니다. 여기에서 켜기 전에 Grok Bot의 기존 작업을 먼저 꺼 주세요.",
+    "loading": "설치된 Agent 확인 중…"
   },
   "glance": {
     "open": "{{name}}의 근황",

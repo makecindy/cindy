@@ -13,8 +13,10 @@ import {
 } from '@/auth/authOwnerGeneration';
 
 const mocks = vi.hoisted(() => ({
+  encryptedOnly: false,
   renameDevice: vi.fn(),
   removeDevice: vi.fn(),
+  removeDeviceFromDirectory: vi.fn(),
   clearRevoked: vi.fn(),
   getDeviceIdentity: vi.fn(),
   setDeviceIdentity: vi.fn(),
@@ -42,6 +44,10 @@ vi.mock('@/device-link/remoteStatus', () => ({
   formatRemoteError: (error: Error) => error.message,
 }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: mocks }));
+vi.mock('@/device-link/agentNetPreferences', () => ({
+  getMobileAgentNetPreferences: () => ({ generation: 0 }),
+  mobileAgentNetRequiresEncryption: () => mocks.encryptedOnly,
+}));
 
 const device: DeviceView = {
   deviceId: 'mac/1',
@@ -78,6 +84,7 @@ beforeEach(() => {
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
   vi.clearAllMocks();
+  mocks.encryptedOnly = false;
   authOwnerTesting.reset();
   mocks.getDeviceIdentity.mockReturnValue([]);
   mocks.setDeviceIdentity.mockImplementation((items) =>
@@ -236,7 +243,9 @@ it('ignores a list response after leaving the page and refreshes on return', asy
   expect(state.devices).toEqual([device]);
 });
 
-it('deletes once and clears device projections only after server success', async () => {
+// A successful encrypted-only deletion cannot remove a registration from the whole account.
+it.each([false, true])('clears only the confirmed deletion scope (encryptedOnly=%s)', async encryptedOnly => {
+  mocks.encryptedOnly = encryptedOnly;
   await render();
   act(() => state.openDelete(device));
   const removal = deferred<{ deviceId: string; deleted: boolean }>();
@@ -268,6 +277,7 @@ it('deletes once and clears device projections only after server success', async
   });
   expect(state.devices).toEqual([]);
   expect(mocks.removeDevice).toHaveBeenCalledWith(device.deviceId);
+  expect(mocks.removeDeviceFromDirectory.mock.calls).toEqual(encryptedOnly ? [] : [[device.deviceId]]);
   expect(mocks.clearRevoked).toHaveBeenCalledWith(device.deviceId);
 });
 

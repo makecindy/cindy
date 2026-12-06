@@ -78,6 +78,8 @@ interface TransportBackoffControl {
 interface ProviderListHealth {
   revision: number;
   evidenceRevision?: number;
+  /** Highest local mutation commit revision that invalidated cached snapshots. */
+  invalidatedRevision?: number;
   confirmed?: { wall: number; mono: number; expired?: true };
   failed?: { wall: number; mono: number };
   failures: number;
@@ -120,6 +122,7 @@ interface ProviderListRead {
   key: string;
   departedMembers: Set<string>;
   memberChanges?: { member: ProviderShareMemberIdentity; status: 'paused' | 'removed' }[];
+  forgotten?: boolean;
 }
 interface Session {
   key: string;
@@ -132,13 +135,17 @@ interface Session {
   sockets: Map<string, { api: AgentNetClient; socket: import('@cindy/agent-net').AgentNetAppSocket }>;
   lists: Map<string, unknown[]>;
   providerListHealth: Map<string, ProviderListHealth>;
+  unqueriedFailures: Map<string, number>;
   unavailableProviderOrigins: Set<string>;
   providerListReads: Set<ProviderListRead>;
+  prunedRemovedRelays: Map<string, Set<RouteVersion>>;
+  originSyncGeneration: number;
   originSync?: Promise<void>;
   originDigest?: string;
   originSyncedAt?: number;
   originBackoff?: { base: string; digest: string; failures: number; retryAt: number; serverRetryAt: number };
   executorNotFoundBackoff: Map<string, { shareId: string; failures: number; retryAt: number; code: string }>;
+  verifiedNativeAccountLists: Map<string, { confirmedAt: { wall: number; mono: number }; shareIds: Set<string> }>;
   transportControls: Map<string, TransportBackoffControl>;
   hostOnline: Map<string, boolean>;
   guestStatus: Map<string, string>;
@@ -148,7 +155,7 @@ let session: Session | null = null;
 // Authority outlives a transport book rebuild, never an account generation or
 // process. Keeping the original timestamps also preserves explicit refusals
 // and prevents a rebuild from either renewing or discarding a bounded lease.
-let providerAuthority: Pick<Session, 'lists' | 'providerListHealth'> & { key: string } | undefined;
+let providerAuthority: Pick<Session, 'lists' | 'providerListHealth' | 'unqueriedFailures'> & { key: string } | undefined;
 type ScopedConnectionOptions = Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'>;
 /** `via`: where each installed resource is registered — the main connection, a resource-only connection (its
  * `connectionKey`), or blocked (retired, unavailable, or its pin released). Agent-Net sessions follow it. */
@@ -196,13 +203,22 @@ function publicReceipt(route: AgentNetSharingRoute, invitation: string): AgentNe
   return { v: route.v, kind: route.kind, resourceId: route.resourceId, networkId: route.networkId,
     rootPublicKey: route.rootPublicKey, hostDeviceId: route.hostDeviceId, region: route.region, invitation };
 }
-function routeValid(route: AgentNetSharingRoute, outgoing = false): boolean {
+function routeValid(
+  route: AgentNetSharingRoute,
+  outgoing = false,
+  allowRemovedPrivateHost = false,
+  forgettingRelayId?: string,
+): boolean {
   try {
     const { server, memberId, seed, aliases } = route;
     encodeAgentNetSharingInvitation(publicReceipt(route, 'A'.repeat(43)));
     const url = new URL(server);
+    const removablePrivateHost = allowRemovedPrivateHost && !route.memberId && !route.guest
+      && (isRemovedPrivateHostRoute(route, outgoing)
+        || forgettingRelayId !== undefined && route.networkId === 'private:' + forgettingRelayId);
     const secure = url.protocol === 'https:' || url.protocol === 'http:' &&
-      (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || !memberId && !!hostClient(route, outgoing));
+      (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+        || !memberId && (!!hostClient(route, outgoing) || removablePrivateHost));
     return secure && !url.username && !url.password && !url.hash && !url.search
       && server === server.replace(/\/+$/, '') && (memberId === undefined || /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(memberId))
       && (seed === undefined || seedValid(seed)) && (memberId === undefined) === (seed === undefined)
@@ -217,14 +233,14 @@ function retire(state: Session): void {
   for (const lease of state.leases) lease.close();
   for (const connection of state.connections.values()) connection.stop();
   state.clients.clear(); state.leases.clear(); state.connections.clear(); state.sockets.clear();
-  state.originBackoff = undefined; state.executorNotFoundBackoff.clear();
+  state.originBackoff = undefined; state.executorNotFoundBackoff.clear(); state.verifiedNativeAccountLists.clear();
   state.transportControls.clear(); state.hostOnline.clear(); state.guestStatus.clear();
 }
 function providerAuthorityOwnerKey(): string {
   return JSON.stringify([getDataOwnerLifetime(), getCurrentUserId(), getActiveAuthRealm(),
     getClientEndpoint('authApiBaseUrl'), getDeviceId()]);
 }
-function owner(): Session {
+function owner(forgettingRelayId?: string): Session {
   const account = getCurrentUserId(), key = activeOwnerScopeKey(), auth = getClientEndpoint('authApiBaseUrl');
   if (!account || !getAuthState().isAuthenticated || isAppSessionBoundaryPending()) throw new Error('AGENT_NET_OWNER_CHANGED');
   if (session?.key === key) { session.guard(); return session; }
@@ -235,17 +251,26 @@ function owner(): Session {
   };
   const authorityKey = providerAuthorityOwnerKey();
   if (providerAuthority?.key !== authorityKey) providerAuthority = {
-    key: authorityKey, lists: new Map(), providerListHealth: new Map(),
+    key: authorityKey, lists: new Map(), providerListHealth: new Map(), unqueriedFailures: new Map(),
   };
-  session = { key, ...readVault(), guard, clients: new Map(), connections: new Map(), leases: new Set(), committed: new Map(), sockets: new Map(),
+  session = { key, ...readVault(false, forgettingRelayId), guard, clients: new Map(), connections: new Map(), leases: new Set(), committed: new Map(), sockets: new Map(),
     lists: providerAuthority.lists, providerListHealth: providerAuthority.providerListHealth,
+    unqueriedFailures: providerAuthority.unqueriedFailures,
     unavailableProviderOrigins: new Set(), providerListReads: new Set(),
-    executorNotFoundBackoff: new Map(), transportControls: new Map(), hostOnline: new Map(), guestStatus: new Map() };
+    originSyncGeneration: 0,
+    executorNotFoundBackoff: new Map(), verifiedNativeAccountLists: new Map(),
+    transportControls: new Map(), hostOnline: new Map(), guestStatus: new Map() };
   return session;
 }
 /** Reads the current owner's sharing vault; never writes or publishes a session.
- * `outgoing` validates LAN host routes with the handover-close authority. */
-function readVault(outgoing = false): Pick<Session, 'files' | 'vault'> {
+ * `outgoing` validates LAN host routes with the handover-close authority.
+ * Structurally valid hosted routes belonging to an already-removed private relay
+ * are pruned in memory so stale LAN HTTP URLs cannot poison healthy shares in
+ * the same vault while guest/member and still-configured relays stay strict. */
+function readVault(
+  outgoing = false,
+  forgettingRelayId?: string,
+): Pick<Session, 'files' | 'vault' | 'prunedRemovedRelays'> {
   const files = { 2: relayDataPath('agent-net', 'sharing-v2.enc'), 3: relayDataPath('agent-net', 'sharing-v3.enc') };
   const read = (version: RouteVersion): VaultFile => {
     const file = files[version];
@@ -255,16 +280,27 @@ function readVault(outgoing = false): Pick<Session, 'files' | 'vault'> {
     try { saved = JSON.parse(safeStorage.decryptString(Buffer.from(fs.readFileSync(file, 'utf8'), 'base64'))); }
     catch { throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE'); }
     const validRoutes = (routes: AgentNetSharingRoute[]) =>
-      Array.isArray(routes) && routes.length <= 1024 && routes.every(route => route?.v === version && routeValid(route, outgoing));
+      Array.isArray(routes) && routes.length <= 1024
+      && routes.every(route => route?.v === version && routeValid(route, outgoing, true, forgettingRelayId));
     if (saved?.version !== version || !seedValid(saved.seed) || !validRoutes(saved.routes)
       || saved.services !== undefined && !validRoutes(saved.services)) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
     return saved;
   };
   const legacy = read(2), local = read(3);
-  const routes = [...legacy.routes, ...local.routes];
-  if (new Set(routes.map(r => keyOf(r.kind, r.resourceId))).size !== routes.length) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
-  return { files, vault: { seeds: { 2: legacy.seed, 3: local.seed }, routes,
-    services: [...(legacy.services ?? []), ...(local.services ?? [])] } };
+  const rawRoutes = [...legacy.routes, ...local.routes];
+  if (new Set(rawRoutes.map(r => keyOf(r.kind, r.resourceId))).size !== rawRoutes.length) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  const prunedRemovedRelays = new Map<string, Set<RouteVersion>>();
+  const keepIfNotRemoved = (route: AgentNetSharingRoute): boolean => {
+    if (!isRemovedPrivateHostRoute(route, outgoing)) return true;
+    const relayId = route.networkId.slice('private:'.length);
+    let versions = prunedRemovedRelays.get(relayId);
+    if (!versions) { versions = new Set(); prunedRemovedRelays.set(relayId, versions); }
+    versions.add(route.v);
+    return false;
+  };
+  const routes = rawRoutes.filter(keepIfNotRemoved);
+  const services = [...(legacy.services ?? []), ...(local.services ?? [])].filter(keepIfNotRemoved);
+  return { files, vault: { seeds: { 2: legacy.seed, 3: local.seed }, routes, services }, prunedRemovedRelays };
 }
 function save(state: Session, vault: Vault, version: RouteVersion): void {
   state.guard();
@@ -364,6 +400,92 @@ function hostClient(route: AgentNetSharingRoute, outgoing = false): AgentNetClie
     const api = outgoing ? outgoingAgentNetClientForRelay(relayId, route.server) : agentNetClientForRelay(relayId, route.server);
     return api.rootPublicKey === route.rootPublicKey ? api : null;
   } catch { return null; }
+}
+/** True only for a hosted route whose self-hosted private relay has been
+ * explicitly removed from this device (absent from active/host/deployments AND
+ * its secrets file no longer exists). Configured relays whose secrets are
+ * temporarily locked/unreadable keep their file/config entry and stay fail-closed. */
+function isRemovedPrivateHostRoute(route: AgentNetSharingRoute, outgoing = false): boolean {
+  if (route.memberId || route.guest || !route.networkId.startsWith('private:')) return false;
+  if (hostClient(route, outgoing)) return false;
+  const config = readRelayConfig();
+  if (!config) return false;
+  const relayId = route.networkId.slice('private:'.length);
+  if (
+    config.active?.relayId === relayId
+    || config.host?.relayId === relayId
+    || config.deployments?.some(item => item.relayId === relayId)
+  ) {
+    return false;
+  }
+  return !fs.existsSync(relayDataPath('secrets', `${relayId}.enc`));
+}
+/** Remove hosted routes and discovered service origins for a deleted self-hosted
+ * private relay so stale entries never poison authority completeness. Guest
+ * routes hosted by other accounts stay pinned. */
+export function forgetAgentNetSharingRelay(relayId: string): void {
+  if (!relayId || isAppSessionBoundaryPending() || !getCurrentUserId() || !getAuthState().isAuthenticated) return;
+  const state = owner(relayId);
+  const networkId = 'private:' + relayId;
+  const isRemovedHost = (route: AgentNetSharingRoute) => !route.memberId && !route.guest && route.networkId === networkId;
+  const removedRoutes = state.vault.routes.filter(isRemovedHost);
+  const removedServices = (state.vault.services ?? []).filter(isRemovedHost);
+  const prunedVersions = state.prunedRemovedRelays.get(relayId);
+  if (removedRoutes.length === 0 && removedServices.length === 0 && !prunedVersions?.size && !state.originSync) return;
+
+  // Fence any in-flight or cached origin sync so a pre-removal /sharing-origins
+  // response cannot merge the deleted relay back into sharing-v2.enc or stamp a stale digest.
+  state.originSyncGeneration += 1;
+  state.originSync = undefined;
+  state.originDigest = undefined;
+  state.originSyncedAt = undefined;
+  if (removedRoutes.length === 0 && removedServices.length === 0 && !prunedVersions?.size) return;
+
+  const removedConnKeys = new Set<string>();
+  const removedListKeys = new Set<string>();
+  for (const route of removedRoutes) {
+    dropConnection(state, keyOf(route.kind, route.resourceId));
+    removedConnKeys.add(connectionKey(route));
+    removedListKeys.add(providerListKey(false, route));
+    removedListKeys.add(providerListKey(true, route));
+  }
+  for (const route of removedServices) {
+    const asProvider: AgentNetSharingRoute = { ...route, kind: 'provider-share' };
+    removedListKeys.add(providerListKey(false, asProvider));
+    removedListKeys.add(providerListKey(true, asProvider));
+  }
+  for (const connKey of removedConnKeys) {
+    state.connections.get(connKey)?.stop();
+    state.connections.delete(connKey);
+    state.sockets.delete(connKey);
+  }
+  for (const listKey of removedListKeys) {
+    state.lists.delete(listKey);
+    state.providerListHealth.delete(listKey);
+    state.unavailableProviderOrigins.delete(listKey);
+    state.unqueriedFailures.delete(listKey);
+  }
+  for (const read of state.providerListReads) {
+    if (removedListKeys.has(read.key)) read.forgotten = true;
+  }
+
+  const nextRoutes = state.vault.routes.filter(route => !isRemovedHost(route));
+  const nextServices = state.vault.services?.filter(route => !isRemovedHost(route));
+  const nextVault: Vault = { ...state.vault, routes: nextRoutes, services: nextServices };
+  for (const version of [2, 3] as const) {
+    if (
+      removedRoutes.some(r => r.v === version)
+      || removedServices.some(r => r.v === version)
+      || prunedVersions?.has(version)
+    ) {
+      if (fs.existsSync(state.files[version])) {
+        save(state, nextVault, version);
+      } else {
+        state.vault = nextVault;
+      }
+    }
+  }
+  state.prunedRemovedRelays.delete(relayId);
 }
 function privateSubject(state: Session, route: AgentNetSharingRoute): string {
   return hostClient(route)?.certificate.subject ?? 'guest:' + business(state, route).options.signer.identity.signingKey;
@@ -501,7 +623,7 @@ async function syncOrigins(state: Session): Promise<void> {
   const api = currentAgentNetClient(); if (!api || api.delegation) return;
   const origins = new Map<string, { server: string; networkId: string; rootPublicKey: string; region: 'cn' | 'global' }>();
   for (const route of [...state.vault.routes, ...(state.vault.services ?? [])]) {
-    if (route.v === 3) continue;
+    if (route.v === 3 || isRemovedPrivateHostRoute(route)) continue;
     const origin = { server: route.server, networkId: route.networkId, rootPublicKey: route.rootPublicKey, region: route.region };
     origins.set(JSON.stringify(origin), origin);
   }
@@ -518,12 +640,19 @@ async function syncOrigins(state: Session): Promise<void> {
   }
   if (state.originBackoff && now < state.originBackoff.retryAt) return;
   if (state.originDigest === digest && now - (state.originSyncedAt ?? 0) < 5 * 60_000) return;
+  const generation = state.originSyncGeneration;
   const work = (async () => {
     const found = await syncAgentNetSharingOrigins({ client: api, signer: signer(api.identity), origins: [...origins.values()],
       assertCurrent: state.guard, verifyCertificate, verifySignature }); state.guard();
+    if (state.originSyncGeneration !== generation) return;
     let services = state.vault.services ?? [];
-    for (const origin of found) if (!services.some(r => r.v === 2 && r.server === origin.server && r.networkId === origin.networkId && r.rootPublicKey === origin.rootPublicKey))
-      services = [...services, { ...origin, v: 2, kind: 'shared-task', resourceId: 'origin-discovery', hostDeviceId: 'origin-discovery' }];
+    for (const origin of found) {
+      const candidate: AgentNetSharingRoute = { ...origin, v: 2, kind: 'shared-task', resourceId: 'origin-discovery', hostDeviceId: 'origin-discovery' };
+      if (isRemovedPrivateHostRoute(candidate)) continue;
+      if (!services.some(r => r.v === 2 && r.server === origin.server && r.networkId === origin.networkId && r.rootPublicKey === origin.rootPublicKey)) {
+        services = [...services, candidate];
+      }
+    }
     if (services.filter(r => r.v === 2).length > 1024) throw new Error('AGENT_NET_SHARING_SERVICE_LIMIT');
     if (services !== state.vault.services && services.length) save(state, { ...state.vault, services }, 2);
     state.originBackoff = undefined;
@@ -533,17 +662,19 @@ async function syncOrigins(state: Session): Promise<void> {
     const failedAt = Date.now();
     const serverRetryAt = retryAtOf(error) ?? 0;
     if (session === state && ((status !== undefined && status >= 400 && status < 500) || serverRetryAt > failedAt)) {
-      const failures = (state.originBackoff?.digest === digest ? state.originBackoff.failures : 0) + 1;
+      const stale = state.originSyncGeneration !== generation;
+      if (stale && serverRetryAt <= failedAt) return;
+      const failures = stale ? 0 : (state.originBackoff?.digest === digest ? state.originBackoff.failures : 0) + 1;
       const mergedServerRetryAt = Math.max(
         state.originBackoff?.base === api.base ? state.originBackoff.serverRetryAt : 0,
         serverRetryAt,
       );
-      const retryAt = mergedServerRetryAt > failedAt && (status === 429 || status === 503)
+      const retryAt = stale || (mergedServerRetryAt > failedAt && (status === 429 || status === 503))
         ? mergedServerRetryAt
         : Math.max(mergedServerRetryAt, failedAt + sharing4xxBackoffDelayMs(failures));
       state.originBackoff = {
         base: api.base,
-        digest,
+        digest: stale ? '' : digest,
         failures,
         retryAt,
         serverRetryAt: mergedServerRetryAt,
@@ -584,27 +715,227 @@ export async function revokeAgentNetProviderExecutor(input: SharingExecutorInput
   if (!client || route.hostDeviceId !== getDeviceId()) throw new Error('AGENT_NET_SHARING_HOST_UNAVAILABLE');
   await revokeAgentNetSharingExecutor({ client, sharing: business(state, route), assertCurrent: state.guard }, input); return true;
 }
-export async function checkAgentNetProviderExecutor(input: SharingExecutorInput, signal?: AbortSignal) {
+/** True for a non-host executor route pinned on the official account Agent-Net origin (v2).
+ * Only this shape can have been mis-pinned from a linked V1 provider share; own-hosted routes,
+ * guest routes, retired pins, and self-hosted private-relay routes are always strictly native. */
+function isExecutorAccountProviderRoute(route: AgentNetSharingRoute | undefined): route is AgentNetSharingRoute {
+  return !!route
+    && route.v === 2
+    && route.kind === 'provider-share'
+    && !route.memberId
+    && !route.guest
+    && !route.retired
+    && route.networkId.startsWith('account:')
+    && route.hostDeviceId !== getDeviceId();
+}
+function hasNativeProviderShareInOriginList(state: Session, route: AgentNetSharingRoute, shareId: string): boolean {
+  const items = state.lists.get(providerListKey(false, route));
+  return !!items?.some(item => (item as { shareId?: unknown })?.shareId === shareId);
+}
+function freshVerifiedNativeAccountList(state: Session, route: AgentNetSharingRoute): Set<string> | null {
+  const entry = state.verifiedNativeAccountLists.get(originKey(route));
+  if (!entry) return null;
+  if (remainingAuthorityGraceMs({ ...entry.confirmedAt }) <= 0) {
+    state.verifiedNativeAccountLists.delete(originKey(route));
+    return null;
+  }
+  return entry.shareIds;
+}
+function isKnownNativeAccountProviderShare(state: Session, route: AgentNetSharingRoute, shareId: string): boolean {
+  return hasNativeProviderShareInOriginList(state, route, shareId)
+    || freshVerifiedNativeAccountList(state, route)?.has(shareId) === true;
+}
+function isOriginOwnedListConfirmed(state: Session, route: AgentNetSharingRoute): boolean {
+  const confirmed = state.providerListHealth.get(providerListKey(false, route))?.confirmed;
+  return !!confirmed && !confirmed.expired && remainingAuthorityGraceMs({ ...confirmed }) > 0;
+}
+function hasLegacyProviderShareInOwnedList(state: Session, shareId: string): boolean {
+  for (const [key, items] of state.lists) {
+    if (!key.startsWith('/api/device-link/provider-shares:legacy:')) continue;
+    if (items.some(item => (item as { shareId?: unknown })?.shareId === shareId)) return true;
+  }
+  return false;
+}
+function rememberVerifiedNativeAccountList(state: Session, route: AgentNetSharingRoute, shareIds: Set<string>): void {
+  const key = originKey(route);
+  if (!state.verifiedNativeAccountLists.has(key)
+    && state.verifiedNativeAccountLists.size >= MAX_EXECUTOR_404_BACKOFF_ENTRIES) {
+    state.verifiedNativeAccountLists.delete(state.verifiedNativeAccountLists.keys().next().value!);
+  }
+  state.verifiedNativeAccountLists.set(key, {
+    confirmedAt: { wall: Date.now(), mono: performance.now() },
+    shareIds,
+  });
+}
+/** Verify whether a non-host `account:` provider-share actually belongs to the origin's
+ * native V2 owned-share list. Uses the exact strict `createProviderShareApi().listOwned()`
+ * parser and caches complete per-origin snapshots (including empty lists) within the
+ * authority grace window. Any parse failure, error, or throttle fails closed (`unknown`). */
+async function verifyExecutorAccountRouteNative(
+  state: Session,
+  route: AgentNetSharingRoute,
+  signal?: AbortSignal,
+): Promise<'native' | 'not-native' | 'unknown'> {
+  if (isKnownNativeAccountProviderShare(state, route, route.resourceId)) return 'native';
+  if (isOriginOwnedListConfirmed(state, route)) return 'not-native';
+  const cached = freshVerifiedNativeAccountList(state, route);
+  if (cached) return cached.has(route.resourceId) ? 'native' : 'not-native';
+  const listKey = providerListKey(false, route);
+  const throttleOwner = directoryThrottleMembershipOf(state.key);
+  if (directoryRetryDeadline(throttleOwner, listKey)) return 'unknown';
+  try {
+    const raw = await business(state, route).request('/api/device-link/provider-shares', { method: 'GET', signal });
+    state.guard();
+    const parser = createProviderShareApi({
+      captureScope: () => ({ isCurrent: () => { state.guard(); return true; } }),
+      request: async () => raw,
+    });
+    const rows = await parser.listOwned();
+    state.guard();
+    const shareIds = new Set(rows.map(row => row.shareId));
+    rememberVerifiedNativeAccountList(state, route, shareIds);
+    return shareIds.has(route.resourceId) ? 'native' : 'not-native';
+  } catch (error) {
+    state.guard();
+    if (signal?.aborted) throw error;
+    const status = httpStatusOf(error);
+    if (status !== 401 && status !== 403 && (status === 429 || errorCodeOf(error, '') === 'RATE_LIMITED')) {
+      const retryAt = retryAtOf(error);
+      recordDirectoryRetryDeadline(throttleOwner, listKey,
+        retryAt !== undefined && retryAt > Date.now() ? retryAt : Date.now() + 60_000);
+    }
+    return 'unknown';
+  }
+}
+/** Remove a confirmed mis-pinned non-host `account:` provider-share route from the
+ * vault and live/retired scoped-routing tables so V1 Device Link and linked Agent-Net
+ * both work immediately without restarting. */
+function forgetExecutorAccountProviderRoute(state: Session, route: AgentNetSharingRoute): boolean {
+  state.guard();
+  if (!isExecutorAccountProviderRoute(route)) return false;
+  const key = keyOf(route.kind, route.resourceId);
+  const existing = state.vault.routes.find(r => keyOf(r.kind, r.resourceId) === key);
+  if (!isExecutorAccountProviderRoute(existing) || originKey(existing) !== originKey(route)) return false;
+  const nextRoutes = state.vault.routes.filter(r => r !== existing);
+  const nextVault: Vault = { ...state.vault, routes: nextRoutes };
+  if (fs.existsSync(state.files[2])) {
+    save(state, nextVault, 2);
+  } else {
+    state.vault = nextVault;
+  }
+  state.verifiedNativeAccountLists.get(originKey(existing))?.shareIds.delete(existing.resourceId);
+  const scope = { kind: existing.kind, resourceId: existing.resourceId };
+  if (binding?.session === state) {
+    binding.pins.delete(key);
+    binding.via.delete(key);
+    binding.client.releaseScopedConnectionPin?.(scope);
+  }
+  if (retiredVia) {
+    retiredVia.via.delete(key);
+    retiredVia.client.releaseScopedConnectionPin?.(scope);
+  }
+  const connKey = connectionKey(existing);
+  if (!nextRoutes.some(other => connectionKey(other) === connKey)) {
+    const scoped = state.connections.get(connKey);
+    scoped?.stop();
+    state.connections.delete(connKey);
+    state.sockets.delete(connKey);
+  }
+  providerListLog.info('unpinned non-native executor provider-share route', {
+    share: existing.resourceId.slice(0, 8),
+    host: existing.hostDeviceId.slice(0, 8),
+  });
+  return true;
+}
+
+export async function checkAgentNetProviderExecutor(
+  input: SharingExecutorInput,
+  signal?: AbortSignal,
+  expectedGeneration?: string,
+) {
   if (!readDeviceLinkSettings().agentNetEnabled && !session?.vault.routes.some(r => r.kind === 'provider-share' && r.resourceId === input.shareId)) return null;
-  const state = owner(), pinned = state.vault.routes.find(r => r.kind === 'provider-share' && r.resourceId === input.shareId);
-  if (pinned && !readDeviceLinkSettings().agentNetEnabled) return { active: false as const };
+  const state = owner();
+  let pinned = state.vault.routes.find(r => r.kind === 'provider-share' && r.resourceId === input.shareId);
+  if (pinned && !readDeviceLinkSettings().agentNetEnabled) {
+    if (isExecutorAccountProviderRoute(pinned) && agentNetAllowsLegacy()
+      && hasLegacyProviderShareInOwnedList(state, pinned.resourceId)
+      && !isKnownNativeAccountProviderShare(state, pinned, pinned.resourceId)) {
+      forgetExecutorAccountProviderRoute(state, pinned);
+      return null;
+    }
+    return { active: false as const };
+  }
   const selected = selectedAgentNetSharingRoute('provider-share');
   const candidates = pinned ? [pinned] : [...(selected ? [selected] : []), ...state.vault.routes,
     ...(state.vault.services ?? [])].map(r => ({ ...r, kind: 'provider-share' as const, memberId: undefined, seed: undefined }));
   const roots = new Map(candidates.map(r => [originKey(r), r]));
+  // When an unpinned `account:` directory proof already matches `expectedGeneration`,
+  // confirm native ownership before accepting so native V2 shares install their scoped
+  // pin prior to frame replies while linked V1 shares never pollute `sharing-v2.enc`.
+  if (!pinned && expectedGeneration !== undefined) {
+    const unpinnedProof = agentNetProviderExecutorProof(input);
+    if (unpinnedProof && unpinnedProof.generation === expectedGeneration) {
+      const matched = [...roots.values()].find(r =>
+        r.networkId.startsWith('account:') && r.networkId === unpinnedProof.delegation.networkId);
+      if (matched) {
+        const candidate = { ...matched, resourceId: input.shareId, hostDeviceId: unpinnedProof.ownerDeviceId };
+        if (await verifyExecutorAccountRouteNative(state, candidate, signal) === 'native') {
+          rememberAgentNetSharingHost('provider-share', input.shareId, candidate);
+        }
+        return {
+          active: true as const,
+          ownerDeviceId: unpinnedProof.ownerDeviceId,
+          generation: unpinnedProof.generation,
+          expiresAt: unpinnedProof.expiresAt,
+          proofId: unpinnedProof.delegation.id,
+        };
+      }
+    }
+  }
   let failure: unknown;
   for (const route of roots.values()) {
     const client = hostClient(route); if (!client) continue;
     const backoffKey = JSON.stringify([originKey(route), input.shareId]);
     const backoff = state.executorNotFoundBackoff.get(backoffKey);
     if (backoff && Date.now() < backoff.retryAt) {
-      if (pinned) throw new AgentNetSharingError(404, backoff.code, backoff.retryAt);
+      if (pinned) {
+        if (isExecutorAccountProviderRoute(pinned) && agentNetAllowsLegacy()
+          && await verifyExecutorAccountRouteNative(state, pinned, signal) === 'not-native') {
+          forgetExecutorAccountProviderRoute(state, pinned);
+          pinned = undefined;
+          continue;
+        }
+        throw new AgentNetSharingError(404, backoff.code, backoff.retryAt);
+      }
       continue;
     }
     try {
       const result = await checkAgentNetSharingExecutor({ client, sharing: business(state, route), assertCurrent: state.guard }, input, signal);
       state.executorNotFoundBackoff.delete(backoffKey);
-      if (result.active) rememberAgentNetSharingHost('provider-share', input.shareId, { ...route, hostDeviceId: result.ownerDeviceId });
+      if (pinned) {
+        const mismatch = !result.active
+          || (expectedGeneration !== undefined && result.generation !== expectedGeneration);
+        if (mismatch && isExecutorAccountProviderRoute(pinned) && agentNetAllowsLegacy()
+          && await verifyExecutorAccountRouteNative(state, pinned, signal) === 'not-native') {
+          forgetExecutorAccountProviderRoute(state, pinned);
+          pinned = undefined;
+          continue;
+        }
+        return result;
+      }
+      // An unpinned origin returning { active: false } or an unrelated generation
+      // only proves that origin has no matching V2 grant; never short-circuit other
+      // origins or V1 fallback, and never pin a non-V2 share into sharing-v2.enc.
+      if (!result.active) continue;
+      if (expectedGeneration !== undefined && result.generation !== expectedGeneration) continue;
+      if (!route.networkId.startsWith('account:')) {
+        rememberAgentNetSharingHost('provider-share', input.shareId, { ...route, hostDeviceId: result.ownerDeviceId });
+      } else if (expectedGeneration !== undefined) {
+        const candidate = { ...route, resourceId: input.shareId, hostDeviceId: result.ownerDeviceId };
+        if (await verifyExecutorAccountRouteNative(state, candidate, signal) === 'native') {
+          rememberAgentNetSharingHost('provider-share', input.shareId, candidate);
+        }
+      }
       return result;
     } catch (error) { state.guard(); if (signal?.aborted) throw error;
       if (httpStatusOf(error) === 404) {
@@ -615,7 +946,15 @@ export async function checkAgentNetProviderExecutor(input: SharingExecutorInput,
           state.executorNotFoundBackoff.delete(state.executorNotFoundBackoff.keys().next().value!);
         }
         state.executorNotFoundBackoff.set(backoffKey, { shareId: input.shareId, failures, retryAt, code });
-        if (pinned) throw new AgentNetSharingError(404, code, retryAt);
+        if (pinned) {
+          if (isExecutorAccountProviderRoute(pinned) && agentNetAllowsLegacy()
+            && await verifyExecutorAccountRouteNative(state, pinned, signal) === 'not-native') {
+            forgetExecutorAccountProviderRoute(state, pinned);
+            pinned = undefined;
+            continue;
+          }
+          throw new AgentNetSharingError(404, code, retryAt);
+        }
         continue;
       }
       if (pinned) throw error;
@@ -651,6 +990,13 @@ export function agentNetProviderExecutorProof(input: SharingExecutorInput, pinGe
   if (!route && pinGeneration === executor.generation) {
     const selected = selectedAgentNetSharingRoute('provider-share');
     if (!selected || selected.networkId !== proof.networkId || selected.rootPublicKey !== api.rootPublicKey) return null;
+    // Linked V1 provider shares share the exact same Delegation schema on `account:` networks;
+    // defer unconfirmed `account:` shares to async `checkAgentNetProviderExecutor` so native V2
+    // shares confirm & install their scoped pin before accepting, while linked V1 shares never pin.
+    if (selected.networkId.startsWith('account:')
+      && !isKnownNativeAccountProviderShare(owner(), selected, input.shareId)) {
+      return null;
+    }
     rememberAgentNetSharingHost('provider-share', input.shareId, { ...selected, hostDeviceId: proof.hostDeviceId });
   }
   return { delegation: proof, generation: executor.generation, expiresAt: executor.expiresAt,
@@ -698,7 +1044,23 @@ export function waitAgentNetProviderExecutorProof(
   if (immediate && (generation === undefined || immediate.generation === generation)) {
     return Promise.resolve(immediate);
   }
-  if (!route && !immediate && agentNetAllowsLegacy()) return null;
+  // If an unpinned `account:` proof already matches `generation`, hand off immediately
+  // to `checkAgentNetProviderExecutor` to verify native ownership and install its pin.
+  if (!route && !immediate && generation !== undefined) {
+    const rawProof = agentNetProviderExecutorProof(input);
+    if (rawProof && rawProof.generation === generation) return null;
+  }
+  const unconfirmedExecutorAccountRoute = isExecutorAccountProviderRoute(route ?? undefined)
+    && !isKnownNativeAccountProviderShare(capturedOwner, route!, input.shareId);
+  const confirmedRoute = !!route && !unconfirmedExecutorAccountRoute;
+  const selected = selectedAgentNetSharingRoute('provider-share');
+  const knownNonNative = !confirmedRoute && (
+    (hasLegacyProviderShareInOwnedList(capturedOwner, input.shareId) && !hasAgentNetProviderShareInLists(input.shareId))
+    || (!!selected && selected.networkId.startsWith('account:')
+      && ((isOriginOwnedListConfirmed(capturedOwner, selected) && !hasNativeProviderShareInOriginList(capturedOwner, selected, input.shareId))
+        || freshVerifiedNativeAccountList(capturedOwner, selected)?.has(input.shareId) === false))
+  );
+  if (agentNetAllowsLegacy() && (unconfirmedExecutorAccountRoute || (!confirmedRoute && !immediate) || knownNonNative)) return null;
   return (async () => {
     const deadline = performance.now() + AGENT_NET_EXECUTOR_PROOF_WAIT_MS;
     while (performance.now() < deadline && !signal?.aborted) {
@@ -721,10 +1083,25 @@ export function waitAgentNetProviderExecutorProof(
       if (!readDeviceLinkSettings().agentNetEnabled || !hasLiveRelay()) return null;
       const found = agentNetProviderExecutorProof(input, generation);
       if (found && (generation === undefined || found.generation === generation)) return found;
+      if (!found && generation !== undefined) {
+        const rawFound = agentNetProviderExecutorProof(input);
+        if (rawFound && rawFound.generation === generation) return null;
+      }
     }
     signal?.throwIfAborted();
     return null;
   })();
+}
+
+/** True when an authenticated Agent-Net sharing origin's cached list already contains this provider share (including on non-host executor devices). */
+export function hasAgentNetProviderShareInLists(shareId: string): boolean {
+  if (!shareId || isAppSessionBoundaryPending() || !getAuthState().isAuthenticated || !getCurrentUserId()) return false;
+  const state = owner();
+  for (const [key, items] of state.lists) {
+    if (!key.startsWith('/api/device-link/provider-shares[') && !key.startsWith('/api/device-link/provider-shares/received[')) continue;
+    if (items.some(item => (item as { shareId?: unknown })?.shareId === shareId)) return true;
+  }
+  return false;
 }
 
 /** The guest's authenticated relay directory can confirm an already joined share during a list outage. */
@@ -805,7 +1182,7 @@ export function invalidateAgentNetProviderListAuthority(received: boolean): void
   for (const [key, health] of state.providerListHealth) if (key.startsWith(prefix + '[') || key.startsWith(prefix + ':')) {
     const revision = health.revision + 1;
     state.providerListHealth.set(key, { ...health, confirmed: undefined, failed: health.failed ?? now,
-      failures: health.failures + 1, revision, evidenceRevision: revision });
+      failures: health.failures + 1, revision, evidenceRevision: revision, invalidatedRevision: revision });
   }
 }
 
@@ -850,7 +1227,7 @@ export function captureAgentNetProviderShareMemberCommit(memberId: string, route
     const current = state.providerListHealth.get(key);
     const resume = !!quiescent && current === health && current?.revision === revision;
     // Invalidate old receipts, without superseding their source-level evidence.
-    const next = current && { ...current, revision: current.revision + 1 };
+    const next = current && { ...current, revision: current.revision + 1, invalidatedRevision: current.revision + 1 };
     if (next) state.providerListHealth.set(key, next);
     if (status !== 'active' || resume) {
       state.lists.set(key, ((state.lists.get(key) ?? []) as ProviderShareOwned[]).map(share => !matchesMemberShare(share, member) ? share : ({ ...share,
@@ -885,6 +1262,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   const known = state.vault.routes.filter(r => r.kind === 'provider-share');
   const origins = new Map<string, AgentNetSharingRoute>();
   for (const route of [...(selected ? [selected] : []), ...known, ...(state.vault.services ?? []).map(r => ({ ...r, kind: 'provider-share' as const }))]) {
+    if (isRemovedPrivateHostRoute(route)) continue;
     if (received || !route.memberId && hostClient(route)) origins.set(listIdentityKey(route), route);
   }
   const path = '/api/device-link/provider-shares' + (received ? '/received' : '');
@@ -896,6 +1274,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     const expected = new Set([...state.lists].filter(([key, items]) => items.length > 0
       && (key.startsWith(path + '[') || key.startsWith(path + ':'))).map(([key]) => key));
     for (const route of state.vault.routes) if (route.kind === 'provider-share'
+      && !isRemovedPrivateHostRoute(route)
       && (received || !route.memberId && !route.guest && route.hostDeviceId === getDeviceId())) {
       expected.add(providerListKey(received, route));
     }
@@ -923,7 +1302,12 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   // A slow or hanging service must never postpone an observed revocation.
   const completeSource = (i: number, input: PromiseSettledResult<unknown>) => {
     assertListScope();
-    const source = sources[i], currentHealth = state.providerListHealth.get(source.key)!;
+    const source = sources[i] as (typeof sources)[number] & ProviderListRead;
+    const currentHealth = state.providerListHealth.get(source.key);
+    if (source.forgotten || !currentHealth) {
+      values[i] = { status: 'rejected', reason: new Error('AGENT_NET_PROVIDER_LIST_FORGOTTEN') };
+      return;
+    }
     if (revisions[i] < (currentHealth.evidenceRevision ?? 0)) {
       values[i] = { status: 'rejected', reason: new Error('AGENT_NET_PROVIDER_LIST_SUPERSEDED') };
       return;
@@ -988,6 +1372,9 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         for (const route of known) if (route.memberId && listIdentityKey(route) === listIdentityKey(source.route) && !ids.has(route.resourceId)) {
           retireAgentNetSharingGuest('provider-share', route.resourceId);
         }
+      }
+      if (!received && source.route && source.route.v === 2 && source.route.networkId.startsWith('account:')) {
+        state.verifiedNativeAccountLists.delete(originKey(source.route));
       }
       result = { status: 'fulfilled', value: items };
     } catch (reason) {
@@ -1079,10 +1466,14 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     for (const source of sources) state.providerListReads.delete(source);
   }
   assertListScope();
+  const activeEntries = sources
+    .map((source, i) => ({ source: source as (typeof sources)[number] & ProviderListRead, i }))
+    .filter(({ source }) => !source.forgotten && state.providerListHealth.has(source.key));
+  const activeSources = activeEntries.map(({ source }) => source);
   // A completed authority observation, not an in-flight request, fences older
   // results. A later transient failure cannot hide an earlier explicit refusal.
-  for (let i = 0; i < sources.length; i++) {
-    const source = sources[i], health = state.providerListHealth.get(source.key)!;
+  for (const { source, i } of activeEntries) {
+    const health = state.providerListHealth.get(source.key)!;
     if (revisions[i] < (health.evidenceRevision ?? 0)) {
       values[i] = { status: 'rejected', reason: new Error('AGENT_NET_PROVIDER_LIST_SUPERSEDED') };
     }
@@ -1092,16 +1483,17 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   const sourceBudgets = new Map<string, number>(), failedSources = new Set<string>();
   const nextHealth = new Map<string, ProviderListHealth>();
   let retryAfterMs = 60_000;
-  for (const source of sources) {
+  for (const source of activeSources) {
     const key = source.key, health = state.providerListHealth.get(key)!;
     const requestedBudget = remainingAuthorityGraceMs(health.confirmed, requested);
     const remaining = Math.min(remainingAuthorityGraceMs(health.confirmed), requestedBudget);
     if (remaining > 0) usable.add(key);
-    if (health.failed || health.revision > (health.evidenceRevision ?? 0)) {
+    const unconfirmedCommit = (health.invalidatedRevision ?? 0) > (health.evidenceRevision ?? 0);
+    if (health.failed || unconfirmedCommit) {
       failedSources.add(key);
       // An invalidated receipt needs a quick confirmation, but a completed
       // failure already owns its retry count and must keep backing off.
-      if (!health.failed && health.revision > (health.evidenceRevision ?? 0)) retryAfterMs = Math.min(retryAfterMs, 5_000);
+      if (!health.failed && unconfirmedCommit) retryAfterMs = Math.min(retryAfterMs, 5_000);
       // A longstanding outage must not slow the first retry of a new failure.
       if (health.failed) retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, Math.max(0, health.failures - 1)));
     }
@@ -1109,34 +1501,48 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     nextHealth.set(key, health);
   }
   const expectedSources = expectedSourceKeys();
-  const authorityCurrent = () => {
+  const authorityCurrent = (sourceKey?: string) => {
     try { assertListScope(); } catch { return false; }
+    if (sourceKey !== undefined) {
+      const health = nextHealth.get(sourceKey);
+      return health !== undefined && state.providerListHealth.get(sourceKey) === health;
+    }
     const currentSources = expectedSourceKeys();
     return currentSources.size === expectedSources.size && [...currentSources].every(key => expectedSources.has(key))
       && [...nextHealth].every(([key, health]) => state.providerListHealth.get(key) === health);
   };
-  const unavailableSources = new Set(sources.filter(source => !usable.has(source.key)).map(source => source.key));
-  const queriedSources = new Set(sources.map(source => source.key));
-  for (const key of expectedSources) if (!queriedSources.has(key)) unavailableSources.add(key);
-  const confirmedSources = new Set(sources.filter(source => usable.has(source.key) && !failedSources.has(source.key)).map(source => source.key));
+  const unavailableSources = new Set(activeSources.filter(source => !usable.has(source.key)).map(source => source.key));
+  const queriedSources = new Set(activeSources.map(source => source.key));
+  for (const key of queriedSources) state.unqueriedFailures.delete(key);
+  for (const key of [...state.unqueriedFailures.keys()]) {
+    if ((key.startsWith(path + '[') || key.startsWith(path + ':')) && !expectedSources.has(key)) {
+      state.unqueriedFailures.delete(key);
+    }
+  }
+  for (const key of expectedSources) if (!queriedSources.has(key)) {
+    unavailableSources.add(key);
+    const failures = (state.unqueriedFailures.get(key) ?? 0) + 1;
+    state.unqueriedFailures.set(key, failures);
+    retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, failures - 1));
+  }
+  const confirmedSources = new Set(activeSources.filter(source => usable.has(source.key) && !failedSources.has(source.key)).map(source => source.key));
   const authorityIncomplete = failedSources.size > 0 || unavailableSources.size > 0;
   const publishUnavailable = (shareIds: ReadonlySet<string>) => publishProviderShareAuthorityObservation({ received, shareIds,
     incomplete: authorityIncomplete, unavailableSources,
     isCurrent: authorityCurrent });
   const refused = new Set<string>();
-  for (const source of sources) if (!usable.has(source.key)) {
+  for (const source of activeSources) if (!usable.has(source.key)) {
     for (const item of state.lists.get(source.key) ?? []) refused.add((item as { shareId: string }).shareId);
     if (source.route) for (const route of known) if (listIdentityKey(route) === listIdentityKey(source.route)) refused.add(route.resourceId);
   }
   publishUnavailable(refused);
-  if (values.every(v => v.status === 'rejected') && !sources.some(s => state.lists.has(s.key))) {
+  if (activeEntries.every(({ i }) => values[i].status === 'rejected') && !activeSources.some(s => state.lists.has(s.key))) {
     throw new ProviderShareListUnavailableError([...refused], authorityCurrent, 'AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
   }
   const rows = new Map<string, unknown>(), unavailable = new Set<string>();
   const rowSources = new Map<string, string>();
   const shareBudgets: { shareId: string; remainingMs: number }[] = [];
-  for (let i = 0; i < sources.length; i++) {
-    const source = sources[i];
+  for (const source of activeSources) {
     // A local leave may update the cache after this source completed while
     // another source was pending. Its earlier return value cannot restore it.
     const items = state.lists.get(source.key) ?? [];
@@ -1147,7 +1553,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
       const row = item as { shareId: string };
       if (rows.has(row.shareId) || rows.size >= 10_000) {
         // Invalid aggregate state is never a reason to keep old execution open.
-        const ids = new Set([...rows.keys(), ...sources.flatMap(s =>
+        const ids = new Set([...rows.keys(), ...activeSources.flatMap(s =>
           (state.lists.get(s.key) ?? []).map(value => (value as { shareId: string }).shareId))]);
         publishUnavailable(ids);
         throw new ProviderShareListUnavailableError([...ids], authorityCurrent);
@@ -1165,7 +1571,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     authoritySource: (shareId: string) => rowSources.get(shareId),
     authorityConfirmed: (sourceKey: string) => confirmedSources.has(sourceKey),
     ...(authorityIncomplete ? { authorityIncomplete: true, retainedShareIds: [...retained],
-      retryAfterMs: failedSources.size ? retryAfterMs : 5_000 } : {}) };
+      retryAfterMs } : {}) };
 }
 export async function joinAgentNetSharedTask(input: string, displayName: string): Promise<Awaited<ReturnType<SharedTaskApi['join']>> | null> {
   const parsed = parseAgentNetSharingInvitation(input, 'shared-task'); if (!parsed) return null;
@@ -1192,7 +1598,10 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
   const known = state.vault.routes.filter(r => r.kind === 'shared-task');
   if (!selected && known.length === 0 && !state.vault.services?.length) return null;
   const services = new Map<string, AgentNetSharingRoute>();
-  for (const route of [...(selected ? [selected] : []), ...known, ...(state.vault.services ?? []).map(r => ({ ...r, kind: 'shared-task' as const }))]) services.set(listIdentityKey(route), route);
+  for (const route of [...(selected ? [selected] : []), ...known, ...(state.vault.services ?? []).map(r => ({ ...r, kind: 'shared-task' as const }))]) {
+    if (isRemovedPrivateHostRoute(route)) continue;
+    services.set(listIdentityKey(route), route);
+  }
   const db = getCurrentDbClientSnapshot();
   const journal = db ? await createSharedTaskJournal(db.client).latest() : [];
   state.guard();
@@ -1287,7 +1696,8 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
         const pin = state.vault.routes.find(r => r.kind === route.kind && r.resourceId === route.resourceId);
         // A guest admission was joined explicitly over V2 and has no V1 path to fall back to, so
         // the 「新版连接」toggle (this device's own network) does not gate it; own routes still do.
-        if (binding !== target || !route.memberId && !readDeviceLinkSettings().agentNetEnabled
+        // In-process writes clear `settings-store` cache immediately; 5s maxAge avoids sync `statSync` on every hot route check.
+        if (binding !== target || !route.memberId && !readDeviceLinkSettings(false, 5_000).agentNetEnabled
           || route.memberId && (!pin || pin.retired || pin.seed !== route.seed || pin.memberId !== route.memberId))
           throw new Error('AGENT_NET_OWNER_CHANGED'); };
       let lease: AgentNetSharingTransport | null = null;

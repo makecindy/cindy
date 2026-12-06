@@ -11,18 +11,18 @@ import Svg, { G, Path } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
 import { Check, CircleCheck, CircleX, Clock, TriangleAlert } from 'lucide-react-native';
 import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
-import { IMPORT_SOURCE_MARKS, IMPORT_SOURCE_NAMES, type ImportSourceKey } from '@cindy/maker-shared/import-source-marks';
+import { FALLBACK_IMPORT_SOURCE_MARK, IMPORT_SOURCE_MARKS, IMPORT_SOURCE_NAMES, type ImportSourceKey } from '@cindy/maker-shared/import-source-marks';
 import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { MobileAgentMark } from '@/components/MobileAgentMark';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
-import { invokeRemoteResourceAction } from '@/device-link/remoteResources';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { invokeRemoteResourceAction, SESSION_IMPORT_REMOTE_COLLECTION, SESSION_IMPORT_REMOTE_PRIMITIVES } from '@/device-link/remoteResources';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { CompanionSheet } from './CompanionSheet';
 
-const COLLECTION = 'session-import';
-const PRIMITIVE = 'session-import';
+const COLLECTION = SESSION_IMPORT_REMOTE_COLLECTION;
+const [PRIMITIVE] = SESSION_IMPORT_REMOTE_PRIMITIVES;
 const CONFIRM_COUNT = 50;
 const CONFIRM_BYTES = 1024 * 1024 * 1024;
 const MAX_KEYS = 400;
@@ -33,7 +33,7 @@ interface Candidate {
   updatedAt: number; archived: boolean; sizeBytes: number; missingDir: boolean; unsupported: boolean;
 }
 interface ScanData { kind: 'scan'; total: number; candidates: Candidate[]; hiddenTotal: number }
-interface JobItem { key: string; source: ImportSourceKey; title: string; status: string; step: string | null; messagesWritten: number; mode: string | null; harness: string | null; issue: string | null; sessionId: string | null }
+interface JobItem { key: string; source: ImportSourceKey; title: string; status: string; step: string | null; messagesWritten: number; mode: string | null; harness: string | null; harnessLabel?: string | null; issue: string | null; sessionId: string | null }
 interface JobData { kind: 'job'; requestId: string; status: string; items: JobItem[] }
 
 function blockData(raw: unknown): unknown {
@@ -46,7 +46,7 @@ export function ImportSourceMarkNative({ source, color, size = iconSize.md }: { 
   if (source === 'codex' || source === 'pi') return <MobileAgentMark agentKind={source} color={color} size={size} />;
   const mark = source === 'opencode' || source === 'deepseek'
     ? { viewBox: '0 0 24 24', paths: [PROVIDER_LOGO_PATHS[source]] }
-    : IMPORT_SOURCE_MARKS[source];
+    : (IMPORT_SOURCE_MARKS[source] ?? FALLBACK_IMPORT_SOURCE_MARK);
   return <Svg accessible={false} width={size} height={size} viewBox={mark.viewBox}>
     <G fill={color} fillRule="evenodd" clipRule="evenodd">{mark.paths.map((d, i) => <Path key={i} d={d} />)}</G>
   </Svg>;
@@ -59,7 +59,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   const tr = (key: string, vars?: Record<string, unknown>) => t(`devices.sessionImport.${key}`, vars);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const [scan, setScan] = useState<ScanData>();
   const [job, setJob] = useState<JobData>();
   const [error, setError] = useState(false);
@@ -73,7 +73,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
     await openLink(deviceId);
     const raw = await invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{
       ref: { collectionId: COLLECTION, kind: 'import', id },
-      client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [PRIMITIVE], locale: i18n.language },
+      client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: SESSION_IMPORT_REMOTE_PRIMITIVES, locale: i18n.language },
     }]);
     return blockData(raw);
   }, [deviceId, invoke, openLink, i18n.language]);
@@ -162,7 +162,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
     if (it.status === 'action') return { icon: <TriangleAlert size={size} strokeWidth={iconStroke.regular} color={colors.warningFg} />, text: tr('missingDir') };
     if (it.status === 'failed') return { icon: <CircleX size={size} strokeWidth={iconStroke.regular} color={colors.statusError} />, text: tr(`failure.${it.issue ?? 'read-failed'}`) };
     if (it.status === 'cancelled') return { icon: <Clock size={size} strokeWidth={iconStroke.regular} color={colors.textTertiary} />, text: tr('cancelled') };
-    const harness = HARNESS[it.harness ?? 'cc'] ?? 'Claude Code';
+    const harness = it.harnessLabel || HARNESS[it.harness ?? 'cc'] || 'Claude Code';
     return { icon: <CircleCheck size={size} strokeWidth={iconStroke.regular} color={colors.statusDone} />, text: it.mode === 'native' ? tr('readyNative', { harness }) : tr('readyHandoff', { harness }) };
   };
 
@@ -208,7 +208,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
         <Text style={styles.heading}>{tr('emptyTitle')}</Text>
         <Text style={styles.note}>{tr('emptyDescription')}</Text>
         <View style={styles.supported}>{(Object.keys(IMPORT_SOURCE_NAMES) as ImportSourceKey[]).map(k => <View key={k} style={styles.supportedItem}>
-          <ImportSourceMarkNative source={k} color={colors.textSecondary} /><Text style={styles.note}>{IMPORT_SOURCE_NAMES[k]}</Text></View>)}</View>
+          <ImportSourceMarkNative source={k} color={colors.textSecondary} /><Text style={styles.note}>{IMPORT_SOURCE_NAMES[k] ?? k}</Text></View>)}</View>
         <MainWindowActionButton action={{ label: tr('rescan'), disabled: !online, onPress: () => void load(true) }} />
       </> : <>
         <Text style={styles.sub}>{tr('found', { count: scan.total, device: deviceName })}</Text>

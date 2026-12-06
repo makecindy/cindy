@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { SetupMigrationPlan, SetupMigrationProgress } from '../../../../shared/setupMigration';
 import { applyRendererItems, rendererApplyCount } from '../applyRendererItems';
+import { checklistRoute } from '../checklistTargets';
 import { getSwallowActivationClickEnabled } from '../../../hooks/useSwallowActivationClickSettings';
 import { getAgentIslandSubtleReminders } from '../../../hooks/useAgentIslandSettings';
 import { applyPortableRendererPrefs, readPortableRendererPrefs } from '../rendererPrefs';
@@ -245,4 +246,25 @@ it('does not create a ready MCP excluded by the handled set', async () => {
   const result = await applyRendererItems(target, keys, calls, () => {}, { completed: 2, total: 2 });
   expect(result.results).toEqual([]);
   expect(calls.createMcpServer).not.toHaveBeenCalled();
+});
+
+describe('checklistRoute deep links', () => {
+  it('routes SSH, providers, android-automation, and legacy plugin keys to their exact Settings destinations', () => {
+    expect(checklistRoute({ id: 'ssh', kind: 'ssh', label: '2' }))
+      .toBe('/settings?tab=remote-control&section=remoteControl.ssh');
+    expect(checklistRoute({ id: 'ssh-host:prod', kind: 'ssh-host', label: 'Prod', ref: 'prod' }))
+      .toBe('/settings?tab=remote-control&section=remoteControl.ssh');
+    expect(checklistRoute({ id: 'provider-sign-in:anthropic', kind: 'provider-sign-in', label: 'Claude', ref: 'anthropic' }))
+      .toBe('/settings?tab=providers&connect=anthropic');
+    expect(checklistRoute({ id: 'provider-key:or', kind: 'provider-key', label: 'OpenRouter', ref: 'or' }))
+      .toBe('/settings?tab=providers&connect=or');
+    expect(checklistRoute({ id: 'android-automation', kind: 'android-automation', label: 'android', ref: 'android' }))
+      .toBe('/settings?tab=computer-use');
+    expect(checklistRoute({ id: 'builtin-key:brave', kind: 'builtin-key', label: 'brave', ref: 'brave' }))
+      .toBe('/settings?tab=ghosts');
+    expect(checklistRoute({ id: 'builtin-key:gemini', kind: 'builtin-key', label: 'gemini', ref: 'gemini' }))
+      .toBe('/settings?tab=providers&connect=gemini');
+    expect(checklistRoute({ id: 'builtin-key:openai-images', kind: 'builtin-key', label: 'openai-images', ref: 'openai-images' }))
+      .toBe('/settings?tab=providers&connect=openai');
+  });
 });

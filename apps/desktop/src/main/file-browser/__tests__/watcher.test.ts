@@ -9,6 +9,7 @@
  *   - 宽限期定时器已入队的 stop 被复活后作废(状态守卫)
  */
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
@@ -34,16 +35,16 @@ import { WatcherManager, type WatcherSubscribeFn } from '../watcher';
 import type { WatchedFsEvent } from '../../watcher-host/protocol';
 
 function makeWindow(id = 1): BrowserWindow {
-  return {
+  return Object.assign(new EventEmitter(), {
     id,
     isDestroyed: () => false,
-    once: vi.fn(),
-  } as unknown as BrowserWindow;
+  }) as unknown as BrowserWindow;
 }
 
 function setup() {
   const unsubscribe = vi.fn(async () => undefined);
-  const calls: Array<{ dir: string; ignore: string[]; onEvents: (e: WatchedFsEvent[]) => void }> = [];
+  const calls: Array<{ dir: string; ignore: string[]; onEvents: (e: WatchedFsEvent[]) => void }> =
+    [];
   const subscribeFn: WatcherSubscribeFn = vi.fn(async (dir, ignore, onEvents) => {
     calls.push({ dir, ignore, onEvents });
     return { unsubscribe };
@@ -73,17 +74,27 @@ describe('WatcherManager stop 宽限期', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(subscribeFn).toHaveBeenCalledTimes(1);
     expect(unsubscribe).not.toHaveBeenCalled();
+    expect(win.listenerCount('closed')).toBe(1);
   });
 
   it('stop 宽限过后真正 unsubscribe;再 start 重新 subscribe', async () => {
-    const { manager, subscribeFn, unsubscribe } = setup();
+    const { manager, subscribeFn, unsubscribe, calls } = setup();
     const win = makeWindow();
-    await manager.start(win, 'D:/repo', {}, vi.fn());
-    await manager.stop(win.id, 'D:/repo');
-    await vi.advanceTimersByTimeAsync(2_000); // > STOP_GRACE_MS(1500)
-    expect(unsubscribe).toHaveBeenCalledTimes(1);
-    await manager.start(win, 'D:/repo', {}, vi.fn());
-    expect(subscribeFn).toHaveBeenCalledTimes(2);
+    win.on('closed', vi.fn());
+    const onEvent = vi.fn();
+    for (let cycle = 0; cycle < 20; cycle++) {
+      await manager.start(win, 'D:/repo', {}, onEvent);
+      await manager.stop(win.id, 'D:/repo');
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    expect(win.listenerCount('closed')).toBe(1);
+    await manager.start(win, 'D:/repo', {}, onEvent);
+    calls[20].onEvents([{ type: 'create', path: 'D:/repo/a.txt' }]);
+    expect(onEvent).toHaveBeenCalledOnce();
+    win.emit('closed');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(unsubscribe).toHaveBeenCalledTimes(21);
+    expect(subscribeFn).toHaveBeenCalledTimes(21);
   });
 
   it('宽限定时器触发后再 start → 先停旧订阅再重新 subscribe', async () => {
@@ -129,9 +140,10 @@ describe('WatcherManager stop 宽限期', () => {
     const unsubscribe = vi.fn(async () => undefined);
     let resolveSubscribe!: (handle: { unsubscribe: () => Promise<void> }) => void;
     const subscribeFn: WatcherSubscribeFn = vi.fn(
-      () => new Promise<{ unsubscribe: () => Promise<void> }>((resolve) => {
-        resolveSubscribe = resolve;
-      }),
+      () =>
+        new Promise<{ unsubscribe: () => Promise<void> }>((resolve) => {
+          resolveSubscribe = resolve;
+        }),
     );
     const manager = new WatcherManager(subscribeFn);
     const win = makeWindow();
@@ -150,11 +162,30 @@ describe('WatcherManager stop 宽限期', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 
+  it('窗口在订阅启动期间关闭，立即释放迟到的句柄', async () => {
+    const win = makeWindow();
+    const unsubscribe = vi.fn(async () => undefined);
+    const manager = new WatcherManager(async () => {
+      vi.spyOn(win, 'isDestroyed').mockReturnValue(true);
+      win.emit('closed');
+      return { unsubscribe };
+    });
+
+    await manager.start(win, 'D:/repo', {}, vi.fn());
+
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(win.listenerCount('closed')).toBe(0);
+    await manager.stop(win.id, 'D:/repo');
+    await vi.runAllTimersAsync();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it('hideMetaFiles 变化触发完整重建(先拆后建,不吃宽限复用)', async () => {
     const { manager, subscribeFn, unsubscribe } = setup();
     const win = makeWindow();
     await manager.start(win, 'D:/repo', { hideMetaFiles: true }, vi.fn());
     await manager.start(win, 'D:/repo', { hideMetaFiles: false }, vi.fn());
+    expect(win.listenerCount('closed')).toBe(1);
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     expect(subscribeFn).toHaveBeenCalledTimes(2);
   });

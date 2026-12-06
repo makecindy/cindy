@@ -27,9 +27,10 @@ import { leadingSlashInvocation, loadAllCommands, rewriteAgentSkillInvocationFor
 import { toast } from '@/lib/toast';
 import { getDraft as getWorkspaceDraft, patchDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 
-const { auth, translation, pickAndUpdateGhost, catalog, detailRenders, readmeRenders } = vi.hoisted(() => ({
+const { auth, translation, pickAndUpdateGhost, catalog, detailRenders, readmeRenders, confirmDialog } = vi.hoisted(() => ({
   readmeRenders: vi.fn(),
   detailRenders: vi.fn(),
+  confirmDialog: vi.fn(),
   catalog: { device: null as { deviceId: string; name: string } | null },
   pickAndUpdateGhost: vi.fn(),
   auth: {
@@ -78,7 +79,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => translation,
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
-  useConfirmDialog: () => ({ confirm: vi.fn() }),
+  useConfirmDialog: () => ({ confirm: confirmDialog }),
 }));
 
 const detail: PluginMarketDetail = {
@@ -164,6 +165,7 @@ beforeEach(() => {
   auth.dataOwnerGeneration += 1;
   detailRenders.mockClear();
   readmeRenders.mockClear();
+  confirmDialog.mockReset();
   catalog.device = null;
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView = vi.fn();
@@ -806,6 +808,60 @@ async function openFromCatalog() {
 }
 
 describe('plugin page return navigation', () => {
+  // Unit: the existing market-to-installed jump must also reveal configuration when
+  // both details use the same review ID and the market review tab was selected.
+  it.each(['details', 'reviews'] as const)('opens installed configuration from the market %s tab', async (tab) => {
+    const manifest: PluginMarketDetail['manifest'] = {
+      ...detail.manifest, command: detail.ghostId, settingsHtml: 'settings.html',
+      setup: { requires: [{ anyOf: [{ kind: 'kv', key: 'mode', label: 'Mode' }] }] },
+    };
+    const market: PluginMarketDetail = { ...detail, manifest, namespace: null, installState: 'installed' };
+    const installed: InstalledGhost = {
+      manifest, dir: path.join('plugins', detail.ghostId), namespace: null, namespaceState: 'confirmed', enabled: true,
+      publishingSource: { kind: 'public-market', pluginId: detail.pluginId },
+      approval: { state: 'approved', revision: 'configuration-test' },
+    };
+    let ghosts: InstalledGhost[] = [];
+    window.electronAPI.pluginMarket.snapshot = async () => ({
+      items: [marketItemSummary(ghosts.length === 0 ? detail : market)],
+      unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+    });
+    const changed = new Set<Parameters<typeof window.electronAPI.ghosts.onChanged>[0]>();
+    window.electronAPI.ghosts.listSync = () => ({ ghosts });
+    window.electronAPI.ghosts.onChanged = callback => { changed.add(callback); return () => { changed.delete(callback); }; };
+    window.electronAPI.ghosts.setupStatus = vi.fn().mockResolvedValue({
+      ready: false, missingGroups: [[{ ref: 'kv:mode', label: 'Mode', kind: 'kv' }]], reauth: [],
+    });
+    let completeDetail!: (value: PluginMarketDetail) => void;
+    loadDetail.mockImplementationOnce(() => new Promise(resolve => { completeDetail = resolve; }));
+    confirmDialog.mockResolvedValueOnce(true);
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+
+    render(page('/plugins'));
+    await openFromCatalog();
+    // A local install can become visible while the market detail is loading.
+    await act(async () => {
+      ghosts = [installed];
+      changed.forEach(callback => callback({ ghosts }));
+      completeDetail(market);
+    });
+    const action = await screen.findByRole('button', { name: 'settings.ghosts.detail.chatAction' });
+    expect(detailRenders).toHaveBeenCalled();
+    expect(screen.queryByRole('heading', { name: 'settings.ghosts.detail.configurationTitle' })).toBeNull();
+    const marketReviewTab = screen.getByRole('tab', { name: 'settings.ghosts.reviews.tab' });
+    if (tab === 'reviews') fireEvent.click(marketReviewTab);
+    fireEvent.click(action);
+    await waitFor(() => expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({
+      confirmText: 'settings.ghosts.setupGate.configure',
+    })));
+    await waitFor(() => {
+      expect(marketReviewTab.isConnected).toBe(false);
+      expect(screen.getByRole('tab', { name: 'settings.ghosts.market.details', selected: true })).toBeTruthy();
+    });
+    const configuration = await screen.findByRole('heading', { name: 'settings.ghosts.detail.configurationTitle' });
+    await waitFor(() => expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(configuration));
+  });
+
   it('shows the first three official catalog icons on the empty installed tab', async () => {
     const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
     const catalogItem = (id: string, publisherKind: 'official' | 'personal' = 'official') => ({
@@ -980,10 +1036,12 @@ describe('plugin page return navigation', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'settings.ghosts.market.install' })).toHaveProperty('disabled', false));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.market.install' })); });
     const heading = await screen.findByRole('heading', { level: 1, name: detail.name });
-    const header = heading.closest('header')!;
-    expect(header.textContent).toContain('Cindy');
-    expect(header.textContent).toContain('42');
-    expect(header.textContent).toContain('settings.ghosts.market.publisherKind.official');
+    const identity = heading.closest('[data-v5-detail-header]')!;
+    const hero = heading.closest('.plugin-detail-hero-container')!;
+    const header = hero.querySelector('header')!;
+    expect(identity.textContent).toContain('Cindy');
+    expect(hero.querySelector('.plugin-detail-hero-facts')?.textContent).toContain('42');
+    expect(identity.textContent).toContain('settings.ghosts.market.publisherKind.official');
     // The installation source is shown in the record only after confirmation.
     const source = 'settings.ghosts.detail.publicInstall';
     const information = screen.getByText('settings.ghosts.detail.infoTitle');
@@ -1555,9 +1613,14 @@ describe('plugin page return navigation', () => {
         'settings.ghosts.updateAll.statusDone',
       );
       act(() => __resetPluginInstallProgressForTest());
-      expect((screen.getByRole('button', {
-        name: 'settings.ghosts.market.installed',
-      }) as HTMLButtonElement).disabled).toBe(true);
+      // A Main-confirmed match must expose the approved local instance’s switch.
+      const toggle = screen.getByRole('switch', { name: 'settings.ghosts.enableAria' });
+      expect(toggle.getAttribute('aria-checked')).toBe('true');
+      expect(screen.queryByRole('button', { name: 'settings.ghosts.market.installed' })).toBeNull();
+      const setEnabled = vi.fn().mockResolvedValue({ ok: true });
+      window.electronAPI.ghosts.setEnabled = setEnabled;
+      fireEvent.click(toggle);
+      expect(setEnabled.mock.calls[0]?.[1]).toBe(false);
     },
   );
 
@@ -2357,6 +2420,49 @@ describe('retirement migration from the original plugin', () => {
     expect(loadDetail).not.toHaveBeenCalled();
   });
 
+  // Unit regression, #14836 discussion_r4783520768: panel replacements never
+  // read setupStatus. Hold a command replacement's read until selection renders
+  // to exercise the intended transition and unrelated navigation.
+  it.each(['replacement detail', 'plugin list'] as const)(
+    'scopes the retirement configuration prompt to the %s after selection',
+    async destination => {
+      const installed = {
+        ...replacement, dir: path.join('plugins', 'cindy-simulator'), namespace: null, enabled: true,
+        manifest: {
+          ...replacement.manifest, settingsHtml: 'settings.html',
+          setup: { requires: [{ anyOf: [{ kind: 'kv', key: 'mode', label: 'Mode' }] }] },
+        },
+      };
+      const bridge = installFixture([old, installed]);
+      type SetupStatus = Awaited<ReturnType<typeof bridge.ghosts.setupStatus>>;
+      let completeSetup!: (status: SetupStatus) => void;
+      bridge.ghosts.setupStatus = vi.fn(() => new Promise<SetupStatus>(resolve => {
+        completeSetup = resolve;
+      }));
+      confirmDialog.mockResolvedValueOnce(false);
+
+      render(page('/plugins?retired=ios-simulator'));
+      fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.retirement.open' }));
+      await screen.findByRole('heading', { name: 'Baguette' });
+      expect(bridge.ghosts.setupStatus).toHaveBeenCalledOnce();
+      if (destination === 'plugin list') {
+        fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.backToList' }));
+        await screen.findByRole('button', { name: 'Legacy Simulator' });
+      }
+
+      await act(async () => {
+        completeSetup({ ready: false, missingGroups: [[{ ref: 'kv:mode', label: 'Mode', kind: 'kv' }]], reauth: [] });
+      });
+      if (destination === 'plugin list') {
+        expect(confirmDialog).not.toHaveBeenCalled();
+      } else {
+        expect(confirmDialog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          confirmText: 'settings.ghosts.setupGate.configure',
+        }));
+      }
+    },
+  );
+
   it('does not manufacture a retirement entry for a user without the former installation', () => {
     installFixture([]);
     render(page('/plugins?retired=ios-simulator'));
@@ -2814,6 +2920,12 @@ it.each(['market', 'installed'] as const)('returns from %s detail before leaving
   const card = await screen.findByRole('button', { name });
   card.focus(); fireEvent.click(card);
   await screen.findByRole('button', { name: 'settings.ghosts.detail.backToList' });
+  const reviews = await screen.findByRole('tab', { name: 'settings.ghosts.reviews.tab' });
+  fireEvent.click(reviews);
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+  await act(async () => { await router.navigate(-1); });
+  await screen.findByRole('tabpanel', { name: 'settings.ghosts.market.details' });
+  expect(screen.getByRole('heading', { name, level: 1 })).toBeTruthy();
   if (installed) {
     const related = within(await screen.findByRole('region', { name: 'settings.ghosts.detail.morePlugins' }));
     fireEvent.click(await related.findByRole('button', { name: installed.recommended.name }));

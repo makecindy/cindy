@@ -1,3 +1,4 @@
+import { createModelGroupSessionStart } from '../../model-groups/sessionStart.js';
 import { createRemoteSessionOpener, createRemoteSessionExecutionResolver } from '../remoteSessionCreation.js';
 import { validateHandoffWorkingDir } from '../handoffWorkingDir.js';
 import fs from 'node:fs/promises';
@@ -81,6 +82,27 @@ function creationFixture() {
 describe('maker:session:handoff (receiving computer)', () => {
   // Unit: exercise the receiving production handler and opener together. Replay/validation
   // failures must not create twice, and source authority is checked immediately before commit.
+  // PR #14869 (unit): unlike the implicit-model case, an explicit effort can map to a
+  // different label on the selected source. The destination must persist that mapped label.
+  it('creates on the effort selected by the route and retains the requested task effort', async () => {
+    const { id, rows, deps } = creationFixture();
+    const bind = vi.fn();
+    deps.modelGroupStart = createModelGroupSessionStart({
+      resolve: async ({ context }) => ({ outcome: 'routed', groupName: 'Expert', trace: [], decisionId: 'decision',
+        modelName: 'Destination Model', sourceName: 'Source', why: 'order', quota: null,
+        route: { agentKind: 'codex', providerId: 'source', model: 'destination-model',
+          effort: context?.taskEffort && context.effort === 'xhigh' ? 'max' : 'low' } }),
+      bind, commit: vi.fn(), writeNote: vi.fn(), t: key => key,
+      locale: () => 'en', locationName: () => '', now: () => 0, createToken: () => 'prepared',
+    });
+    const result = await createRemoteSessionOpener(deps)(id, { permissionMode: 'ask', modelGroup: 'expert', effort: 'xhigh' }, async () => {});
+    expect(result).toMatchObject({ ok: true, effort: 'max' });
+    expect(rows.get(id)).toMatchObject({ model: 'destination-model', effort: 'max' });
+    expect(bind).toHaveBeenCalledWith(id, { type: 'route', id: 'expert' }, expect.any(String), {
+      taskEffort: true, taskEffortLevel: 'xhigh',
+    });
+  });
+
   it('creates an ordinary destination task once, then uses the existing message queue', async () => {
     const { id, rows, insert, deps } = creationFixture();
     const send = vi.fn(async () => ({ ok: true as const, agentKind: 'codex', wakeKind: 'queued' as const,
@@ -263,7 +285,7 @@ describe('maker:session:handoff (receiving computer)', () => {
   // this host advertises that so newer senders stop quoting. Unit/protocol.
   it('accepts a plain checked hand-off only with its exact text and advertises the capability', async () => {
     const s = setup();
-    expect(SESSION_HANDOFF_CAPABILITY).toEqual({ taskActionVersion: 1, plainRequestBody: 1, pluginCaller: 1 });
+    expect(SESSION_HANDOFF_CAPABILITY).toEqual({ taskActionVersion: 1, plainRequestBody: 1, pluginCaller: 1, silentDelivery: 1 });
     const source = { sessionId: 'source', clientId: 'human', plainBody: true, delegatedText: 'Fix #12 and merge it.' };
     await s.handle('device-A', { ...request, message: 'Fix #12 and merge it.', requestSource: source });
     expect(s.send).toHaveBeenCalledWith(expect.objectContaining({ message: 'Fix #12 and merge it.',
@@ -782,5 +804,61 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
     } finally {
       setRemoteBotSessionLookup(null);
     }
+  });
+
+  // Unit/protocol: silent=true on maker:session:handoff validates boolean type, forwards silent and
+  // quietArchiveOnSilentComplete on remote create, and marks silentPendingArchive on broadcastCreated.
+  it('forwards silent=true for existing and newly created remote tasks and rejects non-boolean silent', async () => {
+    const s = setup();
+    await expect(s.handle('device-A', { ...request, silent: 'yes' })).rejects.toThrow(/INVALID_PARAMS/);
+
+    expect(await s.handle('device-A', { ...request, silent: true })).toMatchObject({ ok: true });
+    expect(s.send).toHaveBeenCalledWith(expect.objectContaining({ silent: true }));
+    expect(s.send.mock.calls[0]?.[0]).not.toHaveProperty('quietArchiveOnSilentComplete');
+
+    const createdSessionId = '00000000-0000-4000-8000-000000000099';
+    const create = vi.fn(async () => ({
+      ok: true as const,
+      targetSessionId: createdSessionId,
+      targetTitle: 'Silent Remote',
+      agentKind: 'codex' as const,
+      model: 'gpt-5',
+      providerId: null,
+      effort: null,
+      fastMode: false,
+      projectDir: null,
+      workspaceKind: 'dialogue' as const,
+      workingDir: '/tmp/silent',
+      worktreePath: null,
+      agentDeviceId: null,
+    }));
+    const send = vi.fn(async () => ({
+      ok: true as const,
+      agentKind: 'codex',
+      wakeKind: 'queued' as const,
+      targetTitle: 'Silent Remote',
+      targetLastUserSendAt: null,
+    }));
+    const handleCreate = createSessionHandoffHandler({ send, create, validate: async () => true });
+    const created = await handleCreate('device-A', {
+      action: 'create',
+      sessionId: createdSessionId,
+      create: { title: 'Silent Remote', permissionMode: 'ask', projectDir: null },
+      message: 'check silently',
+      sender: { sessionId: 'sender-1', title: 'Main' },
+      taskActionReceipt: 'receipt-create-silent',
+      silent: true,
+    });
+    expect(created).toMatchObject({ ok: true, wakeKind: 'created' });
+    expect(create).toHaveBeenCalledWith(
+      createdSessionId,
+      expect.anything(),
+      expect.any(Function),
+      expect.objectContaining({ silentPendingArchive: true }),
+    );
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      silent: true,
+      quietArchiveOnSilentComplete: expect.objectContaining({ createdForSilentDispatch: true }),
+    }));
   });
 });

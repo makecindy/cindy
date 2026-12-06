@@ -60,6 +60,19 @@ beforeEach(() => {
 afterEach(() => { clearCurrentDbClient(); vi.restoreAllMocks(); });
 
 describe('cardStoreDb', () => {
+  // #14908, unit/in-memory DB: persisted children must be discoverable after a
+  // controller restart. Existing full-session reads do not test scoped keyset
+  // discovery. One root with two children is the minimum pagination input.
+  it('lists child IDs by literal root, session and plugin with keyset pagination', async () => {
+    for (const [callId, sessionId, ghostId] of [
+      ['root_%::sp1', 's', 'g1'], ['root_%::sp2', 's', 'g1'],
+      ['root_XX::sp3', 's', 'g1'], ['root_%::sp4', 'foreign', 'g1'],
+      ['root_%::sp5', 's', 'g2'], ['root_%', 's', 'g1'],
+    ]) await store.upsertGhostCard(row(callId, { sessionId, ghostId }), db);
+    expect(await store.listGhostSpawnCallIds('s', 'root_%', 'g1', undefined, 1, db)).toEqual(['root_%::sp1']);
+    expect(await store.listGhostSpawnCallIds('s', 'root_%', 'g1', 'root_%::sp1', 2, db)).toEqual(['root_%::sp2']);
+    expect(await store.listGhostSpawnCallIds('s', 'root_%', 'g2', undefined, 2, db)).toEqual(['root_%::sp5']);
+  });
   // 2026-11-10: plugin provisioning discarded DbClient-not-ready, so aliases
   // remained on old cards. Existing relocation tests had an already-open DB.
   // Unit/in-memory SQLite: run the real owner coordinator + DB repair after a

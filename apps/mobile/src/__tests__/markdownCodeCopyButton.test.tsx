@@ -41,6 +41,7 @@ vi.mock('@/theme', async () => {
     useThemedStyles: (make: any) => make(tokens.lightColors),
   };
 });
+vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 vi.mock('@/session/messageActions', () => ({ writeClipboardText: h.write }));
 
 import { MarkdownBlockCopyButton } from '@/session/MarkdownBlockCopyButton';

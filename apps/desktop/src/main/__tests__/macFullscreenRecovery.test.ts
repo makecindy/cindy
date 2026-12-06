@@ -573,4 +573,44 @@ describe('installMacFullscreenDesyncRecovery', () => {
     expect(env.powerEmitter.listenerCount('unlock-screen')).toBe(0);
     expect(env.appEmitter.listenerCount('activate')).toBe(0);
   });
+
+  // Regression: each window used to add its own app-wide listeners, so the main
+  // window plus a few secondary windows tripped Node's MaxListenersExceededWarning
+  // ("11 unlock-screen listeners added to [PowerMonitor]"). Windows now share one
+  // listener per event while every open window still gets probed.
+  it('shares one app-wide listener per event across windows and keeps probing each', () => {
+    vi.useFakeTimers();
+    const env = createEnv();
+    const inspect = vi.fn((_target: MacFullscreenRecoveryWindow) => createHealthyInspection());
+    const windows = [createFakeWindow({ fullScreen: true }), createFakeWindow({ fullScreen: true })];
+    for (const fake of windows)
+      installMacFullscreenDesyncRecovery(fake.win, {
+        platform: 'darwin',
+        screen: env.screenApi,
+        powerMonitor: env.powerMonitorApi,
+        app: env.appApi,
+        inspect,
+      });
+    vi.advanceTimersByTime(2_000);
+    const events = [
+      [env.powerEmitter, 'unlock-screen'],
+      [env.powerEmitter, 'resume'],
+      [env.screenEmitter, 'display-added'],
+      [env.appEmitter, 'activate'],
+    ] as const;
+    for (const [emitter, event] of events) expect(emitter.listenerCount(event)).toBe(1);
+
+    inspect.mockClear();
+    env.powerEmitter.emit('unlock-screen');
+    expect(inspect.mock.calls.map(([target]) => target)).toEqual(windows.map((fake) => fake.win));
+
+    windows[0].emitter.emit('closed');
+    inspect.mockClear();
+    env.powerEmitter.emit('unlock-screen');
+    expect(inspect.mock.calls.map(([target]) => target)).toEqual([windows[1].win]);
+    for (const [emitter, event] of events) expect(emitter.listenerCount(event)).toBe(1);
+
+    windows[1].emitter.emit('closed');
+    for (const [emitter, event] of events) expect(emitter.listenerCount(event)).toBe(0);
+  });
 });

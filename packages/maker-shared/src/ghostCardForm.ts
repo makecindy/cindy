@@ -458,20 +458,6 @@ export function omitGhostCardFormPreview(html: string): string {
   return removed ? serialize(doc) : html;
 }
 
-/**
- * Plugin card links open after a host confirmation that shows the real address. GitHub's own
- * pages (the owner's choice, 2026-11-03) open directly; every other address still asks.
- */
-export function ghostCardLinkOpensDirectly(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.port
-      && (parsed.hostname === 'github.com' || parsed.hostname === 'www.github.com');
-  } catch {
-    return false;
-  }
-}
-
 /** Narrow navigation-only card links; never accept arbitrary Cindy commands or URL parameters. */
 export function ghostCardSessionLinkId(url: string): string | null {
   return typeof url === 'string' ? /^cindy:\/\/session\/([A-Za-z0-9_-]{1,128})$/.exec(url)?.[1] ?? null : null;

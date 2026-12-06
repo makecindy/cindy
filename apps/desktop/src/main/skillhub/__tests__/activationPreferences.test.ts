@@ -49,6 +49,33 @@ describe('Skill activation preferences', () => {
     }
   });
 
+  // Startup perf regression: when any Skill is disabled, isCindyLearnSkillEnabled()
+  // must pass its verified descriptors into readDisabledSkillPaths(descriptors) instead
+  // of re-verifying (hashing) all built-in Skills a second time synchronously. Unit tier.
+  it('verifies built-in Skill descriptors only once in isCindyLearnSkillEnabled when another Skill is disabled', async () => {
+    const prefs = await import('../activationPreferences');
+    const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);
+    const other = descriptors.find((descriptor) => descriptor.name === 'cindy-skill-creator')!;
+    const learn = descriptors.find((descriptor) => descriptor.name === 'learn')!;
+    await prefs.setCindySkillEnabled(other.absolutePath, false);
+    const read = vi.spyOn(fs, 'readFileSync');
+    const countSkillMdReads = () =>
+      read.mock.calls.filter(([file]) => typeof file === 'string' && path.basename(file) === 'SKILL.md').length;
+    try {
+      expect(prefs.isCindyLearnSkillEnabled()).toBe(true);
+      expect(countSkillMdReads()).toBe(descriptors.length);
+
+      read.mockClear();
+      await prefs.setCindySkillEnabled(learn.absolutePath, false);
+      expect(prefs.isCindyLearnSkillEnabled()).toBe(false);
+      expect(countSkillMdReads()).toBe(descriptors.length);
+    } finally {
+      read.mockRestore();
+      await prefs.setCindySkillEnabled(other.absolutePath, true);
+      await prefs.setCindySkillEnabled(learn.absolutePath, true);
+    }
+  });
+
   it('clears only captured disabled intent, preserving later toggles and unrelated paths', async () => {
     const prefs = await import('../activationPreferences');
     const source = path.join(root, 'intent-source');
@@ -65,6 +92,27 @@ describe('Skill activation preferences', () => {
     expect(prefs.isCindySkillEnabled(source)).toBe(true);
     expect(prefs.isCindySkillEnabled(other)).toBe(false);
     await prefs.setCindySkillEnabled(other, true);
+  });
+
+  it('preserves disabled intent if the skill is restored while cleanup waits for the settings lock', async () => {
+    const prefs = await import('../activationPreferences');
+    const { withCrossProcessLock } = await import('../../device-link/crossProcessLock');
+    const source = path.join(fs.realpathSync(root), 'restored-skill');
+    const lockPath = path.join(root, 'skillhub', 'activation-preferences.json.lock');
+    await prefs.setCindySkillEnabled(source, false);
+    const snapshot = prefs.snapshotSkillActivation(source)!;
+    let cleanup: Promise<unknown> | undefined;
+    try {
+      await withCrossProcessLock(lockPath, { label: 'fixture' }, async (lock) => {
+        expect(lock.held).toBe(true);
+        cleanup = prefs.clearSkillActivationSnapshot(snapshot, () => !fs.existsSync(source)).catch((error: unknown) => error);
+        fs.mkdirSync(source);
+      });
+      expect(await cleanup).toMatchObject({ message: 'Skill mutation context changed' });
+      expect(prefs.isCindySkillEnabled(source)).toBe(false);
+    } finally {
+      await prefs.setCindySkillEnabled(source, true);
+    }
   });
 
   it('defaults to native behavior, persists only disabled paths, and preserves concurrent changes', async () => {

@@ -13,14 +13,18 @@ import { ResidentHomeListProvider } from '@/session/ResidentHomeList';
 import { HomeRosterStoreProvider } from '@/session/HomeRosterContext';
 import { PluginPromptReadsProvider } from '@/plugins/PluginPromptReadsContext';
 import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
+import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
+import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
 import { startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
+import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
 import { RemoteHistoryPrefetchBridge } from '@/session/RemoteHistoryPrefetchBridge';
 import { UsageWidgetBridge } from '@/widgets/UsageWidgetBridge';
 import { AgentActivityBridge } from '@/widgets/AgentActivityBridge';
+import { ShortcutsForegroundBridge, ShortcutsRuntimeBridge } from '@/shortcuts/ShortcutsBridge';
 import { HandheldModeBridge } from '@/handheld/HandheldModeBridge';
 import {
   DarkTheme as NavigationDarkTheme,
@@ -44,6 +48,12 @@ import { AdaptiveWindowProvider } from '@/platform/AdaptiveWindow';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import {
+  clearQrAddAccountSession,
+  startQrAddAccountSession,
+  takeQrLoginIntentForNavigation,
+  usePendingQrLoginIntent,
+} from '@/auth/qrLoginIntent';
 import { useLoginFirstLaunchLight } from '@/auth/loginFirstLaunchGate';
 import { loginText } from '@/auth/loginMessages';
 import { resolveStartupSplashHandoff } from '@/auth/startupSplashContinuity';
@@ -67,12 +77,19 @@ import { LocaleProvider } from '@/i18n/useLocale';
 import { WallpaperProvider } from '@/theme/WallpaperProvider';
 import { supportsAppWallpaper } from '@/theme/wallpaper';
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider';
+import {
+  isLoginStageSegment,
+  resolveStatusBarStyle,
+  useAndroidStatusBarSync,
+  type ResolvedStatusBarStyle,
+} from '@/theme/statusBarSync';
 import { createNavigationTheme } from '@/theme/navigationTheme';
 import { MobileLoginHandoffStage } from '@/components/MobileLoginHandoffStage';
 import {
   StartupSplashOverlay,
   useStartupSplash,
 } from '@/components/StartupSplashOverlay';
+import { StartupSplashStatusBarBridge } from '@/components/StartupSplashStatusBarBridge';
 import { registerDevCacheMenu } from '@/debug/devCacheMenu';
 import { migrateLegacySessionMessageCache } from '@/session/mobileSessionMessageCache';
 import { startJsStallWatchdog } from '@/debug/jsStallWatchdog';
@@ -87,6 +104,7 @@ import {
 } from '@/update/forcedUpdateStore';
 import { useForcedUpdateRecheck } from '@/update/useForcedUpdateRecheck';
 import { useResumeUpdateCheck } from '@/update/useResumeUpdateCheck';
+import { useTestFlightUpdatePrompt } from '@/update/useTestFlightUpdatePrompt';
 import {
   markStartupOtaLaunchSuccess,
   useStartupOtaGate,
@@ -102,12 +120,16 @@ import {
   recoverPendingPrecreatedWorktrees,
 } from '@/session/precreatedWorktreeRecovery';
 import '@/session/mobileColdStartLifecycle';
+// 尽早按账号读回模型展示名,输入框首帧即可显示可读名。
+import '@/session/modelDisplayNameCache';
 import { finishColdStartNavigation } from '@/session/mobileSessionResume';
 import { IncomingShareBridge } from '@/session/IncomingShareBridge';
 import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
 import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
+import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -118,8 +140,8 @@ const holdSplash = () => undefined;
 
 /** Geometry changes only the navigation chrome; account/link/history providers
  * above this leaf must not rebuild their children on every rotation update. */
-function AdaptiveNavigationStack({ accountGeneration, statusBarTheme }: {
-  accountGeneration: number; statusBarTheme: 'light' | 'dark';
+function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
+  accountGeneration: number; statusBarStyle: ResolvedStatusBarStyle;
 }) {
   const { colors } = useTheme();
   const windowGeometry = useAdaptiveWindow();
@@ -137,8 +159,8 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarTheme }: {
         // Custom titles register after mount and clear on unmount. Never expose route names in between.
         title: '',
         contentStyle: { backgroundColor: colors.surface },
-        ...(Platform.OS === 'ios'
-          ? { statusBarStyle: statusBarTheme === 'dark' ? 'light' : 'dark' }
+        ...(Platform.OS === 'ios' || Platform.OS === 'android'
+          ? { statusBarStyle }
           : null),
         // iOS 26 起返回手势与系统一致,内容区任意位置右滑即可返回;不要设 gestureResponseDistance,
         // 否则会退回只认屏幕前缘起手。内容宽于视口的横向 ScrollView(表格/代码块)由
@@ -161,31 +183,49 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarTheme }: {
         name="add-account"
         options={{ animation: 'fade', gestureEnabled: false }}
       />
+      <Stack.Screen
+        name="incoming-share"
+        options={{
+          presentation: 'modal',
+          animation: Platform.OS === 'android' ? 'slide_from_bottom' : 'default',
+        }}
+      />
     </Stack></SharedTaskListProvider></TaskListTransitionContext.Provider>
-  ), [accountGeneration, sessionHeaderShown, colors.surface, statusBarTheme, instant, switchFromTaskList, finishTaskListSwitch]);
+  ), [accountGeneration, sessionHeaderShown, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
 }
 
 function NavigationGate() {
   const pendingSharedTaskInvitation = usePendingSharedTaskInvitationIntent();
   // 登录前扫了「加入中转」二维码:登录完成后回到加入页继续(加入码只在内存里)。
   const pendingRelayJoin = Boolean(usePendingRelayJoinIntent()?.link);
+  // 手机相机或官网落地页拉起的扫码登录意图（只在内存，不进路由参数）。
+  const pendingQrLogin = usePendingQrLoginIntent();
+  const { t } = useTranslation();
   const auth = useAuth();
   const router = useRouter();
   const segments = useSegments();
   useEffect(() => { void removeLegacyClipboardInvitationHistory(); }, []);
   const { mode, colors, preferenceReady } = useTheme();
-  const { releaseSplash, splashActive } = useStartupSplash();
-  // iOS 状态栏样式走 react-native-screens 的 VC-based 通道(Info.plist 已翻
-  // UIViewControllerBasedStatusBarAppearance=YES):iOS 27 起 UIKit 不再接受
-  // RN StatusBar 依赖的废弃全局 API(setStatusBarStyle),expo-status-bar 组件
-  // 在 iOS 上已失效且会触发 RCTLogError,iOS 侧不得再挂载。Android 老链路正常,
-  // 继续用组件式 StatusBar(含 Stack 未挂载的启动闸门期),不走 RNS 双轨。
-  // splash 覆盖层是登录品牌舞台(首启亮色门可能强制 light):覆盖期间随舞台
-  // 有效主题,释放后随系统主题;首启门 pending 时舞台不渲染品牌,跟系统即可。
+  const { releaseSplash, splashActive, nativeBridgeActive, splashStatusBarStyle } = useStartupSplash();
+  // 状态栏样式由 react-native-screens 的 screenOptions 统一驱动（iOS 走 VC-based 通道，
+  // Android 经 ScreenWindowTraits -> WindowInsetsControllerCompat 在每次切页时同步，
+  // 防止远程桌面等全屏页设置 statusBarHidden 后把 didSetStatusBarAppearance 置位并让
+  // 其余页面回退成默认 light 白字）。iOS 27 起 UIKit 不再接受 RN StatusBar 全局 API，
+  // 因此组件式 <StatusBar> 与 useAndroidStatusBarSync 仅在 Android 生效：覆盖启动闸门、
+  // Modal extraWindows，以及澎湃 OS / Android 15+ 回前台与主题切换后的窗口外观重置。
   const firstLaunchGate = useLoginFirstLaunchLight();
-  const stageTheme =
-    resolveStartupSplashHandoff(firstLaunchGate, mode).targetTheme ?? mode;
-  const statusBarTheme = splashActive ? stageTheme : mode;
+  const splashHandoff = resolveStartupSplashHandoff(firstLaunchGate, mode);
+  const stageTheme = splashHandoff.targetTheme ?? mode;
+  const statusBarStyle = resolveStatusBarStyle({
+    platform: Platform.OS,
+    mode,
+    splashActive,
+    showNativeBridge: splashHandoff.showNativeBridge || nativeBridgeActive,
+    stageTheme,
+    inAuthGroup: isLoginStageSegment(segments[0]),
+    customSplashStatusBarStyle: splashStatusBarStyle,
+  });
+  useAndroidStatusBarSync(statusBarStyle);
   const navigationTheme = useMemo(
     () =>
       createNavigationTheme(
@@ -198,6 +238,12 @@ function NavigationGate() {
   // 登录与本机首页偏好（伙伴段收起状态）就绪后再释放常驻 splash；深链同样在这里释放。
   // 显示模式偏好读回前不释放，避免已选浅色 / 深色的用户先看到系统外观再切换。
   useHomeStartupSplashRelease(preferenceReady ? releaseSplash : holdSplash);
+  useEffect(() => {
+    if (auth.isAuthenticated && auth.user?.id) {
+      prefetchCachedHomeListState(auth.user.id);
+      prefetchHistoryDiskIndex();
+    }
+  }, [auth.isAuthenticated, auth.user?.id]);
 
   useEffect(() => {
     if (auth.recoveringSession && preferenceReady) releaseSplash();
@@ -209,19 +255,29 @@ function NavigationGate() {
     if (auth.initialized) markStartupOtaLaunchSuccess();
   }, [auth.initialized]);
 
+  // 同步启动图退场态，并在已登录且无登录/深链意图阻塞时检查冷热更后的移动端专属更新公告。
+  useMobileReleaseNotice({
+    splashActive,
+    authenticated: auth.isAuthenticated,
+    inAuthGroup: isLoginStageSegment(segments[0]),
+    blockedByIntent: Boolean(pendingSharedTaskInvitation || pendingRelayJoin || pendingQrLogin),
+  });
+
   useEffect(() => {
     if (!auth.initialized) return;
     if (segments.length && segments.join('/') !== 'index') finishColdStartNavigation();
     const inAuthGroup = segments[0] === '(auth)';
     // 供应商分享链接的提示页只说明「请在电脑上打开」,不读账号数据,未登录也直接显示。
     // 加入中转页未登录时只提示先登录(不发任何请求),同样直接显示。
-    // 扫码页是登录流程的一步(未登录时扫已登录电脑的二维码),同样放行。
+    // 扫码页可直接显示；收到外部扫码请求时回到登录页确认协议。
     if (
       !auth.isAuthenticated &&
       !inAuthGroup &&
-      segments[0] !== 'provider-share' &&
-      segments[0] !== 'relay-join' &&
-      segments[0] !== 'qr-scan'
+      (pendingQrLogin?.payload || (
+        segments[0] !== 'provider-share' &&
+        segments[0] !== 'relay-join' &&
+        segments[0] !== 'qr-scan'
+      ))
     ) {
       router.replace('/login');
       return;
@@ -233,7 +289,38 @@ function NavigationGate() {
     } else if (auth.isAuthenticated && pendingSharedTaskInvitation && segments.join('/') !== 'shared-session') {
       router.replace('/shared-session');
     }
-  }, [auth.initialized, auth.isAuthenticated, pendingRelayJoin, pendingSharedTaskInvitation, router, segments]);
+  }, [auth.initialized, auth.isAuthenticated, pendingQrLogin, pendingRelayJoin, pendingSharedTaskInvitation, router, segments]);
+
+  // 离开 /add-account 路由（例如 Android 系统返回键直接弹出页面）时清除扫码来源标记；
+  // 仅在确实进入过 /add-account 后再离开时清除，避免 router.push('/add-account') 尚未提交
+  // segments 时提前清掉标记。
+  const wasOnAddAccountRef = useRef(false);
+  useEffect(() => {
+    const onAddAccount = segments[0] === 'add-account';
+    if (onAddAccount) {
+      wasOnAddAccountRef.current = true;
+    } else if (wasOnAddAccountRef.current) {
+      wasOnAddAccountRef.current = false;
+      clearQrAddAccountSession();
+    }
+  }, [segments]);
+
+  // 消费系统相机或官网深链带来的扫码登录请求：
+  // - 未登录：登录页在协议门放行后接手；
+  // - 已登录：保护当前会话，以添加账号模式打开 /add-account 发起 qr-claim，
+  //   电脑允许后同账号无缝保留、不同账号自动添加并切换。
+  useEffect(() => {
+    if (!auth.initialized || auth.recoveringSession || !pendingQrLogin) return;
+    const intent = takeQrLoginIntentForNavigation(pendingQrLogin.id, auth.isAuthenticated);
+    if (!intent) return;
+    if (!intent.payload) {
+      Alert.alert(t('settings.qrLogin.wrongCode'));
+      return;
+    }
+    startQrAddAccountSession();
+    void auth.beginQrLogin(intent.payload);
+    if (segments[0] !== 'add-account') router.push('/add-account');
+  }, [auth, pendingQrLogin, router, segments, t]);
 
   useEffect(() => {
     if (!auth.isAuthenticated || !auth.accountDeletionRestored) return;
@@ -254,11 +341,10 @@ function NavigationGate() {
   return (
     <NavigationThemeProvider value={navigationTheme}>
       <IncomingShareBridge />
-      {/* Android 专用:splash 覆盖层仍在时状态栏保持浅色;淡出开始后切回主题样式 */}
+      <ShortcutsForegroundBridge />
+      {/* Android 专用:同步 RN StatusBar 栈与 Modal extraWindows;iOS 不得挂载 */}
       {Platform.OS === 'android' ? (
-        <StatusBar
-          style={splashActive || mode === 'dark' ? 'light' : 'dark'}
-        />
+        <StatusBar style={statusBarStyle} />
       ) : null}
       <RemoteDesktopHost>
         <McpAppViewsProvider>
@@ -266,7 +352,7 @@ function NavigationGate() {
         <ResidentHomeListProvider>
         <HomeRosterStoreProvider>
         <PluginPromptReadsProvider>
-        <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarTheme={statusBarTheme} />
+        <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
         </PluginPromptReadsProvider>
         </HomeRosterStoreProvider>
         </ResidentHomeListProvider>
@@ -439,6 +525,9 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
   // 自建变体:后台切回前台时静默补一次检查(OTA 静默 fetch 不 reload、整包仅强更提示)。
   // TestFlight 保留 OTA、跳过整包分支；非自建为 no-op。见 useResumeUpdateCheck。
   useResumeUpdateCheck(channel);
+  // 专用 0.999.0 TestFlight 外测包: 检查独立 tf-release.json 并在有新 build 时引导跳官方 TestFlight。
+  // 正式包(含苹果审核沙盒)、自建包与 Android 均为严格 no-op(0 请求、0 监听)。
+  useTestFlightUpdatePrompt({ auto: true, enabled: otaReady });
   // 热更门未就绪(自建变体冷启动正在 check/fetch/reload)时不挂载业务树,避免闪旧 UI;
   // 期间根部常驻 splash 覆盖层在上面顶着,这里返回 null 即可。
   if (!otaReady) {
@@ -463,6 +552,7 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
         <RemoteHistoryPrefetchBridge />
         <UsageWidgetBridge />
         <AgentActivityBridge />
+        <ShortcutsRuntimeBridge />
         {/* 掌机模式:手柄语音键 / 焦点导航 / 副屏(仅含 cindy-handheld 的 Android 原生包,不渲染 UI) */}
         <HandheldModeBridge />
         {/* 渲染兜底:启动稳定后,页面树里任何一处渲染报错都落到这里,显示可重新加载的错误页而不是
@@ -494,8 +584,8 @@ const PlatformWallpaperProvider = supportsAppWallpaper(Platform.OS) ? WallpaperP
 
 function RootLayout() {
   useEffect(() => startLocalDiagnostics(), []);
-  // 离开任务时只暂存历史快照，切到后台时再写盘（见 parkHistoryDiskWrite）。
-  useEffect(() => startHistoryDiskBackgroundFlush(), []);
+  // 离开任务时只暂存历史快照，切到非活跃/后台时借助系统后台任务额度落盘（见 parkHistoryDiskWrite）。
+  useEffect(() => startHistoryDiskBackgroundFlush({ beginWork: beginBackgroundWork }), []);
   // JS 报错兜底的启动窗口从根布局首次提交起算(见 jsErrorGuard):窗口内报错照旧致命,
   // 留给热更新的错误恢复回滚;窗口之后才显示错误页 / 继续运行。
   useEffect(() => {
@@ -583,8 +673,12 @@ function RootLayout() {
               <StartupSplashOverlay
                 hidden={endpointGate.status === 'error' || forcedUpdate !== null}
               >
+                <StartupSplashStatusBarBridge
+                  blocked={endpointGate.status === 'error' || forcedUpdate !== null}
+                />
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
+                <MobileUpdateNoticeSheet />
               </StartupSplashOverlay>
             </MobileLoginHandoffProvider>
           </LocaleProvider>

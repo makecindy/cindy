@@ -1,13 +1,21 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import {
+  REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX,
+  UI_ACTION_TRIGGER_PREFIX,
+} from '@cindy/maker-shared/synthetic-trigger';
 import {
   HOST_ONLY_AGENT_PREFIX,
   ANNOTATED_IMAGE_NOTE,
   ANNOTATED_IMAGE_REGIONS_PREFIX,
   buildMakerUserMessage,
+  canEditQueuedMessage,
   getAgentFacingText,
   reconcileSessionRefsForText,
   sanitizeQueuedMessageForPersistence,
@@ -763,5 +771,279 @@ describe('agentInputQueue', () => {
     const updated = updateQueuedMessageContent(old, next);
     expect(updated.agentReferences).toBeUndefined();
     expect(updated.persistedContent).toBe(next.persistedContent);
+  });
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：reconcileSessionRefsForText / sanitizeQueuedMessageForPersistence /
+ *   updateQueuedMessageText / canEditQueuedMessage —— 排队消息编辑后发给 Agent 的引用坐标、
+ *   崩溃快照落盘内容、队列行是否可编辑。
+ * - Bug 依据：76b0532330b（深链冻结 ?device= 优先、重复参数取第一个有效值、坏参数视为缺省）；
+ *   bf014352a55（未落库的用量重置自动继续标记不得进崩溃快照）；0f6b989e277（宿主专用前缀不得
+ *   落盘、agentOmitsTriggerPrefix 行改写后仍隐藏）；789f417c70b（改写后 chatMessage 副本不得
+ *   保留旧 agentReferences 偏移）；fefaf15272d（插件改写不得把隐藏宿主消息变成可编辑草稿）；
+ *   2005fe4ba8a（远程后台唤醒的「系统指令」行不可编辑）。
+ * - 现有覆盖缺口：上方用例各固定一个输入；没有覆盖多链接去重、参数顺序/重复/坏编码组合、
+ *   引用三处副本（顶层 / chatMessage / persistedContent JSON）任意组合，以及二次清洗幂等。
+ * - 最小失败输入：见各 fc.assert 注释（由回退到修复前版本时 fast-check 收缩得到）。
+ * - tier：unit（纯函数，无 I/O）。实测耗时：单文件约 2.4s 墙钟（含 vitest 启动，本机）。
+ */
+describe('properties from fix history', () => {
+  const idArb = fc.stringMatching(/^[A-Za-z0-9_-]{1,6}$/);
+  const proseArb = fc.constantFrom(' ', ' 看这个 ', '，然后 ', '\n', ' and ', '! ', '（', '）');
+  const paramArb = fc.record({
+    key: fc.constantFrom('message', 'device', 'other'),
+    value: fc.oneof(idArb, fc.constant(''), fc.constant('%ZZ'), idArb.map((id) => encodeURIComponent(`任务${id}`))),
+  });
+  const sessionIdArb = fc.oneof(idArb, idArb.map((id) => `%E4%BB%BB${id}`));
+  const linkArb = fc.record({
+    scheme: fc.constantFrom('cindy', 'xdt-maker'),
+    sessionId: sessionIdArb,
+    params: fc.array(paramArb, { maxLength: 4 }),
+    trailing: fc.constantFrom('', '.', '..'),
+  });
+  type LinkSpec = { scheme: string; sessionId: string; params: Array<{ key: string; value: string }>; trailing: string };
+  const renderLink = (link: LinkSpec) => {
+    const query = link.params.map((p) => `${p.key}=${p.value}`).join('&');
+    return `${link.scheme}://session/${link.sessionId}${query ? `?${query}` : ''}${link.trailing}`;
+  };
+  const safeDecode = (value: string): string | undefined => {
+    try {
+      return decodeURIComponent(value) || undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  it('reconciles session refs exactly like a first-valid-parameter reference model (76b0532330b)', () => {
+    // 回退到 76b0532330b^ 的最小反例：'cindy://session/A?device=A' 未绑定冻结设备。
+    fc.assert(
+      fc.property(
+        fc.array(fc.tuple(proseArb, linkArb), { maxLength: 5 }),
+        fc.dictionary(idArb, idArb, { maxKeys: 3 }),
+        fc.dictionary(idArb, idArb, { maxKeys: 3 }),
+        (segments, live, hints) => {
+          const text = segments.map(([prose, link]) => `${prose}${renderLink(link)}`).join('') + ' ';
+          const previous = Object.entries(hints).map(([sessionId, deviceId]) => ({ sessionId, deviceId }));
+          const expected: Array<{ sessionId: string; messageClientId?: string; deviceId?: string }> = [];
+          const seen = new Set<string>();
+          for (const [, link] of segments) {
+            const sessionId = safeDecode(link.sessionId);
+            if (!sessionId) continue;
+            let message: string | undefined;
+            let device: string | undefined;
+            for (const param of link.params) {
+              if (param.key === 'message' && message === undefined) message = safeDecode(param.value);
+              if (param.key === 'device' && device === undefined) device = safeDecode(param.value);
+            }
+            const key = `${sessionId}\u0000${message ?? ''}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const deviceId = device ?? (Object.hasOwn(live, sessionId) ? live[sessionId] : undefined)
+              ?? (Object.hasOwn(hints, sessionId) ? hints[sessionId] : undefined);
+            expected.push({
+              sessionId,
+              ...(message ? { messageClientId: message } : {}),
+              ...(deviceId ? { deviceId } : {}),
+            });
+          }
+          const actual = reconcileSessionRefsForText(
+            text,
+            previous,
+            (sessionId) => (Object.hasOwn(live, sessionId) ? live[sessionId] : undefined),
+          );
+          expect(actual).toEqual(expected);
+        },
+      ),
+      { seed: 0x5f01, numRuns: 300 },
+    );
+  });
+
+  const referenceArb = fc.oneof(
+    fc.record({
+      kind: fc.constant('message' as const),
+      href: fc.constant('cindy://session/s?message=m'),
+      sessionId: fc.constant('s'),
+      messageClientId: fc.constant('m'),
+      text: fc.option(fc.string(), { nil: undefined }),
+      truncated: fc.option(fc.boolean(), { nil: undefined }),
+    }, { requiredKeys: ['kind', 'href', 'sessionId', 'messageClientId'] }),
+    fc.record({
+      kind: fc.constant('bot' as const),
+      href: fc.constant('cindy://bot/b'),
+      botId: fc.constant('b'),
+      name: fc.constant('小柴'),
+      hostSnapshot: fc.constant({ availability: 'ready', activity: 'working', activeDelegations: 1 }),
+    }, { requiredKeys: ['kind', 'href', 'botId', 'name'] }),
+    fc.constant({ kind: 'session', href: 'cindy://session/x', sessionId: 'x' }),
+    fc.constantFrom(null, 'legacy-string', [1, 2]),
+  ).chain((reference) => fc.record({ start: fc.nat(20), end: fc.nat(40) }).map((offsets) => (
+    reference && typeof reference === 'object' && !Array.isArray(reference) ? { ...reference, ...offsets } : reference
+  )));
+  const referencesArb = fc.option(fc.array(referenceArb, { maxLength: 4 }), { nil: undefined });
+  const queuedArb = fc.record({
+    top: referencesArb,
+    chat: referencesArb,
+    persisted: fc.oneof(
+      fc.constant('plain text payload'),
+      fc.constant('{not json'),
+      referencesArb.map((refs) => JSON.stringify({ text: 'payload', ...(refs ? { agentReferences: refs } : {}) })),
+    ),
+    trusted: fc.boolean(),
+    hostOnlyPrefix: fc.option(fc.constantFrom('[host] ', ''), { nil: undefined }),
+    autoResume: fc.option(fc.boolean(), { nil: undefined }),
+    autoResumeReason: fc.option(fc.constantFrom(USAGE_LIMIT_RESET_AUTO_RESUME_REASON, 'stream-error'), { nil: undefined }),
+  }).map((spec) => {
+    const entry = queuedMessage(undefined);
+    if (spec.top) entry.agentReferences = spec.top as never;
+    if (spec.chat) entry.chatMessage.agentReferences = spec.chat as never;
+    entry.persistedContent = spec.persisted;
+    if (spec.trusted) {
+      entry.sessionRefs = [{ sessionId: 'source' }];
+      entry.trustedSessionReferenceContexts = [{
+        sessionId: 'source', source: 'device-link', deviceId: 'd', messages: [{ role: 'user', content: 'private body' }],
+        range: 'recent', messageCount: 1, truncated: false,
+      }];
+    }
+    if (spec.hostOnlyPrefix !== undefined) entry[HOST_ONLY_AGENT_PREFIX] = spec.hostOnlyPrefix;
+    if (spec.autoResume !== undefined) entry.autoResume = spec.autoResume;
+    if (spec.autoResumeReason) {
+      entry.autoResumeInfo = { reason: spec.autoResumeReason, attempt: 1, maxAttempts: 3, sessionTotal: 1 };
+    }
+    return entry;
+  });
+  const allReferenceCopies = (item: AgentInputQueuedMessage): unknown[] => {
+    let persisted: unknown[] = [];
+    try {
+      const parsed = JSON.parse(item.persistedContent) as { agentReferences?: unknown };
+      if (Array.isArray(parsed?.agentReferences)) persisted = parsed.agentReferences;
+    } catch {
+      // plain-text payload
+    }
+    return [...(item.agentReferences ?? []), ...(item.chatMessage.agentReferences ?? []), ...persisted];
+  };
+  const shape = (references: unknown[]) => references.map((reference) => {
+    if (!reference || typeof reference !== 'object' || Array.isArray(reference)) return reference;
+    const rest: Record<string, unknown> = { ...(reference as Record<string, unknown>) };
+    delete rest.text;
+    delete rest.truncated;
+    delete rest.hostSnapshot;
+    return rest;
+  });
+
+  it('crash-recovery snapshots drop every transient field, keep the rest, and are idempotent (bf014352a55, 0f6b989e277)', () => {
+    // 回退反例：bf014352a55^ → { autoResume: undefined, autoResumeInfo.reason: 'usage-limit-reset' } 被落盘；
+    // 0f6b989e277^ → HOST_ONLY_AGENT_PREFIX 随快照保留。
+    fc.assert(
+      fc.property(queuedArb, (entry) => {
+        const before = JSON.stringify(entry);
+        const persisted = sanitizeQueuedMessageForPersistence(entry);
+        expect(JSON.stringify(entry)).toBe(before);
+        for (const reference of allReferenceCopies(persisted)) {
+          if (!reference || typeof reference !== 'object' || Array.isArray(reference)) continue;
+          expect(reference).not.toHaveProperty('text');
+          expect(reference).not.toHaveProperty('truncated');
+          expect(reference).not.toHaveProperty('hostSnapshot');
+        }
+        expect(shape(allReferenceCopies(persisted))).toEqual(shape(allReferenceCopies(entry)));
+        expect(persisted[HOST_ONLY_AGENT_PREFIX]).toBeUndefined();
+        expect(persisted.trustedSessionReferenceContexts).toBeUndefined();
+        expect(JSON.stringify(persisted)).not.toContain('private body');
+        if (entry.trustedSessionReferenceContexts) expect(persisted.sessionReferencesRequireTrustedSnapshot).toBe(true);
+        const transientResume = !entry.autoResume && entry.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON;
+        expect(persisted.autoResumeInfo).toEqual(transientResume ? undefined : entry.autoResumeInfo);
+        expect(persisted.clientId).toBe(entry.clientId);
+        expect(persisted.text).toBe(entry.text);
+        expect(sanitizeQueuedMessageForPersistence(persisted)).toEqual(persisted);
+      }),
+      { seed: 0x5f02, numRuns: 300 },
+    );
+  });
+
+  it('a queue text rewrite leaves no stale offsets in any copy and re-derives refs from the new text (789f417c70b, fefaf15272d, 0f6b989e277)', () => {
+    // 回退反例：789f417c70b^ → chatMessage.agentReferences 保留旧偏移；fefaf15272d^ → toolsDisabled
+    // 隐藏行改写为 'a' 后丢掉 [UI_ACTION_TRIGGER] 前缀；0f6b989e277^ → agentOmitsTriggerPrefix 行同样丢前缀。
+    const quoteLine = '> <!-- cindy-composer-quote -->';
+    fc.assert(
+      fc.property(
+        queuedArb,
+        fc.record({
+          hidden: fc.constantFrom('none', 'toolsDisabled', 'agentOmitsTriggerPrefix'),
+          jsonPersisted: fc.boolean(),
+          quotesEncoded: fc.boolean(),
+          newText: fc.oneof(
+            fc.string({ maxLength: 12 }),
+            fc.tuple(proseArb, linkArb).map(([prose, link]) => `${prose}${renderLink(link)} `),
+            fc.string({ maxLength: 6 }).map((tail) => `${quoteLine}\n> q\n\n${tail}`),
+            fc.string({ maxLength: 6 }).map((tail) => `${UI_ACTION_TRIGGER_PREFIX}${tail}`),
+          ),
+        }),
+        (base, spec) => {
+          const entry: AgentInputQueuedMessage = { ...base, chatMessage: { ...base.chatMessage } };
+          if (spec.hidden !== 'none') {
+            entry.text = `${UI_ACTION_TRIGGER_PREFIX}old`;
+            if (spec.hidden === 'toolsDisabled') entry.toolsDisabled = true;
+            else entry.agentOmitsTriggerPrefix = true;
+          }
+          entry.chatMessage.pastedTextRanges = [{ start: 0, end: 1, display: 'x' }];
+          entry.chatMessage.slashCommandRanges = [{ start: 0, end: 1 }];
+          if (spec.quotesEncoded) entry.chatMessage.quotesEncoded = true;
+          if (spec.jsonPersisted) {
+            entry.persistedContent = JSON.stringify({
+              text: entry.text,
+              agentReferences: [{ kind: 'session', start: 0, end: 3, href: 'cindy://session/x', sessionId: 'x' }],
+              pastedTextRanges: [{ start: 0, end: 1, display: 'x' }],
+              ...(spec.quotesEncoded ? { quotesEncoded: true } : {}),
+            });
+          }
+          const updated = updateQueuedMessageText(entry, spec.newText);
+          const keepsHiddenPrefix = spec.hidden !== 'none' && !spec.newText.startsWith(UI_ACTION_TRIGGER_PREFIX);
+          const expectedText = keepsHiddenPrefix ? `${UI_ACTION_TRIGGER_PREFIX}${spec.newText}` : spec.newText;
+          expect(updated.text).toBe(expectedText);
+          expect(updated.chatMessage.content).toBe(expectedText);
+          expect(updated.clientId).toBe(entry.clientId);
+          expect(updated.chatMessage.clientId).toBe(entry.chatMessage.clientId);
+          expect(updated.chatMessage.createdAt).toBe(entry.chatMessage.createdAt);
+          expect(updated.agentReferences).toBeUndefined();
+          expect(updated.chatMessage.agentReferences).toBeUndefined();
+          expect(updated.chatMessage.pastedTextRanges).toBeUndefined();
+          expect(updated.chatMessage.slashCommandRanges).toEqual([]);
+          const hasMarker = expectedText.split('\n').some((line) => line.trimStart() === quoteLine);
+          if (!hasMarker) expect(updated.chatMessage.quotesEncoded).toBeUndefined();
+          if (spec.jsonPersisted) {
+            const parsed = JSON.parse(updated.persistedContent) as Record<string, unknown>;
+            expect(parsed.text).toBe(expectedText);
+            expect(parsed).not.toHaveProperty('agentReferences');
+            expect(parsed).not.toHaveProperty('pastedTextRanges');
+            expect(parsed.slashCommandRanges).toEqual([]);
+            if (!hasMarker) expect(parsed).not.toHaveProperty('quotesEncoded');
+          }
+          const refs = reconcileSessionRefsForText(expectedText, entry.sessionRefs);
+          expect(updated.sessionRefs).toEqual(refs.length > 0 ? refs : undefined);
+          if (JSON.stringify(refs) !== JSON.stringify(entry.sessionRefs ?? [])) {
+            expect(updated.trustedSessionReferenceContexts).toBeUndefined();
+            expect(updated.sessionReferencesRequireTrustedSnapshot).toBeUndefined();
+          }
+        },
+      ),
+      { seed: 0x5f03, numRuns: 300 },
+    );
+  });
+
+  it('hidden pending-queue rows are never editable whatever follows their id prefix (2005fe4ba8a)', () => {
+    // 回退反例：2005fe4ba8a^ → clientId 'remote-exec-bg:' 的系统指令行可编辑。
+    fc.assert(
+      fc.property(
+        fc.constantFrom(REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX, ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX),
+        fc.string({ maxLength: 12 }),
+        fc.string({ maxLength: 12 }),
+        (prefix, suffix, text) => {
+          expect(canEditQueuedMessage({ clientId: `${prefix}${suffix}`, text })).toBe(false);
+          expect(isHiddenPendingQueueClientId(`${prefix}${suffix}`)).toBe(true);
+        },
+      ),
+      { seed: 0x5f04, numRuns: 100 },
+    );
   });
 });

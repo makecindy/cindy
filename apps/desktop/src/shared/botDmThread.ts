@@ -1,7 +1,7 @@
 /**
  * 私聊话题（docs/product-rules/cindy-bots-runtime.md「私聊话题」）。
  *
- * 主人在与伙伴的私聊里对某条消息开话题：宿主为「这条消息 × 这位伙伴」另开一条隐藏 Session，
+ * 用户在与伙伴的私聊里对某条消息开话题：宿主为「这条消息 × 这位伙伴」另开一条隐藏 Session，
  * `bot_session_links.role = 'thread'`，`route_key = 'dm-thread:<根消息所在 Session>:<根消息 clientId>'`。
  * 话题 Session 与主任务同一 Profile、Home、模型链与权限档，只有上下文是自己的。
  */

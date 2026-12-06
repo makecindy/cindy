@@ -145,6 +145,12 @@ export interface SetupSnapshotSshHost {
   hostKey: string | null;
 }
 
+/** Connected built-in OAuth/subscription provider on the source computer (id and name only). */
+export interface SetupSnapshotBuiltinOAuthProvider {
+  id: string;
+  name: string;
+}
+
 /** Presence-only facts used to build the one-time checklist. Never key material. */
 export interface SetupSnapshotHints {
   /** Built-in provider secret ids configured on the source (e.g. `brave`, `tavily`). */
@@ -153,6 +159,8 @@ export interface SetupSnapshotHints {
   imChannels: string[];
   /** Hosts in the source's SSH configuration that Cindy shows. */
   sshHostCount: number;
+  /** Built-in OAuth/subscription providers connected on the source (e.g. `anthropic`, `openai`, `xai`). */
+  builtinOAuthProviders?: SetupSnapshotBuiltinOAuthProvider[];
 }
 
 export type SetupSnapshotSection =
@@ -233,6 +241,7 @@ export function parseSetupSnapshot(value: unknown): SetupSnapshot {
   }
   const accessRaw = isRecord(value.access) ? value.access : {};
   const hintsRaw = isRecord(value.hints) ? value.hints : {};
+  const builtinOAuthProviders = parseBuiltinOAuthProviders(hintsRaw.builtinOAuthProviders);
   return {
     version: SETUP_SNAPSHOT_VERSION,
     createdAt: finiteNumber(value.createdAt) ?? 0,
@@ -254,6 +263,7 @@ export function parseSetupSnapshot(value: unknown): SetupSnapshot {
       builtinKeys: stringList(hintsRaw.builtinKeys, SETUP_SNAPSHOT_LIMITS.hints, 64),
       imChannels: stringList(hintsRaw.imChannels, SETUP_SNAPSHOT_LIMITS.hints, 64),
       sshHostCount: Math.max(0, Math.min(10_000, Math.floor(finiteNumber(hintsRaw.sshHostCount) ?? 0))),
+      ...(builtinOAuthProviders.length > 0 ? { builtinOAuthProviders } : {}),
     },
     sshHosts: list(value.sshHosts, SETUP_SNAPSHOT_LIMITS.sshHosts, parseSshHost),
     transfer:
@@ -416,6 +426,19 @@ function parseSshHost(value: unknown): SetupSnapshotSshHost | null {
 function parseBuiltinTool(value: unknown): SetupSnapshotBuiltinTool | null {
   if (!isRecord(value) || !isId(value.id) || typeof value.enabled !== 'boolean') return null;
   return { id: value.id, enabled: value.enabled };
+}
+
+function parseBuiltinOAuthProviders(value: unknown): SetupSnapshotBuiltinOAuthProvider[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: SetupSnapshotBuiltinOAuthProvider[] = [];
+  for (const item of value) {
+    if (out.length >= SETUP_SNAPSHOT_LIMITS.hints) break;
+    if (!isRecord(item) || !isId(item.id) || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push({ id: item.id, name: boundedString(item.name, 200) ?? item.id });
+  }
+  return out;
 }
 
 /** Git sources only: plain https / ssh remotes without embedded credentials. */

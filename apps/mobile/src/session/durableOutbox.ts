@@ -1,3 +1,4 @@
+import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
 import type { NewSessionDraft } from "./newSession";
 import type { ComposerDocument } from './composerDocument';
@@ -117,6 +118,25 @@ export function hasUncreatedHostSession(record: DurableOutboxRecord): boolean {
   return !!record.creation && !record.creation.hostCreated
     && !record.prepared && !record.template
     && !isDurableOutboxSettled(record);
+}
+
+function isUnconfirmedOrdinaryCreation(record: DurableOutboxRecord): boolean {
+  const creation = record.creation;
+  return !!creation && hasUncreatedHostSession(record) && isDurableOutboxUnsent(record)
+    && !record.suspended && !record.cancelRequested && record.sendAtMs === undefined
+    && !record.chat && !record.resourceRef && !creation.cancelled && !creation.editReady
+    && creation.originalWorkingDir === undefined && typeof creation.draft?.workingDir === 'string'
+    && !managedWorktreeBaseRepo(creation.draft.workingDir);
+}
+
+/** Explicit dialogue submissions have their own host recreation path. */
+export function isInterruptedCreationDraft(record: DurableOutboxRecord): boolean {
+  return record.state === 'queued' && !record.creation?.needsHostCreation && isUnconfirmedOrdinaryCreation(record);
+}
+
+/** Older versions left pre-send failures in the outbox until their task row was opened. */
+export function isUnclaimedFailedCreation(record: DurableOutboxRecord): boolean {
+  return record.state === 'failed' && isUnconfirmedOrdinaryCreation(record);
 }
 
 /** True while a submitted dialogue creation record still has no confirmed host task (queued or failed). */
@@ -336,7 +356,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
   return store;
 }
 
-function isLoadableOutboxRecord(
+export function isLoadableOutboxRecord(
   record: unknown,
   owner: string,
   key: string,
@@ -344,10 +364,10 @@ function isLoadableOutboxRecord(
   if (!record || typeof record !== 'object') return false;
   const row = record as DurableOutboxRecord;
   return row.version === 1
-    && row.accountId === owner
+    && typeof row.accountId === 'string' && row.accountId === owner
     && (row.chat === undefined ? !!row.deviceId : validChatDestination(row))
     && !!row.item?.sessionId
-    && !!row.item.clientId
+    && typeof row.item.clientId === 'string' && !!row.item.clientId
     && (row.resourceRef === undefined || (row.resourceRef !== null
       && typeof row.resourceRef.collectionId === 'string' && !!row.resourceRef.collectionId
       && typeof row.resourceRef.kind === 'string' && !!row.resourceRef.kind

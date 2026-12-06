@@ -11,6 +11,7 @@ import { sessionCreateToRow, sessionToCamel, normalizeRemoteHostId } from '../ma
 import { ensureDialogueWorkspaceDir } from '../dialogueWorkspace.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
+import { projectSessionContextWindow, type ContextWindowSession } from '../../../shared/sessionContextWindow.js';
 import { isRetainableProjectSession } from '../../../shared/sessionSource.js';
 import { requireObject, requireString, throwIpcError } from '../../utils/ipcValidate.js';
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
@@ -42,6 +43,12 @@ function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
 }
 
 export interface UserSessionCreatePorts {
+  /** Optional launcher lifecycle guard, also checked immediately before persistence. */
+  assertCurrent?: () => void;
+  /** Ignore the local New Maker draft when resolving omitted provider/effort. */
+  ignoreLocalDraftDefaults?: boolean;
+  /** Optional context window projector matching `local-db:sessions:get`. */
+  resolveContextWindow?: (session: ContextWindowSession) => number | null;
   senderId: number;
   userDataDir: string;
   notifyPluginSessionCreated(input: { sessionId: string; workdir?: string }): void;
@@ -68,6 +75,7 @@ export async function withWorktreeMutation<T>(resources: string[], task: () => P
 export async function createUserSession(body: unknown, ports: UserSessionCreatePorts) {
     const owner = getCurrentDbClientSnapshot();
     const assertOwner = () => {
+      ports.assertCurrent?.();
       if (!owner || getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Account changed; create the task again');
     };
     assertOwner();
@@ -221,6 +229,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     try {
       ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner,
         body: { ...createBody, ...membership, workspaceKind, workingDir },
+        ...(ports.ignoreLocalDraftDefaults ? { ignoreLocalDraftDefaults: true } : {}),
         ...(provisional || worktreeRequest ? { deferGitInit: true } : {}),
       }, async (prepared, assertCurrent) => {
         if (worktreeRequest && worktrees) {
@@ -318,5 +327,5 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     // 资格过滤(用户主会话)与订阅者快路径都在 cindy-brain 内部,这里零判断。
     ports.notifyPluginSessionCreated({ sessionId: id, ...(row.workingDir ? { workdir: row.workingDir } : {}) });
     // 新建 session 必然无 message，直接拼 0，免一次 join。
-    return sessionToCamel({ ...row, messageCount: 0 });
+    return sessionToCamel(projectSessionContextWindow({ ...row, messageCount: 0 }, ports.resolveContextWindow));
 }

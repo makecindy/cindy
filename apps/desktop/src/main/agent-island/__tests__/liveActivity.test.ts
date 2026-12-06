@@ -315,4 +315,37 @@ describe('AgentIslandLiveActivity', () => {
     expect(live.isSupported()).toBe(false);
     expect(load).not.toHaveBeenCalled();
   });
+
+  it('ends immediately and stays silent while suppressed by a privacy screen, then resumes', async () => {
+    const fake = fakeAddon([
+      { ok: true, result: 'started' },
+      { ok: true, result: 'started' },
+    ]);
+    const live = controller(fake.addon);
+    live.sync(state(1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(live.ownsAlerts()).toBe(true);
+    expect(fake.calls.map((call) => call.action)).toEqual(['end', 'sync', 'status']);
+
+    // Privacy screen turns on: ends immediately without waiting for the 1s coalesce interval.
+    live.setSuppressed(true);
+    expect(live.ownsAlerts()).toBe(false);
+    expect(fake.calls.map((call) => call.action)).toEqual(['end', 'sync', 'status', 'end']);
+
+    // Updates while covered are remembered but never sent to ActivityKit.
+    live.sync(state(1, 'attention', 1));
+    live.notifyWindowVisible();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fake.calls.map((call) => call.action)).toEqual(['end', 'sync', 'status', 'end']);
+
+    // Privacy screen lifts: resumes cleanly with the latest desired state and no stale alert.
+    live.setSuppressed(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fake.calls.at(-1)).toMatchObject({
+      action: 'sync',
+      state: expect.objectContaining({ status: 'attention', attentionCount: 1 }),
+    });
+    expect(fake.calls.at(-1)?.alert).toBeUndefined();
+    expect(live.ownsAlerts()).toBe(true);
+  });
 });

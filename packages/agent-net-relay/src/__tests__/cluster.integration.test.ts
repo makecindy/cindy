@@ -367,9 +367,20 @@ describe('replicated official relay', () => {
     const owner = set.client(home, 'owner'), member = set.client(entry, 'member');
     const x = await owner.connect(), y = await member.connect(); set.uplinks.push(x, y);
     await exchange(x, y);
+    const bothOnline = new Promise<void>((resolve) => {
+      const onDirectory = () => {
+        if (!x.devices.some((d) => d.certificate.deviceId === 'owner' && d.online)
+          || !x.devices.some((d) => d.certificate.deviceId === 'member' && d.online)) return;
+        x.off('directory', onDirectory);
+        resolve();
+      };
+      x.on('directory', onDirectory);
+    });
+    x.presence(true, ['tasks'], { platform: 'darwin' });
     y.presence(true, ['tasks'], { platform: 'ios' });
-    await vi.waitFor(async () => expect((await set.client(entry, 'owner').directory()).map(d => [d.certificate.deviceId, d.online]))
-      .toEqual([['owner', true], ['member', true]]));
+    await bothOnline;
+    expect((await set.client(entry, 'owner').directory()).map(d => [d.certificate.deviceId, d.online]))
+      .toEqual([['owner', true], ['member', true]]);
     // A write through one replica is what the other serves next.
     await member.request('PATCH', '/devices/owner', { name: 'Desk' });
     expect((await owner.directory()).find(d => d.certificate.deviceId === 'owner')).toMatchObject({ name: 'Desk', online: true });
@@ -412,7 +423,23 @@ describe('replicated official relay', () => {
     expect((await Promise.all(closed)).map(([code]) => code)).toEqual([1012, 1012]);
     x = await owner.connect(); y = await member.connect(); set.uplinks.push(x, y);
     await exchange(x, y);
-    expect((await member.directory()).find(d => d.certificate.deviceId === 'owner')).toMatchObject({ name: 'Desk', online: true });
+    // Before the reconnected device sends its first presence frame, the replica must not advertise online=true + remoteControlEnabled=false.
+    expect((await member.directory()).find(d => d.certificate.deviceId === 'owner')).toMatchObject({
+      name: 'Desk', online: false, remoteControlEnabled: false, capabilities: [],
+    });
+    const ownerOnline = new Promise<void>((resolve) => {
+      const onDirectory = () => {
+        if (!y.devices.some((d) => d.certificate.deviceId === 'owner' && d.online)) return;
+        y.off('directory', onDirectory);
+        resolve();
+      };
+      y.on('directory', onDirectory);
+    });
+    x.presence(true, ['remote-control']);
+    await ownerOnline;
+    expect((await member.directory()).find(d => d.certificate.deviceId === 'owner')).toMatchObject({
+      name: 'Desk', online: true, remoteControlEnabled: true, capabilities: ['remote-control'],
+    });
     const opened = await openEncryptedMedia(member, uploaded.id, uploaded.headerSha256, undefined, 'application/octet-stream');
     expect(createHash('sha256').update(Buffer.from(await opened.arrayBuffer())).digest()).toEqual(createHash('sha256').update(plain).digest());
     const replay = await fetch(entry.url + signedPath, { headers: { authorization: header } });
@@ -451,15 +478,27 @@ describe('replicated official relay', () => {
       return { status: response.status, body: await response.json() as any };
     };
     const hostUplink = await host.connect(); set.uplinks.push(hostUplink);
-    hostUplink.presence(true, ['provider-share-v1']);
     const link = await call('/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider', deviceName: 'Host', identityCard: 'unit-verified-card' }, true);
     expect(link.status).toBe(200);
     const asked = await call('/provider-shares/requests', 'POST', { invitation: link.body.invitation, identityCard: 'unit-verified-card' });
     const approved = await call('/provider-shares/requests/' + asked.body.requestId + '/approve', 'POST', {}, true);
     expect(approved.status).toBe(200);
+    // Before the host's first presence frame lands, hostStatus must not claim hostOnline=true with empty capabilities.
+    expect((await call('/provider-shares/received', 'GET', undefined)).body.shares[0])
+      .toMatchObject({ hostOnline: false, hostCapable: false });
+    const hostOnline = new Promise<void>((resolve) => {
+      const onDirectory = () => {
+        if (!hostUplink.devices.some((d) => d.certificate.deviceId === 'owner' && d.online)) return;
+        hostUplink.off('directory', onDirectory);
+        resolve();
+      };
+      hostUplink.on('directory', onDirectory);
+    });
+    hostUplink.presence(true, ['provider-share-v1']);
+    await hostOnline;
     // Host presence lives on the host network's replica, not the one answering the guest.
-    await vi.waitFor(async () => expect((await call('/provider-shares/received', 'GET', undefined)).body.shares[0])
-      .toMatchObject({ hostOnline: true, hostCapable: true }));
+    expect((await call('/provider-shares/received', 'GET', undefined)).body.shares[0])
+      .toMatchObject({ hostOnline: true, hostCapable: true });
     const submitted = await call('/transport', 'POST', { kind: 'provider-share', resourceId: link.body.shareId, memberId: approved.body.memberId,
       signingKey: visitor.signingKey, transportKey: visitor.transportKey }, false, false, true);
     expect(submitted.body.status).toBe('pending');

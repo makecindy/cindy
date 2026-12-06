@@ -242,6 +242,30 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
+  // Review of #15026 (Codex P2): in a local chat, a cross-computer receipt (`remote-mac::id` or
+  // `cindy://session/id?device=remote-mac`) must not borrow a colliding local task's title from
+  // sessionsStore; when the receipt explicitly targets this computer (`this-mac::id`), read live local title.
+  it('scopes started-task title lookup to the target computer instead of borrowing a colliding local title', async () => {
+    const now = new Date().toISOString();
+    mocks.listSessions.mockResolvedValueOnce([
+      { id: 'colliding-id', title: 'Local Colliding Task', status: 'active', source: 'desktop', createdAt: now, updatedAt: now },
+    ]);
+    await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
+    try {
+      render(<BotStartedTasksFooter tasks={[
+        { sessionId: 'remote-mac::colliding-id', title: 'Remote Receipt Title', created: false },
+        { sessionId: 'cindy://session/colliding-id?device=remote-mac', title: 'Remote Link Title', created: false },
+        { sessionId: 'this-mac::colliding-id', title: 'Stale Local Fallback', created: false },
+      ]} />);
+      expect(screen.getByText('Remote Receipt Title')).toBeTruthy();
+      expect(screen.getByText('Remote Link Title')).toBeTruthy();
+      expect(screen.getByText('Local Colliding Task')).toBeTruthy();
+      expect(screen.queryByText('Stale Local Fallback')).toBeNull();
+    } finally {
+      act(() => { sessionsStore.reset(); });
+    }
+  });
+
   // Review of #12031: in a chat hosted on another computer, a receipt naming this computer
   // (`this-mac::id`) fell back to the chat's computer and read the wrong feed. Unit tier.
   it('reads this computer for a receipt that names it, even in a remote chat', () => {

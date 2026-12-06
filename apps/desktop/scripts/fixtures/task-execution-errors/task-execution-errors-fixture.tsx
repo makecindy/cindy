@@ -17,6 +17,7 @@ function Fixture({ kind }: { kind: string }) {
   const [retryCount, setRetryCount] = useState(0);
   const [chooseCount, setChooseCount] = useState(0);
   const onDiagnose = () => setCount((value) => value + 1);
+  const embedded = kind === 'embedded-schedule';
   return (
     <div className="p-4" data-diagnosis-count={count} data-retry-count={retryCount} data-choose-count={chooseCount}>
       {kind.startsWith('review-') ? (
@@ -55,7 +56,8 @@ function Fixture({ kind }: { kind: string }) {
               kind: 'dns', host: 'api.github.com', device: 'Build Mac', failures: 3, retryAt: Date.UTC(2026, 10, 19, 14, 4),
             } }),
           }}
-          onDiagnose={onDiagnose} />
+          allowAiResolve={!embedded}
+          onDiagnose={embedded ? undefined : onDiagnose} />
       )}
     </div>
   );

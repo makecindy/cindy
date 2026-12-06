@@ -12,6 +12,10 @@ import { parseAgentInputToolLoopDetails, type ReconnectHandoff } from '../../sha
 export function readTerminalTurnErrorSignals(
   attributedEvent: AgentEvent,
   broadcastEvent: AgentEvent,
+  context?: {
+    providerId?: string | null;
+    hasRecoverableSessionContext?: boolean;
+  },
 ) {
   const errData =
     attributedEvent.type === 'error'
@@ -73,6 +77,14 @@ export function readTerminalTurnErrorSignals(
         ...(typeof errData?.codexErrorInfo === 'string'
           ? { codexErrorInfo: errData.codexErrorInfo }
           : {}),
+        ...(typeof context?.providerId === 'string' && context.providerId.length > 0
+          ? { providerId: context.providerId }
+          : {}),
+        ...(context?.hasRecoverableSessionContext === true
+          ? { hasRecoverableSessionContext: true }
+          : errData?.reason === 'acp-request-failed' && context?.hasRecoverableSessionContext === false
+            ? { hasRecoverableSessionContext: false }
+            : {}),
       },
   };
 }

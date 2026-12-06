@@ -1,5 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 
+import { dbToMakerEngineKind } from '../../../shared/agentKindConversion';
+import type { BotModelRoute } from '../../../shared/botModelChain';
 import type { ConversationSearchResponse } from '../../../shared/conversationSearch';
 
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
@@ -34,7 +36,7 @@ const CATALOG_PATCH_KEYS = [
 /** The catalog the capability page lists, read from this computer's runtime. */
 async function loadCatalog(
   bot: { id: string; canonicalSessionId?: string },
-  modelChain: unknown,
+  modelChain: BotModelRoute[],
   isCurrent: () => boolean,
 ): Promise<Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>>> {
   if (!bot.canonicalSessionId) throw new Error('Missing canonical task');
@@ -45,33 +47,39 @@ async function loadCatalog(
     agentKind:
       session.runtimePending?.profile.agentKind ??
       session.runtimeEffective?.agentKind ??
-      (session.agentKind === 'codex' || session.agentKind === 'pi' ? session.agentKind : 'claude-code'),
+      dbToMakerEngineKind(session.agentKind),
     botSessionId: bot.canonicalSessionId,
-    modelChain: modelChain as never,
+    modelChain,
   });
   if (!isCurrent()) return {};
   const agentKind = mcpResult.agentKind;
   if (!agentKind) throw new Error('Missing next-turn route');
+  const skillParams = {
+    forceReload: true,
+    workingDir: session.workingDir ?? undefined,
+    remoteHostId: session.remoteHostId ?? undefined,
+  };
+  // Classic companions hydrate shared skills from the built-in catalog (including Pi
+  // packages). A local plugin engine may additionally discover skills of its own.
+  const skillEngines = mcpResult.engineKind ? [mcpResult.engineKind, agentKind] : [agentKind];
   const results = await Promise.allSettled([
     api().listSkills(bot.id),
-    maker.listAgentSkills(agentKind, {
-      forceReload: true,
-      workingDir: session.workingDir ?? undefined,
-      remoteHostId: session.remoteHostId ?? undefined,
-    }),
     maker.plugins.list(session.workingDir ?? undefined, true, {
       botId: bot.id,
       agentKind,
       remoteHostId: session.remoteHostId,
     }),
-  ]);
-  const [personalResult, skillResult, toolsetResult] = results;
+    ...skillEngines.map((kind) => maker.listAgentSkills(kind, skillParams)),
+  ] as const);
+  const [personalResult, toolsetResult, ...skillResults] = results;
   const next: Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> = {};
-  if (skillResult.status === 'fulfilled' && skillResult.value.success) {
+  const catalogs = skillResults.flatMap((result) =>
+    result.status === 'fulfilled' && result.value.success ? [result.value.skills ?? []] : []);
+  if (catalogs.length) {
     // Match the runtime: the last entry for a name wins, except that an active
     // Cindy official Skill keeps the name and disables its namesakes.
     // Map retains first-seen display order without changing discovery data.
-    const discovered = skillResult.value.skills ?? [];
+    const discovered = catalogs.flat();
     const skillsByName = new Map<string, (typeof discovered)[number]>();
     for (const item of discovered) {
       const kept = skillsByName.get(item.name);

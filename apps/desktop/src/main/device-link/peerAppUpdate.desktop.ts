@@ -3,7 +3,7 @@ import { app } from 'electron';
 
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
-import { readRelaunchBlockingActivity } from '../relaunchBusyActivityIpc.js';
+import { readRelaunchActivityStatus, readRelaunchBlockingActivity } from '../relaunchBusyActivityIpc.js';
 import {
   applyConfirmedAppUpdateForAgent,
   checkAppUpdateForAgent,
@@ -28,6 +28,7 @@ export function getDesktopPeerAppUpdateHandler(): PeerAppUpdateHandler {
     check: checkAppUpdateForAgent,
     apply: applyConfirmedAppUpdateForAgent,
     isBusy: async () => (await readRelaunchBlockingActivity()).busy,
+    readActivity: readRelaunchActivityStatus,
     readPolicy: readAutoUpdatePolicyForPeer,
     writePolicy: writeAutoUpdatePolicyForPeer,
     captureScope: () => {

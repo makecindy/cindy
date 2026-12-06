@@ -762,4 +762,28 @@ describe('message viewport content virtualization', () => {
     expect(topGetter.mock.calls.length).toBeLessThanOrEqual(4);
     expect(rendersDuringMicrotask).toBe(0);
   });
+
+  it('ignores --wf-* word-fade style writes without triggering row re-measurement', async () => {
+    await act(async () => root.render(<Fixture fade />));
+    await flushFrames();
+    const span = row(79).querySelector<HTMLElement>('[data-wf-key].stream-word')!;
+    expect(span).not.toBeNull();
+    rowMeasurements = 0;
+
+    await act(async () => {
+      span.style.setProperty('--wf-delay', '12ms');
+      span.style.setProperty('--wf-duration', '180ms');
+      await new Promise<void>(resolve => queueMicrotask(resolve));
+    });
+    await flushFrames();
+    expect(rowMeasurements).toBe(0);
+
+    // Non-fade layout style writes must still invalidate row geometry.
+    await act(async () => {
+      span.style.display = 'inline-block';
+      await new Promise<void>(resolve => queueMicrotask(resolve));
+    });
+    await flushFrames();
+    expect(rowMeasurements).toBeGreaterThan(0);
+  });
 });

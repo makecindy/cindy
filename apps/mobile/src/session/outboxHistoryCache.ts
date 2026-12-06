@@ -54,6 +54,9 @@ export async function cacheOutboxHistory(
   }
   const authority = historyDiskAuthority(deviceId, sessionId);
   if (snapshot && coversMessage(snapshot, clientId, message)) {
+    // Wait for a pending bounded Phase-2 gap bridge to finish before persisting so outbox
+    // handoff never overwrites a fuller multi-page disk cache with a Phase-1-only window.
+    if (view?.isBridgingGap()) return false;
     // Only status flags change during a refresh; these items already contain the confirmed row.
     const saved = await writeHistoryDisk(authority, { ...snapshot, loading: false, error: null });
     return saved && authority.current() && isCurrent();

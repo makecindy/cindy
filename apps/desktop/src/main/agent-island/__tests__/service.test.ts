@@ -3851,6 +3851,8 @@ describe('AgentIslandService native publishing', () => {
       { type: 'status', source: 'claude-code', data: { isRunning: false, status: 'Done' } },
     );
 
+    expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+    service.handleAgentEvent({ sessionId: 'claude-stop', agentKind: 'claude-code' }, doneEvent());
     expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       sessionId: 'claude-stop',
@@ -3940,6 +3942,8 @@ describe('AgentIslandService native publishing', () => {
       { type: 'status', source: 'claude-code', data: { isRunning: false, status: 'Done' } },
     );
 
+    expect(playSound).not.toHaveBeenCalled();
+    service.handleAgentEvent(meta, doneEvent());
     expect(playSound).toHaveBeenCalledTimes(1);
     expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
@@ -4001,6 +4005,8 @@ describe('AgentIslandService native publishing', () => {
       { type: 'status', source: 'claude-code', data: { isRunning: false, status: 'Done' } },
     );
 
+    expect(playSound).not.toHaveBeenCalled();
+    service.handleAgentEvent(meta, doneEvent());
     expect(playSound).toHaveBeenCalledTimes(1);
     expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'));
   });
@@ -4947,6 +4953,52 @@ describe('AgentIslandService native publishing', () => {
     service.handleAgentEvent(meta, { ...doneEvent(), turnOrigin });
     expect(onSessionActivityChange.mock.calls.at(-1)?.[0]).toEqual([]);
     service.resetRuntimeState();
+  });
+
+  it.each(['silent', 'notify', 'error'] as const)('uses the terminal event, not the Claude Done status, for %s attention', async outcome => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn((_state: AgentIslandDisplayState) => true);
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+    });
+    syncEnabledForTest(service, publish);
+    const completionSound = customSound('complete.wav');
+    const errorSound = customSound('error.wav');
+    service.setSoundSettings({
+      enabled: true,
+      sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: completionSound, error: errorSound },
+    });
+    const meta = { sessionId: 'claude-turn', agentKind: 'claude-code' as const };
+    const status: AgentEvent = { type: 'status', source: 'claude-code', data: { isRunning: false, status: 'Done' } };
+    try {
+      service.handleUserPrompt(meta, 'run tests');
+      playSound.mockClear();
+      service.handleAgentEvent(meta, status);
+      expect(playSound).not.toHaveBeenCalled();
+      expect(publish.mock.calls.at(-1)?.[0].sessions[0]?.phase).toBe('running');
+
+      if (outcome === 'error') {
+        service.handleAgentEvent(meta, terminalErrorEvent('failed'));
+      } else {
+        service.handleAgentEvent(meta, {
+          ...doneEvent(), source: 'claude-code',
+          agentMeta: outcome === 'silent' ? { silentCompletion: true } : { turnInboxPolicy: 'notify' },
+        });
+      }
+      service.handleAgentEvent(meta, status);
+
+      if (outcome === 'silent') {
+        expect(playSound).not.toHaveBeenCalled();
+        expect(publish.mock.calls.at(-1)?.[0].pillSnapshot.unreadCompletedCount).toBe(0);
+      } else {
+        expect(playSound).toHaveBeenCalledExactlyOnceWith(outcome === 'notify' ? completionSound : errorSound);
+        expect(publish.mock.calls.at(-1)?.[0].sessions[0]?.phase).toBe(outcome === 'notify' ? 'completed' : 'error');
+      }
+    } finally {
+      service.resetRuntimeState();
+    }
   });
 
   it('does not play a completion sound or reveal card for a silenced scheduler completion', async () => {
@@ -8738,6 +8790,14 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       expect(refreshedStrings).toBeDefined();
       expect(refreshedStrings).not.toBe(initialStrings);
       expect(refreshedStrings?.running).not.toBe(initialStrings?.running);
+      service.handleAgentEvent(meta, {
+        type: 'error',
+        source: 'claude-code',
+        data: { message: 'Upstream temporarily unavailable', willRetry: true, retryAttempt: 2, maxRetries: 3 },
+      });
+      vi.advanceTimersByTime(300);
+      expect(published.at(-1)?.sessions.find(session => session.sessionId === meta.sessionId)?.compactDetail)
+        .toBe('正在自动重试 · 2/3');
       setMainLocale('en');
     } finally {
       vi.useRealTimers();

@@ -40,7 +40,7 @@ export interface ImRuntimePorts {
         selection?: unknown,
         scheduledModelOverride?: unknown,
         preSendPolicy?: unknown,
-        options?: { scheduled?: boolean; hasImages?: boolean },
+        options?: { scheduled?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
       ): Promise<() => void>;
       startSessionRuntimeFallbackTurn?: typeof sessionControl.startSessionRuntimeFallbackTurn;
       canUseModelGroupOverloadFallback?: typeof sessionControl.canUseModelGroupOverloadFallback;

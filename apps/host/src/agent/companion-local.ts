@@ -253,7 +253,7 @@ export function createHostCompanionLocal(ports: {
   });
 
   return {
-    host,
+    host, ensureCanonical,
     removeRetired: createHostCompanionRemoval({
       captureOwner, deleteProjectSchedules: ports.deleteProjectSchedules,
       stopTask: ports.stopRetiredTask, closeTask: ports.closeSession, withTaskInputSuspended: ports.withTaskInputSuspended,

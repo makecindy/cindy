@@ -235,7 +235,7 @@ describe('chat interaction controls', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     onTestFinished(() => { vi.useRealTimers(); });
     let documentHidden = false, broadcast = (_hidden: boolean) => {};
-    const visibility = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => documentHidden);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => documentHidden ? 'hidden' : 'visible');
     onTestFinished(() => visibility.mockRestore());
     Object.assign(window.electronAPI, { onWindowHiddenChange: (listener: (hidden: boolean) => void) => { broadcast = listener; return () => {}; } });
     const setHidden = (hidden: boolean) => act(async () => {
@@ -254,6 +254,38 @@ describe('chat interaction controls', () => {
     // A visible page keeps reading for scheduled windows.
     await act(async () => { vi.advanceTimersByTime(15_000); });
     await waitFor(() => expect(mocks.mask).toHaveBeenCalledTimes(3));
+  });
+  it('shares group mention refreshes while either topic is visible and stops when both hide', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    mocks.mask.mockResolvedValue({ ok: true, state: maskState() });
+    const topics = (firstVisible: boolean, secondVisible: boolean) => <>
+      <GroupMaskProvider groupId="room" visible={firstVisible}><MaskProbe /></GroupMaskProvider>
+      <GroupMaskProvider groupId="room" visible={secondVisible}><MaskProbe /></GroupMaskProvider>
+    </>;
+    const view = renderWithPersonalReplies(topics(true, true));
+    await waitFor(() => expect(screen.getAllByText('Config ready')).toHaveLength(2));
+    expect(mocks.mentions).toHaveBeenCalledTimes(1);
+
+    await act(async () => view.rerender(<Tooltip.Provider>{topics(false, true)}</Tooltip.Provider>));
+    await act(async () => { vi.advanceTimersByTime(15_000); });
+    expect(mocks.mentions).toHaveBeenCalledTimes(2);
+    await act(async () => view.rerender(<Tooltip.Provider>{topics(false, false)}</Tooltip.Provider>));
+    await act(async () => { vi.advanceTimersByTime(45_000); });
+    expect(mocks.mentions).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByText('Config ready')).toHaveLength(2);
+
+    await act(async () => view.rerender(<Tooltip.Provider>{topics(true, false)}</Tooltip.Provider>));
+    expect(mocks.mentions).toHaveBeenCalledTimes(3);
+  });
+  it('keeps group settings available when mention history fails to load', async () => {
+    mocks.mask.mockResolvedValue({ ok: true, state: maskState() });
+    mocks.mentions.mockRejectedValueOnce(new Error('Connection lost'));
+    renderWithPersonalReplies(<GroupMaskProvider groupId="room"><MaskProbe /></GroupMaskProvider>);
+    expect(await screen.findByRole('button', { name: 'Disable reply' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('Save failed');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry mask' })));
+    expect(screen.queryByRole('alert')).toBeNull();
   });
   it.each(['Participate', 'Read original'])('retains a failed save after successful %s and retries that save', async operation => {
     let state = maskState(), fail = true;
@@ -298,9 +330,12 @@ describe('chat interaction controls', () => {
     }
     render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
     fireEvent.click(await screen.findByTestId('group-attention-hint'));
+    const readsBeforeMark = mocks.mentions.mock.calls.filter(([input]) => !input.readIds).length;
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.markAll' }));
     expect((await screen.findByRole('alert')).textContent).toContain('bots.groupChat.mask.catchup.markReadFailed');
     expect(screen.getByText('Please confirm')).toBeTruthy();
+    // Initial-batch failure (e.g. 429) must not fire an immediate GET /mentions reload into the throttle.
+    expect(mocks.mentions.mock.calls.filter(([input]) => !input.readIds)).toHaveLength(readsBeforeMark);
 
     fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
@@ -457,6 +492,42 @@ describe('chat interaction controls', () => {
     if (more) fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
     expect(screen.queryByRole('menuitem', { name: k('thread.postToMain') })).toBeNull();
     expect(mocks.shareToMain).toHaveBeenCalledOnce();
+  });
+
+  // bot-group-chat.md (2026-12-05 desktop thread bare layout), unit tier:
+  // Minimal failing input: a thread with root, self reply (with read receipt) and bot reply (with reaction).
+  // Guards against regressing self/bot thread messages back to bordered bubbles or missing self author/inline controls.
+  it('renders root, self and bot thread rows without outer bubbles, with inline read receipts and reactions', async () => {
+    const room: BotGroupDetail = {
+      ...group,
+      id: 'thread-bare-room',
+      supportsMessageReaders: true,
+      members: [
+        ...group.members,
+        { botId: 'me', name: 'Chris', displayName: 'Chris', avatar: '', avatarColor: '', isSelf: true, status: 'active' },
+      ],
+    };
+    mocks.thread.mockResolvedValue({
+      ok: true,
+      root: { ...message, id: 'root', content: 'Long root discussion' },
+      replies: [
+        { ...message, id: 'r-self', sequence: 2, authorKind: 'user', isSelf: true, authorBotId: null, authorName: '', content: 'Self thread reply', readByOthers: true },
+        { ...message, id: 'r-bot', sequence: 3, authorKind: 'bot', authorBotId: 'bot', authorName: 'Ann', content: 'Bot thread reply', reactions: [{ emoji: '👍', count: 1, me: true }] },
+      ],
+      hasMore: false,
+    });
+    render(<ChatThreadPanel group={room} rootId="root" onClose={vi.fn()} />);
+    await screen.findByText('Bot thread reply');
+    for (const id of ['root', 'r-self', 'r-bot']) {
+      const row = document.querySelector(`[data-bot-group-message-id="${id}"]`)!;
+      expect(row.querySelector('[data-thread-bare]')).not.toBeNull();
+      expect(row.querySelector('[data-bot-group-message-actions]')?.className).toContain('chat-thread-hover-toolbar');
+    }
+    const selfRow = document.querySelector('[data-bot-group-message-id="r-self"]')!;
+    expect(within(selfRow as HTMLElement).getByText('Chris')).toBeTruthy();
+    expect(within(selfRow as HTMLElement).getByTestId('read-receipt').getAttribute('data-read')).toBe('true');
+    const botRow = document.querySelector('[data-bot-group-message-id="r-bot"]')!;
+    expect(botRow.querySelector('[data-message-reactions][data-inline]')).not.toBeNull();
   });
 
   // bot-group-chat.md §10「关注开关」: the server keeps the reader's last click.
@@ -1571,6 +1642,94 @@ describe('chat interaction controls', () => {
       expect(one.mentions).toEqual({ all: false, botIds: first });
       expect(two.mentions).toEqual({ all: false, botIds: second });
       expect(two.clientId === one.clientId).toBe(reused);
+    });
+
+    // Feature: clicking a message author's avatar/name in a topic directly mentions them in the
+    // topic composer without hover popovers; right-clicking opens the member action menu.
+    it('mentions on avatar/name click and opens the member context menu on right-click in a topic', async () => {
+      const roster = [
+        { botId: 'me', actorId: 'me', name: 'Me', actorKind: 'human' as const, isSelf: true, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'peer-1', actorId: 'peer-1', name: 'Human', actorKind: 'human' as const, isSelf: false, role: 'admin' as const, department: 'Design', status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'peer-2', name: 'Human', actorKind: 'human' as const, status: 'active' as const },
+        { botId: 'bot-1', actorId: 'bot-1', name: 'Bo', actorKind: 'bot' as const, isOwned: true, status: 'active' as const, avatar: '', avatarColor: '' },
+      ];
+      const rootMsg = { ...message, authorBotId: 'peer-1', authorName: 'Human' };
+      const replyMsg = { ...message, id: 'reply-bot', sequence: 2, authorKind: 'bot' as const, isSelf: false, authorBotId: 'bot-1', authorName: 'Bo', content: 'Checking now', reactions: [] };
+      mocks.thread.mockResolvedValue({ ok: true, root: rootMsg, replies: [replyMsg], hasMore: false });
+      const openBotChat = vi.fn();
+      render(
+        <ChatThreadPanel
+          group={{ ...group, members: roster } as unknown as BotGroupDetail}
+          rootId="root"
+          onOpenBotChat={openBotChat}
+          canOpenBotChat={member => member?.botId === 'bot-1'}
+          onClose={vi.fn()}
+        />,
+      );
+      await screen.findByText('Checking now');
+      const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
+
+      // Unit, #15735: a typed namesake must bind to the clicked author before sending.
+      type(input, '@Human ');
+      const avatars = screen.getAllByTestId('bot-group-author-avatar-mention');
+      fireEvent.pointerMove(avatars[0]!);
+      expect(document.querySelector('[data-bot-group-mention-card]')).toBeNull();
+      fireEvent.click(avatars[0]!);
+      expect(input.value).toBe('@Human ');
+
+      // Immediate repeat click on the same author name does not duplicate @Human.
+      const names = screen.getAllByTestId('bot-group-author-name-mention');
+      fireEvent.click(names[0]!);
+      expect(input.value).toBe('@Human ');
+
+      // Left-click the bot's name appends @Bo after @Human.
+      fireEvent.click(names[1]!);
+      expect(input.value).toBe('@Human @Bo ');
+
+      // Right-click opens the member context menu with @, Open direct chat, and Copy name.
+      fireEvent.contextMenu(names[1]!, { clientX: 120, clientY: 160 });
+      const menu = await screen.findByTestId('bot-group-member-context-menu');
+      expect(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.memberAction' })).toBeTruthy();
+      expect(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.copyName' })).toBeTruthy();
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.openDirectChat' }));
+      expect(openBotChat).toHaveBeenCalledWith(expect.objectContaining({ botId: 'bot-1' }));
+      fireEvent.click(screen.getByRole('button', { name: k('sendReply') }));
+      await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({
+        mentions: { all: false, botIds: ['peer-1', 'bot-1'] },
+      })));
+    });
+
+    // Unit, #15735: the avatar shortcut must use committed IME text and its new caret.
+    it('inserts an avatar mention after the IME commits in the middle of a topic draft', async () => {
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, authorBotId: 'bo', authorName: 'Bo' }, replies: [], hasMore: false });
+      const input = renderThread();
+      const avatar = await screen.findByTestId('bot-group-author-avatar-mention');
+      fireEvent.compositionStart(input);
+      type(input, 'ci 完成', 2);
+      fireEvent.click(avatar);
+      fireEvent.compositionEnd(input, { data: '词' });
+      type(input, '词 完成', 1);
+      await waitFor(() => expect(input.value).toBe('词 @Bo 完成'));
+      expect(document.activeElement).toBe(input);
+    });
+
+    it('disables left-click mention in an archived topic while keeping right-click copy name', async () => {
+      const roster = [
+        { botId: 'peer-1', actorId: 'peer-1', name: 'Human', actorKind: 'human' as const, isSelf: false, status: 'active' as const, avatar: '', avatarColor: '' },
+      ];
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, authorBotId: 'peer-1', authorName: 'Human' }, replies: [], hasMore: false });
+      render(<ChatThreadPanel group={{ ...group, archived: true, members: roster } as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
+      await screen.findByText('Root message');
+      expect(screen.queryByTestId('bot-group-author-avatar-mention')).toBeNull();
+      expect(screen.queryByTestId('bot-group-author-name-mention')).toBeNull();
+      // Unit, #15735: the read-only avatar and name remain separate native keyboard targets.
+      const triggers = screen.getAllByRole('button', { name: 'bots.list.moreActions' });
+      expect(triggers).toHaveLength(2);
+      act(() => triggers[1]!.focus());
+      fireEvent.keyDown(triggers[1]!, { key: 'F10', shiftKey: true });
+      const menu = await screen.findByTestId('bot-group-member-context-menu');
+      expect(within(menu).queryByRole('menuitem', { name: 'bots.groupChat.mention.memberAction' })).toBeNull();
+      expect(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.copyName' })).toBeTruthy();
     });
   });
 });

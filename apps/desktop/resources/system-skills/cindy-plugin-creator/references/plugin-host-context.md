@@ -81,3 +81,38 @@ interface GhostResourceUsageResult {
 读数时，可通过已有 `/wake` 唤醒自己的电子脑，再用同插件分区的 `BroadcastChannel`
 与电子脑交换请求和结果。电子脑调用上面的 request；不要在面板直接调用 `cindy.request`。
 宿主不识别该 `kind` 时会拒绝请求；插件应明确显示无法读取，并将自己的估算值标为估算。
+
+### 统一宿主能力协商（`cindy.host.capabilities()`，免权限声明）
+
+电子脑应优先通过统一能力协商接口查询当前执行宿主（Desktop 或无头 Node Host）真实支持的交互面、特性开关与**本插件已声明**的 `hostTools` 服务状态，不要靠 `minCindyVersion` 或正则解析工具报错文案猜测：
+
+```js
+const caps = typeof cindy.host?.capabilities === 'function'
+  ? await cindy.host.capabilities()
+  : null;
+// caps = {
+//   ok: true,
+//   protocolVersion: 1,
+//   hostVersion: '0.1.xxx',
+//   hostKind: 'desktop' | 'headless',
+//   surfaces: { card, mcpApps, nativeUi, pick, form, mobileRelay },
+//   features: {
+//     'task.autoRenameGuard': true,
+//     'task.contextSnapshot': true,
+//     'scheduler.dedicatedSession': true,
+//     'scheduler.modelGroup': true,
+//     'scheduler.prTrigger': true,
+//     'models.remoteRoutes': true,
+//     'tasks.hiddenTasks': true,
+//     'tasks.pluginDefaultModel': true,
+//     'card.liveSlots': true,
+//     'card.taskArchive': true,
+//     'card.copyLink': true,
+//   },
+//   hostTools: [{ group: 'scheduler', server: 'cindy_scheduler', available: true, tools: [...] }],
+// }
+```
+
+- **免声明、零用户数据**：不要求声明 `agent.hostTools: ["discovery"]`；`hostTools` 仅列出**本插件 manifest 已声明**的分组，不暴露用户是否启用了其他未声明的宿主服务。
+- **按特性分别判断**：无头 Node Host 即使接入了调度器，`features['scheduler.prTrigger']` 仍为 `false`；不要根据调度服务可用或其他调度特性为 `true` 推断它支持 PR/MR 事件触发。
+- **旧宿主兼容**：旧宿主没有 `cindy.host.capabilities` 或不识别 `{ type: 'host-request', kind: 'capabilities' }` 时返回错误／缺失；插件应先检查 `typeof cindy.host?.capabilities === 'function'` 并在失败时走既有兼容降级。

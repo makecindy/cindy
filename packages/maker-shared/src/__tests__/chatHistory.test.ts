@@ -535,4 +535,34 @@ describe('durable chat history', () => {
     await expect(cache.snapshot('room')).rejects.toThrow('OWNER_CHANGED');
     expect(f.disk.has('room')).toBe(false);
   });
+
+  it('bounds /changes catch-up to maxCatchUpPages before falling back to a fresh snapshot bootstrap', async () => {
+    const f = fixture();
+    let gen = 0;
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => String(++gen),
+      maxCatchUpPages: 4,
+    });
+    await cache.snapshot('room');
+    f.api.mockClear();
+    let cursor = 10;
+    f.api.mockImplementation(async (route: string) => {
+      if (route.startsWith('/changes?')) {
+        cursor += 1;
+        return { cursor: String(cursor), changes: [], hasMore: true };
+      }
+      if (route.endsWith('/snapshot')) {
+        return { room: { id: 'room', kind: 'group' }, messages: [f.message('999')], cursor: '999' };
+      }
+      return [];
+    });
+    cache.reconnect();
+    const snap = await cache.snapshot('room');
+    expect(f.api.mock.calls.filter(([route]) => route.startsWith('/changes?'))).toHaveLength(4);
+    expect(f.api.mock.calls.filter(([route]) => route.endsWith('/snapshot'))).toHaveLength(1);
+    expect(snap.cursor).toBe('999');
+  });
 });

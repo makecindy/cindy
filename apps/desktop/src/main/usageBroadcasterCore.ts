@@ -595,6 +595,10 @@ export function readCodexAccountUsageSnapshot(providerId?: string): Promise<Code
   return codexUsageStore(providerId).read();
 }
 
+export function peekCodexAccountUsageSnapshot(providerId?: string): CodexAccountUsagePayload | null {
+  return codexUsageStore(providerId).peek();
+}
+
 function createCodexUsageStore(providerId: string) {
   const accountId = providerId === 'openai' ? 'default' : readLegacyCodexAccountId(providerId) ?? providerId;
   const legacyKey = providerId === 'openai' ? 'codex' : `codex:${providerId}`;
@@ -838,7 +842,12 @@ function createCodexUsageStore(providerId: string) {
     return buildCodexAccountUsagePayload();
   }
 
-  return { record: recordCodexAccountUsageSnapshot, clear: clearCodexAccountUsageSnapshot, read: readCodexAccountUsageSnapshot };
+  function peekCodexAccountUsageSnapshot(): CodexAccountUsagePayload | null {
+    if (codexAccountUsageOwner !== currentAccountUsageOwner() || !accountPresent()) return null;
+    return buildCodexAccountUsagePayload();
+  }
+
+  return { record: recordCodexAccountUsageSnapshot, clear: clearCodexAccountUsageSnapshot, read: readCodexAccountUsageSnapshot, peek: peekCodexAccountUsageSnapshot };
 }
 
 // ── xAI(SuperGrok bridge)限流快照 ─────────────────────────────────────────
@@ -985,6 +994,12 @@ export async function clearClaudeSubscriptionUsageSnapshot(): Promise<void> {
 
 export async function readClaudeSubscriptionUsageSnapshot(): Promise<ClaudeSubscriptionUsageSnapshot | null> {
   await ensureClaudeSubscriptionUsageLoaded();
+  return legacyClaudeAccountPresent() ? claudeSubscriptionUsageSnapshot : null;
+}
+
+/** Synchronous in-memory read of the current owner's legacy Claude subscription snapshot (no I/O). */
+export function peekClaudeSubscriptionUsageSnapshot(): ClaudeSubscriptionUsageSnapshot | null {
+  resetClaudeSubscriptionUsageCacheIfOwnerChanged();
   return legacyClaudeAccountPresent() ? claudeSubscriptionUsageSnapshot : null;
 }
 

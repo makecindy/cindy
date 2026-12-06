@@ -104,6 +104,7 @@ const mocks = vi.hoisted(() => {
     quitDisposers.push({ name, fn });
   });
   const assertTrustedAppRenderer = vi.fn();
+  const guardTrustedAppRendererIpcOn = vi.fn(() => true);
   const updateSettings = vi.fn();
   // 存盘里的快捷键。global-shortcut:set 只负责「让运行期对上存盘」,所以非 null 的同步
   // 必须与它一致 —— 用例要先声明存盘状态,再同步,跟 renderer 的真实用法一致。
@@ -204,6 +205,7 @@ const mocks = vi.hoisted(() => {
     quitDisposers,
     onQuit,
     assertTrustedAppRenderer,
+    guardTrustedAppRendererIpcOn,
     getMainWindow,
     ipcDeps,
     listenerOptions,
@@ -342,6 +344,7 @@ vi.mock('../VoiceInputDataStore.js', () => ({
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: mocks.assertTrustedAppRenderer,
+  guardTrustedAppRendererIpcOnEvent: mocks.guardTrustedAppRendererIpcOn,
 }));
 
 vi.mock('../../lifecycle.js', () => ({
@@ -400,6 +403,8 @@ describe('voice input global shortcut registration', () => {
     mocks.windowsIsReady.mockReturnValue(true);
     // 默认放行通用 sender 闸；需要验证它本身时在用例里让它抛。
     mocks.assertTrustedAppRenderer.mockReset();
+    mocks.guardTrustedAppRendererIpcOn.mockReset();
+    mocks.guardTrustedAppRendererIpcOn.mockReturnValue(true);
     mocks.mainWindowIsDestroyed.mockReset();
     mocks.mainWindowIsDestroyed.mockReturnValue(false);
     mocks.mainWindowIsFocused.mockReset();
@@ -2517,12 +2522,15 @@ describe('voice input global shortcut registration', () => {
         type: 'cancel',
       });
 
-      // 场景 2: 非可信 renderer 上报必须被忽略，不能劫持 Escape。
+      // 场景 2: 非可信 renderer 上报必须被忽略，不能劫持 Escape，也不得抛 uncaughtException。
       overlay.webContents.send.mockClear();
-      mocks.assertTrustedAppRenderer.mockImplementationOnce(() => {
-        throw new Error('[PERMISSION_DENIED] untrusted');
-      });
-      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { layerId: 2, open: true });
+      mocks.guardTrustedAppRendererIpcOn.mockReturnValueOnce(false);
+      expect(() =>
+        mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, {
+          layerId: 2,
+          open: true,
+        }),
+      ).not.toThrow();
       mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { layerId: -1, open: true });
       onEscape?.();
       expect(mocks.focusedWindow.webContents.sendInputEvent).not.toHaveBeenCalled();
@@ -2539,6 +2547,71 @@ describe('voice input global shortcut registration', () => {
       expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
         type: 'cancel',
       });
+    });
+  });
+
+  // Production entry: registerGlobalVoiceInputIpc -> voice-input:global-shortcut:set on Linux.
+  // Basis: Linux X11 desktop parity enables Electron globalShortcut combo registration on X11
+  // while rejecting Wayland/XWayland/headless sessions with errorCode: 'unavailable'.
+  // Gap: global.ts previously rejected every Linux shortcut unconditionally.
+  // Minimal failing input: process.platform='linux', DISPLAY=':0', XDG_SESSION_TYPE='x11', Ctrl+Shift+Space.
+  // Tier: unit.
+  describe('Linux global voice shortcut session gating', () => {
+    const originalDisplay = process.env.DISPLAY;
+    const originalWayland = process.env.WAYLAND_DISPLAY;
+    const originalSessionType = process.env.XDG_SESSION_TYPE;
+
+    afterEach(() => {
+      if (originalDisplay === undefined) delete process.env.DISPLAY;
+      else process.env.DISPLAY = originalDisplay;
+      if (originalWayland === undefined) delete process.env.WAYLAND_DISPLAY;
+      else process.env.WAYLAND_DISPLAY = originalWayland;
+      if (originalSessionType === undefined) delete process.env.XDG_SESSION_TYPE;
+      else process.env.XDG_SESSION_TYPE = originalSessionType;
+    });
+
+    const ctrlShiftSpace: VoiceInputShortcut = {
+      trigger: 'keyboard',
+      code: 'Space',
+      key: ' ',
+      modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false },
+    };
+
+    it('registers Electron globalShortcut on Linux X11 sessions', async () => {
+      setPlatform('linux');
+      process.env.DISPLAY = ':0';
+      process.env.XDG_SESSION_TYPE = 'x11';
+      delete process.env.WAYLAND_DISPLAY;
+
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      mocks.setStoredShortcut(ctrlShiftSpace);
+
+      const result = await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, ctrlShiftSpace);
+
+      expect(result).toEqual({ ok: true });
+      expect(mocks.registeredShortcuts.has('Ctrl+Shift+Space')).toBe(true);
+    });
+
+    it.each([
+      { label: 'Wayland session', env: { DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' } },
+      { label: 'XWayland session', env: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' } },
+      { label: 'headless session', env: {} },
+    ])('rejects global voice shortcut on Linux $label with unavailable', async ({ env }) => {
+      setPlatform('linux');
+      delete process.env.DISPLAY;
+      delete process.env.WAYLAND_DISPLAY;
+      delete process.env.XDG_SESSION_TYPE;
+      Object.assign(process.env, env);
+
+      const { registerGlobalVoiceInputIpc } = await import('../global.js');
+      registerGlobalVoiceInputIpc(mocks.ipcDeps);
+      mocks.setStoredShortcut(ctrlShiftSpace);
+
+      const result = await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, ctrlShiftSpace);
+
+      expect(result).toMatchObject({ ok: false, errorCode: 'unavailable' });
+      expect(mocks.registeredShortcuts.size).toBe(0);
     });
   });
 });

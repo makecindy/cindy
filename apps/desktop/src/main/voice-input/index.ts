@@ -129,6 +129,7 @@ import {
 } from '../../shared/voiceInputData.js';
 import {
   buildLiteLlmRealtimeWebSocketUrl,
+  DEFAULT_VOICE_INPUT_PROVIDER_KIND,
   getVoiceInputAsrProfile,
   getVoiceInputAsrProfiles,
   isRealtimeAsrProvider,
@@ -272,11 +273,15 @@ type VoiceInputRefinerChainRuntimeResolution = {
 
 type VoiceInputModelSelectionIpcResult = {
   selection: VoiceInputModelSelection;
+  defaultAsrProvider: VoiceInputProviderKind;
   asrProfiles: Array<{
     id: VoiceInputProviderKind;
     model: string;
+    displayName: string;
+    source: VoiceInputAsrProfile['source'];
     mode: VoiceInputAsrProfile['mode'];
     auth: VoiceInputAsrProfile['auth'];
+    pricing?: VoiceInputAsrProfile['pricing'];
   }>;
   refinerProfiles: Array<{
     id: VoiceInputRefinerProviderKind;
@@ -2191,11 +2196,15 @@ async function buildVoiceInputModelSelectionIpcResult(
   const readiness = await refreshVoiceInputReadinessCache(`model-selection:${reason}`);
   return {
     selection,
+    defaultAsrProvider: DEFAULT_VOICE_INPUT_PROVIDER_KIND,
     asrProfiles: getVoiceInputAsrProfiles().filter((profile) => profile.mode !== 'local-offline').map((profile) => ({
       id: profile.id as VoiceInputProviderKind,
       model: profile.model,
+      displayName: profile.displayName,
+      source: profile.source,
       mode: profile.mode,
       auth: profile.auth,
+      ...(profile.pricing ? { pricing: profile.pricing } : {}),
     })),
     refinerProfiles: getVoiceInputRefinerProfiles().map((profile) => ({
       id: profile.id as VoiceInputRefinerProviderKind,

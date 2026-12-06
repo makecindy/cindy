@@ -32,15 +32,53 @@ import {
   compactVoiceInputHistoryIfNeeded,
   createVoiceInputHistoryEntry,
   getDefaultVoiceInputSettings,
+  getDefaultVoiceInputShortcut,
+  isLinuxX11GlobalVoiceSupported,
   normalizeVoiceInputDataSnapshot,
   normalizeVoiceInputHistory,
   normalizeVoiceInputSettings,
   type VoiceInputDataSnapshot,
   type VoiceInputDictionaryEntry,
   type VoiceInputHistoryEntry,
+  type VoiceInputNormalizationOptions,
   type VoiceInputSettings,
   type VoiceInputSyncErrorResult,
 } from '../../shared/voiceInputData.js';
+
+function getVoiceInputNormalizationOptions(
+  platform: string = process.platform,
+): VoiceInputNormalizationOptions | undefined {
+  if (platform !== 'linux') return undefined;
+  return { linuxX11Supported: isLinuxX11GlobalVoiceSupported(platform, process.env) };
+}
+
+/**
+ * 存量 Linux 用户在旧版本里会被强制把 `shortcut: null` 写进磁盘，这个 `null` 并非用户
+ * 手动清空。在原生 X11 会话下，若磁盘尚无一次性迁移印记 `linuxX11DefaultShortcutMigrated`，
+ * 且当前 `shortcut` 为 `null`，采用 X11 默认快捷键并打上印记；此后用户显式清空的 `null`
+ * 会原样保留。Wayland 会话不落印记，避免用户日后切回 X11 时失去一次性迁移机会。
+ */
+function applyLinuxX11DefaultShortcutMigration(
+  settings: VoiceInputSettings,
+  alreadyMigrated: boolean,
+  platform: string = process.platform,
+  options: VoiceInputNormalizationOptions | undefined = getVoiceInputNormalizationOptions(platform),
+): { settings: VoiceInputSettings; stamp: boolean } {
+  if (platform !== 'linux' || !options?.linuxX11Supported) {
+    return { settings, stamp: alreadyMigrated };
+  }
+  if (alreadyMigrated || settings.shortcut !== null) {
+    return { settings, stamp: true };
+  }
+  const defaultShortcut = getDefaultVoiceInputShortcut(platform, options);
+  if (!defaultShortcut) {
+    return { settings, stamp: true };
+  }
+  return {
+    settings: { ...settings, shortcut: defaultShortcut },
+    stamp: true,
+  };
+}
 
 import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
 import { validateOptionalSettingsFields, isSettingBoolean } from '../maker-host/settings-inspection.js';
@@ -63,7 +101,20 @@ export function inspectVoiceInputSettings(ownerRoot: string, platform = process.
       dictionarySyncEnabled: isSettingBoolean, dictionarySyncEnabledOverride: value => value === null || typeof value === 'boolean',
       shortcut: value => value === null || normalizeVoiceInputShortcut(value) !== null,
     });
-    return normalizeVoiceInputSettings(settings, platform);
+    const normalizationOptions =
+      platform === process.platform ? getVoiceInputNormalizationOptions(platform) : undefined;
+    const normalized = normalizeVoiceInputSettings(
+      settings,
+      platform,
+      undefined,
+      normalizationOptions,
+    );
+    return applyLinuxX11DefaultShortcutMigration(
+      normalized,
+      raw.linuxX11DefaultShortcutMigrated === true,
+      platform,
+      normalizationOptions,
+    ).settings;
   }, 8 * 1024 * 1024);
   if (inspection.status !== 'ready') return inspection;
   const persisted = isSettingsRecord(inspection.raw.settings) ? inspection.raw.settings : {};
@@ -93,6 +144,11 @@ type StoredVoiceInputData = VoiceInputDataSnapshot & {
    * 靠状态本身分不出这两者(都是空 sidecar + 有内容的投影),必须留一个持久印记。
    */
   dictionarySyncInitialized?: boolean;
+  /**
+   * 一次性 Linux X11 默认语音快捷键迁移印记：区分旧版本被迫落盘的 `shortcut: null`
+   * 与用户在 X11 升级后主动清空的 `shortcut: null`。
+   */
+  linuxX11DefaultShortcutMigrated?: boolean;
 };
 
 type LegacyRendererDataPayload = {
@@ -157,12 +213,14 @@ export class VoiceInputDataStore {
     const syncEnabledBefore = current.settings.dictionarySyncEnabled;
     // 词典三件套的真相在同步状态里,不接受整份覆盖 —— 那会绕过 CRDT,让本地写入
     // 在下一次物化时被静默丢掉。词典变更一律走下面的语义化入口。
+    const normalizationOptions = getVoiceInputNormalizationOptions();
     const nextSettings = normalizeVoiceInputSettings({
       ...current.settings,
       ...translateSpeakerFilterStrictnessPatch(translateComposerLongPressPatch(stripDictionaryFields(patch))),
-    }, process.platform);
+    }, process.platform, undefined, normalizationOptions);
     this.replaceState({
       ...current,
+      ...(normalizationOptions?.linuxX11Supported ? { linuxX11DefaultShortcutMigrated: true } : {}),
       settings: nextSettings,
     });
     // 开关刚切到开或关(含恢复默认导致的翻转):对端可能早已在线,既没有 presence
@@ -436,6 +494,8 @@ export class VoiceInputDataStore {
     const nextSettings = normalizeVoiceInputSettings(
       { ...current.settings, ...projectMaterializedDictionary(materialized) },
       process.platform,
+      undefined,
+      getVoiceInputNormalizationOptions(),
     );
     // 顺序要紧:sidecar(状态 + key 基线)全部写完,最后才写投影并广播。
     //
@@ -505,10 +565,17 @@ export class VoiceInputDataStore {
     if (current.legacyRendererStorageMigrated) return this.getSnapshot();
     let settings = current.settings;
     let history = current.history;
+    let importedLegacySettings = false;
 
     if (payload?.settingsRaw) {
       try {
-        settings = normalizeVoiceInputSettings(JSON.parse(payload.settingsRaw), process.platform);
+        settings = normalizeVoiceInputSettings(
+          JSON.parse(payload.settingsRaw),
+          process.platform,
+          undefined,
+          getVoiceInputNormalizationOptions(),
+        );
+        importedLegacySettings = true;
       } catch (error) {
         log.warn('legacy renderer voice-input settings migration failed', {
           error: error instanceof Error ? error.message : String(error),
@@ -531,11 +598,18 @@ export class VoiceInputDataStore {
     // load() 早在处理 payload 之前就跑过了,那时词典文件还是空的,于是 sidecar 也
     // 被初始化成空 —— 如果直接 replaceState,词条只进了 settings,而下一次词典变更
     // 或收到远端状态都会用空 sidecar 物化出空词典,把刚迁移的内容盖掉。
-    const migrated = this.reconcileMigratedDictionary(settings);
+    // Linux X11 默认快捷键迁移同样必须在读完旧 renderer 设置后再确认完成：
+    // 旧 localStorage 不含迁移印记，刚导入的 shortcut: null 需要先完成一次迁移。
+    const shortcutMigration = applyLinuxX11DefaultShortcutMigration(
+      settings,
+      importedLegacySettings ? false : Boolean(current.linuxX11DefaultShortcutMigrated),
+    );
+    const migrated = this.reconcileMigratedDictionary(shortcutMigration.settings);
 
     this.replaceState({
       ...current,
       legacyRendererStorageMigrated: true,
+      ...(shortcutMigration.stamp ? { linuxX11DefaultShortcutMigrated: true } : {}),
       settings: migrated,
       history: compactVoiceInputHistoryIfNeeded(history),
     });
@@ -569,6 +643,8 @@ export class VoiceInputDataStore {
         settings: normalizeVoiceInputSettings(
           { ...state.settings, ...projectMaterializedDictionary(materialized) },
           process.platform,
+          undefined,
+          getVoiceInputNormalizationOptions(),
         ),
       };
     } catch (error) {
@@ -602,6 +678,8 @@ export class VoiceInputDataStore {
       return normalizeVoiceInputSettings(
         { ...settings, ...projectMaterializedDictionary(materialized) },
         process.platform,
+        undefined,
+        getVoiceInputNormalizationOptions(),
       );
     } catch (error) {
       log.warn('legacy renderer dictionary reconcile failed, keeping migrated settings as-is', {
@@ -617,23 +695,53 @@ export class VoiceInputDataStore {
     this.stateOwnerId = ownerId;
     if (this.state) return this.state;
     const filePath = getDataFilePath();
+    const normalizationOptions = getVoiceInputNormalizationOptions();
     try {
       const raw = fs.readFileSync(filePath, 'utf-8');
       const parsed = JSON.parse(raw) as unknown;
-      const snapshot = normalizeVoiceInputDataSnapshot(parsed, process.platform);
+      const snapshot = normalizeVoiceInputDataSnapshot(
+        parsed,
+        process.platform,
+        normalizationOptions,
+      );
       const stampedOnDisk = isRecord(parsed) && parsed.dictionarySyncInitialized === true;
+      const x11ShortcutMigratedOnDisk =
+        isRecord(parsed) && parsed.linuxX11DefaultShortcutMigrated === true;
+      const shortcutMigration = applyLinuxX11DefaultShortcutMigration(
+        snapshot.settings,
+        x11ShortcutMigratedOnDisk,
+        process.platform,
+        normalizationOptions,
+      );
       this.state = {
         version: 1,
         legacyRendererStorageMigrated: isRecord(parsed) && parsed.legacyRendererStorageMigrated === true,
         dictionarySyncInitialized: stampedOnDisk,
+        ...(shortcutMigration.stamp ? { linuxX11DefaultShortcutMigrated: true } : {}),
         ...snapshot,
+        settings: shortcutMigration.settings,
       };
       const hydrated = this.hydrateDictionaryFromSyncState(this.state);
       this.state = hydrated;
       // 首次迁移刚落下印记时立刻写盘一次。只留在内存里的话,这次启动如果没有任何
       // 词典写入,盘上的投影就还是「没有印记」—— 下次 sidecar 真丢了会被再次误判成
       // 首次迁移,于是越过对端墓碑重建,别的设备上删掉的词就复活了。
-      if (hydrated.dictionarySyncInitialized && !stampedOnDisk) this.save(hydrated);
+      // Linux X11 默认快捷键一次性迁移印记同样在首次落印时写盘，确保后续手动清空
+      // 能与历史被动 null 区分。
+      const needsSyncStampSave = Boolean(hydrated.dictionarySyncInitialized && !stampedOnDisk);
+      const needsX11ShortcutStampSave = Boolean(
+        hydrated.linuxX11DefaultShortcutMigrated && !x11ShortcutMigratedOnDisk,
+      );
+      if (needsSyncStampSave || needsX11ShortcutStampSave) {
+        try {
+          this.save(hydrated);
+        } catch (saveError) {
+          if (needsSyncStampSave) throw saveError;
+          log.warn('linux x11 default shortcut migration persist failed, keeping in-memory state', {
+            error: saveError instanceof Error ? saveError.message : String(saveError),
+          });
+        }
+      }
       return this.state;
     } catch (error) {
       const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
@@ -644,7 +752,14 @@ export class VoiceInputDataStore {
       }
       this.state = {
         version: 1,
-        settings: getDefaultVoiceInputSettings(process.platform),
+        // 不在此处提前写入 linuxX11DefaultShortcutMigrated：只有旧 localStorage 设置
+        // 尚待迁移的老用户在首次 load() 时还没有磁盘文件，等 migrateLegacyRendererStorage
+        // 读完旧设置或用户显式 updateSettings 时再确认迁移完成。
+        settings: getDefaultVoiceInputSettings(
+          process.platform,
+          undefined,
+          normalizationOptions,
+        ),
         history: [],
       };
       // 读不到投影文件时手上的 settings 是默认空值,拿它去回收等于宣告「用户把
@@ -727,6 +842,8 @@ export class VoiceInputDataStore {
         settings: normalizeVoiceInputSettings(
           { ...state.settings, ...projectMaterializedDictionary(materialized) },
           process.platform,
+          undefined,
+          getVoiceInputNormalizationOptions(),
         ),
       };
     } catch (error) {
@@ -743,7 +860,13 @@ export class VoiceInputDataStore {
       version: 1,
       legacyRendererStorageMigrated: next.legacyRendererStorageMigrated,
       dictionarySyncInitialized: next.dictionarySyncInitialized,
-      settings: normalizeVoiceInputSettings(next.settings, process.platform),
+      ...(next.linuxX11DefaultShortcutMigrated ? { linuxX11DefaultShortcutMigrated: true } : {}),
+      settings: normalizeVoiceInputSettings(
+        next.settings,
+        process.platform,
+        undefined,
+        getVoiceInputNormalizationOptions(),
+      ),
       history: compactVoiceInputHistoryIfNeeded(normalizeVoiceInputHistory(next.history)),
     };
     // 只有文件替换成功后才能提交内存状态和广播，避免 UI 显示未持久化的数据。

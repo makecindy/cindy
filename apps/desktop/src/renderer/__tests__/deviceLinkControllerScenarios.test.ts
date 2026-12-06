@@ -1975,5 +1975,64 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     ]);
     expect(makerChatStore.getSnapshot(s).disposedErrorPersistId).toBe('err-b');
   });
+
+  // 离开远端会话后（leaveView 使 HistoryViewController 失活），后台持久推送不应继续触发
+  // 1.5s 修复对账去打远端 local-db:messages:view / get-pending-interactions；切回时由 enterView 统一追平。
+  it('skips background repair RPCs on an inactive left HistoryView and reconciles on resume', async () => {
+    vi.useFakeTimers();
+    const s = sid();
+    const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+    let leave: (() => void) | undefined;
+    try {
+      host.enableHistoryView();
+      host.seedSession(s, {}, [dbMessage(s, 'h1', 'initial', '2026-10-16T00:00:00Z')]);
+      remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
+      leave = makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      await settle();
+
+      const viewCallsBeforeLeave = host.invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:view').length;
+      const interactionCallsBeforeLeave = host.invoke.mock.calls.filter(([, ch]) => ch === 'maker:get-pending-interactions').length;
+
+      leave();
+      leave = undefined;
+      expect(getRemoteHistoryView(s)?.isActive()).toBe(false);
+
+      host.hostMessage(s, dbMessage(s, 'h2', 'while away', '2026-10-16T00:00:05Z'));
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settle();
+
+      expect(host.invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:view').length).toBe(viewCallsBeforeLeave);
+      expect(host.invoke.mock.calls.filter(([, ch]) => ch === 'maker:get-pending-interactions').length).toBe(interactionCallsBeforeLeave);
+
+      leave = makerChatStore.enterView(s);
+      await settle();
+      expect(host.invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:view').length).toBeGreaterThan(viewCallsBeforeLeave);
+    } finally {
+      leave?.();
+      makerChatStore.purgeSession(s);
+      vi.useRealTimers();
+    }
+  });
+
+  // 从未打开过的远端后台会话仅因实时事件建了切片时，收到 resyncRequired 不应拉起 ensureInitialMessages / HistoryViewController。
+  it('does not promote an unopened background remote session into ensureInitialMessages on session-sync resyncRequired', async () => {
+    const s = sid();
+    host.enableHistoryView();
+    host.seedSession(s, {}, [dbMessage(s, 'h1', 'history', '2026-10-16T00:00:00Z')]);
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
+
+    host.push('maker:event', {
+      sessionId: s,
+      event: { type: 'status', data: { status: 'Running', isRunning: true } },
+    });
+    host.push('maker:session-sync', { sessionId: s, resyncRequired: true });
+    await flush();
+    await flush();
+
+    expect(getRemoteHistoryView(s)).toBeUndefined();
+    expect(host.invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:view' || ch === 'local-db:sessions:get')).toEqual([]);
+    makerChatStore.purgeSession(s);
+  });
 });
 

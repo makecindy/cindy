@@ -153,6 +153,8 @@ describe('peerAppUpdate policy & AutoUpdateWindow', () => {
         canManageAutoUpdate: true,
         timeZone: 'Asia/Shanghai',
         runtimeKind: 'desktop',
+        activeTaskCount: 3,
+        hasNonResumableBackgroundWork: false,
       }),
     ).toMatchObject({
       state: 'available',
@@ -162,6 +164,18 @@ describe('peerAppUpdate policy & AutoUpdateWindow', () => {
       canManageAutoUpdate: true,
       timeZone: 'Asia/Shanghai',
       runtimeKind: 'desktop',
+      activeTaskCount: 3,
+      hasNonResumableBackgroundWork: false,
     });
+
+    // Rejects invalid negative/float activeTaskCount cleanly.
+    const invalidCount = parsePeerAppUpdateStatus({
+      version: 1,
+      state: 'available',
+      currentVersion: '0.2.0',
+      targetVersion: '0.2.1',
+      activeTaskCount: -1,
+    });
+    expect(invalidCount?.activeTaskCount).toBeUndefined();
   });
 });

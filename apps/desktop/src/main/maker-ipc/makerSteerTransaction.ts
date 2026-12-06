@@ -5,6 +5,7 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewSteerIntent } from
 import { TurnDispatchRejectedError, type MainOwnedSendContext } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { noteInteractionRouteSteer } from './interactionRouter.js';
+import { noteAppSteer } from './channelTurnSignal.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { prependPrivateChatContext } from './privateChatContext.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
@@ -254,6 +255,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       publishUiSessionIntervention(sessionId);
       // A channel route vouches only for its triggering sender; steered input ends that.
       noteInteractionRouteSteer(sess);
+      noteAppSteer(sessionId);
       await sess.steer(steerPayload as never, {
         ...(so[MCP_APP_MESSAGE_GUARD] || so.beforeProviderStart || appContext?.text ? {
           beforeProviderStart: async () => {

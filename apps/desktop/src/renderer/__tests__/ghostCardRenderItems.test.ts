@@ -95,6 +95,18 @@ function cardPersistence(id: string, onCreated?: (payload: unknown) => void) {
 }
 
 describe('ghost_card · live persisted tool identity', () => {
+  it('pairs a cached ACP row with the MCP name from a truncated echo', () => {
+    const cached = { ...mkGhostCall('g1'), toolName: 'Generate', acp: { kind: 'edit' } };
+    const echo = { ...cached, acp: undefined, toolInput: {}, mcpToolName: 'mcp:cindy:ghost_call', remoteContentTruncated: true };
+    const merged = makerChatStore.__hydratePersistedMessageForTest(cached, echo);
+    expect(merged.toolInput).toBe(cached.toolInput);
+    const items = itemsOf([merged, mkResult('r1', 'tu-g1', { xdt_card_id: 'card' })], snapshot({ card: readyEntry() }));
+    expect(items.filter(item => item.type === 'ghost_card')).toHaveLength(1);
+    expect(merged.acp).toBeUndefined();
+    expect(makerChatStore.__hydratePersistedMessageForTest(merged, { ...echo, mcpToolName: 'mcp:cindy:stale' }).mcpToolName)
+      .toBe(echo.mcpToolName);
+  });
+
   // ACP harness §4, unit: reloading a corrected row used to work, but merging
   // its messages:created echo kept the old card. A truncated remote echo is
   // not authoritative and must not hide the card with the same missing key.

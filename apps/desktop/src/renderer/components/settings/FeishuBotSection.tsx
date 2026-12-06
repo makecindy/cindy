@@ -578,24 +578,17 @@ export function FeishuBotSettings({
     service,
     setService,
     appId,
-    setAppId,
-    appSecret,
-    setAppSecret,
     status,
     errorMessage,
     hasSavedCreds,
     hasLoadedState,
     ownerOpenId,
-    validationError,
-    isSaving,
     isClearing,
     isReconnecting,
-    save,
     reconnect,
     clear,
   } = useFeishuBot();
 
-  const [showSecret, setShowSecret] = useState(false);
   const nav = useImBotNav();
   const replyTarget = useImReplyTarget('feishu');
   const toCompanion = replyTarget.supported && !!replyTarget.companionBotId;
@@ -613,7 +606,6 @@ export function FeishuBotSettings({
   }, [hasSavedCreds, nav]);
 
   const displayStatus = isReconnecting ? 'testing' : status;
-  const canSave = appId.trim().length > 0 && appSecret.trim().length > 0 && !isSaving;
 
   const handleClearClick = useCallback(async () => {
     const confirmed = await confirm({
@@ -626,29 +618,9 @@ export function FeishuBotSettings({
     await clear();
   }, [confirm, clear, t]);
 
-  const openLauncher = useCallback(() => {
-    window.electronAPI.openExternal?.(APP_LAUNCHER_URL[service]);
-  }, [service]);
-
-  const manualConfig = (
-    <ManualConfig
-      services={FEISHU_SERVICES}
-      service={service}
-      setService={setService}
-      appId={appId}
-      setAppId={setAppId}
-      appSecret={appSecret}
-      setAppSecret={setAppSecret}
-      showSecret={showSecret}
-      setShowSecret={setShowSecret}
-      validationError={validationError}
-      errorMessage={errorMessage}
-      isSaving={isSaving}
-      canSave={canSave}
-      onSave={save}
-      onOpenLauncher={openLauncher}
-    />
-  );
+  // 本机个人机器人新增绑定走扫码授权(#13166 的既定行为): 设备码流程自己建应用,
+  // 不再让用户手填 App ID / App Secret。云端表单没有本机 IPC, 仍用手填。
+  const qrConfig = <FeishuBotQrConfig service={service} setService={setService} />;
 
   switch (nav.page) {
     case 'groupPermission':
@@ -666,7 +638,7 @@ export function FeishuBotSettings({
     case 'setup':
       return (
         <ImBotSubPage title={t('settings.imBot.ways.personalSetupTitle')} description={t('settings.feishuBot.description')}>
-          <ImBotBlockCard>{manualConfig}</ImBotBlockCard>
+          <ImBotBlockCard>{qrConfig}</ImBotBlockCard>
         </ImBotSubPage>
       );
   }
@@ -674,7 +646,7 @@ export function FeishuBotSettings({
   if (!shouldShowSavedCredentialsCard(hasSavedCreds)) {
     return (
       <ImBotPersonalWay id={imBotSettings.feishu.targetId}>
-        <ImBotBlockCard>{manualConfig}</ImBotBlockCard>
+        <ImBotBlockCard>{qrConfig}</ImBotBlockCard>
       </ImBotPersonalWay>
     );
   }

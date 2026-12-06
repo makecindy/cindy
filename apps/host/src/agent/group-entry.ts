@@ -11,20 +11,22 @@ import { createBotGroupRemoteResourceProvider, type BotGroupRemoteService } from
 import {
   attachmentPlaceholder, chatAttachmentName, chatGroupCapabilities, chatId, createChatGroupManagement, createChatGroupProjection, createChatIdentityCache,
   groupActionInput, groupAssistantId, groupCreateInput, groupMembersInput, groupUpdateInput, isGroupRoom, projectThreadShare,
-  readChatActors, readChatMe, readChatMessages, readChatRooms, readChatSnapshot, type ChatRequest, type Message, type Room,
+  readChatActors, readChatMe, readChatMessages, readChatRooms, readChatSnapshot, type ChatRequest, type Message, type Room, type Snapshot,
 } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { isShareableThreadReply } from '../../../desktop/src/main/maker-ipc/chatServerThreads.js';
 import { createChatGroupQuote } from '../../../desktop/src/main/maker-ipc/chatGroupQuote.js';
 import { createChatServerAgentTools } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
-import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
+import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, rateLimitDeadline, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
 import type { Execution } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { botGroupStopRunEpoch, readBotGroupThreadShareCard, type BotGroupDetail } from '@cindy/maker-shared/botGroupChat';
+import { botGroupListMessage } from '@cindy/maker-shared/botGroupPresentation';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
-import { settleBounded } from '../../../desktop/src/main/maker-ipc/chatTaskAttachments.js';
+import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
+import { settleBounded, settledValues } from '../../../desktop/src/main/maker-ipc/chatTaskAttachments.js';
 import type WebSocket from 'ws';
 import { createHostGroupChanges } from './group-changes.js';
 import { createHostGroupExecutionEntry, supportsHostGroupExecution, type HostGroupExecutionBindings, type HostGroupExecutionScope } from './group-execution-entry.js';
@@ -39,14 +41,44 @@ const MAX_SHARE_SOURCE_CONCURRENCY = 4;
 
 interface GroupRead<T> {
   current(): boolean;
-  started: number;
+  freshUntil: number;
   promise: Promise<T>;
 }
 
+const inactiveRoom = (room: Room) => room.archived || Boolean(room.dissolved_at);
+
+function desktopGroupSummary(
+  projection: ReturnType<typeof createChatGroupProjection>,
+  capabilities: ReturnType<typeof chatGroupCapabilities>,
+  snapshot: Snapshot,
+  mainChat: readonly Message[],
+) {
+  const summary = projection.summary(snapshot, false, capabilities, mainChat);
+  return {
+    ...summary,
+    ...(inactiveRoom(snapshot.room) ? {
+      archived: true, canInvite: false, serverUnread: undefined,
+      teammateActivity: teammateChatActivity({
+        executions: [], plans: [], archived: true, lastMessageAt: summary.lastMessage?.createdAt ?? 0,
+      }),
+    } : {}),
+    projectDir: null,
+    speakingBotIds: [] as string[],
+    planningBotId: null,
+    openPlan: null,
+  };
+}
+
+type DesktopGroupSummary = ReturnType<typeof desktopGroupSummary>;
+type DesktopGroupRead = { summary: DesktopGroupSummary; cursor: string | null };
+type DesktopGroupList = { self: string; rooms: DesktopGroupRead[] };
+
 export interface HostGroupEntryPorts {
-  request<T>(route: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string, beforeHop?: () => void): Promise<T>;
+  request<T>(route: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string,
+    beforeHop?: () => void, readOnly?: boolean): Promise<T>;
   captureAccess(peer: string, write: boolean): () => void;
   hasViewer?(groupId?: string): boolean;
+  hasDesktopViewer?(): boolean;
   profileHoldGeneration(): number;
   profileHeld(): boolean;
   untitledAttachment?(): string;
@@ -80,19 +112,36 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   const writeAuthority = new AsyncLocalStorage<() => void>();
   const identityCache = createChatIdentityCache<Awaited<ReturnType<typeof readIdentity>>>(now);
   let listRead: GroupRead<BotGroupDetail[]> | undefined;
+  let desktopListRead: GroupRead<DesktopGroupList> | undefined;
+  let desktopRosterRead: GroupRead<Awaited<ReturnType<typeof readDesktopRoster>>> | undefined;
+  let desktopInactiveRooms: Set<string> | undefined;
+  let desktopRateLimit: { current(): boolean; retryAt: number } | undefined;
   let roomsRead: GroupRead<Room[]> | undefined;
   const summaryReads = new Map<string, GroupRead<BotGroupDetail>>();
+  const desktopSummaryReads = new Map<string, GroupRead<DesktopGroupRead>>();
   const clearGroupReads = (id = '') => {
     listRead = undefined;
-    if (id) summaryReads.delete(id);
-    else { roomsRead = undefined; summaryReads.clear(); }
+    desktopListRead = undefined;
+    if (id) {
+      summaryReads.delete(id);
+      desktopSummaryReads.delete(id);
+      // Inactive rows use /conversations alone. To observe an unarchive, their
+      // next summary must start from a fresh roster instead of the cached row.
+      if (desktopInactiveRooms?.has(id)) desktopRosterRead = undefined;
+    } else {
+      roomsRead = undefined;
+      desktopRosterRead = undefined;
+      summaryReads.clear();
+      desktopSummaryReads.clear();
+    }
   };
   const emitChanged = (id: string) => {
     clearGroupReads(id);
     ports.changed?.(id);
   };
   const changes = ports.endpoint && ports.token && ports.openSocket ? createHostGroupChanges({
-    endpoint: ports.endpoint, token: ports.token, openSocket: ports.openSocket, hasViewer: ports.hasViewer,
+    endpoint: ports.endpoint, token: ports.token, openSocket: ports.openSocket,
+    hasViewer: ports.hasViewer, hasDesktopViewer: ports.hasDesktopViewer,
     current: () => !disposed && !isAppSessionBoundaryPending(), changed: emitChanged,
     identityDenied: () => { stopExecution(); identityCache.invalidate(); emitChanged(''); },
   }) : null;
@@ -108,6 +157,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     personalListSyncedAt = -Infinity;
     clearGroupReads();
     changes?.ownerChanged(refreshViews);
+    desktopInactiveRooms = undefined;
   };
   const offInvalidated = onAppSessionInvalidated(() => { stopExecution(); invalidate(); });
   const offAuth = ports.subscribeAuth?.(() => {
@@ -130,7 +180,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return () => !disposed && !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()
       && db === getCurrentDbClientSnapshot() && generation === ports.profileHoldGeneration() && auth === authGeneration;
   };
-  const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
+  const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false): Promise<T> => {
     const current = captureScope();
     const assertWrite = writeAuthority.getStore();
     if (method !== 'GET' && !assertWrite) throwIpcError('PERMISSION_DENIED', 'Group write requires controller authorization');
@@ -139,7 +189,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       assertWrite?.();
     };
     assertCurrent();
-    const result = await ports.request<T>(route, new AbortController().signal, method, body, actorId, assertCurrent);
+    const result = await ports.request<T>(route, new AbortController().signal, method, body, actorId, assertCurrent, readOnly);
     assertCurrent();
     return result;
   };
@@ -159,9 +209,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const cooldown = [401, 429].includes(error.status) ? time + CHAT_AUTH_RETRY_MS : 0;
     return Math.max(error.retryAt ?? 0, cooldown);
   }
-  async function readIdentity() {
+  async function readIdentity(api: ChatRequest = request, includeLocalProfiles = true) {
     // A failed half of the identity read cannot release the retry while its sibling is still in flight.
-    const [meRead, actorsRead] = await Promise.allSettled([readChatMe(request), readChatActors(request)]);
+    const [meRead, actorsRead] = await Promise.allSettled([readChatMe(api), readChatActors(api)]);
     if (meRead.status === 'rejected') {
       const time = now();
       if (actorsRead.status === 'rejected' && identityRetryAt(actorsRead.reason, time) > identityRetryAt(meRead.reason, time))
@@ -182,8 +232,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     };
     const profileIds = [...directory.values()].flatMap(actor => actor.kind === 'bot' && actor.externalId ? [actor.externalId] : []);
     const profileIdSet = new Set(profileIds);
-    for (const id of profileIdSet) seenUnmatchedActiveBots.delete(id);
-    let profiles = new Map(readLocalProfilesSync(profileIds).map(profile => [profile.id, profile]));
+    if (includeLocalProfiles) for (const id of profileIdSet) seenUnmatchedActiveBots.delete(id);
+    let profiles = new Map((includeLocalProfiles ? readLocalProfilesSync(profileIds) : [])
+      .map(profile => [profile.id, profile]));
     const botId = (actorId: string) => {
       const actor = directory.get(actorId);
       return actor?.kind === 'bot' ? actor.externalId || undefined : undefined;
@@ -361,19 +412,31 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return value;
   };
   const snapshot = (id: string) => validatedSnapshot(request, id);
-  const listRooms = async (): Promise<Room[]> => {
+  const listRooms = async (
+    api: ChatRequest = request,
+    visible = (room: Room) => !room.archived,
+    desktop = false,
+  ): Promise<Room[]> => {
     const rooms: Room[] = [];
     let after: string | undefined;
-    for (let pages = 0; pages < MAX_LIST_PAGES && rooms.length < MAX_GROUPS; pages++) {
-      const page = await readChatRooms(request, after);
-      if (!Array.isArray(page)) throw new Error('INVALID_CHAT_RESPONSE');
-      rooms.push(...page.filter(room => room.state === 'joined' && isGroupRoom(room) && !room.archived).slice(0, MAX_GROUPS - rooms.length));
-      if (page.length !== 100) break;
+    const cursors = new Set<string>();
+    for (let pageNumber = 1; ; pageNumber++) {
+      const page = await readChatRooms(api, after);
+      if (!Array.isArray(page) || page.length > 100) throw new Error('INVALID_CHAT_RESPONSE');
+      const joined = page.filter(room => room.state === 'joined' && isGroupRoom(room) && visible(room));
+      if (desktop) {
+        rooms.push(...joined.filter(room => !inactiveRoom(room)), ...joined.filter(inactiveRoom));
+      } else {
+        rooms.push(...joined.slice(0, MAX_GROUPS - rooms.length));
+      }
+      // Only the existing remote-resource preview is capped. The desktop
+      // receives an authoritative roster and needs all pages.
+      if (page.length < 100 || (!desktop && (pageNumber === MAX_LIST_PAGES || rooms.length === MAX_GROUPS))) return rooms;
       const next = chatId.parse(page.at(-1)?.id);
-      if (next === after) throw new Error('INVALID_CHAT_RESPONSE');
+      if (cursors.has(next)) throw new Error('INVALID_CHAT_RESPONSE');
+      cursors.add(next);
       after = next;
     }
-    return rooms;
   };
 
   async function detail(id: string, summaryOnly: boolean, includeExecution = false): Promise<BotGroupDetail> {
@@ -428,34 +491,117 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     };
   }
 
-  const fresh = <T>(read: GroupRead<T> | undefined) => read?.current() && now() - read.started < LIST_TTL_MS ? read.promise : undefined;
-  const startRead = <T>(run: () => Promise<T>, onFail: (entry: GroupRead<T>) => void): GroupRead<T> => {
+  const fresh = <T>(read: GroupRead<T> | undefined) => read?.current() && now() < read.freshUntil ? read.promise : undefined;
+  const startRead = <T>(run: () => Promise<T>, onFail: (entry: GroupRead<T>) => void, ttlFromCompletion = false): GroupRead<T> => {
     const current = captureScope();
-    const entry = { current, started: now(), promise: run().then(result => {
+    const entry = { current, freshUntil: ttlFromCompletion ? Infinity : now() + LIST_TTL_MS, promise: run().then(result => {
       if (!current()) throw new Error('OWNER_CHANGED');
+      if (ttlFromCompletion) entry.freshUntil = now() + LIST_TTL_MS;
       return result;
     }).catch(error => { onFail(entry); throw error; }) };
     return entry;
   };
-  const cachedRooms = () => fresh(roomsRead) ?? (roomsRead = startRead(listRooms, entry => {
+  const cachedRooms = () => fresh(roomsRead) ?? (roomsRead = startRead(() => listRooms(), entry => {
     if (roomsRead === entry) roomsRead = undefined;
   })).promise;
-  const summary = (id: string) => {
-    const cached = fresh(summaryReads.get(id));
+  const readSummary = <T>(reads: Map<string, GroupRead<T>>, id: string, run: () => Promise<T>) => {
+    const cached = fresh(reads.get(id));
     if (cached) return cached;
-    const entry = startRead(() => detail(id, true), failed => {
-      if (summaryReads.get(id) === failed) summaryReads.delete(id);
+    const entry = startRead(run, failed => {
+      if (reads.get(id) === failed) reads.delete(id);
     });
-    summaryReads.set(id, entry);
+    reads.set(id, entry);
     return entry.promise;
   };
   const listGroups = () => fresh(listRead) ?? (listRead = startRead(async () => {
     const rooms = await cachedRooms();
     const visible = new Set(rooms.map(room => room.id));
     for (const id of summaryReads.keys()) if (!visible.has(id)) summaryReads.delete(id);
-    const projected = await settleBounded(rooms, SUMMARY_CONCURRENCY, room => summary(room.id));
+    const projected = await settleBounded(rooms, SUMMARY_CONCURRENCY, room =>
+      readSummary(summaryReads, room.id, () => detail(room.id, true)));
     return projected.flatMap(item => item.status === 'fulfilled' ? [item.value] : []);
   }, failed => { if (listRead === failed) listRead = undefined; })).promise;
+
+  async function readDesktopRoster(read: ChatRequest) {
+    const person = await readIdentity(read, false);
+    const desktopCapabilities = chatGroupCapabilities(person.me);
+    const visibility = createConversationListState();
+    if (desktopCapabilities.supportsListRemoval) await visibility.sync(read);
+    return { person, desktopCapabilities, rooms: await listRooms(read, room => !visibility.hidden(room.id), true) };
+  }
+
+  async function readDesktopList(): Promise<DesktopGroupList> {
+    const current = captureScope();
+    const read: ChatRequest = async <T>(route: string, method = 'GET') => {
+      if (!current()) throw new Error('OWNER_CHANGED');
+      if (method !== 'GET') throwIpcError('PERMISSION_DENIED', 'Group listing is read-only');
+      const deferred = desktopRateLimit;
+      if (deferred?.current() && now() < deferred.retryAt) {
+        throw new ChatResponseError('RATE_LIMITED', 429, deferred.retryAt);
+      }
+      try { return await request<T>(route, 'GET', undefined, undefined, true); }
+      catch (error) {
+        const retryAt = rateLimitDeadline(error, LIST_TTL_MS, now());
+        if (current() && retryAt !== undefined && (!desktopRateLimit?.current() || desktopRateLimit.retryAt < retryAt)) {
+          desktopRateLimit = { current, retryAt };
+        }
+        throw error;
+      }
+    };
+    const roster = fresh(desktopRosterRead) ?? (desktopRosterRead = startRead(() => {
+      desktopSummaryReads.clear();
+      return readDesktopRoster(read);
+    }, failed => { if (desktopRosterRead === failed) desktopRosterRead = undefined; })).promise;
+    const { person, desktopCapabilities, rooms } = await roster;
+    const projected = await settleBounded(rooms, SUMMARY_CONCURRENCY, room =>
+      readSummary(desktopSummaryReads, room.id, async () => {
+        // Historical groups remain searchable without opening history or
+        // querying execution, plans or membership for every archived room.
+        const projection = person.projection;
+        const snapshot = inactiveRoom(room)
+          ? { room: { ...room, topic: room.topic ?? '', description: room.description ?? '' }, members: [], messages: [], cursor: '' }
+          : projection.shownSnapshot(await validatedSnapshot(read, room.id));
+        // The snapshot includes topic replies. Reuse the window's fallback to
+        // the latest main-chat page only when those replies displaced its preview.
+        const mainChat = !inactiveRoom(snapshot.room) && snapshot.messages.length && !botGroupListMessage(snapshot.messages)
+          ? await readChatMessages(read, room.id, new URLSearchParams({ limit: '20' }))
+          : [];
+        if (!Array.isArray(mainChat)) throw new Error('INVALID_CHAT_RESPONSE');
+        const cursor = inactiveRoom(snapshot.room) ? null : snapshot.cursor;
+        if (cursor !== null && !/^\d+$/.test(cursor)) throw new Error('INVALID_CHAT_RESPONSE');
+        return { summary: desktopGroupSummary(projection, desktopCapabilities, snapshot, mainChat), cursor };
+      }));
+    const deferred = desktopRateLimit;
+    if (deferred?.current() && now() < deferred.retryAt) throw new ChatResponseError('RATE_LIMITED', 429, deferred.retryAt);
+    return { self: person.self, rooms: settledValues(projected) };
+  }
+
+  async function listDesktopGroups() {
+    const current = captureScope();
+    try {
+      const reading = fresh(desktopListRead) ?? (desktopListRead = startRead(readDesktopList, failed => {
+        if (desktopListRead === failed) desktopListRead = undefined;
+      }, true)).promise;
+      const { self, rooms } = await reading;
+      if (!current()) throw new Error('OWNER_CHANGED');
+      const groups = rooms.map(room => room.summary);
+      desktopInactiveRooms = new Set(groups.filter(group => group.archived).map(group => group.id));
+      // Muted and mentions-only groups do not get an account notice for every
+      // message. Give their previews the first room slots on the shared socket.
+      const priority = ({ summary }: DesktopGroupRead) => Number(summary.notificationMode === 'all');
+      const watchOrder = rooms.slice().sort((left, right) => priority(left) - priority(right));
+      const scopes = new Map(watchOrder.map(({ summary, cursor }) => [summary.id, cursor]));
+      changes?.watchDesktopList(self, scopes);
+      return { ok: true as const, groups };
+    } catch (error) {
+      // The IPC route compares its ingress owner on egress. Return a data-free
+      // failure here, including when an upstream await rejected during a switch.
+      if (!current()) return chatGroupFailure(new Error('OWNER_CHANGED'));
+      if (isIpcError(error)) throw error;
+      const retryAt = rateLimitDeadline(error, LIST_TTL_MS, now());
+      return { ...chatGroupFailure(error), ...(retryAt !== undefined ? { retryAt } : {}) };
+    }
+  }
 
   function management(person: Identity, profiles: Awaited<ReturnType<typeof readLocalProfiles>> = []) {
     const statuses = new Map(profiles.map(profile => [profile.id, profile.status]));
@@ -657,7 +803,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     executionAvailable: false,
     hostExecutionReady: () => execution?.current() === true,
   });
-  return { ...provider, refreshExecution, stopExecution,
+  return { ...provider, refreshExecution, stopExecution, listDesktopGroups,
     agentTools: hostAgentTools,
     executionReady: () => execution?.current() === true,
     settleLaneTurn: (terminal: BotGroupLaneTerminal) => execution?.settleLaneTurn(terminal),

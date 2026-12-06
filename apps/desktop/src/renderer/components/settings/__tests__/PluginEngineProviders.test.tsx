@@ -436,4 +436,18 @@ describe('plugin providers in the provider list', () => {
     expect(api.getPluginEngineUsage).not.toHaveBeenCalled();
     expect(screen.queryByTestId('provider-usage-module')).toBeNull();
   });
+
+  it('shows Google Gemini as the provider and Antigravity as the harness tag for the Antigravity engine', () => {
+    stubApi();
+    const agy = engine({
+      key: '_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      name: 'Google Gemini',
+    });
+    renderDetail(agy);
+    expect(screen.getByText('Google Gemini')).toBeTruthy();
+    expect(screen.getByTestId('plugin-engine-harness-tag').textContent).toBe('Antigravity');
+  });
 });

@@ -1,12 +1,15 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
-import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
+import { isRemoteSessionDeletionUnknown, isSharedTaskPeer } from '@cindy/device-link';
+import { extractForkErrorCode } from '@cindy/maker-shared/fork-request';
 import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { aiRenameFailureKey, sessionMenuAllowsRename } from './sessionMenu';
 import { isHostManagedSession } from './hostManagedSession';
+import { forkLatestSessionReply, sessionAllowsListFork } from './sessionListFork';
+import { remoteActionErrorI18nKey } from './agentErrorI18n';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
@@ -19,7 +22,7 @@ import {
   queueMobileOfflineInboxSnooze,
   removeMobileOfflineInboxIntent,
 } from '@/session/offlineInboxIntents';
-import { isExplicitRemoteNotFoundError, isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
+import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow, isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
 import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
@@ -45,16 +48,15 @@ import {
 import type { RemoteSession } from '@/session/types';
 import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
-import {
-  inboxCelebrationRowKey,
-  markInboxDisposition,
-  settleInboxDisposition,
-  type InboxDisposition,
-} from '@/session/inboxClearCelebration';
+import { playHaptic, type HapticKind } from '@/platform/haptics';
+import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import type {
   SessionRemovalAdvanceHandle,
   SessionRemovalAdvanceOptions,
 } from '@/session/sessionRemovalNavigation';
+
+/** Suppress phantom swipe haptics if a retried RPC only settles long after the gesture. */
+const SWIPE_HAPTIC_FRESH_MS = 4_000;
 
 /**
  * 首页与设备详情共用的任务行写回 / 滑动 / 选项菜单 / 重命名。
@@ -69,6 +71,7 @@ import type {
 export function useSessionListActions(options?: {
   animateListChange?: (apply: () => void) => void;
   preferredRpcDeviceId?: string;
+  forkNavigation?: { scope: string; open(session: RemoteSession): void };
   /** Whether an active automation is bound to the task (inbox Done then only marks it read). */
   hasActiveAutomation?: (session: RemoteSession) => boolean;
   /** Enables offline queuing for inbox Complete / Snooze actions when the owning computer is offline. */
@@ -84,6 +87,8 @@ export function useSessionListActions(options?: {
     session: RemoteSession,
     options?: SessionRemovalAdvanceOptions,
   ) => SessionRemovalAdvanceHandle | null;
+  /** Called when explicit mark-read settles while unchanged so caller can drop local unread schedule badges without flicker. */
+  onMarkedRead?: (sessionId: string, runIds: readonly string[]) => void;
 }) {
   const animateListChange = options?.animateListChange;
   const hasActiveAutomationRef = useRef(options?.hasActiveAutomation);
@@ -96,7 +101,17 @@ export function useSessionListActions(options?: {
   isDeviceOfflineRef.current = options?.isDeviceOffline;
   const prepareSessionRemovalAdvanceRef = useRef(options?.prepareSessionRemovalAdvance);
   prepareSessionRemovalAdvanceRef.current = options?.prepareSessionRemovalAdvance;
+  const onMarkedReadRef = useRef(options?.onMarkedRead);
+  onMarkedReadRef.current = options?.onMarkedRead;
   const preferredRpcDeviceId = options?.preferredRpcDeviceId;
+  const forkView = useMemo(() => ({}), [options?.forkNavigation?.scope, preferredRpcDeviceId]);
+  const forkViewRef = useRef<object | null>(forkView);
+  useLayoutEffect(() => {
+    forkViewRef.current = forkView;
+    return () => { forkViewRef.current = null; };
+  }, [forkView]);
+  const forkNavigationRef = useRef(options?.forkNavigation);
+  forkNavigationRef.current = options?.forkNavigation;
   const { t } = useTranslation();
   const { invoke, status: linkStatus, connectionEpoch, getConnectionState, getConnectionEpoch,
     getPresenceAvailability, getDevicePresenceEpoch } = useDeviceLink();
@@ -109,7 +124,30 @@ export function useSessionListActions(options?: {
   const [generatingFor, setGeneratingFor] = useState<string | null>(null);
   const pendingGeneration = useRef<{ sessionId: string; draftOnly: boolean } | null>(null);
   const unsupportedHosts = useRef(new Map<string, string>());
-  useEffect(() => () => { pendingGeneration.current = null; }, []);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pendingGeneration.current = null;
+    };
+  }, []);
+
+  const createSwipeHapticReceipt = useCallback((kind: HapticKind | undefined) => {
+    let fired = false;
+    let startedAt = Date.now();
+    return {
+      resetFreshness() {
+        startedAt = Date.now();
+      },
+      fireOnce() {
+        if (fired || !kind || !mountedRef.current) return;
+        if (Date.now() - startedAt > SWIPE_HAPTIC_FRESH_MS) return;
+        fired = true;
+        playHaptic(kind);
+      },
+    };
+  }, []);
 
   const discardRenameDraft = useCallback((editingSessionId?: string) => {
     const pending = pendingGeneration.current;
@@ -121,12 +159,14 @@ export function useSessionListActions(options?: {
   const [snoozeSessionTarget, setSnoozeSessionTarget] = useState<RemoteSession | null>(null);
   const pendingSnoozeActionRef = useRef<(() => void) | null>(null);
   const pendingSheetActionRef = useRef<(() => void) | null>(null);
+  const forkMenuScope = useRef<(() => boolean) | null>(null);
 
   const patchSession = useCallback(async (
     session: RemoteSession,
     patch: SessionMetaPatch,
     prepare?: (isLatest: () => boolean) => Promise<boolean>,
     onApplied?: () => void,
+    onDispatched?: () => void,
   ): Promise<boolean> => {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) throw new Error(t('devices.list.error.sessionDeviceNotFound'));
@@ -170,8 +210,8 @@ export function useSessionListActions(options?: {
     const applyOptimistic = () => {
       if (!write.isLatest()) return;
       rollbackSession = remoteSessionStore.getSessions().find((s) => s.id === session.id) ?? session;
-      onApplied?.();
       remoteSessionStore.applySessionPatch(shardId, session.id, localPatch);
+      onApplied?.();
       applied = true;
     };
     const releasePending = sessionPendingWrites.track(session.id, fields);
@@ -217,18 +257,20 @@ export function useSessionListActions(options?: {
           rpcDeviceId,
           'local-db:sessions:patch-meta',
           [session.id, body],
-          { preSend: assertStillLatest },
+          onDispatched
+            ? { preSend: assertStillLatest, onRequestWritten: onDispatched }
+            : { preSend: assertStillLatest },
         ).catch((error: unknown) => {
           // patch-meta's missing database row is distinct from a hidden resource
           // or an unconfirmed write. Only the row's own Host can settle its mirror.
           if (removing && rpcDeviceId === (session.canonicalDeviceId || shardId)
-              && error instanceof Error && error.message === '[NOT_FOUND] Session 不存在') {
+              && isMissingRemoteSessionRow(error)) {
             missingTargetError = error;
           }
           throw error;
         })),
         patch.status === 'deleted' ? 1 : undefined,
-      )), () => write.isLatest() && deletionCurrent());
+      )), () => write.isLatest() && deletionCurrent(), error => !!missingTargetError && error === missingTargetError);
       if (patch.snoozedUntil !== undefined && write.isLatest() && updated?.snoozedUntil !== patch.snoozedUntil) {
         throw new Error('UNSUPPORTED_CAPABILITY');
       }
@@ -365,14 +407,19 @@ export function useSessionListActions(options?: {
   // 归档预检提示 active 自动化后续会恢复原任务；沿用乐观归档事务，取消时恢复行。
   const runSwipeAction = useCallback((
     session: RemoteSession,
-    action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'snooze' | 'wake'>,
+    action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake'>,
     options: {
       skipScheduleConfirm?: boolean;
       inboxComplete?: boolean;
-      disposition?: { rowKey: string; attempt: InboxDisposition } | null;
       advance?: SessionRemovalAdvanceHandle | null;
+      hapticOnSuccess?: HapticKind;
+      onApplied?: () => void;
+      onSettled?: (succeeded: boolean) => void;
+      closeRow?: (() => void) | null;
     } = {},
   ) => {
+    const closeRow = options.closeRow === undefined ? swipeRegistry.captureSessionRowClose(session.id) : options.closeRow;
+    const haptic = createSwipeHapticReceipt(options.hapticOnSuccess);
     if (action === 'restore') {
       const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
       if (
@@ -380,7 +427,15 @@ export function useSessionListActions(options?: {
         getMobileOfflineInboxIntent(devices.rpcDeviceId, session.id)?.kind === 'complete' &&
         isSessionHostOffline(session)
       ) {
-        void applyOfflineInboxAction(session, 'undo-complete');
+        const undone = applyOfflineInboxAction(session, 'undo-complete');
+        if (undone) {
+          void undone.then((succeeded) => {
+            closeRow?.();
+            if (succeeded) haptic.fireOnce();
+          });
+        } else {
+          closeRow?.();
+        }
         return;
       }
     }
@@ -392,40 +447,46 @@ export function useSessionListActions(options?: {
             includeArchived: action === 'delete' && session.status === 'archived',
           }) ?? null
         : null;
-    const disposition = options.disposition !== undefined
-      ? options.disposition
-      : action === 'archive' && isInboxModeRef.current()
-        ? (() => {
-            const rowKey = inboxCelebrationRowKey(session);
-            return { rowKey, attempt: markInboxDisposition(rowKey, null) };
-          })()
-        : null;
-    const settleDisposition = (succeeded: boolean) => {
-      if (disposition) settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);
-    };
     const settleAndAdvance = (succeeded: boolean) => {
-      settleDisposition(succeeded);
+      options.onSettled?.(succeeded);
+      if (!succeeded || action === 'restore') closeRow?.();
+      if (succeeded) haptic.fireOnce();
       if (succeeded) advance?.commit();
       else advance?.cancel();
     };
     if (action === 'archive' && options.inboxComplete && isSessionHostOffline(session)) {
       const queued = applyOfflineInboxAction(session, 'complete');
-      if (queued) void queued.then(settleAndAdvance);
-      else settleAndAdvance(false);
+      if (queued) {
+        void queued.then((succeeded) => {
+          settleAndAdvance(succeeded);
+        });
+      } else {
+        settleAndAdvance(false);
+      }
       return;
     }
     // Inbox Done is one tap: it archives without the automation reminder (quiet runs re-archive).
-    void patchSession(session, swipeActionPatch(action), action === 'archive' && !options.skipScheduleConfirm ? async (isLatest) => {
-      const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
-      const names = devices ? await loadActiveBoundScheduleNames({
-        deviceId: devices.rpcDeviceId,
-        invoke,
-        sessionId: session.id,
-        source: session.source,
-        orcaRole: session.orcaRole,
-      }) : [];
-      return isLatest() && confirmArchiveWithSchedules(t, names);
-    } : undefined).then(
+    void patchSession(
+      session,
+      swipeActionPatch(action),
+      action === 'archive' && !options.skipScheduleConfirm ? async (isLatest) => {
+        const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+        const names = devices ? await loadActiveBoundScheduleNames({
+          deviceId: devices.rpcDeviceId,
+          invoke,
+          sessionId: session.id,
+          source: session.source,
+          orcaRole: session.orcaRole,
+        }) : [];
+        return isLatest() && confirmArchiveWithSchedules(t, names);
+      } : undefined,
+      () => {
+        // Reset freshness after any confirmation dialog so user reading time does not suppress feedback.
+        haptic.resetFreshness();
+        options.onApplied?.();
+      },
+      options.hapticOnSuccess ? () => haptic.fireOnce() : undefined,
+    ).then(
       settleAndAdvance,
       (err: unknown) => {
         if (
@@ -435,13 +496,13 @@ export function useSessionListActions(options?: {
         ) {
           const queued = applyOfflineInboxAction(session, 'complete');
           if (queued) {
-            swipeRegistry.closeOpenRow();
-            void queued.then(settleAndAdvance);
+            void queued.then((succeeded) => {
+              settleAndAdvance(succeeded);
+            });
             return;
           }
         }
         settleAndAdvance(false);
-        swipeRegistry.closeOpenRow();
         if (action === 'delete' && isRemoteSessionDeletionUnknown(err)) {
           Alert.alert(t('session.screen.deleteUnconfirmed'));
         } else {
@@ -449,7 +510,7 @@ export function useSessionListActions(options?: {
         }
       },
     );
-  }, [applyOfflineInboxAction, invoke, isSessionHostOffline, patchSession, preferredRpcDeviceId, swipeRegistry, t]);
+  }, [applyOfflineInboxAction, createSwipeHapticReceipt, invoke, isSessionHostOffline, patchSession, preferredRpcDeviceId, swipeRegistry, t]);
 
   const getTitleHostEpoch = useCallback((deviceId: string) => {
     const relayEpoch = getConnectionEpoch?.(deviceId) ?? connectionEpoch ?? 0;
@@ -497,7 +558,70 @@ export function useSessionListActions(options?: {
     }
   }, [canGenerateTitle, getTitleHostEpoch, invoke, patchSession, preferredRpcDeviceId, t]);
 
-  const applySessionSheetAction = useCallback((session: RemoteSession, action: SessionSwipeAction) => {
+  const onlineForFork = (deviceId: string) =>
+    (getConnectionState?.(deviceId).status ?? linkStatus) === 'online'
+    && !isDeviceOfflineRef.current?.(deviceId) && getPresenceAvailability?.(deviceId) !== false;
+  const forkOnlineRef = useRef(onlineForFork);
+  forkOnlineRef.current = onlineForFork;
+
+  const prepareFork = useCallback((session: RemoteSession, current: () => boolean) => {
+    const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+    if (!devices || !current()) return;
+    const deviceId = devices.rpcDeviceId;
+    const assertCurrent = () => { if (!current()) throw new Error('Fork superseded'); };
+    const assertSendable = () => {
+      assertCurrent();
+      if (!forkOnlineRef.current(deviceId)) throw new Error('[DEVICE_OFFLINE]');
+    };
+    const maker = createMobileMakerTransport({
+      deviceId, invoke: (id, channel, args) => invoke(id, channel, args, { preSend: assertSendable }),
+    });
+    const run = async (checkOnly: boolean) => {
+      if (!current()) return;
+      try {
+        assertSendable();
+        const result = await forkLatestSessionReply(maker, deviceId, session.id, assertCurrent, checkOnly);
+        if (!current()) return;
+        if (result.state === 'complete') {
+          const deviceName = session.deviceLinkDeviceName || deviceId;
+          const child = { ...result.session, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceName };
+          remoteSessionStore.upsertDeviceSession(deviceId, deviceName, child);
+          forkNavigationRef.current?.open(child);
+        } else if (result.state === 'pending') {
+          Alert.alert(t('session.forkRecovery.pendingTitle'), t('session.menu.forkPending'), [
+            { text: t('session.screen.forkCancel'), style: 'cancel' },
+            { text: t('session.forkRecovery.check'), onPress: () => run(true) },
+          ]);
+        } else if (result.state === 'check-list') {
+          Alert.alert(t('session.forkRecovery.pendingTitle'), t('session.menu.forkCheckList'));
+        }
+      } catch (error) {
+        if (!current()) return;
+        const code = extractForkErrorCode(error);
+        const key = code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN' ? 'session.menu.forkNoReply'
+          : code === 'DEVICE_OFFLINE' ? 'session.menu.aiRenameOffline'
+          : code === 'FORK_UNSUPPORTED_HISTORY' || code === 'UNSUPPORTED_CAPABILITY' || code === 'CODEX_FORK_STATE_UNAVAILABLE' ? 'session.forkRecovery.unavailableTitle'
+          : code === 'FORK_RECEIPT_UNAVAILABLE' ? 'session.menu.forkCheckList'
+          : remoteActionErrorI18nKey(String(error));
+        Alert.alert(t('session.menu.forkFailed'), key ? t(key) : code === 'FORK_FAILED' ? undefined : humanizeRemoteError(error));
+      }
+    };
+    if (!forkOnlineRef.current(deviceId)) {
+      Alert.alert(t('session.menu.forkFailed'), t('session.menu.aiRenameOffline'));
+      return;
+    }
+    let confirmed = false;
+    Alert.alert(t('session.menu.fork'), t('session.menu.forkDescription'), [
+      { text: t('session.screen.forkCancel'), style: 'cancel' },
+      { text: t('session.screen.forkConfirm'), onPress: () => {
+        if (confirmed) return;
+        confirmed = true;
+        return run(false);
+      } },
+    ]);
+  }, [invoke, preferredRpcDeviceId, t]);
+
+  const applySessionSheetAction = useCallback((session: RemoteSession, action: Exclude<SessionSwipeAction, 'fork'>) => {
     if (action === 'delete') {
       const title = projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')).trim()
         || t('devices.list.untitled');
@@ -542,6 +666,13 @@ export function useSessionListActions(options?: {
     const session = actionSheetSession;
     setActionSheetSession(null);
     if (!session) return;
+    if (action === 'fork') {
+      const current = forkMenuScope.current;
+      if (current && current() && sessionAllowsListFork(session)) {
+        pendingSheetActionRef.current = () => prepareFork(session, current);
+      }
+      return;
+    }
     if (action === 'rename' || action === 'delete' || action === 'archive' || action === 'snooze' || action === 'wake' || action === 'aiRename') {
       // Android Compose BottomSheet、iOS Expo BottomSheet、系统 Alert 都不能在 Sheet
       // dismiss 过程中再 present,否则会被吞掉或压在后面。归档可能弹自动化确认,同样延后。
@@ -549,7 +680,7 @@ export function useSessionListActions(options?: {
       return;
     }
     applySessionSheetAction(session, action);
-  }, [actionSheetSession, applySessionSheetAction]);
+  }, [actionSheetSession, applySessionSheetAction, prepareFork]);
 
   const handleSessionSheetClosed = useCallback(() => {
     const pending = pendingSheetActionRef.current;
@@ -580,13 +711,20 @@ export function useSessionListActions(options?: {
 
   const archiveSession = useCallback((session: RemoteSession) => {
     const { action } = statusToggleAction(session.status);
-    runSwipeAction(session, action);
+    runSwipeAction(session, action, { hapticOnSuccess: 'commit' });
   }, [runSwipeAction]);
 
   const showSessionOptions = useCallback((session: RemoteSession, context?: SessionOptionsContext) => {
+    const device = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+    const owner = device && !isSharedTaskPeer(device.rpcDeviceId) && captureMobileRemoteControlScope(device.rpcDeviceId);
+    // Reopening another menu, revisiting a device or losing the account grant
+    // supersedes native callbacks captured when this menu was first shown.
+    const current = (): boolean => forkMenuScope.current === current && forkViewRef.current === forkView
+      && !!owner && owner() && !getMobileAuthOwner().switching;
+    forkMenuScope.current = owner && forkNavigationRef.current ? current : null;
     setActionSheetContext(context);
     setActionSheetSession(session);
-  }, []);
+  }, [forkView, preferredRpcDeviceId]);
 
   const snoozeSession = useCallback((session: RemoteSession) => {
     swipeRegistry.closeOpenRow();
@@ -598,36 +736,20 @@ export function useSessionListActions(options?: {
     const session = snoozeSessionTarget;
     if (!session) return;
     setSnoozeSessionTarget(null);
-    // Present any save error or celebration only after the native sheet has finished dismissing.
+    // Present any save error only after the native sheet has finished dismissing.
     pendingSnoozeActionRef.current = () => {
-      const disposition = isInboxModeRef.current()
-        ? (() => {
-            const rowKey = inboxCelebrationRowKey(session);
-            return { rowKey, attempt: markInboxDisposition(rowKey, null) };
-          })()
-        : null;
-      const settleDisposition = (succeeded: boolean) => {
-        if (disposition) settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);
-      };
       if (isInboxModeRef.current() && isSessionHostOffline(session)) {
-        const queued = applyOfflineInboxAction(session, 'snooze', until);
-        if (queued) void queued.then(settleDisposition);
-        else settleDisposition(false);
+        void applyOfflineInboxAction(session, 'snooze', until);
         return;
       }
       void patchSession(session, { snoozedUntil: until }).then(
-        (succeeded) => {
-          settleDisposition(succeeded);
-        },
+        () => {},
         (err: unknown) => {
           if (isInboxModeRef.current() && isOfflineInboxTransientError(err)) {
-            const queued = applyOfflineInboxAction(session, 'snooze', until);
-            if (queued) {
-              void queued.then(settleDisposition);
+            if (applyOfflineInboxAction(session, 'snooze', until)) {
               return;
             }
           }
-          settleDisposition(false);
           Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.menu.inbox.snoozeFailed'));
         },
       );
@@ -640,7 +762,11 @@ export function useSessionListActions(options?: {
     pending?.();
   }, []);
 
-  const markSessionRead = useCallback((session: RemoteSession): Promise<boolean> => {
+  const executeMarkSessionRead = useCallback((
+    session: RemoteSession,
+    onDispatched?: () => void,
+    options?: { clearAttentionLocally?: boolean },
+  ): Promise<boolean> => {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) {
       Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.error.sessionDeviceNotFound'));
@@ -651,18 +777,37 @@ export function useSessionListActions(options?: {
     const superseded = new Error('RECEIPT_SUPERSEDED');
     const isCurrent = () => remoteSessionStore.getSessionLiveActivity(session.id) === activityAtSwipe
       && remoteSessionStore.getSessionRunStatus(session.id) === runAtSwipe;
+    let scheduleReadFailed = false;
     const maker = createMobileMakerTransport({
       deviceId: devices.rpcDeviceId,
       invoke: (deviceId, channel, args) => channel !== 'notification:clear-session-attention'
         && channel !== 'maker:schedule:mark-run-read'
         ? invoke(deviceId, channel, args)
-        : invoke(deviceId, channel, args, { preSend: () => {
-          // Recheck after reconnect/backpressure. A new run invalidates even an identical completion label.
-          if (!isCurrent()) throw superseded;
-        } }),
+        : invoke(
+          deviceId,
+          channel,
+          args,
+          onDispatched
+            ? {
+                preSend: () => {
+                  // Recheck after reconnect/backpressure. A new run invalidates even an identical completion label.
+                  if (!isCurrent()) throw superseded;
+                },
+                onRequestWritten: () => {
+                  if (!scheduleReadFailed) onDispatched();
+                },
+              }
+            : {
+                preSend: () => {
+                  // Recheck after reconnect/backpressure. A new run invalidates even an identical completion label.
+                  if (!isCurrent()) throw superseded;
+                },
+              },
+        ),
     });
     const scheduleRead = sessionMayHaveScheduleRuns(devices.rpcDeviceId, session.id, session.source)
       ? markSessionScheduleRunsRead(maker, session.id, devices.rpcDeviceId, isCurrent).catch((err: unknown) => {
+        scheduleReadFailed = true;
         if (!isCurrent()) throw superseded;
         throw err;
       }) : Promise.resolve();
@@ -671,10 +816,26 @@ export function useSessionListActions(options?: {
     const attentionRead = scheduleRead.catch(() => undefined)
       .then(() => maker.clearSessionAttention(session.id, 'explicit')).catch((err: unknown) => {
         // Older Hosts lack this channel; schedule-read has already been attempted.
-        if (err !== superseded && !isWorktreeChannelNotAllowedError(err)) throw err;
+        // Rethrow superseded so callers (haptics / inbox clear) see a cancelled receipt without alerting.
+        if (err === superseded || !isWorktreeChannelNotAllowedError(err)) throw err;
       });
     return Promise.all([scheduleRead, attentionRead]).then(
-      () => true,
+      ([markedRunIds]) => {
+        if (options?.clearAttentionLocally) {
+          const currentActivity = remoteSessionStore.getSessionLiveActivity(session.id);
+          if (remoteSessionStore.getSessionRunStatus(session.id) === runAtSwipe) {
+            if (currentActivity === activityAtSwipe) {
+              remoteSessionStore.clearSessionAttentionIfUnchanged?.(session.id, activityAtSwipe);
+            }
+            // The normal `attention=false` relay echo often deletes liveActivity before the RPC
+            // resolves; still clear local schedule unread state as long as no newer run/activity started.
+            if (markedRunIds?.length && (currentActivity === activityAtSwipe || currentActivity === null)) {
+              onMarkedReadRef.current?.(session.id, markedRunIds);
+            }
+          }
+        }
+        return true;
+      },
       (err: unknown) => {
         if (err !== superseded) {
           Alert.alert(t('devices.list.alert.actionFailed'), humanizeRemoteError(err));
@@ -684,29 +845,105 @@ export function useSessionListActions(options?: {
     );
   }, [invoke, preferredRpcDeviceId, t]);
 
+  const markSessionRead = useCallback((session: RemoteSession): Promise<boolean> => {
+    const haptic = createSwipeHapticReceipt('read');
+    return executeMarkSessionRead(session, () => haptic.fireOnce()).then((succeeded) => {
+      if (succeeded) haptic.fireOnce();
+      return succeeded;
+    });
+  }, [createSwipeHapticReceipt, executeMarkSessionRead]);
+
+  // Reading never settles a task: Done on a task that stays open records the handled time on its
+  // computer, which stamps its own clock. A host that predates the field reports none; reading
+  // still settles its tasks, so nothing is written there.
+  const recordInboxHandled = useCallback(async (session: RemoteSession): Promise<boolean> => {
+    if (session.inboxHandledAt === undefined) return true;
+    const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+    if (!devices) {
+      Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.error.sessionDeviceNotFound'));
+      return false;
+    }
+    const inboxHandled = session.lastActivityAt ?? session.userSendAt ?? null;
+    try {
+      const updated = await withTransientRemoteRetry(() => invoke<RemoteSession>(
+        devices.rpcDeviceId,
+        'local-db:sessions:patch-meta',
+        [session.id, { inboxHandled }],
+      ));
+      if (typeof updated?.inboxHandledAt !== 'string') {
+        Alert.alert(t('devices.list.alert.actionFailed'));
+        return false;
+      }
+      remoteSessionStore.applySessionPatch(devices.shardId, session.id, { inboxHandledAt: updated.inboxHandledAt });
+      return true;
+    } catch (err) {
+      Alert.alert(t('devices.list.alert.actionFailed'), humanizeRemoteError(err));
+      return false;
+    }
+  }, [invoke, preferredRpcDeviceId, t]);
+
   // Done settles this round without archiving a pinned task or recycling an automation's worktree.
+  // Committed rows disappear in place (never bouncing back to 0 like a canceled swipe); only
+  // failures or still-waiting rows close back.
   const completeSession = useCallback((session: RemoteSession) => {
+    const closeRow = swipeRegistry.captureSessionRowClose(session.id);
     const advance = prepareSessionRemovalAdvanceRef.current?.(session, { preferInboxPending: true }) ?? null;
-    const rowKey = inboxCelebrationRowKey(session);
-    const disposition = { rowKey, attempt: markInboxDisposition(rowKey) };
-    const settleDisposition = (succeeded: boolean) => {
-      settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);
-    };
-    const settleAndAdvance = (succeeded: boolean) => {
-      settleDisposition(succeeded);
+    const haptic = createSwipeHapticReceipt('commit');
+    const finishComplete = (succeeded: boolean) => {
+      if (succeeded) haptic.fireOnce();
       if (succeeded) advance?.commit();
       else advance?.cancel();
     };
+    const isWaitingForInteraction =
+      remoteSessionStore.getSessionLiveActivity?.(session.id)?.phase === 'needs-interaction';
+    const isSnoozed = taskSnoozeUntil(session) > Date.now();
+    // Mark-read alone does not clear `needs-interaction` or `snoozedUntil`, so a pinned /
+    // active-automation row in those states stays mounted and must close after settling.
+    const staysInCurrentListOnRead = isWaitingForInteraction || isSnoozed;
+    const beginInboxPreview = () => {
+      if (staysInCurrentListOnRead) {
+        return (_succeeded: boolean) => {};
+      }
+      let releasePreview: (() => void) | null = null;
+      let ended = false;
+      const start = () => {
+        if (ended) return;
+        releasePreview = remoteSessionStore.beginInboxCompletePreview?.(session.id) ?? null;
+      };
+      if (animateListChange) animateListChange(start);
+      else start();
+      return (succeeded: boolean) => {
+        if (ended) return;
+        ended = true;
+        const release = releasePreview;
+        releasePreview = null;
+        if (!release) return;
+        if (!succeeded && animateListChange) animateListChange(release);
+        else release();
+      };
+    };
     if (isSessionHostOffline(session)) {
-      swipeRegistry.closeOpenRow();
       const queued = applyOfflineInboxAction(session, 'complete');
-      if (queued) void queued.then(settleAndAdvance);
-      else settleAndAdvance(false);
+      if (queued) {
+        void queued.then((succeeded) => {
+          if (!succeeded) closeRow?.();
+          finishComplete(succeeded);
+        });
+      } else {
+        closeRow?.();
+        finishComplete(false);
+      }
       return;
     }
     if (session.pinnedAt || hasActiveAutomationRef.current?.(session)) {
-      swipeRegistry.closeOpenRow();
-      void markSessionRead(session).then(settleAndAdvance);
+      const endPreview = beginInboxPreview();
+      void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true })
+        .then(async (read) => read && recordInboxHandled(session))
+        .then((succeeded) => {
+          endPreview(succeeded);
+          if (!succeeded || staysInCurrentListOnRead) closeRow?.();
+          finishComplete(succeeded);
+        });
       return;
     }
     // An Orca Lead's active Worker may sit outside the 200-row home window; check authoritatively
@@ -714,7 +951,7 @@ export function useSessionListActions(options?: {
     if (session.orcaRole === 'lead') {
       const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
       if (devices) {
-        swipeRegistry.closeOpenRow();
+        const endPreview = beginInboxPreview();
         void loadActiveBoundScheduleNames({
           deviceId: devices.rpcDeviceId,
           invoke,
@@ -724,19 +961,46 @@ export function useSessionListActions(options?: {
         })
           .then((names) => {
             if (names.length > 0) {
-              void markSessionRead(session).then(settleAndAdvance);
+              void executeMarkSessionRead(session, () => haptic.fireOnce(), { clearAttentionLocally: true })
+                .then(async (read) => read && recordInboxHandled(session))
+                .then((succeeded) => {
+                  endPreview(succeeded);
+                  if (!succeeded || staysInCurrentListOnRead) closeRow?.();
+                  finishComplete(succeeded);
+                });
               return;
             }
-            runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, disposition, advance });
+            runSwipeAction(session, 'archive', {
+              skipScheduleConfirm: true,
+              inboxComplete: true,
+              advance,
+              hapticOnSuccess: 'commit',
+              closeRow: closeRow ?? null,
+              onApplied: () => endPreview(true),
+              onSettled: (succeeded) => endPreview(succeeded),
+            });
           })
           .catch(() => {
-            runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, disposition, advance });
+            runSwipeAction(session, 'archive', {
+              skipScheduleConfirm: true,
+              inboxComplete: true,
+              advance,
+              hapticOnSuccess: 'commit',
+              closeRow: closeRow ?? null,
+              onApplied: () => endPreview(true),
+              onSettled: (succeeded) => endPreview(succeeded),
+            });
           });
         return;
       }
     }
-    runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, disposition, advance });
-  }, [applyOfflineInboxAction, isSessionHostOffline, invoke, markSessionRead, preferredRpcDeviceId, runSwipeAction, swipeRegistry]);
+    runSwipeAction(session, 'archive', {
+      skipScheduleConfirm: true,
+      inboxComplete: true,
+      advance,
+      hapticOnSuccess: 'commit',
+    });
+  }, [animateListChange, applyOfflineInboxAction, createSwipeHapticReceipt, executeMarkSessionRead, isSessionHostOffline, invoke, preferredRpcDeviceId, recordInboxHandled, runSwipeAction, swipeRegistry]);
 
   const sessionSwipeControls = useMemo<SessionSwipeControls>(() => ({
     onSnooze: snoozeSession,
@@ -761,6 +1025,8 @@ export function useSessionListActions(options?: {
     renameSessionDraft,
     renameSessionTarget,
     allowMenuAiRename: canGenerateTitle(actionSheetSession) && generatingFor === null,
+    allowMenuFork: !!actionSheetSession && sessionAllowsListFork(actionSheetSession) && !!forkMenuScope.current?.()
+      && onlineForFork(resolveSessionWriteDevices(actionSheetSession.id, actionSheetSession, preferredRpcDeviceId)?.rpcDeviceId ?? ''),
     aiRenameBusy: generatingFor !== null && generatingFor === renameSessionTarget?.id,
     generateAiRename: renameSessionTarget && (generatingFor === renameSessionTarget.id
       || (generatingFor === null && canGenerateTitle(renameSessionTarget)))

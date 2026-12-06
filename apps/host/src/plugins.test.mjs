@@ -11,6 +11,7 @@ import { serialize } from 'node:v8';
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { createPluginControlPipe } from '../../desktop/src/main/cindy-brain/nodeRuntimePipe.ts';
+import { createGhostExecutionPipe } from '../../desktop/src/main/cindy-brain/executionPipe.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
 import { GhostOauthAccountManager } from '../../desktop/src/main/cindy-brain/ghostOauthAccounts.ts';
 import { GhostSavedCredentialManager } from '../../desktop/src/main/cindy-brain/ghostSavedCredentials.ts';
@@ -29,6 +30,7 @@ import { createHostToolService } from './agent/host-tools.ts';
 import { createHostConfirmations } from './host-confirmations.ts';
 import { heldCredentialError, holdCredentialFetch } from './agent/held-credentials.ts';
 import { createLiziMcpProviders } from '@cindy/mcps';
+import { buildGhostHostCapabilities } from '@cindy/plugin-protocol';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
@@ -78,6 +80,34 @@ const credentialAssembly = await Promise.all(['authorization', 'runtime'].map(as
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'silent' });
   return new Function('require', 'module', 'exports', output.outputFiles[0].text);
 }));
+
+test('headless plugin capabilities distinguish scheduler support from PR trigger support', async () => {
+  const ghost = { enabled: true, manifest: { id: 'test-scheduler', agent: { hostTools: ['scheduler'] } } };
+  let send;
+  const noop = () => {};
+  const imports = new Proxy({
+    buildGhostHostCapabilities, createGhostExecutionPipe, installedGhostStoragePart,
+    activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
+    createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
+    createHeadlessPluginSandbox: options => {
+      send = options.send;
+      return { adapter: {}, deliver: noop };
+    },
+  }, { get: (target, name) => name in target ? target[name] : /^[A-Z]/.test(String(name)) ? class {} : () => ({}) });
+  const module = { exports: {} };
+  credentialAssembly[1](name => name === 'node:module' ? { createRequire: () => ({ resolve: () => '/fixture/sqlite' }) }
+    : name.startsWith('node:') ? createRequire(import.meta.url)(name) : imports, module, module.exports);
+  await module.exports.createHostPluginRuntime({
+    profileDir: '/fixture/host', ownerId: 'owner', credentials: {}, getLoginEmail: () => null,
+    manager: { list: () => [ghost], findInstalledInstance: () => ghost },
+    publish: noop, assets: { nodeWorker: '/fixture/worker', close: noop }, hasScheduler: true,
+  });
+  const capabilities = await send(ghost, { type: 'host-request', kind: 'capabilities' });
+  assert.equal(capabilities.ok, true);
+  assert.equal(capabilities.features['scheduler.dedicatedSession'], true);
+  assert.equal(capabilities.features['scheduler.modelGroup'], true);
+  assert.equal(capabilities.features['scheduler.prTrigger'], false);
+});
 
 // Unit, #9825 / 4546519908: manager-only tests missed the standalone Host's
 // absent resolver wiring. Start the real Host factory on existing reference
@@ -237,7 +267,9 @@ test('page tools accept a null task without changing task-bound context', async 
     createPluginAppRegistry: () => ({ setPluginPageToolRunner(runner) { runPageTool = runner; } }),
     dataOwnerStorageKey: value => value,
     createMcpAppRevisionKeyStore: () => ({ get: () => 'revision' }),
-    createMcpAppsService: () => ({ host: {} }),
+    createMcpAppsService: () => ({ host: {}, assertSession: async () => {}, authorizeCall: async () => ({}) }),
+    createAnswerPluginCall: () => ({ call: async () => ({}) }),
+    createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
     createPluginAppPublisher: () => () => undefined,
     createGhostAttachmentResolver: () => () => undefined,
     createImageCacheStore: () => ({}), hostChatAttachments: {},

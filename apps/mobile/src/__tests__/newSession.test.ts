@@ -47,6 +47,7 @@ import {
   resolveSubmitGuardCatalog,
   resolveStartedDowngradeOrCommit,
   sessionFromCreateResult,
+  shouldDeferDialogueRuntimeStart,
   compensatePrecreatedWorktree,
   reconcileEffortAfterFallback,
   serializeNewSessionDeviceOptions,
@@ -604,7 +605,7 @@ describe('isNewSessionRuntimePending', () => {
     // 目标模式是独立创建入口:表单禁用 + 函数内兜底。
     const goalStart = source.indexOf('const createGoalSession = useCallback(');
     expect(source.slice(goalStart, goalStart + 400)).toContain('if (runtimePendingRef.current) return;');
-    expect(source).toContain('disabled={worktreeCreateBlocked || creationPending}');
+    expect(source).toContain('disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}');
     expect(source).toContain('pluginEngineChoice.controlledDeviceId === selectedDeviceId');
   });
 
@@ -2264,6 +2265,56 @@ describe('new session model', () => {
 
     expect(normalizeCreateSessionResult({ sessionId: '' })).toBeNull();
     expect(normalizeCreateSessionResult(null)).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经 normalizeCreateSessionResult 与 shouldDeferDialogueRuntimeStart 验证
+  //   延迟创建的 session 回包只有 id 与非空 workingDir 均吻合才被采信，且仅普通本机非协同 dialogue
+  //   发出 deferRuntimeStart。
+  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/agent-prewarm-and-remote-send-path.md（混合版本与字段校验）。
+  // - 现有覆盖缺口：原有测试未覆盖 createSession 返回 session 投影校验及延迟启动准入矩阵。
+  // - 最小失败输入：1) session.id / workingDir 不一致或为空；2) project / agentDeviceId / pluginEngine / orcaEnable / precreatedWorktree。
+  // - tier：unit（纯函数，毫秒级）。
+  it('accepts a deferred create session row only when id and non-empty workingDir match', () => {
+    const authoritative = {
+      id: 's-dialogue',
+      workingDir: '/dialogues/s-dialogue',
+      workspaceKind: 'dialogue',
+      source: null,
+    };
+    expect(normalizeCreateSessionResult({
+      sessionId: 's-dialogue',
+      agentKind: 'codex',
+      workDir: '/dialogues/s-dialogue',
+      session: authoritative,
+    })?.session).toEqual(authoritative);
+
+    for (const badSession of [
+      { ...authoritative, id: 'other-id' },
+      { ...authoritative, workingDir: '/dialogues/other' },
+      { ...authoritative, workingDir: '' },
+      'invalid',
+      ['not-an-object'],
+    ]) {
+      expect(normalizeCreateSessionResult({
+        sessionId: 's-dialogue',
+        agentKind: 'codex',
+        workDir: typeof badSession === 'object' && !Array.isArray(badSession) && badSession.workingDir === ''
+          ? ''
+          : '/dialogues/s-dialogue',
+        session: badSession,
+      })?.session).toBeUndefined();
+    }
+
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'dialogue' })).toBe(true);
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'project' })).toBe(false);
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'dialogue', agentDeviceId: 'other-pc' })).toBe(false);
+    expect(shouldDeferDialogueRuntimeStart({
+      workspaceKind: 'dialogue',
+      pluginEngine: { providerId: 'acp-plugin:p:h', model: 'm', effort: 'medium', permissionMode: 'auto' },
+    })).toBe(false);
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'dialogue' }, { hasOrcaEnable: true })).toBe(false);
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'dialogue' }, { hasPrecreatedWorktree: true })).toBe(false);
   });
 
   it('sessionFromCreateResult carries the draft providerId into the synthesized session (codex P1)', () => {

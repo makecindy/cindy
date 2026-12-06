@@ -12,7 +12,9 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ImportJobView, NormalizedMessage, SourceSession } from '../types';
-import { cancelImport, onImportProgress, startImport } from '../executor';
+import { cancelImport, onImportProgress, pickPluginEngineRoute, startImport } from '../executor';
+import { createSessionImportRemoteProvider, SESSION_IMPORT_COLLECTION, SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE, SESSION_IMPORT_PRIMITIVE } from '../remoteResource';
+import type { PluginEngineView } from '../../../shared/pluginEngines';
 
 const h = vi.hoisted(() => ({
   owner: 'owner-a',
@@ -54,10 +56,27 @@ vi.mock('../../maker-host/model-route-guard-live.js', () => ({
 }));
 vi.mock('../../maker-host/newMakerDefaultsCache.js', () => ({
   getSelectedNewMakerRoute: () => null,
+  getSelectedNewMakerPluginEngine: () => null,
   getRemoteNewMakerDefaults: () => ({}),
   getNewMakerModelTuning: () => ({}),
 }));
-vi.mock('../scan.js', () => ({ resolveSourceSessions: async () => new Map(h.sources), invalidateImportScan: vi.fn() }));
+vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({
+  listPluginEngineViews: () => [],
+}));
+vi.mock('../scan.js', () => ({
+  resolveSourceSessions: async () => new Map(h.sources),
+  invalidateImportScan: vi.fn(),
+  scanImportSources: async () => ({
+    candidates: [
+      { key: 'claude:c1', source: 'claude', id: 'c1', title: 'Legacy Claude', cwd: null, groupKey: 'dialogue', groupName: '', groupPath: null, dialogue: true, updatedAt: 200, archived: false, sizeBytes: 10, missingDir: false, hidden: null, unsupportedVersion: null },
+      { key: 'antigravity:a1', source: 'antigravity', id: 'a1', title: 'New Antigravity', cwd: null, groupKey: 'dialogue', groupName: '', groupPath: null, dialogue: true, updatedAt: 300, archived: false, sizeBytes: 10, missingDir: false, hidden: null, unsupportedVersion: null },
+    ],
+    hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 },
+    sources: [],
+    sourceErrors: [],
+    scannedAt: 1,
+  }),
+}));
 vi.mock('../sources/index.js', () => ({ adapterFor: () => ({ label: 'Example', read: h.read }) }));
 vi.mock('../handoff.js', () => ({ buildImportHandoffMarker: async () => undefined }));
 vi.mock('../writer.js', () => ({
@@ -178,5 +197,65 @@ describe('import completion notifications without an import page', () => {
       includeArchived: true,
     });
     expect(h.tap.mock.calls).toEqual(notifications());
+  });
+
+  it('routes preferred ACP plugin engines for Antigravity, DeepSeek, and selected local plugin engine', () => {
+    const agyView = {
+      ghostId: 'cindy-antigravity-acp',
+      harnessId: 'antigravity',
+      providerId: 'plugin-engine:antigravity',
+      name: 'Antigravity',
+      suspended: false,
+      availability: { state: 'ready' },
+      defaultModelAllowed: true,
+      models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro', defaultEffort: 'high' }],
+    } as unknown as PluginEngineView;
+    const dshView = {
+      ghostId: 'cindy-deepseek-acp',
+      harnessId: 'dsh',
+      providerId: 'plugin-engine:dsh',
+      name: 'DeepSeek Harness',
+      suspended: false,
+      availability: { state: 'ready' },
+      defaultModelAllowed: true,
+      models: [{ id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }],
+    } as unknown as PluginEngineView;
+    const disabledView = { ...agyView, providerId: 'plugin-engine:disabled', suspended: true } as unknown as PluginEngineView;
+
+    expect(pickPluginEngineRoute('antigravity', undefined, [disabledView, agyView, dshView])).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'plugin-engine:antigravity',
+      harnessLabel: 'Antigravity',
+    });
+    expect(pickPluginEngineRoute('deepseek', undefined, [agyView, dshView])).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'plugin-engine:dsh',
+      harnessLabel: 'DeepSeek Harness',
+    });
+    // Non-native generic source follows user's selected local plugin engine, ignoring remote plugin engines.
+    expect(pickPluginEngineRoute(undefined, { providerId: 'plugin-engine:antigravity', modelId: 'gemini-3-pro', effort: 'high' }, [agyView])).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'plugin-engine:antigravity',
+      model: 'gemini-3-pro',
+      effort: 'high',
+    });
+    expect(pickPluginEngineRoute(undefined, { providerId: 'plugin-engine:antigravity', modelId: 'gemini-3-pro', deviceId: 'remote-mac' }, [agyView])).toBeNull();
+  });
+
+  it('gates extended session-import sources behind session-import-sources-v2 for legacy mobile compatibility', async () => {
+    const provider = createSessionImportRemoteProvider();
+    const legacy = await provider.get!({} as never, {
+      ref: { collectionId: SESSION_IMPORT_COLLECTION, kind: 'import', id: 'scan' },
+      client: { protocolVersion: 1, primitives: [SESSION_IMPORT_PRIMITIVE], locale: 'en' },
+    });
+    const legacyData = legacy.blocks![0]!.data as { candidates: Array<{ source: string }> };
+    expect(legacyData.candidates.map((c) => c.source)).toEqual(['claude']);
+
+    const modern = await provider.get!({} as never, {
+      ref: { collectionId: SESSION_IMPORT_COLLECTION, kind: 'import', id: 'scan' },
+      client: { protocolVersion: 1, primitives: [SESSION_IMPORT_PRIMITIVE, SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE], locale: 'en' },
+    });
+    const modernData = modern.blocks![0]!.data as { candidates: Array<{ source: string }> };
+    expect(modernData.candidates.map((c) => c.source)).toEqual(['antigravity', 'claude']);
   });
 });

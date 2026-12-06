@@ -17,6 +17,9 @@ const mock = vi.hoisted(() => ({
   now: undefined as number | undefined,
   userData: '',
   receiving: undefined as undefined | { sink: string; reply: () => void },
+  closeCommands: [] as string[],
+  contentsMode: 'live' as 'live' | 'destroyed-getter' | 'send-throws' | 'destroyed-contents',
+  beforeQuit: undefined as (() => void) | undefined,
 }));
 vi.mock('@cindy/device-link', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/device-link')>();
@@ -32,7 +35,12 @@ vi.mock('node:crypto', async (importOriginal) => {
 });
 vi.mock('electron', () => ({
   ipcMain: { handle: (key: string, fn: (...args: any[]) => any) => mock.handlers.set(key, fn) },
-  app: { on: vi.fn(), getPath: (kind: string) => kind === 'userData' && mock.userData ? mock.userData : os.tmpdir() },
+  app: {
+    on: vi.fn((event: string, fn: () => void) => {
+      if (event === 'before-quit') mock.beforeQuit = fn;
+    }),
+    getPath: (kind: string) => kind === 'userData' && mock.userData ? mock.userData : os.tmpdir(),
+  },
 }));
 vi.mock('../../appSessionState', () => ({
   getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: 'cache-owner' }),
@@ -48,29 +56,36 @@ vi.mock('../broadcast-tap', () => ({
 vi.mock('../../remote-desktop/iceConfig', () => ({ loadDesktopIceServers: mock.iceConfig }));
 vi.mock('../../remote-desktop/captureWindow', () => ({
   DesktopCaptureWindow: class {
-    contents: any = null;
+    private liveContents: any = null;
+    get contents() {
+      if (mock.contentsMode === 'destroyed-getter') throw new TypeError('Object has been destroyed');
+      return this.liveContents;
+    }
     async start() {
       await mock.ready();
-      this.contents = {
-        isDestroyed: () => false,
-        send: (_channel: string, id: string, c: { action: string; sink?: string }) => {
-          if (c.action !== 'close') {
-            mock.sent.push(c.action);
-            mock.commands.push(c);
-            const reply = () =>
-              mock.handlers.get('file-peer:host:reply')!({}, id, true, mock.commandReply(c.action));
-            if (c.action === 'receive') {
-              mock.receiving = { sink: c.sink!, reply };
-              return;
-            }
-            if (mock.replyDelay) setTimeout(reply, mock.replyDelay);
-            else reply();
+      this.liveContents = {
+        isDestroyed: () => mock.contentsMode === 'destroyed-contents',
+        send: (_channel: string, id: string, c: { action: string; connection?: string; sink?: string }) => {
+          if (mock.contentsMode === 'send-throws') throw new TypeError('Object has been destroyed');
+          if (c.action === 'close') {
+            if (c.connection) mock.closeCommands.push(c.connection);
+            return;
           }
+          mock.sent.push(c.action);
+          mock.commands.push(c);
+          const reply = () =>
+            mock.handlers.get('file-peer:host:reply')!({}, id, true, mock.commandReply(c.action));
+          if (c.action === 'receive') {
+            mock.receiving = { sink: c.sink!, reply };
+            return;
+          }
+          if (mock.replyDelay) setTimeout(reply, mock.replyDelay);
+          else reply();
         },
       };
     }
     dispose() {
-      this.contents = null;
+      this.liveContents = null;
     }
     assertSender() {}
     registered() {}
@@ -409,6 +424,8 @@ describe('authorized file peer source', () => {
     mock.now = undefined;
     mock.sent.length = 0;
     mock.commands.length = 0;
+    mock.closeCommands.length = 0;
+    mock.contentsMode = 'live';
     mock.iceConfig.mockReset().mockResolvedValue([]);
     mock.ready.mockReset().mockResolvedValue();
     mock.replyDelay = 0;
@@ -1599,4 +1616,99 @@ describe('authorized file peer source', () => {
       vi.useRealTimers();
     }
   });
+
+  // Production crash CN-5C2Q-K2ZC / unit: during forceQuit(), before-quit -> stopFilePeers()
+  // closes multiple active connections after the capture BrowserWindow is already destroyed.
+  // Existing tests only cover a live capture window; a throwing host.contents or send() aborted
+  // stopConnection() before rejecting pending replies, closing open handles, clearing timers,
+  // or disposing the host. Minimal failure: 2 active connections (in-flight receive + open source)
+  // torn down via before-quit while contents throws Object has been destroyed.
+  it.each(['destroyed-getter', 'send-throws', 'destroyed-contents'] as const)(
+    'finishes multi-connection before-quit cleanup without throwing when capture window is %s',
+    async (mode) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      const opened = vi.spyOn(fsPromises, 'open');
+      const dispose = vi.spyOn(DesktopCaptureWindow.prototype, 'dispose');
+      try {
+        const invoke = receiveInvoke();
+        const tracked = async (index: number) => {
+          const handle = await (opened.mock.results[index].value as ReturnType<
+            typeof fsPromises.open
+          >);
+          const close = handle.close.bind(handle);
+          const state = { closed: false };
+          handle.close = async () => {
+            await close();
+            state.closed = true;
+          };
+          return state;
+        };
+
+        // Connection 1 (controller receive): open sink file + pending receive reply + timers.
+        const transfer = tryPeerFile('quit-peer-a', 'xdt-file://test', invoke);
+        await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+        const receive = mock.receiving!;
+        await mock.handlers.get('file-peer:host:write')!({}, receive.sink, 0, 'aGU=');
+        const sink = await tracked(opened.mock.calls.findIndex((call) => call[1] === 'wx'));
+
+        // Connection 2 (host source): open source file + idle timer + progress monitor.
+        const other = await connect('quit-peer-b');
+        const before = opened.mock.calls.length;
+        const { ticket } = await open(other.connection, 'quit-peer-b');
+        const source = await tracked(before);
+
+        mock.contentsMode = mode;
+        expect(() => mock.beforeQuit?.()).not.toThrow();
+
+        await expect(transfer).rejects.toThrow('FILE_PEER_CANCELLED');
+        await vi.waitFor(() => expect(sink.closed && source.closed).toBe(true));
+        await expect(read(other.connection, ticket, 0)).rejects.toThrow();
+        await expect(
+          mock.handlers.get('file-peer:host:write')!({}, receive.sink, 2, 'bGxv'),
+        ).rejects.toThrow('FILE_PEER_BLOCK');
+        expect(dispose).toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        mock.contentsMode = 'live';
+        opened.mockRestore();
+        dispose.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  // Unit regression: hardening destroyed-window teardown must preserve the close IPC
+  // command sent to a live capture window when one of multiple connections closes.
+  it('still sends the close command to a live capture window when another connection remains open', async () => {
+    const a = await connect('live-peer-a');
+    const b = await connect('live-peer-b');
+
+    stopFilePeers('live-peer-a');
+
+    expect(mock.closeCommands).toEqual([a.connection]);
+    await expect(open(a.connection, 'live-peer-a')).rejects.toThrow('FILE_PEER_CLOSED');
+    await expect(open(b.connection, 'live-peer-b')).resolves.toMatchObject({ size: 5 });
+  });
+
+  // Unit regression: if the capture window dies right as sendCommand dispatches, it must
+  // reject with FILE_PEER_CLOSED without leaving an orphaned reply entry or timer behind.
+  it.each(['destroyed-contents', 'send-throws'] as const)(
+    'cleans up pending reply timers when sendCommand hits a %s capture window',
+    async (mode) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      try {
+        // Pre-start the host window with one healthy connection so prepareHost() sees an existing
+        // host.contents, then make the window fail right before the second offer's sendCommand().
+        await connect('healthy-peer');
+        mock.contentsMode = mode;
+        await expect(connect('dying-send-peer')).rejects.toThrow('FILE_PEER_CLOSED');
+        mock.contentsMode = 'live';
+        stopFilePeers();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        mock.contentsMode = 'live';
+        vi.useRealTimers();
+      }
+    },
+  );
 });

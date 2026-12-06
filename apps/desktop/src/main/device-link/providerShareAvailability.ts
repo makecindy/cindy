@@ -16,7 +16,7 @@ import { isCrossRegionShare, crossRegionAvailabilityRequest } from './providerSh
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { getProviderGroupDirectory } from '../provider-group/runtime.js';
 import { findReceivedShare, providerShareAccessEpoch } from './providerShareGuest.js';
-import { pendingCleanupStandbyGuests, reconcileStandbyGuest } from './providerShareAvailabilityGuests.js';
+import { pendingCleanupStandbyGuests, reconcileStandbyGuest, standbyGuestFenceState } from './providerShareAvailabilityGuests.js';
 import { withAvailabilityPolicyLock, rememberAvailabilityShare } from './providerShareAvailabilityPolicy.js';
 import { consistentShareAvailabilityModels, type ShareAvailabilityModel as Model } from './providerShareAvailabilityModels.js';
 /** Offline-owner admission. This contains public identities and grants, never provider credentials. */
@@ -34,7 +34,7 @@ import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { getProviderShareUsageStore } from './providerShareUsageStore.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
-import { isAgentNetProviderShare, providerShareOwnerKey } from './providerShareApi.js';
+import { isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, providerShareOwnerKey } from './providerShareApi.js';
 import { applyProviderShareDelegation, delegatedProviderShareLeases, invalidateProviderShareDelegation } from './providerShareDelegatedAccess.js';
 
 export const PROVIDER_SHARE_AVAILABILITY_CAPABILITY = 'provider-share-availability-v1';
@@ -55,10 +55,10 @@ export function shareAvailabilityRequest<T>(
   action: string,
   body: unknown = {},
   guest = false,
-  options?: { expectedErrors?: readonly { status: number }[] },
+  options?: { expectedErrors?: readonly { status: number }[]; preSend?: () => void },
 ): Promise<T> {
   return requestAvailability<T>(shareId, action, body, guest && isCrossRegionShare(shareId)
-    ? () => crossRegionAvailabilityRequest(shareId, action, body) : undefined, options);
+    ? () => crossRegionAvailabilityRequest(shareId, action, body, options?.preSend) : undefined, options);
 }
 
 /** Only the live owner publishes; failed reads publish no permission, not an unrestricted default. */
@@ -70,8 +70,8 @@ async function publishUnlocked(shares: readonly ProviderShareOwned[]): Promise<v
   const assertCurrent = captureProviderManagementScope();
   for (const share of shares) {
     assertCurrent();
-    if (share.hostDeviceId !== getDeviceId() || pluginEngineKeyFromProviderId(share.providerId)
-      || isAgentNetProviderShare(share.shareId)) continue;
+    if (!isLegacyProviderShareAvailabilityAllowed() || share.hostDeviceId !== getDeviceId()
+      || pluginEngineKeyFromProviderId(share.providerId) || isAgentNetProviderShare(share.shareId)) continue;
     const key = sharePublishKey(share.shareId);
     const group = readProviderGroup(share.providerId);
     const enabledLocally = !!group && readDeviceLinkSettings().remoteControlEnabled && isRemoteProviderInvocationAllowed(share.providerId);
@@ -233,17 +233,31 @@ type AvailabilityCatalog = { providers: ProviderView[]; providerOrder: string[];
 const catalogReads = new Map<string, Promise<AvailabilityCatalog>>();
 
 /** Provider and capability reads in one refresh share only the in-flight download, never a cached grant. */
-export async function readShareAvailabilityCatalog(shareId: string): Promise<AvailabilityCatalog> {
+export async function readShareAvailabilityCatalog(
+  shareId: string,
+  options?: { preSend?: () => void },
+): Promise<AvailabilityCatalog> {
   const assertCurrent = captureProviderManagementScope();
   const owner = providerShareOwnerKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
   const epoch = providerShareAccessEpoch(shareId);
   const verify = () => {
+    options?.preSend?.();
     assertCurrent();
     if (providerShareOwnerKey() !== owner || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint
       || providerShareAccessEpoch(shareId) !== epoch) throw new ProviderShareScopeChangedError();
   };
   verify();
+  if (options?.preSend) {
+    try {
+      const result = await readCatalog(shareId, verify);
+      verify();
+      return result;
+    } catch (error) {
+      verify();
+      throw error;
+    }
+  }
   const key = JSON.stringify([owner, endpoint, shareId, epoch]);
   let pending = catalogReads.get(key);
   if (!pending) {
@@ -262,8 +276,14 @@ export async function readShareAvailabilityCatalog(shareId: string): Promise<Ava
   }
 }
 
-async function readCatalog(shareId: string): Promise<AvailabilityCatalog> {
-  const value = await shareAvailabilityRequest<{ providerId: string; providerLabel: string; models: Model[] }>(shareId, 'catalog', {}, true);
+async function readCatalog(shareId: string, preSend?: () => void): Promise<AvailabilityCatalog> {
+  const value = await shareAvailabilityRequest<{ providerId: string; providerLabel: string; models: Model[] }>(
+    shareId,
+    'catalog',
+    {},
+    true,
+    preSend ? { preSend } : undefined,
+  );
   const models: ProviderView['models'] = {};
   for (const row of value.models) {
     if (!['claude-code', 'codex', 'pi'].includes(row.kind) || typeof row.id !== 'string' || typeof row.name !== 'string') throw new Error('Invalid shared catalog');
@@ -281,32 +301,70 @@ function standbyProbeKey(controller: string): string {
 /** Called by the executor before admitting the guest. Server response, not guest input, supplies every grant field. */
 export async function prepareShareAvailability(
   controller: string,
-  options?: { expectedErrors?: readonly { status: number }[] },
+  options?: {
+    expectedErrors?: readonly { status: number }[];
+    opportunistic?: boolean;
+    sessionId?: string;
+    forLinkOpen?: boolean;
+  },
 ): Promise<void> {
   const peer = parseProviderSharePeer(controller);
   if (peer?.role !== 'guest') return;
   const assertCurrent = captureProviderManagementScope();
   assertCurrent();
-  if (isAgentNetProviderShare(peer.shareId)) return;
+  if (!isLegacyProviderShareAvailabilityAllowed() || isAgentNetProviderShare(peer.shareId, controller)) return;
   const key = standbyProbeKey(controller);
   const verify = () => {
     assertCurrent();
     if (standbyProbeKey(controller) !== key) throw new ProviderShareScopeChangedError();
   };
+  let mustVerifyLive = false;
+  if (options?.opportunistic) {
+    const settings = readDeviceLinkSettings();
+    if (!settings.remoteControlEnabled) return;
+    const fence = standbyGuestFenceState(controller);
+    const peerLeases = delegatedProviderShareLeases().filter(item => item.peer === controller);
+    const hasActiveStandbyLease = peerLeases.some(item => item.lease.availability);
+    const hasDirectLease = (sessionId?: string) => peerLeases.some(item =>
+      !item.lease.availability
+      && !item.lease.standby?.only
+      && (!sessionId || item.sessionId === sessionId)
+      && !settings.revokedControllers?.includes(item.lease.ownerDeviceId)
+      && isRemoteProviderInvocationAllowed(item.lease.access.providerId),
+    );
+    if ((options.sessionId || options.forLinkOpen) && !hasActiveStandbyLease && fence === 'none' && hasDirectLease(options.sessionId)) {
+      return;
+    }
+    mustVerifyLive = hasActiveStandbyLease || (fence === 'clean' && hasDirectLease());
+    if (!mustVerifyLive && standbyPrepareBackoff.remaining(key) > 0) return;
+  }
   const existing = preparations.get(key);
   if (existing) return existing;
+  const priorKind = options?.opportunistic ? standbyPrepareBackoff.kind(key) : undefined;
+  const requestOptions = options?.expectedErrors
+    ? { expectedErrors: options.expectedErrors }
+    : priorKind
+      ? { expectedErrors: expectedErrorsForStandbyProbe(priorKind) }
+      : undefined;
   const pending = (async () => {
     let prepared: Preparation;
-    try { prepared = await shareAvailabilityRequest<Preparation>(peer.shareId, 'prepare', { memberId: peer.memberId, guestDeviceId: peer.deviceId }, false, options); }
+    try { prepared = await shareAvailabilityRequest<Preparation>(peer.shareId, 'prepare', { memberId: peer.memberId, guestDeviceId: peer.deviceId }, false, requestOptions); }
     catch (error) {
       verify();
-      if ((error as { code?: unknown })?.code === 'NOT_FOUND') {
+      const kind = classifyStandbySyncFailure(error);
+      if (kind === 'not_found') {
         for (const item of delegatedProviderShareLeases()) if (item.peer === controller && item.lease.availability) {
           invalidateProviderShareDelegation(item.peer, item.sessionId, item.lease.nonce);
         }
         // An absent standby policy/endpoint does not prove that the share member
         // was removed. Direct owner grants use the same guest history: retain it
         // until verified membership reapproval or an authenticated owner forget.
+      }
+      if (options?.opportunistic && !mustVerifyLive && kind) {
+        const state = standbyPrepareBackoff.fail(key, kind);
+        const details = { action: 'prepare', kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
+        if (state.firstFailure) log.warn('shared standby admission probe unavailable', details);
+        else log.debug('shared standby admission probe still unavailable', details);
       }
       throw error;
     }
@@ -346,8 +404,9 @@ export async function reportShareAvailabilityStatus(shareId: string, sessionId: 
 
 export async function lookupShareAvailability(shareId: string, sessionId: string): Promise<Assignment | null> {
   if (findReceivedShare(shareId)?.standbyOnline === undefined) return null;
+  if (isAgentNetProviderShare(shareId) || (!isCrossRegionShare(shareId) && !isLegacyProviderShareAvailabilityAllowed())) return null;
   try { return (await shareAvailabilityRequest<{ assignment: Assignment | null }>(shareId, 'lookup', { sessionId }, true)).assignment; }
-  catch (error) { if ((error as { code?: unknown })?.code === 'NOT_FOUND') return null; throw error; }
+  catch (error) { if (classifyStandbySyncFailure(error) === 'not_found') return null; throw error; }
 }
 export async function acceptShareAvailability(controller: string, sessionId: string): Promise<void> {
   const item = delegatedProviderShareLeases().find(row => row.peer === controller && row.sessionId === sessionId);

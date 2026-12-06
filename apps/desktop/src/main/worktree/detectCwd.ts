@@ -14,15 +14,18 @@ import { gitPathOutput } from './gitPathOutput.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import type { DetectCwdResp } from './types.js';
 
-const scheduledDetectCwd = createCwdProbeScheduler(detectCwdOnce);
-type DetectCwdOptions = Pick<GitExecOpts, 'repairSafeDirectory'>;
+const scheduledDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+  detectCwdOnce(cwd, { ...opts, signal }));
+type DetectCwdOptions = Pick<GitExecOpts, 'repairSafeDirectory' | 'signal' | 'timeoutMs' | 'deadlineAtMs'>;
 // Read-only callers must never borrow a pending probe that can change global trust.
-const scheduledReadOnlyDetectCwd = createCwdProbeScheduler((cwd) => detectCwdOnce(cwd, { repairSafeDirectory: false }));
+const scheduledReadOnlyDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+  detectCwdOnce(cwd, { ...opts, repairSafeDirectory: false, signal }));
 export function detectCwd(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResp> {
   // Automatic snapshots own cancellation. Never lend their abortable probe to
   // an unrelated UI request (or borrow an unabortable pending UI probe).
   if (currentOperationBudget()) return operationWait(detectCwdOnce(cwd, opts));
-  return opts?.repairSafeDirectory === false ? scheduledReadOnlyDetectCwd(cwd) : scheduledDetectCwd(cwd);
+  const scheduled = opts?.repairSafeDirectory === false ? scheduledReadOnlyDetectCwd : scheduledDetectCwd;
+  return scheduled(cwd, opts?.signal, opts);
 }
 
 // Share the work budget across realpath and every Git query. Git's additional
@@ -183,13 +186,13 @@ function recordGitUnavailable(
   detectCwdResultCache.clear();
 }
 
-// Short-TTL stat-validated cache for completed `detectCwd` probes.
-// Eliminates repeated `git` spawns during focus / session-switch / tool-message
-// bursts (where Windows `CreateProcessW` synchronously blocks the main thread)
+// Stat-validated cache for completed `detectCwd` probes.
+// Eliminates repeated `git` spawns across focus / session-switch / draft-submit
+// flows (where Windows `CreateProcessW` synchronously blocks the main thread)
 // while validating cwd directory identity, `.git` stat/content + `HEAD` content
 // (or ancestor absence of `.git`) before every hit so `git checkout`,
 // `git worktree remove`, and `git init` are observed immediately with zero staleness.
-const DETECT_CWD_CACHE_TTL_MS = 5_000;
+const DETECT_CWD_CACHE_TTL_MS = 60_000;
 const DETECT_CWD_CACHE_MAX_ENTRIES = 64;
 const DETECT_CWD_VALIDATION_TIMEOUT_MS = 500;
 const MAX_NON_GIT_ANCESTOR_WALK = 64;
@@ -558,7 +561,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
   // First miss logs at info; subsequent TTL re-probes while still missing stay silent.
   const spawnEnoentDiagnosticLevel =
     consecutiveGitUnavailableCount > 0 ? 'silent' : 'info';
-  const deadline = performance.now() + CWD_PROBE_TIMEOUT_MS;
+  const deadline = Math.min(performance.now() + CWD_PROBE_TIMEOUT_MS, opts?.deadlineAtMs ?? Number.POSITIVE_INFINITY);
   const probeGit = async (args: readonly string[], dir?: string) => {
     currentOperationBudget()?.check();
     const timeoutMs = Math.ceil(deadline - performance.now());
@@ -582,7 +585,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
     // Keep timeout/pool exhaustion unknown; falling back to a symlink spelling
     // could recreate the false linked-worktree result we are trying to avoid.
     if (err?.code === 'WORKDIR_PROBE_TIMEOUT' || err?.code === 'WORKDIR_PROBE_UNAVAILABLE') throw err;
-    if (err?.code === 'ENOENT') return null;
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
     return cwd;
   });
   const out: DetectCwdResp = {
@@ -730,7 +733,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions): Promise<Dete
     }
   }
 
-  // A missing directory can only answer the cwd-independent installation check.
+  // A missing or non-directory path can only answer the cwd-independent installation check.
   if (physicalCwd === null) return out;
 
   // 2. rev-parse --show-toplevel: 拿 repo 根

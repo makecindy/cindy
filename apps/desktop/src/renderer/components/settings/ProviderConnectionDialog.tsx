@@ -491,7 +491,8 @@ export function ProviderConnectionDialog({
 }: ProviderConnectionDialogProps) {
   const { t, i18n } = useTranslation();
   // The cloud instance settings page supplies its instance; otherwise this computer.
-  const api = useProviderSetupSource() ?? localProviderSetup;
+  const setupSource = useProviderSetupSource();
+  const api = setupSource ?? localProviderSetup;
   const dialog = useDialogExit(returnFocusRef);
   const suspendedRef = useRef(suspended);
   useLayoutEffect(() => { suspendedRef.current = suspended; }, [suspended]);
@@ -644,7 +645,7 @@ export function ProviderConnectionDialog({
   // 拉取成功后的勾选弹层：行集合 = 拉取结果 ∪ 表单已填（后者默认勾选、保留用户显示名）。
   const [runtimeFill, setRuntimeFill] = useState<RuntimeFillDialogState | null>(null);
   const picker = childLayer?.kind === 'model-picker' ? childLayer.value : null;
-  const providerChoices = useMemo(() => providerSearchChoices(providers, sortPresetsForRegion(withSpeechApiPresets(presets), CURRENT_CINDY_REGION), i18n.language, t('settings.providers.local.title'), t('settings.providers.llamacpp.title'), OFFICIAL_API_PRESETS), [providers, presets, i18n.language, t]);
+  const providerChoices = useMemo(() => providerSearchChoices(providers, sortPresetsForRegion(withSpeechApiPresets(presets), CURRENT_CINDY_REGION), i18n.language, t('settings.providers.local.title'), t('settings.providers.llamacpp.title'), OFFICIAL_API_PRESETS, !setupSource), [providers, presets, i18n.language, t, setupSource]);
   const presetMenuOpen = childLayer?.kind === 'preset-menu';
   const [keyHydrationReady, setKeyHydrationReady] = useState(!editing);
   const [keyHydrationFailed, setKeyHydrationFailed] = useState<Record<DialogAgentKind, boolean>>({
@@ -2185,8 +2186,12 @@ export function ProviderConnectionDialog({
       const baseUrl = endpointTemplate?.includes('{')
         ? canonicalProviderEndpoint(endpointTemplate, typedBaseUrl) ?? typedBaseUrl
         : typedBaseUrl;
+      const savedClaude = initial?.runtimes['claude-code'];
       runtimes[a] = {
         baseUrl,
+        ...(a === 'claude-code' && rf.wireProtocol === 'anthropic-messages' && savedClaude?.supportsDeferredTools === true &&
+          savedClaude.baseUrl === baseUrl && (savedClaude.requestPath ?? '') === (requestPath ?? '')
+          ? { supportsDeferredTools: true } : {}),
         ...(rf.catalogPresetId ? { catalogPresetId: rf.catalogPresetId } : {}),
         ...(requestPath ? { requestPath } : {}),
         ...(savedWireProtocol ? { wireProtocol: savedWireProtocol } : {}),

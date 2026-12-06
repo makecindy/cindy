@@ -32,7 +32,7 @@ import { encodeCatalogModelPin } from '../../../shared/catalogModelPin.js';
 import { buildAuxiliaryRouteOptions } from '../auxiliaryRouteRefs.js';
 import { getEffectiveAuxiliaryModelChain } from '../resolveAuxiliaryModelChain.js';
 
-const pin = (providerId: string, model: string, agentKind: 'codex' | 'claude-code' = 'codex') => encodeCatalogModelPin({ providerId, agentKind, model });
+const pin = (providerId: string, model: string, agentKind: AuxiliaryModelOption['agentKind'] = 'codex') => encodeCatalogModelPin({ providerId, agentKind, model });
 
 const MERGED = {
   id: 'src:auto:openai:luna', name: 'GPT-6 Luna', strategy: 'expiring' as const,
@@ -118,6 +118,29 @@ describe('auxiliary models that point at a smart route', () => {
       ['route:gone', 'sroute:mine', false, { kind: 'route', name: '', members: 0 }],
     ]);
     expect(options[0]).toMatchObject({ modelName: 'GPT-6 Luna', subscription: true, modelId: 'gpt-6-luna' });
+  });
+
+  // #15238：普通任务可选的 Claude 订阅不能直连；两类路由都应展示实际可用的 Pi 来源。
+  it('uses one eligible member for auxiliary engine and model metadata', () => {
+    const api = { agentKind: 'pi' as const, providerId: 'api', model: 'api/haiku' };
+    const candidates = [...MINE.candidates, api];
+    h.config = { routes: [{ ...MERGED, candidates }, { ...MINE, candidates }] };
+    const routing = { pi: { upstream: 'https://api.example', authStrategy: 'api-key-header', wireProtocol: 'anthropic-messages' } } as const;
+    const usable = new Map([[pin(api.providerId, api.model, 'pi'), {
+      modelName: 'Haiku', subscription: false, agentSuffix: 'Pi', routing,
+    }]]);
+
+    const [merged, custom] = buildAuxiliaryRouteOptions(usable, []);
+    const source = { agentKind: 'pi', agentSuffix: 'Pi', subscription: false, available: true };
+    expect(merged).toMatchObject({ ...source, modelName: 'Haiku', modelId: api.model, routing });
+    expect(custom).toMatchObject({ ...source, modelId: MINE.id, modelName: MINE.name });
+    expect(custom).not.toHaveProperty('routing');
+
+    usable.clear();
+    for (const option of buildAuxiliaryRouteOptions(usable, [])) {
+      expect(option).toMatchObject({ agentKind: 'claude-code', agentSuffix: '', available: false });
+      expect(option).not.toHaveProperty('routing');
+    }
   });
 
   // 2026-11-26 排查：每一格都是已删除的路由时链是空的，标题、摘要一个模型都没有；按没设置处理、用默认的链。

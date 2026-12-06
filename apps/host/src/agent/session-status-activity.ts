@@ -25,8 +25,11 @@ import {
   hasAgentIslandSessionAttention,
   patchAgentIslandMetadata,
   pruneAgentIslandSessions,
+  readSessionActivityFlags,
   removeAgentIslandSession,
   resetAgentIslandState,
+  resumeAgentIslandBackgroundWork,
+  setAgentIslandSessionBackgroundWork,
   setAgentIslandSessionDisplaySuppressed,
   type AgentIslandInteractionRequest,
 } from '../../../desktop/src/main/agent-island/state.js';
@@ -38,6 +41,7 @@ import {
 } from '../../../desktop/src/main/localDb/sessionFlagRegistry.js';
 import { isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { isSilencedSchedulerTurn } from '../../../desktop/src/main/scheduler-host/silent-output.js';
+import { isEventMarkedSilentCompletion } from '../../../desktop/src/main/maker-ipc/turnNotificationState.js';
 
 type AgentIslandSessionMeta = Parameters<typeof applyAgentIslandEvent>[1];
 
@@ -151,6 +155,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const hydratingSessions = new Set<string>();
   const stoppingSessions = new Set<string>();
   const stoppedSessions = new Map<string, number>();
+  const archivedSessions = new Set<string>();
   const silentStopPending = new Map<string, AgentEvent>();
   const deferredCompletions = new DeferredSessionCompletions(id => ports.hasPendingQueuedWork?.(id) === true, MAX_SILENT_STOP_PENDING);
   const standaloneInteractionSessions = new Set<string>();
@@ -311,7 +316,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       || event.agentMeta?.botGroupLane === true
       || event.turnOrigin?.surface === 'im'
       || silencedSessionRunIds.has(sessionId)
-      || isSilencedSchedulerTurn(event.turnOrigin);
+      || isEventMarkedSilentCompletion(event);
   };
 
   const getInflightSilencedRunId = (sessionId: string, event?: AgentEvent): string | null => {
@@ -319,6 +324,9 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     if (tracked && !silencedRunClearTimers.has(tracked)) return tracked;
     if (event && isSilencedSchedulerTurn(event.turnOrigin) && event.turnOrigin?.kind === 'scheduler' && event.turnOrigin.runId) {
       return event.turnOrigin.runId;
+    }
+    if (event?.agentMeta?.quietArchivePending === true) {
+      return `silent-turn:${sessionId}`;
     }
     return null;
   };
@@ -378,13 +386,18 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     foregroundTimer.unref?.();
   };
 
-  const publishNow = () => {
-    if (disposed) return;
+  const publishStateNow = () => {
     clearStreamPublishTimer();
     syncDisplaySuppression();
     relay.publish(buildNotificationActivityList());
     scheduleForegroundPublish();
     schedulePruneTimer();
+  };
+
+  const publishNow = () => {
+    if (disposed) return;
+    publishStateNow();
+    if (resumeAgentIslandBackgroundWork(state, now())) publishStateNow();
   };
 
   const scheduleCoalescedPublish = () => {
@@ -526,6 +539,8 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
       const id = typeof event.sessionId === 'string' && event.sessionId ? event.sessionId : null;
       if (!id) return;
+      const isSessionChange = event.type === 'session_created' || event.type === 'session_changed';
+      if (!isSessionChange && archivedSessions.has(id)) return;
 
       if (event.type === 'turn_stop_requested') {
         lruAdd(stoppingSessions, id, MAX_STOPPED_SESSIONS);
@@ -625,12 +640,24 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         return;
       }
 
-      if (event.type === 'session_created' || event.type === 'session_changed') {
+      if (event.type === 'session_background_work') {
+        const active = event.active === true;
+        const turnStarting = event.turnStarting === true;
+        if (setAgentIslandSessionBackgroundWork(state, hydrateMeta(id), active, now(), { turnStarting })) {
+          ensureSessionMetaHydrated(id);
+          publishNow();
+        }
+        return;
+      }
+
+      if (isSessionChange) {
         const session = event.session && typeof event.session === 'object' ? event.session as Record<string, unknown> : null;
         const patch = event.patch && typeof event.patch === 'object' ? event.patch as Record<string, unknown> : null;
         const status = typeof patch?.status === 'string' ? patch.status : typeof event.status === 'string' ? event.status : null;
+        const created = (event.type === 'session_created' || event.action === 'create') && event.includeArchived !== true;
         const removed = event.action === 'delete' || event.action === 'discard_provisional' || status === 'deleted' || status === 'archived';
         if (removed) {
+          lruAdd(archivedSessions, id, MAX_META_CACHE);
           stoppingSessions.delete(id);
           stoppedSessions.delete(id);
           silentStopPending.delete(id);
@@ -650,6 +677,9 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
           }
           return;
         }
+        if (status === 'active' || created) {
+          archivedSessions.delete(id);
+        }
         const source = session ?? patch;
         if (source) {
           if (typeof source.notificationsMuted === 'boolean') {
@@ -661,7 +691,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
             if (metaChanged || typeof source.notificationsMuted === 'boolean') publishNow();
           }
         }
-        if (event.type === 'session_created' || event.action === 'create') {
+        if (created) {
           const inflightRunId = getInflightSilencedRunId(id);
           if (inflightRunId && !state.sessions.get(id)?.running && !silencedRelayHolds.has(id)) {
             silencedRelayHolds.hold(
@@ -806,8 +836,15 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       return buildActivityMap().get(sessionId) ?? null;
     },
 
-    getSessionActivityMap(): Map<string, HostSessionActivitySummary> {
-      return buildActivityMap();
+    getSessionActivityMap(ids?: Iterable<string>): Map<string, HostSessionActivitySummary> {
+      return ids ? readSessionActivityFlags(state, ids) : buildActivityMap();
+    },
+
+    releaseSilentTurnHold(sessionId: string): void {
+      if (disposed || !sessionId) return;
+      if (silencedRelayHolds.release(sessionId)) {
+        publishNow();
+      }
     },
 
     getForegroundTaskActivity(onlyIfChanged = false): ForegroundHostTaskActivity | null {
@@ -837,6 +874,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       clearAllSilencedRuns();
       stoppingSessions.clear();
       stoppedSessions.clear();
+      archivedSessions.clear();
       silentStopPending.clear();
       deferredCompletions.clear();
       standaloneInteractionSessions.clear();
@@ -860,6 +898,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       clearAllSilencedRuns();
       stoppingSessions.clear();
       stoppedSessions.clear();
+      archivedSessions.clear();
       silentStopPending.clear();
       deferredCompletions.clear();
       standaloneInteractionSessions.clear();

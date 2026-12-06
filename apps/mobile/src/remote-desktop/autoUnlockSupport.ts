@@ -19,6 +19,12 @@ function phoneSupportsAutoUnlock(): boolean {
   );
 }
 
+export function biometricVerificationLabelKey() {
+  return Platform.OS === "ios"
+    ? "remoteDesktop.faceIdVerification"
+    : "remoteDesktop.biometricVerification";
+}
+
 export function supportsAutoUnlock(hostPlatform: string | undefined) {
   return (
     phoneSupportsAutoUnlock() &&

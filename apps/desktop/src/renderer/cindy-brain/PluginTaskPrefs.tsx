@@ -126,14 +126,21 @@ export function PluginTaskPrefs({
   const remoteGroups = useDeviceModelGroups(remote?.deviceId ?? null, !!remote);
   const groupsConfig = remote ? remoteGroups.config ?? MODEL_GROUPS_DEFAULTS : localGroups.config;
   const groupsAvailable = !remote || !!remoteGroups.config;
-  const lastUnifiedTaskRef = useRef<TaskConfig | null>(null);
-  const selectPluginModelGroup = async (selection: ModelGroupSelection) => {
+  const selectPluginModelGroup = async (
+    selection: ModelGroupSelection,
+    context?: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
+  ): Promise<boolean> => {
+    const routeContext = context && Object.keys(context).length > 0 ? context : undefined;
+    const location = showTaskRows ? undefined : { agentDeviceId: null };
     const preview = remote
-      ? await resolveDeviceModelGroup(remote.deviceId, selection, undefined, showTaskRows ? undefined : { agentDeviceId: null })
-      : await previewModelGroup(selection);
-    if (preview?.outcome !== 'routed' || (!showTaskRows && preview.route.agentKind === 'acp')) return;
+      ? await resolveDeviceModelGroup(remote.deviceId, selection, routeContext, location, { dryRun: true })
+      : await previewModelGroup(selection, routeContext, location);
+    if (preview?.outcome !== 'routed' || (!showTaskRows && preview.route.agentKind === 'acp')) {
+      setError(t('settings.ghosts.modelPicker.unavailable'));
+      return false;
+    }
     const isAcp = preview.route.agentKind === 'acp';
-    await save({
+    return save({
       ...config,
       agentKind: preview.route.agentKind,
       providerId: preview.route.providerId,
@@ -165,20 +172,16 @@ export function PluginTaskPrefs({
     allowRemote: remoteRoutesSupported,
     hostDeviceId: remote?.deviceId,
     active: config,
-    onSelect: (selection) => {
-      const next: TaskConfig = {
-        ...config,
-        agentKind: 'acp',
-        providerId: selection.providerId,
-        model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-        agentDeviceId: selection.deviceId ?? null,
-        effort: TASK_EFFORTS.has(selection.effort ?? '') ? selection.effort : undefined,
-        fastMode: false,
-        modelGroup: undefined,
-      };
-      lastUnifiedTaskRef.current = next;
-      return save(next);
-    },
+    onSelect: (selection) => save({
+      ...config,
+      agentKind: 'acp',
+      providerId: selection.providerId,
+      model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+      agentDeviceId: selection.deviceId ?? null,
+      effort: TASK_EFFORTS.has(selection.effort ?? '') ? selection.effort : undefined,
+      fastMode: false,
+      modelGroup: undefined,
+    }),
   });
   const agentDeviceName = agentDeviceId
     ? (routeDevices.devices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null)
@@ -290,17 +293,16 @@ export function PluginTaskPrefs({
                   active: config.modelGroup && groupsConfig.routes.some((r) => r.id === config.modelGroup)
                     ? { type: 'route' as const, id: config.modelGroup }
                     : null,
-                  onSelect: (selection: ModelGroupSelection) => { void selectPluginModelGroup(selection); },
-                  onAttach: (selection: ModelGroupSelection) => {
-                    const last = lastUnifiedTaskRef.current;
-                    lastUnifiedTaskRef.current = null;
-                    if (last) void save({ ...last, modelGroup: selection.id });
-                  },
+                  onSelect: (selection: ModelGroupSelection) => selectPluginModelGroup(selection),
+                  onPickMerged: (
+                    selection: ModelGroupSelection,
+                    context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' },
+                  ) => selectPluginModelGroup(selection, context),
                   ...(remote ? {} : { onManage: () => { window.location.hash = '#/settings?tab=model-groups'; } }),
                 },
               } : {})}
-              onUnifiedSelect={({ engine, providerId, modelId, effort, fast, agentDevice }) => {
-                const next: TaskConfig = {
+              onUnifiedSelect={({ engine, providerId, modelId, effort, fast, agentDevice }) =>
+                save({
                   ...config,
                   agentKind: engine,
                   providerId,
@@ -310,10 +312,8 @@ export function PluginTaskPrefs({
                   effort: TASK_EFFORTS.has(effort ?? '') ? effort : undefined,
                   fastMode: fast,
                   modelGroup: undefined,
-                };
-                lastUnifiedTaskRef.current = next;
-                return save(next);
-              }}
+                })
+              }
               modelId={isAcpVendor ? '' : shownModel}
               effort={isAcpVendor ? ('' as Effort) : shownEffort}
               fastMode={isAcpVendor ? false : shownFast}

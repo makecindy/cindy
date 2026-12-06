@@ -1,4 +1,29 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "Von „",
+    "metaSuffix": "“ · Bereinigt",
+    "recordingInfo": "Nur Verbindungs-/Audiodaten, kein Chat. Bis {{mb}} MB, {{days}} Tage.",
+    "recordingStatus": "Aufzeichnung · {{size}}",
+    "reproduceHint": "Problem reproduzieren, dann hier „Reproduziert, hochladen“ tippen",
+    "estimateSize": "Ca. {{size}} KB",
+    "recent": "Letzte 30 Min.",
+    "all": "Alle ({{days}} Tage)",
+    "reproducedUpload": "Reproduziert, hochladen",
+    "autoClose": "Aufzeichnung nach 24 Stunden automatisch beenden",
+    "noUpload": "Nicht hochladen",
+    "noThanks": "Nicht jetzt",
+    "enable": "Aufzeichnung starten",
+    "upload": "Hochladen",
+    "working": "Wird vorbereitet…",
+    "uploading": "Wird hochgeladen…",
+    "sending": "Wird an die Aufgabe gesendet…",
+    "failed": "Nicht abgeschlossen. Bitte erneut versuchen.",
+    "retry": "Erneut versuchen",
+    "messageRecent": "Mobilgeräte-Diagnoseprotokolle (letzte 30 Minuten)",
+    "messageAll": "Mobilgeräte-Diagnoseprotokolle (alle Einträge)",
+    "messageSinceEnabled": "Mobilgeräte-Diagnoseprotokolle (seit Aufzeichnungsbeginn)",
+    "fileName": "Mobilgeräte-Diagnoseprotokolle {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "Installieren",
     "installSourceUnverified": "Dieser Computer hat das Repository dieses benutzerdefinierten Marktplatzes nicht angegeben. Installieren vom Handy ist daher nicht möglich. Du kannst zuerst Cindy auf diesem Computer und dann den Marktplatz aktualisieren und den Agent es erneut versuchen lassen; hier kannst du nur ablehnen. Zum Installieren bestätige am Computer.",
@@ -45,6 +70,8 @@
     "exit": "Planmodus beenden"
   },
   "panel": {
+    "recommended": "Empfohlen",
+    "recommendedOption": "{{label}} (Empfohlen)",
     "questionUnanswered": "Unbeantwortet",
     "questionWithdrawn": "Keine Antwort mehr nötig",
     "withdrawnDraft": "Diese Frage braucht keine Antwort mehr.\n{{reason}}\nDein Entwurf bleibt erhalten; du kannst ihn als Ergänzung senden.",
@@ -170,6 +197,10 @@
       "title": "Remote-Anfrage erfordert deine Aufmerksamkeit",
       "label": "Anfrage"
     },
+    "phone_diagnostics": {
+      "title": "Mobilgeräte-Diagnoseprotokolle",
+      "label": "Diagnose"
+    },
     "input_handoff": {
       "title": "Eingabeübergabe erforderlich",
       "label": "Eingabeübergabe"
@@ -179,6 +210,7 @@
     "readError": "Die Vorschau zum Zurücksetzen konnte nicht gelesen werden. Synchronisiere erneut und versuche es noch einmal.",
     "noFilesNote": "Nach dieser Nachricht wurden keine Änderungen an Projektdateien erkannt. Wenn du fortfährst, wird der spätere Chat entfernt.",
     "conversationOnlyNote": "Projektdateien können nicht wiederhergestellt werden, da kein Git-Sicherungspunkt verfügbar ist. Wenn du fortfährst, wird der Chat nach dieser Nachricht entfernt; die Dateien werden nicht auf ihren früheren Stand zurückgesetzt.",
+    "queuedBatchMessages": "Diese Nachrichten aus demselben Durchlauf werden gemeinsam zurückgenommen:",
     "gitSafetyDisabledNote": "Git-Sicherungspunkte sind deaktiviert, daher können Projektdateien nicht wiederhergestellt werden. Aktiviere sie in den Einstellungen auf deinem Computer. Wenn du fortfährst, wird der Chat nach dieser Nachricht entfernt.",
     "moreFiles": "{{count}} weitere Dateien",
     "stats": "{{count}} Dateien · +{{insertions}} / -{{deletions}} Zeilen",
@@ -211,6 +243,17 @@
     "fromWorkerNamed": "Nachricht von Worker „{{role}}“",
     "fromWorker": "Nachricht vom Worker",
     "fromWorkerBatch": "Systemrückmeldung: {{count}} Worker-Ergebnisse",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} Worker-Berichte",
+      "task": "Andere Aufgabe",
+      "autoDone": "Nach Abschluss des Workers automatisch zurückgemeldet",
+      "autoFailed": "Worker mit Fehler beendet · automatisch zurückgemeldet",
+      "openTask": "Aufgabe öffnen",
+      "expand": "Ganze Nachricht anzeigen",
+      "collapse": "Einklappen"
+    },
     "emptyMessageBody": "(Leere Nachricht)"
   },
   "contextSheet": {
@@ -222,7 +265,8 @@
       "complete": "Abgeschlossen",
       "budgetLimited": "Limit erreicht",
       "usageLimited": "Nutzung eingeschränkt",
-      "capacityLimited": "Modelldienst ausgelastet"
+      "capacityLimited": "Modelldienst ausgelastet",
+      "networkWaiting": "Warte auf Netzwerk"
     },
     "goalLabel": "Ziel",
     "goalObjectiveAccessibility": "Zielinhalt",
@@ -247,7 +291,8 @@
     "enablePhotoPermission": "Fotozugriff aktivieren",
     "enable": "Aktivieren",
     "icloudTimeout": "Das Foto wird noch aus iCloud geladen und das Zeitlimit wurde überschritten. Prüfe deine Netzwerkverbindung und versuche es erneut.",
-    "photoNotReadable": "Dieses Foto kann gerade nicht gelesen werden (es wurde möglicherweise noch nicht vollständig aus iCloud geladen). Versuche es später erneut."
+    "photoNotReadable": "Dieses Foto kann gerade nicht gelesen werden (es wurde möglicherweise noch nicht vollständig aus iCloud geladen). Versuche es später erneut.",
+    "goalNetworkHint": "Netzwerk oder Proxy ist vorübergehend nicht erreichbar – das Ziel wird automatisch fortgesetzt, sobald die Verbindung wieder steht"
   },
   "pluginSetup": {
     "remoteDesktop": "Desktop öffnen",

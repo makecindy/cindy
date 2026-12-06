@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { request as httpRequest } from 'node:http';
 import { createWebAuth } from './web-auth.mjs';
+import { createEventHub } from './events.mjs';
 import { WebSocket } from 'ws';
 import { createPlatformClientBridge } from './platform/client-bridge.ts';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
@@ -726,4 +727,73 @@ test('a refused owner request says why when the Host knows, and stays a bare err
   assert.deepEqual(await ask(() => reason), { status: 409, body: { error: 'owner_runtime_unavailable', ...reason } });
   assert.deepEqual(await ask(() => null), { status: 409, body: { error: 'owner_runtime_unavailable' } });
   assert.deepEqual(await ask(undefined), { status: 409, body: { error: 'owner_runtime_unavailable' } });
+});
+
+// Integration: pair a test Web client against the real loopback SSE endpoint.
+// A private mirror followed by a public event also exercises uninterrupted cursors.
+test('Ghost mirrors are native-only in live SSE and both replay modes', async t => {
+  const instanceId = 'fixture-host';
+  const events = createEventHub();
+  const webAuth = createWebAuth();
+  const server = createHostServer({ token: TOKEN, instanceId, events, webAuth, probe: () => ({}) });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const webHeaders = { cookie: 'cindy_host_web=' + webAuth.exchange(webAuth.pair()) };
+  const nativeHeaders = { authorization: 'Bearer ' + TOKEN, 'x-cindy-host-instance': instanceId };
+
+  async function open(query, headers) {
+    const response = await fetch(base + '/events?' + query, { headers, signal: AbortSignal.timeout(4_000) });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    return {
+      cancel: () => reader.cancel(),
+      async through(predicate) {
+        const received = [];
+        for (;;) {
+          const boundary = buffer.indexOf('\n\n');
+          if (boundary < 0) {
+            const chunk = await reader.read();
+            assert.equal(chunk.done, false, 'SSE closed before the expected frame');
+            buffer += decoder.decode(chunk.value, { stream: true });
+            continue;
+          }
+          const lines = buffer.slice(0, boundary).split('\n');
+          buffer = buffer.slice(boundary + 2);
+          const data = lines.find(line => line.startsWith('data: '));
+          if (!data) continue;
+          const frame = JSON.parse(data.slice(6));
+          received.push(frame);
+          if (predicate(frame)) return received;
+        }
+      },
+    };
+  }
+
+  const web = await open('protocol=2', webHeaders);
+  const native = await open('protocol=2', nativeHeaders);
+  const ready = frame => frame.type === 'host_stream' && frame.phase === 'ready';
+  const [start] = await web.through(ready);
+  await native.through(ready);
+  const channels = ['ghosts:recommendations-changed', 'ghosts:unread-snapshot', 'ghosts:badge',
+    'ghosts:recent-usage-changed', 'ghosts:workdir-prefs-changed', 'ghosts:errand-prefs-changed'];
+  const full = channels.map(channel => events.publish({ type: 'plugin_push', channel,
+    payload: { privateFixture: channel }, ownerStamp: { dataOwnerId: 'fixture-owner', ownerGeneration: 1 } }));
+  const fence = events.publish({ type: 'done', sessionId: 'public-task' });
+  const end = frame => frame.type === 'done';
+  const hidden = [...full.map(({ seq }) => ({ type: 'host_event_hidden', seq })), fence];
+  assert.deepEqual(await web.through(end), hidden);
+  assert.deepEqual(await native.through(end), [...full, fence]);
+  await Promise.all([web.cancel(), native.cancel()]);
+
+  for (const query of ['protocol=2&since=0&runtime=' + start.runtime, 'since=0']) {
+    const replay = await open(query, webHeaders);
+    assert.deepEqual((await replay.through(end)).filter(event => event.type !== 'host_stream'), hidden);
+    await replay.cancel();
+  }
+  const replay = await open('protocol=2&since=0&runtime=' + start.runtime, nativeHeaders);
+  assert.deepEqual((await replay.through(end)).filter(event => event.type !== 'host_stream'), [...full, fence]);
+  await replay.cancel();
 });
