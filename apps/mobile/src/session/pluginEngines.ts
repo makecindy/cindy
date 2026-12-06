@@ -1599,7 +1599,15 @@ function loadControlledPluginEngineLocations(
     return Promise.resolve([]);
   }
   const existing = controlledLocationsInFlight.get(controlledDeviceId);
-  if (existing) return existing;
+  if (existing) {
+    // 代次在这一轮读取在途期间又前进了（连接代次前进后 hook 重跑、失效补读）：这次调用只是
+    // 搭车，旧请求失败后不会再有触发，位置清单会一直停在旧值；排一次补读，由 finally 调度
+    // （#14511 审查 P2）。
+    if (isControlledLocationsCacheStale(controlledDeviceId)) {
+      controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
+    }
+    return existing;
+  }
   const now = Date.now();
   const lastRead = controlledLocationsReadAt.get(controlledDeviceId) ?? 0;
   const stale = isControlledLocationsCacheStale(controlledDeviceId);
