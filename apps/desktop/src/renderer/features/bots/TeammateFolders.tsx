@@ -37,7 +37,10 @@ export function TeammateFolderDialog({ request, organization, submit, close, res
     : request.kind === 'rename' ? t('bots.folders.rename')
       : request.kind === 'delete' ? t('bots.folders.delete')
         : t(request.kind === 'move-buddy' ? 'bots.folders.moveBuddy' : 'bots.folders.move');
-  const path = (id: string | null | undefined) => teammateFolderPath(folders, id).map(folder => folder.name).join(' / ');
+  // Quote name segments that could be mistaken for a separator or a quoted name.
+  const path = (id: string | null | undefined) => teammateFolderPath(folders, id)
+    .map(({ name }) => name.includes('/') || name.includes('"') ? JSON.stringify(name) : name)
+    .join(' / ');
   const rootLabel = t(request.kind === 'move-folder' ? 'bots.folders.root' : 'bots.folders.ungrouped');
   const description = request.kind === 'delete' ? t('bots.folders.deleteDescription', { name: request.folder.name })
     : request.kind === 'move-buddy' ? request.name + ' · ' + (path(parentId) || rootLabel)

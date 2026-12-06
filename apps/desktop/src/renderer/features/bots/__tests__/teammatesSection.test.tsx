@@ -424,6 +424,43 @@ describe('one Cindy entry across devices', () => {
     expect(readMembership('fixture-owner')).toEqual({ [peerKey]: 'work' });
   });
 
+  // PR #14913: the two move menus must distinguish a literal slash from a nested path.
+  it.each(['buddy', 'folder'] as const)('distinguishes a literal folder name from a nested destination when moving a %s', async kind => {
+    const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const stored = {
+      folders: [
+        { id: 'work', name: 'Work', parentId: null, collapsed: false },
+        { id: 'nested', name: 'Docs', parentId: 'work', collapsed: false },
+        { id: 'literal', name: 'Work / Docs', parentId: null, collapsed: false },
+        { id: 'moving', name: 'Moving', parentId: null, collapsed: false },
+      ], membership: {}, pins: [], legacyUnpinned: [],
+    };
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+    localStorage.setItem(key, JSON.stringify(stored));
+    await renderSidebar();
+    if (kind === 'buddy') {
+      fireEvent.keyDown(screen.getByText('Writer').closest('button')!, { key: 'F10', shiftKey: true });
+    } else {
+      fireEvent.keyDown(screen.getByRole('button', { name: /bots.folders.actions.*Moving/ }), { key: 'Enter' });
+    }
+    fireEvent.click(await screen.findByRole('menuitem', { name: kind === 'buddy' ? 'bots.folders.moveBuddy' : 'bots.folders.move' }));
+    const destination = screen.getByRole('combobox', { name: 'bots.folders.destination' });
+    fireEvent.keyDown(destination, { key: 'Enter' });
+    const ambiguous = await screen.findAllByRole('option', { name: 'Work / Docs' });
+    expect.soft(ambiguous.map(option => option.getAttribute('title'))).toEqual(['Work / Docs']);
+    const literal = screen.getByRole('option', { name: '"Work / Docs"' });
+    expect(literal.getAttribute('title')).toBe('"Work / Docs"');
+    const target = kind === 'buddy' ? literal : ambiguous[0]!;
+    target.focus();
+    fireEvent.keyDown(target, { key: 'Enter' });
+    expect(destination.getAttribute('title')).toBe(kind === 'buddy' ? '"Work / Docs"' : 'Work / Docs');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.folders.save' }));
+    const persisted = JSON.parse(localStorage.getItem(key)!);
+    expect(persisted.folders.find((folder: { id: string }) => folder.id === 'literal').name).toBe('Work / Docs');
+    if (kind === 'buddy') expect(persisted.membership).toEqual({ '[null,"writer"]': 'literal' });
+    else expect(persisted.folders.find((folder: { id: string }) => folder.id === 'moving').parentId).toBe('nested');
+  });
+
   it('moves a folder back to its original parent after another window moves it', async () => {
     const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
     const saved = {
