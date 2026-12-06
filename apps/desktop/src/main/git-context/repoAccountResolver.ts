@@ -157,9 +157,12 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
       const access = await deps.repoAccess(active.token, pr);
       if (access === 'unknown') unknown = true;
       else if (access) {
+        // 探测期间登录态变了(GitHub 设置或插件 PAT 被换掉):这份回退凭证已经过期,
+        // 不能交回调用方——它紧接着就会用刚被替换的凭证去读 PR(审查 P2)。
+        if (gen !== generation) return UNKNOWN_RECOVERY;
         // 回退凭证没有 gh 登录名,不写进 chosen(那会让 tokenFor 去 spawn 一个不存在的登录),
         // 只清掉这次失败记忆。
-        if (gen === generation) missing.delete(k);
+        missing.delete(k);
         return { ok: true, token: active.token };
       }
     }

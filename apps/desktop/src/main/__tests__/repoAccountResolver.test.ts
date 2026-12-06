@@ -300,6 +300,32 @@ describe('repoAccountResolver', () => {
     expect(readToken).toHaveBeenCalledTimes(1);
   });
 
+  it('重置后不再把在途的回退凭证探测结果交出去', async () => {
+    // Codex P2 on #12767:GitHub 设置或插件 PAT 变化时 reset() 只递增代次。回退凭证
+    // (GitHub App / 插件 PAT)这条成功分支原来只守卫 missing.delete,依旧把 reset 前读到的
+    // 凭证交回调用方,紧接着的 PR 读取就用上了刚被替换的凭证。
+    // 最小失败输入:预检拒绝 stale-gh-token、账号列表为空、回退凭证探测在途时 reset。
+    const gate: { release: ((value: boolean | 'unknown') => void) | null } = { release: null };
+    const resolver = createRepoAccountResolver(
+      deps({
+        readToken: async () => ({ ok: true as const, token: 'app-token', source: 'github-app' as const }),
+        listLogins: async () => ({ logins: [], complete: true }),
+        repoAccess: (token) =>
+          token === 'stale-gh-token'
+            ? Promise.resolve(false)
+            : new Promise<boolean | 'unknown'>((resolve) => {
+                gate.release = resolve;
+              }),
+      }),
+    );
+
+    const recovering = resolver.recover(PR, 'stale-gh-token');
+    await vi.waitFor(() => expect(gate.release).toBeTypeOf('function'));
+    resolver.reset();
+    gate.release?.(true);
+    expect(await recovering).toEqual({ ok: false, reason: 'unknown' });
+  });
+
   it('活跃账号的凭证刚被拒时,按登录名跳过它,不再 spawn 读它的 token', async () => {
     // Codex P2 on #12767:404 恢复时活跃账号排在列表最前,旧实现在比对 token 之前就为它跑
     // 了一次 `gh auth token --user`(钥匙串子进程、3 秒超时)。gh 已把活跃账号标成 active,
