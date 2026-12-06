@@ -10,7 +10,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSerializedAttachment } from '@/session/types';
-import { createDurableOutbox, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { createDurableOutbox, isDurableCreationDraft, isInterruptedCreationDraft, needsHostCreation, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { createOutboxMessageLeases, outboxNeedsReconciliation, outboxSessionIsHidden } from '@/session/mobileOutboxSessionAdapter';
 import { newSessionAttachment } from './fixtures/newSession';
@@ -2209,23 +2209,66 @@ describe('newSessionCreation pipeline', () => {
       ]);
     });
 
-    it('quietly drops the optimistic task when route resolution was cancelled', async () => {
+    it.each(['cancelled', 'late result', 'late rejection'] as const)('keeps cancelled route input editable after %s', async (outcome) => {
       const maker = makeMaker();
       const confirmUnauthenticated = vi.fn(async () => ({ unauthenticated: false, fresh: null }));
-      const resolveModelRoute = vi.fn(async () => 'cancelled' as const);
       const sessionId = 'cancelled-route';
+      const draft = { ...DRAFT, model: '', modelGroup: { id: 'daily' } };
+      const owner = getMobileAuthOwner();
+      const original = recoveryOutboxRecord(sessionId);
+      const attachment = newSessionAttachment();
+      const record: DurableOutboxRecord = { ...original, accountId: owner.accountKey, suspended: true,
+        item: { ...original.item, attachmentSlots: [attachment] },
+        creation: { ...original.creation!, draft, editReady: true } };
+      const bytes = new Map<string, string>();
+      const outbox = createDurableOutbox({
+        getAllKeys: async () => [...bytes.keys()],
+        getItem: async key => bytes.get(key) ?? null,
+        setItem: async (key, value) => { bytes.set(key, value); },
+        removeItem: async key => { bytes.delete(key); },
+      });
+      await outbox.activate(owner.accountKey);
+      await outbox.add(record);
+      editOutbox.records.mockImplementation(() => [...outbox.getSnapshot()]);
+      editOutbox.update.mockImplementation(async (entry, patch) => { await outbox.update(entry, patch); });
+      let current = true;
+      let completeRoute!: () => void;
+      const pendingRoute = new Promise<Awaited<ReturnType<NonNullable<NewSessionCreationParams['resolveModelRoute']>>>>((resolve, reject) => {
+        completeRoute = () => {
+          if (outcome === 'late rejection') reject(new Error('link closed'));
+          else resolve(outcome === 'cancelled' ? 'cancelled' : { draft: { ...draft, model: 'late-model' } });
+        };
+      });
+      const resolveModelRoute = vi.fn(() => pendingRoute);
+      const handoffFirstMessage = vi.fn();
+      const params = makeParams(sessionId, maker);
       startNewSessionCreation(makeParams(sessionId, maker, {
-        draft: { ...DRAFT, model: '', modelGroup: { id: 'daily' } },
+        draft, firstMessageClientId: record.item.clientId,
         confirmUnauthenticated,
         resolveModelRoute,
+        isCurrentOwner: () => current,
+        transport: { ...params.transport, handoffFirstMessage },
       }));
       await flushPipeline();
-
       expect(resolveModelRoute).toHaveBeenCalledOnce();
+      expect(isDurableCreationDraft(outbox.getSnapshot()[0])).toBe(true);
+      if (outcome !== 'cancelled') current = false;
+      completeRoute();
+      await flushPipeline();
+
       expect(confirmUnauthenticated).not.toHaveBeenCalled();
       expect(maker.createSession).not.toHaveBeenCalled();
-      expect(getNewSessionCreationTask(sessionId)).toBeNull();
+      expect(handoffFirstMessage).not.toHaveBeenCalled();
       expect(remoteSessionStore.getSessions().some(session => session.id === sessionId)).toBe(false);
+      await outbox.activate('');
+      await outbox.activate(owner.accountKey);
+      const [saved] = outbox.getSnapshot();
+      expect(isDurableCreationDraft(saved)).toBe(true);
+      expect(isInterruptedCreationDraft(saved)).toBe(false);
+      expect(needsHostCreation(saved)).toBe(false);
+      expect(saved.creation?.draft).toEqual(draft);
+      expect(saved.item.attachmentSlots).toEqual([attachment]);
+      expect(getNewSessionCreationTask(sessionId)).toMatchObject({ readyForEdit: 'durable' });
     });
 
     it.each([true, false])('retries transient route resolution (explicit custom route: %s)', async (explicitCustomRoute) => {

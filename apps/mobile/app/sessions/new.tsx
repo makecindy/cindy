@@ -5559,8 +5559,29 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         if (finishingAttachments) throw new Error(message);
         setError(message);
       };
+      const explicitOrImplicitRouteId =
+        effectiveModelGroupId
+        ?? activeAttachedSourceRouteId
+        ?? (sourcePinned
+          ? null
+          : implicitMobileSourceRouteSelection(
+              hostModelGroupsPayload,
+              effectiveDraft.pluginEngine
+                ? {
+                    providerId: effectiveDraft.pluginEngine.providerId,
+                    model: effectiveDraft.pluginEngine.model,
+                    agentDeviceId: effectiveDraft.pluginEngine.agentDeviceId ?? null,
+                  }
+                : {
+                    providerId: effectiveDraft.providerId,
+                    model: effectiveDraft.model,
+                    agentDeviceId: effectiveDraft.agentDeviceId ?? null,
+                  },
+            )?.id)
+        ?? null;
       const input: NewSessionCreationPreparationInput = {
         effectiveDraft,
+        requiresModelRouteResolution: !!explicitOrImplicitRouteId,
         sessionRefs: extractMobileSessionReferences(
           effectiveDraft.firstMessage, remoteSessionStore.getSessionDeviceId, outboxRecoveryRef.current?.item.sessionRefs,
         ),
@@ -5604,26 +5625,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         let effectiveDraft = originalDraft;
         // 模型组与供应商合并路由：建任务前请被控电脑按路由选一个现在能用的来源，只用于这次新建(记住的草稿与偏好不变)；
         // 那台没有能用的来源或路由已删除时沿用原来的模型。
-        const explicitOrImplicitRouteId =
-          effectiveModelGroupId
-          ?? activeAttachedSourceRouteId
-          ?? (sourcePinned
-            ? null
-            : implicitMobileSourceRouteSelection(
-                hostModelGroupsPayload,
-                effectiveDraft.pluginEngine
-                  ? {
-                      providerId: effectiveDraft.pluginEngine.providerId,
-                      model: effectiveDraft.pluginEngine.model,
-                      agentDeviceId: effectiveDraft.pluginEngine.agentDeviceId ?? null,
-                    }
-                  : {
-                      providerId: effectiveDraft.providerId,
-                      model: effectiveDraft.model,
-                      agentDeviceId: effectiveDraft.agentDeviceId ?? null,
-                    },
-              )?.id)
-          ?? null;
         const isSourceRouteAtSend = !effectiveModelGroupId && Boolean(explicitOrImplicitRouteId);
         const customRouteTaskEffortAtSend = effectiveModelGroupId && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
         const effectiveModelGroupNameAtSend = effectiveModelGroupName ?? '';

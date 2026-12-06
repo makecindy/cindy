@@ -1527,7 +1527,7 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
       emit();
     }
     const { maker, openLink, subscribe } = params.transport;
-    if (params.transport.handoffFirstMessage) {
+    if (params.transport.handoffFirstMessage && !params.resolveModelRoute && !task.draft.modelGroup) {
       const record = getCurrentMobileOutboxRecords().find(record => record.deviceId === params.deviceId
         && record.item.sessionId === sessionId && record.item.clientId === task.firstMessageClientId);
       if (!task.enteredWithAttachments && record?.creation?.editReady && isDurableEditRecord(record)) {
