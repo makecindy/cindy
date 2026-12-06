@@ -32,6 +32,7 @@ import {
 import {
   hasDeepSeekOfficialRouteView,
   isBailianPersonalProviderView,
+  isBailianCodingProviderView,
   isMimoTokenPlanProviderView,
   isZhipuCodingPlanProviderView,
 } from '../lib/providerAccountUsageView';
@@ -128,7 +129,7 @@ export function useProviderAccountUsage(
   const kimi = isKimiCodingProviderView(provider, agent);
   const opencodeGo = isOpenCodeGoProviderView(provider, agent);
   const commandCode = isCommandCodeProviderView(provider, agent);
-  const bailian = !deviceId && !reader && isBailianPersonalProviderView(provider, agent);
+  const bailian = !deviceId && !reader && (isBailianPersonalProviderView(provider, agent) || isBailianCodingProviderView(provider, agent));
   const structuredQuota = kimi || opencodeGo;
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
