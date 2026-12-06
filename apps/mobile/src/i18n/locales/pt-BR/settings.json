@@ -73,6 +73,8 @@
       "saveFailed": "Não foi possível salvar a configuração do papel de parede.",
       "static": "Estático",
       "dynamic": "Dinâmico",
+      "visibilityLabel": "Visibilidade do papel de parede",
+      "blurLabel": "Desfoque do papel de parede",
       "motionLabel": "Exibição",
       "options": {
         "none": "Nenhum",

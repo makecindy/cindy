@@ -1,3 +1,4 @@
+import { wallpaperReadingFill, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { describe, expect, it } from 'vitest';
 import {
   darkColors,
@@ -39,6 +40,22 @@ function contrastRatio(fg: string, bg: string): number {
 }
 
 describe('theme tokens', () => {
+  it('keeps all three text tiers readable over worst-case fully visible wallpaper', () => {
+    for (const mode of ['light', 'dark'] as const) {
+      const colors = palettes[mode];
+      const appearance = { visibility: 100, blur: 0 };
+      const artworkChannel = mode === 'dark' ? 255 : 0;
+      for (const fill of [wallpaperReadingFill(colors.surface, mode, appearance),
+        wallpaperRaisedFill(colors.surfaceElevated, mode, appearance), wallpaperRaisedFill(colors.surfaceChip, mode, appearance)]) {
+        const alpha = Number.parseInt(fill.slice(7), 16) / 255;
+        const composite = '#' + hexToRgb(fill.slice(0, 7)).map(channel =>
+          Math.round(channel * alpha + artworkChannel * (1 - alpha)).toString(16).padStart(2, '0')).join('');
+        for (const text of [colors.textPrimary, colors.textSecondary, colors.textTertiary]) {
+          expect(contrastRatio(text, composite)).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
   // P1-6: validate the optional status palette on every neutral surface that
   // carries a badge or dot. Default palette contracts below still apply in full.
   it('keeps friendly status inks distinct and legible on light and dark surfaces', () => {

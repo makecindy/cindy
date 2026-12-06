@@ -1,4 +1,4 @@
-import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { useWallpaper, wallpaperReadingFill, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ResolveChatServerMedia } from '@/chat/chatServerClient';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { canMentionAllInBotGroup, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
@@ -2248,8 +2248,9 @@ function BotGroupTimelineItem({
   const richContentActive = active && (!visibility || visible);
   const styles = useThemedStyles(makeStyles);
   const { colors: userBubbleColors } = useUserBubbleAppearance();
-  const { selected: wallpaper } = useWallpaper();
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
   const { colors, mode } = useTheme();
+  const readingSurface = wallpaper !== 'none' && { backgroundColor: wallpaperReadingFill(colors.surface, mode, paperAppearance) };
   if (message.kind === 'round-end') {
     return <BotGroupDivider testID="botGroup.roundEnd">
       <Text style={styles.dividerText}>{t('groupChat.timeline.roundEnded')}</Text>
@@ -2331,7 +2332,7 @@ function BotGroupTimelineItem({
     // G3: the 1:1 user bubble, including its compact density for one short line.
     const compact = !quoteDisplay && !shareThreadHeader && content.length <= COMPACT_BUBBLE_MAX_CHARS && !content.includes('\n');
     return <View style={styles.userRow} testID="botGroup.message.user">
-      <View style={styles.userColumn}>
+      <View style={[styles.userColumn, readingSurface]}>
         {headerTime && (inlineDate || !repeatsOwnMinute) ? <Text numberOfLines={1} style={styles.messageTime} testID="botGroup.selfInlineTime">{headerTime}</Text> : null}
         <BotGroupPressableMessage
           variant="bubble"
@@ -2344,7 +2345,7 @@ function BotGroupTimelineItem({
           {bubble ? <View style={[
             styles.userBubble,
             compact && styles.userBubbleCompact,
-            wallpaper !== 'none' && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode) },
+            wallpaper !== 'none' && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode, paperAppearance) },
             userBubbleColors && { backgroundColor: userBubbleColors.background, borderColor: userBubbleColors.border },
           ]} testID="botGroup.message.userBubble">
             {quoteDisplay ? <View style={styles.userQuote}>
@@ -2369,7 +2370,7 @@ function BotGroupTimelineItem({
           onStart={() => onPlanAction('start')} onDismiss={() => onPlanAction('dismiss')} onEditStep={onEditStep} onAutoContinueChange={onPlanAutoContinue} /> : null;
   if (message.kind === 'plan' && plan?.kind === 'talk') return <View style={styles.botRow} testID="botGroup.message.plan">
     <View style={styles.avatarSpacer} />
-    <View style={styles.botColumn}>
+    <View style={[styles.botColumn, readingSurface]}>
       {inlineDate && headerTime ? <Text numberOfLines={1} style={styles.messageTime}>{headerTime}</Text> : null}
       {planCard}
     </View>
@@ -2393,7 +2394,7 @@ function BotGroupTimelineItem({
   if (isPlanCard) {
     return <View style={[styles.botRow, continued && styles.botRowContinued]} testID="botGroup.message.plan">
       {authorAvatar}
-      <View style={styles.botColumn}>
+      <View style={[styles.botColumn, readingSurface]}>
         <View style={[styles.authorRow, topic && styles.topicAuthorRow]}>
           <Text numberOfLines={1} style={styles.authorName}>{authorDisplayName || author.name}</Text>
           {headerTime ? <Text numberOfLines={1} style={styles.messageTime}>{headerTime}</Text> : null}
@@ -2409,7 +2410,7 @@ function BotGroupTimelineItem({
   return <View style={[styles.botBlock, continued && styles.botRowContinued]} testID="botGroup.message.bot">
     <View style={styles.botRow}>
       {continued ? <View style={styles.avatarSpacer} /> : authorAvatar}
-      <View style={styles.botColumn}>
+      <View style={[styles.botColumn, readingSurface]}>
         <BotGroupPressableMessage
           variant="row"
           disabled={!onLongPressMessage}

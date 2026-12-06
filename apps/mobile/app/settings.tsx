@@ -162,7 +162,7 @@ export default function SettingsScreen() {
   const rowStyles = useSettingsRowStyles();
   const appIconChoice = useAppIconChoice();
   const { colors, mode, preference: themePreference, setPreference: setThemePreference } = useTheme();
-  const { selected: wallpaper } = useAppWallpaper();
+  const { selected: wallpaper, appearance: paperAppearance } = useAppWallpaper();
   const headerHeight = useOptionalHeaderHeight();
   const router = useRouter();
   const push = useGuardedPush();
@@ -734,7 +734,7 @@ export default function SettingsScreen() {
         titleTestID="settings.title"
       />
 
-      <SettingsCardFill.Provider value={wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode)}>
+      <SettingsCardFill.Provider value={wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, paperAppearance)}>
       <ScrollView
         {...simpleScrollInsetProps}
         contentContainerStyle={[

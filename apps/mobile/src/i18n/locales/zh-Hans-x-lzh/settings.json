@@ -73,6 +73,8 @@
       "saveFailed": "桌布之设未能存妥。",
       "static": "静",
       "dynamic": "动",
+      "visibilityLabel": "壁纸显度",
+      "blurLabel": "壁纸朦胧",
       "motionLabel": "展示之式",
       "options": {
         "none": "无",
