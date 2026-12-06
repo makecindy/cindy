@@ -1489,9 +1489,10 @@ export function createTurnRunner(
         : routeRow;
       const auth = await checkImRouteAuthDetailed(authRow, undefined, authCheckDeps());
       if (!auth.ok) {
-        // 智能路由持续托管的会话：当前来源断开/缺授权时，先放行进入发送锁由
-        // runModelGroupBeforeSend 切到同路由健康来源，切完落定后再复核授权。
+        // 冷会话持有租约时，发前切源已经跑过；落定来源仍缺授权就直接拒绝。
+        // 其余智能路由任务可等发送锁内尝试切源后，再按实际来源复核授权。
         const canDeferToModelGroup =
+          !cold &&
           !followTarget &&
           Boolean(deps.acquirePendingAgentSwitch) &&
           (await deps.canUseModelGroupOverloadFallback?.(row.id).catch(() => false)) === true;

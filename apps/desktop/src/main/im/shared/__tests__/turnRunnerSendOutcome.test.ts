@@ -7563,7 +7563,10 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
-    it('defers cold IM missing_auth pre-check to smart routing switch before wiring, and rejects if still unauthenticated after switch', async () => {
+    it.each([
+      { path: 'prepared', prepareUnhealthySession: vi.fn(async () => undefined) },
+      { path: 'pre-wire', prepareUnhealthySession: undefined },
+    ])('checks cold IM authorization after the $path route switch and before wiring', async ({ prepareUnhealthySession }) => {
       const deadRow: ImSessionRow = {
         id: SESSION_ID,
         workingDir: '/tmp/workspace',
@@ -7625,12 +7628,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         on: vi.fn(() => () => {}),
       });
 
+      const releaseSwitch = vi.fn();
       const acquirePendingAgentSwitch = vi.fn(async () => {
         if (switchSucceeds) currentRow = healthyRow;
-        return () => {};
+        return releaseSwitch;
       });
       const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
         acquirePendingAgentSwitch,
+        prepareUnhealthySession,
         canUseModelGroupOverloadFallback: vi.fn(async () => true),
       });
 
@@ -7656,6 +7661,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       // Case 2: 锁内智能路由未能切离断开来源 -> 复核后仍以 missing_auth 拒绝且不建会话
       currentRow = deadRow;
       switchSucceeds = false;
+      acquirePendingAgentSwitch.mockClear();
+      releaseSwitch.mockClear();
       createdOpts.length = 0;
       sentMessages.length = 0;
       const rejectedDispatch = await localRunner.dispatchAgentTurn({
@@ -7668,6 +7675,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         beforeProviderStart: async () => {},
       });
       expect(rejectedDispatch).toEqual({ kind: 'rejected', reason: 'missing_auth' });
+      expect(acquirePendingAgentSwitch).toHaveBeenCalledOnce();
+      expect(releaseSwitch).toHaveBeenCalledOnce();
       expect(createdOpts).toHaveLength(0);
       expect(sentMessages).toHaveLength(0);
       await localRunner.disposeAllSessions();
