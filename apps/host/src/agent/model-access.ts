@@ -73,10 +73,15 @@ export function createHostModelAccess(options: {
     clear: () => { if (held()) throw heldRefusal(); metadata.clear(); },
   };
   const sync = createCredentialsSync({
-    // Read before every round and every attempt: while held the round stops here.
+    // Read before every round and every attempt, and again on each answer before the state machine
+    // acts on it (credentialsSync canContinueSync), success or error alike. While held, or once a
+    // hold began after the round was admitted (even one already over), the round stops here and its
+    // answer is dropped: a 403/503 from the previous hold generation publishes no final state. The
+    // skipped synchronization runs once: now when the hold is already over, otherwise on release.
     isProviderEnabled: () => {
-      if (!held()) return enabled();
+      if (!held() && options.profileHoldGeneration() === admittedGeneration) return enabled();
       resyncPending = true;
+      if (!held()) queueMicrotask(resume);
       return false;
     },
     fetchCredentials: () => request('/api/model-access/credentials', 'GET'),

@@ -7,7 +7,8 @@
  *   retry；hold 前已在途的同步、退避中的下一次尝试、key 被拒后的静默重同步仍会写 xd key 和
  *   owner 目录的 model-access-credentials.json（batch4g5c-retry-probe 实测）。
  * - 最小失败输入：GET 在途时进入 hold；退避期间进入 hold；hold 中上报 key 被拒；GET 在途时
- *   hold 进入又释放；释放后补同步；hold 中切号。
+ *   hold 进入又释放；释放后补同步；hold 中切号；GET 在途时 hold 进入又释放后上游回 403／503
+ *   （首审 review-r1 P1：旧答复把当前账号置成 unsupported／disabled，且不再补读）。
  * - tier：进程内联调；隔离临时 profile、loopback HTTP、无 Electron；xd key 存储是 profile 内的
  *   文件替身（生产是凭据库），只用来观察写入。
  */
@@ -62,6 +63,7 @@ async function fixture(t, plan) {
   const keyFile = path.join(profile, 'xd-key.synthetic');
   fs.writeFileSync(keyFile, OLD_KEY);
   const keyWrites = [];
+  const published = [];
   const upstream = [];
   const answered = [];
   let served = 0;
@@ -85,14 +87,14 @@ async function fixture(t, plan) {
     readKey: () => fs.readFileSync(keyFile, 'utf8'),
     writeKey: value => { keyWrites.push({ held }); fs.writeFileSync(keyFile, value); return true; },
     request: (route, method) => serverApi(route, { baseUrl: `http://127.0.0.1:${upstreamPort}`, method, redactErrorDetails: true }),
-    publish: () => {}, onKeyChanged: () => {},
+    publish: status => published.push(status.state), onKeyChanged: () => {},
     isProfileHeld: () => held !== null,
     profileHoldGeneration: () => generation,
   });
   t.after(() => modelAccess.close());
   await modelAccess.start();
   assert.equal(upstream.length, 1);
-  upstream.length = 0; answered.length = 0; keyWrites.length = 0;
+  upstream.length = 0; answered.length = 0; keyWrites.length = 0; published.length = 0;
   fs.writeFileSync(keyFile, OLD_KEY);
 
   const server = createHostServer({ token: TOKEN, probe: () => ({ status: 'ok' }),
@@ -105,7 +107,7 @@ async function fixture(t, plan) {
     headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: '{}' })
     .then(async reply => ({ status: reply.status, body: await reply.json() }));
   return {
-    profile, keyFile, keyWrites, upstream, answered, modelAccess, retry, setOwner,
+    profile, keyFile, keyWrites, published, upstream, answered, modelAccess, retry, setOwner,
     key: () => fs.readFileSync(keyFile, 'utf8'),
     hold: () => { if (held === null) generation++; held = 'desktop-handover'; },
     release: () => { held = null; modelAccess.resumeAfterProfileHold(); },
@@ -244,5 +246,54 @@ test('an account switch during the hold: nothing is synchronized on release', as
   for (let i = 0; i < 20; i++) await turn();
   assert.equal(f.upstream.length, 0);
   assert.equal(f.keyWrites.length, 0);
+  assert.deepEqual(f.snapshot(), before);
+});
+
+// An error answer takes the state machine's error branch, which writes nothing itself: the round
+// must still be dropped there, or the previous hold generation's 403/503 becomes this account's
+// final state and no fresh read follows (review-r1 P1).
+for (const [status, terminal] of [[403, 'unsupported'], [503, 'disabled']]) {
+  test(`a ${status} answer to a GET that crossed a whole hold is dropped: no ${terminal} state, one fresh read`, async t => {
+    const response = gate();
+    const f = await fixture(t, [{ status, body: { error: 'synthetic' }, before: () => response.opened }, OK]);
+    const pending = f.retry();
+    await until(() => f.upstream.length === 1);
+    f.hold();
+    f.release();
+    response.open();
+    const reply = await pending;
+    assert.equal(reply.status, 409, 'the round that crossed a hold reports nothing saved');
+    for (let i = 0; i < 200 && f.keyWrites.length === 0; i++) await turn();
+    for (let i = 0; i < 20; i++) await turn();
+    assert.ok(!f.published.includes(terminal), `published ${f.published.join(', ')}`);
+    assert.equal(f.upstream.length, 2, 'exactly one fresh GET after the dropped answer');
+    assert.deepEqual(f.keyWrites, [{ held: null }]);
+    assert.equal(f.modelAccess.sync.getStatus().state, 'ok');
+  });
+}
+
+// rotate (wired with model-access:rotate after 4G-5a) never passes the round continuation above, so
+// the dispatch and write rechecks stay its only guards.
+test('a rotation while held sends nothing and writes nothing', async t => {
+  const f = await fixture(t, [OK]);
+  f.hold();
+  const before = f.snapshot();
+  await assert.rejects(f.modelAccess.sync.rotate(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(f.upstream.length, 0);
+  assert.equal(f.keyWrites.length, 0);
+  assert.deepEqual(f.snapshot(), before);
+});
+
+test('a hold that begins while the rotation POST is in flight: the new key is not written', async t => {
+  const response = gate();
+  const f = await fixture(t, [{ ...OK, before: () => response.opened }]);
+  const pending = f.modelAccess.sync.rotate();
+  await until(() => f.upstream.length === 1);
+  f.hold();
+  const before = f.snapshot();
+  response.open();
+  await assert.rejects(pending, { code: 'PRECONDITION_FAILED' });
+  assert.equal(f.keyWrites.length, 0);
+  assert.equal(f.key(), OLD_KEY);
   assert.deepEqual(f.snapshot(), before);
 });
