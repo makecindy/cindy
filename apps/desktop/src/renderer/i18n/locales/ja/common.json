@@ -2102,7 +2102,7 @@
       "viaAuth": "{{label}} で認証",
       "managedAliasConflict": "この SSH エイリアスは、Cindy が管理する設定と外部の設定の両方で定義されています。接続情報は読み取り専用で、この画面からホストを削除できません。",
       "readOnlyFromSshConfig": "接続情報は SSH 設定から読み込まれています",
-      "importedAgentHint": "このコンピューターの SSH 鍵エージェント（ssh-agent）で認証します。ターミナルの ssh で接続できても、エージェントが利用可能とは限りません。",
+      "importedAgentHint": "macOS では、GSSAPI が有効な SSH ホストはシステムの OpenSSH で認証できます。その他のホストはローカルの SSH キーエージェント（ssh-agent）を使用します。",
       "agentError": {
         "environmentUnset": "IdentityAgent が参照する環境変数が Cindy に設定されていません。その変数を Cindy に設定するか、SSH 設定の IdentityAgent を修正してください。",
         "endpointEmpty": "IdentityAgent の展開後の接続先が空です。SSH 設定の IdentityAgent を修正してください。",

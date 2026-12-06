@@ -19,15 +19,18 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { Client, type ConnectConfig, type ClientChannel, type TcpConnectionDetails } from 'ssh2';
 
+import { OpenSshMaster, type OpenSshReverseForward } from './OpenSshMaster.js';
 import type { AuthFailureDetail, HostConfig, HostSnapshot, RemoteStatus } from './types.js';
 import { resolveAuth, type AgentAuthOutcome, type ResolvedAuth } from './credentials.js';
 import type { AgentUnavailableReason } from './sshAuthentication.js';
 import { type HostKeyStore, hostKeyFingerprint, hostKeyId, decideHostKey } from './hostKeys.js';
 
 export interface RemoteHostDeps {
+  enableSystemOpenSsh?: boolean;
   logger: {
     debug(msg: string, ctx?: Record<string, unknown>): void;
     info(msg: string, ctx?: Record<string, unknown>): void;
@@ -190,6 +193,7 @@ interface ForwardRecord {
   remotePort: number;
   /** forwardIn 已在当前 live client 上注册成功。 */
   armed: boolean;
+  openSshForward?: OpenSshReverseForward;
   /** 进行中的 arm, 去重 ensureRemoteForward 与 rearmForwards 的并发竞争。 */
   arming?: Promise<void>;
   /**
@@ -502,7 +506,21 @@ export function authFailureHint(cfg: HostConfig, options: AuthFailureHintOptions
   return formatAuthFailureHint(authFailureDetail(cfg, options));
 }
 
-function wrapChannel(channel: ClientChannel): ExecStreamHandle {
+interface ExecChannel {
+  readonly stderr: Readable;
+  on(event: 'data', listener: (chunk: Buffer) => void): unknown;
+  on(event: 'close', listener: (code: number | null, signal: string | null) => void): unknown;
+  on(event: 'error', listener: (error: Error) => void): unknown;
+  on(event: 'drain', listener: () => void): unknown;
+  write(data: string | Buffer): boolean;
+  end(data?: string | Buffer): unknown;
+  pause(): unknown;
+  resume(): unknown;
+  signal(signal: string): unknown;
+  close(): unknown;
+}
+
+function wrapChannel(channel: ExecChannel): ExecStreamHandle {
   const stdoutListeners = new Set<(s: string) => void>();
   const stdoutBytesListeners = new Set<(b: Buffer) => void>();
   const stderrListeners = new Set<(s: string) => void>();
@@ -604,6 +622,8 @@ export class RemoteHost {
   private lastAuthLabel: string | undefined;
   private statusChangedAt = Date.now();
   private client: Client | null = null;
+  private openSsh: OpenSshMaster | null = null;
+  private readonly enableSystemOpenSsh: boolean;
   private reconnectAttempts = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
   /**
@@ -663,6 +683,7 @@ export class RemoteHost {
 
   constructor(config: HostConfig, deps: RemoteHostDeps) {
     this.id = config.id;
+    this.enableSystemOpenSsh = deps.enableSystemOpenSsh === true;
     this.cfg = config;
     this.log = deps.logger;
     this.hostKeys = deps.hostKeys;
@@ -712,6 +733,27 @@ export class RemoteHost {
   onStatus(listener: StatusListener): () => void {
     this.events.on('status', listener);
     return () => this.events.off('status', listener);
+  }
+
+  /**
+   * Whether this host's key is already trusted by Cindy's store or system
+   * OpenSSH. Read-only: never connects or persists a new host key.
+   */
+  async hasKnownHostKey(): Promise<boolean> {
+    if (this.openSsh && this.status === 'ready') return true;
+    if (this.hostKeys) {
+      this.hostKeys.reload();
+      const keyId = hostKeyId(this.cfg.hostname, this.cfg.port, this.cfg.hostKeyAlias);
+      if ((await this.hostKeys.get(keyId)) !== null) return true;
+    }
+    if (
+      this.enableSystemOpenSsh
+      && this.cfg.source === 'ssh-config'
+      && !this.cfg.managedByCindy
+    ) {
+      return OpenSshMaster.hasKnownHostKey(this.cfg);
+    }
+    return false;
   }
 
   /**
@@ -813,7 +855,10 @@ export class RemoteHost {
       }
       this.client = null;
     }
+    const openSsh = this.openSsh;
+    this.openSsh = null;
     this.setStatus('disconnected');
+    await openSsh?.close();
   }
 
   // ── channels (Phase B) ──────────────────────────────────────────────────
@@ -833,8 +878,8 @@ export class RemoteHost {
    * controlled context in error messages.
    */
   async exec(cmd: string, opts?: ExecOpts): Promise<ExecResult> {
-    const client = this.requireReady();
     const timeoutMs = opts?.timeoutMs ?? 60_000;
+    const deadline = Date.now() + timeoutMs;
     const label = opts?.label ?? 'exec';
     // 轮 40-w4-t7 HIGH:默认输出上限 —— 远端命令失控 flood 时无上限缓冲会把
     // 主进程内存/CPU 拉爆。显式传 maxOutputBytes 的调用可覆盖(保持向后兼容;
@@ -843,7 +888,7 @@ export class RemoteHost {
     const capActive = maxOutputBytes !== 0;
 
     return await new Promise<ExecResult>((resolve, reject) => {
-      client.exec(cmd, { env: opts?.env }, (err, channel) => {
+      this.openExecChannel(cmd, { env: opts?.env, timeoutMs }, (...[err, channel]) => {
         if (err) return reject(err);
 
         let stdout = '';
@@ -858,7 +903,7 @@ export class RemoteHost {
           try { channel.signal('TERM'); } catch { /* server may reject SIGTERM */ }
           try { channel.close(); } catch { /* already gone */ }
           reject(new Error(`${label} timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
+        }, Math.max(0, deadline - Date.now()));
 
         // maxOutputBytes:边读边计数,越界即停止缓冲并 teardown 远端命令,
         // 防止任意命令把无上限输出攒进 main 进程内存。teardown 后照常等
@@ -933,9 +978,9 @@ export class RemoteHost {
    * agent sessions.
    */
   async execStream(cmd: string, opts?: ExecStreamOpts): Promise<ExecStreamHandle> {
-    const client = this.requireReady();
     return await new Promise<ExecStreamHandle>((resolve, reject) => {
-      const execOpts: { pty?: boolean | object; env?: Record<string, string> } = {};
+      const execOpts: { pty?: boolean; env?: Record<string, string>; timeoutMs?: number } = {};
+      execOpts.timeoutMs = opts?.timeoutMs;
       if (opts?.pty) execOpts.pty = true;
       if (opts?.env) execOpts.env = opts.env;
 
@@ -946,7 +991,8 @@ export class RemoteHost {
       const cleanup = (): void => {
         if (timer) { clearTimeout(timer); timer = undefined; }
       };
-      if (opts?.timeoutMs && opts.timeoutMs > 0) {
+      // OpenSSH owns its setup timer so expiry also closes the pending ssh process.
+      if (!this.openSsh && opts?.timeoutMs && opts.timeoutMs > 0) {
         timer = setTimeout(() => {
           if (settled) return;
           settled = true;
@@ -954,7 +1000,7 @@ export class RemoteHost {
         }, opts.timeoutMs);
         timer.unref?.();
       }
-      client.exec(cmd, execOpts, (err, channel) => {
+      this.openExecChannel(cmd, execOpts, (...[err, channel]) => {
         if (settled) {
           // 超时已 reject:晚到 channel 必须关闭(防孤儿;ClientChannel 无 kill,
           // close 关闭 ssh2 channel 流)。
@@ -967,6 +1013,50 @@ export class RemoteHost {
         resolve(wrapChannel(channel));
       });
     });
+  }
+
+  private openExecChannel(
+    command: string,
+    options: { pty?: boolean; env?: Record<string, string>; timeoutMs?: number },
+    callback: (...result: [error: Error] | [error: null, channel: ExecChannel]) => void,
+  ): void {
+    const master = this.openSsh;
+    if (!master || this.status !== 'ready') {
+      this.requireReady().exec(command, options, (error, channel) => {
+        if (error) callback(error);
+        else callback(null, channel);
+      });
+      return;
+    }
+    void master.exec(command, options).then((process) => {
+      const events = new EventEmitter();
+      let stopping: Promise<void> | undefined;
+      process.stdout.on('data', (data: Buffer) => events.emit('data', data));
+      process.stdin.on('drain', () => events.emit('drain'));
+      process.stdin.on('error', (error) => events.emit('error', error));
+      process.on('error', (error) => events.emit('error', error));
+      process.on('close', (code, signal) => events.emit('close', code, signal));
+      callback(null, {
+        stderr: process.stderr,
+        on: events.on.bind(events),
+        write: (data) => process.stdin.write(data),
+        end: (data) => { if (data == null) process.stdin.end(); else process.stdin.end(data); },
+        pause: () => process.stdout.pause(),
+        resume: () => process.stdout.resume(),
+        signal: (signal) => {
+          stopping ??= master.signal(process, signal).catch((error: unknown) => {
+            this.log.warn('ssh remote signal failed', { id: this.id, error: error instanceof Error ? error.message : 'unknown' });
+          });
+        },
+        close: () => {
+          if (stopping) void stopping.then(() => process.kill());
+          else process.kill();
+        },
+      });
+      // Setup may wait on the reserved signal socket while stdout is paused.
+      // Start delivery only after both channel consumers have been installed.
+      process.stdout.resume();
+    }, (error: unknown) => callback(error instanceof Error ? error : new Error('OpenSSH exec setup failed')));
   }
 
   // ── remote TCP forwarding (ssh -R) ────────────────────────────────────────
@@ -1119,6 +1209,12 @@ export class RemoteHost {
   private async closeForwardRecord(key: string, record: ForwardRecord): Promise<void> {
     if (!this.forwards.delete(key)) return;
     record.armed = false;
+    const openSshForward = record.openSshForward;
+    record.openSshForward = undefined;
+    if (openSshForward) {
+      await openSshForward.close();
+      return;
+    }
     // 连接活着就显式 unforward; 断线时服务端侧随连接消失, 无需操作。
     if (this.status === 'ready' && this.client) {
       // 与 forwardIn 对称的看门狗 (review: PR #715 五轮审核 P2): 半开连接
@@ -1158,9 +1254,6 @@ export class RemoteHost {
    * 裸 await 会永久挂起。
    */
   private async armForward(record: ForwardRecord): Promise<void> {
-    const client = this.requireReady();
-    this.attachForwardListener(client);
-
     const base = record.spec.preferredRemotePort ?? DEFAULT_REMOTE_FORWARD_PORT_BASE;
     // exact 模式恒试 preferred 而非 record.remotePort (review: PR #992
     // copilot): 同 key 的 record 可能是在非 exact 阶段顺延漂到别的端口的,
@@ -1171,6 +1264,54 @@ export class RemoteHost {
         if (!candidates.includes(base + i)) candidates.push(base + i);
       }
     }
+    const master = this.openSsh;
+    if (master && this.status === 'ready') {
+      for (const port of candidates) {
+        let forward: OpenSshReverseForward;
+        try {
+          forward = await master.openReverseForward({ ...record.spec, remotePort: port });
+        } catch {
+          if (this.openSsh !== master || this.forwards.get(forwardKey(record.spec)) !== record) {
+            throw new StaleForwardArmError('OpenSSH forward belongs to an expired connection');
+          }
+          continue;
+        }
+        if (this.openSsh !== master || this.forwards.get(forwardKey(record.spec)) !== record) {
+          await forward.close();
+          throw new StaleForwardArmError('OpenSSH forward belongs to an expired connection');
+        }
+        record.openSshForward = forward;
+        record.remotePort = forward.remotePort;
+        record.armed = true;
+        void forward.closed.then(() => {
+          if (record.openSshForward !== forward) return;
+          record.openSshForward = undefined;
+          record.armed = false;
+          if (this.openSsh !== master || this.status !== 'ready'
+              || this.forwards.get(forwardKey(record.spec)) !== record) return;
+          const previousPort = record.remotePort;
+          const recovery = this.armWithStaleRetry(record);
+          // The transport is still ready, but owners must invalidate a lost
+          // forward before returning success to callers waiting for the tunnel.
+          this.events.emit('status', this.snapshot());
+          void recovery.then(() => {
+            if (record.armed && record.remotePort !== previousPort) {
+              try { record.spec.onRearmed?.(record.remotePort); }
+              catch { /* listener must not throw */ }
+            }
+          }).catch(() => {
+            this.log.warn('OpenSSH remote forward recovery failed', {
+              id: this.id, localTarget: forwardKey(record.spec),
+            });
+          });
+        });
+        return;
+      }
+      throw new Error('OpenSSH loopback reverse forwarding could not be established');
+    }
+
+    const client = this.requireReady();
+    this.attachForwardListener(client);
     const errors: string[] = [];
     for (const port of candidates) {
       const bound = await new Promise<number | null>((resolve) => {
@@ -1678,6 +1819,44 @@ export class RemoteHost {
     this.verifiedHostKey = null;
     this.lastAuthError = null;
 
+    try {
+      if (
+        this.enableSystemOpenSsh && attemptConfig.source === 'ssh-config'
+        && !attemptConfig.managedByCindy
+        && await OpenSshMaster.configSupportsGssapi(attemptConfig)
+      ) {
+        if (!isCurrentAttempt()) throw cancelledError();
+        const master = await OpenSshMaster.connect(attemptConfig);
+        if (!isCurrentAttempt()) {
+          await master.close();
+          throw cancelledError();
+        }
+        this.openSsh = master;
+        this.lastError = undefined;
+        this.lastAuthFailure = undefined;
+        this.lastAuthLabel = 'OpenSSH';
+        this.reconnectAttempts = 0;
+        this.networkRecoveryArmed = false;
+        this.readySinceConnect = true;
+        void master.closed.then(() => {
+          if (this.openSsh !== master) return;
+          this.openSsh = null;
+          void master.close().catch(() => {});
+          this.handlePostReadyClose();
+        });
+        this.setStatus('ready');
+        void this.rearmForwards();
+        return;
+      }
+    } catch (error) {
+      if (!isCurrentAttempt()) throw cancelledError();
+      this.lastError = error instanceof Error ? error.message : 'OpenSSH connection failed';
+      this.lastAuthFailure = undefined;
+      this.setStatus('failed');
+      throw error;
+    }
+    if (!isCurrentAttempt()) throw cancelledError();
+
     let auth: ResolvedAuth;
     try {
       auth = await resolveAuth(attemptConfig);
@@ -1975,6 +2154,7 @@ export class RemoteHost {
   private markForwardsDisarmed(): void {
     for (const record of this.forwards.values()) {
       record.armed = false;
+      record.openSshForward = undefined;
       // 在飞 arm 是在旧连接上发起的 — 清掉引用让新连接的 rearm 重新发起,
       // 旧 promise 的迟到成功由 armForward 的连接代际校验拦截
       // (StaleForwardArmError), 不会误标 armed。

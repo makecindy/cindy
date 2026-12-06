@@ -22,6 +22,7 @@ import type { HostConfig, HostSnapshot } from './types.js';
 
 export interface ConnectionPoolDeps {
   logger: RemoteHostDeps['logger'];
+  enableSystemOpenSsh?: boolean;
   /** Shared trust store with the caller's file lock. Connects fail closed when absent. */
   hostKeys?: HostKeyStore;
   formatHostKeyError?: RemoteHostDeps['formatHostKeyError'];
@@ -138,6 +139,7 @@ export class ConnectionPool {
   private register(cfg: HostConfig): RemoteHost {
     const host = new RemoteHost(cfg, {
       logger: this.deps.logger,
+      enableSystemOpenSsh: this.deps.enableSystemOpenSsh,
       hostKeys: this.deps.hostKeys,
       formatHostKeyError: this.deps.formatHostKeyError,
       formatAgentUnavailableError: this.deps.formatAgentUnavailableError,
