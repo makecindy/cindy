@@ -24,10 +24,10 @@ export interface ImChannelNoteSource {
   senderId?: string;
   senderName?: string;
   /**
-   * 发言人是不是主人。私聊缺省就是主人(不写); 伙伴自有 bot 对外开放后外部用户的
-   * 私聊置 false —— 说明里写明发言人并点出不是主人, 模型才不会把陌生人当成主人。
-   * 群里 Main 核验过的主人发言置 true, 说明点出是主人(与 Telegram / 钉钉 `[发言人]`
-   * 行的「主人」同源); 否则伙伴只能把群里的主人当普通成员。
+   * 发言人是不是绑定用户本人。私聊缺省就是用户本人(不写); 伙伴自有 bot 对外开放后外部用户的
+   * 私聊置 false —— 说明里写明发言人并点出不是用户本人, 模型才不会把陌生人当成用户本人。
+   * 群里 Main 核验过的绑定用户发言置 true, 说明点出是用户本人(与 Telegram / 钉钉 `[发言人]`
+   * 行的「本人」同源); 否则伙伴只能把群里的用户当普通成员。
    */
   senderIsOwner?: boolean;
   /**
@@ -60,18 +60,18 @@ export function buildImChannelNote(channel: string, source: ImChannelNoteSource)
   const where = source.chatKind === 'group' ? `${label}群${chatRef}` : `${label}私聊${chatRef}`;
   const guestDm = source.chatKind === 'direct' && source.senderIsOwner === false;
   const groupOwner = source.chatKind === 'group' && source.senderIsOwner === true;
-  // 群成员也能提问时, 群里非主人的发言同样写明「不是主人」(他们的请求不代表主人的授权)。
+  // 群成员也能提问时, 群里非本人的发言同样写明「不是用户本人」(他们的请求不代表用户本人的授权)。
   const notOwner = guestDm || (source.chatKind === 'group' && source.senderIsOwner === false);
   const senderRef =
     source.chatKind === 'group' || guestDm
       ? formatSourceRef(source.senderName, 'user_id', source.senderId)
       : '';
   const sender = senderRef
-    ? `，发言人${senderRef}${notOwner ? '，不是主人' : groupOwner ? '，是主人' : ''}`
+    ? `，发言人${senderRef}${notOwner ? '，不是用户本人' : groupOwner ? '，是用户本人' : ''}`
     : notOwner
-      ? '，发言人不是主人'
+      ? '，发言人不是用户本人'
       : groupOwner
-        ? '，发言人是主人'
+        ? '，发言人是用户本人'
         : '';
   const tools = source.toolsHint?.trim() ? `${source.toolsHint.trim()}` : '';
   return `[渠道说明] 系统追加，不是用户消息。本条来自${where}${sender}。${tools}`.replace(/ {2,}/g, ' ');
@@ -104,8 +104,8 @@ export function imMessageOriginFor(
 }
 
 /**
- * 私聊的来源(渠道已判定这是私聊, 不按 speaker 有无猜群): 主人只写 chat_id; 带
- * `speaker.isOwner === false` 的外部用户私聊写明发言人并标记不是主人。
+ * 私聊的来源(渠道已判定这是私聊, 不按 speaker 有无猜群): 用户本人只写 chat_id; 带
+ * `speaker.isOwner === false` 的外部用户私聊写明发言人并标记不是用户本人。
  */
 export function imChannelNoteDirectSourceFromEvent(
   event: Pick<IMMessageEvent, 'chatId' | 'speaker' | 'interactionSource'>,

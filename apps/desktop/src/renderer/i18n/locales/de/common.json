@@ -13596,7 +13596,7 @@
       },
       "migrationPending": "Ein Teil des bisherigen Verlaufs wird noch hochgeladen. Der Upload wird automatisch erneut versucht; dieser Chat bleibt verfügbar.",
       "memberSeparator": ", ",
-      "ownerOf": "Besitzer von {{name}}",
+      "ownerOf": "Mit {{name}}",
       "elapsed": {
         "seconds": "{{count}} Sek.",
         "minutes": "{{count}} Min.",

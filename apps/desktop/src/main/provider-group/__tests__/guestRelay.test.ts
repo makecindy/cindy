@@ -205,7 +205,7 @@ describe('provider group guest relay planner', () => {
     expect((await env.relay.plan(PLAN))).toMatchObject({ memberKey: MINI.key });
   });
 
-  // 转分享(provider-sharing.md §4.3)：分享来的电脑只给它的主人同意过的人；同账号电脑与本机不受影响。
+  // 转分享(provider-sharing.md §4.3)：分享来的电脑只给其拥有者同意过的人；同账号电脑与本机不受影响。
   it('skips a shared-in computer whose owner has not agreed to this shared user', async () => {
     const allowed = new Set<string>();
     const reshareAllows = vi.fn((agentDeviceId: string, key: string | undefined) => !!key && allowed.has(`${agentDeviceId}|${key}`));

@@ -107,7 +107,7 @@ export function createDiscordContext(im: DiscordIM, connectionKey = 'personal', 
     const prefix = groupPrefix + replyPrefix + dataNote + '附件标记不代表已提供原件，以实际附件及提供情况为准。\n\n';
     const speaker = event.speaker;
     return {
-      agentText: `${prefix}${speaker ? `[发言人] ${displayName(speaker.name)} · id:${speaker.id}${speaker.isOwner ? ' · 主人' : ''}\n` : ''}${event.text}`,
+      agentText: `${prefix}${speaker ? `[发言人] ${displayName(speaker.name)} · id:${speaker.id}${speaker.isOwner ? ' · 绑定用户' : ''}\n` : ''}${event.text}`,
       contextSnapshot: captureImContext({ groupPrefix, replyPrefix, groupMessageCount: selected.entries.length - (quote ? 1 : 0), replyMessageCount: quote ? 1 : 0 }),
       ...(quote ? { replyContext: { text: quote, author: messages.find(m => m.id === quoteId)!.author.name, isBot: messages.find(m => m.id === quoteId)!.author.bot } } : {}),
       contextAttachments: attachments,
