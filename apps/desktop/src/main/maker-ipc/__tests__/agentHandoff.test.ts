@@ -21,6 +21,41 @@ function msg(role: string, content: unknown, createdAt = 0): HandoffSourceMessag
   return { role, content, createdAt };
 }
 
+// PR #16191: exercise the actual visible replay and its parked-window input.
+describe('visible handoff decisions and inputs', () => {
+  const opts = { fromLabel: 'Claude Code', toLabel: 'Codex', visibleProgressOnly: true };
+  const card = msg('ask_user', { status: 'answered', requestId: 'q1', questions: [{ id: 'sort', question: 'Sort order?' }],
+    answers: { sort: 'Ascending', secret: 'private field' } });
+  const reply = { ...msg('user', 'private receipt copy'), clientId: 'question-reply:answered:q1:digest' };
+  it.each(['full', 'delta', 'card-only'] as const)('retains the displayed decision once (%s)', mode => {
+    const full = [card, msg('assistant', 'Collected names.'), reply];
+    const text = buildHandoffText(mode === 'delta' ? [reply] : mode === 'card-only' ? [card] : full,
+      { ...opts, mode: mode === 'delta' ? 'delta' : 'full', workStateMessages: full });
+    expect(text).toContain('Sort order?');
+    expect(text.match(/Ascending/g)).toHaveLength(1);
+    expect(text).not.toContain('private');
+  });
+  it('does not resurrect an earlier decision via a late reply after a refusal', () => {
+    const full = [card, msg('error', { reason: 'provider-safety-refusal' }), reply];
+    const text = buildHandoffText([reply], { ...opts, mode: 'delta', workStateMessages: full });
+    expect(text).not.toMatch(/Sort order|Ascending|private/);
+  });
+  it('preserves exact JSON receipts including SDK-looking text', () => {
+    for (const literal of ['[{"type":"fruit","name":"pear"}]', '[{"type":"text","text":"pear"}]']) {
+      const text = buildHandoffText([{ ...msg('user', literal), agentMeta: { autoReviewUserText: literal } }], opts);
+      expect(text).toContain(literal);
+    }
+  });
+  it('transfers only the displayed label of a validated message chip', () => {
+    const href = 'cindy://session/session-a?message=message-a';
+    const text = buildHandoffText([msg('user', { text: 'Read ' + href, agentReferences: [{
+      kind: 'message', href, start: 5, end: 5 + href.length, text: 'Fruit ' + 'p'.repeat(240) + 'private tail',
+    }] })], opts);
+    expect(text).toContain('Read Fruit ' + 'p'.repeat(233) + '…');
+    expect(text).not.toMatch(/private tail|cindy:\/\/session/);
+  });
+});
+
 describe('IM context handoff', () => {
   it.each(['imSource', 'hookSource'])('restores filtered quoted background for empty %s turns', (key) => {
     const text = buildHandoffText([{

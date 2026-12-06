@@ -12,9 +12,9 @@
  */
 
 import { replaceInlineBase64DataUrls } from '@cindy/maker-shared';
-import { projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
+import { projectPersistedAgentFacingUserText, readAgentInputReferences, visibleAgentReferenceLabel } from '@cindy/maker-shared/agent-input-projection';
 import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
-import { asyncQuestionReplyDisplayText, isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
+import { answeredAsyncQuestionRequestId, asyncQuestionReplyDisplayText, formatAsyncQuestionReplyDisplay, isAsyncQuestionReplyClientId, normalizeAskQuestions } from '@cindy/maker-shared/interaction';
 import { resolveUserDisplayText } from '@cindy/maker-shared/message-search';
 import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import { isProviderSafetyRefusalError, isSafetyRefusalStopReason } from '@cindy/maker-shared/error-redaction';
@@ -646,9 +646,44 @@ interface ReplayRecord {
   outcome?: string;
 }
 
+/** Present answered cards at their delivery slot, including a delta whose card predates the watermark.
+ * Never use the hidden reply body, or match a card across a terminal refusal. */
+function visibleQuestionTimeline(messages: HandoffSourceMessage[], history: HandoffSourceMessage[]): HandoffSourceMessage[] {
+  const cards = new Map<string, HandoffSourceMessage>();
+  for (const row of history) {
+    if (isHandoffSafetyRefusal(row)) cards.clear();
+    if (row.role !== 'ask_user') continue;
+    const card = asRecord(row.content);
+    if (card?.status === 'answered' && typeof card.requestId === 'string') cards.set(card.requestId, row);
+  }
+  const delivered = new Map<string, HandoffSourceMessage>();
+  for (const row of messages) {
+    const id = row.role === 'user' && answeredAsyncQuestionRequestId(row.clientId);
+    if (id && cards.has(id) && !delivered.has(id)) delivered.set(id, row);
+  }
+  if (!delivered.size) return messages;
+  return messages.flatMap(row => {
+    const id = row.role === 'user' && answeredAsyncQuestionRequestId(row.clientId);
+    if (id && delivered.get(id) === row) return [cards.get(id)!];
+    const cardId = row.role === 'ask_user' && asRecord(row.content)?.requestId;
+    return typeof cardId === 'string' && delivered.has(cardId) ? [] : [row];
+  });
+}
+
 function visibleProgressRecord(msg: HandoffSourceMessage): ReplayRecord | undefined {
   const meta = asRecord(parseJsonObjectString(msg.agentMeta));
   if (hasSubagentParent({ agentMeta: meta })) return;
+  if (msg.role === 'ask_user') {
+    const card = asRecord(msg.content);
+    if (card?.status !== 'answered') return;
+    const questions = normalizeAskQuestions(card.questions);
+    const answers = Object.fromEntries(Object.entries(asRecord(card.answers) ?? {}).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string'));
+    const text = questions.length ? formatAsyncQuestionReplyDisplay(questions, answers)
+      : typeof card.question === 'string' && typeof card.reply === 'string' && card.reply.trim()
+        ? formatAsyncQuestionReplyDisplay([{ question: card.question }], { [card.question]: card.reply }) : '';
+    return text ? { label: '[Answered question]', text } : undefined;
+  }
   if (msg.role === 'error') {
     return { label: '[Error]', text: 'The earlier turn stopped. This record does not request a retry.' };
   }
@@ -671,15 +706,32 @@ function visibleProgressRecord(msg: HandoffSourceMessage): ReplayRecord | undefi
     if (typeof body === 'string' && (body.startsWith('{') || body.startsWith('['))) {
       try {
         const parsed: unknown = JSON.parse(body);
-        if (isStringifyUserContentEnvelope(parsed) || (Array.isArray(parsed) && parsed.length
-          && parsed.every(block => typeof asRecord(block)?.type === 'string'))) body = parsed;
+        const verbatim = meta?.autoReviewUserText === body;
+        const envelope = asRecord(parsed);
+        if (isStringifyUserContentEnvelope(parsed) && (!verbatim
+          || (Array.isArray(envelope?.images) && envelope.images.length)
+          || (Array.isArray(envelope?.files) && envelope.files.length))) body = parsed;
+        if (Array.isArray(parsed) && parsed.length && parsed.every(block => typeof asRecord(block)?.type === 'string')) {
+          // Even a legacy verbatim receipt may wrap attachment bytes. Require
+          // transport fields on an actual attachment before decoding such a receipt.
+          const containsMedia = parsed.some(block => {
+            const item = asRecord(block);
+            return (item?.type === 'image' || item?.type === 'file') && (item.source != null
+              || item.data != null || item.url != null || item.path != null);
+          });
+          if (!verbatim || containsMedia) body = parsed;
+        }
       } catch { /* Literal user text. */ }
     }
     const content = asRecord(body);
-    const raw = typeof body === 'string' ? body : typeof content?.text === 'string' ? content.text
+    let raw = typeof body === 'string' ? body : typeof content?.text === 'string' ? content.text
       : content && isOrcaCommunicationRecord(content) ? content.content
       : Array.isArray(body) ? extractPlainText(body) : '';
     if (isSyntheticTriggerText(raw)) return;
+    const references = readAgentInputReferences(content?.agentReferences, raw);
+    for (const ref of references.reverse()) {
+      raw = raw.slice(0, ref.start) + visibleAgentReferenceLabel(ref, 'Referenced message', 'Referenced conversation') + raw.slice(ref.end);
+    }
     const hook = asRecord(meta?.imSource) ?? asRecord(meta?.hookSource);
     const origin = asRecord(meta?.origin);
     text = resolveUserDisplayText({
@@ -989,7 +1041,8 @@ export function buildHandoff(
     ? '== Conversation while you were away =='
     : '== Conversation replay ==';
   const entries: ReplayEntry[] = [];
-  for (const message of messages) {
+  const timeline = opts.visibleProgressOnly ? visibleQuestionTimeline(messages, options.workStateMessages ?? messages) : messages;
+  for (const message of timeline) {
     if (opts.visibleProgressOnly && isHandoffSafetyRefusal(message)) {
       entries.length = 0;
       entries.push({ role: 'error', record: { label: '[Error]', text: 'The provider refused the earlier turn. It is closed.' } });
