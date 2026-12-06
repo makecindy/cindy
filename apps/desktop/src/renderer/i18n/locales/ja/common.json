@@ -2769,6 +2769,9 @@
     "agentIsland": {
       "title": "Dynamic Island",
       "unsupported": "Agent Notch を利用するには macOS 14 以降が必要です。",
+      "hideInFullScreenLabel": "フルスクリーン時に非表示",
+      "hideInFullScreenHint": "アプリが macOS のフルスクリーンに入ると、タスクピルを非表示にします。",
+      "hideInFullScreenFailed": "フルスクリーン時の表示設定を更新できませんでした。",
       "subtleRemindersLabel": "控えめな通知",
       "subtleRemindersHint": "新着メッセージ、返答が必要な項目、エラーは、Agent Notch の下に通知カードを表示せず、アイコンの変化で知らせます。Agent Notch をクリックすると、タスク一覧を確認できます。",
       "subtleRemindersFailed": "通知設定を保存できませんでした。もう一度お試しください。",

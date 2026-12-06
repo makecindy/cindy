@@ -2769,6 +2769,9 @@
     "agentIsland": {
       "title": "Dynamic Island",
       "unsupported": "Agent Notch를 사용하려면 macOS 14 이상이 필요합니다.",
+      "hideInFullScreenLabel": "전체 화면에서 숨기기",
+      "hideInFullScreenHint": "앱이 macOS 전체 화면에 있을 때 작업 캡슐을 숨깁니다.",
+      "hideInFullScreenFailed": "전체 화면 표시 설정을 변경하지 못했습니다.",
       "subtleRemindersLabel": "은은한 알림",
       "subtleRemindersHint": "새 메시지, 응답이 필요한 항목, 오류가 있으면 Agent Notch 아래로 알림 카드를 띄우지 않고 아이콘의 변화로 알려줍니다. Agent Notch를 클릭하면 전체 작업 목록을 볼 수 있습니다.",
       "subtleRemindersFailed": "알림 설정을 저장하지 못했습니다. 다시 시도해 주세요.",

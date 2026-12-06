@@ -2804,6 +2804,9 @@
     "agentIsland": {
       "title": "Dynamic Island",
       "unsupported": "Agent Notch butuh macOS 14 atau lebih baru.",
+      "hideInFullScreenLabel": "Sembunyikan dalam layar penuh",
+      "hideInFullScreenHint": "Sembunyikan kapsul tugas saat aplikasi berada dalam mode layar penuh macOS.",
+      "hideInFullScreenFailed": "Visibilitas layar penuh tidak dapat diperbarui.",
       "subtleRemindersLabel": "Pengingat halus",
       "subtleRemindersHint": "Untuk pesan baru, permintaan input, atau error, ikon yang berubah, bukan kartu notifikasi yang turun. Klik Agent Notch untuk melihat daftar tugas lengkap.",
       "subtleRemindersFailed": "Gagal menyimpan pengaturan pengingat. Coba lagi.",

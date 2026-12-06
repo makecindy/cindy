@@ -2855,6 +2855,9 @@
     "agentIsland": {
       "title": "Dynamic Island",
       "unsupported": "O Agent Notch requer o macOS 14 ou posterior.",
+      "hideInFullScreenLabel": "Ocultar em ecrã completo",
+      "hideInFullScreenHint": "Oculta a cápsula de tarefas quando uma aplicação está em ecrã completo no macOS.",
+      "hideInFullScreenFailed": "Não foi possível alterar a visibilidade em ecrã completo.",
       "subtleRemindersLabel": "Avisos discretos",
       "subtleRemindersHint": "Quando há novas mensagens, pedidos de resposta ou erros, o ícone muda em vez de mostrar um cartão de notificação por baixo do Agent Notch. Clique no Agent Notch para ver a lista completa de tarefas.",
       "subtleRemindersFailed": "Não foi possível guardar as definições dos avisos. Tente novamente.",

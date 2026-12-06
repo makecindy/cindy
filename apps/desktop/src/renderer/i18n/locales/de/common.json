@@ -2807,6 +2807,9 @@
     "agentIsland": {
       "title": "Dynamic Island",
       "unsupported": "Agent Notch erfordert macOS 14 oder neuer.",
+      "hideInFullScreenLabel": "Im Vollbild ausblenden",
+      "hideInFullScreenHint": "Blendet die Aufgabenkapsel aus, wenn eine App im macOS-Vollbild angezeigt wird.",
+      "hideInFullScreenFailed": "Die Einstellung für die Sichtbarkeit im Vollbild konnte nicht geändert werden.",
       "subtleRemindersLabel": "Dezente Hinweise",
       "subtleRemindersHint": "Bei neuen Nachrichten, Rückfragen oder Fehlern ändert sich das Symbol, statt eine Benachrichtigungskarte unter Agent Notch einzublenden. Per Klick auf Agent Notch öffnet sich die vollständige Aufgabenliste.",
       "subtleRemindersFailed": "Die Hinweiseinstellungen konnten nicht gespeichert werden. Bitte versuche es erneut.",
