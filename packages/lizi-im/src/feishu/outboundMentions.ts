@@ -156,10 +156,16 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
   for (const atom of text.matchAll(/[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*/gi)) {
     wordStarts.set(atom.index + atom[0].length, atom.index);
   }
+  const foldingSpace = /(?:[ \t]|\r\n(?=[ \t]))*/y;
+  function skipMailboxPadding(offset: number): number {
+    foldingSpace.lastIndex = skipAdjacentRanges(offset, after);
+    foldingSpace.test(text);
+    return foldingSpace.lastIndex;
+  }
   function recordLocal(start: number, end: number, quoted: boolean): boolean {
-    const at = skipAdjacentRanges(end, after);
+    const at = quoted ? skipMailboxPadding(end) : skipAdjacentRanges(end, after);
     if (text[at] !== '@') return false;
-    domain.lastIndex = skipAdjacentRanges(at + 1, after);
+    domain.lastIndex = skipMailboxPadding(at + 1);
     const host = domain.exec(text);
     if (!host) return false;
     // A dot can connect complete words across comments on either side.
