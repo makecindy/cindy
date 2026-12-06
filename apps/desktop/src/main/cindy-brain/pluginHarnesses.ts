@@ -242,7 +242,7 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ghostId, error: error instanceof Error ? error.message : String(error),
       });
     }
-    const enterprise = ghost.approvedByokModelRelay?.length
+    const canRelayByok = ghost.approvedByokModelRelay?.length
       && deps.canRelayByokModels?.(ghostId);
     for (const harness of harnesses) {
       const status = published.find((item) => item.id === harness.id);
@@ -271,7 +271,7 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.hostToolsOnly ? { hostToolsOnly: true } : {}),
-        ...(enterprise && harness.byokModelRelay && ghost.approvedByokModelRelay?.includes(harness.id)
+        ...(canRelayByok && harness.byokModelRelay && ghost.approvedByokModelRelay?.includes(harness.id)
           ? { byokModelRelay: true as const } : {}),
         ...(status?.hostModelRouting ? {
           hostModelRouting: {

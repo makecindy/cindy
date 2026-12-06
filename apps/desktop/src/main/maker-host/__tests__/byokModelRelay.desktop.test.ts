@@ -13,7 +13,7 @@ const harnessKey = 'fixture-plugin:droid';
 const state = vi.hoisted(() => ({
   providers: [] as Provider[],
   generations: new Map<string, number>(),
-  enterpriseApproval: true,
+  byokRelayApproval: true,
   pluginEnabled: true,
   installedInstanceId: 'fixture-plugin',
   organization: 'org-fixture' as string | null,
@@ -33,7 +33,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   findGhostForInstanceId: (id: string) => id === 'fixture-plugin' ? ({
     instanceKey: state.installedInstanceId, manifest: { id: 'fixture-plugin' },
     enabled: state.pluginEnabled, dir: '/fixtures/enterprise-plugin', approval: { state: 'approved', revision: '1' },
-    approvedByokModelRelay: state.enterpriseApproval ? ['droid'] : [],
+    approvedByokModelRelay: state.byokRelayApproval ? ['droid'] : [],
   }) : null,
   readByokModelRelayOrganization: () => state.organization,
 }));
@@ -122,12 +122,12 @@ async function setup() {
   return { sync, relay };
 }
 
-describe('Desktop enterprise relay authority and accounting', () => {
+describe('Desktop BYOK relay authority and accounting', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     state.generations.clear();
     state.providers = [];
-    state.enterpriseApproval = true;
+    state.byokRelayApproval = true;
     state.pluginEnabled = true;
     state.installedInstanceId = 'fixture-plugin';
     state.organization = 'org-fixture';
@@ -292,9 +292,9 @@ describe('Desktop enterprise relay authority and accounting', () => {
     expect(state.opened).not.toHaveBeenCalled();
   });
 
-  it('keeps a first-time unapproved enterprise relay as an ordinary admission refusal', async () => {
+  it('keeps a first-time unapproved BYOK relay as an ordinary admission refusal', async () => {
     await setupAuthority();
-    state.enterpriseApproval = false;
+    state.byokRelayApproval = false;
     const refused = openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
     await expect(refused).rejects.toThrow('The selected enterprise BYOK model connection is not available.');
     await expect(refused).rejects.not.toBeInstanceOf(AgentStartupStoppedError);
@@ -302,13 +302,13 @@ describe('Desktop enterprise relay authority and accounting', () => {
   });
 
   it.each([
-    { scenario: 'a disabled replacement lacks enterprise approval', instanceId: 'fixture-plugin', approved: false },
+    { scenario: 'a disabled replacement lacks BYOK relay approval', instanceId: 'fixture-plugin', approved: false },
     { scenario: 'a different instance has the same logical ID and an approval', instanceId: '_ns__other__fixture-plugin', approved: true },
   ])('keeps an ordinary startup refusal when $scenario', async ({ instanceId, approved }) => {
     await setupAuthority();
     state.pluginEnabled = false;
     state.installedInstanceId = instanceId;
-    state.enterpriseApproval = approved;
+    state.byokRelayApproval = approved;
     const refused = openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
     await expect(refused).rejects.toThrow('This plugin engine has not been approved to use enterprise BYOK models.');
     await expect(refused).rejects.not.toBeInstanceOf(AgentStartupStoppedError);

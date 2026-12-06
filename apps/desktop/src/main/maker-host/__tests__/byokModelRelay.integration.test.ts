@@ -1,6 +1,6 @@
 // Production entry / gap: the authenticated Messages proxy must bind requests to the task's
 // exact model, retry only before delivering a response, preserve SSE usage and cancel just
-// the affected request. The generic host-model proxy does not cover these enterprise rules.
+// the affected request. The generic host-model proxy does not cover these BYOK relay rules.
 // Basis: plugin-security-and-authoring §4 and the enterprise BYOK model relay author contract.
 // Tier: integration, real loopback socket and controllable upstream transport.
 import { EventEmitter } from 'node:events';
@@ -43,7 +43,7 @@ function request(proxy: Handle, { selected = model, useToken = true, signal, pat
   });
 }
 
-describe('enterprise Messages relay over loopback', () => {
+describe('BYOK Messages relay over loopback', () => {
   it('refuses a caller who only knows the port and a valid credential used for a different model', async () => {
     const send = vi.fn<Ports['outboundFetch']>();
     const proxy = await fixture(send).open();

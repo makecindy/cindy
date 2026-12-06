@@ -334,7 +334,7 @@ it('asks for task engines as their own permission and records only the engines t
     return result.manifest;
   };
   const dsh = { id: 'dsh', name: 'DeepSeek Harness', protocol: 'acp', entry: 'engine.js' };
-  // Unit, plugin security §§3/5: ordinary harness receipts cannot supply enterprise approval.
+  // Unit, plugin security §§3/5: ordinary harness receipts cannot supply BYOK relay approval.
   const legacyRelayManifest = withNode([{ ...dsh, byokModelRelay: { protocol: 'anthropic-messages' } }]);
   const previouslyInstalled = { ...installed(legacyRelayManifest), approvedHarnesses: ['dsh'] };
   const relayPrompt = vi.fn<GhostInstallConsentPrompt>(async () => true);

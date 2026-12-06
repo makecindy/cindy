@@ -2763,15 +2763,15 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
       detailKey: 'harnessesDetail',
     });
   }
-  const enterpriseHarnesses = harnesses.filter(harness => harness.byokModelRelay);
-  if (enterpriseHarnesses.length) {
+  const byokRelayHarnesses = harnesses.filter(harness => harness.byokModelRelay);
+  if (byokRelayHarnesses.length) {
     items.unshift({
       key: 'harnesses:byok-model-relay',
       kind: 'agent',
       labelKey: 'byokModelRelay',
       labelArgs: {
-        names: enterpriseHarnesses.map(harness => harness.name).join(', '),
-        ids: enterpriseHarnesses.map(harness => harness.id).join(','),
+        names: byokRelayHarnesses.map(harness => harness.name).join(', '),
+        ids: byokRelayHarnesses.map(harness => harness.id).join(','),
       },
       detailKey: 'byokModelRelayDetail',
     });
