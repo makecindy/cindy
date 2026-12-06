@@ -27,6 +27,11 @@ import {
 } from './bot-im-settings.js';
 import { CLOUD_COMPUTER_RESULT_FIELDS, cloudComputerIpcBindings, type CloudComputerDeps } from './cloud-computer.js';
 import {
+  MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
+  makerBotGroupOutboxIpcBindings,
+  type MakerBotGroupOutboxDeps,
+} from './maker-bot-group-outbox.js';
+import {
   DATABASE_SIZE_WARNING_RESULT_FIELDS,
   databaseSizeWarningIpcBindings,
   type DatabaseSizeWarningDeps,
@@ -158,6 +163,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...BOT_PROFILES_RESULT_FIELDS,
   ...CLOUD_COMPUTER_RESULT_FIELDS,
+  ...MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
   ...GHOSTS_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
@@ -200,6 +206,7 @@ export type HostIpcBindingsDeps =
   & GhostsIpcDeps
   & GitWorktreeDeps
   & MakerBinaryVersionDeps
+  & Partial<MakerBotGroupOutboxDeps>
   & MakerBrowserDeps
   & MakerCompactionDeps
   & MakerContextWindowDeps
@@ -237,6 +244,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'git-worktree': gitWorktreeIpcBindings(deps),
     'maker-agent-resource-settings': agentResourceSettingsIpcBindings(deps),
     'maker-binary-version': makerBinaryVersionIpcBindings(deps),
+    'maker-bot-group-outbox': makerBotGroupOutboxIpcBindings(deps),
     'maker-browser': makerBrowserIpcBindings(deps),
     'maker-compaction': makerCompactionIpcBindings(deps),
     'maker-context-window': makerContextWindowIpcBindings(deps),

@@ -6394,7 +6394,8 @@
         "options": {
           "sparkle": "Destello",
           "orb": "Orbe",
-          "cat": "Gato pixelado"
+          "cat": "Gato pixelado",
+          "matrix": "Matriz de puntos"
         }
       },
       "sparkleColor": {
@@ -6416,6 +6417,17 @@
           "ocean": "Océano",
           "sunset": "Atardecer",
           "mint": "Menta",
+          "silver": "Plata"
+        }
+      },
+      "matrixColor": {
+        "label": "Color de la matriz de puntos",
+        "presets": {
+          "orange": "Naranja cálido",
+          "green": "Fósforo",
+          "crimson": "Carmesí",
+          "ocean": "Océano",
+          "violet": "Violeta",
           "silver": "Plata"
         }
       },

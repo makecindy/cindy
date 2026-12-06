@@ -20450,6 +20450,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .where(eq(botProfiles.id, leadBotId))
         .limit(1);
       const companionName = botRow?.displayName?.trim() || 'Companion';
+      const launchedAt = Date.now() + 1;
       const page = await getMessagesForHistory({
         sessionIds: [sourceSessionId],
         workdir: null,
@@ -20473,7 +20474,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       const generation = agentHandoffPending.readGeneration(leadSessionId);
       agentHandoffPending.set(leadSessionId, leadHandoff, generation);
-      rememberCollabLeadSourceSession(leadSessionId, sourceSessionId);
+      rememberCollabLeadSourceSession(leadSessionId, sourceSessionId, launchedAt);
       const workerContextHandoff = buildCompanionWorkerSourceContext({
         companionName,
         sourceSessionId,
