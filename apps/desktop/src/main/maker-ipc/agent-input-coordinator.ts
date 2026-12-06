@@ -11,6 +11,7 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
 import { acceptTaskActionRecoveryCopy, assertTaskActionCurrent, bindTaskActionInput, combineInputGuards, hasTaskActionAuthorization, taskActionRevocationCode, taskActionInputGuard, TASK_ACTION_INPUT_GUARD } from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
+import { isBotCompletionWakeClientId, recordBotCompletionWakeDelivery } from '../botCompletionWakeDiagnostics.js';
 import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
 import {
   attachStartupRecoveryRemainingMs,
@@ -7944,6 +7945,19 @@ export class AgentInputCoordinator {
       for (const item of items) this.orcaBatchDispatch.delete(item);
       this.markActiveTurnDispatched(sessionId, active);
       if (journalBatch) this.maybePersistQueueSnapshot(sessionId);
+      // 完成唤醒由协调器派发（排队或冷启动恢复）：记一笔分支证据，这条唤醒不是直发。
+      // 重试副本用随机 clientId，原始唤醒只在 retrySourceClientId / supersedesUserClientId 上
+      // （`storedRowRetryCopy`）；done 时刻的快照取的是 `getActiveInputClientIds`，那两者都在
+      // 里面 —— 只认 head.clientId 会让成功重试的那条唤醒配不上自己的快照（#5270 验收）。
+      const wakeIds = new Set<string>();
+      for (const item of items) {
+        for (const id of [item.clientId, item.retrySourceClientId, item.supersedesUserClientId]) {
+          if (id && isBotCompletionWakeClientId(id)) wakeIds.add(id);
+        }
+      }
+      for (const id of wakeIds) {
+        recordBotCompletionWakeDelivery({ sessionId, clientId: id, delivery: 'coordinator' });
+      }
       // 派发成功 = 凭证切换等待与启动重启恢复租约(若有)统一结束。
       const dispatchedState = this.getState(sessionId);
       this.clearCredentialSwitchWait(dispatchedState);

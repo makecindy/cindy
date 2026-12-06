@@ -1,8 +1,10 @@
 import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js';
+import { createHash } from 'node:crypto';
+const dbQuery = vi.hoisted(() => vi.fn(async (_sql: string, _params?: unknown[]) => [] as { clientId: string }[]));
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
 ]) }));
-vi.mock('../localDb/client/current.js', () => ({ getDbClient: vi.fn(() => ({ drizzle: {} })) }));
+vi.mock('../localDb/client/current.js', () => ({ getDbClient: vi.fn(() => ({ drizzle: {}, query: dbQuery })) }));
 import type { PendingSamplingSettlement } from '../assistantSamplingSettlement.js';
 import type { Message } from '../../renderer/lib/ccAgent.types';
 const settlements = vi.hoisted(() => ({ entries: new Map<string, PendingSamplingSettlement>(), sequence: 0 }));
@@ -17,7 +19,17 @@ vi.mock('../assistantSamplingSettlement.js', () => ({ assistantSamplingSettlemen
     entry.sessionId === sessionId && entry.file.startsWith(`${ownerScopeState.scope.ownerScopeKey}/`)); },
   acknowledge(entry: PendingSamplingSettlement) { settlements.entries.delete(entry.file); },
 } }));
-vi.mock('../botTaskReplyResults.js', () => ({ readTaskResultsForReply: vi.fn(async () => []) }));
+vi.mock('../botTaskReplyResults.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../botTaskReplyResults.js')>();
+  return {
+    readTaskResultsForReply: vi.fn(async () => []),
+    // 保留真实实现（走测试里的 db 桩）：回退查找的口径由 botTaskReplyResults 的用例钉住。
+    findLatestCompletionWakeInCurrentRound: vi.fn(
+      (sessionId: string, db: Parameters<typeof actual.findLatestCompletionWakeInCurrentRound>[1]) =>
+        actual.findLatestCompletionWakeInCurrentRound(sessionId, db),
+    ),
+  };
+});
 import { readTaskResultsForReply } from '../botTaskReplyResults.js';
 /**
  * messagePersistBroadcaster.test.ts
@@ -201,8 +213,9 @@ vi.mock('../localDb/subagentRuns.js', () => ({
   getSubagentRunDetail: vi.fn(async () => null),
 }));
 
+const logInfo = vi.hoisted(() => vi.fn());
 vi.mock('../logger.js', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: logInfo, warn: vi.fn(), error: vi.fn() }),
 }));
 
 vi.mock('../localDb/codexPlanState.js', async (importOriginal) => ({
@@ -286,6 +299,7 @@ import {
   consumeLastTopLevelAssistantPersistId,
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
+  markCompletionWakeRoundEnded,
   noteSessionClearBoundary,
   noteSessionAgentKind,
   noteAgentMeta,
@@ -4245,6 +4259,60 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
     await expect(markAssistantTurnFailed(SESSION, undefined)).resolves.toBe(false);
     expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
   });
+
+  // 一轮没有 assistant 正文时（成功 done 但空回复），这一轮消费掉的完成唤醒没有
+  // seal 行也没有 error 行：给它盖「本轮已结束」印记，这行就是轮次边界。
+  it('给没有 assistant 正文的一轮消费掉的完成唤醒盖轮次边界印记', async () => {
+    await markCompletionWakeRoundEnded(SESSION, ['bot-delegation-completion:job', 'human']);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'bot-delegation-completion:job', {
+      botCompletionRoundEnded: true,
+    });
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalledWith(SESSION, 'human', expect.anything());
+    expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledWith(
+      SESSION,
+      'bot-delegation-completion:job',
+      expect.objectContaining({ ownerStamp: undefined }),
+    );
+  });
+
+  // 伙伴空闲时的直发没有输入快照：取**当前轮**里最近的一条完成唤醒行当这一轮消费掉的那条。
+  it('没有输入快照时给最近一条完成唤醒行盖轮次边界印记', async () => {
+    dbQuery.mockResolvedValueOnce([{ clientId: 'bot-delegation-completion:latest' }]);
+    await markCompletionWakeRoundEnded(SESSION, []);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'bot-delegation-completion:latest', {
+      botCompletionRoundEnded: true,
+    });
+  });
+
+  // 回退查找必须按**当前轮**收敛：从会话末尾往前找任意一条完成唤醒会把上一轮的旧
+  // 唤醒当成本轮消费掉的，给它盖印记就等于替下一轮的恢复提前切断（Codex P1）。
+  it('回退查找按当前轮收敛，当前轮没有完成唤醒就不盖印记', async () => {
+    dbQuery.mockResolvedValueOnce([]);
+    await markCompletionWakeRoundEnded(SESSION, []);
+    const sql = String(dbQuery.mock.calls.at(-1)?.[0] ?? '');
+    expect(sql).toContain('WITH boundary AS');
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
+
+  // undefined = 后台轮次，没有前台输入快照。旧的后台工作恰好收尾时不能替前台写边界，
+  // 否则前台那一轮的恢复查询被提前切断，结果卡挂不上。
+  it('后台轮次（没有输入快照）不盖任何轮次边界印记', async () => {
+    await markCompletionWakeRoundEnded(SESSION, undefined);
+    expect(dbQuery).not.toHaveBeenCalled();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
+
+  // #5270 验收：没有收尾正文的一轮也要留下「done 时刻未过滤快照」的证据，
+  // 否则验证包里只剩 seal 那条记录，看不出这一轮是怎么消费的。
+  it('没有收尾正文的一轮也记下 done 时刻的快照证据', async () => {
+    logInfo.mockClear();
+    await markCompletionWakeRoundEnded(SESSION, ['bot-delegation-completion:job']);
+    const line = String(logInfo.mock.calls.at(-1)?.[0] ?? '');
+    expect(line).toContain('"kind":"snapshot"');
+    expect(line).toContain('"snapshotSize":1');
+    expect(line).toContain(createHash('sha256').update('bot-delegation-completion:job').digest('hex').slice(0, 12));
+    expect(line).not.toContain('bot-delegation-completion:job');
+  });
 });
 
 describe('onTurnErrorEvent — terminal error 持久化', () => {
@@ -4329,6 +4397,25 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
       { sessionId: SESSION, persistId },
       undefined,
     );
+  });
+
+  // 后台轮次的终态错误不是前台轮次的边界：落库时保留归属，恢复查询据此只把前台终态
+  // 算作轮次边界，否则迟到的后台错误会截断前台空闲唤醒的恢复（#5270 Codex P1）。
+  it('后台轮次的终态错误行保留 turnScope 归属', async () => {
+    onTurnErrorEvent(SESSION, { message: '后台任务失败' }, null, undefined, 'background');
+    await flushWrites();
+    const [, bodyArg] = vi.mocked(createMessage).mock.calls[0];
+    expect((bodyArg as { content: unknown }).content).toMatchObject({
+      message: '后台任务失败',
+      turnScope: 'background',
+    });
+  });
+
+  it('前台终态错误行不带 turnScope 标记', async () => {
+    onTurnErrorEvent(SESSION, { message: '任务失败' });
+    await flushWrites();
+    const [, bodyArg] = vi.mocked(createMessage).mock.calls[0];
+    expect((bodyArg as { content: unknown }).content).not.toHaveProperty('turnScope');
   });
 
   it('message 为空 → 不落库也不发脏信号', async () => {
@@ -5257,6 +5344,11 @@ it('persists bound results with the final seal, and a failed result lookup canno
   vi.mocked(readTaskResultsForReply).mockRejectedValueOnce(new Error('DB unavailable'));
   await expect(markAssistantTurnCompleted(SESSION, 'other', undefined, ['bot-delegation-completion:job'])).resolves.toBe(true);
   expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'other', { turnCompleted: true });
+  // 伙伴空闲时的完成唤醒没有输入快照：空列表也要走读取，由读取函数从持久化行恢复。
+  vi.mocked(readTaskResultsForReply).mockResolvedValueOnce(results);
+  await markAssistantTurnCompleted(SESSION, 'idle-summary', undefined, []);
+  expect(vi.mocked(readTaskResultsForReply)).toHaveBeenLastCalledWith(SESSION, 'idle-summary', []);
+  expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'idle-summary', { turnCompleted: true, botTaskResults: results });
 });
 
 // Unit regression: a late import updates the original result, never the next turn.

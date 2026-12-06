@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { createSessionOptionsReconciler, type SessionExecutionRow } from '../sessionOptionsReconciler.js';
 import type { MakerSessionCreateOpts } from '../sessionRequest.js';
 import { isBotGroupInTaskClientId } from '../../../shared/botGroupChat.js';
+import { isBotCompletionWakeClientId, recordBotCompletionWakeDelivery } from '../../botCompletionWakeDiagnostics.js';
 import { isShadowedCompanionSession } from '../botSessionInputGuard.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
@@ -380,6 +381,8 @@ function botTaskDispatchHarness(
     readModelDisableOverrides: () => ({}),
     readOfferedRemotePluginEngines: async () => [],
     isBotGroupInTaskClientId,
+    // 切出来的 sendToSessionInternal 里没有 import，模块级依赖只能靠桩解析。
+    isBotCompletionWakeClientId, recordBotCompletionWakeDelivery,
     getSelfDeviceId: () => 'self-device',
     tagDirectSessionModelGroupInput: asyncNoop,
     tagDirectSessionBotFallbackInput: asyncNoop,

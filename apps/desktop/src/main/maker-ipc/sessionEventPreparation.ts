@@ -1,7 +1,6 @@
 import { beginCompanyTurn } from '../usage/companyTokenFacts.js';
 import { NATIVE_HISTORY_CHECKPOINT } from '../remote-agent/nativeHistoryTransfer.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
-import { taskResultClientIdForInput } from '../../shared/botCollaboration.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { isQuietScheduledOutput, revealScheduledOutput } from '../scheduler-host/silent-output.js';
 import {
@@ -193,9 +192,12 @@ export function prepareSessionEvent(
   const pluginTargetInputIds = event.turnScope !== 'background'
     ? (deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration) ?? [])
       .filter(id => id.startsWith('plugin-target:')) : [];
+  // undefined = 本轮没有前台输入快照（后台轮次），不做结果归属；
+  // [] = 前台但快照为空（伙伴空闲时的完成唤醒直发没有登记 activeTurn），
+  // seal 据此从持久化行恢复本轮的完成唤醒输入；快照非空说明这一轮消费了输入，
+  // 结果只从其中认领，不再恢复。
   const botTaskResultInputIds = event.type === 'done' && event.turnScope !== 'background'
-    ? (deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration) ?? [])
-      .filter(id => taskResultClientIdForInput(id) !== null) : [];
+    ? (deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration) ?? []) : undefined;
   const activeInputId = event.turnScope === 'background' ? null
     : deps.agentInputCoordinatorHolder?.getActiveInputClientId(session.id, event.sessionTurnGeneration);
   const provenance = deps.agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);

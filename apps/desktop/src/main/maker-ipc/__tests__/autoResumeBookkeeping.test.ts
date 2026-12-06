@@ -131,6 +131,23 @@ describe('被压住的错误详情:必有人补落', () => {
     expect(h.persisted[0]?.detail).toEqual({ message: 'boom' });
   });
 
+  // 补落发生在这条事件之后（退避 3–20 秒），那时 `event` 早已不在手上。轮次归属不冻在
+  // 详情里，迟到的后台终态错误就会落成前台 error 行 —— 读侧的轮次边界口径把它当前台边界，
+  // 正好截断前台空闲唤醒的结果卡恢复（#5270 Codex P2）。
+  it('后台轮次的归属跟着详情走,补落时仍是后台', () => {
+    const h = createHarness();
+    h.book.stashSuppressedError('s1', { message: '后台任务失败', turnScope: 'background' });
+    h.book.flushSuppressedError('s1');
+    expect(h.persisted[0]?.detail).toMatchObject({ message: '后台任务失败', turnScope: 'background' });
+  });
+
+  it('前台轮次不写归属字段', () => {
+    const h = createHarness();
+    h.book.stashSuppressedError('s1', { message: 'boom' });
+    h.book.flushSuppressedError('s1');
+    expect(h.persisted[0]?.detail).not.toHaveProperty('turnScope');
+  });
+
   it('自愈成功 → discard 丢弃详情,历史里只留活动行', () => {
     const h = createHarness();
     h.book.stashSuppressedError('s1', { message: 'boom' });

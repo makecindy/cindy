@@ -5,7 +5,9 @@ import {
   type ProcessMediaRef,
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
-import { readTaskResultsForReply } from './botTaskReplyResults.js';
+import { findLatestCompletionWakeInCurrentRound, readTaskResultsForReply } from './botTaskReplyResults.js';
+import { recordBotCompletionWakeSnapshot } from './botCompletionWakeDiagnostics.js';
+import { taskResultClientIdForInput } from '../shared/botCollaboration.js';
 /**
  * messagePersistBroadcaster — 把 agent 消息的持久化从 renderer 收口到 main 单点。
  * ---------------------------------------------------------------------------
@@ -745,8 +747,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return enqueueDurableWrite(
       `turn-boundary:${sessionId}:${clientId}:${completed}`,
       async (ownerScope) => {
+        // 输入列表为空 = 伙伴空闲时的完成唤醒直发：读取函数会从持久化行恢复本轮输入；
+        // undefined = 本轮没有前台输入快照（后台轮次），不做结果归属。
         const botTaskResults =
-          completed && taskResultInputIds?.length
+          completed && taskResultInputIds !== undefined
             ? await readTaskResultsForReply(sessionId, clientId, taskResultInputIds).catch(() => {
                 log.warn('Could not attach teammate results; standalone receipts remain available');
                 return [];
@@ -786,6 +790,48 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     clientId: string | undefined,
   ): Promise<boolean> {
     return markAssistantTurnBoundary(sessionId, clientId, false);
+  }
+
+  /**
+   * 一轮没有产出 assistant 正文时（成功 done 但空回复、纯 tool 轮），这一轮消费掉的
+   * 完成唤醒既没有 seal 行也没有 error 行：恢复查询看不到这一轮已经结束，下一轮的
+   * 回复会把这一轮的唤醒当成自己的输入认领，把上一任务的结果卡挂到后一条回复上。
+   *
+   * 给这一轮消费掉的完成唤醒行盖一个「本轮已结束」印记——这行就是轮次边界。唤醒行
+   * 是这一轮唯一的落库痕迹，印记跟着它走，不必另开一行。
+   *
+   * shortcut: 空闲直发的一轮拿不到输入快照（没有登记 activeTurn），只能取会话里最近
+   * 一条完成唤醒行当作这一轮消费掉的那条。若这一轮中途又来了新的唤醒（排队中），
+   * 印记会盖到后到的那条上；那条唤醒由排队轮消费（有输入快照），不经过恢复查询，
+   * 结果卡照常挂到那一轮的回复上。
+   *
+   * undefined = 后台轮次（没有前台输入快照）：它的终态与伙伴的前台结果归属无关，
+   * 不能因为「恰好有旧唤醒在那儿」就替前台写边界，否则前台恢复查询被提前切断。
+   */
+  function markCompletionWakeRoundEnded(
+    sessionId: string,
+    inputClientIds: readonly string[] | undefined,
+  ): Promise<void> {
+    if (!sessionId || inputClientIds === undefined) return Promise.resolve();
+    const consumed = inputClientIds.filter(id => taskResultClientIdForInput(id) !== null);
+    return enqueueDurableWrite(`completion-round-ended:${sessionId}`, async ownerScope => {
+      const targets = consumed.length ? consumed : await findLatestCompletionWakeInCurrentRound(sessionId, getDbClient());
+      // 这一轮没有收尾正文，seal 路径拿不到「done 时刻未过滤快照」；这里补记同一份证据
+      // （快照项数 + 本轮消费掉的唤醒），验收方不用只靠 seal 那条记录判断分支。
+      if (targets.length) {
+        recordBotCompletionWakeSnapshot({
+          sessionId,
+          clientIds: targets,
+          snapshotSize: inputClientIds.length,
+        });
+      }
+      for (const clientId of targets) {
+        const patched = await patchMessageAgentMetaWithResult(sessionId, clientId, {
+          botCompletionRoundEnded: true,
+        });
+        if (patched) await broadcastMessageAgentMetaUpdate(sessionId, clientId, ownerScope);
+      }
+    });
   }
 
   /**
@@ -3557,6 +3603,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     data: TurnErrorData | null | undefined,
     agentMeta: AgentMeta | null = null,
     reservedPersistId?: string,
+    turnScope: 'turn' | 'background' = 'turn',
   ): string | undefined {
     const message = typeof data?.message === 'string' ? redactSensitiveText(data.message) : '';
     if (!message) return undefined;
@@ -3607,7 +3654,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const blockCreatedAt = assistantBlocks.get(sessionId)?.createdAt;
     flushAssistantBlock(sessionId, agentMeta);
     enqueueTurnErrorRow(sessionId, persistId, {
-      content: buildTurnErrorContent(sessionId, data, message),
+      content: buildTurnErrorContent(sessionId, data, message, turnScope),
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
       agentKind: getSessionDbAgentKind(sessionId) ?? undefined,
       orderedAt: capturedAt,
@@ -3623,8 +3670,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     data: TurnErrorData | null | undefined,
     message: string,
+    turnScope: 'turn' | 'background',
   ): Record<string, unknown> {
     const content: Record<string, unknown> = { message };
+    // 后台轮次的终态错误不是前台轮次的边界：#5270 的恢复查询拿 error 行切轮次，
+    // 把后台错误也算进去会让前台空闲唤醒的恢复被截断，结果卡挂不上。落库时保留归属，
+    // 读侧据此只把前台终态算作边界。
+    if (turnScope === 'background') content.turnScope = 'background';
     if (typeof data?.reason === 'string' && data.reason) content.reason = data.reason;
     if (typeof data?.sdkError === 'string' && data.sdkError) {
       content.sdkError = redactSensitiveText(data.sdkError);
@@ -3732,7 +3784,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (!message) return null;
     const occurredAt = Date.now();
     return {
-      content: buildTurnErrorContent(sessionId, data, message),
+      // 补落的是失败那一轮的错误行，没有后台轮次的信息，按前台处理。
+      content: buildTurnErrorContent(sessionId, data, message, 'turn'),
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
       agentKind: getSessionDbAgentKind(sessionId) ?? undefined,
       turnStartedAt:
@@ -3831,6 +3884,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     consumeLastTopLevelAssistantPersistId,
     markAssistantTurnCompleted,
     markAssistantTurnFailed,
+    markCompletionWakeRoundEnded,
     isSuccessfulCodexDoneEventData,
     markAutoResumeOutcome,
     enqueueDurableWrite,

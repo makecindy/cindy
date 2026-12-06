@@ -34,6 +34,7 @@ import { BOT_GROUP_CLIENT_ID } from '../../../shared/botGroupChat.js';
 import { authorizeGroupTool, registerGroupToolAuthority } from '../botGroupToolAuthorization.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
@@ -20371,6 +20372,31 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(mocks.touchUserSendInDb).toHaveBeenCalledTimes(1);
   });
 
+  // 重试副本用随机 clientId，原始唤醒只在 retrySourceClientId 上（`storedRowRetryCopy`）。
+  // done 时刻的快照取的是 `getActiveInputClientIds`，那里面就包含重试源 —— 派发诊断只记
+  // head.clientId 的话，成功重试的这条唤醒配不上自己的快照，维护者的验收数据就断了（#5270）。
+  it('records the completion wake retry source as a coordinator delivery', async () => {
+    const h = createHarness();
+    const sid = 'completion-wake-retry-source';
+    h.setResumableTurnErrorTakeover(TAKEOVER_INFO);
+    h.setHasAssistantProgressAfter(async () => false);
+    await failAfterDispatch(h, sid, makeItem('bot-delegation-completion:delegation-9', 'task finished'));
+
+    await expect(
+      h.coordinator.autoRetryLastError(sid, TAKEOVER_INFO.sessionTotal),
+    ).resolves.toBe('resumed');
+    await flush();
+
+    // 诊断只记一条 JSON 行（`bot completion wake {...}`），与 explicit-stop 同一套写法。
+    const deliveries = mocks.logger.info.mock.calls
+      .map(([line]) => (typeof line === 'string' && line.startsWith('bot completion wake ') ? line.slice('bot completion wake '.length) : null))
+      .filter((json): json is string => json !== null)
+      .map(json => JSON.parse(json) as { kind: string; delivery: string });
+    // 重试副本（随机 clientId + retrySourceClientId）和原始唤醒各记一笔。
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries.every(entry => entry.kind === 'delivery' && entry.delivery === 'coordinator')).toBe(true);
+  });
+
   // Unit: an accepted Codex turn may already have run tools before its first
   // persisted output. Manual continuation must not replay that input or exit Plan.
   it('continues a reconnect-stalled turn manually after automatic recovery is declined', async () => {
@@ -24912,3 +24938,32 @@ describe('queue message hold (stop point)', () => {
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
   });
 });
+
+// #5270 验收：验证包里要能看到完成唤醒走的是直发还是队列。协调器派发（排队或冷启动
+// 恢复）记 delivery=coordinator；直发由 register.ts 的 send_to_session 分支记。
+describe('完成唤醒的投递分支诊断', () => {
+  const deliveryLines = () => mocks.logger.info.mock.calls
+    .map(call => String(call[0]))
+    .filter(line => line.includes('"kind":"delivery"'));
+
+  it('协调器派发完成唤醒时记下 coordinator 分支与脱敏 id', async () => {
+    const h = createHarness();
+    h.coordinator.enqueue('s1', makeItem('bot-delegation-completion:job', 'Wake'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    const record = deliveryLines()[0] ?? '';
+    expect(record).toContain('"delivery":"coordinator"');
+    expect(record).toContain(createHash('sha256').update('bot-delegation-completion:job').digest('hex').slice(0, 12));
+    // 脱敏：原始 client_id 不进日志。
+    expect(record).not.toContain('bot-delegation-completion:job');
+  });
+
+  it('普通输入不进这条诊断', async () => {
+    const h = createHarness();
+    h.coordinator.enqueue('s1', makeItem('human', 'Hello'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(deliveryLines()).toEqual([]);
+  });
+});
+

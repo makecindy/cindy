@@ -2007,6 +2007,7 @@ import {
   type ProductTurnFailureOwner,
 } from './productTurnFailureOwner.js';
 import { installSessionTurnObserver } from './sessionTurnObserver.js';
+import { isBotCompletionWakeClientId, recordBotCompletionWakeDelivery } from '../botCompletionWakeDiagnostics.js';
 
 const log = createLogger('maker-ipc');
 setForwardedRequestLocaleReader(getResolvedMainLocale);
@@ -3773,7 +3774,9 @@ const {
     // 3–20 秒之后),onTurnErrorEvent 无 agentMeta 时按 register 记录的 turnDedupId 做多窗
     // dedup(saveTurnStartedAtForDeferred 已在压住那一刻存好 turn 开始时刻)。
     persistSuppressedError: (sessionId, detail) => {
-      const persistId = onTurnErrorEvent(sessionId, detail, null);
+      // 轮次归属是压住那一刻冻下来的（补落时原事件已不在手上），照原样传给落库侧，
+      // 否则迟到的后台终态错误会落成前台边界（#5270）。
+      const persistId = onTurnErrorEvent(sessionId, detail, null, undefined, detail.turnScope ?? 'turn');
       if (persistId && typeof detail.message === 'string' && detail.message) {
         agentInputCoordinatorHolder?.bindErrorPersistId(sessionId, persistId, detail.message, { emit: true });
       }
@@ -16247,6 +16250,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           content: persistedContent ?? message,
           ...(inputAgentMeta ? { agentMeta: inputAgentMeta } : {}),
         });
+        // 完成唤醒直发：这一轮不经过输入协调器、不登记 activeTurn，本轮输入快照恒为空。
+        // 记一笔分支证据，验收方据此区分「直发」与「协调器派发」。
+        if (isBotCompletionWakeClientId(clientId)) {
+          recordBotCompletionWakeDelivery({
+            sessionId: targetSessionId,
+            clientId,
+            delivery: 'direct',
+          });
+        }
         await runAcceptedCallback(onAccepted, targetSessionId, clientId);
       };
 

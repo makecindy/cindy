@@ -15,6 +15,7 @@ import path from 'node:path';
 import { registerSendToSessionTool, XdtHelperToolRegistry, type SendToSessionCallback } from '@cindy/mcps';
 import { canRecoverDirectSessionOrigin } from '../../maker-ipc/queuedInputOrigin.js';
 import { sessionQueueOriginForDispatcher } from '../../maker-ipc/sessionControlService';
+import { isBotCompletionWakeClientId, recordBotCompletionWakeDelivery } from '../../botCompletionWakeDiagnostics';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin';
 import type { RemoteAgentKind } from '@cindy/device-link';
 import { ScriptTarget, transpileModule } from 'typescript';
@@ -122,6 +123,8 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
   const none = async () => undefined;
   const query = { from: () => query, where: () => query, limit: async () => [] };
   const bindings = {
+    // 抽出来的 sendToSessionInternal 里没有 import 语句,模块级依赖只能从 bindings 注入。
+    isBotCompletionWakeClientId, recordBotCompletionWakeDelivery,
     getDbClient: () => ({ drizzle: { select: () => query } }),
     botSessionLinks: {}, eq: noop, isShadowedCompanionSession: () => false, isCompanionShadowed: noop,
     assertTaskActionCurrent: none, hasTaskActionAuthorization: () => false,

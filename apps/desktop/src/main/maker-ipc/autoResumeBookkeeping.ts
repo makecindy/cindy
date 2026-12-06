@@ -32,6 +32,11 @@ export interface SuppressedTurnError extends TurnStallDiagnostics {
   reason?: string;
   sdkError?: string;
   reconnectHandoff?: ReconnectHandoff;
+  /**
+   * 失败那一轮的归属。补落时原事件早已不在手上（退避 3–20 秒后），不带下来就只能
+   * 按前台落库 —— 迟到的后台终态错误会变成前台轮次边界，截断空闲唤醒的结果卡恢复（#5270）。
+   */
+  turnScope?: 'turn' | 'background';
 }
 
 /** Exact coordinator owner for a deferred terminal error. */
@@ -210,7 +215,7 @@ export class AutoResumeBookkeeping {
         this.deps.persistSuppressedError(sessionId, previous.detail);
       }
     }
-    const d = (data ?? {}) as { message?: unknown; reason?: unknown; sdkError?: unknown };
+    const d = (data ?? {}) as { message?: unknown; reason?: unknown; sdkError?: unknown; turnScope?: unknown };
     this.suppressedErrors.set(sessionId, {
       attemptToken,
       deferredOwner,
@@ -219,6 +224,7 @@ export class AutoResumeBookkeeping {
         ...(typeof d.message === 'string' ? { message: d.message } : {}),
         ...(typeof d.reason === 'string' ? { reason: d.reason } : {}),
         ...(typeof d.sdkError === 'string' ? { sdkError: d.sdkError } : {}),
+        ...(d.turnScope === 'background' ? { turnScope: 'background' as const } : {}),
       },
       orcaTerminal: null,
       groupTerminal: null,
