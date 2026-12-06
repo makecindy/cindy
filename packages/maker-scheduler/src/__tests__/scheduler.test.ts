@@ -12425,12 +12425,11 @@ describe('resident lifecycle (持续运行)', () => {
     await yieldUntil(() => runGates.length === 1); // 已进入 fire
     // 别的 run 的在飞拉起（登记表里没有它的 attempt：quiet 拉起没有 run）：
     // 手动结算放掉前必须看到它，否则会把刚拉起的执行体拆掉。
-    const controllers = new Map<string, Set<AbortController>>();
+    // 别的 run 的在飞拉起：登记只认「属于哪一行」，结算凭据不参与判据。
     const inflight = new AbortController();
-    controllers.set(s.id, new Set([inflight]));
     (h.scheduler as unknown as {
-      residentEnsureControllers: Map<string, Set<AbortController>>;
-    }).residentEnsureControllers.set(s.id, new Set([inflight]));
+      residentEnsures: Map<AbortController, { schedule: { id: string } }>;
+    }).residentEnsures.set(inflight, { schedule: s });
     runGates[0]();
     await first;
     expect(releaseCalls).toBe(0); // 有在飞拉起，不放
@@ -12440,15 +12439,14 @@ describe('resident lifecycle (持续运行)', () => {
     expect(holders.has(s.id)).toBe(true);
     // 拉起结算后无人再用：下一次结算放掉（用第二次强投触发）。
     (h.scheduler as unknown as {
-      residentEnsureControllers: Map<string, Set<AbortController>>;
-    }).residentEnsureControllers.delete(s.id);
+      residentEnsures: Map<AbortController, unknown>;
+    }).residentEnsures.delete(inflight);
     const second = h.scheduler.runNow(s.id);
     await yieldUntil(() => runGates.length === 2);
     runGates[1]();
     await second;
     expect(releaseCalls).toBe(1);
     expect(holders.size).toBe(0);
-    void controllers;
     await h.scheduler.stop();
   });
 
