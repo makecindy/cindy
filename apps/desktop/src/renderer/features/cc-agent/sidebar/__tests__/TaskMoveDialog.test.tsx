@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -205,6 +205,34 @@ it('asks how a running task moves, with what goes along and what stays behind', 
       }),
     ),
   );
+});
+
+it('follows the task while the dialog is open: the running choice shows only while it runs', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    mount();
+    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    const stop = () => screen.queryByRole('radio', { name: 'taskMove.dialog.whenRunning.stop' });
+    expect(stop()).toBeNull();
+    // A turn starts after the dialog opened.
+    moveInfo = { running: true, bindings: [] };
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await waitFor(() => expect(stop()).not.toBeNull());
+    fireEvent.click(stop()!);
+    // The turn ends before the user moves it: nothing left to stop or wait for.
+    moveInfo = { running: false, bindings: [] };
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await waitFor(() => expect(stop()).toBeNull());
+    fireEvent.click(startButton());
+    await waitFor(() =>
+      expect(h.request).toHaveBeenCalledWith(
+        'A',
+        expect.objectContaining({ action: 'start', move: { autoContinue: true } }),
+      ),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('keeps the dialog open with the reason when the source refuses the move', async () => {

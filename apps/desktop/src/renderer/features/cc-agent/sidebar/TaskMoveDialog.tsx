@@ -31,6 +31,9 @@ const actionButton = {
     'h-auto min-h-9 min-w-[96px] max-w-full whitespace-normal [overflow-wrap:anywhere] py-1.5',
 } as const;
 
+/** How often the open dialog checks again whether the task is running. */
+const MOVE_INFO_REFRESH_MS = 2000;
+
 /** Why a computer cannot take the task, or null when it can. */
 type Unavailable = 'offline' | 'remoteControl' | 'upgrade' | 'model' | 'unreachable' | 'checking';
 interface Candidate {
@@ -159,6 +162,31 @@ export function TaskMoveDialog({
     return () => {
       disposed = true;
       live.current = false;
+    };
+  }, [session.id, session.deviceLinkDeviceId]);
+  // A turn can start or end while the dialog is open: keep asking, so the "task is running"
+  // choice appears and disappears with it. The move itself checks again when it starts.
+  useEffect(() => {
+    let disposed = false;
+    let timer: number | undefined;
+    const poll = () => {
+      timer = window.setTimeout(() => {
+        void requestTaskMove(session, { action: 'move-info', sessionId: session.id })
+          .then((view) => {
+            const next = view.moveInfo;
+            if (disposed || !current() || !next) return;
+            setInfo((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (!disposed) poll();
+          });
+      }, MOVE_INFO_REFRESH_MS);
+    };
+    poll();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
     };
   }, [session.id, session.deviceLinkDeviceId]);
   // The first computer that can take the task, unless the user already chose one. A computer
