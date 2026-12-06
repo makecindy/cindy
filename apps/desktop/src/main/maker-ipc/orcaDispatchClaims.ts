@@ -20,6 +20,11 @@ export interface LeadDispatchFact {
   workerLabel: string;
   dispatchId: string;
   turnGeneration: number;
+  /**
+   * 宿主生成的轮次序列。回合归属靠它，不靠代次：代次由事件推出来，Stop hook 可能在
+   * 本轮事件投递前触发，那时用代次比较会把本轮的派发漏掉，把一句真话判成假话。
+   */
+  turnSeq: number;
   delivery: OrcaDispatchDelivery;
   queuedMessageId?: string;
   at: number;
@@ -46,9 +51,13 @@ export function sessionInstanceToken(session: object): number {
 interface LeadLedger {
   /** 最近一次收口看到的轮次；变小说明换了会话实例，账本整体作废。 */
   turnGeneration: number;
+  /** 宿主轮次序列水位：Stop hook 早于事件投递触发时，代次还没前进，轮次已可对账。 */
+  turnSeq: number;
   facts: LeadDispatchFact[];
   /** 已经就哪一轮的不实凭据提醒过。同一轮只提醒一次，避免空转。 */
   remindedGeneration: number | null;
+  /** 按宿主轮次序列的提醒额度：与代次额度平行，供回合门使用。 */
+  remindedSeq: number | null;
   /**
    * 已经提醒过的凭据身份（`kind:token`）及时间。纠正会开启新一轮、轮次号前进，
    * 只按轮次去重会让同一条假凭据在每一轮被重新提醒一次。
@@ -70,8 +79,10 @@ function ledgerFor(leadSessionId: string): LeadLedger {
   if (!ledger) {
     ledger = {
       turnGeneration: 0,
+      turnSeq: 0,
       facts: [],
       remindedGeneration: null,
+      remindedSeq: null,
       remindedClaims: new Map(),
     };
     ledgers.set(leadSessionId, ledger);
@@ -89,9 +100,22 @@ function observeGeneration(ledger: LeadLedger, turnGeneration: number): void {
   ledger.turnGeneration = turnGeneration;
 }
 
+/** 宿主轮次序列观察：回退通常只是实例重建，凭据还在 Lead 上下文里，只清提醒额度。 */
+function observeTurn(ledger: LeadLedger, turnSeq: number): void {
+  // 轮次未知（Stop hook 可能在本轮事件投递前触发）：既不算前进也不算回退。
+  if (turnSeq <= 0) return;
+  if (turnSeq >= ledger.turnSeq) {
+    ledger.turnSeq = turnSeq;
+    return;
+  }
+  ledger.remindedSeq = null;
+  ledger.turnSeq = turnSeq;
+}
+
 function ledgersReset(ledger: LeadLedger): void {
   ledger.facts = [];
   ledger.remindedGeneration = null;
+  ledger.remindedSeq = null;
   // remindedClaims 不清：它的去重对象是「同一条假凭据」本身，跨轮次、跨实例重建
   // 都成立；30 分钟 TTL 自己会过期。清掉它，纠正循环就会在换实例后从头再来。
   ledger.instanceToken = undefined;
@@ -109,6 +133,7 @@ export function noteLeadDispatchFact(leadSessionId: string, fact: LeadDispatchFa
     // 否则随后的收口按「轮次回退」再清一次，会把这条新凭据一起抹掉。
     ledgersReset(ledger);
     ledger.turnGeneration = fact.turnGeneration;
+    ledger.turnSeq = fact.turnSeq;
   }
   if (fact.instanceToken !== undefined) ledger.instanceToken = fact.instanceToken;
   ledger.facts.push(fact);
@@ -137,6 +162,37 @@ export function dispatchFactsForTurn(
   const cutoff = Date.now() - FACT_RETENTION_MS;
   ledger.facts = ledger.facts.filter((fact) => fact.at >= cutoff);
   return [...ledger.facts];
+}
+
+/** 回合门用的按轮次序列读账：观察轮次水位（回退只清提醒额度），窗口内凭据整本返回。 */
+export function dispatchFactsForTurnSeq(
+  leadSessionId: string,
+  turnSeq: number,
+): LeadDispatchFact[] {
+  const ledger = ledgerFor(leadSessionId);
+  observeTurn(ledger, turnSeq);
+  const cutoff = Date.now() - FACT_RETENTION_MS;
+  ledger.facts = ledger.facts.filter((fact) => fact.at >= cutoff);
+  return [...ledger.facts];
+}
+
+/**
+ * 这个回合还能不能提醒。额度只按宿主轮次序列：一轮一次。
+ *
+ * 与 consumeDispatchClaimReminder 的代次额度平行：回合门在 Stop hook 上运行，事件
+ * 代次还没前进，只能按轮次序列记额度。轮次未知时不能当作新的一轮，那会把同一句
+ * 声称每轮纠一遍。
+ */
+export function consumeDispatchClaimReminderForTurn(
+  leadSessionId: string,
+  turnSeq: number,
+): boolean {
+  const ledger = ledgerFor(leadSessionId);
+  observeTurn(ledger, turnSeq);
+  if (turnSeq <= 0) return false;
+  if (ledger.remindedSeq === turnSeq) return false;
+  ledger.remindedSeq = turnSeq;
+  return true;
 }
 
 /**

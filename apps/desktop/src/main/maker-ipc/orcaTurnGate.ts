@@ -2,8 +2,8 @@ import type { UtilityTextResult } from '../../shared/utilityTextResult.js';
 import { requestUtilityTextWithinTimeout } from '../utility-model/utilityTextTimeout.js';
 import { createLogger } from '../logger.js';
 import {
-  consumeDispatchClaimReminder,
-  dispatchFactsForTurn,
+  consumeDispatchClaimReminderForTurn,
+  dispatchFactsForTurnSeq,
   findUnbackedDispatchClaim,
   resetDispatchClaimState,
   type UnbackedDispatchClaim,
@@ -265,7 +265,7 @@ function describePriorDispatches(input: {
   text: string;
 }): string[] {
   const statuses = new Map(input.workers.map((worker) => [worker.label, worker.status]));
-  const facts = dispatchFactsForTurn(input.leadSessionId, input.turnSeq).sort(
+  const facts = dispatchFactsForTurnSeq(input.leadSessionId, input.turnSeq).sort(
     (a, b) => b.at - a.at,
   );
   // 先给这段文本点到的 Worker：复述的往往就是最近提到的那个，被裁掉的恰好是
@@ -337,7 +337,7 @@ export async function evaluateTurnGate(input: {
   if (claim) {
     markTurnGateHandled(input.leadSessionId, input.turnSeq);
     if (
-      !consumeDispatchClaimReminder(input.leadSessionId, input.turnSeq)
+      !consumeDispatchClaimReminderForTurn(input.leadSessionId, input.turnSeq)
     ) {
       return undefined;
     }
@@ -346,7 +346,7 @@ export async function evaluateTurnGate(input: {
 
   // 免检只有一条：这个回合自己派发过。派发记录按回合号归属，所以「上一轮派过」
   // 不会替本轮作证。
-  const dispatchedThisTurn = dispatchFactsForTurn(input.leadSessionId, input.turnSeq).some(
+  const dispatchedThisTurn = dispatchFactsForTurnSeq(input.leadSessionId, input.turnSeq).some(
     (fact) => fact.turnSeq === input.turnSeq,
   );
   if (dispatchedThisTurn) {
@@ -379,7 +379,7 @@ export async function evaluateTurnGate(input: {
   if (verdict === 'unavailable') return undefined;
   markTurnGateHandled(input.leadSessionId, input.turnSeq);
   if (verdict !== 'claim') return undefined;
-  if (!consumeDispatchClaimReminder(input.leadSessionId, input.turnSeq)) return undefined;
+  if (!consumeDispatchClaimReminderForTurn(input.leadSessionId, input.turnSeq)) return undefined;
   return JUDGED_CLAIM_REASON;
 }
 
