@@ -815,6 +815,55 @@ describe('sessionQuotaRouting projections', () => {
     })).toBeNull();
   });
 
+  it('keeps task totals when a priced Codex route and its serving receipts cannot be distinguished', () => {
+    const providerId = 'xd';
+    const standard = 'gpt-5.5';
+    const discounted = 'codex/gpt-5.5';
+    const costDetails: UsageCostRow[] = [5, 1].map((amount) => ({
+      category: 'conversation', providerId, model: standard, money: usd(amount, 'actual-cost'),
+    }));
+    const receipts = costDetails.map(receiptMessage);
+    receipts[1].turnUsageDetails = {
+      ...receipts[1].turnUsageDetails!, inputTokens: 9_000, totalTokens: 9_000,
+    };
+    const endpoint = (model: string) => ({ agentKind: 'codex', providerId, model, agentDeviceId: null });
+    const transition = {
+      at: '2026-12-06T03:00:00Z', by: 'user' as const, reason: 'explicit',
+      from: endpoint(standard), to: endpoint(discounted),
+    };
+    const input = {
+      messages: receipts, costDetails, currentProviderId: providerId, t: mockT,
+      sessionUsage: taskOverview(usd(6, 'actual-cost')),
+    };
+    const expected = { totalTokens: 10_000, consumptionSummary: null };
+    expect(projectSessionQuotaUsage({
+      ...input, currentModelId: discounted, lastRouteChange: transition,
+    })).toEqual(expected);
+    expect(projectSessionQuotaUsage({
+      ...input, currentModelId: standard, lastRouteChange: { ...transition, from: transition.to, to: transition.from },
+    })).toEqual(expected);
+
+    const newer = 'gpt-5.4';
+    const olderSwitch: ChatMessage = {
+      clientId: 'discount-switch', role: 'assistant', content: '', systemCardType: 'agent-switch',
+      systemCardData: { fromModel: standard, toModel: discounted, modelOnly: true },
+    };
+    expect(projectSessionQuotaUsage({
+      ...input, messages: [...receipts, olderSwitch], currentModelId: newer,
+      lastRouteChange: { ...transition, from: endpoint(standard), to: endpoint(newer) },
+    })).toEqual(expected);
+
+    const otherProvider = { ...costDetails[0], providerId: 'openai', money: usd(2, 'actual-cost') };
+    expect(buildProviderConsumptionSummary({
+      ...input, currentModelId: discounted, lastRouteChange: transition,
+      messages: [receiptMessage(otherProvider, 2), ...receipts], costDetails: [...costDetails, otherProvider],
+      sessionUsage: taskOverview(usd(8, 'actual-cost')),
+    })?.segments).toMatchObject([
+      { role: 'current', scope: 'provider', label: 'Cindy AI', costText: '$6.00' },
+      { role: 'previous', scope: 'provider', label: 'OpenAI', costText: '$2.00' },
+    ]);
+  });
+
   it('matches a windowed selection to the base model on native receipts and keeps the window in the notice', () => {
     const base = 'claude-opus-4-6';
     const windowed = `${base}[1m]`;

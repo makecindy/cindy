@@ -605,6 +605,7 @@ function selectUsageGroups(
     modelName?: string | null;
     modelIsDelegated?: boolean;
     historyComplete: boolean;
+    discountUsageKeys: ReadonlyMap<string, string>;
   },
   transition: QuotaRouteChange | null,
   resolveProvider: (source: QuotaSwitchEndpoint) => UsageFact['source'] | null,
@@ -647,6 +648,15 @@ function selectUsageGroups(
   const comparedModelKey = previousModelKey ?? transitionModelKey;
   const modelChanged = modelProviderMatches && comparedModelKey && comparedModelKey !== modelKey;
   const modelGroups = projectUsageBuckets(facts, 'model', t);
+  // A gateway can report the same serving ID for full-price and discounted turns.
+  // Keep the task totals when the recorded rows cannot distinguish the selected SKU.
+  for (const [servingKey, discountKey] of selected.discountUsageKeys) {
+    const serving = modelGroups.get(servingKey);
+    if (!serving) continue;
+    const discount = modelGroups.get(discountKey);
+    if (!discount || (serving.tokens > 0 && discount.tokens === 0) ||
+        (serving.amountsByCurrency.size > 0 && discount.amountsByCurrency.size === 0)) return null;
+  }
   const hasMultipleModels = [...modelGroups.keys()].filter((key) => key.startsWith('m:')).length >= 2;
   if (!modelChanged && !hasMultipleModels) return null;
 
@@ -738,6 +748,17 @@ export function projectSessionQuotaUsage(input: {
     providerId: currentProviderId ?? undefined,
     providerName: currentProviderName ?? undefined,
   });
+  const discountUsageKeys = new Map<string, string>();
+  const rememberDiscountRoute = (endpoint: QuotaSwitchEndpoint | undefined) => {
+    if (currentProvider?.key !== 'p:id:xd' || !endpoint?.model) return;
+    const provider = providerFor(endpoint);
+    if (provider && provider.key !== currentProvider.key) return;
+    const model = usageModelSelection(endpoint.model);
+    if (model.discounted) discountUsageKeys.set(`m:${model.servingUsageId}`, `m:${model.usageId}`);
+  };
+  rememberDiscountRoute({ providerId: currentProviderId, model: currentModelId });
+  rememberDiscountRoute(lastRouteChange?.from);
+  rememberDiscountRoute(lastRouteChange?.to);
   const facts: UsageFact[] = [];
   const factModel = (id: string | null | undefined): UsageFact['model'] => {
     const model = usageModelSelection(id);
@@ -766,6 +787,8 @@ export function projectSessionQuotaUsage(input: {
   for (const [index, msg] of messages.entries()) {
     const change = readQuotaRouteChange(msg);
     if (change) {
+      rememberDiscountRoute(change.from);
+      rememberDiscountRoute(change.to);
       if (!change.modelOnly) activeSegmentProvider = providerFor(change.to);
       continue;
     }
@@ -823,7 +846,7 @@ export function projectSessionQuotaUsage(input: {
   const selection = selectUsageGroups(
     facts, {
       provider: currentProvider, modelId: currentModelId, modelName: currentModelName,
-      modelIsDelegated: currentModelIsDelegated, historyComplete,
+      modelIsDelegated: currentModelIsDelegated, historyComplete, discountUsageKeys,
     },
     latestQuotaRouteChange(lastRouteChange, messages), providerFor, t,
   );

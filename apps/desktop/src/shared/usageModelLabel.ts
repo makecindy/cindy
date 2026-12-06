@@ -35,6 +35,7 @@ export function usageModelSelection(raw: string | null | undefined) {
     routeId: usageId + window,
     routeLabel: formatCanonicalModel(model + window),
     usageId,
+    servingUsageId: model,
     stableUsageId: stable && (discounted ? `codex/${stable}` : stable),
     usageLabel: formatCanonicalModel(model),
     discounted,
