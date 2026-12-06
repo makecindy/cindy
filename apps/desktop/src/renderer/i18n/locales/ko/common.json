@@ -8326,11 +8326,11 @@
         },
         "commands": {
           "session.selectPrevious": {
-            "name": "이전 세션",
+            "name": "이전 작업",
             "description": "사이드바에서 현재 작업 바로 위의 작업을 엽니다"
           },
           "session.selectNext": {
-            "name": "다음 세션",
+            "name": "다음 작업",
             "description": "사이드바에서 현재 작업 바로 아래의 작업을 엽니다"
           },
           "toggleRightSidebar": {

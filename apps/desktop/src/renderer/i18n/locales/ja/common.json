@@ -8326,11 +8326,11 @@
         },
         "commands": {
           "session.selectPrevious": {
-            "name": "前のセッション",
+            "name": "前のタスク",
             "description": "サイドバーで現在のタスクの上にあるタスクを開きます"
           },
           "session.selectNext": {
-            "name": "次のセッション",
+            "name": "次のタスク",
             "description": "サイドバーで現在のタスクの下にあるタスクを開きます"
           },
           "toggleRightSidebar": {

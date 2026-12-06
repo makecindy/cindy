@@ -10482,7 +10482,7 @@
       },
       "installProgress": {
         "awaitingConsent": "En attente de confirmation…",
-        "installFailed": "Échec de l'installation"
+        "installFailed": "Échec de l’installation"
       },
       "updateAll": {
         "title": "Tout mettre à jour · {{count}} plugins",
@@ -26368,7 +26368,7 @@
     "icon": "Icône",
     "directory": "Dossier du projet",
     "done": "Terminé",
-    "failed": "Impossible d'enregistrer. Veuillez réessayer.",
+    "failed": "Échec de l’enregistrement. Réessayez.",
     "unavailable": "Paramètres indisponibles. Connectez un ordinateur à jour et réessayez.",
     "back": "Retour",
     "cancel": "Annuler",
