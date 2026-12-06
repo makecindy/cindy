@@ -12847,4 +12847,106 @@ describe('resident lifecycle (持续运行)', () => {
     await stopping;
     expect(releaseCalls).toBeGreaterThanOrEqual(3);
   });
+
+  // ── r23 ──────────────────────────────────────────────────────────────
+  // 队列/校验等待同属「发起等待」：代次必须在公开入口、入队之前取。否则排队期间
+  // stop() 换代后，队内再采样已经通过校验，写库返回后照常回表并拉起（codex r23）。
+  it('r23 守卫：恢复在排队期间换代时，返回后不回表也不拉起', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let patchEntered!: () => void;
+    const patchEnteredPromise = new Promise<void>((resolve) => { patchEntered = resolve; });
+    let finishPatch!: () => void;
+    const patchGate = new Promise<void>((resolve) => { finishPatch = resolve; });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { ensureCalls += 1; },
+      runnerImpl: async () => ({ sessionId: 'sess-r23-resume' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await h.scheduler.pause(s.id);
+    const ensureBeforeResume = ensureCalls;
+    // 队头先占住串行边界：resume 只能排在它后面，排队期间 stop() 换代。
+    const queueHead = h.scheduler.updateFromCurrent(s.id, async () => {
+      patchEntered();
+      await patchGate;
+      return { name: 'r23-queued' };
+    });
+    await patchEnteredPromise;
+    const resuming = h.scheduler.resume(s.id);
+    await h.scheduler.stop();
+    finishPatch();
+    await queueHead;
+    await resuming;
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+    expect(
+      (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has(s.id),
+    ).toBe(false);
+    expect(ensureCalls).toBe(ensureBeforeResume);
+  });
+
+  // 校验等待在插入之前：这段时间换代时，创建仍可落库，但不得回表、不得拉起。
+  it('r23 守卫：创建在校验等待期间换代时不回表也不拉起', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let validateEntered!: () => void;
+    const validateEnteredPromise = new Promise<void>((resolve) => { validateEntered = resolve; });
+    let finishValidate!: () => void;
+    const validateGate = new Promise<void>((resolve) => { finishValidate = resolve; });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { ensureCalls += 1; },
+      validateModelSelection: async () => {
+        validateEntered();
+        await validateGate;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r23-create' }),
+    });
+    await h.scheduler.start();
+    const creating = h.scheduler.create(residentInput);
+    await validateEnteredPromise;
+    await h.scheduler.stop();
+    finishValidate();
+    const created = await creating;
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+    expect(
+      (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has(created.id),
+    ).toBe(false);
+    expect(ensureCalls).toBe(0);
+  });
+
+  // 编辑在排队期间换代：写库照旧，但返回后不回表、不拉起。
+  it('r23 守卫：编辑在排队期间换代时，返回后不回表也不拉起', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let patchEntered!: () => void;
+    const patchEnteredPromise = new Promise<void>((resolve) => { patchEntered = resolve; });
+    let finishPatch!: () => void;
+    const patchGate = new Promise<void>((resolve) => { finishPatch = resolve; });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => { ensureCalls += 1; },
+      runnerImpl: async () => ({ sessionId: 'sess-r23-update' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    const ensureBeforeEdit = ensureCalls;
+    const queueHead = h.scheduler.updateFromCurrent(s.id, async () => {
+      patchEntered();
+      await patchGate;
+      return { name: 'r23-head' };
+    });
+    await patchEnteredPromise;
+    const editing = h.scheduler.update(s.id, { name: 'r23-queued' });
+    await h.scheduler.stop();
+    finishPatch();
+    await queueHead;
+    await editing;
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+    expect(
+      (h.scheduler as unknown as { activeSchedules: Map<string, unknown> }).activeSchedules.has(s.id),
+    ).toBe(false);
+    expect(ensureCalls).toBe(ensureBeforeEdit);
+  });
 });

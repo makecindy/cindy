@@ -3623,6 +3623,11 @@ export class Scheduler extends EventEmitter {
   }
 
   async create(input: CreateScheduleInput): Promise<Schedule> {
+    // 生命周期代次在**发起**时取，早于本函数的每一条 await（目标会话 / 模型校验、
+    // 插入）：校验等待期间宿主可能 stop() 换代，那时再取已是新代次，这段续体会
+    // 通过代次校验、回表并拉起一个没人再扫的执行体（codex r23 P2；与 r18 的
+    // create 落点、r20 的 update 拆除等待同一把尺子）。
+    const generation = this.lifecycleGeneration;
     if ((input as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     if (input.primaryHostKey !== undefined && (typeof input.primaryHostKey !== 'string' ||
         !/^(?:public|local|org\.[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)\/[a-z0-9][a-z0-9-]{0,31}$/.test(input.primaryHostKey))) {
@@ -3708,7 +3713,6 @@ export class Scheduler extends EventEmitter {
     await this.validateModelSelection?.(schedule);
     // 插入在「发起」时的生命周期里成立;返回时若 stop() 已换代,这段续体不得回表
     // 也不得拉起——清理后启动的执行体没人再扫(codex r18 P1 同族落点)。
-    const generation = this.lifecycleGeneration;
     const inserted = await this.storage.insert(schedule);
     this.schedulesWithKnownCleanCheck.add(id);
     if (this.outlivedSchedulerGeneration(generation, 'create', id)) return inserted;
@@ -3729,7 +3733,12 @@ export class Scheduler extends EventEmitter {
   }
 
   async update(id: string, patch: UpdateScheduleInput, expected?: ScheduleMutationGuard): Promise<Schedule> {
-    return this.serializeScheduleMutation(id, () => this.updateUnlocked(id, patch, expected));
+    // 代次在**入队前**取：serializeScheduleMutation 会把这次编辑排在别的 CRUD 之后，
+    // 排队期间 stop() 换代时，队内再取到的已是新代次，写库后照样回表拉起
+    // （codex r23 P2：队列等待也是一条发起等待）。
+    const generation = this.lifecycleGeneration;
+    return this.serializeScheduleMutation(id, () =>
+      this.updateUnlocked(id, patch, expected, { originGeneration: generation }));
   }
 
   /**
@@ -3741,11 +3750,13 @@ export class Scheduler extends EventEmitter {
     buildPatch: (current: Schedule) => Promise<UpdateScheduleInput>,
     expected?: ScheduleMutationGuard,
   ): Promise<Schedule> {
+    // 同上：入队前取代次，排队与 patch 生成期间换代都不能当成新发起（codex r23 P2）。
+    const generation = this.lifecycleGeneration;
     return this.serializeScheduleMutation(id, async () => {
       const current = await this.get(id);
       if (!current) throw new Error(`Schedule not found: ${id}`);
       assertScheduleMutationGuard(expected, current);
-      return this.updateUnlocked(id, await buildPatch(current), expected);
+      return this.updateUnlocked(id, await buildPatch(current), expected, { originGeneration: generation });
     });
   }
 
@@ -3791,7 +3802,8 @@ export class Scheduler extends EventEmitter {
     // （含拆除阶段的 abortInflightAndWait / releaseResidentExecutorQuiet）：等待期间
     // 宿主可能 stop() 换代（切账号 / 重启），那时取到的已经是换代后的代次，这一段
     // 续体会通过代次校验，回表并拉起一个没人再扫的执行体。（codex r20 P1；与过期
-    // 写入「Codex P1 on #11577」、resume「r17 P1」同一把尺子。）
+    // 写入「Codex P1 on #11577」、resume「r17 P1」同一把尺子。）公开入口在入队前
+    // 取代次并透传（originGeneration），排队等待同属发起等待（codex r23 P2）。
     // 递归重试轮继承外层发起时的代次（originGeneration），否则重试轮自己「发起」于
     // 换代之后，门卫会判绿并照常回表拉起。
     const generation = internal?.originGeneration ?? this.lifecycleGeneration;
@@ -4232,10 +4244,19 @@ export class Scheduler extends EventEmitter {
   }
 
   async resume(id: string, expected?: ScheduleMutationGuard): Promise<Schedule> {
-    return this.serializeScheduleMutation(id, () => this.resumeUnlocked(id, expected));
+    // 代次在入队前取，排队期间 stop() 换代不得被当成新发起（codex r23 P2）。
+    const generation = this.lifecycleGeneration;
+    return this.serializeScheduleMutation(id, () => this.resumeUnlocked(id, expected, generation));
   }
 
-  private async resumeUnlocked(id: string, expected?: ScheduleMutationGuard): Promise<Schedule> {
+  private async resumeUnlocked(
+    id: string,
+    expected?: ScheduleMutationGuard,
+    originGeneration?: number,
+  ): Promise<Schedule> {
+    // 与 update 同一把尺子：公开入口已透传发起时代次，本函数内的读取/校验/排期
+    // 计算都在「发起」之后，不能再采样（codex r17 P1 / r23 P2）。
+    const generation = originGeneration ?? this.lifecycleGeneration;
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(expected, existing);
@@ -4261,7 +4282,6 @@ export class Scheduler extends EventEmitter {
     // activeSchedules/持有登记/在飞拉起），也不是 stop 能中止的 in-flight ——
     // 写入返回后若照常回表并拉起，就会在清理完成之后启动一个无人再扫的执行体
     // （codex r17 P1）。换代即认作上一段生命周期的恢复：不再回表、不再拉起。
-    const generation = this.lifecycleGeneration;
     const updated = await this.storage.update(id, {
       status: hasExpired(existing, now) ? 'expired' : 'active',
       updatedAt: now,
