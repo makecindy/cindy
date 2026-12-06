@@ -676,6 +676,18 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     ])).toEqual([[50, 'calibrated'], [50, 'tier-calibrated']]);
   });
 
+  it('weighs the two ChatGPT Pro sizes by their Codex allowance', () => {
+    // Codex reports the $200 Pro tier as `promax` and the $100 tier as `prolite`. Neither matched
+    // `pro`, so such accounts pooled with no plan weight at all.
+    expect(normalizeCapacityPlanTier('codex', 'promax')).toMatchObject({ tierKey: 'pro-max', multiplier: 20 });
+    expect(normalizeCapacityPlanTier('openai', 'Pro Lite')).toMatchObject({ tierKey: 'pro-lite', multiplier: 5 });
+    const shares = resolveMemberCapacityWeights([
+      { id: 'max', family: 'codex', plan: 'promax', estimate: readyEst({ fullUsd: 2_000 }) },
+      { id: 'lite', family: 'codex', plan: 'prolite', primaryWindowMinutes: 10_080 },
+    ]).map((member) => [Math.round(member.share * 100), member.source]);
+    expect(shares).toEqual([[80, 'calibrated'], [20, 'tier-scaled']]);
+  });
+
   it('looks a plugin estimate up under the key it was stored under', () => {
     const model = { id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' };
     const week = (label: string, remainingPercent: number, days: number) =>

@@ -357,6 +357,7 @@ import { botProfiles, messages as messageTable, projectAliases as projectAliasTa
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
+import { createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
 import { createHostAutoTitle } from './agent/auto-title.ts';
 import { createHostModelGroups } from './agent/model-groups.ts';
 import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/createdTaskTitles.js';
@@ -2714,11 +2715,30 @@ const assertHostIpcWritable = () => {
   const held = inputQueue.profileHoldReason();
   if (held) throw holdError(held);
 };
+const taskWriteAdmission = {
+  readOwnerStamp: getActiveDataOwnerPushStamp,
+  isOwnerBoundaryPending: isAppSessionBoundaryPending,
+  profileHoldGeneration: inputQueue.profileHoldGeneration,
+  assertWritable: assertHostIpcWritable,
+};
+const commitClientProvisionalSession = createHostProvisionalSessionCommit({
+  ...taskWriteAdmission,
+  drafts: sessionDraftPorts,
+});
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createHostIpcRoute({
   instanceId,
   bindings: createHostIpcBindings({
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
+    taskProjections: {
+      ...taskWriteAdmission,
+      commitProvisional: commitClientProvisionalSession,
+      runAutoTitle: hostAutoTitle.runAutoTitle,
+      isTurnRunning: inputQueue.isTurnRunning,
+      isLiveTurnRunning: inputQueue.isLiveTurnRunning,
+      capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
+      preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
+    },
     skillhub: {
       getMaker: () => {
         if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
@@ -3432,9 +3452,7 @@ const serverDeps = {
     const discarded = await discardProvisionalSessionRow(sessionId, sessionDraftPorts);
     return { discarded, remaining: Boolean(await sessionStorage?.get(sessionId)) };
   }),
-  commitProvisionalSession: async (sessionId: string) => ({
-    committed: await commitProvisionalSession(sessionId, sessionDraftPorts),
-  }),
+  commitProvisionalSession: commitClientProvisionalSession,
   createSession: async (input: Record<string, unknown>) => {
     if (agentGraph && agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')
       && sessionStorage && runtime.state === 'ready') throwHostEngineUnavailable(harnessBinaries.isPiSelectionInvalid());

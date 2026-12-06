@@ -111,6 +111,9 @@
       "throttled": "잔액을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
       "unknown": "제공자 잔액을 불러올 수 없습니다. 나중에 다시 시도하세요."
     },
+    "commandCode": {
+      "creditsLine": "남은 credits {{remaining}} / {{total}}"
+    },
     "mimo": {
       "usage": "MiMo Token Plan 사용량 보기",
       "period": "현재 주기",
