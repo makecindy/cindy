@@ -155,12 +155,18 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     ports.onCatalogInvalidated?.();
   }
 
-  function readRemoteCatalogs(waitForStartup = false): Promise<void> {
+  /**
+   * `maxAgeMs` lets a background reader that only redraws (the quota overview with its panel
+   * closed) accept an older catalog; it never goes below the shared TTL.
+   */
+  function readRemoteCatalogs(waitForStartup = false, maxAgeMs = REMOTE_CATALOG_TTL_MS): Promise<void> {
     if (!ports.locations || (!ports.remoteViews && !ports.remotePluginEngines)) return Promise.resolve();
     const scope = ports.scope();
     if (remoteReading?.scope === scope) return remoteReading.promise;
     if (remoteCatalogs?.scope === scope) {
-      const ttl = waitForStartup && remoteCatalogs.provisional ? LOCAL_CATALOG_TTL_MS : REMOTE_CATALOG_TTL_MS;
+      const ttl = remoteCatalogs.provisional
+        ? (waitForStartup ? LOCAL_CATALOG_TTL_MS : REMOTE_CATALOG_TTL_MS)
+        : Math.max(REMOTE_CATALOG_TTL_MS, maxAgeMs);
       if (now() - remoteCatalogs.at < ttl) return Promise.resolve();
     }
     const timeout = <T>(work: Promise<T>): Promise<T | null> => {
@@ -228,7 +234,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return promise;
   }
 
-  async function readLocalViews(): Promise<ProviderView[]> {
+  async function loadLocalViews(): Promise<ProviderView[]> {
     const views = await ports.localViews();
     const scope = ports.scope();
     lastLocal = { scope, views, pluginEngines: ports.pluginEngines ? ports.pluginEngines() : [] };
@@ -237,6 +243,12 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       await ports.warmLocalAccounts(views, lastLocal.pluginEngines).catch(() => undefined);
       if (lastLocal?.scope === scope) publishCatalog();
     }
+    return views;
+  }
+
+  /** The resolver's local read; it also starts a remote catalog read once the shared TTL has passed. */
+  async function readLocalViews(): Promise<ProviderView[]> {
+    const views = await loadLocalViews();
     void readRemoteCatalogs();
     return views;
   }
@@ -244,7 +256,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   async function refreshLocalCatalog(): Promise<void> {
     while (true) {
       localCatalogInvalidated = false;
-      await readLocalViews().catch(() => undefined);
+      await loadLocalViews().catch(() => undefined);
       if (!localCatalogInvalidated) {
         refreshedAt = now();
         return;
@@ -260,13 +272,20 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return lastLocal?.scope === ports.scope() ? lastLocal.views : [];
   }
 
-  function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean } = {}): Promise<void> {
+  /**
+   * `remoteMaxAgeMs` applies when the caller does not wait for the remote catalogs: it is how old a
+   * catalog the caller can draw from before this refresh reads the other computers again.
+   */
+  function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean; remoteMaxAgeMs?: number } = {}): Promise<void> {
     const refresh = !refreshing && !localCatalogInvalidated && now() - refreshedAt < LOCAL_CATALOG_TTL_MS
       ? Promise.resolve()
       : (refreshing ??= refreshLocalCatalog().finally(() => { refreshing = null; }));
     // Reuse the existing in-flight read or its TTL. A previous non-provisional
     // snapshot is not evidence that the background refresh has published yet.
-    return options.waitRemote ? refresh.then(() => readRemoteCatalogs(true)) : refresh;
+    if (options.waitRemote) return refresh.then(() => readRemoteCatalogs(true));
+    // The local refresh is shared by concurrent callers, so each caller's own bound starts the remote read.
+    void refresh.then(() => readRemoteCatalogs(false, options.remoteMaxAgeMs));
+    return refresh;
   }
 
   const { sshFilter, sshCodexViews } = createSshModelGroupSupport({
