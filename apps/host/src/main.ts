@@ -1050,7 +1050,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
       server.freezeOwnerRequests();
       authClosed = true;
       endAuthRefreshes();
-      release = await withNativeSkillHandoff(() => beginAppSessionBoundary());
+      release = await beginHostOwnerHandoff();
       account = { authenticated: false, realm: account.realm, error: 'Sign in again with cindy-host login' };
       currentSessionToken = null;
       remoteIdentityReady = false;
@@ -2723,6 +2723,16 @@ async function withNativeSkillHandoff<T>(transition: () => T, kind: 'owner' | 'p
   await stopGuardedGhostSnapshotWrites();
   return transition();
 }
+async function beginHostOwnerHandoff(): Promise<() => void> {
+  const release = beginAppSessionBoundary();
+  try {
+    await withNativeSkillHandoff(() => {});
+    return release;
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
 const reportSkillRecoveryError = () => hostLog.warn('Skill uninstall recovery remains pending');
 
 const hostGoal = createHostGoalRuntime({
@@ -2982,6 +2992,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
   }),
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
+  allowOwnerDrainSettlement: () => nativeSkillDraining?.('owner') ?? false,
   assertWritable: assertHostIpcWritable,
   // Every window call passes here: successes at debug, anything else stays visible.
   log: event => (event.outcome === 'ok' ? ipcLog.debug('ipc call', event) : ipcLog.warn('ipc call', event)),
@@ -3293,7 +3304,7 @@ const serverDeps = {
     // The signed-in account, read before disposal clears it: signing out names it in the saved accounts.
     const outgoingUser = accountUser;
     let loggedOut = false;
-    const releaseBoundary = await withNativeSkillHandoff(() => beginAppSessionBoundary());
+    const releaseBoundary = await beginHostOwnerHandoff();
     try {
       // As the desktop's logout (authManager.ts): stop and tear down locally first, then sign out the stored
       // session; the server revoke is best effort (auth/logout.mjs), a failed revoke does not fail the logout.
@@ -3973,7 +3984,7 @@ const accountSwitcher = createHostAccountSwitcher({
         server.freezeOwnerRequests();
         authClosed = true;
         endAuthRefreshes();
-        releaseBoundary = await withNativeSkillHandoff(() => beginAppSessionBoundary());
+        releaseBoundary = await beginHostOwnerHandoff();
         return steps.beforeDispose?.();
       },
     };
@@ -3987,7 +3998,7 @@ const accountSwitcher = createHostAccountSwitcher({
     }
   },
   withAppSessionBoundary: async (task) => {
-    const releaseBoundary = await withNativeSkillHandoff(() => beginAppSessionBoundary());
+    const releaseBoundary = await beginHostOwnerHandoff();
     try {
       return await task();
     } finally {
@@ -5206,7 +5217,7 @@ const stop = () => {
   // synchronously here, in the previous order.
   const boundary = runOwnerBoundary(ownerBoundary, {
     beforeDispose: async () => {
-      const nativeHandoff = withNativeSkillHandoff(() => { releaseOwnerBoundary = beginAppSessionBoundary(); });
+      const nativeHandoff = beginHostOwnerHandoff().then(release => { releaseOwnerBoundary = release; });
       const requestsDrained = server.stopAccepting(nativeHandoff);
       // Always drain every in-flight writer before releasing the profile lease,
       // including when another startup/auth operation rejected.

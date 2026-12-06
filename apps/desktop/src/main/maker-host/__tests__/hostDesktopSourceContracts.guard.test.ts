@@ -95,6 +95,7 @@ describe('Host main.ts wiring', () => {
     const logout = main.slice(main.indexOf('  logout: async () => {'), main.indexOf('  listSessions: async'));
     const logoutBoundary = logout.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(logoutBoundary > 0);
+    assert.ok(logout.indexOf('await beginHostOwnerHandoff()') > 0 && logout.indexOf('await beginHostOwnerHandoff()') < logoutBoundary);
     for (const teardown of ['disposeOwnerRuntime', 'logoutHostSession(', 'withCrossProcessLock(']) {
       assert.ok(logout.indexOf(teardown) > logoutBoundary, `${teardown} runs inside the logout boundary`);
     }
@@ -103,15 +104,17 @@ describe('Host main.ts wiring', () => {
     const invalidate = main.slice(main.indexOf('function invalidateHostSession('), main.indexOf('const serverApi = '));
     const invalidateBoundary = invalidate.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(invalidateBoundary > 0);
-    for (const teardown of ['beginAppSessionBoundary()', 'pauseOwnerRequests()', 'interactionBroker.dispose()', 'disposeOwnerRuntime']) {
+    for (const teardown of ['beginHostOwnerHandoff()', 'pauseOwnerRequests()', 'interactionBroker.dispose()', 'disposeOwnerRuntime']) {
       assert.ok(invalidate.indexOf(teardown) > invalidateBoundary, `${teardown} runs inside the invalidation boundary`);
     }
     const stop = main.slice(main.indexOf('const stop = () => {'), main.indexOf("process.once('SIGINT', stop);"));
     const stopBoundary = stop.indexOf('runOwnerBoundary(ownerBoundary, {');
     assert.ok(stopBoundary > 0);
-    for (const teardown of ['server.stopAccepting(nativeHandoff)', 'beginAppSessionBoundary()', 'reapCodexToolTreesSync();', 'await disposeOwnerRuntime();']) {
+    for (const teardown of ['server.stopAccepting(nativeHandoff)', 'beginHostOwnerHandoff()', 'reapCodexToolTreesSync();', 'await disposeOwnerRuntime();']) {
       assert.ok(stop.indexOf(teardown) > stopBoundary, `${teardown} runs inside the shutdown boundary`);
     }
+    const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
+    assert.match(handoff, /beginAppSessionBoundary\(\);[\s\S]*await withNativeSkillHandoff\(/);
     const server = read(path.join(hostSrc, 'server.mjs'));
     const httpLogout = server.slice(server.indexOf('  const logout = () => {'), server.indexOf('  const server = createServer('));
     assert.ok(httpLogout.indexOf('deps.beginOwnerBoundaryStop?.()') > 0);

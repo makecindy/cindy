@@ -137,8 +137,8 @@ export function createHostServer(input) {
       const isTrustedNativeClient = () => isLoopbackRequest(request) && !request.headers.origin
         && isAuthorized(request.headers.authorization, deps.token)
         && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
-      const nativeUninstallDrain = (stopping || ownerPaused || logoutFlight) && deps.isNativeSkillDraining?.()
-        && request.method === 'POST' && url.pathname === NATIVE_SKILL_UNINSTALL_PATH
+      const nativeUninstallDrain = request.method === 'POST' && url.pathname === NATIVE_SKILL_UNINSTALL_PATH
+        && deps.isNativeSkillDraining?.() && (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false)
         && isTrustedNativeClient();
       if (stopping && !nativeUninstallDrain) { send(response, 503, { error: 'host_stopping' }, { connection: 'close' }); return; }
       response.setHeader('referrer-policy', 'no-referrer');

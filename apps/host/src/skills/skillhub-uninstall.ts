@@ -17,6 +17,8 @@ interface ExecutionLease {
   release(): void;
 }
 
+const HANDOFF_RECOVERY_GRACE_MS = 1_000;
+
 interface UninstallScope {
   owner: HostIpcOwnerStamp;
   check(): void;
@@ -63,7 +65,7 @@ export function createSkillhubUninstall(ports: {
     const cancel = leases.length && schedule(() => {
       for (const lease of leases) lease.release();
       deadline.resolve();
-    }, Math.min(NATIVE_TRASH_TTL_MS, Math.max(0, ...leases.map(lease => lease.expiresAt - now()))));
+    }, Math.min(NATIVE_TRASH_TTL_MS, Math.max(0, ...leases.map(lease => lease.expiresAt - now()))) + HANDOFF_RECOVERY_GRACE_MS);
     try {
       await Promise.all([
         leases.length && Promise.race([Promise.all(leases.map(lease => lease.done)), deadline.promise]),
@@ -79,11 +81,13 @@ export function createSkillhubUninstall(ports: {
   function scope(owner: HostIpcOwnerStamp, signal?: AbortSignal, drainingLease?: () => boolean): UninstallScope {
     const generation = ports.profileHoldGeneration();
     const check = () => {
-      if (!owner.dataOwnerId || !ports.isOwnerCurrent(owner) || ports.isOwnerBoundaryPending()) {
+      const admitted = drainingLease?.();
+      if (!owner.dataOwnerId || !ports.isOwnerCurrent(owner)
+        || (ports.isOwnerBoundaryPending() && !(isDraining('owner') && admitted))) {
         throwIpcError('OWNER_CHANGED', 'Skill uninstall account changed');
       }
       signal?.throwIfAborted();
-      if (!drainingLease?.()) ports.assertWritable();
+      if (!admitted) ports.assertWritable();
       if (generation !== ports.profileHoldGeneration()) {
         throwIpcError('PRECONDITION_FAILED', 'Profile availability changed; retry');
       }
@@ -198,7 +202,7 @@ export function createSkillhubUninstall(ports: {
 
   function queueRecovery(token: string, owner: HostIpcOwnerStamp, delay: number, attempt = 0) {
     expirations.get(token)?.();
-    const cancel = schedule(() => {
+    const recoverExpired = async () => {
       expirations.delete(token);
       const lease = executing.get(token);
       if (lease && lease.expiresAt > now()) {
@@ -206,15 +210,14 @@ export function createSkillhubUninstall(ports: {
         return;
       }
       ready.delete(token);
-      // Probe disk under the outgoing scope before waking a waiting handoff.
-      // A native lock still held at expiry defers reconciliation to a later pass.
       try {
-        void finish(token, scope(owner, undefined, () => Boolean(lease && isDraining()))).then(result => {
-          if (result.busy && attempt < 6) queueRecovery(token, owner, Math.min(2_000, 50 * 2 ** attempt), attempt + 1);
-        }).catch(ports.onError);
+        const { busy } = await finish(token, scope(owner, undefined, () =>
+          Boolean(lease && executing.get(token) === lease && isDraining())));
+        if (busy && attempt < 6) queueRecovery(token, owner, Math.min(2_000, 50 * 2 ** attempt), attempt + 1);
       } catch (error) { ports.onError(error); }
-      finally { executing.get(token)?.release(); }
-    }, delay);
+      finally { lease?.release(); }
+    };
+    const cancel = schedule(() => { void recoverExpired(); }, delay);
     expirations.set(token, cancel);
   }
 
@@ -316,10 +319,8 @@ export function createSkillhubUninstall(ports: {
     const lease: ExecutionLease = { done: done.promise, expiresAt, release() {
       if (executing.get(token) !== lease) return;
       executing.delete(token);
-      stop();
       done.resolve();
     } };
-    const stop = schedule(lease.release, NATIVE_TRASH_TTL_MS);
     executing.set(token, lease);
     return { success: true, stageIdentity, expiresAt };
   }

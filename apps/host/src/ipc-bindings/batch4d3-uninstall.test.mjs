@@ -37,7 +37,7 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts'
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
 import { registryService } from '../../../desktop/src/main/skillhub/registry/index.ts';
 import { fileIdentity, readUninstallCleanup, writeUninstallCleanup } from '../../../desktop/src/main/skillhub/uninstallJournal.ts';
 import { nativeTrashStage, runNativeSkillUninstall, withNativeSkillTrashLock } from '../../../desktop/src/main/skillhub/nativeTrash.ts';
@@ -115,10 +115,11 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   } });
   const entries = ['skillhub:scan', 'skillhub:set-enabled', channel, 'skillhub:retry-uninstall-cleanup'].map(value => findHostIpcEntry(value));
   const route = createSkillhubHostIpcRoute({ instanceId, entries, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending, allowOwnerDrainSettlement: () => isDraining('owner'),
     bindings: Object.fromEntries(entries.map(item => [item.channel, all[item.channel]])),
     log: event => assert.notEqual(event.outcome, 'result_mismatch', event.detail),
   });
-  const server = createHostServer({ token, instanceId, probe: () => ({}), isOwnerReady: () => true, ipcRoute: route,
+  const server = createHostServer({ token, instanceId, probe: () => ({}), isOwnerReady: () => !isAppSessionBoundaryPending(), ipcRoute: route,
     isNativeSkillDraining: () => isDraining(),
     profileHold: reason, setPluginEnabled: (...args) => { pluginCalls++; return plugins.setEnabled(...args); },
     input: { stop: () => { turnControlCalls.push('stop'); return { ok: true }; } },
@@ -705,6 +706,70 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   assert.equal((await setPluginEnabled(true)).status, 200);
   assert.ok(fs.readdirSync(snapshots, { recursive: true }).some(file => file.endsWith('SKILL.md')));
   assert.equal(manager.findInstalledInstance(pluginId).enabled, true);
+
+  skillPath = path.join(root, '.agents', 'skills', 'example');
+  mdPath = path.join(skillPath, 'SKILL.md');
+  seed();
+  await scan();
+  let ownerDrain;
+  let releaseOwnerBoundary;
+  let settledToken;
+  try {
+    await assert.rejects(run(input => {
+      if (input.phase === 'settle') settledToken = input.token;
+      return invoke(input);
+    }, async source => {
+      releaseOwnerBoundary = beginAppSessionBoundary();
+      ownerDrain = handoff(() => true);
+      assert.equal(await controlTurn('/api/input/stop'), 409);
+      assert.equal((await request(prepareInput(), getActiveDataOwnerPushStamp(), document.id)).status, 409);
+      await trashItem(source);
+    }), { code: 'OWNER_CHANGED' });
+    assert.equal(await ownerDrain, true);
+    assert.ok(settledToken);
+    assert.equal(readUninstallCleanup(settledToken, false), null);
+  } finally {
+    releaseOwnerBoundary?.();
+  }
+
+  seed();
+  await registryService.addInstall('example', skillPath, {
+    version: '1', authorId: 'fixture', origin: 'installed', folderHash: '', installedAt: 1, updatedAt: 1,
+  });
+  const expiring = await prepare();
+  await withNativeSkillTrashLock(expiring, document.id, () => {}, async nonce => {
+    await claim(expiring, nonce);
+    await begin(expiring, nonce);
+    fs.renameSync(skillPath, stage(expiring));
+    await trashItem(stage(expiring));
+  });
+  const removingRegistry = Promise.withResolvers();
+  const releaseRegistry = Promise.withResolvers();
+  const registryFile = path.join(root, 'profile', 'skillhub', 'manifests', 'example.json');
+  const readFile = fs.promises.readFile.bind(fs.promises);
+  const registryMock = t.mock.method(fs.promises, 'readFile', async (...args) => {
+    if (args[0] === registryFile) {
+      removingRegistry.resolve();
+      await releaseRegistry.promise;
+    }
+    return readFile(...args);
+  });
+  const releaseExpiredBoundary = beginAppSessionBoundary();
+  let transitioned = false;
+  const expiryHandoff = handoff(() => { transitioned = true; });
+  try {
+    advance(30_000);
+    await Promise.race([removingRegistry.promise, expiryHandoff.then(() => assert.fail('Owner changed before cleanup'))]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(transitioned, false);
+  } finally {
+    releaseRegistry.resolve();
+    await expiryHandoff;
+    releaseExpiredBoundary();
+    registryMock.mock.restore();
+  }
+  assert.equal(transitioned, true);
+  assert.equal(readUninstallCleanup(expiring, false), null);
 
   skillPath = path.join(root, '.agents', 'skills', 'shutdown-fixture');
   mdPath = path.join(skillPath, 'SKILL.md');

@@ -6,7 +6,9 @@ const uninstall = 'skillhub:uninstall';
 const retry = 'skillhub:retry-uninstall-cleanup';
 
 /** Keep native window identity and the settlement exception scoped to these two bindings. */
-export function createSkillhubHostIpcRoute(deps: Parameters<typeof createHostIpcRoute>[0]) {
+export function createSkillhubHostIpcRoute(deps: Parameters<typeof createHostIpcRoute>[0] & {
+  allowOwnerDrainSettlement?(): boolean;
+}) {
   const nativeCall = new AsyncLocalStorage<{ settling: boolean } | undefined>();
   const bindings = { ...deps.bindings };
   for (const channel of [uninstall, retry]) {
@@ -16,6 +18,8 @@ export function createSkillhubHostIpcRoute(deps: Parameters<typeof createHostIpc
   }
   const route = createHostIpcRoute({
     ...deps, bindings,
+    isOwnerBoundaryPending: () => Boolean(deps.isOwnerBoundaryPending?.())
+      && !(nativeCall.getStore()?.settling && deps.allowOwnerDrainSettlement?.()),
     assertWritable: deps.assertWritable && (() => {
       if (!nativeCall.getStore()?.settling) deps.assertWritable?.();
     }),
