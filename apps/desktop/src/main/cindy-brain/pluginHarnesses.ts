@@ -111,6 +111,12 @@ export interface PluginHarness {
   hostToolsOnly?: true;
   /** The plugin says this engine can run against Cindy's host model providers via loopback proxy. */
   hostModelRouting?: GhostHarnessHostModelRouting;
+  /**
+   * True when the manifest or availability declared host model routing for this harness, even
+   * while the external CLI is currently unavailable (used to keep pure harnesses out of Model
+   * Providers settings without enabling routing while unavailable).
+   */
+  hostModelRoutingDeclared?: true;
   /** `${ghostId}:${harnessId}`,任务记录里的稳定标识。 */
   key: string;
   ghostId: string;
@@ -241,6 +247,12 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
     for (const harness of harnesses) {
       const status = published.find((item) => item.id === harness.id);
       const text = ghostHarnessText(harness, locale);
+      const activeHostModelRouting = status?.available === false
+        ? undefined
+        : (status?.hostModelRouting ?? harness.hostModelRouting);
+      const hostModelRoutingDeclared = Boolean(
+        harness.hostModelRouting?.protocols.length || status?.hostModelRouting?.protocols.length,
+      );
       result.push({
         key: `${ghostId}:${harness.id}`,
         ghostId,
@@ -265,12 +277,13 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.hostToolsOnly ? { hostToolsOnly: true } : {}),
-        ...(status?.hostModelRouting ? {
+        ...(activeHostModelRouting ? {
           hostModelRouting: {
-            protocols: [...status.hostModelRouting.protocols],
-            ...(status.hostModelRouting.providers ? { providers: [...status.hostModelRouting.providers] } : {}),
+            protocols: [...activeHostModelRouting.protocols],
+            ...(activeHostModelRouting.providers ? { providers: [...activeHostModelRouting.providers] } : {}),
           },
         } : {}),
+        ...(hostModelRoutingDeclared ? { hostModelRoutingDeclared: true as const } : {}),
         ...(status?.models ? { models: status.models.map((model) => ({ ...model, ...(model.efforts ? { efforts: [...model.efforts] } : {}) })) } : {}),
         ...(status?.modes ? { modes: [...status.modes] } : {}),
         ...(status?.defaultMode ? { defaultMode: status.defaultMode } : {}),

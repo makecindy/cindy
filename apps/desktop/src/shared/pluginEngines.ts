@@ -168,6 +168,12 @@ export interface PluginEngineView {
     protocols: Array<'openai-responses' | 'openai-chat' | 'anthropic-messages'>;
     providers?: string[];
   };
+  /**
+   * True when the harness declared host model routing statically in its manifest (or at runtime),
+   * preserved even while the external CLI is unavailable so Settings → Model Providers never lists
+   * pure harnesses as standalone providers.
+   */
+  hostModelRoutingDeclared?: true;
 }
 
 /** One change to an engine's settings; only the fields present are changed. */
@@ -244,8 +250,10 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
         ...(typeof remoteUse.shareSupported === 'boolean' ? { shareSupported: remoteUse.shareSupported } : {}),
       },
       ...(hostModelRouting ? { hostModelRouting } : {}),
+      ...(view.hostModelRoutingDeclared === true ? { hostModelRoutingDeclared: true as const } : {}),
     };
     if (!hostModelRouting) delete offered.hostModelRouting;
+    if (view.hostModelRoutingDeclared !== true) delete offered.hostModelRoutingDeclared;
     // The owner's picker and settings choices stay on the owner's computer: an engine that is
     // offered here is listed for this computer's tasks whether or not its owner hid it there.
     delete offered.hidden;
@@ -336,11 +344,21 @@ export function isPluginEngineSelectable(
   return engine.availability.state !== 'unavailable' && engine.suspended !== true;
 }
 
-/** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog). */
+/**
+ * True when a plugin harness only pairs with Cindy's own model providers (no standalone model
+ * catalog or provider-managed accounts). Pure harnesses stay out of Settings → Model Providers and
+ * out of the model selector's standalone provider rail, while preserving engines like Antigravity
+ * (Google Gemini accounts) and DeepSeek Harness.
+ */
 export function isPureHostRoutedPluginEngine(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'models'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'accounts'> & {
+    models: readonly unknown[];
+    disabledModels?: readonly unknown[];
+  },
 ): boolean {
-  return Boolean(engine.hostModelRouting?.protocols.length && engine.models.length === 0);
+  if (engine.accounts) return false;
+  if (engine.models.length > 0 || (engine.disabledModels?.length ?? 0) > 0) return false;
+  return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
 }
 
 /**

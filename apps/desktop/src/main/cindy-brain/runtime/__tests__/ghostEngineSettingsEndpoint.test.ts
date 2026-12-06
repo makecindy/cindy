@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { GhostHarnessDecl } from '@cindy/plugin-protocol';
 
 import { handleGhostEngineSettingsRequest } from '../ghostEngineSettingsEndpoint.js';
 
@@ -12,9 +13,9 @@ import { handleGhostEngineSettingsRequest } from '../ghostEngineSettingsEndpoint
  * - 最小失败输入：没有点击就调用；点名别的插件或内置供应商的 id；格式错误的请求把点击白白用掉。
  * - tier：unit（依赖全部注入）。实测耗时：< 1s。
  */
-const declared = [{ id: 'agy', name: 'Antigravity', protocol: 'acp', entry: 'agy-acp.js' }];
+const declared: readonly GhostHarnessDecl[] = [{ id: 'agy', name: 'Antigravity', protocol: 'acp', entry: 'agy-acp.js' }];
 
-function setup(options: { harnesses?: typeof declared | undefined | null; gesture?: boolean; window?: boolean } = {}) {
+function setup(options: { harnesses?: readonly GhostHarnessDecl[] | undefined | null; gesture?: boolean; window?: boolean } = {}) {
   let gesture = options.gesture ?? true;
   const consumeUserGesture = vi.fn(() => { const had = gesture; gesture = false; return had; });
   const open = vi.fn(() => options.window ?? true);
@@ -76,5 +77,21 @@ describe('handleGhostEngineSettingsRequest', () => {
   it('reports that nothing was opened when no window can show the settings', async () => {
     const { call } = setup({ window: false });
     expect(await call('POST', '{"id":"agy"}')).toBe(503);
+  });
+
+  // 纯宿主路由 Harness 不进入「模型供应商」，POST /harnesses/open-settings 返回 403 且不消耗用户点击手势。tier: unit。
+  it('refuses a pure host-routed harness declaration without consuming the user click', async () => {
+    const { call, consumeUserGesture, open } = setup({
+      harnesses: [{
+        id: 'grok',
+        name: 'Grok Harness',
+        protocol: 'acp',
+        entry: 'grok-acp.js',
+        hostModelRouting: { protocols: ['openai-responses'] },
+      }],
+    });
+    expect(await call('POST', '{"id":"grok"}')).toBe(403);
+    expect(open).not.toHaveBeenCalled();
+    expect(consumeUserGesture).not.toHaveBeenCalled();
   });
 });

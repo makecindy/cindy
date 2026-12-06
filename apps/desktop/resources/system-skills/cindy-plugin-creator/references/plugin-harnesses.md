@@ -58,7 +58,7 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
 
 - `protocols`（必填，非空数组）：该 Harness 能说哪些上游模型协议，取值为 `openai-responses`、`openai-chat`、`anthropic-messages`。
 - `providers`（可选）：只允许配对特定宿主供应商前缀（例如 `["xai"]`）；省略时按协议自动匹配 Cindy 宿主代理支持的供应商（xAI 订阅账号池及用户自定义供应商）。
-- **UI 呈现**：不单独上报 `models` 的纯宿主路由 Harness 不会在模型选择器左栏多占一个重复标签，而是直接出现在匹配模型行的「执行引擎（Harness）」选择器里。
+- **UI 呈现**：不单独上报 `models`（且无自有 `accounts`）的纯宿主路由 Harness 不会出现在「设置 → 模型供应商」、「添加供应商 → 官方模型插件」或模型选择器左栏，只在「设置 → 插件」中管理，并在匹配模型行的「执行引擎（Harness）」选择器里作为可选项呈现。在 `ghost.json` 的 `harnesses[]` 中静态声明 `hostModelRouting` 后，即使外部 CLI 尚未安装（`available: false`），宿主也会将其识别为纯 Harness 而不列入模型供应商。
 - **单会话环回代理与注入环境变量**：当任务选择 `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` 时，Cindy 在主进程按会话启动一个仅监听 `127.0.0.1:0`、带一次性随机 Bearer token 的模型代理，并把 4 个环境变量注入入口进程：
   - `CINDY_HOST_MODEL_PROXY_URL`：代理 base URL（带 `/v1` 前缀，如 `http://127.0.0.1:54321/v1`）
   - `CINDY_HOST_MODEL_PROXY_TOKEN`：本次会话专用的一次性 Bearer token

@@ -99,6 +99,13 @@ export interface MobilePluginEngine {
     protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages')[];
     providers?: string[];
   };
+  /**
+   * True when the harness declared host model routing statically (preserved even while unavailable)
+   * and has neither provider-managed accounts nor disabled standalone models.
+   */
+  hostModelRoutingDeclared?: true;
+  /** True when the engine manages its own sign-in accounts (e.g. Antigravity / Google Gemini). */
+  hasAccounts?: true;
   models: MobilePluginEngineModel[];
   permissionModes: { id: string; displayName: string }[];
   defaultPermissionMode: string;
@@ -212,11 +219,13 @@ export function isPluginEngineProviderId(providerId: unknown): providerId is str
   return typeof providerId === 'string' && pluginEngineKeyFromProviderId(providerId) !== null;
 }
 
-/** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog). */
+/** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog or accounts). */
 export function isPureHostRoutedPluginEngine(
-  engine: Pick<MobilePluginEngine, 'hostModelRouting' | 'models'>,
+  engine: Pick<MobilePluginEngine, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'hasAccounts' | 'models'>,
 ): boolean {
-  return Boolean(engine.hostModelRouting?.protocols.length && engine.models.length === 0);
+  if (engine.hasAccounts) return false;
+  if (engine.models.length > 0) return false;
+  return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
 }
 
 export function isSupportedHostModelProxyProvider(
@@ -408,6 +417,9 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
     const hostModelRouting = validProtocols.length > 0
       ? { protocols: validProtocols, ...(validProviders?.length ? { providers: validProviders } : {}) }
       : undefined;
+    const hasAccounts = Boolean(item.accounts && typeof item.accounts === 'object');
+    const hasDisabledModels = Array.isArray(item.disabledModels) && item.disabledModels.length > 0;
+    const hostModelRoutingDeclared = item.hostModelRoutingDeclared === true && !hasAccounts && !hasDisabledModels;
     const accountProviderOf = text(item.accountProviderOf, 128);
     engines.push({
       key: providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length),
@@ -424,6 +436,8 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
       ...(remoteUse ? { remoteUse } : {}),
       ...(accountProviderOf ? { accountProviderOf } : {}),
       ...(hostModelRouting ? { hostModelRouting } : {}),
+      ...(hostModelRoutingDeclared ? { hostModelRoutingDeclared: true as const } : {}),
+      ...(hasAccounts ? { hasAccounts: true as const } : {}),
       models,
       permissionModes: modes,
       defaultPermissionMode: requestedDefault && modes.some((mode) => mode.id === requestedDefault)

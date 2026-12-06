@@ -923,6 +923,35 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.listScans).toBe(0);
   });
 
+  // 纯宿主路由 Harness（manifest 声明 hostModelRouting）不作为「官方模型插件」出现在添加供应商向导中。tier: unit。
+  it('excludes pure host-routed harness plugins from officialModelPlugins fallback discovery', async () => {
+    const standalone = summary({ id: `c${'a'.repeat(24)}`, ghostId: 'dsh-acp', publisherKind: 'official' });
+    const pureHarness = summary({ id: `c${'b'.repeat(24)}`, ghostId: 'grok-acp', publisherKind: 'official' });
+    const h = harness([standalone, pureHarness]);
+    h.api.detail.mockImplementation(async (pluginId: string) => {
+      if (pluginId === standalone.id) {
+        return parsedDetail(standalone, {
+          ...manifest(standalone.ghostId),
+          node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['dsh-acp.js'] },
+          harnesses: [{ id: 'dsh', name: 'DeepSeek Harness', protocol: 'acp', entry: 'dsh-acp.js' }],
+        });
+      }
+      return parsedDetail(pureHarness, {
+        ...manifest(pureHarness.ghostId),
+        node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['grok-acp.js'] },
+        harnesses: [{
+          id: 'grok',
+          name: 'Grok Harness',
+          protocol: 'acp',
+          entry: 'grok-acp.js',
+          hostModelRouting: { protocols: ['openai-responses'] },
+        }],
+      });
+    });
+    const page = await h.service.officialModelPlugins();
+    expect(page.items.map(item => item.pluginId)).toEqual([standalone.id]);
+  });
+
   // Unit: acknowledged filtering avoids per-row detail reads; old-response coverage above remains the fallback.
   it('uses an acknowledged model catalog and restarts rejected deployment cursors', async () => {
     const engine = summary({ publisherKind: 'official' });

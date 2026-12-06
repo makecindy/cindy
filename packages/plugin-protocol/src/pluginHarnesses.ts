@@ -35,6 +35,11 @@ export interface GhostHarnessDecl {
   /** Exactly one of `node.entries` (never the main `node.entry`). */
   entry: string;
   locales?: Record<string, GhostHarnessText>;
+  /**
+   * Optional static declaration that this harness pairs with Cindy's own model providers via
+   * host model routing (`CINDY_HOST_MODEL_PROXY_*`) rather than managing its own sign-in.
+   */
+  hostModelRouting?: GhostHarnessHostModelRouting;
   /** Future per-engine fields are preserved as data and never interpreted. */
   [key: string]: unknown;
 }
@@ -103,8 +108,11 @@ export function parseGhostHarnesses(
         locales[locale] = text;
       }
     }
+    const hostModelRouting = parseHarnessHostModelRouting(item.hostModelRouting);
+    if (!hostModelRouting.ok) return { ok: false, reason: `Harness ${id} ${hostModelRouting.reason}` };
     const extensions = Object.fromEntries(Object.entries(item).filter(([key]) =>
-      !['id', 'name', 'description', 'protocol', 'entry', 'locales'].includes(key) && !RESERVED_KEYS.has(key)));
+      !['id', 'name', 'description', 'protocol', 'entry', 'locales', 'hostModelRouting'].includes(key)
+      && !RESERVED_KEYS.has(key)));
     harnesses.push({
       ...extensions,
       id,
@@ -113,6 +121,7 @@ export function parseGhostHarnesses(
       protocol: item.protocol,
       entry: item.entry,
       ...(locales ? { locales } : {}),
+      ...(hostModelRouting.routing ? { hostModelRouting: hostModelRouting.routing } : {}),
     });
   }
   return { ok: true, harnesses };
@@ -125,6 +134,13 @@ export function activeGhostHarnesses(
   if (!manifest.node) return [];
   return (manifest.harnesses ?? []).filter((harness) =>
     (GHOST_HARNESS_PROTOCOLS as readonly string[]).includes(harness.protocol));
+}
+
+/** True when a manifest harness declaration opts into host-routed Cindy model providers. */
+export function isHostModelRoutingHarnessDecl(
+  harness: Pick<GhostHarnessDecl, 'hostModelRouting'>,
+): boolean {
+  return Boolean(harness.hostModelRouting?.protocols.length);
 }
 
 /** Text for a locale: exact match, then the same language, then the declared default. */

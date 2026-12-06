@@ -7,6 +7,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import {
   compareCindyVersions,
+  isHostModelRoutingHarnessDecl,
   isPluginRecommendationSource,
   pluginCatalogPublisherGroup,
   pluginHasToolUi,
@@ -2134,7 +2135,12 @@ export class PluginMarketService {
         try { assertDetailMatchesSummary(plugin, detail); } catch { continue; }
         const manifest = validateNormalizedGhostManifest(detail.currentRelease.manifest);
         if (!manifest.ok) continue;
-        capability = { digest, hasEngine: manifest.manifest.harnesses?.some(engine => engine.protocol === 'acp') === true };
+        capability = {
+          digest,
+          hasEngine: manifest.manifest.harnesses?.some(
+            engine => engine.protocol === 'acp' && !isHostModelRoutingHarnessDecl(engine),
+          ) === true,
+        };
         this.officialEngineCapabilities.set(key, capability);
       }
       if (capability.hasEngine)

@@ -37,6 +37,7 @@ import {
   invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
   isPluginEngineSwitchSourceAllowed,
+  isPureHostRoutedPluginEngine,
   loadControlledPluginEngines,
   loadPluginEngines,
   prefetchControlledPluginEngineIcons,
@@ -297,6 +298,33 @@ describe('creating a task on a plugin engine', () => {
       providerId: active.providerId, model: active.modelId, effort: active.effort ?? '', permissionMode: active.permissionMode,
     } : null))).toMatchObject({ agentKind: 'acp', providerId, model, effort: 'high' });
     expect(resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model }, 'default')?.effort).toBeNull();
+  });
+
+  // 静态声明 hostModelRoutingDeclared（即使 CLI 尚未安装）被识别为纯宿主路由 Harness，
+  // 同时带有 accounts（如 Antigravity / Google Gemini）或自有模型的引擎不被误判为纯 Harness。tier: unit。
+  it('classifies declared pure host-routed harnesses while preserving account-backed and standalone engines', () => {
+    const [grokUnavailable, agyAccounts, dshStandalone] = normalizePluginEngines([
+      {
+        ...desktopView,
+        providerId: 'acp-plugin:grok-acp:grok',
+        name: 'Grok Harness',
+        models: [],
+        availability: { state: 'unavailable', message: 'not-installed' },
+        hostModelRoutingDeclared: true,
+      },
+      {
+        ...desktopView,
+        providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+        name: 'Antigravity',
+        models: [],
+        accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] },
+        hostModelRoutingDeclared: true,
+      },
+      desktopView,
+    ]);
+    expect(isPureHostRoutedPluginEngine(grokUnavailable!)).toBe(true);
+    expect(isPureHostRoutedPluginEngine(agyAccounts!)).toBe(false);
+    expect(isPureHostRoutedPluginEngine(dshStandalone!)).toBe(false);
   });
 
   // 桌面对插件引擎隐藏额外目录、引擎也不接受；手机此前仍把记住的额外目录带进创建。最小失败输入：extraDirs=['/docs']。
