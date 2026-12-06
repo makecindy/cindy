@@ -1,6 +1,31 @@
 import type { AgentKind, Catalog, CatalogModel } from '@cindy/model-providers';
 import { dbToMakerAgentKind } from './agentKindConversion';
 import { MANAGED_OLLAMA_PROVIDER_ID } from './localModelRuntime';
+/** Clamp a runtime/model-level working budget only for managed Ollama routes. */
+export function clampManagedOllamaContextWindow(
+  providerId: string,
+  configuredWindow: number | null,
+  ollamaWindow: number | null | undefined,
+): number | null {
+  return providerId === MANAGED_OLLAMA_PROVIDER_ID &&
+      configuredWindow !== null && ollamaWindow !== null && ollamaWindow !== undefined &&
+      Number.isFinite(configuredWindow) && configuredWindow > 0 &&
+      Number.isFinite(ollamaWindow) && ollamaWindow > 0
+    ? Math.min(configuredWindow, ollamaWindow)
+    : configuredWindow;
+}
+
+/** Pi's native capacity leaves a fixed 4K output safety margin; Ollama work budget is separate. */
+export function resolvePiNativeModelContextCapacity(
+  providerId: string,
+  contextWindow: number | undefined,
+  contextWindowMax: number | undefined,
+): number | undefined {
+  return providerId === MANAGED_OLLAMA_PROVIDER_ID
+    ? contextWindowMax ?? contextWindow
+    : contextWindow;
+}
+
 
 /** Route identity carried by both persisted sessions and their renderer projection. */
 export interface ContextWindowSession {
