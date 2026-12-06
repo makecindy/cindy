@@ -13,6 +13,7 @@
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
+import { BOT_DIRECTORY_RESULT_FIELDS, botDirectoryIpcBindings, type BotDirectoryDeps } from './bot-directory.js';
 import {
   BOT_IM_SETTINGS_RESULT_FIELDS,
   botImSettingsIpcBindings,
@@ -126,6 +127,7 @@ export type ResultFields<T> = { readonly [K in keyof T]-?: {} extends Pick<T, K>
 export type HostIpcResultFields = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, 'optional' | 'required'>>>>>>;
 
 export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
+  ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
@@ -150,6 +152,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
 };
 
 export type HostIpcBindingsDeps =
+  & BotDirectoryDeps
   & BotImSettingsDeps
   & DatabaseSizeWarningDeps
   & GitWorktreeDeps
@@ -173,6 +176,7 @@ export type HostIpcBindingsDeps =
 /** Bindings per registry family, keyed by family name (sorted to match HOST_IPC_FAMILIES). */
 export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<string, Record<string, HostIpcBinding>> {
   return {
+    'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),

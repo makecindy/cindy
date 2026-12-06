@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { jsonObjectArg } from './json-object-arg.js';
 
 import type { WechatBotMcpHostDeps } from './types.js';
 
@@ -60,11 +61,15 @@ export function createWechatMcpServer(deps: WechatMcpDeps): McpServer {
     '调用个人微信工具。先使用 list_tools 获取工具名。',
     {
       name: z.string(),
-      args: z.record(z.string(), z.unknown()).default({}),
+      args: jsonObjectArg('工具参数(JSON 对象)。不确定 schema 时可先传 {} 触发错误反馈。'),
     },
     async ({ name, args }) => {
-      if (name === 'send_message_to_user') return sendMessageToUser(deps, args);
-      if (name === 'send_file_to_user') return sendFileToUser(deps, args);
+      // The generic envelope is the same shape every other lizi-mcps server
+      // declares: a bridge may hand over `args` as a JSON string, and jsonObjectArg
+      // parses it back once. Missing args stay an empty object (#15123).
+      const inner = args ?? {};
+      if (name === 'send_message_to_user') return sendMessageToUser(deps, inner);
+      if (name === 'send_file_to_user') return sendFileToUser(deps, inner);
       return result({ ok: false, errorCode: 'UNKNOWN_TOOL', error: name }, true);
     },
   );

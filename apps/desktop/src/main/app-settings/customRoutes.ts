@@ -31,7 +31,7 @@ import {
 import { isPluginEngineSelectable, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isPluginEngineModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
-import { MODEL_GROUPS_KEPT_FIELDS, readModelGroupsConfig, writeModelGroupsConfig } from '../model-groups/store.js';
+import { MODEL_GROUPS_KEPT_FIELDS, readModelGroupsConfig, readStoredModelGroupsConfig, writeModelGroupsConfig } from '../model-groups/store.js';
 
 type Change = Extract<AppModelsRequest, { operation: 'customRoutes' }>['change'];
 type CreateChange = Extract<Change, { action: 'create' }>;
@@ -401,6 +401,8 @@ export function manageCustomRoutes(change: Change, ctx: CustomRouteContext): Rec
 
 function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
   const config = readModelGroupsConfig();
+  // config 只用来校验与回显：它把整个供应商成员拆成了此刻未暂停的账号，写回会把暂停的账号永久排除。改动落在存盘的 persisted 上。
+  const persisted = readStoredModelGroupsConfig();
   if (change.action === 'list') {
     const discovery = buildAiModelGroupDiscovery(config, { providers: ctx.providers, ...(ctx.pluginEngines ? { pluginEngines: ctx.pluginEngines } : {}) });
     const mergedRoutes = (config.sourceRoutes ?? []).map((route) => mergedRouteSummary(route, config));
@@ -444,7 +446,7 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
       ...(change.exceptions?.length ? { exceptions: resolveExceptions(change.exceptions, id, modelRouteIdsOf(config)) } : {}),
       ...(change.autoSwitch === false ? { autoSwitch: false as const } : {}),
     };
-    const saved = save({ ...config, routes: [...config.routes, route] }, ctx);
+    const saved = save({ ...persisted, routes: [...persisted.routes, route] }, ctx);
     const stored = userRoutesOf(saved).find((item) => item.id === id);
     return { scope: 'local', created: true, route: customRouteSummary(saved, id, ctx), ...(stored ? { detail: customRouteDetail(stored, saved, ctx) } : {}) };
   }
@@ -478,7 +480,7 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
       const exceptions = resolveExceptions(change.exceptions, current.id, modelRouteIdsOf(config));
       next = exceptions.length > 0 ? { ...rest, exceptions } : rest;
     }
-    const saved = save({ ...config, routes: config.routes.map((route) => (route === current ? next : route)) }, ctx);
+    const saved = save({ ...persisted, routes: persisted.routes.map((route) => (route.id === current.id ? next : route)) }, ctx);
     const stored = userRoutesOf(saved).find((item) => item.id === current.id);
     return { scope: 'local', updated: true, route: customRouteSummary(saved, current.id, ctx), ...(stored ? { detail: customRouteDetail(stored, saved, ctx) } : {}) };
   }
@@ -486,7 +488,7 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
     const current = userRoutesOf(config).find((route) => route.id === change.routeId);
     if (!current) throw routeNotFound(change.routeId);
     const removedTimeExceptions = redirectsTo(config, current.id);
-    save({ ...config, routes: config.routes.filter((route) => route !== current) }, ctx);
+    save({ ...persisted, routes: persisted.routes.filter((route) => route.id !== current.id) }, ctx);
     return {
       scope: 'local', deleted: true, routeId: current.id, name: current.name, removedTimeExceptions,
       message: '已删除这条路由，别的路由里改走它的时段例外一并删除。已经开始的任务不受影响，继续用当前模型，不再按这条路由自动换来源；仍选着它的新任务默认、自动化或伙伴会沿用各自保存的具体模型。',
@@ -505,7 +507,7 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
       ...(change.autoSwitch === false ? { autoSwitch: false as const } : {}),
       ...(change.exceptions?.length ? { exceptions: resolveExceptions(change.exceptions, id, modelRouteIdsOf(config)) } : {}),
     };
-    const saved = save({ ...config, sourceRoutes: [...userSourceRoutesOf(config), route] }, ctx);
+    const saved = save({ ...persisted, sourceRoutes: [...userSourceRoutesOf(persisted), route] }, ctx);
     const stored = (saved.sourceRoutes ?? []).find((item) => item.id === id);
     return { scope: 'local', created: true, route: stored ? mergedRouteDetail(stored, saved) : null };
   }
@@ -526,7 +528,7 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
       if (stillHidden && (change.strategy !== undefined || change.autoSwitch !== undefined || change.sources !== undefined || change.exceptions !== undefined)) {
         throw new RouteEditError('ROUTE_HIDDEN', '这条自动合成的路由已隐藏；要修改选法、成员或例外，请同时传 hidden=false 重新显示。');
       }
-      next = { ...config };
+      next = { ...persisted };
       if (change.hidden !== undefined) {
         const rest = (config.hiddenAuto ?? []).filter((id) => id !== current.id);
         if (change.hidden && rest.length >= MODEL_GROUP_HIDDEN_AUTO_LIMIT) {
@@ -549,7 +551,8 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
       }
     } else {
       if (change.hidden !== undefined) throw new RouteEditError('NOT_EDITABLE', '只有自动合成的路由可以隐藏；自建的合并路由不需要时请用 deleteMerged 删除。');
-      let route: ModelGroupSourceRoute = { ...current };
+      // 没改成员时沿用存着的成员；改成员时按 get 给出的(已展开的)成员核对。
+      let route: ModelGroupSourceRoute = { ...(persisted.sourceRoutes ?? []).find((item) => item.id === current.id) ?? current };
       if (change.name !== undefined) route.name = change.name;
       if (change.strategy !== undefined) route.strategy = change.strategy;
       if (change.autoSwitch !== undefined) {
@@ -563,7 +566,7 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
         void _was;
         route = exceptions.length > 0 ? { ...rest, exceptions } : rest;
       }
-      next = { ...config, sourceRoutes: (config.sourceRoutes ?? []).map((item) => (item === current ? route : item)) };
+      next = { ...persisted, sourceRoutes: (persisted.sourceRoutes ?? []).map((item) => (item.id === current.id ? route : item)) };
     }
     const saved = save(next, ctx);
     const stored = (saved.sourceRoutes ?? []).find((item) => item.id === current.id);
@@ -575,7 +578,7 @@ function run(change: Change, ctx: CustomRouteContext): Record<string, unknown> {
   if (current.auto) throw new RouteEditError('NOT_EDITABLE', '自动合成的合并路由不能删除，只能用 updateMerged 的 hidden=true 隐藏。');
   // 与设置页一致只删这条：引用它的自定义路由那一行留着，显示为不可用(选路时按关掉算)。
   const referencedBy = userRoutesOf(config).filter((route) => route.candidates.some((candidate) => candidate.merged?.id === current.id)).map((route) => route.id);
-  save({ ...config, sourceRoutes: (config.sourceRoutes ?? []).filter((route) => route !== current) }, ctx);
+  save({ ...persisted, sourceRoutes: (persisted.sourceRoutes ?? []).filter((route) => route.id !== current.id) }, ctx);
   return {
     scope: 'local', deleted: true, routeId: current.id, name: current.name,
     ...(referencedBy.length > 0 ? { referencedByCustomRoutes: referencedBy } : {}),
