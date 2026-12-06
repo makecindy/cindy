@@ -21003,7 +21003,10 @@
         "finishSendToFeishu": "완료 시 Feishu Bot에 전송",
         "finishSendToWecomGroup": "완료 시 WeCom 그룹으로 전송",
         "configWecomGroup": "WeCom 그룹 알림 설정",
-        "configFeishu": "Feishu Bot 설정"
+        "configFeishu": "Feishu Bot 설정",
+        "finishSendToGroup": "그룹으로 전송",
+        "groupPickerPlaceholder": "그룹 선택",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "실행 세션",
@@ -21639,6 +21642,26 @@
     "aiResolve": {
       "singlePrompt": "중단된 다음 자동화를 점검하여 근본 원인과 사용 가능한 해결 방안을 찾아 주세요.\n\n자동화: {{name}}\n{{details}}\n\n먼저 자동화, 구독 사용량, 제공자, 로그 도구로 현재 상태와 여유 있는 대안을 확인하세요. 자동화 설정 변경, 모델 경로 전환, 재실행은 바로 진행하지 말고 명확한 진단과 선택지를 제시해 한 번에 확인받은 뒤 실행해 주세요.",
       "multiPrompt_other": "중단된 다음 자동화 {{count}}건을 점검하여 공통 원인과 개별 상태를 정리하고 해결 방안을 찾아 주세요.\n\n{{details}}\n\n먼저 자동화, 구독 사용량, 제공자, 로그 도구로 현재 상태와 여유 있는 대안을 확인하세요. 자동화 설정 변경, 모델 경로 전환, 재실행은 바로 진행하지 말고 명확한 진단과 선택지를 제시해 한 번에 확인받은 뒤 실행해 주세요."
+    },
+    "groupConfirm": "확인 후 앞으로의 결과를 그룹 「{{name}}」(으)로 전송",
+    "groupUnavailable": "결과가 이 컴퓨터에 보관되었습니다. 그룹 연결 및 멤버 상태를 확인하세요.",
+    "groupConfirmChanged": "일정 또는 그룹 연결이 변경되었습니다. 세부 정보를 다시 열어 확인하세요.",
+    "groupDeliveryBadge": "그룹 「{{name}}」 전송 · {{sender}}",
+    "groupDelivery": {
+      "SILENT": "무음 실행으로 그룹에 전송되지 않음",
+      "boundGroup": "{{name}}에 연결된 그룹",
+      "sent": "그룹으로 전송됨",
+      "failed": "그룹으로 전송하지 못했습니다. {{reason}}",
+      "unknown": "그룹 전송 상태를 알 수 없습니다. 그룹을 확인하세요.",
+      "CONFIRM": "아직 승인되지 않았거나 일정/그룹 연결이 변경되었습니다. 세부 정보에서 확인하세요.",
+      "CONNECTION": "그룹 서비스를 사용할 수 없습니다.",
+      "GROUP_UNAVAILABLE": "대상 그룹이 보관·해산되었거나 접근할 수 없습니다.",
+      "NOT_GROUP_MEMBER": "선택한 동반자가 해당 그룹 멤버가 아닙니다.",
+      "ASSISTANT_DISABLED": "이 그룹에서는 @Cindy가 비활성화되어 있습니다.",
+      "BOT_UNAVAILABLE": "현재 컴퓨터에서 선택한 동반자로 게시할 수 없습니다.",
+      "RATE_LIMITED": "전송이 너무 빈번합니다.",
+      "UNKNOWN": "전송 여부를 확인할 수 없습니다.",
+      "FAILED": "그룹 서비스가 요청을 거부했습니다."
     }
   },
   "issueTracker": {
