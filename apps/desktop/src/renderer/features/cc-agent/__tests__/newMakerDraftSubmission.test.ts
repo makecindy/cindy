@@ -2879,6 +2879,7 @@ describe('local draft submission with a host-routed plugin engine', () => {
     name: 'Droid',
     models: [],
     byokModelRelay: true as const,
+    hostModelRouting: { protocols: ['anthropic-messages' as const] },
   };
   const ordinaryEngine = {
     ...syntheticPluginEngine.engine,
@@ -2908,7 +2909,7 @@ describe('local draft submission with a host-routed plugin engine', () => {
   });
 
   it.each([
-    { engine: byokRelayEngine, hostProviderId: 'xai', modelId: 'grok-4.7' },
+    { engine: { ...byokRelayEngine, hostModelRouting: undefined }, hostProviderId: 'xai', modelId: 'grok-4.7' },
     { engine: ordinaryEngine, hostProviderId: 'byok-claude-code', modelId: 'byok-claude-code/claude-sonnet-5-5' },
   ])('does not resolve $engine.name for $hostProviderId without its matching capability', ({ engine, hostProviderId, modelId }) => {
     expect(resolveActivePluginEngine([engine], {

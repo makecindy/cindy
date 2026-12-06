@@ -30,6 +30,7 @@ import {
   parseOfferedPluginEngines,
   pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
+  supportsPluginEngineHostProvider,
   type PluginEngineEffort,
   type PluginEngineModel,
   type PluginEnginePermissionModeId,
@@ -124,7 +125,7 @@ export function admitPluginEngineSession(
   }
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(body.providerId);
   if (hostProviderId) {
-    if (hostProviderId.startsWith('byok-') ? !harness.byokModelRelay : !harness.hostModelRouting?.protocols.length) {
+    if (!supportsPluginEngineHostProvider(harness, hostProviderId)) {
       throw new SessionModelUnavailableError(`${harness.name} 不支持绑定 Cindy 模型供应商，请重新选择模型或引擎。`);
     }
     const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : '';
@@ -196,7 +197,7 @@ export function admitDispatchedPluginEngineTarget(
   const engine = engines.find(item => item.key === pluginEngineKeyFromProviderId(target.providerId));
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(target.providerId);
   if (hostProviderId) {
-    if (hostProviderId.startsWith('byok-') ? !engine?.byokModelRelay : !engine?.hostModelRouting?.protocols.length) {
+    if (!engine || !supportsPluginEngineHostProvider(engine, hostProviderId)) {
       throw new Error('The selected plugin engine does not support host model routing');
     }
     if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {
@@ -266,7 +267,7 @@ export function admitPluginEngineSwitchTarget(
   const model = target.model.trim() ? target.model : PLUGIN_ENGINE_DEFAULT_MODEL;
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(target.providerId);
   if (hostProviderId) {
-    if (hostProviderId.startsWith('byok-') ? !engine.byokModelRelay : !engine.hostModelRouting?.protocols.length) {
+    if (!supportsPluginEngineHostProvider(engine, hostProviderId)) {
       throw new SessionModelUnavailableError(`${engine.name} 不支持通过 Cindy 宿主模型供应商运行。请重新选择执行引擎。`);
     }
     if (model === PLUGIN_ENGINE_DEFAULT_MODEL) {

@@ -338,7 +338,7 @@ export function isPluginEngineSelectable(
   return engine.availability.state !== 'unavailable' && engine.suspended !== true;
 }
 
-function hasOrdinaryHostModelRouting(engine: Pick<PluginEngineView, 'hostModelRouting'>): boolean {
+function hasHostModelRouting(engine: Pick<PluginEngineView, 'hostModelRouting'>): boolean {
   return Boolean(engine.hostModelRouting?.protocols.length);
 }
 
@@ -351,22 +351,23 @@ export function supportsPluginEngineHostProvider(
   hostProviderId: string,
 ): boolean {
   return hostProviderId.startsWith('byok-')
-    ? engine.byokModelRelay === true
-    : hasOrdinaryHostModelRouting(engine);
+    ? engine.byokModelRelay === true && engine.hostModelRouting?.protocols.includes('anthropic-messages') === true
+    : hasHostModelRouting(engine);
 }
 
 /** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog). */
 export function isPureHostRoutedPluginEngine(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'byokModelRelay'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'models'>,
 ): boolean {
-  return (engine.byokModelRelay === true || hasOrdinaryHostModelRouting(engine)) && engine.models.length === 0;
+  return hasHostModelRouting(engine) && engine.models.length === 0;
 }
 
 /** Only BYOK relay is available: there is no engine-owned fallback model to offer. */
 export function isByokRelayOnlyPluginEngine(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'byokModelRelay'>,
 ): boolean {
-  return engine.byokModelRelay === true && !hasOrdinaryHostModelRouting(engine) && isPureHostRoutedPluginEngine(engine);
+  return engine.byokModelRelay === true && isPureHostRoutedPluginEngine(engine)
+    && engine.hostModelRouting!.protocols.every(protocol => protocol === 'anthropic-messages');
 }
 
 /**
@@ -455,11 +456,14 @@ function pickHostRoutedPluginHarnessCapability<
 >(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
+    providerId?: string;
     capabilities: Partial<Record<string, TCap>>;
   },
   preferredAgent?: string | null,
 ): TCap | undefined {
-  if (engine.byokModelRelay && !engine.hostModelRouting?.protocols.length) return entry.capabilities['claude-code'];
+  if (entry.providerId?.startsWith('byok-')) {
+    return supportsPluginEngineHostProvider(engine, entry.providerId) ? entry.capabilities['claude-code'] : undefined;
+  }
   const supported = engine.hostModelRouting?.protocols;
   if (!supported?.length) return undefined;
   const supportedSet = new Set<string>(supported);
@@ -487,6 +491,7 @@ function pickHostRoutedPluginHarnessCapability<
 export function resolveHostRoutedPluginHarnessModelId(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
+    providerId?: string;
     modelId: string;
     capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
   },
@@ -511,6 +516,7 @@ export function resolveHostRoutedPluginHarnessModelId(
 export function resolveHostRoutedPluginHarnessModelIds(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
+    providerId?: string;
     modelId: string;
     recommended?: string | null;
     candidates?: readonly string[];
@@ -555,6 +561,7 @@ export function resolveHostRoutedPluginHarnessModelIds(
 export function resolveHostRoutedPluginHarnessEfforts(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
+    providerId?: string;
     capabilities: Partial<
       Record<
         string,

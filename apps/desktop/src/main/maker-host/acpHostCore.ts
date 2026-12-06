@@ -205,6 +205,8 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
                 token: modelProxy.token,
                 protocol: modelProxy.protocol,
                 modelId: modelProxy.modelId,
+                ...(modelProxy.contextWindow !== undefined ? { contextWindow: modelProxy.contextWindow } : {}),
+                ...(modelProxy.maxOutputTokens !== undefined ? { maxOutputTokens: modelProxy.maxOutputTokens } : {}),
                 ...(modelProxy.byokRelay ? { byokRelay: modelProxy.byokRelay } : {}),
               },
             } : {}),

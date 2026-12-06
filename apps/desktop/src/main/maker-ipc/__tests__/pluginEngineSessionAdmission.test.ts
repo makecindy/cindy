@@ -153,8 +153,15 @@ describe('opening a task on a plugin engine', () => {
   // Review G: remote input targets the original host; remote execution still must not
   // move the BYOK credential. Minimal input is the same approved route plus a device.
   it('admits a local BYOK relay engine and refuses execution on another computer', () => {
-    const local = { ...harness({ state: 'available' }), byokModelRelay: true as const };
+    const approved = { ...harness({ state: 'available' }), byokModelRelay: true as const };
+    const routing = { protocols: ['anthropic-messages' as const] };
+    const local = { ...approved, hostModelRouting: routing };
     const input = body({ providerId: `acp-plugin:${local.key}@byok-claude-code`, model: 'byok-claude-code/sonnet' });
+    expect(() => admitPluginEngineSession(input, [approved])).toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...harness({ state: 'available' }), hostModelRouting: routing }]))
+      .toThrow('不支持绑定');
+    expect(() => admitPluginEngineSession(input, [{ ...approved, hostModelRouting: { protocols: ['openai-responses'] } }]))
+      .toThrow('不支持绑定');
     expect(admitPluginEngineSession(input, [local])).toMatchObject({
       providerId: input.providerId, model: input.model,
     });

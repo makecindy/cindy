@@ -155,7 +155,7 @@ describe('pluginHarnessModelProxy', () => {
         codex: {
           baseUrl: 'https://relay.example.com/v1',
           wireProtocol: 'openai-responses',
-          models: [{ id: 'gpt-5', name: 'GPT-5' }],
+          models: [{ id: 'gpt-5', name: 'GPT-5', contextWindow: 100_000, maxOutputTokens: 16_000 }],
         },
       },
     };
@@ -190,6 +190,12 @@ describe('pluginHarnessModelProxy', () => {
     );
     expect(customRoute.upstreamBaseUrl).toBe('https://relay.example.com/v1');
     expect(customRoute.upstreamModelId).toBe('gpt-5');
+    expect(customRoute).toMatchObject({ contextWindow: 100_000, maxOutputTokens: 16_000 });
+    const freeform = await resolveHostModelProxyRoute(
+      { hostProviderId: 'my-openai', modelId: 'unlisted-model', supportedProtocols: ['openai-responses'] }, deps,
+    );
+    expect(freeform).not.toHaveProperty('contextWindow');
+    expect(freeform).not.toHaveProperty('maxOutputTokens');
     expect(await customRoute.resolveUpstreamHeaders()).toEqual({
       'x-custom': 'yes',
       authorization: 'Bearer sk-custom-key',

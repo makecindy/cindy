@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -6,9 +6,8 @@ import { MIMEType } from 'node:util';
 
 import { AcpConnectionClosedError, AgentStartupStoppedError } from '@cindy/maker-core';
 import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
-import type { GhostByokModelRelayMetadata } from '@cindy/plugin-protocol';
 
-import type { PluginHarnessModelProxyHandle } from './pluginHarnessModelProxy.js';
+import { apiKeyHeaderMatches, type HostModelProxyLimits, type PluginHarnessModelProxyHandle } from './pluginHarnessModelProxy.js';
 
 const PATH = '/v1/messages';
 const REVOKED_CODE = 'byok_relay_revoked';
@@ -304,7 +303,7 @@ function observeJsonUsage() {
 }
 
 interface ByokModelRelayPorts {
-  metadata: GhostByokModelRelayMetadata;
+  metadata: HostModelProxyLimits & { modelId: string; protocol: 'anthropic-messages' };
   /** Synchronous Main-owned stamps, checked at admission and again wherever dispatch can await. */
   current(): boolean;
   /** Never put a real provider key on inbound request state or the wrapper-facing handle. */
@@ -323,7 +322,6 @@ export function byokModelRelayRevokedStartupError(): AgentStartupStoppedError {
 
 export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<PluginHarnessModelProxyHandle> {
   const token = randomBytes(32).toString('base64url');
-  const expected = Buffer.from(`Bearer ${token}`);
   const lifetime = new AbortController();
   const expiresAt = Date.now() + FALLBACK_LIFETIME_MS;
   const revoked = new Set<() => void>();
@@ -363,9 +361,8 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
     host: '127.0.0.1',
     transformRequest: [],
     anthropicRequestErrors: true,
-    authorizeInbound: ({ method, url, authority, authorizationCount, connection, headers }) => {
-      const supplied = Buffer.from(headers.authorization ?? '');
-      if (authorizationCount !== 1 || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    authorizeInbound: ({ method, url, authority, connection, headers }) => {
+      if (!apiKeyHeaderMatches(headers, token)) {
         return { status: 401, code: 'byok_relay_auth_required', message: 'Enterprise BYOK model relay authentication failed.' };
       }
       if (!current()) {
@@ -373,10 +370,11 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
         return { status: 403, code: REVOKED_CODE, message: 'Enterprise BYOK model permission has changed. Restart the task engine.' };
       }
       if (method !== 'POST' || url.split('?', 1)[0] !== PATH || url.includes('#') || headers.origin !== undefined || headers.upgrade !== undefined
-        || headers['x-api-key'] !== undefined || !proxy || authority !== new URL(proxy.url).host) {
+        || !proxy || authority !== new URL(proxy.url).host) {
         return { status: 403, code: 'byok_relay_invalid_target', message: 'The enterprise BYOK model relay accepts only local Anthropic Messages requests.' };
       }
       delete headers.authorization;
+      delete headers['x-api-key'];
       // The shared listener normally drops Connection; this route still needs
       // its original value to remove the fields it names after local checks.
       if (connection !== undefined) headers.connection = connection;
@@ -386,22 +384,17 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
     routingTransform: (body, ctx) => ({
       localHandler: async ({ res }) => {
         const request = object(body);
-        if (!request || typeof request.model !== 'string' || ctx.headers['content-encoding']
+        if (!request || ctx.headers['content-encoding']
           || !ctx.headers['content-type']?.toLowerCase().startsWith('application/json')) {
           fail(res, 400, 'invalid_request_error', 'Expected a JSON Anthropic Messages request.');
-          return;
-        }
-        if (request.model !== ports.metadata.modelId) {
-          fail(res, 403, 'permission_error', 'This task is not authorized to use the requested model.');
           return;
         }
         if (pending >= MAX_PENDING) {
           fail(res, 529, 'overloaded_error', 'The enterprise BYOK model relay is busy.');
           return;
         }
-        // Re-encode the validated object so upstream cannot interpret duplicate JSON
-        // keys (including model) differently from the admission check.
-        const payload = JSON.stringify(request);
+        // Pin the model to the authorized task route and remove duplicate keys.
+        const payload = JSON.stringify({ ...request, model: ports.metadata.modelId });
         const queryStart = ctx.url.indexOf('?');
         const rawQuery = queryStart === -1 ? '' : ctx.url.slice(queryStart);
         const requestHeaders = relayHeaders(Object.entries(ctx.headers), 'request');
@@ -615,10 +608,10 @@ export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<Pl
     throw byokModelRelayRevokedStartupError();
   }
   return {
-    url: proxy.url, token,
-    protocol: ports.metadata.protocol, modelId: ports.metadata.modelId,
+    url: proxy.url + '/v1', token,
+    ...ports.metadata,
     // Process cleanup closes the listener; it does not revoke the underlying approval.
-    byokRelay: { ...ports.metadata, current: authorityCurrent, revoke: () => { void close().catch(() => {}); } },
+    byokRelay: { current: authorityCurrent, revoke: () => { void close().catch(() => {}); } },
     close,
     onRevoked(listener) {
       if (authorityRevoked) { listener(); return () => {}; }

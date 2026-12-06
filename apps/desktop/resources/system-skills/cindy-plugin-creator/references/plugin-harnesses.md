@@ -7,7 +7,7 @@
 Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;入口自己找到并启动外部 Agent,
 把字节原样转发。
 
-需要使用企业 BYOK 模型的引擎，另见 [§4.6.6 本机引擎使用企业 BYOK 模型](#466-本机引擎使用企业-byok-模型)。
+需要使用企业 BYOK 模型的引擎，另见 [企业 BYOK 模型](#企业-byok-模型附加授权)。
 
 ### 声明
 
@@ -38,35 +38,61 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
 | `protocol` | 目前只有 `acp` 生效;其它值保留但不生效,也不出现在安装确认里 |
 | `entry` | `node.entries` 里的一项 |
 | `locales` | 可选,按语言给 `name` / `description`;找不到时用同语言其它地区,再回到默认文案 |
-| `hostModelRouting` | 可选,声明该 Harness 支持接入 Cindy 宿主侧模型路由与账号池(`{ protocols: ("openai-responses" \| "openai-chat" \| "anthropic-messages")[], providers?: string[] }`) |
+| `byokModelRelay` | 可选，仅申请企业 BYOK 使用授权；运行时另需上报 `hostModelRouting`。 |
 
 最多 4 项。旧版 Cindy 把整个字段当未知字段保留,不拒装也不生效。
 
 ### 宿主模型路由（账号无关 Harness）
 
-外部 CLI 本身支持自定义推理端点、希望复用 Cindy 自己的模型供应商与账号池（如 xAI／SuperGrok 订阅账号池、用户自定义的 BYOM 供应商），而**不需要插件自己做一套独立登录**时，在 `harnesses[]` 条目里声明 `hostModelRouting`：
+外部 CLI 支持自定义推理端点时，可借用 Cindy 接入的模型，无需自行登录。请在插件运行时 `PUT /harnesses` 的对应状态条目中上报 `hostModelRouting`（不是安装清单字段）：
 
 ```json
 {
   "id": "grok",
-  "name": "Grok Harness",
-  "protocol": "acp",
-  "entry": "grok-acp.js",
-  "hostModelRouting": {
-    "protocols": ["openai-responses"]
-  }
+  "available": true,
+  "hostModelRouting": { "protocols": ["openai-responses"] }
 }
 ```
 
 - `protocols`（必填，非空数组）：该 Harness 能说哪些上游模型协议，取值为 `openai-responses`、`openai-chat`、`anthropic-messages`。
 - `providers`（可选）：只允许配对特定宿主供应商前缀（例如 `["xai"]`）；省略时按协议自动匹配 Cindy 宿主代理支持的供应商（xAI 订阅账号池及用户自定义供应商）。
 - **UI 呈现**：不单独上报 `models` 的纯宿主路由 Harness 不会在模型选择器左栏多占一个重复标签，而是直接出现在匹配模型行的「执行引擎（Harness）」选择器里。
-- **单会话环回代理与注入环境变量**：当任务选择 `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` 时，Cindy 在主进程按会话启动一个仅监听 `127.0.0.1:0`、带一次性随机 Bearer token 的模型代理，并把 4 个环境变量注入入口进程：
+- **单会话环回代理与注入环境变量**：当任务选择 `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` 时，Cindy 在主进程按会话启动一个仅监听 `127.0.0.1:0`、带本会话可重复使用的随机口令的模型代理，并把以下环境变量注入入口进程：
   - `CINDY_HOST_MODEL_PROXY_URL`：代理 base URL（带 `/v1` 前缀，如 `http://127.0.0.1:54321/v1`）
-  - `CINDY_HOST_MODEL_PROXY_TOKEN`：本次会话专用的一次性 Bearer token
+  - `CINDY_HOST_MODEL_PROXY_TOKEN`：本次会话可重复使用的口令，可通过 `Authorization: Bearer …` 或 `x-api-key` 每次提交。
   - `CINDY_HOST_MODEL_PROTOCOL`：协商好的协议（如 `openai-responses`）
   - `CINDY_HOST_MODEL_ID`：上游 wire 模型 ID
+  - `CINDY_HOST_MODEL_CONTEXT_WINDOW`、`CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS`：可选，分别是已确认的上下文窗口和最大输出，十进制 token 数。没有已确认值时不设置，不要猜测。
 - **安全边界**：真实 OAuth token 与 API Key 永不离开 Cindy 主进程；代理严格把请求体 `model` 钉死到本会话授权的单个模型，并仅放行对应协议的推理路径；会话结束、取消、切换模型或切换 Cindy 账号时立即吊销 token 并关闭代理。入口只需把外部 CLI 指向 `CINDY_HOST_MODEL_PROXY_URL` 并使用 `CINDY_HOST_MODEL_PROXY_TOKEN` 作为 API Key 即可。
+
+#### 企业 BYOK 模型附加授权
+
+`byokModelRelay` 只申请安装授权，插件运行时还须在 `PUT /harnesses` 中上报 `hostModelRouting.protocols` 含 `anthropic-messages`；只满足一项不会出现在企业 BYOK 模型行，插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。
+
+仅当前企业市场安装的插件、以及在当前企业命名空间显式 Forge 安装的作者自测包可申请。引擎的 `harnesses[]` 清单中声明 `byokModelRelay: { "protocol": "anthropic-messages" }`；安装或权限扩大的更新由宿主显示「使用企业 BYOK 模型」并要求确认。不继承普通引擎批准。
+
+发布企业转发能力之前的宿主会保留不认识的引擎扩展，但不会启用企业转发。理解本期协议的宿主在安装新包时只接受 `byokModelRelay` 对象中的 `protocol`，有额外字段就会拒装。以后如需扩展，应在 `harnesses[]` 的引擎声明上追加可选的同级字段。
+
+手动导入、公开市场、root 和旧来源不授予本能力。第一版不支持 Node Host、在其它电脑执行或通过供应商分享借用。本机执行的任务可像使用企业 BYOK 模型的内置引擎任务一样接受同账号远程操作以及共享任务访客输入；转发和用量始终归持有企业凭证的电脑及其当前账号。
+
+BYOK 任务使用上面的同一套环境变量。Anthropic Messages 发送到 `POST <CINDY_HOST_MODEL_PROXY_URL>/messages`（即 `/v1/messages`），换模型关闭旧代理和引擎，下次发送时用新路由续接。不要记录或落盘代理口令；如果包装进程自己做 CLI 回环代理，不要再把宿主口令和地址继承给 CLI 子进程。包装进程退出、会话关闭、插件停用/卸载/换版/换源、切换账号或组织、模型不可用或 BYOK 凭证撤销后，口令失效；最长保留 24 小时。
+
+BYOK 只接受 `POST /v1/messages`，保留查询参数，按本次授权直接改写 `model` 并重新编码 JSON，其它请求内容不变。回环口令可用上述任一鉴权头；仍拒绝 `Origin` 或 `Upgrade`。出站替换凭证，移除 Cookie、逐跳请求头（含 `Connection` 点名字段）和转发来源标记，强制 `Accept-Encoding: identity`，重算 `Host` 和 `Content-Length`；其它请求头照常转发。
+
+上游响应保留状态码和响应头（包括 `request-id`、限流头和 `Retry-After`），但移除逐跳头和 `Set-Cookie`，并修正与实际回包不一致的长度和编码。上游 HTTP 错误体和 SSE 错误事件原样转发，仅将回显的本次上游密钥替换为 `[REDACTED]`。HTTP 错误体和 SSE 只接受未压缩（包括 `identity`）或宿主可确认解压的单层 `gzip`、`x-gzip`、`deflate`、`br`。媒体类型冲突或无法解析时，不转发上游正文。HTTP 错误体在未声明字符集或使用 UTF-8 / US-ASCII 时才整段检查；超过 64 KiB 或无法确认密钥已抹掉时，保留上游状态码并返回通用错误。无法检查的 SSE 流不转发；可以检查的流只扫描完整错误事件，不扫描正常模型输出。Cindy 自己生成的错误仍以 Anthropic 格式返回。下列是企业 BYOK 专有的附加错误码与文案：
+
+| HTTP 状态 | `error.code` | `error.message` |
+| --- | --- | --- |
+| 401 | `byok_relay_auth_required` | `Enterprise BYOK model relay authentication failed.` |
+| 403 | `byok_relay_revoked` | `Enterprise BYOK model permission has changed. Restart the task engine.` |
+| 403 | `byok_relay_revoked` | `The enterprise BYOK model is no longer available. Restart the task engine.` |
+| 403 | `byok_relay_invalid_target` | `The enterprise BYOK model relay accepts only local Anthropic Messages requests.` |
+
+上游错误码也会透传。即使收到 `byok_relay_revoked`，包装进程也不能仅凭回包认定宿主已撤权；以宿主停止包装进程或关闭连接为准。
+
+流式请求开始交付后宿主不重放；包装器按自身的 ACP 恢复策略处理流中的错误。CLI 主动断开时宿主只取消相应上游请求，不关闭包装进程。宿主按收到的上游用量对任务结算，不依赖插件重复上报用量。该能力不提供外部 CLI 自身的登录资格。
+
+插件页面可读 `cindy.host.capabilities().features['models.byokPluginRelay']` 判断宿主是否支持同一套进程契约；这不表示某条远程路由可用，也不是对当前包、对话或模型的授权证明。实际是否获准以本次入口的启动数据为准。
 
 ### 安装确认
 
@@ -384,40 +410,3 @@ Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引�
 - 在该进程中禁用自带读写、命令、联网、子代理、用户配置中声明的 MCP 及其他工具。只注册 ACP 会话请求 `mcpServers` 提供的唯一 HTTP MCP。使用本次进程自己的配置，保留模型登录。若无法满足，请拒绝启动或拒绝会话请求。
 - 在 `session/new`、`session/resume` 或 `session/load`，接收 `_meta.cindy.hostToolsOnly: true` 及 `_meta.cindy.storageDirectory`。把应用会话历史放在这个宿主分配的目录，拒绝恢复目录之外的会话。只有应用限制生效、MCP 初始化完成后，才在会话结果返回 `_meta.cindy.hostToolsOnly: true`。未确认时 Cindy 会结束进程。
 - 在工具调用通知及权限请求中，用 `name: "mcp:<server>:<tool>"` 标识应用工具。后续 `tool_call_update` 可以用已报告的 `toolCallId` 关联。Cindy 拒绝其他工具的权限请求，收到越界调用报告时结束会话。插件入口本身负责在工具执行前禁用这些能力。
-
-## 4.6.6 本机引擎使用企业 BYOK 模型
-
-`byokModelRelay` 允许插件引擎经 Cindy 转发调用 BYOK 模型，插件拿不到密钥。首版仅支持来源为企业、由企业统一管理且使用 Anthropic Messages 格式的 BYOK 连接；个人自行配置的 BYOK 不在范围内。个人和企业使用的 Cindy AI 模型都不需要这项授权，也不受它控制。以后若扩大适用范围，必须用新的授权说明 key 让用户重新确认，不能沿用现有批准。
-
-仅当前企业市场安装的插件、以及在当前企业命名空间显式 Forge 安装的作者自测包可申请。引擎的 `harnesses[]` 清单中声明 `byokModelRelay: { "protocol": "anthropic-messages" }`；安装或权限扩大的更新由宿主显示「使用企业 BYOK 模型」并要求确认。不继承普通引擎批准。
-
-发布企业转发能力之前的宿主会保留不认识的引擎扩展，但不会启用企业转发。理解本期协议的宿主在安装新包时只接受 `byokModelRelay` 对象中的 `protocol`，有额外字段就会拒装。以后如需扩展，应在 `harnesses[]` 的引擎声明上追加可选的同级字段。
-
-手动导入、公开市场、root 和旧来源不授予本能力。第一版不支持 Node Host、在其它电脑执行或通过供应商分享借用。本机执行的任务可像使用企业 BYOK 模型的内置引擎任务一样接受同账号远程操作以及共享任务访客输入；转发和用量始终归持有企业凭证的电脑及其当前账号。
-
-用户经 Cindy 的模型选择器选择企业已为自己配置的 Anthropic Messages BYOK 对话模型。每个包装进程只允许这一个模型；在 Cindy 换模型会关闭旧引擎，下次发送时启动新进程并续接已有会话。引擎只在获得以下宿主注入时启用企业 BYOK 模型模式，旧宿主或未批准时不会注入：
-
-- `--cindy-byok-model-relay-url <url>`：不带路径的本机回环根地址，格式为 `http://127.0.0.1:<port>`。推理请求发送到 `POST <url>/v1/messages`。
-- `CINDY_BYOK_MODEL_RELAY_TOKEN`：当前会话的包装进程可以重复用它发送转发请求。它是有时限的 Bearer 凭证，不是单次请求凭证，也不是上游密钥。
-- `CINDY_BYOK_MODEL_RELAY_METADATA`：JSON 对象，包含 `modelId`、`protocol: "anthropic-messages"`，目录确认时还含 `contextWindow`、`maxOutputTokens`（单位为 token）。
-
-上述 argv 和环境变量名称及现有元数据字段含义保持不变；以后只追加可选的元数据字段。
-
-包装进程启动外部 CLI 前，必须从传给 CLI 的 argv 和环境里剥除上述参数和两个变量。不要把它们记日志、写盘或发到外部。CLI 仅访问包装进程自己的本机代理；包装进程用宿主的目的地、凭证和模型发送请求，不接受用户正文指定的目的地。包装进程仍活着时，重启其 CLI 子进程不改变凭证。包装进程退出、会话关闭、插件停用/卸载/换版/换源、切换账号或组织、模型不可用或 BYOK 凭证撤销后，此凭证作废；最长保留 24 小时。
-
-Cindy 只接受 `POST /v1/messages`，保留查询参数，检查 `model` 与本次授权一致后重新编码 JSON，不改其它请求内容。包装进程必须使用 Cindy 发放的唯一一个 `Authorization: Bearer …`，不得带 `x-api-key`、`Origin` 或 `Upgrade`。出站时 Cindy 替换凭证，移除 Cookie、逐跳请求头（含 `Connection` 点名的字段）和转发来源标记，将 `Accept-Encoding` 设为 `identity`，并重算 `Host` 和 `Content-Length`；其它请求头照常转发。
-
-上游响应保留状态码和响应头（包括 `request-id`、限流头和 `Retry-After`），但移除逐跳头和 `Set-Cookie`，并修正与实际回包不一致的长度和编码。上游 HTTP 错误体和 SSE 错误事件原样转发，仅将回显的本次上游密钥替换为 `[REDACTED]`。HTTP 错误体和 SSE 只接受未压缩（包括 `identity`）或宿主可确认解压的单层 `gzip`、`x-gzip`、`deflate`、`br`。媒体类型冲突或无法解析时，不转发上游正文。HTTP 错误体在未声明字符集或使用 UTF-8 / US-ASCII 时才整段检查；超过 64 KiB 或无法确认密钥已抹掉时，保留上游状态码并返回通用错误。无法检查的 SSE 流不转发；可以检查的流只扫描完整错误事件，不扫描正常模型输出。Cindy 自己生成的错误仍以 Anthropic 格式返回。下列响应的 `error.code` 和 `error.message` 是包装进程的接口约定：
-
-| HTTP 状态 | `error.code` | `error.message` |
-| --- | --- | --- |
-| 401 | `byok_relay_auth_required` | `Enterprise BYOK model relay authentication failed.` |
-| 403 | `byok_relay_revoked` | `Enterprise BYOK model permission has changed. Restart the task engine.` |
-| 403 | `byok_relay_revoked` | `The enterprise BYOK model is no longer available. Restart the task engine.` |
-| 403 | `byok_relay_invalid_target` | `The enterprise BYOK model relay accepts only local Anthropic Messages requests.` |
-
-上游错误码也会透传。即使收到 `byok_relay_revoked`，包装进程也不能仅凭回包认定宿主已撤权；以宿主停止包装进程或关闭连接为准。
-
-流式请求开始交付后宿主不重放；包装器按自身的 ACP 恢复策略处理流中的错误。CLI 主动断开时宿主只取消相应上游请求，不关闭包装进程。宿主按收到的上游用量对任务结算，不依赖插件重复上报用量。该能力不提供外部 CLI 自身的登录资格。
-
-插件页面可读 `cindy.host.capabilities().features['models.byokPluginRelay']` 判断宿主是否支持同一套进程契约；这不表示某条远程路由可用，也不是对当前包、对话或模型的授权证明。实际是否获准以本次入口的启动数据为准。

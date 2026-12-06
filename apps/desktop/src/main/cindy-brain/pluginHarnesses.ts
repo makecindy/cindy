@@ -33,7 +33,6 @@ import {
   type GhostHarnessMode,
   type GhostHarnessModel,
   type GhostHarnessModelProtocol,
-  type GhostByokModelRelayMetadata,
   type GhostHarnessUsage,
 } from '@cindy/plugin-protocol';
 import { AgentStartupStoppedError } from '@cindy/maker-core';
@@ -66,7 +65,9 @@ export interface PluginHarnessHostModelProxyConfig {
   token: string;
   protocol: GhostHarnessModelProtocol;
   modelId: string;
-  byokRelay?: GhostByokModelRelayMetadata & { revoke(): void; current(): boolean };
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  byokRelay?: { revoke(): void; current(): boolean };
 }
 
 /** How one engine process is started. */
@@ -668,9 +669,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
           throw new Error('[REMOTE_AGENT_UNSUPPORTED] This plugin engine does not support application tools only.');
         }
         if (options?.hostModelProxy) {
-          if (options.hostModelProxy.byokRelay
-            ? !current.byokModelRelay
-            : !current.hostModelRouting?.protocols.includes(options.hostModelProxy.protocol)) {
+          if (!current.hostModelRouting?.protocols.includes(options.hostModelProxy.protocol)
+            || (options.hostModelProxy.byokRelay && !current.byokModelRelay)) {
             throw new Error(`Task engine ${current.name} does not support host model routing for protocol ${options.hostModelProxy.protocol}`);
           }
         }
