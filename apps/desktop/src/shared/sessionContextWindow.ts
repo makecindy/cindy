@@ -1,5 +1,6 @@
 import type { AgentKind, Catalog, CatalogModel } from '@cindy/model-providers';
 import { dbToMakerAgentKind } from './agentKindConversion';
+import { MANAGED_OLLAMA_PROVIDER_ID } from './localModelRuntime';
 
 /** Route identity carried by both persisted sessions and their renderer projection. */
 export interface ContextWindowSession {
@@ -34,9 +35,13 @@ export function resolveVerifiedContextWindow(
   if (!Number.isFinite(only.contextWindow) || only.contextWindow <= 0) return null;
   // The working default may be deliberately below the verified route maximum.
   // An explicit budget can raise that default, but cannot raise physical capacity.
-  const maximum = typeof only.contextWindowMax === 'number' &&
-    Number.isFinite(only.contextWindowMax) && only.contextWindowMax > 0
-    ? only.contextWindowMax : only.contextWindow;
+  // Ollama's model maximum is informational: requests still run with the configured
+  // num_ctx window. Keep task budgets within that effective request window.
+  const maximum = providerId === MANAGED_OLLAMA_PROVIDER_ID
+    ? only.contextWindow
+    : typeof only.contextWindowMax === 'number' &&
+      Number.isFinite(only.contextWindowMax) && only.contextWindowMax > 0
+      ? only.contextWindowMax : only.contextWindow;
   const budget = typeof workingBudget === 'number' && Number.isFinite(workingBudget) && workingBudget > 0
     ? workingBudget : only.contextWindow;
   return Math.min(budget, maximum);
@@ -86,7 +91,9 @@ export function resolveRouteContextWindowBounds(
   //    窗口时是 DEFAULT_CUSTOM_CONTEXT_WINDOW=200K），不是容量 —— main 刻意不按它夹，
   //    任务预算可以是它���倍且真的会生效。早先在这里兜底成 maxWindow，会让档位基准被 200K
   //    钉死，把「模型默认 1M」显示成 500%（用户实测报障，2026-09-22）。
-  const maxWindow = declaredMax ?? (model.contextWindowVerified === true ? contextWindow : null);
+  const maxWindow = sourceProviderId === MANAGED_OLLAMA_PROVIDER_ID
+    ? contextWindow
+    : declaredMax ?? (model.contextWindowVerified === true ? contextWindow : null);
   const anchor = maxWindow ?? contextWindow;
   if (anchor === null) return null;
   const defaultWindow = contextWindow === null ? anchor : Math.min(contextWindow, anchor);

@@ -1240,6 +1240,7 @@ export function buildPiNativeProvidersFromConfigs(
           id: string;
           name?: string;
           contextWindow?: number;
+          contextWindowMax?: number;
           supportsImageInput?: boolean;
           reasoning?: boolean;
           reasoningEfforts?: PiReasoningEffort[];
@@ -1444,6 +1445,7 @@ export function buildPiNativeProvidersFromConfigs(
           ...configuredModel,
           name: resolved.name,
           contextWindow: resolved.contextWindow,
+          contextWindowMax: resolved.contextWindowMax ?? configuredModel.contextWindowMax,
           // A same-id built-in row is only a fallback. A user projection already
           // includes form edits and the higher-priority local catalog overrides.
           // Sparse user rows still inherit a declared catalog image capability.
@@ -1500,7 +1502,9 @@ export function buildPiNativeProvidersFromConfigs(
             : modelBaseUrl && modelBaseUrl !== rt.baseUrl ? { baseUrl: modelBaseUrl } : {}),
           name: m.name ?? bundledModel?.name,
           // 下发文件明确写出的上下文优先；本地 Pi 目录只补缺失值。
-          contextWindow: m.contextWindow ?? bundledModel?.contextWindow,
+          contextWindow: managedOllama
+            ? (m.contextWindowMax ?? m.contextWindow ?? bundledModel?.contextWindow)
+            : (m.contextWindow ?? bundledModel?.contextWindow),
           ...(resolved?.maxOutput !== undefined || bundledModel?.maxTokens !== undefined
             ? { maxTokens: resolved?.maxOutput ?? bundledModel?.maxTokens } : {}),
           ...(m.supportsImageInput !== undefined
