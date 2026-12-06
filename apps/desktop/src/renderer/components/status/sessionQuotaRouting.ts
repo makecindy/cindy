@@ -227,6 +227,7 @@ interface QuotaSwitchEndpoint {
 interface QuotaRouteChange {
   atMs: number | null;
   modelOnly?: boolean;
+  dispatchModelBoundary?: boolean;
   from: QuotaSwitchEndpoint;
   to: QuotaSwitchEndpoint;
   by?: string | null;
@@ -259,34 +260,54 @@ function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
   const by = typeof attribution?.by === 'string' ? attribution.by.trim() : '';
   const reason = typeof attribution?.reason === 'string' ? attribution.reason.trim() : null;
   const legacyRebalance = !by && data.switchReason === 'quota-rebalance';
+  const from = endpoint('from');
+  const to = endpoint('to');
   return {
     atMs: switchTime(attribution?.at) ?? switchTime(message.createdAt),
     modelOnly: data.modelOnly === true,
-    from: endpoint('from'),
-    to: endpoint('to'),
+    dispatchModelBoundary: data.modelOnly === true && !attribution && !legacyRebalance &&
+      !from.providerId && !to.providerId && !from.agentDeviceId && !to.agentDeviceId,
+    from,
+    to,
     by: by || (legacyRebalance ? 'provider-group' : 'user'),
     reason: legacyRebalance ? 'quota-rebalance' : reason,
   };
+}
+
+function dispatchRepeatsRoute(dispatch: QuotaRouteChange, route: QuotaRouteChange): boolean {
+  if (!dispatch.dispatchModelBoundary || route.modelOnly) return false;
+  const from = modelBucketKey(dispatch.from.model);
+  const to = modelBucketKey(dispatch.to.model);
+  return Boolean(from && to && from !== to && from === modelBucketKey(route.from.model) && to === modelBucketKey(route.to.model));
 }
 
 function latestQuotaRouteChange(
   runtime: Session['runtimeLastRouteChange'] | null | undefined,
   messages: readonly ChatMessage[],
 ): QuotaRouteChange | null {
-  const lastSwitch = messages.findLast(
+  const lastIndex = messages.findLastIndex(
     (message) => message.systemCardType === 'agent-switch' && message.systemCardData,
   );
-  const saved = lastSwitch ? readQuotaRouteChange(lastSwitch) : null;
+  const last = lastIndex >= 0 ? readQuotaRouteChange(messages[lastIndex]) : null;
+  const previousMessage = last?.dispatchModelBoundary ? messages.findLast((message, index) =>
+    index < lastIndex && message.systemCardType === 'agent-switch' && message.systemCardData,
+  ) : undefined;
+  const previous = previousMessage ? readQuotaRouteChange(previousMessage) : null;
+  const saved = last && previous && dispatchRepeatsRoute(last, previous) ? previous : last;
   if (!runtime) return saved;
 
   const runtimeTime = switchTime(runtime.at);
-  if (saved && saved.atMs !== null) {
-    const continuesRuntimeModel = saved.modelOnly && saved.from.model && runtime.to.model &&
-      usageModelIdentity(saved.from.model) === usageModelIdentity(runtime.to.model);
-    if (runtimeTime === null || saved.atMs > runtimeTime ||
-        (saved.atMs === runtimeTime && continuesRuntimeModel)) return saved;
-  }
-  return { ...runtime, atMs: runtimeTime };
+  const live = { ...runtime, atMs: runtimeTime };
+  if (!saved || saved.atMs === null) return live;
+  if (runtimeTime === null) return saved;
+
+  // Only the first dispatched boundary after the committed route can confirm that route.
+  const interveningSwitch = previous && (previous.atMs === null || previous.atMs > runtimeTime);
+  if (dispatchRepeatsRoute(saved, live) && !interveningSwitch) return live;
+
+  const continuesRuntimeModel = saved.modelOnly && saved.from.model && runtime.to.model &&
+    modelBucketKey(saved.from.model) === modelBucketKey(runtime.to.model);
+  return saved.atMs > runtimeTime || (saved.atMs === runtimeTime && continuesRuntimeModel) ? saved : live;
 }
 
 function resolveQuotaProvider(
@@ -510,44 +531,32 @@ function singleCurrencyTotal(bucket: RawBucket, currency: 'USD' | 'CNY'): number
   return bucket.amountsByCurrency.get(currency)?.amount ?? 0;
 }
 
-function computeSharePercents(
-  buckets: readonly RawBucket[],
+function selectShareBasis(
+  sourceBuckets: Iterable<RawBucket>,
+  totals: RawBucket,
   tokensComplete: boolean,
-): Map<string, number> {
-  const result = new Map<string, number>();
+): ((bucket: RawBucket) => number) | null {
   const currencies = new Set<'USD' | 'CNY'>();
-  let anyCost = false;
-  let allPositiveHaveCost = true;
-  for (const b of buckets) {
-    const pos = [...b.amountsByCurrency.entries()].filter(([, v]) => v.amount > 1e-9);
-    if (pos.length > 0) {
-      anyCost = true;
-      for (const [c] of pos) currencies.add(c);
-    } else if (b.tokens > 0) {
-      allPositiveHaveCost = false;
-    }
+  let allTokenBucketsPriced = true;
+  let allChargedBucketsHaveTokens = true;
+  for (const bucket of sourceBuckets) {
+    const prices = [...bucket.amountsByCurrency.entries()].filter(([, value]) => value.amount > 1e-9);
+    for (const [currency] of prices) currencies.add(currency);
+    if (bucket.tokens > 0 && prices.length === 0) allTokenBucketsPriced = false;
+    if (bucket.tokens === 0 && bucket.amountsByCurrency.size > 0) allChargedBucketsHaveTokens = false;
   }
 
-  // Only use cost as the proportional denominator when every active bucket shares a single currency.
-  if (anyCost && allPositiveHaveCost && currencies.size === 1) {
-    const [onlyCurrency] = [...currencies];
-    const total = buckets.reduce((sum, b) => sum + singleCurrencyTotal(b, onlyCurrency), 0);
-    if (total > 0) {
-      for (const b of buckets) {
-        result.set(b.key, Math.round((singleCurrencyTotal(b, onlyCurrency) / total) * 100));
-      }
-      return result;
-    }
+  // Choose the basis from the original sources, then apply it to each displayed group.
+  if (allTokenBucketsPriced && currencies.size === 1) {
+    const [currency] = currencies;
+    const total = singleCurrencyTotal(totals, currency);
+    return (bucket) => Math.round((singleCurrencyTotal(bucket, currency) / total) * 100);
   }
-
-  if (!tokensComplete) return result;
-  const totalTokens = buckets.reduce((sum, b) => sum + b.tokens, 0);
-  if (totalTokens > 0) {
-    for (const b of buckets) {
-      result.set(b.key, Math.round((b.tokens / totalTokens) * 100));
-    }
+  // A token-based bar cannot represent charges with no attributable tokens, such as media.
+  if (tokensComplete && allChargedBucketsHaveTokens && totals.tokens > 0) {
+    return (bucket) => Math.round((bucket.tokens / totals.tokens) * 100);
   }
-  return result;
+  return null;
 }
 
 function modelBucketKey(model: string | null | undefined): string | null {
@@ -761,12 +770,8 @@ export function buildProviderConsumptionSummary(input: {
     ? sessionTokens
     : 0;
   const tokensComplete = historyComplete && recordedSessionTokens <= totals.tokens;
-  // A token-based bar cannot represent charges with no attributable tokens, such as media.
-  const allChargedBucketsHaveTokens = [...sourceMap.values()].every(
-    (bucket) => bucket.amountsByCurrency.size === 0 || bucket.tokens > 0,
-  );
-  const shares = historyComplete
-    ? computeSharePercents(displayBuckets.map((d) => d.bucket), tokensComplete && allChargedBucketsHaveTokens)
+  const shareForBucket = historyComplete
+    ? selectShareBasis(sourceMap.values(), totals, tokensComplete)
     : null;
 
   const segments: QuotaHoverCardProviderUsageSegment[] = displayBuckets.map(({ bucket, role, foldedCount }) => {
@@ -784,7 +789,7 @@ export function buildProviderConsumptionSummary(input: {
       costText,
       costIsEstimate,
       tokensText: tokensComplete && bucket.tokens > 0 ? formatCompactTokens(Math.floor(bucket.tokens)) : null,
-      sharePercent: pending ? 0 : (shares?.get(bucket.key) ?? null),
+      sharePercent: pending ? 0 : (shareForBucket?.(bucket) ?? null),
       pending,
       ...(foldedCount ? { foldedCount } : {}),
     };

@@ -257,6 +257,49 @@ describe('sessionQuotaRouting projections', () => {
     ]);
   });
 
+  it('preserves quota fallback attribution for its dispatched model card and accepts later model switches', () => {
+    const fromModel = 'gpt-5.4';
+    const toModel = 'deepseek-v3';
+    const lastRouteChange = {
+      at: '2026-12-06T03:00:00Z', by: 'fallback' as const, reason: 'quota',
+      from: { agentKind: 'pi', providerId: 'openai', model: fromModel, agentDeviceId: null },
+      to: { agentKind: 'pi', providerId: 'deepseek', model: toModel, agentDeviceId: null },
+    };
+    const modelCard = (from: string, to: string, minute: number): ChatMessage => ({
+      clientId: `dispatch-${minute}`, content: '', role: 'assistant', systemCardType: 'agent-switch',
+      createdAt: `2026-12-06T03:0${minute}:00Z`,
+      systemCardData: { fromModel: from, toModel: to, modelOnly: true },
+    });
+    const dispatch = modelCard('GPT-5.4', toModel, 1);
+    const expected = { kind: 'fallback', summary: '配额受限，已从 OpenAI 回退至 DeepSeek' };
+    expect(buildQuotaSwitchNotice({ lastRouteChange, messages: [dispatch], t: mockT })).toMatchObject(expected);
+    const savedRoute: ChatMessage = {
+      clientId: 'saved-route', content: '', role: 'assistant', systemCardType: 'agent-switch',
+      createdAt: lastRouteChange.at,
+      systemCardData: {
+        fromProviderId: 'openai', toProviderId: 'deepseek', fromModel, toModel,
+        attribution: { at: lastRouteChange.at, by: 'fallback', reason: 'quota' },
+      },
+    };
+    expect(buildQuotaSwitchNotice({ messages: [savedRoute, dispatch], t: mockT })).toMatchObject(expected);
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'openai', model: fromModel, money: usd(1) },
+    ];
+    expect(buildProviderConsumptionSummary({
+      lastRouteChange, messages: [dispatch], costDetails, sessionUsage: taskOverview(usd(1)),
+      currentProviderId: 'deepseek', currentModelId: toModel, t: mockT,
+    })?.segments).toMatchObject([
+      { role: 'current', scope: 'provider', label: 'DeepSeek', pending: true },
+      { role: 'previous', scope: 'provider', label: 'OpenAI', costText: '$1.00' },
+    ]);
+
+    const returnToOldModel = modelCard(toModel, fromModel, 2);
+    for (const later of [[returnToOldModel], [returnToOldModel, modelCard(fromModel, toModel, 3)]]) {
+      expect(buildQuotaSwitchNotice({ lastRouteChange, messages: [dispatch, ...later], t: mockT }))
+        .toMatchObject({ kind: 'manual' });
+    }
+  });
+
   it('names a runtime-only device switch with exact device evidence', () => {
     const from = { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4-6', agentDeviceId: null };
     const to = { ...from, agentDeviceId: 'destination' };
@@ -803,6 +846,38 @@ describe('sessionQuotaRouting projections', () => {
       ['previous', 'Anthropic', '$1.00'],
       ['earlier', '更早 2 个来源', '$1.00'],
     ]);
+  });
+
+  it('uses a share basis that accounts for every source in a folded group', () => {
+    const providerIds = ['openai', 'anthropic', 'deepseek', 'xai'];
+    const messages: ChatMessage[] = providerIds.map((providerId, index) => {
+      const tokens = index === 0 ? 97_000 : 1_000;
+      return {
+        clientId: providerId, role: 'assistant', content: '',
+        turnUsageDetails: {
+          providerId, model: 'model', inputTokens: tokens, outputTokens: 0,
+          cacheReadTokens: 0, cacheCreateTokens: 0, totalTokens: tokens, cacheHitRate: null,
+        },
+      };
+    });
+    const price = (providerId: string): UsageCostRow => ({
+      category: 'conversation', providerId, model: 'model', money: usd(1),
+    });
+    const costDetails = providerIds.slice(1).map(price);
+    const input = {
+      messages, costDetails, sessionUsage: taskOverview(usd(3)), currentProviderId: 'xai',
+      sessionTokens: 100_000, t: mockT,
+    };
+    const shares = (result: ReturnType<typeof buildProviderConsumptionSummary>) =>
+      result?.segments.map(({ role, sharePercent }) => [role, sharePercent]);
+    expect(shares(buildProviderConsumptionSummary(input))).toEqual([
+      ['current', 1], ['previous', 1], ['earlier', 98],
+    ]);
+    expect(shares(buildProviderConsumptionSummary({
+      ...input, costDetails: providerIds.map(price), sessionUsage: taskOverview(usd(4)),
+    }))).toEqual([['current', 25], ['previous', 25], ['earlier', 50]]);
+    expect(shares(buildProviderConsumptionSummary({ ...input, sessionTokens: 101_000 })))
+      .toEqual([['current', null], ['previous', null], ['earlier', null]]);
   });
 
   it('returns null when only a single provider and single model were used without switches', () => {
