@@ -1107,7 +1107,7 @@
 | `maker:remote-ssh:has-any-auto-connect-host` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:install-agent` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:list` | invoke | A（设备互联与远程执行） | — | 7 | `remote-ssh/index.ts` |
-| `maker:remote-ssh:list-codex-models` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
+| `maker:remote-ssh:list-codex-models` | invoke | contract | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:list-local-keys` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:list-remote-dir` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |
 | `maker:remote-ssh:mkdir-p-remote` | invoke | A（设备互联与远程执行） | — | 0 | `remote-ssh/index.ts` |

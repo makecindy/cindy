@@ -73,6 +73,7 @@ import { refreshCodexGatewayRuntime } from '../../../desktop/src/main/maker-host
 import { isLocalSessionBusy, prepareLocalCodexCredentialModeSwitch } from '../../../desktop/src/main/maker-host/codex-credential-switch.js';
 import type { createHostProviderConfig } from './provider-config.js';
 import type { createHostMcpRuntime } from './mcp-runtime.js';
+import type { createHostSshCodex } from '../ssh/codex.js';
 import type { createHostCodexRuntime } from './codex-runtime.js';
 import type { createHostClaudeProxyRuntime } from './claude-proxy-runtime.js';
 import { createHostModelContext } from './model-context.js';
@@ -119,6 +120,7 @@ export interface HostAgentGraphOptions {
   deviceLink?: () => ReturnType<typeof createHostDeviceLink> | null;
   mcpRuntime: ReturnType<typeof createHostMcpRuntime>;
   codexRuntime?: ReturnType<typeof createHostCodexRuntime> | null;
+  sshCodex?: ReturnType<typeof createHostSshCodex>;
   /** The Claude and Pi loopback proxy (claude-proxy-runtime.ts). Without it the engines reach the gateway directly. */
   claudeProxy?: ReturnType<typeof createHostClaudeProxyRuntime> | null;
   storage: MakerDeps['storage'];
@@ -945,9 +947,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           const origin = options.codexRuntime?.proxy.getCodexThreadUpstreamOrigin(threadId);
           return origin ? getHostOutboundPathSnapshotFor([origin]) : null;
         },
-        // Remote execution: send-preflight refuses tasks with a remote host or device (release table section 7, row 18).
-        getRemoteAgentFileOps: undefined,
-        getRemoteCodexTransport: undefined,
+        getRemoteAgentFileOps: options.sshCodex?.getRemoteAgentFileOps,
+        getRemoteCodexTransport: options.sshCodex?.getRemoteCodexTransport,
         // Only for the local-agent service's host-tools-only sessions, which the Host does not have (row 29).
         prepareCodexHostToolCatalog: undefined,
         // Cindy Skill projection into the Codex home is not on the Host yet (row 25).
