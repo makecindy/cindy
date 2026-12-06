@@ -74,6 +74,7 @@ function passphraseController(parent: BrowserWindow): ResourceUsageWindowControl
     prewarmWork: false,
     pauseWhenHidden: false,
     requirePresentationReady: true,
+    keepPendingOpenOnNativeHide: true,
     resolveNativeTitle: () => t('settings.remote.keys.passLabel'),
     isOpenSender: sender => sender === parent.webContents && isTrustedAppRendererWindow(parent) && parent.isVisible(),
     onCloseRequested: () => activePrompts.get(parent)?.finish(null),

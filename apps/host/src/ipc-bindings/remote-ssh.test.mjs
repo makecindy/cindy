@@ -277,7 +277,7 @@ test('encrypted keys require the window passphrase and the secret stays out of p
   assert.equal(result.host.status, 'ready');
   assert.deepEqual(requests, ['ssh.passphrase', 'ssh.hostKey']);
   assert.equal(JSON.stringify(result).includes(FIXTURE_PASSPHRASE), false);
-  assert.deepEqual((await profileFingerprint(f.profileDir)).map(([name]) => name), ['remote-ssh', 'remote-ssh/known-hosts.json']);
+  assert.deepEqual((await profileFingerprint(f.profileDir)).map(([name]) => name), ['remote-ssh', path.join('remote-ssh', 'known-hosts.json')]);
   assert.equal((await fs.readFile(f.knownHosts, 'utf8')).includes(FIXTURE_PASSPHRASE), false);
   assert.equal((await f.disconnect()).host.status, 'disconnected');
 });
@@ -444,7 +444,8 @@ test('disconnect invalidates a connect waiting on SSH config without dialing', {
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
   const readFile = fs.readFile;
-  const config = await fs.realpath(f.config);
+  const physicalConfig = path.normalize(await fs.realpath(f.config));
+  const config = process.platform === 'win32' ? physicalConfig.toLowerCase() : physicalConfig;
   t.mock.method(fs, 'readFile', async (target, ...options) => {
     if (target === config) {
       started.resolve();
@@ -456,7 +457,10 @@ test('disconnect invalidates a connect waiting on SSH config without dialing', {
   const connecting = f.connect();
   // Always release the fixture even on the red run.
   try {
-    await started.promise;
+    await Promise.race([
+      started.promise,
+      connecting.then(() => assert.fail('connect completed before the fixture config read was paused')),
+    ]);
     assert.equal((await f.disconnect()).host.status, 'disconnected');
   } finally {
     release.resolve();

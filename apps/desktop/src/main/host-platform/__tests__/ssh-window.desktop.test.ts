@@ -11,7 +11,7 @@ const native = vi.hoisted(() => ({
   ready: vi.fn(),
   reset: vi.fn(async () => undefined),
   constructed: vi.fn(),
-  window: vi.fn<(window: { hide(): void; show(): void }) => void>(),
+  window: vi.fn<(window: { hide(): void; show(): void; emit(event: string): boolean }) => void>(),
 }));
 vi.mock('electron', () => ({
   dialog: { showMessageBox: native.dialog },
@@ -166,6 +166,23 @@ describe('Host SSH window authorization', () => {
     modal.show();
     reply.resolve('fixture-after-restore');
     await expect(pending).resolves.toBe('fixture-after-restore');
+  });
+
+  it.each(['hide', 'minimize'])('presents a cold passphrase after a native child %s', async (event) => {
+    const { window } = windowFixture();
+    const ready = Promise.withResolvers<boolean>();
+    const preparing = Promise.withResolvers<void>();
+    native.shown.mockClear();
+    native.ready.mockImplementationOnce(() => { preparing.resolve(); return ready.promise; });
+    native.password.mockResolvedValueOnce('fixture-cold-answer');
+    const pending = runSshWindowRequest(window, phrase, new AbortController().signal);
+    await preparing.promise;
+    const [modal] = native.window.mock.lastCall!;
+    modal.emit(event);
+    expect(native.shown).not.toHaveBeenCalled();
+    ready.resolve(true);
+    await expect(pending).resolves.toBe('fixture-cold-answer');
+    expect(native.shown).toHaveBeenCalledOnce();
   });
 
   it('presents queued passphrases in order and skips a cancelled waiter', async () => {
