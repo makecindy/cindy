@@ -44,7 +44,10 @@ import { getMaker } from '../maker-host/index.js';
 import { getEffectiveAuxiliaryModelChainSnapshot } from '../utility-model/resolveAuxiliaryModelChain.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import {
+  assertTrustedAppRendererEvent,
+  isTrustedTopLevelCindyRendererEvent,
+} from '../security/trustedAppRenderer.js';
 import { publishMicrophonePermissionSnapshot, registerMicrophonePermissionIpc } from './microphonePermissionIpc.js';
 import {
   desktopCodexAuthAdapter,
@@ -2576,7 +2579,11 @@ export function registerVoiceInputIpc(): void {
   });
 
   ipcMain.handle('voice-input:get-readiness', async (event): Promise<VoiceInputReadiness> => {
-    assertTrustedAppRendererEvent(event);
+    if (
+      !(isGlobalVoiceInputOverlaySender(event.sender) && isTrustedTopLevelCindyRendererEvent(event))
+    ) {
+      assertTrustedAppRendererEvent(event);
+    }
     return refreshVoiceInputReadinessCache('ipc');
   });
 

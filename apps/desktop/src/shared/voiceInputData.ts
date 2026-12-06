@@ -391,6 +391,50 @@ export function createVoiceGlobalShortcutSupportedArgument(supported: boolean): 
   return `${VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT}${supported ? '1' : '0'}`;
 }
 
+const VOICE_OVERLAY_OS_RELEASE_ARGUMENT = '--cindy-voice-overlay-os-release=';
+const VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT = '--cindy-voice-overlay-preferred-locale=';
+const VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT = '--cindy-voice-overlay-auth-persisted-hint=';
+
+export function createVoiceOverlayOsReleaseArgument(release: string): string {
+  return `${VOICE_OVERLAY_OS_RELEASE_ARGUMENT}${release}`;
+}
+
+export function readVoiceOverlayOsReleaseFromArgv(argv: readonly string[]): string {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_OS_RELEASE_ARGUMENT)) continue;
+    return argument.slice(VOICE_OVERLAY_OS_RELEASE_ARGUMENT.length);
+  }
+  return '';
+}
+
+export function createVoiceOverlayPreferredLocaleArgument(locale: string): string {
+  return `${VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT}${locale}`;
+}
+
+export function readVoiceOverlayPreferredLocaleFromArgv(argv: readonly string[]): string | null {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT)) continue;
+    const raw = argument.slice(VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT.length).trim();
+    return raw || null;
+  }
+  return null;
+}
+
+export function createVoiceOverlayAuthPersistedHintArgument(persisted: boolean): string {
+  return `${VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT}${persisted ? '1' : '0'}`;
+}
+
+export function readVoiceOverlayAuthPersistedHintFromArgv(argv: readonly string[]): boolean {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT)) continue;
+    return argument.slice(VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT.length) === '1';
+  }
+  return false;
+}
+
 /**
  * Read global voice shortcut support from preload `process.argv`.
  * Prefers the trailing BrowserWindow-injected argument; when absent or invalid,
@@ -1128,12 +1172,14 @@ export function createVoiceInputHistoryEntry(
   text: string,
   timestamp = Date.now(),
   rawText?: string,
+  explicitId?: string,
 ): VoiceInputHistoryEntry | null {
   const normalizedText = text.trim();
   if (!normalizedText) return null;
   const normalizedRaw = typeof rawText === 'string' ? rawText.trim() : '';
+  const normalizedId = typeof explicitId === 'string' ? explicitId.trim() : '';
   return {
-    id: createId('voice', timestamp),
+    id: normalizedId || createId('voice', timestamp),
     text: normalizedText,
     ...(normalizedRaw && normalizedRaw !== normalizedText ? { rawText: normalizedRaw } : {}),
     createdAt: timestamp,

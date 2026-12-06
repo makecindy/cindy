@@ -1,0 +1,127 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  listeners: new Map<string, Set<(...args: unknown[]) => void>>(),
+  expose: vi.fn(),
+  send: vi.fn(),
+  sendSync: vi.fn(),
+  invoke: vi.fn(),
+}));
+
+vi.mock('electron', () => ({
+  contextBridge: { exposeInMainWorld: mocks.expose },
+  ipcRenderer: {
+    send: mocks.send,
+    sendSync: mocks.sendSync,
+    invoke: mocks.invoke,
+    on: (channel: string, listener: (...args: unknown[]) => void) => {
+      const listeners = mocks.listeners.get(channel) ?? new Set();
+      listeners.add(listener);
+      mocks.listeners.set(channel, listeners);
+    },
+    removeListener: (channel: string, listener: (...args: unknown[]) => void) => {
+      mocks.listeners.get(channel)?.delete(listener);
+    },
+  },
+}));
+
+describe('voiceInputOverlayPreload', () => {
+  const originalArgv = process.argv;
+
+  beforeEach(() => {
+    mocks.listeners.clear();
+    mocks.expose.mockClear();
+    mocks.send.mockReset();
+    mocks.invoke.mockReset();
+    mocks.sendSync.mockReset().mockImplementation((channel: string) => {
+      if (channel === 'appearance-settings:get-sync') return { theme: 'cindy-dark' };
+      if (channel === 'voice-input:get-microphone-permission-cached') {
+        return { ok: true, status: 'granted' };
+      }
+      if (channel === 'voice-input:data:get') {
+        return {
+          settings: { language: 'zh-CN' },
+          history: [{ id: 'hist-1', text: 'hello world', createdAt: Date.now() }],
+        };
+      }
+      return null;
+    });
+    mocks.invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'local-themes:list') {
+        return { success: true, themes: [{ id: 'custom-local', name: 'Custom', type: 'dark', colors: {} }], diagnostics: [] };
+      }
+      if (channel === 'voice-input:get-system-permissions') {
+        return {
+          microphone: { ok: true, status: 'granted' },
+          inputMonitoring: { ok: true, status: 'granted' },
+          accessibility: { ok: true, status: 'granted' },
+        };
+      }
+      if (channel === 'voice-input:get-readiness') {
+        return { ok: true };
+      }
+      return { ok: true };
+    });
+    process.argv = [
+      'electron',
+      '--cindy-voice-global-shortcut-supported=1',
+      '--cindy-voice-overlay-os-release=25.0.0',
+      '--cindy-voice-overlay-preferred-locale=zh-CN',
+      '--cindy-voice-overlay-auth-persisted-hint=1',
+    ];
+  });
+
+  it('exposes narrow voice overlay API without extra sync IPCs and replays hidden state', async () => {
+    try {
+      await import('../voiceInputOverlayPreload');
+      await vi.waitFor(() => {
+        expect(mocks.invoke).toHaveBeenCalledWith('local-themes:list');
+        expect(mocks.invoke).toHaveBeenCalledWith('voice-input:get-system-permissions');
+        expect(mocks.invoke).toHaveBeenCalledWith('voice-input:get-readiness');
+      });
+
+      const api = mocks.expose.mock.calls.find(([name]) => name === 'electronAPI')?.[1] as Record<string, any>;
+      expect(api).toBeDefined();
+      expect(api.osRelease).toBe('25.0.0');
+      expect(api.preferredSystemLocale).toBe('zh-CN');
+      expect(api.authHasPersistedSessionHintSync()).toBe(true);
+      expect(api.voiceInput.supportsGlobalShortcut).toBe(true);
+      expect(api.localThemes.listSync().themes).toHaveLength(1);
+      expect(api.voiceInput.getSystemPermissionsCached().accessibility).toEqual({
+        ok: true,
+        status: 'granted',
+      });
+      expect(api.voiceInput.getReadinessCached()).toEqual({ ok: true });
+
+      // Hidden state replay works even when main broadcast arrives before renderer subscribes.
+      const hiddenCb = vi.fn();
+      const unsub = api.onWindowHiddenChange(hiddenCb);
+      expect(hiddenCb).toHaveBeenLastCalledWith(true);
+      for (const listener of mocks.listeners.get('window-hidden-change') ?? []) {
+        listener({}, false);
+      }
+      expect(hiddenCb).toHaveBeenLastCalledWith(false);
+      unsub();
+
+      // History reads from live snapshot and writes asynchronously without sendSync.
+      expect(api.voiceInput.getHistoryForRefinement()).toHaveLength(1);
+      expect(api.voiceInput.recordHistory('hello world')).toBe('hist-1');
+      const newId = api.voiceInput.recordHistory('new phrase');
+      expect(typeof newId).toBe('string');
+      expect(mocks.invoke).toHaveBeenCalledWith('voice-input:history:record-async', {
+        id: newId,
+        text: 'new phrase',
+      });
+
+      // Only the 3 shared snapshot helpers call sendSync; no extra main-preload sync IPCs run.
+      const syncChannels = mocks.sendSync.mock.calls.map(([ch]) => ch);
+      expect(syncChannels).toEqual([
+        'appearance-settings:get-sync',
+        'voice-input:get-microphone-permission-cached',
+        'voice-input:data:get',
+      ]);
+    } finally {
+      process.argv = originalArgv;
+    }
+  });
+});

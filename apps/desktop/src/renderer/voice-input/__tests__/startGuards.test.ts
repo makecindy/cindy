@@ -91,6 +91,29 @@ describe('resolveVoiceInputStartGuards', () => {
     });
     expect(apis.getUserMedia).not.toHaveBeenCalled();
   });
+
+  it('refreshes accessibility asynchronously when cached accessibility is not yet granted', async () => {
+    const apis = stubVoiceInputApis('darwin');
+    const pending = { ok: false as const, status: 'unknown', error: 'Not loaded' };
+    (window.electronAPI.voiceInput.getSystemPermissionsCached as ReturnType<typeof vi.fn>).mockReturnValue({
+      microphone: grantedPermission,
+      inputMonitoring: grantedPermission,
+      accessibility: pending,
+    });
+    apis.getSystemPermissions.mockResolvedValue({
+      microphone: grantedPermission,
+      inputMonitoring: grantedPermission,
+      accessibility: grantedPermission,
+    });
+
+    const result = await resolveVoiceInputStartGuards({ requireAccessibility: true });
+
+    expect(result).toMatchObject({
+      ok: true,
+      accessibility: grantedPermission,
+    });
+    expect(apis.getSystemPermissions).toHaveBeenCalledOnce();
+  });
 });
 
 // The explicit microphone action used to request OS access for an absent or busy

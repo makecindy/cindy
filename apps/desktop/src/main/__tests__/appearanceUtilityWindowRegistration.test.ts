@@ -47,20 +47,26 @@ describe('utility window appearance bootstrap registration', () => {
   // appearance consumer before rendering. Presenter behavior tests cover live
   // settings events and cleanup; this guard checks the bootstrap wiring only.
   it('utility renderer 分流前安装公共外观消费者并保留热更新清理', () => {
-    const source = readMainSource('../renderer/main-entry.tsx');
-    for (const view of [
-      'isComputerPermissionBackdrop',
-      'isComputerPermissionGuide',
-      'isVoiceInputDictionaryToast',
-      'isVoiceInputOverlay',
-    ]) {
+    const mainSource = readMainSource('../renderer/main-entry.tsx');
+    for (const view of ['isComputerPermissionBackdrop', 'isComputerPermissionGuide']) {
       expectBefore(
-        source,
+        mainSource,
         'const disposeAppearancePresenter = installAppearancePresenter(applyFontSettings,',
         `if (${view})`,
       );
     }
-    expect(source).toContain('import.meta.hot?.dispose(disposeAppearancePresenter)');
-    expect(source.match(/<ThemeProvider syncWindowVibrancy=\{false\}>/g)).toHaveLength(4);
+    expect(mainSource).toContain('import.meta.hot?.dispose(disposeAppearancePresenter)');
+    expect(mainSource.match(/<ThemeProvider syncWindowVibrancy=\{false\}>/g)).toHaveLength(2);
+
+    const voiceOverlaySource = readMainSource('../renderer/voice-input-overlay-entry.tsx');
+    for (const view of ['isVoiceInputDictionaryToast', 'isVoiceInputOverlay']) {
+      expectBefore(
+        voiceOverlaySource,
+        'const disposeAppearancePresenter = installAppearancePresenter(applyFontSettings, true);',
+        `if (${view})`,
+      );
+    }
+    expect(voiceOverlaySource).toContain('import.meta.hot?.dispose(disposeAppearancePresenter)');
+    expect(voiceOverlaySource.match(/<ThemeProvider syncWindowVibrancy=\{false\}>/g)).toHaveLength(2);
   });
 });

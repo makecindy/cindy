@@ -92,7 +92,7 @@ export async function resolveVoiceInputStartGuards(
 ): Promise<VoiceInputStartGuardsResult> {
   const cachedPermission = window.electronAPI.voiceInput.getMicrophonePermissionCached();
   const cachedSystemPermissions = window.electronAPI.voiceInput.getSystemPermissionsCached();
-  const accessibility = options.requireAccessibility
+  let accessibility: VoiceInputPermissionResult = options.requireAccessibility
     ? cachedSystemPermissions.accessibility
     : ({ ok: true, status: 'not-required' } as const);
   const cachedReadiness = window.electronAPI.voiceInput.getReadinessCached();
@@ -106,8 +106,23 @@ export async function resolveVoiceInputStartGuards(
   const readinessPromise: Promise<VoiceInputReadinessResult> = cachedReadiness?.ok
     ? Promise.resolve(cachedReadiness)
     : window.electronAPI.voiceInput.getReadiness();
+  // 浮窗专用 preload 不走同步 sendSync，系统权限缓存由异步预热填充；当缓存未命中或
+  // 显示未授权时并发刷一次实时权限，避免刚在系统设置放行辅助功能就被旧缓存误拦。
+  const accessibilityPromise: Promise<VoiceInputPermissionResult> | null =
+    options.requireAccessibility && !accessibility.ok
+      ? window.electronAPI.voiceInput
+          .getSystemPermissions()
+          .then((perms) => perms.accessibility)
+          .catch(() => accessibility)
+      : null;
 
-  const readiness = await readinessPromise;
+  const [readiness, refreshedAccessibility] = await Promise.all([
+    readinessPromise,
+    accessibilityPromise,
+  ]);
+  if (refreshedAccessibility) {
+    accessibility = refreshedAccessibility;
+  }
   if (!permission.ok) {
     return {
       ok: false,

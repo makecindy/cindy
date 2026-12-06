@@ -509,13 +509,13 @@ export class VoiceInputDataStore {
     return nextSettings;
   }
 
-  recordHistory(text: string): string | null {
+  recordHistory(text: string, explicitId?: string): string | null {
     const normalizedText = text.trim();
     if (!normalizedText) return null;
     const current = this.load();
     const duplicate = current.history.find((entry) => entry.text === normalizedText);
     if (duplicate) return duplicate.id;
-    const entry = createVoiceInputHistoryEntry(normalizedText);
+    const entry = createVoiceInputHistoryEntry(normalizedText, Date.now(), undefined, explicitId);
     if (!entry) return null;
     const history = compactVoiceInputHistoryIfNeeded([entry, ...current.history]);
     this.replaceState({
@@ -1168,6 +1168,42 @@ export function registerVoiceInputDataStoreIpc(): void {
       event.returnValue = true;
     } catch (error) {
       event.returnValue = voiceInputDataStoreIpcErrorResult(error);
+    }
+  });
+
+  ipcMain.handle('voice-input:history:record-async', (_event, payload: { id?: string; text?: string }) => {
+    try {
+      if (typeof payload?.text !== 'string') return null;
+      const explicitId = typeof payload.id === 'string' ? payload.id : undefined;
+      return voiceInputDataStore.recordHistory(payload.text, explicitId);
+    } catch (error) {
+      throwVoiceInputDataStoreIpcError(error);
+    }
+  });
+
+  ipcMain.handle('voice-input:history:update-async', (_event, payload: { id?: string; text?: string; rawText?: string }) => {
+    try {
+      if (typeof payload?.id === 'string' && typeof payload.text === 'string') {
+        voiceInputDataStore.updateHistoryEntry(
+          payload.id,
+          payload.text,
+          typeof payload.rawText === 'string' ? payload.rawText : undefined,
+        );
+      }
+      return true;
+    } catch (error) {
+      throwVoiceInputDataStoreIpcError(error);
+    }
+  });
+
+  ipcMain.handle('voice-input:history:delete-async', (_event, id: string) => {
+    try {
+      if (typeof id === 'string') {
+        voiceInputDataStore.deleteHistoryEntry(id);
+      }
+      return true;
+    } catch (error) {
+      throwVoiceInputDataStoreIpcError(error);
     }
   });
 }
