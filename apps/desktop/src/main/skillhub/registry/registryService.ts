@@ -242,6 +242,36 @@ export async function updateInstall(
   });
 }
 
+export async function commitPublishedInstall(
+  skillName: string,
+  installPath: string,
+  entry: StoredInstall & { origin: 'published' },
+  expected: unknown,
+  check: () => void,
+  applyLocal: () => void,
+): Promise<void> {
+  const normalizedPath = path.normalize(installPath);
+  await withLock(skillName, async () => {
+    const existing = await readManifestWithBackup(skillName, true, { strict: true, check });
+    const previous = existing?.installs[normalizedPath];
+    const alreadyPublished = previous?.origin === entry.origin && previous.version === entry.version
+      && previous.authorId === entry.authorId && previous.folderHash === entry.folderHash
+      && (!Object.hasOwn(entry, 'catalogScope') || previous.catalogScope === entry.catalogScope);
+    if (!alreadyPublished) {
+      if (JSON.stringify(previous ?? null) !== JSON.stringify(expected ?? null)) return;
+      await writeManifestWithBackup(skillName, {
+        schemaVersion: 1, skillName,
+        installs: {
+          ...existing?.installs,
+          [normalizedPath]: { ...previous, ...entry, installedAt: previous?.installedAt ?? entry.installedAt, catalogScopeMigrated: true },
+        },
+      }, check);
+    }
+    check();
+    applyLocal();
+  });
+}
+
 /**
  * 删除一条 install 记录。
  * 如果是该 skill 最后一条 install → 整个文件 unlink

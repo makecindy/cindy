@@ -17,7 +17,7 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts'
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { beginAppSessionBoundary } from '../../../desktop/src/main/appSessionState.ts';
 import * as registry from '../../../desktop/src/main/skillhub/registry/registryService.ts';
-import { getSnapshotPath } from '../../../desktop/src/main/skillhub/snapshot.ts';
+import { getSnapshotPath, writeSnapshot } from '../../../desktop/src/main/skillhub/snapshot.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
@@ -228,7 +228,7 @@ async function fixture(context, controls = {}) {
     applyAuthState: state => { windowOwner = state; } });
   const document = { id: 'original-document', signal: new AbortController().signal };
   const invoke = (channel, args = [], caller = document) => proxy.invoke(findHostIpcEntry('skillhub:' + channel), args, caller);
-  const scan = () => invoke('scan', [{ projects: controls.userSkill ? [] : [{ projectRoot: project, hash: 'fixture' }] }]);
+  const scan = (caller = document) => invoke('scan', [{ projects: controls.userSkill ? [] : [{ projectRoot: project, hash: 'fixture' }] }], caller);
   const publish = (version = '1.1.0', caller = document) => invoke('publish', [{
     name, absolutePath, version, isFirstPublish: true, visibility: 'PUBLIC',
   }], caller);
@@ -317,40 +317,52 @@ for (const [operation,token] of [['commit',2],['DELETE',1]]) {
   });
 }
 const row=(authorId,version)=>({authorId,version,folderHash:(version==='2.0.0'?'b':'a').repeat(64),installedAt:1,updatedAt:1,origin:'published'});
-test('P1-3 successor update during the final manifest read',async t=>{
-  const f=await fixture(t,{holdCommit:true});
-  await registry.addInstall(f.name,f.absolutePath,row('base','1.0.0'));
-  assert.equal((await f.publish()).success,true);
-  const filename=path.join(f.profile,'skillhub','manifests',f.name+'.json');
-  const read=fs.promises.readFile;
-  const entered=Promise.withResolvers(); let successor;
-  fs.promises.readFile=async function(file,...args){
-    const bytes=await read.call(this,file,...args);
-    if(file===filename && !successor && fs.existsSync(getSnapshotPath(f.name,f.owner.dataOwnerId))){
-      successor=registry.updateInstall(f.name,f.absolutePath,row('b-author','2.0.0'));
-      entered.resolve();
-    }
-    return bytes;
-  };
-  try {
-    await f.resetRoute(); await entered.promise; assert.ok(successor); await successor;
-    const final=await registry.getInstall(f.name,f.absolutePath);
-    console.log('concurrent registry',{author:final.authorId,version:final.version,stages:f.stages().length,commits:f.commits.length,stagesAfterRecovery:f.stages().length});
-    assert.equal(final.authorId,'b-author'); assert.equal(final.version,'2.0.0'); assert.equal(f.stages().length,0);
-  } finally {fs.promises.readFile=read;}
+test('a newer registry entry keeps its snapshot and local file when an old receipt is reconciled', { timeout: 5000 }, async t => {
+  const controls = { holdCommit: true };
+  const f = await fixture(t, controls);
+  const liveMd = path.join(f.absolutePath, 'SKILL.md');
+  const oldContent = fs.readFileSync(liveMd, 'utf8');
+  await registry.addInstall(f.name, f.absolutePath, row('base', '1.0.0'));
+  await writeSnapshot(f.absolutePath, f.name, f.owner.dataOwnerId);
+  const snapshot = path.join(getSnapshotPath(f.name, f.owner.dataOwnerId), 'SKILL.md');
+  assert.equal((await f.publish()).success, true);
+  controls.slowGet = Promise.withResolvers();
+  controls.releaseGet = Promise.withResolvers();
+  t.after(controls.releaseGet.resolve);
+  const refresh = f.resetRoute();
+  await controls.slowGet.promise;
+  await registry.updateInstall(f.name, f.absolutePath, row('b-author', '2.0.0'));
+  controls.releaseGet.resolve();
+  assert.equal((await refresh).success, true);
+  assert.equal((await registry.getInstall(f.name, f.absolutePath)).version, '2.0.0');
+  assert.equal(fs.readFileSync(snapshot, 'utf8'), oldContent);
+  assert.equal(fs.readFileSync(liveMd, 'utf8'), oldContent);
+  assert.equal(f.stages().length, 0);
 });
-test('P1-4(a) late DELETE preserves the new unknown receipt',async t=>{
-  const controls={deleteSeen:Promise.withResolvers(),releaseDelete:Promise.withResolvers(),dropCommit:true};
-  const f=await fixture(t,controls);
-  const deleting=capture(f.invoke('delete-published',[{name:f.name}],null));
+test('delete and publish cannot dispatch in parallel for one owner', { timeout: 5000 }, async t => {
+  const controls = { deleteSeen: Promise.withResolvers(), releaseDelete: Promise.withResolvers(),
+    bInit: Promise.withResolvers(), bRelease: Promise.withResolvers() };
+  t.after(controls.releaseDelete.resolve);
+  t.after(controls.bRelease.resolve);
+  const f = await fixture(t, controls);
+  const remove = () => f.invoke('delete-published', [{ name: f.name }], null);
+  const deleting = capture(remove());
   await controls.deleteSeen.promise;
-  const result=await capture(f.publish()); assert.equal(result.code,'REMOTE_RESULT_UNKNOWN');
-  const before=f.stages(); assert.equal(before.length,1);
-  controls.releaseDelete.resolve(); assert.equal((await deleting).success,true);
-  const after=f.stages(); assert.deepEqual(after,before);
-  await f.resetRoute();
-  const next=await capture(f.publish()); console.log('late DELETE',{sameReceipt:after[0]===before[0],next:next.code,commits:f.commits.length});
-  assert.equal(next.code,'REMOTE_RESULT_UNKNOWN'); assert.equal(f.commits.length,1);
+  const blocked = await capture(f.publish());
+  assert.equal(blocked.errorCode, 'PUBLISH_BUSY');
+  assert.equal(f.requestsOf('POST', '/publish/init'), 0);
+  assert.deepEqual(f.stages(), []);
+  controls.releaseDelete.resolve();
+  assert.equal((await deleting).success, true);
+
+  const publishing = capture(f.publish());
+  await controls.bInit.promise;
+  assert.equal((await capture(remove())).code, 'PRECONDITION_FAILED');
+  assert.equal(f.requestsOf('DELETE', '/skills/' + f.name), 1);
+  controls.bRelease.resolve();
+  assert.equal((await publishing).success, true);
+  assert.equal(f.commits.length, 1);
+  assert.deepEqual(f.stages(), []);
 });
 test('client mode refuses destructive publication commands without dispatching', async t => {
   const f=await fixture(t,{});
@@ -483,7 +495,7 @@ test('P2-2 two scans join one pair of reads while the proof is blocked', {timeou
   assert.equal((await f.publish()).success,true);
   controls.slowGet=Promise.withResolvers(); controls.releaseGet=Promise.withResolvers();
   const first=f.resetRoute(); await controls.slowGet.promise;
-  const second=f.scan();
+  const second=f.scan({ id: 'second-document', signal: new AbortController().signal });
   const samples=await Promise.all([first,second]);
   // Both foreground scans returned while releaseGet is still unresolved: that is
   // the latency bound, observed through the latch instead of a wall clock.
@@ -505,6 +517,64 @@ test('P1-3 initially absent row acquires a successor while held',async t=>{
   const exits=await probeExits(f);
   console.log('missing baseline',{exits,version:final.version,author:final.authorId,commits:f.commits.length});
   assert.equal(final.version,'2.0.0');assert.equal(exits[0].receipts,0,'reconcile must retire superseded receipt');
+  assert.equal(fs.existsSync(getSnapshotPath(f.name, f.owner.dataOwnerId)), false);
+});
+
+test('a confirmed publication retires its receipt if the original source disappeared', { timeout: 5000 }, async t => {
+  const controls = { holdCommit: true };
+  const f = await fixture(t, controls);
+  assert.equal((await f.publish()).success, true);
+  assert.equal(f.stages().length, 1);
+  const moved = f.absolutePath + '-moved';
+  fs.renameSync(f.absolutePath, moved);
+  assert.equal((await f.resetRoute()).success, true);
+  assert.deepEqual(f.stages(), []);
+  assert.equal(f.commits.length, 1);
+  assert.equal(fs.existsSync(getSnapshotPath(f.name, f.owner.dataOwnerId)), false);
+  assert.doesNotMatch(fs.readFileSync(path.join(moved, 'SKILL.md'), 'utf8'), /^version:/m);
+
+  fs.renameSync(moved, f.absolutePath);
+  controls.holdCommit = false;
+  await f.scan();
+  assert.equal((await f.publish()).success, true);
+  assert.equal(f.commits.length, 2);
+});
+
+test('successful publication records published origin for a previously installed Skill', { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  await registry.addInstall(f.name, f.absolutePath, { ...row('fixture-author', '1.0.0'), origin: 'installed' });
+  assert.equal((await f.publish()).success, true);
+  const saved = await registry.getInstall(f.name, f.absolutePath);
+  assert.equal(saved?.origin, 'published');
+  assert.equal(saved?.version, '1.1.0');
+  assert.equal(saved?.installedAt, 1);
+  assert.deepEqual(f.stages(), []);
+});
+
+test('recovery finishes the snapshot after the registry write has already landed', { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const snapshot = getSnapshotPath(f.name, f.owner.dataOwnerId);
+  const rename = fs.renameSync;
+  const stub = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === snapshot) throw Object.assign(new Error('Fixture snapshot I/O failure'), { code: 'EIO' });
+    return rename(from, to);
+  });
+  try {
+    assert.equal((await f.publish()).success, true);
+  } finally {
+    stub.mock.restore();
+  }
+  assert.equal(f.stages().length, 1);
+  assert.equal(fs.existsSync(snapshot), false);
+  const applied = await registry.getInstall(f.name, f.absolutePath);
+  assert.equal(applied?.origin, 'published');
+  assert.equal(applied?.version, '1.1.0');
+
+  assert.equal((await f.resetRoute()).success, true);
+  assert.deepEqual(f.stages(), []);
+  assert.deepEqual(await registry.getInstall(f.name, f.absolutePath), applied);
+  assert.match(fs.readFileSync(path.join(snapshot, 'SKILL.md'), 'utf8'), /^version: 1\.1\.0$/m);
+  assert.equal(f.commits.length, 1);
 });
 
 

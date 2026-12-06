@@ -28,9 +28,6 @@ const hash = /^[a-f0-9]{64}$/;
 const stageName = /^publish-[A-Za-z0-9]+$/;
 const noSignal = new AbortController().signal;
 export const PUBLICATION_RECOVERY_FOREGROUND_WAIT_MS = 100;
-export function registryBaselineMatches(previous: unknown, current: unknown): boolean {
-  return JSON.stringify(current) === JSON.stringify(previous);
-}
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const missing = (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT';
 type Context = HostIpcHandlerContext;
@@ -70,6 +67,8 @@ interface PendingVisibility {
 }
 
 type Pending = PendingPublication | PendingVisibility;
+
+class PublicationSourceUnavailable extends Error {}
 
 function directory(dir: string, create: boolean, check: () => void): boolean {
   try {
@@ -164,7 +163,7 @@ export function createSkillhubPublication(
   fetch: (ctx: Context) => SkillhubMarketFetcher,
 ) {
   let active: { scope: string; service: SkillPublishServiceCore } | undefined;
-  const operations = new Map<string, { dir?: string; controller?: AbortController }>();
+  const operations = new Map<string, { dir?: string; controller?: AbortController; removing?: boolean }>();
   let recovery: { scope: string; promise: Promise<void> } | undefined;
   // The pre-commit receipt survives holds and restarts. Deferred recovery
   // proves the current publication through GETs only.
@@ -236,61 +235,59 @@ export function createSkillhubPublication(
     const source = path.join(dir, 'snapshot');
     const check = () => {
       checkScope();
-      service.checkPublicationSource(ctx, receipt.source, receipt.identity, receipt.project);
-    };
-    check();
-    if (!directory(source, false, check) || await computeFolderHash(source) !== receipt.folderHash) {
-      throw new Error('Publication snapshot changed');
-    }
-    check();
-    // Keep live edits made during upload or hold. The immutable published snapshot
-    // still describes the uploaded version, so the UI can report such edits.
-    if (receipt.editedVersion) {
-      const realRoot = fs.realpathSync.native(receipt.source);
-      const md = path.join(realRoot, 'SKILL.md');
-      if (digest(readPublishFile(realRoot, md)) === receipt.previousMd) {
-        const content = readPublishFile(fs.realpathSync.native(source), path.join(source, 'SKILL.md')).toString('utf8');
-        const verify = () => {
-          check();
-          if (digest(readPublishFile(realRoot, md)) !== receipt.previousMd) throw new Error('Skill content changed');
-        };
-        const mode = Number(fs.lstatSync(md, { bigint: true }).mode & 0o777n);
-        writePublicationFile(md, content, verify, mode);
+      if (!service.isPublicationSourceCurrent(ctx, receipt.source, receipt.identity, receipt.project)) {
+        throw new PublicationSourceUnavailable();
       }
+    };
+    try {
+      check();
+      if (!directory(source, false, check) || await computeFolderHash(source) !== receipt.folderHash) {
+        throw new Error('Publication snapshot changed');
+      }
+      const actual = getSnapshotPath(receipt.name, ctx.owner.dataOwnerId);
+      const temporary = path.join(dir, 'next-snapshot');
+      const backup = path.join(dir, 'previous-snapshot');
+      check();
+      fs.rmSync(temporary, { recursive: true, force: true });
+      stagePublishSnapshot(source, temporary, check);
+      if (await computeFolderHash(temporary) !== receipt.folderHash) throw new Error('Publication snapshot changed');
+
+      const now = Math.floor(Date.now() / 1000);
+      await registryService.commitPublishedInstall(receipt.name, receipt.source, {
+        authorId: receipt.authorId, version: receipt.version, folderHash: receipt.folderHash,
+        origin: 'published', updatedAt: now, installedAt: now,
+        ...(receipt.catalogScope !== undefined && { catalogScope: receipt.catalogScope ?? undefined }),
+      }, receipt.previousInstall, check, () => {
+        directory(path.dirname(actual), true, check);
+        if (directory(actual, false, check)) {
+          fs.rmSync(backup, { recursive: true, force: true });
+          renameSyncWithRetry(actual, backup);
+        }
+        try { renameSyncWithRetry(temporary, actual); }
+        catch (error) {
+          if (directory(backup, false, check)) renameSyncWithRetry(backup, actual);
+          throw error;
+        }
+        // Keep live edits made during upload or hold. The immutable published snapshot
+        // still describes the uploaded version, so the UI can report such edits.
+        if (receipt.editedVersion) {
+          const realRoot = fs.realpathSync.native(receipt.source);
+          const md = path.join(realRoot, 'SKILL.md');
+          if (digest(readPublishFile(realRoot, md)) === receipt.previousMd) {
+            const content = readPublishFile(fs.realpathSync.native(source), path.join(source, 'SKILL.md')).toString('utf8');
+            const verify = () => {
+              check();
+              if (digest(readPublishFile(realRoot, md)) !== receipt.previousMd) throw new Error('Skill content changed');
+            };
+            const mode = Number(fs.lstatSync(md, { bigint: true }).mode & 0o777n);
+            writePublicationFile(md, content, verify, mode);
+          }
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof PublicationSourceUnavailable)) throw error;
     }
-    const actual = getSnapshotPath(receipt.name, ctx.owner.dataOwnerId);
-    directory(path.dirname(actual), true, check);
-    const temporary = path.join(dir, 'next-snapshot');
-    const backup = path.join(dir, 'previous-snapshot');
-    check();
-    fs.rmSync(temporary, { recursive: true, force: true });
-    stagePublishSnapshot(source, temporary, check);
-    if (await computeFolderHash(temporary) !== receipt.folderHash) throw new Error('Publication snapshot changed');
-    check();
-    if (directory(actual, false, check)) {
-      fs.rmSync(backup, { recursive: true, force: true });
-      renameSyncWithRetry(actual, backup);
-    }
-    try { renameSyncWithRetry(temporary, actual); }
-    catch (error) {
-      if (directory(backup, false, check)) renameSyncWithRetry(backup, actual);
-      throw error;
-    }
-    const now = Math.floor(Date.now() / 1000);
-    const entry = { authorId: receipt.authorId, version: receipt.version, folderHash: receipt.folderHash,
-      origin: 'published' as const, updatedAt: now,
-      ...(receipt.catalogScope !== undefined && { catalogScope: receipt.catalogScope ?? undefined }) };
-    const opts = { strict: true, check };
-    if (receipt.previousInstall && typeof receipt.previousInstall === 'object') {
-      await registryService.updateInstall(receipt.name, receipt.source, entry, { ...opts, expected: receipt.previousInstall });
-    } else if (receipt.previousInstall === null) {
-      await registryService.addInstall(receipt.name, receipt.source, { ...entry, installedAt: now }, { ...opts, expected: null });
-    } else if (await registryService.getInstall(receipt.name, receipt.source, opts)) {
-      await registryService.updateInstall(receipt.name, receipt.source, entry, opts);
-    } else {
-      await registryService.addInstall(receipt.name, receipt.source, { ...entry, installedAt: now }, opts);
-    }
-    check();
+    checkScope();
     fs.rmSync(dir, { recursive: true });
   }
 
@@ -325,6 +322,7 @@ export function createSkillhubPublication(
 
   async function recover(ctx: Context, waitMs = PUBLICATION_RECOVERY_FOREGROUND_WAIT_MS) {
     try { service.beginWrite(ctx); } catch { return; }
+    if (operations.get(ctx.owner.dataOwnerId!)?.removing) return;
     const scope = activeOwnerScopeKey();
     if (recovery?.scope === scope) {
       await Promise.race([recovery.promise, new Promise(resolve => setTimeout(resolve, waitMs))]);
@@ -583,27 +581,40 @@ export function createSkillhubPublication(
     },
     async remove(ctx: Context, name: string) {
       checkSlug(name);
-      let target: { dir: string; receipt: Pending } | undefined;
+      const check = service.beginWrite(ctx);
+      const ownerId = ctx.owner.dataOwnerId!;
+      if (operations.has(ownerId) || recovery?.scope === activeOwnerScopeKey()) {
+        throwIpcError('PRECONDITION_FAILED', 'Another publication is in progress');
+      }
+      operations.set(ownerId, { removing: true });
       try {
-        const check = service.beginWrite(ctx);
-        const work = root(ctx, false, check);
-        if (work) for (const item of fs.readdirSync(work, { withFileTypes: true })) {
-          if (!item.isDirectory() || !stageName.test(item.name)) continue;
-          const dir = path.join(work, item.name);
-          const receipt = readReceipt(dir);
-          if (receipt && receipt.name === name) { target = { dir, receipt }; break; }
-        }
-      } catch { /* The remote request will still report its own result. */ }
-      const result = await market(ctx).deletePublished(name);
-      try {
-        const check = service.beginWrite(ctx);
-        const receipt = target && readReceipt(target.dir);
-        if (target && receipt && JSON.stringify(receipt) === JSON.stringify(target.receipt)) {
-          writeReceipt(target.dir, { ...receipt, terminal: 'deleted' }, bindStage(target.dir, check));
-          fs.rmSync(target.dir, { recursive: true, force: true });
-        }
-      } catch { /* Keep the remote deletion result; recovery will retry local cleanup. */ }
-      return result;
+        let target: { dir: string; receipt: Pending } | undefined;
+        try {
+          const work = root(ctx, false, check);
+          if (work) for (const item of fs.readdirSync(work, { withFileTypes: true })) {
+            if (!item.isDirectory() || !stageName.test(item.name)) continue;
+            const dir = path.join(work, item.name);
+            const receipt = readReceipt(dir);
+            if (receipt && receipt.name === name) { target = { dir, receipt }; break; }
+          }
+        } catch { /* The remote request will still report its own result. */ }
+        const result = await market(ctx).deletePublished(name);
+        try {
+          check();
+          const receipt = target && readReceipt(target.dir);
+          if (target && receipt && JSON.stringify(receipt) === JSON.stringify(target.receipt)) {
+            const checkStage = bindStage(target.dir, check);
+            writeReceipt(target.dir, { ...receipt, terminal: 'deleted' }, checkStage);
+            checkStage();
+            fs.rmSync(target.dir, { recursive: true, force: true });
+            rejected.delete(target.dir);
+            attemptedRecovery.delete(target.dir);
+          }
+        } catch { /* Keep the remote deletion result if the profile is no longer writable. */ }
+        return result;
+      } finally {
+        operations.delete(ownerId);
+      }
     },
     unpublish(ctx: Context, name: string) { checkSlug(name); return market(ctx).unpublishPublished(name); },
     visibility,

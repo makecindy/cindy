@@ -422,14 +422,20 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     return { check, absolutePath: skill.absolutePath, identity, project, name };
   }
 
-  function checkPublicationSource(ctx: HostIpcHandlerContext, source: string, identity: string, project: string | null) {
+  function isPublicationSourceCurrent(ctx: HostIpcHandlerContext, source: string, identity: string, project: string | null): boolean {
     assertCurrent(ctx);
-    if (project !== null) assertProject(getProjectRootsSync(), project);
+    if (project !== null && !getProjectRootsSync().some(root => projectRootKey(root) === project)) return false;
+    try {
+      if (physicalIdentity(source) !== identity) return false;
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return false;
+      throw error;
+    }
     if (ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source)
-      || isPluginManagedSkillPath(source, ports.getManagedSkillRoots())
-      || physicalIdentity(source) !== identity) {
+      || isPluginManagedSkillPath(source, ports.getManagedSkillRoots())) {
       throwIpcError('PERMISSION_DENIED', 'Published source is no longer available');
     }
+    return true;
   }
 
   function assertFileIdentity(file: SkillScanGrants['files'][number]) {
@@ -864,5 +870,5 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     return { ...result, refreshing };
   }
 
-  return { assertCurrent, authorizePublish, beginWrite, checkPublicationSource, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile };
+  return { assertCurrent, authorizePublish, beginWrite, isPublicationSourceCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile };
 }
