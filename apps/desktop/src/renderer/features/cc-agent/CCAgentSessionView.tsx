@@ -3354,9 +3354,10 @@ function CCAgentSessionContent({
     binding: usageSwitchPending ? null : effectiveManagedBinding,
     modelGroupsConfig,
     lastRouteChange: session?.runtimeLastRouteChange ?? null,
+    clearedAt: session?.clearedAt,
     providers,
     pluginEngines: usageCatalogue ?? pluginEngines,
-  }), [usageSwitchPending, effectiveManagedBinding, modelGroupsConfig, session?.runtimeLastRouteChange, providers, usageCatalogue, pluginEngines]);
+  }), [usageSwitchPending, effectiveManagedBinding, modelGroupsConfig, session?.runtimeLastRouteChange, session?.clearedAt, providers, usageCatalogue, pluginEngines]);
   const taskModelGroupSwitchBusy = useSyncExternalStore(
     subscribeAgentSwitchPending,
     () => !!sessionId && hasPendingAgentSwitchOperation(sessionId),

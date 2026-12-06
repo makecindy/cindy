@@ -201,6 +201,7 @@ vi.mock('@/components/chat/ChatDisplaySnapshotContext', () => ({
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     getSnapshot: () => mocks.displaySnapshot,
+    hasClearedHistory: () => false,
     subscribe: () => () => undefined,
   },
 }));

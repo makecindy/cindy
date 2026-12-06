@@ -114,22 +114,14 @@ const KNOWN_PROVIDER_LABELS: Readonly<Record<string, string>> = {
   qwen: 'Qwen',
 };
 
-const KNOWN_AGENT_KIND_LABELS: Readonly<Record<string, string>> = {
-  cc: 'Anthropic',
-  'claude-code': 'Anthropic',
-  codex: 'OpenAI',
-};
+interface QuotaProviderDirectory {
+  providers?: readonly Pick<ProviderView, 'id' | 'name'>[];
+  pluginEngines?: readonly NamedPluginEngineRef[];
+}
 
 export function resolveReadableProviderLabel(
   providerId: string | null | undefined,
-  options?: {
-    providerName?: string | null;
-    agentKind?: string | null;
-    providers?: readonly Pick<ProviderView, 'id' | 'name'>[];
-    pluginEngines?: readonly NamedPluginEngineRef[];
-    fallbackEngineName?: string | null;
-    t?: TFunction;
-  },
+  options?: QuotaProviderDirectory & { providerName?: string | null },
 ): string | null {
   const explicitName = options?.providerName?.trim();
   if (explicitName) return explicitName;
@@ -145,7 +137,6 @@ export function resolveReadableProviderLabel(
         (e) => e.key === engineKey || e.providerId === trimmedId,
       );
       if (matchedEngine?.name?.trim()) return matchedEngine.name.trim();
-      if (options?.fallbackEngineName?.trim()) return options.fallbackEngineName.trim();
     }
 
     const matchedEngineById = options?.pluginEngines?.find(
@@ -160,13 +151,6 @@ export function resolveReadableProviderLabel(
         return label;
       }
     }
-  }
-
-  if (options?.fallbackEngineName?.trim()) return options.fallbackEngineName.trim();
-
-  const agentKind = options?.agentKind?.trim().toLowerCase();
-  if (agentKind && KNOWN_AGENT_KIND_LABELS[agentKind]) {
-    return KNOWN_AGENT_KIND_LABELS[agentKind];
   }
 
   return null;
@@ -249,121 +233,105 @@ function resolveSwitchReasonPrefix(
   return null;
 }
 
-export function buildQuotaSwitchNotice(input: {
+interface QuotaSwitchEndpoint {
+  providerId?: string | null;
+  providerName?: string | null;
+  model?: string | null;
+  agentDeviceId?: string | null;
+  deviceName?: string | null;
+}
+
+interface QuotaRouteChange {
+  from: QuotaSwitchEndpoint;
+  to: QuotaSwitchEndpoint;
+  by?: string | null;
+  reason?: string | null;
+}
+
+function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
+  if (message.systemCardType !== 'agent-switch' || !message.systemCardData) return null;
+  const data = message.systemCardData;
+  const text = (key: string) => {
+    const value = data[key];
+    return typeof value === 'string' ? value.trim() || undefined : undefined;
+  };
+  const endpoint = (side: 'from' | 'to'): QuotaSwitchEndpoint => ({
+    providerId: text(`${side}ProviderId`),
+    // Switch rows store a provider-facing name only for ACP plugin endpoints.
+    providerName: text(`${side}AgentKind`) === 'acp' ? text(`${side}EngineName`) : undefined,
+    model: text(`${side}Model`),
+    agentDeviceId: text(`${side}AgentDeviceId`),
+    deviceName: text(`${side}AgentDeviceName`),
+  });
+  const attribution = data.attribution as { by?: unknown; reason?: unknown } | null | undefined;
+  const by = typeof attribution?.by === 'string' ? attribution.by.trim() : '';
+  const reason = typeof attribution?.reason === 'string' ? attribution.reason.trim() : null;
+  const legacyRebalance = !by && data.switchReason === 'quota-rebalance';
+  return {
+    from: endpoint('from'),
+    to: endpoint('to'),
+    by: by || (legacyRebalance ? 'provider-group' : 'user'),
+    reason: legacyRebalance ? 'quota-rebalance' : reason,
+  };
+}
+
+function resolveQuotaProvider(
+  source: { providerId?: string | null; providerName?: string | null },
+  directory: QuotaProviderDirectory,
+) {
+  const { providers, pluginEngines } = directory;
+  const id = source.providerId?.trim();
+  const plugin = pluginEngines?.find((engine) =>
+    id && (engine.providerId === id || (engine.key && `acp-plugin:${engine.key}` === id)),
+  );
+  const canonicalId = plugin?.providerId?.trim() || id;
+  const directoryName = providers?.find((provider) => provider.id === canonicalId)?.name ?? plugin?.name;
+  const label = resolveReadableProviderLabel(canonicalId, {
+    ...directory,
+    providerName: directoryName || source.providerName,
+  });
+  if (canonicalId) return { key: `p:id:${canonicalId}`, label };
+  return label ? { key: `p:name:${label.toLowerCase()}`, label } : null;
+}
+
+export function buildQuotaSwitchNotice(input: QuotaProviderDirectory & {
   lastRouteChange?: Session['runtimeLastRouteChange'] | null;
   messages?: readonly ChatMessage[];
-  providers?: readonly Pick<ProviderView, 'id' | 'name'>[];
-  pluginEngines?: readonly NamedPluginEngineRef[];
-  currentProviderName?: string | null;
   currentModelName?: string | null;
   t: TFunction;
 }): QuotaHoverCardSwitchNotice | null {
-  const { lastRouteChange, messages, providers, pluginEngines, currentProviderName, currentModelName, t } = input;
-
-  let by: string | null = lastRouteChange?.by ?? null;
-  let reason: string | null = lastRouteChange?.reason ?? null;
-  let fromProviderId: string | null = lastRouteChange?.from.providerId ?? null;
-  let toProviderId: string | null = lastRouteChange?.to.providerId ?? null;
-  let fromAgentKind: string | null = lastRouteChange?.from.agentKind ?? null;
-  let toAgentKind: string | null = lastRouteChange?.to.agentKind ?? null;
-  let fromModelRaw: string | null = lastRouteChange?.from.model ?? null;
-  let toModelRaw: string | null = lastRouteChange?.to.model ?? null;
-  let fromDeviceId: string | null = lastRouteChange?.from.agentDeviceId ?? null;
-  let toDeviceId: string | null = lastRouteChange?.to.agentDeviceId ?? null;
-  let fromEngineName: string | null = null;
-  let toEngineName: string | null = null;
-  let toDeviceName: string | null = null;
-
-  if (!lastRouteChange && messages?.length) {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i];
-      if (msg.systemCardType === 'agent-switch' && msg.systemCardData) {
-        const data = msg.systemCardData as Record<string, unknown>;
-        fromAgentKind = typeof data.fromAgentKind === 'string' ? data.fromAgentKind : null;
-        toAgentKind = typeof data.toAgentKind === 'string' ? data.toAgentKind : null;
-        fromModelRaw = typeof data.fromModel === 'string' ? data.fromModel : null;
-        toModelRaw = typeof data.toModel === 'string' ? data.toModel : null;
-        fromProviderId = typeof data.fromProviderId === 'string' ? data.fromProviderId : null;
-        toProviderId = typeof data.toProviderId === 'string' ? data.toProviderId : null;
-        fromEngineName = typeof data.fromEngineName === 'string' ? data.fromEngineName : null;
-        toEngineName = typeof data.toEngineName === 'string' ? data.toEngineName : null;
-        fromDeviceId = typeof data.fromAgentDeviceId === 'string' ? data.fromAgentDeviceId : null;
-        toDeviceId = typeof data.toAgentDeviceId === 'string' ? data.toAgentDeviceId : null;
-        toDeviceName = typeof data.toAgentDeviceName === 'string' ? data.toAgentDeviceName : null;
-        const attr =
-          data.attribution && typeof data.attribution === 'object' && !Array.isArray(data.attribution)
-            ? (data.attribution as { by?: unknown; reason?: unknown })
-            : null;
-        if (typeof attr?.by === 'string' && attr.by.trim()) {
-          by = attr.by.trim();
-        }
-        if (typeof attr?.reason === 'string' && attr.reason.trim()) {
-          reason = attr.reason.trim();
-        }
-        if (!by) {
-          if (data.switchReason === 'quota-rebalance') {
-            by = 'provider-group';
-            reason = 'quota-rebalance';
-          } else {
-            by = 'user';
-          }
-        }
-        break;
-      }
-    }
-  }
-
-  if (!fromProviderId && !toProviderId && !fromModelRaw && !toModelRaw && !fromAgentKind && !toAgentKind) {
-    return null;
-  }
-
-  const fromProvider = resolveReadableProviderLabel(fromProviderId, {
-    agentKind: fromAgentKind,
-    providers,
-    pluginEngines,
-    fallbackEngineName: fromEngineName,
-    t,
-  });
-  const toProvider =
-    resolveReadableProviderLabel(toProviderId, {
-      agentKind: toAgentKind,
-      providers,
-      pluginEngines,
-      fallbackEngineName: toEngineName,
-      t,
-    }) ?? currentProviderName ?? null;
-
-  const fromModel = fromModelRaw ? formatItemizedUsageModelLabel(fromModelRaw) : null;
-  const toModel = (toModelRaw ? formatItemizedUsageModelLabel(toModelRaw) : null) ?? currentModelName ?? null;
-
-  const providerIdChanged = Boolean(fromProviderId && toProviderId && fromProviderId !== toProviderId);
-  const providerChanged = Boolean(fromProvider && toProvider && fromProvider !== toProvider);
+  const { lastRouteChange, messages = [], currentModelName, t } = input;
+  const lastSwitch = lastRouteChange ? undefined : messages.findLast(
+    (message) => message.systemCardType === 'agent-switch' && message.systemCardData,
+  );
+  const change: QuotaRouteChange | null | undefined = lastRouteChange ??
+    (lastSwitch ? readQuotaRouteChange(lastSwitch) : null);
+  if (!change) return null;
+  const { from, to, by, reason } = change;
+  const fromProvider = resolveQuotaProvider(from, input);
+  const toProvider = resolveQuotaProvider(to, input);
+  const fromName = fromProvider?.label;
+  const toName = toProvider?.label;
+  const fromModel = from.model ? formatItemizedUsageModelLabel(from.model) : null;
+  const toModel = to.model ? formatItemizedUsageModelLabel(to.model) : currentModelName;
+  const providerChanged = fromProvider?.key !== toProvider?.key;
   const modelChanged = Boolean(fromModel && toModel && fromModel !== toModel);
-  const deviceChanged = (fromDeviceId ?? null) !== (toDeviceId ?? null);
-  if (!providerChanged && !providerIdChanged && !modelChanged && !deviceChanged) return null;
+  const deviceChanged = (from.agentDeviceId ?? null) !== (to.agentDeviceId ?? null);
+  if (!providerChanged && !modelChanged && !deviceChanged) return null;
 
   const kind = classifySwitchKind(by, reason);
   const reasonPrefix = resolveSwitchReasonPrefix(kind, reason, t);
+  const unknownProvider = t('quotaCard.unknownProvider');
+  const fromTarget = (providerChanged ? fromName : modelChanged ? fromModel : fromName ?? fromModel) ?? unknownProvider;
+  const toTarget = (providerChanged ? toName : modelChanged ? toModel : toName ?? toModel) ?? unknownProvider;
 
-  const fromTarget = providerChanged
-    ? fromProvider!
-    : modelChanged
-      ? fromModel!
-      : fromProvider ?? fromModel ?? t('quotaCard.unknownProvider');
-  const toTarget = providerChanged
-    ? toProvider!
-    : modelChanged
-      ? toModel!
-      : toDeviceName
-        ? `${toProvider ?? toModel ?? ''} · ${toDeviceName}`.trim()
-        : toProvider ?? toModel ?? t('quotaCard.unknownProvider');
-
+  const destination = deviceChanged && to.deviceName ? `${toTarget} · ${to.deviceName}` : toTarget;
   const baseMessage =
     kind === 'fallback'
-      ? t('quotaCard.switchSummaryFallback', { from: fromTarget, to: toTarget })
+      ? t('quotaCard.switchSummaryFallback', { from: fromTarget, to: destination })
       : kind === 'route'
-        ? t('quotaCard.switchSummaryRoute', { from: fromTarget, to: toTarget })
-        : t('quotaCard.switchSummaryManual', { from: fromTarget, to: toTarget });
+        ? t('quotaCard.switchSummaryRoute', { from: fromTarget, to: destination })
+        : t('quotaCard.switchSummaryManual', { from: fromTarget, to: destination });
 
   const summary = reasonPrefix
     ? t('quotaCard.switchSummaryWithReason', { reason: reasonPrefix, summary: baseMessage })
@@ -483,6 +451,7 @@ function modelBucketKey(model: string | null | undefined): string | null {
 export function buildProviderConsumptionSummary(input: {
   messages?: readonly ChatMessage[];
   historyComplete?: boolean;
+  historyCleared?: boolean;
   costDetails?: readonly UsageCostRow[] | null;
   lastRouteChange?: Session['runtimeLastRouteChange'] | null;
   currentProviderId?: string | null;
@@ -498,6 +467,7 @@ export function buildProviderConsumptionSummary(input: {
   const {
     messages = [],
     historyComplete = true,
+    historyCleared = false,
     costDetails,
     lastRouteChange,
     currentProviderId,
@@ -511,28 +481,14 @@ export function buildProviderConsumptionSummary(input: {
     t,
   } = input;
 
+  // The ledger and transcript exclude cleared rows while the task counters retain them.
+  if (historyCleared) return null;
+
   const unknownSource = { key: 'p:unknown', label: t('quotaCard.unknownProvider') };
-  const providerFor = (
-    source: UsageBillingSource,
-    agentKind?: string | null,
-    engineName?: string | null,
-  ) => {
-    const id = source.providerId?.trim();
-    const plugin = pluginEngines?.find((engine) =>
-      id && (engine.providerId === id || (engine.key && `acp-plugin:${engine.key}` === id)),
-    );
-    const canonicalId = plugin?.providerId?.trim() || id;
-    const directoryName = providers?.find((provider) => provider.id === canonicalId)?.name ?? plugin?.name;
-    const label = resolveReadableProviderLabel(canonicalId, {
-      providerName: directoryName || source.providerName,
-      fallbackEngineName: engineName,
-      agentKind,
-      providers,
-      pluginEngines,
-      t,
-    });
-    if (canonicalId) return { key: `p:id:${canonicalId}`, label: label ?? unknownSource.label };
-    return label ? { key: `p:name:${label.toLowerCase()}`, label } : null;
+  const directory = { providers, pluginEngines };
+  const providerFor = (source: { providerId?: string | null; providerName?: string | null }) => {
+    const provider = resolveQuotaProvider(source, directory);
+    return provider ? { key: provider.key, label: provider.label ?? unknownSource.label } : null;
   };
 
   const billingProviderFor = (source: UsageBillingSource) =>
@@ -547,7 +503,7 @@ export function buildProviderConsumptionSummary(input: {
   const currentResolvedModel =
     currentModelName?.trim() || (currentModelId ? formatItemizedUsageModelLabel(currentModelId) : null);
   const prevFromChangeProvider = lastRouteChange
-    ? providerFor({ providerId: lastRouteChange.from.providerId ?? undefined }, lastRouteChange.from.agentKind)
+    ? providerFor(lastRouteChange.from)
     : null;
   const currentModelKey = modelBucketKey(currentModelId ?? lastRouteChange?.to.model ?? currentModelName);
   const prevFromChangeModelKey = modelBucketKey(lastRouteChange?.from.model);
@@ -606,30 +562,19 @@ export function buildProviderConsumptionSummary(input: {
     }
   }
 
-  // Older receipts can inherit the provider identified by the surrounding switch.
-  const switchProvider = (data: Record<string, unknown>, side: 'from' | 'to') => {
-    const providerId = data[`${side}ProviderId`];
-    const agentKind = data[`${side}AgentKind`];
-    const engineName = data[`${side}EngineName`];
-    return providerFor(
-      { providerId: typeof providerId === 'string' ? providerId : undefined },
-      typeof agentKind === 'string' ? agentKind : null,
-      typeof engineName === 'string' ? engineName : null,
-    );
-  };
+  // Only an explicit endpoint can attribute legacy receipts in its segment.
   const firstSwitch = messages.find((msg) => msg.systemCardType === 'agent-switch' && msg.systemCardData);
-  let activeSegmentProvider = firstSwitch?.systemCardData
-    ? switchProvider(firstSwitch.systemCardData, 'from')
-    : null;
+  const initialRouteChange = firstSwitch ? readQuotaRouteChange(firstSwitch) : null;
+  let activeSegmentProvider = initialRouteChange ? providerFor(initialRouteChange.from) : null;
   let lastSwitchFromProvider: typeof activeSegmentProvider = null;
   let lastSwitchFromModelKey: string | null = null;
 
   for (const msg of messages) {
-    if (msg.systemCardType === 'agent-switch' && msg.systemCardData) {
-      const data = msg.systemCardData;
-      lastSwitchFromProvider = switchProvider(data, 'from');
-      lastSwitchFromModelKey = modelBucketKey(typeof data.fromModel === 'string' ? data.fromModel : null);
-      activeSegmentProvider = switchProvider(data, 'to');
+    const change = readQuotaRouteChange(msg);
+    if (change) {
+      lastSwitchFromProvider = providerFor(change.from);
+      lastSwitchFromModelKey = modelBucketKey(change.from.model);
+      activeSegmentProvider = providerFor(change.to);
       continue;
     }
     if (msg.role !== 'assistant' || !msg.turnUsageDetails) continue;

@@ -21068,6 +21068,7 @@ export const makerChatStore = {
   subscribeToMessageRemovals,
   subscribeLight,
   getSnapshot,
+  hasClearedHistory: (sessionId: string) => rendererClearBoundaryBySession.has(sessionId),
   acknowledgeSharedTaskRecovery(sessionId: string, episode: string) {
     setState(sessionId, state => ({ ...state, sharedTaskRecoveryAcknowledged: episode }));
   },

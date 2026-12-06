@@ -33,6 +33,7 @@ export interface SessionQuotaRoutingContext {
   binding?: ModelGroupSessionBindingView | null;
   modelGroupsConfig?: ModelGroupsConfig | null;
   lastRouteChange?: Session['runtimeLastRouteChange'] | null;
+  clearedAt?: Session['clearedAt'];
   providers?: readonly Pick<ProviderView, 'id' | 'name'>[];
   pluginEngines?: readonly NamedPluginEngineRef[];
 }
@@ -85,6 +86,9 @@ export function useSessionQuotaInsights(input: {
 
   const snapshot = useSessionUsageSnapshot(enabled ? sessionId : undefined);
   const messages = snapshot?.messages ?? EMPTY_MESSAGES;
+  const historyCleared = Boolean(
+    routingContext?.clearedAt || (enabled && sessionId && makerChatStore.hasClearedHistory(sessionId)),
+  );
   const historyComplete = Boolean(
     snapshot?.historyLoaded && !snapshot.hasMoreMessages && (snapshot.historyWindowIslands?.length ?? 0) === 0,
   );
@@ -95,9 +99,8 @@ export function useSessionQuotaInsights(input: {
         providerName: currentProviderName,
         providers: routingContext?.providers,
         pluginEngines: routingContext?.pluginEngines,
-        t,
       }) ?? currentProviderName ?? null,
-    [currentProviderId, currentProviderName, routingContext?.providers, routingContext?.pluginEngines, t],
+    [currentProviderId, currentProviderName, routingContext?.providers, routingContext?.pluginEngines],
   );
 
   const routingInfo = useMemo(
@@ -120,7 +123,6 @@ export function useSessionQuotaInsights(input: {
             messages,
             providers: routingContext?.providers,
             pluginEngines: routingContext?.pluginEngines,
-            currentProviderName: resolvedProviderName,
             currentModelName,
             t,
           })
@@ -131,7 +133,6 @@ export function useSessionQuotaInsights(input: {
       routingContext?.providers,
       routingContext?.pluginEngines,
       messages,
-      resolvedProviderName,
       currentModelName,
       t,
     ],
@@ -143,6 +144,7 @@ export function useSessionQuotaInsights(input: {
         ? buildProviderConsumptionSummary({
             messages,
             historyComplete,
+            historyCleared,
             costDetails,
             lastRouteChange: routingContext?.lastRouteChange,
             currentProviderId,
@@ -160,6 +162,7 @@ export function useSessionQuotaInsights(input: {
       enabled,
       messages,
       historyComplete,
+      historyCleared,
       costDetails,
       routingContext?.lastRouteChange,
       routingContext?.providers,

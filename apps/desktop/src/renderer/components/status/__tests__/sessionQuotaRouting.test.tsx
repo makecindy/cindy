@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, renderHook, screen, within } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import type { UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import zhCN from '@/i18n/locales/zh-CN/common.json';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { QuotaHoverCard } from '../QuotaHoverCard';
 import { MixedBalanceHeader } from '../MixedBalanceCard';
+import { useSessionQuotaInsights } from '../useSessionQuotaInsights';
 import {
   buildProviderConsumptionSummary,
   buildQuotaRoutingInfo,
@@ -31,6 +32,17 @@ const mockT = ((key: string, params?: Record<string, unknown>) => {
     params[k] !== undefined ? String(params[k]) : `{{${k}}}`,
   );
 }) as unknown as TFunction;
+
+vi.mock('@/lib/makerChatStore', () => {
+  const snapshot = { historyLoaded: true, hasMoreMessages: false, messages: [] };
+  return {
+    makerChatStore: {
+      getSnapshot: () => snapshot,
+      hasClearedHistory: () => false,
+      subscribe: () => () => {},
+    },
+  };
+});
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -569,7 +581,6 @@ describe('sessionQuotaRouting projections', () => {
     const notice = buildQuotaSwitchNotice({
       messages,
       pluginEngines: [{ key: 'antigravity', name: 'Google Gemini' }],
-      currentProviderName: 'DeepSeek',
       currentModelName: 'deepseek-reasoner',
       t: mockT,
     });
@@ -595,6 +606,84 @@ describe('sessionQuotaRouting projections', () => {
       ['previous', 'Google Gemini', '85.0k'],
       ['earlier', 'Anthropic', '110.0k'],
     ]);
+  });
+
+  it('does not equate a default-route Claude switch with Anthropic billing', () => {
+    const from = { agentKind: 'claude-code', providerId: null, model: 'claude-opus-4-6', agentDeviceId: null };
+    const to = { agentKind: 'pi', providerId: 'deepseek', model: 'deepseek-reasoner', agentDeviceId: null };
+    const messages: ChatMessage[] = [{
+      clientId: 'switch-1',
+      content: '',
+      role: 'assistant',
+      systemCardType: 'agent-switch',
+      systemCardData: {
+        fromAgentKind: 'cc',
+        fromProviderId: null,
+        fromModel: from.model,
+        toAgentKind: 'pi',
+        toProviderId: to.providerId,
+        toModel: to.model,
+      },
+    }];
+    const runtimeChange = { at: '2026-12-06T03:05:00.000Z', by: 'user' as const, reason: 'explicit', from, to };
+    for (const input of [{ lastRouteChange: runtimeChange }, { messages }]) {
+      expect(buildQuotaSwitchNotice({ ...input, t: mockT })).toMatchObject({
+        summary: '已从 其他来源 切换至 DeepSeek',
+      });
+    }
+
+    const tokenCounts = { outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, cacheHitRate: null };
+    const usage = buildProviderConsumptionSummary({
+      messages: [
+        {
+          clientId: 'gateway-turn',
+          content: '',
+          role: 'assistant',
+          turnUsageDetails: { ...tokenCounts, inputTokens: 1_000, totalTokens: 1_000, model: from.model, providerId: 'xd' },
+          turnMoney: usd(1),
+        },
+        {
+          clientId: 'legacy-turn',
+          content: '',
+          role: 'assistant',
+          turnUsageDetails: { ...tokenCounts, inputTokens: 2_000, totalTokens: 2_000, model: from.model },
+          turnMoney: usd(2),
+        },
+        ...messages,
+      ],
+      currentProviderId: to.providerId,
+      currentModelId: to.model,
+      t: mockT,
+    });
+    expect(usage?.segments).toMatchObject([
+      { role: 'current', label: 'DeepSeek', pending: true },
+      { role: 'previous', label: 'Cindy AI', costText: '$1.00' },
+      { role: 'earlier', label: '其他来源', costText: '$2.00' },
+    ]);
+  });
+
+  it('removes the task-wide breakdown when the visible ledger excludes cleared history', () => {
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1, 'actual-cost') },
+      { category: 'conversation', providerId: 'deepseek', model: 'deepseek-reasoner', money: usd(1, 'actual-cost') },
+    ];
+    const lifetimeCost = usd(12, 'actual-cost');
+    const initialProps: { clearedAt: string | null } = { clearedAt: null };
+    const { result, rerender } = renderHook(
+      ({ clearedAt }: { clearedAt: string | null }) => useSessionQuotaInsights({
+        sessionId: 'task-with-two-providers',
+        enabled: true,
+        routingContext: { clearedAt },
+        currentProviderId: 'deepseek',
+        costDetails,
+        sessionUsage: { actualMoney: lifetimeCost, estimatedValueMoney: null, totalMoney: lifetimeCost },
+      }),
+      { initialProps },
+    );
+    expect(result.current.consumptionSummary?.totalCostText).toBe('$12.00');
+    expect(result.current.consumptionSummary?.segments).toHaveLength(2);
+    rerender({ clearedAt: '2026-12-06T03:05:00.000Z' });
+    expect(result.current.consumptionSummary).toBeNull();
   });
 
   it('handles Codex -> Pi coding plan switches with readable provider labels', () => {
