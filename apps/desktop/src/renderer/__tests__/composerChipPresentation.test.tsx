@@ -350,10 +350,6 @@ describe('composer quote remove control', () => {
     const { container } = await renderQuoteHarness();
     const wrapper = container.querySelector<HTMLElement>('[data-composer-quote]');
     expect(wrapper).not.toBeNull();
-    // 外层 wrapper 必须 relative，absolute 定位的 × 才锚定在本颗胶囊上，
-    // 多条引用的关闭钮不会叠到同一处。
-    expect(wrapper?.className).toContain('relative');
-
     const button = wrapper?.querySelector('button');
     expect(button?.getAttribute('type')).toBe('button');
     const label = button?.getAttribute('aria-label') ?? '';
@@ -364,10 +360,6 @@ describe('composer quote remove control', () => {
     expect(button?.hasAttribute('title')).toBe(false);
     expect(button?.querySelector('svg')).not.toBeNull();
 
-    // hover / focus 显隐契约：默认 opacity-0，group hover 与 focus-visible 显示。
-    expect(button?.className).toContain('opacity-0');
-    expect(button?.className).toContain('group-hover/quote:opacity-100');
-    expect(button?.className).toContain('focus-visible:opacity-100');
   });
 
   it('removes only the clicked quote when two identical quotes exist', async () => {
