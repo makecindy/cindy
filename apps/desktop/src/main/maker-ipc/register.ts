@@ -20689,7 +20689,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       if (restoredFromSnapshot && item.clientId.startsWith('bot-dm:')) {
         if (!botDirectMessageServiceHolder) throw new AcceptedCallbackDispatchCancelled('Bot message recovery unavailable');
-        await botDirectMessageServiceHolder.assertRestoredQueuedDelivery(sessionId, item.clientId);
+        await botDirectMessageServiceHolder.acceptRestoredQueuedDelivery(sessionId, item.clientId);
       }
       // 已派发 → 该项不会再走 discard,释放 scheduler 的 discard 监听防泄漏。
       schedulerQueuedPromptDiscardWatchers.delete(item.clientId);
