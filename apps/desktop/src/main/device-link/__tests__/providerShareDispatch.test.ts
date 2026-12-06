@@ -121,6 +121,14 @@ describe('legacy controller quota compatibility', () => {
   });
 });
 
+describe('provider share Worker project boundary', () => {
+  it('does not inherit the same-account Worker project context channel', async () => {
+    state.access = ACCESS;
+    await expect(runInvoke(GUEST, { channel: 'maker:worker:project-context', args: ['lead'] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+  });
+});
+
 describe('provider share link admission', () => {
   it('accepts an admitted guest that declares the capability, as a background link only', () => {
     state.access = ACCESS;

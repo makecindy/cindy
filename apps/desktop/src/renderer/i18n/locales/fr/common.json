@@ -23528,7 +23528,10 @@
       "emptyRepo": "Ce dépôt n'a encore aucun commit, il est donc impossible de créer un worktree. Le Worker travaillera dans {{directory}}.",
       "detachedHead": "HEAD détachée · {{sha}}",
       "directDetached": "Les modifications seront apportées directement dans {{project}} à {{branch}}",
-      "loadFailed": "Impossible de lire le répertoire du projet."
+      "loadFailed": "Impossible de lire le répertoire du projet.",
+      "remoteUnsupported": "Impossible de confirmer la prise en charge des projets Worker sur l’ordinateur distant. Aucun Worker n’a été créé.",
+      "fallbackDefault": "Vous pouvez toujours créer le Worker dans le dossier par défaut du Lead.",
+      "useDefault": "Utiliser le dossier par défaut du Lead"
     },
     "editWorker": {
       "title": "Modifier le Worker",

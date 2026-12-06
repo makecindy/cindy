@@ -77,7 +77,9 @@ describe('remote Orca Worker creation context', () => {
     expect(sessionView).toContain(
       "pluginEnginesEnabled={Boolean(remoteDeviceId || (session && !session.deviceLinkDeviceId)) && !session?.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')}",
     );
+    expect(sessionView).toContain('projectSelectionEnabled={!!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId)}');
     expect(workerPanel).toContain('deviceId={deviceId ?? undefined}');
+    expect(workerPanel).toContain('projectSelectionEnabled={deviceId !== undefined}');
     expect(workerPanel).toContain(
       "pluginEnginesEnabled={deviceId !== undefined && !sshRemote && !isSharedTaskPeer(deviceId ?? '')}",
     );

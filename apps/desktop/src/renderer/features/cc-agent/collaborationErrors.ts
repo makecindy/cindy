@@ -1,8 +1,39 @@
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-worker-project';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryI18nKey } from '../../../shared/sharedTaskRecovery';
 import type { TFunction } from 'i18next';
 
 import { extractIpcError } from '@/utils/ipcError';
+
+export class RemoteWorkerProjectCapabilityError extends Error {
+  constructor() {
+    super('Could not confirm Worker project capability on the controlled computer');
+  }
+}
+
+type WorkerProjectOptions = Pick<Parameters<typeof window.electronAPI.maker.enableOrca>[1], 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree'>;
+
+export function hasWorkerProjectFields(options: WorkerProjectOptions): boolean {
+  return !options.executionDeviceId && (
+    options.workingDir !== undefined || options.projectPath !== undefined || options.worktree !== undefined
+  );
+}
+
+/** The existing host service uses INVALID_PARAMS for both model and project rejections.
+ * Match its specific, path-free project reasons, never the broad code alone. */
+export function remoteWorkerProjectFailure(err: unknown, options: WorkerProjectOptions): 'directory' | 'branch' | null {
+  if (!hasWorkerProjectFields(options)) return null;
+  const ipc = extractIpcError(err);
+  if (ipc?.code !== 'INVALID_PARAMS') return null;
+  // Some IPC adapters preserve the code prefix in the message as well as in err.code.
+  const prefix = '[INVALID_PARAMS] ';
+  const message = ipc.message.startsWith(prefix) ? ipc.message.slice(prefix.length) : ipc.message;
+  if (message === ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable
+    || message === ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirInvalid
+    || (options.worktree && message === ORCA_WORKER_PROJECT_REJECTION_MESSAGES.worktreeDirectoryMissing)) return 'directory';
+  if (options.worktree && message === ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing) return 'branch';
+  return null;
+}
 
 interface CollaborationStartErrorOptions {
   continueAsSingleSession?: boolean;
@@ -30,6 +61,7 @@ export function getCollaborationStartErrorMessage(
   const recoveryKey = sharedTaskRecoveryI18nKey(err);
   const limitKey = remoteAgentLimitErrorKey(err);
   const base = (() => {
+    if (err instanceof RemoteWorkerProjectCapabilityError) return t('orca.workerProject.remoteUnsupported');
     if (recoveryKey) return t(recoveryKey);
     if (limitKey) return t(limitKey);
     if (options.remoteDevice && ipcError?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {

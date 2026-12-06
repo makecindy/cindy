@@ -473,7 +473,7 @@ import {
   getDroppedFileItems,
   type DroppedFileItems,
 } from '@/lib/fileDrop';
-import { getCollaborationStartErrorMessage, workerAgentDeviceErrorMessage } from './collaborationErrors';
+import { getCollaborationStartErrorMessage, hasWorkerProjectFields, remoteWorkerProjectFailure, workerAgentDeviceErrorMessage } from './collaborationErrors';
 import { useCollabProjectPolicy } from './hooks/useCollabProjectPolicy';
 import { resolveCollabEntryPolicy } from './collabEntryPolicy';
 import { consumePendingRemoteCollab, enableRemoteCollabForSession } from './remoteCollabHandoff';
@@ -4174,6 +4174,8 @@ function CCAgentSessionContent({
       if (!collabSessionId || enableBusy) return;
       setEnableBusy(true);
       const previousWorker = collabWorker;
+      const orcaDeviceId = getStickySessionDeviceId(collabSessionId);
+      const remoteProject = !!orcaDeviceId && hasWorkerProjectFields(form);
       let workersTabOpened = false;
       const revealWorkersTab = !isCompactRail
         ? revealOrcaWorkersWithRetry({
@@ -4195,7 +4197,7 @@ function CCAgentSessionContent({
         const workerAgent = form.agent;
         const normalizedWorker = normalizeDbAgentKind(workerAgent);
         setCollabWorker(normalizedWorker === 'cc' ? 'cc' : 'codex');
-        setCreateWorkerOpen(false);
+        if (!remoteProject) setCreateWorkerOpen(false);
         // 粘滞归属(codex review P2):入口与协同策略查询都按粘滞 remoteDeviceId 指向被控端,
         // mutation 必须同口径 —— 非粘滞的 makerApiFor 在 relay 瞬断窗口内会退回本机
         // enableOrca,在**控制端**建出一个 team(本机恰有同 id 会话时还会操作错对象)。
@@ -4223,7 +4225,6 @@ function CCAgentSessionContent({
           // 首个 Worker 的 Agent 所在电脑(远程供应商)；面板只在任务所在电脑支持时才带。
           ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
         };
-        const orcaDeviceId = getStickySessionDeviceId(collabSessionId);
         if (orcaDeviceId) {
           await enableRemoteCollabForSession({
             deviceId: orcaDeviceId,
@@ -4234,6 +4235,7 @@ function CCAgentSessionContent({
         } else {
           await window.electronAPI.maker.enableOrca(collabSessionId, enableOptions);
         }
+        if (remoteProject) setCreateWorkerOpen(false);
         void sessionsStore.forceRefresh('active');
         // 远程会话:enableOrca 在被控端起了 worker session,先把该设备会话列表重拉进 store
         // (注册 worker sessionId),否则 orca split 视图按 ?worker= 加载会 404。
@@ -4250,6 +4252,8 @@ function CCAgentSessionContent({
         }
         setCollabWorker(previousWorker);
         log.error('enableOrca failed', err);
+        if (remoteProject && remoteWorkerProjectFailure(err, form)) throw err;
+        if (remoteProject) setCreateWorkerOpen(false);
         toast.error(
           (form.agentDeviceId && workerAgentDeviceErrorMessage(err, t))
             || getCollaborationStartErrorMessage(err, t, {
@@ -8389,6 +8393,7 @@ function CCAgentSessionContent({
           !!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId)
           && !session.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')
         }
+        projectSelectionEnabled={!!session && Boolean(remoteDeviceId || !session.deviceLinkDeviceId)}
         // Worker 的 Agent 默认跟 Lead 的 Agent 所在电脑(远程供应商)，模型目录也先按那台读；
         // 面板里列出与输入框同一份其他电脑 / 分享的供应商，可以换到本机或别处。
         leadAgentDeviceId={agentDeviceId ?? controlledAgentDeviceId ?? null}

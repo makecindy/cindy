@@ -23136,7 +23136,10 @@
       "emptyRepo": "このリポジトリにはまだコミットがないため、worktree を作成できません。Worker は {{directory}} で作業します。",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "{{project}} の {{branch}} で直接変更します",
-      "loadFailed": "プロジェクトのディレクトリを読み取れませんでした。"
+      "loadFailed": "プロジェクトのディレクトリを読み取れませんでした。",
+      "remoteUnsupported": "リモートコンピューターが Worker のプロジェクト設定に対応しているか確認できません。Worker は作成されていません。",
+      "fallbackDefault": "Lead の既定のディレクトリで Worker を作成できます。",
+      "useDefault": "Lead の既定のディレクトリを使う"
     },
     "editWorker": {
       "title": "Worker を編集",
