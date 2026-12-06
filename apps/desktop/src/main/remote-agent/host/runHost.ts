@@ -591,7 +591,6 @@ interface Run {
   /** 按闲置收回结束(收尾的 `closed` 行带 idleReclaimed)。 */
   idleReclaimed?: boolean;
   closedAt?: number;
-  nativeStopConfirmed?: true;
   archiveMarker?: string;
   closing: boolean;
   handle?: AgentSessionHandle;
@@ -908,7 +907,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const runs = new Map<string, Run>();
   // The stream is short lived. Keep the latest owner generation separately so
   // purging a newer stream can never make an earlier run current again.
-  const workerArchiveRuns = new Map<string, { owner: unknown; runId: string; marker: string; outcome?: 'closed' | 'startup-ended' }>();
+  type ArchiveGeneration = { owner: unknown; runId: string; marker: string; outcome?: 'closed' | 'startup-ended' | 'denied' };
+  const workerArchiveRuns = new Map<string, ArchiveGeneration>();
+  function registerArchiveGeneration(scope: string, generation?: ArchiveGeneration): void {
+    workerArchiveRuns.delete(scope);
+    if (!generation) return;
+    workerArchiveRuns.set(scope, generation);
+    if (workerArchiveRuns.size > 4096) workerArchiveRuns.delete(workerArchiveRuns.keys().next().value!);
+  }
   // Until an uploaded payload is decoded its session is unknown. Only this
   // authenticated controller's receipts are fenced during that short window.
   type OpenAdmission = { controller: string; owner: unknown; sessionId?: string };
@@ -971,15 +977,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       return 'TOTAL_LIMIT';
     }
   }
-  function assertRunCapacity(controller: string): void {
+  function assertRunCapacity(controller: string, onDenied: () => void): void {
     const limit = runCapacityLimit(controller);
-    if (limit) fail('REMOTE_AGENT_BUSY', limit === 'DEVICE_LIMIT'
+    if (!limit) return;
+    onDenied();
+    fail('REMOTE_AGENT_BUSY', limit === 'DEVICE_LIMIT'
       ? '[DEVICE_LIMIT] remote task limit for this device reached'
       : '[TOTAL_LIMIT] remote task limit for the provider computer reached');
   }
   /** A reconnect replaces only its own settled, idle instance. Never reclaim a
    * different session/relay scope or let a closing native process stop counting. */
-  async function prepareRunCapacity(controller: string, payload: RemoteAgentOpenPayload, assertAllowed: () => void): Promise<void> {
+  async function prepareRunCapacity(controller: string, payload: RemoteAgentOpenPayload, assertAllowed: () => void, onDenied: () => void): Promise<void> {
     if (!runCapacityLimit(controller)) return;
     const hostSessionId = hostSessionIdFor(guestScopeOf(controller, payload.relay), payload.sessionId);
     await withShadowLock(hostSessionId, async () => {
@@ -994,7 +1002,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         break;
       }
     });
-    assertRunCapacity(controller);
+    assertRunCapacity(controller, onDenied);
   }
   const trustOf = (controller: string): RemoteAgentControllerTrust => deps.controllerTrust?.(controller) ?? 'owner';
   /** 按控制端分开存放的目录名(影子工作区、附件与受邀者目录)。 */
@@ -1543,6 +1551,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (safeCall(run.handle.hasActiveBackgroundWork?.bind(run.handle)) === true) return true;
     if (safeCall(run.handle.isCompactingDeliveredReply?.bind(run.handle)) === true) return true;
     return false;
+  }
+
+  function workerHasActivity(run: Run): boolean {
+    return !!(run.activeTurn || run.turnRunning || run.handle?.isTurnRunning?.()
+      || busyForReclaim(run) || (run.asyncQuestionsPending ?? 0) > 0);
+  }
+
+  async function workerIsIdle(run: Run): Promise<boolean> {
+    return !workerHasActivity(run) && !(await run.handle?.hasLiveBackgroundWork?.());
   }
 
   /** 结束进程后下次发消息能否按原原生会话无缝接回（插件引擎未声明 resume/load 时绝不闲置收回）。 */
@@ -2566,7 +2583,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
       }
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
-      await finishRun(run, 'start-failed', 'navigation', payload.requireRuntimeSelection === true);
+      await finishRun(run, 'start-failed', 'navigation', !!run.handle);
     } finally {
       if (!nativeStartRequested) await settleArchiveMarker(run, 'startup-ended');
       startupComplete = true;
@@ -2771,12 +2788,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return;
       }
     }
-    if (streamFailed) {
-      append(run, { t: 'closed', reason: 'error', error: remoteAgentErrorInfo(streamError) });
-      await finishRun(run, 'error', 'navigation', false, true);
-      return;
-    }
-    await finishRun(run, 'ended', 'navigation', false);
+    // The iterator only owns the stream. An idle owner instance can now
+    // release its native handle through the same teardown as an explicit close.
+    const closeIdle = run.trust === 'owner' && !!run.archiveMarker && await workerIsIdle(run).catch(() => false)
+      && !workerHasActivity(run);
+    if (run.closing) return;
+    if (streamFailed) append(run, { t: 'closed', reason: 'error', error: remoteAgentErrorInfo(streamError) });
+    void finishRun(run, streamFailed ? 'error' : 'ended', 'navigation', closeIdle, streamFailed);
   }
 
   function bindCompanyUsage(run: Run) {
@@ -3588,7 +3606,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   async function closeStartupHandle(run: Run, handle: AgentSessionHandle): Promise<void> {
     try {
       await handle.close({ reason: 'navigation' });
-      await recordNativeStop(run);
+      await settleArchiveMarker(run, 'closed');
     } catch (error) {
       deps.log?.warn('remote agent startup handle close failed', { runId: run.id, error: String(error) });
     }
@@ -3598,11 +3616,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     await fsp.rmdir(marker);
     // Non-recursive: a concurrent admission keeps its marker and scope.
     await fsp.rmdir(path.dirname(marker)).catch(() => undefined);
-  }
-
-  async function recordNativeStop(run: Run): Promise<void> {
-    run.nativeStopConfirmed = true;
-    await settleArchiveMarker(run, 'closed');
   }
 
   async function settleArchiveMarker(run: Run, outcome: 'closed' | 'startup-ended'): Promise<void> {
@@ -3634,8 +3647,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (closeHandle && run.handle) {
       try {
         if (mode === 'detach' && run.handle.detach) await run.handle.detach({ reason: teardown });
-        else await run.handle.close({ reason: teardown });
-        stopped = mode === 'close';
+        else {
+          await run.handle.close({ reason: teardown });
+          stopped = true;
+        }
       } catch (error) {
         deps.log?.warn('remote agent close failed', { runId: run.id, error: String(error) });
       }
@@ -3671,7 +3686,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (!skipClosedEvent) run.log.append({ t: 'closed', reason, ...(run.idleReclaimed ? { idleReclaimed: true } : {}) });
     run.log.end();
     run.closedAt = now();
-    if (stopped) await recordNativeStop(run);
+    if (stopped) await settleArchiveMarker(run, 'closed');
     deps.log?.info('remote agent run finished', { runId: run.id, reason, ...(run.idleReclaimed ? { idleReclaimed: true } : {}) });
   }
 
@@ -4363,7 +4378,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         assertGeneration();
         const registered = runs.get(key(controller, runId));
         if (registered && startingRuns.has(registered)) fail('REMOTE_AGENT_BUSY', 'Worker provider run is starting');
-        if (generation.outcome === 'startup-ended') {
+        if (generation.outcome === 'startup-ended' || generation.outcome === 'denied') {
           if (request.runId) fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run did not finish a native close');
           return { sessionId: request.sessionId, runId, startupEnded: true };
         }
@@ -4372,22 +4387,22 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (run.sessionId !== request.sessionId || run.trust !== 'owner' || run.relay || run.relayKey) {
           fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
         }
-        const busy = () => run.activeTurn || run.turnRunning || run.handle?.isTurnRunning?.()
-          || busyForReclaim(run) || (run.asyncQuestionsPending ?? 0) > 0;
         if (!request.runId) {
-          if (!run.closing && busy()) fail('REMOTE_AGENT_BUSY', 'Worker provider run is busy');
+          if (!run.closing && workerHasActivity(run)) fail('REMOTE_AGENT_BUSY', 'Worker provider run is busy');
           return { sessionId: run.sessionId, runId };
         }
         if (!run.closing) {
-          if (busy() || await run.handle?.hasLiveBackgroundWork?.()) {
+          if (!await workerIsIdle(run)) {
             fail('REMOTE_AGENT_BUSY', 'Worker provider run is busy');
           }
           assertGeneration();
-          if (busy()) fail('REMOTE_AGENT_BUSY', 'Worker provider run is busy');
+          if (workerHasActivity(run)) fail('REMOTE_AGENT_BUSY', 'Worker provider run is busy');
           await finishRun(run, 'closed', 'navigation');
+        } else {
+          await runFinishes.get(run);
         }
         assertGeneration();
-        if (run.closedAt === undefined || !run.nativeStopConfirmed) {
+        if (workerArchiveRuns.get(scope)?.outcome !== 'closed') {
           fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
         }
         await assertOnlyGeneration();
@@ -4916,10 +4931,20 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
         }
         let payload = decodeOpenPayload('json' in request.payload ? request.payload.json : await resolvePayload(controller, request.payload));
+        const scope = key(controller, payload.sessionId);
+        const latest = workerArchiveRuns.get(scope);
+        const marker = path.join(deps.runsRoot, 'worker-archive', createHash('sha256').update(scope).digest('hex'), randomUUID());
+        // A refusal owns no process. Never replace an unresolved instance or a
+        // generation registered while this request was awaiting admission.
+        const onDenied = () => {
+          if (!admission || payload.relay || disposed || !deps.isOwnerCurrent(openOwner)
+            || !deps.isControllerAuthorized(controller) || trustOf(controller) !== 'owner'
+            || workerArchiveRuns.get(scope) !== latest || (latest && !latest.outcome)) return;
+          registerArchiveGeneration(scope, { owner: openOwner, runId: request.runId, marker, outcome: 'denied' });
+        };
         if (admission) {
           admission.sessionId = payload.sessionId;
-          const latest = workerArchiveRuns.get(key(controller, payload.sessionId));
-          if (latest?.runId === request.runId && deps.isOwnerCurrent(latest.owner)) return {};
+          if (latest?.runId === request.runId && latest.outcome !== 'denied' && deps.isOwnerCurrent(latest.owner)) return {};
         }
         // 供应商组的组所在电脑替受邀者中转过来的任务：不论那台是不是同账号，都按受邀者隔离运行。
         const relayKey = payload.relay;
@@ -4989,7 +5014,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         let providerId: string | undefined;
         if (pluginEngine) {
           const engineId = payload.options.providerId;
-          if (!engineId || !deps.pluginEngines!.isOffered(engineId, controller, payload.options.model)) failProviderNotAllowed();
+          if (!engineId || !deps.pluginEngines!.isOffered(engineId, controller, payload.options.model)) {
+            onDenied();
+            failProviderNotAllowed();
+          }
           providerId = engineId;
         } else if (deps.providerAccess) {
           const runtimeAxes = payload.requireRuntimeSelection && controllerTrust === 'owner'
@@ -5003,7 +5031,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             payload.sessionId,
             { groupRouting: groupRouted, runtimeAxes },
           );
-          if (!resolved) failProviderNotAllowed();
+          if (!resolved) {
+            onDenied();
+            failProviderNotAllowed();
+          }
           providerId = resolved;
           payload = { ...payload, options: { ...payload.options, providerId: resolved } };
         }
@@ -5076,6 +5107,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         if (!relayTo && !blockedResumeMember && !pluginEngine && !deps.isAgentAvailable(builtinKindOf(request.agentKind))) {
           reserved?.release();
+          onDenied();
           fail('REMOTE_AGENT_UNSUPPORTED', `${request.agentKind} is not available on this computer`);
         }
         if (controllerTrust === 'guest' && deps.directGuestExecution?.sessionDelegated(controller, payload.sessionId)) {
@@ -5123,17 +5155,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             failProviderNotAllowed();
           }
         };
-        const scope = key(controller, payload.sessionId);
         // Same-account peers may also open shared relay runs. Fence both routes
         // before admission so cache eviction or a provider restart loses only
         // positive receipts. The physical instance owns a unique marker.
         const archiveMarker = controllerTrust === 'owner' && !groupRouted && !relayTo && !blockedResumeMember
-          ? path.join(deps.runsRoot, 'worker-archive', createHash('sha256').update(scope).digest('hex'), randomUUID())
+          ? marker
           : undefined;
         try {
           // Authorization must succeed before retiring an old idle instance.
           assertOpenAllowed();
-          await prepareRunCapacity(controller, payload, assertOpenAllowed);
+          await prepareRunCapacity(controller, payload, assertOpenAllowed, onDenied);
           if (runs.has(key(controller, request.runId))) { reserved?.release(); return {}; }
           if (archiveMarker) {
             // A concurrent confirmed stop can remove the empty parent between
@@ -5151,7 +5182,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           // Nothing owns the load until runs.set. Revalidate after close, then
           // keep the final capacity check and registration synchronous.
           assertOpenAllowed();
-          assertRunCapacity(controller);
+          assertRunCapacity(controller, onDenied);
         } catch (error) {
           if (archiveMarker) await clearArchiveMarker(archiveMarker).catch(() => undefined);
           reserved?.release();
@@ -5196,11 +5227,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(pluginGuestAccountRecovery && payload.acceptsGroupSwitch === true ? { pluginAccountSwitch: true } : {}),
           ...(reserved && !relayTo ? { groupLoad: reserved } : {}),
         };
-        workerArchiveRuns.delete(scope);
-        if (archiveMarker && run.trust === 'owner' && !run.relayKey && !groupRouted && !relayTo) {
-          workerArchiveRuns.set(scope, { owner: run.owner, runId: run.id, marker: archiveMarker });
-          if (workerArchiveRuns.size > 4096) workerArchiveRuns.delete(workerArchiveRuns.keys().next().value!);
-        }
+        registerArchiveGeneration(scope, archiveMarker && run.trust === 'owner' && !run.relayKey
+          ? { owner: run.owner, runId: run.id, marker: archiveMarker } : undefined);
         runs.set(key(controller, request.runId), run);
         startingRuns.add(run);
         ensureSweep();

@@ -531,7 +531,7 @@ describe('idle reclaim by the provider', () => {
 
   // After failover to B the execution host still needs a read-only answer
   // from A. Use the real provider dispatcher on both sides of that check.
-  it.each([true, false])('archives on B only after provider A settles its new startup (probe during admission=%s)', async probeDuringAdmission => {
+  it.each(['startup', 'startup-unprobed', 'provider', 'capacity'])('archives on B only after provider A settles its new startup (%s)', async refusal => {
     const sessionId = 'task-1';
     const controller = 'execution-device';
     const probe = { op: 'worker-archive', sessionId };
@@ -547,8 +547,9 @@ describe('idle reclaim by the provider', () => {
       captureOwner: () => owner, isOwnerCurrent: value => value === owner, startHosted: startA,
       providerAccess: { resolve: async () => {
         if (blockAdmission) { entered.resolve(); await resume.promise; }
-        return 'provider';
+        return blockAdmission && refusal === 'provider' ? null : 'provider';
       }, isAllowed: () => true },
+      readLimits: () => ({ total: blockAdmission && refusal === 'capacity' ? 0 : 16, perDevice: 16 }),
     });
     const b = await openBusy(0, { turn: false, background: 0, wake: 0 });
     const save = vi.fn(async () => {});
@@ -575,19 +576,90 @@ describe('idle reclaim by the provider', () => {
       blockAdmission = true;
       admission = open(RUN_2);
       await entered.promise;
-      if (probeDuringAdmission) {
+      if (refusal !== 'startup-unprobed') {
         await expect(execution.archive(pinned)).rejects.toThrow(/starting/);
         expect(save).not.toHaveBeenCalled();
       }
       resume.resolve();
-      await admission;
+      if (refusal.startsWith('startup')) await admission;
+      else await expect(admission).rejects.toThrow();
       await vi.waitFor(async () => { await expect(a.handle(controller, probe)).resolves.toEqual({ sessionId, runId: RUN_2, startupEnded: true }); });
       await expect(execution.archive(pinned)).resolves.toEqual({ runtimeClosed: true });
       expect(save).toHaveBeenCalledOnce();
-      expect(startA).toHaveBeenCalledTimes(2);
+      expect(startA).toHaveBeenCalledTimes(refusal.startsWith('startup') ? 2 : 1);
       owner = 'another-owner';
       await expect(a.handle(controller, probe)).rejects.toThrow(/cannot be confirmed/);
-    } finally { resume.resolve(); await admission; await a.dispose(); await b.host.dispose(); }
+    } finally { resume.resolve(); await admission?.catch(() => undefined); await a.dispose(); await b.host.dispose(); }
+  });
+
+  it.each([false, true])('records an initial denied open without replacing an overlapping admission (replacement=%s)', async replace => {
+    const entered = whenStarted(), resume = whenStarted(), started = whenStarted();
+    let first = true;
+    const host = createRemoteAgentHost({
+      runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      providerAccess: { resolve: async () => {
+        if (!first) return 'provider';
+        first = false;
+        entered.resolve();
+        await resume.promise;
+        return null;
+      }, isAllowed: () => true },
+      startHosted: async input => { started.resolve(); return busyHandle(input, { turn: true, wake: 0, background: 0 }); },
+    });
+    const probe = { op: 'worker-archive', sessionId: 'task-1' };
+    const open = (id: string) => host.handle('controller', { op: 'open', agentKind: 'claude-code', runId: id, payload: { json: openPayload(probe.sessionId) } });
+    const rejected = expect(open(RUN_1)).rejects.toThrow(/provider/);
+    try {
+      await entered.promise;
+      if (replace) { await open(RUN_2); await started.promise; }
+      resume.resolve();
+      await rejected;
+      if (replace) {
+        await expect(host.handle('controller', { ...probe, runId: RUN_1 })).rejects.toThrow(/cannot be confirmed/);
+        await vi.waitFor(async () => { await expect(host.handle('controller', probe)).rejects.toThrow(/busy/); });
+      } else {
+        await expect(host.handle('controller', probe)).resolves.toEqual({ sessionId: probe.sessionId, runId: RUN_1, startupEnded: true });
+        await open(RUN_1);
+        await started.promise;
+        await vi.waitFor(async () => { await expect(host.handle('controller', probe)).rejects.toThrow(/busy/); });
+      }
+    } finally { resume.resolve(); await host.dispose(); }
+  });
+
+  it.each(['success', 'failure', 'active', 'race'])('settles native EOF through the instance close (%s)', async outcome => {
+    const consuming = whenStarted(), eof = whenStarted(), closing = whenStarted(), release = whenStarted();
+    const close = vi.fn(async () => {
+      closing.resolve();
+      await release.promise;
+      if (outcome === 'failure') throw new Error('still alive');
+    });
+    const host = createRemoteAgentHost({
+      runsRoot, isControllerAuthorized: () => true, isAgentAvailable: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      startHosted: async input => ({
+        ...idleHandle(input), close, isTurnRunning: () => outcome === 'active',
+        events: async function* () { consuming.resolve(); await eof.promise; },
+      }),
+    });
+    const target = { op: 'worker-archive', sessionId: 'task-1', runId: RUN_1 };
+    try {
+      await host.handle('controller', { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload(target.sessionId) } });
+      await consuming.promise;
+      const explicit = outcome === 'race' ? host.handle('controller', target) : undefined;
+      if (explicit) await closing.promise;
+      eof.resolve();
+      release.resolve();
+      if (explicit) await explicit;
+      if (outcome === 'active') {
+        await vi.waitFor(async () => { await expect(host.handle('controller', target)).rejects.toThrow(/unconfirmed/); });
+        expect(close).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+        if (outcome === 'failure') await expect(host.handle('controller', target)).rejects.toThrow(/unconfirmed/);
+        else await vi.waitFor(async () => { await expect(host.handle('controller', target)).resolves.toMatchObject({ runtimeClosed: true }); });
+      }
+    } finally { eof.resolve(); release.resolve(); await host.dispose(); }
   });
 
   it('keeps a live successor current when cleanup of the previous startup arrives late', async () => {
