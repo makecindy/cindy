@@ -472,6 +472,27 @@ export function pluginEngineModelRows(
   return activeModelId === PLUGIN_ENGINE_DEFAULT_MODEL ? [defaultRow, ...models] : models;
 }
 
+export function resolveNewSessionPluginEngineSelection(
+  engines: readonly MobilePluginEngine[],
+  selection: MobilePluginEngineSelection,
+  permissionMode: string | null,
+) {
+  const engine = findPluginEngine(engines, selection.providerId, selection.deviceId ?? null);
+  if (!engine || !isPluginEngineSelectable(engine)) return null;
+  const hostRouted = pluginEngineHostProviderIdFromProviderId(selection.providerId) !== null;
+  if (hostRouted && (!engine.hostModelRouting || !selection.modelId || selection.modelId === PLUGIN_ENGINE_DEFAULT_MODEL)) return null;
+  const modelId = hostRouted || pluginEngineModelRows(engine, selection.modelId).some((row) => row.id === selection.modelId)
+    ? selection.modelId
+    : PLUGIN_ENGINE_DEFAULT_MODEL;
+  return {
+    engine,
+    providerId: hostRouted ? selection.providerId : engine.providerId,
+    modelId,
+    effort: resolvePluginEngineEffort(engine, modelId, selection.effort),
+    permissionMode: pluginEnginePermissionMode(permissionMode, engine),
+  };
+}
+
 /** 该模型实际使用的思考深度：选中的档位在它列出的档位里就用，否则用它的默认档；没有档位为 null。 */
 export function resolvePluginEngineEffort(
   engine: Pick<MobilePluginEngine, 'models'> | null | undefined,

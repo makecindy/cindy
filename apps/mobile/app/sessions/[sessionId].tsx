@@ -10789,44 +10789,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     return false;
   }, [sessionId, deviceId, canUseRemoteSessionControls, controlBusy, maker, showTransientNotice, t]);
-  const resetDeferredModelGroupEffort = useCallback(async (): Promise<boolean> => {
-    if (!sessionId || !deviceId || !currentSession || !canUseRemoteSessionControls || controlBusy) return false;
-    if (!activeSessionModelGroupBinding?.pendingSwitch || activeSessionModelGroupBinding.isSourceRoute) return false;
-    const deviceAtStart = deviceId;
-    const sshHostId = currentSession.remoteHostId || undefined;
-    const location = sshHostId
-      ? { agentDeviceId: null }
-      : (!agentLocationMovable ? { agentDeviceId: nextAgentDeviceId ?? null } : undefined);
-    const { deferredEffort: _cleared, taskEffort: _clearedTaskEffort, taskEffortLevel: _clearedTaskLevel, ...restBinding } = activeSessionModelGroupBinding;
-    const saved = await runControlAction(
-      async () => {
-        const staged = await stageHostSessionModelGroup(maker, sessionId, activeSessionModelGroupBinding.selection.id, { location });
-        if (!staged) throw new Error('STAGE_MODEL_GROUP_FAILED');
-      },
-      { modelGroupBinding: restBinding },
-    );
-    if (saved && deviceIdRef.current === deviceAtStart && typeof maker.getModelGroupSessionBinding === 'function') {
-      void maker.getModelGroupSessionBinding(sessionId)
-        .then((raw) => {
-          if (deviceIdRef.current !== deviceAtStart) return;
-          const binding = parseHostModelGroupSessionBinding(raw);
-          if (binding) remoteSessionStore.applySessionPatch(deviceAtStart, sessionId, { modelGroupBinding: binding });
-        })
-        .catch(() => undefined);
-    }
-    return saved;
-  }, [activeSessionModelGroupBinding, agentLocationMovable, canUseRemoteSessionControls, controlBusy, currentSession, deviceId, maker, nextAgentDeviceId, runControlAction, sessionId]);
   const updatePendingRouteDeferredEffort = useCallback((next: string) => {
     if (!sessionId || !deviceId || !activeSessionModelGroupBinding?.pendingSwitch) return false;
+    if (!next && (activeSessionModelGroupBinding.isSourceRoute || !activeSessionModelGroupBinding.deferredEffort)) return false;
     const deviceAtStart = deviceId;
+    const { deferredEffort: _effort, taskEffort: _taskEffort, taskEffortLevel: _level, ...routeBinding } = activeSessionModelGroupBinding;
     return runControlAction(
       () => maker.setEffort(sessionId, next, { taskChoice: true }),
       {
         modelGroupBinding: {
-          ...activeSessionModelGroupBinding,
-          deferredEffort: next,
-          taskEffort: true,
-          taskEffortLevel: next,
+          ...routeBinding,
+          ...(next ? { deferredEffort: next, taskEffort: true, taskEffortLevel: next } : {}),
         },
       },
     ).then((ok) => {
@@ -10894,9 +10867,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
     }
     const deferred = activeSessionModelGroupBinding.deferredEffort ?? null;
-    if (efforts.length < 2 && deferred) {
-      efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
-    }
     const chosenEffort = (deferred && efforts.includes(deferred) ? deferred : null)
       ?? (defaultEffort && efforts.includes(defaultEffort) ? defaultEffort : null)
       ?? (efforts[0] ?? null);
@@ -10989,7 +10959,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         t,
         (next) => {
           if (next) updatePendingRouteDeferredEffort(next);
-          else if (deferredEffort) void resetDeferredModelGroupEffort();
+          else if (deferredEffort) void updatePendingRouteDeferredEffort('');
         },
         t('models.modelGroups.picker.taskEffortHint'),
       );
@@ -11063,7 +11033,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     sessionHostModelGroups,
     sessionHostModelGroupsPayload?.expandedRoutes,
     sessionId,
-    resetDeferredModelGroupEffort,
     t,
     updatePendingRouteDeferredEffort,
   ]);

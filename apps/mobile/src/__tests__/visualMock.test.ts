@@ -815,6 +815,9 @@ it('switches a task onto a smart route the way the Host does: resolve, stage for
   // Changing only this task's effort while the switch is pending is kept on the staged route.
   await invoke('maker:set-effort', [sessionId, 'low', { taskChoice: true }]);
   expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toMatchObject({ pendingSwitch: true, deferredEffort: 'low' });
+  await invoke('maker:set-effort', [sessionId, '', { taskChoice: true }]);
+  const { deferredEffort: _effort, ...route } = staged;
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toEqual(route);
 
   // Picking a concrete model by hand leaves the route; so does an explicit unbind (also for the bundled binding).
   await invoke('maker:set-model', [sessionId, 'claude-haiku-5-5', 'anthropic']);

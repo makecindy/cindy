@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMobileScheduleDraft } from '@cindy/maker-shared/schedule-form';
+import { buildMobileScheduleInput, createMobileScheduleDraft } from '@cindy/maker-shared/schedule-form';
 import {
   AutomationModelPickerSheet,
   automationDraftModelLabel,
@@ -142,12 +142,13 @@ describe('AutomationModelPickerSheet', () => {
     h.resolveHostModelGroup.mockResolvedValue({
       outcome: 'routed',
       groupName: 'Daily Mix',
+      modelName: 'GPT-5.5',
       route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', effort: 'medium', fastMode: false },
     });
     await h.picker.unified.modelGroups.onSelect('route-daily');
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', effort: 'medium', modelGroup: 'route-daily' }),
-      { routeName: 'Daily Mix', modelName: 'gpt-5.5' },
+      { routeName: 'Daily Mix', modelName: 'GPT-5.5' },
     );
   });
 
@@ -162,6 +163,7 @@ describe('AutomationModelPickerSheet', () => {
       modelAgentDeviceId: 'remote-mac',
       providerId: 'acp-plugin:demo:engine',
       model: 'default',
+      modelGroup: 'route-old',
     };
     await act(async () => root.render(createElement(AutomationModelPickerSheet, {
       visible: true,
@@ -204,5 +206,17 @@ describe('AutomationModelPickerSheet', () => {
       }),
       { modelName: 'GPT-5.5', routeName: null },
     );
+    expect(buildMobileScheduleInput({ ...draft, ...onChange.mock.lastCall?.[0] })).toMatchObject({
+      targetSessionId: 'sess-1', modelGroup: null, model: 'gpt-5.5', providerId: 'openai',
+    });
+
+    h.resolveHostModelGroup.mockResolvedValue({
+      outcome: 'routed', groupName: 'Daily Mix', modelName: 'GPT-5.5',
+      route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', effort: 'medium', fastMode: false },
+    });
+    await h.picker.unified.modelGroups.onSelect('route-daily');
+    expect(buildMobileScheduleInput({ ...draft, ...onChange.mock.lastCall?.[0] })).toMatchObject({
+      targetSessionId: 'sess-1', modelGroup: 'route-daily',
+    });
   });
 });

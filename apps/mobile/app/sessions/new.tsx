@@ -452,10 +452,8 @@ import {
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
 import {
   findPluginEngine,
-  isPluginEngineSelectable,
   pluginEngineModelName,
-  pluginEngineModelRows,
-  pluginEnginePermissionMode,
+  resolveNewSessionPluginEngineSelection,
   resolvePluginEngineEffort,
   useControlledRemotePluginEngines,
   usePluginEngines,
@@ -870,26 +868,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const activePluginEngineRaw = useMemo(() => {
     if (!pluginEngineChoice || pluginEngineChoice.controlledDeviceId !== selectedDeviceId) return null;
-    const engine = findPluginEngine(
+    return resolveNewSessionPluginEngineSelection(
       allDraftPluginEnginesRaw,
-      pluginEngineChoice.selection.providerId,
-      pluginEngineChoice.selection.deviceId ?? null,
+      pluginEngineChoice.selection,
+      pluginEngineChoice.permissionMode,
     );
-    if (!engine || !isPluginEngineSelectable(engine)) return null;
-    const requested = pluginEngineChoice.selection.modelId;
-    const modelId = pluginEngineModelRows(engine, requested).some((row) => row.id === requested)
-      ? requested
-      : PLUGIN_ENGINE_DEFAULT_MODEL;
-    return {
-      engine,
-      modelId,
-      effort: resolvePluginEngineEffort(engine, modelId, pluginEngineChoice.selection.effort),
-      permissionMode: pluginEnginePermissionMode(pluginEngineChoice.permissionMode, engine),
-    };
   }, [allDraftPluginEnginesRaw, pluginEngineChoice, selectedDeviceId]);
   const pluginEnginePick = useMemo(() => activePluginEngineRaw
     ? {
-        providerId: activePluginEngineRaw.engine.providerId,
+        providerId: activePluginEngineRaw.providerId,
         model: activePluginEngineRaw.modelId,
         effort: activePluginEngineRaw.effort ?? '',
         permissionMode: activePluginEngineRaw.permissionMode,
@@ -3074,7 +3061,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           engines: allDraftPluginEngines,
           active: activePluginEngine
             ? {
-                providerId: activePluginEngine.engine.providerId,
+                providerId: activePluginEngine.providerId,
                 modelId: activePluginEngine.modelId,
                 ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
                 ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
@@ -3171,7 +3158,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (!validEffort) return;
     userTouchedRuntimeRef.current = true;
     const selection: MobilePluginEngineSelection = {
-      providerId: activePluginEngine.engine.providerId,
+      providerId: activePluginEngine.providerId,
       modelId: activePluginEngine.modelId,
       effort: validEffort,
       ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),

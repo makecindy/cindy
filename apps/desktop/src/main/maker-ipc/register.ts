@@ -27879,9 +27879,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const saved = await modelChoiceStore.read(sessionId);
     if (saved?.choice.kind !== 'route') return false;
     assertCurrent();
+    const { effort: _effort, taskEffort: _taskEffort, ...routeOptions } = saved.choice.options;
     await modelChoiceStore.write(
       sessionId,
-      { kind: 'route', selection: saved.choice.selection, options: { ...saved.choice.options, effort, taskEffort: true } },
+      { kind: 'route', selection: saved.choice.selection, options: { ...routeOptions, ...(effort ? { effort, taskEffort: true } : {}) } },
       saved.raw,
     );
     return true;

@@ -362,7 +362,8 @@ export function createSetSessionEffort(ports: {
         );
       }
       const userIntent = agentSwitchPending.get(sessionId);
-      if (isUserPendingAgentSwitchIntent(userIntent)) {
+      const clearingDeferredEffort = taskChoice && effort === '';
+      if (!clearingDeferredEffort && isUserPendingAgentSwitchIntent(userIntent)) {
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
         const result = await stagePendingUserRuntimeAxis(sessionId, userIntent, { effort }, assertOwnerCurrent);
@@ -376,6 +377,7 @@ export function createSetSessionEffort(ports: {
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse;
       }
+      if (clearingDeferredEffort) throwIpcError('PRECONDITION_FAILED', 'No pending route to reset');
       if (await updateSavedScheduledAxis(sessionId, { effort: effort as ScheduledModelSelection['effort'] }, () => {
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();

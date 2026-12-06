@@ -303,8 +303,9 @@ export function visualPickerUnbindRoute(sessionId: string): boolean {
 /** 待生效期间只为这个任务改强度(`maker:set-effort` 的 `taskChoice`)：记到待生效的那条路由上。返回是否记下了。 */
 export function visualPickerSetPendingRouteEffort(sessionId: string, effort: string): boolean {
   const binding = visualPickerRouteBinding(sessionId);
-  if (!binding || binding.pendingSwitch !== true || !effort) return false;
-  routeBindings.set(sessionId, { ...binding, deferredEffort: effort });
+  if (!binding || binding.pendingSwitch !== true) return false;
+  const { deferredEffort: _effort, ...routeBinding } = binding;
+  routeBindings.set(sessionId, { ...routeBinding, ...(effort ? { deferredEffort: effort } : {}) });
   return true;
 }
 

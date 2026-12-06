@@ -172,7 +172,7 @@ export function AutomationModelPickerSheet({
         fastMode: mappedAgent === 'acp' ? false : (route.fastMode ?? overrides?.fastMode ?? false),
         modelGroup: id,
       },
-      { routeName, modelName: route.model },
+      { routeName, modelName: resolved.modelName },
     );
     return true;
   };
