@@ -1344,13 +1344,17 @@ function ActivityWorkGroupBlock({
   // 外层完成态组展开成文字 + 内层动作组;内层动作组与运行态组复用本组件,
   // 展开后直接渲染 thinking /工具行,不再多套一层子卡摘要。
   const onToggle = useCallback(() => {
-    if (effectiveExpanded && focusAnnotationPreviewForHost(blockId)) return;
+    const willUnmountLivePreview = !effectiveExpanded && isLivePreviewVisible;
+    if (
+      (effectiveExpanded || willUnmountLivePreview) &&
+      focusAnnotationPreviewForHost(blockId)
+    ) return;
     if (deferred && !deferred.setVisible) {
       deferred.toggle();
       return;
     }
     setExpanded((v) => !v);
-  }, [blockId, deferred, effectiveExpanded, setExpanded]);
+  }, [blockId, deferred, effectiveExpanded, isLivePreviewVisible, setExpanded]);
   const onActivatePreview = useCallback(() => {
     if (!liveHeadless) {
       onToggle();

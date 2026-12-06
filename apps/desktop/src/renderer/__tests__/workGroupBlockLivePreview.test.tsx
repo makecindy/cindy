@@ -799,6 +799,52 @@ describe('WorkGroupBlock — running latest-three preview', () => {
     expect(screen.getByText('checking the current state')).toBeTruthy();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：运行态工作过程折叠预览中打开图片并标注后，展开会替换 live preview 子树；
+  //   同组未保存预览必须阻止展开、保持 live preview 并获得焦点。
+  // - Bug／规则依据：#11952 round 74 review PRRT_kwDOTgdRUs7ANOy6。
+  // - 现有覆盖缺口：旧守卫只挡住展开后的折叠，未挡住从折叠预览切换到完整明细。
+  // - 最小失败输入：运行态 live preview + body 下同组 unsaved marker -> 点击组头。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('keeps a live preview mounted when expansion would replace its unsaved image editor', () => {
+    const preview = document.body.appendChild(document.createElement('div'));
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.workGroupPreview = 'work:live-annotation';
+    preview.tabIndex = -1;
+    try {
+      render(
+        createElement(WorkGroupBlock, {
+          pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+          blockId: 'work:live-annotation',
+          isStreaming: true,
+          childItems: [
+            tools('seg-1', [mkTool('t1'), mkTool('t2'), mkTool('t3'), mkTool('t4')]),
+          ],
+        }),
+      );
+      const header = screen.getByText('chat.workGroup.working').closest('button');
+      if (!header) throw new Error('Missing work-group header button');
+      const expandedTools = () =>
+        Array.from(document.querySelectorAll('[data-testid="direct-tool"]')).filter(
+          (node) => !node.closest('[data-live-work-preview="true"]'),
+        );
+      expect(document.querySelector('[data-live-work-preview="true"]')).toBeTruthy();
+
+      fireEvent.click(header);
+
+      expect(document.querySelector('[data-live-work-preview="true"]')).toBeTruthy();
+      expect(expandedTools()).toHaveLength(0);
+      expect(document.activeElement).toBe(preview);
+
+      preview.remove();
+      fireEvent.click(header);
+      expect(expandedTools()).toHaveLength(4);
+    } finally {
+      preview.remove();
+      document.querySelectorAll('[data-preview-annotation-unsaved="true"]').forEach((node) => node.remove());
+    }
+  });
+
   it('shares thinking expansion state between the live preview and full work-group view', () => {
     render(
       createElement(WorkGroupBlock, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,

@@ -1748,6 +1748,114 @@ describe('ImageLightbox annotate mode', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：两个兄弟编辑器从已保存 X 打开，A 先撤销 X、B 再新增 Y；
+  //   A 放弃应恢复 X 并保留 Y，第二次 Discard 不能把 X 当作外部删除。
+  // - Bug／规则依据：#11952 round 74 review PRRT_kwDOTgdRUs7ANOy8。
+  // - 现有覆盖缺口：上一轮只覆盖「A Undo 时 B 已有 Y」，未覆盖「A 已发布 Undo 后 B 才新增 Y」。
+  // - 最小失败输入：saved X -> A Undo -> B draw Y -> A Discard -> A Close/Discard；修复前 X 被删。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('derives external deletions from the last published snapshot', async () => {
+    const savedStroke: Stroke = {
+      points: [{ x: 0.15, y: 0.15 }, { x: 0.25, y: 0.25 }],
+    };
+    const onDraftChange = vi.fn();
+    function Host() {
+      const [strokes, setStrokes] = useState<Stroke[]>([savedStroke]);
+      const annotationEdit = {
+        initialStrokes: strokes,
+        onDraftChange: ({ strokes: next }: { strokes: Stroke[] }) => {
+          onDraftChange({ strokes: next });
+          setStrokes(next);
+        },
+        onSave: vi.fn(),
+      };
+      return (
+        <ConfirmDialogProvider>
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            initialStrokes={strokes}
+            annotationEdit={annotationEdit}
+          />
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            initialStrokes={strokes}
+            annotationEdit={annotationEdit}
+          />
+        </ConfirmDialogProvider>
+      );
+    }
+    render(<Host />);
+    const images = Array.from(document.body.querySelectorAll<HTMLImageElement>('img'));
+    expect(images).toHaveLength(2);
+    images.forEach(loadImage);
+    const panels = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[data-lightbox-layer]'),
+    );
+    expect(panels).toHaveLength(2);
+    fireEvent.click(within(panels[0]).getByRole('button', { name: label('chat.media.annotate') }));
+    fireEvent.click(within(panels[1]).getByRole('button', { name: label('chat.media.annotate') }));
+
+    await act(async () => {
+      fireEvent.click(
+        within(panels[0]).getByRole('button', { name: label('chat.media.annotateUndo') }),
+      );
+    });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toEqual([]),
+    );
+
+    drawStrokeAt(images[1], { x: 60, y: 60 }, { x: 90, y: 90 });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toHaveLength(1),
+    );
+    const siblingStroke = onDraftChange.mock.calls.at(-1)?.[0].strokes[0] as Stroke;
+
+    await act(async () => {
+      fireEvent.click(
+        within(panels[0]).getByRole('button', { name: label('chat.media.annotateDiscard') }),
+      );
+    });
+    const firstDiscard = await screen.findByRole('alertdialog');
+    await act(async () => {
+      fireEvent.click(
+        within(firstDiscard).getByRole('button', {
+          name: label('chat.media.annotateDiscardConfirmAction'),
+        }),
+      );
+    });
+    await waitFor(() => {
+      const latest = onDraftChange.mock.calls.at(-1)?.[0].strokes;
+      expect(latest).toHaveLength(2);
+      expect(latest).toContainEqual(savedStroke);
+      expect(latest).toContainEqual(siblingStroke);
+    });
+
+    await act(async () => {
+      fireEvent.click(
+        within(panels[0]).getByRole('button', { name: label('chat.lightbox.close') }),
+      );
+    });
+    const closeDiscard = screen.queryByRole('alertdialog');
+    if (closeDiscard) {
+      await act(async () => {
+        fireEvent.click(
+          within(closeDiscard).getByRole('button', {
+            name: label('chat.media.annotateDiscardConfirmAction'),
+          }),
+        );
+      });
+    }
+    await waitFor(() => {
+      const latest = onDraftChange.mock.calls.at(-1)?.[0].strokes;
+      expect(latest).toHaveLength(2);
+      expect(latest).toContainEqual(savedStroke);
+      expect(latest).toContainEqual(siblingStroke);
+    });
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：ImageLightbox 的集合实时元数据与独立离开结算；清空草稿后返回
   //   不复活旧笔迹；独立关闭保存期间的新宿主请求在保存完成后仍被应用。
   // - Bug／规则依据：#11952 round 14 review PRRT_kwDOTgdRUs66r4HB、

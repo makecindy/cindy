@@ -1273,14 +1273,14 @@ function ImageLightboxContent({
         (stroke) =>
           !previousPublished.some((published) => sameStrokePoints(published, stroke)),
       );
-      const externalRemoved = baselineStrokesRef.current.filter(
+      const externalRemoved = previousPublished.filter(
         (stroke) =>
-          !currentParentStrokes.some((parent) => sameStrokePoints(parent, stroke)) &&
-          !removed.some((entry) => sameStrokePoints(entry, stroke)),
+          !currentParentStrokes.some((parent) => sameStrokePoints(parent, stroke)),
       );
-      // Only another editor's parent-draft changes rebase the discard baseline.
-      // A local undo can remove a saved stroke from `next` and from the parent
-      // draft, but discarding that undo must still restore the saved stroke.
+      // Only another editor's parent-draft deletions count as external. A
+      // local undo/discard may already have removed a saved stroke from this
+      // editor's published snapshot, so absence from the parent alone is not
+      // evidence that the saved baseline should lose it.
       const savedBaseline = [
         ...baselineStrokesRef.current.filter(
           (stroke) =>

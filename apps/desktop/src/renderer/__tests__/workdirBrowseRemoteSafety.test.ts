@@ -132,6 +132,16 @@ const workerSelectionSource = readFileSync(
   'utf8',
 );
 
+const workGroupBlockSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'WorkGroupBlock.tsx'),
+  'utf8',
+);
+
+const imageLightboxSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'ImageLightbox.tsx'),
+  'utf8',
+);
+
 const sessionSlashDispatchSource = readFileSync(
   resolve(
     __dirname,
@@ -497,7 +507,7 @@ describe('workdir browse remote safety', () => {
       'hasUnsavedAnnotationPreviewForHosts([host.sessionId, host.tab.id])',
     );
     expect(retainedTabHostsSource).toContain(
-      'hasUnsavedAnnotationPreviewForHosts([sessionId, tab.id])',
+      'previous.current = hosts;',
     );
     expect(annotationGuardSource).toContain(
       'export function hasUnsavedAnnotationPreviewForHosts(',
@@ -545,6 +555,29 @@ describe('workdir browse remote safety', () => {
   it('binds guarded navigation in extracted session-view send harnesses', () => {
     expect(sessionSlashDispatchSource).toContain('guardedNavigate: vi.fn()');
     expect(sessionBaselineRecoverySource).toContain('guardedNavigate: navigate');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：非浏览器页签保留候选、工作过程展开替换守卫、标注外部删除判据
+  //   分别由单一 owner 接线，避免三个同族问题再次只修半边。
+  // - Bug／规则依据：#11952 round 74 review PRRT_kwDOTgdRUs7ANOy2 / ANOy6 / ANOy8。
+  // - 现有覆盖缺口：上一轮只覆盖已有 unsaved marker 的页签和展开后的折叠守卫。
+  // - 最小失败输入：非浏览器页签打开预览后切 pane / 折叠预览展开 / 本地 Undo 后兄弟新增。
+  // - tier：guard；新增跨文件源码读取，断言同一套不变量。
+  it('keeps preview replacement guards tied to their single owners', () => {
+    expect(retainedTabHostsSource).toContain('previous.current = hosts;');
+    expect(workGroupBlockSource).toContain(
+      'const willUnmountLivePreview = !effectiveExpanded && isLivePreviewVisible;',
+    );
+    expect(workGroupBlockSource).toContain(
+      '(effectiveExpanded || willUnmountLivePreview) &&',
+    );
+    expect(imageLightboxSource).toContain(
+      'const externalRemoved = previousPublished.filter(',
+    );
+    expect(imageLightboxSource).not.toContain(
+      'const externalRemoved = baselineStrokesRef.current.filter(',
+    );
   });
 
   // 测试价值

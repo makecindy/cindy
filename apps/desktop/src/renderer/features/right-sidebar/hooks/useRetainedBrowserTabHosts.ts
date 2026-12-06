@@ -74,12 +74,10 @@ export function useRetainedBrowserTabHosts(
   hosts.push(...remaining.values());
 
   useLayoutEffect(() => {
-    // Capture current candidates too: their child effects may materialize the
-    // guest or open an unsaved annotation preview later in this commit.
-    previous.current = hosts.filter(
-      ({ tab, sessionId }) =>
-        canHostGuest(tab) || hasUnsavedAnnotationPreviewForHosts([sessionId, tab.id]),
-    );
+    // Keep every currently rendered descriptor as a candidate. A non-browser
+    // tab can gain a portaled unsaved preview without rerendering this hook;
+    // the next foreground loss must still be able to evaluate its owner.
+    previous.current = hosts;
   });
 
   return hosts;
