@@ -37,6 +37,10 @@ vi.mock("@/theme", () => ({
   useTheme: () => ({ mode: themeState.mode, colors: { textSecondary: "currentColor" } }),
   useThemedStyles: (factory: any) => factory({ textSecondary: "currentColor" }),
 }));
+vi.mock("lucide-react-native", () => ({
+  Sparkles: ({ color, strokeWidth }: any) =>
+    createElement("i", { "data-lucide": "Sparkles", "data-color": color, "data-stroke": strokeWidth }),
+}));
 vi.mock("@/session/RemoteSourceMark", () => ({
   RemoteSourceMark: ({ children }: any) =>
     createElement("div", { "data-remote": true }, children),
@@ -205,4 +209,20 @@ it("renders vector SVG marks for Xiaomi MiMo, Meta, and StepFun brands", () => {
     expect(firstPath(modelMarkup)).toBe(firstPath(providerMarkup));
     expect(providerMarkup).not.toContain("<span");
   }
+});
+
+// 2026-12-05：智能路由图标与桌面统一。桌面 ProviderMark 对没有品牌图的合并路由用 Sparkles(描边 2.2)，
+// 不显示首字母；手机端同一条目也要用同一个星光图标，有品牌的合并路由仍显示品牌。
+it("uses the desktop Sparkles mark for unbranded smart routes instead of a monogram", () => {
+  const route = render(<MobileProviderMark providerId="sroute:mix" name="混合路由" remote />);
+  expect(route).toContain('data-lucide="Sparkles"');
+  expect(route).toContain('data-stroke="2.2"');
+  expect(route).toContain('data-remote="true"');
+  expect(route).not.toContain("<span");
+  const branded = render(<MobileProviderMark providerId="sroute:claude" name="Claude" logoKind="anthropic" />);
+  expect(branded).not.toContain("data-lucide");
+  expect(firstPath(branded)).toBeTruthy();
+  const plain = render(<MobileProviderMark providerId="byok-x" name="Enterprise" />);
+  expect(plain).not.toContain("data-lucide");
+  expect(plain).toContain("<span");
 });
