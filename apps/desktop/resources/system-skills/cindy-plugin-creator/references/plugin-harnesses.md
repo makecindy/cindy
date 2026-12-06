@@ -38,7 +38,9 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
 | `locales` | 可选,按语言给 `name` / `description`;找不到时用同语言其它地区,再回到默认文案 |
 | `hostModelRouting` | 可选,声明该 Harness 支持接入 Cindy 宿主侧模型路由与账号池(`{ protocols: ("openai-responses" \| "openai-chat" \| "anthropic-messages")[], providers?: string[] }`) |
 
-最多 4 项。旧版 Cindy 把整个字段当未知字段保留,不拒装也不生效。
+同时支持宿主路由与自有账号或独立模型的引擎，在同一条目另外声明 `"standaloneProvider": true`，让尚未发布运行状态的引擎也保留「模型供应商」入口。运行时仍应上报自己的账号或模型。宿主只在收到 `available: true` 后启用静态路由。
+
+最多 4 项。旧版 Cindy 把不认识的字段当未知字段保留,不拒装也不生效。
 
 ### 宿主模型路由（账号无关 Harness）
 

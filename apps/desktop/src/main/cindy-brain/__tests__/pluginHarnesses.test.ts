@@ -659,7 +659,11 @@ describe('plugin harness registry', () => {
       },
       approvedHarnesses: ['grok'],
     });
-    const r = setup([manifestRoutedGhost], { harnesses: [{ id: 'grok', available: false, reason: 'not-installed' }] });
+    const r = setup([manifestRoutedGhost]);
+    expect(r.registry.list()[0]).toMatchObject({ availability: { state: 'unknown' }, hostModelRoutingDeclared: true });
+    expect(r.registry.list()[0]).not.toHaveProperty('hostModelRouting');
+    r.publish({ harnesses: [{ id: 'grok', available: false, reason: 'not-installed' }] });
+    r.registry.reconcile();
     const unavailable = r.registry.list()[0];
     expect(unavailable).toMatchObject({
       key: 'grok-acp:grok',

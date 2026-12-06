@@ -327,6 +327,18 @@ describe('creating a task on a plugin engine', () => {
     expect(isPureHostRoutedPluginEngine(dshStandalone!)).toBe(false);
   });
 
+  it.each([{ disabledModels: desktopView.models }, { standaloneProvider: true }])('keeps a routed provider with no enabled model: %o', providerEvidence => {
+    const [engine] = normalizePluginEngines([{
+      ...desktopView,
+      models: [],
+      hostModelRouting: { protocols: ['openai-responses'] },
+      hostModelRoutingDeclared: true,
+      ...providerEvidence,
+    }]);
+    expect(isPureHostRoutedPluginEngine(engine!)).toBe(false);
+    expect(engine?.hostModelRouting?.protocols).toEqual(['openai-responses']);
+  });
+
   // 桌面对插件引擎隐藏额外目录、引擎也不接受；手机此前仍把记住的额外目录带进创建。最小失败输入：extraDirs=['/docs']。
   it('does not send extra directories the engine cannot use', () => {
     const opts = buildRemoteCreateSessionOptions(applyPluginEnginePick({ ...draft, extraDirs: ['/docs'] }, {

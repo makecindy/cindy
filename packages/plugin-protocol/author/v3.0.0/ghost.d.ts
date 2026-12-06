@@ -323,6 +323,7 @@ export type GhostHarnessDecl = {
   /** Optional static declaration that this harness pairs with Cindy's own model providers via
    * host model routing (`CINDY_HOST_MODEL_PROXY_*`) rather than managing its own sign-in. */
   hostModelRouting?: GhostHarnessHostModelRouting;
+  standaloneProvider?: false | true;
   [key: string]: unknown;
 };
 

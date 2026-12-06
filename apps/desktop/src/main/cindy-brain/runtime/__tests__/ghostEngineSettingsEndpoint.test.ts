@@ -15,7 +15,8 @@ import { handleGhostEngineSettingsRequest } from '../ghostEngineSettingsEndpoint
  */
 const declared: readonly GhostHarnessDecl[] = [{ id: 'agy', name: 'Antigravity', protocol: 'acp', entry: 'agy-acp.js' }];
 
-function setup(options: { harnesses?: readonly GhostHarnessDecl[] | undefined | null; gesture?: boolean; window?: boolean } = {}) {
+function setup(options: { harnesses?: readonly GhostHarnessDecl[] | undefined | null; gesture?: boolean; window?: boolean;
+  engine?: ReturnType<Parameters<typeof handleGhostEngineSettingsRequest>[0]['registeredEngine']> } = {}) {
   let gesture = options.gesture ?? true;
   const consumeUserGesture = vi.fn(() => { const had = gesture; gesture = false; return had; });
   const open = vi.fn(() => options.window ?? true);
@@ -23,6 +24,7 @@ function setup(options: { harnesses?: readonly GhostHarnessDecl[] | undefined | 
     const result = await handleGhostEngineSettingsRequest({
       method, readBodyText: async () => body, isCurrent: () => current,
       declared: () => ('harnesses' in options ? options.harnesses : declared),
+      registeredEngine: () => options.engine,
       consumeUserGesture, open,
     });
     return result.status;
@@ -93,5 +95,16 @@ describe('handleGhostEngineSettingsRequest', () => {
     expect(await call('POST', '{"id":"grok"}')).toBe(403);
     expect(open).not.toHaveBeenCalled();
     expect(consumeUserGesture).not.toHaveBeenCalled();
+  });
+
+  it('opens a host-routed engine with its own Google sign-in only after a click', async () => {
+    const hostModelRouting = { protocols: ['openai-responses'] as ['openai-responses'] };
+    const { call, open } = setup({
+      harnesses: [{ ...declared[0]!, hostModelRouting }],
+      engine: { hostModelRoutingDeclared: true, accounts: { methods: [{ id: 'google', kind: 'browser', label: 'Google' }] } },
+    });
+    expect(await call('POST', '{"id":"agy"}')).toBe(200);
+    expect(await call('POST', '{"id":"agy"}')).toBe(403);
+    expect(open).toHaveBeenCalledExactlyOnceWith('agy');
   });
 });

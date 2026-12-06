@@ -207,6 +207,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
   const pureHostRouted = isPureHostRoutedPluginEngine({
     hostModelRouting: harness.hostModelRouting,
     hostModelRoutingDeclared: harness.hostModelRoutingDeclared,
+    standaloneProvider: harness.standaloneProvider,
     models: listed,
     accounts: harness.accounts,
   });
@@ -253,6 +254,8 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
       },
     } : {}),
     ...(harness.hostModelRoutingDeclared ? { hostModelRoutingDeclared: true as const } : {}),
+    ...(harness.standaloneProvider || (disabledModels.length > 0 && disabledModels.length === listed.length && harness.hostModelRoutingDeclared)
+      ? { standaloneProvider: true as const } : {}),
   };
 }
 

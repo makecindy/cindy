@@ -100,10 +100,10 @@ export interface MobilePluginEngine {
     providers?: string[];
   };
   /**
-   * True when the harness declared host model routing statically (preserved even while unavailable)
-   * and has neither provider-managed accounts nor disabled standalone models.
+   * True when the harness declared host model routing, even while unavailable.
    */
   hostModelRoutingDeclared?: true;
+  standaloneProvider?: true;
   /** True when the engine manages its own sign-in accounts (e.g. Antigravity / Google Gemini). */
   hasAccounts?: true;
   models: MobilePluginEngineModel[];
@@ -221,9 +221,9 @@ export function isPluginEngineProviderId(providerId: unknown): providerId is str
 
 /** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog or accounts). */
 export function isPureHostRoutedPluginEngine(
-  engine: Pick<MobilePluginEngine, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'hasAccounts' | 'models'>,
+  engine: Pick<MobilePluginEngine, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'standaloneProvider' | 'hasAccounts' | 'models'>,
 ): boolean {
-  if (engine.hasAccounts) return false;
+  if (engine.hasAccounts || engine.standaloneProvider) return false;
   if (engine.models.length > 0) return false;
   return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
 }
@@ -418,8 +418,7 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
       ? { protocols: validProtocols, ...(validProviders?.length ? { providers: validProviders } : {}) }
       : undefined;
     const hasAccounts = Boolean(item.accounts && typeof item.accounts === 'object');
-    const hasDisabledModels = Array.isArray(item.disabledModels) && item.disabledModels.length > 0;
-    const hostModelRoutingDeclared = item.hostModelRoutingDeclared === true && !hasAccounts && !hasDisabledModels;
+    const standaloneProvider = item.standaloneProvider === true || (Array.isArray(item.disabledModels) && item.disabledModels.length > 0);
     const accountProviderOf = text(item.accountProviderOf, 128);
     engines.push({
       key: providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length),
@@ -436,7 +435,8 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
       ...(remoteUse ? { remoteUse } : {}),
       ...(accountProviderOf ? { accountProviderOf } : {}),
       ...(hostModelRouting ? { hostModelRouting } : {}),
-      ...(hostModelRoutingDeclared ? { hostModelRoutingDeclared: true as const } : {}),
+      ...(item.hostModelRoutingDeclared === true ? { hostModelRoutingDeclared: true as const } : {}),
+      ...(standaloneProvider ? { standaloneProvider: true as const } : {}),
       ...(hasAccounts ? { hasAccounts: true as const } : {}),
       models,
       permissionModes: modes,

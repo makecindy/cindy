@@ -1350,6 +1350,16 @@
               "$ref": "#/definitions/GhostHarnessHostModelRouting"
             }
           ]
+        },
+        "standaloneProvider": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
         }
       },
       "additionalProperties": {}

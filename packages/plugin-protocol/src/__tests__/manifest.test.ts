@@ -191,6 +191,7 @@ describe('Ghost manifest contract', () => {
         harnesses: [
           { ...harness, id: 'grok', hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] } },
           { ...harness, id: 'future-only', hostModelRouting: { protocols: ['future-proto-v9'] } },
+          { ...harness, id: 'hybrid', standaloneProvider: true, hostModelRouting: { protocols: ['openai-responses'] } },
         ],
       }));
       expect(valid.ok).toBe(true);
@@ -200,6 +201,7 @@ describe('Ghost manifest contract', () => {
           providers: ['xai'],
         });
         expect(valid.manifest.harnesses?.[1]).not.toHaveProperty('hostModelRouting');
+        expect(valid.manifest.harnesses?.[2]).toMatchObject({ standaloneProvider: true });
       }
       expect(validateGhostManifest(v3({
         harnesses: [{ ...harness, id: 'bad-empty', hostModelRouting: { protocols: [] } }],

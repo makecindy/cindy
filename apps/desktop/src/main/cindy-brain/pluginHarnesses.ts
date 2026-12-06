@@ -117,6 +117,7 @@ export interface PluginHarness {
    * Providers settings without enabling routing while unavailable).
    */
   hostModelRoutingDeclared?: true;
+  standaloneProvider?: true;
   /** `${ghostId}:${harnessId}`,任务记录里的稳定标识。 */
   key: string;
   ghostId: string;
@@ -247,9 +248,9 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
     for (const harness of harnesses) {
       const status = published.find((item) => item.id === harness.id);
       const text = ghostHarnessText(harness, locale);
-      const activeHostModelRouting = status?.available === false
-        ? undefined
-        : (status?.hostModelRouting ?? harness.hostModelRouting);
+      const activeHostModelRouting = status?.available === true
+        ? (status.hostModelRouting ?? harness.hostModelRouting)
+        : undefined;
       const hostModelRoutingDeclared = Boolean(
         harness.hostModelRouting?.protocols.length || status?.hostModelRouting?.protocols.length,
       );
@@ -284,6 +285,7 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
           },
         } : {}),
         ...(hostModelRoutingDeclared ? { hostModelRoutingDeclared: true as const } : {}),
+        ...(harness.standaloneProvider === true ? { standaloneProvider: true as const } : {}),
         ...(status?.models ? { models: status.models.map((model) => ({ ...model, ...(model.efforts ? { efforts: [...model.efforts] } : {}) })) } : {}),
         ...(status?.modes ? { modes: [...status.modes] } : {}),
         ...(status?.defaultMode ? { defaultMode: status.defaultMode } : {}),

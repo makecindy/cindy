@@ -9,6 +9,7 @@ import { setRuntimePluginDefaultsFrom } from './runtimePluginHostCore.js';
 import { callEvaluate, readEvaluationImageFile } from '../cindy-evaluate/runtime.js';
 import { setPluginEnabled } from './pluginEnableService.js';
 import { relocateCompanionPayloadPlugins, warmRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { getCachedPluginHarnessModels } from '../maker-host/pluginEngineModelCache.js';
 import type { AgentDeps } from '@cindy/maker-core';
 import { createGhostExecutionPipe } from './executionPipe.js';
 import { GhostChangeChecksSlot } from './changeChecksSlot.js';
@@ -10690,6 +10691,11 @@ export function registerGhostIpc(): void {
     return handleGhostEngineSettingsRequest({
       method, readBodyText, isCurrent,
       declared: () => (ghost ? ghost.manifest.harnesses : null),
+      registeredEngine: (harnessId) => {
+        const engine = getPluginHarnessRegistry().list()
+          .find((harness) => harness.ghostId === ghostId && harness.harnessId === harnessId);
+        return engine && { ...engine, models: engine.models?.length ? engine.models : getCachedPluginHarnessModels(engine.key) };
+      },
       consumeUserGesture: () => getGhostErrandSlot().consumeUserGesture(ghostId),
       open: (harnessId) => {
         const engine = getPluginHarnessRegistry().list()

@@ -174,6 +174,7 @@ export interface PluginEngineView {
    * pure harnesses as standalone providers.
    */
   hostModelRoutingDeclared?: true;
+  standaloneProvider?: true;
 }
 
 /** One change to an engine's settings; only the fields present are changed. */
@@ -254,6 +255,7 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
     };
     if (!hostModelRouting) delete offered.hostModelRouting;
     if (view.hostModelRoutingDeclared !== true) delete offered.hostModelRoutingDeclared;
+    if (view.standaloneProvider !== true) delete offered.standaloneProvider;
     // The owner's picker and settings choices stay on the owner's computer: an engine that is
     // offered here is listed for this computer's tasks whether or not its owner hid it there.
     delete offered.hidden;
@@ -351,12 +353,12 @@ export function isPluginEngineSelectable(
  * (Google Gemini accounts) and DeepSeek Harness.
  */
 export function isPureHostRoutedPluginEngine(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'accounts'> & {
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider'> & {
     models: readonly unknown[];
     disabledModels?: readonly unknown[];
   },
 ): boolean {
-  if (engine.accounts) return false;
+  if (engine.accounts || engine.standaloneProvider) return false;
   if (engine.models.length > 0 || (engine.disabledModels?.length ?? 0) > 0) return false;
   return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
 }

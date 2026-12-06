@@ -118,6 +118,7 @@ export function admitPluginEngineSession(
   const pureHostRouted = isPureHostRoutedPluginEngine({
     hostModelRouting: harness.hostModelRouting,
     hostModelRoutingDeclared: harness.hostModelRoutingDeclared,
+    standaloneProvider: harness.standaloneProvider,
     models: modelsOf(harness),
     accounts: harness.accounts,
   });

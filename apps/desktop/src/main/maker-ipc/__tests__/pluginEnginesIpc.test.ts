@@ -322,9 +322,11 @@ describe('plugin engines with the settings from Settings → Model providers', (
 
   // The last model toggle must not reopen the engine-selected default in device catalogs (unit).
   it('keeps the default unavailable when all listed models are turned off', async () => {
-    const ipc = register();
+    const ipc = register([dsh({ hostModelRouting: { protocols: ['openai-responses'] }, hostModelRoutingDeclared: true })]);
     await ipc.set({ key: KEY, models: { ids: ['deepseek-v4', 'deepseek-lite'], disabled: true } });
     expect(ipc.list()[0]).toMatchObject({ models: [], defaultModelAllowed: false });
+    expect(ipc.listFromAnotherDevice()[0]).toMatchObject({ models: [], standaloneProvider: true });
+    expect(ipc.listFromAnotherDevice()[0]).not.toHaveProperty('disabledModels');
     expect(pluginEngineDescriptors()[0]).toMatchObject({ available: false, models: [] });
     expect(isPluginEngineModelTurnedOff(ipc.list()[0]!.providerId, 'default')).toBe(true);
     await ipc.set({ key: KEY, models: { ids: ['deepseek-v4', 'deepseek-lite'], disabled: false } });
