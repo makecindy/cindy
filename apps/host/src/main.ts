@@ -3007,6 +3007,7 @@ const serverDeps = {
   pluginChromium: () => chromiumReadiness,
   legacyPluginApprovals: () => plugins?.legacyPluginApprovals() ?? null,
   ipcRoute,
+  readSessionOwnerStamp: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
   // The HTTP logout's first step, before it closes the platform client and drains requests (server.mjs).
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
   // Coexistence plan A: while a desktop uses this profile, only reads, stops and answers reach the
@@ -3418,8 +3419,8 @@ const serverDeps = {
   getSessionAgentSwitchIntent: (sessionId: string) => runtimeSelection.projectIntent(sessionId),
   autoTitle: (input: { sessionId?: unknown; text?: unknown; isUserText?: unknown; agentKind?: unknown }) =>
     hostAutoTitle.runAutoTitle(input),
-  getSession: async (sessionId: string) => {
-    return readHostSession(getDbClient().drizzle, sessionId);
+  getSession: async (sessionId: string, ordinaryOnly?: boolean) => {
+    return readHostSession(getDbClient().drizzle, sessionId, ordinaryOnly);
   },
   deleteSession: lockSessionRoute(async (sessionId: string) => {
     if (!sessionStorage) throw new Error('agent runtime is not ready');

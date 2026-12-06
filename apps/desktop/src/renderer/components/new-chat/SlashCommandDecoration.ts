@@ -19,6 +19,7 @@ import { slashCommandRuntimePrefixLength } from '@cindy/maker-shared/composer-pa
 import type { UnifiedCommand } from '@/lib/slashCommands';
 
 const PLUGIN_KEY = new PluginKey<SlashCommandPluginState>('slashCommandDecoration');
+const SELECTION_META_KEY = 'selectedWindowSlashCommand';
 const META_KEY = 'slashCommandDecoration';
 
 export type SlashCommandRosterItem = Pick<UnifiedCommand, 'name' | 'description'> & {
@@ -30,6 +31,7 @@ export type SlashCommandRoster = ReadonlyArray<SlashCommandRosterItem>;
 interface SlashCommandPluginState {
   commands: SlashCommandRoster;
   decorations: DecorationSet;
+  selection?: { command: UnifiedCommand; to: number };
 }
 
 export interface SlashCommandMatch {
@@ -285,6 +287,16 @@ export function getDecoratedSlashCommandMatches(editor: Editor): SlashCommandMat
   return findSlashCommandMatches(editor.state.doc, getSlashCommandRoster(editor.state));
 }
 
+// Only the leading token can choose an Agent over a window command. Editing
+// that token clears the choice, including replacing it with identical text.
+export function selectWindowSlashCommand(tr: Transaction, command: UnifiedCommand): void {
+  tr.setMeta(SELECTION_META_KEY, { command, to: command.name.length + 2 });
+}
+
+export function selectedWindowSlashCommand(state: EditorState): UnifiedCommand | undefined {
+  return PLUGIN_KEY.getState(state)?.selection?.command;
+}
+
 /** 导出供 ProseMirror state 层测试 roster、退格与 legacy 草稿迁移。 */
 export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
   return new Plugin<SlashCommandPluginState>({
@@ -295,9 +307,31 @@ export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
       },
       apply(tr, old): SlashCommandPluginState {
         const roster = tr.getMeta(META_KEY) as SlashCommandRoster | undefined;
-        if (roster) return { commands: roster, decorations: buildDecorations(tr.doc, roster) };
-        if (!tr.docChanged) return old;
-        return { commands: old.commands, decorations: buildDecorations(tr.doc, old.commands) };
+        const chosen = tr.getMeta(SELECTION_META_KEY) as SlashCommandPluginState['selection'];
+        if (!roster && !tr.docChanged && !chosen) return old;
+        let selection = old.selection;
+        if (selection && tr.docChanged) {
+          const { command, to } = selection;
+          for (const [index, map] of tr.mapping.maps.entries()) {
+            map.forEach((from) => {
+              if (from < to) selection = undefined;
+              if (selection && from === to) {
+                // The token ends just before the space inserted by the palette.
+                const firstBlock = (tr.docs[index + 1] ?? tr.doc).firstChild;
+                const prefix = firstBlock && firstBlock.content.size >= to
+                  ? firstBlock.textBetween(0, to, '', '\uFFFC')
+                  : '';
+                if (prefix.slice(0, -1) !== `/${command.name}` || !/\s$/.test(prefix)) {
+                  selection = undefined;
+                }
+              }
+            });
+            if (!selection) break;
+          }
+        }
+        selection = chosen ?? selection;
+        const commands = roster ?? old.commands;
+        return { commands, decorations: buildDecorations(tr.doc, commands), selection };
       },
     },
     appendTransaction(_transactions, _oldState, newState) {
