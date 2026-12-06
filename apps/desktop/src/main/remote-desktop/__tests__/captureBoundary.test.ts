@@ -370,11 +370,6 @@ vi.mock('../../computer-permission-guide/request', () => ({
   MAC_ACCESSIBILITY_SETTINGS_URL: '',
   MAC_SCREEN_RECORDING_SETTINGS_URL: '',
 }));
-vi.mock('../../utils/ipcValidate', () => ({
-  throwIpcError: () => {
-    throw new Error('PERMISSION_DENIED');
-  },
-}));
 import { registerRemoteDesktopIpc, requestRemoteDesktop } from '../index';
 import { deviceLinkApiFetch } from '../../device-link/deviceLinkApi.desktop.js';
 import { PrivacyScreen } from '../privacyScreen';
@@ -2682,9 +2677,11 @@ it('logs privacy-safe host ICE selection diagnostics and projects host route/sta
   // and strips arbitrary fields before Main logs.
   const diagnostic = h.handlers.get(DESKTOP_LOCAL.DIAGNOSTIC);
   expect(() => diagnostic(event(), 'other-lease', { event: 'route', transport: 'direct' })).toThrow(
-    'PERMISSION_DENIED',
+    expect.objectContaining({ code: 'PERMISSION_DENIED' }),
   );
-  expect(() => diagnostic(event(), 'lease', { event: 'unknown' })).toThrow('PERMISSION_DENIED');
+  expect(() => diagnostic(event(), 'lease', { event: 'unknown' })).toThrow(
+    expect.objectContaining({ code: 'INVALID_PARAMS' }),
+  );
 
   diagnostic(event(), 'lease', {
     event: 'route',
