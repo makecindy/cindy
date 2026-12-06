@@ -36,13 +36,14 @@ import { gitWorktreeIpcBindings } from './git-worktree.js';
 const CHANNEL = 'worktree:restore-status';
 const OWNER = 'restore-a';
 
-function fingerprint(root: string) {
-  return fs.readdirSync(root, { recursive: true }).map(String).sort().map(name => {
-    const file = path.join(root, name);
+function fingerprint(root: string, directory = root): Array<{ name: string; value: string | null; modified: bigint }> {
+  return fs.readdirSync(directory).sort().flatMap(name => {
+    const file = path.join(directory, name);
     const entry = fs.lstatSync(file, { bigint: true });
     const value = entry.isDirectory() ? null : entry.isSymbolicLink() ? fs.readlinkSync(file)
       : createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-    return { name, value, modified: entry.mtimeNs };
+    const snapshot = { name: path.relative(root, file), value, modified: entry.mtimeNs };
+    return entry.isDirectory() ? [snapshot, ...fingerprint(root, file)] : [snapshot];
   });
 }
 
@@ -249,6 +250,9 @@ test('a missing owned registry checkout uses the physical project path instead o
   }));
   register(worktreePath);
   fs.renameSync(f.repo, path.join(f.root, 'moved'));
+  const aliasName = path.basename(alias);
+  const aliasEntries = fingerprint(f.root).filter(({ name }) => name === aliasName || name.startsWith(aliasName + path.sep));
+  assert.deepEqual(aliasEntries.map(({ name }) => name), [aliasName]);
   for (const dbPath of [null, path.join(f.repo, '.xdt-worktrees', 'stale')]) {
     f.bindPath('missing', dbPath);
     const before = fingerprint(f.root);
