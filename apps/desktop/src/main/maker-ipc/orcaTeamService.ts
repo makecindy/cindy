@@ -367,6 +367,8 @@ export interface WorkerTerminalTurnCapture {
   manualInterrupt: OrcaManualInterruptSnapshot | null;
   /** Opaque identity of the auto-bridge state that belongs to the ending turn. */
   autoBridgeIdentity: object | null;
+  /** Opaque identity of the out-of-turn report target this capture granted (if any). */
+  outOfTurnTargetIdentity?: object;
   runtime?: { getTurnGeneration?(): number } | null;
   turnGeneration?: number;
   /** Active input clientId captured before `onTurnEnd` clears it, for auto-bridge source navigation. */
@@ -689,6 +691,11 @@ export interface OrcaTeamService {
     callerLeadSessionId: string;
   }): Promise<{ ok: true; released: true } | WorkerQueuedMessageFailure>;
   captureWorkerText(sessionId: string, text: string, opts?: { isFinal?: boolean }): void;
+  /**
+   * 回合外定稿的回答沿现有通道补发给 Lead（同一派单，不再触发一次回合结束）。
+   * 插件引擎的回合外回答是派活的最终结果，回合结束那一刻只回报了中途消息。
+   */
+  reportOutOfTurnWorkerText(sessionId: string, text: string): Promise<void>;
   clearAutoBridgeState(sessionId: string): void;
   /**
    * 会话终结时丢掉它名下的内存账（派发凭据 + 提醒去重）。两端（Desktop/Host）的
@@ -733,6 +740,16 @@ export interface OrcaTeamService {
   restoreWorkerPendingReport(sessionId: string, input: { workerId: string; leadSessionId: string }): void;
   handleWorkerTurnStarted(sessionId: string): Promise<void>;
   captureWorkerTerminalTurn(sessionId: string): WorkerTerminalTurnCapture;
+  /**
+   * 撤销这次 capture 登记的回合外补发资格：被抑制的终态（auto-resume 仍拥有这次失败）
+   * 不是产品终态，这一轮还没结束，它之后的文字不能算这次派活的结果。
+   */
+  revokeOutOfTurnWorkerTarget(sessionId: string, capture: WorkerTerminalTurnCapture | undefined): void;
+  /**
+   * 被压住的终态最终 surface 成产品终态：把撤销的那份资格恢复回来（还是原来那次派单，
+   * 不重建）。前提已经不成立（派单被顶掉、Worker 主动回报过、用户停止）就不恢复。
+   */
+  restoreOutOfTurnWorkerTarget(capture: WorkerTerminalTurnCapture | undefined): void;
   /** Synchronous product boundary; never call for a suppressed vendor terminal. */
   noteWorkerProductTerminal(capture: WorkerTerminalTurnCapture | undefined): void;
   handleWorkerTerminalTurn(params: WorkerTerminalTurnParams): Promise<void>;
@@ -757,6 +774,8 @@ interface AutoBridgeState {
   leadSessionId: string;
   capturedText: string;
   retryAfterRejectedDelivery: boolean;
+  /** Worker 自己回报过：这一派单不再有回合外补发资格（回滚也不恢复）。 */
+  workerSelfReported?: boolean;
   deferred?: {
     status: 'done' | 'error';
     finalText: string;
@@ -767,6 +786,17 @@ interface AutoBridgeState {
 }
 
 const MAX_CAPTURED_TEXT = 8192;
+
+/**
+ * 回合外补发资格：按 worker session 记。回合终止被观察到后，插件引擎仍可能写出最终回答；
+ * 资格只在同一派单内有效，派单时清掉，旧结果不会算到新派单上。
+ */
+interface OutOfTurnReportTarget {
+  workerId: string;
+  leadSessionId: string;
+  /** 产生这份资格的派单身份：只认同一派单留下的资格，不动后来派单的新资格。 */
+  dispatch: AutoBridgeState;
+}
 
 /**
  * switch_focus 专用的 worker 解析：worker_id / session_id 优先精确匹配，label 兜底。
@@ -786,6 +816,25 @@ export function findFocusTargetWorker<
 
 export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamService {
   const autoBridge = new Map<string, AutoBridgeState>();
+  /**
+   * 回合外补发资格（按 worker session 记）；见 reportOutOfTurnWorkerText。
+   *
+   * 不变量：资格存在 ⇔ 这次派单还可能写出要回传给 Lead 的回合外最终回答。资格只认
+   * `target.dispatch` 这一份派单状态，**不以 `autoBridge` 当前条目为准**——派单收口
+   * （`clearRuntimeState(..., { keepOutOfTurnTarget: true })`）后条目从表里移除了，回合外
+   * 窗口仍开着，这是合法状态。所以任何「这份派单还欠不欠账 / 还有没有在途回报」的判断
+   * 都要走 `ownsReportState`，在途标记也挂在 `target.dispatch` 上。
+   *
+   * 生命周期：
+   * - 登记：`captureWorkerTerminalTurn`（产品终态、未手动停止、仍欠回报）。
+   * - 保留：终端收口不删；补报送达只 `settlePendingReport` 不删。
+   * - 撤销 / 恢复：被抑制的终态撤销（`revokeOutOfTurnWorkerTarget`），surface 成产品终态时
+   *   用同一份 capture 恢复（`restoreOutOfTurnWorkerTarget`）。
+   * - 清除：新派单（setPending）、用户直发新回合、Worker 主动回报被接受、用户手动停止、
+   *   归档 / idle / 团队结束。
+   * - 回滚：派单没成立时恢复上一轮快照，但 `workerSelfReported` 的派单不复活。
+   */
+  const outOfTurnReportTargets = new Map<string, OutOfTurnReportTarget>();
   const queueControl = createSessionQueueControlService({
     getSnapshot: deps.getSessionQueueSnapshot,
     replaceQueuedMessage: deps.replaceQueuedMessage,
@@ -911,6 +960,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       retryAfterRejectedDelivery: false,
     };
     autoBridge.set(sessionId, state);
+    // 新一轮派单：上一轮留下的补发资格作废，旧结果不能算到新派单上。
+    outOfTurnReportTargets.delete(sessionId);
     return state;
   }
 
@@ -919,6 +970,29 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       if (state.pending && state.leadSessionId === leadSessionId) return true;
     }
     return false;
+  }
+
+  /**
+   * 这份派单状态此刻是否仍算「现役」：当前条目是它，或它是一次 provisional 派单的前一份。
+   * 用对象身份而不是 session 上的当前条目——派单收口后条目会从表里移除，资格却还活着。
+   */
+  function ownsReportState(sessionId: string, state: AutoBridgeState): boolean {
+    return autoBridge.get(sessionId) === state
+      || findProvisionalPrevious(sessionId, state) !== undefined;
+  }
+
+  /**
+   * 登记一条在途回报并返回对称的释放函数。挂在派单状态上而不是 session 上：派单收口后
+   * 条目会从 `autoBridge` 移除，补发的等待仍要能看见这次主动回报（见 ownsReportState）。
+   */
+  function trackInFlightReport(state: AutoBridgeState): () => void {
+    let release!: () => void;
+    const settled = new Promise<void>(resolve => { release = resolve; });
+    state.reportsInFlight.add(settled);
+    return () => {
+      state.reportsInFlight.delete(settled);
+      release();
+    };
   }
 
   function settlePendingReport(state: AutoBridgeState): void {
@@ -944,8 +1018,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     settlePendingReport(removed);
   }
 
-  function clearRuntimeState(sessionId: string): void {
+  function clearRuntimeState(sessionId: string, options?: { keepOutOfTurnTarget?: boolean }): void {
     deletePendingReport(sessionId);
+    // 派单收口不等于回合外窗口关闭：插件引擎还可能在这轮之后写出最终回答。
+    if (!options?.keepOutOfTurnTarget) outOfTurnReportTargets.delete(sessionId);
     deps.clearManualInterrupt(sessionId);
     const provisional = provisionalDispatches.get(sessionId);
     if (provisional) {
@@ -1108,13 +1184,65 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
   function captureWorkerTerminalTurn(sessionId: string): WorkerTerminalTurnCapture {
     const runtime = deps.getLiveSession(sessionId);
     const activeClientId = deps.getActiveInputClientId?.(sessionId)?.trim() || undefined;
+    const manualInterrupt = deps.getManualInterrupt(sessionId);
+    const state = autoBridge.get(sessionId);
+    // 回合终止被观察到：同一派单之后的回合外回答仍要回传给 Lead（见 reportOutOfTurnWorkerText）。
+    // 已被用户手动停止的回合不补发；已主动回报过的派单也轮不到补发（pending 已结清）。
+    let outOfTurnTargetIdentity: object | undefined;
+    if (state?.pending && !manualInterrupt) {
+      const target: OutOfTurnReportTarget = {
+        workerId: state.workerId,
+        leadSessionId: state.leadSessionId,
+        dispatch: state,
+      };
+      outOfTurnReportTargets.set(sessionId, target);
+      outOfTurnTargetIdentity = target;
+    }
     return {
       sessionId,
-      manualInterrupt: deps.getManualInterrupt(sessionId),
-      autoBridgeIdentity: autoBridge.get(sessionId) ?? null,
+      manualInterrupt,
+      autoBridgeIdentity: state ?? null,
+      ...(outOfTurnTargetIdentity ? { outOfTurnTargetIdentity } : {}),
       ...(runtime?.getTurnGeneration ? { runtime, turnGeneration: runtime.getTurnGeneration() } : {}),
       ...(activeClientId ? { sourceMessageClientId: activeClientId } : {}),
     };
+  }
+
+  function revokeOutOfTurnWorkerTarget(
+    sessionId: string,
+    capture: WorkerTerminalTurnCapture | undefined,
+  ): void {
+    if (!capture?.outOfTurnTargetIdentity) return;
+    // 只撤这次 capture 登记的那份：后来派单的新资格不动。
+    if (outOfTurnReportTargets.get(sessionId) === capture.outOfTurnTargetIdentity) {
+      outOfTurnReportTargets.delete(sessionId);
+    }
+  }
+
+  /**
+   * 被压住的终态最终 surface 成产品终态时，把撤销的那份资格放回来——还是原来那次派单
+   * （`dispatch` 身份不变），不新建。前提已经不成立就不恢复。
+   *
+   * 不变量：资格存在 ⇔ 这次派单仍可能写出回合外最终回答。派单被顶掉、Worker 已主动回报、
+   * 用户已停止、或派单状态已不在表里，都说明它不会再走补发。
+   */
+  function restoreOutOfTurnWorkerTarget(capture: WorkerTerminalTurnCapture | undefined): void {
+    if (!capture?.outOfTurnTargetIdentity) return;
+    const { sessionId } = capture;
+    const target = capture.outOfTurnTargetIdentity as OutOfTurnReportTarget;
+    // 已经有资格（正常终态路径）或后来派单登记了新资格：都不动。
+    if (outOfTurnReportTargets.has(sessionId)) return;
+    if (target.dispatch.workerSelfReported) return;
+    if (deps.getManualInterrupt(sessionId)) return;
+    const current = autoBridge.get(sessionId);
+    const previous = provisionalDispatches.get(sessionId)?.previousPendingIdentity;
+    if (current !== target.dispatch && previous !== target.dispatch) return;
+    // 恢复重放会在新 runtime 上继续同一派单（register.ts 的 rebaseRestoredWorkerTerminal）：
+    // 产品终态若还指着已关闭的旧 runtime，送出判定会把重放那一轮的回合外定稿当成别人的丢掉。
+    if (capture.runtime !== undefined && target.dispatch.productTerminal) {
+      target.dispatch.productTerminal = { runtime: capture.runtime, turnGeneration: capture.turnGeneration };
+    }
+    outOfTurnReportTargets.set(sessionId, target);
   }
 
   function noteWorkerProductTerminal(capture: WorkerTerminalTurnCapture | undefined): void {
@@ -1198,6 +1326,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     currentPending: AutoBridgeState | undefined;
     previousPending: AutoBridgeState | undefined;
     previousManualInterrupt: OrcaManualInterruptSnapshot | null;
+    previousOutOfTurnTarget: OutOfTurnReportTarget | undefined;
   }): Promise<boolean> {
     if (!params.currentPending) return false;
     const didRollbackPending = rollbackPending(
@@ -1206,6 +1335,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       params.previousPending,
     );
     if (!didRollbackPending) return false;
+
+    // 派单没成立：上一轮的补发资格原样恢复（setPending 时被清掉了）。
+    // 回滚没发生（不是当前 owner）就保持删除——那时已经有更新的派单接管。
+    // 已经主动回报过的派单不恢复：Worker 的结果已经到 Lead 手里了。
+    if (params.previousOutOfTurnTarget && !params.previousOutOfTurnTarget.dispatch.workerSelfReported) {
+      outOfTurnReportTargets.set(params.sessionId, params.previousOutOfTurnTarget);
+    }
 
     // accepted clears the old mark. A new stop/interrupt during the provisional window owns the
     // current ledger and must not be overwritten by this older rollback.
@@ -1392,6 +1528,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             previousStatus: OrcaWorkerStatus;
             previousPending: AutoBridgeState | undefined;
             previousManualInterrupt: OrcaManualInterruptSnapshot | null;
+            /** 新派单建立前的补发资格：派单失败回滚时原样恢复。 */
+            previousOutOfTurnTarget: OutOfTurnReportTarget | undefined;
           }
         | undefined;
       let currentPending: AutoBridgeState | undefined;
@@ -1417,6 +1555,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
                 currentPending,
                 previousPending: snapshot.previousPending,
                 previousManualInterrupt: snapshot.previousManualInterrupt,
+                previousOutOfTurnTarget: snapshot.previousOutOfTurnTarget,
               });
             } finally {
               if (
@@ -1475,6 +1614,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
               previousStatus: currentWorker.status,
               previousPending: autoBridge.get(target.sessionId),
               previousManualInterrupt: deps.getManualInterrupt(target.sessionId),
+              previousOutOfTurnTarget: outOfTurnReportTargets.get(target.sessionId),
             };
             deps.clearManualInterrupt(target.sessionId);
             currentPending = setPending(target.sessionId, {
@@ -2522,6 +2662,74 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           ? text.slice(-MAX_CAPTURED_TEXT)
           : (state.capturedText + text).slice(-MAX_CAPTURED_TEXT);
     },
+    async reportOutOfTurnWorkerText(sessionId, text) {
+      const target = outOfTurnReportTargets.get(sessionId);
+      if (!target) return;
+      const body = text.trim();
+      if (!body) return;
+      // 用户主动停止后不再补发。
+      if (deps.getManualInterrupt(sessionId)) return;
+      // Worker 的主动回报还在途：等它落地再决定要不要补发——它被接受就不该再补发。
+      while (target.dispatch.reportsInFlight.size) {
+        await Promise.all([...target.dispatch.reportsInFlight]);
+      }
+      // 等的过程中主动回报可能被接受，那份资格已经被清掉。
+      if (outOfTurnReportTargets.get(sessionId)?.dispatch !== target.dispatch) return;
+      if (deps.getManualInterrupt(sessionId)) return;
+      // 送之前再确认这段文字仍是这份派单的：派单的产品终态记下了它那一轮的 runtime/generation，
+      // 后来的一轮（用户直发 B）对不上就不是 A 的补充结果。两端都靠这一处判定——Host 没有
+      // turn-start 钩子，Desktop 的 turn-start 作废也只是提前做同一件事（#12206 Codex P2）。
+      const productTerminal = target.dispatch.productTerminal;
+      if (productTerminal) {
+        const live = deps.getLiveSession(sessionId);
+        if (productTerminal.runtime !== live
+          || productTerminal.turnGeneration !== live?.getTurnGeneration?.()) {
+          if (outOfTurnReportTargets.get(sessionId) === target) outOfTurnReportTargets.delete(sessionId);
+          return;
+        }
+      }
+      let accepted = false;
+      let deliveryUnknown = false;
+      try {
+        const delivery = await deps.sendAutoBridgeToLead(
+          target.leadSessionId,
+          `[Auto-bridged: worker 补充结果]\n\n${body}`,
+          target.workerId,
+        );
+        accepted = delivery.accepted;
+        deliveryUnknown = delivery.deliveryUnknown === true;
+      } catch (err) {
+        deps.log.warn('orca out-of-turn worker report failed', {
+          sessionId,
+          workerId: target.workerId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      if (!accepted && !deliveryUnknown) {
+        // 拒收要留痕，但资格留着：同一段回答后面的片段还有机会再送。
+        deps.log.warn('orca out-of-turn worker report rejected', {
+          sessionId,
+          workerId: target.workerId,
+        });
+        return;
+      }
+      // 同一派单还欠着回合结束时那条中途回报：最终回答已送达，就不再压着 Lead。
+      // 结清但保留派单身份：terminal 处理器靠这个身份继续收口，身份被删掉的话这次终态
+      // 会被当成过期，Worker 状态就永远停在 running。
+      try {
+        await withWorkerTransition(target.workerId, async () => {
+          // B 接管期间（provisional）送达仍然算 A 的回报：previousPendingIdentity 就是 A。
+          if (ownsReportState(sessionId, target.dispatch)) settlePendingReport(target.dispatch);
+        });
+      } catch (err) {
+        deps.log.warn('orca out-of-turn worker report settle failed', {
+          sessionId,
+          workerId: target.workerId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
     clearAutoBridgeState(sessionId) {
       clearRuntimeState(sessionId);
     },
@@ -2530,20 +2738,52 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     },
     captureLocalWorkerReport(sessionId) {
       const state = autoBridge.get(sessionId);
+      // 捕获当时的补发资格：Worker 主动回报被接受后，这一派单的回合外结果不再补发。
+      // 按派单身份清，迟到的回调不会动到后来派单的新资格。
+      const outOfTurnTarget = outOfTurnReportTargets.get(sessionId);
+      const clearCapturedOutOfTurnTarget = (accepted: boolean): void => {
+        if (!accepted || !outOfTurnTarget) return;
+        // Worker 主动回报过：这一派单不再有回合外补发资格（回滚也不把它恢复回来）。
+        outOfTurnTarget.dispatch.workerSelfReported = true;
+        const current = outOfTurnReportTargets.get(sessionId);
+        // 只清同一派单留下的资格：后来派单的新资格不动。
+        if (current?.dispatch === outOfTurnTarget.dispatch) {
+          outOfTurnReportTargets.delete(sessionId);
+        }
+      };
       // Direct user turns have no Lead obligation. In particular, a late callback must
       // not look up and settle a new assignment that did not exist at capture time.
-      if (!state) return async () => {};
+      if (!state) {
+        // 派单已收口、条目从 autoBridge 里移除，但回合外窗口还开着（keepOutOfTurnTarget）：
+        // 在途标记挂在捕获到的那份派单状态上，补发的等待才看得到这次主动回报。
+        if (!outOfTurnTarget) return async (accepted: boolean) => { clearCapturedOutOfTurnTarget(accepted); };
+        const release = trackInFlightReport(outOfTurnTarget.dispatch);
+        let finished = false;
+        return async (accepted: boolean) => {
+          if (finished) return;
+          finished = true;
+          try { clearCapturedOutOfTurnTarget(accepted); } finally { release(); }
+        };
+      }
       const runtime = deps.getLiveSession(sessionId);
       const generation = runtime?.getTurnGeneration?.();
       if (state.productTerminal && (
         state.productTerminal.runtime !== runtime
         || state.productTerminal.turnGeneration !== generation
-      )) return async () => {};
+      )) {
+        // 同上：这次终态在 session 表里已经不是当前条目，但资格可能还在。
+        const inFlightOwner = outOfTurnTarget?.dispatch ?? state;
+        const release = trackInFlightReport(inFlightOwner);
+        let finished = false;
+        return async (accepted: boolean) => {
+          if (finished) return;
+          finished = true;
+          try { clearCapturedOutOfTurnTarget(accepted); } finally { release(); }
+        };
+      }
       // Capture before delivery: an already-started final report may be accepted
       // after terminal capture or B's start and still belongs to A.
-      let release!: () => void;
-      const settled = new Promise<void>(resolve => { release = resolve; });
-      state.reportsInFlight.add(settled);
+      const release = trackInFlightReport(state);
       let finished = false;
       return async (accepted, receipt) => {
         if (finished) return;
@@ -2552,11 +2792,14 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         else if (accepted && receipt?.queuedMessageId) state.queuedReportIds.add(receipt.queuedMessageId);
         try {
           await withWorkerTransition(state.workerId, async () => {
-            if (accepted && (autoBridge.get(sessionId) === state
-              || findProvisionalPrevious(sessionId, state))) settlePendingReport(state);
+            if (accepted && ownsReportState(sessionId, state)) {
+              settlePendingReport(state);
+              // Worker 已主动回报：不再补发回合外结果（只清同一派单留下的那份）。
+              state.workerSelfReported = true;
+              clearCapturedOutOfTurnTarget(true);
+            }
           });
         } finally {
-          state.reportsInFlight.delete(settled);
           release();
         }
       };
@@ -2609,11 +2852,18 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       state.retryAfterRejectedDelivery = true;
     },
     captureWorkerTerminalTurn,
+    revokeOutOfTurnWorkerTarget,
+    restoreOutOfTurnWorkerTarget,
     noteWorkerProductTerminal,
 
     async handleWorkerTurnStarted(sessionId) {
       const link = await deps.getWorkerLinkBySessionId(sessionId);
       if (!link) return;
+
+      // 新回合开始 ⇒ 上一轮的回合外窗口结束：用户直发的轮次本来没有向 Lead 回报的义务，
+      // 它的回合外回答不能算到旧派单头上。这里只由前台回合触发（回合外片段不走这条路径），
+      // 所以同一段回答被切成多个定稿片段时不会误伤。
+      outOfTurnReportTargets.delete(sessionId);
 
       // 新 turn 开始意味着旧 done 状态已被取代,悬置的补确认不再有意义(#3153)。
       // 作废必须放在 transition 临界区内、running 提交之后:ack 的登记同样发生在
@@ -2726,7 +2976,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             retryAuthority = deferredDoneAcknowledgements.get(link.workerId)?.assertDeliveryCurrent;
             retryAcknowledgeDone =
               worker.status === 'done' && deferredDoneAcknowledgements.delete(link.workerId);
-            clearRuntimeState(params.sessionId);
+            // 派单收口，回合外窗口还开着（这一轮之后的最终回答仍要补发）。
+            clearRuntimeState(params.sessionId, { keepOutOfTurnTarget: true });
             return;
           }
 
@@ -2741,7 +2992,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           await deps.updateWorkerStatus(link.workerId, params.status);
           if (state) state.terminalObserved = true;
           deps.broadcastOrcaWorkerChanged(link.leadSessionId);
-          if (state && !state.pending) clearRuntimeState(params.sessionId);
+          if (state && !state.pending) clearRuntimeState(params.sessionId, { keepOutOfTurnTarget: true });
           else completionState = state;
         });
 
@@ -2776,7 +3027,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           await withWorkerTransition(link.workerId, async () => {
             if (completionState && autoBridge.get(params.sessionId) === completionState && !completionState.pending) {
               // A new direct-user turn may also start while delivery waits outside the lock.
-              if (ownsRuntime()) clearRuntimeState(params.sessionId);
+              if (ownsRuntime()) clearRuntimeState(params.sessionId, { keepOutOfTurnTarget: true });
               else deletePendingReport(params.sessionId);
             }
           });

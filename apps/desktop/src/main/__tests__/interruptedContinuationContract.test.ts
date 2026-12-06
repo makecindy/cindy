@@ -387,5 +387,10 @@ describe('interrupted continuation enqueue contract', () => {
       /finalizeOrcaSuppressedTerminal:\s*settleDeferredOrcaWorkerTerminal,/,
     );
     expect(registerSource).toMatch(/status: payload\.status,\s*finalText: payload\.finalText/);
+    // 被压住的终态 surface 成产品终态时要把撤销的回合外补发资格放回来，否则放弃之后子代理
+    // 写出的最终回答会被默默丢掉（配对：Host apps/host/src/agent/auto-resume.ts）。
+    expect(registerSource).toMatch(
+      /settleDeferredOrcaWorkerTerminal[\s\S]{0,1200}restoreOutOfTurnWorkerTarget\(original\)/,
+    );
   });
 });

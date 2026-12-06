@@ -381,7 +381,9 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     orcaTeamServiceForEvents: {
       handleWorkerTurnStarted: effects.fn('worker-start'),
       captureWorkerText: vi.fn(),
+      reportOutOfTurnWorkerText: vi.fn(),
       captureWorkerTerminalTurn: vi.fn(() => ({ owner: 'old-turn' })),
+      revokeOutOfTurnWorkerTarget: vi.fn(),
       noteWorkerProductTerminal: vi.fn(),
       handleWorkerTerminalTurn: effects.fn('worker-terminal'),
     },
@@ -1933,6 +1935,18 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
+  it('revokes the out-of-turn eligibility when a provider group holds a terminal error', async () => {
+    const h = harness();
+    (h.deps as { stashProviderGroupHeldError?: unknown }).stashProviderGroupHeldError = vi.fn(() => true);
+    (h.deps as { stashProviderGroupHeldWorkerTerminal?: unknown }).stashProviderGroupHeldWorkerTerminal = vi.fn();
+    h.deps.agentInputCoordinatorHolder.getProviderGroupSwitchHoldId.mockReturnValue(3);
+    h.emit(event('error', { message: "You've hit your session limit", sdkError: 'rate_limit' }));
+    await microtasks();
+    // 与 done 那条 stash 分支对称：暂存的终态还没收口，资格必须跟着撤。
+    expect(h.deps.orcaTeamServiceForEvents.revokeOutOfTurnWorkerTarget).toHaveBeenCalledWith('task', { owner: 'old-turn' });
+    await h.dispose();
+  });
+
   it('writes a different error that arrives while a switch is held as usual', async () => {
     const h = harness();
     (h.deps as { stashProviderGroupHeldError?: unknown }).stashProviderGroupHeldError = vi.fn(() => false);
@@ -1958,6 +1972,9 @@ describe('production Session event pipeline', () => {
       diagnostic: "You've hit your session limit",
     }), null);
     expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).not.toHaveBeenCalled();
+    // 暂存的终态不是产品终态：换电脑期间迟到的子代理结果不能算这次派活的结果。
+    // 没换成时 settleDeferredOrcaWorkerTerminal 会用同一份 capture 放回来。
+    expect(h.deps.orcaTeamServiceForEvents.revokeOutOfTurnWorkerTarget).toHaveBeenCalledWith('task', { owner: 'old-turn' });
     await h.dispose();
   });
 
@@ -1976,6 +1993,8 @@ describe('production Session event pipeline', () => {
     }));
     expect(settleLaneTurn).not.toHaveBeenCalled();
     expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).not.toHaveBeenCalled();
+    // 只以 done 收尾的失败同样只是暂存，资格要跟着撤（skip 分支这里不生效）。
+    expect(h.deps.orcaTeamServiceForEvents.revokeOutOfTurnWorkerTarget).toHaveBeenCalledWith('task', { owner: 'old-turn' });
     await h.dispose();
   });
 
@@ -1989,6 +2008,8 @@ describe('production Session event pipeline', () => {
     expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'task', status: 'error' }),
     );
+    // 正常终态：补发资格留着，不撤销。
+    expect(h.deps.orcaTeamServiceForEvents.revokeOutOfTurnWorkerTarget).not.toHaveBeenCalled();
     await h.dispose();
   });
 
@@ -2006,6 +2027,8 @@ describe('production Session event pipeline', () => {
     expect(h.deps.autoResumeBookkeeping.stashOrcaSuppressedTerminal).toHaveBeenCalledOnce();
     expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).not.toHaveBeenCalled();
     expect(h.deps.orcaTeamServiceForEvents.noteWorkerProductTerminal).not.toHaveBeenCalled();
+    // 被抑制的终态不是产品终态：这一轮还没结束，刚登记的回合外补发资格要作废。
+    expect(h.deps.orcaTeamServiceForEvents.revokeOutOfTurnWorkerTarget).toHaveBeenCalledWith('task', { owner: 'old-turn' });
     expect(h.deps.onUnsuccessfulProductTurn).not.toHaveBeenCalled();
     await h.dispose();
   });
@@ -2193,6 +2216,8 @@ describe('production Session event pipeline', () => {
     expect(h.activity.isSessionInTurn('task')).toBe(false);
     expect(effects.fn('noteTurnStarted')).not.toHaveBeenCalled();
     expect(effects.fn('turn-drain')).not.toHaveBeenCalled();
+    // 回合外状态不开启新回合：Worker 的回合外补发资格不会被新回合清掉。
+    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTurnStarted).not.toHaveBeenCalled();
     expect(effects.fn('broadcast')).toHaveBeenCalledTimes(2);
     await h.dispose();
   });

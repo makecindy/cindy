@@ -3653,6 +3653,9 @@ function settleDeferredOrcaWorkerTerminal(sessionId: string, payload: OrcaSuppre
   // The assignment still belongs to the failed vendor turn. Rebase only the
   // runtime fence for its status update, not which turn may submit its report.
   orcaTeamServiceForEvents?.noteWorkerProductTerminal(original);
+  // 这次终态此刻才成为产品终态：被抑制时撤销的回合外补发资格要放回来，否则放弃之后
+  // 子代理写出的最终回答会被默默丢掉。前提不成立（派单已变、已主动回报、已停止）就不恢复。
+  orcaTeamServiceForEvents?.restoreOutOfTurnWorkerTarget(original);
   void (async () => {
     try {
       await workerTurnStartSequencer.waitForStart(sessionId);

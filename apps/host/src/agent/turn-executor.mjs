@@ -585,6 +585,11 @@ export function createTurnExecutor(deps) {
     if (suppressed) productTurn.defer(owner);
     listActivityInTurn.delete(sessionId);
     const resumeHeld = deps.isAutoResumeHeld?.(sessionId) === true;
+    // A terminal an automatic resume or a context recovery holds is not the product terminal: the
+    // turn has not ended, so the out-of-turn report target its capture registered is revoked
+    // (the desktop's sessionEventTerminal.ts skip path). The capture and this decision run in the
+    // same synchronous block, so no out-of-turn text can slip in between.
+    if (suppressed || recoveryOwns || resumeHeld) productTurn.revokeOutOfTurnTarget(owner);
     if (event.turnOrigin?.kind !== 'goal') {
       if (event.type === 'done' && !isTerminalTurnErrorEvent(event) && isSilencedTurnEvent(sessionId, event)) {
         productTurn.listActivity.deleteSession(sessionId);
@@ -802,6 +807,11 @@ export function createTurnExecutor(deps) {
           // A recovery that claims the terminal holds its failure; its final failure settles it.
           deferProductTurn: () => { if (productOwner) deps.productTurn.defer(productOwner); },
           notifyProductTurn: () => {
+            // The recovery gave up: this error is the product terminal now, so the out-of-turn
+            // report target the claim revoked goes back — a child agent that answers after the
+            // recovery failed still owes the Lead its result. Restore before the finalizer
+            // reports the terminal: the report closes the assignment.
+            if (productOwner) deps.productTurn.restoreOutOfTurnTarget(productOwner);
             if (productOwner) deps.productTurn.interrupt(sessionId, productOwner);
             if (turn.groupInputId && !turn.interruptedByShutdown && deps.isCurrent()) {
               void history.drain().then(() => {
