@@ -263,6 +263,8 @@ export type IpcErrorCode =
   | 'SSH_INSTALL_FAILED'
   | 'SSH_EXEC_FAILED'
   | 'SSH_AGENT_NOT_INSTALLED'
+  // remote-ssh：远端 Codex 已启动，但模型列表里没有可选模型
+  | 'SSH_CODEX_MODELS_EMPTY'
   // remote-ssh：项目选择器远端目录列表
   | 'SSH_REMOTE_LS_FAILED'
   // SSH 访问（这台电脑）：手动添加的公钥已达上限，添加公钥弹窗据此说明上限而不是「稍后重试」
@@ -544,6 +546,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'SSH_INSTALL_FAILED',
   'SSH_EXEC_FAILED',
   'SSH_AGENT_NOT_INSTALLED',
+  'SSH_CODEX_MODELS_EMPTY',
   'SSH_REMOTE_LS_FAILED',
   'SSH_ACCESS_KEY_LIMIT',
   'REMOTE_FS_UNAVAILABLE',
