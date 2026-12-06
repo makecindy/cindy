@@ -44,6 +44,7 @@ export function useSessionSnooze(session: Session) {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
+    let releaseReceipt: (() => void) | undefined;
     try {
       const remoteDeviceId = session.deviceLinkDeviceId;
       if (
@@ -51,21 +52,30 @@ export function useSessionSnooze(session: Session) {
         !isSharedTaskPeer(remoteDeviceId) &&
         isRemoteSessionWriteBlocked(session)
       ) {
-        const rawHostSession =
-          remoteProjectsStore
-            .getDeviceSessions(remoteDeviceId)
-            .find((row) => row.id === session.id) ?? session;
+        const rawHostSession = remoteProjectsStore.getDeviceSessions(remoteDeviceId)
+          .find((row) => row.id === session.id) ?? session;
         await queueOfflineInboxSnooze(remoteDeviceId, session.id, rawHostSession, until);
         return;
       }
       const target: sessionService.SessionStatusWriteTarget = remoteDeviceId
         ? { kind: 'device-link', deviceId: remoteDeviceId }
         : { kind: 'local' };
+      const receipt = remoteDeviceId
+        ? remoteProjectsStore.captureSnoozeReceipt(remoteDeviceId, session.id)
+        : undefined;
+      releaseReceipt = receipt?.release;
       const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until }, target);
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
+      if (remoteDeviceId && receipt?.isCurrent()) {
+        remoteProjectsStore.applyPatch(remoteDeviceId, session.id, {
+          snoozedUntil: updated.snoozedUntil,
+          snoozedAt: updated.snoozedAt ?? null,
+        });
+      }
     } catch {
       toast.error(t('ccAgent.sidebar.inbox.snoozeFailed'));
     } finally {
+      releaseReceipt?.();
       pending.current = false;
       setSaving(false);
     }

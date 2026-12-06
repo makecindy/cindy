@@ -183,6 +183,19 @@ function emitPatched(deviceId: string, sessionId: string, patch: Partial<Session
   for (const fn of patchSubs) fn(deviceId, sessionId, patch);
 }
 
+// Only in-flight writes need to distinguish a fresh host observation from equal values.
+const pendingSnoozeReceipts = new Set<{ deviceId: string; sessionId: string; superseded: boolean }>();
+
+function supersedeSnoozeReceipts(deviceId: string, observed: string | ReadonlySet<string>): void {
+  for (const receipt of pendingSnoozeReceipts) {
+    if (receipt.deviceId === deviceId && (
+      typeof observed === 'string' ? observed === receipt.sessionId : observed.has(receipt.sessionId)
+    )) {
+      receipt.superseded = true;
+    }
+  }
+}
+
 /**
  * snapshot epoch(per-device):防「旧 snapshot 覆盖新 snapshot」。listing tier 发起一次
  * 全量拉取前 `nextSnapshotEpoch(deviceId)`,await 回来后只有 `isLatestSnapshotEpoch` 仍成立
@@ -954,6 +967,7 @@ const actions = {
     rawSessions: readonly Session[],
     status: RemoteSessionStatus = 'active',
     complete = true,
+    observedIds?: ReadonlySet<string>,
   ): void {
     const explicitRemovalCleared = explicitlyRemovedDevices.delete(deviceId);
     const connectionStatus: DeviceLinkConnectionStatus = 'connected';
@@ -986,6 +1000,9 @@ const actions = {
     // 写库确认之后才发出的列表(epoch 越过栅栏)落地 = 状态迁移叠加层的权威确认。
     const pendingStatusSettled = settlePendingStatuses(deviceId, status, stamped);
     const incomingIds = new Set(stamped.map((session) => session.id));
+    // Bounded merges carry cached rows forward; only rows received from the host count.
+    // Even a structurally identical snapshot supersedes an in-flight receipt.
+    supersedeSnoozeReceipts(deviceId, observedIds ?? incomingIds);
     const preserved =
       existing?.sessions
         // The ordinary sessions:list excludes companions and side chats. Absence
@@ -1032,7 +1049,9 @@ const actions = {
     if (existing) {
       const kept = new Set(nextSessions.map((session) => session.id));
       for (const session of existing.sessions) {
-        if (!kept.has(session.id) && !creationPreviews.has(session.id)) dropSessionOverlays(session.id);
+        if (kept.has(session.id)) continue;
+        supersedeSnoozeReceipts(deviceId, session.id);
+        if (!creationPreviews.has(session.id)) dropSessionOverlays(session.id);
       }
     }
     const loadedStatuses = new Set(existing?.loadedStatuses ?? []);
@@ -1150,6 +1169,7 @@ const actions = {
       ],
       status,
       complete,
+      incomingIds,
     );
   },
 
@@ -1222,6 +1242,9 @@ const actions = {
         actions.clearCreationPreview(sessionId);
       }
       emitRemoved(sessionId);
+    }
+    if (patch.status !== undefined || patch.snoozedUntil !== undefined || patch.snoozedAt !== undefined) {
+      supersedeSnoozeReceipts(deviceId, sessionId);
     }
     emitPatched(deviceId, sessionId, patch as Partial<Session>);
     // 状态迁移叠加层:删除一律让位。active / archived 推送不带 updatedAt,可能是写库前
@@ -1581,6 +1604,21 @@ const actions = {
     const epoch = detailDeviceEpoch.get(deviceId) ?? 0;
     detailDeviceEpoch.set(deviceId, epoch);
     return epoch;
+  },
+
+  /** A successful snooze receipt is a fallback only until the mirror sees the task again. */
+  captureSnoozeReceipt(deviceId: string, sessionId: string): { isCurrent: () => boolean; release: () => void } {
+    const epoch = actions.getDeviceLifecycleEpoch(deviceId);
+    const receipt = {
+      deviceId,
+      sessionId,
+      superseded: !actions.getDeviceSessions(deviceId).some((session) => session.id === sessionId),
+    };
+    pendingSnoozeReceipts.add(receipt);
+    return {
+      isCurrent: () => !receipt.superseded && detailDeviceEpoch.get(deviceId) === epoch,
+      release: () => { pendingSnoozeReceipts.delete(receipt); },
+    };
   },
 
   /** A detail read must not roll back a newer push, deletion, or device lifecycle. */
