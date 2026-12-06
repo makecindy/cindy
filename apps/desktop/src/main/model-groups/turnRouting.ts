@@ -61,6 +61,8 @@ export interface ModelGroupTurnContext {
   overrideSelection?: ModelGroupSelection | null;
   /** 本次发前切源尝试中已经切换失败的候选 key，避免重复撞同一个不可用候选。 */
   excludedCandidateKeys?: ReadonlySet<string>;
+  /** 调用方已确认当前路线准入失败（如远端设备离线），强制按不可用触发选源恢复。 */
+  forceCurrentUnavailable?: boolean;
 }
 
 export interface ModelGroupTurnDecisionKeep {
@@ -206,9 +208,11 @@ export async function evaluateModelGroupBeforeSend(
   // 还在当前路由内时，检查是否被停用 / 不可用 / 配额用满。
   const hoursRedirected = target.via.some((e) => e.type === 'hours');
   const currentInRoute = currentIdx >= 0;
-  const currentUnavailable = currentInRoute
-    ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace))
-    : !hoursRedirected;
+  const currentUnavailable = turn.forceCurrentUnavailable === true
+    ? true
+    : currentInRoute
+      ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace))
+      : !hoursRedirected;
 
   // 1) 不可用预检(仅当 autoSwitch 开启时自动换源)
   const triggerUnavailable = autoSwitchOn && currentUnavailable;

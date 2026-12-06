@@ -366,6 +366,7 @@ import type { DeviceApiKeyStatus } from '@/device-link/deviceModelMetaCache';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
 import { clampEffortToSupported, compactModelDisplayName, nearestSupportedEffort, resolveAgentCapability } from '@cindy/model-providers';
+import type { AgentKind } from '@cindy/model-providers/types';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
@@ -473,6 +474,7 @@ import { useComposerPressFallback } from '@/session/composerPressFallback';
 import { useComposerDock } from '@/session/composerMorph';
 import { DockKeyboardLift, DockKeyboardViewportSpacer } from '@/session/ComposerDockKeyboardFollow';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
+import { useVoiceDraftTapToStop } from '@/session/voiceDraftTapToStop';
 import { composerBottomContentPadding, composerGeometry } from '@/session/composerGeometry';
 import {
   clearComposerDraft,
@@ -2493,9 +2495,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return provider?.name?.trim() || undefined;
   };
   const collabWorkerDeviceId = collab.workerForm.form.executionDeviceId ?? deviceId;
-  const collabDeviceProviders = useDeviceProviders(collabWorkerDeviceId || undefined, collab.workerForm.modelPicker.open);
-  const collabModelPricing = useDeviceModelPricing(collabWorkerDeviceId || undefined);
-  const collabApiKeyStatus = useDeviceApiKeyStatus(collabWorkerDeviceId || undefined);
+  const collabProvidersActive = collab.eligible && (
+    collab.workerForm.modelPicker.open
+    || (contextSheetOpen && (
+      contextSheetView === 'collab'
+      || contextSheetView === 'collab-create'
+      || contextSheetView === 'collab-edit'
+    ))
+  );
+  const collabDeviceProviders = useDeviceProviders(collabWorkerDeviceId || undefined, collab.workerForm.modelPicker.open, undefined, undefined, collabProvidersActive);
+  const collabModelPricing = useDeviceModelPricing(
+    collabWorkerDeviceId || undefined,
+    collab.workerForm.modelPicker.open,
+  );
+  const collabApiKeyStatus = useDeviceApiKeyStatus(
+    collabWorkerDeviceId || undefined,
+    collab.workerForm.modelPicker.open,
+  );
   // SSH 远端 Lead 的 Worker 只能用远端可路由的来源(与桌面创建 Worker 面板同口径)。
   const collabWorkerProviders = useMemo(
     () => orcaWorkerProvidersForLead(collabDeviceProviders.providers, !!currentSession?.remoteHostId?.trim()),
@@ -3229,9 +3245,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : null,
     [composerAgentCatalog.providers, composerAgentCatalog.modelVisibilityOverrides, composerDisplayAgentKind, composerDisplaySession],
   );
-  // 模型列表元信息(单价 / 折扣版 key presence)—— 与新建会话页同一套隧道缓存 hook。
-  const deviceModelPricing = useDeviceModelPricing(deviceId || undefined);
-  const deviceApiKeyStatus = useDeviceApiKeyStatus(deviceId || undefined);
+  // 模型列表元信息(单价 / 折扣版 key presence)—— 仅在模型选择器打开时拉取，避免首屏及共享访客无条件发 RPC。
+  const modelMetaEnabled = (modelSheetOpen && canConfigureSessionModel) || forkModelPickerOpen;
+  const deviceModelPricing = useDeviceModelPricing(deviceId || undefined, modelMetaEnabled);
+  const deviceApiKeyStatus = useDeviceApiKeyStatus(deviceId || undefined, modelMetaEnabled);
+  const forkPickerAgents = useMemo<readonly AgentKind[]>(() => ['claude-code', 'codex', 'pi'], []);
+  const sessionPickerAgents = useMemo<readonly AgentKind[]>(
+    () => (sessionAgentSwitchSupported ? forkPickerAgents : pluginEngineTask ? [] : [sessionAgentKind]),
+    [forkPickerAgents, pluginEngineTask, sessionAgentKind, sessionAgentSwitchSupported],
+  );
   // 会话「非选中模型」effort/fast 的镜像 accessors:乐观写本地镜像 + 双写穿被控端
   // (set-session-model-pref 写真实会话记忆 / apply-new-maker-draft-pref 同步草稿默认,
   // 对齐桌面 CCAgentSessionView 的 device-link 分支;旧被控端 CHANNEL_NOT_ALLOWED 静默降级)。
@@ -7651,7 +7673,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     // A known hidden model requires an explicit choice before consuming the draft or enqueueing.
     const sessionAtSend = readSessionRowNow() ?? currentSession;
-    const blockedModel = !earlyLocalCommand && !earlyDesktopCommand
+    const blockedModel = canConfigureSessionModel && !earlyLocalCommand && !earlyDesktopCommand
       && blockedSessionModelAtSend(sessionAtSend, deviceId, composerDeviceProviders.retainedCatalog, composerDeviceProviders.pendingCatalog,
         remoteRetainedCatalog, remotePendingCatalog);
     if (blockedModel) {
@@ -10410,10 +10432,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     providerId?: string;
     targetContextWindow?: number;
     selection?: { effort: string | null; fastMode: boolean | 'ultrafast' };
+    hostGuardSupported?: boolean;
   }): Promise<boolean> => {
     if (!canConfigureSessionModel) return false;
+    const hostGuardSupported = args.hostGuardSupported ?? (modelSheetCapabilities?.supportsModelWindowSwitchGuard === true);
     if (!canStageModelWindowSelection(sessionAgentKind, args.targetContextWindow,
-      modelSheetCapabilities?.supportsModelWindowSwitchGuard === true, false)) return false;
+      hostGuardSupported, false)) return false;
     try {
       await maker.setModel(sessionId, args.model, args.providerId, args.selection);
       return true;
@@ -10505,6 +10529,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ...(next.effort ? { effort: next.effort } : {}),
         fastMode: next.fastMode,
         ...(agentSwitchIntent ? { agentSwitchIntent: null } : {}),
+        ...(pluginEngineSwitchIntent ? { pluginEngineSwitchIntent: null } : {}),
         // 旧 host 的兼容 RPC 链可能部分成功；失败时回读权威会话收敛而非本地回滚。
       }, { recover: 'refetch', protectModelSelection: true });
     })();
@@ -10520,6 +10545,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     modelSelectionUsesWindowIntent,
     orcaModelSelectionUsesIntent,
     canStageModelWindowSelection,
+    pluginEngineSwitchIntent,
     runControlAction,
     sessionAgentKind,
     sessionId,
@@ -10589,21 +10615,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (applied) setModelSheetAgentKind(config.agent);
       return applied;
     }
-    const selection = targetCapabilities.supportsModelWindowSwitchGuard === true
+    const hostGuardSupported = targetCapabilities.supportsModelWindowSwitchGuard === true;
+    const selection = hostGuardSupported
       ? { effort:config.effort || null,fastMode:config.fast } : undefined;
     const applied = await runControlAction(async () => {
       const applied = await setComposerModel({model:config.modelId,providerId:config.providerId,
-        targetContextWindow:capability.contextWindow,selection});
+        targetContextWindow:capability.contextWindow,selection,hostGuardSupported});
       if (!applied) return false;
       if (!selection && config.effort && config.effort !== currentSession.effort) await maker.setEffort(sessionId,config.effort);
       if (!selection && config.fast !== (currentSession.fastMode ?? false)) await maker.setFastMode(sessionId,config.fast);
       return true;
     }, {model:config.modelId,providerId:config.providerId,effort:config.effort,fastMode:config.fast,
-      ...(agentSwitchIntent ? {agentSwitchIntent:null} : {})}, { recover: 'refetch', protectModelSelection: true });
+      ...(agentSwitchIntent ? {agentSwitchIntent:null} : {}),
+      ...(pluginEngineSwitchIntent ? {pluginEngineSwitchIntent:null} : {})}, { recover: 'refetch', protectModelSelection: true });
     if (applied) setModelSheetAgentKind(config.agent);
     return applied;
   }, [canUseRemoteSessionControls,currentSession,controlBusy,composerDeviceProviders.providers,maker,
-    sessionAgentKind,sessionAgentSwitchSupported,agentSwitchIntent,writeSessionAgentSwitchIntent,
+    sessionAgentKind,sessionAgentSwitchSupported,agentSwitchIntent,pluginEngineSwitchIntent,writeSessionAgentSwitchIntent,
     runControlAction,setComposerModel,sessionId,deviceId,agentLocationMovable,remoteAgentCatalogs,
     modelSelectionUsesWindowIntent,
     orcaModelSelectionUsesIntent,canStageModelWindowSelection,loadComposerAgentCapabilities,pluginEngineTask]);
@@ -11471,10 +11499,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           ...(atomicSelection?.effort ? { effort: atomicSelection.effort } : {}),
           ...(atomicSelection ? { fastMode: atomicSelection.fastMode } : {}),
           ...(agentSwitchIntent ? { agentSwitchIntent: null } : {}),
+          ...(pluginEngineSwitchIntent ? { pluginEngineSwitchIntent: null } : {}),
         },
       );
     })();
-  }, [agentLocationMovable, agentSwitchIntent, canUseRemoteSessionControls, currentSession, modelSheetAgentKind, modelSheetCapabilities, modelSheetSelection?.effort, modelSheetSelection?.fastMode, modelSelectionUsesWindowIntent, orcaModelSelectionUsesIntent, runControlAction, sessionAgentKind, setComposerModel, writeSessionAgentSwitchIntent, canStageModelWindowSelection]);
+  }, [agentLocationMovable, agentSwitchIntent, canUseRemoteSessionControls, currentSession, modelSheetAgentKind, modelSheetCapabilities, modelSheetSelection?.effort, modelSheetSelection?.fastMode, modelSelectionUsesWindowIntent, orcaModelSelectionUsesIntent, pluginEngineSwitchIntent, runControlAction, sessionAgentKind, setComposerModel, writeSessionAgentSwitchIntent, canStageModelWindowSelection]);
   const browseComposerModelAgent = useCallback((next: MobileSessionAgentKind) => {
     if (next === modelSheetAgentKind) return true;
     if (next !== sessionAgentKind && !sessionAgentSwitchSupported) return false;
@@ -11483,10 +11512,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [modelSheetAgentKind, sessionAgentKind, sessionAgentSwitchSupported]);
   const changeComposerSelectedEffort = useCallback((effort: string) => {
     if (!canConfigureSessionModel) return;
-    // 跨引擎、换位置或 Orca 同引擎 intent:改 intent 本身(保留已有位置),
+    // 跨引擎、换位置、插件引擎切回内置或 Orca 同引擎 intent:改 intent 本身(保留已有位置),
     // 否则 setEffort 的值会在发送时被 intent 里的旧值盖回。
     if (
-      (modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent || modelSheetAgentKind !== sessionAgentKind || intentChangesAgentLocation(agentSwitchIntent))
+      (pluginEngineTask || modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent || modelSheetAgentKind !== sessionAgentKind || intentChangesAgentLocation(agentSwitchIntent))
       && agentSwitchIntent?.targetAgentKind === modelSheetAgentKind
     ) {
       void writeSessionAgentSwitchIntent({ ...agentSwitchIntent, effort });
@@ -11512,7 +11541,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const changeComposerSelectedFastMode = useCallback((enabled: boolean | 'ultrafast') => {
     if (!canConfigureSessionModel) return;
     if (
-      (modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent || modelSheetAgentKind !== sessionAgentKind || intentChangesAgentLocation(agentSwitchIntent))
+      (pluginEngineTask || modelSelectionUsesWindowIntent || orcaModelSelectionUsesIntent || modelSheetAgentKind !== sessionAgentKind || intentChangesAgentLocation(agentSwitchIntent))
       && agentSwitchIntent?.targetAgentKind === modelSheetAgentKind
     ) {
       void writeSessionAgentSwitchIntent({ ...agentSwitchIntent, fastMode: enabled });
@@ -13324,7 +13353,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             unified={{
               scope: JSON.stringify([auth.user?.id, deviceId, 'fork-history-handoff']),
               catalogDeviceLabel: controlledComputerName || null,
-              agents: ['claude-code', 'codex', 'pi'],
+              agents: forkPickerAgents,
               loadCapabilities: async agent => {
                 const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
                 if (!result) throw new Error('Capabilities unavailable');
@@ -13367,8 +13396,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               catalogDeviceLabel: controlledComputerName || null,
               warningNotice: composerSelectedSourceDisconnected ? t('models.unified.draftSourceUnavailable') : null,
               // 插件引擎任务没有可原地换的内置引擎：被控电脑不支持换引擎时不列内置模型。
-              agents: sessionAgentSwitchSupported ? ['claude-code','codex','pi']
-                : pluginEngineTask ? [] : [sessionAgentKind],
+              agents: sessionPickerAgents,
               loadCapabilities: async (agent) => {
                 const result = normalizeMobileAgentCapabilities(await loadComposerAgentCapabilities(agent));
                 if (!result) throw new Error('Capabilities unavailable');
@@ -15383,6 +15411,8 @@ function SessionComposerInput({
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const { t, i18n: i18nInstance } = useTranslation();
+  // 听写覆盖层只认轻点停止:边说边划屏翻看对话时手指常落在输入区上,不能因此掐断听写。
+  const voiceDraftTap = useVoiceDraftTapToStop(handleComposerInputPressIn);
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const windowDimensions = useAdaptiveWindow();
@@ -15639,7 +15669,7 @@ function SessionComposerInput({
 
   const voiceDraftInsertionEnd = composerInputRef.current?.getSelection(draft).end ?? draft.length;
   const renderComposerInputOverlay = () => voiceIsListening && nativeComposerAvailable ? (
-    <Pressable accessibilityLabel={t('session.common.voiceStopRecording')} accessibilityRole="button" onPress={handleComposerInputPressIn} onPressIn={handleComposerInputPressIn} style={styles.voiceDraftOverlay} testID="session.voiceDraftOverlay" />
+    <Pressable accessibilityLabel={t('session.common.voiceStopRecording')} accessibilityRole="button" onPress={voiceDraftTap.onPress} onTouchStart={voiceDraftTap.onTouchStart} onTouchMove={voiceDraftTap.onTouchMove} onTouchEnd={voiceDraftTap.onTouchEnd} onTouchCancel={voiceDraftTap.onTouchCancel} style={styles.voiceDraftOverlay} testID="session.voiceDraftOverlay" />
   ) : voiceIsListening ? (
     // 「点输入区 = 想打字 → 停止听写」由这层 RN 覆盖层承接。听写期间真正盖在输入区上的
     // 就是它;底下的富文本 WebView 此刻是 hidden(opacity 0),iOS hitTest 会跳过 alpha≈0
@@ -15648,11 +15678,13 @@ function SessionComposerInput({
     <Pressable
       accessibilityLabel={t('session.common.voiceStopRecording')}
       accessibilityRole="button"
-      // onPressIn 给手指「触摸即停」的即时手感;onPress 是无障碍激活(VoiceOver /
-      // TalkBack 的 activate 只走 onPress,不会派发 onPressIn)的唯一入口,两者都要挂。
-      // handler 幂等:finishVoiceRecording 有 voiceStopInFlight 门,重复调用是 no-op。
-      onPress={handleComposerInputPressIn}
-      onPressIn={handleComposerInputPressIn}
+      // 松手才停且只认轻点(见 useVoiceDraftTapToStop):边说边划屏看对话不能掐断听写。
+      // onPress 同时是无障碍激活(VoiceOver / TalkBack)的入口。
+      onPress={voiceDraftTap.onPress}
+      onTouchStart={voiceDraftTap.onTouchStart}
+      onTouchMove={voiceDraftTap.onTouchMove}
+      onTouchEnd={voiceDraftTap.onTouchEnd}
+      onTouchCancel={voiceDraftTap.onTouchCancel}
       style={styles.voiceDraftOverlay}
       testID="session.voiceDraftOverlay"
     >

@@ -384,7 +384,10 @@ test('a result outside the contract is still returned, but logged as result_mism
 });
 
 const STUB_BINDINGS_DEPS = {
+  getBuiltinApiKeyPresence: () => undefined,
+  builtinApiKeyWrites: {},
   taskProjections: {},
+  ownerLocations: { profileDir: os.tmpdir(), homeDir: os.tmpdir(), appDataDir: os.tmpdir(), getAccountUser: () => null },
   getBotModelChain: () => { throw new Error('bot model chain store is not available in this stub'); },
   getImProjectionPorts: async () => ({ providers: [] }),
   prepareImDefaultSettingsChange: async () => {},
@@ -443,6 +446,25 @@ const STUB_BINDINGS_DEPS = {
   invalidatePiEnvironment: () => {},
   refreshCodexMcpEnvironment: async () => ({ codexMcpRefreshed: true }),
   getGhostSetupInteractionBridge: () => null,
+  agentResourceSettings: { isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
+  subscriptionPoolQuota: { readUsage: async () => undefined, isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
+  pluginAuthor: {
+    fetch: async () => ({}),
+    pluginBaseUrl: () => '',
+    authBaseUrl: () => '',
+    clientVersion: () => '0.0.0',
+    ownerKey: () => null,
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+  },
+  providerCatalog: {
+    listPresets: () => [],
+    getModelRegistry: () => ({}),
+    scanLocalCli: async () => [],
+    getPendingClaudeStartupProbe: () => undefined,
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+  },
 };
 
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {

@@ -6,12 +6,18 @@ import { NativePullDownMenu } from "@/platform/chrome/NativePullDownMenu";
 import { palettes } from "@/theme/tokens";
 
 const native = vi.hoisted(() => ({
+  os: "ios" as "ios" | "android",
   mode: "light" as "light" | "dark",
   actions: [] as MenuAction[],
   style: undefined as unknown,
+  anchoredProps: null as Record<string, unknown> | null,
 }));
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: {
+    get OS() {
+      return native.os;
+    },
+  },
   NativeModules: {},
   UIManager: { getViewManagerConfig: () => ({}) },
 }));
@@ -20,7 +26,10 @@ vi.mock("@/theme", async () => {
   return { useTheme: () => ({ colors: palettes[native.mode] }) };
 });
 vi.mock("@/platform/chrome/AnchoredPullDownMenu", () => ({
-  AnchoredPullDownMenu: () => null,
+  AnchoredPullDownMenu: (props: Record<string, unknown>) => {
+    native.anchoredProps = props;
+    return createElement("div", { "data-anchored-disabled": String(props.disabled) }, props.children as any);
+  },
 }));
 vi.mock("@/platform/chrome/useNativeMenuReminderImage", () => ({
   useNativeMenuReminderImage: () => '/cache/filter-reminder.png',
@@ -130,6 +139,37 @@ describe("disabled triggers", () => {
     );
     expect(html).toBe('<button disabled="">options</button>');
     expect(native.actions).toEqual([]);
+  });
+
+  it("preserves direct child fallback on Android when disabled by default, and mounts disabled AnchoredPullDownMenu only with keepMountedWhenDisabled", () => {
+    native.os = "android";
+    try {
+      native.anchoredProps = null;
+      const fallbackHtml = renderToStaticMarkup(
+        createElement(NativePullDownMenu, {
+          actions: [{ id: "save", title: "Save" }],
+          children: createElement("button", { type: "button" }, "more"),
+          disabled: true,
+          onAction: vi.fn(),
+        }),
+      );
+      expect(fallbackHtml).toBe('<button type="button">more</button>');
+      expect(native.anchoredProps).toBeNull();
+
+      const keptHtml = renderToStaticMarkup(
+        createElement(NativePullDownMenu, {
+          actions: [{ id: "effort:high", title: "High", keepPresented: true }],
+          children: createElement("button", { type: "button" }, "quick"),
+          disabled: true,
+          keepMountedWhenDisabled: true,
+          onAction: vi.fn(),
+        }),
+      );
+      expect(keptHtml).toBe('<div data-anchored-disabled="true"><button type="button">quick</button></div>');
+      expect(native.anchoredProps).toMatchObject({ disabled: true });
+    } finally {
+      native.os = "ios";
+    }
   });
 });
 

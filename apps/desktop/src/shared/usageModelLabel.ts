@@ -1,4 +1,6 @@
-import { BYOK_PREFIX, modelCandidates, publicUsagePolicyModel } from './usageModelIdentity.js';
+import { isCodexGatewayWireModel, stripCodexGatewayWirePrefix } from '@cindy/model-providers/classification';
+import { modelPriceQuoteCandidates } from './modelPriceQuote.js';
+import { BYOK_PREFIX, MODEL_CONTEXT_WINDOW_SUFFIX, modelCandidates, publicUsagePolicyModel } from './usageModelIdentity.js';
 
 interface UsageModelEntry {
   id: string;
@@ -18,6 +20,26 @@ function canonicalModelId(id: string, mode: 'aliases' | 'all'): string {
 // Normalize route aliases and spelling without collapsing separately registered editions.
 export function usageModelIdentity(raw: string): string {
   return canonicalModelId(localModelId(raw), 'aliases');
+}
+
+/** Routes retain the selected window, while native usage receipts use the base pricing model. */
+export function usageModelSelection(raw: string | null | undefined) {
+  const id = localModelId(raw ?? '');
+  const discounted = isCodexGatewayWireModel(id);
+  const window = id.match(MODEL_CONTEXT_WINDOW_SUFFIX)?.[0] ?? '';
+  const baseId = stripCodexGatewayWirePrefix(id).replace(MODEL_CONTEXT_WINDOW_SUFFIX, '');
+  const model = canonicalModelId(baseId, 'aliases');
+  const stable = model.startsWith('claude-') ? modelPriceQuoteCandidates('anthropic', model)[1] : undefined;
+  const usageId = discounted ? `codex/${model}` : model;
+  return {
+    routeId: usageId + window,
+    routeLabel: formatCanonicalModel(model + window),
+    usageId,
+    servingUsageId: model,
+    stableUsageId: stable && (discounted ? `codex/${stable}` : stable),
+    usageLabel: formatCanonicalModel(model),
+    discounted,
+  };
 }
 
 export function createUsageModelResolver(entries: Iterable<UsageModelEntry>) {

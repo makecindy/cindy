@@ -1,4 +1,8 @@
-import { sanitizeModelGroupSelection, type ModelGroupSelection } from '../../shared/modelGroups.js';
+import {
+  sanitizeLocalCustomModelGroupSelection,
+  sanitizeModelGroupSelection,
+  type ModelGroupSelection,
+} from '../../shared/modelGroups.js';
 import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection.js';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId, type NewTaskPluginEngineSelection } from '../../shared/pluginEngines.js';
 import { normalizeCompanionModelRoute, type CompanionModelRoute, type ModelRoute } from '@cindy/maker-shared/model-route';
@@ -355,6 +359,12 @@ export interface RemoteNewMakerDefaults {
    * 本机引擎影响。旧版被控端不回 → undefined → 控制端保持原引擎。
    */
   selectedAgentKind?: 'claude-code' | 'codex' | 'pi';
+  /**
+   * 被控端新建任务当前选中的本机自定义路由(vendor 无关根字段,排除 `src:` / `auto:` 供应商路由
+   * 与指向另一台电脑的路由)。缓存就绪但未选自定义路由时显式返回 `null`,便于控制端区分
+   * 「新主机未选中(null)」与「旧主机不支持该字段(undefined)」。
+   */
+  selectedModelGroup?: { type: 'route'; id: string } | null;
 }
 
 function selectedAgentKindFromRoute(route: ModelRoute | undefined): RemoteNewMakerDefaults['selectedAgentKind'] {
@@ -376,10 +386,14 @@ export function getRemoteNewMakerDefaults(
   const providerModelMemory = providerMemoryCache ?? undefined;
   const modelChosenByUser = cache?.modelChosenByVendor?.[vendor];
   const selectedAgentKind = selectedAgentKindFromRoute(cache?.selectedRoute);
+  const selectedModelGroup = cache
+    ? sanitizeLocalCustomModelGroupSelection(cache.selectedModelGroup)
+    : undefined;
   const base: RemoteNewMakerDefaults = {
     ...(selectedAgentKind ? { selectedAgentKind } : {}),
     ...(providerModelMemory ? { providerModelMemory } : {}),
     ...(cache ? { worktreeEnabled: cache.worktreeEnabled === true } : {}),
+    ...(cache ? { selectedModelGroup: selectedModelGroup ?? null } : {}),
     ...(typeof modelChosenByUser === 'boolean' ? { modelChosenByUser } : {}),
   };
   if (!cache) return base;

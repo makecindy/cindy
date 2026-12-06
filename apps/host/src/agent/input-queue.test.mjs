@@ -676,6 +676,31 @@ test('scheduler cleanup distinguishes restore-pending from accepted input', asyn
   assert.equal(bridge.hasPendingInput('empty'), false);
 });
 
+test('a task a desktop moved to another computer takes no input and starts no turn on the Host', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  // Input queued before the move, behind a running turn.
+  await enqueue(h, 'moved-input', { clientId: 'running', text: 'before the move' });
+  await h.queue.enqueue('moved-input', { clientId: 'queued', text: 'queued before the move' });
+  const record = ownerScopedPath('task-copies', 'records', 'moved-input.json');
+  mkdirSync(path.dirname(record), { recursive: true });
+  writeFileSync(record, JSON.stringify({ kind: 'outgoing', id: 'move-1', sessionId: 'moved-input',
+    targetDeviceId: 'other-computer', targetSessionId: 'move-1', stage: 'complete', move: true, workingDir: '/tmp' }));
+  t.after(() => rmSync(record, { force: true }));
+  const moved = /TASK_MOVED: .*other-computer::move-1/;
+  // New input is refused before it is stored or acknowledged.
+  await assert.rejects(h.queue.enqueue('moved-input', { clientId: 'new', text: 'still here?' }), moved);
+  await assert.rejects(h.queue.steer('moved-input', { clientId: 'steer', text: 'and this?' }), moved);
+  assert.equal(h.persisted.some(row => row.clientId === 'new' || row.clientId === 'steer'), false);
+  // Input queued before the move never reaches the engine.
+  h.maker.getSession('moved-input').emit({ type: 'done' });
+  await waitFor(() => h.queue.projection('moved-input')?.error || h.maker.getSession('moved-input').sent.length > 1);
+  assert.deepEqual(h.maker.getSession('moved-input').sent, ['before the move']);
+  assert.match(h.queue.projection('moved-input').error, moved);
+  // IM and Goal turns start through this admission and then send to the Session directly.
+  await assert.rejects(h.queue.beginHostTurn('moved-input'), moved);
+});
+
 test('scheduled input waits behind user input, deduplicates and retains its origin through dispatch', async t => {
   t = lifoCleanup(t);
   const h = createHarness(); t.after(() => h.queue.dispose());
@@ -3083,7 +3108,7 @@ test('a failed turn in one task leaves the next turn of another task in the same
   git('add', 'a.txt');
   git('commit', '-q', '-m', 'init');
   const snapshot = createHostGitSnapshot({ getSessionMeta: async () => ({ workDir: repo, agentKind: 'claude-code' }) },
-    { getLatestUserMessage: async () => ({ clientId: 'user-1', text: 'change a.txt' }) });
+    { getLatestUserMessage: async () => ({ clientId: 'user-1' }) });
   // Real Git baseline/snapshot IO has this test's 120s budget; the generic
   // enqueue helper's 200 short polls can expire before Windows finishes it.
   const dispatched = new Map(['repo-task-a', 'repo-task-b'].map(id => [id, Promise.withResolvers()]));
@@ -5545,7 +5570,7 @@ for (const outcome of ['accepted', 'refused', 'throws']) {
       detectRepoRoot: async () => null, getSessionContext: async () => null,
       createShadowSavepoint: async () => { throw new Error('unused'); },
       createShadowMarker: async () => { throw new Error('unused'); },
-      oneShot: async () => '', logger: { ...quiet, debug() {} } });
+      logger: { ...quiet, debug() {} } });
     const calls = [];
     const gitSnapshot = {
       onTurnStart: (id, signal) => { calls.push('start'); return coordinator.onTurnStart(id, signal); },

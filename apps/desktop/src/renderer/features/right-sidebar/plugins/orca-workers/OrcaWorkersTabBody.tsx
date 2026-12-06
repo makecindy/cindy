@@ -189,6 +189,7 @@ export function OrcaWorkersTabBody({
 
   const workerPanelProps = {
     leadSessionId: ctx.sessionId,
+    leadBotId: leadSession?.companion?.id ?? null,
     deviceId: ctx.deviceLinkDeviceId,
     agentDeviceId: leadSession ? (leadSession.agentDeviceId ?? null) : undefined,
     leadPermissionMode: leadSession?.permissionMode ?? null,

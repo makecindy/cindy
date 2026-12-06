@@ -116,6 +116,7 @@ export interface CreateWorkerDeps {
   createWorker: (params: {
     leadSessionId: string;
     role: string;
+    botId?: string;
     agent?: ControlWorkerEngine;
     model?: string;
     providerId?: string;
@@ -130,6 +131,7 @@ export interface CreateWorkerDeps {
     agentDeviceId?: string | null;
     initialTask?: string;
     initialTaskImages?: string[];
+    retryRejectedInitialTask?: boolean;
   }) => Promise<CreateWorkerControlResult>;
 }
 
@@ -224,6 +226,8 @@ export const createWorkerSpecSchema = z.object({
     .describe('可选，运行设备：同账号另一台电脑的设备 id，只能取 get_workspace_info 返回的 execution_devices 中 supported=true 的 device_id。指定后 Worker 的任务、目录、命令与文件都在那台电脑；省略则与 Lead 同一台。那台离线、未开启远程控制或版本过旧时创建失败，不会回退到本机。'),
   agent_device_id: z.string().trim().min(1).max(128).optional()
     .describe('可选，Worker 的 Agent 位置：取 list_available_models 的 locations[].agent_device_id；"local" 为 Worker 工作电脑。指定 execution_device_id 时省略用那台的默认；否则优先使用适用的手工组合，没有适用记忆时跟 Lead。'),
+  bot_id: z.string().trim().min(1).max(128).optional()
+    .describe('可选，直接指定已有伙伴 id（来自 list_agents 或队友名册）作为本次 Worker 上岗，复用该伙伴的模型配置、记忆、Skill 与能力。不传则建普通临时 Worker。'),
 }).strict();
 
 export type CreateWorkerSpec = z.infer<typeof createWorkerSpecSchema>;
@@ -314,7 +318,7 @@ export function registerCreateWorkerTool(
     category: 'control',
     description: DESCRIPTION,
     inputShape: createWorkerSpecSchema.shape,
-    handler: async ({ role, agent, model, provider_id, model_group, effort, fast, label, initial_task, images, working_dir, new_worktree, execution_device_id, agent_device_id }) => {
+    handler: async ({ role, bot_id, agent, model, provider_id, model_group, effort, fast, label, initial_task, images, working_dir, new_worktree, execution_device_id, agent_device_id }) => {
       const ctx = deps.getSessionContext?.() ?? deps;
       if (!ctx.sessionId) {
         return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead。');
@@ -339,6 +343,7 @@ export function registerCreateWorkerTool(
       const result = await deps.createWorker({
         leadSessionId: ctx.sessionId,
         role,
+        ...(bot_id !== undefined ? { botId: bot_id } : {}),
         agent,
         model,
         providerId: provider_id,
@@ -399,7 +404,7 @@ export function initialTaskState(
   const sessionDispatched = outcome?.kind === 'session-dispatch' && outcome.dispatched;
   if (result.queuedMessageId || (sessionDispatched && outcome.wakeKind === 'queued')) return 'queued';
   if (result.dispatched === true || sessionDispatched) return 'delivered';
-  return 'not_delivered';
+  return result.dispatched === false || outcome ? 'not_delivered' : 'unknown';
 }
 
 /** Worker 能看到 Lead 的哪些文件；按创建参数与实际落点判定，不猜。 */
