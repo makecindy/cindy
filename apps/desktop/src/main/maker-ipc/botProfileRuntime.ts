@@ -698,9 +698,15 @@ export async function hydrateBotProfileRuntime(
     mcpMode = 'inherit';
     toolsetMode = 'inherit';
   }
-  const memoryEngineEnabled = !restrictedGuest && !projectMode && config.memory !== false;
-  opts.makerMemoryEnabled = restrictedGuest ? false : (projectMode ? config.memory !== false : memoryEngineEnabled);
-  if (restrictedGuest) {
+  // A regular member's lane with tools (auto / same-as-owner tier) still answers someone other than
+  // the owner: the teammate's memory reaches it only when the owner allowed group members to read it.
+  // An explicit member mask is the owner's own per-member grant and keeps its memory as before.
+  const guestMemoryDenied = (guestPolicy === 'auto' || guestPolicy === 'full')
+    && groupSettings?.allowGuestMemory !== true;
+  const memoryLocked = restrictedGuest || guestMemoryDenied;
+  const memoryEngineEnabled = !memoryLocked && !projectMode && config.memory !== false;
+  opts.makerMemoryEnabled = memoryLocked ? false : (projectMode ? config.memory !== false : memoryEngineEnabled);
+  if (memoryLocked) {
     opts.makerMemoryIndexSnapshot = '';
     delete opts.makerMemoryScopeKey;
   }
@@ -1158,7 +1164,7 @@ export async function hydrateBotProfileRuntime(
       ...(groupProjectLane && projectContext && opts.makerMemoryEnabled ? [
         `Use the current project's memory tools for group project decisions. For this teammate's own preferences and reusable experience, read or update the Markdown records in ${JSON.stringify(unlinkedTeammateProjectMemoryDir(workspaceDir))} with file tools. Read its README.md before maintaining it.`,
       ] : []),
-      ...(projectMode && config.memory === false ? [
+      ...(projectMode && (config.memory === false || guestMemoryDenied) ? [
         `Memory is disabled for this Cindy task. Do not read, search, save or maintain memories in ${JSON.stringify(path.join(workspaceDir, '.cindy', 'memory'))}, even when project instructions describe a memory route. This runtime setting overrides the project's memory instructions.`,
       ] : []),
       buildBotProfileContextPrompt(profile.displayName),
