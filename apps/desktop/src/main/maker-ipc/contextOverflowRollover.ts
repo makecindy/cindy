@@ -42,6 +42,7 @@ import {
 } from './agentHandoff.js';
 import { readMessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { buildClientEnvironmentNote, isSessionCommandMessage } from './mobileClientPromptNote.js';
+import { isOwnerManualInput } from '../input-handoff/ownerMessage.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
@@ -398,7 +399,17 @@ function replayWireWithSourceNotes(
 ): unknown {
   // 形态判定与派发侧共用（`singleTextContent` + 命令清单）：带图片 / 文件或正文之外还有
   // 文本块的消息不是命令轮，重放照常补来源说明，与首次派发一致。
-  if (isSessionCommandMessage(sourceWire, sessionCommandNames)) return sourceWire;
+  // 命令豁免只给用户本人的输入：来源方（任务 / 调度 / 插件 / 共享任务成员）写下的
+  // `/name` 不是用户点的，重放照常补来源说明、留在普通文本里，不能借重放调起
+  // `explicit-only` 的 Skill（与派发侧 `isOwnerManualInput` 同一口径）。
+  const meta = plan.sourceUserAgentMeta;
+  const ownerManualInput = isOwnerManualInput({
+    origin: meta?.origin,
+    sourcePlugin: meta?.sourcePlugin,
+    sharedTaskAuthor: meta?.sharedTaskAuthor,
+    botTaskCoordination: meta?.botTaskCoordinationInput,
+  });
+  if (ownerManualInput && isSessionCommandMessage(sourceWire, sessionCommandNames)) return sourceWire;
   const withNotes = withReplaySourceNotes(sourceWire, plan.sourceUserAgentMeta, sendToSession);
   return withNotes === sourceWire ? plan.sourceUserAgentFacingWireContent : withNotes;
 }

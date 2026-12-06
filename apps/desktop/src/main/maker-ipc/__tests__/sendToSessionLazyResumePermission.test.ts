@@ -54,6 +54,7 @@ import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { shouldPrependMobileClientPromptNote as shouldPrependMobileClientPromptNoteReal } from '../mobileClientPromptNote.js';
+import { isOwnerManualInput } from '../../input-handoff/ownerMessage.js';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage as prependNoteToWireUserMessageReal } from '../agentHandoff.js';
 import { buildWireMessageSourceNote } from '../messageSourceNote.js';
 import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
@@ -286,6 +287,7 @@ function botTaskDispatchHarness(
     wireNoteMemory: createWireNoteMemory(),
     shouldPrependMobileClientPromptNote: () => false,
     readSessionCommandNamesForInput: asyncNoop,
+    isOwnerManualInput,
     channelTurnReservation, channelTurnSourceFor, captureHostWakeRoute, hostWakeRouteFor, runHostWake, stampHostWakeInput,
     beginTurnChangeSetAtDispatch: asyncNoop,
     // Plugin-engine guards from register.ts use the real helpers.

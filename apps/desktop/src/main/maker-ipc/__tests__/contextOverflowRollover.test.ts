@@ -2602,6 +2602,29 @@ describe('createContextOverflowRollover', () => {
     );
   });
 
+  // Review (Codex P2): 重放侧的命令豁免同样只给用户本人的输入。插件 / 任务 / 调度的
+  // `/name` 不是用户点的，重放要照常补来源说明（留在普通文本里），否则插件能借重放
+  // 调起 `explicit-only` 的 Skill。
+  it('keeps a source-authored catalog command literal during replay', async () => {
+    const command = msg('user', '/subtask-fork ping', 'u1');
+    command.agentMeta = {
+      sourcePlugin: { pluginId: 'p-1', name: 'Reviewer' },
+      agentFacingWireContent: { type: 'user', content: '/subtask-fork ping' },
+    };
+    const deps = makeDeps([command]);
+    deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()), agentKind: 'codex' });
+    deps.getLiveSession.mockReturnValue({
+      isTurnRunning: () => false,
+      readSessionCommandNames: async () => ['subtask-fork'],
+    } as never);
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
+    const replayed = JSON.stringify(deps.replayUserMessage.mock.calls[0]?.[2]);
+    expect(replayed).toContain('[消息来源]');
+    expect(replayed).toContain('/subtask-fork ping');
+  });
+
   // Review (Codex P2): 命令消息也可能带着一份会话引用（`SESSION_REFERENCE_DATA_V1` 块）。
   // 按信封重装只剩一行正文，引用就丢了；重放必须交回派发时那份 payload。
   it('replays a catalog command with its session reference block intact', async () => {

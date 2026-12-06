@@ -5247,6 +5247,22 @@ describe('message source notes', () => {
     const pluginSent = vi.mocked(plugin.send).mock.calls[0][0] as string;
     expect(pluginSent).toContain('[消息来源]');
     expect(pluginSent.endsWith('/subtask-fork ping')).toBe(true);
+
+    // 调度直发的来源标记只在顶层 `MakerSendOptions.origin` 上（落库时才并进
+    // persistUserMessage），只看嵌套那份会把它当成用户手输，进而把本轮该加的说明
+    // 让给命令、让调度写下的 `/name` 调起 explicit-only 的 Skill。
+    const scheduled = createSession({ agentKind: 'claude-code', readSessionCommandNames: vi.fn(async () => ['subtask-fork']) });
+    const { deps: scheduledDeps } = createDeps({
+      getSession: () => scheduled,
+      peekPendingHandoff: async () => 'HANDOFF-TEXT',
+    });
+    await createMakerSendTransaction(scheduledDeps).sendToAgentAccepted('session-1', '/subtask-fork ping', undefined, {
+      origin: { kind: 'scheduler', scheduleId: 's-1', scheduleName: '夜跑', runId: 'r-1' },
+      persistUserMessage: { clientId: 'scheduled', content: '/subtask-fork ping' },
+    });
+    const scheduledSent = vi.mocked(scheduled.send).mock.calls[0][0] as string;
+    expect(scheduledSent).toContain('HANDOFF-TEXT');
+    expect(scheduledSent.endsWith('/subtask-fork ping')).toBe(true);
   });
 });
 

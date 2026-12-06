@@ -176,7 +176,9 @@ export async function readSessionCommandNamesForInput(
 ): Promise<readonly string[] | undefined> {
   if (session.agentKind !== 'claude-code') return undefined;
   const text = singleTextContent(message);
-  if (text === null || !/^\s*\//.test(text) || isBuiltinHeadCommand(text)) return undefined;
+  // 与 `startsWithSessionCommand` 同一个 token 判据：斜杠必须在字节 0、后面跟非空白。
+  // 缩进的斜杠（`  /name`）和单独的 `/` 永远命中不了清单，读了只会白等一次 SDK 应答。
+  if (text === null || !/^\/\S/.test(text) || isBuiltinHeadCommand(text)) return undefined;
   try {
     return await session.readSessionCommandNames?.();
   } catch {

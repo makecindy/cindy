@@ -430,6 +430,16 @@ describe('readSessionCommandNamesForInput(会话命令清单读取)', () => {
     }
   });
 
+  // Review (Codex P2)：判定只看「行首是斜杠 + 非空白 token」，缩进的斜杠与单独的斜杠
+  // 永远不会命中清单，却仍会等一次 `supportedCommands()`。
+  it('行首不是命令 token 的输入不读清单', async () => {
+    for (const input of ['  /subtask-fork ping', '/', '/ ', '\t/subtask-fork']) {
+      const probe = countingSession(['subtask-fork']);
+      expect(await readSessionCommandNamesForInput(probe.session, input)).toBeUndefined();
+      expect(probe.calls()).toBe(0);
+    }
+  });
+
   it('普通消息、非 Claude 会话同样不读；自定义命令才读一次', async () => {
     const plain = countingSession(['subtask-fork']);
     expect(await readSessionCommandNamesForInput(plain.session, '看看这个报错')).toBeUndefined();

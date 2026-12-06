@@ -1761,10 +1761,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // 清单取自本会话引擎自己的命令来源,命令名之外的输入保持原行为。
       // 清单只对用户本人的输入生效:来源方(任务 / 调度 / 插件)写下的 `/name` 仍加说明,
       // 留在普通文本里,不能借豁免调起 explicit-only 的 Skill。
+      // 调度直发的来源标记只在顶层 `MakerSendOptions.origin` 上(落库时才并进
+      // persistUserMessage,见下面的 `persistUserMessage.origin ?? so.origin`)。
       const sendOptsForNotes = (outgoingSendOpts ?? {}) as MakerSendOptions;
       const persistSource = sendOptsForNotes.persistUserMessage;
       const ownerManualInput = isOwnerManualInput({
-        origin: persistSource?.origin,
+        origin: persistSource?.origin ?? sendOptsForNotes.origin,
         sourcePlugin: persistSource?.sourcePlugin,
         sharedTaskAuthor: persistSource?.sharedTaskAuthor,
         botTaskCoordination: persistSource?.botTaskCoordination,
