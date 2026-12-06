@@ -244,7 +244,8 @@ export function createTelegramDeliveryBridge(deps: {
       const reconciled = read(input.idempotencyKey);
       if (reconciled?.state === 'sent') return durable(reconciled);
       saveFile(fileFor(input.idempotencyKey), row);
-      return read(input.idempotencyKey) ?? row;
+      // Another process may publish `.sent` after saveFile's sync; the final read is an exit too.
+      return readDurable(input.idempotencyKey) ?? row;
     },
   };
 }

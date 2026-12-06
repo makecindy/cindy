@@ -379,6 +379,35 @@ it.skipIf(process.platform === 'win32')('re-syncs an existing journal before any
   } finally { sync.mockRestore(); }
 });
 
+it.skipIf(process.platform === 'win32')('syncs a receipt another process publishes after the final save', async () => {
+  const h = harness();
+  h.send.mockImplementation(async () => null);
+  const other = createTelegramDeliveryBridge(h);
+  const realSync = fs.fsyncSync.bind(fs);
+  let published = false, failDirectorySync = false;
+  const root = fs.statSync(path.parse(fs.realpathSync(h.directory)).root, { bigint: true });
+  const sync = vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => {
+    const stat = fs.fstatSync(fd, { bigint: true });
+    if (failDirectorySync && stat.isDirectory()) throw new Error('fixture directory sync failed');
+    realSync(fd);
+    // Once this send's own `.result` publication sync has reached the filesystem root (it is
+    // complete), a second process links `.sent` and its directory sync fails (onResult swallows it).
+    const isRoot = stat.dev === root.dev && stat.ino === root.ino;
+    if (isRoot && !published && fs.readdirSync(h.directory).some(file => file.endsWith('.result'))) {
+      published = true;
+      failDirectorySync = true;
+      const claim = JSON.parse(fs.readFileSync(path.join(h.directory, fs.readdirSync(h.directory).find(file => file.endsWith('.json'))!), 'utf8'));
+      other.onResult(sent(claim.opId));
+    }
+  });
+  try {
+    await expect(h.bridge.send(input)).rejects.toThrow('fixture directory sync failed');
+    expect(fs.readdirSync(h.directory).some(file => file.endsWith('.sent'))).toBe(true);
+  } finally { sync.mockRestore(); }
+  expect(h.bridge.receipt(input.idempotencyKey)?.state).toBe('sent');
+  expect(h.send).toHaveBeenCalledOnce();
+});
+
 it.each(['plain', 'html'] as const)('rejects oversized %s before claiming and accepts a corrected same-key message', async (tier) => {
   const h = harness();
   for (const text of ['a'.repeat(4097), '📮'.repeat(2048) + 'a', 'a'.repeat(16000)]) {

@@ -28,4 +28,15 @@ describe('official Telegram delivery owner boundary wiring', () => {
     const bootstrap = fs.readFileSync(path.join(__dirname, '..', '..', 'bootstrap-electron.ts'), 'utf8');
     expect(bootstrap).toContain("await resetHookControlOwnerBoundary({ clearPersisted: reason === 'account-deletion' });");
   });
+
+  it('hands journal rows to callers only through the durable exit', () => {
+    // Review family (PR #4263): a journal can be visible before its directory sync succeeded, so
+    // any exit that returns a row without `durable()` could report an unsynced receipt as
+    // persisted. New `return read(...)`-style exits or a raw `receipt: read` reopen that family.
+    const source = fs.readFileSync(path.join(__dirname, '..', 'telegramDelivery.ts'), 'utf8')
+      .replace(/function read\(key: string\)[^\n]*\n/, '');
+    expect(source).not.toMatch(/return\s+(?:read|readReceipt)\(/);
+    expect(source).not.toMatch(/return\s+(?:previous|concurrent|reconciled)\s*;/);
+    expect(source).toContain('receipt: readDurable,');
+  });
 });
