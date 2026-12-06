@@ -65,8 +65,10 @@ export function registerMemoryReadTool(registry: MemoryToolRegistry, deps: Memor
         .optional()
         .describe('设为 true 时强制返回完整内容, 跳过同会话未变更去重'),
     },
-    handler: async ({ filename, scope, project, force }) =>
-      withStore(deps, async (_store, ctx) => {
+    handler: async ({ filename, scope, project, force }) => {
+      const read = deps.beginRead?.(deps.getSessionContext?.());
+      let readReceipt: { key: string; title: string; scope?: MemoryScopeName } | undefined;
+      const result = await withStore(deps, async (_store, ctx) => {
         const target = await storeHolding(
           ctx,
           filename,
@@ -75,6 +77,16 @@ export function registerMemoryReadTool(registry: MemoryToolRegistry, deps: Memor
           { allowSeparatorFallback: true },
         );
         const record = await target.store.read(filename, { allowSeparatorFallback: true });
+        if (record.frontmatter.type !== 'digest') {
+          const readScope = ctx.scopes.user && !(project && target.scope === 'project')
+            ? target.scope
+            : undefined;
+          readReceipt = {
+            key: record.filename,
+            title: record.frontmatter.title,
+            ...(readScope ? { scope: readScope } : {}),
+          };
+        }
         const sessionCtx = deps.getSessionContext?.();
         const sessionKey = sessionCtx?.sessionInstanceId ?? sessionCtx?.sessionId ?? 'default';
         const ownerKey = ctx.manager.currentOwnerScopeKey?.() ?? '';
@@ -98,6 +110,9 @@ export function registerMemoryReadTool(registry: MemoryToolRegistry, deps: Memor
           rememberRead(cacheKey, fingerprint);
         }
         return { ...record, scope: target.scope };
-      }, { project: project as string | undefined, createIfMissing: false }),
+      }, { project: project as string | undefined, createIfMissing: false });
+      if (!result.isError && readReceipt) read?.(readReceipt);
+      return result;
+    },
   });
 }

@@ -14668,7 +14668,9 @@
     "learning": {
       "memory": "已记住：{{title}}",
       "skillCreated": "已建立技能：{{title}}",
-      "skillUpdated": "已更新技能：{{title}}"
+      "skillUpdated": "已更新技能：{{title}}",
+      "memoryReads_other": "读取了 {{count}} 条记忆",
+      "memoryScopeProject": "项目"
     },
     "cloud": {
       "homeLabel": "主力电脑",

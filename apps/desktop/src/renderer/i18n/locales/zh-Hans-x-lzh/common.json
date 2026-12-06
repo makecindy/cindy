@@ -14668,7 +14668,9 @@
     "learning": {
       "memory": "已记之：{{title}}",
       "skillCreated": "已立技艺：{{title}}",
-      "skillUpdated": "已更技艺：{{title}}"
+      "skillUpdated": "已更技艺：{{title}}",
+      "memoryReads_other": "已阅记忆 {{count}} 则",
+      "memoryScopeProject": "案"
     },
     "cloud": {
       "homeLabel": "主机",

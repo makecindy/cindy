@@ -160,6 +160,7 @@ export interface CcMeta {
   /** Host-authored official MCP App snapshot; not an assistant prose reply. */
   mcpApp?: boolean;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
+  memoryReads?: import('@cindy/maker-shared/memory-reads').MemoryReadReceipt[];
   /** Provider text phase, retained to exclude commentary from notification previews. */
   assistantPhase?: string;
   /** Set only on finished user-visible progress for a foreground plugin task input. */

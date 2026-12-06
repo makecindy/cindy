@@ -14871,7 +14871,11 @@
     "learning": {
       "memory": "Recordado: {{title}}",
       "skillCreated": "Habilidad creada: {{title}}",
-      "skillUpdated": "Habilidad actualizada: {{title}}"
+      "skillUpdated": "Habilidad actualizada: {{title}}",
+      "memoryReads_one": "Se leyó {{count}} recuerdo",
+      "memoryReads_other": "Se leyeron {{count}} recuerdos",
+      "memoryReads_many": "Se leyeron {{count}} recuerdos",
+      "memoryScopeProject": "Proyecto"
     },
     "cloud": {
       "homeLabel": "Computadora principal",

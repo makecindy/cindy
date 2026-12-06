@@ -32,15 +32,18 @@ const scopeLocation = (scope: MakerMemoryScopeSummary) =>
 
 export function MemoryEntriesPanel({
   initialTask,
+  initialEntry,
   onBack,
   backRef,
   leaveRef,
 }: {
   /**
-   * 从保存回执点开时：写入记忆的那个任务在哪里。打开时先选中它的项目那一份；
+   * 从回执点开时：读写记忆的那个任务在哪里。打开时先选中它的项目那一份；
    * 没有、或那个项目还没有记忆时落在第一项「关于你」。
    */
   initialTask?: MakerMemoryTaskLocation | null;
+  /** 从读回执点开具体条目时：打开对应范围后直接进入该分片详情，不存在则回落列表。 */
+  initialEntry?: string | null;
   /** 返回键：先在页内回退，已在列表时回到「个性化」。 */
   onBack: () => void;
   backRef: MutableRefObject<(() => Promise<boolean>) | null>;
@@ -51,15 +54,20 @@ export function MemoryEntriesPanel({
   const [scopes, setScopes] = useState<MakerMemoryScopeSummary[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [scopeKey, setScopeKey] = useState<string | null>(null);
+  const [initialFilename, setInitialFilename] = useState<string | null>(null);
   const selectedRef = useRef(scopeKey);
   selectedRef.current = scopeKey;
-  // 只在第一次读取范围时带上任务位置：之后的刷新不必再解析它的项目。
+  // 只在第一次读取范围时带上任务位置与条目名：之后的刷新不必再解析。
   const taskRef = useRef(initialTask ?? null);
+  const entryRef = useRef(initialEntry ?? null);
 
   const loadScopes = useCallback(async () => {
     try {
-      const { scopes: next, taskScopeKey } = await api().scopes(taskRef.current ?? undefined);
+      const requestedTask = taskRef.current;
+      const requestedEntry = entryRef.current;
+      const { scopes: next, taskScopeKey } = await api().scopes(requestedTask ?? undefined);
       taskRef.current = null;
+      entryRef.current = null;
       setScopes((previous) => {
         // 删掉项目里最后一条记忆后，主机不再列出该项目；这里把它留着（0 条），页面不跳走。
         const kept = previous?.find((scope) => scope.scopeKey === selectedRef.current);
@@ -67,6 +75,11 @@ export function MemoryEntriesPanel({
           ? [...next, { ...kept, count: 0 }]
           : next;
       });
+      if (requestedEntry && !selectedRef.current) {
+        // 只有命中的范围与回执目标一致时才直达条目详情（项目范围解析不到而回落到「关于你」时不硬打开）。
+        const targetMatched = requestedTask ? Boolean(taskScopeKey) : Boolean(next[0]);
+        if (targetMatched) setInitialFilename(requestedEntry);
+      }
       setScopeKey((current) => current ?? taskScopeKey ?? next[0]?.scopeKey ?? null);
       setFailed(false);
     } catch {
@@ -168,6 +181,7 @@ export function MemoryEntriesPanel({
               source={source}
               texts={texts}
               dimmed={!makerEnabled}
+              initialFilename={initialFilename}
               onDeleted={() => void loadScopes()}
               backRef={backRef}
               leaveRef={leaveRef}

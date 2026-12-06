@@ -1032,6 +1032,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         const saved = botLearningTracker.capture(context?.sessionId ?? '');
         return receipt => saved({ ...receipt, kind: 'memory' });
       },
+      beginRead: (context) => botLearningTracker.captureRead(context?.sessionId ?? ''),
       searchSessions: async (query, opts = {}) => {
         const dbClient = tryGetDbClient();
         if (!dbClient || isAppSessionBoundaryPending() || !opts.callerSessionId)

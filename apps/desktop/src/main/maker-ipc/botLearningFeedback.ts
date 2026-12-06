@@ -5,7 +5,15 @@ import {
   readBotLearningReceipts,
   type BotLearningReceipt,
 } from '@cindy/maker-shared/bot-learning';
+import {
+  mergeMemoryReadReceipts,
+  readMemoryReadReceipts,
+  redactMemoryReadReceiptsForSharedGuest,
+  type MemoryReadReceipt,
+} from '@cindy/maker-shared/memory-reads';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
+import { isSharedChannelSession } from '../im/shared/channelSessionLanes.js';
 import { getDbClient } from '../localDb/client/current.js';
 import {
   broadcastMessageAgentMetaUpdate,
@@ -68,12 +76,67 @@ export function learningReceiptPublisher(sessionId: string) {
   };
 }
 
+/**
+ * Frozen owner + reply ID for memory read receipts (`agent_meta.memoryReads`).
+ * Shares the same durable-write lane as `botLearning` so read and write patches on the same
+ * assistant message never race. In conversations where others can speak (group chats or shared
+ * tasks), account-level (`user`) and cross-project memory titles are stripped before persistence
+ * so they never travel over the wire to guests.
+ */
+export function memoryReadReceiptPublisher(
+  sessionId: string,
+  opts?: { isSharedSession?: (id: string) => boolean },
+) {
+  const owner = activeOwnerScopeKey();
+  const checkShared =
+    opts?.isSharedSession ?? ((id: string) => isSharedChannelSession(id) || isSessionSharedTaskActive(id));
+  return (replyId: string, reads: MemoryReadReceipt[]) => {
+    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) return;
+    const db = getDbClient();
+    void enqueueDurableWrite(`bot-learning:${sessionId}:${replyId}`, async (scope) => {
+      if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || getDbClient() !== db)
+        return;
+      const row = await db.queryOne<{ meta: string; source: string | null; botRole: string | null }>(
+        `
+        SELECT m.agent_meta AS meta, s.source AS source, b.role AS botRole FROM messages m
+        JOIN sessions s ON s.id=m.session_id LEFT JOIN bot_session_links b ON b.session_id=s.id
+        WHERE m.session_id=? AND m.client_id=? AND m.role='assistant' AND m.rewind_at IS NULL
+          AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+      `,
+        [sessionId, replyId],
+      );
+      if (!row || !sessionShowsReceipts(row.source ?? null, row.botRole ?? null)) return;
+      let meta: Record<string, unknown>;
+      try {
+        meta = JSON.parse(row.meta || '{}');
+      } catch {
+        return;
+      }
+      if (meta.parentUuid || meta.botPrivateReply || meta.botGroupLane) return;
+      if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || getDbClient() !== db)
+        return;
+      const isShared = checkShared(sessionId);
+      const existing = isShared
+        ? redactMemoryReadReceiptsForSharedGuest(meta.memoryReads)
+        : readMemoryReadReceipts(meta.memoryReads);
+      const incoming = isShared
+        ? redactMemoryReadReceiptsForSharedGuest(reads)
+        : readMemoryReadReceipts(reads);
+      const memoryReads = mergeMemoryReadReceipts(existing, incoming);
+      if (!memoryReads.length) return;
+      if (await patchMessageAgentMetaWithResult(sessionId, replyId, { memoryReads }))
+        await broadcastMessageAgentMetaUpdate(sessionId, replyId, scope);
+    }).catch(() => createLogger('bot-learning').warn('Could not persist memory read receipt'));
+  };
+}
+
 export function observeBotLearningTurn(session: Session, generation?: number) {
   if (session.remoteHostId) return;
   botLearningTracker.observe(
     session.id,
     learningTurnIdentity(session, generation),
     learningReceiptPublisher(session.id),
+    memoryReadReceiptPublisher(session.id),
   );
 }
 

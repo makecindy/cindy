@@ -14871,7 +14871,11 @@
     "learning": {
       "memory": "Mémorisé : {{title}}",
       "skillCreated": "Skill créé : {{title}}",
-      "skillUpdated": "Skill mis à jour : {{title}}"
+      "skillUpdated": "Skill mis à jour : {{title}}",
+      "memoryReads_one": "{{count}} mémoire lue",
+      "memoryReads_other": "{{count}} mémoires lues",
+      "memoryReads_many": "{{count}} mémoires lues",
+      "memoryScopeProject": "Projet"
     },
     "cloud": {
       "homeLabel": "Ordinateur principal",

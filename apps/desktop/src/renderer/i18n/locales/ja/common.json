@@ -14668,7 +14668,9 @@
     "learning": {
       "memory": "記憶しました：{{title}}",
       "skillCreated": "スキルを作成：{{title}}",
-      "skillUpdated": "スキルを更新：{{title}}"
+      "skillUpdated": "スキルを更新：{{title}}",
+      "memoryReads_other": "{{count}} 件のメモリを読み込みました",
+      "memoryScopeProject": "プロジェクト"
     },
     "cloud": {
       "homeLabel": "メインのパソコン",

@@ -108,6 +108,7 @@ export function MemoryEntriesView({
   source,
   texts,
   dimmed = false,
+  initialFilename = null,
   listHeader,
   onDeleted,
   backRef,
@@ -117,6 +118,8 @@ export function MemoryEntriesView({
   texts: MemoryEntriesTexts;
   /** 记忆已关闭:列表仍可看、可删,只是变淡。 */
   dimmed?: boolean;
+  /** 初次挂载时直达指定条目详情; 文件不存在时自动回落到列表。 */
+  initialFilename?: string | null;
   /** 只在列表上方出现的内容(开关、范围选择等)。 */
   listHeader?: ReactNode;
   /** 一条记忆删除之后(条数变了)。 */
@@ -125,7 +128,9 @@ export function MemoryEntriesView({
   leaveRef: MutableRefObject<(() => Promise<boolean>) | null>;
 }) {
   const { t } = useTranslation();
-  const [view, setView] = useState<View>({ kind: 'list' });
+  const [view, setView] = useState<View>(() =>
+    initialFilename ? { kind: 'detail', filename: initialFilename } : { kind: 'list' },
+  );
   const [detail, setDetail] = useState<BotMemoryDetail | null>(null);
   const editorRef = useRef<{ flush: () => Promise<boolean> } | null>(null);
   const deletedRef = useRef(onDeleted);
@@ -381,7 +386,8 @@ function MemoryDetail({
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        if (extractIpcError(error)?.code === 'NOT_FOUND') onMissing();
+        const code = extractIpcError(error)?.code;
+        if (code === 'NOT_FOUND' || code === 'INVALID_PARAMS') onMissing();
         else setFailed(true);
       });
     return () => {

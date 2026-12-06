@@ -14737,7 +14737,10 @@
     "learning": {
       "memory": "Gemerkt: {{title}}",
       "skillCreated": "Skill erstellt: {{title}}",
-      "skillUpdated": "Skill aktualisiert: {{title}}"
+      "skillUpdated": "Skill aktualisiert: {{title}}",
+      "memoryReads_one": "{{count}} Erinnerung gelesen",
+      "memoryReads_other": "{{count}} Erinnerungen gelesen",
+      "memoryScopeProject": "Projekt"
     },
     "cloud": {
       "homeLabel": "Hauptcomputer",

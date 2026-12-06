@@ -4,6 +4,7 @@ import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { BotLearningFooter } from '@/features/bots/BotLearningFooter';
+import { MemoryReadsFooter } from '@/components/memory/MemoryReadsFooter';
 import { BotStarterOptions } from '@/features/bots/BotStarterOptions';
 import { stripStarterOptionList } from '../../../shared/botStarterOptions';
 import { BotSessionTaskResultCard } from '@/features/bots/BotSessionTaskResultCard';
@@ -225,6 +226,7 @@ interface AssistantMessageProps {
   simplifiedBotConversation?: boolean;
   failedSamplingAttempt?: boolean;
   botLearning?: unknown;
+  memoryReads?: unknown;
   /** Market opening: starter choices rendered as buttons; hidden once the user has written in this task. */
   botStarterOptions?: string[];
   starterOptionsLocked?: boolean;
@@ -273,6 +275,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   botTaskResults,
   botStartedTasks,
   botLearning,
+  memoryReads,
   botStarterOptions,
   starterOptionsLocked,
   turnMoney,
@@ -517,6 +520,17 @@ export const AssistantMessage = memo(function AssistantMessage({
             ? 'teammate'
             : originDeviceId(sessionFileOrigin) ? 'task-readonly' : 'task'}
           task={workingDir ? { workingDir, remoteHostId } : undefined}
+        />
+      )}
+      {/* 读回执：本轮调用了 memory_read 时的底部折叠条，默认收起，展开后本机任务可直达对应条目。 */}
+      {!isStreaming && content.trim() && Array.isArray(memoryReads) && memoryReads.length > 0 && (
+        <MemoryReadsFooter
+          reads={memoryReads}
+          surface={simplifiedBotConversation
+            ? 'teammate'
+            : originDeviceId(sessionFileOrigin) ? 'task-readonly' : 'task'}
+          task={workingDir ? { workingDir, remoteHostId } : undefined}
+          compactTop={Array.isArray(botLearning) && botLearning.length > 0}
         />
       )}
       {simplifiedBotConversation && !isStreaming && botTaskResults?.length ? (

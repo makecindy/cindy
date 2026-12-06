@@ -601,7 +601,12 @@
   "learning": {
     "memory": "Mémorisé : {{title}}",
     "skillCreated": "Skill créée : {{title}}",
-    "skillUpdated": "Skill mise à jour : {{title}}"
+    "skillUpdated": "Skill mise à jour : {{title}}",
+    "memoryReads_one": "{{count}} mémoire lue",
+    "memoryReads_other": "{{count}} mémoires lues",
+    "memoryReads_many": "{{count}} mémoires lues",
+    "memoryScopeUser": "À votre sujet",
+    "memoryScopeProject": "Projet"
   },
   "richAnswer": {
     "send": "Envoyer le message",

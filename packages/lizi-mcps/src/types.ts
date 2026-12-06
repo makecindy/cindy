@@ -537,6 +537,16 @@ export interface MemoryMcpDeps {
     action: 'created' | 'updated';
     scope?: 'user' | 'project';
   }) => void);
+  /**
+   * Host captures the source turn before storage; invoked only for a successful non-digest
+   * `memory_read`. `scope` names which of the task's memories was read (`user` or `project`),
+   * omitted when reading another project via `project` or in single-store legacy scopes.
+   */
+  beginRead?: (context: LiziMcpSessionContext | undefined) => ((receipt: {
+    key: string;
+    title: string;
+    scope?: 'user' | 'project';
+  }) => void);
 
   getManager(): import('@cindy/maker-core').MakerMemoryManager;
   workdir: string;

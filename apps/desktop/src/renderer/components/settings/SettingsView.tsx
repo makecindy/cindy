@@ -35,7 +35,12 @@ import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/gho
 import { isLegacyAppearanceDeepLink, isLegacyModelSettingsDeepLink, resolveSettingsSearchEntry } from './settingsSearchCatalog';
 import { SettingsCard, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { SettingsSearchNavigationContext } from './SettingsSearchNavigation';
-import { MEMORY_ENTRIES_PANEL, MEMORY_ENTRIES_PARAMS, readMemoryEntriesTask } from './memoryEntriesRoute';
+import {
+  MEMORY_ENTRIES_PANEL,
+  MEMORY_ENTRIES_PARAMS,
+  readMemoryEntriesEntry,
+  readMemoryEntriesTask,
+} from './memoryEntriesRoute';
 import type { SettingsSearchContext } from './settingsSearchTypes';
 import { useSettingsSectionTarget } from './useSettingsSectionTarget';
 import { SettingsSubpageBackContext, useSettingsEscape } from './useSettingsEscape';
@@ -229,8 +234,9 @@ function SettingsViewContent() {
   // 「查看记忆」子页（Cindy 记忆）：个性化页里的一层，返回 / Esc 先在子页内回退。
   const memoryPanelOpen =
     activeTab === 'personalization' && searchParams.get('openPanel') === MEMORY_ENTRIES_PANEL;
-  // 保存回执带来的任务位置：子页据此先选中那个任务的项目记忆。
+  // 回执带来的任务位置与分片名：子页据此先选中对应范围并直达该条目。
   const memoryPanelTask = useMemo(() => readMemoryEntriesTask(searchParams), [searchParams]);
+  const memoryPanelEntry = useMemo(() => readMemoryEntriesEntry(searchParams), [searchParams]);
   const memoryBackRef = useRef<(() => Promise<boolean>) | null>(null);
   const memoryLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
   /**
@@ -721,6 +727,7 @@ function SettingsViewContent() {
                 {memoryPanelOpen ? (
                   <MemoryEntriesPanel
                     initialTask={memoryPanelTask}
+                    initialEntry={memoryPanelEntry}
                     onBack={() => void handleMemoryPanelBack()}
                     backRef={memoryBackRef}
                     leaveRef={memoryLeaveRef}
