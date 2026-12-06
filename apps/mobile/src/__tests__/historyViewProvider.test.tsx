@@ -2842,4 +2842,48 @@ describe('Provider Agent-Net peer redial window', () => {
     await act(async () => { error = await context.invoke('host', 'maker:send', []).catch(e => e); });
     expect(error).toMatchObject({ code: 'DEVICE_OFFLINE' });
   });
+
+  // Regression: a synchronous burst of multi-device presence updates must coalesce into one
+  // presenceVersion bump and deliver every distinct device's latest snapshot via lastPresenceBatch.
+  it('coalesces burst presence updates without dropping intermediate devices', async () => {
+    const client = transport.clients[0];
+    const beforePresence = context.presenceVersion;
+    const beforeAvailability = context.availabilityVersion ?? 0;
+    const snap = (deviceId: string, busy = false) => ({
+      deviceId,
+      deviceName: deviceId,
+      platform: 'darwin',
+      appVersion: '0.1.200',
+      online: true,
+      remoteControlEnabled: true,
+      busy,
+      lastSeenAt: 100,
+    });
+    await act(async () => {
+      client.presenceChanged(snap('host-a', false));
+      client.presenceChanged(snap('host-b', false));
+      client.presenceChanged(snap('host-c', false));
+      client.presenceChanged(snap('host-a', true));
+    });
+    expect(context.presenceVersion).toBe(beforePresence + 1);
+    expect(context.availabilityVersion).toBe(beforeAvailability + 1);
+    expect(context.lastPresenceBatch?.map((s) => `${s.deviceId}:${s.busy}`)).toEqual([
+      'host-b:false',
+      'host-c:false',
+      'host-a:true',
+    ]);
+    expect(context.lastPresenceSnapshot).toMatchObject({ deviceId: 'host-a', busy: true });
+  });
+
+  // Regression: clearing an authenticated owner (logout/switch) must stop the active client
+  // immediately before React unmount so late createWebSocket errors see stopped=true.
+  it('stops the active client immediately when an authenticated auth owner is cleared', async () => {
+    setMobileAuthOwner('signed-in-owner', 'global');
+    auth.accountGeneration += 1;
+    await act(async () => render());
+    const activeClient = transport.clients.at(-1)!;
+    activeClient.stop.mockClear();
+    await act(async () => { setMobileAuthOwner(null); });
+    expect(activeClient.stop).toHaveBeenCalledTimes(1);
+  });
 });

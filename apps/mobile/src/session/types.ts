@@ -99,8 +99,6 @@ export interface RemoteSession {
   source?: string | null;
   /** 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。 */
   imChannel?: string | null;
-  /** 最近一条有效 user 消息是否由自动化任务发出（不含官方 IM hook）。旧主机缺省。 */
-  lastUserTurnFromAutomation?: boolean;
   sideChatPromoted?: true;
   companion?: import("./teammateTaskSource").TaskCompanion;
   taskTeammate?: import("./teammateTaskSource").TaskTeammate | null;
@@ -135,6 +133,11 @@ export interface RemoteSession {
   snoozedUntil?: string | null;
   /** Host-authoritative IM attachment flag returned by `local-db:sessions:get`. */
   imAttached?: boolean;
+  /**
+   * The task is moving, or has moved, to another computer and takes no input here: it continues
+   * as `sessionId` on `deviceId`. Absent on older hosts and on tasks that never moved.
+   */
+  taskMove?: { state: 'moving' | 'moved'; deviceId: string; deviceName?: string; sessionId: string } | null;
   snoozedAt?: string | null;
   /** Host time when the task was explicitly archived (ISO 8601). Missing on older hosts and legacy/idle-archived rows. */
   archivedAt?: string | null;
@@ -228,6 +231,8 @@ export interface RemoteMessage {
     | 'input-handoff'
     /** 新任务「让插件选」的结果(由 agentMeta.pluginModelRoute 派生)。 */
     | 'plugin-model-route'
+    /** The task moved between computers here (derived from agentMeta.taskMove). */
+    | 'task-move'
     | 'mcp-app';
 }
 

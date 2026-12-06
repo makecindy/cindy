@@ -161,6 +161,7 @@ import {
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
 import { imText } from '../im/shared/imText.js';
+import { taskMoveImNotice } from '../im/shared/taskMoveNotice.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
 export interface HookSessionRunnerPorts {
@@ -2759,6 +2760,9 @@ export function createMakerHookSessionRunner(
     ...runner,
     async run(req) {
       if (req.isNew) return runner.run(req);
+      // A task that moved to another computer takes no input here; the chat learns where it went.
+      const movedNotice = taskMoveImNotice(req.sessionId);
+      if (movedNotice) return { status: 'error' as const, finalText: '', errorMessage: movedNotice, durationMs: 0 };
       if (req.companionBotId) {
         const blocked = await ports.prepareBotSessionForImSend?.(req.sessionId, req.cancelSignal);
         if (blocked) return { status: 'error' as const, finalText: '', errorMessage: blocked, durationMs: 0 };

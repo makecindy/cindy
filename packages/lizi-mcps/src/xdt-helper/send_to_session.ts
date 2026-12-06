@@ -11,6 +11,9 @@ import type {
   LiziMcpSessionContext,
 } from "../types.js";
 import { errorPayload, okPayload } from "./_payload.js";
+import { failedDelivery, movedFields, type TaskMovedReceipt } from "./_taskMoved.js";
+
+export type { TaskMovedReceipt } from "./_taskMoved.js";
 
 /**
  * Host 注入的 session handoff 回调。把一条控制层消息投递到一个 session:
@@ -113,7 +116,9 @@ export type SendToSessionCallback = (params: {
     | "WORKTREE_UNAVAILABLE"
     | "TASK_ACTION_AUTHORIZATION_EXPIRED"
     | "HOST_NOT_READY"
-  > & { recoverySessionId?: string }
+    | "TASK_MOVED"
+    | "TASK_MOVING"
+  > & { recoverySessionId?: string; movedTo?: TaskMovedReceipt }
 >;
 
 /**
@@ -135,7 +140,7 @@ export type SendToRemoteSessionCallback = (params: {
       targetLastUserSendAt: string | null;
     },
     string
-  >
+  > & { movedTo?: TaskMovedReceipt }
 >;
 
 /** `deviceId::sessionId` → 两段;不含设备前缀的本机 id 返回 null。 */
@@ -288,6 +293,7 @@ export function projectMembershipNote(input: {
 }
 
 const queuedNote = "消息已入队，尚未确认目标已消费或处理。请勿重复投递。";
+
 const localQueueCheck = "用 list_session_queue 查询 target_session_id，可按返回的 queued_message_id 核对。consuming=true 表示正在投递，条目消失也不能证明处理完成。用 get_chat_history 核对对应输入和回复。";
 const remoteQueueCheck = "在支持跨机历史读取时，用 get_chat_history 查询完整的 target_session_id 并核对对应输入和回复。需要查看队列时，在目标电脑上查询本机队列。";
 
@@ -573,12 +579,14 @@ export function registerSendToSessionTool(
           dispatcherSessionId: ctx.sessionId,
           ...(silent === true ? { silent: true } : {}),
         });
-        if (!remote.ok) return errorPayload(remote.errorCode, remote.message);
-        const qualifiedId = `${qualified.deviceId}::${qualified.sessionId}`;
+        if (!remote.ok) return errorPayload(remote.errorCode, remote.message, movedFields(remote.movedTo, failedDelivery(remote.errorCode)));
+        const qualifiedId = remote.movedTo?.targetSessionId ?? `${qualified.deviceId}::${qualified.sessionId}`;
+        const targetDeviceId = parseQualifiedSessionId(qualifiedId)?.deviceId;
         return okPayload({
           target_session_id: qualifiedId,
-          target_device_id: qualified.deviceId,
-          ...buildTargetSessionUrl(deps.sessionUrl, qualifiedId, qualified.deviceId),
+          ...(targetDeviceId ? { target_device_id: targetDeviceId } : {}),
+          ...buildTargetSessionUrl(deps.sessionUrl, qualifiedId, targetDeviceId),
+          ...movedFields(remote.movedTo, "delivered"),
           agent_kind: remote.agentKind,
           wake_kind: remote.wakeKind,
           ...(silent === true ? { silent: true } : {}),
@@ -618,10 +626,13 @@ export function registerSendToSessionTool(
             `${BRAND_NAME} 主进程会话服务尚未就绪。请告知用户稍等几秒后重试。`,
           );
         }
-        return errorPayload(result.errorCode, result.message, result.recoverySessionId ? {
-          target_session_id: result.recoverySessionId,
-          ...buildTargetSessionUrl(deps.sessionUrl, result.recoverySessionId),
-        } : {});
+        return errorPayload(result.errorCode, result.message, {
+          ...(result.recoverySessionId ? {
+            target_session_id: result.recoverySessionId,
+            ...buildTargetSessionUrl(deps.sessionUrl, result.recoverySessionId),
+          } : {}),
+          ...movedFields(result.movedTo, failedDelivery(result.errorCode)),
+        });
       }
 
       const isCreated = result.wakeKind === "created" || result.wakeKind === "provisioning";
@@ -632,7 +643,10 @@ export function registerSendToSessionTool(
         agent_kind: result.agentKind,
         wake_kind: result.wakeKind,
         ...(silent === true ? { silent: true } : {}),
-        ...(result.wakeKind === "queued" ? { note: queuedNote + localQueueCheck } : {}),
+        ...(result.wakeKind === "queued"
+          ? { note: queuedNote + (result.targetDeviceId ? remoteQueueCheck : localQueueCheck) }
+          : {}),
+        ...movedFields(result.movedTo, "delivered"),
         ...(result.worktreeStatus ? { worktree_status: result.worktreeStatus } : {}),
         ...(result.responsibilityRecorded === false ? { responsibility_recorded: false, responsibility_note: "Task creation succeeded, but the responsibility record could not be saved. Do not recreate or resend this task; reconcile the responsibility with the host." } : {}),
         ...(result.wakeKind === "created"

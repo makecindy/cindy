@@ -3059,6 +3059,43 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       expect(grant).toHaveBeenCalledTimes(1);
 
       const scheduleId = ((created.envelope as { ok: true; data: { id: string } }).data).id;
+      // 与桌面表单 / Host 一致：改名或改提示词不是群投递授权，只有显式带 groupDelivery 才授权。
+      const editRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_update',
+          args: { id: scheduleId, name: 'Renamed', prompt: 'Post something else' },
+        },
+      });
+      expect(parseToolResult(editRes as { content: unknown[]; isError?: boolean }).isError).toBe(false);
+      expect(grant).toHaveBeenCalledTimes(1);
+      const redeliverRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_update',
+          args: { id: scheduleId, groupDelivery: { groupId: groupUuid } },
+        },
+      });
+      expect(parseToolResult(redeliverRes as { content: unknown[]; isError?: boolean }).isError).toBe(false);
+      expect(grant).toHaveBeenCalledTimes(2);
+
+      // 隐式群绑定（无 groupDelivery、targetSessionId 指向群会话）的存量任务：改名 / 改时间也不授权。
+      const boundRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_create', args: { ...baseCreate, targetSessionId: 'group-lane-session' } },
+      });
+      const bound = parseToolResult(boundRes as { content: unknown[]; isError?: boolean });
+      const boundPlan = ((bound.envelope as { ok: true; data: { id: string; groupDelivery?: unknown } }).data);
+      expect(boundPlan.groupDelivery).toBeUndefined();
+      grant.mockClear();
+      captureCindyGroupDeliveryOwner.mockClear();
+      const rescheduleRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_update', args: { id: boundPlan.id, name: 'Renamed bound', cronExpr: '0 10 * * *' } },
+      });
+      expect(parseToolResult(rescheduleRes as { content: unknown[]; isError?: boolean }).isError).toBe(false);
+      expect(captureCindyGroupDeliveryOwner).not.toHaveBeenCalled();
+      expect(grant).not.toHaveBeenCalled();
       const clearedRes = await h.client.callTool({
         name: 'call_tool',
         arguments: {

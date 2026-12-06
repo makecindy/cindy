@@ -361,7 +361,9 @@ export async function discoverRemoteHomeCollections(
   targets: readonly RemoteResourceDiscoveryTarget[],
   locale?: string,
   previous: readonly RemoteHomeCollection[] = [],
-  onProgress?: (collections: RemoteHomeCollection[]) => void,
+  onProgress?: (collections: RemoteHomeCollection[], reply: {
+    target: RemoteResourceHostTarget; manifest: RemoteResourceManifestResponse | null;
+  } | null) => void,
   retrySignal?: AbortSignal,
 ): Promise<RemoteHomeCollection[]> {
   const cachedManifest = (target: RemoteResourceHostTarget): RemoteResourceManifestResponse => ({
@@ -404,7 +406,7 @@ export async function discoverRemoteHomeCollections(
     const manifest = offline ? cachedManifest(target) : await loadHomeManifest(invoke, target, locale, retrySignal);
     if (retrySignal?.aborted) throw new Error('Remote discovery superseded');
     discovered[index] = { target, manifest };
-    onProgress?.(merge(discovered));
+    onProgress?.(merge(discovered), offline ? null : { target, manifest });
     return { target, manifest };
   }));
   if (retrySignal?.aborted) throw new Error('Remote discovery superseded');

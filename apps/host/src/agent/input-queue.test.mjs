@@ -4869,7 +4869,7 @@ test('route admission: a plugin page restore is refused on a disabled copy, or s
 
 // Rule (restoreSession: the caller's async guard, a plugin page grant or a remote compact's
 // beforeMutation, settles before the start's provider reaches the task row): a restore revoked while
-// its runtime starts rejects and leaves the task row's provider unchanged.
+// its runtime starts rejects, leaves the task row's provider unchanged, and closes that runtime.
 test('route admission: a restore revoked while its runtime starts saves no provider', { timeout: 30_000 }, async t => {
   const r = await modelChangeRuntime(t);
   r.views.current = nativeDefaultDisabledViews('claude-code');
@@ -4882,6 +4882,7 @@ test('route admission: a restore revoked while its runtime starts saves no provi
     if (revoked) throw new Error('page grant revoked');
   }), /page grant revoked/);
   assert.equal(r.row('restore-revoked').provider_id, null);
+  assert.equal(r.h.maker.getSession('restore-revoked'), null, 'no live runtime remains for a later restore to reuse');
 });
 
 // Rule (the desktop's maker:create-session starts the runtime through bootstrapSession, whose admission
