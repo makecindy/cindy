@@ -339,8 +339,8 @@
     "recentActivity": "최근 활동"
   },
   "svg": {
-    "preview": "미리보기",
-    "source": "소스",
+    "viewSource": "소스 보기",
+    "viewImage": "이미지 보기",
     "copy": "복사",
     "copied": "복사됨",
     "copyFailed": "복사하지 못했습니다",

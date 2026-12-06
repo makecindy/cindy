@@ -18826,8 +18826,8 @@
       "close": "Tutup"
     },
     "svg": {
-      "preview": "Pratinjau",
-      "source": "Kode sumber",
+      "viewSource": "Lihat kode sumber",
+      "viewImage": "Lihat gambar",
       "copy": "Salin",
       "copied": "Disalin",
       "viewOriginal": "Lihat gambar asli",

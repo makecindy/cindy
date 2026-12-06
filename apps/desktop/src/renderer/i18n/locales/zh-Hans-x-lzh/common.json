@@ -18733,8 +18733,8 @@
       "close": "阖"
     },
     "svg": {
-      "preview": "观图",
-      "source": "观原码",
+      "viewSource": "观原码",
+      "viewImage": "观图",
       "copy": "录之",
       "copied": "已录",
       "viewOriginal": "观原图",

@@ -18742,8 +18742,8 @@
       "close": "关闭"
     },
     "svg": {
-      "preview": "预览",
-      "source": "源码",
+      "viewSource": "查看源码",
+      "viewImage": "查看图片",
       "copy": "复制",
       "copied": "已复制",
       "viewOriginal": "查看原图",

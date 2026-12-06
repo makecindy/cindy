@@ -18807,8 +18807,8 @@
       "close": "Schließen"
     },
     "svg": {
-      "preview": "Vorschau",
-      "source": "Quelltext",
+      "viewSource": "Quelltext anzeigen",
+      "viewImage": "Bild anzeigen",
       "copy": "Kopieren",
       "copied": "Kopiert",
       "viewOriginal": "Original anzeigen",

@@ -112,7 +112,7 @@ export const SvgFenceBlock = memo(function SvgFenceBlock({
       {interactive ? (
         <View style={styles.actions}>
           {node != null
-            ? action(showSource ? t('message.svg.preview') : t('message.svg.source'), () => setShowSource((v) => !v), 'message.svgToggle')
+            ? action(showSource ? t('message.svg.viewImage') : t('message.svg.viewSource'), () => setShowSource((v) => !v), 'message.svgToggle')
             : null}
           {drawn ? action(copied ? t('message.svg.copied') : t('message.svg.copy'), () => void copy(), 'message.svgCopy') : null}
           {action(t('message.svg.viewOriginal'), () => setViewerOpen(true), 'message.svgViewOriginal')}

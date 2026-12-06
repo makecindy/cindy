@@ -172,8 +172,8 @@ export const MarkdownSvgBlock = memo(function MarkdownSvgBlock({ raw, open = fal
               event.stopPropagation();
               setShowSource((value) => !value);
             }}
-            aria-label={showSource ? t('chat.svg.preview') : t('chat.svg.source')}
-            title={showSource ? t('chat.svg.preview') : t('chat.svg.source')}
+            aria-label={showSource ? t('chat.svg.viewImage') : t('chat.svg.viewSource')}
+            title={showSource ? t('chat.svg.viewImage') : t('chat.svg.viewSource')}
             className={toolbarButton}
           >
             {showSource ? <Eye className="h-3.5 w-3.5" /> : <Code2 className="h-3.5 w-3.5" />}

@@ -79,9 +79,11 @@ describe('SvgFenceBlock', () => {
     expect(byId('vector')?.getAttribute('data-shapes')).toBe('2');
     expect(byId('source')).toBeNull();
     expect(webViews).toHaveLength(0);
+    expect(byId('message.svgToggle')?.textContent).toBe('message.svg.viewSource');
     await press('message.svgToggle');
     expect(byId('vector')).toBeNull();
     expect(byId('source')?.textContent).toBe(drawable);
+    expect(byId('message.svgToggle')?.textContent).toBe('message.svg.viewImage');
     // Source view keeps its own copy button; the original viewer stays reachable.
     expect(byId('message.svgCopy')).toBeNull();
     expect(byId('message.svgViewOriginal')).not.toBeNull();

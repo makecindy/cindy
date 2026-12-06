@@ -18741,8 +18741,8 @@
       "close": "關閉"
     },
     "svg": {
-      "preview": "預覽",
-      "source": "原始碼",
+      "viewSource": "檢視原始碼",
+      "viewImage": "檢視圖片",
       "copy": "複製",
       "copied": "已複製",
       "viewOriginal": "查看原圖",

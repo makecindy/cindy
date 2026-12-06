@@ -19001,8 +19001,8 @@
       "close": "Fechar"
     },
     "svg": {
-      "preview": "Prévia",
-      "source": "Código-fonte",
+      "viewSource": "Ver código-fonte",
+      "viewImage": "Ver imagem",
       "copy": "Copiar",
       "copied": "Copiado",
       "viewOriginal": "Ver original",

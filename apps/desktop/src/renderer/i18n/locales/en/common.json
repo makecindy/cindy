@@ -18842,8 +18842,8 @@
       "close": "Close"
     },
     "svg": {
-      "preview": "Preview",
-      "source": "Source",
+      "viewSource": "View source",
+      "viewImage": "View image",
       "copy": "Copy",
       "copied": "Copied",
       "viewOriginal": "View original",

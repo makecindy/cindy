@@ -67,12 +67,14 @@ describe('MarkdownSvgBlock', () => {
     expect(container.innerHTML).not.toContain('alert');
   });
 
-  it('switches between preview and source', () => {
+  it('switches between the image and its source with one button', () => {
     const { container } = render(<MarkdownSvgBlock raw={FLOWCHART} />);
-    fireEvent.click(screen.getByLabelText('chat.svg.source'));
+    expect(screen.queryByLabelText('chat.svg.viewImage')).toBeNull();
+    fireEvent.click(screen.getByLabelText('chat.svg.viewSource'));
     expect(drawing(container)).toBeNull();
     expect(container.querySelector('code.language-svg')?.textContent).toBe(FLOWCHART);
-    fireEvent.click(screen.getByLabelText('chat.svg.preview'));
+    expect(screen.queryByLabelText('chat.svg.viewSource')).toBeNull();
+    fireEvent.click(screen.getByLabelText('chat.svg.viewImage'));
     expect(drawing(container)).not.toBeNull();
   });
 
@@ -91,7 +93,8 @@ describe('MarkdownSvgBlock', () => {
     expect(container.textContent).toContain('chat.svg.unsupported');
     expect(screen.getByLabelText('chat.svg.copy')).not.toBeNull();
     expect(screen.getByLabelText('chat.svg.viewOriginal')).not.toBeNull();
-    expect(screen.queryByLabelText('chat.svg.source')).toBeNull();
+    expect(screen.queryByLabelText('chat.svg.viewSource')).toBeNull();
+    expect(screen.queryByLabelText('chat.svg.viewImage')).toBeNull();
   });
 
   it('notes dropped effects without changing the drawing', () => {

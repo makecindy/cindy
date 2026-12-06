@@ -339,8 +339,8 @@
     "recentActivity": "Aktivitas terbaru"
   },
   "svg": {
-    "preview": "Pratinjau",
-    "source": "Kode sumber",
+    "viewSource": "Lihat kode sumber",
+    "viewImage": "Lihat gambar",
     "copy": "Salin",
     "copied": "Disalin",
     "copyFailed": "Gagal menyalin",

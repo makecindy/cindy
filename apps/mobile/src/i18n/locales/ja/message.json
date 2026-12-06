@@ -339,8 +339,8 @@
     "recentActivity": "直近のアクティビティ"
   },
   "svg": {
-    "preview": "プレビュー",
-    "source": "ソース",
+    "viewSource": "ソースを表示",
+    "viewImage": "画像を表示",
     "copy": "コピー",
     "copied": "コピー済み",
     "copyFailed": "コピーできませんでした",

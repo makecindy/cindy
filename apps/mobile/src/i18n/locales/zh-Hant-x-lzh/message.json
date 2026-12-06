@@ -339,8 +339,8 @@
     "recentActivity": "近事"
   },
   "svg": {
-    "preview": "觀圖",
-    "source": "觀原碼",
+    "viewSource": "觀原碼",
+    "viewImage": "觀圖",
     "copy": "錄之",
     "copied": "已錄",
     "copyFailed": "錄之未成",

@@ -339,8 +339,8 @@
     "recentActivity": "Recent activity"
   },
   "svg": {
-    "preview": "Preview",
-    "source": "Source",
+    "viewSource": "View source",
+    "viewImage": "View image",
     "copy": "Copy",
     "copied": "Copied",
     "copyFailed": "Couldn't copy",
