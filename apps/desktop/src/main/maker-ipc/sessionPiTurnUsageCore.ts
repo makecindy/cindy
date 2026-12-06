@@ -34,7 +34,7 @@ import {
   XAI_MODEL_PREFIX,
   isSubscriptionDirectRoute,
 } from '../../shared/subscriptionModels.js';
-import { sumMoneyByCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
+import { sumMoneyByCurrency, type MoneyCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import {
   recordProviderAccountActivity,
@@ -56,7 +56,7 @@ export interface RecordSessionPiTurnUsageDeps {
   readonly turnUsageContextBySession: Map<string, TurnUsageContext>;
   readonly turnModelPromiseBySession: Map<string, Promise<string>>;
   readonly readSessionModelForUsage: (sessionId: string) => Promise<string>;
-  readonly unpricedSubscriptionValueMarker: () => RegionalMoney;
+  readonly unpricedSubscriptionValueMarker: (currency?: MoneyCurrency) => RegionalMoney;
 }
 
 export function recordSessionPiTurnUsage(
@@ -132,7 +132,7 @@ export function recordSessionPiTurnUsage(
         tokens.cacheReadTokens +
         tokens.cacheCreateTokens;
       if (!identified) trackPiUsageWrite(recordSessionTurnTokens(session.id, totalTokens));
-      trackPiUsageWrite((async () => {
+      const capacityBooking = (async () => {
         let turnModel = 'unknown';
         try {
           turnModel = await modelPromise;
@@ -266,10 +266,12 @@ export function recordSessionPiTurnUsage(
             const pricingSegments = piSegmentsReliable
               ? group.segments.filter(segment => !segment.id?.startsWith('pi-unattributed:')) : [];
             let money: RegionalMoney | null = null;
+            let subscriptionQuoteCurrency: MoneyCurrency | undefined;
             if (billingRoute === 'subscription') {
               const quote = (effectiveProvider
                 ? getCodexProviderSubscriptionValuePrice(effectiveProvider, model, pricing, undefined, undefined, 'pi')
                 : undefined) ?? getSubscriptionValuePriceFor('pi', model, pricing);
+              subscriptionQuoteCurrency = quote?.currency;
               money = computePriceQuoteTurnMoney(
                 group.tokens,
                 quote ?? undefined,
@@ -337,7 +339,7 @@ export function recordSessionPiTurnUsage(
               money?.kind === 'actual-cost'
                 ? money
                 : isSubscriptionValue
-                  ? (money ?? deps.unpricedSubscriptionValueMarker())
+                  ? (money ?? deps.unpricedSubscriptionValueMarker(subscriptionQuoteCurrency))
                   : null;
             recordedModels.add(model);
             if (!identified) modelWrites.push(
@@ -440,7 +442,9 @@ export function recordSessionPiTurnUsage(
         } else if (effectiveProvider === 'xd' || effectiveProvider == null) {
           void triggerClaudeAccountUsageRefresh();
         }
-      })());
+      })();
+      trackPiUsageWrite(capacityBooking);
+      return capacityBooking;
     }
   }
 }

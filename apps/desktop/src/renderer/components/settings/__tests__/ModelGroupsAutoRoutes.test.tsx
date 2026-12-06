@@ -9,7 +9,7 @@
  * - 最小失败输入：一个混合组(本机 OpenAI + 一个 API key 账号)，选法为「按顺序」。
  * - tier：unit(jsdom，假 IPC 与假目录)。
  */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
@@ -40,6 +40,7 @@ vi.mock('@/hooks/useProviders', () => ({
 }));
 vi.mock('@/hooks/usePluginEngines', () => ({
   usePluginEngines: () => h.localPluginEngines,
+  usePluginEnginesSettled: (enabled = true) => enabled,
   useDevicesPluginEngines: () => ({ catalogues: h.remotePluginCatalogues, read: vi.fn() }),
   useRemotePluginEngines: () => [],
 }));
@@ -85,7 +86,7 @@ vi.mock('../ModelGroupRoutePreview', async (importOriginal) => {
 
 import { ProviderAllocationRows, SourceRouteDetail, SourceRouteRow, useSourceOptions, WholeProviderAddRow, type SourceOption } from '../ModelGroupsAutoRoutes';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { modelGroupSourceKey, normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../../shared/modelGroups';
+import { modelGroupSourceKey, normalizeModelGroupsConfig, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../../shared/modelGroups';
 import { ProviderOpenerContext } from '../ProviderLink';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 
@@ -430,16 +431,18 @@ it('renders flattened local accounts as individual toggleable sources with flat 
       );
     }
     render(<Harness />);
-    await screen.findByText('OpenAI · first@example.com');
-    await screen.findByText('OpenAI · second@example.com');
+    await screen.findByText('first@example.com');
+    await screen.findByText('second@example.com');
     // 无任何嵌套账号/电脑分配行（绝不出现两层自动）。
     expect(document.querySelector('[data-auto-route^="accounts:"]')).toBeNull();
     expect(document.querySelector('[data-auto-route^="computers:"]')).toBeNull();
     expect(screen.queryByText(/modelGroups\.auto\.accounts/)).toBeNull();
-    // 三个扁平来源各自一行，依次编号 1、2、3。
+    // 三个扁平来源各自一行，依次编号 1、2、3；同品牌路由行主标题直接突出账号，去重不叠写 OpenAI ·。
     const rows = [0, 1, 2].map((i) => document.querySelector(`[data-source-route-member="${i}"]`)?.textContent ?? '');
-    expect(rows[0]).toContain('OpenAI · first@example.com');
-    expect(rows[1]).toContain('OpenAI · second@example.com');
+    expect(rows[0]).toContain('first@example.com');
+    expect(rows[0]).not.toContain('OpenAI · first@example.com');
+    expect(rows[1]).toContain('second@example.com');
+    expect(rows[1]).not.toContain('OpenAI · second@example.com');
     expect(rows[2]).toContain('OpenAI-Codex');
 
     // 点击「试一下」：直接列出每个扁平账号与 BYOK，没有被包裹的 auto。
@@ -716,9 +719,8 @@ it('shows standalone received shared plugin engines in ProviderAllocationRows an
   }
 });
 
-// 2026-12-03 用户裁决：自动选法下每个来源默认归为「主力(订阅) / 备用(企业 BYOK、分享) / 兜底(个人按量 API Key)」，
-// 且允许用户逐个来源调整档位；改回默认时删除 tier 覆盖字段，非自动选法不展示档位选择器。
-it('displays default priority tiers per source in automatic routes and persists only non-default overrides', async () => {
+// 模型组 §3：没有档位的旧配置中，订阅、组织和按量来源都显示主力；单改一行只影响这一行。
+it('starts every source at primary and saves only the selected row in automatic routes', async () => {
   const prevProviders = h.providers;
   const prevGroups = h.groups;
   Element.prototype.scrollIntoView ??= () => undefined;
@@ -767,23 +769,19 @@ it('displays default priority tiers per source in automatic routes and persists 
     }
     const view = render(<Harness />);
     const tiers = () => [...document.querySelectorAll<HTMLElement>('[data-model-group-source-tier]')].map((el) => el.dataset.modelGroupSourceTier);
-    expect(tiers()).toEqual(['primary', 'secondary', 'fallback']);
+    expect(tiers()).toEqual(['primary', 'primary', 'primary']);
 
-    // 把企业 BYOK 从默认「备用」改为「主力」→ 保存 tier: 'primary' 到 autoSources
-    const byokCombo = screen.getAllByRole('combobox').find((el) => el.getAttribute('aria-label')?.includes('modelGroups.settings.tierAria') && el.closest('[data-source-route-provider="byok-1"]'));
-    expect(byokCombo).toBeTruthy();
-    fireEvent.click(byokCombo!);
-    fireEvent.click(await screen.findByRole('option', { name: /modelGroups\.settings\.tierOptions\.primary/ }));
+    const byok = within(document.querySelector<HTMLElement>('[data-source-route-provider="byok-1"]')!);
+    fireEvent.click(byok.getByRole('combobox', { name: /modelGroups.settings.tierAria/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'modelGroups.settings.tierOptions.secondary' }));
     expect(save).toHaveBeenCalledTimes(1);
-    expect(latestConfig.autoSources?.['auto:openai']?.find((s) => s.providerId === 'byok-1')?.tier).toBe('primary');
-
-    // 重新渲染后切回默认「备用」→ 清除 tier 覆盖字段
+    expect(latestConfig.autoSources?.['auto:openai']).toEqual([
+      { providerId: 'openai' },
+      { providerId: 'byok-1', tier: 'secondary' },
+      { providerId: 'openai-api' },
+    ]);
     view.rerender(<Harness />);
-    expect(tiers()).toEqual(['primary', 'primary', 'fallback']);
-    const byokComboAfter = screen.getAllByRole('combobox').find((el) => el.getAttribute('aria-label')?.includes('modelGroups.settings.tierAria') && el.closest('[data-source-route-provider="byok-1"]'));
-    fireEvent.click(byokComboAfter!);
-    fireEvent.click(await screen.findByRole('option', { name: /modelGroups\.settings\.tierOptions\.secondary/ }));
-    expect(latestConfig.autoSources?.['auto:openai']?.find((s) => s.providerId === 'byok-1')?.tier).toBeUndefined();
+    expect(tiers()).toEqual(['primary', 'secondary', 'primary']);
 
     // 切到「按顺序用」策略时不渲染优先级档位控件
     view.rerender(<Harness strategy="order" />);
@@ -795,7 +793,7 @@ it('displays default priority tiers per source in automatic routes and persists 
   }
 });
 
-it.each([true, false])('can pin any tier and restore per-engine defaults for a mixed source (auto: %s)', async (auto) => {
+it.each([true, false])('keeps the selected tier when a mixed source changes its billing endpoints (auto: %s)', async (auto) => {
   const previousProviders = h.providers;
   Element.prototype.scrollIntoView ??= () => undefined;
   const coding = { upstream: 'https://api.kimi.com/coding/v1' };
@@ -829,23 +827,16 @@ it.each([true, false])('can pin any tier and restore per-engine defaults for a m
       fireEvent.click(await screen.findByRole('option', { name: label }));
       rendered.rerender(<Harness />);
     };
-    expect(control().textContent).toContain('modelGroups.settings.tierFollowSource');
+    expect(control().textContent).toContain('modelGroups.settings.tierOptions.primary');
     expect(source().tier).toBeUndefined();
-    for (const tier of ['primary', 'fallback', 'secondary', 'primary'] as const) {
+    for (const tier of ['fallback', 'primary', 'secondary'] as const) {
       await choose('modelGroups.settings.tierOptions.' + tier);
       expect(source().tier).toBe(tier);
     }
 
     h.providers = [{ ...mixed, routing: { 'claude-code': coding, pi: coding } }];
     rendered.rerender(<Harness />);
-    expect(source().tier).toBe('primary');
-    await choose('modelGroups.settings.tierFollowSource');
-    expect(source().tier).toBeUndefined();
-    expect(control().textContent).toContain('modelGroups.settings.tierOptions.primary');
-
-    h.providers = [mixed];
-    rendered.rerender(<Harness />);
-    expect(control().textContent).toContain('modelGroups.settings.tierFollowSource');
+    expect(control().textContent).toContain('modelGroups.settings.tierOptions.secondary');
   } finally {
     h.providers = previousProviders;
   }
@@ -957,4 +948,179 @@ it('shows the quota reset until the subscription recovers', () => {
   expect(screen.queryByText('modelGroups.settings.temporarilyUnavailable')).toBeNull();
   view.rerender(renderDetail('limited', null, null));
   expect(view.container.querySelector('[data-source-route-member="0"]')!.className).not.toContain('opacity-60');
+});
+
+// 测试价值
+// - 生产入口与可观察结果：useSourceOptions + SourceRouteDetail + WholeProviderAddRow 渲染仍带旧自动生成名
+//   ("OpenAI · sub1@huang.co") 的多账号供应商与自定义命名池；验证不出现重复/双邮箱串接、账号备注名优先展示、
+//   同品牌路由隐藏冗余品牌副标题、跨品牌/自定义容器在副标题保留容器名。
+// - Bug／规则依据：docs/product-rules/model-groups.md §3.5（2026-12-05 用户裁决：3B 账号优先层级与去重）。
+// - 现有覆盖缺口：此前用例只测内置名 "OpenAI"，未覆盖多账号供应商仍带 "OpenAI · email" 自动名及账号备注名场景。
+// - 最小失败输入：provider.name="OpenAI · sub1@huang.co" 且池内含 sub1@huang.co（带 label）与 dashhuang@gmail.com。
+// - tier：unit（jsdom 组件渲染，无真实 IPC / 磁盘）。
+it('strips stale generated single-account email suffixes, honors account labels, and shows container hints only when non-redundant', async () => {
+  const prevProviders = h.providers;
+  const prevGroups = h.groups;
+  Element.prototype.scrollIntoView ??= () => undefined;
+  h.groups = {};
+  h.providers = [
+    {
+      id: 'openai-sub-a1b2c3d4', name: 'OpenAI · sub1@huang.co', source: 'builtin', connected: true,
+      subscriptionPool: 'openai', subscriptionAccountPool: 'openai', subscriptionAccountKeys: ['k1', 'k2'],
+      agents: ['codex'], routing: { codex: {} }, models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2' }] },
+    },
+    {
+      id: 'openai-sub-custom', name: '工作池', source: 'builtin', customName: true, connected: true,
+      subscriptionPool: 'openai', subscriptionAccountPool: 'openai', subscriptionAccountKeys: ['k3', 'k4'],
+      agents: ['codex'], routing: { codex: {} }, models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2' }] },
+    },
+    {
+      id: 'byok-1', name: 'OpenAI-Codex', source: 'organization', connected: true,
+      agents: ['codex'], routing: { codex: {} }, models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2' }] },
+    },
+  ];
+  const readPool = vi.fn(async ({ providerId }: { providerId: string }) => (
+    providerId === 'openai-sub-custom'
+      ? {
+          provider: 'openai', providerId, strategy: 'expiring',
+          accounts: [
+            { id: 'c1', identity: 'work1@example.test', status: 'ready', running: 0, weight: 1, limit: 4, paused: false },
+            { id: 'c2', identity: 'work2@example.test', status: 'ready', running: 0, weight: 1, limit: 4, paused: false },
+          ],
+        }
+      : {
+          provider: 'openai', providerId, strategy: 'expiring',
+          accounts: [
+            { id: 'a1', label: '主号', identity: 'sub1@huang.co', status: 'ready', running: 0, weight: 1, limit: 4, paused: false },
+            { id: 'a2', identity: 'dashhuang@gmail.com', status: 'ready', running: 0, weight: 1, limit: 4, paused: false },
+          ],
+        }
+  ));
+  Object.assign(window, {
+    electronAPI: {
+      subscriptionAccounts: { command: readPool, onChanged: () => () => undefined },
+    },
+  });
+  try {
+    function Harness({ routeName, auto }: { routeName: string; auto?: true }) {
+      const { options } = useSourceOptions();
+      const route: ModelGroupSourceRoute = {
+        id: auto ? 'auto:openai' : 'custom-route',
+        name: routeName,
+        strategy: 'expiring',
+        ...(auto ? { auto } : {}),
+        sources: [
+          { providerId: 'openai-sub-a1b2c3d4', accountId: 'a1' },
+          { providerId: 'openai-sub-a1b2c3d4', accountId: 'a2' },
+          { providerId: 'openai-sub-custom', accountId: 'c1' },
+          { providerId: 'byok-1' },
+        ],
+      };
+      return (
+        <>
+          <SourceRouteDetail route={route} config={{ routes: [] } as never} options={options} save={async () => true} onBack={() => undefined} />
+          <WholeProviderAddRow options={options} taken={[]} onAdd={vi.fn()} />
+        </>
+      );
+    }
+    const view = render(<Harness routeName="OpenAI" auto />);
+    await screen.findByText('主号');
+    await screen.findByText('dashhuang@gmail.com');
+
+    const row = (index: number) => view.container.querySelector(`[data-source-route-member="${index}"]`)!.textContent ?? '';
+    // 行 0：备注名「主号」作主标题，原始邮箱作副标题，不出现重复或双邮箱，也不重复路由名 OpenAI。
+    expect(row(0)).toContain('主号');
+    expect(row(0)).toContain('sub1@huang.co');
+    expect(row(0)).not.toContain('OpenAI');
+    // 行 1：纯邮箱作主标题，不带 stale sub1@huang.co，也不重复路由名 OpenAI。
+    expect(row(1)).toContain('dashhuang@gmail.com');
+    expect(row(1)).not.toContain('sub1@huang.co');
+    expect(row(1)).not.toContain('OpenAI');
+    // 行 2：自定义命名池与路由名不同，副标题保留「工作池」。
+    expect(row(2)).toContain('work1@example.test');
+    expect(row(2)).toContain('工作池');
+    // 行 3：组织 BYOK 原样显示。
+    expect(row(3)).toContain('OpenAI-Codex');
+
+    // 单行下拉选项完整显示「品牌/容器 · 账号」，不串出双邮箱。
+    fireEvent.click(screen.getByRole('combobox', { name: 'modelGroups.sources.addWhole' }));
+    const optionTexts = (await screen.findAllByRole('option')).map((item) => item.textContent);
+    expect(optionTexts).toContain('OpenAI · 主号');
+    expect(optionTexts).toContain('OpenAI · dashhuang@gmail.com');
+    expect(optionTexts).toContain('工作池 · work1@example.test');
+    expect(optionTexts.some((text) => text?.includes('sub1@huang.co · '))).toBe(false);
+
+    // 切到跨品牌自定义路由名：OpenAI 与路由名不同，副标题展示 OpenAI 帮助辨认品牌。
+    view.rerender(<Harness routeName="主力编程" />);
+    expect(row(0)).toContain('OpenAI · sub1@huang.co');
+    expect(row(1)).toContain('OpenAI');
+    expect(row(1)).not.toContain('sub1@huang.co');
+    view.unmount();
+
+    // Anthropic 路由下的独立 Claude 池：Claude 与 Anthropic 属同品牌，不重复显示 Claude 副标题；
+    // 且多账号池在尚未加载或全员暂停时，不会用 openAiAccount.identity 误标整池。
+    h.providers = [
+      {
+        id: 'anthropic-sub-1', name: 'Claude · alice@example.test', source: 'builtin', connected: true,
+        subscriptionPool: 'anthropic', subscriptionAccountPool: 'anthropic', subscriptionAccountKeys: ['c1', 'c2'],
+        agents: ['claude-code'], routing: { 'claude-code': {} }, models: { 'claude-code': [] },
+      },
+      {
+        id: 'openai-paused-pool', name: 'OpenAI · default@example.test', source: 'builtin', connected: true,
+        subscriptionPool: 'openai', subscriptionAccountPool: 'openai', subscriptionAccountKeys: ['p1', 'p2'],
+        openAiAccount: { source: 'oauth', identity: 'default@example.test' },
+        agents: ['codex'], routing: { codex: {} }, models: { codex: [] },
+      },
+    ];
+    Object.assign(window, {
+      electronAPI: {
+        subscriptionAccounts: {
+          command: vi.fn(async ({ providerId }: { providerId: string }) => (
+            providerId === 'anthropic-sub-1'
+              ? {
+                  provider: 'anthropic', providerId, strategy: 'expiring',
+                  accounts: [
+                    { id: 'a1', identity: 'alice@example.test', status: 'ready', running: 0, weight: 1, limit: 4, paused: false },
+                    { id: 'a2', identity: 'bob@example.test', status: 'ready', running: 0, weight: 1, limit: 4, paused: false },
+                  ],
+                }
+              : {
+                  provider: 'openai', providerId, strategy: 'expiring',
+                  accounts: [
+                    { id: 'p1', identity: 'default@example.test', status: 'ready', running: 0, weight: 1, limit: 4, paused: true },
+                    { id: 'p2', identity: 'second@example.test', status: 'ready', running: 0, weight: 1, limit: 4, paused: true },
+                  ],
+                }
+          )),
+          onChanged: () => () => undefined,
+        },
+      },
+    });
+    function AliasHarness() {
+      const { options } = useSourceOptions();
+      const route: ModelGroupSourceRoute = {
+        id: 'auto:anthropic',
+        name: 'Anthropic',
+        strategy: 'expiring',
+        auto: true,
+        sources: [
+          { providerId: 'anthropic-sub-1', accountId: 'a1' },
+          { providerId: 'openai-paused-pool' },
+        ],
+      };
+      return <SourceRouteDetail route={route} config={{ routes: [] } as never} options={options} save={async () => true} onBack={() => undefined} />;
+    }
+    const aliasView = render(<AliasHarness />);
+    await screen.findByText('alice@example.test');
+    const claudeRow = aliasView.container.querySelector('[data-source-route-member="0"]')!.textContent ?? '';
+    expect(claudeRow).toContain('alice@example.test');
+    expect(claudeRow).not.toContain('Claude');
+    const pausedPoolRow = aliasView.container.querySelector('[data-source-route-member="1"]')!.textContent ?? '';
+    expect(pausedPoolRow).toContain('OpenAI');
+    expect(pausedPoolRow).not.toContain('default@example.test');
+    aliasView.unmount();
+  } finally {
+    h.providers = prevProviders;
+    h.groups = prevGroups;
+  }
 });

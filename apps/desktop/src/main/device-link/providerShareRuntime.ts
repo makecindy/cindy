@@ -96,9 +96,9 @@ import {
   normalizeModelIdForPricing,
 } from '../usage/turnCostCalculator.js';
 import { rememberIssuedClipboardText } from '../textClipboard.js';
-import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { normalizeProviderShareMemberNote, PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH } from '../../shared/providerShareMemberNote.js';
-import { providerShareMemberNotes } from './providerShareMemberNotes.js';
+import { providerShareMemberNotes, providerShareReceivedNotes } from './providerShareMemberNotes.js';
 import { exportProviderShareRoster } from './providerShareRosterExport.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { readProviderManagementShares } from '../provider-group/managementClient.js';
@@ -1699,7 +1699,38 @@ async function receivedCatalogs(args: unknown[]): Promise<{ ready: boolean; shar
   };
 }
 
+function receivedNoteCaller(event: Electron.IpcMainInvokeEvent, owner: unknown) {
+  if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Received notes are local only');
+  assertTrustedAppRendererEvent(event);
+  if (!isDataOwnerPushStamp(owner) || !owner.dataOwnerId) throwIpcError('INVALID_PARAMS', 'Missing note owner');
+  const assertScope = captureProviderManagementScope();
+  const assertCurrent = () => {
+    assertScope();
+    assertTrustedAppRendererEvent(event);
+    const current = getActiveDataOwnerPushStamp();
+    if (current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration)
+      throwIpcError('PRECONDITION_FAILED', 'The account changed');
+  };
+  assertCurrent();
+  return assertCurrent;
+}
+
 export function registerProviderShareIpc(): void {
+  ipcMain.handle(PROVIDER_SHARE_IPC.READ_NOTES, async (event, owner: unknown) => {
+    const assertCurrent = receivedNoteCaller(event, owner);
+    const notes = await providerShareReceivedNotes.readStrict();
+    assertCurrent();
+    return notes;
+  });
+  ipcMain.handle(PROVIDER_SHARE_IPC.SET_NOTE, async (event, owner: unknown, id: unknown, raw: unknown) => {
+    const assertCurrent = receivedNoteCaller(event, owner);
+    const shareId = text(id, 'shareId', 128);
+    if (typeof raw !== 'string' || raw.length > PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH)
+      throwIpcError('INVALID_PARAMS', 'Invalid note');
+    await providerShareReceivedNotes.set(shareId, normalizeProviderShareMemberNote(raw), assertCurrent);
+    assertCurrent();
+    broadcastLocal(PROVIDER_SHARE_IPC.NOTES_CHANGED, owner);
+  });
   ipcMain.handle(PROVIDER_SHARE_IPC.EXPORT_ROSTER, exportProviderShareRoster);
   // 受邀者对每个分享的本机偏好(「信任 {分享者}」)：按当前账号存放，读写时解析。
   configureProviderShareGuestPrefs({ resolvePath: () => ownerScopedUserDataPath('provider-share-guest-prefs.json') });

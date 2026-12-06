@@ -105,13 +105,17 @@ function currentStore() {
   return store;
 }
 
-/** 同步读取 Claude Code 自动压缩百分比。第一次从磁盘读, 后续走内存 cache。 */
+/** 同步读取 Claude Code 自动压缩百分比。文件变化时先失效再读。 */
 export function readCompactionPct(): number {
-  return currentStore().read().claudeCodeAutoCompactPct;
+  const store = currentStore();
+  store.invalidateIfChanged();
+  return store.read().claudeCodeAutoCompactPct;
 }
 
 export function readCompactionState(): OverrideSettingsState<CompactionSettings> {
-  return currentStore().readState();
+  const store = currentStore();
+  store.invalidateIfChanged();
+  return store.readState();
 }
 
 /** 写入 Claude Code 自动压缩百分比, 落盘 + 更新 cache。 */
@@ -119,7 +123,9 @@ export function writeCompactionPct(value: number): void {
   const next: CompactionSettings = {
     claudeCodeAutoCompactPct: clampPct(value),
   };
-  currentStore().writePatch(next);
+  const store = currentStore();
+  store.invalidateIfChanged();
+  store.writePatch(next);
   log.info('compaction setting written', { pct: next.claudeCodeAutoCompactPct });
 }
 
@@ -224,16 +230,22 @@ function currentPiStore(migrate = true) {
 
 /** 同步读取 Pi 原生自动压缩百分比。下次 startSession / 恢复任务时读取。 */
 export function readPiCompactionPct(): number {
-  return currentPiStore().read().piAutoCompactPct;
+  const store = currentPiStore();
+  store.invalidateIfChanged();
+  return store.read().piAutoCompactPct;
 }
 
 export function readPiCompactionState(): OverrideSettingsState<PiCompactionSettings> {
-  return currentPiStore().readState();
+  const store = currentPiStore();
+  store.invalidateIfChanged();
+  return store.readState();
 }
 
 export function writePiCompactionPct(value: number): void {
   const next: PiCompactionSettings = { piAutoCompactPct: clampPct(value) };
-  currentPiStore().writePatch(next);
+  const store = currentPiStore();
+  store.invalidateIfChanged();
+  store.writePatch(next);
   log.info('pi compaction setting written', { pct: next.piAutoCompactPct });
 }
 
@@ -272,10 +284,18 @@ function codexStore() {
   }
   return store;
 }
-export function readCodexCompactionState() { return codexStore().readState(); }
+export function readCodexCompactionState() {
+  const store = codexStore();
+  store.invalidateIfChanged();
+  return store.readState();
+}
 export function writeCodexServerCompaction(value: boolean | null): void {
-  if (value === null) codexStore().reset();
-  else codexStore().writePatch({ serverEnabled: value });
+  const store = codexStore();
+  if (value === null) store.reset();
+  else {
+    store.invalidateIfChanged();
+    store.writePatch({ serverEnabled: value });
+  }
 }
 
 /** Passive access never runs the legacy migration while opening a settings form. */

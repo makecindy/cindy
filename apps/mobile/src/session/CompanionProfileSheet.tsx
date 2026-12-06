@@ -432,7 +432,9 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const confirm = (target: ProfilePanel | null) => { setConfirmation(target); if (target && (target.id === 'delete' || page === 'home')) { setValues({}); setEditing(false); } };
   const selectEditorPanel = (item: ProfilePanel) => { setEditorPanel(item.id); setValues(item.values); setEditing(false); };
   const retry = () => { if (page === 'editor') void retryEditor(); else void refresh(); };
-  const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} route={readCompanionModelChain(modelValues.modelChain)[modelIndex]}
+  const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} deviceName={deviceName} route={readCompanionModelChain(modelValues.modelChain)[modelIndex]}
+    followsDefault={modelValues.followsDefault === true}
+    onFollowDefault={() => { setModelSelection(true); changeValues({ ...modelValues, followsDefault: true }); return true; }}
     modelGroups={hostModelGroups}
     pushRefreshActive={visible && screenFocused}
     onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('profile')}
@@ -463,12 +465,16 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     onSearch={onOpenSearch} {...(onOpenHome ? { onHome: onOpenHome } : {})} /></>;
 
   // Android mirrors the iOS page map, entry order and save rules; only the surface is platform-drawn.
+  const isModelPage = page === 'models';
+  const headerSavePanel = (isModelPage || page === 'profile' || page === 'memory' || page === 'permissions'
+    || (page === 'editor' && panel?.id === 'avatar')) && panel?.action && !editorLoading && !deleted && !confirmation
+    ? panel : undefined;
   const save = (target: ProfilePanel, blocked: boolean) => <MainWindowActionButton action={{ label: t('devices.companionProfile.save'), busy,
     disabled: blocked || !online || !dirty || conflict?.page === page, onPress: () => void submit(target) }} />;
   const formPanel = (target: ProfilePanel | undefined) => target?.action ? <>
     {['capability', 'follow-up', 'project', 'automation'].includes(target.id) && target.text ? noteText(target.text) : null}
     <CompanionProfileForm panel={target} values={editing ? values : target.values} onChange={changeValues} disabled={busy || !online || !!target.action.disabled} />
-    {save(target, !!target.action.disabled)}
+    {headerSavePanel !== target ? save(target, !!target.action.disabled) : null}
   </> : target?.text ? <Text selectable style={styles.body}>{target.text}</Text> : !data && online ? spinner : note('hostUpgrade');
   const actionRow = (item: ProfilePanel, onPress: () => void, destructive = false) => <ContextSheetRow key={item.id} icon={null} disabled={busy || !online}
     destructive={destructive} label={label(item.action!.label)} onPress={onPress} testID={`companionProfile.action.${item.id}`} />;
@@ -526,9 +532,11 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
 
   return <>{modelPicker}{voiceSettingsSheet}<CompanionSheet visible={visible && modelStage === 'profile'} onClosed={afterClosed} onClose={dismiss}
       preventDismiss={dirty || busy || !!confirmation || memory.dirty || memory.busy}
-      trailingAction={page === 'models' && panel?.action && !editorLoading && !deleted && !confirmation ? {
-        label: t('devices.common.save'), busy, testID: 'companionProfile.models.save',
-        disabled: !online || !dirty || conflict?.page === page, onPress: () => void submit(panel),
+      balanceTitleForTrailingAction={!!headerSavePanel && !isModelPage}
+      trailingAction={headerSavePanel ? {
+        label: t('devices.common.save'), busy, testID: `companionProfile.${headerSavePanel.id}.save`,
+        disabled: !online || !dirty || conflict?.page === page || (!isModelPage && !!headerSavePanel.action?.disabled),
+        onPress: () => void submit(headerSavePanel),
       } : undefined}
       onBack={page !== 'home' || confirmation ? () => void leave(false) : undefined}
       title={confirmation?.action?.confirmation ? label(confirmation.action.confirmation.title) : page === 'editor' && editor ? label(editor.resource.display.title) : t(`devices.companionProfile.${titleKey}`)} testID="companionProfile">
@@ -673,7 +681,9 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
     disabled={busy || !online || unconfirmed} onChange={next => { if (!unconfirmed) setModelValues(next); }}
     onPick={() => setModelStage('closing-form')} modelGroups={data?.panels[0]?.modelGroups}
     pushRefreshActive={visible && screenFocused} /> : null;
-  const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} route={modelChain[0]}
+  const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} deviceName={deviceName} route={modelChain[0]}
+    followsDefault={modelValues.followsDefault === true}
+    onFollowDefault={() => { setModelValues({ ...modelValues, followsDefault: true }); return true; }}
     modelGroups={data?.panels[0]?.modelGroups}
     pushRefreshActive={visible && screenFocused}
     onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('form')}

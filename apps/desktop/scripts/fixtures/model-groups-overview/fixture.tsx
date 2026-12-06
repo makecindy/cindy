@@ -183,6 +183,20 @@ const exhaustedConfig: ModelGroupsConfig = { sourceRoutes: [exhaustedRoute], rou
   candidates: exhaustedSources.map(source => ({ ...source, agentKind: page.data.codex ? 'codex' : 'cc', model: exhaustedModel })),
 }] };
 let saved: ModelGroupsConfig = { routes: [config.routes[0]!] };
+const commandModel = 'deepseek-v4.1-flash';
+const commandProviders = ([
+  ['command-ready', 'Command Code', 'https://api.commandcode.ai/provider/v1'],
+  ['command-pending', 'Command Code 2', 'https://api.commandcode.ai/provider/v1'],
+  ['kimi-ready', 'Kimi Coding', 'https://api.kimi.com/coding/v1'],
+  ['bailian', 'Bailian Token Plan', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'],
+  ['metered', 'API', 'https://example.test/v1'],
+] as const).map(([id, name, upstream]) => provider(
+  id, name, 'codex', [[id === 'kimi-ready' ? 'kimi-for-coding' : commandModel, id === 'kimi-ready' ? 'Kimi' : 'DeepSeek V4.1 Flash']],
+  { auth: { method: 'apiKey' }, access: { kind: 'api' }, routing: { codex: { upstream } } },
+));
+const commandRoute: ModelGroupsConfig = { routes: [{
+  id: 'command', name: 'DeepSeek', strategy: 'order', candidates: commandProviders.map(p => gpt(p.id, p.models.codex![0]!.id)),
+}] };
 const quotaRoute: ModelGroupsConfig = { routes: [{
   id: 'quota', name: 'OpenAI', strategy: 'order', candidates: [
     gpt('openai', 'gpt-6-astra'), { ...gpt('openai', 'gpt-6-astra'), agentDeviceId: 'mini' },
@@ -259,7 +273,7 @@ function MixedElsewhere() {
 }
 
 void mountPage({
-  host: (ctx) => (ctx.data.sourceStatus ? (saved = ctx.data.exhausted ? exhaustedConfig : billingConfig) : ctx.data.quotaHistory ? (saved = quotaRoute) : ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
+  host: (ctx) => (ctx.data.commandQuota ? (saved = commandRoute) : ctx.data.sourceStatus ? (saved = ctx.data.exhausted ? exhaustedConfig : billingConfig) : ctx.data.quotaHistory ? (saved = quotaRoute) : ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
     maker: {
       getModelContextLimit: async () => ({ limit: 400000, isCustomized: false }),
       onProvidersChanged: subscription('providersChanged'),
@@ -325,6 +339,11 @@ void mountPage({
     resolve: async ({ selection, cachedQuota }: { selection: ModelGroupSelection; cachedQuota?: boolean }) => {
       // The map asks twice: readings on hand first, then the usual read. Only the first round is counted.
       if (cachedQuota) calls.resolved.push(selection.id);
+      if (ctx.data.commandQuota) return { outcome: 'routed', trace: commandRoute.routes[0]!.candidates.map(candidate => ({
+        ...candidate, state: 'standby', why: 'order', modelName: candidate.providerId === 'kimi-ready' ? 'Kimi' : 'DeepSeek V4.1 Flash',
+        sourceName: commandProviders.find(p => p.id === candidate.providerId)!.name,
+        quota: ['command-ready', 'kimi-ready'].includes(candidate.providerId) ? { usedPercent: candidate.providerId === 'command-ready' ? 52 : 30, resetAtMs: reset, windowMs: 7 * 86400000 } : null,
+      })) };
       if (ctx.data.quotaHistory) {
         const [local, remote] = quotaRoute.routes[0]!.candidates;
         return { outcome: 'routed', trace: [local, ...(cachedQuota ? [remote] : [])].map((candidate) => ({
@@ -345,7 +364,11 @@ void mountPage({
         { ...dualRuntime, id: 'demo-key', name: 'Demo API Key', subscriptionAccountKeys: undefined }, local[1]!]);
       overviewFixture.remote[SHARES[0]!] = catalog([provider('openai', 'OpenAI', 'codex', GPT, { remoteInvocationEnabled: true })]);
     }
-    if (ctx.data.sourceStatus || ctx.data.mergedSource || ctx.data.quotaHistory) {
+    if (ctx.data.commandQuota) {
+      overviewFixture.local = catalog(commandProviders);
+      overviewFixture.engines = [];
+    }
+    if (ctx.data.sourceStatus || ctx.data.mergedSource || ctx.data.quotaHistory || ctx.data.commandQuota) {
       overviewFixture.editDevices = [{ deviceId: SHARES[0]!, name: 'Shared by Ada' }];
       return (
         <ConfirmDialogProvider>

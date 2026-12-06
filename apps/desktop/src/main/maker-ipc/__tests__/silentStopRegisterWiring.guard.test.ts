@@ -142,6 +142,8 @@ it.each([
     sessionEventDependencies: {}, installDesktopInteractionListener: noop, installInteractionLifecycleObserver: noop,
     silentStopTurnLeaseGate: gate, agentInputCoordinatorHolder: null, silentStopAutoResumeGuard: guard,
     sessionListActivityTracker: { captureContinuation: () => noop, deleteSession: noop },
+    turnNotificationRegistry: { clearSession: noop },
+    getAgentIslandService: () => null,
     productTurnWallClockTracker: clock, advanceRuntimeRecoveryNotice: noop,
     createDbMessage: async (_sessionId: string, message: { clientId: string; content: string }) => {
       await client.drizzle.insert(messages).values({

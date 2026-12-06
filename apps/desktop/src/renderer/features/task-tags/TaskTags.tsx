@@ -38,23 +38,25 @@ export function TaskTagDots({ tags = [] }: { tags?: TaskTag[] }) {
   if (!tags.length) return null;
   return (
     <span
-      className="inline-flex shrink-0 items-center pl-1"
+      className="inline-flex shrink-0 items-center gap-[2px]"
       aria-label={tags.map((tag) => tagName(tag, t)).join(', ')}
     >
-      {tags.map((tag) => (
-        <Tip key={tag.id} text={tagName(tag, t)} delay={0}>
-          <span
-            aria-label={tagName(tag, t)}
-            className="-ml-1 block h-2.5 w-2.5 rounded-full border border-[var(--task-tag-ring-bg,hsl(var(--sidebar)))]"
-            style={{
-              ...swatch(tag),
-              ...(tag.color === 'none' || tag.color === 'white'
-                ? { borderColor: 'var(--border-default)' }
-                : {}),
-            }}
-          />
-        </Tip>
-      ))}
+      {tags.map((tag) => {
+        const isNeutral = tag.color === 'none' || tag.color === 'white';
+        return (
+          <Tip key={tag.id} text={tagName(tag, t)} delay={0}>
+            <span
+              aria-label={tagName(tag, t)}
+              className={
+                isNeutral
+                  ? 'block h-[11px] w-[3px] rounded-full border border-[var(--border-default)]'
+                  : 'block h-[11px] w-[3px] rounded-full'
+              }
+              style={swatch(tag)}
+            />
+          </Tip>
+        );
+      })}
     </span>
   );
 }

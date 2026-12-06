@@ -153,32 +153,84 @@ export function SessionDetailsNativeActions({
                 {index > 0 ? (
                   <Divider modifiers={[padding({ leading: spacing.lg })]} />
                 ) : null}
-                <Button
-                  onPress={action.onPress}
-                  testID={action.testID}
-                  modifiers={[
-                    buttonStyle("plain"),
-                    disabled(!!action.disabled),
-                  ]}
-                >
-                  <Text
+                {action.trailingAction ? (
+                  <HStack
+                    spacing={0}
+                    modifiers={[frame({ width }), frame({ minHeight: 48 })]}
+                  >
+                    <Button
+                      onPress={action.onPress}
+                      testID={action.testID}
+                      modifiers={[
+                        buttonStyle("plain"),
+                        disabled(!!action.disabled),
+                      ]}
+                    >
+                      <Text
+                        modifiers={[
+                          foregroundStyle(
+                            action.danger ? colors.destructive : colors.textPrimary,
+                          ),
+                          frame({ minHeight: 48 }),
+                          frame({
+                            width: Math.max(0, width - 48 - spacing.lg - spacing.xs),
+                            alignment: "leading",
+                          }),
+                          padding({ leading: spacing.lg, trailing: spacing.xs }),
+                          // Apply after sizing the label so empty row space receives taps too.
+                          contentShape(shapes.rectangle()),
+                        ]}
+                      >
+                        {action.label}
+                      </Text>
+                    </Button>
+                    <Button
+                      label={action.trailingAction.label}
+                      systemImage={action.trailingAction.systemImage ?? "xmark"}
+                      onPress={action.trailingAction.onPress}
+                      testID={action.trailingAction.testID}
+                      modifiers={[
+                        labelStyle("iconOnly"),
+                        buttonStyle("plain"),
+                        foregroundStyle(
+                          action.trailingAction.danger
+                            ? colors.destructive
+                            : colors.textSecondary,
+                        ),
+                        disabled(!!action.trailingAction.disabled),
+                        frame({ width: 48, height: 48 }),
+                        contentShape(shapes.rectangle()),
+                      ]}
+                    />
+                  </HStack>
+                ) : (
+                  <Button
+                    onPress={action.onPress}
+                    testID={action.testID}
                     modifiers={[
-                      foregroundStyle(
-                        action.danger ? colors.destructive : colors.textPrimary,
-                      ),
-                      frame({ minHeight: 48 }),
-                      frame({
-                        width: Math.max(0, width - spacing.lg * 2),
-                        alignment: "leading",
-                      }),
-                      padding({ leading: spacing.lg, trailing: spacing.lg }),
-                      // Apply after sizing the label so empty row space receives taps too.
-                      contentShape(shapes.rectangle()),
+                      buttonStyle("plain"),
+                      disabled(!!action.disabled),
                     ]}
                   >
-                    {action.label}
-                  </Text>
-                </Button>
+                    <Text
+                      modifiers={[
+                        foregroundStyle(
+                          action.danger ? colors.destructive : colors.textPrimary,
+                        ),
+                        frame({ minHeight: 48 }),
+                        frame({
+                          width: Math.max(0, width - spacing.lg * 2),
+                          alignment: "leading",
+                        }),
+                        padding({ leading: spacing.lg, trailing: spacing.lg }),
+                        // Apply after sizing the label so empty row space receives taps too.
+                        contentShape(shapes.rectangle()),
+                      ]}
+                    >
+                      {action.label}
+                    </Text>
+                  </Button>
+                )}
               </Group>
             ))}
           </VStack>

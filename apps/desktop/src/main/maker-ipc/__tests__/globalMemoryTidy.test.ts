@@ -26,6 +26,7 @@ import {
   GLOBAL_MEMORY_TIDY_STATE_FILE,
   readGlobalMemoryTidyState,
   resolveEffectiveCadence,
+  selectLocalTidyRoute,
   TIDY_CORE_INDEX_SOFT_BYTES,
   TIDY_ERROR_RETRY_BACKOFF_MS,
   TIDY_MAX_BOTS_PER_RUN,
@@ -281,5 +282,33 @@ describe('globalMemoryTidy', () => {
       JSON.stringify({ version: 1, cadence: 'monthly', baselineAt: 1, lastRunAt: 0, lastErrorAt: 0, lastOutcome: null, lastSummary: '', lastTouchedBots: [], bots: {}, globalSkillsReviewedAt: 0 }),
     );
     expect((await readGlobalMemoryTidyState(root)).cadenceOverride).toBe('monthly');
+  });
+
+  // 依据：PR #14634 评审回归（已配置 ACP 时后台记忆整理不能把内容发给目录首项的另一家供应商）。
+  // 覆盖缺口：此前仅按 available[0] 回退，未优先匹配草稿中已保存且仍可用的本机内置路由。
+  // 最小失败输入（unit）：current 为 ACP（或远端路由），目录首项为 Claude、第二项为 Codex，已存本机回退为 Codex。
+  it('prefers the saved available local built-in fallback over the first catalog entry when ACP or a remote route is active', () => {
+    const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+    const codex = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false };
+    const acp = { harness: 'acp' as const, providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false };
+    const inspected = { current: acp, available: [{ route: claude }, { route: codex }, { route: acp }] };
+
+    expect(selectLocalTidyRoute(inspected, codex)).toEqual({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+    });
+    // Remote built-in default also honors the saved local Codex fallback rather than jumping to Claude.
+    expect(selectLocalTidyRoute({ ...inspected, current: { ...claude, agentDeviceId: 'remote-pc' } }, codex)).toEqual({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+    });
+    // When the saved local fallback is no longer available in the catalog, fall back to the first available local built-in entry.
+    expect(selectLocalTidyRoute({ current: acp, available: [{ route: claude }, { route: acp }] }, codex)).toEqual({
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      providerId: 'anthropic',
+    });
   });
 });

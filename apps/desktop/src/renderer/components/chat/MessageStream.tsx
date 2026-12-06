@@ -2330,7 +2330,7 @@ export function buildRenderItems(
       // intermediate-file suppression for paths produced by deferred tools too.
       for (const message of slice) {
         if (message.role !== 'tool_use') continue;
-        const descriptor = describeToolUse(message.toolName ?? '', message.toolInput);
+        const descriptor = describeToolUse(message.toolName ?? '', message.toolInput, message);
         for (const path of sourcePathCandidatesFromDescriptor(descriptor)) {
           generatedByPath.delete(pathKey(resolveToolFilePath(path, workingDir)));
         }
@@ -3340,6 +3340,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   focusClientId,
   focusRequestKey,
   highlightClientId,
+  onJumpToMessage,
 }: {
   item: Extract<RenderItem, { type: 'work_group' }>;
   context: WorkGroupRenderContext;
@@ -3351,6 +3352,8 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
   focusClientId?: string | null;
   focusRequestKey?: string | null;
   highlightClientId?: string | null;
+  /** The fold's rhythm bar lands on a step through the chat's own locator. */
+  onJumpToMessage?: (clientId: string) => void;
 }) {
   const summary = !item.teammateJournal && item.key.startsWith('work-summary-');
   const foldedChildCount = item.children.length - (item.openTail ?? 0);
@@ -3391,6 +3394,8 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
       kind: 'rendered',
       key: child.key,
       renderNode: () => renderWorkGroupChild(child, context, highlightClientId),
+      // Narration introduces the phase that follows it; the rhythm bar titles that phase with it.
+      ...(child.type === 'message' && child.message.role === 'assistant' ? { text: child.message.content } : {}),
     };
   };
   const childItems = item.children.map(toWorkGroupChild);
@@ -3410,6 +3415,8 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
       summary={summary}
       openTail={item.openTail}
       expandRequestKey={expandRequestKey}
+      onJumpToMessage={summary ? onJumpToMessage : undefined}
+      highlightClientId={highlightClientId}
       journal={item.teammateJournal}
       journalTitle={item.isStreaming ? (elapsed) => (
               <TeammateProcessStatus sessionId={context.sessionId}>{elapsed}</TeammateProcessStatus>
@@ -7292,7 +7299,7 @@ export function MessageStream({
               ref={scrollRef}
               data-scroll-container=""
               onCopy={copyChatSelection}
-              className="h-full w-full overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable_both-edges]"
+              className="h-full w-full overflow-y-auto overflow-x-hidden [contain:size_layout_style] [scrollbar-gutter:stable_both-edges]"
               onScroll={handleScroll}
               onPointerDownCapture={() => refreshViewportAnchor()}
               onKeyDownCapture={() => refreshViewportAnchor()}
@@ -7482,6 +7489,7 @@ export function MessageStream({
                           focusClientId={focusedRenderItemKey === item.key ? focusMessageClientId : undefined}
                           focusRequestKey={focusedRenderItemKey === item.key ? pendingFocusRequestKey : undefined}
                           highlightClientId={focusedRenderItemKey === item.key ? highlightMessageClientId : undefined}
+                          onJumpToMessage={onJumpToMessage}
                           startsUnread={botUnreadBoundaryKey === item.key}
                           groupTimestamp={botTimeGroupsByRow.get(item.key)}
                           // 伙伴聊天与普通任务同一套工作过程：运行中露最近 3 条活动与计时，
@@ -7745,6 +7753,7 @@ export function MessageStream({
                 onJump={handleNavRailJump}
                 onNavCoverageChange={setNavRailCoversNav}
                 sessionId={sessionId}
+                // 只重置刻度几何与预览等临时状态；筛选选择由全局偏好跨任务保留。
                 resetKey={sessionId}
               />
             )}
@@ -7960,6 +7969,7 @@ const MessageItem = memo(function MessageItem({
             dispatchRoute={message.dispatchRoute}
             sourcePlugin={message.sourcePlugin}
             delivery={message.delivery}
+            queuedBatchHeadClientId={message.queuedBatchHeadClientId}
             goalBadge={message.goalBadge}
             blockedByGhost={message.blockedByGhost}
             inputNotice={message.inputNotice}

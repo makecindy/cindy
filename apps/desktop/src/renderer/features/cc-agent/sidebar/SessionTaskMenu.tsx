@@ -43,6 +43,8 @@ import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } fr
 import { TaskMigrationDialog } from './TaskMigrationDialog';
 import { TaskRuntimePluginsDialog } from './TaskRuntimePluginsDialog';
 import { setSessionNotificationsMuted } from './sessionNotificationMute';
+import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
+import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { readPluginUiEntries, PluginUiSessionMenuItems } from '@/cindy-brain/PluginUiContributions';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
@@ -137,6 +139,12 @@ function ActiveSessionTaskMenu({
   setDialog: (dialog: TaskMenuDialog | null) => void;
 }) {
   const { t } = useTranslation();
+  const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
+  const projectNotificationsMuted = isSessionProjectNotificationsMuted(
+    session,
+    remoteProjectInfo,
+    { localSnapshot: localProjectInfo },
+  );
   const { dataOwnerId } = useAuth();
   const ownerGeneration = getDataOwnerGeneration().generation;
   const peer = parseSharedTaskPeer(session.deviceLinkDeviceId ?? '');
@@ -348,8 +356,9 @@ function ActiveSessionTaskMenu({
               {!archived && !empty && !session.deviceLinkDeviceId && (
                 <DropdownMenuItem
                   className={MENU_ITEM_CLASS}
-                  disabled={ownerActionsBlocked}
+                  disabled={ownerActionsBlocked || projectNotificationsMuted}
                   onSelect={() => {
+                    if (projectNotificationsMuted) return;
                     void setSessionNotificationsMuted(
                       session,
                       session.notificationsMuted !== true,
@@ -357,11 +366,17 @@ function ActiveSessionTaskMenu({
                   }}
                 >
                   {t(
-                    session.notificationsMuted
-                      ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
-                      : 'ccAgent.sidebar.sessionMenu.muteNotifications',
+                    projectNotificationsMuted
+                      ? 'ccAgent.sidebar.sessionMenu.muteNotifications'
+                      : session.notificationsMuted
+                        ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
+                        : 'ccAgent.sidebar.sessionMenu.muteNotifications',
                   )}
-                  {effectiveShortcuts?.mute ? (
+                  {projectNotificationsMuted ? (
+                    <span className="ml-auto text-12 text-[var(--text-tertiary)]">
+                      {t('ccAgent.sidebar.sessionMenu.mutedByProject')}
+                    </span>
+                  ) : effectiveShortcuts?.mute ? (
                     <DropdownMenuShortcut aria-hidden>{effectiveShortcuts.mute}</DropdownMenuShortcut>
                   ) : null}
                 </DropdownMenuItem>

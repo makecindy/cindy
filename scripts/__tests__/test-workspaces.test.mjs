@@ -84,7 +84,12 @@ import {
 } from "../ci-database-tests.mjs";
 
 import { detectHostChanges, needsHostTests } from "../ci-host-tests.mjs";
-import { classifyCiChanges, detectCiChanges } from "../ci-changes.mjs";
+import {
+	classifyCiChanges,
+	detectCiChanges,
+	docsOnlyCiChanges,
+	fullCiChanges,
+} from "../ci-changes.mjs";
 
 // Runner tier: the experimental Host must not allocate three OS jobs for a
 // mobile/docs-only change, or silently skip shared inputs/deletions/unknown
@@ -103,29 +108,250 @@ test("Host CI selects shared runtime and infrastructure but skips unrelated chan
 	assert.equal(needsHostTests([]), false);
 });
 
-// Runner tier: Mobile OAuth and Desktop projection sources are consumed by the
-// other app's unit suites. Both directions must select the shared client group.
-test("CI selects both clients for cross-app changes and skips runtime work for docs", () => {
+// 测试价值
+// - 生产入口与可观察结果：scripts/ci-changes.mjs（classifyCiChanges / detectCiChanges），
+//   决定每类 PR 与回退事件触发哪些 CI job 及 Desktop 执行模式（none/targeted/scoped/full）。
+// - Bug／规则依据：旧版只有 client/host 两个粗粒度开关，导致纯 Mobile PR 跑 16 片 Desktop、
+//   单包单测修复（如 #15578）跑全部 38 个 runner；升级后必须在安全前提下精细分流并保留全量兜底。
+// - 现有覆盖缺口：此前仅断言 { client, host } 两字段，未覆盖跨端真实引用、单包单测隔离、
+//   Desktop targeted/scoped 分流、单调性及删除/重命名回退 full。
+// - 最小失败输入：纯 Mobile 误触 Desktop；跨端 Mobile->Desktop 或 Desktop->Mobile 漏触对方；
+//   多文件输入顺序导致 pi_manager_integration 被覆盖；删除文件误走 targeted/scoped。
+// - tier：runner（纯函数分类与 GitHub Compare API 桩测试）。
+test("CI classifies docs, mobile, desktop, packages, cross-app references, and root infra accurately", () => {
 	for (const file of [
 		"CONTRIBUTING.md", "CONTRIBUTING.en.md", "docs/dev-rules/repo-map.md",
+		"apps/docs/package.json", "apps/docs/src/content/docs/en/start/install.md",
 		".github/workflows/dependency-download-check.yml",
-	]) assert.deepEqual(classifyCiChanges([file]), { client: false, host: false }, file);
+	]) assert.deepEqual(classifyCiChanges([file]), docsOnlyCiChanges(), file);
 
-	assert.deepEqual(
-		classifyCiChanges(["apps/mobile/src/plugins/pluginOauthCrypto.ts"]),
-		{ client: true, host: false },
-	);
-	assert.deepEqual(
-		classifyCiChanges(["apps/desktop/src/main/device-link/mobileToolProjection.ts"]),
-		{ client: true, host: true },
-	);
+	// Pure Mobile UI skips Desktop, Packages, Host, and Windows runner checks.
+	const mobileUi = classifyCiChanges(["apps/mobile/app/settings.tsx"]);
+	assert.equal(mobileUi.client, true);
+	assert.equal(mobileUi.mobile_unit, true);
+	assert.equal(mobileUi.mobile_typecheck, true);
+	assert.equal(mobileUi.verify_guards, true);
+	assert.equal(mobileUi.guard_workspaces, "apps/mobile");
+	assert.equal(mobileUi.desktop_unit_mode, "none");
+	assert.equal(mobileUi.desktop_main_typecheck, false);
+	assert.equal(mobileUi.desktop_renderer_typecheck, false);
+	assert.equal(mobileUi.packages_unit, false);
+	assert.equal(mobileUi.host, false);
+	assert.equal(mobileUi.windows_runner_checks, false);
+	assert.equal(mobileUi.verify_deep_history, false);
+	assert.equal(mobileUi.runner_full, false);
+
+	// Mobile -> Desktop cross-app paths trigger Desktop full while keeping Host skipped.
+	const mobileCross = classifyCiChanges(["apps/mobile/src/plugins/pluginOauthCrypto.ts"]);
+	assert.equal(mobileCross.client, true);
+	assert.equal(mobileCross.mobile_unit, true);
+	assert.equal(mobileCross.desktop_unit_mode, "full");
+	assert.equal(mobileCross.desktop_main_typecheck, true);
+	assert.equal(mobileCross.desktop_renderer_typecheck, true);
+	assert.equal(mobileCross.host, false);
+
+	const mobileDeviceLink = classifyCiChanges(["apps/mobile/src/device-link/rehydrate.ts"]);
+	assert.equal(mobileDeviceLink.desktop_unit_mode, "full");
+	assert.equal(mobileDeviceLink.device_link_smoke, true);
+
+	// Mobile modules loaded by Host tests (e.g. durableOutbox) must trigger Host regressions.
 	for (const file of [
-		"apps/desktop/src/renderer/lib/userPreferences.types.ts",
-		".github/workflows/ci.yml", "pnpm-lock.yaml", "unknown-top-level-dir/file.ts",
-	]) assert.deepEqual(classifyCiChanges([file]), { client: true, host: true }, file);
+		"apps/mobile/src/session/durableOutbox.ts",
+		"apps/mobile/src/session/durableOutboxDelivery.ts",
+	]) {
+		const mobileToHost = classifyCiChanges([file]);
+		assert.equal(mobileToHost.mobile_unit, true, file);
+		assert.equal(mobileToHost.host, true, file);
+	}
+
+	// Pure Desktop unit test runs targeted single-runner mode on Linux & Windows.
+	const desktopMainTest = classifyCiChanges(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]);
+	assert.equal(desktopMainTest.desktop_unit_mode, "targeted");
+	assert.equal(desktopMainTest.desktop_files_json, JSON.stringify(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]));
+	assert.equal(desktopMainTest.desktop_main_typecheck, true);
+	assert.equal(desktopMainTest.desktop_renderer_typecheck, false);
+	assert.equal(desktopMainTest.mobile_unit, false);
+	assert.equal(desktopMainTest.packages_unit, false);
+	assert.equal(desktopMainTest.host, false);
+	assert.equal(desktopMainTest.verify_guards, false);
+	assert.equal(desktopMainTest.windows_runner_checks, false);
+
+	// Pure Desktop renderer feature runs scoped Desktop shards and skips Mobile, Packages, Host, Git integration.
+	const desktopRenderer = classifyCiChanges(["apps/desktop/src/renderer/lib/imageRef.ts"]);
+	assert.equal(desktopRenderer.desktop_unit_mode, "scoped");
+	assert.equal(desktopRenderer.desktop_main_typecheck, true);
+	assert.equal(desktopRenderer.desktop_renderer_typecheck, true);
+	assert.equal(desktopRenderer.guard_workspaces, "apps/desktop");
+	assert.equal(desktopRenderer.mobile_unit, false);
+	assert.equal(desktopRenderer.packages_unit, false);
+	assert.equal(desktopRenderer.host, false);
+	assert.equal(desktopRenderer.git_integration, false);
+	assert.equal(desktopRenderer.verify_deep_history, false);
+	assert.equal(desktopRenderer.runner_full, false);
+
+	// Desktop -> Mobile cross-app path triggers Mobile alongside Desktop.
+	const desktopToMobile = classifyCiChanges(["apps/desktop/src/renderer/components/sidebar/VendorIcon.tsx"]);
+	assert.equal(desktopToMobile.desktop_unit_mode, "scoped");
+	assert.equal(desktopToMobile.mobile_unit, true);
+	assert.equal(desktopToMobile.mobile_typecheck, true);
+	assert.equal(desktopToMobile.host, false);
+
+	// Desktop main device-link triggers Desktop, Mobile, Host, and device_link_smoke.
+	const desktopDeviceLink = classifyCiChanges(["apps/desktop/src/main/device-link/mobileToolProjection.ts"]);
+	assert.equal(desktopDeviceLink.desktop_unit_mode, "scoped");
+	assert.equal(desktopDeviceLink.mobile_unit, true);
+	assert.equal(desktopDeviceLink.host, true);
+	assert.equal(desktopDeviceLink.device_link_smoke, true);
+	assert.equal(desktopDeviceLink.git_integration, true);
+
+	// Desktop renderer type consumed by main/Host triggers Host regressions.
+	const rendererToHost = classifyCiChanges(["apps/desktop/src/renderer/lib/userPreferences.types.ts"]);
+	assert.equal(rendererToHost.desktop_unit_mode, "scoped");
+	assert.equal(rendererToHost.host, true);
+	assert.equal(rendererToHost.mobile_unit, false);
+
+	// Desktop remote-desktop module and its transitive deps consumed by apps/remote-daemon trigger remote-daemon tests.
+	for (const file of [
+		"apps/desktop/src/main/remote-desktop/controller.ts",
+		"apps/desktop/src/shared/remoteDesktopDiagnostics.ts",
+		"apps/desktop/src/main/logger.ts",
+	]) {
+		const desktopToRemoteDaemon = classifyCiChanges([file]);
+		assert.equal(desktopToRemoteDaemon.packages_unit, true, file);
+		assert.ok(desktopToRemoteDaemon.packages_workspaces.split(",").includes("apps/remote-daemon"), file);
+	}
+
+	// Reverse Desktop -> package test fixtures/locales trigger those package suites.
+	const forgeFixture = classifyCiChanges([
+		"apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/ghost.json",
+	]);
+	assert.equal(forgeFixture.packages_unit, true);
+	assert.ok(forgeFixture.packages_workspaces.split(",").includes("packages/cindy-tools"));
+
+	const desktopLocale = classifyCiChanges(["apps/desktop/src/renderer/i18n/locales/en/common.json"]);
+	assert.equal(desktopLocale.packages_unit, true);
+	assert.ok(desktopLocale.packages_workspaces.split(",").includes("packages/lizi-im"));
+	assert.equal(desktopLocale.mobile_unit, true);
+	assert.equal(desktopLocale.host, true);
+
+	const desktopThemeColors = classifyCiChanges(["apps/desktop/src/renderer/themes/colors.ts"]);
+	assert.equal(desktopThemeColors.packages_unit, true);
+	assert.ok(desktopThemeColors.packages_workspaces.split(",").includes("packages/design-tokens"));
+
+	// Business files directly loaded by root scripts/__tests__/* suites trigger full Linux + Windows test:runner.
+	for (const file of [
+		"packages/lizi-mcps/src/browser/result-cache.ts",
+		"apps/desktop/scripts/dev-remote-env.mjs",
+		"apps/desktop/scripts/lib/migration-freeze.mjs",
+		"apps/desktop/scripts/typecheck-shard.mjs",
+	]) {
+		const runnerImpact = classifyCiChanges([file]);
+		assert.equal(runnerImpact.runner_full, true, file);
+		assert.equal(runnerImpact.windows_runner_checks, true, file);
+	}
+
+	// Built-in skills & drizzle migrations require deep git history.
+	const skillsChange = classifyCiChanges(["apps/desktop/resources/system-skills/_versions/100.md"]);
+	assert.equal(skillsChange.built_in_skills, true);
+	assert.equal(skillsChange.verify_deep_history, true);
+	assert.equal(skillsChange.desktop_unit_mode, "full");
+
+	const migrationChange = classifyCiChanges(["apps/desktop/drizzle/0150_new.sql"]);
+	assert.equal(migrationChange.db_validate, true);
+	assert.equal(migrationChange.verify_deep_history, true);
+	assert.equal(migrationChange.database_maybe, true);
+	assert.equal(migrationChange.desktop_unit_mode, "full");
+
+	// Pure single-package unit test (like PR #15578) runs ONLY that package on Linux & Windows.
+	const pkgUnitTest = classifyCiChanges(["packages/cindy-tools/src/__tests__/ghostCall.test.ts"]);
+	assert.equal(pkgUnitTest.client, true);
+	assert.equal(pkgUnitTest.packages_unit, true);
+	assert.equal(pkgUnitTest.packages_workspaces, "packages/cindy-tools");
+	assert.equal(pkgUnitTest.desktop_unit_mode, "none");
+	assert.equal(pkgUnitTest.mobile_unit, false);
+	assert.equal(pkgUnitTest.host, false);
+	assert.equal(pkgUnitTest.verify_guards, false);
+	assert.equal(pkgUnitTest.pi_manager_integration, false);
+	assert.equal(pkgUnitTest.windows_runner_checks, false);
+
+	// Desktop-depended package production source triggers Desktop + Host (which shares
+	// apps/desktop/src/main/**) while skipping Mobile and unrelated packages.
+	const desktopOnlyPkg = classifyCiChanges(["packages/maker-cc-manager/src/index.ts"]);
+	assert.equal(desktopOnlyPkg.packages_unit, true);
+	assert.equal(desktopOnlyPkg.packages_workspaces, "packages/maker-cc-manager");
+	assert.equal(desktopOnlyPkg.desktop_unit_mode, "full");
+	assert.equal(desktopOnlyPkg.mobile_unit, false);
+	assert.equal(desktopOnlyPkg.host, true);
+
+	for (const file of [
+		"packages/lizi-im/src/telegram/api.ts",
+		"packages/slack-hook-protocol/src/index.ts",
+	]) {
+		const pkgForHost = classifyCiChanges([file]);
+		assert.equal(pkgForHost.desktop_unit_mode, "full", file);
+		assert.equal(pkgForHost.host, true, file);
+		assert.equal(pkgForHost.mobile_unit, false, file);
+	}
+
+	// Remote Daemon production source triggers Remote Daemon, Desktop full + typechecks, and Host
+	// (Desktop main and Host import apps/remote-daemon/src/** directly), while skipping Mobile.
+	const remoteDaemonSrc = classifyCiChanges(["apps/remote-daemon/src/bridgeClient.ts"]);
+	assert.equal(remoteDaemonSrc.packages_unit, true);
+	assert.equal(remoteDaemonSrc.packages_workspaces, "apps/remote-daemon");
+	assert.equal(remoteDaemonSrc.desktop_unit_mode, "full");
+	assert.equal(remoteDaemonSrc.desktop_main_typecheck, true);
+	assert.equal(remoteDaemonSrc.desktop_renderer_typecheck, true);
+	assert.equal(remoteDaemonSrc.host, true);
+	assert.equal(remoteDaemonSrc.mobile_unit, false);
+
+	// Pure unit test inside Remote Daemon runs ONLY Remote Daemon unit tests.
+	const remoteDaemonTest = classifyCiChanges(["apps/remote-daemon/src/__tests__/upgradeController.test.ts"]);
+	assert.equal(remoteDaemonTest.packages_unit, true);
+	assert.equal(remoteDaemonTest.packages_workspaces, "apps/remote-daemon");
+	assert.equal(remoteDaemonTest.desktop_unit_mode, "none");
+	assert.equal(remoteDaemonTest.host, false);
+	assert.equal(remoteDaemonTest.mobile_unit, false);
+
+	// Host build script triggers Desktop full; Host e2e script triggers Desktop guards (hostImportGraph).
+	const hostBuild = classifyCiChanges(["apps/host/scripts/build.mjs"]);
+	assert.equal(hostBuild.host, true);
+	assert.equal(hostBuild.desktop_unit_mode, "full");
+
+	const hostE2eScript = classifyCiChanges(["apps/host/scripts/scheduler-runtime.e2e.mjs"]);
+	assert.equal(hostE2eScript.host, true);
+	assert.equal(hostE2eScript.desktop_unit_mode, "none");
+	assert.equal(hostE2eScript.verify_guards, true);
+	assert.equal(hostE2eScript.guard_workspaces, "apps/desktop");
+
+	// Shared package production source propagates to Desktop, Mobile, Host, and dependent packages.
+	const sharedPkg = classifyCiChanges(["packages/model-providers/src/index.ts"]);
+	assert.equal(sharedPkg.desktop_unit_mode, "full");
+	assert.equal(sharedPkg.mobile_unit, true);
+	assert.equal(sharedPkg.host, true);
+	assert.equal(sharedPkg.packages_unit, true);
+	assert.ok(sharedPkg.packages_workspaces.includes("packages/model-providers"));
+
+	// Multi-file monotonicity: a subsequent unit test in maker-pi-manager must not clear pi_manager_integration.
+	const piMulti = classifyCiChanges([
+		"packages/maker-pi-manager/src/index.ts",
+		"packages/maker-pi-manager/src/__tests__/smoke.test.ts",
+	]);
+	assert.equal(piMulti.pi_manager_integration, true);
+	assert.equal(piMulti.desktop_unit_mode, "full");
+
+	// Root infrastructure and unknown top-level directories always run full CI.
+	for (const file of [
+		".github/workflows/ci.yml", "pnpm-lock.yaml", "scripts/ci-changes.mjs", "unknown-top-level-dir/file.ts",
+	]) assert.deepEqual(classifyCiChanges([file]), fullCiChanges(), file);
+
+	// Missing workspace manifests safely fall back to full CI.
+	assert.deepEqual(
+		classifyCiChanges(["apps/mobile/app/settings.tsx"], { workspaces: manifest.workspaces, packageJsonByCwd: {} }),
+		fullCiChanges(),
+	);
 });
 
-test("CI compares the event's checked-out candidate, including rename sources, and falls back to full CI", async () => {
+test("CI compares the event's checked-out candidate, including rename/delete fallbacks, and falls back to full CI", async () => {
 	const base = "a".repeat(40), head = "b".repeat(40);
 	const pr = {
 		eventName: "pull_request",
@@ -147,7 +373,23 @@ test("CI compares the event's checked-out candidate, including rename sources, a
 			};
 		},
 	});
-	assert.deepEqual(renamed.changes, { client: true, host: false });
+	assert.equal(renamed.changes.client, true);
+	assert.equal(renamed.changes.mobile_unit, true);
+	assert.equal(renamed.changes.desktop_unit_mode, "none");
+	assert.equal(renamed.changes.host, false);
+
+	// Deleting a Desktop unit test forces full Desktop unit suite rather than targeted/scoped.
+	const deletedDesktopTest = await detectCiChanges({
+		...pr,
+		fetchImpl: async () => ({
+			ok: true,
+			json: async () => ({
+				status: "ahead",
+				files: [{ status: "removed", filename: "apps/desktop/src/main/__tests__/agentToolPath.test.ts" }],
+			}),
+		}),
+	});
+	assert.equal(deletedDesktopTest.changes.desktop_unit_mode, "full");
 
 	for (const data of [
 		{ status: "ahead", files: Array.from({ length: 300 }, (_, i) => ({ filename: `docs/${i}.md` })) },
@@ -155,10 +397,10 @@ test("CI compares the event's checked-out candidate, including rename sources, a
 		{ status: "ahead", files: [{ status: "renamed", filename: "docs/moved.md" }] },
 	]) {
 		const compared = await detectCiChanges({ ...pr, fetchImpl: async () => ({ ok: true, json: async () => data }) });
-		assert.deepEqual(compared.changes, { client: true, host: true });
+		assert.deepEqual(compared.changes, fullCiChanges());
 	}
 	const unavailable = await detectCiChanges({ ...pr, fetchImpl: async () => ({ ok: false, status: 500 }) });
-	assert.deepEqual(unavailable.changes, { client: true, host: true });
+	assert.deepEqual(unavailable.changes, fullCiChanges());
 
 	for (const eventName of ["push", "workflow_dispatch"]) {
 		let fetched = false;
@@ -167,7 +409,7 @@ test("CI compares the event's checked-out candidate, including rename sources, a
 			eventName,
 			fetchImpl: async () => { fetched = true; },
 		});
-		assert.deepEqual(full.changes, { client: true, host: true });
+		assert.deepEqual(full.changes, fullCiChanges());
 		assert.equal(fetched, false);
 	}
 });
@@ -455,7 +697,7 @@ test("client CI owns the complete Desktop Git integration tier", () => {
 	const job = workflow.match(/\n  git-integration:\n([\s\S]*)$/);
 	assert.ok(job, "client CI must define an independent git-integration job");
 	assert.match(job[1], /^    needs: changes$/m);
-	assert.match(job[1], /^    if: needs\.changes\.outputs\.client == 'true'$/m);
+	assert.match(job[1], /^    if: needs\.changes\.outputs\.git_integration == 'true'$/m);
 	assert.match(job[1], /node scripts\/test-workspaces\.mjs --tier git-integration/);
 	assert.match(job[1], /node --test scripts\/__tests__\/dev-migration-policy\.git-integration\.test\.ts/);
 	assert.doesNotMatch(job[1], /pnpm test:(?:git-integration|runner)/);
@@ -463,7 +705,7 @@ test("client CI owns the complete Desktop Git integration tier", () => {
 	assert.ok(windowsChecks);
 	assert.match(
 		windowsChecks[1],
-		/^\s{6}- name: Run Desktop to Host Git snapshot chain\n\s{8}run: pnpm --dir apps\/desktop exec vitest run --project git-integration src\/main\/maker-host\/__tests__\/hostGitSnapshotChain\.git-integration\.test\.ts --maxWorkers=1$/m,
+		/^\s{6}- name: Run Desktop to Host Git snapshot chain\n\s{8}if: needs\.changes\.outputs\.windows_git_checks == 'true'\n\s{8}run: pnpm --dir apps\/desktop exec vitest run --project git-integration src\/main\/maker-host\/__tests__\/hostGitSnapshotChain\.git-integration\.test\.ts --maxWorkers=1$/m,
 	);
 });
 
@@ -1390,13 +1632,22 @@ test("filterRunsByWorkspace selects by manifest name or cwd and supports exclude
 	);
 });
 
-test("expandWorkspacePatterns supports nested workspace package roots", () => {
+test("expandWorkspacePatterns supports nested roots and excludes standalone packages", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "workspace-patterns-"));
 	try {
 		const pkg = path.join(root, "vendor", "protocols", "protocol-a");
 		fs.mkdirSync(pkg, { recursive: true });
 		fs.writeFileSync(path.join(pkg, "package.json"), '{"name":"protocol-a"}\n');
 		assert.deepEqual(expandWorkspacePatterns(root, ["vendor/protocols/*"]), [
+			"vendor/protocols/protocol-a",
+		]);
+		const docs = path.join(root, "apps", "docs");
+		fs.mkdirSync(docs, { recursive: true });
+		fs.writeFileSync(path.join(docs, "package.json"), '{"name":"docs"}\n');
+		const patterns = parseWorkspacePatterns(
+			"packages:\n  - apps/*\n  - '!apps/docs'\n  - vendor/protocols/*\n",
+		);
+		assert.deepEqual(expandWorkspacePatterns(root, patterns), [
 			"vendor/protocols/protocol-a",
 		]);
 	} finally {

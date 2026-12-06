@@ -25,6 +25,7 @@ import { nativeToolMediaFields, type NativeToolMedia } from '@cindy/maker-shared
 
 import {
   extractNonSecretErrorSignals,
+  extractProviderSafetyRefusalCategory,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
@@ -34,6 +35,7 @@ import {
   stableStandaloneModelStopTokenBoundary,
   stripInternalWebCitations,
 } from '@cindy/maker-shared/internal-citation';
+import { formatWaitDuration } from '@cindy/maker-shared/tool-use-descriptor';
 
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -161,6 +163,8 @@ export interface CodexRuntimeState {
   pendingWebSearchInput: Map<string, WebSearchInput>;
   /** 已 emit 的 Web Search 输入，用于判断 completed 是否带来权威参数更新。 */
   emittedWebSearchInput: Map<string, WebSearchInput>;
+  /** 已 emit 的 sleep 等待时长，用于判断 updated / completed 是否补齐或更新时长。 */
+  emittedSleepDurationMs: Map<string, number | undefined>;
   /** Bounded fallback map of child threadId -> human subagent name for collab:* target resolution. */
   subagentNamesByThreadId: Map<string, string>;
   /** Bounded fallback set of currently active child threadIds for empty-receiver collab:wait calls. */
@@ -173,15 +177,8 @@ export interface CodexRuntimeState {
    * 让下一个 turn 重新 emit 第一条 auth error。
    */
   lastAuthErrorKey: string | null;
-  /**
-   * 网络类 retry-loop 透出状态 (`<threadId>|<turnId>` → 已见次数)。daemon 撞
-   * 502/连接失败等网络错误时 willRetry=true 默认被吞(瞬时抖动不该打扰用户),
-   * 但网络长时间不通时 daemon 卡在 retry-loop、turn 无限转圈,用户毫无感知。
-   * 同 turn 第 2 次网络类 willRetry 错误时透出**一条**非终止提示(之后同 turn
-   * 不再发,防风暴;恢复后 renderer recoverableError 机制随正常事件自动清)。
-   * turnStarted 时与 lastAuthErrorKey 一起清。
-   */
-  networkRetryNotice: { key: string; count: number; emitted: boolean } | null;
+  /** Dedupe uncounted retry notices until the root turn makes progress. */
+  networkRetryNotice: { key: string; capacityNoticePending: boolean } | null;
 }
 
 export function newCodexRuntimeState(): CodexRuntimeState {
@@ -218,6 +215,7 @@ export function newCodexRuntimeState(): CodexRuntimeState {
     emittedToolUse: new Set(),
     pendingWebSearchInput: new Map(),
     emittedWebSearchInput: new Map(),
+    emittedSleepDurationMs: new Map(),
     subagentNamesByThreadId: new Map(),
     activeSubagentThreadIds: new Set(),
     lastAuthErrorKey: null,
@@ -478,6 +476,7 @@ const CODEX_GENERATION_PAUSE_ITEM_TYPES: ReadonlySet<string> = new Set([
   'imageGeneration',
   'imageView',
   'contextCompaction',
+  'sleep',
 ]);
 // App-server v2 reports fileChange only after the patch is complete. With no
 // matching start event it is an output notification, not a pairable timing
@@ -601,7 +600,7 @@ type ItemPhase = 'started' | 'updated' | 'completed';
 // Host-executed tool results prove the preceding response was accepted. Built-in
 // search/image items can complete inside the still-open SSE response and do not.
 const SAMPLING_ACCEPTED_TOOL_TYPES = new Set([
-  'commandExecution', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'fileChange',
+  'commandExecution', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'fileChange', 'sleep',
 ]);
 
 function isSamplingStreamFailure(error: CodexErrorInput | null | undefined): boolean {
@@ -749,6 +748,9 @@ export function translateItemNotification(
     case 'subAgentActivity':
       handleSubAgentActivity(phase, item as unknown as SubAgentActivityItem, queue, ctx);
       return;
+    case 'sleep':
+      handleSleep(phase, item as unknown as SleepItem, queue, ctx);
+      return;
     // 以下 v2 item 类型故意不消费 (无 UI 对应概念, 不是 bug):
     //   userMessage:  SDK echo 用户输入, claude-code translator 也只挑 tool_result 包装的
     //   hookPrompt:   codex 用户配置 hook 注入的 prompt, UI 不展示
@@ -757,9 +759,6 @@ export function translateItemNotification(
     case 'hookPrompt':
     case 'enteredReviewMode':
     case 'exitedReviewMode':
-    //   sleep:        codex 的 clock.sleep 长等待通知（轮询工具自带），无 UI 概念；
-    //                 落 default 会每条约一条 unhandled warning，长任务刷满日志
-    case 'sleep':
       return;
     default:
       ctx.log.warn('unhandled item type', { phase, itemType });
@@ -806,6 +805,7 @@ export function translateOmittedItem(
     ctx.rt.reasoningSpeedParts,
     ctx.rt.pendingWebSearchInput,
     ctx.rt.emittedWebSearchInput,
+    ctx.rt.emittedSleepDurationMs,
   ]) {
     byItem.delete(id);
   }
@@ -1060,6 +1060,13 @@ export function classifyCodexError(
     errorInfoTag === 'misalignmentPolicyViolation' ||
     isProviderSafetyRefusalError(message) ||
     isProviderSafetyRefusalError(additionalDetails);
+  const refusalCategory = isSafetyRefusal
+    ? (errorInfoTag === 'cyberPolicy'
+        ? 'cyber'
+        : errorInfoTag === 'misalignmentPolicyViolation'
+          ? 'misalignment_policy_violation'
+          : (extractProviderSafetyRefusalCategory(message) ?? extractProviderSafetyRefusalCategory(additionalDetails)))
+    : undefined;
   const overload = isSafetyRefusal
     ? null
     : parseOverloadError(message, signals.errorStatus, errorInfoTag);
@@ -1111,6 +1118,7 @@ export function classifyCodexError(
       ...(usageLimit ? { usageLimit: true } : {}),
       ...(errorInfoTag !== undefined ? { codexErrorInfo: errorInfoTag } : {}),
       ...(reason ? { reason } : {}),
+      ...(refusalCategory ? { refusalCategory } : {}),
     },
   };
 }
@@ -1134,14 +1142,7 @@ export function translateErrorNotification(
     Object.assign(safeErrorData, { assistantAttemptFailure });
     ctx.onSamplingAttemptFailed?.();
   }
-  // willRetry=true 的暂时错误 (transient API blip / 5xx blip), server 自己会重试 — 默认
-  // 不 emit error event 给 UI,否则会把瞬时错误暴露成用户可见失败。**但** auth 缺失
-  // (401/Unauthorized/Missing bearer) 是 daemon 怎么 retry 也不可能自愈的 —— 必须
-  // 用户介入 (同步 auth 把 auth.json 推到远端 + 重启 daemon) 才能恢复。这种情况下
-  // 不 emit 用户就看不到任何错误,turn 在 daemon retry-loop 里永远 hang。让 error
-  // 透出来并标记 isTerminal=false → renderer 端 ErrorBanner 的 401 识别会触发 →
-  // 显示「同步登录态」button；main 端 active-turn keepalive 继续保持,等待 daemon
-  // retry 或用户修复登录态后的后续事件。
+  // A missing login needs an actionable banner even while the daemon keeps retrying.
   const isAuthMissing = isAuthMissingErrorMessage(safeMessage, errorStatus);
   if (params.willRetry && !isAuthMissing) {
     ctx.log.warn('codex error (will retry)', {
@@ -1168,25 +1169,16 @@ export function translateErrorNotification(
       });
       return;
     }
-    // 持续重试的错误 = daemon 卡在 retry-loop 里 turn 无限转圈。同 turn 第 2 次时
-    // 透出**一条**非终止提示 (isTerminal:false, renderer 走 recoverableError →
-    // "正在自动重试…" banner, 恢复后随正常事件自动清; 不结束 turn、不落 error 行)。
-    // 第 1 次不透出: 单次抖动 daemon 一次重试就过, 提示只会闪一下徒增噪音。
-    //
-    // 不限定 networkish pattern (issue #677): 远端后端不可达的典型文案
-    // ("unexpected status 403 Forbidden" / "failed to connect to websocket:
-    // Network unreachable") 不命中 networkish, 但同样是「daemon 在空转」的信号,
-    // 用户必须看得到。终局收口由 codex/index.ts 的 TurnRetryTracker 升级负责。
-    const key = `${params.threadId ?? ''}|${params.turnId ?? ''}`;
-    const notice = ctx.rt.networkRetryNotice;
-    const count = notice?.key === key ? notice.count + 1 : 1;
-    const emitted = notice?.key === key ? notice.emitted : false;
-    ctx.rt.networkRetryNotice = { key, count, emitted };
-    if (count >= 2 && !emitted) {
-      ctx.rt.networkRetryNotice = { key, count, emitted: true };
+    // The first uncounted retry is visible immediately. Give channel recovery the same
+    // sustained-capacity signal it previously received on the second notification.
+    const key = `${params.threadId ?? ''}|${params.turnId ?? ''}|${isCapacityError ? 'capacity' : 'retry'}`;
+    const first = ctx.rt.networkRetryNotice?.key !== key;
+    if (first || ctx.rt.networkRetryNotice?.capacityNoticePending) {
+      const earlyCapacity = first && isCapacityError;
+      ctx.rt.networkRetryNotice = { key, capacityNoticePending: earlyCapacity };
       queue.push({
         type: 'error',
-        data: { ...safeErrorData, isTerminal: false, willRetry: true },
+        data: { ...safeErrorData, isTerminal: false, willRetry: true, ...(earlyCapacity ? { retryProgressOnly: true } : {}) },
         source: 'codex',
       });
     }
@@ -1511,6 +1503,14 @@ interface ImageViewItem {
   type: 'imageView';
   id: string;
   path: string;
+}
+
+// v2.rs ThreadItem::Sleep { id, durationMs } — Codex clock.sleep 等待步骤。
+interface SleepItem {
+  type: 'sleep';
+  id: string;
+  durationMs?: number | null;
+  duration_ms?: number | null;
 }
 
 // result may contain bare Base64 even when savedPath is also present (Codex 0.159.2).
@@ -2195,7 +2195,8 @@ function handleMcpToolCall(
 
   // completed
   ctx.rt.emittedToolUse.delete(item.id);
-  const isError = !!item.error;
+  // MCP application failures retain result.content; only transport failures carry item.error.
+  const isError = item.status === 'failed' || !!item.error;
   let fullText = '';
   if (item.error?.message) {
     fullText = item.error.message;
@@ -3028,6 +3029,72 @@ function handleImageView(
       processMedia: [{ kind: 'image', path: item.path } satisfies NativeToolMedia] } });
   queue.push({ type: 'tool_result', source: 'codex',
     data: { toolUseIds: [item.id], summary: 'done' } });
+}
+
+function sleepItemDurationMs(item: SleepItem): number | undefined {
+  const raw = item.durationMs ?? item.duration_ms;
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0
+    ? raw
+    : undefined;
+}
+
+/**
+ * Codex clock.sleep 等待步骤:started/updated 发出 tool_use 供 UI/任务胶囊展示当前正在等待，
+ * 后续阶段若首次带出或更新 durationMs 则沿用同一 toolUseId 原位刷新，completed 补齐 tool_result 收口。
+ */
+function handleSleep(
+  phase: ItemPhase,
+  item: SleepItem,
+  queue: AsyncQueue<AgentEvent>,
+  ctx: CodexTranslateContext,
+): void {
+  const durationMs = sleepItemDurationMs(item);
+  const input = durationMs !== undefined ? { durationMs } : {};
+  if (phase === 'started' || phase === 'updated') {
+    if (!ctx.rt.emittedToolUse.has(item.id)) {
+      ctx.rt.emittedToolUse.add(item.id);
+      ctx.rt.emittedSleepDurationMs.set(item.id, durationMs);
+      queue.push({
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: item.id, toolName: 'sleep', input },
+      });
+      return;
+    }
+    if (durationMs !== undefined && ctx.rt.emittedSleepDurationMs.get(item.id) !== durationMs) {
+      ctx.rt.emittedSleepDurationMs.set(item.id, durationMs);
+      queue.push({
+        type: 'tool_use',
+        source: 'codex',
+        data: { toolUseId: item.id, toolName: 'sleep', input },
+      });
+    }
+    return;
+  }
+
+  const toolUseEmitted = ctx.rt.emittedToolUse.delete(item.id);
+  const prevDurationMs = ctx.rt.emittedSleepDurationMs.get(item.id);
+  ctx.rt.emittedSleepDurationMs.delete(item.id);
+  const effectiveDurationMs = durationMs ?? prevDurationMs;
+  const effectiveInput = effectiveDurationMs !== undefined ? { durationMs: effectiveDurationMs } : {};
+  if (!toolUseEmitted || (effectiveDurationMs !== undefined && effectiveDurationMs !== prevDurationMs)) {
+    queue.push({
+      type: 'tool_use',
+      source: 'codex',
+      data: { toolUseId: item.id, toolName: 'sleep', input: effectiveInput },
+    });
+  }
+  const summary = effectiveDurationMs !== undefined ? formatWaitDuration(effectiveDurationMs) : 'done';
+  queue.push({
+    type: 'tool_result_full',
+    source: 'codex',
+    data: { toolUseId: item.id, fullText: '', isError: false },
+  });
+  queue.push({
+    type: 'tool_result',
+    source: 'codex',
+    data: { toolUseIds: [item.id], summary },
+  });
 }
 
 // ── imageGeneration → image event (kind='generation') ────────────────────────

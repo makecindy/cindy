@@ -20,7 +20,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
-import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
+import { DeviceIcon } from './DeviceIcon';
 
 import { useControlledBy } from './ControlledBanner';
 import { useNewDeviceArrival } from './deviceSeenRegistry';
@@ -227,7 +227,13 @@ export function NewDeviceArrivalNotice({ sidebarVisible }: NewDeviceArrivalNotic
           style={{ backgroundColor: 'color-mix(in srgb, var(--status-success) 12%, transparent)' }}
           aria-hidden
         >
-          <PlatformGlyph platform={first.platform} isMobile={isMobile} size={16} />
+          <DeviceIcon
+            deviceId={first.deviceId}
+            platform={first.platform}
+            isMobile={isMobile}
+            name={first.name}
+            size={16}
+          />
         </span>
 
         <div className="min-w-0 flex-1">

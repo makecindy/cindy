@@ -4,6 +4,7 @@ import { readProjectDirectories } from '../../projectDirectoryStore.js';
 import { resolveAutomaticProjectIcon } from '../../projectAutomaticIcon.desktop.js';
 import { readProjectIconImage, updateProjectInfo as updateProjectInfoCore } from '../../projectInfoCore.js';
 import { readProjectIcons } from '../../projectIconStore.js';
+import { readMutedProjects } from '../../projectNotificationMuteStore.js';
 import { PROJECT_SETTINGS_SET_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { BrowserWindow, ipcMain } from 'electron';
 import * as core from './projectAliasesCore.js';
@@ -62,6 +63,7 @@ export async function readHostProjectAliasesSnapshot(previewName?: unknown): Pro
   const creationRoot = await projectCreationRoot();
   const folderAvailability = previewName === undefined ? undefined : await inspectProjectFolder(previewName, creationRoot);
   if (!isDataOwnerBroadcastScopeCurrent(scope)) throwIpcError('PRECONDITION_FAILED', 'Project account changed');
+  const mutedProjects = readMutedProjects();
   return {
     aliases: rows
       .filter((row) => row.projectKey.startsWith('local:') || row.projectKey.startsWith('remote:'))
@@ -72,6 +74,7 @@ export async function readHostProjectAliasesSnapshot(previewName?: unknown): Pro
     creationRoot,
     ...(folderAvailability && { folderAvailability }),
     directories: readProjectDirectories(),
+    ...(mutedProjects.length > 0 ? { mutedProjects } : {}),
     platform: process.platform,
     ...(scope.ownerStamp ? { ownerStamp: scope.ownerStamp } : {}),
   };

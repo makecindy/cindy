@@ -241,10 +241,68 @@ export function fromWallClock(y: number, mo: number, d: number, h: number, mi: n
 
 const MAX_ITERATIONS = 366 * 24 * 60; // safety cap; smart walk converges much faster
 
+// nextRun's contract: the earliest minute instant after `from` whose wall clock
+// matches the expression and that fromWallClock maps its own wall reading back
+// to. So a repeated wall minute fires once, at its later occurrence, and a
+// nonexistent wall minute does not fire.
+
+// Whether `ms` is the instant fromWallClock assigns to its own wall reading,
+// i.e. not the first pass of a fall-back overlap.
+function isOwnWallInstant(ms: number, tz: string): boolean {
+  const w = wallClock(ms, tz);
+  return fromWallClock(w.y, w.mo, w.d, w.h, w.mi, tz) === ms;
+}
+
+// First minute instant at/after `ms` that is not inside the first pass of a
+// fall-back overlap. Starting the walk inside the first pass treated wall
+// order as time order: it returned first-pass instants (which the later pass
+// fires again) and skipped the later occurrences of wall minutes it had
+// already passed, e.g. "*/5 1 * * *" in Europe/London from 00:37Z on the
+// fall-back day jumped to 01:40Z, dropping the 01:00Z..01:35Z slots.
+function skipFirstPass(ms: number, tz: string): number {
+  const w = wallClock(ms, tz);
+  const later = fromWallClock(w.y, w.mo, w.d, w.h, w.mi, tz);
+  if (later <= ms) return ms;
+  // [ms, transition) is first pass, [transition, later] is the repeat.
+  let lo = ms;
+  let hi = later;
+  while (hi - lo > 60_000) {
+    const mid = lo + Math.floor((hi - lo) / 120_000) * 60_000;
+    if (isOwnWallInstant(mid, tz)) hi = mid;
+    else lo = mid;
+  }
+  return hi;
+}
+
+// First existing instant at/after wall (y,mo,d,h,mi). fromWallClock maps a
+// nonexistent wall time to "requested + gap size", which overshoots the end
+// of the gap unless the request is the gap's first minute: Pacific/Chatham
+// jumps 02:45 -> 03:45, so 03:00 clamped to 04:00 and skipped 03:45..03:59;
+// Antarctica/Troll jumps two hours, so 02:00 clamped to 04:00 and skipped all
+// of 03:xx. Land on the transition itself and let the walk continue from there.
+function wallClockAtOrAfter(y: number, mo: number, d: number, h: number, mi: number, tz: string): number {
+  const clamped = fromWallClock(y, mo, d, h, mi, tz);
+  if (wallClockEquals(clamped, y, mo, d, h, mi, tz)) return clamped;
+  const target = Date.UTC(y, mo - 1, d, h, mi, 0);
+  const wallKey = (ms: number): number => {
+    const w = wallClock(ms, tz);
+    return Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi, 0);
+  };
+  let lo = clamped - 3 * 3600_000;
+  let hi = clamped;
+  if (wallKey(lo) >= target || wallKey(hi) < target) return clamped;
+  while (hi - lo > 60_000) {
+    const mid = lo + Math.floor((hi - lo) / 120_000) * 60_000;
+    if (wallKey(mid) >= target) hi = mid;
+    else lo = mid;
+  }
+  return hi;
+}
+
 export function nextRun(expr: string, fromMs: number, tz: string): number {
   const cron = parseCron(expr);
   // Snap to next minute boundary (cron resolution is 1 min)
-  const startMs = Math.floor(fromMs / 60_000) * 60_000 + 60_000;
+  const startMs = skipFirstPass(Math.floor(fromMs / 60_000) * 60_000 + 60_000, tz);
   let cur = startMs;
 
   for (let i = 0; i < MAX_ITERATIONS; i++) {
@@ -253,7 +311,7 @@ export function nextRun(expr: string, fromMs: number, tz: string): number {
     if (!cron.month.includes(w.mo)) {
       const next = nextOrWrap(cron.month, w.mo);
       const wrapsYear = next <= w.mo;
-      cur = fromWallClock(wrapsYear ? w.y + 1 : w.y, next, 1, 0, 0, tz);
+      cur = wallClockAtOrAfter(wrapsYear ? w.y + 1 : w.y, next, 1, 0, 0, tz);
       continue;
     }
 
@@ -262,20 +320,20 @@ export function nextRun(expr: string, fromMs: number, tz: string): number {
       const sod = fromWallClock(w.y, w.mo, w.d, 0, 0, tz);
       const nextDay = sod + 26 * 3600 * 1000; // +26h ensures we cross any DST gap
       const w2 = wallClock(nextDay, tz);
-      cur = fromWallClock(w2.y, w2.mo, w2.d, 0, 0, tz);
+      cur = wallClockAtOrAfter(w2.y, w2.mo, w2.d, 0, 0, tz);
       continue;
     }
 
     if (!cron.hour.includes(w.h)) {
       const next = nextOrWrap(cron.hour, w.h);
       if (next > w.h) {
-        cur = fromWallClock(w.y, w.mo, w.d, next, 0, tz);
+        cur = wallClockAtOrAfter(w.y, w.mo, w.d, next, 0, tz);
       } else {
         // wrap into next day
         const sod = fromWallClock(w.y, w.mo, w.d, 0, 0, tz);
         const nextDay = sod + 26 * 3600 * 1000;
         const w2 = wallClock(nextDay, tz);
-        cur = fromWallClock(w2.y, w2.mo, w2.d, next, 0, tz);
+        cur = wallClockAtOrAfter(w2.y, w2.mo, w2.d, next, 0, tz);
       }
       continue;
     }
@@ -283,7 +341,7 @@ export function nextRun(expr: string, fromMs: number, tz: string): number {
     if (!cron.minute.includes(w.mi)) {
       const next = nextOrWrap(cron.minute, w.mi);
       if (next > w.mi) {
-        cur = fromWallClock(w.y, w.mo, w.d, w.h, next, tz);
+        cur = wallClockAtOrAfter(w.y, w.mo, w.d, w.h, next, tz);
       } else {
         // A sub-hour fall-back can leave us in the same wall-clock hour after
         // the UTC +1h hop below. Try every cron minute in the current wall
@@ -309,15 +367,18 @@ export function nextRun(expr: string, fromMs: number, tz: string): number {
         // can remain inside a repeated hour after a 30-minute fall-back, so
         // advance by at most four hourly probes until the wall hour changes.
         // The bound covers the DST transitions supported by this walker while
-        // preventing an unbounded search inside a malformed schedule.
-        const nextHourStart = fromWallClock(w.y, w.mo, w.d, w.h, 0, tz) + 3600_000;
+        // preventing an unbounded search inside a malformed schedule. Count
+        // from `cur` rather than from fromWallClock(h:00): when h:00 falls in
+        // a gap (Chatham's 03:00) its clamp is already the next hour, and
+        // adding an hour skipped that hour entirely.
+        const nextHourStart = cur + (60 - w.mi) * 60_000;
         let probe = nextHourStart;
         let w2 = wallClock(probe, tz);
         for (let step = 0; step < 4 && sameWallHour(w2, w); step++) {
           probe += 3600_000;
           w2 = wallClock(probe, tz);
         }
-        cur = fromWallClock(w2.y, w2.mo, w2.d, w2.h, next, tz);
+        cur = wallClockAtOrAfter(w2.y, w2.mo, w2.d, w2.h, next, tz);
       }
       continue;
     }

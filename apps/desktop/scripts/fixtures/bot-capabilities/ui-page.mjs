@@ -7,6 +7,7 @@ export default {
     default: { about: 'All groups with the owner’s real skills and tools; unfold the local skills' },
     core: { about: 'Core skill page with the plain-language summary and the original text' },
     learned: { about: 'A learned skill page with its switch, content, edit and delete' },
+    payload: { about: 'Search finds a folded plugin by display name and the user can grant or revoke it', viewport: { width: 640, height: 1536 } },
     empty: { about: 'No learned skills yet' },
   },
   async ready(page) { await page.getByRole('switch').first().waitFor(); },
@@ -15,6 +16,27 @@ export default {
       await page.getByRole('button', { name: await ui.t('bots.capabilities.showRest', { count: 8 }) }).first().click();
       await page.getByRole('switch', { name: 'x-ops' }).waitFor();
       await ui.capture('unfolded');
+    }
+    if (ui.case === 'payload') {
+      const plugin = page.getByRole('switch', { name: 'Context Folder' });
+      const search = page.getByPlaceholder(await ui.t('bots.capabilities.search'));
+      await page.getByRole('switch', { name: 'Example plugin 0' }).waitFor();
+      await plugin.waitFor({ state: 'hidden' });
+      const searchFor = value => search.evaluate((input, query) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, query);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }, value);
+      await searchFor('context folder');
+      await page.getByRole('switch', { name: 'Example plugin 0' }).waitFor({ state: 'hidden' });
+      const off = plugin.and(page.locator('[aria-checked="false"]'));
+      await off.waitFor();
+      await plugin.dispatchEvent('click');
+      await plugin.and(page.locator('[aria-checked="true"]')).waitFor();
+      await ui.capture('granted');
+      await plugin.dispatchEvent('click');
+      await off.waitFor();
+      await searchFor('plugin that does not exist');
+      await page.getByText(await ui.t('bots.capabilities.empty')).waitFor();
     }
     if (ui.case === 'core' || ui.case === 'learned') {
       const name = ui.case === 'core' ? await ui.t('bots.capabilities.core.name') : 'review-personal-memory';

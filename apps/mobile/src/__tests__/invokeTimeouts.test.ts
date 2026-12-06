@@ -64,6 +64,8 @@ describe("resolveMobileInvokeTimeoutMs", () => {
       'maker:session:enable-orca',
       'maker:session:disable-orca',
       'maker:worker:create',
+      'maker:worker:dispatch-ui-assignment',
+      'maker:worker:idle',
       'maker:worker:archive',
       'maker:worker:acknowledge-done',
       'maker:worker:switch-focus',

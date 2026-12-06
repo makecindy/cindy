@@ -13,6 +13,7 @@ import { resolveCatalogRuntimeAxes } from '../sessionControlRuntimeWriter';
 import { modelGroupCandidateKey } from '../../../shared/modelGroups';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline';
 import { createScheduledModelScope, type ScheduledModelSelection } from '../scheduledModelSelection';
+import { withScheduledModelDispatch } from '../../remote-agent/controller/scheduledModelDispatch';
 
 // Execute the actual picker admission branches (local and agent-device), with
 // everything after admission represented by applyLive. No Electron bootstrap.
@@ -130,6 +131,7 @@ function compile(expression: string, bindings: Record<string, unknown>) {
     isProviderShareAgentDeviceId: () => false,
     getSessionRowSnapshotStrict: async () => null,
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
+    withScheduledModelDispatch,
     ...bindings,
   };
   return new Function(...Object.keys(context), js)(...Object.values(context));

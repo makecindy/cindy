@@ -1,6 +1,6 @@
 import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
 import { resolveStaleCodexSubscriptionValueEstimate } from './codexSubscriptionValue.js';
-import { normalizeRegionalMoney, usdMoney, USD_TO_CNY_FIXED_RATE, asValueEstimateMoney, type RegionalMoney } from './regionalMoney.js';
+import { normalizeRegionalMoney, usdMoney, LEGACY_USD_TO_CNY_FIXED_RATE, asValueEstimateMoney, type RegionalMoney } from './regionalMoney.js';
 import { normalizeTurnUsageDetails } from './turnUsageDetails.js';
 
 function correctStaleUsdEstimate(
@@ -15,7 +15,7 @@ function correctStaleUsdEstimate(
     reasons.includes('fixed-fx');
   if (money.currency !== 'USD' && !isLegacyCnyProjection) return money;
   const amountUsd = isLegacyCnyProjection
-    ? money.amount / USD_TO_CNY_FIXED_RATE
+    ? money.amount / LEGACY_USD_TO_CNY_FIXED_RATE
     : money.amount;
   const corrected = resolveStaleCodexSubscriptionValueEstimate(
     amountUsd,
@@ -26,7 +26,7 @@ function correctStaleUsdEstimate(
   return {
     ...money,
     amount: isLegacyCnyProjection
-      ? corrected * USD_TO_CNY_FIXED_RATE
+      ? corrected * LEGACY_USD_TO_CNY_FIXED_RATE
       : corrected,
   };
 }

@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "朗读",
+    "stopReadAloud": "停止朗读",
+    "readAloudFailed": "朗读失败",
     "title": "语音通话",
     "saved": "记录已保存",
     "you": "你",
@@ -120,7 +123,8 @@
       "modeSpeech": "语音合成",
       "modeSpeechShort": "复用任务对话模型与 TTS 朗读",
       "restoreFollowGlobal": "恢复跟随全局",
-      "companionOverrideFootnote": "此处仅保存该伙伴的对话方式与音色覆盖；模型、语速与按句朗读统一在全局语音设置中管理。"
+      "companionOverrideFootnote": "此处仅保存该伙伴的对话方式与音色覆盖；模型、语速与按句朗读统一在全局语音设置中管理。",
+      "estimatedPerMinute": "约 {{price}} / 分钟，按实际用量计费"
     }
   },
   "piSubagentControl": {
@@ -312,6 +316,7 @@
     "mediaDeviceLinkHint": "打开前，手机会先请远程设备上传这个媒体。",
     "controlDelete": "删除消息",
     "controlEdit": "编辑",
+    "editQueuedBatchFollower": "这条和前面的消息在同一轮里发出，请回退这一轮后重新发送",
     "controlRewind": "回到此处",
     "controlFork": "从这里开启新任务",
     "markdownDocAriaLabel": "消息正文",
@@ -326,6 +331,9 @@
     "groupSentNamed": "从群聊「{{name}}」发送",
     "groupSent": "从群聊发送",
     "sourceGroupId": "群聊 ID：{{id}}",
+    "groupRequestSent": "来自群「{{group}}」· {{name}}",
+    "groupThreadSent": "由「{{name}}」在群聊「{{group}}」的话题里发送",
+    "groupViewChat": "查看群聊",
     "selectText": "选择文字",
     "you": "你",
     "recentActivity": "最近活动"

@@ -1191,6 +1191,44 @@ describe('standby client production entry points (all identities/providers are l
     ]);
   });
 
+  // 依据：PR #14634 第六轮复审 P2 回归（离线分享备用目录 HTTP 网关错误退避重试期间停用插件，重试发包前必须拦截且不再调用传输层）。
+  // 覆盖缺口：此前 readShareAvailabilityCatalog 未将插件 preSend 传入 shareAvailabilityRequest 的 baseUrl 动态钩子。
+  // 最小失败输入（unit）：首次目录 HTTP 返回 503 进入退避等待，等待期间撤销 preSend，推进计时器后断言 net.fetch 仅被调用 1 次。
+  it('aborts offline-share standby catalog HTTP retry before hitting transport when preSend is revoked during backoff', async () => {
+    vi.useFakeTimers();
+    try {
+      let authorized = true;
+      const firstAttempt = Promise.withResolvers<void>();
+      f.request.mockImplementation((...args: Parameters<typeof realApi.serverApiFetch>) =>
+        realApi.serverApiFetch(...args));
+      f.netFetch.mockImplementation(async () => {
+        firstAttempt.resolve();
+        return new Response(JSON.stringify({ code: 'GATEWAY_ERROR', message: 'bad gateway' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      const pending = readShareAvailabilityCatalog('share', {
+        preSend: () => {
+          if (!authorized) throw new Error('PLUGIN_REVOKED');
+        },
+      });
+      const rejection = expect(pending).rejects.toThrow('PLUGIN_REVOKED');
+
+      await firstAttempt.promise;
+      await vi.advanceTimersByTimeAsync(1);
+      // Plugin permission is revoked while serverApiFetch is waiting in transient gateway retry backoff.
+      authorized = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      await rejection;
+      expect(f.netFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Unit (server-channel-review / sh-prod 404 polling): foreground link-open and
   // task-open callers hit /prepare on every retry and every V1 direct task open
   // without backoff, plain HTTP_404 skipped standby lease invalidation / lookup

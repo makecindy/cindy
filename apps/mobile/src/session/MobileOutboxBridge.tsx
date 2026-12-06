@@ -37,6 +37,7 @@ import {
   buildRemoteCreateSessionOptions,
   normalizeCreateSessionResult,
   resolveNewSessionSkillDraft,
+  shouldDeferDialogueRuntimeStart,
 } from "./newSession";
 import { agentAuthGateHint, confirmNewSessionAgentAuth } from "./agentAuthGate";
 import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities } from "./agentCapabilitiesCache";
@@ -75,6 +76,7 @@ import {
   outboxNeedsReconciliation,
   outboxSessionKey,
   peekOutboxSessionClearBoundary,
+  seedOutboxSessionHandoff,
   takeOutboxSessionHandoff,
 } from "./mobileOutboxSessionAdapter";
 
@@ -214,19 +216,42 @@ export function MobileOutboxBridge() {
           () => getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(record.deviceId, draft.agentKind))?.hasFastMode === true,
           (key, values) => i18n.t(key, values));
         if (!canRun(record) || hidden(record)) return false;
+        const effectiveDraft = { ...draft, ...route };
+        const deferRuntimeStart = shouldDeferDialogueRuntimeStart(effectiveDraft);
+        const epochBeforeCreate = connectionEpochFor(record.deviceId);
         const result = normalizeCreateSessionResult(await host.createSession({
-          ...buildRemoteCreateSessionOptions({ ...draft, ...route }),
+          ...buildRemoteCreateSessionOptions(effectiveDraft),
           id: record.item.sessionId,
+          ...(deferRuntimeStart ? { deferRuntimeStart: true } : {}),
         }));
         if (result?.sessionId !== record.item.sessionId) throw new Error(i18n.t('session.new.sessionIdNotAdopted'));
-        const row = remoteSessionStore.getSessions()
-          .find((session) => session.id === record.item.sessionId && session.deviceLinkDeviceId === record.deviceId);
-        remoteSessionStore.applySessionPatch(record.deviceId, record.item.sessionId, {
-          pendingLocalCreation: false,
-          creationPreviewOnly: false,
-          ...(row && row.source === undefined ? { source: null } : {}),
-          ...(result.workDir ? { workingDir: result.workDir } : {}),
-        });
+        const epochAfterCreate = connectionEpochFor(record.deviceId);
+        if (result.session) {
+          remoteSessionStore.upsertDeviceSession(record.deviceId, record.creation?.deviceName ?? '', {
+            ...result.session,
+            ...(result.session.source === undefined ? { source: null } : {}),
+            pendingLocalCreation: false,
+          });
+          if (epochBeforeCreate === epochAfterCreate) {
+            seedOutboxSessionHandoff({
+              accountKey: owner.accountKey,
+              deviceId: record.deviceId,
+              sessionId: record.item.sessionId,
+              clientId: record.item.clientId,
+              connectionEpoch: epochAfterCreate,
+              session: result.session,
+            });
+          }
+        } else {
+          const row = remoteSessionStore.getSessions()
+            .find((session) => session.id === record.item.sessionId && session.deviceLinkDeviceId === record.deviceId);
+          remoteSessionStore.applySessionPatch(record.deviceId, record.item.sessionId, {
+            pendingLocalCreation: false,
+            creationPreviewOnly: false,
+            ...(row && row.source === undefined ? { source: null } : {}),
+            ...(result.workDir ? { workingDir: result.workDir } : {}),
+          });
+        }
         return true;
       },
       onHostSessionReady: (record, session) => {

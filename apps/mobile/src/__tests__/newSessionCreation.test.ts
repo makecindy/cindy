@@ -1971,6 +1971,108 @@ describe('newSessionCreation pipeline', () => {
       expect(handoffFirstMessage).toHaveBeenCalledTimes(1);
       expect(handoffFirstMessage.mock.calls[0]).toHaveLength(1);
     });
+
+    // 测试价值
+    // - 生产入口与可观察结果：经 startNewSessionCreation 验证普通本机 dialogue 发送 deferRuntimeStart: true，
+    //   新电脑返回权威 session 时跳过 maker.getSession 并直接把该 session 与稳定连接代交给 durable handoff；
+    //   创建期间重连不传 connectionEpoch；旧电脑省略 session 时保留 getSession；非普通对话不带该提示。
+    // - Bug／规则依据：docs/dev-rules/protocol-compatibility/agent-prewarm-and-remote-send-path.md（手机普通对话先建记录、首条输入再启动 Agent）。
+    // - 现有覆盖缺口：原有 handoff 测试仅覆盖 project + getSession 路径，未覆盖 deferRuntimeStart 与跳过 getSession。
+    // - 最小失败输入：1) ordinary dialogue + createSession 返回 session；2) createSession 期间 epoch 递增；3) 旧宿主省略 session；4) project/agentDeviceId/orcaEnable。
+    // - tier：unit（进程内 fake，毫秒级）。
+    it('defers runtime start for ordinary dialogues, skips getSession when host returns session, and guards reconnect epoch', async () => {
+      const dialogueDraft: NewSessionDraft = {
+        ...DRAFT,
+        agentKind: 'codex',
+        workspaceKind: 'dialogue',
+        workingDir: '',
+        model: 'gpt-5.4',
+      };
+      const authoritative = {
+        ...sessionFromCreateResult({ sessionId: 'deferred-ok', workDir: '/dialogues/deferred-ok' }, dialogueDraft),
+        source: null,
+        clearedAt: null,
+      };
+      const maker = makeMaker({
+        createSession: vi.fn(async () => ({
+          sessionId: 'deferred-ok',
+          agentKind: 'codex',
+          workDir: '/dialogues/deferred-ok',
+          session: authoritative,
+        })),
+      });
+      const handoffFirstMessage = vi.fn(async (_item: unknown, _handoff?: unknown) => {});
+      const params = makeParams('deferred-ok', maker, { draft: dialogueDraft });
+      params.transport.getConnectionEpoch = () => 15;
+      params.transport.handoffFirstMessage = handoffFirstMessage;
+      startNewSessionCreation(params);
+      await flushPipeline();
+
+      expect(maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        id: 'deferred-ok',
+        workspaceKind: 'dialogue',
+        deferRuntimeStart: true,
+      }));
+      expect(maker.getSession).not.toHaveBeenCalled();
+      expect(handoffFirstMessage).toHaveBeenCalledTimes(1);
+      expect(handoffFirstMessage.mock.calls[0]?.[1]).toEqual({
+        session: authoritative,
+        connectionEpoch: 15,
+      });
+
+      // Reconnecting across createSession omits handoff epoch metadata so outbox does not trust a stale epoch.
+      let epoch = 20;
+      const reconnectSession = {
+        ...authoritative,
+        id: 'deferred-reconnect',
+        workingDir: '/dialogues/deferred-reconnect',
+      };
+      const reconnectMaker = makeMaker({
+        createSession: vi.fn(async () => {
+          epoch = 21;
+          return {
+            sessionId: 'deferred-reconnect',
+            agentKind: 'codex',
+            workDir: '/dialogues/deferred-reconnect',
+            session: reconnectSession,
+          };
+        }),
+      });
+      const reconnectHandoff = vi.fn(async (_item: unknown, _handoff?: unknown) => {});
+      const reconnectParams = makeParams('deferred-reconnect', reconnectMaker, { draft: dialogueDraft });
+      reconnectParams.transport.getConnectionEpoch = () => epoch;
+      reconnectParams.transport.handoffFirstMessage = reconnectHandoff;
+      startNewSessionCreation(reconnectParams);
+      await flushPipeline();
+      expect(reconnectMaker.getSession).not.toHaveBeenCalled();
+      expect(reconnectHandoff).toHaveBeenCalledTimes(1);
+      expect(reconnectHandoff.mock.calls[0]).toHaveLength(1);
+
+      // Older host omitting session still falls back to maker.getSession.
+      const legacyMaker = makeMaker({
+        createSession: vi.fn(async () => ({
+          sessionId: 'deferred-legacy',
+          agentKind: 'codex',
+          workDir: '/dialogues/deferred-legacy',
+        })),
+      });
+      startNewSessionCreation(makeParams('deferred-legacy', legacyMaker, { draft: dialogueDraft }));
+      await flushPipeline();
+      expect(legacyMaker.getSession).toHaveBeenCalledWith('deferred-legacy');
+
+      // Non-ordinary drafts (project / remote agent device) do not send deferRuntimeStart.
+      const projectMaker = makeMaker();
+      startNewSessionCreation(makeParams('project-no-defer', projectMaker, { draft: DRAFT }));
+      await flushPipeline();
+      expect(projectMaker.createSession.mock.calls[0]?.[0]?.deferRuntimeStart).toBeUndefined();
+
+      const remoteAgentMaker = makeMaker();
+      startNewSessionCreation(makeParams('remote-agent-no-defer', remoteAgentMaker, {
+        draft: { ...dialogueDraft, agentDeviceId: 'other-pc' },
+      }));
+      await flushPipeline();
+      expect(remoteAgentMaker.createSession.mock.calls[0]?.[0]?.deferRuntimeStart).toBeUndefined();
+    });
   });
 
   // 测试价值

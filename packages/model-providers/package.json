@@ -4,6 +4,7 @@
   "private": true,
   "description": "Model provider catalog + routing abstraction for xdt-maker (Anthropic / OpenAI / XD). Pure logic, zero Electron / maker-core runtime deps.",
   "type": "module",
+  "sideEffects": false,
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
@@ -34,6 +35,7 @@
   "license": "Apache-2.0",
   "devDependencies": {
     "@types/node": "*",
+    "fast-check": "^4.11.0",
     "typescript": "^5.7.0",
     "vitest": "^3.2.4"
   },

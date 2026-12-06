@@ -110,10 +110,12 @@ const store = createOverrideSettingsFile<PersistedGitSafetySettings>({
 });
 
 export function readGitSafetySettings(): GitSafetySettings {
+  store.invalidateIfChanged();
   return derive(store.read());
 }
 
 export function readGitSafetySettingsState(): OverrideSettingsState<GitSafetySettings> {
+  store.invalidateIfChanged();
   const state = store.readState();
   return {
     ...state,
@@ -125,6 +127,7 @@ export function readGitSafetySettingsState(): OverrideSettingsState<GitSafetySet
 export function writeGitSafetyMode(
   mode: GitSafetyMode,
 ): OverrideSettingsState<GitSafetySettings> {
+  store.invalidateIfChanged();
   store.writePatch({ mode });
   log.info('git safety setting written', { mode });
   return readGitSafetySettingsState();

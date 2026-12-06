@@ -35,9 +35,9 @@ export function sessionOptionsInboxMode(listInboxMode: boolean, context?: Sessio
 export interface SwipeRowRegistry {
   /**
    * 行开始滑开时上报(swipe 手势起手即调):自动关掉上一个打开的行,并把自己记为当前行。
-   * 同一行重复上报是 no-op(不会自己关自己)。
+   * 同一行重新开始手势时换新登记，但不会自己关自己。
    */
-  onRowOpen(key: string, close: () => void): void;
+  onRowOpen(key: string, close: () => void, sessionId?: string): void;
   /**
    * 行自己关闭 / 卸载时注销。只有当前记录仍是自己时才清除 —— 关闭动画的回调可能晚于
    * 下一行的 onRowOpen 到达,晚到的注销不能抹掉新行的记录。
@@ -45,24 +45,34 @@ export interface SwipeRowRegistry {
   onRowClose(key: string): void;
   /** 关闭当前打开的行;返回是否真的关了(供「打开态点击 = 只关闭不进会话」判断)。 */
   closeOpenRow(): boolean;
+  captureSessionRowClose(sessionId: string, rowKey?: string): (() => void) | undefined;
 }
 
 /** 页面级单例(useMemo 持有),SectionList 各行共享同一实例实现互斥。 */
 export function createSwipeRowRegistry(): SwipeRowRegistry {
-  let current: { key: string; close: () => void } | null = null;
+  let current: { key: string; close: () => void; sessionId?: string } | null = null;
+  const closeOpenRow = () => {
+    if (!current) return false;
+    const { close } = current;
+    current = null;
+    close();
+    return true;
+  };
   return {
-    onRowOpen(key, close) {
+    onRowOpen(key, close, sessionId) {
       if (current && current.key !== key) current.close();
-      current = { key, close };
+      current = { key, close, sessionId };
     },
     onRowClose(key) {
       if (current?.key === key) current = null;
     },
-    closeOpenRow() {
-      if (!current) return false;
-      current.close();
-      current = null;
-      return true;
+    closeOpenRow,
+    captureSessionRowClose(sessionId, rowKey) {
+      const entry = current;
+      if (entry?.sessionId !== sessionId || (rowKey !== undefined && entry.key !== rowKey)) return;
+      return () => {
+        if (current === entry) closeOpenRow();
+      };
     },
   };
 }

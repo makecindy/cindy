@@ -64,6 +64,8 @@ export interface SidebarTabWindowsControllerDeps {
   notifyTabReturned: (payload: SidebarTabReturnedPayload) => void;
   /** 拖出窗口松手弹窗:首次展示前把窗口放到松手点附近(缺省不动)。 */
   positionWindow?: (win: BrowserWindow, point: { x: number; y: number }) => void;
+  /** 窗口使用/关闭后是否自动在后台补建一扇常驻隐藏 spare(缺省 true,低内存策略下可置 false)。 */
+  enableSpareReplenish?: boolean;
   isQuitting: () => boolean;
   log: ControllerLogger;
 }
@@ -776,7 +778,7 @@ export class SidebarTabWindowsController {
   }
 
   private scheduleSpareReplenish(): void {
-    if (this.disposed || this.replenishTimer) return;
+    if (this.deps.enableSpareReplenish === false || this.disposed || this.replenishTimer) return;
     this.replenishTimer = setTimeout(() => {
       this.replenishTimer = null;
       this.prewarm();

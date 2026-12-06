@@ -67,7 +67,7 @@ import type { PortableSocketOptions } from '@cindy/agent-net/portable';
 import * as Network from 'expo-network';
 import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileAgentNetActive, mobileAgentNetIdentityRefused,
   mobileAgentNetShouldUseLegacyPeer, mobileAgentNetShouldProbeLegacyPeer,
-  notifyMobileAgentNetNetworkChanged, stopMobileAgentNetRuntime } from '@/device-link/agentNetRuntime';
+  mobileAgentNetPeerConnectedAt, notifyMobileAgentNetNetworkChanged, stopMobileAgentNetRuntime } from '@/device-link/agentNetRuntime';
 import { uploadMobileAttachment, uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { canUploadEncryptedMobileMedia, prepareMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
@@ -197,7 +197,12 @@ it('uses a cached peer during foreground refresh and keeps a replacement open in
     const replacement = Object.assign(new EventEmitter(), { close(this: EventEmitter) { this.emit('close', 1000); },
       restrictPeers() {}, certificateFor: (id: string) => id === 'replacement-peer' ? {} : undefined });
     fake.open.mockImplementationOnce(() => new Promise(resolve => { finishOpen = () => resolve(replacement); }));
+    const oldPathChanged = fake.open.mock.lastCall![0].onPathChanged;
+    oldPathChanged('cached', 'relay');
+    expect(mobileAgentNetPeerConnectedAt('cached')).toBeTypeOf('number');
     const opening = openMobileAgentNetSocket(options);
+    oldPathChanged('cached', 'direct');
+    expect(mobileAgentNetPeerConnectedAt('cached')).toBeNull();
     let available: boolean | undefined;
     const waiting = prepareMobileAgentNetMedia({ deviceId: 'replacement-peer' }).then(() => { available = canUploadEncryptedMobileMedia('replacement-peer'); });
     socket.close();
@@ -499,6 +504,8 @@ it('starts the official device-list check in parallel with identity setup and sc
     const second = await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'token-1' });
     expect(openedOptions[1]?.deferRelay).toBe(true);
     expect(openedOptions[1]?.initialCandidates?.get('desktop-lan')).toEqual({ address: '192.168.1.10', port: 41000 });
+    // Public direct candidates remembered on Wi-Fi must also clear when the local route IP changes (e.g. Wi-Fi -> 5G).
+    openedOptions[1]?.onDirectAddress?.('desktop-lan', { address: '203.0.113.10', port: 41000 });
     second?.close();
 
     vi.mocked(Network.getIpAddressAsync).mockResolvedValue('192.168.2.88');

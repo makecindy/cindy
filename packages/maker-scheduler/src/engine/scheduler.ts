@@ -300,10 +300,22 @@ export interface SchedulerOptions {
   runner: ScheduleRunner;
   /** Capture host state before asynchronous fire preparation. */
   captureFireContext?: () => () => void;
+  createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
   /** A launcher sharing the owner profile can defer tick work until it regains the profile. */
   canTick?: () => boolean;
   /** Launcher-specific capabilities; omitted where all schedule paths are assembled. */
   assertScheduleAvailable?: (schedule: Schedule) => void;
+  /**
+   * Host-only: re-check the launcher's admission (client abort, profile hold,
+   * owner) after pause/delete read the row and before they persist or cancel
+   * anything. A request that was withdrawn or held must stop nothing.
+   */
+  assertMutationAdmitted?: () => void;
+  /**
+   * Host-only: the paused decision is durable. Settling the cancelled runs then
+   * belongs to the plan, not to the caller that may disconnect meanwhile.
+   */
+  noteMutationCommitted?: () => void;
   /** Inspect loaded schedules once before automatic dispatch begins. */
   beforeAutomaticTimers?: (active: Iterable<Schedule>) => Promise<void>;
   /** Skip definitions this launcher cannot own before changing their automatic timing. */
@@ -635,6 +647,7 @@ interface ReplanWriteReceipt {
 }
 
 interface InflightAttempt extends SchedulerInflightRun {
+  completionNotificationRequested?: boolean;
   lastLongRunningLogAt?: number;
   /** 卡死判定命中并已发出 abort 的时刻；用于计算强制收回槽位的宽限。 */
   stallAbortedAt?: number;
@@ -695,8 +708,11 @@ export class Scheduler extends EventEmitter {
   private readonly replanStorage: ScheduleRowStorage;
   private readonly runner: ScheduleRunner;
   private readonly captureFireContext?: () => () => void;
+  private readonly createBackgroundInterval: NonNullable<SchedulerOptions['createBackgroundInterval']>;
   private readonly canTick?: SchedulerOptions['canTick'];
   private readonly assertScheduleAvailable?: SchedulerOptions['assertScheduleAvailable'];
+  private readonly assertMutationAdmitted?: SchedulerOptions['assertMutationAdmitted'];
+  private readonly noteMutationCommitted?: SchedulerOptions['noteMutationCommitted'];
   private readonly beforeAutomaticTimers?: SchedulerOptions['beforeAutomaticTimers'];
   private readonly canManageAutomaticSchedule?: SchedulerOptions['canManageAutomaticSchedule'];
   private readonly clock: Clock;
@@ -772,7 +788,7 @@ export class Scheduler extends EventEmitter {
    * 用来给「stop 之前发起、stop 之后才回来」的回调划界 —— 典型是存储挂死时那次
    * 永不 settle 的过期写入:它 settle 之后仍会走进迟到收口。stop() 已经清掉了
    * activeSchedules,过期快照检查因此「查无新版」而判定为最新,旧账号的结果会被
-   * 写回缓存并广播 changed —— 切账号(resetScheduler)后新主人会收到上一段生命
+   * 写回缓存并广播 changed —— 切账号(resetScheduler)后新用户会收到上一段生命
    * 周期的时间线(Codex P1 on #11577)。代次变了就说明这份结果属于上一段生命周期,
    * 一律不再改本地状态、不再发事件。
    */
@@ -977,8 +993,11 @@ export class Scheduler extends EventEmitter {
     this.replanStorage = replanRowStorage(opts.storage);
     this.runner = opts.runner;
     this.captureFireContext = opts.captureFireContext;
+    this.createBackgroundInterval = opts.createBackgroundInterval ?? ((callback, delayMs) => setInterval(callback, delayMs));
     this.canTick = opts.canTick;
     this.assertScheduleAvailable = opts.assertScheduleAvailable;
+    this.assertMutationAdmitted = opts.assertMutationAdmitted;
+    this.noteMutationCommitted = opts.noteMutationCommitted;
     this.beforeAutomaticTimers = opts.beforeAutomaticTimers;
     this.canManageAutomaticSchedule = opts.canManageAutomaticSchedule;
     this.clock = opts.clock ?? { now: () => Date.now() };
@@ -1124,7 +1143,7 @@ export class Scheduler extends EventEmitter {
     }
     // 刚做完全量加载,视作一次已完成的 DB 同步。
     this.lastDbSyncAt = now;
-    const tickHandle = setInterval(() => {
+    const tickHandle = this.createBackgroundInterval(() => {
       if (this.tickHandle !== tickHandle) return;
       this.tick().catch((err) => this.logger?.error?.('scheduler tick error', err));
     }, this.tickIntervalMs);
@@ -1211,29 +1230,29 @@ export class Scheduler extends EventEmitter {
     // 会以为「这条任务还有在途过期写入」而永远不再发过期写入。promise 本身取消
     // 不了,但它的迟到结果已被上面的代次挡住。
     this.pendingExpireWrites.clear();
-    // 在途计数同理:上一段生命周期那些挂死的过期写入不再占用新主人的换发额度。
+    // 在途计数同理:上一段生命周期那些挂死的过期写入不再占用新用户的换发额度。
     // 按 token 记的集合整体清掉 —— 那些挂死请求的迟到 settle 会发现自己那条
     // token 已经不在集合里,不会去动新一段生命周期的计数(见 trackOutstandingRequest)。
     this.outstandingRequests.clear();
     // 被探测退役、底层请求仍在途的那些同理:上一段生命周期的退役请求不能占着
-    // 新主人的真实在途额度。
+    // 新用户的真实在途额度。
     this.outstandingOrphans.clear();
-    // 通道回包证据同理:上一段生命周期攒下的「存储是活的」不该给新主人的探测
+    // 通道回包证据同理:上一段生命周期攒下的「存储是活的」不该给新用户的探测
     // 直接开绿灯(它自己先回一次包才算数)。
     this.lastStorageResponseAt = 0;
     // 在途的过期回读同理:挂死的读取消不了,登记也不能跨生命周期留着(否则重启
     // 后的调度器会一直复用上一段生命周期那一份挂死的读)。
     this.pendingExpireReads.clear();
-    // 在途补排同理:上一段生命周期的补排可能永远不 settle,不能让它把新主人的
+    // 在途补排同理:上一段生命周期的补排可能永远不 settle,不能让它把新用户的
     // 补排挡在门外。
     this.inFlightReplans.clear();
     this.replanLatestIssue.clear();
     this.replanWriteReceipts.clear();
-    // 探测节奏同理:上一段生命周期攒下的退避不该让新主人的探测一直等。
+    // 探测节奏同理:上一段生命周期攒下的退避不该让新用户的探测一直等。
     this.outstandingProbes.clear();
-    // 在途清扫同理:挂死的那一份不能把新主人的清扫一直挡在门外。
+    // 在途清扫同理:挂死的那一份不能把新用户的清扫一直挡在门外。
     this.inFlightSweep = undefined;
-    // 在途的守卫回读同理:挂死的读不能跨生命周期留着,否则新主人一直复用上一段
+    // 在途的守卫回读同理:挂死的读不能跨生命周期留着,否则新用户一直复用上一段
     // 生命周期那一份永远不 settle 的读。
     this.inFlightGuardReads.clear();
     this.guardReadIssueTokens.clear();
@@ -1597,7 +1616,7 @@ export class Scheduler extends EventEmitter {
     let updatePromise: Promise<Schedule | null> | undefined;
     let fallbackRead: Promise<Schedule | null> | undefined;
     // 生命周期代次必须在**发起** UPDATE 时取,不能在超时之后才取:等待期间宿主
-    // 可能 stop() 换代(切账号 / 重启),那时取到的已经是新主人的代次,上一段
+    // 可能 stop() 换代(切账号 / 重启),那时取到的已经是新用户的代次,上一段
     // 生命周期发起的写入回来时会通过代次校验,广播上一账号的时间线
     // (Codex P1 on #11577)。
     const generation = this.lifecycleGeneration;
@@ -1609,7 +1628,7 @@ export class Scheduler extends EventEmitter {
       const updated = await withStorageTimeout(updatePromise, budget, 'expireSchedule');
       // 在预算内回来同样要过代次栅栏:等待期间宿主 stop()(切账号 / 重启)会把
       // lifecycleGeneration +1,这次 UPDATE 属于上一段生命周期,它的 CAS 结果不得
-      // 写回缓存、不得广播 changed —— 否则新主人会看到上一个账号的时间线
+      // 写回缓存、不得广播 changed —— 否则新用户会看到上一个账号的时间线
       // (Codex P1 on #11577)。栅栏取在发起时的代次,与迟到收口同一把尺子。
       if (generation !== this.lifecycleGeneration) return true;
       let current: Schedule | null;
@@ -3342,12 +3361,28 @@ export class Scheduler extends EventEmitter {
     const schedule = await this.storage.get(id);
     if (!schedule || (schedule.source === 'bot' && !opts?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
+    // Admission is checked first; the decision is then written before anything is
+    // cancelled, so a busy database or a failed write stops no run.
+    this.assertMutationAdmitted?.();
+    const updated = await this.persistPaused(id);
+    // Durable from here: settling the cancelled runs must not depend on whether
+    // this caller is still connected.
+    this.noteMutationCommitted?.();
     // 先中断这条 schedule 名下所有 in-flight run。pause 语义 = 立刻停 + 不再触发,
     // in-flight 跑完才算停就跟用户预期不符(且老行为还会更新 lastFinishedAt 把 schedule
     // 数据弄脏)。abort 触发后 fireOne 的 wasAborted 分支会自己把 run 标 'aborted'。
     // exemptRunId(s):调用方自己所在的 run(agent 或插件代调在任务内 pause 自己的 schedule)不 abort,
     // 让它自然跑完 —— 语义与豁免理由见 abortInflightAndWait。
     await this.abortInflightAndWait(id, collectExemptRunIds(opts));
+    return updated;
+  }
+
+  /**
+   * Persist `paused` together with its bookkeeping. pause and delete both call
+   * this before cancelling runs, so a busy database, a failed write or a request
+   * withdrawn at that point leaves the plan and its runs untouched.
+   */
+  private async persistPaused(id: string): Promise<Schedule> {
     const updated = await this.storage.update(id, { status: 'paused', updatedAt: this.clock.now() });
     if (!updated) throw new Error(`Schedule not found: ${id}`);
     // pause 是**排期语义**的改动(用户改主意了,这条任务不再按原排期跑),这一版不再是
@@ -3446,6 +3481,11 @@ export class Scheduler extends EventEmitter {
     const schedule = await this.storage.get(id);
     if (!schedule || (schedule.source === 'bot' && !opts?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
+    // Same admission point as pause. Deletion cancels work, so the recoverable
+    // paused decision is committed first: if the final delete fails (busy, hold,
+    // disconnect) the plan stays paused with its runs stopped and can be retried.
+    this.assertMutationAdmitted?.();
+    await this.persistPaused(id);
     // 先中断 in-flight,等它们 settle,再删 schedule 行。否则被删 schedule 名下的
     // in-flight run 会继续跑到底(原行为),用户点删除后看到的是"还在跑"。
     // abort + 等待逻辑见 abortInflightAndWait。
@@ -3612,6 +3652,8 @@ export class Scheduler extends EventEmitter {
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
     this.silencedRuns.add(runId);
+    const attempt = this.inflightAttempts.get(runId);
+    if (attempt) attempt.completionNotificationRequested = false;
     const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
     if (sessionId) this.emitEvent({ type: 'silenced', scheduleId, runId, sessionId });
     return true;
@@ -3621,11 +3663,13 @@ export class Scheduler extends EventEmitter {
    * 静默运行中的单条 in-flight run 主动请求提醒用户。成功后该 run 恢复普通
    * completion 路径:success 不再自动置 readAt,runner 会按通知渠道提醒。
    */
-  notifyRun(runId: string): boolean {
+  notifyRun(runId: string, options?: { overrideProjectMute?: boolean }): boolean {
     if (!this.inflightControllers.has(runId)) return false;
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
     const wasSilenced = this.silencedRuns.delete(runId);
+    const attempt = this.inflightAttempts.get(runId);
+    if (attempt && options?.overrideProjectMute) attempt.completionNotificationRequested = true;
     if (wasSilenced) {
       const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
       if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
@@ -3648,6 +3692,10 @@ export class Scheduler extends EventEmitter {
   /** run 是否被标记静默(runner 在完成通知前查询)。 */
   isRunSilenced(runId: string): boolean {
     return this.silencedRuns.has(runId);
+  }
+
+  isRunCompletionNotificationRequested(runId: string): boolean {
+    return this.inflightAttempts.get(runId)?.completionNotificationRequested === true;
   }
 
   /** run 是否为静默期内的瞬时前置检查故障(quietRunArchive 在异常出口查询)。 */
@@ -3771,7 +3819,7 @@ export class Scheduler extends EventEmitter {
     // 睡下去的话,醒来那一拍还没有可比的间隔,整段睡眠会被 enforceStallGuard 当成无反馈
     // 直接砍掉一条健康 run(review #944 第十四轮 P1)。
     this.lastHeartbeatAt = this.clock.now();
-    this.heartbeatHandle = setInterval(() => {
+    this.heartbeatHandle = this.createBackgroundInterval(() => {
       const runIds = [...this.inflightControllers.keys()];
       const now = this.clock.now();
       this.absorbSuspendGap(now);

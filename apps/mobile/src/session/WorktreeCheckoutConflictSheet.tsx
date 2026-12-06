@@ -420,8 +420,8 @@ const makeStyles = (colors: ThemeColors) =>
     fileMeta: {
       flexShrink: 0,
       color: colors.textSecondary,
-      fontFamily: monoFont,
       fontSize: typeScale.caption,
+      fontVariant: ['tabular-nums'],
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
     },

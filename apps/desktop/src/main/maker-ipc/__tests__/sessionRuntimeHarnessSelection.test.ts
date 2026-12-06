@@ -617,6 +617,14 @@ describe('runtime harness selection', () => {
       effectiveBoundary: 'next_send',
       pendingMutation: { profile: { agentDeviceId: null, agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' } },
     });
+    // #15609 (unit): an unknown provider must leave the already-staged route and its generation intact.
+    const pendingLocal = pending.get('writer-s1');
+    expect(await writer({
+      targetSessionId: 'writer-s1',
+      expectedGeneration: movedLocal.ok ? movedLocal.generation : 0,
+      patch: { providerId: 'unregistered-fixture-provider' },
+    })).toMatchObject({ ok: false, errorCode: 'ROUTE_UNAVAILABLE' });
+    expect(pending.get('writer-s1')).toBe(pendingLocal);
     expect(onExplicitRouteSelected).toHaveBeenCalledTimes(1);
     expect(await store.read('writer-s1')).toBeNull();
     expect(onExplicitRouteSelected).toHaveBeenCalledWith('writer-s1');

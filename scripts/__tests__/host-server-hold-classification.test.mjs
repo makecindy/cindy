@@ -26,6 +26,7 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
   const classified = {
     'startsWith:/api/': 'service',
     'startsWith:/api/auth/': 'service',
+    'startsWith:/api/relaunch/': 'service',
     '/api/auth/logout': 'exception: sign-out updates the shared account vault under its cross-process lock',
     '/logout': 'exception: same sign-out as /api/auth/logout',
     'startsWith:HOST_IPC_PATH_PREFIX': 'none: the bound IPC channels read only (ipc-bindings)',

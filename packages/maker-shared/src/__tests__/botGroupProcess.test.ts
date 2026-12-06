@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { projectWorkActivities, summarizeTeammateWork, teammateWorkSummaryText } from '../workActivityProjection.js';
-import { botGroupProcessCard, readBotGroupProcessCard, readBotGroupProcessNotes, type BotGroupProcessMessage } from '../botGroupChat.js';
+import { compactAcpToolInput } from '../toolUseDescriptor.js';
+import { projectBotGroupProcess, botGroupProcessCard, readBotGroupProcessCard, readBotGroupProcessNotes, type BotGroupProcessMessage } from '../botGroupChat.js';
 const ref = { groupId: 'group', executionId: 'execution', sessionId: 'lane', clientId: 'bot-group:group:execution:bot' };
 const row = (clientId: string, role: string, content: unknown, agentMeta?: BotGroupProcessMessage['agentMeta']): BotGroupProcessMessage => ({ clientId, role, content, agentMeta });
 const progress = (id: string, text: unknown) => row(id, 'assistant', text, { assistantPhase: 'commentary' });
@@ -92,16 +93,39 @@ describe('group process record', () => {
   });
 });
 
+it.each(['Write', 'Edit', 'Change file'])('keeps the compacted ACP %s target in group work summaries', toolName => {
+  const path = '/repo/review.ts';
+  const acp = { kind: 'edit', path };
+  const input = compactAcpToolInput(toolName, { path: 'stale', content: 'x'.repeat(8192) }, acp);
+  const content = { toolName, input, acpKind: acp.kind, acpLocations: [{ path }] };
+  for (const running of [false, true]) {
+    const summary = (data: typeof content & { mcpToolName?: string }) => {
+      const segment = projectBotGroupProcess([row('edit', 'tool_use', data)], running).segments[0];
+      if (segment.kind !== 'work') throw new Error('expected work segment');
+      return summarizeTeammateWork(projectWorkActivities(segment.items, running).activities);
+    };
+    expect(summary(content)).toMatchObject({ kinds: ['edit'], running,
+      latestTool: { kind: 'file', fileName: 'review.ts', filePath: path } });
+    expect(summary({ ...content, mcpToolName: 'mcp:server:lookup' })).toMatchObject({
+      kinds: ['tools'], latestTool: { kind: 'mcp', tool: 'lookup' },
+    });
+  }
+});
+
 // Unit regression: stage prose used to be separated from one bottom activity log.
 // Minimal input: initial thinking, note, failed command, note, retry, final seal.
 // Exercise the actual reader + projection used by both group timelines; old note-only
 // coverage could not detect lost/reordered tools or duplicated final answers.
+// A failed command is stored the way the Host persists it: the engine's failure flag becomes the
+// `<tool_use_error>` wrapper. Output that only mentions a failure no longer counts as one.
+const FAILED_COMMAND_RESULT = '<tool_use_error>Command failed: exit code 1</tool_use_error>';
+
 it('keeps thinking and tool summaries between their original stage notes', async () => {
   const { readBotGroupProcessMessages, projectBotGroupProcess } = await import('../botGroupProcess.js');
   const { projectWorkActivities, summarizeTeammateWork } = await import('../workActivityProjection.js');
   const call = (id: string) => row(id, 'tool_use', { toolName: 'exec_command', input: { cmd: 'pnpm test' }, toolUseId: id });
   const rows = [row(ref.clientId, 'user', 'Request'), row('thinking', 'thinking', 'Reasoning'),
-    progress('first', 'Checking'), call('failed'), { ...row('failure', 'tool_result', 'Command failed: exit code 1'), toolUseId: 'failed' },
+    progress('first', 'Checking'), call('failed'), { ...row('failure', 'tool_result', FAILED_COMMAND_RESULT), toolUseId: 'failed' },
     progress('second', 'Retrying'), call('retry'), { ...row('success', 'tool_result', 'Process exited with code 0'), toolUseId: 'retry' },
     row('final', 'assistant', 'Final answer', { assistantPhase: 'final_answer', turnCompleted: true }), progress('future', 'Other turn')]
     .map((message, index) => ({ ...message, createdAt: new Date(1700000000000 + index * 1000).toISOString() }));

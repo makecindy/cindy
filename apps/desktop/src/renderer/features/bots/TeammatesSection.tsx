@@ -5,7 +5,7 @@ import { aggregateTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { localTeammateStatus, remoteTeammateStatus, groupTeammateStatus } from './teammateRosterStatus';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import {
   Check,
   CircleUserRound,
@@ -56,6 +56,8 @@ import { useRemoteBots } from './useRemoteBots';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots, isCloudCompanionRemote, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { makerChatStore } from '@/lib/makerChatStore';
 import { remoteBotKey, isRemoteBotUnread, type RemoteBot } from './remoteBotRoster';
 import { BotConnectionStatus } from './BotConnectionStatus';
 import { CindyDeviceRow } from './CindyDeviceRow';
@@ -66,7 +68,9 @@ import { BotDeleteDialog } from './BotDeleteDialog';
 import { BotGroupSidebarRow } from './BotGroupSidebarRow';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
 import { refreshBotGroups, useBotGroupList } from './botGroupStore';
+import { preloadBotGroupDetail } from './botGroupDetailCache';
 import { BOT_GROUP_SETTINGS_PARAM, botGroupActivityAt } from './botGroupPresentation';
+import { preloadBotChatRoute } from './botRoutePreload';
 import { chatErrorKey } from './chatError';
 import { subscribeBotReadState, getBotLastReadAtMap, isBotGroupUnread } from './botReadState';
 import { withoutBotHiddenLanes } from './botGroupLane';
@@ -726,6 +730,62 @@ export function TeammatesSection() {
     const bot = entry.bot;
     return 'deviceId' in bot ? `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}` : `/bots/${encodeURIComponent(bot.id)}`;
   };
+  const openLocalBot = (bot: BotProfile) => {
+    const { to, state } = botOpenRoute(bot);
+    if (state) navigate(to, { state });
+    else navigate(to);
+  };
+  const preloadLocalBotIntent = (bot: BotProfile, selected: boolean) => {
+    if (selected) return;
+    preloadBotChatRoute(botOpenRoute(bot).state ? 'local' : 'home');
+  };
+  const isPlainPrimaryPointerDown = (event: PointerEvent) =>
+    event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+  const prefetchLocalBotOnPointerDown = (event: PointerEvent, bot: BotProfile, selected: boolean) => {
+    if (selected || !isPlainPrimaryPointerDown(event)) return;
+    const open = botOpenRoute(bot);
+    preloadBotChatRoute(open.state ? 'local' : 'home');
+    const canonicalId = open.state ? canonicalBotSessionId(bot) : undefined;
+    if (canonicalId) makerChatStore.ensureInitialMessages(canonicalId);
+  };
+  const preloadRemoteBotIntent = (selected: boolean) => {
+    if (!selected) preloadBotChatRoute('remote');
+  };
+  const prefetchRemoteBotOnPointerDown = (event: PointerEvent, bot: RemoteBot, selected: boolean) => {
+    if (selected || !isPlainPrimaryPointerDown(event)) return;
+    preloadBotChatRoute('remote');
+    if (bot.online && bot.sessionId && remoteProjectsStore.getSessionDeviceId(bot.sessionId) === bot.deviceId) {
+      makerChatStore.ensureInitialMessages(bot.sessionId);
+    }
+  };
+  const preloadEntryIntent = (entry: (typeof visibleChats)[number], selected: boolean) => {
+    if (selected) return;
+    if (entry.kind === 'group') {
+      preloadBotChatRoute('group');
+      return;
+    }
+    const bot = entry.kind === 'cindy' ? currentCindy?.bot : entry.bot;
+    if (!bot) return;
+    if ('deviceId' in bot) preloadRemoteBotIntent(false);
+    else preloadLocalBotIntent(bot, false);
+  };
+  const prefetchEntryOnPointerDown = (
+    event: PointerEvent,
+    entry: (typeof visibleChats)[number],
+    selected: boolean,
+  ) => {
+    if (selected || !isPlainPrimaryPointerDown(event)) return;
+    if (entry.kind === 'group') {
+      const direct = entry.group.conversationKind === 'direct';
+      preloadBotChatRoute('group');
+      if (entry.group.serverBacked) void preloadBotGroupDetail(entry.group.id, direct);
+      return;
+    }
+    const bot = entry.kind === 'cindy' ? currentCindy?.bot : entry.bot;
+    if (!bot) return;
+    if ('deviceId' in bot) prefetchRemoteBotOnPointerDown(event, bot, false);
+    else prefetchLocalBotOnPointerDown(event, bot, false);
+  };
 
   const renderHiddenSection = () => (
     <div className="mt-3 border-t border-[var(--border-default)] pt-3">
@@ -740,7 +800,9 @@ export function TeammatesSection() {
       </button>
       {showHiddenRows ? (
         <>
-          {roster.hidden.map((bot) => (
+          {roster.hidden.map((bot) => {
+            const selected = !deviceId && bot.id === botId;
+            return (
             <div
               key={bot.id}
               className="group flex w-full items-center rounded-lg text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
@@ -748,6 +810,9 @@ export function TeammatesSection() {
               <button
                 type="button"
                 {...companionDragProps(`/bots/${encodeURIComponent(bot.id)}`, bot.name)}
+                onMouseEnter={() => preloadLocalBotIntent(bot, selected)}
+                onFocus={() => preloadLocalBotIntent(bot, selected)}
+                onPointerDown={(event) => prefetchLocalBotOnPointerDown(event, bot, selected)}
                 onMouseDown={preventMiddleClickAutoscroll}
                 onClick={(event) => {
                   const route = `/bots/${encodeURIComponent(bot.id)}`;
@@ -756,7 +821,7 @@ export function TeammatesSection() {
                     void openTargetInNewWindow(route);
                     return;
                   }
-                  navigate(route);
+                  openLocalBot(bot);
                 }}
                 onAuxClick={(event) => {
                   if (event.button !== 1) return;
@@ -792,7 +857,8 @@ export function TeammatesSection() {
                 </Button>
               </Tip>
             </div>
-          ))}
+            );
+          })}
           {hiddenRemoteBots.map((bot) => {
             const route = `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}`;
             const deviceName = botDeviceLabel({ deviceId: bot.deviceId, name: bot.deviceName }, rosterDevices);
@@ -811,6 +877,9 @@ export function TeammatesSection() {
                   type="button"
                   aria-current={selected ? 'page' : undefined}
                   {...companionDragProps(route, bot.name)}
+                  onMouseEnter={() => preloadRemoteBotIntent(selected)}
+                  onFocus={() => preloadRemoteBotIntent(selected)}
+                  onPointerDown={(event) => prefetchRemoteBotOnPointerDown(event, bot, selected)}
                   onMouseDown={preventMiddleClickAutoscroll}
                   onClick={(event) => {
                     if (isSidebarNewWindowActivation(event)) {
@@ -1029,6 +1098,9 @@ export function TeammatesSection() {
                             ? remoteBotMenuProps(currentCindy.bot)
                             : {})}
                       data-bot-group-id={entry.kind === 'group' ? entry.group.id : undefined}
+                      onMouseEnter={() => preloadEntryIntent(entry, selected)}
+                      onFocus={() => preloadEntryIntent(entry, selected)}
+                      onPointerDown={(event) => prefetchEntryOnPointerDown(event, entry, selected)}
                       onMouseDown={preventMiddleClickAutoscroll}
                       onClick={(event) => {
                         const route = chatRoute(entry);
@@ -1036,6 +1108,14 @@ export function TeammatesSection() {
                         if (isSidebarNewWindowActivation(event)) {
                           event.preventDefault();
                           void openTargetInNewWindow(route);
+                          return;
+                        }
+                        if (entry.kind === 'cindy' && currentCindy && !('deviceId' in currentCindy.bot)) {
+                          openLocalBot(currentCindy.bot);
+                          return;
+                        }
+                        if (entry.kind === 'bot' && !('deviceId' in entry.bot)) {
+                          openLocalBot(entry.bot);
                           return;
                         }
                         navigate(route);
@@ -1144,14 +1224,26 @@ export function TeammatesSection() {
                   timestamp={formatBotListTimestamp(local
                     ? botListTimestampAt({ lastMessageAt: local.lastMessageAt, working: Boolean(activity) }, now)
                     : 'activityAt' in bot ? bot.activityAt : 0, now, t)}
+                  onIntent={() => {
+                    if (local) preloadLocalBotIntent(local, selected);
+                    else preloadRemoteBotIntent(selected);
+                  }}
+                  onPointerDown={(event) => {
+                    if (local) prefetchLocalBotOnPointerDown(event, local, selected);
+                    else if ('deviceId' in bot) prefetchRemoteBotOnPointerDown(event, bot, selected);
+                  }}
                   onOpen={(event) => {
                     if (event && isSidebarNewWindowActivation(event)) {
                       void openTargetInNewWindow(currentCindy.route);
                       return;
                     }
-                    navigate(currentCindy.route);
+                    if (local) openLocalBot(local);
+                    else navigate(currentCindy.route);
                   }}
-                  onSelect={option => navigate(option.route)}
+                  onSelect={(option) => {
+                    if ('deviceId' in option.bot) navigate(option.route);
+                    else openLocalBot(option.bot);
+                  }}
                   onContextMenu={local ? event => {
                     event.preventDefault(); event.stopPropagation();
                     openContextMenu('bot', local.id, event.currentTarget, event.clientX, event.clientY);
@@ -1176,6 +1268,9 @@ export function TeammatesSection() {
                   <button key={remoteBotKey(bot)} type="button" aria-current={selected ? 'page' : undefined}
                     {...companionDragProps(chatRoute(entry), bot.name)}
                     {...remoteBotMenuProps(bot)}
+                    onMouseEnter={() => preloadRemoteBotIntent(selected)}
+                    onFocus={() => preloadRemoteBotIntent(selected)}
+                    onPointerDown={(event) => prefetchRemoteBotOnPointerDown(event, bot, selected)}
                     onMouseDown={preventMiddleClickAutoscroll}
                     onClick={(event) => {
                       const route = chatRoute(entry);
@@ -1254,6 +1349,9 @@ export function TeammatesSection() {
                   <button
                     type="button"
                     {...companionDragProps(`/bots/${encodeURIComponent(bot.id)}`, bot.name)}
+                    onMouseEnter={() => preloadLocalBotIntent(bot, selected)}
+                    onFocus={() => preloadLocalBotIntent(bot, selected)}
+                    onPointerDown={(event) => prefetchLocalBotOnPointerDown(event, bot, selected)}
                     onMouseDown={preventMiddleClickAutoscroll}
                     onClick={(event) => {
                       if (isSidebarNewWindowActivation(event)) {
@@ -1261,9 +1359,7 @@ export function TeammatesSection() {
                         void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`);
                         return;
                       }
-                      const { to, state } = botOpenRoute(bot);
-                      if (state) navigate(to, { state });
-                      else navigate(to);
+                      openLocalBot(bot);
                     }}
                     onAuxClick={(event) => {
                       if (event.button !== 1) return;

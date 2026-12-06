@@ -7,8 +7,11 @@ const fixture = vi.hoisted(() => ({
   calls: [] as any[],
   owner: 'a:1',
   debug: vi.fn(),
+  loadIce: vi.fn(async (_peerDeviceId?: string) => ({ kind: 'stun' as const })),
   canUseDeviceLink: true,
   persistedMode: 'cloud',
+  /** The viewer's 「断开后保护这台电脑」 choice. */
+  lockOnExit: false,
 }));
 vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: () => null },
@@ -34,7 +37,7 @@ vi.mock('../preferences', () => ({
     privacyScreen: false,
     hostMute: false,
     clipboardSync: false,
-    lockOnExit: false,
+    lockOnExit: fixture.lockOnExit,
   }),
   writeViewerPreferences: async (_target: string, patch: object) => ({
     audio: true,
@@ -56,7 +59,9 @@ vi.mock('../../device-link/index', () => ({
     return { ok: true, result: { lease: 'lease-' + args[0] } };
   }),
 }));
-vi.mock('../../remote-desktop/iceConfig', () => ({ loadDesktopVideoIceConfig: async () => ({ kind: 'stun' }) }));
+vi.mock('../../remote-desktop/iceConfig', () => ({
+  loadDesktopVideoIceConfig: (peerDeviceId?: string) => fixture.loadIce(peerDeviceId),
+}));
 vi.mock('../../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: () => {},
   isTrustedTopLevelCindyRendererEvent: (event: any) => event.senderFrame === event.sender.mainFrame,
@@ -129,8 +134,10 @@ afterEach(() => {
   fixture.handlers.clear();
   fixture.owner = 'a:1';
   fixture.canUseDeviceLink = true;
+  fixture.lockOnExit = false;
   fixture.persistedMode = 'cloud';
   fixture.debug.mockClear();
+  fixture.loadIce.mockClear();
   vi.restoreAllMocks();
 });
 const event = (win: any) => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
@@ -484,7 +491,17 @@ it('keeps the session through native hide/minimize, forwards visibility, and end
 });
 
 // Unit: physical controller lock/sleep must retire viewer authority before async stop.
-it.each(['lock-screen', 'suspend'])('ends the remote desktop on local %s without automatic resume', async (signal) => {
+// User decision 2026-12-05: this computer locking or sleeping is not someone at the
+// controlled one leaving its privacy screen. The stop asks for protection only when the
+// viewer chose it (the host then covers, never forcibly locks); turned off, the other
+// computer is left as chosen.
+it.each([
+  ['lock-screen', true],
+  ['suspend', true],
+  ['lock-screen', false],
+  ['suspend', false],
+] as const)('ends the remote desktop on local %s without automatic resume (protection %s)', async (signal, lockOnExit) => {
+  fixture.lockOnExit = lockOnExit;
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows((value) => value === sender);
   manager.register();
@@ -500,7 +517,9 @@ it.each(['lock-screen', 'suspend'])('ends the remote desktop on local %s without
   expect(call(REMOTE_VIEWER.STATE, win).active).toBe(false);
   await Promise.resolve();
   await Promise.resolve();
-  expect(fixture.calls.map((args) => args[2][0])).toContainEqual({ op: 'stop', lease: 'lease-a', lockScreen: true });
+  expect(fixture.calls.map((args) => args[2][0])).toContainEqual(
+    lockOnExit ? { op: 'stop', lease: 'lease-a', lockScreen: true } : { op: 'stop', lease: 'lease-a' },
+  );
   powerMonitor.emit('unlock-screen');
   expect(call(REMOTE_VIEWER.STATE, win).active).toBe(false);
 });
@@ -756,4 +775,49 @@ it('reuses the same window when switching a handoff view to another handoff or w
   releaseStop();
   await expect(nextStart).resolves.toEqual({ lease: 'lease-a' });
   expect(fixture.calls.filter((c) => c[2][0].op === 'start')).toHaveLength(3);
+});
+
+// Unit (§3.2): REMOTE_VIEWER.ICE with direct=true registers beginMedia and authorizes offers
+// without fetching TURN config from the server, while rejecting non-boolean direct flags.
+it('registers direct media attempts via REMOTE_VIEWER.ICE without loading TURN config', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'Studio' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'start', displayId: 'screen' });
+
+  await expect(call(REMOTE_VIEWER.ICE, win, generation, '1', 'yes')).rejects.toThrow(
+    'Invalid direct flag',
+  );
+  await expect(call(REMOTE_VIEWER.ICE, win, generation, '1')).resolves.toEqual({ kind: 'stun' });
+  expect(fixture.loadIce).toHaveBeenCalledTimes(1);
+
+  fixture.loadIce.mockClear();
+  await expect(call(REMOTE_VIEWER.ICE, win, generation, '2', true)).resolves.toEqual({
+    kind: 'stun',
+  });
+  expect(fixture.loadIce).not.toHaveBeenCalled();
+
+  await expect(
+    call(
+      REMOTE_VIEWER.REQUEST,
+      win,
+      generation,
+      { op: 'offer', lease: 'lease-a', sdp: 'old' },
+      '1',
+    ),
+  ).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+  await expect(
+    call(
+      REMOTE_VIEWER.REQUEST,
+      win,
+      generation,
+      { op: 'offer', lease: 'lease-a', sdp: 'direct-offer', iceRoute: 'direct' },
+      '2',
+    ),
+  ).resolves.toBeDefined();
 });

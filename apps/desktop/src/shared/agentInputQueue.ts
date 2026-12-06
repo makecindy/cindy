@@ -32,6 +32,7 @@ import {
   readAgentInputReferences,
   type AgentInputReference,
   type AgentSendToSessionHint,
+  type ModelRecoveryAction,
 } from '@cindy/maker-shared/agent-input-projection';
 
 export type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
@@ -200,6 +201,8 @@ export interface AgentInputClearBoundaryOpts {
  * 而不是让 renderer 引用 main 的常量——这样以后调整上限，旧记录仍显示当时的值。
  */
 export interface AutoResumeInfo {
+  /** Display only. A confirmed destination is carried separately in agentSwitch. */
+  recoveryAction?: ModelRecoveryAction;
   /** One retry after the Gemini per-minute input limit, independent of subscription reset. */
   geminiInputRetry?: true;
   /** 中断原文（terminal error 的 message，通常是 SDK 的英文文案）。 */
@@ -319,15 +322,32 @@ export interface RecoveryCheckpoint {
   }>;
 }
 
+export const FEISHU_CARD_REPLY = Symbol('official-feishu-card-reply');
 /** Same-process model source prefix; cannot be supplied by JSON or survive queue persistence. */
 export const HOST_ONLY_AGENT_PREFIX = Symbol('host-only-agent-prefix');
 
+/** Host-owned quiet-archive intent attached to a preset-silent queued turn. */
+export interface QuietTurnArchiveInput {
+  /** Host epoch ms when the silent task or turn started. */
+  startedAtMs: number;
+  /** True when the session was newly created exclusively for this silent dispatch. */
+  createdForSilentDispatch: boolean;
+  /** Prior `archived_at` when an archived task is restored for a quiet turn. */
+  priorArchivedAt?: number | null;
+}
+
 export interface AgentInputQueuedMessage {
+  /** Host-owned preset silence flag: suppresses completion notifications, unread dot, list bump and inbox entry. */
+  silent?: true;
+  /** Host-owned auto-archive intent when a preset-silent turn finishes silently (never puts task into Pending). */
+  quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   /** Absolute start deadline of a session delivery, preserved across queue restore. */
   expiresAtMs?: number;
   /** A recovered direct agent message retains the original turn's lack of account authority. */
   directSessionRecovery?: { permissionMode: string | null; planMode: boolean };
   waitingForRemoteAccount?: true;
+  /** Projection only. The host still owns this queued batch member even if its user row exists. */
+  pendingBatchDispatch?: true;
   /** Rejection marker only. The positive authorization is a Main-only, non-persisted guard. */
   taskActionRequiresAuthorization?: true;
   /** Main-owned delegation receipt; stripped from renderer/device-link input. */
@@ -339,6 +359,10 @@ export interface AgentInputQueuedMessage {
   autoReviewUserText?: string | AgentRequestReceipt;
   /** Host-owned text-only input; retained by queue persistence and retry. */
   toolsDisabled?: boolean;
+  /** Local receipt for sending this exact input's final back to its official Feishu card. */
+  feishuCardReply?: { cardId: string; inputDigest: string };
+  /** Host-verified Feishu group input. Rebuild its restrictive policy when the turn actually runs. */
+  feishuGuestScope?: 'mutating' | 'destructive';
   clientId: string;
   /** Opt-in: a cancelled delivery ID must never become a fresh enqueue on reconnect. */
   durableDelivery?: true;
@@ -356,6 +380,8 @@ export interface AgentInputQueuedMessage {
   orcaReportDelivery?: {
     workerId: string;
     recoveryBlocked?: true;
+    /** The host retained this report across an unacknowledged same-turn send. */
+    steerUnconfirmed?: true;
     /** Host-coalesced reports retain every delivery and relationship identity. */
     members?: Array<{ clientId: string; workerId: string; senderSessionId: string }>;
   };
@@ -403,6 +429,8 @@ export interface AgentInputQueuedMessage {
         displayText?: string;
         /** 发出本条的 Lead / Worker 会话；接收方据此渲染可点击的来源标签。老快照没有。 */
         senderSessionId?: string;
+        /** 发出本条消息时，来源任务中对应那一段对话的锚点消息 clientId（仅用于点击定位）。 */
+        senderMessageClientId?: string;
         autoBridge?: true;
         autoBridgeBatchCount?: number;
       }
@@ -426,6 +454,8 @@ export interface AgentInputQueuedMessage {
          */
         kind: 'session';
         senderSessionId: string;
+        /** 发出本条消息时，来源任务中对应那一段对话的锚点消息 clientId（仅用于点击定位）。 */
+        senderMessageClientId?: string;
         /** 原始可编辑正文；单独保留以兼容未来可能加入的派发包装。 */
         displayText: string;
         /**
@@ -442,7 +472,7 @@ export interface AgentInputQueuedMessage {
          */
         groupThread?: MessageSourceGroupThread;
         /**
-         * 本机主人在群里交给「群里的 Cindy」的请求，送进这台电脑上这个群的普通任务（bot-group-chat.md
+         * 本机用户在群里交给「群里的 Cindy」的请求，送进这台电脑上这个群的普通任务（bot-group-chat.md
          * 「群里的 Cindy」）。标签与 `[消息来源]` 写出是谁、在哪个群；没有来源任务（senderSessionId 为空）。
          */
         groupRequest?: MessageSourceGroupRequest;
@@ -680,8 +710,9 @@ export function queuedMessageRetryToken(queued: AgentInputQueuedMessage): string
 
 /**
  * 队列崩溃恢复快照不能持久化跨设备引用正文、瞬时 Bot 状态或尚未落库的
- * 原用户消息自动继续标记。它们只在当前进程内存中存活；恢复后正文保留
- * fail-closed 标记，Bot 状态必须重新查询，手动恢复不能冒充自动继续。
+ * 原用户消息自动继续标记。它们只在当前进程内存中存活；恢复后引用只保留
+ * 快照标记（被控端不在本机重新解析，只把链接文字发给 Agent），Bot 状态必须
+ * 重新查询，手动恢复不能冒充自动继续。
  */
 export function sanitizeQueuedMessageForPersistence(
   item: AgentInputQueuedMessage,
@@ -1282,6 +1313,12 @@ export function deriveAutoTitleSeed(
   return described ? { text: described, isUserText: false } : null;
 }
 
+export function orcaDuplicateNotice(item: AgentInputQueuedMessage): string {
+  const queuedAt = new Date(item.hostAcceptedAtMs ?? NaN);
+  const timestamp = Number.isFinite(queuedAt.getTime()) ? ` Originally queued at ${queuedAt.toISOString()}.` : '';
+  return `[Possible duplicate.${timestamp} Prior delivery was not acknowledged.]`;
+}
+
 export function buildMakerUserMessage(
   queued: AgentInputQueuedMessage,
   sessionReferenceContexts: AgentInputSessionReferenceContext[] = [],
@@ -1360,9 +1397,13 @@ export function buildMakerUserMessage(
     });
   }
   const first = blocks[0];
-  return blocks.length === 1 && first?.type === 'text'
+  const message: AgentInputMakerMessage = blocks.length === 1 && first?.type === 'text'
     ? { type: 'user', content: first.text as string }
     : { type: 'user', content: blocks };
+  if (queued.origin?.kind === 'orca' && queued.orcaReportDelivery?.steerUnconfirmed) {
+    return appendNoteToMakerUserMessage(message, orcaDuplicateNotice(queued));
+  }
+  return message;
 }
 
 /**

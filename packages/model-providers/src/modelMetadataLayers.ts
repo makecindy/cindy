@@ -532,8 +532,11 @@ export function mergeDiscoveredRuntimeModels(
     // provenance to distinguish that from a real denial in the saved snapshot.
     // Require a refreshed declaration to retain an empty discovered effort list;
     // user overrides live outside this layer and are never removed here.
+    // A response that carries a reasoning inventory but no levels also replaces
+    // older levels at once, not one refresh later.
     if (incomingMetadata.efforts === undefined &&
-        (previousMetadata?.supportsReasoning !== undefined || previousMetadata?.efforts?.length === 0)) {
+        (incomingMetadata.supportsReasoning !== undefined ||
+          previousMetadata?.supportsReasoning !== undefined || previousMetadata?.efforts?.length === 0)) {
       delete discoveredMetadata.efforts;
     }
     // Sparse refreshes can supply either half of this pair. Validate after merging

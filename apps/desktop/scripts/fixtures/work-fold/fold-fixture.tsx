@@ -41,18 +41,20 @@ function rowsFor(scenario: string): ChatMessage[] {
 }
 
 function WorkFoldFixture({ scenario }: { scenario: string }) {
-  const [focusRequestId, setFocusRequestId] = useState(0);
+  // The same locator a task page owns: the narration button and the fold's rhythm bar both ask it.
+  const [focus, setFocus] = useState<{ clientId: string; requestId: number }>();
+  const locate = (clientId: string) => setFocus((current) => ({ clientId, requestId: (current?.requestId ?? 0) + 1 }));
   return (
     <div className="flex h-screen w-full min-w-0 flex-col bg-[var(--surface)]" data-ui-page-subject>
       {scenario === 'focus' ? (
-        <button type="button" data-ui-page-control onClick={() => setFocusRequestId((request) => request + 1)}>
+        <button type="button" data-ui-page-control onClick={() => locate('note-1')}>
           Locate early narration
         </button>
       ) : null}
       <MessageStream workingDir="/repo" historyLoaded sessionId="work-fold-fixture" messages={rowsFor(scenario)}
         isSessionStreaming={scenario === 'default' || scenario === 'single' || scenario === 'focus'}
-        focusMessageClientId={focusRequestId ? 'note-1' : undefined} focusMessageRequestId={focusRequestId}
-        contentWidth={720} />
+        focusMessageClientId={focus?.clientId} focusMessageRequestId={focus?.requestId ?? 0}
+        onJumpToMessage={locate} contentWidth={720} />
     </div>
   );
 }

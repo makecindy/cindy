@@ -595,7 +595,12 @@
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",
     "chooseExistingFolder": "选择已有文件夹",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "讯免扰",
+    "unmuteNotifications": "许讯告",
+    "muteNotificationsHint": "此业下诸差事悉默：常成不报、不点绿标、不入待理；遇错或待君裁夺则仍告之。",
+    "muteFailed": "改此业免扰未成，请重试。",
+    "mutedBadge": "已免扰"
   },
   "navigation": {
     "unavailable": "未能开启彼机设置。请验其在线且已允远控；版本旧则先更新 Cindy。"
@@ -637,6 +642,12 @@
     "configureRealtimeFallback": "设备用实时语音模型与音色",
     "restoreDefaults": "复归常例语音之设",
     "sharedSectionTitle": "共参辨识",
-    "sharedSectionHint": "私家语音词典与声纹滤别并行于语音对谈与语音输入。"
+    "sharedSectionHint": "私家语音词典与声纹滤别并行于语音对谈与语音输入。",
+    "realtimeTierStandard": "预设（标准档）",
+    "realtimeTierPro": "高质（Pro 档）",
+    "realtimeTierCustom": "自定",
+    "realtimeTierCustomHint": "择 Cindy AI 或自设之兼容实时语音模型",
+    "realtimeTierOptionWithPrice": "{{model}} · 约 {{price}} / 分",
+    "realtimeCustomModelTitle": "自定实时语音模型"
   }
 }

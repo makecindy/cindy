@@ -150,7 +150,11 @@ export async function create(body?: {
 
 const wrappedGetFlights = new WeakMap<Promise<Session>, Promise<Session>>();
 
-export function get(id: string): Promise<Session> {
+export function get(
+  id: string,
+  owner?: import('@/../shared/dataOwnerPush').DataOwnerPushStamp,
+): Promise<Session> {
+  if (owner) return wrap(window.electronAPI.localDb.sessions.get(id, owner));
   const raw = readLocalSessionInFlight(id);
   const existing = wrappedGetFlights.get(raw);
   if (existing) return existing;
@@ -225,6 +229,8 @@ export async function update(
     providerId?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
+    /** Activity acknowledged by Inbox Done; the host stamps `inboxHandledAt` only on a match. */
+    inboxHandled?: string | null;
   },
 ): Promise<Session> {
   invalidateLocalSessionReadFlight(id);
@@ -251,6 +257,7 @@ export async function patchMeta(
     pinnedAt?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
+    inboxHandled?: string | null;
   },
   target?: SessionStatusWriteTarget,
 ): Promise<Session> {
@@ -420,7 +427,7 @@ export async function rewindPreview(
 export async function rewindCommit(
   sessionId: string,
   clientId: string,
-  opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean },
+  opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean; confirmedBatchClientIds?: readonly string[] },
 ): Promise<Session> {
   return wrap(
     makerApiFor(sessionId).rewindCommit(sessionId, clientId, opts) as Promise<Session>,

@@ -336,6 +336,8 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0171_session_title_source.sql',
         '0172_goal_network_recovery_budget.sql',
         '0173_session_im_channel.sql',
+        '0174_spicy_secret_warriors.sql',
+        '0175_yummy_ozymandias.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -569,7 +571,7 @@ describeMigrationReplay('migration replay', () => {
         const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 124 });
         expect(result.applied.map((migration) => migration.seq)).toEqual([
           125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
-          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
+          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
         ]);
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
@@ -749,7 +751,7 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 129 });
       expect(result.applied.map((migration) => migration.seq)).toEqual([
-        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
+        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
       ]);
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
       // 存量任务全部回填为「未静音」：升级不能替用户少发提醒。
@@ -1267,7 +1269,7 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 164 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175]);
       expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
       expect(columnNames(db, 'session_goals')).toContain('network_online_attempts');
@@ -1385,7 +1387,7 @@ describeMigrationReplay('migration replay', () => {
       insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 171 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175]);
       expect(columnNames(db, 'sessions')).toContain('im_channel');
 
       const readChannels = () =>
@@ -1413,6 +1415,40 @@ describeMigrationReplay('migration replay', () => {
       });
     } finally {
       cleanup();
+    }
+  });
+
+  // Migration tier: 0175 + companion backfill (2026-12-05 user decision: reading never settles a
+  // task, only inbox Done does). Without the backfill every open task bound to an automation, and
+  // every read pin, would flood Pending right after upgrading. Active tasks count as handled up to
+  // what they last showed; deleted/archived rows stay NULL; a reduced schema without the activity
+  // columns still upgrades (minimal failing input: the plain SQL backfill on such a database).
+  it('backfills sessions.inbox_handled_at in migration 0175 so upgrading leaves Pending as it was', () => {
+    for (const full of [true, false]) {
+      const { db, cleanup } = createTempDb();
+      try {
+        db.exec(`
+          CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+          CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+          CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL${full ? ', user_send_at INTEGER, last_activity_at INTEGER' : ''});
+        `);
+        if (full) {
+          db.exec(`INSERT INTO sessions VALUES
+            ('followed', 'active', 10, 20), ('sent-only', 'active', 30, NULL), ('fresh', 'active', NULL, NULL),
+            ('archived', 'archived', 10, 20), ('deleted', 'deleted', 10, 20)`);
+        } else {
+          db.exec("INSERT INTO sessions VALUES ('followed', 'active')");
+        }
+        const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 174 });
+        expect(replay.applied.map((migration) => migration.seq)).toEqual([175]);
+        expect(Object.fromEntries((db.prepare('SELECT id, inbox_handled_at FROM sessions ORDER BY id').all() as
+          Array<{ id: string; inbox_handled_at: number | null }>).map(row => [row.id, row.inbox_handled_at])))
+          .toEqual(full
+            ? { archived: null, deleted: null, followed: 20, fresh: null, 'sent-only': 30 }
+            : { followed: null });
+      } finally {
+        cleanup();
+      }
     }
   });
 });

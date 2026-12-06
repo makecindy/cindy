@@ -4,6 +4,7 @@ import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAcpAccountLicenseRequiredError,
+  isAcpPluginUpdateInterruption,
   isAcpAccountVerificationRequiredError,
   isProviderSafetyRefusalError,
   isRemoteCompactEncryptedContentError,
@@ -88,6 +89,7 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
 
 /** Also correct persisted failures from hosts that used the old overflow reason or lacked the safety reason. */
 export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
+  if (isAcpPluginUpdateInterruption(message, reason)) return 'chat.errorBanner.acpPluginUpdateInterrupted';
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
     return 'chat.errorBanner.acpImagePromptTooLarge';
   }

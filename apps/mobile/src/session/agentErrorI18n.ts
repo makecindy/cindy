@@ -2,6 +2,7 @@ import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
   isAcpAccountLicenseRequiredError,
+  isAcpPluginUpdateInterruption,
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
@@ -138,6 +139,7 @@ export function localizeAgentError(
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
+  if (isAcpPluginUpdateInterruption(message, reasonStr)) return i18n.t('session.tail.acpPluginUpdateInterrupted');
   // 安全策略拦截优先于鉴权 / 过载 / 状态码等宽泛分支，避免被载荷里的状态码误导。
   if (isProviderSafetyRefusalError(message, reasonStr)) {
     return provider

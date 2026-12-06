@@ -1,6 +1,7 @@
 import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { ReactNode } from 'react';
+import { flushSync } from 'react-dom';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 /**
  * 模型供应商页的右栏头部与左栏「智能路由」顶栏同高，两栏下方的分隔线落在同一条水平线上。
@@ -14,14 +15,19 @@ export const PROVIDER_PANE_HEADER_CLASS = `flex ${PROVIDER_PANE_HEADER_HEIGHT} s
 export function ProviderAccountHeader({
   icon,
   title,
+  titleMuted,
   subtitle,
   status,
   badges,
   actions,
   menu,
+  usageStatus,
+  overflowMenu,
+  overflowOnlyWhenCollapsed = false,
 }: {
   icon: ReactNode;
   title: string;
+  titleMuted?: boolean;
   /** Plain text truncates on one line; a node (e.g. the run-location subtitle) lays itself out. */
   subtitle: ReactNode;
   /** Optional line under the subtitle (the local page's own-computers status). */
@@ -29,12 +35,52 @@ export function ProviderAccountHeader({
   badges?: ReactNode;
   actions?: ReactNode;
   menu?: ReactNode;
+  /** Optional local usage status. The caller supplies both its pill and overflow outlet. */
+  usageStatus?: ReactNode;
+  overflowMenu?: (collapsed: boolean) => ReactNode;
+  /** A detail without other menu actions only renders a trigger for the collapsed pill. */
+  overflowOnlyWhenCollapsed?: boolean;
 }) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const actionGroupRef = useRef<HTMLDivElement>(null);
+  const pillRef = useRef<HTMLDivElement>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  useLayoutEffect(() => {
+    if (!usageStatus) { setCollapsed(false); return; }
+    const row = rowRef.current;
+    const group = actionGroupRef.current;
+    const pill = pillRef.current;
+    if (!row || !group || !pill) return;
+    const measure = () => {
+      if (!row.clientWidth) return collapsed;
+      const rowGap = parseFloat(getComputedStyle(row).columnGap) || 0;
+      const groupGap = parseFloat(getComputedStyle(group).columnGap) || 0;
+      // The collapsed pill remains measurable but takes no layout space. This prevents
+      // oscillation when the group becomes narrower after hiding it.
+      const collapsedOnlyWidth = collapsed && overflowOnlyWhenCollapsed && group.children.length > 2
+        ? (group.lastElementChild?.getBoundingClientRect().width ?? 0) + groupGap : 0;
+      const expandedWidth = group.getBoundingClientRect().width
+        + (collapsed ? pill.getBoundingClientRect().width + groupGap : 0) - collapsedOnlyWidth;
+      return row.clientWidth < 220 + rowGap + expandedWidth;
+    };
+    setCollapsed(measure());
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const next = measure();
+      // ResizeObserver runs before paint. Commit a threshold crossing in this
+      // frame, so flex-wrap cannot paint an intermediate second header row.
+      if (next !== collapsed) flushSync(() => setCollapsed(next));
+    });
+    observer.observe(row);
+    observer.observe(group);
+    observer.observe(pill);
+    return () => observer.disconnect();
+  }, [Boolean(usageStatus), collapsed, overflowOnlyWhenCollapsed]);
   return (
     <div className={PROVIDER_PANE_HEADER_CLASS}>
       {/* 可折行:最小窗口(右栏 ~275px)放不下「状态 + 操作」时整组换行,
             不被卡片 overflow-hidden 裁掉(PR #1102 review 第三轮)。 */}
-      <div className="flex flex-wrap items-center gap-3 gap-y-2">
+      <div ref={rowRef} className="flex flex-wrap items-center gap-3 gap-y-2">
         <div
           data-testid="provider-detail-identity"
           className="flex min-w-0 flex-auto basis-[220px] items-center gap-3"
@@ -57,7 +103,7 @@ export function ProviderAccountHeader({
             >
               <span
                 className="min-w-0 truncate text-14 font-medium leading-tight"
-                style={{ color: 'var(--settings-section-title)' }}
+                style={{ color: titleMuted ? 'var(--text-tertiary)' : 'var(--settings-section-title)' }}
               >
                 {title}
               </span>
@@ -77,11 +123,12 @@ export function ProviderAccountHeader({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2.5">
+        <div ref={actionGroupRef} className="relative flex shrink-0 items-center gap-2.5">
+          {usageStatus && <div ref={pillRef} inert={collapsed || undefined} aria-hidden={collapsed || undefined} className={`flex items-center [&>[data-provider-tasks-pill]]:flex [&>[data-provider-tasks-pill]]:items-center ${collapsed ? 'invisible absolute w-max pointer-events-none' : 'shrink-0'}`}>{usageStatus}</div>}
           <div data-testid="provider-detail-actions" className="flex shrink-0 items-center gap-2.5">
             {actions}
           </div>
-          {menu}
+          {overflowMenu ? overflowMenu(Boolean(usageStatus) && collapsed) : menu}
         </div>
       </div>
     </div>

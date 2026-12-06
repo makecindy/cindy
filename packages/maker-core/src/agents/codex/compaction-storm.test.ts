@@ -257,8 +257,7 @@ describe('buildCompactionStormTerminalError', () => {
     // 首句必须是通顺的英文 —— 它是非 renderer 消费方(IM / orca / 日志)唯一看到的
     // 说明, 断言整句而不是零散关键词, 免得语法退化没人发现。
     expect(message).toContain(
-      '3 compactions over 120s, each leaving about 326827 input tokens behind, ' +
-      'so compaction cannot recover this turn.',
+      '3 compactions over 120s; the latest reported input size was about 326827 tokens.',
     );
   });
 
@@ -275,7 +274,25 @@ describe('buildCompactionStormTerminalError', () => {
     expect(reason).not.toBe(COMPACTION_STORM_REASON_MODEL_SWITCH);
     expect(message).not.toContain('switched model');
     expect(message).not.toContain('Switch back');
-    expect(message).toContain('system prompt and tool definitions');
+    expect(message).not.toContain('system prompt and tool definitions');
+    expect(message).not.toContain('Start a new task');
+    expect(message).toContain('The cause has not been determined');
+  });
+
+  // #6455: token counts and boundaries do not identify the context composition.
+  it('reports the latest waterline without attributing the reported MiniMax storm to a fixed prefix', () => {
+    const decisions = run(new CompactionStormTracker(), [
+      u(18_456), compact(), u(0), u(345_447),
+      u(16_485), compact(), u(0), u(345_260),
+      u(18_934), compact(), u(0), u(345_415),
+    ]);
+    const storm = decisions.find((decision) => decision?.escalate);
+    expect(storm?.ineffectiveCount).toBe(3);
+    const { reason, message } = buildCompactionStormTerminalError(storm!);
+    expect(reason).toBe(COMPACTION_STORM_REASON);
+    expect(message).toContain('latest reported input size was about 345415 tokens');
+    expect(message).toContain('interrupted automatically');
+    expect(message).not.toMatch(/system prompt|tool definitions|[Ss]tart a new task/);
   });
 
   it('两个 reason 必须不同 —— 否则本地化文案无从区分证据', () => {

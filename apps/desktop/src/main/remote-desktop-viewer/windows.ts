@@ -146,6 +146,7 @@ export class RemoteDesktopViewerWindows {
     private readonly isOpenSender: (sender: WebContents) => boolean,
     private readonly isRelayHost: (sender: WebContents) => boolean = isOpenSender,
     private readonly inactiveBoundIdleMs = DEFAULT_INACTIVE_BOUND_VIEWER_IDLE_MS,
+    private readonly enableSpareReplenish = true,
   ) {}
   prewarm(): void {
     // Remote desktop needs a Cindy account, so local and signed-out profiles
@@ -197,8 +198,8 @@ export class RemoteDesktopViewerWindows {
       entry.connection.updateTargetName(normalized.name);
     }
     entry.controller.open(sender);
-    // The spare shell is created off the next click path, never connects to a peer.
-    this.prewarm();
+    // Only replenish a spare shell when enabled; Desktop low-memory mode keeps zero idle viewers.
+    if (this.enableSpareReplenish) this.prewarm();
   }
   /** Read-only snapshot of the primary active whole-desktop viewer target (for post-upgrade resume). */
   getPrimaryActiveTarget(): { deviceId: string; deviceName?: string } | null {
@@ -421,7 +422,8 @@ export class RemoteDesktopViewerWindows {
     for (const entry of this.entries) {
       if (!entry.connection.active) continue;
       try {
-        entry.connection.close(entry.connection.generation, true);
+        // Disconnect now; the remote computer is protected as the viewer's exit setting says.
+        entry.connection.close(entry.connection.generation);
       } catch {
         // An account change can retire the owner between the power event and
         // its handler. Revoke locally without acting as the previous owner.
@@ -473,9 +475,9 @@ export class RemoteDesktopViewerWindows {
       assertTrustedAppRendererEvent(event);
       return this.embedded.request(event.sender, embedId, generation, request, attempt);
     });
-    ipcMain.handle(LIVE_SCREEN_EMBED.ICE, (event, embedId, generation, attempt) => {
+    ipcMain.handle(LIVE_SCREEN_EMBED.ICE, (event, embedId, generation, attempt, direct) => {
       assertTrustedAppRendererEvent(event);
-      return this.embedded.ice(event.sender, embedId, generation, attempt);
+      return this.embedded.ice(event.sender, embedId, generation, attempt, direct);
     });
     ipcMain.handle(LIVE_SCREEN_EMBED.CHANNEL_REPLY, (event, embedId, generation, id, outcome) => {
       assertTrustedAppRendererEvent(event);
@@ -566,14 +568,17 @@ export class RemoteDesktopViewerWindows {
         );
       }
     });
-    ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt) => {
+    ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt, direct) => {
       const entry = this.entry(event);
+      if (direct !== undefined && typeof direct !== 'boolean')
+        throwIpcError('INVALID_PARAMS', 'Invalid direct flag');
       let peerDeviceId: string;
       try {
         peerDeviceId = entry.connection.beginMedia(generation, attempt);
       } catch {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_VIDEO_STOPPED');
       }
+      if (direct === true) return { kind: 'stun' as const };
       const result = await loadDesktopVideoIceConfig(peerDeviceId);
       try {
         entry.connection.checkMedia(generation, attempt);

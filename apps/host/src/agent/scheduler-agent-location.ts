@@ -30,6 +30,7 @@ export function createHostScheduleAgentLocation(getLink: () => AgentDeviceLink |
     if (!device.online) throwIpcError('DEVICE_LINK_DEVICE_OFFLINE', 'The selected computer is offline');
     const invoke = (peer: string, channel: string, args: unknown[], options?: {
       beforeDispatch?: () => void;
+      cancelBeforeWrite?: AbortSignal;
       liveProviderMetadata?: true;
     }) => current.invokeRemoteAgent(peer, channel, args, {
       beforeDispatch: () => {
@@ -37,6 +38,7 @@ export function createHostScheduleAgentLocation(getLink: () => AgentDeviceLink |
         options?.beforeDispatch?.();
       },
       noResultCache: options?.liveProviderMetadata,
+      cancelBeforeWrite: options?.cancelBeforeWrite,
     });
     return { invoke, assertAccess };
   }

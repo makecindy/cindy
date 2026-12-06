@@ -105,7 +105,7 @@ export interface OfficialTelegramTurnCarrierDeps {
   externalKey: string;
   /** 私聊 lane(终稿首段挂完成特效，且绝不拼接群聊归属署名)。 */
   directMessage: boolean;
-  /** 群聊共享 Bot 的绑定主人可读显示名（私聊忽略；拿不到或为裸 ID 时安全降级不署名）。 */
+  /** 群聊共享 Bot 的绑定用户可读显示名（私聊忽略；拿不到或为裸 ID 时安全降级不署名）。 */
   ownerName?: string | null;
   /** 当前桌面界面语言（用于署名中英文文案，缺省按中文）。 */
   locale?: string;
@@ -315,7 +315,7 @@ export function createOfficialTelegramTurnCarrier(
   const retry = <T>(call: () => Promise<T>, live: () => boolean = isLive): Promise<T> =>
     callWithTelegramRateLimitRetry(call, { sleep: backoffSleep, isLive: live });
 
-  // 共享官方 Bot 群聊署名：仅群聊且拿到可读主人名时生效，私聊一律不加。
+  // 共享官方 Bot 群聊署名：仅群聊且拿到可读所属用户名时生效，私聊一律不加。
   const groupOwner = deps.directMessage ? null : sanitizeSharedBotOwnerName(deps.ownerName);
   const expectedMdSig = groupOwner ? formatSharedBotMarkdownSignature(groupOwner, deps.locale) : null;
   const expectedPlainSig = groupOwner ? formatSharedBotPlainSignature(groupOwner, deps.locale) : null;

@@ -19,6 +19,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { Session } from '@/lib/ccAgent.types';
+import type { ConversationSearchJump } from '../../../shared/conversationSearchJump';
 
 import { CCAgentSessionView } from './CCAgentSessionView';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
@@ -29,6 +30,8 @@ export interface RemoteWorkerSessionPaneProps {
   device: WorkerExecutionDevice;
   viewVisible: boolean;
   chatRealtime: boolean;
+  searchJumpProp?: ConversationSearchJump | null;
+  onSearchJumpConsumed?: () => void;
 }
 
 type LoadState = 'loading' | 'ready' | 'failed';
@@ -38,6 +41,8 @@ export function RemoteWorkerSessionPane({
   device,
   viewVisible,
   chatRealtime,
+  searchJumpProp,
+  onSearchJumpConsumed,
 }: RemoteWorkerSessionPaneProps) {
   const { t } = useTranslation();
   const [state, setState] = useState<LoadState>('loading');
@@ -143,6 +148,8 @@ export function RemoteWorkerSessionPane({
             compactToolbar
             viewVisible={viewVisible}
             chatRealtime={chatRealtime}
+            searchJumpProp={searchJumpProp}
+            onSearchJumpConsumed={onSearchJumpConsumed}
             readOnly={!runsHere && (reachable === false || state !== 'ready')}
             navigationMode="sidebar-embedded"
             sidebarTargetSessionId={leadSessionId}

@@ -19,7 +19,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
-import { projectSymbolIcons } from './projectSymbolIcons';
+import { projectSymbolIcon } from './projectSymbolIcons';
 export function ProjectIcon({
   value,
   projectKey,
@@ -96,7 +96,7 @@ export function ProjectIcon({
     );
   if (value?.startsWith('symbol:')) {
     const symbol = parseProjectSymbol(value);
-    const Icon = symbol ? projectSymbolIcons[symbol.name] : Folder;
+    const Icon = symbol ? projectSymbolIcon(symbol.name, symbol.color) : Folder;
     if (symbol?.color === 'white')
       return (
         <span
