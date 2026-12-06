@@ -221,6 +221,7 @@ describe('BillingPage remote catalog rendering', () => {
       expect(await within(work).findByText('46%')).toBeTruthy();
       expect(await within(personal).findByText('73%')).toBeTruthy();
       expect(within(quota).queryByText('MiniMax Metered')).toBeNull();
+      expect(within(quota).queryByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeNull();
       const balance = (await screen.findByText('billing.balance.title')).closest('section')!;
       expect(within(balance).queryByText('46%')).toBeNull();
       expect(checkout.startTopup).not.toHaveBeenCalled();

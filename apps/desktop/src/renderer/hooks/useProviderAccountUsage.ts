@@ -13,6 +13,7 @@
  */
 
 import { isMiniMaxPlanProvider } from '../../shared/minimaxPlanUsage';
+import { useWindowShown } from './useWindowVisible';
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
 import { isCommandCodeProviderView } from '../../shared/commandCodeUsage';
@@ -137,6 +138,8 @@ export function useProviderAccountUsage(
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
   const minimax = !reader && !deviceId && isMiniMaxPlanProvider(provider, agent);
+  const windowShown = useWindowShown(minimax);
+  const observing = active && (!minimax || windowShown);
   const watchProviderChanges = minimax || structuredQuota || stepFun || mimo || bailian || qianfan || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
@@ -272,7 +275,7 @@ export function useProviderAccountUsage(
   }, [watchProviderChanges, deviceId, lifecycle, owner, bailian, qianfan]);
 
   useEffect(() => {
-    if (!supported || !active) return;
+    if (!supported || !observing) return;
     const recovery = {};
     lifecycle.recovery = recovery;
     if (live && lifecycle.observed && lifecycle.pending > 0) lifecycle.liveRefreshes.add(recovery);
@@ -287,7 +290,7 @@ export function useProviderAccountUsage(
       if (lifecycle.recovery === recovery) lifecycle.recovery = null;
       if (!live) requestId.current += 1;
     };
-  }, [supported, provider?.id, load, live, active, refreshEpoch, lifecycle]);
+  }, [supported, provider?.id, load, live, observing, refreshEpoch, lifecycle]);
 
   return {
     supported: supported && active,
