@@ -155,11 +155,17 @@ async function fixture(context, controls = {}) {
       controls.slowGet.resolve();
       await controls.releaseGet?.promise;
     }
-    if (deleted || controls.missing) return reply({error:{code:'SKILL_NOT_FOUND'}},404);
+    if (deleted || controls.missing || controls.missingNames?.has(new URL(route, hubUrl).pathname.split('/')[4])) {
+      return reply({error:{code:'SKILL_NOT_FOUND'}},404);
+    }
     if (route.includes('/files?')) {
       if (controls.historyUnavailable) return reply({error:{code:'VERSION_NOT_FOUND'}},404);
       const md='---\nname: renamed\ndescription: publish fixture\nversion: 1.1.0\n---\nhello\n';
-      return reply({slug:name,version:'1.1.0',files:[{path:'SKILL.md',size:Buffer.byteLength(md),sha256:digest(controls.historyMismatch ? 'different upload' : md),language:'markdown',truncated:false}]});
+      const files = [{path:'SKILL.md',size:Buffer.byteLength(md),sha256:digest(controls.historyMismatch ? 'different upload' : md),language:'markdown',truncated:false}];
+      for (const [file, contents] of controls.extraFiles ?? []) {
+        files.push({ path: file, size: Buffer.byteLength(contents), sha256: digest(contents), language: 'text', truncated: false });
+      }
+      return reply({slug:name,version:'1.1.0',files});
     }
     return reply({slug:name,version:controls.hubVersion ?? '1.1.0',visibility:'public',owner:{slug:'fixture-author',name:'Fixture'},isMine:true});
   });
@@ -675,6 +681,64 @@ for (const unreadable of ['baseline root', 'newer baseline subdirectory']) {
     assert.equal(f.commits.length, 1);
   });
 }
+
+for (const holdCommit of [false, true]) {
+  test('a long package path finalizes ' + (holdCommit ? 'after a hold' : 'immediately'), { timeout: 5000 }, async t => {
+    const longPath = [...Array(3).fill('nested'.repeat(30)), 'README.txt'].join('/');
+    const contents = 'publishable file outside the diff UI path limit';
+    const controls = { holdCommit, extraFiles: [[longPath, contents]] };
+    const f = await fixture(t, controls);
+    const source = path.join(f.absolutePath, longPath);
+    fs.mkdirSync(path.dirname(source), { recursive: true });
+    fs.writeFileSync(source, contents);
+
+    assert.equal((await f.publish()).success, true);
+    if (holdCommit) {
+      assert.equal(f.stages().length, 1);
+      assert.equal((await f.resetRoute()).success, true);
+    }
+    assert.deepEqual(f.stages(), []);
+    assert.equal((await registry.getInstall(f.name, f.absolutePath))?.version, '1.1.0');
+    assert.equal(fs.readFileSync(path.join(getSnapshotPath(f.name, f.owner.dataOwnerId), longPath), 'utf8'), contents);
+    assert.equal(f.commits.length, 1);
+  });
+}
+
+test('recovery gives an untried receipt priority over entries whose cooldown has elapsed', { timeout: 5000 }, async t => {
+  const missingNames = new Set(['missing-one', 'missing-two']);
+  const f = await fixture(t, { holdCommit: true, missingNames });
+  assert.equal((await f.publish()).success, true);
+  const [stage] = f.stages();
+  const recoverable = path.join(f.work, 'publish-zzzz');
+  fs.renameSync(path.join(f.work, stage), recoverable);
+  const receipt = JSON.parse(fs.readFileSync(path.join(recoverable, 'publication.json'), 'utf8'));
+  for (const name of missingNames) {
+    const stageDir = path.join(f.work, 'publish-' + name.replace('-', ''));
+    fs.mkdirSync(stageDir);
+    fs.writeFileSync(path.join(stageDir, 'publication.json'), JSON.stringify({ ...receipt, name }));
+  }
+  const readdir = fs.readdirSync;
+  const now = Date.now;
+  let elapsed = 0;
+  const clock = t.mock.method(Date, 'now', () => now() + elapsed);
+  const order = t.mock.method(fs, 'readdirSync', (dir, options) => {
+    const entries = readdir(dir, options);
+    return dir === f.work && options?.withFileTypes ? entries.sort((a, b) => a.name.localeCompare(b.name)) : entries;
+  });
+  try {
+    assert.equal((await f.resetRoute()).success, true);
+    assert.equal(f.stages().length, 3);
+    assert.equal((await registry.getInstall(f.name, f.absolutePath)), null);
+    elapsed += 61_000;
+    assert.equal((await f.scan()).success, true);
+    assert.deepEqual(f.stages(), ['publish-missingone', 'publish-missingtwo']);
+    assert.equal((await registry.getInstall(f.name, f.absolutePath))?.version, '1.1.0');
+    assert.equal(f.commits.length, 1);
+  } finally {
+    clock.mock.restore();
+    order.mock.restore();
+  }
+});
 
 test('an exact historical match releases the slug without creating an old local baseline', { timeout: 5000 }, async t => {
   const controls = { holdCommit: true };

@@ -345,7 +345,7 @@ export class SkillPublishServiceCore {
       }
 
       // ── 步骤 1: folderHash（registry sync 需要） ───────────────────────────
-      const folderHash = await computeFolderHash(params.absolutePath);
+      const folderHash = await computeFolderHash(params.absolutePath, { strict: true });
 
       // ── 步骤 2: 打包 ─────────────────────────────────────────────────────
       if (!state.packCache) {

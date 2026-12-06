@@ -13,7 +13,8 @@ import { renameSyncWithRetry, stageExclusiveFileSync } from '../../../desktop/sr
 import { RequestNotSentError, ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { getSnapshotPath, readPublishFile, stagePublishSnapshot } from '../../../desktop/src/main/skillhub/snapshot.js';
 import { SkillhubMarketService, type SkillhubMarketFetcher, type SetPublishedVisibilityParams, type UpdatePublishedFields } from '../../../desktop/src/main/skillhub/marketService.js';
-import { localComparisonFiles, publishedManifest } from '../../../desktop/src/main/skillhub/publishedComparison.js';
+import { publishedManifest } from '../../../desktop/src/main/skillhub/publishedComparison.js';
+import { computeFolderHash, hashFolderManifest } from '../../../desktop/src/main/skillhub/folderHash.js';
 import { registryService } from '../../../desktop/src/main/skillhub/registry/index.js';
 import type { StoredInstall } from '../../../desktop/src/main/skillhub/registry/types.js';
 import {
@@ -29,8 +30,6 @@ const stageName = /^publish-[A-Za-z0-9]+$/;
 const noSignal = new AbortController().signal;
 export const PUBLICATION_RECOVERY_FOREGROUND_WAIT_MS = 100;
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
-const manifestDigest = (files: readonly { path: string; sha256: string }[]) =>
-  digest(files.map(file => `${file.path}:${file.sha256}`).sort().join('\n'));
 const missing = (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT';
 type Context = HostIpcHandlerContext;
 
@@ -261,7 +260,7 @@ export function createSkillhubPublication(
         ? physicalIdentity(actual) : null;
       const snapshotIdentity = repairOnly ? existingSnapshot() : null;
       if (snapshotIdentity !== null) {
-        const currentHash = manifestDigest(await localComparisonFiles(actual, false));
+        const currentHash = await computeFolderHash(actual, { strict: true });
         checkScope();
         if (existingSnapshot() !== snapshotIdentity) throw new Error('Publication baseline changed');
         const previousHash = (receipt.previousInstall as StoredInstall | null | undefined)?.folderHash;
@@ -272,7 +271,7 @@ export function createSkillhubPublication(
       const backup = path.join(dir, 'previous-snapshot');
       fs.rmSync(temporary, { recursive: true, force: true });
       stagePublishSnapshot(source, temporary, checkScope);
-      if (manifestDigest(await localComparisonFiles(temporary, false)) !== receipt.folderHash) throw new Error('Publication snapshot changed');
+      if (await computeFolderHash(temporary, { strict: true }) !== receipt.folderHash) throw new Error('Publication snapshot changed');
       return () => {
         if (repairOnly && existingSnapshot() !== snapshotIdentity) throw new Error('Publication baseline changed');
         directory(path.dirname(actual), true, checkScope);
@@ -332,7 +331,7 @@ export function createSkillhubPublication(
     if (!state) return null;
     const response = await market.getPublishedFiles({ ...input, version: receipt.version, includeHashes: true });
     return response.version === receipt.version
-      && manifestDigest(publishedManifest(response.files)) === receipt.folderHash
+      && hashFolderManifest(publishedManifest(response.files, { forPublication: true })) === receipt.folderHash
       ? { state, authorId: info.info.authorId } : null;
   }
 
@@ -367,30 +366,30 @@ export function createSkillhubPublication(
       const check = service.beginWrite(ownerCtx);
       const work = root(ownerCtx, false, check);
       if (!work) return;
+      const lastAttempt = (dir: string) => attemptedRecovery.get(dir) ?? Number.MIN_SAFE_INTEGER;
+      const candidates = fs.readdirSync(work, { withFileTypes: true })
+        .filter(entry => entry.isDirectory() && stageName.test(entry.name))
+        .map(entry => path.join(work, entry.name))
+        .sort((left, right) => lastAttempt(left) - lastAttempt(right));
       let remoteChecks = 0;
-      for (const entry of fs.readdirSync(work, { withFileTypes: true })) {
-        if (!entry.isDirectory() || !stageName.test(entry.name)) continue;
-        const dir = path.join(work, entry.name);
+      for (const dir of candidates) {
         if (operations.get(ownerCtx.owner.dataOwnerId!)?.dir === dir) continue;
-        const checkStage = bindStage(dir, check);
-        checkStage();
-        const receipt = readReceipt(dir);
-        if (receipt?.dispatched === false) {
-          checkStage();
-          fs.rmSync(dir, { recursive: true, force: true });
-          rejected.delete(dir); attemptedRecovery.delete(dir);
-          continue;
-        }
-        if (!receipt || rejected.has(dir) || receipt.terminal) {
-          checkStage();
-          fs.rmSync(dir, { recursive: true });
-          rejected.delete(dir);
-          attemptedRecovery.delete(dir);
-          continue;
-        }
         try {
-          if (Date.now() - (attemptedRecovery.get(dir) ?? 0) < 60_000 || remoteChecks++ >= 2) continue;
-          attemptedRecovery.set(dir, Date.now());
+          check();
+          const checkStage = bindStage(dir, check);
+          checkStage();
+          const receipt = readReceipt(dir);
+          if (!receipt || receipt.dispatched === false || rejected.has(dir) || receipt.terminal) {
+            checkStage();
+            fs.rmSync(dir, { recursive: true, force: true });
+            rejected.delete(dir);
+            attemptedRecovery.delete(dir);
+            continue;
+          }
+          const now = Date.now();
+          if (remoteChecks >= 2 || now - lastAttempt(dir) < 60_000) continue;
+          remoteChecks++;
+          attemptedRecovery.set(dir, now);
           if ('kind' in receipt) {
             const authorId = await proveVisibility(ownerCtx, receipt);
             if (!authorId) continue;
