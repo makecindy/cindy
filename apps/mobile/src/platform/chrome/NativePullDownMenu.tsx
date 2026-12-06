@@ -157,8 +157,8 @@ export function NativePullDownMenu({
 }) {
   const { colors } = useTheme();
   const reminderImage = useNativeMenuReminderImage(usesFilterReminder(actions));
-  if (disabled || childDisabled(children) || !usesNativePullDownMenu())
-    return children;
+  const isDisabled = disabled || childDisabled(children);
+  if (!usesNativePullDownMenu()) return children;
   // 一项能点的都没有(空列表或全部禁用)时不挂菜单,触发控件也显示为禁用:
   // 调用方在有菜单时把自己的 onPress 置空,不禁用就会留下一个点了没反应的按钮。
   if (!hasActionablePullDownChoice(actions))
@@ -170,6 +170,7 @@ export function NativePullDownMenu({
       <AnchoredPullDownMenu
         accessibilityLabel={accessibilityLabel}
         actions={actions}
+        disabled={isDisabled}
         longPress={longPress}
         onAction={onAction}
         onPress={onPress}
@@ -180,6 +181,7 @@ export function NativePullDownMenu({
       </AnchoredPullDownMenu>
     );
   }
+  if (isDisabled) return children;
   return (
     <MenuView
       actions={actions.map((action) => toMenuAction(action, colors, reminderImage))}

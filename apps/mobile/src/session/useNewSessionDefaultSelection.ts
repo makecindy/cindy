@@ -8,6 +8,24 @@ import type { MobileModelMemoryAccessors } from './draftModelMemory';
 import type { NewSessionHostDefaults } from './newSessionHostDefaultsCache';
 import { confirmFullAccessChange } from './fullAccessConfirmation';
 
+function hostDefaultSignatureFor(
+  hostDraftDefaults: NewSessionHostDefaults | null,
+  deviceId: string,
+  agentKind: NewSessionAgentKind,
+): string {
+  const matched = hostDraftDefaults?.deviceId === deviceId;
+  const settled = !!matched && agentKind in hostDraftDefaults.byAgent;
+  const runtime = matched ? (hostDraftDefaults.byAgent[agentKind] ?? null) : null;
+  return JSON.stringify([
+    deviceId,
+    agentKind,
+    settled,
+    runtime?.model ?? null,
+    runtime?.providerId ?? null,
+    runtime?.effort ?? null,
+  ]);
+}
+
 export function useNewSessionDefaultSelection({
   newSessionPreferences,
   newSessionPreferencesLoaded,
@@ -60,7 +78,7 @@ export function useNewSessionDefaultSelection({
   modelSections: ReturnType<typeof buildMobileModelSections>;
 }) {
   const storedAgentRestoreRef = useRef<StoredAgentRestoreState | null>(null);
-  const autoDefaultSnapshotRef = useRef<NewSessionHostDefaults | null | undefined>(undefined);
+  const autoDefaultSnapshotRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     const storedAgentKind = newSessionPreferences?.agentKind;
     if (!newSessionPreferencesLoaded || !storedAgentKind) return;
@@ -130,7 +148,7 @@ export function useNewSessionDefaultSelection({
     // Stored-engine restoration and the generic default effect consume the same
     // snapshot; only a later host refresh may seed the untouched draft again.
     const previousAutoDefaultSnapshot = autoDefaultSnapshotRef.current;
-    autoDefaultSnapshotRef.current = hostDraftDefaults;
+    autoDefaultSnapshotRef.current = hostDefaultSignatureFor(hostDraftDefaults, selectedDeviceId, storedAgentKind);
     if (step === 'model') {
       // agent 与权限已在第一步恢复;只补模型,不动 agent 与权限(期间用户改过权限/计划模式不被覆盖)。
       setDraft((current) => (current.agentKind === storedAgentKind
@@ -234,9 +252,10 @@ export function useNewSessionDefaultSelection({
   // 被控电脑默认与 providers 都是异步到达,任一就绪后此 effect 再触发。
   useEffect(() => {
     if (!newSessionPreferencesLoaded) return;
+    const currentDefaultSignature = hostDefaultSignatureFor(hostDraftDefaults, selectedDeviceId, draft.agentKind);
     const result = resolveNewSessionAutoDefault({
       userTouched: userTouchedRuntimeRef.current,
-      appliedDeviceId: autoDefaultSnapshotRef.current === hostDraftDefaults ? autoDefaultDeviceRef.current : null,
+      appliedDeviceId: autoDefaultSnapshotRef.current === currentDefaultSignature ? autoDefaultDeviceRef.current : null,
       selectedDeviceId,
       hostDefaultsSettled,
       hostRuntime: hostRuntimeFor(draft.agentKind),
@@ -256,10 +275,10 @@ export function useNewSessionDefaultSelection({
     if (!result) return;
     const previousAutoDefaultDevice = autoDefaultDeviceRef.current;
     const previousAutoDefaultSnapshot = autoDefaultSnapshotRef.current;
-    autoDefaultDeviceRef.current = result.appliedDeviceId;
-    autoDefaultSnapshotRef.current = hostDraftDefaults;
-    let applied = false;
     const nextAgentKind = result.patch.agentKind ?? draft.agentKind;
+    autoDefaultDeviceRef.current = result.appliedDeviceId;
+    autoDefaultSnapshotRef.current = hostDefaultSignatureFor(hostDraftDefaults, selectedDeviceId, nextAgentKind);
+    let applied = false;
     const rawStoredPermissionMode = appliedPermissionMemoryRef.current
       ? undefined
       : (newSessionPreferences?.lastPermissionMode ?? newSessionPreferences?.permissionModeByAgent[nextAgentKind]);

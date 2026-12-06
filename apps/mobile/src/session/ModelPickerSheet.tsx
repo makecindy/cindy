@@ -535,24 +535,30 @@ function LegacyModelPickerSheet({
       onRequestClose={handleRequestClose}
       visible={visible}
     >
-      <SheetSurface
-        bottomInset={insets.bottom}
-        heights={heights}
-        onClose={onClose}
-        onSnapChange={handlePrimarySnapChange}
-        pinnedTop={primaryPinnedTop}
-        scrollRef={scrollRef}
-        snap={primarySnap}
-        testID={testID}
-        title={title ?? t('models.picker.title')}
+      <View
+        accessibilityElementsHidden={view.kind !== 'models'}
+        importantForAccessibility={view.kind !== 'models' ? 'no-hide-descendants' : 'auto'}
+        pointerEvents={view.kind !== 'models' ? 'none' : 'auto'}
       >
-        {permissionRow}
-        {noResults ? (
-          <Text style={styles.noResults} testID={`${testID}.noResults`}>{t('models.picker.noResults')}</Text>
-        ) : (
-          modelList
-        )}
-      </SheetSurface>
+        <SheetSurface
+          bottomInset={insets.bottom}
+          heights={heights}
+          onClose={onClose}
+          onSnapChange={handlePrimarySnapChange}
+          pinnedTop={primaryPinnedTop}
+          scrollRef={scrollRef}
+          snap={primarySnap}
+          testID={testID}
+          title={title ?? t('models.picker.title')}
+        >
+          {permissionRow}
+          {noResults ? (
+            <Text style={styles.noResults} testID={`${testID}.noResults`}>{t('models.picker.noResults')}</Text>
+          ) : (
+            modelList
+          )}
+        </SheetSurface>
+      </View>
       {view.kind !== 'models' ? (
         <Animated.View
           style={[styles.secondaryLayer, { transform: [{ translateY: secondaryTranslate }] }]}
