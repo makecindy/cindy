@@ -1,4 +1,5 @@
 import { type OutputLimitDetails } from '@cindy/maker-shared';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 /**
  * useCCAgentChat — thin subscription layer over `makerChatStore`.
  * ---------------------------------------------------------------------------
@@ -872,7 +873,7 @@ export function useCCAgentChat(
     // 路径。与 makerChatStore.hasBackgroundAgentWork 的远程豁免同口径。
     (lightState.pendingTaskWake > 0 && sessionId && !isRemoteSessionSticky(sessionId) && !makerChatStore.getSnapshot(sessionId)?.remoteHostId) ||
     (sessionId != null && makerChatStore.hasBackgroundAgentWork(sessionId)) ||
-    (pendingQueueLength > 0 && !lightState.queuePaused);
+    (pendingQueueLength > 0 && !isQueueEffectivelyPaused(lightState));
 
   const setQueueExpanded = useCallback(
     (expanded: boolean) => {

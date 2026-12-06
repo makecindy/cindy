@@ -36,7 +36,9 @@ import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
 import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
+import { MAKER_GOAL_IPC } from './hostIpcEntries/makerGoal.js';
 import { MAKER_MCP_IPC } from './hostIpcEntries/makerMcp.js';
+import { MAKER_MEMORY_IPC } from './hostIpcEntries/makerMemory.js';
 import { MAKER_MODEL_FAVORITES_IPC } from './hostIpcEntries/makerModelFavorites.js';
 import { MAKER_MODEL_SETTINGS_IPC } from './hostIpcEntries/makerModelSettings.js';
 import { MAKER_PI_PACKAGES_IPC } from './hostIpcEntries/makerPiPackages.js';
@@ -47,6 +49,7 @@ import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSes
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
 import { MAKER_TASK_PROJECTIONS_IPC } from './hostIpcEntries/makerTaskProjections.js';
+import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscriptionAccounts.js';
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { PLUGIN_MARKET_IPC } from './hostIpcEntries/pluginMarket.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
@@ -207,7 +210,9 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-compaction': MAKER_COMPACTION_IPC,
   'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
   'maker-core-settings': MAKER_CORE_SETTINGS_IPC,
+  'maker-goal': MAKER_GOAL_IPC,
   'maker-mcp': MAKER_MCP_IPC,
+  'maker-memory': MAKER_MEMORY_IPC,
   'maker-model-favorites': MAKER_MODEL_FAVORITES_IPC,
   'maker-model-settings': MAKER_MODEL_SETTINGS_IPC,
   'maker-pi-packages': MAKER_PI_PACKAGES_IPC,
@@ -217,6 +222,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
+  'maker-subscription-accounts': MAKER_SUBSCRIPTION_ACCOUNTS_IPC,
   'maker-task-projections': MAKER_TASK_PROJECTIONS_IPC,
   'maker-usage': MAKER_USAGE_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,

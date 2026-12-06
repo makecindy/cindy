@@ -46,6 +46,12 @@ vi.mock('react-native', () => ({
     createElement('div', { 'data-testid': testID }, children),
 }));
 
+vi.mock('@/scheduler/AutomationModelPickerSheet', () => ({
+  automationDraftModelLabel: (draft: { model?: string; modelGroup?: string | null; targetSessionId?: string }, t: (k: string) => string) =>
+    draft.modelGroup || draft.model || (draft.targetSessionId ? t('models.unified.followTask') : t('models.unified.followDefault')),
+  AutomationModelPickerSheet: () => null,
+}));
+
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({

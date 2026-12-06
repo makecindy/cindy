@@ -83,8 +83,9 @@ export function parsePackageArgs(argv, defaults = {}) {
     skipSmoke: false,
     allowUnsigned: false,
     noSign: false,
-    // Agent 运行时版本来源:latest | pinned | <build-info.json>。有版本打包缺省 latest
-    // (每次发版带上上游最新组件),版本无关包缺省 null(不处理,行为同前)。
+    // Agent 运行时版本来源:latest | pinned | <build-info.json>。有版本打包缺省 pinned
+    // (只下载并按 pin 校验,不执行上游代码);latest 与 <build-info.json> 会在本机运行上游
+    // 二进制,只用于不持有签名密钥的机器。版本无关包缺省 null(不处理,行为同前)。
     vendors: null,
     // 'build' = 打包机不持有签名密钥:macOS 只产出未签名 .app 与 pending 状态的 build-info,
     // 签名、公证、DMG 与热更 ZIP 由签名机的 sign-desktop.mjs 完成。null = 本机一步做完。

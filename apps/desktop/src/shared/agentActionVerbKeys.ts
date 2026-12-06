@@ -153,6 +153,7 @@ export const TOOL_ROW_VERB_I18N_KEY: Record<ToolRowVerbKey, string> = {
   search: 'chat.agentActionRow.verb.searched',
   fetch: 'chat.agentActionRow.verb.fetched',
   use: 'chat.agentActionRow.verb.used',
+  wait: 'chat.agentActionRow.verb.waited',
   updateTodos: 'agentIsland.native.updatingTasks',
 };
 

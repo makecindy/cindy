@@ -447,8 +447,9 @@ export function projectModelGroupSessionBinding(params: {
   pending?: PendingModelGroupTarget | null;
   deferredRoute?: ModelGroupSelection;
   deferredEffort?: string;
+  deferredFastMode?: boolean | 'ultrafast';
 }): ModelGroupSessionBindingView | null {
-  const { binding: entry, config, current, pending, deferredRoute, deferredEffort } = params;
+  const { binding: entry, config, current, pending, deferredRoute, deferredEffort, deferredFastMode } = params;
   const selection = deferredRoute ?? entry?.selection;
   if (!selection) return null;
   const route = findModelGroupRoute(config, selection);
@@ -460,6 +461,7 @@ export function projectModelGroupSessionBinding(params: {
       ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
       autoSwitch: modelGroupAutoSwitchOn(route), pendingSwitch: true,
       ...(cleanDeferredEffort ? { deferredEffort: cleanDeferredEffort } : {}),
+      ...(deferredFastMode === true || deferredFastMode === 'ultrafast' ? { deferredFastMode } : {}),
     };
   }
   if (!entry) return null;
