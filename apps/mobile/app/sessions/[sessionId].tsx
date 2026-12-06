@@ -366,6 +366,7 @@ import type { DeviceApiKeyStatus } from '@/device-link/deviceModelMetaCache';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
 import { clampEffortToSupported, compactModelDisplayName, nearestSupportedEffort, resolveAgentCapability } from '@cindy/model-providers';
+import type { AgentKind } from '@cindy/model-providers/types';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
@@ -2493,9 +2494,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return provider?.name?.trim() || undefined;
   };
   const collabWorkerDeviceId = collab.workerForm.form.executionDeviceId ?? deviceId;
-  const collabDeviceProviders = useDeviceProviders(collabWorkerDeviceId || undefined, collab.workerForm.modelPicker.open);
-  const collabModelPricing = useDeviceModelPricing(collabWorkerDeviceId || undefined);
-  const collabApiKeyStatus = useDeviceApiKeyStatus(collabWorkerDeviceId || undefined);
+  const collabProvidersActive = collab.eligible && (
+    collab.workerForm.modelPicker.open
+    || (contextSheetOpen && (
+      contextSheetView === 'collab'
+      || contextSheetView === 'collab-create'
+      || contextSheetView === 'collab-edit'
+    ))
+  );
+  const collabDeviceProviders = useDeviceProviders(collabWorkerDeviceId || undefined, collab.workerForm.modelPicker.open, undefined, undefined, collabProvidersActive);
+  const collabModelPricing = useDeviceModelPricing(
+    collabWorkerDeviceId || undefined,
+    collab.workerForm.modelPicker.open,
+  );
+  const collabApiKeyStatus = useDeviceApiKeyStatus(
+    collabWorkerDeviceId || undefined,
+    collab.workerForm.modelPicker.open,
+  );
   // SSH 远端 Lead 的 Worker 只能用远端可路由的来源(与桌面创建 Worker 面板同口径)。
   const collabWorkerProviders = useMemo(
     () => orcaWorkerProvidersForLead(collabDeviceProviders.providers, !!currentSession?.remoteHostId?.trim()),
@@ -3229,9 +3244,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : null,
     [composerAgentCatalog.providers, composerAgentCatalog.modelVisibilityOverrides, composerDisplayAgentKind, composerDisplaySession],
   );
-  // 模型列表元信息(单价 / 折扣版 key presence)—— 与新建会话页同一套隧道缓存 hook。
-  const deviceModelPricing = useDeviceModelPricing(deviceId || undefined);
-  const deviceApiKeyStatus = useDeviceApiKeyStatus(deviceId || undefined);
+  // 模型列表元信息(单价 / 折扣版 key presence)—— 仅在模型选择器打开时拉取，避免首屏及共享访客无条件发 RPC。
+  const modelMetaEnabled = (modelSheetOpen && canConfigureSessionModel) || forkModelPickerOpen;
+  const deviceModelPricing = useDeviceModelPricing(deviceId || undefined, modelMetaEnabled);
+  const deviceApiKeyStatus = useDeviceApiKeyStatus(deviceId || undefined, modelMetaEnabled);
+  const forkPickerAgents = useMemo<readonly AgentKind[]>(() => ['claude-code', 'codex', 'pi'], []);
+  const sessionPickerAgents = useMemo<readonly AgentKind[]>(
+    () => (sessionAgentSwitchSupported ? forkPickerAgents : pluginEngineTask ? [] : [sessionAgentKind]),
+    [forkPickerAgents, pluginEngineTask, sessionAgentKind, sessionAgentSwitchSupported],
+  );
   // 会话「非选中模型」effort/fast 的镜像 accessors:乐观写本地镜像 + 双写穿被控端
   // (set-session-model-pref 写真实会话记忆 / apply-new-maker-draft-pref 同步草稿默认,
   // 对齐桌面 CCAgentSessionView 的 device-link 分支;旧被控端 CHANNEL_NOT_ALLOWED 静默降级)。
@@ -13331,7 +13352,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             unified={{
               scope: JSON.stringify([auth.user?.id, deviceId, 'fork-history-handoff']),
               catalogDeviceLabel: controlledComputerName || null,
-              agents: ['claude-code', 'codex', 'pi'],
+              agents: forkPickerAgents,
               loadCapabilities: async agent => {
                 const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
                 if (!result) throw new Error('Capabilities unavailable');
@@ -13374,8 +13395,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               catalogDeviceLabel: controlledComputerName || null,
               warningNotice: composerSelectedSourceDisconnected ? t('models.unified.draftSourceUnavailable') : null,
               // 插件引擎任务没有可原地换的内置引擎：被控电脑不支持换引擎时不列内置模型。
-              agents: sessionAgentSwitchSupported ? ['claude-code','codex','pi']
-                : pluginEngineTask ? [] : [sessionAgentKind],
+              agents: sessionPickerAgents,
               loadCapabilities: async (agent) => {
                 const result = normalizeMobileAgentCapabilities(await loadComposerAgentCapabilities(agent));
                 if (!result) throw new Error('Capabilities unavailable');

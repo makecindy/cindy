@@ -19,6 +19,16 @@ export interface CloudComputerReconnectDialogProps {
 }
 
 type StepStatus = 'pending' | 'active' | 'done';
+type ReconnectErrorCode = Extract<CloudComputerReconnectOutcome, { ok: false }>['code'];
+
+const RECONNECT_ERROR_MESSAGES = {
+  UNAVAILABLE: 'cloudComputer.reconnect.errorUnavailable',
+  PERMISSION_DENIED: 'cloudComputer.reconnect.errorPermission',
+  RESULT_UNKNOWN: 'cloudComputer.operationResultUnknown',
+  ACCOUNT_REAUTH_REQUIRED: 'logic.confirm.sessionExpiredDescription',
+  PRECONDITION_FAILED: 'ipcError.PRECONDITION_FAILED',
+  FAILED: 'cloudComputer.reconnect.errorFailed',
+} as const satisfies Record<ReconnectErrorCode, string>;
 
 function remainingMinutes(expiresAt: string | null | undefined, nowMs: number): number | null {
   if (!expiresAt) return null;
@@ -47,7 +57,7 @@ export function CloudComputerReconnectDialog({
   const { t } = useTranslation();
   const [submitting, setSubmitting] = useState(false);
   const [startedInSession, setStartedInSession] = useState(false);
-  const [errorCode, setErrorCode] = useState<'UNAVAILABLE' | 'PERMISSION_DENIED' | 'FAILED' | null>(null);
+  const [errorCode, setErrorCode] = useState<ReconnectErrorCode | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const activeWindow = machine ? hasActiveReconnectWindow(machine, nowMs) : false;
@@ -191,15 +201,11 @@ export function CloudComputerReconnectDialog({
                 ))}
               </ol>
 
-              {errorCode && (
+              {errorCode && !(errorCode === 'RESULT_UNKNOWN' && activeWindow) && (
                 <div className="flex items-start gap-2 rounded-lg border border-[var(--error-border)] bg-[var(--surface)] px-3 py-2 text-12 text-[var(--error-fg)]">
                   <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden />
                   <span>
-                    {errorCode === 'UNAVAILABLE'
-                      ? t('cloudComputer.reconnect.errorUnavailable')
-                      : errorCode === 'PERMISSION_DENIED'
-                        ? t('cloudComputer.reconnect.errorPermission')
-                        : t('cloudComputer.reconnect.errorFailed')}
+                    {t(RECONNECT_ERROR_MESSAGES[errorCode])}
                   </span>
                 </div>
               )}

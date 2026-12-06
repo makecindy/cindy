@@ -335,6 +335,20 @@ describe('moving only the changes of a repository', () => {
     expect(await snapshotGitMove(plain, artifacts, randomUUID())).toBeNull();
   });
 
+  it('never sends a remote address that carries a query or fragment', async () => {
+    await workInProgress();
+    const snapshot = (await snapshotGitMove(source, artifacts, randomUUID()))!;
+    for (const url of [`${URL}?access_token=secret`, `${URL}#secret`]) {
+      await git(source, 'remote', 'set-url', 'origin', url);
+      expect(await snapshotGitMove(source, artifacts, randomUUID())).toBeNull();
+      // Nor clones one an older computer sent.
+      const target = await fs.mkdtemp(path.join(state.root, 'new-project-'));
+      await expect(
+        restoreByCloning({ ...snapshot, gitMove: { ...snapshot.gitMove, url } }, artifacts, target),
+      ).rejects.toThrow('MIGRATION_INVALID_MANIFEST');
+    }
+  });
+
   it('deletes the branch of an unused move worktree only once no worktree has it', async () => {
     const dir = path.join(source, '.cindy-worktrees', 'swift-otter');
     await git(source, 'worktree', 'add', '-b', 'cindy/swift-otter', dir);

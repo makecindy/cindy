@@ -32,6 +32,7 @@ import { sessionListPreviewPatch } from '../../../desktop/src/main/sessionTaskSu
 import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { persistAndHydrateSessionProvider } from '../../../desktop/src/main/maker-ipc/sessionProviderBootstrap.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
+import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { eq } from 'drizzle-orm';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
@@ -1203,6 +1204,9 @@ export function createTurnExecutor(deps) {
     },
     assertScheduledDispatchRoute: async id => { await readExecutionSession(id); },
     beforeProviderStart: async id => {
+      // As the desktop's provider start (sessionTurnObserver.ts): a task a desktop moved to another
+      // computer, or is moving now, never starts a turn here.
+      assertTaskAcceptsInput(id);
       deps.getTaskRuntimePlugins?.()?.assertTaskPromptCurrent(id);
       const turn = turns.get(id);
       turn.check();
@@ -1215,6 +1219,8 @@ export function createTurnExecutor(deps) {
       turn.check();
     },
     assertBeforeVendorDispatch: id => {
+      // Again at the provider call: a move may have begun while the turn prepared.
+      assertTaskAcceptsInput(id);
       const turn = turns.get(id);
       turn.check();
       assertLocalProvider(id, turn.createOpts);
@@ -1590,6 +1596,8 @@ export function createTurnExecutor(deps) {
     },
     async beginHostTurn(id, assertAdmission, assertMarkerCurrent) {
       deps.assertCurrent();
+      // IM and Goal turns send to the Session directly, past the send transaction's provider start.
+      assertTaskAcceptsInput(id);
       const session = deps.getMaker()?.getSession(id);
       if (!session) throw new Error('Host Session is unavailable');
       // Both IM and the Goal path arrive with the task's route lock held.

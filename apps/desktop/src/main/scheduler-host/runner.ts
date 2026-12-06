@@ -393,6 +393,11 @@ export interface MakerScheduleRunnerDeps {
    * 选路记账与说明由任务层在第一轮派发时做；发到已有任务时不经这里，那个任务按它自己的模式走。
    */
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'>;
+  /**
+   * 绑定插件引擎任务的静态路线准入失败（如原执行设备离线）时，按调度配置的 modelGroup 尝试切源恢复。
+   * 返回 true 表示已切换到新路由；尊重会话已主动解除智能路由托管的标记。
+   */
+  recoverBoundModelGroup?: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => Promise<boolean>;
   maker: Maker;
   /** Use the ordinary task startup funnel, including provider-group allocation.
    * The funnel may update the options to the member it actually selected. */
@@ -1892,45 +1897,110 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // the task's own send path starts its engine, and dispatch rechecks the route.
         // Only enter when no explicit override is pending (either following the task, or an
         // explicit plugin-engine selection was already resolved and applied under the lease).
+        // Returns `null` when model-group failover moved the bound session off the plugin
+        // engine onto a built-in engine, so the caller continues down the built-in path.
         const dispatchBoundPluginEngine = async (
           targetMeta: typeof meta,
           targetRow: typeof row,
           activeSelection: ScheduledModelSelection | undefined,
-        ) => {
+        ): Promise<FireResult | null> => {
           holder.releaseAgentSwitchLock?.();
           holder.releaseAgentSwitchLock = undefined;
           if (!this.deps.schedulerQueue) throw new PluginEngineUnsupportedError(SCHEDULED_TASKS_FEATURE);
-          const routeProviderId = activeSelection?.providerId ?? targetRow.providerId ?? null;
-          const routeAgentDeviceId = activeSelection?.agentDeviceId !== undefined
-            ? activeSelection.agentDeviceId
-            : (targetRow.agentDeviceId ?? null);
-          const routeModel = activeSelection?.model ?? targetMeta?.model;
-          const routeEffort = activeSelection?.effort ?? targetMeta?.effort;
+          let currentMeta = targetMeta;
+          let currentRow = targetRow;
+          const readRoute = () => ({
+            providerId: activeSelection?.providerId ?? currentRow.providerId ?? null,
+            agentDeviceId: activeSelection?.agentDeviceId !== undefined
+              ? activeSelection.agentDeviceId
+              : (currentRow.agentDeviceId ?? null),
+            model: activeSelection?.model ?? currentMeta?.model,
+            effort: activeSelection?.effort ?? currentMeta?.effort,
+          });
+          let route = readRoute();
           try {
             await this.admitBoundPluginEngine({
-              agentDeviceId: routeAgentDeviceId,
-              providerId: routeProviderId,
-              model: routeModel,
-              effort: routeEffort,
+              agentDeviceId: route.agentDeviceId,
+              providerId: route.providerId,
+              model: route.model,
+              effort: route.effort,
             });
           } catch (error) {
-            await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
-            throw error;
+            const recoveryGroupId = !activeSelection ? schedule.modelGroup?.trim() : undefined;
+            let recovered = false;
+            if (recoveryGroupId && this.deps.recoverBoundModelGroup) {
+              recovered = await this.deps.recoverBoundModelGroup(sessionId, recoveryGroupId, ctx.signal)
+                .catch(() => false);
+              throwIfFireAborted(ctx.signal, 'credential switch setup');
+            }
+            if (!recovered) {
+              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
+              throw error;
+            }
+            const [nextMeta, nextRow] = await Promise.all([
+              this.deps.maker.getSessionMeta(sessionId).catch(() => null),
+              this.runtime.getSessionRowSnapshot(sessionId),
+            ]);
+            throwIfFireAborted(ctx.signal, 'credential switch setup');
+            if (!nextRow || nextRow.status === 'archived' || nextRow.status === 'deleted') {
+              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
+              throw error;
+            }
+            meta = nextMeta;
+            row = nextRow;
+            currentMeta = nextMeta;
+            currentRow = nextRow;
+            const stillPluginEngine = nextMeta?.agentKind === 'acp' || isPluginEngineKind(nextRow.agentKind);
+            if (!stillPluginEngine) {
+              if (this.deps.acquirePendingAgentSwitch) {
+                const reacquired = await this.deps.acquirePendingAgentSwitch(sessionId, ctx.signal);
+                holder.releaseAgentSwitchLock = typeof reacquired === 'function' ? reacquired : reacquired?.release;
+                const [lockedMeta, lockedRow] = await Promise.all([
+                  this.deps.maker.getSessionMeta(sessionId).catch(() => null),
+                  this.runtime.getSessionRowSnapshot(sessionId),
+                ]);
+                if (!lockedRow || lockedRow.status === 'archived' || lockedRow.status === 'deleted') {
+                  await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
+                  throw error;
+                }
+                meta = lockedMeta;
+                row = lockedRow;
+              }
+              return null;
+            }
+            const refusal = boundPluginEngineRefusal(schedule, { ...nextRow, agentKind: 'acp' });
+            if (refusal) {
+              await this.notifyFailureSilent(schedule, ctx, refusal.message, holder.preRunHookResult, confirmedBoundSessionId);
+              throw refusal;
+            }
+            route = readRoute();
+            try {
+              await this.admitBoundPluginEngine({
+                agentDeviceId: route.agentDeviceId,
+                providerId: route.providerId,
+                model: route.model,
+                effort: route.effort,
+              });
+            } catch (readmitError) {
+              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, readmitError, confirmedBoundSessionId);
+              throw readmitError;
+            }
           }
           if (this.deps.schedulerQueue.hasQueuedPrompt(sessionId, schedule.id)) {
             return await this.settleDuplicateQueuedFire(schedule, ctx, sessionId);
           }
           return await this.fireHeartbeatViaQueue(schedule, ctx, sessionId, holder, {
             agentKind: 'acp',
-            agentDeviceId: routeAgentDeviceId,
-            model: routeModel,
-            effort: routeEffort,
-            providerId: routeProviderId,
+            agentDeviceId: route.agentDeviceId,
+            model: route.model,
+            effort: route.effort,
+            providerId: route.providerId,
             ...(activeSelection ? { resolvedSelection: activeSelection } : {}),
           }, { enqueuePrompt });
         };
         if (pluginEngineTarget && (!selection || resolvedSelection?.agentKind === 'acp')) {
-          return await dispatchBoundPluginEngine(meta, row, resolvedSelection);
+          const pluginResult = await dispatchBoundPluginEngine(meta, row, resolvedSelection);
+          if (pluginResult !== null) return pluginResult;
         }
         // B1.5 撞忙排队(替代旧的"盲发 → SESSION_RUNNING → 顺延"路径):会话忙
         // (turn 运行中 / 队列有积压)时把心跳作为排队消息入 coordinator 队列 ——
@@ -2039,7 +2109,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             meta = refreshedMeta;
             if (refreshedRow) row = refreshedRow;
             if (resolvedSelection.agentKind === 'acp') {
-              return await dispatchBoundPluginEngine(meta, row, resolvedSelection);
+              const pluginResult = await dispatchBoundPluginEngine(meta, row, resolvedSelection);
+              if (pluginResult !== null) return pluginResult;
             }
           } else {
             // 还是忙 → 排队窗口(桥未注入时没有窗口可排,只能可见失败)。
@@ -4578,7 +4649,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
     ctx: FireContext,
     preparedPiRoute: { model: string; providerId: string | null } | null = null,
   ): Promise<void> {
-    if (schedule.targetSessionId && (baseline.agentKind === 'acp' || live.agentKind === 'acp')) {
+    const followSwitchedOffPluginEngine = Boolean(
+      schedule.targetSessionId
+      && baseline.agentKind === 'acp'
+      && live.agentKind !== 'acp'
+      && !baseline.resolvedSelection
+      && !baseline.explicitRoute,
+    );
+    if (schedule.targetSessionId && (live.agentKind === 'acp' || (!followSwitchedOffPluginEngine && baseline.agentKind === 'acp'))) {
       // A linked plugin-engine task runs this message on its own engine and model (or an explicit
       // plugin-engine selection already switched under the lease); recheck that it still qualifies
       // and that the engine and model are still allowed (they may have been turned off while queued).
@@ -4613,7 +4691,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       return;
     }
-    if (baseline.agentKind === 'acp' || live.agentKind === 'acp') {
+    if (live.agentKind === 'acp' || (!followSwitchedOffPluginEngine && baseline.agentKind === 'acp')) {
       // A fresh plugin task already started on its native route. Recheck it
       // under the send lock in case the engine was disabled while queued.
       const expectedAgentDeviceId = (schedule.modelAgentDeviceId ?? schedule.agentDeviceId)?.trim() || null;
@@ -4635,12 +4713,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     const explicitRoute = baseline.explicitRoute;
     const explicitModel = schedule.model?.trim() ? schedule.model : undefined;
+    const sameEngineBaseline = !baseline.agentKind || baseline.agentKind === live.agentKind;
     const targetModel =
       explicitModel ??
-      (baseline.model?.trim() ? baseline.model : undefined) ??
+      (sameEngineBaseline && baseline.model?.trim() ? baseline.model : undefined) ??
       live.model;
     const explicitProviderId = schedule.providerId?.trim() ? schedule.providerId.trim() : null;
-    const currentProviderId = getSessionProvider(live.id) ?? baseline.providerId;
+    const currentProviderId = getSessionProvider(live.id) ?? (sameEngineBaseline ? baseline.providerId : null);
     // 停用轴准入(PR #744 review 第五、六轮):排队分支在 fire 主路径的准入点之前
     // 早退,必须**无条件**按「将要应用的路由」= (targetModel, explicitProviderId)
     // 裁决 —— 不能只在改模型时查、更不能把显式来源丢成 null 去查隐式默认:schedule

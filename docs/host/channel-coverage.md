@@ -336,10 +336,10 @@
 | `dev:embedding:test-embed` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `ipc/dev/embedding.ts` |
 | `dev:sqlite-vec:status` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `localDb/ipc/dev/sqliteVec.ts` |
 | `device-link:close-link` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
-| `device-link:cloud-computer-entry` | invoke | A（Desktop 入口过渡期保留；客户端模式下缺 Host 鉴权转发（委托模式下 Desktop 清空本地 accessToken，请求不带 Authorization，返回 401），待 Host 代发） | — | 0 | `device-link/ipc.ts` |
-| `device-link:cloud-computer-list` | invoke | A（Desktop 入口过渡期保留；客户端模式下缺 Host 鉴权转发（委托模式下 Desktop 清空本地 accessToken，请求不带 Authorization，返回 401），待 Host 代发） | — | 0 | `device-link/ipc.ts` |
-| `device-link:cloud-computer-power` | invoke | A（Desktop 入口过渡期保留；客户端模式下缺 Host 鉴权转发（委托模式下 Desktop 清空本地 accessToken，请求不带 Authorization，返回 401），待 Host 代发） | — | 0 | `device-link/ipc.ts` |
-| `device-link:cloud-computer-reconnect` | invoke | A（Desktop 入口过渡期保留；客户端模式下缺 Host 鉴权转发（委托模式下 Desktop 清空本地 accessToken，请求不带 Authorization，返回 401），待 Host 代发） | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-entry` | invoke | contract | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-list` | invoke | contract | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-power` | invoke | contract | — | 0 | `device-link/ipc.ts` |
+| `device-link:cloud-computer-reconnect` | invoke | contract | — | 0 | `device-link/ipc.ts` |
 | `device-link:confirm-skill-mutation` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:delete-device` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
 | `device-link:disconnect-all` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 窗口本地照常处理 | 0 | `device-link/ipc.ts` |
@@ -1566,14 +1566,14 @@
 | `skillhub:reconcile-mine-registry` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:registry:get-by-name` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:rename-local` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:retry-uninstall-cleanup` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:retry-uninstall-cleanup` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:scan` | invoke | contract | — | 2 | `skillhub/registerIpc.ts` |
 | `skillhub:set-enabled` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:set-published-visibility` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:start-scan-poll` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:stop-scan-poll` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:sync` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:uninstall` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog、shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:uninstall` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:unpublish-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:update-published` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:validate-frontmatter` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |

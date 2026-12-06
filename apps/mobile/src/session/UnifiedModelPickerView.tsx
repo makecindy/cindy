@@ -16,7 +16,8 @@ import { ErrorNotice } from "@/components/ErrorNotice";
  * 外观保持 Android：SheetModal + SheetSurface 单 Modal 内导航、RN 自绘分组行与主题 token。
  */
 import type { ReactNode } from "react";
-import { Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import type { TFunction } from "i18next";
 import { FloatingSheetContext } from "@/platform/AdaptiveWindowContext";
 import {
   Brain,
@@ -82,6 +83,222 @@ import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 
 type MobileGroup = UnifiedMobilePickerViewProps["groups"][number];
 type SourceFilter = UnifiedMobilePickerViewProps["filters"][number];
+
+const EMPTY_MODEL_ITEMS: readonly never[] = [];
+const extractModelItemKey = (item: { key: string }) => item.key;
+
+type PickerStyles = ReturnType<typeof makeStyles>;
+
+const AndroidModelRow = memo(function AndroidModelRow({
+  row,
+  mixed,
+  showRowQuota,
+  separator,
+  busy,
+  testIDPrefix,
+  rowQuick,
+  onSelect,
+  onOptions,
+  colors,
+  styles,
+  t,
+}: {
+  row: UnifiedMobileRow;
+  mixed: boolean;
+  showRowQuota: boolean;
+  separator: boolean;
+  busy: boolean;
+  testIDPrefix: string;
+  rowQuick?: UnifiedMobilePickerViewProps["rowQuick"];
+  onSelect(row: UnifiedMobileRow): void;
+  onOptions(row: UnifiedMobileRow): void;
+  colors: ThemeColors;
+  styles: PickerStyles;
+  t: TFunction;
+}) {
+  const disabled = busy || row.disabled;
+  const quick = rowQuick?.optionsOf(row) ?? null;
+  const identity = subtitleWithoutEffort(row.subtitle, row.effortLabel);
+  const origin = mixed
+    ? [row.originLabel ?? row.providerMark.name, identity].filter(Boolean).join(" · ")
+    : "";
+  const quota = showRowQuota ? row.quotaLabel : null;
+  const parts = quick
+    ? row.effortLabel
+      ? { text: row.effortLabel, fast: row.config.fast }
+      : { text: t(`models.options.speed.${quickSpeedOf(row.config.fast)}`) }
+    : { text: row.effortLabel, fast: row.config.fast };
+  const testID = `${testIDPrefix}.model.${row.key}`;
+  const quickLabel = [
+    t("models.picker.configureAccessibility", { model: row.entry.displayName }),
+    mobileAgentLabel(row.config.agent),
+    row.effortLabel,
+    row.config.fast ? t(`models.options.speed.${quickSpeedOf(row.config.fast)}`) : null,
+  ].filter(Boolean).join(", ");
+  const quickActions: NativePullDownAction[] | null = quick
+    ? [
+        ...(quick.efforts.length
+          ? [{
+              id: "effort",
+              title: t("models.options.reasoningEffort"),
+              displayInline: true,
+              subactions: quick.efforts.map((effort) => ({
+                id: `effort:${effort}`,
+                title: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
+                state: effort === row.config.effort ? ("on" as const) : ("off" as const),
+                disabled: busy,
+              })),
+            }]
+          : []),
+        ...(quick.speeds.length
+          ? [{
+              id: "speed",
+              title: t("models.options.speed.label"),
+              displayInline: true,
+              subactions: quick.speeds.map((speed) => ({
+                id: `speed:${speed}`,
+                title: t(`models.options.speed.${speed}`),
+                state: quickSpeedOf(row.config.fast) === speed ? ("on" as const) : ("off" as const),
+                disabled: busy,
+              })),
+            }]
+          : []),
+        { id: MORE_SETTINGS, title: t("models.unified.moreSettings") },
+      ]
+    : null;
+  const applyQuick = (id: string) => {
+    if (busy || !quick) return;
+    if (id === MORE_SETTINGS) {
+      onOptions(row);
+      return;
+    }
+    const [kind, value] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
+    if (kind === "effort" && quick.efforts.includes(value)) rowQuick?.onChange(row, { ...row.config, effort: value });
+    const speed = quick.speeds.find((item) => item === value);
+    if (kind === "speed" && speed) rowQuick?.onChange(row, { ...row.config, fast: quickSpeedFast(speed) });
+  };
+  return (
+    <View>
+      {separator ? <View style={styles.separator} /> : null}
+      <View style={styles.modelRow}>
+        <Pressable
+          accessibilityLabel={[
+            row.entry.displayName,
+            row.remoteDevice?.name,
+            mobileAgentLabel(row.config.agent),
+            row.subtitle,
+            row.sourceUnavailableReason,
+            row.config.fast ? t("models.options.fastMode") : null,
+            row.quotaLabel,
+          ].filter(Boolean).join(", ")}
+          accessibilityRole="button"
+          accessibilityState={{ selected: row.selected, disabled }}
+          disabled={disabled}
+          onPress={() => onSelect(row)}
+          style={({ pressed }) => [
+            styles.modelMain,
+            row.disabled && styles.rowDisabled,
+            pressed && styles.pressed,
+          ]}
+          testID={testID}
+        >
+          <View style={styles.leading}>
+            <MobileModelIconMark
+              icon={row.entry.icon}
+              {...row.providerMark}
+              color={colors.textSecondary}
+              remote={row.remoteDevice != null}
+            />
+          </View>
+          <View style={styles.rowMain}>
+            <View style={styles.titleLine}>
+              <Text
+                numberOfLines={1}
+                style={[styles.rowTitle, styles.titleText, row.selected && styles.rowTitleSelected]}
+              >
+                {row.entry.displayName}
+              </Text>
+              <MobileAgentMark
+                agentKind={row.config.agent}
+                color={colors.textTertiary}
+              />
+              {row.costMarks ? (
+                <Text style={styles.costMarks}>{row.costMarks}</Text>
+              ) : null}
+            </View>
+            {origin ? (
+              <Text numberOfLines={1} style={styles.rowSubtitle}>
+                {origin}
+              </Text>
+            ) : null}
+            {row.sourceUnavailableReason ? (
+              <Text numberOfLines={2} style={styles.rowNotice}>{row.sourceUnavailableReason}</Text>
+            ) : null}
+            {quota ? (
+              <Text numberOfLines={1} style={styles.quotaText}>
+                {quota}
+              </Text>
+            ) : null}
+          </View>
+          {row.selected ? (
+            <Check color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.medium} />
+          ) : null}
+        </Pressable>
+        {quick && quickActions ? (
+          <NativePullDownMenu
+            accessibilityLabel={quickLabel}
+            actions={quickActions}
+            disabled={disabled}
+            onAction={applyQuick}
+            testID={`${testID}.quickMenu`}
+          >
+            <Pressable
+              accessibilityLabel={quickLabel}
+              accessibilityRole="button"
+              accessibilityState={{ disabled }}
+              disabled={disabled}
+              onPress={() => {
+                if (!usesNativePullDownMenu()) onOptions(row);
+              }}
+              style={({ pressed }) => [styles.rowEnd, pressed && styles.pressed]}
+              testID={`${testID}.quick`}
+            >
+              <View style={styles.quickChip}>
+                {parts.text ? (
+                  <Text numberOfLines={1} style={styles.quickChipLabel}>
+                    {parts.text}
+                  </Text>
+                ) : null}
+                {parts.fast ? <ModelSpeedIcon mode={parts.fast} color={colors.textPrimary} size={iconSize.xs} /> : null}
+                <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+              </View>
+            </Pressable>
+          </NativePullDownMenu>
+        ) : (
+          <Pressable
+            accessibilityLabel={t("models.picker.configureAccessibility", { model: row.entry.displayName })}
+            accessibilityRole="button"
+            accessibilityState={{ disabled }}
+            disabled={disabled}
+            onPress={() => onOptions(row)}
+            style={({ pressed }) => [styles.rowEnd, pressed && styles.pressed]}
+            testID={`${testID}.optionsButton`}
+          >
+            {parts.text ? (
+              <Text numberOfLines={1} style={styles.meta}>
+                {parts.text}
+              </Text>
+            ) : null}
+            {parts.fast ? <ModelSpeedIcon mode={parts.fast} color={colors.textSecondary} size={iconSize.xs} /> : null}
+            <View style={styles.optionsChip}>
+              <SlidersHorizontal color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+            </View>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+});
 
 function modelGroupItems(group: MobileGroup, filters: UnifiedMobilePickerViewProps["filters"]) {
   const layout = modelPickerGroupLayout(group, filters);
@@ -231,7 +448,7 @@ function SecondarySheetLayer({ children }: { children: ReactNode }) {
   );
 }
 
-export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
+export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -274,8 +491,9 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
     () => (favoritesGroup ? modelPickerGroupLayout(favoritesGroup, filters) : null),
     [favoritesGroup, filters],
   );
+  const isAndroid = Platform.OS === "android";
   const modelItems = useMemo(
-    () => [
+    () => (isAndroid ? [
       ...(fallbackOption ? [{ kind: "fallbackOption" as const, key: "fallback-option", option: fallbackOption }] : []),
       // 收藏区恒置顶(混排内置模型、插件引擎与自定义路由收藏)。
       ...(favoritesGroup
@@ -343,8 +561,8 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
       ...(otherModels
         ? [{ kind: "otherModels" as const, key: "otherModels" }, ...otherModels.groups.flatMap((group) => modelGroupItems(group, filters))]
         : []),
-    ],
-    [fallbackOption, favoritesGroup, favoritesLayout, filters, otherGroups, otherModels, pluginEngineGroupList, modelGroupList],
+    ] : EMPTY_MODEL_ITEMS),
+    [isAndroid, fallbackOption, favoritesGroup, favoritesLayout, filters, otherGroups, otherModels, pluginEngineGroupList, modelGroupList],
   );
   // 换来源、换页签、进出搜索都从头看起，不留着上一个视图滚到一半的位置。
   const activeSubTab = p.subTabs?.active;
@@ -1834,6 +2052,100 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
       </>
     );
 
+  const flatListRenderersRef = useRef({
+    fallbackOptionRow,
+    modelGroupRow,
+    otherDisclosure,
+    modelGroupManagedRow,
+    pluginGroupHeading,
+    pluginEngineRow,
+    groupHeading,
+    testID: p.testID,
+  });
+  flatListRenderersRef.current = {
+    fallbackOptionRow,
+    modelGroupRow,
+    otherDisclosure,
+    modelGroupManagedRow,
+    pluginGroupHeading,
+    pluginEngineRow,
+    groupHeading,
+    testID: p.testID,
+  };
+  const renderFlatListItem = useCallback(
+    ({ item }: { item: (typeof modelItems)[number] }) => {
+      const r = flatListRenderersRef.current;
+      if (item.kind === "fallbackOption") return r.fallbackOptionRow;
+      if (item.kind === "favoriteModelGroup") {
+        return (
+          <View>
+            {item.separator ? <View style={styles.separator} /> : null}
+            {r.modelGroupRow(item.row, true)}
+          </View>
+        );
+      }
+      if (item.kind === "otherModels") return r.otherDisclosure;
+      if (item.kind === "modelGroupManaged") return r.modelGroupManagedRow;
+      if (item.kind === "modelGroupHeader") {
+        return (
+          <View style={styles.group} testID={`${r.testID}.group.model-groups`}>
+            <Text style={styles.groupLabel}>{item.title}</Text>
+          </View>
+        );
+      }
+      if (item.kind === "modelGroupNotice") {
+        return <Text style={styles.empty}>{item.text}</Text>;
+      }
+      if (item.kind === "modelGroup") {
+        return (
+          <View>
+            {item.separator ? <View style={styles.separator} /> : null}
+            {r.modelGroupRow(item.row)}
+          </View>
+        );
+      }
+      if (item.kind === "pluginHeader") {
+        return (
+          <View style={styles.group} testID={`${r.testID}.group.${item.group.key}`}>
+            {r.pluginGroupHeading(item.group)}
+          </View>
+        );
+      }
+      if (item.kind === "pluginModel") {
+        return (
+          <View>
+            {item.separator ? <View style={styles.separator} /> : null}
+            {r.pluginEngineRow(item.row, item.mixed)}
+          </View>
+        );
+      }
+      if (item.kind === "header") {
+        return (
+          <View style={styles.group} testID={`${r.testID}.group.${item.group.key}`}>
+            {r.groupHeading(item.group, item.layout)}
+          </View>
+        );
+      }
+      return (
+        <AndroidModelRow
+          row={item.row}
+          mixed={item.layout.mixed}
+          showRowQuota={item.layout.showRowQuota}
+          separator={item.separator}
+          busy={p.busy}
+          testIDPrefix={r.testID}
+          rowQuick={p.rowQuick}
+          onSelect={p.onSelect}
+          onOptions={p.onOptions}
+          colors={colors}
+          styles={styles}
+          t={t}
+        />
+      );
+    },
+    [colors, p.busy, p.onOptions, p.onSelect, p.rowQuick, styles, t],
+  );
+
   return (
     <SheetModal
       keyboardAvoiding
@@ -1863,12 +2175,13 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
           testID={showSecondary ? `${p.testID}.list` : p.testID}
           title={t("models.picker.title")}
           renderScrollContent={
-            Platform.OS === "android"
+            isAndroid
               ? (scrollProps) => (
                   <FlatList
                     {...scrollProps}
                     ref={modelListRef}
                     data={modelItems}
+                    extraData={quotaOpen}
                     onScrollBeginDrag={cancelInitialScroll}
                     onContentSizeChange={handleContentSizeChange}
                     onScrollToIndexFailed={({ index, averageItemLength }) => {
@@ -1880,7 +2193,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                       if (initialScrollTimer.current !== null) clearTimeout(initialScrollTimer.current);
                       initialScrollTimer.current = setTimeout(scrollToSelected, 50);
                     }}
-                    keyExtractor={(item) => item.key}
+                    keyExtractor={extractModelItemKey}
                     initialNumToRender={8}
                     maxToRenderPerBatch={4}
                     windowSize={3}
@@ -1901,52 +2214,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
                           : p.emptyHint}
                       </Text>
                     }
-                    renderItem={({ item }) =>
-                      item.kind === "fallbackOption" ? (
-                        fallbackOptionRow
-                      ) : item.kind === "favoriteModelGroup" ? (
-                        <View>
-                          {item.separator ? <View style={styles.separator} /> : null}
-                          {modelGroupRow(item.row, true)}
-                        </View>
-                      ) : item.kind === "otherModels" ? otherDisclosure : item.kind === "modelGroupManaged" ? (
-                        modelGroupManagedRow
-                      ) : item.kind === "modelGroupHeader" ? (
-                        <View style={styles.group} testID={`${p.testID}.group.model-groups`}>
-                          <Text style={styles.groupLabel}>{item.title}</Text>
-                        </View>
-                      ) : item.kind === "modelGroupNotice" ? (
-                        <Text style={styles.empty}>{item.text}</Text>
-                      ) : item.kind === "modelGroup" ? (
-                        <View>
-                          {item.separator ? <View style={styles.separator} /> : null}
-                          {modelGroupRow(item.row)}
-                        </View>
-                      ) : item.kind === "pluginHeader" ? (
-                        <View style={styles.group} testID={`${p.testID}.group.${item.group.key}`}>
-                          {pluginGroupHeading(item.group)}
-                        </View>
-                      ) : item.kind === "pluginModel" ? (
-                        <View>
-                          {item.separator ? <View style={styles.separator} /> : null}
-                          {pluginEngineRow(item.row, item.mixed)}
-                        </View>
-                      ) : item.kind === "header" ? (
-                        <View
-                          style={styles.group}
-                          testID={`${p.testID}.group.${item.group.key}`}
-                        >
-                          {groupHeading(item.group, item.layout)}
-                        </View>
-                      ) : (
-                        <View>
-                          {item.separator ? (
-                            <View style={styles.separator} />
-                          ) : null}
-                          {modelRow(item.row, item.layout)}
-                        </View>
-                      )
-                    }
+                    renderItem={renderFlatListItem}
                   />
                 )
               : undefined
@@ -1988,7 +2256,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
       ) : null}
     </SheetModal>
   );
-}
+});
 
 function makeStyles(colors: ThemeColors) {
   return StyleSheet.create({

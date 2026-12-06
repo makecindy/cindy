@@ -189,6 +189,7 @@ export interface SessionControlServiceDeps {
     beforeMutation?: () => Promise<void>;
     /** Host-only: keep/replace model-group binding when switching via a model group. */
     preserveModelGroupBinding?: boolean;
+    builtinSourceOnly?: true;
     patch: {
       harness?: AgentKind;
       agentDeviceId?: string | null;
@@ -199,7 +200,7 @@ export interface SessionControlServiceDeps {
       fastMode?: boolean | 'ultrafast';
       permissionMode?: PermissionMode;
     };
-  }): Promise<SessionRuntimeSetResult>;
+  }): Promise<SessionRuntimeSetResult<EngineKind>>;
   /**
    * 退出任务的智能路由托管（与任务里「退出智能路由」同一条：取消待生效的路由选择并解除绑定，
    * 保留当前模型与来源）。返回是否真的解除了什么。Desktop 与 Node Host 都必须接入。
@@ -671,6 +672,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
       preserveModelGroupBinding?: boolean;
+      builtinSourceOnly?: true;
       patch: {
         harness?: AgentKind;
         agentDeviceId?: string | null;
@@ -710,8 +712,11 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         return { ok: true, status: 'applied', generation: after.runtimeGeneration,
           effectiveProfile: after.effectiveProfile, pendingMutation: after.pendingMutation, detached };
       }
-      // Plugin-engine tasks have no catalog runtime profile: say so instead of reporting the task missing (#14179).
-      if (await deps.isPluginEngineTask(params.targetSessionId)) {
+      // Plugin-engine tasks have no catalog runtime profile for in-place model/axis/permission changes (#14179),
+      // but switching off the plugin engine onto an explicit built-in harness or custom route (model_group) is supported.
+      const switchesOffPluginEngine = !params.builtinSourceOnly && params.patch.permissionMode === undefined
+        && (params.patch.harness !== undefined || (typeof params.patch.modelGroup === 'string' && params.patch.modelGroup.trim().length > 0));
+      if (!switchesOffPluginEngine && await deps.isPluginEngineTask(params.targetSessionId)) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
           message: 'This task runs on a plugin engine; set_session_runtime cannot change it. Change its model in the task\'s model picker.' };
       }
