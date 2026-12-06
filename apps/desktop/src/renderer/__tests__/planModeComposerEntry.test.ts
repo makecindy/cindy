@@ -76,18 +76,20 @@ afterEach(() => {
 });
 
 describe('统一 composer 建议入口', () => {
-  it('ExtraDirsButton 保留 MorphPopover 触发器、按下态与引用目录数量', () => {
+  it('ExtraDirsButton 显示目录名并保留 MorphPopover 触发器与按下态', () => {
     const onOpenChange = vi.fn();
     const { rerender } = render(
       createElement(ExtraDirsButton, {
         extraDirsCount: 2,
+        extraDirs: ['/refs/design', 'D:\\work\\research'],
         hasReferenceDirs: true,
         open: false,
         onOpenChange,
         panel: createElement('div', {}, 'panel'),
       }),
     );
-    expect(screen.getByText('×2')).toBeTruthy();
+    expect(screen.getByText('design')).toBeTruthy();
+    expect(screen.getByText('research')).toBeTruthy();
     const trigger = screen.getByLabelText('extraDirs.menuAria');
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(trigger);
@@ -96,6 +98,7 @@ describe('统一 composer 建议入口', () => {
     rerender(
       createElement(ExtraDirsButton, {
         extraDirsCount: 2,
+        extraDirs: ['/refs/design', 'D:\\work\\research'],
         hasReferenceDirs: true,
         open: true,
         onOpenChange,
@@ -105,6 +108,31 @@ describe('统一 composer 建议入口', () => {
     expect(
       screen.getByRole('button', { name: 'extraDirs.menuAria' }).getAttribute('aria-pressed'),
     ).toBe('true');
+  });
+
+  // #14959: unit regression through the real trigger; counts alone hid the selected folders.
+  it('excludes system library slots, summarizes overflow and updates names after removal', () => {
+    const props = {
+      extraDirsCount: 4,
+      extraDirs: ['cindy-library:system', '/refs/design', 'D:\\work\\research', String.raw`/refs/notes\archive` + '\\/', '/refs/assets'],
+      hasReferenceDirs: true,
+      open: false,
+      onOpenChange: vi.fn(),
+      panel: createElement('div', {}, 'directory list'),
+    };
+    const { rerender } = render(createElement(ExtraDirsButton, props));
+    expect(screen.getByText('design').getAttribute('title')).toBe('/refs/design');
+    expect(screen.getByText('research')).toBeTruthy();
+    expect(screen.getByText(String.raw`notes\archive` + '\\')).toBeTruthy();
+    expect(screen.getByText('+1')).toBeTruthy();
+    expect(screen.queryByText('assets')).toBeNull();
+    expect(screen.queryByText('system')).toBeNull();
+    fireEvent.click(screen.getByLabelText('extraDirs.menuAria'));
+    expect(props.onOpenChange).toHaveBeenCalledWith(true);
+    rerender(createElement(ExtraDirsButton, { ...props, extraDirsCount: 1, extraDirs: ['/refs/assets'] }));
+    expect(screen.getByText('assets')).toBeTruthy();
+    expect(screen.queryByText('design')).toBeNull();
+    expect(screen.queryByText('+1')).toBeNull();
   });
 
   it('计划模式、协同与 Plugin 进入同一 AtMentionPanel', () => {
