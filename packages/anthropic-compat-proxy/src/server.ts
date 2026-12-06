@@ -2714,6 +2714,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       method, url, headers,
       authority: req.headers.host,
       authorizationCount: req.headersDistinct.authorization?.length ?? 0,
+      apiKeyCount: req.headersDistinct['x-api-key']?.length ?? 0,
       connection: req.headers.connection,
     });
     if (inboundRejection) {
@@ -3649,6 +3650,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       method: req.method ?? 'GET', url, headers,
       authority: req.headers.host,
       authorizationCount: req.headersDistinct.authorization?.length ?? 0,
+      apiKeyCount: req.headersDistinct['x-api-key']?.length ?? 0,
       connection: req.headers.connection,
     });
     if (inboundRejection) {

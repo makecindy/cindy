@@ -74,7 +74,7 @@ export async function openDesktopByokModelRelay(
     if (!ownerCurrent() || readReadyByokOrganization(providerId) !== organization
       || !credentialAuthority || credentialAuthority !== readByokRelayAuthority(providerId)) return false;
     const published = readPublishedPluginHarness(harnessKey);
-    if (!published?.hostModelRouting?.protocols.includes(MESSAGES)) return false;
+    if (!published || !supportsPluginEngineHostProvider(published, providerId)) return false;
     const prefs = readPluginEnginePrefs(harnessKey);
     const installed = findGhostForInstanceId(harness.ghostId);
     return !prefs.suspended && !prefs.disabledModels?.includes(modelId) && !!installed?.enabled

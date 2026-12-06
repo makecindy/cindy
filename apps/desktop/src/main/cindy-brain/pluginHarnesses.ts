@@ -35,7 +35,7 @@ import {
   type GhostHarnessModelProtocol,
   type GhostHarnessUsage,
 } from '@cindy/plugin-protocol';
-import { AgentStartupStoppedError } from '@cindy/maker-core';
+import { AcpConnectionClosedError, AgentStartupStoppedError } from '@cindy/maker-core';
 
 import { approvedGhostHarnesses, type InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
@@ -669,8 +669,14 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
           throw new Error('[REMOTE_AGENT_UNSUPPORTED] This plugin engine does not support application tools only.');
         }
         if (options?.hostModelProxy) {
-          if (!current.hostModelRouting?.protocols.includes(options.hostModelProxy.protocol)
-            || (options.hostModelProxy.byokRelay && !current.byokModelRelay)) {
+          const { byokRelay, protocol } = options.hostModelProxy;
+          if (byokRelay && (!current.byokModelRelay
+            || !current.hostModelRouting?.protocols.includes('anthropic-messages') || !byokRelay.current())) {
+            throw new AcpConnectionClosedError({
+              reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
+            });
+          }
+          if (!current.hostModelRouting?.protocols.includes(protocol)) {
             throw new Error(`Task engine ${current.name} does not support host model routing for protocol ${options.hostModelProxy.protocol}`);
           }
         }

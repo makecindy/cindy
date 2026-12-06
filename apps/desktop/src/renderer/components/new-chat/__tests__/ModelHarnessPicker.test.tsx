@@ -376,6 +376,14 @@ describe('model harness choices', () => {
       null, { source: 'organization' },
     )).toEqual([approvedMessages]);
 
+    const otherSupplier = { ...approvedMessages, hostModelRouting: { ...approvedMessages.hostModelRouting, providers: ['xai'] } };
+    const exactSupplier = { ...approvedMessages, hostModelRouting: { ...approvedMessages.hostModelRouting, providers: ['byok-claude-code'] } };
+    expect(matchingHostRoutedPluginHarnesses(
+      [otherSupplier, exactSupplier],
+      { providerId: 'byok-claude-code', capabilities: { 'claude-code': { outboundApi: 'anthropic-messages' } } },
+      null, { source: 'organization' },
+    )).toEqual([exactSupplier]);
+
     // Host-routed harnesses are local-only (not offered on remote device rows or remote engines).
     expect(
       matchingHostRoutedPluginHarnesses(

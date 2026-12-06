@@ -352,6 +352,7 @@ export function supportsPluginEngineHostProvider(
 ): boolean {
   return hostProviderId.startsWith('byok-')
     ? engine.byokModelRelay === true && engine.hostModelRouting?.protocols.includes('anthropic-messages') === true
+      && (!engine.hostModelRouting.providers?.length || engine.hostModelRouting.providers.includes(hostProviderId))
     : hasHostModelRouting(engine);
 }
 
