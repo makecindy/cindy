@@ -12,6 +12,7 @@
  */
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
 import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
 import { BOT_DIRECTORY_RESULT_FIELDS, botDirectoryIpcBindings, type BotDirectoryDeps } from './bot-directory.js';
 import {
@@ -44,6 +45,7 @@ import {
   makerCoreSettingsIpcBindings,
   type MakerCoreSettingsDeps,
 } from './maker-core-settings.js';
+import { MAKER_GOAL_RESULT_FIELDS, makerGoalIpcBindings, type MakerGoalDeps } from './maker-goal.js';
 import {
   MAKER_MCP_RESULT_FIELDS,
   makerMcpIpcBindings,
@@ -141,10 +143,12 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
+  ...MAKER_BINARY_VERSION_RESULT_FIELDS,
   ...MAKER_BROWSER_RESULT_FIELDS,
   ...MAKER_COMPACTION_RESULT_FIELDS,
   ...MAKER_CONTEXT_WINDOW_RESULT_FIELDS,
   ...MAKER_CORE_SETTINGS_RESULT_FIELDS,
+  ...MAKER_GOAL_RESULT_FIELDS,
   ...MAKER_MCP_RESULT_FIELDS,
   ...MAKER_MEMORY_RESULT_FIELDS,
   ...MAKER_MODEL_FAVORITES_RESULT_FIELDS,
@@ -168,10 +172,12 @@ export type HostIpcBindingsDeps =
   & BotImSettingsDeps
   & DatabaseSizeWarningDeps
   & GitWorktreeDeps
+  & MakerBinaryVersionDeps
   & MakerBrowserDeps
   & MakerCompactionDeps
   & MakerContextWindowDeps
   & MakerCoreSettingsDeps
+  & MakerGoalDeps
   & MakerMcpDeps
   & MakerMemoryDeps
   & MakerModelFavoritesDeps
@@ -194,10 +200,12 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'bot-im-settings': botImSettingsIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
+    'maker-binary-version': makerBinaryVersionIpcBindings(deps),
     'maker-browser': makerBrowserIpcBindings(deps),
     'maker-compaction': makerCompactionIpcBindings(deps),
     'maker-context-window': makerContextWindowIpcBindings(deps),
     'maker-core-settings': makerCoreSettingsIpcBindings(deps),
+    'maker-goal': makerGoalIpcBindings(deps),
     'maker-mcp': makerMcpIpcBindings(deps),
     'maker-memory': makerMemoryIpcBindings(deps),
     'maker-model-favorites': makerModelFavoritesIpcBindings(deps),

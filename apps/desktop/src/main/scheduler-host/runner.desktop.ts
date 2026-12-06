@@ -1,10 +1,11 @@
 import { beginScheduledFeishuDelivery, scheduledFeishuTarget } from './feishuDelivery.js';
+import { beginScheduledCindyGroupDelivery, scheduledCindyGroupTarget } from './cindyGroupDelivery.js';
 import { terminalErrorText } from '../im/shared/turnRetryNotice.js';
 import { t } from '../i18n.desktop.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../maker-host/model-route-guard-live.js';
 import { createMessage, rewindPersistedUserMessageAfterClear } from '../localDb/ipc/messages.js';
 import { getSessionRowSnapshot, getSessionFsSnapshot, touchUserSendInDb } from '../localDb/ipc/sessions.js';
-import { wireSessionToIpc, isSessionInTurn, noteSilentStopUserSend, onSilentStopSettled } from '../maker-ipc/register.js';
+import { wireSessionToIpc, isSessionInTurn, noteSilentStopUserSend, onSilentStopSettled, tryGetBotGroupChatService } from '../maker-ipc/register.js';
 import { agentHandoffPending } from '../maker-ipc/agentHandoffPendingSingleton.js';
 import { workingDirectoryRecovery } from '../maker-ipc/workingDirectoryRecovery.desktop.js';
 import { resolveWorkingDir } from './workdir-resolver';
@@ -18,6 +19,22 @@ export class MakerScheduleRunner extends SharedScheduleRunner {
     super(deps, {
       scheduledFeishuTarget, feishuDeliveryUnavailable: () => t('scheduler.feishuDelivery.CONNECTION'),
       beginFeishuDelivery: (...args) => beginScheduledFeishuDelivery(...args),
+      cindyGroupDeliveryUnavailable: () => t('scheduler.groupDelivery.CONNECTION'),
+      scheduledCindyGroupTarget: async schedule => (await scheduledCindyGroupTarget(schedule, () => tryGetBotGroupChatService()?.agentTools)) !== null,
+      beginCindyGroupDelivery: async (plan, runId, signal, reload) => {
+        const delivery = await beginScheduledCindyGroupDelivery(
+          plan,
+          runId,
+          signal,
+          reload,
+          () => tryGetBotGroupChatService()?.agentTools,
+        );
+        return {
+          hasTarget: delivery.targetRoute !== null,
+          finish: delivery.finish,
+          advancePersistentBinding: delivery.advancePersistentBinding,
+        };
+      },
       terminalErrorText: data => terminalErrorText(data),
       billingWaitMessage: () => t('scheduler.billingWait'),
       remotePiNotFoundHint: () => t('scheduler.remotePiNotFoundHint'),

@@ -1,4 +1,18 @@
 {
+  "questions": {
+    "title": "問目導覽",
+    "current": "覽此",
+    "loadEarlier": "載前問",
+    "loading": "載入中…",
+    "count_one": "{{count}} 則",
+    "count_other": "{{count}} 則",
+    "attachments_one": "{{count}} 件附件",
+    "attachments_other": "{{count}} 件附件",
+    "all": "皆",
+    "mine": "吾",
+    "showAll": "盡顯諸問",
+    "onlyMine": "但觀吾問"
+  },
   "githubPrs": {
     "status": {
       "open": "開放",

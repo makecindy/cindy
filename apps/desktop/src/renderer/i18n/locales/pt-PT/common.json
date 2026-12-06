@@ -3110,6 +3110,9 @@
       "title": "Acerca de",
       "description": "Versões em execução da aplicação e dos Agents integrados.",
       "appVersionLabel": "Versão da aplicação",
+      "desktopClientVersionLabel": "Versão do cliente de computador",
+      "hostVersionLabel": "Versão do {{name}} no serviço em segundo plano",
+      "hostHarnessUpdateUnavailable": "O serviço em segundo plano do Cindy gere as atualizações dos motores. Esta versão não permite atualizar pelo cliente de computador.",
       "claudeCodeVersionLabel": "Versão do Claude Code",
       "codexVersionLabel": "Versão do Codex",
       "piVersionLabel": "Versão do Pi",
@@ -11793,6 +11796,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "O serviço de início de sessão está temporariamente indisponível.",
       "AUTH_REQUEST_FAILED": "O pedido de início de sessão falhou. Tente novamente.",
       "CREDENTIAL_STORE_UNAVAILABLE": "O armazenamento de acesso está indisponível. Consulte as soluções.",
+      "SUBAGENT_BOUNDARY_BLOCKED": "Não foi possível confirmar o estado da subtarefa em segundo plano. Consulte as soluções.",
       "BROWSER_OPEN_FAILED": "Não foi possível abrir o navegador. Tente novamente.",
       "BROWSER_OPEN_TIMEOUT": "O navegador não iniciou a tempo. Tente novamente.",
       "NETWORK_ERROR": "Não foi possível ligar. Verifique a sua rede e tente novamente.",
@@ -11826,6 +11830,17 @@
       "intro": "O serviço de início de sessão está a limitar temporariamente os pedidos. Isto é independente de um erro local de armazenamento de credenciais.",
       "guidance": "Aguarde antes de pedir outro código. Reiniciar, reinstalar ou mudar de rede não garante que o limite seja levantado.",
       "support": "Se o problema continuar após aguardar, envie os registos em privado para feedback@cindy.app com o seu sistema operativo, a versão de Cindy, a hora do erro e o código abaixo. Não publique registos."
+    },
+    "subagentBoundary": {
+      "title": "Subtarefa em segundo plano requer atenção",
+      "subtitle": "O Cindy pausou a mudança de conta porque uma subtarefa em segundo plano pode ainda estar em execução ou o seu ficheiro de estado está danificado.",
+      "intro": "Para proteger os seus dados e credenciais, o Cindy confirma que as subtarefas locais em segundo plano pararam antes de iniciar sessão ou entrar em modo local.",
+      "stepRetry": "Aguarde um momento até que as subtarefas ativas terminem ou reinicie o Cindy e tente novamente.",
+      "stepBackup": "Se isto ocorreu após uma falha do sistema ou corte de energia, abra a pasta de subtarefas, faça cópia de segurança da pasta danificada noutro local e mova-a para fora antes de tentar novamente.",
+      "stepSupport": "Se continuar bloqueado, envie os registos em privado para feedback@cindy.app indicando o sistema operativo, versão do Cindy, hora do erro e o código abaixo.",
+      "preserveData": "Não elimine pastas antes de fazer cópia de segurança. Os seus dados locais permanecem preservados.",
+      "openDir": "Abrir pasta de subtarefas",
+      "openDirFailed": "Não foi possível abrir a pasta de subtarefas em segundo plano."
     },
     "signup": {
       "title": "Ainda sem conta Cindy",
@@ -11864,6 +11879,7 @@
       "updating": "A atualizar Cindy…",
       "updateDone": "Atualização concluída, a reiniciar em breve…",
       "checkingEnv": "A verificar o ambiente de execução…",
+      "hostManagedEngines": "O serviço em segundo plano do Cindy gere os motores.",
       "waking": "A despertar Cindy…",
       "envFailed": "Falha na configuração do ambiente — clicar para tentar novamente"
     },
@@ -14790,7 +14806,7 @@
       "desktopSkillTargetOutdated": "«{{device}}» não pode receber Skills com conteúdo superior a 64 KB. {{name}} continua a funcionar no computador original. Atualize o Cindy nesse computador ou escolha outro.",
       "desktopSkillTargetOutdated_skill": "«{{device}}» não pode receber o Skill «{{slug}}». O conteúdo tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua a funcionar no computador original. Atualize o Cindy nesse computador ou escolha outro.",
       "shadowTitle": "Este amigo é agora executado em “{{device}}”",
-      "shadowHint": "A conversa aqui é só de leitura.",
+      "shadowHint": "Este computador mantém a sua conversa só de leitura. Abra a conversa no computador principal para ver as mensagens seguintes.",
       "openOnHome": "Abrir em “{{device}}”",
       "runsOn": "Em execução em «{{device}}»",
       "runsHere": "Executado neste computador",
@@ -17078,6 +17094,7 @@
       "regionAria": "Fila de mensagens pendentes",
       "listAria": "Mensagens em fila",
       "pausedFooter": "Tarefa parada, fila em pausa",
+      "executionPausedFooter": "Tarefa em pausa, fila em pausa",
       "steerUnsupportedNotice": "Este motor não permite orientar. As mensagens em fila serão enviadas quando o turno atual terminar.",
       "resumeAction": "Continuar a enviar",
       "resumeAria": "Continuar a enviar mensagens em fila",
@@ -17228,7 +17245,6 @@
       },
       "credentialSwitchDeferred": "Fornecedor de modelos alterado — a alteração entra em vigor quando a tarefa atual terminar.",
       "effortRuntimeDirty": "O esforço de raciocínio ainda está a ser atualizado. Aguarde um momento e volte a enviar.",
-      "tooManyTaskReferences": "Uma mensagem pode incluir até {{max}} referências a tarefas. Remova as ligações que excedem o limite.",
       "steerNotSent": "Mensagem não enviada. O encaminhamento está temporariamente indisponível; o rascunho foi mantido.",
       "credentialSwitchApplied": "A mudança de fornecedor de modelos já está em vigor.",
       "credentialSwitchFailed": "A mudança de fornecedor de modelos falhou. Escolha novamente o modelo.",
@@ -18482,6 +18498,7 @@
         "searched": "Pesquisa efetuada",
         "fetched": "Obtido",
         "used": "Utilizado",
+        "waited": "Aguardado",
         "listed": "Listado",
         "inspect": "Inspecionar conteúdo",
         "inspectRepository": "Inspecionar repositório",
@@ -20514,6 +20531,10 @@
           "install": {
             "hint": "Clique para ligar ao GitHub",
             "aria": "Estado do PR #{{number}} indisponível: ligue ao GitHub"
+          },
+          "refresh": {
+            "hint": "Clique para atualizar a autorização da organização no GitHub",
+            "aria": "O PR #{{number}} requer autorização SAML SSO: atualizar autorização do GitHub"
           }
         },
         "setup": {
@@ -20522,7 +20543,7 @@
           "cancel": "Cancelar",
           "retry": "Tentar novamente",
           "done": "Concluído",
-          "openBrowser": "Abrir o GitHub para autorizar",
+          "openBrowser": "Copiar código e abrir o GitHub",
           "deviceCode": "Código de dispositivo",
           "copyCode": "Copiar código",
           "copied": "Copiado",
@@ -20571,6 +20592,11 @@
             },
             "error": {
               "title": "Ligação não concluída"
+            },
+            "refresh": {
+              "title": "Atualizar autorização do GitHub",
+              "description": "Reautorize o GitHub CLI para conceder acesso SAML SSO à organização ou atualizar permissões mantendo a configuração Git atual.",
+              "descriptionOrg": "Reautorize o GitHub CLI para {{org}} (SAML SSO) mantendo a configuração Git atual."
             }
           },
           "errors": {
@@ -20652,7 +20678,10 @@
             "cliDescription": "Pode continuar a usar a sessão local. As notificações pessoais e funções não suportadas por GitHub Apps continuam a precisar dela.",
             "disconnect": "Desligar GitHub App",
             "repositories": "Repositórios seguidos: {{count}}"
-          }
+          },
+          "refresh": "Atualizar autorização",
+          "ssoHint": "Para organizações com SAML SSO, clique em Authorize junto da organização na página de autorização do GitHub.",
+          "ssoHintOrg": "Na página de autorização do GitHub, clique em Authorize junto de {{org}} (SAML SSO) e aprove o GitHub CLI."
         },
         "unresolved": "Discussões de revisão por resolver: {{count}}",
         "checksFailed": "Verificações com falha: {{count}}",
@@ -20711,7 +20740,8 @@
           "notFound": "MR não encontrado ou a conta atual não o pode ver"
         },
         "merge": "Integração",
-        "conflicts": "Com conflitos"
+        "conflicts": "Com conflitos",
+        "ghSsoRequired": "Esta organização exige SAML SSO do GitHub; o estado do PR fica indisponível até ser autorizado"
       }
     },
     "schedule": {
@@ -21346,7 +21376,10 @@
         "finishSendToFeishu": "Enviar para FeishuBot ao terminar",
         "finishSendToWecomGroup": "Enviar resultado para o grupo WeCom",
         "configWecomGroup": "Configurar notificações de grupo WeCom",
-        "configFeishu": "Configurar FeishuBot"
+        "configFeishu": "Configurar FeishuBot",
+        "finishSendToGroup": "Enviar para o grupo da Cindy",
+        "groupPickerPlaceholder": "Selecionar grupo",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "Sessão de execução",
@@ -21984,6 +22017,26 @@
       "multiPrompt_many": "Investigue estas {{count}} automatizações bloqueadas, resuma as causas comuns e individuais e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automatização, utilização de subscrição, fornecedores e registos para verificar o estado atual e alternativas disponíveis. Apresente um diagnóstico claro e opções breves para confirmar num só passo antes de alterar definições, trocar de modelo ou executá-las novamente.",
       "multiPrompt_one": "Investigue esta automatização bloqueada, descubra a causa raiz e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automatização, utilização de subscrição, fornecedores e registos para verificar o estado atual e alternativas disponíveis. Apresente um diagnóstico claro e opções breves para confirmar num só passo antes de alterar definições, trocar de modelo ou executá-las novamente.",
       "multiPrompt_other": "Investigue estas {{count}} automatizações bloqueadas, resuma as causas comuns e individuais e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automatização, utilização de subscrição, fornecedores e registos para verificar o estado atual e alternativas disponíveis. Apresente um diagnóstico claro e opções breves para confirmar num só passo antes de alterar definições, trocar de modelo ou executá-las novamente."
+    },
+    "groupConfirm": "Enviar os próximos resultados para {{name}}",
+    "groupUnavailable": "Os resultados ficam neste computador. Verifique a ligação e o acesso ao grupo.",
+    "groupConfirmChanged": "A automatização ou a ligação ao grupo mudou. Volte a abrir os detalhes para confirmar o envio.",
+    "groupDeliveryBadge": "Envia para {{name}} como {{sender}}",
+    "groupDelivery": {
+      "SILENT": "Execução silenciosa, sem envio para o grupo",
+      "boundGroup": "o grupo da Cindy associado a {{name}}",
+      "sent": "Enviado para o grupo da Cindy",
+      "failed": "Não foi possível enviar para o grupo da Cindy. {{reason}}",
+      "unknown": "Envio incerto. Verifique o grupo.",
+      "CONFIRM": "O envio não foi autorizado ou a ligação ao grupo mudou. Confirme nos detalhes.",
+      "CONNECTION": "A ligação ao grupo da Cindy está indisponível.",
+      "GROUP_UNAVAILABLE": "O grupo de destino está arquivado, foi dissolvido ou está indisponível.",
+      "NOT_GROUP_MEMBER": "O amigo selecionado não pertence a este grupo.",
+      "ASSISTANT_DISABLED": "@Cindy está desativada neste grupo.",
+      "BOT_UNAVAILABLE": "O amigo selecionado não pode enviar mensagens a partir deste computador.",
+      "RATE_LIMITED": "Demasiados envios num curto espaço de tempo.",
+      "UNKNOWN": "Não foi possível confirmar o envio.",
+      "FAILED": "O serviço de grupos recusou a mensagem."
     }
   },
   "issueTracker": {

@@ -257,7 +257,6 @@ import { pluginSuggestionComposerText } from '@/features/cc-agent/pluginHomeSugg
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { useRemoteComposerGhosts } from '@/cindy-brain/useRemoteComposerGhosts';
 import { projectGhostComposerEntries, type GhostCommandSource } from '../../../shared/ghostComposer';
-import { MAX_SESSION_REFERENCES, reconcileSessionRefsForText } from '../../../shared/agentInputQueue';
 import {
   attachGhostMediaToSession,
   getGhostMediaHandoverFromDataTransfer,
@@ -788,6 +787,8 @@ interface ChatInputProps {
   steeringQueueClientIds?: string[];
   /** Chat messages — used to derive user message history for ↑/↓ navigation. */
   messages?: Array<{ role: string; content: string; quotesEncoded?: boolean }>;
+  /** An idle task snapshot, or null while the latest message is awaiting a reply. */
+  completedReplyRevision?: number | null;
   /** Custom placeholder text. Defaults to "今天我们做点什么呢~" */
   placeholder?: string;
   /**
@@ -1329,6 +1330,7 @@ export function ChatInput({
   onQueueSteer,
   steeringQueueClientIds = [],
   messages,
+  completedReplyRevision,
   placeholder,
   previewPrompt,
   onMutationLockChange,
@@ -1479,7 +1481,8 @@ export function ChatInput({
   const recommendation = usePromptRecommendation(sessionId);
   // 推荐词渲染成一层 overlay 盖在编辑器上(原生 placeholder 由 CSS 隐藏)——
   // Tiptap Placeholder 的文本在 extension 创建时定型,运行期改不动,所以不走它。
-  const recommendedPrompt = recommendation?.phase === 'ready' ? recommendation.prompt : null;
+  const matchesCompletedReply = completedReplyRevision === undefined || completedReplyRevision === recommendation?.revision;
+  const recommendedPrompt = matchesCompletedReply && recommendation?.phase === 'ready' ? recommendation.prompt : null;
   // handleKeyDown 是稳定闭包,读不到本轮 render,走 ref 取当前 session 的值。
   const recommendedPromptRef = useRef<string | null>(null);
   recommendedPromptRef.current = recommendedPrompt;
@@ -5981,11 +5984,6 @@ export function ChatInput({
   const dispatchSendRef = useRef<(deliveryMode?: MessageDeliveryMode) => void | Promise<void>>(
     () => {},
   );
-  const taskReferencesFit = useCallback((text: string) => {
-    if (reconcileSessionRefsForText(text, undefined).length <= MAX_SESSION_REFERENCES) return true;
-    toast.error(t('newChat.chatInput.tooManyTaskReferences', { max: MAX_SESSION_REFERENCES }));
-    return false;
-  }, [t]);
   const dispatchSend = useCallback(
     async (deliveryMode: MessageDeliveryMode = 'queue') => {
       if (!editor) return;
@@ -6434,7 +6432,6 @@ export function ChatInput({
           slashCommandRanges = rebaseInlineRangesAfterSlashCommandRewrite(slashCommandRanges, routedText, rewritten);
           routedText = rewritten;
         }
-        if (!taskReferencesFit(routedText)) return;
         let recentUsageMarked = false;
         const markRecentPluginUsage = () => {
           if (!usedGhost || recentUsageMarked || sourceRemoteGhosts) return;
@@ -6900,7 +6897,6 @@ export function ChatInput({
       navigate,
       planModeEntry,
       captureSendFocusForRestore,
-      taskReferencesFit,
       slashCommandsReady,
       mergedCommands,
     ],
@@ -6934,7 +6930,6 @@ export function ChatInput({
     const content = serializeEditorContent(editor);
     const completedAttachments = [...latestAttachmentsRef.current];
     if (content.text.trim().length === 0 && completedAttachments.length === 0) return;
-    if (!taskReferencesFit(content.text)) return;
 
     setSendDispatchInFlight(true);
     try {
@@ -6958,7 +6953,6 @@ export function ChatInput({
     sendDispatchInFlight,
     waitForFolders,
     folderTransfers.hasPending,
-    taskReferencesFit,
     t,
     voiceBusyOnCurrentComposer,
   ]);
@@ -9628,6 +9622,7 @@ export function ChatInput({
   usePromptRecommendationPrediction({
     sessionId,
     recommendation,
+    snapshotRevision: completedReplyRevision ?? undefined,
     canPredict:
       recommendationComposerReady && !!editor && !editor.isDestroyed &&
       deviceLinkDeviceId !== undefined && predictionAgentKind != null &&

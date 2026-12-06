@@ -113,21 +113,35 @@ export function refreshHomeSessionPr(
     previous: HomeSessionPrInfo | null,
     options?: { reuseStatuses: boolean },
   ) => Promise<HomeSessionPrInfo | null> & { cancel?: () => void },
-  options: { now: number; refreshKey?: string; eventful?: boolean; persist?: HomeSessionPrPersistTarget },
+  options: {
+    now: number;
+    refreshKey?: string;
+    eventful?: boolean;
+    /** In-app Home return: reuse unchanged rows inside the computer's 60 s status cache window. */
+    reuseRecentStatuses?: boolean;
+    persist?: HomeSessionPrPersistTarget;
+  },
 ): number {
   const entry = entries.get(key);
   let reuseStatuses = false;
   if (entry) {
     const age = options.now - entry.fetchedAt;
-    const eventful = options.eventful === true || entry.refreshKey !== options.refreshKey;
+    const taskChanged = entry.refreshKey !== options.refreshKey;
+    const homeResumeOnly = options.eventful === true && options.reuseRecentStatuses === true && !taskChanged;
+    const eventful = options.eventful === true || taskChanged;
+    const statusAt = entry.value ? entry.statusAt : entry.confirmed ? entry.fetchedAt : undefined;
+    if (homeResumeOnly && age < HOST_STATUS_CACHE_MS
+      && statusAt !== undefined && options.now - statusAt < HOST_STATUS_CACHE_MS) {
+      return 0;
+    }
     if (entry.inflight) return eventful ? Math.max(MIN_REFETCH_MS - age, IN_FLIGHT_RETRY_MS) : 0;
     if (age < (eventful ? MIN_REFETCH_MS : PR_STATUS_REFRESH_INTERVAL_MS)) {
       return eventful ? MIN_REFETCH_MS - age : 0;
     }
-    // Only a task update qualifies: returning to the list or the app is the user looking
-    // again, and routine polls are already longer than the computer's cache.
-    reuseStatuses = options.eventful !== true
-      && entry.refreshKey !== options.refreshKey
+    // Returning to the app from another app forces a fresh status read; task updates and
+    // in-app Home returns reuse statuses inside the computer's 60 s PrStatusService cache.
+    reuseStatuses = (options.eventful !== true || options.reuseRecentStatuses === true)
+      && (taskChanged || options.reuseRecentStatuses === true)
       && entry.statusAt !== undefined
       && options.now - entry.statusAt < HOST_STATUS_CACHE_MS;
   }
