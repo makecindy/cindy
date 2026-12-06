@@ -451,7 +451,7 @@ function hasOrcaDispatchSignal(toolName: string, payload: Record<string, unknown
   }
   if (toolName === 'send_to_worker') {
     const wakeKind = payload.wake_kind;
-    return wakeKind === 'already-active' || wakeKind === 'queued' || wakeKind === 'steered';
+    return wakeKind === 'already-active' || wakeKind === 'queued' || wakeKind === 'steered' || wakeKind === 'resumed';
   }
   return false;
 }
