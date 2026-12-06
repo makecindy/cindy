@@ -5,6 +5,7 @@ import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { isCodexGatewayWireModel, type AuthStrategy, type CatalogModel, type ProviderAccess } from '@cindy/model-providers';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole, orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import path from 'node:path';
+import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
 
 import { isCredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { isSubscriptionDirectModel } from '../../shared/subscriptionModels.js';
@@ -365,7 +366,7 @@ export type OrcaRemoteWorkerOpenResult =
   | {
       ok: false;
       errorCode: Extract<OrcaWorkerCreationErrorCode,
-        `REMOTE_AGENT_${string}` | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'DELIVERY_UNKNOWN' | 'INTERNAL' |
+        `REMOTE_AGENT_${string}` | 'PROVIDER_ROUTE_UNAVAILABLE' | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'DELIVERY_UNKNOWN' | 'INTERNAL' |
         'REMOTE_WORKDIR_NOT_FOUND' | 'REMOTE_WORKDIR_NOT_DIRECTORY' | 'REMOTE_WORKDIR_INVALID' | 'REMOTE_WORKDIR_UNAVAILABLE'>;
       message: string;
     };
@@ -905,16 +906,23 @@ const SHARE_ROUTE_REJECTION = /\[(REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|UNAVAILAB
 /** 读不到 Worker 的 Agent 所在电脑的目录：分享保留具体原因，其余按那台连不上。 */
 export function agentDeviceCatalogFailure(err: unknown): {
   ok: false;
-  errorCode: Extract<OrcaWorkerCreationErrorCode, `REMOTE_AGENT_${string}`>;
+  errorCode: Extract<OrcaWorkerCreationErrorCode, `REMOTE_AGENT_${string}` | 'PROVIDER_ROUTE_UNAVAILABLE'>;
   message: string;
 } {
   const message = err instanceof Error ? err.message : String(err);
+  if (message.startsWith('[PROVIDER_ROUTE_UNAVAILABLE]')) {
+    return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message };
+  }
   const share = SHARE_ROUTE_REJECTION.exec(message)?.[1] as
     | 'REMOTE_AGENT_SHARE_PAUSED'
     | 'REMOTE_AGENT_SHARE_REMOVED'
     | 'REMOTE_AGENT_SHARE_UNAVAILABLE'
     | 'REMOTE_AGENT_SHARE_LEGACY_DISABLED'
     | undefined;
+  if (!share && (isAccessRevokedRemoteError(err) || message === 'access revoked by target device')) {
+    return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+      message: 'The model computer has revoked access from the task computer.' };
+  }
   return share
     ? { ok: false, errorCode: share, message: `the shared provider for this Worker is not available: ${message}` }
     : {
