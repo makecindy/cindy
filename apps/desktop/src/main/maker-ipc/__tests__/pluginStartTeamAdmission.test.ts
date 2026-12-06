@@ -26,7 +26,7 @@ function fixture(initial = 'active', afterConfirmation = initial, useDefaults = 
   });
   const deps = { service, getCurrentDbClientSnapshot: () => epoch, PluginTaskError, assertPluginTaskResult, startOrcaTeamForCaller: start,
     isPluginTaskAuthorized: () => true, isPluginTaskPermissionAllowed,
-    orcaLifecycleService: { getLeadPermissionMode: () => task.permissionMode },
+    maker: { getSession: () => null },
     getPluginTaskDefaults: () => useDefaults ? ({ permissionMode: configuredPermission }) : undefined };
   const run = new Function(...Object.keys(deps), js)(...Object.values(deps));
   return { run: () => run('plugin', { kind: 'startTeam', taskId: 'task', ...(workerPermissionMode ? { workerPermissionMode } : {}) }), start, create };
@@ -153,31 +153,43 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
   // Full access preference stays untouched, with no extra Worker confirmation. Gap: only the
   // no-choice path was covered. Minimal failing input: workerPermissionMode 'auto', preference Full. Unit.
   it.each([
-    { coordinator: 'auto', requested: 'auto', live: undefined },
-    { coordinator: 'bypassPermissions', requested: 'auto', live: undefined },
-    { coordinator: 'bypassPermissions', requested: 'bypassPermissions', live: undefined },
-    { coordinator: 'bypassPermissions', requested: 'bypassPermissions', live: 'auto' },
-    { coordinator: 'bypassPermissions', requested: 'bypassPermissions', live: null },
-  ] as const)('$coordinator coordinator requests team-only $requested Workers (live override: $live)', async ({ coordinator, requested, live }) => {
+    { coordinator: 'auto', requested: 'auto', live: undefined, existing: false, downgrade: false },
+    { coordinator: 'bypassPermissions', requested: 'auto', live: undefined, existing: false, downgrade: false },
+    { coordinator: 'bypassPermissions', requested: 'bypassPermissions', live: undefined, existing: false, downgrade: false },
+    { coordinator: 'bypassPermissions', requested: 'bypassPermissions', live: 'bypassPermissions', existing: true, downgrade: false },
+    { coordinator: 'bypassPermissions', requested: 'bypassPermissions', live: 'auto', existing: false, downgrade: false },
+    { coordinator: 'bypassPermissions', requested: 'bypassPermissions', live: null, existing: false, downgrade: false },
+    { coordinator: 'bypassPermissions', requested: 'bypassPermissions', live: 'bypassPermissions', existing: false, downgrade: true },
+    { coordinator: 'bypassPermissions', requested: 'bypassPermissions', live: 'bypassPermissions', existing: true, downgrade: true },
+  ] as const)('$coordinator requests $requested (live: $live, existing: $existing, downgrade: $downgrade)', async ({ coordinator, requested, live, existing, downgrade }) => {
     let preference: 'auto' | 'bypassPermissions' = requested === 'auto' ? 'bypassPermissions' : 'auto';
     const before = preference;
     const task = { taskId: 'task', status: 'active', revision: 1, permissionMode: coordinator, planModeEnabled: false,
       workingDir: '/answer', resolvedConfig: { agentKind: 'codex', model: 'model', providerId: 'mine', effort: 'high', fastMode: false } };
+    let liveMode: 'auto' | 'bypassPermissions' | null | undefined = live;
+    let activated = false;
     const setTeamWorkerPermissionMode = vi.fn(async () => {});
     const deps = {
-      getActiveTeamByLead: vi.fn(async () => null),
+      getActiveTeamByLead: vi.fn(async () => existing ? { id: 'team', leadSessionId: 'task' } : null),
       createActiveTeam: vi.fn(async () => ({ id: 'team', leadSessionId: 'task' })),
       isOrphanedTeamInit: vi.fn(async () => false), getWorkerPermissionMode: () => preference,
-      getLeadPermissionMode: () => live === undefined ? coordinator : live,
+      getLeadPermissionMode: () => liveMode === undefined ? coordinator : liveMode,
       setWorkerPermissionMode: vi.fn(mode => { preference = mode; }), setTeamWorkerPermissionMode,
       createWorkerInTeam: vi.fn(), dispatchWorkerTask: vi.fn(), markTeamEnded: vi.fn(),
       setSessionOrcaRole: vi.fn(async () => { task.revision++; }), clearKnownNonOrcaSession: vi.fn(),
-      setLeadVendorOptions: vi.fn(), clearLeadVendorOptions: vi.fn(),
+      setLeadVendorOptions: vi.fn(async () => { activated = true; }), clearLeadVendorOptions: vi.fn(),
       sendWorkerReadyPlaceholder: vi.fn(), rollbackCreatedWorker: vi.fn(), broadcastSessionCreated: vi.fn(), broadcastOrcaWorkerChanged: vi.fn(),
     } as unknown as OrcaLifecycleDeps;
     const confirm = vi.fn(async () => ({ confirmed: true }));
     const epoch = {};
-    const callbacks = { service: { get: vi.fn(async () => structuredClone(task)), completeOperation: async <T>(fn: () => Promise<T>) => fn() },
+    const getTask = vi.fn(async () => {
+      const snapshot = structuredClone(task);
+      await Promise.resolve();
+      if (activated && downgrade) liveMode = 'auto';
+      return snapshot;
+    });
+    const callbacks = { service: { get: getTask, completeOperation: async <T>(fn: () => Promise<T>) => fn() },
+      maker: { getSession: () => liveMode === undefined ? null : { stablePermissionModeState: liveMode === null ? null : { mode: liveMode } } },
       getCurrentDbClientSnapshot: () => epoch, PluginTaskError, assertPluginTaskResult, isPluginTaskPermissionAllowed,
       isPluginTaskAuthorized: () => true, getPluginTaskDefaults: () => ({ permissionMode: 'bypassPermissions', workingDir: '/answer' }),
       assertLeadCollabProjectEnabled: async () => {}, getWorkerPermissionModeFromCreationPrefs: () => preference,
@@ -185,9 +197,10 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
       orcaLifecycleService: createOrcaLifecycleService(deps) };
     const run = new Function(...Object.keys(callbacks), wired)(...Object.values(callbacks));
     const result = run('plugin', { kind: 'startTeam', taskId: 'task', workerPermissionMode: requested });
-    if (live !== undefined) {
-      await expect(result).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
-      expect(deps.createActiveTeam).not.toHaveBeenCalled();
+    if (live === 'auto' || live === null || downgrade) {
+      await expect(result).rejects.toMatchObject({ code: downgrade ? 'INTERNAL' : 'PERMISSION_DENIED' });
+      expect(deps.createActiveTeam).toHaveBeenCalledTimes(downgrade && !existing ? 1 : 0);
+      expect(deps.markTeamEnded).toHaveBeenCalledTimes(downgrade && !existing ? 1 : 0);
       expect(setTeamWorkerPermissionMode).not.toHaveBeenCalled();
     } else {
       await expect(result).resolves.toMatchObject({ ok: true, teamId: 'team', workerPermissionMode: requested });

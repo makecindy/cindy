@@ -18929,20 +18929,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         // Becoming Lead changes revision through orcaRole, but may not change admission facts.
         const admission = (view: typeof task) => JSON.stringify([view.resolvedConfig, view.permissionMode, view.planModeEnabled, view.workingDir]);
         const expectedAdmission = admission(task);
-        assertPluginWorkerAuthorized(pluginId, task);
         // Team-only Worker permission: never looser than the coordinator, never the global preference.
         const workerPermissionMode = request.workerPermissionMode;
-        if (workerPermissionMode === 'bypassPermissions' && task.permissionMode !== 'bypassPermissions') {
-          throw new PluginTaskError('PERMISSION_DENIED', 'Full access Workers need a Full access plugin coordinator');
-        }
-        const result = await startOrcaTeamForCaller(task.taskId, workerPermissionMode, async (activationStarted) => {
-          if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-          if (workerPermissionMode === 'bypassPermissions' && await orcaLifecycleService.getLeadPermissionMode?.(task.taskId) !== 'bypassPermissions') {
+        const assertCoordinator = (view: typeof task) => {
+          assertPluginWorkerAuthorized(pluginId, view);
+          if (workerPermissionMode !== 'bypassPermissions') return;
+          const live = maker.getSession(view.taskId);
+          if (view.permissionMode !== 'bypassPermissions' || (live && live.stablePermissionModeState?.mode !== 'bypassPermissions')) {
             throw new PluginTaskError('PERMISSION_DENIED', 'Full access Workers need a Full access plugin coordinator');
           }
+        };
+        assertCoordinator(task);
+        const result = await startOrcaTeamForCaller(task.taskId, workerPermissionMode, async (activationStarted) => {
+          if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
           const fresh = await service.get(pluginId, task.taskId);
           if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-          assertPluginWorkerAuthorized(pluginId, fresh);
+          assertCoordinator(fresh);
           if (configuredDirectory !== getPluginTaskDefaults(pluginId)?.workingDir) throw new PluginTaskError('PERMISSION_DENIED', 'Plugin directory authorization changed');
           if ((!activationStarted && fresh.revision !== task.revision) || admission(fresh) !== expectedAdmission) throw new PluginTaskError('STALE_REVISION', 'Task changed during team activation');
         }, service.completeOperation, false);
