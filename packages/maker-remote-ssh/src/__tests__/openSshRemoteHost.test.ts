@@ -10,6 +10,7 @@ import * as credentials from '../credentials.js';
 vi.mock('../OpenSshMaster.js', () => ({
   OpenSshMaster: {
     configSupportsGssapi: vi.fn(),
+    hasKnownHostKey: vi.fn(),
     connect: vi.fn(),
   },
 }));
@@ -56,6 +57,7 @@ function createMaster() {
     openReverseForward: vi.fn(),
   };
   vi.mocked(OpenSshMaster.configSupportsGssapi).mockResolvedValue(true);
+  vi.mocked(OpenSshMaster.hasKnownHostKey).mockResolvedValue(true);
   vi.mocked(OpenSshMaster.connect).mockResolvedValue(master as unknown as OpenSshMaster);
   return master;
 }
@@ -128,4 +130,33 @@ describe('RemoteHost with system OpenSSH', () => {
       await host.disconnect();
     }
   });
+
+  // PR #14530 P2 r4810213208: RemoteHost.hasKnownHostKey must recognize a ready
+  // OpenSSH session or a system-trusted GSSAPI config without writing Cindy's
+  // store, while leaving unknown and manual hosts unverified.
+  it.each(['ready-openssh', 'known-in-openssh', 'unknown-in-openssh', 'manual-host'] as const)(
+    'reports read-only host-key trust for %s',
+    async (mode) => {
+      createMaster();
+      const host = createHost(mode === 'manual-host' ? { ...endpoint, source: 'manual' } : endpoint);
+      vi.mocked(OpenSshMaster.hasKnownHostKey).mockResolvedValue(mode === 'known-in-openssh');
+      try {
+        if (mode === 'ready-openssh') {
+          await host.connect();
+          expect(await host.hasKnownHostKey()).toBe(true);
+          expect(OpenSshMaster.hasKnownHostKey).not.toHaveBeenCalled();
+          return;
+        }
+        expect(await host.hasKnownHostKey()).toBe(mode === 'known-in-openssh');
+        if (mode === 'manual-host') {
+          expect(OpenSshMaster.hasKnownHostKey).not.toHaveBeenCalled();
+        } else {
+          expect(OpenSshMaster.hasKnownHostKey).toHaveBeenCalledExactlyOnceWith(endpoint);
+        }
+        expect(OpenSshMaster.connect).not.toHaveBeenCalled();
+      } finally {
+        await host.disconnect();
+      }
+    },
+  );
 });

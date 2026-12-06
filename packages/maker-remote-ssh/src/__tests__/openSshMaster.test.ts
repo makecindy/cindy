@@ -211,15 +211,24 @@ describe('OpenSSH remote command readiness', () => {
 
   // The relay owns a separate transport at MaxSessions=1 (P2 r4803300081).
   // Cover every exit owner through the public handle, including unexpected
-  // transport exit. Process fakes isolate lifecycle races in the unit tier;
-  // actual per-connection session admission is covered by the integration test.
-  it.each(['forward-close', 'owner-close', 'relay-exit', 'owner-exit', 'cleanup-error'])('isolates control configuration and releases the relay transport on %s', async outcome => {
+  // transport exit. On owner-close/owner-exit (P2 r4810213211), the remote
+  // temp-dir cleanup must still execute before tearing down the relay transport.
+  // Process fakes isolate lifecycle races in the unit tier; actual per-connection
+  // session admission and directory removal are covered by the integration test.
+  it.each(['forward-close', 'owner-close', 'relay-exit', 'owner-exit', 'cleanup-error'])('isolates control configuration and cleans up before releasing the relay transport on %s', async outcome => {
     const relay = fakeProcess();
     relay.stdin.once('data', () => {
       queueMicrotask(() => relay.stdout.write(Buffer.from('\x01' + '37431\n')));
     });
     const relayMaster = fakeProcess();
-    const commands = [reply('/tmp/cindy-forward.abcdefgh\n'), relay, reply('')];
+    const events: string[] = [];
+    const cleanup = reply('');
+    const originalKill = relayMaster.kill;
+    relayMaster.kill = vi.fn((signal?: string) => {
+      events.push('transport-close');
+      return originalKill(signal);
+    });
+    const commands = [reply('/tmp/cindy-forward.abcdefgh\n'), relay, cleanup];
     mocked.mkdtemp.mockResolvedValueOnce('/tmp/cindy-ssh-relay-unit');
     if (outcome === 'cleanup-error') mocked.rm.mockImplementation(async (path: string) => {
       if (path === '/tmp/cindy-ssh-relay-unit') throw new Error('socket cleanup failed');
@@ -233,6 +242,7 @@ describe('OpenSSH remote command readiness', () => {
       }
       const command = commands.shift();
       if (!command) throw new Error('Unexpected SSH command');
+      if (command === cleanup) events.push('remote-cleanup');
       return command;
     });
     const forward = await master.openReverseForward({ localHost: '127.0.0.1', localPort: 37430, remotePort: 37431 });
@@ -242,6 +252,8 @@ describe('OpenSSH remote command readiness', () => {
     else masterProcess.kill();
     await forward.closed;
     await forward.close();
+    expect(commands).toHaveLength(0);
+    expect(events).toEqual(['remote-cleanup', 'transport-close']);
     expect(relayMaster.kill).toHaveBeenCalledOnce();
     if (outcome === 'forward-close' || outcome === 'relay-exit' || outcome === 'cleanup-error') expect(host.getStatus()).toBe('ready');
     const requests: string[][] = mocked.execFile.mock.calls.map(call => call[1]).filter(args => args.includes('-R'));
@@ -307,5 +319,70 @@ describe('OpenSSH remote command readiness', () => {
     if (failure === 'invalid-ready') child.stdout.write(Buffer.from('unexpected output'));
     await rejected;
     expect(child.kill).toHaveBeenCalled();
+  });
+
+  // PR #14530 P2 r4810213208: read-only OpenSSH trust preflight must distinguish
+  // trusted, alias-keyed, CA-trusted, revoked-only, missing and non-GSSAPI hosts
+  // without opening any SSH connection. Unit tier fakes only execFile stdout.
+  it.each([
+    {
+      name: 'known-port-22', port: 22, gssapi: 'yes', alias: undefined,
+      keygenOut: '# Host server.example.test found: line 1\nserver.example.test ssh-ed25519 AAAA\n',
+      expectedLookup: 'server.example.test', expected: true,
+    },
+    {
+      name: 'known-custom-port', port: 2222, gssapi: 'yes', alias: undefined,
+      keygenOut: '# Host [server.example.test]:2222 found: line 1\n[server.example.test]:2222 ssh-ed25519 AAAA\n',
+      expectedLookup: '[server.example.test]:2222', expected: true,
+    },
+    {
+      name: 'host-key-alias', port: 2222, gssapi: 'yes', alias: 'pinned.alias.test',
+      keygenOut: '# Host pinned.alias.test found: line 1\npinned.alias.test ssh-ed25519 AAAA\n',
+      expectedLookup: 'pinned.alias.test', expected: true,
+    },
+    {
+      name: 'cert-authority', port: 22, gssapi: 'yes', alias: undefined,
+      keygenOut: '# Host server.example.test found: line 1 CA\n@cert-authority *.example.test ssh-ed25519 AAAA\n',
+      expectedLookup: 'server.example.test', expected: true,
+    },
+    {
+      name: 'revoked-only', port: 22, gssapi: 'yes', alias: undefined,
+      keygenOut: '# Host server.example.test found: line 1 REVOKED\n@revoked server.example.test ssh-ed25519 AAAA\n',
+      expectedLookup: 'server.example.test', expected: false,
+    },
+    {
+      name: 'missing', port: 22, gssapi: 'yes', alias: undefined,
+      keygenOut: null, expectedLookup: 'server.example.test', expected: false,
+    },
+    {
+      name: 'non-gssapi', port: 22, gssapi: 'no', alias: undefined,
+      keygenOut: null, expectedLookup: null, expected: false,
+    },
+  ])('checks read-only OpenSSH known_hosts trust: $name', async ({ port, gssapi, alias, keygenOut, expectedLookup, expected }) => {
+    const keygenCalls: string[][] = [];
+    mocked.execFile.mockImplementation((file: string, args: string[], _options, callback) => {
+      if (file === '/usr/bin/ssh') {
+        const lines = [
+          `gssapiauthentication ${gssapi}`,
+          'hostname server.example.test',
+          'user tester',
+          `port ${port}`,
+          'userknownhostsfile /tmp/known_hosts /tmp/known_hosts2',
+          ...(alias ? [`hostkeyalias ${alias}`] : []),
+        ];
+        queueMicrotask(() => callback(null, { stdout: lines.join('\n') + '\n', stderr: '' }));
+        return fakeProcess();
+      }
+      keygenCalls.push(args);
+      if (keygenOut === null) queueMicrotask(() => callback(new Error('not found'), '', ''));
+      else queueMicrotask(() => callback(null, { stdout: keygenOut, stderr: '' }));
+      return fakeProcess();
+    });
+    const known = await OpenSshMaster.hasKnownHostKey({
+      id: 'gssapi-fixture', hostname: 'server.example.test', user: 'tester', port,
+    });
+    expect(known).toBe(expected);
+    if (expectedLookup === null) expect(keygenCalls).toHaveLength(0);
+    else expect(keygenCalls[0]).toEqual(['-F', expectedLookup, '-f', '/tmp/known_hosts']);
   });
 });

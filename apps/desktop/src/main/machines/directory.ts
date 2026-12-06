@@ -79,7 +79,7 @@ export interface MachineDirectoryDeps {
   /** 在那台主机上跑只读状态命令，返回输出；连不上时抛错。 */
   readSsh(id: string, options: { allowFirstTrust: false }): Promise<string>;
   /** 这台的密钥是否已被信任过；不连接。 */
-  isSshKeyKnown(hostname: string, port: number): Promise<boolean>;
+  isSshKeyKnown(hostname: string, port: number, id?: string): Promise<boolean>;
   /** 传输层等多久算这次没问到：一台卡住不能拖住其他机器。 */
   probeTimeoutMs?: number;
 }
@@ -101,7 +101,7 @@ const withTimeout = async <T>(work: Promise<T>, ms: number): Promise<T> => {
 async function probeSsh(host: Awaited<ReturnType<MachineDirectoryDeps['listSsh']>>[number], deps: MachineDirectoryDeps): Promise<SshMachine> {
   const empty = { os: null, arch: null, status: null };
   try {
-    if (!await deps.isSshKeyKnown(host.hostname, host.port)) return { ...host, availability: 'unverified', ...empty };
+    if (!await deps.isSshKeyKnown(host.hostname, host.port, host.id)) return { ...host, availability: 'unverified', ...empty };
     const parsed = parseSshStatus(await withTimeout(deps.readSsh(host.id, { allowFirstTrust: false }), deps.probeTimeoutMs ?? SSH_PROBE_TIMEOUT_MS));
     return parsed
       ? { ...host, availability: 'reachable', os: parsed.os, arch: parsed.arch, status: parsed.status }

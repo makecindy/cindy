@@ -1914,7 +1914,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               }));
             },
             sshConfigProblem: () => sshConfigProblem,
-            isSshKeyKnown: async (hostname, port) => (await loadRemoteSsh()).isRemoteHostKeyKnown(hostname, port),
+            isSshKeyKnown: async (hostname, port, id) => (await loadRemoteSsh()).isRemoteHostKeyKnown(hostname, port, id),
             readSsh: async (id, options) => {
               const remoteSsh = await loadRemoteSsh();
               await remoteSsh.ensureRemoteHostReady(id, options);

@@ -11,8 +11,51 @@ import { openSshCommand } from './openSshCommand.js';
 import { openSshReverseRelay } from './openSshReverseRelay.js';
 
 const ssh = '/usr/bin/ssh';
+const sshKeygen = '/usr/bin/ssh-keygen';
 const execFileAsync = promisify(execFile);
 const remoteDirectory = /^\/tmp\/cindy-forward\.[A-Za-z0-9]{8}$/u;
+
+interface EffectiveOpenSshConfig {
+  hostKeyAlias?: string;
+  knownHostsFiles: string[];
+}
+
+async function resolveEffectiveGssapiConfig(endpoint: SshEndpoint): Promise<EffectiveOpenSshConfig | undefined> {
+  if (!endpoint.id || endpoint.id.startsWith('-') || /[\s\x00]/u.test(endpoint.id)) return undefined;
+  const result = await execFileAsync(ssh, ['-G', endpoint.id], {
+    timeout: 2_000,
+    maxBuffer: 128 * 1024,
+  }).catch(() => undefined);
+  if (!result) return undefined;
+  const lines = result.stdout.split('\n');
+  const value = (name: string) => lines
+    .find((line) => line.startsWith(name + ' '))?.slice(name.length + 1).trim();
+  const values = (name: string) => lines
+    .filter((line) => line.startsWith(name + ' '))
+    .map((line) => line.slice(name.length + 1).trim());
+  if (
+    value('gssapiauthentication') !== 'yes'
+    || value('hostname') !== endpoint.hostname
+    || value('user') !== endpoint.user
+    || value('port') !== String(endpoint.port)
+  ) {
+    return undefined;
+  }
+  const rawAlias = value('hostkeyalias');
+  const hostKeyAlias = rawAlias && rawAlias !== 'none' ? rawAlias : undefined;
+  const candidates = new Set<string>();
+  for (const raw of [...values('userknownhostsfile'), ...values('globalknownhostsfile')]) {
+    if (!raw || raw === 'none' || raw === '/dev/null') continue;
+    const parts = raw.split(/\s+/u);
+    for (const part of parts) {
+      if (part && part !== 'none' && part !== '/dev/null' && !part.startsWith('-')) {
+        candidates.add(part);
+      }
+    }
+    if (parts.length > 1 && !raw.startsWith('-')) candidates.add(raw);
+  }
+  return { hostKeyAlias, knownHostsFiles: [...candidates] };
+}
 
 type CommandState =
   | { kind: 'starting'; abort: AbortController }
@@ -102,7 +145,7 @@ const readCommand = [
 /** An application-owned session for an alias already trusted by system OpenSSH. */
 export class OpenSshMaster {
   private readonly commands = new Map<ChildProcessWithoutNullStreams, CommandState>();
-  private readonly forwardMasters = new Set<Promise<OpenSshMaster>>();
+  private readonly forwards = new Set<() => Promise<void>>();
   private closing: Promise<void> | undefined;
 
   private constructor(
@@ -115,18 +158,29 @@ export class OpenSshMaster {
   get closed(): Promise<void> { return this.stopped; }
 
   static async configSupportsGssapi(endpoint: SshEndpoint): Promise<boolean> {
-    if (endpoint.id.startsWith('-') || /[\s\x00]/u.test(endpoint.id)) return false;
-    const result = await execFileAsync(ssh, ['-G', endpoint.id], {
-      timeout: 2_000,
-      maxBuffer: 128 * 1024,
-    }).catch(() => undefined);
-    if (!result) return false;
-    const value = (name: string) => result.stdout.split('\n')
-      .find((line) => line.startsWith(name + ' '))?.slice(name.length + 1);
-    return value('gssapiauthentication') === 'yes'
-      && value('hostname') === endpoint.hostname
-      && value('user') === endpoint.user
-      && value('port') === String(endpoint.port);
+    return (await resolveEffectiveGssapiConfig(endpoint)) !== undefined;
+  }
+
+  /** Read-only check against OpenSSH's configured known_hosts files; never connects or modifies trust. */
+  static async hasKnownHostKey(endpoint: SshEndpoint): Promise<boolean> {
+    const config = await resolveEffectiveGssapiConfig(endpoint);
+    if (!config || config.knownHostsFiles.length === 0) return false;
+    const lookupHost = config.hostKeyAlias
+      ?? (endpoint.port === 22 ? endpoint.hostname : `[${endpoint.hostname}]:${endpoint.port}`);
+    if (!lookupHost || lookupHost.startsWith('-') || /[\s\x00]/u.test(lookupHost)) return false;
+    for (const file of config.knownHostsFiles) {
+      const result = await execFileAsync(sshKeygen, ['-F', lookupHost, '-f', file], {
+        timeout: 2_000,
+        maxBuffer: 128 * 1024,
+      }).catch(() => undefined);
+      if (!result) continue;
+      const trusted = result.stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .some((line) => line.length > 0 && !line.startsWith('#') && !line.startsWith('@revoked '));
+      if (trusted) return true;
+    }
+    return false;
   }
 
   static async connect(endpoint: SshEndpoint): Promise<OpenSshMaster> {
@@ -354,18 +408,30 @@ export class OpenSshMaster {
     if (this.closing) throw new Error('OpenSSH connection is closing');
 
     // Each permanent relay gets its own transport: even MaxSessions=1 must leave
-    // the command master and other reverse forwards usable. Register the promise
-    // before awaiting it so disconnect also owns connections still being opened.
+    // the command master and other reverse forwards usable. Register teardown
+    // before awaiting connect so owner disconnect finishes the forward's remote
+    // cleanup while its dedicated transport is still open, then closes it.
     const connecting = OpenSshMaster.connect(this.endpoint);
-    this.forwardMasters.add(connecting);
+    let activeForward: OpenSshReverseForward | undefined;
+    let starting: Promise<OpenSshReverseForward | undefined> | undefined;
+    let releasing: Promise<void> | undefined;
     // A local socket-directory cleanup failure must not suppress the already
     // closed forward's notification or prevent its keeper from recovering.
-    const release = () => connecting.then(connection => connection.close()).catch(() => {})
-      .finally(() => this.forwardMasters.delete(connecting));
+    const release = () => releasing ??= connecting.then(connection => connection.close()).catch(() => {})
+      .finally(() => this.forwards.delete(teardown));
+    const teardown = async (): Promise<void> => {
+      const forward = activeForward ?? (starting ? await starting : undefined);
+      await forward?.close().catch(() => {});
+      await release();
+    };
+    this.forwards.add(teardown);
     try {
       const connection = await connecting;
       if (this.closing) throw new Error('OpenSSH connection is closing');
-      const forward = await connection.startReverseForward(options);
+      const startPromise = connection.startReverseForward(options);
+      starting = startPromise.catch(() => undefined);
+      const forward = await startPromise;
+      activeForward = forward;
       if (this.closing) {
         await forward.close();
         throw new Error('OpenSSH connection is closing');
@@ -377,7 +443,7 @@ export class OpenSshMaster {
         close: async () => { await forward.close(); await closed; },
       };
     } catch (error) {
-      await release().catch(() => {});
+      await teardown().catch(() => {});
       throw error;
     }
   }
@@ -390,6 +456,7 @@ export class OpenSshMaster {
     const destination = localHost === '::1' ? '[::1]' : localHost;
     const spec = socket + ':' + destination + ':' + localPort;
     let relay: ChildProcessWithoutNullStreams | undefined;
+    let relayExited: Promise<void> | undefined;
     let closing: Promise<void> | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     const close = () => closing ??= (async () => {
@@ -398,15 +465,26 @@ export class OpenSshMaster {
         relay.stdin.end();
         await this.signal(relay, 'TERM').catch(() => {});
         relay.kill();
+        if (relayExited) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            relayExited,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 2_000);
+              timer.unref();
+            }),
+          ]);
+          clearTimeout(timer);
+        }
       }
       await this.control('cancel', spec).catch(() => {});
-      await this.runCommand('rm -f ' + socket + ' && rmdir ' + directory).catch(() => {});
+      await this.runCommand('rm -f ' + socket + ' && { [ ! -d ' + directory + ' ] || rmdir ' + directory + '; }').catch(() => {});
     })();
 
     try {
       await this.control('forward', spec);
       relay = await this.exec('exec python3 -c ' + shellArgument(openSshReverseRelay) + ' ' + socket + ' ' + remotePort, { timeoutMs: 8_000 });
-      const exited = new Promise<void>((resolve) => relay?.once('close', () => resolve()));
+      relayExited = new Promise<void>((resolve) => relay?.once('close', () => resolve()));
       const boundPort = await waitForRelay(relay);
       // A half-open SSH session may never deliver EOF. Stop its remote listener
       // within 30s of losing these heartbeats, even if the old sshd stays alive.
@@ -414,7 +492,7 @@ export class OpenSshMaster {
         if (relay && !relay.stdin.destroyed && !relay.stdin.writableNeedDrain) relay.stdin.write('.');
       }, 5_000);
       heartbeat.unref();
-      const closed = exited.then(close);
+      const closed = relayExited.then(close);
       return { remotePort: boundPort, close, closed };
     } catch (error) {
       await close();
@@ -428,7 +506,7 @@ export class OpenSshMaster {
 
   private async stop(): Promise<void> {
     await Promise.allSettled([
-      ...[...this.forwardMasters].map(async connection => (await connection).close()),
+      ...[...this.forwards].map(teardown => teardown()),
       ...[...this.commands.keys()].map(async (child) => {
         const state = this.commands.get(child);
         try {

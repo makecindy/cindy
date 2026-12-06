@@ -719,6 +719,27 @@ export class RemoteHost {
   }
 
   /**
+   * Whether this host's key is already trusted by Cindy's store or system
+   * OpenSSH. Read-only: never connects or persists a new host key.
+   */
+  async hasKnownHostKey(): Promise<boolean> {
+    if (this.openSsh && this.status === 'ready') return true;
+    if (this.hostKeys) {
+      this.hostKeys.reload();
+      const keyId = this.cfg.hostKeyAlias ?? hostKeyId(this.cfg.hostname, this.cfg.port);
+      if ((await this.hostKeys.get(keyId)) !== null) return true;
+    }
+    if (
+      this.enableSystemOpenSsh
+      && this.cfg.source === 'ssh-config'
+      && !this.cfg.managedByCindy
+    ) {
+      return OpenSshMaster.hasKnownHostKey(this.cfg);
+    }
+    return false;
+  }
+
+  /**
    * Open the connection. Idempotent — if already ready/connecting, returns
    * the in-flight promise. Throws on definitive failure (auth, network).
    */

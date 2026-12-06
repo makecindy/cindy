@@ -389,7 +389,13 @@ export async function getRemoteSshPoolHydrated(): Promise<ConnectionPool> {
 }
 
 /** 这台主机的密钥是否已经被信任过。只读，不连接，也不会把新密钥记为可信。 */
-export async function isRemoteHostKeyKnown(hostname: string, port: number): Promise<boolean> {
+export async function isRemoteHostKeyKnown(hostname: string, port: number, id?: string): Promise<boolean> {
+  if (id) {
+    const host = getPool().get(id);
+    if (host && host.config.hostname === hostname && host.config.port === port) {
+      return host.hasKnownHostKey();
+    }
+  }
   // From disk, as the connection will read it: a record removed since the last read must not count.
   const store = getSharedHostKeyStore();
   store.reload();

@@ -2,7 +2,9 @@ import { EventEmitter } from 'node:events';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { ConnectionPool, FileHostKeyStore, hostKeyFingerprint } from '@cindy/maker-remote-ssh';
+import { OpenSshMaster } from '../../../../../../packages/maker-remote-ssh/src/OpenSshMaster.js';
 
 // #8403: isolate only transport/auth; execute the real directory, pool,
 // verifier and persisted synthetic store. No real SSH endpoint or user data.
@@ -184,5 +186,101 @@ it.each(['known', 'unknown', 'deleted', 'mismatch'] as const)(
       if (mode === 'unknown') expect(readSsh).not.toHaveBeenCalled();
       else expect(readSsh).toHaveBeenCalledExactlyOnceWith('probe', { allowFirstTrust: false });
     } finally { await pool.dispose(); await fs.rm(root, { recursive: true, force: true }); }
+  },
+);
+
+// Unit, PR #14530 P2 r4810213208: OpenSSH-connected or system-trusted hosts have no
+// Cindy known-hosts.json entry, so the read-only preflight must recognize them
+// without creating trust or connecting to unverified hosts.
+it.each(['ready-openssh', 'known-openssh', 'unknown-openssh', 'rejected-openssh'] as const)(
+  'recognizes system OpenSSH trust in listMachines without automatic first-trust: %s',
+  async (mode) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-14530-openssh-dir-'));
+    const file = path.join(root, 'known-hosts.json');
+    const store = new FileHostKeyStore(file);
+    const pool = new ConnectionPool({
+      hostKeys: store,
+      enableSystemOpenSsh: true,
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+    });
+    pool.add({
+      id: 'gssapi-box', hostname: 'kerberos.invalid', port: 22, user: 'fixture',
+      authMethod: 'agent', source: 'ssh-config', managedByCindy: false,
+    });
+    const probeOutput = 'os=Linux\narch=x86_64\ncores=4\nMemTotal: 1024 kB\nMemAvailable: 512 kB\nload=0.02\ndisk=100 40\n';
+    let closeMaster = () => {};
+    const fakeMaster = {
+      closed: new Promise<void>(resolve => { closeMaster = resolve; }),
+      close: vi.fn(async () => closeMaster()),
+      exec: vi.fn(async () => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: vi.fn(),
+        });
+        child.on('newListener', (event) => {
+          if (event !== 'close') return;
+          queueMicrotask(() => {
+            child.stdout.end(Buffer.from(probeOutput));
+            child.emit('close', 0, null);
+          });
+        });
+        return child;
+      }),
+      openReverseForward: vi.fn(),
+    };
+    vi.spyOn(OpenSshMaster, 'configSupportsGssapi').mockResolvedValue(true);
+    vi.spyOn(OpenSshMaster, 'hasKnownHostKey').mockResolvedValue(mode === 'known-openssh' || mode === 'rejected-openssh');
+    const connectSpy = vi.spyOn(OpenSshMaster, 'connect').mockImplementation(async () => {
+      if (mode === 'rejected-openssh') {
+        throw new Error('OpenSSH could not establish a trusted, non-interactive connection');
+      }
+      return fakeMaster as unknown as OpenSshMaster;
+    });
+    try {
+      if (mode === 'ready-openssh') await pool.connect('gssapi-box');
+      const readSsh = vi.fn(async (id: string, options: { allowFirstTrust: false }) => {
+        try {
+          if (pool.get(id)?.getStatus() !== 'ready') await pool.connect(id, options);
+        } catch (error) {
+          const { code, msg } = classifyConnectFailure(error);
+          throwIpcError(code, msg);
+        }
+        return (await pool.get(id)!.exec('probe', { timeoutMs: 8_000 })).stdout;
+      });
+      const result = await listMachines({
+        ...deps([], async () => status),
+        probeTimeoutMs: 8_000,
+        listSsh: async () => pool.list().map(({ config, status: connection }) => ({
+          kind: 'ssh' as const, id: config.id, hostname: config.hostname, port: config.port, user: config.user, connection,
+        })),
+        isSshKeyKnown: async (hostname, port, id) => {
+          const host = id ? pool.get(id) : undefined;
+          if (host && host.config.hostname === hostname && host.config.port === port) return host.hasKnownHostKey();
+          return false;
+        },
+        readSsh,
+      });
+      const expected = mode === 'ready-openssh' || mode === 'known-openssh'
+        ? 'reachable'
+        : mode === 'rejected-openssh' ? 'unreachable' : 'unverified';
+      expect(result.ssh[0]!.availability).toBe(expected);
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      if (mode === 'unknown-openssh') {
+        expect(readSsh).not.toHaveBeenCalled();
+        expect(connectSpy).not.toHaveBeenCalled();
+      } else if (mode === 'rejected-openssh') {
+        expect(readSsh).toHaveBeenCalledExactlyOnceWith('gssapi-box', { allowFirstTrust: false });
+        expect(connectSpy).toHaveBeenCalledOnce();
+      } else {
+        expect(readSsh).toHaveBeenCalledExactlyOnceWith('gssapi-box', { allowFirstTrust: false });
+        expect(result.ssh[0]!.status?.memory.availableBytes).toBe(512 * 1024);
+      }
+    } finally {
+      await pool.dispose();
+      vi.restoreAllMocks();
+      await fs.rm(root, { recursive: true, force: true });
+    }
   },
 );

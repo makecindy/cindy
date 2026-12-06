@@ -4,6 +4,7 @@
 export const openSshReverseRelay = String.raw`
 import asyncio
 import os
+import signal
 import sys
 
 socket_path, requested_port = sys.argv[1:3]
@@ -40,6 +41,11 @@ async def main():
         print(listener.sockets[0].getsockname()[1], flush=True)
         stopped = asyncio.Event()
         loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(sig, stopped.set)
+            except (NotImplementedError, RuntimeError):
+                pass
         lease = loop.call_later(lease_seconds, stopped.set)
         def heartbeat():
             nonlocal lease

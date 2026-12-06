@@ -1,8 +1,8 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Server, utils, type Connection, type SocketBindInfo } from 'ssh2';
 import { expect, it, vi } from 'vitest';
@@ -33,7 +33,7 @@ async function startServer(allowControl = true) {
   if (publicKey instanceof Error) throw publicKey;
   const clients = new Set<Connection>();
   const children = new Set<ChildProcessWithoutNullStreams>();
-  const stats = { sessions: 0, rejected: 0, controls: 0 };
+  const stats = { sessions: 0, rejected: 0, controls: 0, forwardDirs: new Set<string>() };
   const server = new Server({ hostKeys: [key.private] });
   server.on('connection', client => {
     clients.add(client);
@@ -104,7 +104,10 @@ async function startServer(allowControl = true) {
         });
       });
       forward.once('error', () => reject?.());
-      forward.listen(socketPath, () => accept?.());
+      forward.listen(socketPath, () => {
+        stats.forwardDirs.add(dirname(socketPath));
+        accept?.();
+      });
       forwards.set(socketPath, forward);
     });
     client.once('close', () => {
@@ -171,7 +174,8 @@ it.skipIf(!supported)('cancels at MaxSessions=1 without opening another exec ses
     await delay(300);
     await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(signalError).toBeUndefined();
-    expect(server.stats).toEqual({ sessions: 1, rejected: 0, controls: 1 });
+    expect({ sessions: server.stats.sessions, rejected: server.stats.rejected, controls: server.stats.controls })
+      .toEqual({ sessions: 1, rejected: 0, controls: 1 });
     await master.signal(child, 'KILL');
     const next = await master.exec('printf usable', { timeoutMs: 2_000 });
     const nextClosed = once(next, 'close');
@@ -193,7 +197,8 @@ it.skipIf(!supported)('refuses to start a command when its reserved signal chann
     master = await OpenSshMaster.connect(server.endpoint);
     await expect(master.exec(`printf unexpected > ${join(server.directory, 'written')}`, { timeoutMs: 2_000 })).rejects.toThrow();
     await expect(readFile(join(server.directory, 'written'))).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(server.stats).toEqual({ sessions: 1, rejected: 0, controls: 0 });
+    expect({ sessions: server.stats.sessions, rejected: server.stats.rejected, controls: server.stats.controls })
+      .toEqual({ sessions: 1, rejected: 0, controls: 0 });
   } finally {
     await master?.close();
     await server.close();
@@ -251,6 +256,11 @@ it.skipIf(!relaySupported).each([1, 2])('executes commands with %i live reverse 
     }
     await master.close();
     await Promise.all(forwards.map(forward => forward.closed));
+    expect(server.stats.forwardDirs.size).toBe(count);
+    for (const forwardDir of server.stats.forwardDirs) {
+      await expect(stat(forwardDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    expect(server.stats.rejected).toBe(0);
     for (const forward of forwards) {
       const socket = net.createConnection(forward.remotePort, '127.0.0.1');
       try {
