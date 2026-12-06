@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { Maker } from './maker.js';
 import { createAsyncQueue, type AsyncQueue } from './agents/shared/async-queue.js';
-import type { AgentSessionHandle, BaseAgent } from './agents/base-agent.js';
+import { AgentStartupStoppedError, type AgentSessionHandle, type BaseAgent } from './agents/base-agent.js';
 import { NotSupportedError, type Capabilities } from './types/capabilities.js';
 import type { SessionMeta, SessionStorage } from './interfaces/session-storage.js';
 import type { AgentEvent } from './types/events.js';
@@ -373,7 +373,8 @@ describe('Maker: agent on another computer', () => {
   it('only starts hosted sessions that carry the controller workspace', async () => {
     const agent = localAgent();
     const maker = new Maker({ agents: { pi: agent }, storage: storage(), logger });
-    await expect(maker.startHostedAgentSession('pi', { workingDir: '/shadow', model: 'm' })).rejects.toThrow(/deviceHosted/);
+    await expect(maker.startHostedAgentSession('pi', { workingDir: '/shadow', model: 'm' })).rejects.toBeInstanceOf(AgentStartupStoppedError);
+    expect(agent.startSession).not.toHaveBeenCalled();
     await maker.startHostedAgentSession('pi', {
       workingDir: '/shadow',
       model: 'm',
