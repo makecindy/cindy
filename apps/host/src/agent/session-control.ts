@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { EngineKind, Maker } from '@cindy/maker-core';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/localDb/sessionActivityFacts.js';
@@ -14,6 +15,7 @@ import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/a
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
 import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
 import { createSessionControlService, type SessionControlServiceDeps } from '../../../desktop/src/main/maker-ipc/sessionControlService.js';
+import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.js';
 import { createQueueReorderAdapter } from '../../../desktop/src/main/maker-ipc/sessionQueueControl.js';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import { runSessionExecutionAction } from '../../../desktop/src/main/maker-ipc/sessionExecutionActions.js';
@@ -24,7 +26,9 @@ import { revokeTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/make
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import { makerToDbAgentKind } from '../../../desktop/src/shared/agentKindConversion.js';
+import { findModelGroupRoute, modelGroupAutoSwitchFor } from '../../../desktop/src/shared/modelGroups.js';
 import { readModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import { readSessionSubscriptionAccountBinding } from '../../../desktop/src/main/subscription-accounts/session.js';
 import { accountIdValid } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { readTaskPoolAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
@@ -48,6 +52,11 @@ export function createHostSessionControl(ports: {
   isSelfDeviceId(deviceId: string): boolean;
   getKnownDeviceName(deviceId: string): string | null;
   readProviderGroupBinding(sessionId: string): unknown;
+  /** 与上下文圆环浮层同一份读取与写入（maker-context-window.ts）。 */
+  readSessionContextWindow: SessionControlServiceDeps['readSessionContextWindow'];
+  commitSessionContextWindowBudget: SessionControlServiceDeps['commitSessionContextWindowBudget'];
+  /** 与任务里「退出智能路由」同一条（model-groups unbindSession）。 */
+  detachSessionModelGroup: SessionControlServiceDeps['detachSessionModelGroup'];
   assertLocalOrcaExecution?(sessionId: string, row: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshotStrict>>>): Promise<void>;
 }) {
   const guards = new WeakMap<AgentInputQueuedMessage, TaskActionDeliveryGuard>();
@@ -115,21 +124,30 @@ export function createHostSessionControl(ports: {
     getLiveSession: getLive,
     getSessionActivitySnapshot: activity,
     getSessionRuntimeDetails: async id => {
-      const profiles = await ports.runtime.readSessionRuntimeProfiles(id);
+      const builtin = await ports.runtime.readSessionRuntimeProfiles(id);
+      const profiles = builtin ?? await readAcpSessionRuntimeProfiles(id, taskId => getLive(taskId) ?? undefined);
       if (!profiles) throwIpcError('NOT_FOUND', 'Session does not exist');
       const [state, meta, hasExplicitModel] = await Promise.all([
         activity(id), ports.getMaker()?.getSessionMeta(id), hasExplicitSessionTaskModel(id),
       ]);
       const effectiveDeviceId = profiles.effective.agentDeviceId ?? null;
       const locationKind = !effectiveDeviceId ? 'local' : isProviderShareAgentDeviceId(effectiveDeviceId) ? 'share' : 'device';
-      const accountId = locationKind === 'local' && !meta?.remoteHostId
+      const accountId = builtin && locationKind === 'local' && !meta?.remoteHostId
         ? readSessionSubscriptionAccountBinding(id)?.poolAccountId ?? readTaskPoolAccount(id, {
           status: state.recordStatus ?? 'active',
-          agentKind: makerToDbAgentKind(profiles.effective.agentKind),
+          agentKind: makerToDbAgentKind(builtin.effective.agentKind),
           providerId: profiles.effective.providerId,
         })?.accountId
         : null;
-      const managedBy = readModelGroupSessionBinding(id, { repair: false }) ? 'model-group'
+      const modelGroupBinding = readModelGroupSessionBinding(id, { repair: false });
+      const boundModelGroup = modelGroupBinding
+        ? {
+            id: modelGroupBinding.selection.id,
+            name: findModelGroupRoute(readModelGroupsConfigForSelected(), modelGroupBinding.selection)?.name
+              ?? modelGroupBinding.selection.id,
+          }
+        : null;
+      const managedBy = modelGroupBinding ? 'model-group'
         : ports.readProviderGroupBinding(id) ? 'provider-group' : null;
       return {
         ...state,
@@ -138,7 +156,8 @@ export function createHostSessionControl(ports: {
         baselineProfile: profiles.baseline,
         effectiveProfile: profiles.effective,
         pendingMutation: profiles.pendingMutation,
-        fallbackEnabled: !hasExplicitModel && ports.runtime.readSessionRuntimeFallbackSettings().enabled,
+        fallbackEnabled: !hasExplicitModel && (builtin ? ports.runtime.readSessionRuntimeFallbackSettings().enabled
+          : modelGroupBinding !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), modelGroupBinding.selection)),
         routeSource: {
           kind: locationKind,
           providerDeviceId: effectiveDeviceId ?? 'local',
@@ -146,10 +165,14 @@ export function createHostSessionControl(ports: {
             : locationKind === 'share' ? null : ports.getKnownDeviceName(effectiveDeviceId),
           ...(accountIdValid(accountId) ? { accountId } : {}),
           managedBy,
+          ...(boundModelGroup ? { modelGroup: boundModelGroup } : {}),
         },
         lastRouteChange: profiles.control.lastRouteChange,
       };
     },
+    readSessionContextWindow: id => ports.readSessionContextWindow(id),
+    commitSessionContextWindowBudget: params => ports.commitSessionContextWindowBudget(params),
+    detachSessionModelGroup: (id, beforeMutation) => ports.detachSessionModelGroup(id, beforeMutation),
     setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) =>
       ports.runtime.commitSessionPermissionModeForControl(sessionId, mode, beforeMutation),
     setSessionRuntime: params => ports.runtime.setSessionRuntimeForControl({ ...params,
@@ -188,11 +211,22 @@ export function createHostSessionControl(ports: {
         ? await deps.captureRequest!(params.callerSessionId, params.message, { sessionId: params.targetSessionId })
         : null;
       const text = captured?.message ?? params.message;
+      const localSenderMessageClientId = !params.remoteSender && params.callerSessionId
+        ? await readSessionSenderMessageAnchor(getCurrentDbClientSnapshot()?.client.drizzle, params.callerSessionId, {
+            candidateClientIds: [
+              coordinator().getActiveInputClientId(params.callerSessionId),
+              coordinator().getAcceptedInputProvenance(params.callerSessionId)?.retrySourceClientId,
+            ],
+          })
+        : undefined;
       const origin: AgentInputQueuedMessage['origin'] = params.remoteSender?.kind === 'session'
         ? { kind: 'session', senderSessionId: params.remoteSender.senderSessionId,
+          ...(params.remoteSender.senderMessageClientId ? { senderMessageClientId: params.remoteSender.senderMessageClientId } : {}),
           displayText: text, ...(params.remoteSender.senderSessionTitle ? { senderSessionTitle: params.remoteSender.senderSessionTitle } : {}) }
         : params.callerSessionId
-          ? { kind: 'session', senderSessionId: params.callerSessionId, displayText: text }
+          ? { kind: 'session', senderSessionId: params.callerSessionId,
+            ...(localSenderMessageClientId ? { senderMessageClientId: localSenderMessageClientId } : {}),
+            displayText: text }
           : undefined;
       const sourcePlugin = params.remoteSender?.kind === 'plugin' ? params.remoteSender.sourcePlugin
         : plugin ? { pluginId: plugin.caller.pluginId } : undefined;
@@ -281,6 +315,10 @@ export function createHostSessionControl(ports: {
       read(params.targetSessionId, () => service.getSessionRuntime(params)),
     setSessionRuntime: (params: Parameters<typeof service.setSessionRuntime>[0]) =>
       write(params.targetSessionId, check => service.setSessionRuntime({ ...params, beforeMutation: before(check, params.beforeMutation) })),
+    getSessionContextWindow: (params: Parameters<typeof service.getSessionContextWindow>[0]) =>
+      read(params.targetSessionId, () => service.getSessionContextWindow(params)),
+    setSessionContextWindow: (params: Parameters<typeof service.setSessionContextWindow>[0]) =>
+      write(params.targetSessionId, check => service.setSessionContextWindow({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     stopSessionTurn: (params: Parameters<typeof service.stopSessionTurn>[0]) =>
       write(params.targetSessionId, check => service.stopSessionTurn({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     controlSession: (params: Parameters<typeof service.controlSession>[0]) =>
@@ -322,6 +360,8 @@ export function createHostSessionControl(ports: {
     releaseQueueHold: (params: Parameters<typeof service.releaseQueueHold>[0]) =>
       write(params.targetSessionId, check => service.releaseQueueHold({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     isSelfDeviceId: ports.isSelfDeviceId,
+    /** 跨电脑 set-runtime 可带 modelGroup:null（退出智能路由）。 */
+    supportsModelGroupDetach: true as const,
   };
   return { ...controlled, readLocalActivity: activity };
 }

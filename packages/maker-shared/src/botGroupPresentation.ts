@@ -140,7 +140,7 @@ export function chatGroupHumanDisplayName(member: {
 }
 
 /**
- * One's own companion used to read 「伙伴名 (主人)」, and companions still write that for a namesake:
+ * One's own companion used to read 「伙伴名 (所属用户)」, and companions still write that for a namesake:
  * the spelling keeps naming it, in the composer and in sent messages alike.
  */
 export function chatGroupOwnedCompanionLabels(member: Pick<BotGroupMemberView, 'actorKind' | 'isOwned' | 'ownerName' | 'name' | 'nickname' | 'displayName'>): string[] {
@@ -148,7 +148,7 @@ export function chatGroupOwnedCompanionLabels(member: Pick<BotGroupMemberView, '
   if (!owner) return [];
   const name = member.name.trim();
   const raw = member.nickname?.trim() || member.displayName?.trim();
-  // A literal nickname may already end in 「(主人)」. Prefer known raw names over the old suffix heuristic.
+  // A literal nickname may already end in 「(所属用户)」. Prefer known raw names over the old suffix heuristic.
   return raw === name || !name.endsWith(` (${owner})`) ? [chatGroupQualifiedName(name, owner)] : [];
 }
 
@@ -164,6 +164,17 @@ export function chatGroupMentionRoster(
     roster.push(aliases.length ? { ...displayMember, aliases } : displayMember);
   }
   return roster;
+}
+
+/** Whether a member can be directly @-mentioned from an avatar, name, or member row in this group. */
+export function canMentionBotGroupMember(
+  member: BotGroupMemberView | null | undefined,
+  options: { assistantEnabled?: boolean; direct?: boolean; readOnly?: boolean } = {},
+): member is BotGroupMemberView {
+  if (!member || options.direct || options.readOnly) return false;
+  if (member.isSelf === true) return false;
+  if (member.assistant === true && !options.assistantEnabled) return false;
+  return isActiveBotGroupMember(member) && Boolean(member.botId && member.name.trim());
 }
 
 /** Trailing tag shown in the `@` mention picker to separate Buddies and human managers from regular members. */
@@ -246,7 +257,7 @@ function chatGroupQualifiedName(name: string, owner: string): string {
 
 /**
  * Group-scoped labels shared by Desktop and the direct phone client; raw member records stay unchanged.
- * A companion someone else brought reads 「伙伴名 (主人)」. Given `selfId`, in a group the viewer has
+ * A companion someone else brought reads 「伙伴名 (所属用户)」. Given `selfId`, in a group the viewer has
  * joined (not a direct room, which projects no members), the viewer's own companions read plainly (bot-group-chat.md「群里显示什么」): alone in a group nobody else reads them, and with
  * other people only a namesake (a person, the group's Cindy or someone else's companion) keeps the
  * owner, since an @ written with the plain name is read by everyone. `everyNamesake` keeps namesakes

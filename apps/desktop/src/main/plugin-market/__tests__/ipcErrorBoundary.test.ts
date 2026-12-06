@@ -3,6 +3,9 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { createIpcError, isIpcError } from '../../../shared/ipc-errors.js';
+import { pluginMarketIpcError } from '../ipcError.js';
+
 /**
  * The IPC registration module imports Electron and the full Ghost host graph,
  * so guard its error-boundary contract using the established main-process
@@ -30,18 +33,59 @@ describe('Plugin Market IPC error boundary', () => {
     'utf8',
   ).replace(/\r\n/g, '\n');
 
-  it('preserves structured errors and normalizes unexpected failures', () => {
-    const start = registerSource.indexOf('async function invokePluginMarket');
-    const end = registerSource.indexOf('\n}\n\n/** 注册 renderer', start);
-    const body = registerSource.slice(start, end);
+  it('preserves structured errors and normalizes unexpected failures through the shared boundary', () => {
+    // An allowlisted server business code survives with a fixed, redacted message.
+    const passthrough = pluginMarketIpcError(Object.assign(new Error('secret upstream detail'), {
+      code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE', statusCode: 403,
+    }));
+    expect(isIpcError(passthrough)).toBe(true);
+    expect(passthrough).toMatchObject({
+      code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE',
+      message: '[PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE] Plugin market operation failed',
+    });
 
-    expect(body).toContain('if (isIpcError(error)) throw error;');
-    expect(body).toContain('isPluginMarketPassthroughErrorCode(error.code)');
-    expect(body).toContain("throwIpcError(error.code, 'Plugin market operation failed');");
-    expect(body).toContain("throwIpcError('INTERNAL', 'Plugin market operation failed');");
-    // The three new catalog/query/recommendation entry points must use the same
-    // sanitized boundary as the existing fourteen market operations.
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(18);
+    // An error that is already a typed IPC error is returned unchanged.
+    const typed = createIpcError('PRECONDITION_FAILED', 'Plugin market is busy');
+    expect(pluginMarketIpcError(typed)).toBe(typed);
+
+    // Server codes outside the allowlist and unknown failures keep the caller's INTERNAL fallback.
+    expect(pluginMarketIpcError(Object.assign(new Error('secret'), { code: 'PLUGIN_MARKET_ENDPOINT_UNSUPPORTED', statusCode: 404 }))).toBeNull();
+    expect(pluginMarketIpcError(new Error('secret'))).toBeNull();
+
+    // Every desktop market handler still funnels through the one sanitized boundary.
+    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(24);
+    const invokeStart = registerSource.indexOf('async function invokePluginMarket');
+    const invokeEnd = registerSource.indexOf('\n}\n\n/** 注册 renderer', invokeStart);
+    expect(registerSource.slice(invokeStart, invokeEnd)).toContain('pluginMarketIpcError(error)');
+
+    // Author statistics must pass the trusted-window check before the read.
+    const authorStart = registerSource.indexOf("ipcMain.handle('plugin-market:author-usage'");
+    const authorEnd = registerSource.indexOf('\n  });', authorStart);
+    const authorBody = registerSource.slice(authorStart, authorEnd);
+    const trustedCheck = authorBody.indexOf('assertTrustedAppRendererEvent(event);');
+    const read = authorBody.indexOf("return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));");
+    expect(trustedCheck).toBeGreaterThanOrEqual(0);
+    expect(read).toBeGreaterThan(trustedCheck);
+  });
+
+  it('refuses the local review handlers only when attached to a Host', () => {
+    expect(bootstrapSource).toContain('registerPluginMarketIpc({ hostAttached: hostClientMode });');
+    for (const channel of [
+      'plugin-market:review-target',
+      'plugin-market:reviews',
+      'plugin-market:my-review',
+    ]) {
+      const start = registerSource.indexOf(`ipcMain.handle('${channel}'`);
+      expect(start, channel).toBeGreaterThan(-1);
+      const end = registerSource.indexOf('\n  });', start);
+      const body = registerSource.slice(start, end);
+      const trusted = body.indexOf('assertTrustedAppRendererEvent(event);');
+      const guard = body.indexOf(`if (hostAttached) return unsupportedOnAttachedHost('${channel}')`);
+      expect(trusted, channel).toBeGreaterThanOrEqual(0);
+      expect(guard, channel).toBeGreaterThan(trusted);
+      // The independent desktop branch still reaches the market service exactly once.
+      expect(body.match(/service\(\)/g)?.length ?? 0, channel).toBe(1);
+    }
   });
 
   it('validates local icon keys with the same reserved-prefix contract as the service', () => {
@@ -109,6 +153,10 @@ describe('Plugin Market IPC error boundary', () => {
     const syncEnd = registerSource.indexOf('\n}\n\n/**\n * Preserve stable IPC errors', syncStart);
     const syncBody = registerSource.slice(syncStart, syncEnd);
     expect(syncBody).toContain('const snapshot = await snapshotAndSignalRemovalNotice({');
+    expect(syncBody).toContain('void service().refreshCustomGitSourcesForBackground({');
+    expect(syncBody.indexOf('await snapshotAndSignalRemovalNotice({')).toBeLessThan(
+      syncBody.indexOf('void service().refreshCustomGitSourcesForBackground({'),
+    );
     expect(syncBody).toContain('onDefaultReconciliationOutcome: (outcome) => {');
     expect(syncBody).toContain("reconciliationOutcome ?? 'completed'");
     expect(syncBody).toContain('defaultMarketPluginSyncOutcome(');

@@ -36,6 +36,7 @@ import { readTaskResultsForReply } from './botTaskReplyResults.js';
  */
 
 import {
+  isAskUserDecisionCancelled,
   normalizeAskQuestionResponder,
   normalizeAskSkippedKeys,
   parseOutputLimitDetails,
@@ -1563,6 +1564,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       input?: unknown;
       mcpToolName?: unknown;
       acpInputPatch?: unknown;
+      acpKind?: unknown;
+      acpLocations?: unknown;
       runtimeActivity?: unknown;
     },
     agentMeta: AgentMeta | null,
@@ -1577,7 +1580,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const isSnapshot = data.runtimeActivity === 'snapshot';
     const mcpToolName = acpTool && typeof data.mcpToolName === 'string' ? data.mcpToolName : undefined;
     const persistedInput = redactToolInputForUntrustedBoundary(toolName, data.input);
-    const content = { toolUseId, toolName, input: persistedInput, ...(mcpToolName ? { mcpToolName } : {}) };
+    const content = {
+      toolUseId, toolName, input: persistedInput,
+      ...(mcpToolName ? { mcpToolName } : {}),
+      ...(acpTool && typeof data.acpKind === 'string' ? { acpKind: data.acpKind } : {}),
+      ...(acpTool && Array.isArray(data.acpLocations) ? { acpLocations: data.acpLocations } : {}),
+    };
 
     if (acpTool && data.acpInputPatch === true) {
       const persistId = updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId);
@@ -2432,10 +2440,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const createdAt = Date.now();
     const requestId = typeof req.requestId === 'string' ? req.requestId : '';
     if (!requestId) return undefined;
-    const meta: AgentMeta & { autoReviewUserText?: unknown } = {
+    const meta: AgentMeta & { autoReviewUserText?: unknown; parentUuid?: unknown; parentToolUseId?: unknown } = {
       ...lastAgentMetaBySession.get(sessionId),
+      // Host-owned pending marker so restoration skips unanswered cards without losing earlier authorization.
+      autoReviewUserText: { kind: 'pending' },
     };
-    delete meta.autoReviewUserText;
+    // Top-level interaction prompts must never inherit a preceding subagent's
+    // parentUuid/parentToolUseId, or history/mobile subagent grouping hides the card.
+    delete meta.parentUuid;
+    delete meta.parentToolUseId;
 
     if (req.kind === 'ask_user_question') {
       const persistId = createId();
@@ -2500,6 +2513,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     kind: 'ask_user_question' | 'plan_review',
     request: { requestId?: unknown; questions?: unknown; plan?: unknown; planFilePath?: unknown },
     decision: Record<string, unknown>,
+    replyClientId?: string,
   ): void {
     if (!persistId) return;
     const requestId = typeof request.requestId === 'string' ? request.requestId : '';
@@ -2515,10 +2529,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const skippedKeys = normalizeAskSkippedKeys(decision.skippedKeys);
       const answeredBy = normalizeAskQuestionResponder(decision.answeredBy);
       const rawImages = Array.isArray(decision.attachments) ? decision.attachments : [];
-      const hasExplicitAnswerKeys = Object.keys(answers).length > 0;
-      const cancelled =
-        decision.dismissed === true ||
-        (!hasExplicitAnswerKeys && !skippedKeys?.length && rawImages.length === 0);
+      // Shared with the Mobile optimistic copy so both sides agree on "closed".
+      const cancelled = isAskUserDecisionCancelled(decision);
       const images = cancelled
         ? []
         : rawImages.flatMap((entry) => {
@@ -2568,6 +2580,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           {
             acceptedAt,
             text: cancelled || !lines.length ? '' : `Clarifications:\n${lines.join('\n')}`,
+            ...(!cancelled && replyClientId ? { replyClientId } : {}),
           },
         );
         if (updated) broadcastMessageRow(sessionId, updated, ownerScope);

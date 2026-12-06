@@ -1,16 +1,28 @@
 import { EventEmitter } from 'node:events';
 import { release } from 'node:os';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('node:os', { spy: true });
-const state = vi.hoisted(() => ({ windows: [] as any[], displays: [] as any[], confirm: vi.fn() }));
+const state = vi.hoisted(() => ({
+  windows: [] as any[],
+  displays: [] as any[],
+  confirm: vi.fn(),
+  /** Pages cannot load: a mask can be neither restarted nor replaced. */
+  loadFails: false,
+  /** No new mask window can be made. */
+  createFails: false,
+}));
 const excludeMask = vi.hoisted(() => vi.fn((_handle: Buffer) => true));
+const configureMacMask = vi.hoisted(() => vi.fn((_win: unknown, _lowered: boolean) => true));
 vi.mock('../../windowsTaskbarNative', () => ({
   loadWindowsTaskbarNative: async () => ({ excludePrivacyMaskFromCapture: excludeMask }),
 }));
+vi.mock('../../macosDesktopBlur', () => ({
+  configureMacPrivacyMask: configureMacMask,
+}));
 const away = vi.hoisted(() => ({
   permission: vi.fn<() => Promise<'missing' | 'unknown' | 'granted'>>(),
-  ended: (_locked: boolean) => {},
+  ended: (_locked: boolean, _failure?: string) => {},
   quit: () => {},
   lock: vi.fn<() => Promise<void>>(),
   helperLock: vi.fn<() => Promise<boolean>>(),
@@ -38,7 +50,7 @@ vi.mock('../inputHost', () => ({
 }));
 vi.mock('../privacyInput', () => ({
   watchPrivacyInput: vi.fn(),
-  watchAwayGuardInput: async (ended: (locked: boolean) => void) => {
+  watchAwayGuardInput: async (ended: (locked: boolean, failure?: string) => void) => {
     away.ended = ended;
     return { stop: async () => {}, lock: away.helperLock, lockOnExit: () => {} };
   },
@@ -62,12 +74,16 @@ vi.mock('electron', () => ({
     });
     constructor(options: any) {
       super();
+      if (state.createFails) throw new Error('window unavailable');
       this.options = options;
       state.windows.push(this);
     }
     setMenuBarVisibility() {}
     page = '';
-    async loadURL(url: string) { this.page = decodeURIComponent(url); }
+    async loadURL(url: string) {
+      if (state.loadFails) throw new Error('ERR_FAILED');
+      this.page = decodeURIComponent(url);
+    }
     setContentProtection() {}
     setIgnoreMouseEvents = vi.fn();
     setOpacity = vi.fn();
@@ -116,16 +132,29 @@ vi.mock('electron', () => ({
   },
 }));
 
-import { PrivacyScreen } from '../privacyScreen';
+import { PRIVACY_REARM_INTERVAL_MS, PrivacyScreen } from '../privacyScreen';
+import {
+  isLocalPrivacyScreenActive,
+  onLocalPrivacyScreenChange,
+  resetLocalPrivacyScreenPresenceForTests,
+} from '../privacyScreenPresence';
 import { AWAY_GUARD_GET_STATE_CHANNEL, AWAY_GUARD_PREVIEW_CHANNEL, AWAY_GUARD_PREVIEW_DELAY_MS } from '../../../shared/awayGuard';
 import { registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
 import { ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
+  resetLocalPrivacyScreenPresenceForTests();
   screen.removeAllListeners();
   state.displays = [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }];
   state.windows.length = 0;
+  state.loadFails = false;
+  state.createFails = false;
   state.confirm.mockReset().mockResolvedValue({ response: 1 });
 });
+afterEach(() => vi.unstubAllGlobals());
+
+function usePlatform(platform: NodeJS.Platform): void {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
+}
 
 it('relayouts the non-captured display and releases its listeners on stop', async () => {
   state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
@@ -221,7 +250,7 @@ function fixture(heldInput?: () => void) {
   };
 }
 const settle = async () => {
-  for (let i = 0; i < 12; i++) await Promise.resolve();
+  for (let i = 0; i < 40; i++) await Promise.resolve();
 };
 
 // Unit: keep the Win32 layer opaque and excluded once build 26300 uses an
@@ -325,6 +354,45 @@ it('restores passive masking and input on cancel, but ignores an old dialog afte
   f.masks.stop();
 });
 
+it('restores remote input and accepts another local confirmation after replacing its parent mask', async () => {
+  usePlatform('darwin');
+  const fixtureState = fixture();
+  await fixtureState.masks.set(true, () => true);
+  const original = state.windows[0];
+  let cancel!: (result: { response: number }) => void;
+  state.confirm.mockImplementationOnce(() => new Promise((resolve) => {
+    cancel = resolve;
+  }));
+  original.setIgnoreMouseEvents.mockImplementation(() => {
+    if (original.isDestroyed()) throw new Error('Object has been destroyed');
+  });
+  try {
+    fixtureState.local();
+    await settle();
+    expect(state.confirm.mock.calls[0]?.[0]).toBe(original);
+
+    vi.spyOn(original, 'loadURL').mockRejectedValueOnce(new Error('ERR_FAILED'));
+    original.webContents.emit('render-process-gone');
+    await settle();
+    const replacement = state.windows[1];
+    expect(original.isDestroyed()).toBe(true);
+    expect(fixtureState.excluded).toHaveBeenLastCalledWith([replacement.id]);
+
+    cancel({ response: 0 });
+    await settle();
+    expect(fixtureState.resume).toHaveBeenCalledBefore(fixtureState.monitor.resume);
+    expect(state.confirm.mock.calls[0]?.[1].signal.aborted).toBe(true);
+    expect(fixtureState.stopped).not.toHaveBeenCalled();
+
+    state.confirm.mockResolvedValueOnce({ response: 0 });
+    fixtureState.local();
+    await settle();
+    expect(state.confirm.mock.calls[1]?.[0]).toBe(replacement);
+  } finally {
+    fixtureState.masks.stop();
+  }
+});
+
 it('does not open a stale dialog if disconnected while input is draining', async () => {
   const f = fixture();
   let drained!: () => void;
@@ -397,7 +465,12 @@ it.each(['confirmed', 'watcher', 'renderer'] as const)(
     const window = state.windows[0];
     if (reason === 'confirmed') f.local();
     else if (reason === 'watcher') f.failed();
-    else window.webContents.emit('render-process-gone');
+    else {
+      // A page that died is restarted or its mask replaced first (2026-12-05); this one
+      // can be neither, and the dead mask keeps covering its display meanwhile.
+      state.loadFails = true;
+      window.webContents.emit('render-process-gone');
+    }
     await settle();
     expect(f.stopped).toHaveBeenCalledOnce();
     expect(window.destroyed).toBe(false);
@@ -459,7 +532,10 @@ it.each(['confirmed', 'watcher', 'renderer'] as const)(
     const window = state.windows[0];
     if (reason === 'confirmed') f.local();
     else if (reason === 'watcher') f.failed();
-    else window.webContents.emit('render-process-gone');
+    else {
+      state.loadFails = true;
+      window.webContents.emit('render-process-gone');
+    }
     await settle();
     expect(f.monitor.stop).toHaveBeenCalledOnce();
     expect(f.stopped).not.toHaveBeenCalled();
@@ -492,15 +568,185 @@ it('does not lock a replacement lease after delayed old hook teardown', async ()
 });
 
 // PR #10639: releasing an input helper must not detach live mask failure protection.
-it.each(['closed', 'render-process-gone'])('locks on %s after verification releases and rearms input', async (event) => {
+// 2026-12-05 (docs/product-rules/privacy-screen.md): a mask that closes or whose page dies
+// is restored first; only one that cannot be restored ends the masks.
+it.each(['closed', 'render-process-gone'] as const)(
+  'restores a mask on %s after verification releases and rearms input, ending only when it cannot',
+  async (event) => {
+    usePlatform('darwin');
+    const f = fixture();
+    await f.masks.set(true, () => true);
+    await f.masks.releaseInput();
+    await f.masks.rearmInput();
+    const window = state.windows[0];
+    if (event === 'closed') window.destroy();
+    else window.webContents.emit(event);
+    await settle();
+    expect(f.stopped).not.toHaveBeenCalled();
+    const restored = state.windows.at(-1);
+    expect(restored === window).toBe(event === 'render-process-gone');
+    expect(restored.destroyed).toBe(false);
+    expect(restored.page).toContain('privacyExit.status');
+    expect(f.excluded).toHaveBeenLastCalledWith([restored.id]);
+    expect(f.masks.active).toBe(true);
+    state.loadFails = true;
+    if (event === 'closed') restored.destroy();
+    else restored.webContents.emit(event);
+    await settle();
+    expect(f.stopped).toHaveBeenCalledOnce();
+    expect(f.masks.active).toBe(false);
+  },
+);
+
+// 2026-12-05: a screen plugged in under the masks is covered too, with the page they show;
+// a mask that dies is replaced before the old one goes; only a display that cannot be
+// covered fails (the caller then ends the cover the safe way).
+it('covers an added display and replaces a dead mask before removing it', async () => {
+  usePlatform('darwin');
   const f = fixture();
   await f.masks.set(true, () => true);
-  await f.masks.releaseInput();
-  await f.masks.rearmInput();
-  const window = state.windows[0];
-  (event === 'closed' ? window : window.webContents).emit(event);
+  const first = state.windows[0];
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+  await f.masks.extend();
+  const second = state.windows[1];
+  expect(second.getBounds()).toEqual(state.displays[1].bounds);
+  expect(second.page).toBe(first.page);
+  expect(f.excluded).toHaveBeenLastCalledWith([first.id, second.id]);
+  // Nothing new to cover.
+  await f.masks.extend();
+  expect(state.windows).toHaveLength(2);
+  // The page cannot restart: a new mask covers the display before the dead one goes.
+  vi.spyOn(second, 'loadURL').mockRejectedValueOnce(new Error('ERR_FAILED'));
+  second.webContents.emit('render-process-gone');
   await settle();
-  expect(f.stopped).toHaveBeenCalledOnce();
+  const replacement = state.windows[2];
+  expect(second.destroyed).toBe(true);
+  expect(replacement.destroyed).toBe(false);
+  expect(replacement.getBounds()).toEqual(state.displays[1].bounds);
+  expect(f.excluded).toHaveBeenLastCalledWith([first.id, replacement.id]);
+  expect(f.stopped).not.toHaveBeenCalled();
+  // A display that cannot be covered: the existing masks stay, the caller decides.
+  state.displays.push({ id: 3, bounds: { x: -900, y: 0, width: 900, height: 1200 } });
+  state.createFails = true;
+  await expect(f.masks.extend()).rejects.toThrow('window unavailable');
+  expect(f.masks.active).toBe(true);
+  expect(f.excluded).toHaveBeenLastCalledWith([first.id, replacement.id]);
+  expect(f.stopped).not.toHaveBeenCalled();
+  f.masks.stop();
+  // No masks up: nothing to extend.
+  state.createFails = false;
+  await f.masks.extend();
+  expect(state.windows).toHaveLength(3);
+});
+
+it('leaves the existing X11 mask in place when a new display cannot be covered', async () => {
+  usePlatform('linux');
+  const fixtureState = fixture();
+  await fixtureState.masks.set(true, () => true);
+  try {
+    const original = state.windows[0];
+    state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+    await expect(fixtureState.masks.extend()).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(state.windows).toEqual([original]);
+    expect(original.isDestroyed()).toBe(false);
+    expect(fixtureState.excluded).toHaveBeenLastCalledWith([original.id]);
+  } finally {
+    fixtureState.masks.stop();
+  }
+});
+
+// A mask added (or replaced) while the system's verification prompt is open must stay below
+// that prompt, or the owner could not see it to verify.
+it('keeps masks added while lowered for verification below the prompt', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  await f.masks.set(true, () => true);
+  f.masks.lowerForSystemPrompt(true);
+  configureMacMask.mockClear();
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+  await f.masks.extend();
+  const added = state.windows[1];
+  expect(configureMacMask).toHaveBeenCalledWith(added, true);
+  expect(configureMacMask).not.toHaveBeenCalledWith(added, false);
+  f.masks.lowerForSystemPrompt(false);
+  expect(configureMacMask).toHaveBeenLastCalledWith(added, false);
+  f.masks.stop();
+});
+
+// 2026-12-05: an input guard that went away on its own (crashed, killed) is restarted over
+// the same masks; one that goes away again within PRIVACY_REARM_INTERVAL_MS, or cannot
+// restart, ends the masks through `failed`, never as a local exit (`stopped`).
+it('restarts an input guard that went away, and ends through failed when it keeps going', async () => {
+  vi.useFakeTimers();
+  try {
+    const stopped = vi.fn();
+    const failedCover = vi.fn();
+    const monitors: { stop: ReturnType<typeof vi.fn>; gone: (recoverable?: boolean) => void }[] = [];
+    const watch = vi.fn(async (_local: () => void, gone: (recoverable?: boolean) => void) => {
+      const monitor = { confirm: vi.fn(async () => {}), resume: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
+      monitors.push({ stop: monitor.stop, gone });
+      return monitor;
+    });
+    const masks = new PrivacyScreen(vi.fn(), stopped, async () => async () => {}, watch, { failed: failedCover });
+    await masks.set(true, () => true);
+    monitors[0].gone(true);
+    await settle();
+    expect(watch).toHaveBeenCalledTimes(2);
+    expect(monitors[0].stop).toHaveBeenCalled();
+    expect(failedCover).not.toHaveBeenCalled();
+    // A stale report from the replaced guard changes nothing.
+    monitors[0].gone(true);
+    await settle();
+    expect(watch).toHaveBeenCalledTimes(2);
+    // Gone again too soon: the masks end, not as someone here leaving.
+    vi.advanceTimersByTime(PRIVACY_REARM_INTERVAL_MS - 1);
+    monitors[1].gone(true);
+    await settle();
+    expect(failedCover).toHaveBeenCalledOnce();
+    expect(stopped).not.toHaveBeenCalled();
+    expect(masks.active).toBe(false);
+
+    // Restarted again once the interval has passed; a guard that cannot start ends the masks.
+    failedCover.mockClear();
+    await masks.set(true, () => true);
+    monitors.at(-1)!.gone(true);
+    await settle();
+    expect(watch).toHaveBeenCalledTimes(4);
+    expect(failedCover).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(PRIVACY_REARM_INTERVAL_MS);
+    watch.mockRejectedValueOnce(new Error('DESKTOP_ACCESSIBILITY_REQUIRED'));
+    monitors.at(-1)!.gone(true);
+    await settle();
+    expect(failedCover).toHaveBeenCalledOnce();
+    expect(stopped).not.toHaveBeenCalled();
+    expect(masks.active).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// A guard restarting after a failure must not take over input released for the system's
+// owner verification (the away guard's held cover): the typing belongs to the prompt.
+it('does not let a restarting input guard take input released for verification', async () => {
+  const f = fixture();
+  await f.masks.set(true, () => true);
+  let started!: (monitor: typeof f.monitor) => void;
+  const late = { confirm: vi.fn(async () => {}), resume: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
+  f.watch.mockImplementationOnce(() => new Promise((resolve) => { started = resolve; }));
+  // The default fixture reports failures as not recoverable; recover explicitly.
+  const gone = f.watch.mock.calls[0][1] as (recoverable?: boolean) => void;
+  gone(true);
+  await settle();
+  expect(f.watch).toHaveBeenCalledTimes(2);
+  await f.masks.releaseInput();
+  started(late);
+  await settle();
+  expect(late.stop).toHaveBeenCalledOnce();
+  // Verification over: input is watched again, by one guard only.
+  await f.masks.rearmInput();
+  expect(f.watch).toHaveBeenCalledTimes(3);
+  expect(f.stopped).not.toHaveBeenCalled();
+  f.masks.stop();
 });
 
 // PR #10639: failed native re-arm must leave a local recovery path on the mask.
@@ -576,7 +822,18 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     await vi.advanceTimersByTimeAsync(30_000);
     const held = state.windows.at(-1);
     expect(held).toBeDefined();
-    away.ended(false);
+    // 2026-12-05: a helper gone without locking or trying to (crashed, killed) is
+    // restarted over the same cover; nothing is locked.
+    const calls = away.lock.mock.calls.length;
+    const before = away.ended;
+    before(false);
+    await settle();
+    expect(away.ended).not.toBe(before);
+    expect(held.destroyed).toBe(false);
+    expect(held.page).not.toContain('awayGuard.lockFailed.status');
+    expect(away.lock).toHaveBeenCalledTimes(calls);
+    // The helper tried to lock and could not confirm it: the masks hold with a note.
+    away.ended(false, 'timeout');
     await settle();
     expect(held.destroyed).toBe(false);
     expect(held.page).toContain('awayGuard.lockFailed.status');
@@ -586,19 +843,28 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     expect.soft(held.destroyed).toBe(true);
     powerMonitor.emit('lock-screen');
 
-    for (const trigger of ['helper', 'disable'] as const) {
+    // Turning the setting off no longer locks (2026-12-05); a screen that cannot be covered
+    // still does.
+    const addUncoverableDisplay = () => {
+      state.displays = [...displays, { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } }];
+      state.createFails = true;
+      screen.emit('display-added');
+    };
+    const restoreDisplays = () => {
+      state.displays = displays;
+      state.createFails = false;
+    };
+    for (const trigger of ['helper', 'display'] as const) {
       enabled = true;
       await vi.advanceTimersByTimeAsync(32_000);
       const pending = state.windows.at(-1);
       expect(pending.destroyed).toBe(false);
       let failLock!: (error: Error) => void;
       away.lock.mockImplementationOnce(() => new Promise((_, reject) => { failLock = reject; }));
-      if (trigger === 'helper') away.ended(false);
-      else {
-        enabled = false;
-        vi.advanceTimersByTime(2_000);
-      }
+      if (trigger === 'helper') away.ended(false, 'timeout');
+      else addUncoverableDisplay();
       await settle();
+      restoreDisplays();
       expect(failLock).toBeDefined();
       // OS lock + authenticated unlock can finish before the helper's failure.
       powerMonitor.emit('lock-screen');
@@ -614,32 +880,66 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     enabled = true;
     await vi.advanceTimersByTimeAsync(32_000);
     const late = state.windows.at(-1);
-    const calls = away.lock.mock.calls.length;
+    const lateCalls = away.lock.mock.calls.length;
     powerMonitor.emit('lock-screen');
     powerMonitor.emit('unlock-screen');
-    away.ended(false);
+    away.ended(false, 'timeout');
     await settle();
     expect(late.destroyed).toBe(true);
-    expect(away.lock).toHaveBeenCalledTimes(calls);
+    expect(away.lock).toHaveBeenCalledTimes(lateCalls);
 
     // The native lock can settle after unlock, before Main's fallback would run.
     await vi.advanceTimersByTimeAsync(32_000);
     const slow = state.windows.at(-1);
     let finishHelper!: (locked: boolean) => void;
     away.helperLock.mockImplementationOnce(() => new Promise(resolve => { finishHelper = resolve; }));
-    enabled = false;
-    vi.advanceTimersByTime(2_000);
+    addUncoverableDisplay();
     await settle();
+    restoreDisplays();
+    expect(finishHelper).toBeDefined();
     powerMonitor.emit('lock-screen');
     powerMonitor.emit('unlock-screen');
     finishHelper(false);
     await settle();
     expect(slow.destroyed).toBe(true);
-    expect(away.lock).toHaveBeenCalledTimes(calls);
+    expect(away.lock).toHaveBeenCalledTimes(lateCalls);
   } finally {
     away.quit();
     powerMonitor.removeAllListeners();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  }
+});
+
+it('configures macOS stationary shielding behavior and publishes local privacy presence across overlapping covers', async () => {
+  configureMacMask.mockClear();
+  const changes: boolean[] = [];
+  const unsub = onLocalPrivacyScreenChange((active) => changes.push(active));
+  const first = fixture();
+  const second = fixture();
+  try {
+    expect(isLocalPrivacyScreenActive()).toBe(false);
+    await first.masks.set(true, () => true);
+    expect(isLocalPrivacyScreenActive()).toBe(true);
+    expect(changes).toEqual([true]);
+    expect(configureMacMask).toHaveBeenCalledWith(state.windows[0], false);
+
+    first.masks.lowerForSystemPrompt(true);
+    expect(configureMacMask).toHaveBeenLastCalledWith(state.windows[0], true);
+    first.masks.lowerForSystemPrompt(false);
+    expect(configureMacMask).toHaveBeenLastCalledWith(state.windows[0], false);
+
+    await second.masks.set(true, () => true);
+    expect(changes).toEqual([true]);
+    first.masks.stop();
+    expect(isLocalPrivacyScreenActive()).toBe(true);
+    expect(changes).toEqual([true]);
+    second.masks.stop();
+    expect(isLocalPrivacyScreenActive()).toBe(false);
+    expect(changes).toEqual([true, false]);
+  } finally {
+    first.masks.stop();
+    second.masks.stop();
+    unsub();
   }
 });

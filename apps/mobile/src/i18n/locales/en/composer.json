@@ -44,7 +44,7 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "Couldn't finish receiving the shared files. Free up storage, then reopen this screen to retry.",
+    "shareReceiveFailed": "Couldn't finish receiving the shared content. Reopen this screen to try again.",
     "emptyFile": "This file is empty and can't be sent as an attachment.",
     "fileTooLarge": "The file exceeds {{limit}}, so it can only be sent over a direct connection to the computer, which isn't available right now. Make sure the computer's Cindy is up to date, keep this app open, and try again.",
     "cancelled": "Attachment upload cancelled.",
@@ -103,7 +103,6 @@
     "missingRefinerTargetProvider": "Voice refinement is unavailable. Sign in to {{appName}} again and retry.",
     "emptyTranscript": "Speech recognition returned no text. Record again.",
     "speakerFiltered": "Ignored someone else's voice",
-    "undoRefinement": "Restore original",
     "connectionInterrupted": "The voice connection was interrupted. Check your network and try again.",
     "recognitionStalled": "Voice recognition stopped returning results. Try again.",
     "transcriptKept": "{{message}} The text recognized so far was kept — you can edit it directly.",

@@ -1,3 +1,4 @@
+import { QUEUED_TURN_BATCH } from '../../maker-ipc/queuedTurnBatch.js';
 import * as availability from '../../device-link/providerShareAvailability.js';
 import { runSessionCreationAttempt, captureSessionCreationCancellation } from '../../localDb/sessionRuntimeCleanup';
 /**
@@ -92,6 +93,7 @@ const { historyInvoke, historyOpenLink, historyCloseEpoch, historyCloseListeners
     historyCloseListeners: new Set<(peer: string) => void>(), historyCrossRegion: vi.fn(() => false), historyLogger: logger };
 });
 vi.mock('../../device-link/index.js', () => ({
+  isDeviceLinkPeerOnline: vi.fn(() => false),
   remoteBackgroundInvoke: (...args: unknown[]) => historyInvoke(...args),
   openRemoteLink: (...args: unknown[]) => historyOpenLink(...args),
   getRemoteLinkCloseEpoch: (peer: string) => historyCloseEpoch(peer),
@@ -323,15 +325,15 @@ function isPrewarmReply(body: string): boolean {
  * agy 在答复 session/new 前连上给它的每个 MCP（#13143）；插件引擎替身照样经隧道连上 cindy_exec，
  * 否则启动期门禁按「没有工具」拒绝。
  */
-async function connectStartupTools(tunnel: { url: string; token: string }): Promise<void> {
+async function connectStartupTools(tunnel: { url: string; token: string }, mcpName = 'cindy_exec'): Promise<void> {
   for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
-    const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
+    const response = await fetch(`${tunnel.url}/mcp/${mcpName}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
     });
     await response.arrayBuffer();
-    if (response.status !== 200) throw new Error(`cindy_exec ${method} failed with ${response.status}`);
+    if (response.status !== 200) throw new Error(`${mcpName} ${method} failed with ${response.status}`);
   }
 }
 
@@ -1919,7 +1921,7 @@ describe('a plugin engine of another computer', () => {
   const ENGINE = 'acp-plugin:dsh-acp:dsh';
   const ENGINE_CAPABILITIES = { availableModels: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }] };
 
-  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string } = {}) {
+  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string; hostToolsOnly?: boolean } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
     const host = createRemoteAgentHost({
       isAgentAvailable: () => true,
@@ -1930,9 +1932,12 @@ describe('a plugin engine of another computer', () => {
       ...(options.supported === false ? {} : {
         pluginEngines: {
           isOffered: (providerId: string) => providerId === (options.provider ?? ENGINE) && (options.offered?.() ?? true),
+          ...(options.hostToolsOnly !== undefined ? {
+            supportsHostToolsOnly: () => options.hostToolsOnly === true, canUse: () => true,
+          } : {}),
           start: async (input: PluginEngineHostedStartInput) => {
             started.push(input);
-            await connectStartupTools(input.tunnel);
+            await connectStartupTools(input.tunnel, input.options.localApplication?.mcpName);
             return {
               ...fakeHostedAgent({ ...input, kind: 'pi' }),
               agentKind: 'acp' as const,
@@ -1953,6 +1958,77 @@ describe('a plugin engine of another computer', () => {
   const start = (host: ReturnType<typeof createRemoteAgentHost>) => startRemoteAgentSession('acp', {
     sessionId: 'plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
   }, makeDeps(host));
+
+  const application = {
+    mcpName: 'hhh', hostToolsOnly: true, url: 'http://127.0.0.1:1/mcp', token: 'app-fixture',
+  };
+  const startApplication = (deps: StartRemoteAgentDeps) => startRemoteAgentSession('acp', {
+    sessionId: 'plugin-app', workingDir: project, model: 'default', providerId: ENGINE,
+    [LOCAL_AGENT_CLIENT]: { ...application, storageDirectory: path.join(root, 'controller-state') },
+  }, {
+    ...deps,
+    prepareMcp: async () => ({ servers: new Map([['hhh', { url: application.url, headers: {} }]]), dispose() {} }),
+    fetchMcp: async (_url, init) => {
+      const request = JSON.parse(Buffer.from(init?.body as Uint8Array).toString('utf8'));
+      return Response.json({ jsonrpc: '2.0', id: request.id,
+        result: request.method === 'initialize' ? { protocolVersion: '2025-03-26' } : { tools: [] } });
+    },
+  });
+
+  it('starts a same-account plugin application and exposes only its MCP tunnel route', async () => {
+    const { host, started } = createPluginEngineHost({ hostToolsOnly: true });
+    try {
+      expect(await host.handle(CONTROLLER, { op: 'caps' })).toMatchObject({ pluginEngineLocalApplication: true });
+      const handle = await startApplication(makeDeps(host));
+      try {
+        const [input] = started;
+        expect(input.options.localApplication).toMatchObject({ mcpName: 'hhh', hostToolsOnly: true });
+        expect(input.mcpServers).toEqual(['hhh']);
+        expect(input.localApplicationStorage).toContain('local-applications');
+        expect(input.localApplicationStorage).not.toContain('controller-state');
+        const { url, token } = input.tunnel;
+        for (const route of ['/mcp/cindy_exec', '/mcp/other', '/exec/fs.read']) {
+          expect((await fetch(`${url}${route}`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(403);
+        }
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it.each([
+    { supported: undefined, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: false, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, guest: true, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, patch: { groupAssigned: true }, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, patch: { virtualWorkspace: false }, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, patch: { mcpServers: ['hhh', 'other'] }, error: 'REMOTE_AGENT_INVALID' },
+    { supported: true, hostToolsOnly: false, error: 'REMOTE_AGENT_UNSUPPORTED' },
+    { supported: true, offered: () => false, error: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED' },
+  ])('rejects an ineligible plugin application %#', async ({ supported, guest, patch, hostToolsOnly, offered, error }) => {
+    const { host, started } = createPluginEngineHost({ hostToolsOnly: supported, guest, offered });
+    const deps = makeDeps(host);
+    try {
+      if (guest) expect(await host.handle(CONTROLLER, { op: 'caps' })).not.toHaveProperty('pluginEngineLocalApplication');
+      await expect(startApplication({ ...deps, invoke: async args => {
+        const req = args[0] as { op?: string; payload?: { json?: { options: { localApplication: Record<string, unknown> } } } };
+        const payload = req.op === 'open' ? req.payload?.json : undefined;
+        if (payload) {
+          Object.assign(payload, patch);
+          if (hostToolsOnly === false) payload.options.localApplication.hostToolsOnly = false;
+        }
+        // Force a guest open past discovery to exercise the host authority independently.
+        const result = await deps.invoke(args);
+        return guest && req.op === 'caps' ? { ...result as object, pluginEngineLocalApplication: true } : result;
+      } })).rejects.toThrow(error);
+      expect(started).toHaveLength(0);
+      expect(host.runCount()).toBe(0);
+    } finally {
+      await host.dispose();
+    }
+  });
 
   // #14126: a stateless tools/list through the real reverse tunnel must fit the agy catalog
   // budget. Other ACP engines share this endpoint and still need the full field guidance.
@@ -2986,11 +3062,19 @@ describe('a plugin engine of another computer', () => {
   //   server/discover 就回 504（agy 的 5 秒预加载在这一步超时）。
   //   对照：agy 先对 cindy_exec 发 server/discover、收到「方法不存在」后改用 initialize；/mcp/cindy 以 SSE 正文
   //   正常答复。两者都照常启动（能力探测落空与 Streamable HTTP 的合法回包都不能被误判）。
+  // - 0.1.159 回归（2026-12-04 Windows 供应端日志）：agy-acp 报「18 个里 17 个预热完成，其余直连」，cindy_exec
+  //   已就绪，另一个 MCP 两秒内就答复了错误，门禁仍拒绝整个任务，被分享人每次远程任务都失败。服务很快答复错误
+  //   只是它自己坏了，引擎跳过它，不拖垮整批预加载；最小输入：/mcp/cindy 的 initialize 回 500 或 JSON-RPC 错误。
+  //   取消对照：/mcp/cindy 已收到 initialize，引擎先放弃，反向请求收到取消，启动仍应被拒绝。
   // - tier：unit（进程内 fake ACP host + 真实 loopback 隧道与往返，MCP 回包由注入的 fetchMcp 给出）。
   it.each([
     ['never connects cindy_exec during startup', 'none', false],
     ['connects cindy_exec while another Cindy MCP times out (agy drops the whole batch)', 'other-fails', false],
+    ['connects cindy_exec while another MCP rejects initialize', 'other-auth', true],
+    ['connects cindy_exec while it gives up waiting for another MCP (agy drops the whole batch)', 'other-abandoned', false],
     ['probes server/discover first and connects a Cindy MCP that answers as an event stream', 'other-sse', true],
+    ['connects cindy_exec while another MCP is broken and answers its handshake with a server error', 'other-500', true],
+    ['connects cindy_exec while another MCP answers its handshake with a JSON-RPC error', 'other-rpc-error', true],
   ] as const)('a remote ACP run that %s', async (_label, mode, accepted) => {
     const post = (url: string, token: string, server: string, id: number, method: string) => fetch(`${url}/mcp/${server}`, {
       method: 'POST',
@@ -2999,6 +3083,7 @@ describe('a plugin engine of another computer', () => {
     }).then(response => response.arrayBuffer().then(() => response.status));
     let starts = 0;
     let closedHandles = 0;
+    let abandonedHandshake: { client: AbortController; onCancelled: () => void } | undefined;
     const host = createRemoteAgentHost({
       isAgentAvailable: () => true,
       startHosted: async (input) => fakeHostedAgent(input),
@@ -3007,9 +3092,30 @@ describe('a plugin engine of another computer', () => {
         start: async (input) => {
           starts += 1;
           const { url, token } = input.tunnel;
-          if (mode === 'other-fails') {
+          if (mode === 'other-auth') {
+            await connectStartupTools(input.tunnel);
+            expect(await post(url, token, 'private-test-service', 1, 'initialize')).toBe(401);
+          } else if (mode === 'other-fails') {
             await connectStartupTools(input.tunnel);
             expect(await post(url, token, 'cindy', 1, 'server/discover')).toBe(504);
+          } else if (mode === 'other-abandoned') {
+            await connectStartupTools(input.tunnel);
+            const client = new AbortController();
+            const cancelled = Promise.withResolvers<void>();
+            abandonedHandshake = { client, onCancelled: cancelled.resolve };
+            await expect(fetch(`${url}/mcp/cindy`, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+              body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+              signal: client.signal,
+            })).rejects.toMatchObject({ name: 'AbortError' });
+            await cancelled.promise;
+          } else if (mode === 'other-500' || mode === 'other-rpc-error') {
+            await connectStartupTools(input.tunnel);
+            // agy-acp's warm-up tries first, then agy connects to the same server directly.
+            for (const id of [1, 2]) {
+              expect(await post(url, token, 'cindy', id, 'initialize')).toBe(mode === 'other-500' ? 500 : 200);
+            }
           } else if (mode === 'other-sse') {
             // cindy_exec answers the discover probe with "method not found"; agy then initializes.
             expect(await post(url, token, 'cindy_exec', 1, 'server/discover')).toBe(200);
@@ -3036,10 +3142,28 @@ describe('a plugin engine of another computer', () => {
     });
     const deps: StartRemoteAgentDeps = {
       ...makeDeps(host),
-      prepareMcp: async () => ({ servers: new Map([['cindy', { url: 'http://cindy-mcp.test/mcp', headers: {} }]]), dispose() {} }),
+      prepareMcp: async () => ({ servers: new Map([[mode === 'other-auth' ? 'private-test-service' : 'cindy', { url: 'http://cindy-mcp.test/mcp', headers: {} }]]), dispose() {} }),
       fetchMcp: async (_url, init) => {
+        if (mode === 'other-auth') return new Response('private-test-body', { status: 401 });
         if (mode === 'other-fails') return new Response('upstream timed out', { status: 504 });
+        if (mode === 'other-500') return new Response('MCP server failed to start', { status: 500 });
+        if (mode === 'other-abandoned') {
+          const signal = init?.signal;
+          if (!abandonedHandshake || !signal) throw new Error('Expected a cancellable startup handshake');
+          const { client, onCancelled } = abandonedHandshake;
+          return new Promise<Response>((_resolve, reject) => {
+            signal.addEventListener('abort', () => {
+              reject(signal.reason);
+              onCancelled();
+            }, { once: true });
+            // The reverse route has received the handshake, so the tunnel is already tracking it.
+            client.abort();
+          });
+        }
         const { id } = JSON.parse(String(init?.body ? Buffer.from(init.body as Uint8Array) : '{}')) as { id: number };
+        if (mode === 'other-rpc-error') {
+          return Response.json({ jsonrpc: '2.0', id, error: { code: -32603, message: 'MCP server failed to start' } });
+        }
         return new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [] } })}\n\n`, {
           status: 200, headers: { 'content-type': 'text/event-stream' },
         });
@@ -3051,7 +3175,10 @@ describe('a plugin engine of another computer', () => {
         sessionId: `plugin-mcp-${mode}`, workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
       }, deps);
       if (!accepted) {
-        await expect(starting).rejects.toThrow(/REMOTE_EXEC_MCP_UNREADY/);
+        await expect(starting).rejects.toThrow(mode === 'none'
+          ? /REMOTE_EXEC_MCP_UNREADY.*executor \(cindy_exec\) did not finish connecting/
+          : /REMOTE_EXEC_MCP_UNREADY.*executor connected, but another MCP server/);
+        await expect(starting).rejects.not.toThrow(/private-test|cindy-mcp\.test/);
         expect(starts).toBe(2);
         expect(closedHandles).toBe(2);
         return;
@@ -4820,8 +4947,10 @@ describe('shared startup lease budget', () => {
     const accepted = vi.fn();
     const coordinator = new AgentInputCoordinator({
       sendToAgent: async (_id, message, _create, options) => {
-        options.persistUserMessage?.onPersisting?.();
-        await options.persistUserMessage?.onPersisted?.();
+        for (const row of [options.persistUserMessage, ...(options[QUEUED_TURN_BATCH] ?? [])]) {
+          row?.onPersisting?.();
+          await row?.onPersisted?.();
+        }
         const content = typeof message === 'string' ? message : message.content;
         if (typeof content !== 'string') throw new Error('Expected text fixture input');
         await session.send(content, options);
@@ -4862,16 +4991,13 @@ describe('shared startup lease budget', () => {
         coordinator.resume(session.id);
         await flush();
       }
-      await vi.waitFor(() => expect(accepted.mock.calls.map(([, item]) => item.clientId)).toEqual(['reply-1']));
-      const resumedRun = [...f.runs.values()].at(-1)!;
-      f.emit(resumedRun, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
-      await flush();
       await vi.waitFor(() => expect(accepted.mock.calls.map(([, item]) => item)).toMatchObject(inputs));
+      const resumedRun = [...f.runs.values()].at(-1)!;
       f.emit(resumedRun, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
       await vi.advanceTimersByTimeAsync(1000);
       expect(coordinator.getProjection(session.id).pendingQueue).toEqual([]);
       expect(accepted).toHaveBeenCalledTimes(2);
-      expect(f.calls.filter(call => call.method === 'send')).toHaveLength(3);
+      expect(f.calls.filter(call => call.method === 'send')).toHaveLength(2);
       expect(f.calls.filter(call => call.op === 'open')).toHaveLength(2);
     } finally {
       coordinator.onSessionClosed(session.id);
@@ -4904,6 +5030,22 @@ describe('shared startup lease budget', () => {
         await flush();
       }
     } finally { await handle.close(); }
+  });
+
+  // Unit (#15437): an older host only sends the generic marker. The real ACP starter
+  // must retry once and leave the failed service unknown even if the peer appends private text.
+  it('keeps an old host startup MCP failure unattributed after one retry', async () => {
+    const f = fixture();
+    Object.assign(f.state, {
+      pluginEngine: true, startFailureName: 'Error',
+      startFailure: '[REMOTE_AGENT_UNAVAILABLE] [REMOTE_EXEC_MCP_UNREADY] private-test-body',
+    });
+    const starting = f.start({ agentKind: 'acp', deviceId: 'executor-m', options: {
+      sessionId: 'legacy-mcp', workingDir: project, providerId: 'acp-plugin:fixture:engine', model: 'm',
+    } });
+    await expect(starting).rejects.toThrow(/could not confirm which startup tool failed/);
+    await expect(starting).rejects.not.toThrow(/private-test-body/);
+    expect(f.calls.filter(call => call.op === 'open')).toHaveLength(2);
   });
 
   // Integration: the real same-account proxy replays the cached briefing alongside

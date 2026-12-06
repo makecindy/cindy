@@ -11,8 +11,6 @@ import { Pressable, StyleSheet, View, type LayoutChangeEvent } from "react-nativ
 import { useSafeAreaFrame, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Text } from "@/components/AppText";
 import {
-  NativePullDownMenu,
-  usesNativePullDownMenu,
   type NativePullDownAction,
 } from "@/platform/chrome/NativePullDownMenu";
 import { usesNativeStackHeader } from "@/platform/chrome/SimpleStackHeader";
@@ -48,8 +46,6 @@ export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
   onOpenMenu,
   onOpenRemoteDesktop,
   remoteDesktopA11y,
-  onSelectScope,
-  scopeActions,
   showRemoteGuide,
   syncing = false,
   keepMenuTopLeft = false,
@@ -66,8 +62,6 @@ export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
   onOpenMenu(): void;
   onOpenRemoteDesktop?: () => void;
   remoteDesktopA11y: string;
-  onSelectScope(id: string): void;
-  scopeActions: readonly NativePullDownAction[];
   showRemoteGuide: boolean;
   syncing?: boolean;
   keepMenuTopLeft?: boolean;
@@ -78,7 +72,6 @@ export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const nativeMenus = usesNativePullDownMenu();
   const { width } = useSafeAreaFrame();
   const insets = useSafeAreaInsets();
   const barWidth = width - insets.left - insets.right;
@@ -166,12 +159,10 @@ export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
       </Text>
     </View>
   ) : (
-    <NativePullDownMenu actions={scopeActions} onAction={onSelectScope}>
       <Pressable
         accessibilityLabel={titleA11y}
         accessibilityRole="button"
-        onPress={nativeMenus ? undefined : onOpenDeviceMenu}
-        onPressIn={nativeMenus ? undefined : onOpenDeviceMenu}
+        onPress={onOpenDeviceMenu}
         style={({ pressed }) => [styles.titleHit,
           sideTitle ? [styles.titleHitLeading,
             { marginLeft: Math.min(0, sideOffset), paddingLeft: spacing.xs + Math.max(0, sideOffset) }]
@@ -192,7 +183,6 @@ export const HomeNativeStackHeader = memo(function HomeNativeStackHeader({
           <QuietSyncIndicator active={syncVisible} immediate />
         </View>
       </Pressable>
-    </NativePullDownMenu>
   );
   // Unconstrained, invisible copy: its width decides centered vs pinned and
   // must not depend on the width that decision picks.

@@ -92,7 +92,7 @@ vi.mock('@expo/ui/swift-ui', async () => {
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({...Object.fromEntries(
   ['id', 'containerRelativeFrame', 'onGeometryChange'].map(key => [key, (value: any) => ({ [key]: value })]),
 ), ...Object.fromEntries(
-  ['background', 'fixedSize', 'accessibilityElement', 'accessibilityHidden', 'opacity', 'scrollDisabled', 'scrollContentBackground', 'presentationDetents', 'presentationDragIndicator', 'interactiveDismissDisabled', 'contentShape', 'accessibilityLabel', 'buttonStyle', 'disabled', 'font', 'foregroundStyle', 'frame', 'pickerStyle', 'progressViewStyle', 'tint', 'tag', 'padding', 'autocorrectionDisabled', 'textInputAutocapitalization', 'lineLimit'].map(key => [key, (value: any) => ({ [key]: value })]),
+  ['background', 'fixedSize', 'accessibilityElement', 'accessibilityHidden', 'opacity', 'scrollDisabled', 'scrollContentBackground', 'scrollDismissesKeyboard', 'presentationDetents', 'presentationDragIndicator', 'interactiveDismissDisabled', 'contentShape', 'accessibilityLabel', 'buttonStyle', 'disabled', 'font', 'foregroundStyle', 'frame', 'pickerStyle', 'progressViewStyle', 'tint', 'tag', 'padding', 'autocorrectionDisabled', 'textInputAutocapitalization', 'lineLimit'].map(key => [key, (value: any) => ({ [key]: value })]),
 ), shapes:{rectangle:()=>({}), capsule:()=>({}), roundedRectangle:(value: any)=>value}}));
 vi.mock('@expo/ui', () => ({Host:({children}:any)=>children}));
 vi.mock('@/session/ComposerSheet', () => import('@/session/ComposerSheet.ios'));
@@ -680,6 +680,31 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
     } as any)));
     expect(host.querySelector('[data-testid="picker.modelGroup.expert.quick"]')).toBeTruthy();
     expect(host.textContent).toContain('High');
+  },
+);
+
+// 2026-12-04 回归：混合分来源推理强度的自定义路由双端行尾展示「自定义」，菜单包含自定义复位项且不误选首档。
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'renders custom effort option for mixed per-source custom routes on %s', async (_platform, Component) => {
+    const onEffortChange = vi.fn();
+    const onCustomSelect = vi.fn();
+    await act(async () => root.render(createElement(Component, {
+      visible: true, testID: 'picker', query: '', filter: 'model-groups', groups: [], filters: [],
+      modelGroups: {
+        rows: [{ id: 'expert', title: 'Expert', subtitle: '2 sources · Auto', selected: true }],
+        onSelect: vi.fn(),
+        quickEffort: {
+          efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+          effort: '',
+          effortLabel: 'Custom',
+          customOption: { label: 'Custom', onSelect: onCustomSelect },
+          hint: 'This task only',
+          onChange: onEffortChange,
+        },
+      },
+    } as any)));
+    expect(host.querySelector('[data-testid="picker.modelGroup.expert.quick"]')).toBeTruthy();
+    expect(host.textContent).toContain('Custom');
   },
 );
 

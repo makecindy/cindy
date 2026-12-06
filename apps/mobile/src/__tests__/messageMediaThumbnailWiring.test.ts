@@ -79,7 +79,7 @@ describe('mobile message media thumbnail wiring', () => {
     expect(mediaPreview).toContain('signal, forceRefresh');
   });
 
-  it('renders image attachments desktop-style: outside the bubble, aspect-contained, no filename', () => {
+  it('renders image attachments desktop-style: in one row outside the bubble, without a filename', () => {
     // 附件条渲染在气泡外(文字气泡上方),纯图片消息不渲染空气泡
     expect(rendererSource).toContain('{attachmentStripNode}');
     // 普通消息仍按原判据省略空气泡；外层现在先分流独立错误卡片。
@@ -90,9 +90,9 @@ describe('mobile message media thumbnail wiring', () => {
       rendererSource.indexOf('function AttachmentStrip'),
       rendererSource.indexOf('function ToolMediaBlock'),
     );
-    // 图片附件走 attachment 变体(contain 进 max 框),逐张竖排不再拼贴换行
+    // 图片附件共用固定高度的横向条。
     expect(attachmentStrip).toContain('variant="attachment"');
-    expect(attachmentStrip).not.toContain('attachmentImageRow');
+    expect(attachmentStrip).toContain('<AttachmentImageRow');
     const mediaPreview = rendererSource.slice(
       rendererSource.indexOf('function MediaPreview'),
       rendererSource.indexOf('const FILE_CHIP_TEST_IDS'),
@@ -119,10 +119,10 @@ describe('mobile message media thumbnail wiring', () => {
     // iOS ph:// 必须沿用相册托盘的 Expo 解码器，并从加载结果量尺寸。
     expect(readTextLf(resolve(process.cwd(), 'src/session/MessageLoadingImage.tsx'), 'utf8')).toContain("Image as ExpoImage");
     expect(pendingImage).toContain('<MessageLoadingImage');
-    expect(pendingImage).toContain('contentFit="contain"');
+    expect(pendingImage).toContain("tile?.contentFit ?? 'contain'");
     expect(pendingImage).toContain('source: { width, height }');
     expect(pendingImage).toContain('attachmentImageDisplaySize');
-    expect(pendingImage).toContain('styles.attachmentImageWrap');
+    expect(pendingImage).toContain('<AttachmentImageFrame');
     expect(pendingImage).not.toContain('Image.getSize');
     expect(pendingBranch).toContain('<FileChip');
     expect(pendingBranch).toContain('<MarkdownBody');

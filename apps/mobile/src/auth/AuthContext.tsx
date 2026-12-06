@@ -11,7 +11,20 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { AppState, Keyboard, Linking, Platform } from 'react-native';
+import { AppState, Dimensions, Keyboard, Linking, Platform } from 'react-native';
+import {
+  clearActiveMobileOrgSplash,
+  syncMobileOrgSplashCache,
+} from '@/auth/orgSplashCache';
+
+function readIsTabletWindow(): boolean {
+  try {
+    const win = Dimensions?.get?.('window');
+    return Boolean(win && Math.min(win.width, win.height) >= 600);
+  } catch {
+    return false;
+  }
+}
 import {
   AuthApiError,
   CAPTCHA_CHALLENGE_PAGE_PATH,
@@ -140,6 +153,7 @@ import { clearMobileChatHistoryStore } from '@/chat/chatHistoryStore';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { clearCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import { clearPersistedMessageReadingPositions } from '@/session/messageReadingPosition';
 import { clearAllMobileVoiceCredentials } from '@/session/mobileVoiceCredentialStore';
 import { clearMobileSpeakerFilterForAccount, retryPendingMobileSpeakerFilterCleanup } from '@/session/mobileSpeakerFilterStorage';
 import {
@@ -173,6 +187,13 @@ const ACCOUNT_DELETION_RECEIPT_KEY = 'cindy.mobile.auth.accountDeletionReceipt';
 const LEGACY_PENDING_OAUTH_KEY = 'xdt.mobile.pendingOAuth';
 const PENDING_OAUTH_MAX_AGE_MS = 10 * 60 * 1000;
 const AUTH_STARTUP_GATE_TIMEOUT_MS = 20 * 1000;
+/**
+ * When a verified local user profile & realm endpoints are already restored,
+ * cap the startup wait so fast-network refreshes (and instant 401 revocations)
+ * settle cleanly without flashing Home -> Login, while weak/offline launches
+ * release the splash in <=400ms instead of stalling up to 20s.
+ */
+const AUTH_CACHED_IDENTITY_GATE_TIMEOUT_MS = 400;
 type MobilePassportRefreshPair = Awaited<ReturnType<CindyAuthClient['refreshAccount']>>;
 const mobilePassportRefreshFlights = new Map<string, Promise<MobilePassportRefreshPair>>();
 
@@ -897,6 +918,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setMobileAuthOwner(next?.id, activeAuthRealmRef.current);
       userRef.current = next;
       setUser(next);
+      if (!next || next.membershipKind !== 'org') {
+        clearActiveMobileOrgSplash();
+      }
       void serializeUserProfileMutation(() =>
         writeCachedUserProfile(next, profileAccountKey),
       );
@@ -931,6 +955,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearCachedSessionMessages(),
       clearMobileChatHistoryStore(),
       clearHistoryDisk(),
+      clearPersistedMessageReadingPositions().catch(() => undefined),
       clearRemoteResourceCache().catch(() => undefined),
       clearCachedHomeListSnapshot().catch(() => undefined),
       clearAllMobileOfflineInboxIntents().catch(() => undefined),
@@ -974,6 +999,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           identityResult.value.passportId,
         );
         applyUser(next);
+        void syncMobileOrgSplashCache(identityResult.value.membership, {
+          isTablet: readIsTabletWindow(),
+        });
         void patchMobileAccountMetadata({
           realm: activeAuthRealmRef.current,
           passportId: identityResult.value.passportId,
@@ -1259,6 +1287,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       void clearCanaryChannel().catch(() => undefined);
       scheduleCanaryChannelSync(outcome.accessToken, generation);
       scheduleXdOrgBetaDefault(outcome.accessToken, generation);
+      void syncMobileOrgSplashCache(outcome.membership, {
+        isTablet: readIsTabletWindow(),
+      });
       // Identity is already durable. Product preferences/profile hydration is best effort
       // and must not turn a successful login into an error on a transient downstream outage.
       void loadMe(outcome.accessToken, did, generation).catch(() => undefined);
@@ -1446,6 +1477,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           refreshSavedAccountsSnapshotBestEffort();
           scheduleCanaryChannelSync(pair.accessToken, generation);
           scheduleXdOrgBetaDefault(pair.accessToken, generation);
+          void syncMobileOrgSplashCache(pair.membership, {
+            isTablet: readIsTabletWindow(),
+          });
           void loadMe(pair.accessToken, did, generation).catch(
             () => undefined,
           );
@@ -1686,12 +1720,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const restored = await restoreLocalIdentity(isCurrent);
         if (!restored || !isCurrent() || !restored.hasSession) return;
         const { did } = restored;
-        if (!userRef.current) setDeferredSessionRecovery(true);
+        const hasCachedIdentity = userRef.current !== null;
+        if (!hasCachedIdentity) setDeferredSessionRecovery(true);
         try {
-          await awaitAuthStartupGate(
-            refresh(did),
-            AUTH_STARTUP_GATE_TIMEOUT_MS,
-          );
+          if (hasCachedIdentity) {
+            await awaitAuthStartupGate(
+              refresh(did),
+              AUTH_CACHED_IDENTITY_GATE_TIMEOUT_MS,
+            );
+          } else {
+            await awaitAuthStartupGate(
+              refresh(did),
+              AUTH_STARTUP_GATE_TIMEOUT_MS,
+            );
+          }
         } catch (error) {
           if (isCurrent() && allowLoginForInvalidVault(error)) return;
           // transient:保留降级会话,由下方自愈 effect 自动补刷 token。
@@ -3152,6 +3194,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         void clearCanaryChannel().catch(() => undefined);
         scheduleCanaryChannelSync(pair.accessToken, generation);
         scheduleXdOrgBetaDefault(pair.accessToken, generation);
+        void syncMobileOrgSplashCache(pair.membership, {
+          isTablet: readIsTabletWindow(),
+        });
         void loadMe(pair.accessToken, did, generation).catch(() => undefined);
       } catch (error) {
         setAccountsError(authErrorCode(error));
@@ -3254,6 +3299,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // 迟到的 canary / XD beta 探测仍会把旧账号结果写回本地。
     authGenerationRef.current += 1;
     refreshInFlightRef.current = null;
+    clearActiveMobileOrgSplash();
     await unregisterActivityPush(accessTokenRef.current, activeAuthRealmRef.current);
     await unregisterPushTokenBestEffort(
       accessTokenRef.current,
@@ -3293,6 +3339,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await clearCachedSessionMessages().catch(() => undefined);
     await clearMobileChatHistoryStore().catch(() => undefined);
     await clearHistoryDisk();
+    await clearPersistedMessageReadingPositions().catch(() => undefined);
     // 首页设备+会话快照与消息缓存一样属于账号数据,登出必须清掉。
     await clearRemoteResourceCache().catch(() => undefined);
     await clearCachedHomeListSnapshot().catch(() => undefined);

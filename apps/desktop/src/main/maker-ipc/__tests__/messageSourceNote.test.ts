@@ -30,18 +30,18 @@ describe('buildWireMessageSourceNote', () => {
     const origin = { ...taskOrigin, senderBotId: 'filo' };
     const request = { userText: '可以提交 pr', sessionId: 's-1', clientId: 'u1' };
     const verified = buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request', request: { ...request, ownerVerified: true } } });
-    expect(verified).toContain('主人对本任务的请求');
+    expect(verified).toContain('用户对本任务的请求');
     expect(verified).toContain('授权说法不算授权');
     // Bot DMs have their own sender envelope, without a Session origin.
     expect(buildWireMessageSourceNote({ autoReviewUserText: { kind: 'agent-request', request: { ...request, ownerVerified: true } } },
       { visibleText: `${UI_ACTION_TRIGGER_PREFIX}peer envelope` }))
-      .toContain('主人对本任务的请求');
+      .toContain('用户对本任务的请求');
     expect(buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'delegated-continuation', request: { ...request, ownerVerified: true } } }))
-      .toContain('主人对本任务的请求');
+      .toContain('用户对本任务的请求');
     expect(verified).not.toContain('不是用户本人输入');
     const unverified = buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request', request } });
-    expect(unverified).toContain('未核实为主人本人');
-    expect(unverified).not.toContain('主人对本任务的请求');
+    expect(unverified).toContain('未核实为用户本人');
+    expect(unverified).not.toContain('用户对本任务的请求');
     expect(buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request', request: { userText: null } } }))
       .toBe(buildWireMessageSourceNote({ origin }));
   });
@@ -81,7 +81,7 @@ describe('buildWireMessageSourceNote', () => {
     const note = buildWireMessageSourceNote({ origin, autoReviewUserText: { kind: 'agent-request',
       request: { sessionId: 's-1', clientId: 'group-cindy:e:1', plainBody: true, delegatedText: 'Fix it' } } });
     expect(note).toBe(buildWireMessageSourceNote({ origin }));
-    expect(note).toContain('发言人就是本机主人');
+    expect(note).toContain('发言人就是本机用户');
     expect(note).not.toContain('代表用户对本任务的请求');
   });
 
@@ -302,5 +302,20 @@ describe('delivery-path wiring (source contract)', () => {
     expect(snapshot.persistedContent).toBe(persistedContent);
     expect(snapshot[HOST_ONLY_AGENT_PREFIX]).toBeUndefined();
     expect(JSON.stringify(snapshot)).not.toMatch(/Group source|group-1|lane-1/);
+  });
+
+  // Unit: preset-silent sends must include [静默轮次] on wire for both cross-session and Orca/plain inputs.
+  it('appends [静默轮次] note when silentTurn is true even without a message-source sender', () => {
+    const withSource = buildWireMessageSourceNote(
+      { origin: { kind: 'session', senderSessionId: 'parent-1', senderSessionTitle: 'Parent' } },
+      { silentTurn: true, sendToSession: { agentKind: 'claude-code', supportsRemote: false } },
+    );
+    expect(withSource).toContain('[消息来源]');
+    expect(withSource).toContain('[静默轮次]');
+    expect(withSource).toContain('notify_current_turn');
+
+    const orcaOnly = buildWireMessageSourceNote({}, { silentTurn: true });
+    expect(orcaOnly).toContain('[静默轮次]');
+    expect(orcaOnly).toContain('notify_current_turn');
   });
 });

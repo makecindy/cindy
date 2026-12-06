@@ -621,7 +621,7 @@ describe('isClientFinalEligible', () => {
 });
 
 describe('官方共享 Bot 群聊署名(telegramTurnCarrier)', () => {
-  it('群聊进度与终稿均带斜体主人署名（去 @、按 locale），私聊一律不加', async () => {
+  it('群聊进度与终稿均带斜体所属用户署名（去 @、按 locale），私聊一律不加', async () => {
     const group = autoHarness(() => okWithId(), {
       directMessage: false,
       ownerName: '@DashHuang',
@@ -707,7 +707,7 @@ describe('官方共享 Bot 群聊署名(telegramTurnCarrier)', () => {
     expect(lastText).not.toContain('*— Dash 的 Cindy*');
   });
 
-  it('末尾代码块闭合后署名落在代码块之外；拿不到可读主人名或已有署名时不双署名', async () => {
+  it('末尾代码块闭合后署名落在代码块之外；拿不到可读所属用户名或已有署名时不双署名', async () => {
     const h = autoHarness(
       (p) =>
         p.action.kind === 'send' && p.action.tier === 'rich'

@@ -48,10 +48,10 @@ export type SelfHostedRelayCommand =
   | { type: 'refresh-account-relays' }
   /** 加入同账号另一台电脑的中转:不用链接,那台电脑自动放行。 */
   | { type: 'join-account-relay'; ownerDeviceId: string; relayId: string }
-  /** 主人:不再把中转分享给这个账号(它在中转上的网络连同设备一起删掉)。`tenantId` 是那个网络 ID。 */
+  /** 用户:不再把中转分享给这个账号(它在中转上的网络连同设备一起删掉)。`tenantId` 是那个网络 ID。 */
   | { type: 'revoke-tenant'; tenantId: string }
   | { type: 'cancel-join' }
-  /** 切回 Cindy 官方中转(成员退出中转;主人停用本机中转;服务器上的中转继续运行)。 */
+  /** 切回 Cindy 官方中转(成员退出中转;用户停用本机中转;服务器上的中转继续运行)。 */
   | { type: 'use-official' }
   /**
    * 部署到自己的服务器(经已配置的 SSH 主机)。`address` 是其他设备访问用的域名或公网 IP,证书签给它。
@@ -74,7 +74,7 @@ export type SelfHostedRelayCommand =
   | { type: 'check-server'; sshHostId: string }
   /** 关掉一次没改动过服务器的失败部署(检查阶段就停下的)。 */
   | { type: 'dismiss-deploy-job' }
-  /** 以主人身份读取服务器中转的状态(在线、设备数、证书到期);结果在 `deploymentStatus` 里。 */
+  /** 以用户身份读取服务器中转的状态(在线、设备数、证书到期);结果在 `deploymentStatus` 里。 */
   | { type: 'deployment-status'; relayId: string };
 
 /** 部署的步骤(界面逐步展示)。`finish` 只出现在日志里。 */
@@ -145,7 +145,7 @@ export type SelfHostedRelayErrorCode =
   | 'EXTERNAL_URL_REQUIRED'
   /** 申请里的配对证明对不上这台电脑生成的加入链接:不能同意。 */
   | 'PAIR_PROOF_INVALID'
-  /** 只有主人电脑能做这件事。 */
+  /** 只有所有者电脑能做这件事。 */
   | 'NOT_OWNER'
   /** 已有部署任务在进行。 */
   | 'BUSY'
@@ -174,7 +174,7 @@ export interface SelfHostedRelayPairRequestView {
   accountName?: string;
 }
 
-/** 主人:这条中转分享给了哪些账号(每个账号在中转上有自己的网络,互相看不到)。 */
+/** 用户:这条中转分享给了哪些账号(每个账号在中转上有自己的网络,互相看不到)。 */
 export interface SelfHostedRelayTenantView {
   tenantId: string;
   accountName: string;
@@ -302,7 +302,7 @@ export interface SelfHostedRelayState {
   accountRelays?: SelfHostedRelayAccountRelayView[];
   /** 这台电脑现在的主连接:Agent-Net(对方也开启时端到端加密)或 Device Link。旧版主进程不提供。 */
   connection?: 'agent-net' | 'device-link';
-  /** 主人:这条中转分享给了哪些账号;不支持或不是主人时不提供。 */
+  /** 用户:这条中转分享给了哪些账号;不支持或不是用户时不提供。 */
   tenants?: SelfHostedRelayTenantView[];
   /** 自建模式下的连接情况:设备被移出中转 / 凭证被拒。 */
   issue: 'removed' | 'unauthorized' | null;
@@ -496,7 +496,7 @@ export interface SelfHostedRelayCommandResult {
  */
 export type AgentNetSwitchRejoin = 'rejoined' | 'agent-net-unavailable' | 'unsupported' | 'failed';
 
-/** 服务器中转的实时状态;`online: false` 表示这台电脑现在连不上它(或它不认这台电脑的主人凭证)。 */
+/** 服务器中转的实时状态;`online: false` 表示这台电脑现在连不上它(或它不认这台电脑的拥有者凭证)。 */
 export interface SelfHostedRelayDeploymentStatus {
   online: boolean;
   /** 已加入的设备数(含这台电脑)。 */

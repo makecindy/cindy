@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import type { OfflineInboxIntent } from '@cindy/maker-shared/offline-inbox-intent';
 import { toast } from '@/lib/toast';
 import type { Session } from '@/lib/ccAgent.types';
@@ -248,21 +249,53 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'new-activity');
   });
 
-  it('marks read instead of archiving when task is bound to an active automation', async () => {
-    const hostSession = makeSession({ imAttached: false });
+  // 2026-12-05 user decision: reading never settles a task, so an offline Done on a bound task must
+  // also record the handled time on a host that keeps it (inboxHandledAt present, even null);
+  // otherwise the task returns to Pending after reconnecting. A host without the field settles on read.
+  it.each([
+    { name: 'records Done on a host that keeps the handled time', host: { inboxHandledAt: null }, records: true },
+    { name: 'only marks read on a host without the field', host: {}, records: false },
+  ])('keeps a task bound to an active automation open on replay: $name', async ({ host, records }) => {
+    const hostSession = makeSession({ imAttached: false, ...host });
     remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
     await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
 
-    const patchMeta = vi.fn();
+    const handledAt = '2026-11-26T11:00:00.000Z';
+    const patchMeta = vi.fn(async () => makeSession({ inboxHandledAt: handledAt }));
     const markAutomationTaskRead = vi.fn(async () => true);
     await replayOfflineInboxIntentsForDevice(
       'dev-1',
       makeDeps({ checkActiveBoundAutomation: async () => 'active', patchMeta, markAutomationTaskRead }),
     );
 
-    expect(patchMeta).not.toHaveBeenCalled();
     expect(markAutomationTaskRead).toHaveBeenCalledWith('dev-1', 'sess-1');
+    if (records) {
+      expect(patchMeta).toHaveBeenCalledWith('dev-1', 'sess-1', { inboxHandled: hostSession.lastActivityAt });
+      expect(remoteProjectsStore.getDeviceSessions('dev-1')[0]?.inboxHandledAt).toBe(handledAt);
+    } else {
+      expect(patchMeta).not.toHaveBeenCalled();
+    }
+    expect(remoteProjectsStore.getDeviceSessions('dev-1')[0]?.status).toBe('active');
     expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
+  });
+
+  it.each([
+    { error: '[DEVICE_LINK_TIMEOUT] invoke timed out', queued: true },
+    { error: 'PRECONDITION_FAILED', queued: false },
+  ])('handles a failed offline Done receipt: $error', async ({ error, queued }) => {
+    const hostSession = makeSession({ pinnedAt: '2026-11-26T09:00:00.000Z', inboxHandledAt: null });
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
+    await queueOfflineInboxComplete('dev-1', hostSession.id, hostSession);
+
+    const patchMeta = vi.fn(async () => { throw new Error(error); });
+    const notifyRejected = vi.fn();
+    await replayOfflineInboxIntentsForDevice('dev-1', makeDeps({ patchMeta, notifyRejected }));
+
+    expect(patchMeta).toHaveBeenCalledWith('dev-1', hostSession.id, { inboxHandled: hostSession.lastActivityAt });
+    expect(Boolean(getOfflineInboxIntent('dev-1', hostSession.id))).toBe(queued);
+    if (queued) expect(notifyRejected).not.toHaveBeenCalled();
+    else expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: hostSession.id }), 'complete-failed');
+    expect(remoteProjectsStore.getDeviceSessions('dev-1')[0]?.inboxHandledAt).toBeNull();
   });
 
   // Explicit sidebar archive while offline (2026-12-03): unlike inbox Done it must archive a pinned
@@ -382,5 +415,25 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(stillQueued?.kind).toBe('snooze');
     expect(stillQueued?.snoozedUntil).toBe(until);
     expect(notifySnoozeFailed).not.toHaveBeenCalled();
+  });
+
+  it('reports running rejection when patchMeta refuses archive due to busy background work', async () => {
+    const hostSession = makeSession({ imAttached: false });
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
+    await queueOfflineInboxComplete('dev-1', 'sess-1', hostSession);
+
+    const notifyRejected = vi.fn();
+    await replayOfflineInboxIntentsForDevice(
+      'dev-1',
+      makeDeps({
+        patchMeta: async () => {
+          throw new Error(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
+        },
+        notifyRejected,
+      }),
+    );
+
+    expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1' }), 'running');
+    expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
   });
 });

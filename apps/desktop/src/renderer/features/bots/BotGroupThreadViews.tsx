@@ -4,13 +4,14 @@
  * name with the sharer kept separate. Both open the thread; neither copies text locally.
  */
 import { useId, type ReactNode } from 'react';
-import { ChevronRight, CornerDownRight, MessageSquare } from 'lucide-react';
+import { CornerDownRight, MessageSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { SessionQuickSendProvider } from '@/components/chat/SessionQuickSendContext';
 import { CHAT_BODY_CLASS } from '@/components/chat/chatChrome';
-import { formatAbsolute, useRelativeTime } from '@/hooks/useRelativeTime';
+import { MessageRelativeTimeText } from '@/components/chat/MessageRelativeTimeText';
+import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { SHARE_EXCLUDE_ATTR, SHARE_MESSAGE_ATTR } from '@/lib/shareConversationImage';
 import { cn } from '@/lib/utils';
 import type {
@@ -72,7 +73,7 @@ export function BotGroupThreadPreview({ message, members, onOpen }: {
       aria-label={t(key('open'), { count })}
       aria-describedby={replies.length ? linesId : undefined}
       onClick={onOpen}
-      className={cn('group/thread flex min-h-6 min-w-0 max-w-full flex-wrap self-start select-none items-center gap-2 rounded-full text-left text-13 leading-5', FOCUS)}>
+      className={cn('group/thread flex min-h-6 min-w-0 max-w-full flex-wrap self-stretch select-none items-center gap-2 rounded-full text-left text-13 leading-5', FOCUS)}>
       {repliers.length ? (
         <span aria-hidden className="flex shrink-0 items-center -space-x-1.5">
           {repliers.map(reply => {
@@ -82,7 +83,7 @@ export function BotGroupThreadPreview({ message, members, onOpen }: {
           })}
         </span>
       ) : <MessageSquare size={13} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />}
-      <span className="shrink-0 font-medium text-[var(--text-primary)] underline-offset-[3px] group-hover/thread:underline">
+      <span className="shrink-0 font-medium text-[var(--text-primary)] underline-offset-[3px] group-hover/thread:underline group-focus-visible/thread:underline group-active/thread:underline">
         {t('bots.groupChat.server.replyCount', { count })}
       </span>
       {lastReplyAt !== undefined ? (
@@ -90,7 +91,6 @@ export function BotGroupThreadPreview({ message, members, onOpen }: {
           {formatBotMessageGroupTime(lastReplyAt, i18n.language)}
         </time>
       ) : null}
-      <ChevronRight size={12} aria-hidden className="shrink-0 text-[var(--text-tertiary)] opacity-0 transition-opacity duration-[var(--motion-fast)] group-hover/thread:opacity-100 group-focus-visible/thread:opacity-100" />
       {replies.length ? (
         <span id={linesId} className="sr-only">
           {replies.slice(-2).map(reply => <span key={reply.id}>{reply.authorName}: <ReplySummary reply={reply} />. </span>)}
@@ -118,7 +118,6 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
 }) {
   const { t } = useTranslation();
   const createdAt = share.createdAt ? new Date(share.createdAt).toISOString() : undefined;
-  const relative = useRelativeTime(createdAt, { hovered: false });
   const member = memberFor(members, share.authorBotId);
   const available = share.status === 'available';
   return (
@@ -133,7 +132,7 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
               <BotAvatar size="xs" bot={{ name: share.authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }} />
               <span className="min-w-0 truncate text-13 font-medium text-[var(--text-primary)]">{share.authorName}</span>
             </>}
-            {relative ? <time dateTime={createdAt} title={formatAbsolute(createdAt)} className="shrink-0">{relative}</time> : null}
+            {createdAt ? <time dateTime={createdAt} title={formatAbsolute(createdAt)} className="shrink-0"><MessageRelativeTimeText createdAt={createdAt} /></time> : null}
             {share.edited ? <span className="shrink-0">{t(key('edited'))}</span> : null}
           </figcaption>
           {share.content.trim() ? (

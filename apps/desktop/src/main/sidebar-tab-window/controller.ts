@@ -33,6 +33,7 @@ import type {
   SidebarTabReturnedPayload,
   SidebarTabWindowAssignment,
   SidebarTabWindowAssignmentPayload,
+  SidebarTabWindowFocusOptions,
   SidebarTabWindowOpenRequest,
   SidebarTabWindowTabRef,
   SidebarTabWindowsState,
@@ -63,6 +64,8 @@ export interface SidebarTabWindowsControllerDeps {
   notifyTabReturned: (payload: SidebarTabReturnedPayload) => void;
   /** 拖出窗口松手弹窗:首次展示前把窗口放到松手点附近(缺省不动)。 */
   positionWindow?: (win: BrowserWindow, point: { x: number; y: number }) => void;
+  /** 窗口使用/关闭后是否自动在后台补建一扇常驻隐藏 spare(缺省 true,低内存策略下可置 false)。 */
+  enableSpareReplenish?: boolean;
   isQuitting: () => boolean;
   log: ControllerLogger;
 }
@@ -87,6 +90,8 @@ export interface WindowSlot {
   adoptedSnapshots: Map<string, SidebarTabReturnSnapshot>;
   /** 首次展示前要套用的位置(拖出窗口松手点);展示后清空。 */
   pendingPosition: { x: number; y: number } | null;
+  /** 窗口冷开等待首帧期间收到的聚焦/补丁请求，待就绪交付时补发，不提前露出空白窗。 */
+  pendingReveal: { tabId: string; statePatch?: Record<string, unknown> } | null;
   destroyingWindow: boolean;
   tearingDown: boolean;
   openTimeout: NodeJS.Timeout | null;
@@ -111,6 +116,8 @@ export class SidebarTabWindowsController {
   private readonly slots = new Map<string, WindowSlot>();
   /** tabId → windowId。 */
   private readonly tabToWindow = new Map<string, string>();
+  /** tabId → 话题去重键（跨窗口聚焦用）。 */
+  private readonly tabTopicKeys = new Map<string, string>();
   /** 已发出 SIDEBAR_TAB_WINDOW_TEARDOWN、等待 renderer 回执 teardown-done 后关闭的窗口。 */
   private readonly tearingDownSlots = new Set<WindowSlot>();
   private windowSeq = 0;
@@ -131,10 +138,12 @@ export class SidebarTabWindowsController {
     for (const slot of this.slots.values()) {
       if (!slot.assignment || slot.win.isDestroyed()) continue;
       for (const tab of slot.assignment.tabs) {
+        const topicKey = this.tabTopicKeys.get(tab.tabId);
         out[tab.tabId] = {
           windowId: slot.assignment.windowId,
           sessionId: tab.sessionId,
           open: slot.visible || slot.pendingOpen,
+          ...(topicKey ? { topicKey } : {}),
         };
       }
     }
@@ -199,8 +208,10 @@ export class SidebarTabWindowsController {
     slot.presentationReady = false;
     slot.pendingOpen = true;
     slot.pendingPosition = request.position ?? null;
+    slot.pendingReveal = null;
     this.slots.set(windowId, slot);
     this.tabToWindow.set(request.tabId, windowId);
+    if (request.topicKey) this.tabTopicKeys.set(request.tabId, request.topicKey);
     // 先广播状态让主窗尽快隐藏并卸载旧页签,再向预热窗口下发指派。
     this.broadcast();
     if (slot.rendererReady) this.deliverAssignment(slot);
@@ -239,6 +250,7 @@ export class SidebarTabWindowsController {
       { tabId: request.tabId, sessionId: request.sessionId },
     ];
     this.tabToWindow.set(request.tabId, slot.assignment.windowId);
+    if (request.topicKey) this.tabTopicKeys.set(request.tabId, request.topicKey);
   }
 
   /** 从窗口里摘掉一个页签;返回它的引用(不在该窗口则 null)。不负责销毁 / 广播。 */
@@ -248,7 +260,9 @@ export class SidebarTabWindowsController {
     if (!ref) return null;
     slot.assignment.tabs = slot.assignment.tabs.filter((tab) => tab.tabId !== tabId);
     if (this.tabToWindow.get(tabId) === slot.assignment.windowId) this.tabToWindow.delete(tabId);
+    this.tabTopicKeys.delete(tabId);
     slot.adoptedSnapshots.delete(tabId);
+    if (slot.pendingReveal?.tabId === tabId) slot.pendingReveal = null;
     // 最后一个任务页签离开后,窗口只剩全局页签:解除任务绑定,它才能再接别的任务的页签,
     // 窗内「+」也不会继续往旧任务里建页签。
     if (!slot.assignment.tabs.some((tab) => tab.sessionId !== null)) {
@@ -263,16 +277,38 @@ export class SidebarTabWindowsController {
     return slot ?? null;
   }
 
-  /** 聚焦已弹出页签的窗口;未弹出 / 仍在等首份内容时 no-op。 */
-  focus(tabId: string, options: { userInitiated?: boolean } = {}): void {
+  /** 聚焦已弹出页签的窗口;未弹出 / 仍在等首份内容时保留 reveal/patch 并在就绪后补发。 */
+  focus(tabId: string, options: SidebarTabWindowFocusOptions = {}): void {
     const slot = this.slotForTab(tabId);
     if (!slot || slot.win.isDestroyed()) return;
-    if (!slot.visible) return;
-    this.deliverAssignment(slot, tabId);
+    // 仍在等首份内容（冷开 / 预热首帧尚未就绪）时避免提前露出空白窗，
+    // 但保留本次 revealTabId 与 statePatch：壳已挂上则立刻下发给 renderer，未挂上等 rendererReady 补发。
+    if (!slot.visible && slot.pendingOpen) {
+      if (slot.rendererReady) {
+        this.deliverAssignment(slot, tabId, options.statePatch);
+      } else {
+        slot.pendingReveal = {
+          tabId,
+          ...(options.statePatch ? { statePatch: options.statePatch } : {}),
+        };
+      }
+      return;
+    }
+    if (!slot.visible && options.userInitiated === false) return;
+    slot.pendingReveal = null;
+    this.deliverAssignment(slot, tabId, options.statePatch);
     if (options.userInitiated === false) return;
     if (slot.win.isMinimized()) slot.win.restore();
     slot.win.show();
+    slot.win.moveTop?.();
     slot.win.focus();
+    if (!slot.visible) {
+      slot.visible = true;
+      this.deps.sendToWindow(slot.win, SIDEBAR_TAB_WINDOW_VISIBILITY_CHANGED_CHANNEL, {
+        visible: true,
+      });
+      this.broadcast();
+    }
   }
 
   /**
@@ -353,33 +389,45 @@ export class SidebarTabWindowsController {
     tabId: string,
     sessionId: string | null,
     snapshot: SidebarTabReturnSnapshot | null = null,
-  ): void {
+    topicKey?: string,
+  ): boolean {
     const slot = this.slotForSender(sender);
-    if (!slot?.assignment || this.tabToWindow.has(tabId)) return;
+    if (!slot?.assignment) return false;
+    const existingWindow = this.tabToWindow.get(tabId);
+    if (existingWindow) return existingWindow === slot.assignment.windowId;
     if (
       sessionId !== null &&
       slot.assignment.sessionId !== null &&
       slot.assignment.sessionId !== sessionId
     ) {
       this.deps.log.warn('adopt tab rejected: session mismatch', { tabId, sessionId });
-      return;
+      return false;
     }
     if (slot.assignment.sessionId === null && sessionId !== null) {
       slot.assignment = { ...slot.assignment, sessionId };
     }
     slot.assignment.tabs = [...slot.assignment.tabs, { tabId, sessionId }];
     this.tabToWindow.set(tabId, slot.assignment.windowId);
+    if (topicKey) this.tabTopicKeys.set(tabId, topicKey);
     const bound = snapshotBoundTo(snapshot, tabId, sessionId);
     if (bound) slot.adoptedSnapshots.set(tabId, bound);
     this.broadcast();
     this.deliverAssignment(slot);
+    return true;
   }
 
   getAssignment(sender: WebContents): SidebarTabWindowAssignmentPayload | null {
     const slot = this.slotForSender(sender);
     if (!slot?.assignment) return null;
     slot.assignmentDelivered = true;
-    return { ...slot.assignment, handoff: slot.handoff };
+    const pending = slot.pendingReveal;
+    slot.pendingReveal = null;
+    return {
+      ...slot.assignment,
+      handoff: slot.handoff,
+      ...(pending ? { revealTabId: pending.tabId } : {}),
+      ...(pending?.statePatch ? { revealStatePatch: pending.statePatch } : {}),
+    };
   }
 
   // ── 双阶段就绪 ──────────────────────────────────────────────────────
@@ -395,7 +443,11 @@ export class SidebarTabWindowsController {
         // Renderer may be tearing down.
       }
     }
-    if (slot.assignment && !slot.assignmentDelivered) this.deliverAssignment(slot);
+    if (slot.assignment && (!slot.assignmentDelivered || slot.pendingReveal)) {
+      const pending = slot.pendingReveal;
+      slot.pendingReveal = null;
+      this.deliverAssignment(slot, pending?.tabId, pending?.statePatch);
+    }
   }
 
   markPresentationReady(sender: WebContents): void {
@@ -469,6 +521,7 @@ export class SidebarTabWindowsController {
     }
     this.slots.clear();
     this.tabToWindow.clear();
+    this.tabTopicKeys.clear();
     this.tearingDownSlots.clear();
     this.spare = null;
     this.spareRecoveryAttempts = 0;
@@ -521,6 +574,7 @@ export class SidebarTabWindowsController {
       pendingOpen: false,
       adoptedSnapshots: new Map(),
       pendingPosition: null,
+      pendingReveal: null,
       destroyingWindow: false,
       tearingDown: false,
       openTimeout: null,
@@ -554,7 +608,11 @@ export class SidebarTabWindowsController {
     return slot;
   }
 
-  private deliverAssignment(slot: WindowSlot, revealTabId?: string): void {
+  private deliverAssignment(
+    slot: WindowSlot,
+    revealTabId?: string,
+    revealStatePatch?: Record<string, unknown>,
+  ): void {
     if (!slot.assignment || slot.win.isDestroyed()) return;
     // 壳还没挂上:等 renderer-ready 时再送(它会主动 getAssignment / 收推送)。
     if (!slot.rendererReady) return;
@@ -563,12 +621,14 @@ export class SidebarTabWindowsController {
       ...slot.assignment,
       handoff: slot.handoff,
       ...(revealTabId ? { revealTabId } : {}),
+      ...(revealStatePatch ? { revealStatePatch } : {}),
     };
     this.deps.sendToWindow(slot.win, SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL, payload);
   }
 
   private showAndFocus(slot: WindowSlot): void {
     this.clearOpenTimeout(slot);
+    slot.pendingReveal = null;
     slot.pendingOpen = false;
     if (slot.win.isDestroyed()) return;
     if (slot.pendingPosition) {
@@ -662,6 +722,7 @@ export class SidebarTabWindowsController {
         if (this.tabToWindow.get(tab.tabId) === assignment.windowId) {
           this.tabToWindow.delete(tab.tabId);
         }
+        this.tabTopicKeys.delete(tab.tabId);
       }
     }
     if (slot.destroyingWindow || slot.tearingDown || this.deps.isQuitting()) return;
@@ -683,6 +744,7 @@ export class SidebarTabWindowsController {
 
   private scheduleOpenFallback(slot: WindowSlot): void {
     this.clearOpenTimeout(slot);
+    slot.pendingReveal = null;
     slot.openTimeout = setTimeout(() => {
       slot.openTimeout = null;
       if (slot.win.isDestroyed() || !slot.pendingOpen) return;
@@ -716,7 +778,7 @@ export class SidebarTabWindowsController {
   }
 
   private scheduleSpareReplenish(): void {
-    if (this.disposed || this.replenishTimer) return;
+    if (this.deps.enableSpareReplenish === false || this.disposed || this.replenishTimer) return;
     this.replenishTimer = setTimeout(() => {
       this.replenishTimer = null;
       this.prewarm();
@@ -786,6 +848,7 @@ export class SidebarTabWindowsController {
 
   private detachSlotFromTracking(slot: WindowSlot): void {
     this.clearOpenTimeout(slot);
+    slot.pendingReveal = null;
     if (this.spare === slot) this.spare = null;
     const assignment = slot.assignment;
     if (assignment && this.slots.get(assignment.windowId) === slot) {
@@ -794,6 +857,7 @@ export class SidebarTabWindowsController {
         if (this.tabToWindow.get(tab.tabId) === assignment.windowId) {
           this.tabToWindow.delete(tab.tabId);
         }
+        this.tabTopicKeys.delete(tab.tabId);
       }
     }
   }
@@ -861,6 +925,7 @@ export class SidebarTabWindowsController {
 
   private clearTimeouts(slot: WindowSlot): void {
     this.clearOpenTimeout(slot);
+    slot.pendingReveal = null;
     this.clearTeardownTimeout(slot);
   }
 

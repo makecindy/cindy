@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => ({
     error: vi.fn(),
   },
   disableDevTerminalMirror: vi.fn(),
+  flushMainLogSync: vi.fn(),
   // 默认 spawn stub —— beginShutdown 会布防真实 watchdog, 不 mock 的话
   // render-process-gone 等用例会真的 spawn `sleep 20; kill -9 <vitest pid>`,
   // 慢跑/watch 模式下会把测试进程杀掉。
@@ -90,6 +91,7 @@ vi.mock('../logger', async () => {
     ...actual,
     createLogger: () => mocks.logger,
     disableDevTerminalMirror: mocks.disableDevTerminalMirror,
+    flushMainLogSync: mocks.flushMainLogSync,
   };
 });
 
@@ -373,7 +375,7 @@ describe('armShutdownHardKillWatchdog', () => {
     expect(cmd).toBe('/bin/sh');
     // 杀前身份校验(review P1 两轮):命令行匹配区分不了同一 App 的两次运行
     // (更新器重启的新实例复用 PID 会被误杀), 所以布防时先捕获进程创建时间
-    // (lstart), 补刀前重取比对;不一致 = PID 已易主, 放弃。execPath grep 保留
+    // (lstart), 补刀前重取比对;不一致 = PID 已被复用, 放弃。execPath grep 保留
     // 作第二道校验。
     expect(args).toEqual([
       '-c',
@@ -1114,5 +1116,393 @@ describe('installQuitHandler', () => {
       }
       snapshot.restore();
     }
+  });
+
+  // 回归依据：全网定时任务前置检查钩子 (cindy-schedule-hook) 按 pre-run-hook.ts 协议以
+  // exit 2 正常跳过本轮时，Electron child-process-gone 在 Windows 上报 reason='crashed'
+  // exitCode=2，在 macOS/Linux 上报 reason='abnormal-exit' exitCode=512 (waitpid 2<<8)。
+  // 覆盖缺口：此前 lifecycle.test.ts 未覆盖 child-process-gone 分支，导致正常跳过被记为 ERROR。
+  // 最小失败输入：installQuitHandler() 注册的 child-process-gone 收到 cindy-schedule-hook 的跳过事件。
+  // tier: unit（经真实 installQuitHandler 入口驱动，无真实子进程）。
+  describe('child-process-gone: cindy-schedule-hook protocol skip downgrade', () => {
+    async function emitChildProcessGone(
+      platformValue: NodeJS.Platform,
+      details: {
+        type: string;
+        reason: string;
+        exitCode: number;
+        name?: string;
+        serviceName?: string;
+      },
+    ) {
+      const snapshot = snapshotProcessListeners([
+        'SIGINT',
+        'SIGTERM',
+        'exit',
+        'uncaughtException',
+        'unhandledRejection',
+      ]);
+      const sigbreakBefore = new Set(process.listeners('SIGBREAK'));
+      const platformDesc = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      mocks.logger.info.mockClear();
+      mocks.logger.warn.mockClear();
+      mocks.logger.error.mockClear();
+      try {
+        const lifecycle = await freshLifecycle();
+        if (platformValue === 'win32') {
+          lifecycle.prepareShutdownWatchdogScript({ platform: 'win32', tmpDir: watchdogTmpDir });
+        }
+        Object.defineProperty(process, 'platform', { ...platformDesc, value: platformValue });
+        lifecycle.installQuitHandler();
+
+        const { app } = await import('electron');
+        const [, onChildProcessGone] = (
+          vi.mocked(app.on).mock.calls as unknown as Array<
+            [string, (event: unknown, d: typeof details) => void]
+          >
+        ).find(([event]) => event === 'child-process-gone')!;
+        onChildProcessGone({}, details);
+      } finally {
+        Object.defineProperty(process, 'platform', platformDesc);
+        for (const listener of process.listeners('SIGBREAK')) {
+          if (!sigbreakBefore.has(listener)) process.removeListener('SIGBREAK', listener);
+        }
+        snapshot.restore();
+      }
+    }
+
+    it.each([
+      {
+        label: 'win32 crashed exitCode=2',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'crashed',
+          exitCode: 2,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 abnormal-exit exitCode=2',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'abnormal-exit',
+          exitCode: 2,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'darwin abnormal-exit exitCode=512 (waitpid 2<<8)',
+        platform: 'darwin' as const,
+        details: {
+          type: 'Utility',
+          reason: 'abnormal-exit',
+          exitCode: 512,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'linux abnormal-exit exitCode=512 (waitpid 2<<8)',
+        platform: 'linux' as const,
+        details: {
+          type: 'Utility',
+          reason: 'abnormal-exit',
+          exitCode: 512,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+    ])('downgrades $label to info without logging error', async ({ platform, details }) => {
+      await emitChildProcessGone(platform, details);
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+      expect(mocks.logger.info).toHaveBeenCalledWith(
+        `child-process-gone: type=${details.type} reason=${details.reason} ` +
+          `exitCode=${details.exitCode} name=${details.name} serviceName=${details.serviceName} ` +
+          '(expected pre-run hook skip)',
+      );
+    });
+
+    it.each([
+      {
+        label: 'win32 schedule-hook exitCode=1',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'crashed',
+          exitCode: 1,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 schedule-hook negative exitCode=-1',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'crashed',
+          exitCode: -1,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 schedule-hook exitCode=512 is a real failure on Windows',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'crashed',
+          exitCode: 512,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 schedule-hook oom even with exitCode=2',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'oom',
+          exitCode: 2,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 schedule-hook launch-failed even with exitCode=2',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'launch-failed',
+          exitCode: 2,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'darwin schedule-hook abnormal-exit exitCode=256 (exit 1)',
+        platform: 'darwin' as const,
+        details: {
+          type: 'Utility',
+          reason: 'abnormal-exit',
+          exitCode: 256,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'darwin schedule-hook crashed signal exitCode=2 must not be swallowed',
+        platform: 'darwin' as const,
+        details: {
+          type: 'Utility',
+          reason: 'crashed',
+          exitCode: 2,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'darwin schedule-hook oom even with exitCode=512',
+        platform: 'darwin' as const,
+        details: {
+          type: 'Utility',
+          reason: 'oom',
+          exitCode: 512,
+          name: 'cindy-schedule-hook',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 other utility cindy-ghost-node:* exitCode=2',
+        platform: 'win32' as const,
+        details: {
+          type: 'Utility',
+          reason: 'crashed',
+          exitCode: 2,
+          name: 'cindy-ghost-node:plugin-a',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'darwin other utility cindy-ghost-node:* exitCode=512',
+        platform: 'darwin' as const,
+        details: {
+          type: 'Utility',
+          reason: 'abnormal-exit',
+          exitCode: 512,
+          name: 'cindy-ghost-node:plugin-a',
+          serviceName: 'node.mojom.NodeService',
+        },
+      },
+      {
+        label: 'win32 non-Utility process with same name exitCode=2',
+        platform: 'win32' as const,
+        details: {
+          type: 'GPU',
+          reason: 'crashed',
+          exitCode: 2,
+          name: 'cindy-schedule-hook',
+        },
+      },
+    ])('still logs error for $label', async ({ platform, details }) => {
+      await emitChildProcessGone(platform, details);
+      expect(mocks.logger.error).toHaveBeenCalledOnce();
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `child-process-gone: type=${details.type} reason=${details.reason} exitCode=${details.exitCode}`,
+        ),
+      );
+      expect(mocks.logger.info).not.toHaveBeenCalledWith(
+        expect.stringContaining('child-process-gone:'),
+      );
+    });
+  });
+
+  // 回归依据：生产 v0.1.159 win32（CN-YNGN-RESW / CN-5QNZ-8QKF）崩溃热路径下异步 WriteStream 未同步刷盘，
+  // 导致 notifyFatalShutdown（crash-immediate）读盘与 app.exit 前核心崩溃日志丢失。
+  // 同时必须守住 arm-first 不变量：外部硬杀 watchdog 始终先于同步刷盘布防，防止坏盘卡死时无人兜底。
+  // 覆盖缺口：此前 lifecycle.test.ts 未断言 watchdog -> flushMainLogSync -> notifyFatalShutdown -> app.exit 的顺序契约，
+  // 也未覆盖 win32 session-end 与退出中途 uncaughtException 的同步刷盘调用。
+  // 最小失败输入：经真实 installQuitHandler 分别触发 uncaughtException、render-process-gone、session-end 与非致命分支。
+  // tier: unit（Electron/logger/spawn mock，无真实子进程）。
+  describe('fatal and exit hot-path synchronous log flushing order', () => {
+    it.each(['uncaughtException', 'render-process-gone'] as const)(
+      'arms watchdog before flushMainLogSync, flushes before notifyFatalShutdown and app.exit on %s',
+      async (trigger) => {
+        const snapshot = snapshotProcessListeners([
+          'SIGINT', 'SIGTERM', 'exit', 'uncaughtException', 'unhandledRejection',
+        ]);
+        const sigbreakBefore = new Set(process.listeners('SIGBREAK'));
+        vi.clearAllMocks();
+        try {
+          const events: string[] = [];
+          mocks.spawn.mockImplementation(() => {
+            events.push('watchdog-spawn');
+            return { unref: vi.fn() };
+          });
+          mocks.flushMainLogSync.mockImplementation((opts?: { enterSyncMode?: boolean }) => {
+            events.push(opts?.enterSyncMode ? 'flush-sync-mode' : 'flush');
+          });
+
+          const lifecycle = await freshLifecycle();
+          const { app } = await import('electron');
+          vi.mocked(app.exit).mockImplementation((code) => {
+            events.push(`app-exit:${code}`);
+          });
+          lifecycle.onFatalShutdown((reason) => {
+            events.push(`notify-fatal:${reason}`);
+          });
+
+          const mainContents = { id: 101, isDestroyed: () => false, getType: () => 'window' };
+          const mainWin = Object.assign(new EventEmitter(), { webContents: mainContents });
+          lifecycle.trackMainWindow(mainWin as unknown as Electron.BrowserWindow, () => false);
+          lifecycle.installQuitHandler(50);
+
+          if (trigger === 'uncaughtException') {
+            const [onUncaught] = snapshot.added('uncaughtException');
+            onUncaught(new Error('fatal-order-boom'), 'uncaughtException');
+          } else {
+            const [, onRenderGone] = (
+              vi.mocked(app.on).mock.calls as unknown as Array<
+                [string, (e: unknown, wc: typeof mainContents, d: { reason: string; exitCode: number }) => void]
+              >
+            ).find(([event]) => event === 'render-process-gone')!;
+            onRenderGone({}, mainContents, { reason: 'crashed', exitCode: 2 });
+          }
+
+          await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+
+          const watchdogIdx = events.indexOf('watchdog-spawn');
+          const firstFlushIdx = events.indexOf('flush-sync-mode');
+          const notifyIdx = events.findIndex((e) => e.startsWith('notify-fatal:'));
+          const exitIdx = events.indexOf('app-exit:1');
+
+          expect(watchdogIdx).toBeGreaterThanOrEqual(0);
+          expect(firstFlushIdx).toBeGreaterThan(watchdogIdx);
+          expect(notifyIdx).toBeGreaterThan(firstFlushIdx);
+          expect(exitIdx).toBeGreaterThan(notifyIdx);
+          // disposer 结束之后、app.exit(1) 之前也必须再次同步刷盘。
+          expect(events.slice(notifyIdx + 1, exitIdx)).toContain('flush-sync-mode');
+        } finally {
+          mocks.spawn.mockImplementation(() => ({ unref: vi.fn() }));
+          mocks.flushMainLogSync.mockReset();
+          for (const listener of process.listeners('SIGBREAK')) {
+            if (!sigbreakBefore.has(listener)) process.removeListener('SIGBREAK', listener);
+          }
+          snapshot.restore();
+        }
+      },
+    );
+
+    it('flushes synchronously before notifyFatalShutdown on uncaughtException during active quit and on win32 session-end, while skipping non-fatal paths', async () => {
+      const snapshot = snapshotProcessListeners([
+        'SIGINT', 'SIGTERM', 'exit', 'uncaughtException', 'unhandledRejection',
+      ]);
+      const sigbreakBefore = new Set(process.listeners('SIGBREAK'));
+      const platformDesc = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      vi.clearAllMocks();
+      try {
+        const events: string[] = [];
+        mocks.flushMainLogSync.mockImplementation((opts?: { enterSyncMode?: boolean }) => {
+          events.push(opts?.enterSyncMode ? 'flush-sync-mode' : 'flush');
+        });
+
+        const lifecycle = await freshLifecycle();
+        lifecycle.prepareShutdownWatchdogScript({ platform: 'win32', tmpDir: watchdogTmpDir });
+        Object.defineProperty(process, 'platform', { ...platformDesc, value: 'win32' });
+        lifecycle.installQuitHandler(50);
+        Object.defineProperty(process, 'platform', platformDesc);
+
+        const { app } = await import('electron');
+        const [onUncaught] = snapshot.added('uncaughtException');
+        const [, onRenderGone] = (
+          vi.mocked(app.on).mock.calls as unknown as Array<
+            [string, (e: unknown, wc: { id: number; isDestroyed(): boolean; getType(): string }, d: { reason: string; exitCode: number }) => void]
+          >
+        ).find(([event]) => event === 'render-process-gone')!;
+
+        // 非致命路径：瞬时网络错误与 webview guest 崩溃均不触发同步刷盘。
+        onUncaught(Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }), 'uncaughtException');
+        onRenderGone({}, { id: 999, isDestroyed: () => false, getType: () => 'webview' }, { reason: 'oom', exitCode: 1 });
+        expect(mocks.flushMainLogSync).not.toHaveBeenCalled();
+
+        // win32 session-end：返回前必须同步刷出主日志。
+        const [, onWindowCreated] = (
+          vi.mocked(app.on).mock.calls as unknown as Array<[string, (e: unknown, w: EventEmitter) => void]>
+        ).find(([event]) => event === 'browser-window-created')!;
+        const win = new EventEmitter();
+        onWindowCreated({}, win);
+        win.emit('session-end', { reasons: ['shutdown'] });
+        expect(events).toEqual(['flush-sync-mode']);
+
+        // 退出中途发生 uncaughtException：在 notifyFatalShutdown 之前同步刷盘。
+        events.length = 0;
+        let releaseQuit!: () => void;
+        const holdQuit = new Promise<void>((r) => { releaseQuit = r; });
+        lifecycle.onQuit('hold', () => holdQuit, 'async');
+        lifecycle.onFatalShutdown((reason) => { events.push(`notify-fatal:${reason}`); });
+        const [, beforeQuit] = (
+          vi.mocked(app.on).mock.calls as unknown as Array<[string, (e: { preventDefault(): void }) => void]>
+        ).find(([event]) => event === 'before-quit')!;
+        beforeQuit({ preventDefault: vi.fn() });
+        events.length = 0;
+
+        onUncaught(new Error('crash-during-quit'), 'uncaughtException');
+        expect(events).toEqual(['flush-sync-mode', 'notify-fatal:uncaughtException']);
+
+        releaseQuit();
+        await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      } finally {
+        Object.defineProperty(process, 'platform', platformDesc);
+        mocks.flushMainLogSync.mockReset();
+        for (const listener of process.listeners('SIGBREAK')) {
+          if (!sigbreakBefore.has(listener)) process.removeListener('SIGBREAK', listener);
+        }
+        snapshot.restore();
+      }
+    });
   });
 });

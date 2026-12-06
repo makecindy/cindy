@@ -67,6 +67,7 @@ import {
   remapMissingPluginSkillProjection,
   stabilizeHookCommand,
 } from '../scheduler-host/hook-script-generator.js';
+import { authorizeSavedSchedule, confirmFeishuDelivery, feishuDeliveryPreview } from '../scheduler-host/feishuDelivery.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
 import { getActiveOwnerPluginSkillProjection, getGhostManager } from '../cindy-brain/index.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
@@ -399,8 +400,33 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
   for (const [channel, handler] of Object.entries(createScheduleOperations({
     withScheduler, isRemoteInvoke: isDeviceLinkInvoke, hookPathDeps, ...operationEvents,
   }))) {
-    ipcMain.handle(channel, (_event, ...args: unknown[]) => Reflect.apply(handler, undefined, args));
+    ipcMain.handle(channel, async (_event, ...args: unknown[]) => {
+      const run = () => Reflect.apply(handler, undefined, args);
+      if (channel === MAKER_INVOKE.SCHEDULE_CREATE && !isDeviceLinkInvoke() && isTrustedAppRendererEvent(_event)) {
+        const owner = captureDataOwnerBroadcastScope();
+        const saved = await run() as Schedule;
+        // Changing another field on an old automation is not consent to begin external delivery.
+        if (saved?.targetSessionId && isDataOwnerBroadcastScopeCurrent(owner)) await authorizeSavedSchedule(saved, 'desktop');
+        return saved;
+      }
+      return run();
+    });
   }
+
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_FEISHU_DELIVERY, async (_event, id: unknown, token?: unknown) => {
+    if (isDeviceLinkInvoke() || !isTrustedAppRendererEvent(_event)) throwIpcError('INVALID_PARAMS', 'Confirm delivery on the automation host.');
+    const owner = captureDataOwnerBroadcastScope();
+    return withScheduler(async ({ scheduler }) => {
+      const schedule = await scheduler.get(requireString(id, 'id'));
+      if (!schedule) throwIpcError('NOT_FOUND', 'Schedule not found');
+      if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('INVALID_PARAMS', 'Account changed.');
+      if (token !== undefined) {
+        await confirmFeishuDelivery(schedule, requireString(token, 'token'));
+        broadcastSchedulerChanged(schedule.id);
+      }
+      return feishuDeliveryPreview(schedule);
+    });
+  });
 
   // 表单「AI 生成」:按用户自然语言描述生成前置检查脚本(utility model 单次生成,
   // 带供应商回退链),落盘后返回可直接填入的命令。修改流传 currentCommand,
@@ -522,6 +548,9 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
       );
       return { ok: true as const, ...installed };
     } catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === 'HOOK_NODE_REQUIRED') {
+        throwIpcError('INTERNAL', 'HOOK_NODE_REQUIRED');
+      }
       if (err instanceof HookScriptUtilityModelError) return err.failure;
       throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
     }

@@ -17,14 +17,16 @@ import type { DeviceSyncKeyStore } from '../device-sync-keys/keyStore.js';
  */
 const MAX_BYTES = PLUGIN_SYNC_MAX_BYTES;
 const TIMEOUT_MS = 30_000;
+const MAX_GLOBAL_IN_FLIGHT = 32;
+const MAX_PER_PLUGIN_DATA_IN_FLIGHT = 4;
+const MAX_PER_PLUGIN_HOST_IN_FLIGHT = 2;
+const peerTag = (peer: string) => peer.slice(0, 8);
 type Identity = { namespace: string | null; id: string };
 type Packet = {
   version: 1;
-  kind: 'request' | 'response';
   id: string;
   plugin: Identity;
-  data: unknown;
-};
+} & ({ kind: 'request' | 'response'; data: unknown } | { kind: 'busy' });
 export interface PluginSyncTransport {
   self(): string | null;
   peers(): Array<{ deviceId: string; deviceName: string }>;
@@ -41,6 +43,9 @@ interface Deps {
   getGhost(id: string): InstalledGhost | null;
   listGhosts(): InstalledGhost[];
   deliver(ghost: InstalledGhost, message: unknown, isCurrent: () => boolean): Promise<boolean>;
+  log?: {
+    warn(message: string, meta?: Record<string, unknown>): void;
+  };
 }
 type HostRequest = {
   instance: string;
@@ -89,6 +94,7 @@ export class PluginDeviceSync {
   // Stale operations still count towards the bound until their network call settles.
   private readonly hostRequests = new Set<HostRequest>();
   private readonly keyReplies = new Map<string, number>();
+  private readonly keyMismatches = new Set<string>();
   private readonly receiving = new Map<string, Promise<void>>();
   private receivingCount = 0;
   private readonly epochs = new Map<string, number>();
@@ -114,6 +120,7 @@ export class PluginDeviceSync {
     this.pending.clear();
     this.incoming.clear();
     this.keyReplies.clear();
+    this.keyMismatches.clear();
     this.peerEpochs.clear();
     this.receiving.clear();
     this.receivingCount = 0;
@@ -150,6 +157,7 @@ export class PluginDeviceSync {
   invalidatePeer(peer: string): void {
     this.peerEpochs.set(peer, (this.peerEpochs.get(peer) ?? 0) + 1);
     this.keyReplies.delete(peer);
+    this.keyMismatches.delete(peer);
     for (const [id, p] of this.pending) if (p.peer === peer) {
       clearTimeout(p.timer); this.pending.delete(id); p.finish(error('SYNC_RESULT_UNKNOWN'));
     }
@@ -183,16 +191,20 @@ export class PluginDeviceSync {
       );
     };
   }
-  private atCapacity(instance: string): boolean {
-    return this.pending.size + this.incoming.size + this.hostRequests.size >= 32 ||
-      [...this.pending.values(), ...this.incoming.values(), ...this.hostRequests].filter(p => p.instance === instance).length >= 2;
+  private atDataCapacity(instance: string): boolean {
+    return this.pending.size + this.incoming.size + this.hostRequests.size >= MAX_GLOBAL_IN_FLIGHT ||
+      [...this.pending.values(), ...this.incoming.values()].filter(p => p.instance === instance).length >= MAX_PER_PLUGIN_DATA_IN_FLIGHT;
+  }
+  private atHostCapacity(instance: string): boolean {
+    return this.pending.size + this.incoming.size + this.hostRequests.size >= MAX_GLOBAL_IN_FLIGHT ||
+      [...this.hostRequests].filter(p => p.instance === instance).length >= MAX_PER_PLUGIN_HOST_IN_FLIGHT;
   }
   private handleHostRequest(ghost: InstalledGhost, instance: string, key: string,
     choice: { revision: number; useThisDevice: boolean } | null, current: () => boolean): Promise<unknown> {
     const active = [...this.hostRequests].find(r => r.instance === instance && r.current());
     if (active?.selecting) return Promise.resolve(error('SYNC_BUSY'));
     if (active && !choice) return active.promise;
-    if (this.atCapacity(instance)) return Promise.resolve(error('SYNC_BUSY'));
+    if (this.atHostCapacity(instance)) return Promise.resolve(error('SYNC_BUSY'));
     // A read issued before a new selection must never replace its newer result.
     if (active) active.current = () => false;
     const request: HostRequest = { instance, selecting: !!choice, current, promise: Promise.resolve() };
@@ -234,14 +246,24 @@ export class PluginDeviceSync {
     }
     if (raw.op === 'reply') {
       const p = typeof raw.requestId === 'string' ? this.incoming.get(raw.requestId) : null;
-      if (!p || p.instance !== instance) return error('SYNC_REQUEST_EXPIRED');
+      if (!p || p.instance !== instance) {
+        this.deps.log?.warn('plugin-sync reply expired', { instance, reason: 'missing_request' });
+        return error('SYNC_REQUEST_EXPIRED');
+      }
       this.incoming.delete(raw.requestId as string);
       clearTimeout(p.timer);
-      if (!p.current() || !this.transport?.allowed(p.peer)) return error('SYNC_REQUEST_EXPIRED');
+      if (!p.current() || !this.transport?.allowed(p.peer)) {
+        this.deps.log?.warn('plugin-sync reply expired', { instance, peer: peerTag(p.peer), reason: 'stale_or_disallowed' });
+        return error('SYNC_REQUEST_EXPIRED');
+      }
       try {
         this.send(p.peer, { ...p.packet, kind: 'response', data: raw.data });
         return { ok: true };
       } catch {
+        this.deps.log?.warn('plugin-sync reply send failed', {
+          instance,
+          peer: peerTag(p.peer),
+        });
         return error('SYNC_RESULT_UNKNOWN');
       }
     }
@@ -251,11 +273,13 @@ export class PluginDeviceSync {
       peerCurrent = this.capturePeer(peer);
     const current = () => pluginCurrent?.() === true && peerCurrent();
     if (!current()) return error('SYNC_OFFLINE');
-    if (this.atCapacity(instance)) return error('SYNC_BUSY');
+    if (this.keyMismatches.has(peer)) return error('SYNC_KEY_MISMATCH');
+    if (this.atDataCapacity(instance)) return error('SYNC_BUSY');
     try {
       await this.deps.keys.prepare();
       if (!current() || !this.transport?.allowed(peer)) return error('SYNC_OFFLINE');
-      if (this.atCapacity(instance)) return error('SYNC_BUSY');
+      if (this.keyMismatches.has(peer)) return error('SYNC_KEY_MISMATCH');
+      if (this.atDataCapacity(instance)) return error('SYNC_BUSY');
       if (!this.deps.keys.getPeerPublicKey(peer)) {
         this.transport.send(peer, {
           version: 1,
@@ -268,6 +292,12 @@ export class PluginDeviceSync {
       return await new Promise((resolve) => {
         const timer = setTimeout(() => {
           this.pending.delete(id);
+          this.deps.log?.warn('plugin-sync request timed out', {
+            instance,
+            pluginId: plugin.id,
+            peer: peerTag(peer),
+            timeoutMs: TIMEOUT_MS,
+          });
           resolve(error('SYNC_RESULT_UNKNOWN'));
         }, TIMEOUT_MS);
         timer.unref?.();
@@ -277,10 +307,19 @@ export class PluginDeviceSync {
         } catch {
           clearTimeout(timer);
           this.pending.delete(id);
+          this.deps.log?.warn('plugin-sync request send failed', {
+            instance,
+            pluginId: plugin.id,
+            peer: peerTag(peer),
+          });
           resolve(error('SYNC_RESULT_UNKNOWN'));
         }
       });
     } catch {
+      this.deps.log?.warn('plugin-sync secure storage prepare failed', {
+        instance,
+        peer: peerTag(peer),
+      });
       return error('SYNC_SECURE_STORAGE_UNAVAILABLE');
     }
   }
@@ -349,6 +388,7 @@ export class PluginDeviceSync {
       deadlineTimer.unref?.();
     });
     const wait = <T>(work: Promise<T>): Promise<T> => Promise.race([work, deadline]);
+    let stage: 'admission' | 'key_prepare' | 'key_reply' | 'decrypt' | 'decode' | 'dispatch' = 'admission';
     try {
       // The encrypted target is not known until after key preparation. Capture eligible
       // installs now so queued frames cannot acquire a replacement's new approval.
@@ -359,12 +399,31 @@ export class PluginDeviceSync {
       }) : [];
       await wait(Promise.resolve(previous));
       if (!current()) return;
+      stage = 'key_prepare';
       await wait(this.deps.keys.prepare());
       if (!current()) return;
       if (raw.kind === 'key') {
         if (!isValidDeviceSyncPublicKey(raw.publicKey)) return;
-        await wait(this.deps.keys.pinPeerPublicKey(peer, raw.publicKey));
+        stage = 'key_reply';
+        try {
+          await wait(this.deps.keys.pinPeerPublicKey(peer, raw.publicKey));
+        } catch {
+          if (!current()) return;
+          const existingPin = this.deps.keys.getPeerPublicKey(peer);
+          if (existingPin && existingPin !== raw.publicKey) {
+            this.keyMismatches.add(peer);
+            this.deps.log?.warn('plugin-sync peer key mismatch (TOFU pin rejected)', {
+              peer: peerTag(peer),
+            });
+          } else {
+            this.deps.log?.warn('plugin-sync peer key pin failed', {
+              peer: peerTag(peer),
+            });
+          }
+          return;
+        }
         if (!current()) return;
+        this.keyMismatches.delete(peer);
         if (Date.now() - (this.keyReplies.get(peer) ?? 0) > 5000) {
           this.keyReplies.set(peer, Date.now());
           this.transport!.send(peer, {
@@ -389,12 +448,14 @@ export class PluginDeviceSync {
         typeof raw.tag !== 'string'
       )
         return;
+      stage = 'decrypt';
       const bytes = decryptDeviceSyncBytes(
         { ciphertext: Buffer.from(raw.data, 'base64'), iv: raw.iv, tag: raw.tag },
         this.deps.keys.getIdentity().privateKey,
         key,
         { srcDeviceId: peer, dstDeviceId: self, transferId: raw.transferId, totalChunks: 1 },
       );
+      stage = 'decode';
       const p: unknown = JSON.parse(bytes.toString('utf8'));
       if (
         !record(p) ||
@@ -406,8 +467,9 @@ export class PluginDeviceSync {
         !(p.plugin.namespace === null || typeof p.plugin.namespace === 'string')
       )
         return;
+      stage = 'dispatch';
       const packet = p as unknown as Packet;
-      if (p.kind === 'response') {
+      if (p.kind === 'response' || p.kind === 'busy') {
         const pending = this.pending.get(p.id);
         if (
           !pending ||
@@ -418,18 +480,41 @@ export class PluginDeviceSync {
           return;
         this.pending.delete(p.id);
         clearTimeout(pending.timer);
-        pending.finish({ ok: true, data: p.data });
+        pending.finish(p.kind === 'busy' ? error('SYNC_BUSY') : { ok: true, data: p.data });
       } else if (p.kind === 'request') {
         const target = targets.find(t => same(t.plugin, packet.plugin));
         if (!target) return;
         const { ghost, instance, valid: pluginCurrent } = target;
-        if (!pluginCurrent() || this.atCapacity(instance)) return;
+        if (!pluginCurrent()) return;
+        if (this.atDataCapacity(instance)) {
+          this.deps.log?.warn('plugin-sync incoming request rejected: busy', {
+            instance,
+            pluginId: packet.plugin.id,
+            peer: peerTag(peer),
+          });
+          try {
+            // Hosts predating this control kind ignore it and keep their normal timeout.
+            // Never use an ordinary response: its data belongs to the plugin.
+            this.send(peer, { version: 1, kind: 'busy', id: packet.id, plugin: packet.plugin });
+          } catch {
+            /* Best-effort fast failure; sender still falls back to timeout. */
+          }
+          return;
+        }
         const requestId = randomUUID();
         incomingId = requestId;
         // A queued/startup-delayed request must still belong to this peer grant,
         // account, plugin revision and unexpired incoming request at actual delivery.
         const valid = () => current() && pluginCurrent();
-        const timer = setTimeout(() => this.incoming.delete(requestId), Math.max(0, receivedAt + TIMEOUT_MS - Date.now()));
+        const timer = setTimeout(() => {
+          this.incoming.delete(requestId);
+          this.deps.log?.warn('plugin-sync incoming request timed out before plugin replied', {
+            instance,
+            pluginId: packet.plugin.id,
+            peer: peerTag(peer),
+            timeoutMs: TIMEOUT_MS,
+          });
+        }, Math.max(0, receivedAt + TIMEOUT_MS - Date.now()));
         timer.unref?.();
         this.incoming.set(requestId, { peer, packet, instance, current: valid, timer });
         if (
@@ -450,7 +535,13 @@ export class PluginDeviceSync {
         }
       }
     } catch {
-      /* Invalid/unauthenticated frames never surface their contents or mutate plugin data. */
+      // Exceptions (including JSON parsing and plugin delivery) can contain plaintext.
+      this.deps.log?.warn('plugin-sync incoming frame dropped', {
+        peer: peerTag(peer),
+        kind: raw.kind,
+        stage,
+        reason: expired ? 'deadline' : 'failed',
+      });
     } finally {
       clearTimeout(deadlineTimer);
       if (incomingId && !current()) {

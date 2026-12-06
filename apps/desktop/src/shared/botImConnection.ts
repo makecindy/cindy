@@ -4,7 +4,7 @@
  * 一位伙伴可以挂多个平台的机器人(Telegram、飞书 / Lark、企业微信、钉钉、Discord), 凭证由用户自己在平台申请,
  * 在伙伴设置「消息平台」页直接填; 与 设置 → IM 机器人 里那份个人 bot 各用各的凭证, 也可以把个人 bot
  * 一次性移过来(个人 bot 随之清空, 不共用)。
- * 主人私聊进伙伴主任务, 群 / 话题 / 外部用户私聊各一条隐藏专线。
+ * 本人私聊进伙伴主任务, 群 / 话题 / 外部用户私聊各一条隐藏专线。
  * 正本与语义见 main/im/shared/botImConnectionStore.ts 与 botImConnectionRuntime.ts。
  */
 
@@ -46,13 +46,13 @@ export interface PersonalChannelState {
 }
 
 /**
- * 伙伴主任务(主人私聊落点)的 vendorOptions 标记: 这个伙伴绑定了哪些平台的机器人。
+ * 伙伴主任务(本人私聊落点)的 vendorOptions 标记: 这个伙伴绑定了哪些平台的机器人。
  *
  * 群 / 话题 / 外部用户专线带 `telegramChatId` / `feishuChatId`, 渠道原生 API 工具
  * (`cindy_telegram_bot` / `cindy_feishu_bot`)据此挂载; 主任务与桌面共用, 不能带专线那套
  * 字段(会让桌面上的交互变成无头), 所以只带「绑了哪些渠道」。轮次内原生 API 的目标 chat 与
  * 触发者身份仍只来自逐轮作用域租约(main/im/shared/channelToolScope.ts)。飞书 send_*_to_user
- * 无租约时另由 feishuTransportRouting.ts 查询 canonical 归属, 经伙伴可用连接通知已绑定主人;
+ * 无租约时另由 feishuTransportRouting.ts 查询 canonical 归属, 经伙伴可用连接通知已绑定用户;
  * 不赋予轮次内 API 权限。这个标记只决定工具挂不挂, 不作为归属或授权依据。
  */
 export const BOT_IM_CHANNELS_VENDOR_KEY = 'cindyBotImChannels';
@@ -119,7 +119,7 @@ export interface BotImConnectionRecord {
   iMessageGroupRoutes?: Record<string, { botId: string; revision: string; authorization: string; replyMode: 'always' | 'mention' }>;
   /**
    * 服务器频道白名单（Discord 连接）：缺省 / 空 = 不开放任何频道。每条连接独立一份，随连接记录
-   * 删除而消失；`allowMembers` 缺省 = 只有主人能在该频道召唤，显式开启后成员沿用该伙伴既有的权限与
+   * 删除而消失；`allowMembers` 缺省 = 只有用户能在该频道召唤，显式开启后成员沿用该伙伴既有的权限与
    * 共享记忆。与 设置 → IM 机器人 里那份个人 bot 的白名单互不相干。
    */
   discordChannelAccess?: BotImDiscordChannelAccess;
@@ -199,7 +199,7 @@ export interface BotImConnectionView extends BotImConnectionRecord {
   identity: {
     /** Telegram bot 用户名 / Discord bot 标签(连上后才有); 其它渠道为 null。 */
     username: string | null;
-    /** 主人用户 id: Telegram / Discord 是填进去的, 企业微信 / 钉钉是首个私聊者(TOFU), 还没人私聊时为 null。 */
+    /** 用户用户 id: Telegram / Discord 是填进去的, 企业微信 / 钉钉是首个私聊者(TOFU), 还没人私聊时为 null。 */
     ownerUserId: string | null;
   };
 }
@@ -229,7 +229,7 @@ export interface BotImConnectionAddResult extends BotImConnectionListPayload {
 
 /**
  * 设置 → IM 机器人 里已经配好、可以整个移给伙伴的个人 bot(只给身份, 不给凭证)。
- * 移过去后个人 bot 清空; Telegram 的群参与模式与各渠道已认定的主人一并带上。
+ * 移过去后个人 bot 清空; Telegram 的群参与模式与各渠道已绑定的用户一并带上。
  */
 export interface BotImAdoptablePersonalBot {
   channel: BotImChannel;
@@ -254,7 +254,7 @@ export interface BotImConnectionRemoveResult extends BotImConnectionListPayload 
 }
 
 /**
- * 一条连接下有任务的落点(「消息平台」页的隐藏任务小节): 主人私聊落在伙伴主任务,
+ * 一条连接下有任务的落点(「消息平台」页的隐藏任务小节): 本人私聊落在伙伴主任务,
  * 群 / 话题 / 其他人的私聊各一条隐藏专线。只读投影, 状态取自已有任务状态, 不另存。
  */
 export type BotImLaneKind = 'owner-dm' | 'group' | 'topic' | 'guest-dm';
@@ -265,7 +265,7 @@ export type BotImLaneState = 'idle' | 'running' | 'failed';
 export interface BotImConnectionLane {
   sessionId: string;
   kind: BotImLaneKind;
-  /** 群 / 话题的群 id, 其他人私聊的用户 id; 主人私聊为 null。 */
+  /** 群 / 话题的群 id, 其他人私聊的用户 id; 本人私聊为 null。 */
   chatId: string | null;
   /** 话题 id(只有 kind = topic 有)。 */
   threadId: string | null;
@@ -307,6 +307,24 @@ export interface BotImFeishuRegistrationBeginResult {
 
 export interface BotImFeishuRegistrationStatus {
   status: 'pending' | 'success' | 'expired' | 'cancelled' | 'error';
+  /** 产生该结果的授权轮次; renderer 据此丢弃旧轮次。 */
+  runId?: number;
+  error?: string;
+}
+
+/** 伙伴自有企业微信连接的扫码授权: main 只回验证信息与轮次, 凭证不经过 renderer。 */
+export interface BotImWecomRegistrationBeginResult {
+  ok: boolean;
+  scode?: string;
+  verificationUrl?: string;
+  qrPageUrl?: string;
+  expiresIn?: number;
+  runId?: number;
+  error?: string;
+}
+
+export interface BotImWecomRegistrationStatus {
+  status: 'pending' | 'scanned' | 'success' | 'expired' | 'cancelled' | 'error';
   /** 产生该结果的授权轮次; renderer 据此丢弃旧轮次。 */
   runId?: number;
   error?: string;
