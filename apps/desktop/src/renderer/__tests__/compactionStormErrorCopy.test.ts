@@ -26,6 +26,7 @@ import de from '@/i18n/locales/de/common.json';
 import es from '@/i18n/locales/es/common.json';
 import fr from '@/i18n/locales/fr/common.json';
 import id from '@/i18n/locales/id/common.json';
+import itCommon from '@/i18n/locales/it/common.json';
 import ptBR from '@/i18n/locales/pt-BR/common.json';
 import ptPT from '@/i18n/locales/pt-PT/common.json';
 import lzhHant from '@/i18n/locales/zh-Hant-x-lzh/common.json';
@@ -39,7 +40,7 @@ const REASON_GENERIC = 'codex_compaction_not_converging';
 const REASON_MODEL_SWITCH = 'codex_compaction_not_converging_model_switch';
 
 const LOCALES = {
-  en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, de, es, fr, id,
+  en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, de, es, fr, id, it: itCommon,
   'pt-BR': ptBR, 'pt-PT': ptPT, 'zh-Hant-x-lzh': lzhHant, 'zh-Hans-x-lzh': lzhHans,
 } as Record<
   string,
@@ -64,6 +65,7 @@ const SWITCH_CLAIMS: Record<string, readonly string[]> = {
   es: ['cambió de modelo', 'modelo original'],
   fr: ['changé de modèle', 'modèle d\'origine'],
   id: ['berganti model', 'model awal'],
+  it: ['modello di questa attività è cambiato', 'modello originale'],
   'pt-BR': ['trocou de modelo', 'modelo original'],
   'pt-PT': ['mudou de modelo', 'modelo original'],
   'zh-Hant-x-lzh': ['易過模型', '易回原模型'],
@@ -81,6 +83,7 @@ const GENERIC_EVIDENCE: Record<string, readonly [string, string, string]> = {
   es: ['no se ha determinado', 'definiciones de herramientas', 'nueva tarea'],
   fr: ['pas été déterminée', 'définitions d\'outils', 'nouvelle tâche'],
   id: ['belum diketahui', 'definisi tool', 'tugas baru'],
+  it: ['non è stata determinata', 'definizioni degli strumenti', 'nuova attività'],
   'pt-BR': ['não foi determinada', 'definições de ferramentas', 'nova tarefa'],
   'pt-PT': ['não foi determinada', 'definições de ferramentas', 'nova tarefa'],
   'zh-Hant-x-lzh': ['其因未明', '工具定義', '新開'],
