@@ -96,6 +96,7 @@ import {
   debianArch,
   pageManualBuildInfo,
   assertPageManualCommitted,
+  buildWindowsAuthenticodeAuditCommand,
 } from './ci/package-lib.mjs';
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../src/shared/pluginPageManual.mjs';
 import { applyMacSigningConfigToEnv, applyReleaseCdnBaseUrlToEnv } from './ci/release-regions.mjs';
@@ -316,8 +317,9 @@ async function finishWindows({ artifactDir, baseName, appName, versionless, allo
   }
 
   // 签名已全部在 forge make 阶段完成,这里不再后置补签:
-  //   - 包内 exe(Cindy/cindy-updater/loudness/node-pty/adb/rg)由
-  //     forge.config.ts 的 postPackage signPackagedExes 签;
+  //   - 包内 PE(Cindy.exe 与 resources/ 下含 app.asar.unpacked 在内的全部
+  //     .exe / .dll / .node)由 forge.config.ts 的 postPackage
+  //     signPackagedWindowsBinaries 签;
   //   - 安装器 Setup.exe + 卸载器 Uninstall <App>.exe 由 NSIS maker 的
   //     win.sign(customSign)签(Issue #998)。
   // 两处都经 forge.config.ts 的 CINDY_WIN_SIGN_CMD 可插拔外部签名命令(发布方
@@ -327,9 +329,9 @@ async function finishWindows({ artifactDir, baseName, appName, versionless, allo
   const winSignCmd = noSign ? undefined : process.env.CINDY_WIN_SIGN_CMD;
   let installerSigned = false;
   if (noSign) {
-    console.log('==> --no-sign: installer / uninstaller / internal exes are UNSIGNED');
+    console.log('==> --no-sign: installer / uninstaller / internal binaries are UNSIGNED');
   } else if (winSignCmd) {
-    // make 阶段用同一签名命令已签全部 exe + installer + uninstaller;签名命令
+    // make 阶段用同一签名命令已签全部包内 PE + installer + uninstaller;签名命令
     // 失败会让 make 直接挂掉(forge fail closed)。这里再验一道「产物确实带
     // Authenticode 签名块」,防外部命令被误配成 no-op(退出 0 但没签)时
     // build-info 记下假阳性签名状态。只验签名存在,不验证书链——构建机不一定
@@ -351,30 +353,33 @@ async function finishWindows({ artifactDir, baseName, appName, versionless, allo
       process.exit(1);
     }
     // 再全量扫一遍 packaged 目录:internalExesSigned 不能只凭签名命令在手就记
-    // true——forge 的固定清单/递归范围若漏了某个包内 exe(热更 ZIP 正是从这个
-    // 目录打的),这里兜底抓出来 fail closed,漏签 exe 在严格策略机器上会被拦。
-    const badExes = execFileSync(
+    // true——forge 的递归签名若漏了某个包内 .exe / .dll / .node(热更 ZIP 正是从
+    // 这个目录打的),这里兜底抓出来 fail closed,漏签 PE 在 Smart App Control /
+    // 严格策略机器上会被拦(Event 3077)。resources/cindy-updater-runtime 下的微软
+    // VC++ DLL 自带微软签名,同样通过此校验;Electron 根目录的第三方 DLL 不在此范围。
+    const resourcesDir = path.join(packagedDir, 'resources');
+    const badBinaries = execFileSync(
       'powershell',
       [
         '-NoProfile',
         '-Command',
-        `Get-ChildItem -Path '${psq(packagedDir)}' -Recurse -Filter *.exe | Get-AuthenticodeSignature | Where-Object { $_.Status -eq 'NotSigned' -or $_.Status -eq 'HashMismatch' } | ForEach-Object { $_.Status.ToString() + ' ' + $_.Path }`,
+        buildWindowsAuthenticodeAuditCommand(packagedDir, resourcesDir),
       ],
       { encoding: 'utf8' },
     ).trim();
-    if (badExes) {
-      console.error('ERROR: packaged 目录内以下 exe 签名不可用(未签 / 签名后被改动;forge 签名清单可能有遗漏):');
-      console.error(badExes);
+    if (badBinaries) {
+      console.error('ERROR: packaged 目录内以下 PE 文件(.exe / .dll / .node)签名不可用(未签 / 签名后被改动;forge 签名范围可能有遗漏):');
+      console.error(badBinaries);
       process.exit(1);
     }
     installerSigned = true;
   } else if (!versionless && !allowUnsigned) {
-    console.error('ERROR: 有版本的 Windows 打包要求 CINDY_WIN_SIGN_CMD(安装包 / 卸载器 / 内部 exe 均在 forge make 阶段签名)。');
+    console.error('ERROR: 有版本的 Windows 打包要求 CINDY_WIN_SIGN_CMD(安装包 / 卸载器 / 包内 PE 均在 forge make 阶段签名)。');
     console.error('       缺签名的包在严格策略 Windows 机器上热更/启动/卸载会被拦。');
     console.error('       确要产出未签名包时加 --allow-unsigned。');
     process.exit(1);
   } else {
-    console.log('==> CINDY_WIN_SIGN_CMD not set — installer / uninstaller / internal exes are UNSIGNED');
+    console.log('==> CINDY_WIN_SIGN_CMD not set — installer / uninstaller / internal binaries are UNSIGNED');
   }
 
   const installerPath = path.join(artifactDir, `${baseName}-Setup.exe`);
