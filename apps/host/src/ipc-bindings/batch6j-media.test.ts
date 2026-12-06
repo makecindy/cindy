@@ -256,12 +256,18 @@ function putBlob(profile: string, hash: string, data: string) {
   put(path.join(profile, 'cindy-media', 'blobs', hash.slice(0, 2), hash + '.png'), data, oldMediaDate);
 }
 
-function takeLeases({ cleanup, profile }: Awaited<ReturnType<typeof fixture>>, userId: string, mode: string) {
+function takeLeases({ cleanup, profile }: Awaited<ReturnType<typeof fixture>>, userId: string, mode: string, persisted = false) {
   const acquire = (open: () => ReturnType<typeof acquireHostServiceLease>) => {
     const lease = open();
     assert.equal(lease.held, true);
     cleanup.after(() => lease.release());
   };
+  if (persisted) {
+    for (const name of ['cindy-host-service.lock.db', 'cindy-host-runtime-' + userId + '.lock.db']) {
+      const db = new Database(path.join(profile, name));
+      try { db.exec('CREATE TABLE ownership_lock (id INTEGER PRIMARY KEY NOT NULL)'); } finally { db.close(); }
+    }
+  }
   if (mode !== 'runtime') acquire(() => acquireHostServiceLease(profile));
   if (mode !== 'service') acquire(() => acquireHostRuntimeLease(profile, userId));
 }
@@ -276,6 +282,28 @@ for (const mode of ['service', 'runtime', 'both']) {
     assert.deepEqual(fingerprint(f.profile, { ignoreShm: true }), before);
   });
 }
+
+test('persisted service and runtime lock databases do not hide definite orphans', async t => {
+  const f = await fixture(t);
+  putBlob(f.profile, diskOnlyHash, 'disk');
+  takeLeases(f, ownerId, 'both', true);
+  const before = fingerprint(f.profile, { ignoreShm: true });
+  assertOrphans(await f.call(reconcile), 1, 4);
+  assert.deepEqual(fingerprint(f.profile, { ignoreShm: true }), before);
+});
+
+test('acquiring a runtime lease on a lease-shaped account ledger does not hide its references', async t => {
+  const f = await fixture(t);
+  const peer = f.openLedger('host-runtime-collision.lock');
+  peer.db.prepare("INSERT INTO media_refs VALUES (?, 'fixture', 'fixture')").run(diskOnlyHash);
+  peer.read.close();
+  peer.db.close();
+  takeLeases(f, 'collision', 'runtime');
+  putBlob(f.profile, diskOnlyHash, 'disk');
+  const before = ledgerFingerprint(peer.filename);
+  assertOrphans(await f.call(reconcile), 0, 0, true);
+  assert.deepEqual(ledgerFingerprint(peer.filename), before);
+});
 
 test('switching accounts with Host leases never exposes a checkpointed shared blob as an orphan', async t => {
   const f = await fixture(t);
@@ -439,6 +467,27 @@ test('a checkpointed inactive WAL ledger can confirm a definite orphan without o
   assertOrphans(await f.call(reconcile), 1, 4);
   assert.equal(fs.existsSync(foreign + '-shm'), false);
   assert.deepEqual(fingerprint(f.profile, { ignoreShm: true }), before);
+});
+
+test('inactive ledger lookups exclude blob and reference matches across candidate batches', async t => {
+  const f = await fixture(t);
+  const peer = f.openLedger('peer-multiple-batches');
+  const candidateHashes = Array.from({ length: 257 }, (_, index) => index.toString(16).padStart(64, '0'));
+  try {
+    peer.db.exec('CREATE INDEX media_refs_hash_idx ON media_refs(hash)');
+    peer.db.prepare("INSERT INTO media_blobs VALUES (?, '.png', 'image/png', 4, 0, 1, 1)").run(candidateHashes[0]);
+    const add = peer.db.prepare("INSERT INTO media_refs VALUES (?, 'fixture', 'fixture')");
+    add.run(candidateHashes[256]);
+    add.run(candidateHashes[256]);
+    add.run(ledgerOnlyHash);
+  } finally {
+    peer.read.close();
+    peer.db.close();
+  }
+  for (const hash of candidateHashes) putBlob(f.profile, hash, 'disk');
+  const before = ledgerFingerprint(peer.filename);
+  assertOrphans(await f.call(reconcile), 255, 1020);
+  assert.deepEqual(ledgerFingerprint(peer.filename), before);
 });
 
 function openForeignWal({ cleanup }: Awaited<ReturnType<typeof fixture>>, file: string) {

@@ -10,6 +10,7 @@ import { ownerDatabasePath } from './profile-path.mjs';
 import { isHeldHostLeaseFile, isHostLeaseDatabaseName } from './runtime-lock.js';
 
 const OWNER_DB = /^(?:cindy|xdt)-.+\.db$/;
+const CANDIDATE_BATCH_SIZE = 256;
 
 function regularFile(file: string): fs.BigIntStats | undefined {
   const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
@@ -44,7 +45,7 @@ function hasWalHeader(file: string, expected: fs.BigIntStats): boolean {
   } finally { fs.closeSync(fd); }
 }
 
-function readInactiveReferences(file: string, record: (row: { hash: unknown }) => void): void {
+function readInactiveReferences(file: string, candidates: readonly string[], seen: Set<string>): void {
   // A normal read-only connection can write WAL/SHM even if preflight saw none.
   // SQLite's immutable mode also ignores WAL frames. Only use it when all
   // sidecars are absent, and discard the result if the database changes.
@@ -52,8 +53,19 @@ function readInactiveReferences(file: string, record: (row: { hash: unknown }) =
   uri.searchParams.set('immutable', '1');
   const source = new DatabaseSync(uri, { readOnly: true });
   try {
-    for (const row of source.prepare('SELECT hash FROM media_blobs UNION ALL SELECT hash FROM media_refs').iterate()) {
-      record({ hash: row.hash });
+    for (let offset = 0; offset < candidates.length; offset += CANDIDATE_BATCH_SIZE) {
+      const batch = candidates.slice(offset, offset + CANDIDATE_BATCH_SIZE).filter(hash => !seen.has(hash));
+      if (!batch.length) continue;
+      const values = batch.map(() => '(?)').join(', ');
+      const matching = source.prepare(
+        `WITH candidates(hash) AS (VALUES ${values})
+         SELECT hash FROM candidates
+         WHERE EXISTS (SELECT 1 FROM media_blobs WHERE media_blobs.hash = candidates.hash)
+            OR EXISTS (SELECT 1 FROM media_refs WHERE media_refs.hash = candidates.hash)`,
+      );
+      for (const { hash } of matching.iterate(...batch)) {
+        if (typeof hash === 'string') seen.add(hash);
+      }
     }
   } finally { source.close(); }
 }
@@ -65,6 +77,7 @@ function knownMediaReferences(profileDir: string, ownerId: string, db: LedgerDb,
     const names = listMediaLedgerNames(profileDir);
     if (!names.has(path.basename(currentPath))) return null;
     const seen = new Set<string>();
+    const candidateHashes = [...candidates];
     const revisions = new Map<string, string>();
     const record = ({ hash }: { hash: unknown }) => {
       if (typeof hash === 'string' && candidates.has(hash)) seen.add(hash);
@@ -91,7 +104,7 @@ function knownMediaReferences(profileDir: string, ownerId: string, db: LedgerDb,
       if (heldLease) continue;
       // A rollback-mode writer can spill uncommitted pages without a sidecar.
       if (!hasWalHeader(file, main)) return null;
-      readInactiveReferences(file, record);
+      readInactiveReferences(file, candidateHashes, seen);
     }
     const after = listMediaLedgerNames(profileDir);
     if (after.size !== names.size || [...names].some(name => !after.has(name))) return null;

@@ -32,12 +32,23 @@ export function isHostLeaseDatabaseName(name: string): boolean {
     || (name.startsWith(RUNTIME_LEASE_PREFIX) && name.endsWith(RUNTIME_LEASE_SUFFIX));
 }
 
-/** Media reconciliation can exclude only an empty file held by this process. */
-export function isHeldHostLeaseFile(file: string, stat: fs.BigIntStats): boolean {
-  const held = heldLeaseFiles.get(file);
-  return held !== undefined && stat.isFile() && stat.size === 0n && stat.nlink === 1n
+function matchesLeaseFile(stat: fs.BigIntStats, held: fs.BigIntStats): boolean {
+  return stat.isFile() && stat.nlink === 1n
     && stat.ino !== 0n && stat.dev === held.dev && stat.ino === held.ino
     && stat.birthtimeNs === held.birthtimeNs;
+}
+
+function statLeaseFile(file: string): fs.BigIntStats | undefined | null {
+  try {
+    return fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  } catch { return null; }
+}
+
+/** Media reconciliation can exclude only a lock-only database held by this process. */
+export function isHeldHostLeaseFile(file: string, stat: fs.BigIntStats): boolean {
+  const held = heldLeaseFiles.get(file);
+  return held !== undefined && matchesLeaseFile(stat, held)
+    && stat.size === held.size && stat.mtimeNs === held.mtimeNs && stat.ctimeNs === held.ctimeNs;
 }
 
 /**
@@ -57,9 +68,19 @@ export function acquireHostServiceLease(userDataDir: string): HostRuntimeLeaseRe
 }
 
 function acquireLease(lockPath: string): HostRuntimeLeaseResult {
+  let openedFile: fs.BigIntStats | undefined;
+  let database: Database.Database | undefined;
   const lock: SqliteExclusiveFileLock = createSqliteExclusiveFileLock(
     lockPath,
-    (file) => new Database(file, { timeout: 0 }),
+    (file) => {
+      const before = statLeaseFile(file);
+      database = new Database(file, { timeout: 0 });
+      const after = statLeaseFile(file);
+      if (after?.isFile() && before !== null && (!before || (before.isFile() && matchesLeaseFile(after, before)))) {
+        openedFile = after;
+      }
+      return database;
+    },
   );
   try {
     if (!lock.tryAcquire()) {
@@ -70,10 +91,13 @@ function acquireLease(lockPath: string): HostRuntimeLeaseResult {
   }
   let leasedFile: fs.BigIntStats | undefined;
   try {
-    const stat = fs.lstatSync(lockPath, { bigint: true });
-    if (stat.isFile() && stat.size === 0n && stat.nlink === 1n) {
-      leasedFile = stat;
-      heldLeaseFiles.set(lockPath, stat);
+    if (openedFile?.isFile() && database) {
+      const otherObject = database.prepare("SELECT 1 FROM sqlite_schema WHERE NOT (type = 'table' AND name = 'ownership_lock') LIMIT 1").get();
+      const stat = fs.lstatSync(lockPath, { bigint: true });
+      if (!otherObject && matchesLeaseFile(stat, openedFile)) {
+        leasedFile = stat;
+        heldLeaseFiles.set(lockPath, stat);
+      }
     }
   } catch {
     // The lease remains usable. Without its file identity, readers give no verdict.
