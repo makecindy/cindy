@@ -866,7 +866,7 @@ export function signMacAppWithIdentity(
     exec(`find "${resourceToolsDir}" -depth -type d -name "*.app" -exec ${signBase} "{}" \\;`);
   }
 
-  // 0c. 主人的 Touch ID 认证 bundle(随包发布在 Contents/ 下):必须单独签,且要在主 app 之前,
+  // 0c. 拥有者的 Touch ID 认证 bundle(随包发布在 Contents/ 下):必须单独签,且要在主 app 之前,
   //     因为它内部的 helper 靠自身签名 + 外层 app 封印来通过调用方校验。签完把它的可执行文件
   //     原样复制到资源路径——那是校验用的密封副本,两处字节必须完全一致(分开签会改字节)。
   const ownerPromptBundle = path.join(appPath, 'Contents', 'CindyOwnerPrompt.app');
