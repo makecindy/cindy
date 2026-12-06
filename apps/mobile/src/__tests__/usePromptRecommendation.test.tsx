@@ -233,7 +233,7 @@ it('does not turn unread preferences into paid requests when storage fails', asy
   expect(value.prompt).toBeNull();
 });
 
-it('historical navigation only requests a cached host result', async () => {
+it('opening with no confirmed reply only requests a cached host result', async () => {
   await render(); await advance();
   expect(request).toHaveBeenCalledWith(expect.objectContaining({ cacheOnly: true, completionRevision: 10 }));
   expect(value.prompt).toBe('Suggested next step');
@@ -276,7 +276,7 @@ it('waits for the new completion revision even when stopped arrives first', asyn
   expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ cacheOnly: false, completionRevision: 20 }));
 });
 
-it('metadata refresh after opening cached history stays cache-only, including retries', async () => {
+it('metadata refresh without a confirmed reply stays cache-only, including retries', async () => {
   request.mockResolvedValue({ prompt: null });
   await render(); await advance();
   await render({ revision: 20 }); await advance();

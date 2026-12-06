@@ -338,8 +338,8 @@ async function predictPromptForCompletedRevision(
     if (cached.workingDir !== (sessionRow.workingDir ?? null) || cached.agentKind !== agentKind) return null;
     return validateResult(cached.promise);
   }
-  // Opening a completed remote task may reuse a live host prediction, but must
-  // not turn historical navigation into a new paid model request.
+  // An explicit cache lookup ends here on a miss. Reopening the latest completed
+  // reply can also request generation and share its promise with other clients.
   if (request.cacheOnly) return null;
   if (cached?.ownerScope === ownerScope && cached.revision > completionRevision) {
     return null;
