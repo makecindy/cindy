@@ -31,6 +31,7 @@ import {
   type PrRemoteState,
 } from '../git-context/prStatusService';
 import type { GhCliTokenReadResult } from '../git-context/ghCliTokenSource';
+import { createRepoAccountResolver } from '../git-context/repoAccountResolver';
 import {
   PR_GRAPHQL_BATCH_MAX,
   fetchPrRemoteBatchWithFallback,
@@ -566,6 +567,35 @@ describe('PrStatusService', () => {
     // 不缓存:下一次查询立即重新探测。
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
     expect(fetchPr).toHaveBeenCalledTimes(2);
+  });
+
+  it('账号列表先超时后成功时,第二次查询能换到能读的账号', async () => {
+    // issue #12854 的验收口径:预检拒绝活跃账号 A、第一次列账号只拿到不完整结果(B 超时),
+    // 第二次列账号成功且 B 能读这条 PR。两次普通 getStatuses 之间不强刷、不推进时钟:
+    // 第一次必须是 fetch-failed(不能把 404 缓存成 not-found),第二次要真的换成 B。
+    const listLogins = vi.fn()
+      .mockResolvedValueOnce({ logins: [], complete: false })
+      .mockResolvedValue({ logins: ['work'], complete: true });
+    const resolver = createRepoAccountResolver({
+      readToken: TOKEN_OK,
+      listLogins,
+      readTokenForLogin: async (login: string) => (login === 'work' ? 'work-token' : null),
+      repoAccess: async (token: string) => token === 'work-token',
+    });
+    const fetchPr = vi.fn(async (token: string) => {
+      if (token !== 'work-token') throw Object.assign(new Error('nf'), { status: 404 });
+      return remote({});
+    });
+    const svc = new PrStatusService({
+      readToken: resolver.tokenFor,
+      recoverToken: resolver.recover,
+      fetchPr,
+    });
+
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(listLogins).toHaveBeenCalledTimes(2);
+    expect(fetchPr.mock.calls.map(([token]) => token)).toEqual(['ghp_x', 'ghp_x', 'work-token']);
   });
 
   it('活跃账号 404 时换本机另一个账号再读,读不到仍是 not-found', async () => {
