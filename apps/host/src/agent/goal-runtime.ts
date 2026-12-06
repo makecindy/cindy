@@ -83,9 +83,9 @@ export function createHostGoalRuntime(deps: {
         if (!retired) deps.logger.warn('Goal settlement failed', { sessionId: id, error: String(error) });
       });
     };
-    const persist = async (id: string, role: 'user' | 'assistant', content: string, agentMeta: object) => {
+    const persist = async (id: string, role: 'user' | 'assistant', content: string, agentMeta: object, createdAt?: number) => {
       assertWrite();
-      await deps.insertMessage(id, { role, content, clientId: randomUUID(), agentMeta }, {
+      await deps.insertMessage(id, { role, content, clientId: randomUUID(), agentMeta, createdAt }, {
         assertCommit: assertWrite,
         deferMediaRefs: true,
         shouldBroadcast: () => !retired && deps.getOwner() === owner && deps.isReady()
@@ -125,7 +125,7 @@ export function createHostGoalRuntime(deps: {
         consume: (id) => deps.pendingHandoff.consume(id, assertWrite),
       },
       emitStatus: (update) => { assertWrite(); deps.publish(update, stamp); },
-      persistUserMessage: (id, content, opts) => persist(id, 'user', content, { goalObjective: opts?.goalObjective }),
+      persistUserMessage: (id, content, opts) => persist(id, 'user', content, { goalObjective: opts?.goalObjective }, opts?.createdAt),
       persistGoalCompletion: (id, goalCompletion) => persist(id, 'assistant', '', { goalCompletion }),
       persistGoalNotice: (id, goalNotice) => persist(id, 'assistant', '', { goalNotice }),
     });

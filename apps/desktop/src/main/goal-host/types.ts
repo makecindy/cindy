@@ -254,7 +254,7 @@ export interface GoalControllerDeps {
   persistUserMessage?: (
     sessionId: string,
     content: string,
-    opts?: { goalObjective?: { updated: boolean } },
+    opts?: { goalObjective?: { updated: boolean }; createdAt?: number },
   ) => Promise<void>;
   /**
    * 持久化一条 goal 达成记录(注入 createMessage,role:'assistant' + agentMeta.goalCompletion)。

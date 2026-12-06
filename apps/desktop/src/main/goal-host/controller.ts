@@ -3003,7 +3003,27 @@ export class GoalController {
           const acceptedState = { ...state, agentKind: session.agentKind };
           await this.trackPersistence(
             dispatchBoundary, this.deps.storage.upsert(acceptedState),
-            () => this.deps.persistUserMessage?.(sessionId, state.objective, { goalObjective: { updated: false } }),
+            async () => {
+              try {
+                await this.deps.persistUserMessage?.(sessionId, state.objective, {
+                  goalObjective: { updated: false }, createdAt: userDispatchAt - 1,
+                });
+              } catch (error) {
+                if (isCurrentDispatch()) {
+                  try {
+                    const blocked = await this.deps.storage.update(sessionId, {
+                      status: 'blocked', lastReason: 'failed to save goal objective', updatedAt: this.now(),
+                    });
+                    if (blocked && isCurrentDispatch()) this.emit(blocked);
+                  } catch (persistError) {
+                    this.deps.logger.error('[goal] failed to record objective write failure', {
+                      sessionId, error: String(persistError),
+                    });
+                  }
+                }
+                throw error;
+              }
+            },
           );
           firstAccepted = true;
           if (isCurrentDispatch()) {

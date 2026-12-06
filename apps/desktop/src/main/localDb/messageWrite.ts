@@ -79,10 +79,13 @@ export async function writeMessageRow(
     ...(opts?.requireNoUserMessage ? { requireNoUserMessage: true } : {}),
   };
   try {
-    const inserted = await dbClient.tx('message.insert', {
+    const insert = {
       ...insertArgs,
       ...(opts?.beforePublish ? { publication: 'stage' as const } : {}),
-    }, undefined, opts?.assertCommit);
+    };
+    const inserted = opts?.assertCommit
+      ? await dbClient.tx('message.insert', insert, undefined, opts.assertCommit)
+      : await dbClient.tx('message.insert', insert);
     if (opts?.beforePublish) {
       await opts.beforePublish();
       try {

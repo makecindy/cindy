@@ -769,6 +769,14 @@ export function createInputQueue(deps) {
         || deps.getMaker().getSession(id)?.isTurnRunning?.() === true
         || (deps.interactions?.pending(id)?.length ?? 0) > 0;
     }
+    function setInteractionLock(id, lock, locked, options) {
+      const projection = coordinator.setInteractionLock(id, lock, locked, options);
+      if (!locked && isCurrent() && mayStartQueuedDispatch(id)
+          && !executor.pendingGoalSettlement(id) && !goalInputBlocked(id)) {
+        deps.goalInputIdle?.(id);
+      }
+      return projection;
+    }
     const api = {
       goalInputBlocked,
       withGoalTurn: (id, signal, assertAuthority, dispatch) =>
@@ -809,12 +817,26 @@ export function createInputQueue(deps) {
           };
           const abandon = await executor.beginHostTurn(id, check, assertMarkerCurrent);
           let accepted = false;
+          let reservation;
           try {
             check();
             return await dispatch(
               session, routeSignal, check, () => { accepted = true; },
-              generation => { check(); return executor.reserveGoalTurn(id, session, generation); },
+              generation => {
+                check();
+                reservation = executor.reserveGoalTurn(id, session, generation);
+                return reservation;
+              },
             );
+          } catch (error) {
+            if (accepted && reservation) {
+              executor.discardGoalSettlement(id);
+              try { await executor.abort(id, reservation); }
+              catch (abortError) {
+                log.warn('Failed to stop Goal turn after persistence error', { sessionId: id, error: errorText(abortError) });
+              }
+            }
+            throw error;
           } finally {
             if (!accepted) {
               executor.discardGoalSettlement(id);
@@ -1651,10 +1673,10 @@ export function createInputQueue(deps) {
         if (lock === WORKTREE_PROVISIONING_LOCK_ID) {
           throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning lock is managed by the host');
         }
-        return coordinator.setInteractionLock(id, lock, locked);
+        return setInteractionLock(id, lock, locked);
       }),
       setWorktreeProvisioningLock: (id, locked) => {
-        coordinator.setInteractionLock(
+        setInteractionLock(
           id,
           WORKTREE_PROVISIONING_LOCK_ID,
           locked,

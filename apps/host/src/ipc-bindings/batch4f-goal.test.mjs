@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import {
   findHostIpcEntry, HOST_IPC_FAMILIES, HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
@@ -345,6 +345,57 @@ test('a fast terminal before the acceptance receipt waits for both the Goal and 
   assert.equal((await readGoalPush(response)).payload.goal, null);
   assert.equal((await f.read()).body.result, null);
   assert.equal(f.live.sent.length, 1);
+  const rows = f.a.client.drizzle.select().from(messages).where(eq(messages.sessionId, TASK))
+    .orderBy(asc(messages.createdAt)).all();
+  assert.equal(rows[0].role, 'user');
+  assert.equal(rows[0].content, 'Check fixture output');
+  assert.equal(rows[1].role, 'assistant');
+  assert.ok(rows[0].createdAt < rows[1].createdAt);
+});
+
+for (const table of ['session_goals', 'messages']) {
+  test('Goal stops the accepted turn if the first write fails in ' + table, { timeout: 10_000 }, async t => {
+    const f = await fixture(t);
+    f.a.sqlite.exec('CREATE TEMP TRIGGER fail_goal_start BEFORE INSERT ON ' + table +
+      " BEGIN SELECT RAISE(FAIL, 'fixture EIO writing Goal'); END");
+    let aborts = 0;
+    f.onAbort(() => { aborts++; });
+    assert.equal((await f.set()).status, 500);
+    assert.equal(f.live.sent.length, 1);
+    assert.equal(aborts, 1);
+    assert.equal(f.live.isTurnRunning(), false);
+    const goal = (await f.read()).body.result;
+    if (table === 'session_goals') assert.equal(goal, null);
+    else assert.equal(goal?.status, 'blocked');
+    assert.deepEqual(f.a.client.drizzle.select().from(messages).all(), []);
+  });
+}
+
+test('clearing the last interaction lock wakes a settled Goal continuation', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  assert.equal((await f.set()).status, 200);
+  const stream = new AbortController();
+  t.after(() => stream.abort());
+  const response = await f.connect(stream.signal);
+  await f.queue.setInteractionLock(TASK, 'fixture-interaction', true);
+  const blocked = deferred();
+  const inputBlocked = f.queue.goalInputBlocked;
+  f.queue.goalInputBlocked = id => {
+    const result = inputBlocked(id);
+    if (result) blocked.resolve();
+    return result;
+  };
+  terminal(f.live);
+  assert.equal((await readGoalPush(response)).payload.goal?.turnsUsed, 1);
+  await blocked.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  f.queue.goalInputBlocked = inputBlocked;
+  assert.equal(f.live.sent.length, 1);
+  const next = deferred();
+  t.after(f.maker.onSent(() => next.resolve()));
+  await f.queue.setInteractionLock(TASK, 'fixture-interaction', false);
+  await next.promise;
+  assert.equal(f.live.sent.length, 2);
 });
 
 test('a hold queued from the insert builder cannot overtake the authorized synchronous Goal SQL', { timeout: 10_000 }, async t => {

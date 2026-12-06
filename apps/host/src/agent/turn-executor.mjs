@@ -1693,8 +1693,13 @@ export function createTurnExecutor(deps) {
       void finish(id, turn);
       return false;
     },
-    async abort(id) {
+    async abort(id, goalReservation) {
       const turn = turns.get(id);
+      const ownsGoalTurn = () => turns.get(id) === turn && turn?.goalReservation === goalReservation
+        && turn.running && !turn.terminal && deps.isCurrent() && !deps.isProfileHeld?.()
+        && deps.getMaker()?.getSession(id) === goalReservation.session
+        && goalReservation.session.getTurnGeneration?.() === goalReservation.generation;
+      if (goalReservation && (!ownsGoalTurn() || turn.abortRequested)) return;
       if (turn) turn.abortRequested = true;
       deps.hub.publish({ type: 'turn_stop_requested', sessionId: id });
       // Host-originated plugin/file confirmations are outside Session's own
@@ -1702,6 +1707,7 @@ export function createTurnExecutor(deps) {
       // while retaining the listener needed by the next turn in this task.
       deps.interactions?.cancelHostWaits?.(id);
       await turn?.preparing?.catch(() => {});
+      if (goalReservation && !ownsGoalTurn()) return;
       const session = deps.getMaker()?.getSession(id);
       try {
         if (session) await session.abort();
