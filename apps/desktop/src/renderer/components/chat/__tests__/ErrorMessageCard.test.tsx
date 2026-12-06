@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
@@ -21,10 +21,10 @@ afterEach(cleanup);
 
 describe('ErrorMessageCard', () => {
   // Unit: the host-known terminal must be localized and must not offer resending the old prompt.
-  it('explains enterprise model revocation without offering retry', () => {
-    render(<ErrorMessageCard reason={ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON}
-      message={ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE} onRetry={vi.fn()} />);
-    expect(screen.getByText('chat.errorBanner.enterpriseModelRelayRevoked')).toBeTruthy();
+  it('explains enterprise BYOK model revocation without offering retry', () => {
+    render(<ErrorMessageCard reason={ACP_BYOK_MODEL_RELAY_REVOKED_REASON}
+      message={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} onRetry={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.byokModelRelayRevoked')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeNull();
   });
 

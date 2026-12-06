@@ -35,7 +35,7 @@ export interface GhostHarnessDecl {
   /** Exactly one of `node.entries` (never the main `node.entry`). */
   entry: string;
   locales?: Record<string, GhostHarnessText>;
-  enterpriseModelRelay?: { protocol: 'anthropic-messages' };
+  byokModelRelay?: { protocol: 'anthropic-messages' };
   /** Future per-engine fields are preserved as data and never interpreted. */
   [key: string]: unknown;
 }
@@ -105,18 +105,18 @@ export function parseGhostHarnesses(
         locales[locale] = text;
       }
     }
-    const relay = item.enterpriseModelRelay;
-    const enterpriseModelRelay = item.protocol === 'acp' && isRecord(relay)
+    const relay = item.byokModelRelay;
+    const byokModelRelay = item.protocol === 'acp' && isRecord(relay)
       && relay.protocol === 'anthropic-messages' && Object.keys(relay).length === 1
       ? { protocol: 'anthropic-messages' as const } : undefined;
-    if (relay !== undefined && !enterpriseModelRelay && !preserveHistorical) {
-      return { ok: false, reason: `Harness ${id} must declare enterpriseModelRelay.protocol as anthropic-messages on an ACP engine` };
+    if (relay !== undefined && !byokModelRelay && !preserveHistorical) {
+      return { ok: false, reason: `Harness ${id} must declare byokModelRelay.protocol as anthropic-messages on an ACP engine` };
     }
     const extensions = Object.fromEntries(Object.entries(item).filter(([key]) =>
-      !['id', 'name', 'description', 'protocol', 'entry', 'locales', 'enterpriseModelRelay'].includes(key) && !RESERVED_KEYS.has(key)));
+      !['id', 'name', 'description', 'protocol', 'entry', 'locales', 'byokModelRelay'].includes(key) && !RESERVED_KEYS.has(key)));
     harnesses.push({
       ...extensions,
-      ...(enterpriseModelRelay ? { enterpriseModelRelay } : {}),
+      ...(byokModelRelay ? { byokModelRelay } : {}),
       id,
       name: item.name,
       ...(item.description !== undefined ? { description: item.description as string } : {}),
@@ -180,11 +180,11 @@ export const GHOST_HARNESS_HOST_TOOLS_ONLY_ARG = '--cindy-host-tools-only';
  * publish at least one account method receive it.
  */
 export const GHOST_HARNESS_ACCOUNT_DIR_ARG = '--cindy-account-dir';
-export const GHOST_ENTERPRISE_MODEL_RELAY_URL_ARG = '--cindy-enterprise-model-relay-url';
-export const GHOST_ENTERPRISE_MODEL_RELAY_TOKEN_ENV = 'CINDY_ENTERPRISE_MODEL_RELAY_TOKEN';
-export const GHOST_ENTERPRISE_MODEL_RELAY_METADATA_ENV = 'CINDY_ENTERPRISE_MODEL_RELAY_METADATA';
+export const GHOST_BYOK_MODEL_RELAY_URL_ARG = '--cindy-byok-model-relay-url';
+export const GHOST_BYOK_MODEL_RELAY_TOKEN_ENV = 'CINDY_BYOK_MODEL_RELAY_TOKEN';
+export const GHOST_BYOK_MODEL_RELAY_METADATA_ENV = 'CINDY_BYOK_MODEL_RELAY_METADATA';
 
-export interface GhostEnterpriseModelRelayMetadata {
+export interface GhostByokModelRelayMetadata {
   modelId: string;
   protocol: 'anthropic-messages';
   contextWindow?: number;

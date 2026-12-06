@@ -11,7 +11,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
 
 import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
@@ -3660,14 +3660,14 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
   }
 
   function setupHarness(ghost: InstalledGhost, autoSpawn = true) {
-    const spawned: Array<{ entryPath: string; cwd: string; args: string[]; proc: FakeHarnessProcess; inheritEnv?: boolean }> = [];
+    const spawned: Array<{ entryPath: string; cwd: string; args: string[]; proc: FakeHarnessProcess; inheritEnv?: boolean; overrideEnv?: Readonly<Record<string, string>> }> = [];
     const warn = vi.fn();
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
       spawnProcess: () => { throw new Error('worker must not start'); },
-      spawnChildProcess: (entryPath, cwd, _ghostId, args, inheritEnv) => {
+      spawnChildProcess: (entryPath, cwd, _ghostId, args, inheritEnv, _harnessProxy, _resolveExtraEnv, overrideEnv) => {
         const proc = new FakeHarnessProcess();
-        spawned.push({ entryPath, cwd, args, proc, inheritEnv });
+        spawned.push({ entryPath, cwd, args, proc, inheritEnv, overrideEnv });
         if (autoSpawn) queueMicrotask(() => proc.emit('spawn'));
         return proc as unknown as NodeWorkerProcess;
       },
@@ -4096,17 +4096,24 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
   // Unit: disabling an approved enterprise engine may stop it before the registry changes.
   // The real transport must carry host revocation, not classify this exit as a crash.
   it('terminates enterprise relay authority when the plugin is disabled before the registry changes', async () => {
-    const { broker } = setupHarness(harnessGhost(ghost => { ghost.approvedEnterpriseModelRelay = ['dsh']; }));
+    const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }));
     const retireRelay = vi.fn();
     try {
       const proc = await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: {
         url: 'http://127.0.0.1:40000', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
-        enterprise: { current: () => true, revoke: retireRelay, modelId: 'model', protocol: 'anthropic-messages' },
+        byokRelay: { current: () => true, revoke: retireRelay, modelId: 'model', protocol: 'anthropic-messages' },
       } });
+      // The ACP wrapper sees the public argv/env contract, not a vendor key.
+      const entry = spawned[0]!;
+      expect(entry.args).toEqual(['--cindy-byok-model-relay-url', 'http://127.0.0.1:40000']);
+      expect(entry.overrideEnv).toEqual({
+        CINDY_BYOK_MODEL_RELAY_TOKEN: 'synthetic-token',
+        CINDY_BYOK_MODEL_RELAY_METADATA: JSON.stringify({ modelId: 'model', protocol: 'anthropic-messages' }),
+      });
       const closed = vi.fn();
       createAcpProcessTransport(proc, createConsoleLogger('relay-stop-fixture')).onClose(closed);
       await broker.stopAndWait('node-ghost');
-      expect(closed).toHaveBeenCalledWith(expect.objectContaining({ hostStopReason: 'enterprise-model-relay-revoked' }));
+      expect(closed).toHaveBeenCalledWith(expect.objectContaining({ hostStopReason: 'byok-model-relay-revoked' }));
       expect(retireRelay).toHaveBeenCalled();
     } finally { broker.destroyAll(); }
   });
@@ -4114,16 +4121,16 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
   // Unit through real relay and broker: closing the listener on child error
   // must not be mistaken for losing the actual account or approval.
   it('keeps an authorized enterprise bootstrap error ordinary until the child exits', async () => {
-    const { openEnterpriseModelRelay } = await import('../../maker-host/enterpriseModelRelay.js');
-    const relay = await openEnterpriseModelRelay({
+    const { openByokModelRelay } = await import('../../maker-host/byokModelRelay.js');
+    const relay = await openByokModelRelay({
       metadata: { modelId: 'model', protocol: 'anthropic-messages' },
       current: () => true, resolveUpstream: () => null, outboundFetch: vi.fn(), beginUsage: () => vi.fn(),
       watchAuthority: () => () => {},
     });
-    const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedEnterpriseModelRelay = ['dsh']; }), false);
+    const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }), false);
     try {
       const startup = broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: {
-        url: relay.url, token: relay.token, modelId: 'model', protocol: 'anthropic-messages', enterprise: relay.enterprise,
+        url: relay.url, token: relay.token, modelId: 'model', protocol: 'anthropic-messages', byokRelay: relay.byokRelay,
       } }).catch((error: unknown) => error);
       const proc = spawned[0]!.proc;
       const fault = new Error('bootstrap failed without loss of authority');
@@ -4149,12 +4156,12 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     'keeps the startup classification for %s', async (scenario) => {
       const revoked = scenario === 'enterprise revocation';
       const enterprise = scenario !== 'ordinary crash';
-      const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedEnterpriseModelRelay = ['dsh']; }), false);
+      const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }), false);
       try {
         const retire = vi.fn();
         const starting = broker.spawnHarness('node-ghost', 'dsh', enterprise ? { hostModelProxy: {
           url: 'http://127.0.0.1:40000', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
-          enterprise: { current: () => true, revoke: retire, modelId: 'model', protocol: 'anthropic-messages' },
+          byokRelay: { current: () => true, revoke: retire, modelId: 'model', protocol: 'anthropic-messages' },
         } } : undefined).catch((error: unknown) => error);
         expect(spawned).toHaveLength(1);
         if (revoked) await broker.stopAndWait('node-ghost');
@@ -4163,8 +4170,8 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
         const error = await starting;
         expect(error).toBeInstanceOf(AgentStartupStoppedError);
         if (revoked) {
-          expect((error as Error).message).toBe(ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE);
-          expect(error).toMatchObject({ cause: { info: { hostStopReason: 'enterprise-model-relay-revoked' } } });
+          expect((error as Error).message).toBe(ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE);
+          expect(error).toMatchObject({ cause: { info: { hostStopReason: 'byok-model-relay-revoked' } } });
           expect(retire).toHaveBeenCalled();
         } else if (scenario === 'enterprise update') {
           expect(error).toMatchObject({ message: ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE });

@@ -188,9 +188,9 @@ describe('Ghost manifest contract', () => {
 
     // Unit, plugin manifest compatibility: a historical unknown extension must not remove the ACP engine.
     it('separates a valid enterprise declaration from a historical malformed extension', () => {
-      const good = { ...harness, enterpriseModelRelay: { protocol: 'anthropic-messages' } };
+      const good = { ...harness, byokModelRelay: { protocol: 'anthropic-messages' } };
       expect(validateGhostManifest(v3({ harnesses: [good] }))).toMatchObject({ ok: true, manifest: { harnesses: [good] } });
-      const old = v3({ harnesses: [{ ...harness, enterpriseModelRelay: { protocol: 'openai-responses' } }] });
+      const old = v3({ harnesses: [{ ...harness, byokModelRelay: { protocol: 'openai-responses' } }] });
       expect(validateGhostManifest(old).ok).toBe(false);
       const stored = validateStoredGhostManifest(old);
       expect(stored.ok && stored.manifest.harnesses).toEqual([harness]);

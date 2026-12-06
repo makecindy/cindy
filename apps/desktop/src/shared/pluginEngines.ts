@@ -164,7 +164,7 @@ export interface PluginEngineView {
    * Present when this plugin harness can consume Cindy's host model providers and account pools
    * through a single-session loopback proxy instead of managing its own sign-in.
    */
-  enterpriseModelRelay?: true;
+  byokModelRelay?: true;
   hostModelRouting?: {
     protocols: Array<'openai-responses' | 'openai-chat' | 'anthropic-messages'>;
     providers?: string[];
@@ -247,7 +247,7 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
       ...(hostModelRouting ? { hostModelRouting } : {}),
     };
     if (!hostModelRouting) delete offered.hostModelRouting;
-    delete offered.enterpriseModelRelay;
+    delete offered.byokModelRelay;
     // The owner's picker and settings choices stay on the owner's computer: an engine that is
     // offered here is listed for this computer's tasks whether or not its owner hid it there.
     delete offered.hidden;
@@ -347,26 +347,26 @@ function hasOrdinaryHostModelRouting(engine: Pick<PluginEngineView, 'hostModelRo
  * The catalog and Main still validate provider provenance, the model and access.
  */
 export function supportsPluginEngineHostProvider(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'enterpriseModelRelay'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   hostProviderId: string,
 ): boolean {
   return hostProviderId.startsWith('byok-')
-    ? engine.enterpriseModelRelay === true
+    ? engine.byokModelRelay === true
     : hasOrdinaryHostModelRouting(engine);
 }
 
 /** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog). */
 export function isPureHostRoutedPluginEngine(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'enterpriseModelRelay'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'byokModelRelay'>,
 ): boolean {
-  return (engine.enterpriseModelRelay === true || hasOrdinaryHostModelRouting(engine)) && engine.models.length === 0;
+  return (engine.byokModelRelay === true || hasOrdinaryHostModelRouting(engine)) && engine.models.length === 0;
 }
 
 /** Only enterprise relay is available: there is no engine-owned fallback model to offer. */
-export function isEnterpriseRelayOnlyPluginEngine(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'enterpriseModelRelay'>,
+export function isByokRelayOnlyPluginEngine(
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'byokModelRelay'>,
 ): boolean {
-  return engine.enterpriseModelRelay === true && !hasOrdinaryHostModelRouting(engine) && isPureHostRoutedPluginEngine(engine);
+  return engine.byokModelRelay === true && !hasOrdinaryHostModelRouting(engine) && isPureHostRoutedPluginEngine(engine);
 }
 
 /**
@@ -398,7 +398,7 @@ function outboundApiProtocols(api: string | null | undefined): readonly string[]
 
 export type HostRoutedPluginEngineCandidate = Pick<
   PluginEngineView,
-  'key' | 'availability' | 'suspended' | 'hidden' | 'accountProviderOf' | 'hostModelRouting' | 'enterpriseModelRelay'
+  'key' | 'availability' | 'suspended' | 'hidden' | 'accountProviderOf' | 'hostModelRouting' | 'byokModelRelay'
 > & { deviceId?: string | null };
 
 /**
@@ -453,13 +453,13 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
 function pickHostRoutedPluginHarnessCapability<
   TCap extends { outboundApi?: string | null; wireModelId?: string | null },
 >(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'enterpriseModelRelay'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
     capabilities: Partial<Record<string, TCap>>;
   },
   preferredAgent?: string | null,
 ): TCap | undefined {
-  if (engine.enterpriseModelRelay && !engine.hostModelRouting?.protocols.length) return entry.capabilities['claude-code'];
+  if (engine.byokModelRelay && !engine.hostModelRouting?.protocols.length) return entry.capabilities['claude-code'];
   const supported = engine.hostModelRouting?.protocols;
   if (!supported?.length) return undefined;
   const supportedSet = new Set<string>(supported);
@@ -485,7 +485,7 @@ function pickHostRoutedPluginHarnessCapability<
  * already compatible, then following `codex → pi → claude-code` runtime order).
  */
 export function resolveHostRoutedPluginHarnessModelId(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'enterpriseModelRelay'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
     modelId: string;
     capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
@@ -509,7 +509,7 @@ export function resolveHostRoutedPluginHarnessModelId(
  * capability on the same row that resolves to a distinct wire model id, e.g. `xai/grok-4.7` vs `grok-4.7`).
  */
 export function resolveHostRoutedPluginHarnessModelIds(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'enterpriseModelRelay'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
     modelId: string;
     recommended?: string | null;
@@ -553,7 +553,7 @@ export function resolveHostRoutedPluginHarnessModelIds(
  * plugin harness row, matching the same protocol-compatible capability order as model resolution.
  */
 export function resolveHostRoutedPluginHarnessEfforts(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'enterpriseModelRelay'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
   entry: {
     capabilities: Partial<
       Record<

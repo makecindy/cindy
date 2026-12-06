@@ -99,7 +99,7 @@ export interface PluginHarnessModelProxyHandle {
   token: string;
   protocol: GhostHarnessModelProtocol;
   modelId: string;
-  enterprise?: import('../cindy-brain/pluginHarnesses.js').PluginHarnessHostModelProxyConfig['enterprise'];
+  byokRelay?: import('../cindy-brain/pluginHarnesses.js').PluginHarnessHostModelProxyConfig['byokRelay'];
   /** Immediately revokes the session token and closes the loopback server. */
   close: () => Promise<void>;
   /**

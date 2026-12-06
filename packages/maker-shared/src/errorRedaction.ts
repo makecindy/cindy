@@ -293,9 +293,9 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
 }
 
 /** A local enterprise relay lost authority. Never classify it as a retryable ACP crash. */
-export const ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON = 'acp-enterprise-model-relay-revoked';
-export const ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE =
-  'Enterprise model authorization is no longer valid. Check your access before starting a new task.';
+export const ACP_BYOK_MODEL_RELAY_REVOKED_REASON = 'acp-byok-model-relay-revoked';
+export const ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE =
+  'Authorization to use enterprise BYOK models is no longer valid. Check that you still have access before starting a new task.';
 
 /** Fixed Host-produced message; keep the existing continuation reason across clients and stored rows. */
 export const ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE =

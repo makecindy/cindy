@@ -38,7 +38,7 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
 
   const decoder = new AcpLineDecoder((line) => {
     // Authority has already ended, even if the wrapper can still answer before exit.
-    if (proc.hostStopReason === 'enterprise-model-relay-revoked') return;
+    if (proc.hostStopReason === 'byok-model-relay-revoked') return;
     for (const listener of [...lineListeners]) listener(line);
   });
   const fireClose = (info: AcpTransportClosed): void => {
@@ -73,7 +73,7 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
     }
     fireClose({
       reason: closingByClient ? 'closed-by-client' : 'peer-exited', detail,
-      ...(proc.hostStopReason && (!closingByClient || proc.hostStopReason === 'enterprise-model-relay-revoked')
+      ...(proc.hostStopReason && (!closingByClient || proc.hostStopReason === 'byok-model-relay-revoked')
         ? { hostStopReason: proc.hostStopReason } : {}),
     });
     markExited();

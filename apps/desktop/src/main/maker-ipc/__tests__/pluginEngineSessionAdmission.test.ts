@@ -153,7 +153,7 @@ describe('opening a task on a plugin engine', () => {
   // Review G: remote input targets the original host; remote execution still must not
   // move the enterprise credential. Minimal input is the same approved route plus a device.
   it('admits a local enterprise engine and refuses execution on another computer', () => {
-    const local = { ...harness({ state: 'available' }), enterpriseModelRelay: true as const };
+    const local = { ...harness({ state: 'available' }), byokModelRelay: true as const };
     const input = body({ providerId: `acp-plugin:${local.key}@byok-claude-code`, model: 'byok-claude-code/sonnet' });
     expect(admitPluginEngineSession(input, [local])).toMatchObject({
       providerId: input.providerId, model: input.model,

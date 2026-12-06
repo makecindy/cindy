@@ -40,7 +40,7 @@ export function buildAcpAgent(opts: BuildAcpAgentOpts): AcpAgent {
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
     openHostModelProxy: opts.openHostModelProxy ?? openDesktopPluginHarnessModelProxy,
-    supportsEnterpriseModelRelay: true,
+    supportsByokModelRelay: true,
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
   });
 }
@@ -56,7 +56,7 @@ export function installPluginEngines(opts: InstallPluginEnginesOpts): () => void
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
     openHostModelProxy: opts.openHostModelProxy ?? openDesktopPluginHarnessModelProxy,
-    supportsEnterpriseModelRelay: true,
+    supportsByokModelRelay: true,
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
   });
 }

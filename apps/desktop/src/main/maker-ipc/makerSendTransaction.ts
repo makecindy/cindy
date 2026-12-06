@@ -1,4 +1,4 @@
-import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
@@ -811,14 +811,14 @@ export function containsManagedAttachment(value: unknown): boolean {
  * accepted=false，让调用方按未派发状态回滚。不要新增“先 emit error 再静默
  * return”的路径，除非同步更新 queue / bubble / DB / dispatch 状态协议。
  */
-function enterpriseRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED') {
+function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED') {
   // Only Host-owned startup wrappers are proof. Never infer authorization loss
   // from a message or from a nested cause under another failure (e.g. plugin update).
   if (!(error instanceof AgentStartupStoppedError) && !(error instanceof AgentStartupCleanupPendingError)) return;
   const cause = error.cause;
-  if (cause instanceof AcpConnectionClosedError && cause.info.hostStopReason === 'enterprise-model-relay-revoked') {
+  if (cause instanceof AcpConnectionClosedError && cause.info.hostStopReason === 'byok-model-relay-revoked') {
     const outcome = createHostSendFailure(code, cause.message);
-    Object.defineProperty(outcome, HOST_STARTUP_ERROR_REASON, { value: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON });
+    Object.defineProperty(outcome, HOST_STARTUP_ERROR_REASON, { value: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
     return toCompatibleMakerSendResult(outcome);
   }
 }
@@ -1102,7 +1102,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     } catch (startupError) {
       // Preserve the old error shape for other failures. Only an explicitly
       // stopped bootstrap proves this input never reached native execution.
-      const revoked = enterpriseRelayRevokedStartup(startupError, 'REHYDRATE_FAILED');
+      const revoked = byokRelayRevokedStartup(startupError, 'REHYDRATE_FAILED');
       if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
       if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {
@@ -1245,7 +1245,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       assertStartupCurrent?.();
       // Preserve the old error shape for other failures. Only an explicitly
       // stopped bootstrap proves this input never reached native execution.
-      const revoked = enterpriseRelayRevokedStartup(startupError, 'LAZY_CREATE_FAILED');
+      const revoked = byokRelayRevokedStartup(startupError, 'LAZY_CREATE_FAILED');
       if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
       if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {

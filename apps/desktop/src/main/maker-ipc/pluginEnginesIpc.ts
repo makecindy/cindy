@@ -234,7 +234,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
     ...(disabledModels.length > 0 ? { disabledModels } : {}),
     ...(settings.modelEfforts ? { modelEfforts: settings.modelEfforts } : {}),
     ...(harness.accounts ? { accounts: { methods: harness.accounts.methods.map((method) => ({ ...method })) } } : {}),
-    ...(harness.enterpriseModelRelay ? { enterpriseModelRelay: true as const } : {}),
+    ...(harness.byokModelRelay ? { byokModelRelay: true as const } : {}),
     ...(harness.hostModelRouting ? {
       hostModelRouting: {
         protocols: [...harness.hostModelRouting.protocols],
@@ -253,7 +253,7 @@ function separateProviderViews(harness: PluginHarness): PluginEngineView[] {
   if (!harness.accounts?.methods.length || !accountProvidersAccess) return [];
   const baseName = defaultProviderNameOf(harness);
   return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => {
-    const { hostModelRouting: _omitHostModelRouting, enterpriseModelRelay: _omitEnterpriseRelay, ...view } = toView(
+    const { hostModelRouting: _omitHostModelRouting, byokModelRelay: _omitByokRelay, ...view } = toView(
       harness,
       `${harness.key}~${suffix}`,
       identity ? `${baseName} · ${identity}` : `${baseName} ${index + 2}`,

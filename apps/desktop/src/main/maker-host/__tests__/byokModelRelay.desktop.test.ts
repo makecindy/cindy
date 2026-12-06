@@ -4,9 +4,9 @@
 // The loopback tests exercise transport, not these Desktop ports. Tier: unit.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ByokProvider, Provider } from '@cindy/model-providers';
-import type { openEnterpriseModelRelay } from '../enterpriseModelRelay.js';
+import type { openByokModelRelay } from '../byokModelRelay.js';
 
-type Relay = Parameters<typeof openEnterpriseModelRelay>[0];
+type Relay = Parameters<typeof openByokModelRelay>[0];
 const modelId = 'byok-fixture/sonnet';
 const providerId = 'byok-fixture';
 const harnessKey = 'fixture-plugin:droid';
@@ -20,7 +20,7 @@ const state = vi.hoisted(() => ({
   beforeWatch: undefined as (() => void) | undefined,
   fetch: vi.fn(),
   send: vi.fn(),
-  opened: vi.fn<(...args: [Relay]) => Promise<Awaited<ReturnType<typeof openEnterpriseModelRelay>>>>(),
+  opened: vi.fn<(...args: [Relay]) => Promise<Awaited<ReturnType<typeof openByokModelRelay>>>>(),
   record: vi.fn(async (_data: unknown) => {}),
 }));
 vi.mock('../../appSessionState.js', () => ({
@@ -33,13 +33,13 @@ vi.mock('../../cindy-brain/index.js', () => ({
   findGhostForInstanceId: (id: string) => id === 'fixture-plugin' ? ({
     instanceKey: state.installedInstanceId, manifest: { id: 'fixture-plugin' },
     enabled: state.pluginEnabled, dir: '/fixtures/enterprise-plugin', approval: { state: 'approved', revision: '1' },
-    approvedEnterpriseModelRelay: state.enterpriseApproval ? ['droid'] : [],
+    approvedByokModelRelay: state.enterpriseApproval ? ['droid'] : [],
   }) : null,
-  readEnterpriseModelRelayOrganization: () => state.organization,
+  readByokModelRelayOrganization: () => state.organization,
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({
-    list: () => state.pluginEnabled ? [{ key: harnessKey, ghostId: 'fixture-plugin', harnessId: 'droid', name: 'Factory Droid', enterpriseModelRelay: true }] : [],
+    list: () => state.pluginEnabled ? [{ key: harnessKey, ghostId: 'fixture-plugin', harnessId: 'droid', name: 'Factory Droid', byokModelRelay: true }] : [],
     onChange: () => { state.beforeWatch?.(); return () => {}; },
   }),
 }));
@@ -59,9 +59,9 @@ vi.mock('../provider-route.js', () => ({
   }),
   getProviderRouteCredentialRevision: (id: string) => state.generations.get(id) ?? 0,
 }));
-vi.mock('../enterpriseModelRelay.js', async importOriginal => ({
-  ...await importOriginal<typeof import('../enterpriseModelRelay.js')>(),
-  openEnterpriseModelRelay: state.opened,
+vi.mock('../byokModelRelay.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../byokModelRelay.js')>(),
+  openByokModelRelay: state.opened,
 }));
 vi.mock('../model-disable-store.js', () => ({
   readModelDisableOverrides: () => ({}),
@@ -77,12 +77,12 @@ import { directCompanyTokenRoute } from '../../usage/companyTokenRoute.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { AgentStartupStoppedError } from '@cindy/maker-core';
 import { pluginEngineHostProviderIdFromProviderId, pluginEngineHostRoutedProviderId, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines.js';
-import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
 import { createMakerSendTransaction, type MakerSendTransactionSession } from '../../maker-ipc/makerSendTransaction.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { createByokRuntime } from '../../model-access/byokRuntime.js';
-import { openDesktopEnterpriseModelRelay } from '../enterpriseModelRelay.desktop.js';
+import { openDesktopByokModelRelay } from '../byokModelRelay.desktop.js';
 
 const selectedModel: ByokProvider['models'][number] = {
   id: modelId, name: 'Sonnet', mode: 'chat', contextWindow: 128000, agents: ['claude-code'],
@@ -116,7 +116,7 @@ async function setupAuthority() {
 }
 async function setup() {
   const { sync } = await setupAuthority();
-  await openDesktopEnterpriseModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
+  await openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
   const relay = state.opened.mock.lastCall![0];
   expect(relay.current()).toBe(true);
   return { sync, relay };
@@ -163,9 +163,9 @@ describe('Desktop enterprise relay authority and accounting', () => {
     { scenario: 'the approved plugin is disabled', disabled: true },
   ])('retains a revoked input across Desktop relay retries when $scenario', async ({ disabled }) => {
     const authority = await setupAuthority();
-    const actual = await vi.importActual<typeof import('../enterpriseModelRelay.js')>('../enterpriseModelRelay.js');
-    state.opened.mockImplementationOnce(actual.openEnterpriseModelRelay)
-      .mockImplementationOnce(actual.openEnterpriseModelRelay);
+    const actual = await vi.importActual<typeof import('../byokModelRelay.js')>('../byokModelRelay.js');
+    state.opened.mockImplementationOnce(actual.openByokModelRelay)
+      .mockImplementationOnce(actual.openByokModelRelay);
     state.beforeWatch = () => {
       state.beforeWatch = undefined;
       authority.revoke();
@@ -184,7 +184,7 @@ describe('Desktop enterprise relay authority and accounting', () => {
       id: sid, instanceId: 'fixture-runtime', agentKind: 'acp', model: modelId, workDir: workingDir,
       remoteHostId: null, isTurnRunning: () => false, send,
     };
-    let relay: Awaited<ReturnType<typeof openDesktopEnterpriseModelRelay>> | undefined;
+    let relay: Awaited<ReturnType<typeof openDesktopByokModelRelay>> | undefined;
     const transaction = createMakerSendTransaction({
       getResolvedMainLocale: () => null, getMainClassicalStyle: () => 'prose',
       readMcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
@@ -201,7 +201,7 @@ describe('Desktop enterprise relay authority and accounting', () => {
         const hostProvider = pluginEngineHostProviderIdFromProviderId(opts.providerId);
         if (!key || !hostProvider) throw new Error('Expected a host-routed plugin task');
         try {
-          relay = await openDesktopEnterpriseModelRelay(key, { providerId: hostProvider, model: opts.model }, opts.id);
+          relay = await openDesktopByokModelRelay(key, { providerId: hostProvider, model: opts.model }, opts.id);
         } catch (error) {
           // Same startup receipt as the production ACP connect transport.
           throw error instanceof AgentStartupStoppedError ? error : new AgentStartupStoppedError(error);
@@ -234,7 +234,7 @@ describe('Desktop enterprise relay authority and accounting', () => {
     const retained = () => {
       const projection = coordinator.getProjection(sid);
       expect(projection).toMatchObject({
-        errorReason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON, pendingQueue: [], recovery: null,
+        errorReason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON, pendingQueue: [], recovery: null,
         unsentInputs: [{ item: { clientId: item.clientId, text: item.text } }],
       });
       return projection.unsentInputs![0]!.generation;
@@ -287,16 +287,16 @@ describe('Desktop enterprise relay authority and accounting', () => {
   it('reports startup revocation for an approved receipt whose organization is no longer current', async () => {
     await setupAuthority();
     state.organization = null;
-    await expect(openDesktopEnterpriseModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task'))
-      .rejects.toMatchObject({ cause: { info: { hostStopReason: 'enterprise-model-relay-revoked' } } });
+    await expect(openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task'))
+      .rejects.toMatchObject({ cause: { info: { hostStopReason: 'byok-model-relay-revoked' } } });
     expect(state.opened).not.toHaveBeenCalled();
   });
 
   it('keeps a first-time unapproved enterprise relay as an ordinary admission refusal', async () => {
     await setupAuthority();
     state.enterpriseApproval = false;
-    const refused = openDesktopEnterpriseModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
-    await expect(refused).rejects.toThrow('The selected enterprise model connection is not available.');
+    const refused = openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
+    await expect(refused).rejects.toThrow('The selected enterprise BYOK model connection is not available.');
     await expect(refused).rejects.not.toBeInstanceOf(AgentStartupStoppedError);
     expect(state.opened).not.toHaveBeenCalled();
   });
@@ -309,8 +309,8 @@ describe('Desktop enterprise relay authority and accounting', () => {
     state.pluginEnabled = false;
     state.installedInstanceId = instanceId;
     state.enterpriseApproval = approved;
-    const refused = openDesktopEnterpriseModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
-    await expect(refused).rejects.toThrow('This plugin engine has not been approved to use enterprise models.');
+    const refused = openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
+    await expect(refused).rejects.toThrow('This plugin engine has not been approved to use enterprise BYOK models.');
     await expect(refused).rejects.not.toBeInstanceOf(AgentStartupStoppedError);
     expect(state.opened).not.toHaveBeenCalled();
   });
@@ -332,7 +332,7 @@ describe('Desktop enterprise relay authority and accounting', () => {
     } : undefined;
     await runDeviceLinkInvokeContext({
       channel, controllerDeviceId: 'phone', controllerPlatform: 'ios', ...(sharedTask ? { sharedTask } : {}),
-    }, () => openDesktopEnterpriseModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task'));
+    }, () => openDesktopByokModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task'));
     expect(state.opened).toHaveBeenCalledOnce();
     const relay = state.opened.mock.lastCall![0];
     expect(relay.metadata.modelId).toBe(modelId);
@@ -354,12 +354,12 @@ describe('Desktop enterprise relay authority and accounting', () => {
       available: () => true,
       challenge: () => null, issue: async () => null, redeem: async () => undefined,
     });
-    const actual = await vi.importActual<typeof import('../enterpriseModelRelay.js')>('../enterpriseModelRelay.js');
-    state.opened.mockImplementationOnce(actual.openEnterpriseModelRelay);
+    const actual = await vi.importActual<typeof import('../byokModelRelay.js')>('../byokModelRelay.js');
+    state.opened.mockImplementationOnce(actual.openByokModelRelay);
     state.send.mockResolvedValueOnce(Response.json({ usage: {
       input_tokens: 4, output_tokens: 3, cache_read_input_tokens: 2, cache_creation_input_tokens: 1,
     } }));
-    let handle: Awaited<ReturnType<typeof openEnterpriseModelRelay>> | undefined;
+    let handle: Awaited<ReturnType<typeof openByokModelRelay>> | undefined;
     try {
       await setup();
       handle = await state.opened.mock.results[0].value;

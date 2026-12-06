@@ -1,4 +1,4 @@
-import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import type { SessionSendResult } from '@cindy/maker-core';
 import {
   assertSendDispatched,
@@ -40,7 +40,7 @@ export type HostSendOutcome = {
   accepted: false;
   code: HostSendFailureCode;
   message: string;
-  [HOST_STARTUP_ERROR_REASON]?: typeof ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON;
+  [HOST_STARTUP_ERROR_REASON]?: typeof ACP_BYOK_MODEL_RELAY_REVOKED_REASON;
   /** CREDENTIAL_SWITCH_BUSY 专用:挡路的本地会话 ids(coordinator 用于事件驱动唤醒 + renderer 展示)。 */
   busySessionIds?: string[];
   /** Main-only proof of stopped subscription admission, not an opaque adapter failure. */

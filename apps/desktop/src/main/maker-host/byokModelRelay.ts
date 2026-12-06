@@ -5,12 +5,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { AcpConnectionClosedError, AgentStartupStoppedError } from '@cindy/maker-core';
 import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
-import type { GhostEnterpriseModelRelayMetadata } from '@cindy/plugin-protocol';
+import type { GhostByokModelRelayMetadata } from '@cindy/plugin-protocol';
 
 import type { PluginHarnessModelProxyHandle } from './pluginHarnessModelProxy.js';
 
 const PATH = '/v1/messages';
-const REVOKED_CODE = 'enterprise_relay_revoked';
+const REVOKED_CODE = 'byok_relay_revoked';
 const FALLBACK_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const RETRY_DELAYS_MS = [250, 750];
 const TRANSIENT_STATUS = new Set([502, 503, 504, 529]);
@@ -152,8 +152,8 @@ function observeJsonUsage() {
   };
 }
 
-interface EnterpriseModelRelayPorts {
-  metadata: GhostEnterpriseModelRelayMetadata;
+interface ByokModelRelayPorts {
+  metadata: GhostByokModelRelayMetadata;
   /** Synchronous Main-owned stamps, checked at admission and again wherever dispatch can await. */
   current(): boolean;
   /** Never put a real provider key on inbound request state or the wrapper-facing handle. */
@@ -164,13 +164,13 @@ interface EnterpriseModelRelayPorts {
   watchAuthority(recheck: () => void): () => void;
 }
 
-export function enterpriseModelRelayRevokedStartupError(): AgentStartupStoppedError {
+export function byokModelRelayRevokedStartupError(): AgentStartupStoppedError {
   return new AgentStartupStoppedError(new AcpConnectionClosedError({
-    reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked',
+    reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
   }));
 }
 
-export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts): Promise<PluginHarnessModelProxyHandle> {
+export async function openByokModelRelay(ports: ByokModelRelayPorts): Promise<PluginHarnessModelProxyHandle> {
   const token = randomBytes(32).toString('base64url');
   const expected = Buffer.from(`Bearer ${token}`);
   const lifetime = new AbortController();
@@ -204,7 +204,7 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
   const recheck = () => { if (!current()) revoke(); };
   const authorizeForward = (signal: AbortSignal) => {
     signal.throwIfAborted();
-    if (!current()) throw new Error('Enterprise model permission is no longer current');
+    if (!current()) throw new Error('Enterprise BYOK model permission is no longer current');
   };
 
   proxy = await createAnthropicCompatProxy({
@@ -215,15 +215,15 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
     authorizeInbound: ({ method, url, authority, authorizationCount, headers }) => {
       const supplied = Buffer.from(headers.authorization ?? '');
       if (authorizationCount !== 1 || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
-        return { status: 401, code: 'enterprise_relay_auth_required', message: 'Enterprise model relay authentication failed.' };
+        return { status: 401, code: 'byok_relay_auth_required', message: 'Enterprise BYOK model relay authentication failed.' };
       }
       if (!current()) {
         queueMicrotask(recheck);
-        return { status: 403, code: REVOKED_CODE, message: 'Enterprise model permission has changed. Restart the task engine.' };
+        return { status: 403, code: REVOKED_CODE, message: 'Enterprise BYOK model permission has changed. Restart the task engine.' };
       }
       if (method !== 'POST' || url !== PATH || headers.origin !== undefined || headers.upgrade !== undefined
         || headers['x-api-key'] !== undefined || !proxy || authority !== new URL(proxy.url).host) {
-        return { status: 403, code: 'enterprise_relay_invalid_target', message: 'The enterprise relay accepts only local Anthropic Messages requests.' };
+        return { status: 403, code: 'byok_relay_invalid_target', message: 'The enterprise BYOK model relay accepts only local Anthropic Messages requests.' };
       }
       delete headers.authorization;
       return null;
@@ -242,7 +242,7 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
           return;
         }
         if (pending >= MAX_PENDING) {
-          fail(res, 529, 'overloaded_error', 'The enterprise model relay is busy.');
+          fail(res, 529, 'overloaded_error', 'The enterprise BYOK model relay is busy.');
           return;
         }
         // Re-encode the validated object so upstream cannot interpret duplicate JSON
@@ -259,7 +259,7 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
             authorizeForward(signal);
             const upstream = ports.resolveUpstream();
             if (!upstream) {
-              fail(res, 403, 'permission_error', 'The enterprise model is no longer available. Restart the task engine.', undefined, REVOKED_CODE);
+              fail(res, 403, 'permission_error', 'The enterprise BYOK model is no longer available. Restart the task engine.', undefined, REVOKED_CODE);
               revoke();
               return;
             }
@@ -298,14 +298,14 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
               const safeStatus = status >= 400 ? status : 502;
               if (type === 'rate_limit_error') {
                 res.writeHead(safeStatus, { 'content-type': 'application/json', ...(retryAfter ? { 'retry-after': retryAfter } : {}) });
-                res.end(JSON.stringify({ type: 'error', error: { type, message: 'The enterprise model supplier is rate limiting requests.' } }));
+                res.end(JSON.stringify({ type: 'error', error: { type, message: 'The enterprise BYOK model supplier is rate limiting requests.' } }));
               } else {
-                fail(res, safeStatus, type, 'The enterprise model supplier rejected the request.', retryAfter);
+                fail(res, safeStatus, type, 'The enterprise BYOK model supplier rejected the request.', retryAfter);
               }
               return;
             }
             if (!response.body) {
-              fail(res, 502, 'api_error', 'The enterprise model supplier returned no response.');
+              fail(res, 502, 'api_error', 'The enterprise BYOK model supplier returned no response.');
               return;
             }
             const contentType = response.headers.get('content-type') ?? 'application/json';
@@ -351,7 +351,7 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
                   const type = object(parsed?.error)?.type;
                   if (pendingStart < frameStart) await write(observation.slice(pendingStart, frameStart));
                   await write(sseErrorFrame(ERROR_TYPES.find(known => known === type) ?? 'api_error',
-                    'The enterprise model supplier reported an error.'));
+                    'The enterprise BYOK model supplier reported an error.'));
                   pendingStart = frameEnd;
                 } else {
                   if (parsed?.type === 'message_stop' || /^event: ?message_stop$/m.test(frame)) terminalEvent = true;
@@ -384,11 +384,11 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
                 if (!terminalEvent) throw new Error('The upstream closed without an Anthropic terminal event');
               }
               if (jsonUsage) readUsage({ usage: jsonUsage.finish() }, usage);
-              if (!committed) fail(res, 502, 'api_error', 'The enterprise model supplier returned no response.');
+              if (!committed) fail(res, 502, 'api_error', 'The enterprise BYOK model supplier returned no response.');
               else res.end();
             } catch (error) {
               if (!signal.aborted && committed && sse && !res.destroyed) {
-                res.end(sseErrorFrame('api_error', 'The enterprise model stream was interrupted.'));
+                res.end(sseErrorFrame('api_error', 'The enterprise BYOK model stream was interrupted.'));
               } else if (committed) res.destroy();
               else throw error;
             } finally {
@@ -401,8 +401,8 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
           }
         } catch {
           if (!caller.signal.aborted && !res.headersSent && !res.destroyed) {
-            if (!current()) fail(res, 403, 'permission_error', 'Enterprise model permission has changed. Restart the task engine.', undefined, REVOKED_CODE);
-            else fail(res, 502, 'api_error', 'Could not reach the enterprise model supplier.');
+            if (!current()) fail(res, 403, 'permission_error', 'Enterprise BYOK model permission has changed. Restart the task engine.', undefined, REVOKED_CODE);
+            else fail(res, 502, 'api_error', 'Could not reach the enterprise BYOK model supplier.');
           }
         } finally {
           pending--;
@@ -416,13 +416,13 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
   timer.unref();
   if (!current()) {
     await close();
-    throw enterpriseModelRelayRevokedStartupError();
+    throw byokModelRelayRevokedStartupError();
   }
   return {
     url: proxy.url, token,
     protocol: ports.metadata.protocol, modelId: ports.metadata.modelId,
     // Process cleanup closes the listener; it does not revoke the underlying approval.
-    enterprise: { ...ports.metadata, current: authorityCurrent, revoke: () => { void close().catch(() => {}); } },
+    byokRelay: { ...ports.metadata, current: authorityCurrent, revoke: () => { void close().catch(() => {}); } },
     close,
     onRevoked(listener) {
       if (authorityRevoked) { listener(); return () => {}; }

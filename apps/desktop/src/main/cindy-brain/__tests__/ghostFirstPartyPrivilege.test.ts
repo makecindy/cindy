@@ -6,7 +6,7 @@ import {
   authorizeGhostHostPrimitive,
   authorizeGhostTokenBroker,
   resolveGhostFirstPartyPrivilege,
-  enterpriseModelRelayOrganization,
+  byokModelRelayOrganization,
   type GhostFirstPartyFacts,
   type GhostFirstPartyMarketRecord,
 } from '../ghostFirstPartyPrivilege.js';
@@ -644,8 +644,8 @@ describe('resolveGhostFirstPartyPrivilege', () => {
 it('only admits current enterprise market bytes and explicitly installed current-org Forge plugins', () => {
   const orgMarket = market({ scope: 'organization', organizationId: CURRENT_ORG.organizationId });
   const base = { ghostId: 'engine-fixture', currentOrganization: CURRENT_ORG, namespace: CURRENT_ORG.orgSlug };
-  expect(enterpriseModelRelayOrganization(facts({ ...base, marketRecord: orgMarket }))).toBe(CURRENT_ORG.organizationId);
-  expect(enterpriseModelRelayOrganization(facts({ ...base, installOrigin: 'agent-forge' }))).toBe(CURRENT_ORG.organizationId);
+  expect(byokModelRelayOrganization(facts({ ...base, marketRecord: orgMarket }))).toBe(CURRENT_ORG.organizationId);
+  expect(byokModelRelayOrganization(facts({ ...base, installOrigin: 'agent-forge' }))).toBe(CURRENT_ORG.organizationId);
   for (const input of [
     { ...base },
     { ...base, namespace: null, marketRecord: orgMarket, legacyPendingNamespace: true },
@@ -654,5 +654,5 @@ it('only admits current enterprise market bytes and explicitly installed current
     { ...base, marketRecord: { ...orgMarket, approvedPackageSha256: null } },
     { ...base, marketRecord: { ...orgMarket, scope: 'public' as const, organizationId: null } },
     { ...base, marketRecord: { ...orgMarket, source: 'legacy-adopted' as const } },
-  ]) expect(enterpriseModelRelayOrganization(facts(input))).toBeNull();
+  ]) expect(byokModelRelayOrganization(facts(input))).toBeNull();
 });
