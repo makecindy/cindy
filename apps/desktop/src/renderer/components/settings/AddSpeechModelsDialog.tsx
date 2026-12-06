@@ -5,11 +5,7 @@ import type { ProviderRuntimeModelConfig, ProviderView } from '@cindy/model-prov
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { useDialogExit } from '@/hooks/useDialogExit';
-import {
-  providerViewToCustomProviderConfig,
-  readCustomProviderKey,
-  updateCustomProvider,
-} from '@/lib/customProviders';
+import { providerViewToCustomProviderConfig } from '@/lib/customProviders';
 import { toast } from '@/lib/toast';
 import {
   providerSpeechSetup,
@@ -20,7 +16,7 @@ import {
   providerRealtimeSetup,
 } from '../../../shared/speechProviderSetup';
 import { SpeechModelChoices, type SpeechModelChoice } from './SpeechModelChoices';
-import { useProvidersPageApi } from './providersPageApi';
+import { useProvidersPageSource } from './providersPageSource';
 
 type Choice = SpeechModelChoice & { model: ProviderRuntimeModelConfig };
 
@@ -36,7 +32,7 @@ export function AddSpeechModelsDialog({
   onSaved: () => void;
   mode?: 'audio_speech' | 'realtime';
 }) {
-  const pageApi = useProvidersPageApi();
+  const { api: pageApi } = useProvidersPageSource();
   const { t } = useTranslation();
   const dialog = useDialogExit();
   // Keep one connection snapshot for this dialog; a late provider refresh cannot reset choices.
@@ -94,7 +90,7 @@ export function AddSpeechModelsDialog({
       const runtime = config.runtimes[target.agent];
       if (!runtime) return;
       try {
-        const apiKey = await readCustomProviderKey(config.id, target.agent);
+        const apiKey = await pageApi.customProviders.readKey(config.id, target.agent);
         if (cancelled) return;
         const [result, catalog] = await Promise.all([
           pageApi.maker.fetchProviderModels({
@@ -171,7 +167,7 @@ export function AddSpeechModelsDialog({
     savingRef.current = true;
     setSaving(true);
     try {
-      const result = await updateCustomProvider(
+      const result = await pageApi.customProviders.update(
         {
           ...config,
           runtimes: {
