@@ -500,7 +500,8 @@ describe('openAcpSession handshake', () => {
     expect(failure).toMatchObject({ code: -32603, failedServer, cause: expect.any(Error) });
     const message = (failure as Error).message;
     expect(message).toContain(`MCP server "${failedServer}"`);
-    expect(message).toContain('Settings → Tools → External tools');
+    expect(message).not.toContain('External tools');
+    expect(message).toContain('Retry, or run this task with another engine.');
     expect(message).not.toContain('secret');
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]![1]).toMatchObject({ code: -32603, failedServer });
@@ -526,6 +527,7 @@ describe('openAcpSession handshake', () => {
     expect(failure).toBeInstanceOf(AcpSessionSetupError);
     expect(failure).toMatchObject({ failedServer: 'custom_mcp-2', failedServerLabel: '财务工具' });
     expect((failure as Error).message).toContain('MCP server "财务工具"');
+    expect((failure as Error).message).toContain('Settings → Tools → External tools');
     expect(warn.mock.calls[0]![1]).toMatchObject({ failedServer: 'custom_mcp-2' });
     expect(agent.sent[1]!.params).toMatchObject({ mcpServers: [{ name: 'custom_mcp-2' }] });
     expect(JSON.stringify(agent.sent)).not.toContain('财务工具');
@@ -556,6 +558,7 @@ describe('openAcpSession handshake', () => {
     { name: 'a presigned S3 URL in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://b.s3.amazonaws.com/x?X-Amz-Credential=AKIA1&X-Amz-Signature=deadbeefcafe1234 failed', rewritten: true },
     { name: 'an Azure SAS signature in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://acct.blob.core.windows.net/c/b?sv=2021&sig=SuperSecretSig123 failed', rewritten: true },
     { name: 'URL userinfo in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://alice:p4ssw0rd@mcp.example/x failed', rewritten: true },
+    { name: 'a capability URL whose path is the credential', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'POST https://hooks.slack.com/services/T000/B000/xoxb-path-secret failed', rewritten: true },
     { name: 'the MCP protocol role rather than a server name', details: 'MCP client: Unknown model gpt-x', server: 'client', peerMessage: 'MCP client: Unknown model gpt-x', rewritten: false },
   ])('keeps attribution and credentials out of the failure report: $name', async ({ details, server, peerMessage, rewritten }) => {
     const agent = createFakeAgent({
@@ -579,6 +582,8 @@ describe('openAcpSession handshake', () => {
     expect(logged).not.toContain('deadbeefcafe1234');
     expect(logged).not.toContain('SuperSecretSig123');
     expect(logged).not.toContain('p4ssw0rd');
+    expect(logged).not.toContain('xoxb-path-secret');
+    expect(logged).not.toMatch(/https?:\/\//);
     expect(agent.closedByClient).toBe(true);
   });
 

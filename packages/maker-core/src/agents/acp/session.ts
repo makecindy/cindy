@@ -399,10 +399,12 @@ export class AcpSessionSetupError extends Error {
     readonly cause?: unknown,
     readonly failedServerLabel = failedServer,
   ) {
-    super(`MCP server "${failedServerLabel}" could not connect or sync its tools, so the plugin engine did not start this task. Check that connection in Settings → Tools → External tools, then retry, or run this task with another engine.`);
+    super(`MCP server "${failedServerLabel}" could not connect or sync its tools, so the plugin engine did not start this task. ${failedServer.startsWith(USER_DEFINED_MCP_ID_PREFIX) ? 'Check that connection in Settings → Tools → External tools, then retry' : 'Retry'}, or run this task with another engine.`);
     this.name = 'AcpSessionSetupError';
   }
 }
+
+const USER_DEFINED_MCP_ID_PREFIX = 'custom_';
 
 const MCP_ROLE_WORDS = new Set(['mcp', 'client', 'server']);
 
@@ -421,10 +423,7 @@ function escapeRegExp(value: string): string {
 }
 
 function redactPeerDiagnostic(text: string): string {
-  return redactSensitiveText(text)
-    .replace(/(\/\/)[^/@\s]+@/g, '$1[REDACTED]@')
-    .replace(/([?&][^=&#\s]+=)[^\s&#]*/g, '$1[REDACTED]')
-    .replace(/#[^\s]*/g, '');
+  return redactSensitiveText(text).replace(/\b[a-z][a-z0-9+.-]+:\/\/[^\s"'<>]+/gi, '[REDACTED_URL]');
 }
 
 function authAware(error: unknown, init: AcpInitializeResult): unknown {
