@@ -12,6 +12,7 @@ import { gitExec, GitExecError } from '../worktree/gitExec';
 import { assertDiskCapacity } from './resources';
 import { MANAGED_WORKTREE_DIR_NAMES } from '../../shared/managedWorktreePaths';
 import { selectPortableEntries, type SkippedEntry } from './portableEntries';
+import type { GitMove } from './gitMove';
 
 const ESTIMATE_CONCURRENCY = 32;
 const STAT_BATCH = 64;
@@ -69,6 +70,11 @@ export interface PortableWorkspace {
   unpackedBytes: number;
   contextBytes?: number;
   git?: { head: string; headRef: string | null; indexTree: string; ref: string };
+  /**
+   * Changes only (gitMove.ts): the bundle holds what the remote lacks and the archive only the
+   * ignored files `.worktreeinclude` lists. Sent only to targets that declare `gitMove`.
+   */
+  gitMove?: GitMove;
 }
 
 /** A project entry that blocks the copy; the path tells the user what to rename or remove. */
@@ -138,6 +144,22 @@ export async function snapshotWorkspace(
     if (!(error instanceof GitExecError) || !error.stderr.includes('not a git repository'))
       throw error;
   }
+  const packed = await packWorkspace(root, directory, id, await managedWorktreeExclusions(root));
+  if (baseline && !(await worktreeStagedContentMatches(root, baseline)))
+    throw new Error('MIGRATION_WORKSPACE_CHANGED');
+  return { version: 1, ...packed, ...(git ? { git } : {}) };
+}
+
+/**
+ * Packs `root`'s portable entries into an encrypted archive in `directory`. Entries a copy cannot
+ * recreate elsewhere are left out and listed in `skipped`.
+ */
+export async function packWorkspace(
+  root: string,
+  directory: string,
+  id: string,
+  excludePaths: string[],
+): Promise<Pick<PortableWorkspace, 'archive' | 'key' | 'unpackedBytes'> & { skipped: SkippedEntry[] }> {
   const key = randomBytes(32);
   try {
     const space = await fs.statfs(directory);
@@ -150,7 +172,7 @@ export async function snapshotWorkspace(
       encryptedKey: '',
       iv: randomBytes(12),
       maxBytes: Math.floor((space.bavail * space.bsize) / 1.1),
-      excludePaths: await managedWorktreeExclusions(root),
+      excludePaths,
       portable: true,
     });
     archive.files = Object.fromEntries(
@@ -162,14 +184,10 @@ export async function snapshotWorkspace(
       if (entry.kind === 'file') unpackedBytes += (await fs.lstat(path.join(root, name))).size;
     }
     if (!Number.isSafeInteger(unpackedBytes)) throw new Error('MIGRATION_INVALID_MANIFEST');
-    if (baseline && !(await worktreeStagedContentMatches(root, baseline)))
-      throw new Error('MIGRATION_WORKSPACE_CHANGED');
     return {
-      version: 1,
       archive,
       key: key.toString('base64'),
       unpackedBytes,
-      ...(git ? { git } : {}),
       skipped: skipped as SkippedEntry[],
     };
   } catch (error) {
@@ -181,12 +199,8 @@ export async function snapshotWorkspace(
   }
 }
 
-/** Caller supplies a newly-created private directory, never an existing user checkout. */
-export async function restoreWorkspace(
-  snapshot: PortableWorkspace,
-  directory: string,
-  target: string,
-): Promise<void> {
+/** Target-side checks on a received snapshot before any of it is unpacked. */
+export function assertWorkspaceManifest(snapshot: PortableWorkspace): void {
   if (
     snapshot.version !== 1 ||
     !Number.isSafeInteger(snapshot.unpackedBytes) ||
@@ -196,19 +210,15 @@ export async function restoreWorkspace(
   )
     throw new Error('MIGRATION_INVALID_MANIFEST');
   validateWorkspaceEntries(snapshot.archive.files);
-  if ((await fs.readdir(target)).length) throw new Error('MIGRATION_TARGET_NOT_EMPTY');
-  const repositoryBytes = snapshot.git
-    ? (await fs.stat(path.join(directory, 'repository.bundle'))).size
-    : 0;
-  await assertDiskCapacity([
-    {
-      path: target,
-      bytes:
-        snapshot.unpackedBytes +
-        repositoryBytes * 3 +
-        Object.keys(snapshot.archive.files).length * 4096,
-    },
-  ]);
+}
+
+/** Unpacks the snapshot's archive into `target`, an empty directory. */
+export async function extractWorkspaceArchive(
+  snapshot: PortableWorkspace,
+  directory: string,
+  target: string,
+  maxBytes: number,
+): Promise<void> {
   const archive = {
     ...snapshot.archive,
     files: Object.fromEntries(
@@ -227,12 +237,35 @@ export async function restoreWorkspace(
       staging: target,
       keep: false,
       key: new Uint8Array(key),
-      maxBytes: snapshot.unpackedBytes,
+      maxBytes,
       exactCopy: true,
     });
   } finally {
     key.fill(0);
   }
+}
+
+/** Caller supplies a newly-created private directory, never an existing user checkout. */
+export async function restoreWorkspace(
+  snapshot: PortableWorkspace,
+  directory: string,
+  target: string,
+): Promise<void> {
+  assertWorkspaceManifest(snapshot);
+  if ((await fs.readdir(target)).length) throw new Error('MIGRATION_TARGET_NOT_EMPTY');
+  const repositoryBytes = snapshot.git
+    ? (await fs.stat(path.join(directory, 'repository.bundle'))).size
+    : 0;
+  await assertDiskCapacity([
+    {
+      path: target,
+      bytes:
+        snapshot.unpackedBytes +
+        repositoryBytes * 3 +
+        Object.keys(snapshot.archive.files).length * 4096,
+    },
+  ]);
+  await extractWorkspaceArchive(snapshot, directory, target, snapshot.unpackedBytes);
   const git = snapshot.git;
   if (git) {
     if (

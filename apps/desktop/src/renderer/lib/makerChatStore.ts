@@ -748,6 +748,8 @@ export interface ChatMessage {
     | 'context-rebuild'
     /** 任务导入的时间线标记：开头的来源说明与结尾的分隔。 */
     | 'session-import'
+    /** 换电脑继续的分隔：「已从 A 移到 B」，两台电脑的对话里各一条。 */
+    | 'task-move'
     | 'mcp-app';
   mcpAppClientId?: string;
   systemCardData?: Record<string, unknown>;
@@ -22279,6 +22281,17 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       return {
         clientId: m.clientId, role: 'assistant' as const, content: '', isStreaming: false,
         systemCardType: 'agent-switch' as const, systemCardData: { ...m.agentMeta.modelChange },
+      };
+    }
+    const taskMove = m.role === 'assistant' ? m.agentMeta?.taskMove : undefined;
+    if (taskMove && typeof taskMove === 'object') {
+      return {
+        clientId: m.clientId,
+        role: 'assistant' as const,
+        content: '',
+        isStreaming: false,
+        systemCardType: 'task-move' as const,
+        systemCardData: { ...taskMove },
       };
     }
     const sessionImport =
