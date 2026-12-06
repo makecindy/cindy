@@ -397,26 +397,26 @@ describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
     ]);
   });
 
-  // Regression (review P2): Token cards must rank by usage freshness (latest usage day and
-  // snapshot generation time), not quota `updatedAtMs`, so a fresh today's usage snapshot with
-  // an older quota timestamp beats yesterday's cached snapshot.
-  it('ranks Token cards by usage day and generation time instead of quota updatedAtMs', () => {
+  // Regression (review P2): Token cards must rank by timezone-independent UTC snapshot freshness
+  // (`generatedAtMs` / `receivedAtMs`), not quota `updatedAtMs` or desktop-local `usage.days`
+  // labels (e.g. a stale Tokyo '2026-12-06' snapshot must not beat a fresh LA '2026-12-05' one).
+  it('ranks Token cards by timezone-independent generation time instead of quota updatedAtMs or local day labels', () => {
     const now = Date.now();
-    const yesterdayCached = makeSnapshot({
-      generatedAtMs: now - 24 * 3_600_000,
+    const staleTokyoSnapshot = makeSnapshot({
+      generatedAtMs: now - 10 * 3_600_000,
       updatedAtMs: now - 60_000,
       usage: {
         scope: 'all',
-        days: ['2026-12-05'],
+        days: ['2026-12-06'],
         daily: [{ money: [1, 0, 0], paid: 1, tokens: [10_000, 0, 0] }],
       },
     });
-    const todayFreshUsage = makeSnapshot({
-      generatedAtMs: now,
+    const freshLosAngelesSnapshot = makeSnapshot({
+      generatedAtMs: now - 30_000,
       updatedAtMs: now - 48 * 3_600_000,
       usage: {
         scope: 'all',
-        days: ['2026-12-06'],
+        days: ['2026-12-05'],
         daily: [{ money: [3, 0, 0], paid: 3, tokens: [55_000, 0, 0] }],
       },
     });
@@ -426,12 +426,12 @@ describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
       accountId: 'user-a',
       autoDeviceId: 'dev-a',
       computers: [
-        { id: 'dev-a', name: 'Mac A' },
-        { id: 'dev-b', name: 'Mac B' },
+        { id: 'dev-a', name: 'Tokyo Mac' },
+        { id: 'dev-b', name: 'LA Mac' },
       ],
       states: {
-        'dev-a': { kind: 'snapshot', receivedAtMs: now - 24 * 3_600_000, deviceName: 'Mac A', snapshot: yesterdayCached },
-        'dev-b': { kind: 'snapshot', receivedAtMs: now, deviceName: 'Mac B', snapshot: todayFreshUsage },
+        'dev-a': { kind: 'snapshot', receivedAtMs: now - 10 * 3_600_000, deviceName: 'Tokyo Mac', snapshot: staleTokyoSnapshot },
+        'dev-b': { kind: 'snapshot', receivedAtMs: now - 30_000, deviceName: 'LA Mac', snapshot: freshLosAngelesSnapshot },
       },
     });
 

@@ -478,4 +478,52 @@ describe('refreshAllUsageWidgetStore', () => {
     expect(finalStore?.states.b).toMatchObject({ kind: 'snapshot', deviceName: 'Fresh PC B', receivedAtMs: 50 });
     expect(finalStore?.autoDeviceId).toBe('b');
   });
+
+  // Regression (review P2): roster ordering must be allocated BEFORE awaiting readDeviceList so
+  // an older directory read that resolves after a newer refresh committed [a, b] cannot obtain a
+  // higher watermark and prune b's freshly fetched snapshot or switcher entry.
+  it('preserves a newer roster and snapshots when an earlier readDeviceList resolves late', async () => {
+    clearUsageWidgetState();
+    const olderDirGate = deferred<{ devices: DeviceView[] }>();
+    const snapA100 = { ...snapshot, generatedAtMs: 100 };
+    const snapA200 = { ...snapshot, generatedAtMs: 200 };
+    const snapB200 = { ...snapshot, generatedAtMs: 200 };
+
+    const olderBridgeLatest = {
+      current: {
+        readDeviceList: () => olderDirGate.promise,
+        invoke: vi.fn(async () => ({ ok: true, snapshot: snapA100 })) as never,
+        accountGeneration: 1,
+        userId: 'account-a' as string | null,
+      },
+    };
+    const newerPageLatest = {
+      current: {
+        readDeviceList: async () => ({
+          devices: [device('a', { name: 'Mac A' }), device('b', { name: 'Office PC', platform: 'win32' })],
+        }),
+        invoke: vi.fn(async (deviceId: string) => ({
+          ok: true,
+          snapshot: deviceId === 'a' ? snapA200 : snapB200,
+        })) as never,
+        accountGeneration: 1,
+        userId: 'account-a' as string | null,
+      },
+    };
+
+    // 1. Older bridge starts readDeviceList first and suspends BEFORE resolving the directory.
+    const olderBridgeRun = refreshUsageWidgets(olderBridgeLatest, 1, () => true, () => 100);
+
+    // 2. Newer UsageScreen refresh runs and commits [a, b] with a=200, b=200.
+    expect(await refreshAllUsageWidgetComputers(newerPageLatest, 1, () => true, { nowMs: () => 200 })).toBe(true);
+    expect(readUsageWidgetStore()?.computers.map(c => c.id)).toEqual(['a', 'b']);
+
+    // 3. Older bridge's directory read resolves late with only [a] -> must NOT prune b or overwrite computers.
+    olderDirGate.resolve({ devices: [device('a', { name: 'Mac A' })] });
+    await olderBridgeRun;
+
+    const finalStore = readUsageWidgetStore();
+    expect(finalStore?.computers.map(c => c.id)).toEqual(['a', 'b']);
+    expect(finalStore?.states.b).toMatchObject({ kind: 'snapshot', receivedAtMs: 200, snapshot: snapB200 });
+  });
 });

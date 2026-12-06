@@ -388,10 +388,10 @@ export async function refreshUsageWidgets(
   if (!isCurrent()) return false;
   const initialAccountId = latest.current.userId;
   if (!initialAccountId) return false;
+  const rosterSeq = ++nextSyncSeq;
   const { devices } = await latest.current.readDeviceList();
   if (!isCurrent() || latest.current.userId !== initialAccountId) return false;
   const isSameAccount = () => isCurrent() && latest.current.userId === initialAccountId;
-  const rosterSeq = ++nextSyncSeq;
   const stored = usageWidgetStoreForAccount(readUsageWidgetStore(), initialAccountId);
   const capturedUpdates = new Map<string, { seq: number; state: UsageWidgetState }>();
   const store = await refreshUsageWidgetStore(
@@ -628,10 +628,10 @@ export async function refreshAllUsageWidgetComputers(
   if (!isCurrent()) return false;
   const initialAccountId = latest.current.userId;
   if (!initialAccountId) return false;
+  const rosterSeq = ++nextSyncSeq;
   const { devices } = await latest.current.readDeviceList();
   if (!isCurrent() || latest.current.userId !== initialAccountId) return false;
   const isSameAccount = () => isCurrent() && latest.current.userId === initialAccountId;
-  const rosterSeq = ++nextSyncSeq;
   const result = await refreshAllUsageWidgetStore(
     () => usageWidgetStoreForAccount(readUsageWidgetStore(), initialAccountId),
     devices,

@@ -67,9 +67,8 @@ function compareTokenCardCandidate(a: SnapshotEntry, b: SnapshotEntry): number {
   if (scopeDiff !== 0) return scopeDiff;
   const dailyDiff = Number(b.snapshot.usage.daily.length > 0) - Number(a.snapshot.usage.daily.length > 0);
   if (dailyDiff !== 0) return dailyDiff;
-  const lastDayA = a.snapshot.usage.days.at(-1) ?? '';
-  const lastDayB = b.snapshot.usage.days.at(-1) ?? '';
-  if (lastDayA !== lastDayB) return lastDayB.localeCompare(lastDayA);
+  // Rank strictly by timezone-independent UTC timestamps (`generatedAtMs` reflects when the
+  // desktop generated the usage snapshot, unlike local `usage.days` labels or quota `updatedAtMs`).
   const generatedDiff = b.snapshot.generatedAtMs - a.snapshot.generatedAtMs;
   if (generatedDiff !== 0) return generatedDiff;
   const receivedDiff = b.receivedAtMs - a.receivedAtMs;
