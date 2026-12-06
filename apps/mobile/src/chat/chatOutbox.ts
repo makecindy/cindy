@@ -146,7 +146,14 @@ function diagnosticErrorCode(error: unknown): string {
 /** One account runner; uses the existing durable ledger, never the computer/session transport. */
 export function createChatOutboxDelivery(deps: {
   store: DurableOutboxStore; client: ReturnType<typeof createChatServerClient>;
-  signal?: AbortSignal; current(): boolean; canRun(): boolean; accessLost(roomId: string): Promise<void>;
+  signal?: AbortSignal; current(): boolean;
+  /**
+   * May delivery run now? Called with the message it is about when one send is being
+   * decided, and without it for a whole pass (scan, retry, confirmation): a chat message
+   * inside its own background window may still start, everything else needs the foreground.
+   */
+  canRun(row?: DurableOutboxRecord): boolean;
+  accessLost(roomId: string): Promise<void>;
   onPosted?: (roomId: string, message: ChatMessage) => void;
   rateLimitRemainingMs?: () => number;
   respectBackoff?: boolean;
@@ -239,16 +246,19 @@ export function createChatOutboxDelivery(deps: {
   /** Drain one room's sendable queue in strict FIFO order without blocking other rooms. */
   const drainSendRoom = async (room: string, failures: Set<string>, progressedItems: Set<object>): Promise<void> => {
     for (;;) {
-      if (!deps.canRun() || !deps.current()) return;
+      if (!deps.current()) return;
       if (roomWaitMs(room) > 0) return; // The pump schedules the next eligible deadline.
       const nextRow = store.getSnapshot().find(row => row.chat?.roomId === room && sendCandidate(row, progressedItems));
       if (!nextRow || nextRow.suspended || nextRow.state === 'failed' || !current(nextRow)) return;
+      // Asked about this row: a message the user just submitted may finish inside its
+      // background window; reaching any other row means the room stops here.
+      if (!deps.canRun(nextRow)) return;
       let row = nextRow;
       const authority = chatMessageCacheAuthority(room, row.chat!.input.threadRootId);
       // A later rejection cannot disprove a previous POST whose outcome was lost.
       const previouslyStarted = row.enqueueStarted === true;
       const guard = () => {
-        if (!current(row) || !deps.canRun() || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
+        if (!current(row) || !deps.canRun(row) || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
         if (revoking.has(room) || client.personalList.hidden(room)) throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
       };
       const beforePost = () => { guard(); beforeRequest(); };
@@ -451,10 +461,11 @@ export function createChatOutboxDelivery(deps: {
   const pump = () => {
     const work = batch;
     if (!work) return;
-    if (deps.current() && deps.canRun()) {
+    if (deps.current()) {
       const seen = new Set<string>();
       for (const row of store.getSnapshot()) {
         if (!sendCandidate(row, work.progressed)) continue;
+        if (!deps.canRun(row)) continue;
         const room = row.chat!.roomId;
         if (seen.has(room)) continue;
         seen.add(room);

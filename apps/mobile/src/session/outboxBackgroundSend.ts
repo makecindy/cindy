@@ -1,7 +1,9 @@
 import type { beginBackgroundWork } from '@/notifications/backgroundWork';
 import type { DurableOutboxRecord } from './durableOutbox';
 
-const SEND_BUDGET_MS = 8_000;
+/** The system's last seconds are left unused on iOS; see backgroundWork's safety margin. */
+export const OUTBOX_BACKGROUND_SEND_MS = 8_000;
+const SEND_BUDGET_MS = OUTBOX_BACKGROUND_SEND_MS;
 const pending = new Map<string, { until: number; end(): void }>();
 const keyFor = (r: DurableOutboxRecord) =>
   JSON.stringify([r.accountId, r.deviceId, r.item.sessionId, r.item.clientId]);
@@ -14,6 +16,16 @@ export function isPendingPlainText(record: DurableOutboxRecord): boolean {
     // Local and desktop commands are routed before the outbox. For agent
     // commands use the composer's parsed ranges; a leading slash can be a path.
     && !record.item.sessionRefs?.length && !record.item.slashCommandRanges?.length;
+}
+
+/**
+ * A group-chat message the user just submitted: one POST in its own window, no uploads,
+ * no share/edit and no retry loop. The chat ledger keeps its own retry/backoff, so this
+ * window only decides whether a send may still start once the app has left.
+ */
+export function isPendingChatSend(record: DurableOutboxRecord): boolean {
+  return !!record.chat && !record.suspended && !record.cancelRequested
+    && (record.state === 'queued' || record.state === 'sending' || record.state === 'confirming');
 }
 
 /** Only a newly submitted online message may use the connection after leaving the app. */
@@ -46,7 +58,7 @@ export function beginOutboxBackgroundSend(record: DurableOutboxRecord, hold: () 
 
 export function hasOutboxBackgroundSend(record: DurableOutboxRecord): boolean {
   const entry = pending.get(keyFor(record));
-  return !!entry && entry.until > Date.now() && isPendingPlainText(record);
+  return !!entry && entry.until > Date.now() && (isPendingPlainText(record) || isPendingChatSend(record));
 }
 
 export function endOutboxBackgroundSend(record: DurableOutboxRecord) {

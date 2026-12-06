@@ -15,6 +15,11 @@ const h = vi.hoisted(() => ({
   appState: 'active',
   foreground: new Set<(state: string) => void>(),
   put: vi.fn(async (..._args: unknown[]) => {}),
+  backgroundBudgetMs: 8_000,
+  backgroundEnd: vi.fn(),
+}));
+vi.mock('@/notifications/backgroundWork', () => ({
+  beginBackgroundWork: vi.fn(async () => ({ budgetMs: h.backgroundBudgetMs, end: h.backgroundEnd })),
 }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
   read: async (key: string) => h.history.get(key) ?? null,
@@ -84,7 +89,7 @@ beforeEach(async () => {
   await clearRemoteResourceCache(); h.auth.user.id = 'owner';
   await mobileDurableOutbox.activate(''); h.disk.clear(); h.history.clear(); setMobileAuthOwner('owner');
   await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
-  vi.clearAllMocks(); h.foreground.clear(); showChat = false; threadRootId = undefined; h.auth.accountGeneration = 1; h.legacy.items = []; h.targets = []; h.legacy.isOnline.mockReturnValue(false);
+  vi.clearAllMocks(); h.foreground.clear(); h.backgroundBudgetMs = 8_000; showChat = false; threadRootId = undefined; h.auth.accountGeneration = 1; h.legacy.items = []; h.targets = []; h.legacy.isOnline.mockReturnValue(false);
   h.put.mockImplementation(async () => {});
   vi.stubGlobal('WebSocket', class { close() {} });
   h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
@@ -779,6 +784,123 @@ it('lists and opens an existing joined server group with all computers and the r
   await act(async () => { await send({ text: 'hello', clientId: 'fixture-operation', mentions: { all: false, botIds: [] } }); });
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/messages`, expect.objectContaining({ method: 'POST', body: { operationId: 'fixture-operation', content: [{ type: 'text', text: 'hello' }], mentions: [] } }));
 });
+// 测试价值
+// - 生产入口与可观察结果：真实的 `enqueueChatMessage` 写进手机发件箱后,由 `useChatOutboxDelivery`
+//   (生产里与 MobileOutboxBridge 一起挂载)把消息 POST 到 Chat Server;观察切后台后是否仍发出。
+// - Bug／规则依据：点发送后立刻切走 App 时,发件箱门禁只认 `AppState === 'active'`，消息一直停在
+//   待发送,直到回前台才发。修法沿用 #11930 给会话发件箱的 8 秒后台预算,聊天这条线接进来。
+// - 现有覆盖缺口：既有用例都是前台投递;聊天侧没有「后台窗口内仍可发一次」的覆盖。
+// - 最小失败输入：切到 background 之后,用户那一下点击的落盘才完成(store.add 晚于 AppState 事件)。
+// - tier：unit(真实发件箱 + 真实 hook + 假 AppState/网络)。
+it('delivers a group message whose saved row lands after the app already left', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  const posts = () => h.auth.apiFetch.mock.calls.filter(([path, options]) =>
+    path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST');
+  try {
+    await render(Bridge);
+    // iOS reported the app leaving before the tap's disk write finished.
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id,
+        { clientId: 'left-with-the-user', text: 'sent while leaving', mentions: { all: false, botIds: [] } }, 0);
+    });
+    for (let tick = 0; tick < 20 && posts().length === 0; tick++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    expect(h.appState).toBe('background');
+    expect(posts()).toHaveLength(1);
+  } finally {
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：同一 hook;只有在「刚落盘的那条消息自己的后台窗口内」才允许发送。
+// - Bug／规则依据：不能把前台门禁整体删掉(#10771 原形态的隐患),否则后台会重开 #15074 关掉的
+//   盲重试/风暴路径。
+// - 现有覆盖缺口：既有用例没有覆盖「后台但没有窗口」应当保持不发送这条边界。
+// - 最小失败输入：后台状态下已存在的待发行(窗口早已结束/从未开窗)不得被扫描发出。
+// - tier：unit(真实发件箱 + 真实 hook + 假 AppState/网络)。
+it('keeps a queued group message unsent in the background when its window never opened', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const posts = () => h.auth.apiFetch.mock.calls.filter(([path, options]) =>
+    path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST');
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    // Written while no runner was mounted, so no window ever opened for it.
+    await enqueueChatMessage(mobileDurableOutbox, account, id,
+      { clientId: 'no-window', text: 'waits for the foreground', mentions: { all: false, botIds: [] } }, 0);
+    h.appState = 'background';
+    await render(Bridge);
+    for (let tick = 0; tick < 10; tick++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(posts()).toHaveLength(0);
+    // Back in the foreground the ordinary pass picks it up.
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+    for (let tick = 0; tick < 20 && posts().length === 0; tick++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    expect(posts()).toHaveLength(1);
+  } finally {
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：同一 hook;后台窗口只够一次 POST,失败后不在后台重试,回前台再继续。
+// - Bug／规则依据：后台窗口的边界是「一次」;重试/退避仍只在前台(#15074)。窗口由系统给的预算收尾。
+// - 现有覆盖缺口：既有用例只覆盖前台退避,没有覆盖「后台窗口内失败后不重试」。
+// - 最小失败输入：后台 + 刚落盘的 chat 行,POST 返回 503(可重试),再等过窗口预算。
+// - tier：unit(真实发件箱 + 真实 hook + 假 AppState/网络)。
+it('does not retry a background chat send after its window closes', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  h.backgroundBudgetMs = 60;
+  const posts = () => h.auth.apiFetch.mock.calls.filter(([path, options]) =>
+    path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST');
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  let rejectPosts = true;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST' && rejectPosts) {
+      throw Object.assign(new Error('TRY_LATER'), { status: 503 });
+    }
+    return original(path, options);
+  });
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    await render(Bridge);
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id,
+        { clientId: 'background-failure', text: 'fails once', mentions: { all: false, botIds: [] } }, 0);
+    });
+    for (let tick = 0; tick < 20 && posts().length === 0; tick++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    expect(posts()).toHaveLength(1);
+    // The window's own budget is the last word: no further attempt in the background.
+    // real-wait: 窗口到期是投递路径里的真实定时器；只能真的等过 60ms 预算才能观察到「没有下一次」。
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)); });
+    expect(posts()).toHaveLength(1);
+    // The foreground pass then retries the same message.
+    rejectPosts = false;
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+    for (let tick = 0; tick < 20 && posts().length === 1; tick++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    expect(posts().length).toBeGreaterThan(1);
+  } finally {
+    h.backgroundBudgetMs = 8_000;
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
 // #6907: the hook must pass direct-room scope to the real client's quote projection (unit tier).
 it('keeps the account owner label when quoting from a direct phone entry', async () => {
   const botId = '00000000-0000-4000-8000-000000000003';
@@ -2611,7 +2733,11 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       expect(memberReads).toBe(1);
       expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
 
-      // Part B: backgrounding aborts an in-flight pre-POST /members fetch; returning active finishes cleanly.
+      // Part B: backgrounding aborts an in-flight pre-POST /members fetch; returning active
+      // finishes cleanly. The system grants no time here, so this message has no background
+      // window left; a fresh message that still holds one is covered by
+      // 'delivers a group message whose saved row lands after the app already left'.
+      h.backgroundBudgetMs = 0;
       holdNextMembers = true;
       await act(async () => {
         await enqueueChatMessage(mobileDurableOutbox, account, id, {
@@ -2635,6 +2761,7 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       });
       expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
     } finally {
+      h.backgroundBudgetMs = 8_000;
       h.appState = 'active';
       releaseMembers?.();
     }
