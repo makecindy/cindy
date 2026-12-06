@@ -37,9 +37,18 @@ import {
 
 const cleanups: Array<() => void> = [];
 
-function mountForeground(sessionId: string): () => void {
-  const dispose = registerForegroundSession(sessionId);
-  cleanups.push(dispose);
+function mountForeground(sessionId: string, shell = document.body): () => void {
+  const chat = document.createElement('div');
+  shell.append(chat);
+  Object.assign(chat, {
+    checkVisibility: () => !shell.hidden,
+    getBoundingClientRect: () => new DOMRect(0, 0, shell.style.width === '0px' ? 0 : 600, 400),
+  });
+  const dispose = registerForegroundSession(sessionId, chat);
+  cleanups.push(() => {
+    dispose();
+    chat.remove();
+  });
   return dispose;
 }
 
@@ -148,6 +157,29 @@ describe('handleProviderUpstreamError', () => {
 
     expect(toastMocks.warning).not.toHaveBeenCalled();
     expect(toastMocks.error).not.toHaveBeenCalled();
+  });
+
+  it('only alerts from mounted chats while their tool-panel layout leaves them visible', () => {
+    const chatShell = document.createElement('main');
+    document.body.append(chatShell);
+    cleanups.push(() => chatShell.remove());
+    mountForeground('fg-session', chatShell);
+    const authError = makePayload();
+    const rateLimit = makePayload({ status: 429, code: 'RATE_LIMITED', retryable: true });
+
+    chatShell.hidden = true;
+    handleProviderUpstreamError(authError);
+    chatShell.hidden = false;
+    chatShell.style.width = '0px';
+    handleProviderUpstreamError(rateLimit);
+    expect(toastMocks.error).not.toHaveBeenCalled();
+    expect(toastMocks.warning).not.toHaveBeenCalled();
+
+    chatShell.style.width = '';
+    handleProviderUpstreamError(authError);
+    handleProviderUpstreamError(rateLimit);
+    expect(toastMocks.error).toHaveBeenCalledTimes(1);
+    expect(toastMocks.warning).toHaveBeenCalledTimes(1);
   });
 
   it('reference-counts overlapping mounts of the same foreground session and cleans up idempotently', () => {

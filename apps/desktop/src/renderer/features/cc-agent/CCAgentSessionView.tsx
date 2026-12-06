@@ -1175,10 +1175,6 @@ function CCAgentSessionContent({
   );
   const location = useLocation();
   useEffect(() => {
-    if (!viewVisible || !sessionId) return;
-    return registerForegroundSession(sessionId);
-  }, [sessionId, viewVisible]);
-  useEffect(() => {
     if (!window.electronAPI?.ghosts?.onSetupNavigate) return;
     return window.electronAPI.ghosts.onSetupNavigate((payload) => {
       // The session view owns the card even when it is embedded in a workdir
@@ -1315,6 +1311,11 @@ function CCAgentSessionContent({
   } = useProportionalWidth(STANDARD_CHAT_MESSAGE_WIDTH, {
     compact: isCompactRail,
   });
+  useLayoutEffect(() => {
+    const element = containerRef.current;
+    if (!viewVisible || !sessionId || !element) return;
+    return registerForegroundSession(sessionId, element);
+  }, [containerRef, sessionId, viewVisible]);
   const localSessionFromList = useCCSessionById(sessionId);
   const { refreshSessions, patchLocal: patchLocalSession } = useCCSessionActions();
   // /ctr 接管态: attached=true 时把 ChatInput 替换为 TakeoverMask, 防止 desktop

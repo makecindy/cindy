@@ -36,27 +36,36 @@ export interface ProviderUpstreamErrorPayload {
   detail?: string;
 }
 
-/** 当前窗口内处于前台可见状态的会话引用计数表(支持分屏/切换过渡期重叠挂载)。 */
-const foregroundSessionCounts = new Map<string, number>();
+const foregroundSessions = new Map<string, Set<() => boolean>>();
 
-/** 登记当前窗口可见前台会话；返回幂等注销函数供 useEffect cleanup 调用。 */
-export function registerForegroundSession(sessionId: string): () => void {
+export function registerForegroundSession(sessionId: string, element: HTMLElement): () => void {
   const normalized = sessionId.trim();
   if (!normalized) return () => {};
-  foregroundSessionCounts.set(normalized, (foregroundSessionCounts.get(normalized) ?? 0) + 1);
-  let released = false;
+  let views = foregroundSessions.get(normalized);
+  if (!views) {
+    views = new Set();
+    foregroundSessions.set(normalized, views);
+  }
+  const isVisible = () => {
+    if (!element.isConnected || !element.checkVisibility({ checkVisibilityCSS: true })) return false;
+    const { width, height } = element.getBoundingClientRect();
+    return width > 0 && height > 0;
+  };
+  views.add(isVisible);
   return () => {
-    if (released) return;
-    released = true;
-    const next = (foregroundSessionCounts.get(normalized) ?? 0) - 1;
-    if (next <= 0) foregroundSessionCounts.delete(normalized);
-    else foregroundSessionCounts.set(normalized, next);
+    if (views.delete(isVisible) && views.size === 0) foregroundSessions.delete(normalized);
   };
 }
 
 export function isForegroundSession(sessionId: string | undefined): boolean {
   const normalized = sessionId?.trim();
-  return Boolean(normalized && (foregroundSessionCounts.get(normalized) ?? 0) > 0);
+  if (!normalized) return false;
+  const views = foregroundSessions.get(normalized);
+  if (!views) return false;
+  for (const isVisible of views) {
+    if (isVisible()) return true;
+  }
+  return false;
 }
 
 function isWindowVisibleToUser(): boolean {
@@ -67,8 +76,7 @@ function isWindowVisibleToUser(): boolean {
 /** exported for testing;正常订阅路径在 installProviderUpstreamErrorToastListener()。 */
 export function handleProviderUpstreamError(payload: ProviderUpstreamErrorPayload): void {
   if (isRetryableUpstream5xx(payload)) return;
-  if (!isForegroundSession(payload.sessionId)) return;
-  if (!isWindowVisibleToUser()) return;
+  if (!isWindowVisibleToUser() || !isForegroundSession(payload.sessionId)) return;
   const message = i18n.t(`providerError.${payload.code}`, {
     defaultValue: i18n.t('providerError.UNKNOWN'),
   });
