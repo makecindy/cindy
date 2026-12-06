@@ -4579,8 +4579,15 @@ export function createTurnRunner(
     rotateCompanionLane,
     peekCompanionRouteTarget,
     getPermissionModes: (agentKind) => getMaker().getCapabilities(agentKind).permissionModes,
-    getTurnPermissionPolicyUnsupportedModes: (agentKind) =>
-      getMaker().getCapabilities(agentKind).turnPermissionPolicy?.unsupportedPermissionModes ?? [],
+    getTurnPermissionPolicyUnsupportedModes: (agentKind) => {
+      try {
+        return getMaker().getCapabilities(agentKind).turnPermissionPolicy?.unsupportedPermissionModes ?? [];
+      } catch {
+        // A persisted IM route can name an engine that is not registered on this
+        // boot. Let the send-boundary switch choose an available engine first.
+        return [];
+      }
+    },
     changePermissionMode: (args) =>
       changeSessionPermissionMode({
         ...args,
