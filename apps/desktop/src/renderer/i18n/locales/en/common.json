@@ -2435,6 +2435,8 @@
         "failed": "Failed to install {{agent}} on {{hostId}}: {{message}}. Open Settings → Remote → expand {{hostId}} for the full log."
       },
       "hostKey": {
+        "firstCheck": "Compare this fingerprint with the server administrator or another trusted source before connecting.",
+        "trustFingerprint": "Trust Fingerprint",
         "title": "SSH Host Key Changed",
         "review": "Review Host Key",
         "explanation": "The identity key for {{host}} no longer matches the key Cindy saved. Verify the new fingerprint with the server administrator before updating trust.",
@@ -19709,6 +19711,12 @@
         "offline": "Offline",
         "collapse": "Collapse this device",
         "expand": "Expand this device"
+      },
+      "deviceView": {
+        "label": "List layout",
+        "list": "Single list",
+        "devices": "By device",
+        "moreDevices": "More devices"
       },
       "foldAll": {
         "collapseGroups": "Collapse all groups",

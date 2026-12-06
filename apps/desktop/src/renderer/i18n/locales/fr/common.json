@@ -2483,6 +2483,8 @@
         "failed": "Impossible d'installer {{agent}} sur {{hostId}} : {{message}}. Ouvrez Paramètres → Machines distantes → développez {{hostId}} pour consulter le journal complet."
       },
       "hostKey": {
+        "firstCheck": "Avant la connexion, vérifiez cette empreinte auprès de l’administrateur du serveur ou d’une autre source fiable.",
+        "trustFingerprint": "Approuver l’empreinte",
         "title": "La clé d'hôte SSH a changé",
         "review": "Vérifier la clé d'hôte",
         "explanation": "La clé d'identité de {{host}} ne correspond plus à celle enregistrée par Cindy. Vérifiez la nouvelle empreinte auprès de l'administrateur du serveur avant de mettre à jour la confiance.",
@@ -19916,6 +19918,12 @@
         "offline": "Hors ligne",
         "collapse": "Réduire cet appareil",
         "expand": "Développer cet appareil"
+      },
+      "deviceView": {
+        "label": "Affichage de la liste",
+        "list": "Une seule liste",
+        "devices": "Par appareil",
+        "moreDevices": "Autres appareils"
       },
       "foldAll": {
         "collapseGroups": "Réduire tous les groupes",

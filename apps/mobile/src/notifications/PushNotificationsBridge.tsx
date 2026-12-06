@@ -164,9 +164,13 @@ export function PushNotificationsBridge() {
           if (lastToken === token) lastToken = undefined;
           return;
         }
-        const result = await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, deviceToken, tokenRead });
-        if (result !== 'registered' && lastToken === token) lastToken = undefined;
-      })().catch(() => { if (lastToken === token) lastToken = undefined; });
+        // Keep the dedupe marker when registration fails. iOS may emit this same
+        // token value on every native read; clearing it here would send one
+        // network registration per read while offline. Foreground, profile and
+        // scope recovery still retry through reconcile(), and a real rotation
+        // carries a different value.
+        await syncPushRegistration({ enabled, apiFetch: apiFetchRef.current, deviceToken, tokenRead });
+      })().catch(() => undefined);
     });
     return () => { cancelled = true; sub.remove(); };
   }, [auth.accountGeneration, auth.initialized, auth.isAuthenticated]);
