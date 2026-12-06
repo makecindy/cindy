@@ -462,7 +462,8 @@ describe('feishu outbound lane routing', () => {
       + String.raw` / "sales\"desk,@Alex"(team)@example.test`;
     const spaced = ' / a (note,@Alex)@example.test / b\t(first) (also,@Alex) @example.test / c@\r\n (via,@Alex)example.test'
       + ' / a @example.test(note,@Alex) / b\t@mailguard.test(cc,@Alex) / c\r\n @host.test(via,@Alex)';
-    const dotted = ' / a(note,@Alex).b@example.test / "a".(note,@Alex)b.c(team) @host.(via,@Alex)example.test';
+    const dotted = ' / a(note,@Alex).b@example.test / "a".(note,@Alex)b.c(team) @host.(via,@Alex)example.test'
+      + ' / a@host .example.test(note,@Alex) / b@host.\r\n example\t. test(cc,@Alex)';
     const quoted = ' / "a,@Alex" @example.test / "b,@Alex"\t@\r\n example.test / "c,@Alex"\r\n\t@host.test';
     const angle = ' / Alex (note,@Alex) <team@example.test> (via (ops,@Alex)) / (from @Alex)\r\n\t< "a b"@example.test >';
     const display = ' / Alex (note,@Alex) Smith <team@example.test> / (ops,@Alex) A. "Sales Team"\r\n\tSmith <sales@example.test>';
@@ -474,7 +475,7 @@ describe('feishu outbound lane routing', () => {
     const prose = ' / "ping @Alex" @Alex / "ping @Alex"\r\n@example.test / a(note,@Alex)..b@example.test / @Alex / "open\r\n(ping @Alex)"@example.test / "open\n (ping @Alex)"@example.test';
     const incomplete = ' / a@\u0301example.test(note,@Alex) / 李(note,@Alex) 继续，@Alex / (ping @Alex) 李 <team> / Task (ping @Alex): say hi; / (ping @Alex) <team> / (ping @Alex) <team@example.test';
     const quotedMailbox = '"@Alex"@mailguard.test';
-    const quotedNames = '"@Alex" / “@Alex” / ‘@Alex’ / 「@Alex」 / "@Alex"';
+    const quotedNames = '"Hello" "@Alex!" / "@Alex" / “@Alex” / ‘@Alex’ / 「@Alex」 / "@Alex"';
     const input = '(ping @Alex), ' + protectedMail + prose + incomplete + '\n' + quotedNames + ' / ' + quotedMailbox + ' / ping @mailguard.test';
     if (route === 'send') await outbound.sendText('g/oc_here', input);
     else if (route === 'text reply') await outbound.replyText('om_here', input, 'g/oc_here');

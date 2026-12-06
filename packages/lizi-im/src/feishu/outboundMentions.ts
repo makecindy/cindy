@@ -193,12 +193,12 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
       else return end;
     }
   }
-  function recordLocal(start: number, end: number, quoted: boolean, openingProseQuote = false): boolean {
+  function recordLocal(start: number, end: number, quoted: boolean) {
     const at = skipMailboxPadding(end);
-    if (text[at] !== '@') return false;
+    if (text[at] !== '@') return;
     domain.lastIndex = skipMailboxPadding(at + 1);
     const host = domain.exec(text);
-    if (!host) return false;
+    if (!host) return;
     // A dot can connect complete words across comments on either side.
     let first = before.get(start) ?? start;
     while (text[first - 1] === '.') {
@@ -210,15 +210,16 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     const hostEnd = domain.lastIndex;
     let qualified = host[0].includes('.') || host[0].startsWith('[');
     let last = skipAdjacentRanges(hostEnd, after);
-    while (!host[0].startsWith('[') && text[last] === '.') {
-      domain.lastIndex = skipAdjacentRanges(last + 1, after);
+    while (!host[0].startsWith('[')) {
+      const dot = skipMailboxPadding(last);
+      if (text[dot] !== '.') break;
+      domain.lastIndex = skipMailboxPadding(dot + 1);
       if (text[domain.lastIndex] === '[' || !domain.test(text)) break;
       qualified = true;
       last = skipAdjacentRanges(domain.lastIndex, after);
     }
     // After whitespace, an unqualified @name is also a standalone recipient.
-    if (at > end && /[ \t]/.test(text[at - 1]) && !qualified) return false;
-    if (openingProseQuote && at === end && text[hostEnd] === '"') return false;
+    if (at > end && /[ \t]/.test(text[at - 1]) && !qualified) return;
     const open = precedingSpace(first) - 1;
     const close = skipMailboxPadding(last);
     if (text[open] === '<' && text[close] === '>') {
@@ -232,25 +233,22 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
       spans.push({ start: at, end: last });
     }
     groupMembers?.set(skipMailboxPadding(first), last);
-    return true;
   }
 
   // A single forward cursor handles quoted local parts, with or without comments.
   let open = -1;
-  let insideQuote = false;
   for (let i = 0; i < text.length; i++) {
     if (text.startsWith('\r\n', i) && (text[i + 2] === ' ' || text[i + 2] === '\t')) i++;
     else if (text[i] === '\r' || text[i] === '\n') {
       open = -1;
-      insideQuote = false;
     } else if (open >= 0 && text[i] === '\\' && text[i + 1] !== '\r' && text[i + 1] !== '\n') i++;
     else if (text[i] === '"') {
-      if (open >= 0) wordStarts.set(i + 1, open);
-      // A quote opening the next prose phrase cannot close the preceding
-      // local part when the following @name ends at its matching quote.
-      const mailbox: boolean = open >= 0 && recordLocal(open, i + 1, true, !insideQuote);
-      insideQuote = !mailbox && !insideQuote;
-      open = mailbox ? -1 : i;
+      if (open < 0) open = i;
+      else {
+        wordStarts.set(i + 1, open);
+        recordLocal(open, i + 1, true);
+        open = -1;
+      }
     }
   }
   for (const [end, start] of wordStarts) {
