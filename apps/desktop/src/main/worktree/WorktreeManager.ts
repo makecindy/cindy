@@ -67,6 +67,7 @@ import {
 } from './conflictSnapshot';
 import { OperationBudget, SnapshotOperationDeadlineError, operationWait } from '../utils/operationBudget';
 import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { listRecycleRecords } from './recycleJournal';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { withWorktreeRestoreMutation } from './restoreLock';
@@ -1214,6 +1215,8 @@ export interface CreateWorktreeOptions {
 
 export async function createWorktree(req: CreateWorktreeReq, options?: CreateWorktreeOptions): Promise<CreateWorktreeResp> {
   options?.assertWriteAllowed?.();
+  // An account switch during queueing or Git work must not stamp this checkout as the new owner's.
+  const owner = store.captureOwnerStamp();
   const controller = new AbortController();
   const onExternalAbort = () => controller.abort(options?.signal?.reason);
   if (options?.signal) {
@@ -1237,7 +1240,7 @@ export async function createWorktree(req: CreateWorktreeReq, options?: CreateWor
         req.baseRepo,
         (releaseRepoQueue) => {
           worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
-          return createWorktreeInner(req, options, releaseRepoQueue, activeEntry);
+          return createWorktreeInner(req, options, releaseRepoQueue, owner, activeEntry);
         },
         {
           signal: controller.signal,
@@ -1268,6 +1271,7 @@ async function createWorktreeInner(
   req: CreateWorktreeReq,
   options: CreateWorktreeOptions | undefined,
   releaseRepoQueue: () => void,
+  owner: DataOwnerPushStamp,
   activeEntry?: ActivePrecreatedCreate,
 ): Promise<CreateWorktreeResp> {
   const signal = activeEntry?.controller.signal;
@@ -1689,7 +1693,7 @@ async function createWorktreeInner(
         options?.assertWriteAllowed?.();
         worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
         options?.assertCurrent?.();
-      }, { syncDb: !options?.deferDbSync }));
+      }, { syncDb: !options?.deferDbSync, owner }));
 
       log.info(`[worktree:create] total completed in ${Date.now() - totalStartedAt}ms`);
       return { ok: true, meta };
