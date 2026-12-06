@@ -47,6 +47,9 @@ function emitMainProviderModelsPlugin(desktopRoot: string): Plugin {
   return {
     name: 'cindy-main-provider-models-sidecar',
     enforce: 'pre',
+    buildStart() {
+      this.addWatchFile(catalogPath);
+    },
     async resolveId(source, importer, options) {
       if (!source.endsWith('provider-models.json') && source !== '@cindy/model-providers/provider-model-catalog') {
         return null;
