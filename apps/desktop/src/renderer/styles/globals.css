@@ -4159,6 +4159,43 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 [class~='bg-[var(--settings-profile-card-bg)]'] { --wallpaper-glass-fill: var(--settings-profile-card-bg); }
 [class~='bg-[var(--search-input-bg)]'] { --wallpaper-glass-fill: var(--search-input-bg); }
 .bg-sidebar-item-active { --wallpaper-glass-fill: hsl(var(--sidebar-item-active)); }
+
+/* Cindy light/dark use a transparent active border outside pinned project cards. */
+:where(html:is([data-theme='cindy-light'], [data-theme='cindy-dark']) .pinned-project-card)
+  [data-sidebar-session-row][aria-current='page'] {
+  --sidebar-item-active-border: color-mix(in srgb, var(--text-primary) 52%, transparent);
+}
+
+/* Allow text to shrink around the worktree control without changing field order. */
+:where(.pinned-project-card) [data-task-info-revealable-worktree] {
+  flex-wrap: nowrap;
+  column-gap: calc(var(--spacing) * 0.5);
+}
+:where(.pinned-project-card) [data-task-info-revealable-worktree] > [data-task-info-text] {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+:where(.pinned-project-card) [data-task-info-revealable-worktree] :is([data-task-info-pr], [data-task-info-value]) {
+  flex-shrink: 1;
+  min-width: 0;
+}
+:where(.pinned-project-card) [data-task-info-revealable-worktree] [data-task-info-value] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Focus on the worktree button takes precedence over the hover actions. */
+.pinned-project-card [data-task-info-layer]:has([data-worktree-reveal]:focus-visible) {
+  width: auto !important;
+  opacity: 1 !important;
+}
+.pinned-project-card [data-task-info-layer]:has([data-worktree-reveal]:focus-visible) ~ [data-task-actions-layer] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
 :where(html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(
   .bg-content-area,
   .app-wallpaper-surface,

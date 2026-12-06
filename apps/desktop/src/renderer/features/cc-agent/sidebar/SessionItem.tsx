@@ -1330,7 +1330,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           无」且无状态、无 worktree 时宽度归零。hover / 菜单打开时按钮入流,
           槽宽取信息层与按钮的较大值——不再绝对定位盖到标题上。 */}
       {!isEditing && (
-        <div className="group/slot relative ml-auto flex h-6 shrink-0 items-center justify-end">
+        <div className="group/slot relative ml-auto flex h-6 shrink-0 items-center justify-end [.pinned-project-card_&]:max-w-[60%]">
           {/* 任务信息同步 fade-out:hover/菜单打开/archivePending 时
               一起让位,确保只有 action buttons 占住右侧。fade 容器复用同一份条件,
               避免两个元素 fade 时机不一致产生闪烁。
@@ -1338,18 +1338,20 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
               role="button" tabIndex=0,点击选中后焦点常驻行内,若用整行的
               group-focus-within,选中态(非 hover)时间会被永久隐藏而 action
               buttons 又不显示,右侧变空白。 */}
-          <div className="grid h-6 grid-cols-[max-content] items-center justify-items-end">
+          <div className="grid h-6 grid-cols-[max-content] items-center justify-items-end [.pinned-project-card_&]:max-w-full [.pinned-project-card_&]:grid-cols-[minmax(0,max-content)]">
             <div
+              data-task-info-layer
               className={cn(
                 'col-start-1 row-start-1 flex items-center gap-1',
+                '[.pinned-project-card_&]:max-w-full [.pinned-project-card_&]:overflow-hidden',
                 // duration 与 action 按钮组的渐显同拍(120ms),让位/回归一进一出同步。
                 'transition-opacity duration-[120ms]',
                 hasHoverActions && !archivePending &&
                   'group-hover:opacity-0 group-hover:w-0 group-hover:overflow-hidden group-focus-within/slot:opacity-0 group-focus-within/slot:w-0 group-focus-within/slot:overflow-hidden',
-                hasHoverActions && actionsOpen && 'opacity-0 w-0 overflow-hidden',
-                archivePending && 'opacity-0 w-0 overflow-hidden',
+                hasHoverActions && actionsOpen && 'opacity-0 w-0 overflow-hidden [.pinned-project-card_&]:invisible',
+                archivePending && 'opacity-0 w-0 overflow-hidden [.pinned-project-card_&]:invisible',
                 // mod+1..9 序号徽标出现时同样让位:徽标独占行尾,不与时间/badge 并排。
-                ordinalBadgeLabel != null && 'opacity-0 w-0 overflow-hidden',
+                ordinalBadgeLabel != null && 'opacity-0 w-0 overflow-hidden [.pinned-project-card_&]:invisible',
               )}
             >
               {cindyMakePreparing && rightStatusKind === 'running' ? (
@@ -1373,6 +1375,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                   prRef={infoPrRef}
                   worktree={infoWorktree ?? undefined}
                   isActive={isActive}
+                  className="[.pinned-project-card_&]:max-h-[1lh] [.pinned-project-card_&]:flex-wrap [.pinned-project-card_&]:content-start"
                 />
               )}
             </div>
@@ -1438,6 +1441,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                   ) : null}
                 </div>
                 <div
+                  data-task-actions-layer
                   className={cn(
                     'absolute right-0 top-0 flex h-6 items-center gap-0.5',
                     actionsOpen
