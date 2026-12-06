@@ -60,13 +60,15 @@ import {
   multilineTextAlignment,
   onScrollPhaseChange,
   opacity,
+  scrollPosition,
+  scrollTargetLayout,
   submitLabel,
   id,
 } from "@expo/ui/swift-ui/modifiers";
 import type { ReactNode } from "react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Platform, View } from "react-native";
+import { Keyboard, Platform, View } from "react-native";
 import type { TFunction } from "i18next";
 import { iconSize, iconStroke, radius, useTheme, type ThemeColors } from "@/theme";
 import {
@@ -683,11 +685,21 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const { t } = useTranslation();
   const { colors } = useTheme();
   const [page, setPage] = useState<"harness" | null>(null);
+  const [pendingFast, setPendingFast] = useState<boolean | "ultrafast" | null>(null);
+  const [pendingAgent, setPendingAgent] = useState<UnifiedMobilePickerViewProps["options"] extends { agents: readonly (infer A)[] } | undefined ? A | null : null>(null);
   /** 哪一组的额度明细展开着(分组 key)；换来源、搜索时收起。 */
   const [quotaOpen, setQuotaOpen] = useState<string | null>(null);
   useEffect(() => {
     setPage(null);
+    setPendingFast(null);
+    setPendingAgent(null);
   }, [p.visible, p.options?.row.key, p.pluginEngineOptions?.row.key]);
+  useEffect(() => {
+    if (!p.busy && (pendingFast !== null || pendingAgent !== null)) {
+      setPendingFast(null);
+      setPendingAgent(null);
+    }
+  }, [p.busy, pendingFast, pendingAgent]);
   useEffect(() => {
     setQuotaOpen(null);
   }, [p.visible, p.filter, p.query]);
@@ -704,7 +716,20 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   const pluginOptions = p.pluginEngineOptions;
   const isFavorite = options?.isFavorite ?? !!options?.row.favorite;
   const config = options?.row.config;
+  const displayedAgent = config ? (pendingAgent ?? config.agent) : undefined;
+  const displayedFast = config ? (pendingFast ?? config.fast) : false;
   const searching = !!p.query.trim();
+  const rootActive = !options && !pluginOptions && !page;
+  const wasVisibleRef = useRef(p.visible);
+  useEffect(() => {
+    const wasVisible = wasVisibleRef.current;
+    wasVisibleRef.current = p.visible;
+    // 仅在面板可见且进入详情页，或从可见切回隐藏时收起键盘；
+    // 隐藏态挂载（如异步能力就绪后挂载的 worker picker）不得误收起输入区键盘。
+    if ((p.visible && !rootActive) || (wasVisible && !p.visible)) {
+      Keyboard.dismiss();
+    }
+  }, [rootActive, p.visible]);
   const favoritesGroup = useMemo(
     () => p.groups.find((group) => group.key === "favorites"),
     [p.groups],
@@ -747,6 +772,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   // ── 顶上固定的三层：搜索框、来源栏、页签 ───────────────────────────────────────────────
   // 搜索跨所有来源：有搜索词时来源栏停在「全部」上；这时点某一格 = 不搜了，去看那个来源。
   const activeFilter = searching ? "all" : p.filter;
+  const railPosition = useNativeState<string | null>(activeFilter);
+  useEffect(() => {
+    if (!p.visible) return;
+    if (railPosition.get() !== activeFilter) railPosition.set(activeFilter);
+  }, [p.visible, activeFilter, railPosition]);
   const sources = useMemo(() => groupSourceFilters(p.filters), [p.filters]);
   const sourceIcon = (item: SourceFilter, ink: string) =>
     item.id === "all" ? (
@@ -766,11 +796,15 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         key={item.id}
         onPress={() => {
           setNavigated(true);
-          if (searching) p.onQuery("");
+          if (searching) {
+            search.set("");
+            p.onQuery("");
+          }
           p.onFilter(item.id);
         }}
         testID={`${p.testID}.source.${item.id}`}
         modifiers={[
+          id(item.id),
           buttonStyle("plain"),
           accessibilityLabel([item.label, item.quota?.summary ?? item.quota?.label.split("\n")[0], item.sourceUnavailableReason].filter(Boolean).join(", ")),
           accessibilityAddTraits(selected ? ["isSelected"] : []),
@@ -807,12 +841,16 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     );
   };
   const sourceRail = (
-    <ScrollView axes="horizontal" showsIndicators={false}>
-      <HStack spacing={2} modifiers={[padding({ horizontal: 14 }), frame({ height: SOURCE_TILE })]}>
+    <ScrollView
+      axes="horizontal"
+      showsIndicators={false}
+      modifiers={[scrollPosition(railPosition, { anchor: "center" })]}
+    >
+      <HStack spacing={2} modifiers={[padding({ horizontal: 14 }), frame({ height: SOURCE_TILE }), scrollTargetLayout()]}>
         {[...sources.pinned, ...sources.routes, ...sources.local].map(sourceTile)}
         {/* 其他电脑的来源：每台电脑一小段，段首写电脑名。 */}
         {sources.devices.map((device) => (
-          <HStack key={device.deviceId} spacing={2}>
+          <Fragment key={device.deviceId}>
             <Divider modifiers={[frame({ height: 20 }), padding({ horizontal: 8 })]} />
             <Text
               modifiers={[
@@ -826,7 +864,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               {device.name}
             </Text>
             {device.filters.map(sourceTile)}
-          </HStack>
+          </Fragment>
         ))}
       </HStack>
     </ScrollView>
@@ -930,7 +968,10 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         />
         {p.query ? (
           <Button
-            onPress={() => p.onQuery("")}
+            onPress={() => {
+              search.set("");
+              p.onQuery("");
+            }}
             testID={`${p.testID}.search.clear`}
             modifiers={[buttonStyle("plain"), accessibilityLabel(t("devices.detail.search.clearA11y"))]}
           >
@@ -1660,7 +1701,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       {value}
     </Text>
   );
-  const rootActive = !options && !pluginOptions && !page;
+  // 打开时滚到当前选中的那一行。它本来就在头几行里时不滚：滚了反而把分组标题顶到固定的那几层下面。
   const initialScrollTargetId = useMemo(() => {
     let before = (p.fallbackOption ? 1 : 0) + (p.modelGroups?.managedMeta ? 1 : 0);
     const visit = (groupKey: string, rows: readonly { key: string; selected: boolean }[]) => {
@@ -1688,8 +1729,12 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     }
     for (const group of p.pluginEngines?.groups ?? []) found ??= visit(group.key, group.rows);
     for (const group of otherGroups) found ??= visit(group.key, group.rows);
+    if (!found && p.otherModels?.groups.length) {
+      before += 1;
+      for (const group of p.otherModels.groups) found ??= visit(group.key, group.rows);
+    }
     return !navigated && found && before >= 4 ? found : undefined;
-  }, [favoritesGroup, navigated, otherGroups, p.fallbackOption, p.modelGroups, p.pluginEngines?.groups]);
+  }, [favoritesGroup, navigated, otherGroups, p.fallbackOption, p.modelGroups, p.otherModels?.groups, p.pluginEngines?.groups]);
   // SwiftUI Form 不响应 scrollPosition(id:)，纯 JS/TS 零原生改动下需通过 Form 的 .id() 回顶。
   // 为避免用户未滚动时搜索首字仍销毁重建整棵 Form 与数百个 RNHostView：
   // 1) iOS 18+ 通过 onScrollPhaseChange 感知是否离开顶部，已在顶部时跳过重建；
@@ -1765,8 +1810,12 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       nativeContent
       visible={p.visible}
       onClosed={p.onClosed}
-      onClose={p.onClose}
+      onClose={() => {
+        Keyboard.dismiss();
+        p.onClose();
+      }}
       onBack={page ? () => setPage(null) : p.onBack}
+      backDisabled={p.busy}
       backLabel={t("models.picker.backToModels")}
       // 列表页不占一行标题：搜索框就是这一页的头。详情页与上一级带返回的入口照旧有标题。
       title={page === "harness" ? t("models.unified.harness") : rootActive && !p.onBack ? "" : p.title}
@@ -1797,12 +1846,14 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                     <MobileAgentMark agentKind={agent} color={colors.textSecondary} size={iconSize.lg} />
                   </RowLeading>
                 }
-                selected={config.agent === agent && !(options.hostRoutedHarnesses?.some((h) => h.selected))}
+                selected={displayedAgent === agent && !(options.hostRoutedHarnesses?.some((h) => h.selected))}
                 selectionIcon={symbol("check", true)}
                 disabled={p.busy}
                 onPress={() => {
                   const cap = options.row.entry.capabilities[agent];
                   if (!cap) return;
+                  setPendingAgent(agent);
+                  setPendingFast(false);
                   options.onChange({
                     ...config,
                     agent,
@@ -1868,7 +1919,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               modifiers={[
                 buttonStyle("plain"),
                 disabled(p.busy),
-                accessibilityLabel(`${t("models.unified.harness")}, ${mobileAgentLabel(config.agent)}`),
+                accessibilityLabel(`${t("models.unified.harness")}, ${mobileAgentLabel(displayedAgent ?? config.agent)}`),
                 // 和下面两行系统控件等高，整行都能点。
                 listRowInsets({ top: 0, bottom: 0, leading: 20, trailing: 20 }),
               ]}
@@ -1877,10 +1928,10 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                 <Text modifiers={[font({ textStyle: "body" })]}>{t("models.unified.harness")}</Text>
                 <Spacer />
                 <InlineMark size={iconSize.md}>
-                  <MobileAgentMark agentKind={config.agent} color={colors.textSecondary} size={iconSize.md} />
+                  <MobileAgentMark agentKind={displayedAgent ?? config.agent} color={colors.textSecondary} size={iconSize.md} />
                 </InlineMark>
                 <Text modifiers={[font({ textStyle: "body" }), foregroundStyle(colors.textPrimary), lineLimit(1)]}>
-                  {mobileAgentLabel(config.agent)}
+                  {mobileAgentLabel(displayedAgent ?? config.agent)}
                 </Text>
                 <ChromeSymbol systemName="chevron.right" size={iconSize.xs} color={colors.textTertiary} />
               </HStack>
@@ -1909,14 +1960,12 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
               ?.supportsUltrafastMode ? (
               <Picker
                 label={t("models.options.speed.label")}
-                selection={quickSpeedOf(config.fast)}
-                onSelectionChange={(value: string) =>
-                  options.onChange({
-                    ...config,
-                    fast:
-                      value === "ultrafast" ? "ultrafast" : value === "fast",
-                  })
-                }
+                selection={quickSpeedOf(displayedFast)}
+                onSelectionChange={(value: string) => {
+                  const nextFast = value === "ultrafast" ? "ultrafast" : value === "fast";
+                  setPendingFast(nextFast);
+                  options.onChange({ ...config, fast: nextFast });
+                }}
                 modifiers={[pickerStyle("menu"), disabled(p.busy), tint(colors.textSecondary)]}
                 testID={`${p.testID}.speed`}
               >
@@ -1929,8 +1978,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
             ) : options.fastCapable ? (
               <Toggle
                 label={t("models.options.fastMode")}
-                isOn={!!config.fast}
-                onIsOnChange={(fast) => options.onChange({ ...config, fast })}
+                isOn={!!displayedFast}
+                onIsOnChange={(fast) => {
+                  setPendingFast(fast);
+                  options.onChange({ ...config, fast });
+                }}
                 modifiers={[disabled(p.busy), tint(colors.inputCaret)]}
                 testID={`${p.testID}.fast`}
               />
