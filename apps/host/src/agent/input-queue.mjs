@@ -244,12 +244,14 @@ export function createInputQueue(deps) {
     async function prepareAttachments(id, item, admission) {
       const check = () => {
         assertCurrent();
+        if (profileHold) throw holdError(profileHold.reason);
         if (closing || stateFor(id).closed || stateFor(id).admission !== admission) {
           throw new Error('input cancelled before acceptance');
         }
       };
       check();
-      const materialized = attachments ? await attachments.materialize(id, item, check) : { item };
+      const signal = attachmentSignal(id);
+      const materialized = attachments ? await attachments.materialize(id, item, check, signal) : { item };
       try { check(); }
       catch (error) { await materialized.cleanupBeforeAcceptance?.(); throw error; }
       const ownerId = attachmentOwnership.register(id, item.clientId, materialized.cleanupLocalMaterialization, {
@@ -340,8 +342,16 @@ export function createInputQueue(deps) {
     }
     function stateFor(id) {
       if (!states.has(id)) states.set(id, { commands: Promise.resolve(), writing: Promise.resolve(),
-        admission: 0, removalHolds: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
+        admission: 0, admissionAbort: new AbortController(), removalHolds: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
       return states.get(id);
+    }
+    function cancelPendingAdmission(state) {
+      state.admission += 1;
+      state.admissionAbort.abort(new Error('input cancelled before acceptance'));
+      state.admissionAbort = new AbortController();
+    }
+    function attachmentSignal(id) {
+      return AbortSignal.any([routeStartup.signal, stateFor(id).admissionAbort.signal, coordinator.getInputAbortSignal(id)]);
     }
     function assertTaskNotBeingRemoved(id) {
       // Use the existing pre-acceptance refusal so clients can discard an optimistic send.
@@ -516,7 +526,9 @@ export function createInputQueue(deps) {
         return rebuilt;
       } : undefined,
       getRecoveryRollover: deps.createContextRecoveryRollover ? () => rollover : deps.getRecoveryRollover,
-      prepareUserMessage: attachments?.prepareUserMessage,
+      prepareUserMessage: attachments
+        ? (id, message, replay) => attachments.prepareUserMessage(id, message, replay, attachmentSignal(id))
+        : undefined,
       isClearBoundaryCurrent: (id, boundary, generation) => coordinator.getClearBoundaryMs(id) === boundary
         && (generation === undefined || coordinator.isGenerationCurrent(id, generation)),
       isInputGenerationCurrent: (id, generation) => coordinator.isGenerationCurrent(id, generation),
@@ -711,7 +723,7 @@ export function createInputQueue(deps) {
       if (lifecycle !== 'service-shutdown') turnNotificationRegistry.onUserAction(id);
       if (lifecycle !== 'service-shutdown' && isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
       const state = stateFor(id);
-      state.admission += 1;
+      cancelPendingAdmission(state);
       const goalPause = lifecycle !== 'service-shutdown' && !profileHold
         ? deps.beforeGoalStop?.(id)
         : undefined;
@@ -1726,7 +1738,7 @@ export function createInputQueue(deps) {
           // The delete transaction already purged the durable queue. As on
           // Desktop, close the runtime itself, without recording an explicit Stop.
           state.deleted = true;
-          state.admission += 1;
+          cancelPendingAdmission(state);
           state.snapshot = [];
           state.orcaReportsStopped = false;
           state.persistenceError = null;
@@ -1782,6 +1794,9 @@ export function createInputQueue(deps) {
         closing = true;
         turnNotificationRegistry.clearAll();
         coordinator.disposeRemoteStartupRecoveries();
+        if (!routeStartup.signal.aborted) {
+          routeStartup.abort(createIpcError('PRECONDITION_FAILED', 'Host runtime is shutting down'));
+        }
         // No runtime is released while this owner's runtime drains and stops.
         idleRelease?.stop();
         // Recoveries in flight end as failures and write their error rows first (bounded),
