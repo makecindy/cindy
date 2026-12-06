@@ -132,5 +132,9 @@ it('tells the Lead not to infer no earlier input from a missing queue snapshot',
     expect(result).toMatchObject({ ok: true, wake_kind: 'queued', queued_message_id: 'input-1' });
     expect(result).not.toHaveProperty('other_queued_messages');
     expect(leadRule('A queued send_to_worker reply ')).toContain('do not assume there are no earlier messages');
+
+    const { tools } = await client.listTools();
+    const description = tools.find(({ name }) => name === 'send_to_worker')?.description;
+    expect(description).toContain('不代表没有待处理的旧消息');
   });
 });

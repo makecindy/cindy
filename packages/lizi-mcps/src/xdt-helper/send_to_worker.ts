@@ -109,7 +109,7 @@ const DESCRIPTION =
   '消息正文要自包含:worker 不一定能读到你工作目录里的文件(独立 worktree 里没有你未提交的文件,另一台电脑上的 worker 读不到这台电脑的任何文件),任务要点写进正文,文件只作补充并给绝对路径。' +
   '出错(status=error)的 worker 原样保留,向它派发即原地继续;它排在你队列里的异常终止回报会随之撤下并写进回执(superseded_failure_notices)。' +
   'worker 正忙时消息自动排队(wake_kind=queued)并回传 queued_message_id;' +
-  '同时回传 other_queued_messages:你此前发给它、它还没读到的其他消息(编号与开头一行),非空时先判断该合并、改写还是撤回,不要再发一条让它忽略前面消息的说明;' +
+  '通常回传 other_queued_messages:你此前发给它、它还没读到的其他消息(编号与开头一行)。缺失表示宿主读不到该队列,不代表没有待处理的旧消息,必要时先用 get_worker_queue_status 确认。非空时先判断该合并、改写还是撤回,不要再发一条让它忽略前面消息的说明;' +
   '在它被消费前可用 get_worker_queue_status / update_queued_message / cancel_queued_message 查看、修改或撤回。' +
   '纠错或 worker 正在等的信息可用 delivery=steer 插进其当前 turn(返回 steered=true);新任务保持默认。' +
   '要给 worker 发图片时用 images 传地址(仅本机 worker), 并在 message 里说明每张图是什么;' +
