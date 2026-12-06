@@ -664,3 +664,116 @@ it.each(['task menu', 'picker'] as const)('updates mixed balance windows in an o
   await act(async () => { for (const listener of h.listeners) listener(h.app); });
   expect(balance!).toBeNull();
 });
+
+it('merges newly arriving remote catalogs incrementally without clearing existing quotas or head-of-line blocking', async () => {
+  const gates = new Map<string, (value: unknown) => void>();
+  const poolFor = (identity: string, usedPercent: number) => ({
+    providerId: 'openai',
+    configured: true,
+    accounts: [{
+      identity,
+      status: 'ready',
+      paused: false,
+      running: 0,
+      limit: 4,
+      usage: { codex: { buckets: { codex: { secondary: { ...window(4 * 86400), usedPercent } } } } },
+    }],
+  });
+  h.invoke.mockImplementation((deviceId: string) => {
+    if (deviceId === 'host') return Promise.resolve(poolFor('host@example.test', 20));
+    return new Promise((resolve) => {
+      gates.set(deviceId, resolve);
+    });
+  });
+
+  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs: [] })));
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  expect(view.quotas.openai.remaining).toBe(80);
+
+  // Remote device 1 arrives: only remote-1 is queried; host quota stays visible immediately.
+  const remote1 = { deviceId: 'remote-1', providers };
+  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs: [remote1] })));
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.invoke).toHaveBeenLastCalledWith('remote-1', 'maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }]);
+  expect(view.quotas.openai.remaining).toBe(80);
+
+  // Remote device 2 arrives while remote-1 is still pending: neither host nor remote-1 is re-queried.
+  const remote2 = { deviceId: 'remote-2', providers };
+  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs: [remote1, remote2] })));
+  expect(h.invoke).toHaveBeenCalledTimes(3);
+  expect(h.invoke).toHaveBeenLastCalledWith('remote-2', 'maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }]);
+
+  // remote-1 resolves while remote-2 is still hanging: remote-1 renders immediately (no HOL blocking).
+  await act(async () => {
+    gates.get('remote-1')!(poolFor('r1@example.test', 35));
+    await Promise.resolve();
+  });
+  expect(view.quotas.openai.remaining).toBe(80);
+  expect(view.quotaOf('remote-1', 'openai')?.remaining).toBe(65);
+  expect(view.quotaOf('remote-2', 'openai')?.remaining).toBeUndefined();
+
+  await act(async () => {
+    gates.get('remote-2')!(poolFor('r2@example.test', 50));
+    await Promise.resolve();
+  });
+  expect(view.quotaOf('remote-2', 'openai')?.remaining).toBe(50);
+  expect(view.poolsReady).toBe(true);
+});
+
+it('caps cross-device quota RPC concurrency to 4 and short-circuits when hidden', async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const pending: (() => void)[] = [];
+  h.invoke.mockImplementation(() => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    return new Promise((resolve) => {
+      pending.push(() => {
+        inFlight -= 1;
+        resolve({
+          providerId: 'openai',
+          configured: true,
+          accounts: [{
+            identity: 'x@example.test',
+            status: 'ready',
+            paused: false,
+            running: 0,
+            limit: 4,
+            usage: { codex: { buckets: { codex: { secondary: window(4 * 86400) } } } },
+          }],
+        });
+      });
+    });
+  });
+
+  const remoteCatalogs = Array.from({ length: 6 }, (_, i) => ({ deviceId: `dev-${i + 1}`, providers }));
+  // Hidden initially: zero RPCs, zero timers, stable reference across re-renders.
+  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs, visible: false })));
+  const hiddenSnap1 = view;
+  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs, visible: false })));
+  expect(view).toBe(hiddenSnap1);
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+
+  // Open: 7 total devices (host + 6 remotes), capped at 4 in-flight at once.
+  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs, visible: true })));
+  expect(h.invoke).toHaveBeenCalledTimes(4);
+  expect(maxInFlight).toBe(4);
+
+  // Resolving 1 pumps the 5th immediately.
+  await act(async () => {
+    pending.shift()!();
+    await Promise.resolve();
+  });
+  expect(h.invoke).toHaveBeenCalledTimes(5);
+  expect(maxInFlight).toBe(4);
+
+  while (pending.length > 0) {
+    await act(async () => {
+      pending.shift()!();
+      await Promise.resolve();
+    });
+  }
+  expect(h.invoke).toHaveBeenCalledTimes(7);
+  expect(maxInFlight).toBe(4);
+});
