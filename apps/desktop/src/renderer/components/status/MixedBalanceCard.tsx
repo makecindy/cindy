@@ -254,7 +254,7 @@ export function mixedBalanceSections(balance: RouteBalance, t: TFunction, nowMs 
     ? [<MixedBalanceMembers key="members" balance={balance} t={t} nowMs={nowMs} />] : [];
 }
 
-/** 全部来源各剩多少：一行一个，名字（按容量加权时附占比）、细条（5h 限流或 5 小时内恢复时双层虚线水位）、百分比；没在用或读不到的写在最后一行小字里。 */
+/** 全部来源各剩多少：一行一个，名字（按容量加权时附占比）、细条（仅 5h=0% 限流时双层虚线水位）、百分比；没在用或读不到的写在最后一行小字里。 */
 export function MixedBalanceMembers({ balance, t, nowMs = Date.now(), className }: { balance: RouteBalance; t: TFunction; nowMs?: number; className?: string }) {
   const rows = balance.usageCard?.windows ?? [];
   const notes = balance.usageCard?.details ?? [];
@@ -279,9 +279,9 @@ export function MixedBalanceMembers({ balance, t, nowMs = Date.now(), className 
           const sharePercent =
             row.sharePercent
             ?? (pool?.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0 ? poolMember.sharePercent : null);
-          const memberRecovery = poolMember
-            ? memberRecoveryTargetPercent(poolMember, nowMs)
-            : row.cycleRemainingPercent ?? null;
+          const memberRecovery = left === 0
+            ? (poolMember ? memberRecoveryTargetPercent(poolMember, nowMs) : row.cycleRemainingPercent ?? null)
+            : null;
           const showMemberRecovery = memberRecovery !== null && memberRecovery > left + 0.5;
           return (
             <React.Fragment key={row.key}>
