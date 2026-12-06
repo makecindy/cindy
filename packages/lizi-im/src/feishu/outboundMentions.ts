@@ -237,7 +237,7 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
       spans.push({ start: at, end: last });
     }
     groupMembers?.set(skipMailboxPadding(first), last);
-    return last;
+    return { start: first, end: last };
   }
 
   // Once a mailbox is recognized, its comments cannot open quotes in the next address.
@@ -245,9 +245,10 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
   for (let i = 0; i < text.length; i++) {
     const atom = wordStarts.get(i);
     if (atom !== undefined && text[atom] !== '"') {
-      const end = recordLocal(atom, i, false);
-      if (end !== undefined && open < 0) {
-        i = end - 1;
+      const mailbox = recordLocal(atom, i, false);
+      if (mailbox && (open < 0 || open >= mailbox.start)) {
+        open = -1;
+        i = mailbox.end - 1;
         continue;
       }
     }
@@ -259,11 +260,11 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
       if (open < 0) open = i;
       else {
         wordStarts.set(i + 1, open);
-        const end = recordLocal(open, i + 1, true);
+        const mailbox = recordLocal(open, i + 1, true);
         // A quote immediately after a leading comment can start the local
         // part even if the comment itself contained an unmatched quote.
         open = open >= (before.get(i) ?? Infinity) ? i : -1;
-        if (end !== undefined && open < 0) i = end - 1;
+        if (mailbox && open < 0) i = mailbox.end - 1;
       }
     }
   }

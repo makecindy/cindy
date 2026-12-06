@@ -469,6 +469,9 @@ describe('feishu outbound lane routing', () => {
     const quotedList = ' / a(note,"x)@example.test, "a,@Alex"@example.test'
       + ' / b(outer (inner "x))@example.test, ("c),@Alex"@mailguard.test) / "d(,@Alex)"@example.test'
       + ' / "q"@example.test(note,"x), "b,@Alex"@example.test'
+      + ' / (note,"x) a@example.test, "a,@Alex"@example.test'
+      + ' / (outer (note,"x)) a.b@example.test, "a,@Alex"@mailguard.test'
+      + ' / "a@example.test, @Alex"@mailguard.test'
       + ' / (note,"x) "a,@Alex"@example.test / (note,"x) "@Alex"@mailguard.test';
     const angle = ' / Alex (note,@Alex) <team@example.test> (via (ops,@Alex)) / (from @Alex)\r\n\t< "a b"@example.test >';
     const display = ' / Alex (note,@Alex) Smith <team@example.test> / (ops,@Alex) A. "Sales Team"\r\n\tSmith <sales@example.test>';
