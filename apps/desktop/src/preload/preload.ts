@@ -9450,7 +9450,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         newText: string,
         sessionRefs?: import('../shared/agentInputQueue').AgentInputSessionRef[],
         trustedContexts?: import('../shared/agentInputQueue').AgentInputSessionReferenceContext[],
-        opts?: { expectedClearBoundaryMs?: number | null },
+        opts?: import('../shared/agentInputQueue').AgentInputTextEditOpts,
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke(
           'maker:input:update-text',
