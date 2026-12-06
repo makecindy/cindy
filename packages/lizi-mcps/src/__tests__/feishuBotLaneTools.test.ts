@@ -1,5 +1,5 @@
 /**
- * cindy_feishu_bot 轮次内直通工具:作用域 fail closed、目标钉死、主人 / 成员分档、
+ * cindy_feishu_bot 轮次内直通工具:作用域 fail closed、目标钉死、用户 / 成员分档、
  * call_api 的接口族与目标钳制、Open API 错误形态。
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -117,7 +117,7 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     await h.close();
   });
 
-  it('指定别的 message_id 时先确认它在本 chat; 群轮次(即使主人)不能碰别的群, 主人私聊可以', async () => {
+  it('指定别的 message_id 时先确认它在本 chat; 群轮次(即使用户)不能碰别的群, 本人私聊可以', async () => {
     const im = fakeTransport();
     const group = await harness(() => scopeOf(im));
     const denied = await group.call('set_reaction', { emoji_type: 'THUMBSUP', message_id: 'om_elsewhere' });
@@ -135,7 +135,7 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     await dm.close();
   });
 
-  it('置顶 / 取消置顶 / 撤回需要主人触发; 成员触发 PERMISSION_DENIED', async () => {
+  it('置顶 / 取消置顶 / 撤回需要用户触发; 成员触发 PERMISSION_DENIED', async () => {
     const im = fakeTransport();
     const guest = await harness(() => scopeOf(im, { requesterIsOwner: false }));
     for (const [name, args] of [
@@ -181,7 +181,7 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     await guest.close();
   });
 
-  it('call_api: 群轮次里主人也不能把目标指到别的 chat / 别人私聊; 主人私聊轮次放开', async () => {
+  it('call_api: 群轮次里用户也不能把目标指到别的 chat / 别人私聊; 本人私聊轮次放开', async () => {
     const im = fakeTransport();
     const group = await harness(() => scopeOf(im));
     expect((await group.call('call_api', { method: 'GET', path: '/open-apis/im/v1/chats/oc_other' })).payload.errorCode).toBe('PERMISSION_DENIED');
@@ -201,7 +201,7 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
 
   // 回归(PR #6289 review): 消息列表接口按 container_id 选对话, 之前只钉 chat_id, 群成员触发的
   // 轮次能借 `GET messages?container_id=<别的群>` 读别的群历史。
-  it('call_api: container_id / container_id_type 也钉在当前 chat; 主人私聊轮次不受限', async () => {
+  it('call_api: container_id / container_id_type 也钉在当前 chat; 本人私聊轮次不受限', async () => {
     const im = fakeTransport();
     const guest = await harness(() => scopeOf(im, { requesterIsOwner: false }));
     for (const params of [
@@ -234,8 +234,8 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
   });
 
   // 回归(PR #6289 review): send_file 之前把任意本机路径交给 transport, 群成员可借 bot 把
-  // ~/.ssh 之类的文件发进群; 现与 Telegram send_media 一致, 非主人只能发工作目录内(按 realpath)的文件。
-  it('send_file: 非主人只能发工作目录内的真实文件(symlink 越界也拦); 主人不受限', async () => {
+  // ~/.ssh 之类的文件发进群; 现与 Telegram send_media 一致, 非本人只能发工作目录内(按 realpath)的文件。
+  it('send_file: 非本人只能发工作目录内的真实文件(symlink 越界也拦); 用户不受限', async () => {
     const root = mkdtempSync(join(tmpdir(), 'feishu-lane-'));
     try {
       const workingDir = join(root, 'work');
@@ -261,7 +261,7 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
       expect(im.sendFile).toHaveBeenLastCalledWith('g/oc_here', realpathSync.native(inside), undefined);
       await guest.close();
 
-      // 没有工作目录的非主人轮次一律拒绝。
+      // 没有工作目录的非本人轮次一律拒绝。
       const noDir = await harness(() => scopeOf(im, { requesterIsOwner: false }));
       expect((await noDir.call('send_file', { path: inside })).payload.errorCode).toBe('PERMISSION_DENIED');
       await noDir.close();

@@ -14,6 +14,7 @@ import {
   type WorkPhaseSummary,
 } from '@cindy/maker-shared/work-activity-projection';
 
+import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import type { MobileWorkChildItem, MobileWorkGroupItem } from '@/session/messageRenderModel';
 
@@ -59,6 +60,7 @@ function activityMessage(
     content: normalized.body,
     toolName: readString(sourceContent?.toolName) ?? readString(sourceContent?.name) ?? normalized.label,
     toolInput: sourceContent?.input,
+    acp: readAcpToolPresentation(sourceContent),
     thinkingRedacted,
     normalized,
   };

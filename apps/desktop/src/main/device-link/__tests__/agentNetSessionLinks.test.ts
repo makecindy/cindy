@@ -1104,7 +1104,7 @@ describe('AgentNetSessionLinks', () => {
     expect(controllerLanes).toEqual(['normal']);
   });
 
-  // 2026-11-17 排查：会话上的建链总报同一个流标识，共享任务的主人电脑重启后来源代次不前进，界面把新推送当旧的丢掉；会话断开时先清链路
+  // 2026-11-17 排查：会话上的建链总报同一个流标识，共享任务发起人电脑重启后来源代次不前进，界面把新推送当旧的丢掉；会话断开时先清链路
   // 状态再发离线事件，按对端取的代次落回 Device Link 的，它在 Device Link 上建过更多次链路时离线事件被当成过期丢掉（index.ts 比代次）。
   it('reports a new stream per session and keeps the session generation for its offline event', async () => {
     const { links, sessions, connect } = pair();

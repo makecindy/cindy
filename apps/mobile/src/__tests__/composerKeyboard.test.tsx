@@ -11,6 +11,10 @@ import { ComposerKeyboardAvoidingView } from '@/session/ComposerKeyboardAvoiding
 import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { __resetDockedKeyboardHeightsForTest } from '@/session/keyboardOverlap';
 import { useComposerCardTransition } from '@/session/useComposerCardTransition';
+import {
+  NATIVE_MODAL_TEARDOWN_SETTLE_MS,
+  useNativeSheetPresentation,
+} from '@/session/nativeModalPresentation';
 import { motionDuration } from '@/theme/tokens';
 import { usePendingQuestionScroll } from '@/session/usePendingQuestionScroll';
 
@@ -91,9 +95,14 @@ vi.mock('@/hooks/useReduceMotion', () => ({
   useReduceMotionEnabled: () => native.reducedMotion,
 }));
 
-function Harness({ active = false, inset = 0, enabled = true }) {
+function NativeSheetProbe() {
+  useNativeSheetPresentation({ kind: 'composer-sheet', name: 'test.sheet', visible: true });
+  return null;
+}
+
+function Harness({ active = false, inset = 0, enabled = true, sheetOpen = false, nativeSheet = false }) {
   const keyboard = useMobileKeyboardState(enabled);
-  useComposerCardTransition(active, keyboard);
+  useComposerCardTransition(active, keyboard, sheetOpen);
   return (
     <ComposerKeyboardAvoidingView
       keyboard={keyboard}
@@ -101,6 +110,7 @@ function Harness({ active = false, inset = 0, enabled = true }) {
       behavior="height"
     >
       <output data-height={keyboard.height} data-visible={keyboard.visible} />
+      {nativeSheet ? <NativeSheetProbe /> : null}
     </ComposerKeyboardAvoidingView>
   );
 }
@@ -621,6 +631,37 @@ describe('composer keyboard geometry and motion', () => {
       expect.objectContaining({ duration: motionDuration.base }),
     );
     expect(native.schedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the card alone in the commit where a sheet that holds it open closes', () => {
+    render();
+    // 聚焦进卡片态：正常过渡。
+    render({ active: true });
+    expect(native.configure).toHaveBeenCalledTimes(1);
+    native.configure.mockClear();
+    // 面板打开期间输入框失焦，卡片态由面板撑住。
+    render({ active: true, sheetOpen: true });
+    // 面板关闭与卡片收回落在同一轮：面板内容的卸载也在这次提交里，不能再套一层布局动画。
+    render({ active: false, sheetOpen: false });
+    expect(native.configure).not.toHaveBeenCalled();
+    // 之后与面板无关的切换照常过渡。
+    render({ active: true });
+    expect(native.configure).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits out any native sheet, and the moment its content is still unmounting, before animating again', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    render({ nativeSheet: true });
+    // 别的面板在场时卡片翻转（例如在面板里点了别的输入框）：不配置。
+    render({ active: true, nativeSheet: true });
+    expect(native.configure).not.toHaveBeenCalled();
+    // 面板刚收完，内容的卸载可能与下一次提交合并挂载：焦点此刻回到输入框也不配置。
+    render({ active: true, nativeSheet: false });
+    render({ active: false });
+    expect(native.configure).not.toHaveBeenCalled();
+    now.mockReturnValue(10_000 + NATIVE_MODAL_TEARDOWN_SETTLE_MS);
+    render({ active: true });
+    expect(native.configure).toHaveBeenCalledTimes(1);
   });
 
   it('preserves Android did-events and KAV height behavior without adding another keyboard inset', () => {

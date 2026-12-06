@@ -1,5 +1,6 @@
 import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import type { Effort } from '@/lib/userPreferences.types';
+import type { ActivePluginEngine } from '@/lib/pluginEngineSelection';
 import {
   DEFAULT_ORCA_WORKER_AGENT,
   DEFAULT_ORCA_WORKER_EFFORT,
@@ -8,7 +9,11 @@ import {
   normalizeOrcaWorkerRole,
 } from '@cindy/maker-shared/orca-team';
 
-import type { OrcaWorkerRoles, OrcaWorkerRolesMutation } from '@cindy/device-link';
+import type {
+  OrcaWorkerRolePluginEngine,
+  OrcaWorkerRoles,
+  OrcaWorkerRolesMutation,
+} from '@cindy/device-link';
 import {
   DEFAULT_ORCA_WORKER_PERMISSION_MODE,
   isOrcaWorkerPermissionMode,
@@ -29,10 +34,145 @@ export interface WorkerAgentPrefs {
   providerId: string | null;
 }
 
-/** 手动选定并提交的完整模型路线；null 位置表示任务所在电脑。 */
+/** 手动选定并提交的内置模型路线；null 位置表示任务所在电脑。 */
 export interface WorkerModelSelection extends WorkerAgentPrefs {
   agent: WorkerAgentKind;
   agentDeviceId: string | null;
+  /** 挂载的合并供应商路由（`src:...`）；仅在从合并供应商行选择时带上。 */
+  modelGroup?: string;
+}
+
+/** 手动选定并提交的插件引擎路线；null 位置表示任务所在电脑。 */
+export interface WorkerPluginEngineSelection {
+  agent: 'acp';
+  providerId: string;
+  model: string;
+  effort?: string;
+  agentDeviceId: string | null;
+  /** 挂载的合并供应商路由（`src:...`）；缺省表示直接用该引擎。 */
+  modelGroup?: string;
+}
+
+/** 手动选定并提交的自定义智能路由。 */
+export interface WorkerModelGroupSelection {
+  kind: 'model-group';
+  modelGroup: string;
+}
+
+/** 手动选定并提交的完整模型路线（内置模型、插件引擎或自定义智能路由）。 */
+export type WorkerSavedModelRoute =
+  | WorkerModelSelection
+  | WorkerPluginEngineSelection
+  | WorkerModelGroupSelection;
+
+export function isWorkerPluginEngineSelection(
+  route: WorkerSavedModelRoute | null | undefined,
+): route is WorkerPluginEngineSelection {
+  return !!route && 'agent' in route && route.agent === 'acp';
+}
+
+export function isWorkerModelGroupSelection(
+  route: WorkerSavedModelRoute | null | undefined,
+): route is WorkerModelGroupSelection {
+  return !!route && 'kind' in route && route.kind === 'model-group';
+}
+
+export function isWorkerBuiltInModelSelection(
+  route: WorkerSavedModelRoute | null | undefined,
+): route is WorkerModelSelection {
+  return !!route && 'agent' in route && route.agent !== 'acp';
+}
+
+/** 当前主任务（Lead）正在使用的模型配置；在尚无上次 Worker 模型记忆时作为默认模型。 */
+export interface WorkerLeadModelDefault {
+  agent: 'claude-code' | 'codex' | 'pi' | 'acp';
+  model: string;
+  effort?: string | null;
+  fast?: boolean | 'ultrafast';
+  providerId?: string | null;
+  /** Lead 当前选中的智能路由 id（仅同宿主路由，不含跨机 deviceId）。 */
+  modelGroup?: string | null;
+}
+
+/** 从现有会话快照派生 Worker 默认跟随的主任务模型。 */
+export function leadModelDefaultFromSession(
+  session: {
+    agentKind?: string | null;
+    model?: string | null;
+    effort?: string | null;
+    fastMode?: boolean | 'ultrafast' | null;
+    providerId?: string | null;
+    modelGroupBinding?: { selection?: { type?: string; id?: string; deviceId?: string } | null } | null;
+  } | null | undefined,
+): WorkerLeadModelDefault | null {
+  if (!session) return null;
+  const rawAgent = session.agentKind;
+  const agent: WorkerLeadModelDefault['agent'] =
+    rawAgent === 'codex' ? 'codex'
+    : rawAgent === 'pi' ? 'pi'
+    : rawAgent === 'acp' ? 'acp'
+    : 'claude-code';
+  const model = typeof session.model === 'string' ? session.model.trim() : '';
+  const bindingSel = session.modelGroupBinding?.selection;
+  const bindingRouteId =
+    bindingSel?.type === 'route'
+    && !bindingSel.deviceId
+    && typeof bindingSel.id === 'string'
+    && bindingSel.id.trim()
+      ? bindingSel.id.trim()
+      : null;
+  if (!model && !bindingRouteId) return null;
+  return {
+    agent,
+    model,
+    effort: typeof session.effort === 'string' ? session.effort : '',
+    fast: session.fastMode === 'ultrafast' ? 'ultrafast' : session.fastMode === true,
+    providerId: typeof session.providerId === 'string' && session.providerId.trim() ? session.providerId.trim() : null,
+    ...(bindingRouteId ? { modelGroup: bindingRouteId } : {}),
+  };
+}
+
+/**
+ * 新建任务草稿里 Worker 默认跟随的 Lead 模型及 Lead 的 Agent 所在电脑(null = 任务所在电脑)。
+ * 选中插件引擎时草稿的 agentDeviceId 已清空，引擎所在的电脑或分享只记在引擎上，位置随引擎取。
+ */
+export function leadDefaultFromDraft(draft: {
+  pluginEngine: ActivePluginEngine | null;
+  agent: WorkerAgentKind;
+  model?: string | null;
+  effort?: string | null;
+  fast?: boolean | 'ultrafast';
+  providerId?: string | null;
+  modelGroup?: string | null;
+  agentDeviceId?: string | null;
+}): { model: WorkerLeadModelDefault | null; agentDeviceId: string | null } {
+  const modelGroup = draft.modelGroup ? { modelGroup: draft.modelGroup } : {};
+  if (draft.pluginEngine) {
+    return {
+      model: {
+        agent: 'acp',
+        model: draft.pluginEngine.modelId,
+        providerId: draft.pluginEngine.engine.providerId,
+        effort: draft.pluginEngine.effort ?? '',
+        ...modelGroup,
+      },
+      agentDeviceId: draft.pluginEngine.engine.deviceId ?? null,
+    };
+  }
+  const model = draft.model?.trim() ?? '';
+  return {
+    model: model || draft.modelGroup
+      ? {
+          agent: draft.agent,
+          model,
+          effort: draft.effort ?? '',
+          fast: draft.fast ?? false,
+          providerId: draft.providerId ?? null,
+          ...modelGroup,
+        }
+      : null,
+    agentDeviceId: draft.agentDeviceId ?? null,
+  };
 }
 
 export interface WorkerCreationPrefs {
@@ -43,8 +183,8 @@ export interface WorkerCreationPrefs {
   /** 从旧版读取的权限偏好；新选择只写当前账号。 */
   workerPermissionMode: OrcaWorkerPermissionMode | null;
   workerPermissionOverrideByOwner?: Record<string, OrcaWorkerPermissionMode | null>;
-  /** 按账号与任务所在电脑隔离（JSON 二元组）；缺项时继续跟随 Lead 的位置。 */
-  modelSelectionByHost?: Record<string, WorkerModelSelection>;
+  /** 按账号与任务所在电脑隔离（JSON 二元组）；缺项时跟随当前主任务模型。 */
+  modelSelectionByHost?: Record<string, WorkerSavedModelRoute>;
   /** 角色预设的记忆，按账号隔离（key 见 workerRoleOwnerKey）：任务文字是用户内容，不带到另一个账号。 */
   rolesByOwner?: Record<string, WorkerRolePrefs>;
 }
@@ -55,7 +195,7 @@ export interface WorkerRoleMemory {
   task?: string;
   permission?: OrcaWorkerPermissionMode;
   /** 手动选定并提交的模型路线，key 与 WorkerCreationPrefs.modelSelectionByHost 相同。 */
-  modelSelectionByHost?: Record<string, WorkerModelSelection>;
+  modelSelectionByHost?: Record<string, WorkerSavedModelRoute>;
 }
 
 export interface WorkerRolePrefs {
@@ -165,7 +305,7 @@ export interface WorkerRoleSubmission {
   /** undefined = 这次没有可记的权限选择，保留之前记的。 */
   permission?: OrcaWorkerPermissionMode;
   /** 有手动选定的模型路线时带上；缺省 = 保留这个角色之前记的。 */
-  model?: { scope: string; selection: WorkerModelSelection };
+  model?: { scope: string; selection: WorkerSavedModelRoute };
 }
 
 /**
@@ -246,6 +386,46 @@ function localModelScope(ownerId: string | null): string {
   return workerModelSelectionScope(ownerId, 'local');
 }
 
+function toRemoteRouteFields(
+  route: WorkerSavedModelRoute | undefined,
+): Pick<OrcaWorkerRoles['roles'][number], 'model' | 'pluginEngine' | 'modelGroup'> {
+  if (!route) return {};
+  if (isWorkerPluginEngineSelection(route)) {
+    const pluginEngine: OrcaWorkerRolePluginEngine = {
+      providerId: route.providerId,
+      model: route.model,
+      agentDeviceId: route.agentDeviceId,
+      ...(route.effort ? { effort: route.effort } : {}),
+      ...(route.modelGroup ? { modelGroup: route.modelGroup } : {}),
+    };
+    return { pluginEngine };
+  }
+  if (isWorkerModelGroupSelection(route)) {
+    return { modelGroup: route.modelGroup };
+  }
+  return { model: route };
+}
+
+function fromRemoteRouteFields(fields: {
+  model?: OrcaWorkerRoles['roles'][number]['model'];
+  pluginEngine?: OrcaWorkerRolePluginEngine;
+  modelGroup?: string;
+}): WorkerSavedModelRoute | undefined {
+  if (fields.pluginEngine) {
+    return {
+      agent: 'acp',
+      providerId: fields.pluginEngine.providerId,
+      model: fields.pluginEngine.model,
+      agentDeviceId: fields.pluginEngine.agentDeviceId,
+      ...(fields.pluginEngine.effort ? { effort: fields.pluginEngine.effort } : {}),
+      ...(fields.pluginEngine.modelGroup ? { modelGroup: fields.pluginEngine.modelGroup } : {}),
+    };
+  }
+  if (fields.model) return fields.model;
+  if (fields.modelGroup) return { kind: 'model-group', modelGroup: fields.modelGroup };
+  return undefined;
+}
+
 /**
  * 当前账号的角色清单，按远程读写的形态给出：顺序即显示顺序，每个角色带它记的内容；同时带上
  * 这台电脑不分角色的「上次选择」(上次用的 Agent、各 Agent 的模型、权限、手动选定的路线)。
@@ -261,19 +441,19 @@ export function toRemoteWorkerRoles(
   return {
     roles: listedWorkerRoles(roles).map((role) => {
       const memory = workerRoleMemory(roles, role);
-      const model = memory?.modelSelectionByHost?.[scope];
+      const saved = memory?.modelSelectionByHost?.[scope];
       return {
         role,
         ...(memory?.task !== undefined ? { task: memory.task } : {}),
         ...(memory?.permission ? { permission: memory.permission } : {}),
-        ...(model ? { model } : {}),
+        ...toRemoteRouteFields(saved),
       };
     }),
     defaults: {
       agent: prefs.lastAgent,
       permission: resolveOrcaWorkerPermissionMode(workerPermissionOverride(prefs, ownerId)),
       agents: { codex: prefs.codex, 'claude-code': prefs['claude-code'], pi: prefs.pi },
-      ...(route ? { model: route } : {}),
+      ...toRemoteRouteFields(route),
     },
   };
 }
@@ -288,13 +468,14 @@ export function fromRemoteWorkerDefaults(
 ): WorkerCreationPrefs | null {
   const defaults = remote.defaults;
   if (!defaults) return null;
+  const route = fromRemoteRouteFields(defaults);
   return {
     lastAgent: defaults.agent,
     codex: defaults.agents.codex,
     'claude-code': defaults.agents['claude-code'],
     pi: defaults.agents.pi,
     workerPermissionMode: defaults.permission,
-    ...(defaults.model ? { modelSelectionByHost: { [scope]: defaults.model } } : {}),
+    ...(route ? { modelSelectionByHost: { [scope]: route } } : {}),
   };
 }
 
@@ -307,11 +488,14 @@ export function fromRemoteWorkerRoles(remote: OrcaWorkerRoles, scope: string): W
   return {
     recentRoles,
     removedBuiltinRoles: ORCA_PREDEFINED_WORKER_ROLES.filter((role) => !recentRoles.includes(role)),
-    memory: Object.fromEntries(remote.roles.map((entry) => [entry.role, {
-      ...(entry.task !== undefined ? { task: entry.task } : {}),
-      ...(entry.permission ? { permission: entry.permission } : {}),
-      ...(entry.model ? { modelSelectionByHost: { [scope]: entry.model } } : {}),
-    } satisfies WorkerRoleMemory])),
+    memory: Object.fromEntries(remote.roles.map((entry) => {
+      const route = fromRemoteRouteFields(entry);
+      return [entry.role, {
+        ...(entry.task !== undefined ? { task: entry.task } : {}),
+        ...(entry.permission ? { permission: entry.permission } : {}),
+        ...(route ? { modelSelectionByHost: { [scope]: route } } : {}),
+      } satisfies WorkerRoleMemory];
+    })),
   };
 }
 
@@ -323,28 +507,42 @@ export function applyWorkerRolesMutation(
 ): WorkerCreationPrefs {
   if (mutation.kind === 'forget') return forgetWorkerRole(prefs, ownerId, mutation.role);
   const scope = localModelScope(ownerId);
+  const roleRoute = fromRemoteRouteFields(mutation);
   const remembered = rememberWorkerRoleSubmission(prefs, ownerId, {
     role: mutation.role,
     ...(mutation.task !== undefined ? { task: mutation.task } : {}),
     ...(mutation.permission ? { permission: mutation.permission } : {}),
-    ...(mutation.model ? { model: { scope, selection: mutation.model } } : {}),
+    ...(roleRoute ? { model: { scope, selection: roleRoute } } : {}),
   });
   const choice = mutation.choice;
   if (!choice) return remembered;
   // 同一次创建也更新不分角色的「上次选择」，与在这台电脑上提交弹窗时记的内容相同。
+  const nextRoute = fromRemoteRouteFields({
+    model: choice.route ?? undefined,
+    pluginEngine: choice.pluginEngine ?? undefined,
+    modelGroup: choice.modelGroup ?? undefined,
+  });
   let modelSelectionByHost = remembered.modelSelectionByHost;
-  if (choice.route !== undefined) {
+  if (nextRoute) {
+    modelSelectionByHost = { ...modelSelectionByHost, [scope]: nextRoute };
+  } else if (choice.route === null || choice.pluginEngine === null || choice.modelGroup === null) {
     const next = { ...modelSelectionByHost };
-    if (choice.route) next[scope] = choice.route;
-    else delete next[scope];
+    delete next[scope];
     modelSelectionByHost = next;
   }
-  const updated = {
-    ...remembered,
-    lastAgent: choice.agent,
-    ...(choice.agentModel ? { [choice.agent]: choice.agentModel } : {}),
-    ...(modelSelectionByHost ? { modelSelectionByHost } : {}),
-  };
+  // 插件引擎与自定义智能路由不覆盖旧版逐内置 Agent 的记忆槽，避免把底层未生效的内置模型写脏。
+  const nonBuiltInRoute = nextRoute && !isWorkerBuiltInModelSelection(nextRoute);
+  const updated: WorkerCreationPrefs = nonBuiltInRoute
+    ? {
+        ...remembered,
+        ...(modelSelectionByHost ? { modelSelectionByHost } : {}),
+      }
+    : {
+        ...remembered,
+        lastAgent: choice.agent,
+        ...(choice.agentModel ? { [choice.agent]: choice.agentModel } : {}),
+        ...(modelSelectionByHost ? { modelSelectionByHost } : {}),
+      };
   return mutation.permission ? withWorkerPermissionOverride(updated, ownerId, mutation.permission) : updated;
 }
 
@@ -535,10 +733,34 @@ function readRolesByOwner(value: unknown): { rolesByOwner?: Record<string, Worke
   return Object.keys(rolesByOwner).length > 0 ? { rolesByOwner } : {};
 }
 
-function readModelSelections(value: unknown): Record<string, WorkerModelSelection> {
+function readModelSelections(value: unknown): Record<string, WorkerSavedModelRoute> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).flatMap(([host, selection]) => {
-    if (!selection || typeof selection !== 'object') return [];
+  return Object.fromEntries(Object.entries(value).flatMap<[string, WorkerSavedModelRoute]>(([host, selection]) => {
+    if (!selection || typeof selection !== 'object' || Array.isArray(selection)) return [];
+    const raw = selection as Record<string, unknown>;
+    if (raw.kind === 'model-group') {
+      if (typeof raw.modelGroup !== 'string' || !raw.modelGroup.trim()) return [];
+      return [[host, { kind: 'model-group' as const, modelGroup: raw.modelGroup.trim() }]];
+    }
+    if (raw.agent === 'acp') {
+      if (
+        typeof raw.providerId !== 'string' || !raw.providerId.trim()
+        || typeof raw.model !== 'string' || !raw.model.trim()
+        || (raw.agentDeviceId !== null && (typeof raw.agentDeviceId !== 'string' || !raw.agentDeviceId.trim()))
+        || (raw.effort !== undefined && typeof raw.effort !== 'string')
+        || (raw.modelGroup !== undefined && (typeof raw.modelGroup !== 'string' || !raw.modelGroup.trim()))
+      ) return [];
+      const effort = typeof raw.effort === 'string' && raw.effort.trim() ? raw.effort.trim() : undefined;
+      const modelGroup = typeof raw.modelGroup === 'string' && raw.modelGroup.trim() ? raw.modelGroup.trim() : undefined;
+      return [[host, {
+        agent: 'acp' as const,
+        providerId: raw.providerId.trim(),
+        model: raw.model.trim(),
+        agentDeviceId: raw.agentDeviceId,
+        ...(effort ? { effort } : {}),
+        ...(modelGroup ? { modelGroup } : {}),
+      }]];
+    }
     const item = selection as Partial<WorkerModelSelection>;
     if (
       (item.agent !== 'codex' && item.agent !== 'claude-code' && item.agent !== 'pi')
@@ -546,7 +768,9 @@ function readModelSelections(value: unknown): Record<string, WorkerModelSelectio
       || typeof item.effort !== 'string'
       || (item.agentDeviceId !== null && (typeof item.agentDeviceId !== 'string' || !item.agentDeviceId.trim()))
       || (item.providerId !== null && (typeof item.providerId !== 'string' || !item.providerId.trim()))
+      || (item.modelGroup !== undefined && (typeof item.modelGroup !== 'string' || !item.modelGroup.trim()))
     ) return [];
+    const modelGroup = typeof item.modelGroup === 'string' && item.modelGroup.trim() ? item.modelGroup.trim() : undefined;
     return [[host, {
       agent: item.agent,
       agentDeviceId: item.agentDeviceId,
@@ -554,6 +778,7 @@ function readModelSelections(value: unknown): Record<string, WorkerModelSelectio
       effort: item.effort,
       fast: (item.fast === 'ultrafast' ? 'ultrafast' : item.fast === true),
       providerId: item.providerId,
+      ...(modelGroup ? { modelGroup } : {}),
     }]];
   }));
 }

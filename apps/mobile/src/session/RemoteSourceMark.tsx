@@ -69,6 +69,60 @@ export function RemoteSourceMark({
   );
 }
 
+/**
+ * 智能路由角标：一颗细线空心四角星(Lucide Sparkle 的主星)，不带两颗小星。几何移植自桌面
+ * RouteSourceMark 在 13px 图标上的角标，两端同值。
+ */
+const ROUTED_BADGE_SIZE = 9;
+const ROUTED_BADGE_UNIT = 24 / ROUTED_BADGE_SIZE;
+const ROUTED_BADGE_STROKE = 0.6 * ROUTED_BADGE_UNIT;
+const ROUTED_BADGE_PATH =
+  'M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962'
+  + 'L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0'
+  + 'L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964'
+  + 'L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z';
+
+export function RoutedCornerMark({
+  children,
+  color,
+  inset = { x: 0, y: 0 },
+  size = 18,
+}: {
+  children: ReactNode;
+  color: string;
+  inset?: { x: number; y: number };
+  size?: number;
+}) {
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      pointerEvents="none"
+      style={{ height: size, width: size }}
+    >
+      {children}
+      <View
+        style={{
+          position: 'absolute',
+          right: Math.max(-4, inset.x - 5),
+          top: Math.max(-4, inset.y - 5),
+        }}
+      >
+        <Svg height={ROUTED_BADGE_SIZE} viewBox="0 0 24 24" width={ROUTED_BADGE_SIZE}>
+          <Path
+            d={ROUTED_BADGE_PATH}
+            fill="none"
+            stroke={color}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth={ROUTED_BADGE_STROKE}
+          />
+        </Svg>
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   signal: {
     position: 'absolute',

@@ -7,6 +7,8 @@ import { getTableColumns, getTableName } from 'drizzle-orm';
 import { listActiveSessions, listRunningSessions } from './sessions.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../desktop/src/shared/worktreeProvisioning.ts';
+import { createHostServer } from './server.mjs';
+import { createHostClient, registerHostDelegatedIpc } from '../../desktop/src/main/host-delegation.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { createHostMessageStore, createHostMessageRecovery } from './message-store.ts';
 import { createHostEventPersistence } from './agent/event-persistence.ts';
@@ -171,6 +173,91 @@ function sessionListDb(t) {
   }
   return { sqlite, db: drizzle(sqlite) };
 }
+
+// §3.2 integration: production HTTP service while held, with the session read
+// paused at the storage port. Switch only the generation (same owner and ID)
+// and verify the read result cannot cross that boundary.
+test('scoped session read works while held and returns 409 after an in-flight owner change', async t => {
+  const { db, sqlite } = sessionListDb(t);
+  sqlite.exec(`INSERT INTO sessions(id,source,status,created_at,updated_at,hidden_at,title)
+    VALUES ('task','desktop','active',0,1,NULL,'Visible'),
+      ('background','plugin','active',0,1,2,'Private background'),
+      ('private-lane','review','active',0,1,NULL,'Private lane'),
+      ('gone','desktop','deleted',0,1,NULL,'Deleted');`);
+  sqlite.pragma('query_only = ON');
+  const queue = createInputQueue({ send() {} });
+  queue.holdForDesktop('profile-in-use');
+  const token = 'session-scope-fixture';
+  let owner = { dataOwnerId: 'fixture-owner', ownerGeneration: 1 };
+  const ingress = owner;
+  let release;
+  let entered;
+  const pending = new Promise(resolve => { release = resolve; });
+  const reading = new Promise(resolve => { entered = resolve; });
+  let reads = 0;
+  const server = createHostServer({
+    token,
+    instanceId: 'fixture-host',
+    readSessionOwnerStamp: () => owner,
+    profileHold: queue.profileHoldReason,
+    getSession: async (id, ordinaryOnly) => {
+      reads++;
+      const result = await readHostSession(db, id, ordinaryOnly);
+      if (reads === 2) { entered(); await pending; }
+      return result;
+    },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { release(); server.closeAllConnections(); server.close(); });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const read = (body) => fetch(`${baseUrl}/api/sessions/get`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'x-cindy-host-instance': 'fixture-host',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ sessionId: 'task', ...body }),
+  });
+  const accepted = await read({ owner: ingress });
+  assert.equal(accepted.status, 200);
+  const projection = await accepted.json();
+  assert.deepEqual(projection.owner, ingress);
+  assert.equal(projection.session.id, 'task');
+  assert.equal(projection.session.status, 'active');
+  const inflight = read({ owner: ingress });
+  await reading;
+  owner = { ...owner, ownerGeneration: 2 };
+  release();
+  const changed = await inflight;
+  assert.equal(changed.status, 409);
+  assert.deepEqual(await changed.json(), { error: 'owner_scope_changed' });
+  assert.equal((await read({ owner: ingress })).status, 409);
+  assert.equal(reads, 2);
+  assert.deepEqual(await (await read({})).json(), projection.session);
+  const handlers = new Map();
+  registerHostDelegatedIpc({
+    client: createHostClient({ baseUrl, token, instanceId: 'fixture-host' }),
+    ipcMain: {
+      removeHandler: (channel) => handlers.delete(channel),
+      handle: (channel, listener) => handlers.set(channel, listener),
+    },
+    assertTrusted() {},
+    readOwnerStamp: () => ingress,
+  });
+  const desktopGet = handlers.get('local-db:sessions:get');
+  await assert.rejects(desktopGet({}, 'task', ingress), { code: 'OWNER_CHANGED' });
+  owner = ingress;
+  assert.deepEqual(await desktopGet({}, 'task', ingress), projection.session);
+  // The scoped route exposes the same ID visibility as the normal task list.
+  for (const sessionId of ['background', 'private-lane', 'gone', 'missing']) {
+    const response = await read({ owner: ingress, sessionId });
+    assert.equal(response.status, 404, sessionId);
+    assert.deepEqual(await response.json(), { error: 'NOT_FOUND' });
+  }
+  assert.equal((await (await read({ sessionId: 'background' })).json()).title, 'Private background');
+  assert.equal(sqlite.prepare('SELECT total_changes() AS n').get().n, 4);
+});
 
 // Unit, real in-memory SQL: the Host list used to drop older pinned tasks even
 // when the renderer requested includePinned. Existing tests only cover the
@@ -381,6 +468,22 @@ test('session storage readback stays with the owner that accepted the write', as
   assert.equal(next.sqlite.prepare('SELECT title FROM sessions').get().title, 'new');
 });
 
+
+// #13218: delayed callbacks from a previous engine share the local task id.
+test('native session writes and clears belong to the engine which opened the task', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  const providerId = 'acp-plugin:example:engine';
+  sqlite.prepare("INSERT INTO sessions (id,agent_kind,provider_id,sdk_session_id) VALUES ('task','acp',?,'native')").run(providerId);
+  const storage = new OwnerSessionStorage({ db: () => ({ drizzle: db }) });
+  const writer = { agentKind: 'acp', providerId, sdkSessionId: 'native' };
+  for (const stale of [{ ...writer, agentKind: 'claude-code' }, { ...writer, providerId: 'acp-plugin:other:engine' }]) {
+    await assert.rejects(storage.update('task', { sdkSessionId: 'wrong' }, stale));
+    assert.equal(await storage.compareAndClearSdkSessionId('task', 'native', stale), false);
+  }
+  assert.equal((await storage.update('task', { sdkSessionId: 'rotated' }, writer)).sdkSessionId, 'rotated');
+  await assert.rejects(storage.update('task', { sdkSessionId: 'late' }, writer));
+  assert.equal((await storage.get('task')).sdkSessionId, 'rotated');
+});
 
 // Unit with real in-memory SQL: Host previously left the shared recovery ports
 // disconnected. A persisted user row crossing clear must disappear once, retain

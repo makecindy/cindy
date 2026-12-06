@@ -51,6 +51,7 @@ import {
 } from '../status/QuotaHoverCard';
 import { buildSubscriptionAccountUsageCard } from '../status/usageCardModel';
 import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
+import { extractAccountQuotaState } from '@cindy/maker-shared/quota-pool-math';
 import {
   isPluginEngineProviderIdShape,
   isUnusedDefaultAccount,
@@ -89,7 +90,11 @@ import { usePluginEngines } from '@/hooks/usePluginEngines';
 import { ExistingSubscriptionLogins } from './ExistingSubscriptionLogins';
 import { usePluginEngineSignIn } from './PluginEngineSignIn';
 import { SettingsTextInput } from './SettingsTextInput';
-import { SubscriptionCapacityStrip } from './SubscriptionCapacityStrip';
+import {
+  computeSettingsAccountsPool,
+  PoolQuotaSummaryBanner,
+  SubscriptionCapacityStrip,
+} from './SubscriptionCapacityStrip';
 
 function SubscriptionAccountNameInput({
   initialName,
@@ -305,6 +310,7 @@ export function SubscriptionAccountsSection({
     }
   }, [providerId, cache, plugin]);
   const retryNotice = useRef<string | null>(null);
+  const statusReadOnly = plugin && view?.pluginEngine?.statusReadOnly === true;
   // An account sent to the browser to verify: coming back to Cindy checks it again right away.
   const verifying = useRef<string | null>(null);
   const retry = (target: true | string) => {
@@ -458,12 +464,13 @@ export function SubscriptionAccountsSection({
   if (needsAttention && !autoOpened) setAutoOpened(true);
   const expanded = openChoice ?? (autoOpened || accounts.length > 1);
   const summaryNow = Date.now();
+  const sectionPool = computeSettingsAccountsPool(accounts, plugin ? providerId : kind, summaryNow);
+  const memberShareById = new Map(
+    (sectionPool?.members ?? []).map((member) => [member.id, member.sharePercent]),
+  );
   const summary = accounts.map((account, index) => {
-    const card = plugin ? null : buildSubscriptionAccountUsageCard(account.usage, t, summaryNow, locale);
-    // 最紧的那个额度窗口代表这个账号：剩余 = 100 - 已用。
-    const remaining = card && card.windows.length > 0
-      ? Math.round(Math.max(0, Math.min(...card.windows.map((item) => 100 - item.window.utilization))))
-      : null;
+    const extracted = extractAccountQuotaState({ usage: account.usage }, summaryNow);
+    const remaining = extracted !== null ? Math.round(extracted.usableNowPercent) : null;
     return {
       id: account.id,
       name: account.label || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 }),
@@ -574,6 +581,7 @@ export function SubscriptionAccountsSection({
           {/* 几个账号之间怎么分就在这里设置(2026-11-28 用户裁决)，旁边留一个去智能路由看整张图的入口。 */}
           {balancing && <RouteStrategyControl strategy={view.strategy} providerId={providerId} disabled={busy} routedBy={accountsRoute?.name}
             onChange={(strategy) => void run({ action: 'configure', providerId, strategy })} />}
+          <PoolQuotaSummaryBanner pool={sectionPool} nowMs={summaryNow} />
           {/* One grid for every account: each usage card joins it as a subgrid, so the bars of all
               accounts start and end at the same columns. */}
           <QuotaWindowSubgridContext.Provider value={true}>
@@ -624,6 +632,8 @@ export function SubscriptionAccountsSection({
                   ? t('subscriptionAccounts.longLivedToken.mismatchStatus')
                   : account.paused
                   ? t('providerGroup.member.status.paused')
+                  : statusReadOnly && account.status === 'unavailable'
+                  ? t('subscriptionAccounts.statusUnconfirmed')
                   : account.status === 'ready'
                     ? account.running > 0
                       ? running
@@ -746,6 +756,11 @@ export function SubscriptionAccountsSection({
                               {name}
                             </span>
                             {plan && <AccountTag>{plan}</AccountTag>}
+                            {sectionPool?.hasWeightedCapacity && (memberShareById.get(account.id) ?? 0) > 0 && (
+                              <AccountTag>
+                                {t('modelGroups.balance.memberShare', { percent: memberShareById.get(account.id)! })}
+                              </AccountTag>
+                            )}
                             {token && <AccountTag>{t('subscriptionAccounts.longLivedToken.tag')}</AccountTag>}
                           </div>
                           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-12 text-[var(--text-secondary)]">
@@ -797,7 +812,7 @@ export function SubscriptionAccountsSection({
                                   size="sm"
                                   aria-label={t('subscriptionAccounts.verifyAccountAria', { name })}
                                   onClick={() => {
-                                    verifying.current = account.id;
+                                    if (!statusReadOnly) verifying.current = account.id;
                                     void window.electronAPI.openExternal(account.verificationUrl!);
                                   }}
                                 >
@@ -805,7 +820,7 @@ export function SubscriptionAccountsSection({
                                 </Button>
                               </Tip>
                             )}
-                            {account.status === 'unavailable' && !account.apiKey && account.authIssue !== 'verification-required' && (
+                            {!statusReadOnly && account.status === 'unavailable' && !account.apiKey && account.authIssue !== 'verification-required' && (
                               <Button data-settings-search-action="Retry reading this unavailable subscription account" variant="secondary" tone="quiet" size="sm"
                                 loading={refreshing && retrying.current === account.id} disabled={refreshing || busy} onClick={() => void retry(account.id)}>
                                 {t('commonUi.retry')}

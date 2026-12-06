@@ -1,10 +1,12 @@
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
+import { beginAppSessionBoundary } from '../../appSessionState.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../localDb/client/current.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
+import { getSessionInterruptionBootAt, setHostAutoContinuePendingRegistry, setSessionInterruptionBootAtForTests } from '../../localDb/sessionInterruptionBoot.js';
 
 const mocks = vi.hoisted(() => ({
   workdirs: vi.fn<() => Promise<Array<{ path: string; exists: boolean }>>>(),
@@ -326,4 +328,40 @@ it.each([
     return new Map();
   });
   await expect(read()).rejects.toThrow('PERMISSION_DENIED');
+});
+
+const ownerChangeDuringStatusRead = [
+  { stage: 'task rows', query: 1, teardown: false },
+  { stage: 'worker rows', query: 2, teardown: false },
+  { stage: 'error-tail rows', query: 3, teardown: false },
+  { stage: 'error-tail rows during teardown before the DB changes', query: 3, teardown: true },
+] as const;
+
+it.each(ownerChangeDuringStatusRead.flatMap(scenario => [
+  { ...scenario, entry: 'project tasks', read: () => listPluginObserveTasks('/repo') },
+  { ...scenario, entry: 'session statuses', read: () => listPluginSessionStatuses(['lead']) },
+]))('does not project an interruption after $entry loses its owner during $stage', async ({ read, query, teardown }) => {
+  insert('lead', '/repo', 1, "orca_role = 'lead', active_turn_started_at = 100");
+  insert('worker', '/repo', 1, "orca_role = 'worker'");
+  db.exec("INSERT INTO orca_teams VALUES ('team', 'lead', 'active'); INSERT INTO orca_workers VALUES ('worker-row', 'team', 'worker', NULL)");
+  const isPending = vi.fn(() => true);
+  const bootAt = getSessionInterruptionBootAt();
+  setSessionInterruptionBootAtForTests(200);
+  setHostAutoContinuePendingRegistry({ isPending, noteTurnEnded: () => false, noteVisibilityLost: () => false });
+  onTestFinished(() => {
+    setSessionInterruptionBootAtForTests(bootAt);
+    setHostAutoContinuePendingRegistry(null);
+  });
+  const readRows = ({ sql, params }: { sql: string; params: unknown[] }) => db.prepare(sql).raw().all(...params);
+  for (let index = 1; index < query; index += 1) readDb.mockImplementationOnce(readRows);
+  readDb.mockImplementationOnce((request) => {
+    const rows = readRows(request);
+    if (teardown) onTestFinished(beginAppSessionBoundary());
+    else setCurrentDbClient(client, 'next-owner');
+    return rows;
+  });
+
+  await expect(read()).rejects.toThrow('PERMISSION_DENIED');
+  expect(readDb.mock.calls).toHaveLength(query);
+  expect(isPending).not.toHaveBeenCalled();
 });

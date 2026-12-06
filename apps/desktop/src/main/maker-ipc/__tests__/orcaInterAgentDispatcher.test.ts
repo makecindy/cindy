@@ -1,7 +1,7 @@
-import type { SessionSendOptions, SessionSendResult, UserMessage } from '@cindy/maker-core';
-import type { AgentEvent, Logger, Maker, Session } from '@cindy/maker-core';
+import type { AgentSessionHandle, SendOptions, SessionSendOptions, SessionSendResult, UserMessage } from '@cindy/maker-core';
+import type { AgentEvent, Logger, Maker } from '@cindy/maker-core';
 import { createOrcaWorkerBridgeMcpProvider } from '@cindy/orca-workflow';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, appendAutoReviewUserIntent, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
+import { Session, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, appendAutoReviewUserIntent, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
@@ -18,6 +18,7 @@ import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../../model-groups/applyTurnRouting.js';
 import * as sessionBindings from '../../model-groups/sessionBindings.js';
 import { createOrcaWorkerReportQueue } from '../orcaWorkerReportQueue.js';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, QUEUE_BATCH_MAX_CHARS as AUTO_BRIDGE_BATCH_MAX_CHARS, QUEUE_BATCH_MAX_ITEMS as AUTO_BRIDGE_BATCH_MAX_ITEMS } from '../queuedTurnBatch.js';
 
 const mocks = vi.hoisted(() => ({
@@ -544,6 +545,117 @@ describe('sender-chosen steering into an active turn', () => {
     return { ...h, live, steer, lock };
   }
 
+  // Unit/in-memory integration: real dispatcher + coordinator + maker Session;
+  // only the native provider is stubbed. The request can join an active turn
+  // without its wire-only note becoming a stored message or an approval intent.
+  it.each(['user', 'worker', 'lead', 'session', 'queued-worker', 'auto-bridge'] as const)(
+    'adds context only to the real same-turn wire for %s',
+    async (source) => {
+      const sid = report.targetSessionId;
+      let running = false;
+      let finish!: () => void;
+      const finished = new Promise<void>((resolve) => { finish = resolve; });
+      let close!: () => void;
+      const closed = new Promise<void>((resolve) => { close = resolve; });
+      const nativeSend = vi.fn(async (_message: UserMessage) => { running = true; });
+      const nativeSteer = vi.fn(async (_message: UserMessage, _options?: SendOptions) => {});
+      const handle = {
+        id: 'native-thread', agentKind: 'codex', model: 'gpt-5.4',
+        send: nativeSend, steer: nativeSteer, isTurnRunning: () => running,
+        async *events() {
+          await finished;
+          yield { type: 'done', source: 'codex', data: {} };
+          await closed;
+        },
+        async abort() { running = false; },
+        async close() { running = false; finish(); close(); },
+        setInteractionResolver() {},
+        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+      } as unknown as AgentSessionHandle;
+      const session = new Session({
+        id: sid, agentKind: 'codex', workDir: '/fixture', handle,
+        capabilities: { sameTurnSteer: { supported: true } } as never,
+        logger: { ...mocks.logger, trace() {}, fatal() {}, child: () => mocks.logger } as unknown as Logger,
+        turnStallMs: 0,
+      });
+      const createUserMessage = vi.fn();
+      const coordinator = new AgentInputCoordinator({
+        sendToAgent: async (_id, message, _createOpts, opts) => {
+          await session.send(message as UserMessage | string);
+          await opts.persistUserMessage?.onPersisted?.();
+          return { kind: 'session-dispatch', source: 'test', dispatched: true };
+        },
+        steerToAgent: (_id, message, opts) => session.steer(message as UserMessage | string, opts),
+        isTurnRunning: () => session.isTurnRunning(),
+        getTurnGeneration: () => session.getTurnGeneration(),
+        getTurnSessionIdentity: () => session,
+        hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+        getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: vi.fn(async () => {}),
+        createUserMessage, abortSession: vi.fn(), awaitQueuePersistence: async () => {},
+      });
+      const h = createHarness({
+        getLiveSession: () => session,
+        shouldQueueNewTurn: (id, orcaReport) => coordinator.shouldQueueNewTurn(id, orcaReport),
+        enqueueQueuedMessage: (id, item) => { coordinator.enqueue(id, item); },
+        steerControlInput: (id, item, turn) => coordinator.steerControlInput(id, { item }, turn),
+        resolveWorkerSessionLink: async () => ({ leadSessionId: sid, workerSessionId: 'worker-session' }),
+      });
+      const raw = 'Independent input';
+      const item: AgentInputQueuedMessage = {
+        clientId: 'direct-input', text: raw, persistedContent: raw, model: 'gpt-5.4', effort: 'medium',
+        permissionMode: 'default', workingDir: '/fixture',
+        chatMessage: { clientId: 'direct-input', role: 'user', content: raw, createdAt: new Date(0).toISOString() },
+        createOpts: { agentKind: 'codex', model: 'gpt-5.4', workingDir: '/fixture' },
+        autoReviewUserText: raw,
+      };
+      const done = new Promise<void>((resolve) => session.onEvent((event) => {
+        if (event.type === 'done') resolve();
+      }));
+      onTestFinished(async () => { coordinator.clearSession(sid); await session.close(); });
+      await session.send('Original request');
+      await coordinator.ensureQueueRestored(sid);
+      if (source === 'user') {
+        expect(await coordinator.steer(sid, item, { touchUserSend: true })).toBe(true);
+      } else if (source === 'session') {
+        coordinator.enqueue(sid, { ...item,
+          origin: { kind: 'session', senderSessionId: 'source-task', displayText: raw } });
+        expect(await coordinator.steerControlInput(sid, { queuedClientId: item.clientId },
+          { session, turnGeneration: session.getTurnGeneration() })).toBe('steered');
+      } else {
+        const queued = source === 'queued-worker' || source === 'auto-bridge';
+        const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+          ...report, rawContent: raw, source: source === 'lead' ? 'lead' : 'worker',
+          senderLabel: source === 'lead' ? 'Lead' : 'Worker',
+          ...(queued ? {} : { delivery: 'steer' as const }),
+          ...(source === 'auto-bridge' ? { autoBridge: true as const } : {}),
+        });
+        expect(result).toMatchObject({ ok: true, mode: queued ? 'queued' : 'steered' });
+        if (queued) {
+          expect(nativeSteer).not.toHaveBeenCalled();
+          expect(JSON.stringify(coordinator.getProjection(sid).pendingQueue)).not.toContain('(Steer note:');
+          running = false; finish(); await done;
+          coordinator.onTurnEvent(sid, 'done');
+          coordinator.wakeSession(sid, 'test-turn-ended');
+          await vi.waitFor(() => expect(nativeSend).toHaveBeenCalledTimes(2));
+          expect(JSON.stringify(nativeSend.mock.calls[1]?.[0])).toContain(raw);
+          expect(JSON.stringify(nativeSend.mock.calls[1]?.[0])).not.toContain('(Steer note:');
+          return;
+        }
+      }
+      expect(nativeSteer).toHaveBeenCalledOnce();
+      const [wire, options] = nativeSteer.mock.calls[0]!;
+      expect(JSON.stringify(wire.content)).toContain(raw);
+      expect(JSON.stringify(wire.content)).toContain('(Steer note: This message arrived during the current turn.');
+      expect(JSON.stringify(options ?? {})).not.toContain('(Steer note:');
+      expect(JSON.stringify(options?.[AUTO_REVIEW_SOURCE_CONTENT] ?? '')).not.toContain('(Steer note:');
+      expect(JSON.stringify(options?.[AUTO_REVIEW_USER_INTENT] ?? '')).not.toContain('(Steer note:');
+      expect(createUserMessage).toHaveBeenCalledOnce();
+      expect(JSON.stringify(createUserMessage.mock.calls)).toContain(raw);
+      expect(JSON.stringify(createUserMessage.mock.calls)).not.toContain('(Steer note:');
+      expect(nativeSend).toHaveBeenCalledTimes(1);
+    },
+  );
+
   // Unit: a worker requesting same-turn delivery must not cross an unhydrated
   // Lead boundary, including when promotion races asynchronous preparation.
   it.each(['already promoted', 'promoted during preparation'])(
@@ -719,6 +831,7 @@ describe('Orca lead/worker dispatcher', () => {
   it('runs direct accepted side effects after DB persistence and before vendor turn release', async () => {
     const h = createHarness();
     const commit = vi.fn();
+    let acceptedAt = 0;
 
     const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
       targetSessionId: 'target-session',
@@ -728,6 +841,7 @@ describe('Orca lead/worker dispatcher', () => {
       workerId: 'worker-1',
       meta: { source: 'orca', context: 'direct-test' },
       onAccepted: async () => {
+        acceptedAt = Date.now();
         h.order.push('accepted');
       },
       onAcceptedCommit: commit,
@@ -742,7 +856,12 @@ describe('Orca lead/worker dispatcher', () => {
       targetLastUserSendAt: '2026-06-12T01:02:03.000Z',
     });
     expect(h.order).toEqual(['send-called', 'db', 'change-set', 'accepted', 'vendor-released']);
-    expect(h.deps.onDirectInputDispatched).toHaveBeenCalledExactlyOnceWith('target-session');
+    // Idle live dispatch bypasses the ordinary send transaction, so the host acknowledges the
+    // replaced interruption here (2026-12-05: a restarted Worker kept its alert while running).
+    // The timestamp precedes the new turn, whose own interruption must still surface.
+    expect(h.deps.onDirectInputDispatched).toHaveBeenCalledExactlyOnceWith('target-session', expect.any(Number));
+    const [[, interruptedAckAt]] = vi.mocked(h.deps.onDirectInputDispatched!).mock.calls;
+    expect(interruptedAckAt).toBeLessThan(acceptedAt);
     expect(commit).toHaveBeenCalledTimes(1);
     expect(h.deps.beginDirectTurnChangeSet).toHaveBeenCalledWith('target-session', 'client-1');
     expect(h.deps.abortDirectTurnChangeSet).not.toHaveBeenCalled();
@@ -764,6 +883,49 @@ describe('Orca lead/worker dispatcher', () => {
       },
       expect.objectContaining({ throwOnStartFailure: true, [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }),
     );
+  });
+
+  // Without the flag the Worker's chat shows the English instruction as a Lead message.
+  it.each(['live', 'cold', 'superseded'] as const)('admits a %s Worker continuation only through the startup queue, with its plan mode', async (route) => {
+    const startupItems: AgentInputQueuedMessage[] = [];
+    const buildCreateOptsForQueuedSession = vi.fn(async (_sessionId, _meta, inheritTargetPlanMode) => ({
+      agentKind: 'codex' as const, model: 'gpt-5.4', workingDir: 'C:\repo',
+      planMode: inheritTargetPlanMode === true,
+    }));
+    const h = createHarness({
+      buildCreateOptsForQueuedSession,
+      ...(route === 'cold' ? { getLiveSession: () => null } : {}),
+    });
+
+    const result = h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      source: 'lead',
+      senderLabel: 'Lead',
+      workerId: 'worker-1',
+      hostContinuation: (item) => {
+        if (route === 'superseded') return false;
+        startupItems.push(item);
+        return true;
+      },
+      meta: { source: 'maker-ipc/startup-auto-continue', context: 'host-continuation' },
+    });
+
+    if (route === 'superseded') {
+      await expect(result).rejects.toThrow('superseded');
+      expect(startupItems).toEqual([]);
+    } else {
+      await expect(result).resolves.toMatchObject({ ok: true, mode: 'queued' });
+      expect(firstQueuedItem(startupItems)).toMatchObject({
+        text: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        chatMessage: { content: CONTINUE_AFTER_APP_EXIT_PROMPT },
+        createOpts: { planMode: true },
+      });
+    }
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(h.deps.sendToSessionInternal).not.toHaveBeenCalled();
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
   });
 
   it('attaches validated images as blocks on live send and files on queued entries', async () => {

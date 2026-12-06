@@ -3,6 +3,7 @@ import type { InvokeResultPayload } from '@cindy/device-link';
 import {
   HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_SETTINGS_SET_CHANNEL,
+  hostSupportsProjectIcon,
   parseHostProjectAliasesSnapshot,
   resolveProjectDirectories,
   resolveProjectIcon,
@@ -121,6 +122,12 @@ export function createProjectToolCallbacks(
               ok: false as const,
               errorCode: 'UNSUPPORTED_CAPABILITY',
               message: 'Update the selected computer to create this project.',
+            };
+          if (!hostSupportsProjectIcon(params.icon, snapshot.settingsVersion))
+            return {
+              ok: false as const,
+              errorCode: 'UNSUPPORTED_CAPABILITY',
+              message: 'Update the selected computer to use this icon.',
             };
           const result = await guardedRemote(assertCurrent, assertCurrentSync)(
             device,
@@ -318,6 +325,12 @@ export function createProjectToolCallbacks(
                 : request.field === 'profile' && request.value && typeof request.value === 'object'
                   ? request.value.icon
                   : null;
+            if (!hostSupportsProjectIcon(requestedIcon, snapshot.settingsVersion))
+              return {
+                ok: false as const,
+                errorCode: 'UNSUPPORTED_CAPABILITY',
+                message: 'Update the target computer to use this icon.',
+              };
             const symbol =
               typeof requestedIcon === 'string' ? parseProjectSymbol(requestedIcon) : null;
             if (symbol && symbol.color !== 'default' && (snapshot.settingsVersion ?? 0) < 3)

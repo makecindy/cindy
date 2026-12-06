@@ -1,5 +1,15 @@
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
-import { EXPIRING_ROWS, expiringLeft, sortExpiring } from '@cindy/maker-shared/mixed-balance';
+import { knownMobileDeviceName } from "@/device-link/deviceName";
+import { EXPIRING_ROWS, sortExpiring } from '@cindy/maker-shared/mixed-balance';
+import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
+import {
+  computeWeightedQuotaPool,
+  extractAccountQuotaState,
+  poolRecoveryTargetPercent,
+  projectPoolPercentAt,
+  summarizePoolExpiring,
+} from '@cindy/maker-shared/quota-pool-math';
+import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import { modelNeedsReselection } from './modelReselection';
 import { mobileProviderAccountTitle } from "./mobileModelRowPresentation";
 import { mobileCostMarks } from "./mobileModelRowPresentation";
@@ -9,6 +19,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as ExpoCrypto from "expo-crypto";
 import {
   agentDeviceFavoriteSource,
+  isModelGroupFavoriteProviderId,
+  MODEL_GROUP_FAVORITE_PROVIDER_ID,
+  MODEL_GROUP_FAVORITE_WIRE_AGENT,
   parseAgentDeviceFavoriteSource,
   parseProviderShareFavoriteSource,
   PLUGIN_ENGINE_FAVORITE_WIRE_AGENT,
@@ -25,16 +38,21 @@ import {
   buildPluginEngineGroups,
   formatPluginEngineModelQuota,
   formatPluginEnginePickerQuota,
+  isPluginEngineEffort,
   isPluginEngineFavoriteProviderId,
   getCachedPluginEngines,
   isPluginEngineProviderId,
   isPluginEngineSelectable,
+  isPureHostRoutedPluginEngine,
   isSamePluginEngineChoice,
   matchesPluginEngineFavoriteQuery,
+  matchingHostRoutedPluginHarnesses,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   pluginEngineChoiceKey,
   pluginEngineFilterId,
+  pluginEngineHostRoutedProviderId,
   pluginEngineModelRows,
+  resolveHostRoutedPluginHarnessModelId,
   resolveMobilePluginEngineFavorite,
   resolvePluginEngineEffort,
   type MobilePluginEngine,
@@ -69,10 +87,9 @@ import {
 import { useSessionModelMirrorVersion } from "./sessionModelMirror";
 import { UnifiedModelPickerView } from "./UnifiedModelPickerView";
 import { budgetRowDisabled, presentPickerPrice } from "./modelPickerRows";
-import { mobileWeeklyQuota } from "./mobileModelRowPresentation";
+import { mobileCycleQuota, mobileWeeklyQuota } from "./mobileModelRowPresentation";
 import { useMobileMixedBalances } from "./useMobileMixedBalances";
 import { modelBrand, type ModelBrand } from "@cindy/model-providers/model-brand";
-import type { ProviderLogoKind } from "@cindy/model-providers/branding";
 import { mobileAgentLabel } from "./sessionAgentSwitch";
 import type { RemoteAgentCatalog } from "./remoteAgentCatalogs";
 import { isProviderShareAgentDeviceId } from "./providerShareAgentDevice";
@@ -84,6 +101,7 @@ import {
 } from "./remoteProviderGroups";
 import { remoteFilterId } from "./remoteSourceFilters";
 import {
+  MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX,
   MODEL_GROUPS_FILTER_ID,
   isMobileSourceRouteProviderId,
   resolveMobileSourceRouteStoredIdentity,
@@ -209,14 +227,23 @@ export type MobileModelPickerSource = { remote: UnifiedMobileRemoteOptions | und
 
 export type UnifiedMobilePickerOptions = UnifiedMobilePickerBaseOptions & MobileModelPickerSource;
 
+export interface UnifiedMobileFallbackOption {
+  title: string;
+  subtitle?: string;
+  selected: boolean;
+  /** 返回 false = 没有应用(选择器留在原地)。 */
+  onSelect(): Promise<boolean> | boolean | void;
+}
+
 export interface UnifiedMobilePickerBaseOptions {
   /** Request-owned edits, including favorites, never change persisted preferences. */
   preferenceScope?: 'request';
-  /**
-   * 对话入口(新建页、任务里的选择器)：打开时停在上次停的来源和厂商(modelPickerViewMemory.ts)。
-   * 设置、定时任务、伙伴等入口目录各不相同，不给：仍从「全部」开始，在里面点哪个来源也不改记着的。
-   */
-  rememberView?: true;
+  /** 列表顶部固定首行回落项（如伙伴「跟随默认 · 现在是 X」、定时任务「跟随任务」、插件表单默认项）。 */
+  fallbackOption?: UnifiedMobileFallbackOption;
+  /** 面板顶部只读提醒（如新建草稿模型或来源已不可用，#14216）。 */
+  warningNotice?: string | null;
+  /** 面板底部只读目录设备名（如「来自 Mac Studio」）。 */
+  catalogDeviceLabel?: string | null;
   /** Editing a selected row can update a draft without submitting the selection. */
   onConfigure?: UnifiedMobilePickerOptions['onSelect'];
   currentSelection?: Pick<
@@ -249,9 +276,25 @@ export interface UnifiedMobilePickerBaseOptions {
 export interface UnifiedMobileModelGroupRow {
   id: string;
   title: string;
-  /** 来源数 · 选法 · 推理强度。 */
+  /** 来源数 · 选法 · 推理强度(行尾胶囊写了档位时不再写)。 */
   subtitle: string;
   selected: boolean;
+  /** 该自定义路由是否已收藏（跨端同步）。 */
+  favorited?: boolean;
+  /** 路由默认档与它的显示名：没选中的行尾胶囊写它。 */
+  effort?: string;
+  effortLabel?: string;
+  /** 有来源单独设了档时，菜单里「跟随路由」那一项的字(勾它 = 不给任务定档、各来源用自己的档)。 */
+  followRouteLabel?: string;
+}
+
+/** 没选中的自定义路由行尾的强度胶囊：挑一档 = 选中这条路由，并只给这个任务定这一档。 */
+export interface UnifiedMobileModelGroupRowEffort {
+  efforts: readonly string[];
+  /** 这一档管多大范围(「仅本次任务」/「仅当前任务」)，写在菜单标题上。 */
+  hint?: string | null;
+  /** effort 为 null = 选「跟随路由」。返回 false = 没有应用。 */
+  onPick(id: string, effort: string | null): Promise<boolean> | boolean;
 }
 
 export interface UnifiedMobileModelGroupManagedMeta {
@@ -282,12 +325,22 @@ export interface UnifiedMobileModelGroupOptions {
   onDetach?: () => Promise<boolean> | boolean;
   /** 当前选中的自定义智能路由行的思考强度快捷调节配置（仅思考强度，不污染模型全局偏好）。 */
   quickEffort?: UnifiedMobileModelGroupQuickEffort | null;
+  /** 没选中的自定义路由行尾也画强度胶囊(新任务与进行中的任务)；缺省时这些行只在说明里写路由默认档。 */
+  rowEffort?: UnifiedMobileModelGroupRowEffort | null;
   /** 被控电脑的供应商合并路由载荷(合成面板里的虚拟供应商条目并隐藏成员)。 */
   sourceRoutesPayload?: HostModelGroupsPayload | null;
   /** 当前绑定的路由 id(用于高亮已合并的供应商条目)。 */
   activeRouteId?: string | null;
-  /** 进行中任务点击已合并供应商里的模型行时触发，走路由挑源并绑定托管。 */
-  onPickMerged?: (routeId: string, config: MobileModelConfiguration) => Promise<boolean> | boolean;
+  /** 用户在某个供应商自己那一项里选了具体成员（「只用这一家」）：不把该成员隐式吸回 sroute: 合并路由。 */
+  memberPinned?: boolean;
+  /** 进行中任务处于待切换的合并供应商/合并插件引擎路由（isSourceRoute && pendingSwitch）时的投影。 */
+  pendingSourceRoute?: { routeId: string; deferredEffort?: string | null; deferredFastMode?: boolean | 'ultrafast' } | null;
+  /** 进行中任务点击已合并供应商里的模型行时触发，走路由挑源并绑定托管；显式调档时带 taskEffort: true。 */
+  onPickMerged?: (
+    routeId: string,
+    config: MobileModelConfiguration,
+    options?: { taskEffort?: true; speedOnly?: true },
+  ) => Promise<boolean> | boolean;
   /** 草稿/设置点击已合并供应商或普通模型行时，同步附加或清除展开路由 id。 */
   onAttach?: (routeId: string | null) => void;
 }
@@ -317,17 +370,23 @@ export interface UnifiedMobileRow {
   effortLabel: string;
   quotaLabel: string | null;
   providerMark: MobileProviderMarkProps;
+  /**
+   * 混着几个来源的分组(收藏、推荐、搜索结果)里，这一行写的来源名。缺省用 `providerMark.name`；
+   * 合并路由的全名太长(「Anthropic · 智能路由（2 个来源）」)，这里给短的「Anthropic · 智能路由」。
+   */
+  originLabel?: string;
   /** 这一行来自哪台其他电脑的目录(图标带远程标记);缺省 = 被控电脑自己的。 */
   remoteDevice?: { deviceId: string; name: string };
 }
-/** 一行行尾能就地调的档位：推理强度(空 = 不能调)、推荐档、速度(空 = 这个模型或入口不支持调速)。 */
+/** 一行行尾能就地调的档位：推理强度(空 = 不能调)、速度(空 = 这个模型或入口不支持调速)。 */
 export interface UnifiedMobileQuickOptions {
   efforts: readonly string[];
-  recommendedEffort?: string;
   speeds: readonly ("standard" | "fast" | "ultrafast")[];
 }
 export interface UnifiedMobileQuota {
   remaining?: number;
+  /** Optional upper-layer cycle remaining % when 5h throttles below weekly (single account or all-blocked pool). */
+  cycleRemaining?: number;
   label: string;
   summary?: string;
   /** 非供应商分组标题(如「推荐」「收藏」)展示单一来源额度时标明来源名。 */
@@ -336,16 +395,17 @@ export interface UnifiedMobileQuota {
   reset?: { remaining: number; time: string; level: 'normal' | 'warn' | 'crit' };
   resetParts?: string[];
   resetDescription?: string;
-  members?: { remaining?: number; label: string }[];
+  members?: { remaining?: number; cycleRemaining?: number; label: string }[];
   /**
    * 混合余额(一条路由，或被控电脑上一个有几个账号的供应商；mobileMixedBalance.ts)：`remaining` 是它一共剩多少，
-   * 不写重置时间，成员与快过期的额度逐行写在 `label` 里。`expiringLeft`：有额度快过期还没用完时，外面那个小饼图画的百分比。
+   * 不写重置时间，成员与可以尽情用的额度逐行写在 `label` 里。`expiringLeft`：有额度可以尽情用时，外面那个小饼图画的百分比。
    */
-  mixed?: { expiringLeft?: number };
+  mixed?: { expiringLeft?: number; cycleRemaining?: number };
 }
 export type UnifiedMobileFavoriteItem =
   | { kind: "model"; row: UnifiedMobileRow }
-  | { kind: "pluginEngine"; row: UnifiedMobilePluginEngineRow };
+  | { kind: "pluginEngine"; row: UnifiedMobilePluginEngineRow }
+  | { kind: "modelGroup"; row: UnifiedMobileModelGroupRow };
 
 export interface UnifiedMobileGroup {
   key: string;
@@ -354,6 +414,18 @@ export interface UnifiedMobileGroup {
   /** 收藏区混排内置模型与插件引擎收藏时保留原始添加顺序。 */
   items?: UnifiedMobileFavoriteItem[];
   quota?: UnifiedMobileQuota;
+}
+/**
+ * 页签上的一格。图标与 Desktop PickerSubTabs 同一套：「全部」是格子，收藏是星，自定义路由是星光；
+ * 厂商用 App 里的品牌标(没有品牌图形的按名字画首字)，合并路由用来源的品牌标加路由角标。
+ * 手机没有悬停提示，所以每一格都图标加名字。
+ */
+export interface UnifiedMobileSubTab {
+  key: string;
+  label: string;
+  symbol?: "all" | "favorites" | "routes";
+  providerMark?: MobileProviderMarkProps;
+  pluginEngineMark?: { name: string; iconDataUrl?: string; routed?: boolean };
 }
 export interface UnifiedMobilePickerViewProps {
   visible: boolean;
@@ -370,19 +442,17 @@ export interface UnifiedMobilePickerViewProps {
     id: string;
     label: string;
     providerMark?: MobileProviderMarkProps;
-    pluginEngineMark?: { name: string; iconDataUrl?: string };
+    pluginEngineMark?: { name: string; iconDataUrl?: string; routed?: boolean };
     quota?: UnifiedMobileQuota;
     sourceUnavailableReason?: string;
-    /** 来源页里收在「智能路由」那一块：模型组，和各个合并后的供应商。 */
+    /** 来源栏里的「智能路由」那一格：自己排的路由和各个合并后的供应商都收在它的页签里。 */
     routeBlock?: true;
     /**
-     * 另一台电脑上的供应商:来源页里每台电脑单独一块(块标题 = 电脑名,行标题 = providerLabel),
-     * 图标带远程标记;label 是带电脑名的完整说法,用在搜索栏旁的来源按钮上。
+     * 另一台电脑上的供应商:来源栏里每台电脑单独一段(段首 = 电脑名,选中那一格上写 providerLabel),
+     * 图标带远程标记;label 是带电脑名的完整说法,读屏时念它。
      */
     remote?: { deviceId: string; deviceName: string; providerLabel: string };
   }[];
-  /** 来源页「智能路由」那一块的标题。 */
-  routesTitle?: string;
   groups: UnifiedMobileGroup[];
   otherModels?: {
     count: number;
@@ -390,27 +460,30 @@ export interface UnifiedMobilePickerViewProps {
     groups: UnifiedMobileGroup[];
     onToggle(): void;
   };
-  quick?: {
-    active: boolean;
-    onToggle(): void;
-    row?: UnifiedMobileRow;
-    efforts: readonly string[];
-    fastCapable: boolean;
-    ultrafastCapable: boolean;
-    onEffort(effort: string): void;
-    onFast(fast: MobileModelConfiguration["fast"]): void;
-    onApply(): void;
-  };
   /** 模型组(列在插件引擎与 groups 之前)；搜索时只列命中的。 */
   modelGroups?: {
     title?: string;
     unsupportedNotice?: string;
     rows: readonly UnifiedMobileModelGroupRow[];
     onSelect(id: string): void;
+    onToggleFavorite?: (id: string) => void;
     managedMeta?: UnifiedMobileModelGroupManagedMeta;
     onDetach?: () => void;
     quickEffort?: UnifiedMobileModelGroupQuickEffort | null;
+    /** 没选中的路由行尾的强度胶囊：挑一档 = 选中这条路由并定这一档，面板不收。 */
+    rowEffort?: { efforts: readonly string[]; hint?: string | null; onPick(id: string, effort: string | null): void };
   };
+  /** 顶部固定首行回落项（如跟随默认 / 跟随任务）。 */
+  fallbackOption?: {
+    title: string;
+    subtitle?: string;
+    selected: boolean;
+    onSelect(): void;
+  };
+  /** 顶部只读提醒（如新建草稿模型不可用）。 */
+  warningNotice?: string | null;
+  /** 底部只读目录设备名。 */
+  catalogDeviceLabel?: string | null;
   /** 插件引擎分组(列在内置模型之前)；effort 只改思考深度、不关闭选择器；onOptions 打开配置/收藏详情页。 */
   pluginEngines?: {
     groups: UnifiedMobilePluginEngineGroup[];
@@ -427,7 +500,7 @@ export interface UnifiedMobilePickerViewProps {
    */
   subTabs?: {
     label: string;
-    tabs: readonly { key: string; label: string; logoKind?: ProviderLogoKind }[];
+    tabs: readonly UnifiedMobileSubTab[];
     active: string;
     onSelect(key: string): void;
   };
@@ -448,6 +521,14 @@ export interface UnifiedMobilePickerViewProps {
   options?: {
     row: UnifiedMobileRow;
     agents: AgentKind[];
+    /** 与该模型协议兼容的宿主路由插件执行引擎（#15263）。 */
+    hostRoutedHarnesses?: {
+      key: string;
+      name: string;
+      iconDataUrl?: string;
+      selected: boolean;
+      onSelect(): void;
+    }[];
     fastCapable: boolean;
     onChange(config: MobileModelConfiguration): void;
     favoritesDisabled: boolean;
@@ -484,6 +565,8 @@ export interface UnifiedMobilePickerViewProps {
 const ALL_AGENTS: readonly AgentKind[] = ["claude-code", "codex", "pi"];
 const PLUGIN_ENGINE_MOBILE_WIRE_AGENT: AgentKind =
   PLUGIN_ENGINE_FAVORITE_WIRE_AGENT === "cc" ? "claude-code" : PLUGIN_ENGINE_FAVORITE_WIRE_AGENT;
+const MODEL_GROUP_MOBILE_WIRE_AGENT: AgentKind =
+  MODEL_GROUP_FAVORITE_WIRE_AGENT === "cc" ? "claude-code" : MODEL_GROUP_FAVORITE_WIRE_AGENT;
 export function UnifiedModelPickerSheet(
   p: ModelPickerSheetProps & { unified: UnifiedMobilePickerOptions },
 ) {
@@ -504,7 +587,6 @@ export function UnifiedModelPickerSheet(
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [otherExpanded, setOtherExpanded] = useState<boolean | null>(null);
-  const [quick, setQuick] = useState<{ key?: string; effort?: string; fast?: MobileModelConfiguration["fast"] } | null>(null);
   const [target, setTarget] = useState<{
     providerId: string;
     modelId: string;
@@ -572,9 +654,6 @@ export function UnifiedModelPickerSheet(
     pluginEnginesOpenedScopeRef.current = p.unified.scope;
     onPluginEnginesOpenRef.current?.();
   }, [p.visible, p.unified.scope, hasOnPluginEnginesOpen]);
-  // 选中的是插件引擎时，内置模型行都不显示选中态(也不列「推荐」)。
-  const pluginEngineActive = !!pluginEngineOptions?.active;
-  const otherChoiceActive = pluginEngineActive || modelGroupActive;
   useEffect(() => {
     if (!p.visible) return;
     if (rememberRemote) void hydrateRemoteAgentModelMemory();
@@ -582,7 +661,6 @@ export function UnifiedModelPickerSheet(
     setQuery("");
     setFilter("all");
     setOtherExpanded(null);
-    setQuick(null);
     setSubPicks({});
     filterTouched.current = false;
     subTouched.current = false;
@@ -620,18 +698,24 @@ export function UnifiedModelPickerSheet(
     for (const catalog of remoteCatalogs) map.set(catalog.deviceId, catalog.providers);
     return map;
   }, [remoteCatalogs]);
+  // 合并后的条目叫「Anthropic · 智能路由（2 个来源）」；「智能路由」那一格的页签上只写「Anthropic」，这里记下各自的短名。
+  const sourceRouteShortNames = useMemo(() => new Map<string, string>(), [modelGroupOptions?.sourceRoutesPayload, t]);
+  const sourceRouteTitle = (name: string, count: number) => {
+    const title = t("models.modelGroups.sourceRouteTitle", {
+      name,
+      count,
+      defaultValue: `${name} (${count})`,
+    });
+    sourceRouteShortNames.set(title, name);
+    return title;
+  };
   const sourceRoutes = useMemo(
     () =>
       withMobileSourceRouteProviders(
         p.providers,
         modelGroupOptions?.sourceRoutesPayload,
         remoteProvidersByDevice,
-        (name, count) =>
-          t("models.modelGroups.sourceRouteTitle", {
-            name,
-            count,
-            defaultValue: `${name} (${count})`,
-          }),
+        sourceRouteTitle,
       ),
     [
       p.providers,
@@ -645,26 +729,65 @@ export function UnifiedModelPickerSheet(
       withMobileSourceRoutePluginEngines(
         pluginEngineOptions?.engines ?? [],
         modelGroupOptions?.sourceRoutesPayload,
-        (name, count) =>
-          t("models.modelGroups.sourceRouteTitle", {
-            name,
-            count,
-            defaultValue: `${name} (${count})`,
-          }),
+        sourceRouteTitle,
       ),
     [pluginEngineOptions?.engines, modelGroupOptions?.sourceRoutesPayload, t],
   );
-  const shownMergedPluginEngineId = pluginEngineOptions?.active
-    ? sourceRoutePluginEngines.shownAs(
-        pluginEngineOptions.active.providerId,
-        modelGroupOptions?.activeRouteId,
-        pluginEngineOptions.active.deviceId ?? null,
-      )
+  const pendingExpandedSourceRoute = useMemo(() => {
+    const routeId = modelGroupOptions?.pendingSourceRoute?.routeId;
+    if (!routeId) return null;
+    return modelGroupOptions?.sourceRoutesPayload?.expandedRoutes.find((item) => item.id === routeId) ?? null;
+  }, [modelGroupOptions?.pendingSourceRoute?.routeId, modelGroupOptions?.sourceRoutesPayload?.expandedRoutes]);
+  const pendingMergedVirtualProviderId = pendingExpandedSourceRoute
+    ? `${MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX}${pendingExpandedSourceRoute.parent.id}`
     : null;
+  const pendingMergedVirtualModelId = pendingExpandedSourceRoute
+    ? (pendingExpandedSourceRoute.parent.model ?? pendingExpandedSourceRoute.id)
+    : null;
+  const pendingMergedPluginActive: MobilePluginEngineSelection | null =
+    pendingMergedVirtualProviderId &&
+    pendingMergedVirtualModelId &&
+    sourceRoutePluginEngines.engines.some((engine) => !engine.deviceId && engine.providerId === pendingMergedVirtualProviderId)
+      ? {
+          providerId: pendingMergedVirtualProviderId,
+          modelId: pendingMergedVirtualModelId,
+          ...(isPluginEngineEffort(modelGroupOptions?.pendingSourceRoute?.deferredEffort)
+            ? { effort: modelGroupOptions!.pendingSourceRoute!.deferredEffort! }
+            : {}),
+        }
+      : null;
+  const pendingMergedSource =
+    !pendingMergedPluginActive &&
+    pendingMergedVirtualProviderId &&
+    pendingMergedVirtualModelId &&
+    sourceRoutes.providers.some((provider) => provider.id === pendingMergedVirtualProviderId)
+      ? {
+          providerId: pendingMergedVirtualProviderId,
+          modelId: pendingMergedVirtualModelId,
+          effort: modelGroupOptions?.pendingSourceRoute?.deferredEffort ?? null,
+          fast: modelGroupOptions?.pendingSourceRoute?.deferredFastMode ?? false,
+        }
+      : null;
+  const memberPinned = modelGroupOptions?.memberPinned === true && !modelGroupOptions?.activeRouteId;
+  const shownMergedPluginEngineId = pendingMergedPluginActive
+    ? pendingMergedPluginActive.providerId
+    : pendingMergedSource || memberPinned
+      ? null
+      : pluginEngineOptions?.active
+        ? sourceRoutePluginEngines.shownAs(
+            pluginEngineOptions.active.providerId,
+            modelGroupOptions?.activeRouteId,
+            pluginEngineOptions.active.deviceId ?? null,
+          )
+        : null;
   const effectivePluginEngineOptions = useMemo(() => {
     if (!pluginEngineOptions) return undefined;
-    let active = pluginEngineOptions.active;
-    if (active && shownMergedPluginEngineId) {
+    let active = pendingMergedPluginActive
+      ? pendingMergedPluginActive
+      : pendingMergedSource
+        ? null
+        : pluginEngineOptions.active;
+    if (!pendingMergedPluginActive && active && shownMergedPluginEngineId) {
       const mapped = sourceRoutePluginEngines.mergedOf(
         active.providerId,
         active.modelId,
@@ -682,7 +805,11 @@ export function UnifiedModelPickerSheet(
       engines: sourceRoutePluginEngines.engines,
       active,
     };
-  }, [pluginEngineOptions, sourceRoutePluginEngines, shownMergedPluginEngineId]);
+  }, [pluginEngineOptions, sourceRoutePluginEngines, shownMergedPluginEngineId, pendingMergedPluginActive, pendingMergedSource]);
+  // 选中的是插件引擎、自定义路由或首行回落项时，内置模型行都不显示选中态(也不列「推荐」)。
+  const fallbackSelected = !!p.unified.fallbackOption?.selected;
+  const pluginEngineActive = !!effectivePluginEngineOptions?.active;
+  const otherChoiceActive = pluginEngineActive || modelGroupActive || fallbackSelected;
   const displayProviders = sourceRoutes.providers;
   // 混合余额：路由和被控电脑上几个账号的供应商写它一共剩多少(成员的平均)，与 Desktop 同一套算法。
   const mixedMemberName = (deviceId: string | null, providerId: string) => {
@@ -710,19 +837,26 @@ export function UnifiedModelPickerSheet(
     candidateName: (candidate) => `${candidate.model} · ${mixedMemberName(candidate.agentDeviceId ?? null, candidate.providerId)}`,
     accountName: (index) => t("models.unified.accountFallback", { index }),
   });
-  const shownMergedSourceId = sourceRoutes.shownAs(
-    p.selectedProviderId,
-    modelGroupOptions?.activeRouteId,
-    selectedDeviceId,
-  );
-  const shownMergedModelId = shownMergedSourceId
-    ? sourceRoutes.shownModelId(
-        p.selectedProviderId,
-        p.activeModelId,
-        modelGroupOptions?.activeRouteId,
-        selectedDeviceId,
-      )
-    : null;
+  const shownMergedSourceId = pendingMergedSource
+    ? pendingMergedSource.providerId
+    : memberPinned
+      ? null
+      : sourceRoutes.shownAs(
+          p.selectedProviderId,
+          modelGroupOptions?.activeRouteId,
+          selectedDeviceId,
+        );
+  const shownMergedModelId = pendingMergedSource
+    ? pendingMergedSource.modelId
+    : shownMergedSourceId
+      ? sourceRoutes.shownModelId(
+          p.selectedProviderId,
+          p.activeModelId,
+          modelGroupOptions?.activeRouteId,
+          selectedDeviceId,
+        )
+      : null;
+  const activeModelIdForMatch = pendingMergedSource ? pendingMergedSource.modelId : p.activeModelId;
   const keepModel = useMemo(
     () => ({
       providerId: shownMergedSourceId ?? p.selectedProviderId,
@@ -909,10 +1043,10 @@ export function UnifiedModelPickerSheet(
           : null);
   const selection: MobileModelConfiguration = {
     providerId: sourceId ?? "",
-    modelId: p.activeModelId,
+    modelId: activeModelIdForMatch,
     agent: p.agentKind,
-    effort: p.selectedEffort,
-    fast: p.selectedFastMode,
+    effort: pendingMergedSource ? (pendingMergedSource.effort ?? "") : p.selectedEffort,
+    fast: pendingMergedSource ? pendingMergedSource.fast : p.selectedFastMode,
   };
   // The visible selection may belong to a pending next-message engine switch.
   // Resolve the running configuration separately when editing its favorite.
@@ -1023,11 +1157,17 @@ export function UnifiedModelPickerSheet(
         })()
       : p.modelMemory;
     const selected =
-      entry.providerId === sourceId && matchesEntry(entry, p.activeModelId);
+      entry.providerId === sourceId && matchesEntry(entry, activeModelIdForMatch);
+    const pendingLive =
+      !favorite && selected && pendingMergedSource
+        ? { ...selection, agent: entry.recommended }
+        : !favorite && selected
+          ? selection
+          : undefined;
     const config = resolveMobileModelConfig(entry, {
       favorite,
-      live: !favorite && selected ? selection : undefined,
-      pinned: p.existingSessionRoute ? p.agentKind : undefined,
+      live: pendingLive,
+      pinned: p.existingSessionRoute && !pendingMergedSource ? p.agentKind : undefined,
       override: routed
         ? (stored && !stored.agentDeviceId
             ? prefs.value.engines[modelKey(stored.providerId, stored.modelId)]
@@ -1049,6 +1189,9 @@ export function UnifiedModelPickerSheet(
         customIcon: provider?.customIcon,
         ...(routed ? { routed: true } : {}),
       },
+      ...(routed && provider && sourceRouteShortNames.has(provider.name)
+        ? { originLabel: `${sourceRouteShortNames.get(provider.name)} · ${t("models.modelGroups.routing")}` }
+        : {}),
       selected: !favorite && selected && !otherChoiceActive,
       disabled:
         !caps[config.agent] ||
@@ -1133,9 +1276,41 @@ export function UnifiedModelPickerSheet(
       : undefined;
     return baseProviderId ? unavailableOn(providerName(baseProviderId), p.unified.remote?.hostDeviceName) : undefined;
   };
-  // Providers hidden from the picker stay in `entries` for favorites; only the regular list drops them.
-  const currentPick = { providerId: shownMergedSourceId ?? p.selectedProviderId, modelId: p.activeModelId };
+  // Providers hidden from the picker AND individually switched-off models stay resolvable
+  // for favorites & the collapsible 「已隐藏（N）」 section (matching Desktop UnifiedModelPanel #15292).
+  const currentPick = { providerId: shownMergedSourceId ?? p.selectedProviderId, modelId: activeModelIdForMatch };
+  const hiddenIndividuallyEntries = useMemo(() => {
+    const overrides = p.modelVisibilityOverrides;
+    if (!overrides || !Object.values(overrides).some((value) => value === false)) return [];
+    const listedKeys = new Set<string>();
+    for (const entry of entries) {
+      listedKeys.add(`${entry.providerId}\n${entry.modelId}`);
+      for (const cap of Object.values(entry.capabilities)) {
+        if (cap?.wireModelId) listedKeys.add(`${entry.providerId}\n${cap.wireModelId}`);
+      }
+    }
+    return mobileUnifiedEntries(
+      displayProviders,
+      p.unified.agents,
+      undefined,
+      !!p.existingSessionRoute,
+      undefined,
+    ).filter((entry) => {
+      if (hiddenSources.has(entry.providerId)) return false;
+      const ids = [
+        entry.modelId,
+        ...Object.values(entry.capabilities).map((cap) => cap?.wireModelId).filter((id): id is string => !!id),
+      ];
+      return !ids.some((id) => listedKeys.has(`${entry.providerId}\n${id}`));
+    });
+  }, [displayProviders, entries, hiddenSources, p.existingSessionRoute, p.modelVisibilityOverrides, p.unified.agents]);
+  const resolvableEntries = useMemo(
+    () => (hiddenIndividuallyEntries.length ? [...entries, ...hiddenIndividuallyEntries] : entries),
+    [entries, hiddenIndividuallyEntries],
+  );
   const allRows = entries.map((entry) => makeRow(entry));
+  const hiddenIndividuallyRows = hiddenIndividuallyEntries.map((entry) => makeRow(entry));
+  const resolvableRows = hiddenIndividuallyRows.length ? [...allRows, ...hiddenIndividuallyRows] : allRows;
   const listedLocal = new Set(listedMobileEntries(
     entries,
     displayProviders,
@@ -1253,7 +1428,24 @@ export function UnifiedModelPickerSheet(
   // 点开即在那台运行。那台电脑离线(包括只因任务的 Agent 在那台、靠缓存留在列表里)或没开放远程调用时
   // 先不显示,收藏本身保留。分享来的模型用同一套规则:键必须对上当前这条分享的成员身份。
   // 插件引擎收藏按完整引擎列表解析(含已隐藏但可用的引擎，以及同账号远程与已分享引擎)，与普通模型按收藏顺序混排在同一节。
+  const favoriteModelGroupIds = useMemo(
+    () =>
+      new Set(
+        prefs.value.favorites
+          .filter((item) => isModelGroupFavoriteProviderId(item.providerId))
+          .map((item) => item.modelId),
+      ),
+    [prefs.value.favorites],
+  );
   const favoriteItemsAll: UnifiedMobileFavoriteItem[] = prefs.value.favorites.flatMap((item): UnifiedMobileFavoriteItem[] => {
+    if (isModelGroupFavoriteProviderId(item.providerId)) {
+      const matchedRoute = modelGroupOptions?.rows.find((candidate) => candidate.id === item.modelId);
+      if (!matchedRoute) return [];
+      return [{
+        kind: "modelGroup",
+        row: { ...matchedRoute, selected: matchedRoute.selected && !fallbackSelected, favorited: true },
+      }];
+    }
     if (isPluginEngineFavoriteProviderId(item.providerId)) {
       if (!pluginEngineOptions) return [];
       const resolved = resolveMobilePluginEngineFavorite(item, pluginEngineOptions.engines, pluginEngineLabels);
@@ -1270,6 +1462,7 @@ export function UnifiedModelPickerSheet(
             providerId: mergedPlugin.providerId,
             deviceId: undefined,
             remoteDevice: undefined,
+            routed: true,
             modelId: mergedPlugin.modelId,
             subtitle: mergedEngine.name,
             engineName: mergedEngine.name,
@@ -1317,7 +1510,7 @@ export function UnifiedModelPickerSheet(
           ]
         : [];
     }
-    const entry = resolveStoredModelEntry(entries, item.providerId, item.modelId);
+    const entry = resolveStoredModelEntry(resolvableEntries, item.providerId, item.modelId);
     return entry ? [{ kind: "model", row: mergedFavoriteRow(item, entry) ?? makeRow(entry, item) }] : [];
   });
   const rowProviderName = (row: UnifiedMobileRow) => {
@@ -1353,31 +1546,47 @@ export function UnifiedModelPickerSheet(
   const shownFilter = hiddenFilterTarget ?? filter;
   // 「收藏」收进「全部」页顶上的页签(2026-12-01 与 Desktop 对齐)；搜索时不分，跨所有模型。
   const allFavoritesSub = !query.trim() && shownFilter === "all" && prefs.favoritesReady && subPicks["all"] === "favorites";
+  const smartRouteSubPick = !query.trim() && shownFilter === MODEL_GROUPS_FILTER_ID
+    ? (subPicks[MODEL_GROUPS_FILTER_ID] ?? BRAND_ALL)
+    : BRAND_ALL;
   const listFilter = allFavoritesSub ? "favorites" : shownFilter;
   const all = query.trim() || listFilter === "all";
   const filtered = rows.filter(
-    (row) => !hiddenSources.has(row.entry.providerId) && matches(row) && (all || listFilter === row.entry.providerId),
+    (row) =>
+      !hiddenSources.has(row.entry.providerId) &&
+      matches(row) &&
+      (all
+        || listFilter === row.entry.providerId
+        || (listFilter === MODEL_GROUPS_FILTER_ID
+          && isMobileSourceRouteProviderId(row.entry.providerId)
+          && (smartRouteSubPick === BRAND_ALL || smartRouteSubPick === row.entry.providerId))),
   );
   const groups: UnifiedMobileGroup[] = [];
   const favoriteItems = favoriteItemsAll.filter((item) =>
     item.kind === "pluginEngine"
       ? matchesPluginEngineFavoriteQuery(item.row, query)
-      : matches(item.row),
+      : item.kind === "modelGroup"
+        ? (!query.trim() || `${item.row.title} ${item.row.subtitle}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+        : matches(item.row),
   );
   // 选中某个来源(或某个插件引擎)时，顶上仍列出属于它的那几条收藏(与 Desktop 相同)；「模型组」那一项下面没有收藏。
   const shownFavorites = all || listFilter === "favorites" ? favoriteItems : favoriteItems.filter((item) =>
     item.kind === "pluginEngine"
       ? pluginEngineFilterId(item.row.providerId, item.row.deviceId) === listFilter
-      : (item.row.remoteDevice
-        ? remoteFilterId(item.row.remoteDevice.deviceId, item.row.entry.providerId)
-        : item.row.entry.providerId) === listFilter);
+      : item.kind === "modelGroup"
+        ? false
+        : (item.row.remoteDevice
+          ? remoteFilterId(item.row.remoteDevice.deviceId, item.row.entry.providerId)
+          : item.row.entry.providerId) === listFilter);
   const hasPluginFavoriteRows = shownFavorites.some((item) => item.kind === "pluginEngine");
+  const hasModelGroupFavoriteRows = shownFavorites.some((item) => item.kind === "modelGroup");
+  const hasMixedFavoriteRows = shownFavorites.some((item) => item.kind !== "model");
   if (shownFavorites.length)
     groups.push({
       key: "favorites",
       title: t("models.unified.favorites"),
       rows: shownFavorites.flatMap((item) => (item.kind === "model" ? [item.row] : [])),
-      ...(hasPluginFavoriteRows ? { items: shownFavorites } : {}),
+      ...(hasMixedFavoriteRows ? { items: shownFavorites } : {}),
     });
   const recommended =
     all && p.existingSessionRoute && !otherChoiceActive
@@ -1422,8 +1631,8 @@ export function UnifiedModelPickerSheet(
           rows: group,
         });
     }
-  // Only fold providers hidden from the picker. The host has already excluded
-  // unavailable/individually switched-off models from the mobile catalog.
+  // Fold BOTH hidden providers and individually switched-off models into 「已隐藏（N）」(#15292),
+  // and auto-expand whenever searching or when the currently selected model lives inside hidden rows.
   const otherGroups: UnifiedMobileGroup[] = [];
   const collectOther = (sourceRows: UnifiedMobileRow[], listed: Set<UnifiedModelEntry>) => {
     const bySource = new Map<string, UnifiedMobileGroup>();
@@ -1440,12 +1649,13 @@ export function UnifiedModelPickerSheet(
     }
     otherGroups.push(...bySource.values());
   };
-  collectOther(allRows, listedLocal);
+  collectOther(resolvableRows, listedLocal);
   for (const device of allRemoteRows) {
     if (!device.catalog.offline) collectOther(device.rows, device.listed);
   }
   const otherCount = otherGroups.reduce((count, group) => count + group.rows.length, 0);
-  const showOther = otherExpanded ?? !!query.trim();
+  const selectedInOther = otherGroups.some((group) => group.rows.some((item) => item.selected));
+  const showOther = otherExpanded ?? (!!query.trim() || selectedInOther);
   // 插件引擎(「全部」、搜索命中或来源筛选选中某个插件引擎时)：每个引擎一段，列在内置模型之前(与 Desktop 面板顺序一致)。
   const pluginEffortKey = (choice: { providerId: string; deviceId?: string | null }, modelId: string) =>
     `${pluginEngineChoiceKey(choice)}#${modelId}`;
@@ -1471,12 +1681,23 @@ export function UnifiedModelPickerSheet(
       },
       focus,
     );
+  const standalonePluginEngines = effectivePluginEngineOptions
+    ? effectivePluginEngineOptions.engines.filter((engine) =>
+        !isPureHostRoutedPluginEngine(engine) || isSamePluginEngineChoice(effectivePluginEngineOptions.active, engine))
+    : [];
   const matchingPluginEngines = effectivePluginEngineOptions
     ? all
-      ? effectivePluginEngineOptions.engines
-      : effectivePluginEngineOptions.engines.filter(
-          (engine) => pluginEngineFilterId(engine.providerId, engine.deviceId) === listFilter,
-        )
+      ? standalonePluginEngines
+      : listFilter === MODEL_GROUPS_FILTER_ID
+        ? standalonePluginEngines.filter(
+            (engine) =>
+              !engine.deviceId
+              && isMobileSourceRouteProviderId(engine.providerId)
+              && (smartRouteSubPick === BRAND_ALL || smartRouteSubPick === pluginEngineFilterId(engine.providerId, engine.deviceId)),
+          )
+        : standalonePluginEngines.filter(
+            (engine) => pluginEngineFilterId(engine.providerId, engine.deviceId) === listFilter,
+          )
     : [];
   const pluginEngineGroups = effectivePluginEngineOptions && matchingPluginEngines.length
     ? buildPluginEngineGroups(
@@ -1501,10 +1722,21 @@ export function UnifiedModelPickerSheet(
               return { ...pluginRow, effort: override, effortLabel: pluginEngineLabels.effort(override) };
             })
           : group.rows;
-        const quota = pluginEngineQuotaOf(group.choiceKey, {
-          models: rowsWithOverrides.map((row) => ({ id: row.modelId, displayName: row.title })),
-          activeModelId: rowsWithOverrides.find((row) => row.selected)?.modelId ?? null,
-        });
+        const mixedPlugin = !group.deviceId ? mixedQuota(group.providerId) : undefined;
+        const quota = mixedPlugin
+          ? {
+              summary: mixedPlugin.summary ?? `${mixedPlugin.remaining}%`,
+              remaining: mixedPlugin.remaining,
+              level: quotaLevelFromRemaining(mixedPlugin.remaining ?? 100),
+              accessibilityLabel: mixedPlugin.label,
+              ...(mixedPlugin.mixed?.expiringLeft !== undefined
+                ? { expiringLeft: mixedPlugin.mixed.expiringLeft }
+                : {}),
+            }
+          : pluginEngineQuotaOf(group.choiceKey, {
+              models: rowsWithOverrides.map((row) => ({ id: row.modelId, displayName: row.title })),
+              activeModelId: rowsWithOverrides.find((row) => row.selected)?.modelId ?? null,
+            });
         return { ...group, rows: rowsWithOverrides, ...(quota ? { quota } : {}) };
       })
     : [];
@@ -1530,7 +1762,7 @@ export function UnifiedModelPickerSheet(
         // A favorite may point into a provider hidden from the regular list: look it up in the full rows.
         ? allRemoteRows.find((item) => item.catalog.deviceId === target.deviceId)
             ?.rows
-        : allRows
+        : resolvableRows
       )?.find(
         (row) =>
           row.entry.providerId === target.providerId &&
@@ -1594,7 +1826,7 @@ export function UnifiedModelPickerSheet(
     ? remoteDirectories.find(directory => directory.catalog.deviceId === row.remoteDevice!.deviceId)?.entries ?? []
     : storedRowIdentity?.agentDeviceId
       ? remoteDirectories.find(directory => directory.catalog.deviceId === storedRowIdentity.agentDeviceId)?.entries ?? []
-      : entries;
+      : resolvableEntries;
   const storedFavoriteMatches = (item: MobileModelFavorite): boolean => {
     if (!row || favoriteSource === null || item.providerId !== favoriteSource) return false;
     if (storedRowIdentity) {
@@ -1891,15 +2123,54 @@ export function UnifiedModelPickerSheet(
     });
   };
   // 插件引擎行：选中模型时关闭选择器；只改思考深度时留在原地。
-  const modelGroupRows = (modelGroupOptions?.rows ?? []).filter((row) => {
-    const needle = query.trim().toLowerCase();
-    return !needle || `${row.title} ${row.subtitle}`.toLowerCase().includes(needle);
-  });
+  const modelGroupRows = (modelGroupOptions?.rows ?? [])
+    .filter((row) => {
+      const needle = query.trim().toLowerCase();
+      return !needle || `${row.title} ${row.subtitle}`.toLowerCase().includes(needle);
+    })
+    .map((row) => ({
+      ...row,
+      selected: row.selected && !fallbackSelected,
+      favorited: favoriteModelGroupIds.has(row.id),
+    }));
   const selectModelGroup = (id: string) => {
     if (!modelGroupOptions) return;
     void transact(async (isCurrent) => {
       const applied = await modelGroupOptions.onSelect(id);
       if (applied !== false && isCurrent()) p.onClose();
+    });
+  };
+  // 在没选中的路由行尾挑一档：选中它并定这一档，面板留在原地(与选中行就地调档一样)，看得到勾移过去。
+  const rowEffortOptions = modelGroupOptions?.rowEffort;
+  const pickModelGroupEffort = rowEffortOptions
+    ? (id: string, effort: string | null) => {
+        void transact(async () => {
+          await rowEffortOptions.onPick(id, effort);
+        });
+      }
+    : undefined;
+  const toggleModelGroupFavorite = (id: string) => {
+    if (!prefs.favoritesReady) return;
+    void transact(async () => {
+      const existing = prefs.value.favorites.find(
+        (item) => isModelGroupFavoriteProviderId(item.providerId) && item.modelId === id,
+      );
+      const favorites = existing
+        ? prefs.value.favorites.filter(
+            (item) => !(isModelGroupFavoriteProviderId(item.providerId) && item.modelId === id),
+          )
+        : [
+            ...prefs.value.favorites,
+            {
+              uid: createFavoriteUid(),
+              providerId: MODEL_GROUP_FAVORITE_PROVIDER_ID,
+              modelId: id,
+              agent: MODEL_GROUP_MOBILE_WIRE_AGENT,
+              effort: "",
+              fast: false as const,
+            },
+          ];
+      await prefs.save({ ...prefs.value, favorites });
     });
   };
   const detachModelGroup = modelGroupOptions?.onDetach
@@ -1921,13 +2192,17 @@ export function UnifiedModelPickerSheet(
       let applied: boolean | void;
       if (mergedHit) {
         if (modelGroupOptions?.onPickMerged) {
-          applied = await modelGroupOptions.onPickMerged(mergedHit.route.id, {
-            agent: p.agentKind,
-            providerId: mergedHit.candidate.providerId,
-            modelId: mergedHit.candidate.model,
-            effort: nextEffort ?? "",
-            fast: false,
-          });
+          applied = await modelGroupOptions.onPickMerged(
+            mergedHit.route.id,
+            {
+              agent: p.agentKind,
+              providerId: mergedHit.candidate.providerId,
+              modelId: mergedHit.candidate.model,
+              effort: nextEffort ?? "",
+              fast: false,
+            },
+            effort !== undefined ? { taskEffort: true } : undefined,
+          );
         } else {
           const apply = effort !== undefined
             ? (pluginEngineOptions.onConfigure ?? pluginEngineOptions.onSelect)
@@ -2129,7 +2404,15 @@ export function UnifiedModelPickerSheet(
           modelId: mergedHit.candidate.model,
         };
         if (modelGroupOptions?.onPickMerged) {
-          return (await modelGroupOptions.onPickMerged(mergedHit.route.id, concreteConfig)) !== false;
+          if (!reset && sameConfiguration(next, row.config)) return true;
+          const effortChanged = !reset && next.effort && next.effort !== row.config.effort;
+          const speedOnly = !reset && next.fast !== row.config.fast
+            && next.effort === row.config.effort && next.agent === row.config.agent;
+          return (await modelGroupOptions.onPickMerged(
+            mergedHit.route.id,
+            concreteConfig,
+            effortChanged ? { taskEffort: true } : speedOnly ? { speedOnly: true } : undefined,
+          )) !== false;
         }
         const configure = p.unified.onConfigure ?? p.unified.onSelect;
         const ok = await configure(concreteConfig, { deviceId: mergedHit.candidate.agentDeviceId ?? null });
@@ -2138,7 +2421,9 @@ export function UnifiedModelPickerSheet(
       }
       const routed = boundRoute(row, next);
       const configure = p.unified.onConfigure ?? p.unified.onSelect;
-      return routed ? configure(...routed) : configure(next);
+      const ok = await (routed ? configure(...routed) : configure(next));
+      if (ok && !p.existingSessionRoute) modelGroupOptions?.onAttach?.(null);
+      return ok;
     };
     void transact(async (isCurrent) => {
       const previousConfig =
@@ -2252,7 +2537,8 @@ export function UnifiedModelPickerSheet(
     const balance = mixedBalances.get(providerId);
     if (!balance || balance.left === null) return undefined;
     const summary = t("session.menu.usage.remaining", { percent: balance.left });
-    const soon = expiringLeft(balance.expiring);
+    const expiringSummary = summarizePoolExpiring(balance.expiring, balance.pool);
+    const soon = expiringSummary?.poolPercent ?? null;
     const sorted = sortExpiring(balance.expiring);
     const more = sorted.length - Math.min(sorted.length, EXPIRING_ROWS);
     const used = balance.members.filter((member) => !member.off && member.left !== null);
@@ -2262,16 +2548,83 @@ export function UnifiedModelPickerSheet(
         name: member.name,
         note: t(member.off ? "models.unified.mixed.off" : "models.unified.mixed.unreadable"),
       }));
-    const expiringTitle = sorted.length ? t("models.unified.mixed.expiringTitle", { count: sorted.length }) : undefined;
+    const expiringBaseTitle = sorted.length ? t("models.unified.mixed.expiringTitle", { count: sorted.length }) : undefined;
+    const expiringTotalSuffix =
+      expiringSummary !== null && balance.pool && (balance.pool.measuredMemberCount >= 2 || expiringSummary.tokens !== null)
+        ? expiringSummary.tokens !== null
+          ? t("models.unified.mixed.expiringTotalTokens", {
+              percent: expiringSummary.poolPercent,
+              tokens: formatCapacityTokens(expiringSummary.tokens),
+            })
+          : t("models.unified.mixed.expiringTotal", { percent: expiringSummary.poolPercent })
+        : null;
+    const expiringTitle = expiringBaseTitle && expiringTotalSuffix
+      ? `${expiringBaseTitle} · ${expiringTotalSuffix}`
+      : expiringBaseTitle;
+    const pool = balance.pool ?? null;
+    const poolRecoveryTarget = poolRecoveryTargetPercent(pool, now);
+    const cycleRemaining =
+      poolRecoveryTarget !== null && poolRecoveryTarget > balance.left + 1
+        ? poolRecoveryTarget
+        : undefined;
+    const shortThrottled = pool?.shortThrottled === true;
+    const tokensText =
+      pool?.totalUsableTokens != null && pool.totalFullTokens != null
+        ? t("models.unified.mixed.tokensRemaining", {
+            remaining: formatCapacityTokens(pool.totalUsableTokens),
+            total: formatCapacityTokens(pool.totalFullTokens),
+          })
+        : null;
+    const poolMemberByKey = new Map((pool?.members ?? []).map((member) => [member.id, member]));
+    const poolMemberByName = new Map((pool?.members ?? []).map((member) => [member.name, member]));
+    const nextWave = pool?.recovery.nextWave ?? null;
+    const recoveryHint =
+      nextWave !== null && nextWave.deltaPercent >= 5 && (shortThrottled || balance.left <= 30)
+        ? (() => {
+            const duration = formatQuotaResetCountdown(Math.round(nextWave.atMs / 1000), now, t);
+            if (!duration) return null;
+            const target =
+              pool
+                ? (projectPoolPercentAt(pool, nextWave.atMs, now) ?? nextWave.projectedPercent)
+                : nextWave.projectedPercent;
+            return `${duration} → ${target}%`;
+          })()
+        : null;
+    const headerSummaryParts = [
+      summary,
+      shortThrottled && pool?.cycleRemainingPercent != null && pool.cycleRemainingPercent > balance.left + 1
+        ? t("models.unified.mixed.cycleRemaining", { percent: pool.cycleRemainingPercent })
+        : null,
+      tokensText,
+      recoveryHint,
+      soon !== null ? t("models.unified.mixed.expiringShort") : null,
+    ].filter(Boolean);
     return {
       remaining: balance.left,
+      ...(cycleRemaining !== undefined ? { cycleRemaining } : {}),
       summary,
       ...(expiringTitle ? { resetDescription: expiringTitle } : {}),
-      mixed: soon === null ? {} : { expiringLeft: soon },
-      // 一行一件事：一共剩多少 → 逐个成员(只有一个成员时那个数就是它自己，不再写一遍) → 快过期的额度(最急的几份) → 没在用或读不到的。
+      mixed: {
+        ...(soon !== null ? { expiringLeft: soon } : {}),
+        ...(cycleRemaining !== undefined ? { cycleRemaining } : {}),
+      },
+      // 一行一件事：一共剩多少 → 逐个成员(只有一个成员时那个数就是它自己，不再写一遍) → 可以尽情用的额度(最先回满的几份) → 没在用或读不到的。
       label: [
-        soon === null ? summary : `${summary} · ${t("models.unified.mixed.expiringShort")}`,
-        ...(used.length >= 2 ? used.map((member) => `${member.name} · ${member.left}%`) : []),
+        headerSummaryParts.join(" · "),
+        ...(used.length >= 2
+          ? used.map((member) => {
+              const pm = poolMemberByKey.get(member.key) ?? poolMemberByName.get(member.name) ?? null;
+              const share =
+                pool?.hasWeightedCapacity && pm && pm.sharePercent > 0
+                  ? t("models.unified.mixed.memberShare", { percent: pm.sharePercent })
+                  : null;
+              const memberCycle =
+                pm?.cycleRemainingPercent != null && pm.cycleRemainingPercent > member.left! + 1
+                  ? t("models.unified.mixed.cycleRemaining", { percent: pm.cycleRemainingPercent })
+                  : null;
+              return [member.name, share, `${member.left}%`, memberCycle].filter(Boolean).join(" · ");
+            })
+          : []),
         ...(expiringTitle ? [
           expiringTitle,
           ...sorted.slice(0, EXPIRING_ROWS).map((item) => [
@@ -2279,8 +2632,7 @@ export function UnifiedModelPickerSheet(
             `${item.remaining}%`,
             t("models.unified.quotaResetIn", { duration: formatQuotaResetCountdown(item.resetsAt, now, t) ?? t("models.unified.quotaResetSoon") }),
           ].join(" · ")),
-          [more > 0 ? t("models.unified.mixed.expiringMore", { count: more }) : null, t("models.unified.mixed.expiringHint")]
-            .filter(Boolean).join(" · "),
+          ...(more > 0 ? [t("models.unified.mixed.expiringMore", { count: more })] : []),
         ] : []),
         ...(notes.length ? [notes.join(" · ")] : []),
       ].join("\n"),
@@ -2291,39 +2643,152 @@ export function UnifiedModelPickerSheet(
     if (mixed) return mixed;
     const quota = accountQuotaOf(providerId, deviceId);
     if (!quota?.members?.length) return undefined;
-    const overview = subscriptionQuotaOverview(quota.members, now);
-    const summary = overview.average === null ? t('models.unified.quotaUpdating')
-      : t('models.unified.quotaAverage', { percent: overview.average });
-    const members = quota.members.map((member, index) => ({
-      remaining: overview.members[index].remaining ?? undefined,
-      label: [member.accountIdentity ?? t('models.unified.accountFallback', { index: index + 1 }),
-        overview.members[index].remaining === null ? '—' : t('session.menu.usage.remaining', { percent: overview.members[index].remaining }),
-        overview.members[index].resetSoon ? t('models.unified.quotaResetSoon') : null,
-        member.resetsAt ? formatQuotaResetCountdown(member.resetsAt, now, t, member.windowMinutes ?? null) : null,
-      ].filter(Boolean).join(' · '),
-    }));
-    const nextReset = overview.nextResetIndex === null ? null : quota.members[overview.nextResetIndex];
-    const resetDescription = nextReset ? [
-      t('models.unified.quotaResetIn', { duration: formatQuotaResetCountdown(nextReset.resetsAt!, now, t, nextReset.windowMinutes ?? null) }),
-      t('session.menu.usage.remaining', { percent: overview.members[overview.nextResetIndex!].remaining }),
+    const weightedPool = computeWeightedQuotaPool(
+      quota.members.map((member, index) => ({
+        id: member.id ?? String(index),
+        dedupeKey: member.accountKey,
+        name: member.accountIdentity ?? t('models.unified.accountFallback', { index: index + 1 }),
+        family: member.source === 'codex' ? 'openai' : member.source === 'claude' ? 'anthropic' : member.source,
+        plan: member.plan ?? null,
+        capacity: member.capacity,
+        ...(member.usage ? { usage: member.usage } : { remainingPercent: member.remaining ?? null }),
+      })),
+      now,
+    );
+    const extractedMembers = quota.members.map((member) =>
+      member.usage ? extractAccountQuotaState({ usage: member.usage }, now) : null,
+    );
+    // The pool leaves out accounts it cannot read, so positions do not line up: match by id.
+    const weightedMemberOf = (index: number) => {
+      const id = quota.members![index]!.id ?? String(index);
+      return weightedPool.members.find((item) => item.id === id);
+    };
+    // What each row shows: usable now, or the cycle while another account can still run.
+    const shownRemaining = quota.members.map((member, index) => {
+      const ext = extractedMembers[index];
+      return ext !== null
+        ? Math.round(weightedPool.shortThrottled ? ext.usableNowPercent : ext.cycleRemainingPercent)
+        : member.remaining ?? null;
+    });
+    // "Use freely" reads the cycle: its remaining and its own reset, never the 5h countdown.
+    const overviewInputs = quota.members.map((member, index) => {
+      const ext = extractedMembers[index];
+      const cycle = ext !== null
+        ? {
+            remaining: Math.round(ext.cycleRemainingPercent),
+            resetsAt: ext.mainWindow && ext.mainWindow.resetsAtMs !== null ? ext.mainWindow.resetsAtMs / 1000 : null,
+          }
+        : member.remaining === undefined
+          ? { remaining: null, resetsAt: null }
+          : mobileCycleQuota({ ...member, remaining: member.remaining, resetsAt: member.resetsAt ?? null });
+      const weighted = weightedMemberOf(index);
+      return { ...cycle, weight: weighted?.share ?? 1, usableRemaining: weighted?.usableNowPercent ?? null };
+    });
+    const overview = subscriptionQuotaOverview(overviewInputs, now);
+    const average = overview.average === null ? null : (weightedPool.usableNowPercent ?? overview.average);
+    const poolRecoveryTarget = poolRecoveryTargetPercent(weightedPool, now);
+    const cycleRemaining =
+      poolRecoveryTarget !== null && average != null && poolRecoveryTarget > average + 1
+        ? poolRecoveryTarget
+        : undefined;
+    const summary = average === null ? t('models.unified.quotaUpdating')
+      : t('models.unified.quotaAverage', { percent: average });
+    const members = quota.members.map((member, index) => {
+      const ext = extractedMembers[index];
+      const wm = weightedMemberOf(index);
+      const resetSoon = overview.members[index].resetSoon;
+      const cycleResetsAt = overviewInputs[index]!.resetsAt;
+      const memberRemaining = overview.members[index].remaining === null ? null : shownRemaining[index]!;
+      const memberCycle =
+        ext !== null && memberRemaining !== null && Math.round(ext.cycleRemainingPercent) > memberRemaining + 1
+          ? Math.round(ext.cycleRemainingPercent)
+          : member.shortThrottled && member.cycleRemaining !== undefined
+            ? member.cycleRemaining
+            : undefined;
+      const share =
+        weightedPool.hasWeightedCapacity && wm && wm.sharePercent > 0
+          ? t('models.unified.mixed.memberShare', { percent: wm.sharePercent })
+          : null;
+      return {
+        remaining: memberRemaining ?? undefined,
+        ...(memberCycle !== undefined ? { cycleRemaining: memberCycle } : {}),
+        label: [
+          member.accountIdentity ?? t('models.unified.accountFallback', { index: index + 1 }),
+          share,
+          memberRemaining === null ? '—' : t('session.menu.usage.remaining', { percent: memberRemaining }),
+          memberCycle !== undefined ? t('models.unified.mixed.cycleRemaining', { percent: memberCycle }) : null,
+          resetSoon ? t('models.unified.quotaResetSoon') : null,
+          resetSoon && cycleResetsAt
+            ? formatQuotaResetCountdown(cycleResetsAt, now, t)
+            : member.resetsAt ? formatQuotaResetCountdown(member.resetsAt, now, t, member.windowMinutes ?? null) : null,
+        ].filter(Boolean).join(' · '),
+      };
+    });
+    const nextReset = overview.nextResetIndex === null ? null : overviewInputs[overview.nextResetIndex]!;
+    const resetDescription = nextReset && overview.reset ? [
+      t('models.unified.quotaResetIn', { duration: formatQuotaResetCountdown(nextReset.resetsAt!, now, t) }),
+      t('session.menu.usage.remaining', { percent: overview.reset.remaining }),
     ].filter(Boolean).join(' · ') : undefined;
-    return { remaining: overview.average ?? undefined, summary, reset: overview.reset ?? undefined, resetParts: t('models.unified.quotaResetIn', { duration: '{time}' }).split('{time}'), resetDescription,
-      resetSoon: overview.resetSoonCount > 0, members,
-      label: [summary, ...members.map(member => member.label), t('models.unified.quotaAverageHint'),
-        overview.resetSoonCount ? t('models.unified.quotaResetHint') : null].filter(Boolean).join('\n'),
+    const expiringItems = quota.members.flatMap((member, index) => {
+      const mOverview = overview.members[index];
+      if (!mOverview.resetSoon) return [];
+      return [{
+        key: member.id ?? String(index),
+        remaining: mOverview.reminderRemaining,
+      }];
+    });
+    const expiringPoolPercent = expiringItems.length > 0
+      ? summarizePoolExpiring(expiringItems, weightedPool)?.poolPercent
+      : undefined;
+    const tokensText =
+      weightedPool.totalUsableTokens != null && weightedPool.totalFullTokens != null
+        ? t("models.unified.mixed.tokensRemaining", {
+            remaining: formatCapacityTokens(weightedPool.totalUsableTokens),
+            total: formatCapacityTokens(weightedPool.totalFullTokens),
+          })
+        : null;
+    const headerSummary = [
+      summary,
+      weightedPool.shortThrottled && weightedPool.cycleRemainingPercent != null && average != null && weightedPool.cycleRemainingPercent > average + 1
+        ? t("models.unified.mixed.cycleRemaining", { percent: weightedPool.cycleRemainingPercent })
+        : null,
+      tokensText,
+    ].filter(Boolean).join(' · ');
+    return {
+      remaining: average ?? undefined,
+      ...(cycleRemaining !== undefined ? { cycleRemaining } : {}),
+      summary,
+      reset: overview.reset ?? undefined,
+      resetParts: t('models.unified.quotaResetIn', { duration: '{time}' }).split('{time}'),
+      resetDescription,
+      resetSoon: overview.resetSoonCount > 0,
+      ...(expiringPoolPercent !== undefined || cycleRemaining !== undefined
+        ? { mixed: { ...(expiringPoolPercent !== undefined ? { expiringLeft: expiringPoolPercent } : {}), ...(cycleRemaining !== undefined ? { cycleRemaining } : {}) } }
+        : {}),
+      members,
+      label: [
+        headerSummary,
+        ...members.map(member => member.label),
+        t('models.unified.quotaAverageHint'),
+        overview.resetSoonCount ? t('models.unified.quotaResetHint') : null,
+      ].filter(Boolean).join('\n'),
     };
   }
-  const sourceQuota = (providerId: string, deviceId?: string) => {
+  const sourceQuota = (providerId: string, deviceId?: string): UnifiedMobileQuota | undefined => {
     const pool = poolQuota(providerId, deviceId);
     if (pool) return pool;
     const quota = accountQuotaOf(providerId, deviceId);
     return quota?.remaining === undefined ? undefined : {
       remaining: quota.remaining,
+      ...(quota.shortThrottled && quota.cycleRemaining !== undefined ? { cycleRemaining: quota.cycleRemaining } : {}),
       label: [
         (quota.resetsAt ? formatQuotaResetCountdown(quota.resetsAt, now, t, quota.windowMinutes ?? null) : null)
           ?? t("session.menu.usage.week"),
         t("session.menu.usage.remaining", { percent: quota.remaining }),
-      ].join(" · "),
+        quota.shortThrottled && quota.cycleRemaining !== undefined
+          ? t("models.unified.mixed.cycleRemaining", { percent: quota.cycleRemaining })
+          : null,
+      ].filter(Boolean).join(" · "),
     };
   };
   const remoteFilters = remoteDirectories.flatMap(({ catalog }) =>
@@ -2349,7 +2814,7 @@ export function UnifiedModelPickerSheet(
         },
       })),
   );
-  const visiblePluginEnginesForSources = (effectivePluginEngineOptions?.engines ?? []).filter((engine) => {
+  const visiblePluginEnginesForSources = standalonePluginEngines.filter((engine) => {
     const active = isSamePluginEngineChoice(effectivePluginEngineOptions?.active, engine) ? effectivePluginEngineOptions?.active : null;
     if ((!isPluginEngineSelectable(engine) || engine.hidden) && !active) return false;
     return pluginEngineModelRows(engine, active?.modelId).length > 0;
@@ -2362,9 +2827,9 @@ export function UnifiedModelPickerSheet(
   for (const engine of visiblePluginEnginesForSources) {
     const choiceKey = pluginEngineChoiceKey(engine);
     const isMergedPlugin = !engine.deviceId && isMobileSourceRouteProviderId(engine.providerId);
-    const filterQuota: UnifiedMobileQuota | undefined = isMergedPlugin
-      ? mixedQuota(engine.providerId)
-      : (() => {
+    const localMixedPlugin = !engine.deviceId ? mixedQuota(engine.providerId) : undefined;
+    const filterQuota: UnifiedMobileQuota | undefined = localMixedPlugin
+      ?? (() => {
           const quota = pluginEngineQuotaOf(choiceKey);
           return quota
             ? {
@@ -2376,6 +2841,7 @@ export function UnifiedModelPickerSheet(
     const pluginEngineMark = {
       name: engine.name,
       ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}),
+      ...(isMergedPlugin ? { routed: true } : {}),
     };
     const id = pluginEngineFilterId(engine.providerId, engine.deviceId);
     if (engine.deviceId) {
@@ -2470,16 +2936,20 @@ export function UnifiedModelPickerSheet(
     ...(isMobileSourceRouteProviderId(provider.id) ? { routeBlock: true as const } : {}),
   });
   // 被控电脑自己目录里的来源(「上次停在哪」只记这些)：「收藏」已收进「全部」页顶上的页签，不再单占来源行。
+  const mergedBuiltInProviders = listedProviders.filter((provider) => isMobileSourceRouteProviderId(provider.id));
+  // 合并后的供应商、合并后的插件引擎：只在「智能路由」那一格里(它下面的页签)，不单独占来源栏的一格。
+  const mergedRouteFilterIds = new Set([
+    ...mergedBuiltInProviders.map((provider) => provider.id),
+    ...mergedPluginFilters.map((item) => item.id),
+  ]);
   const localFilters: UnifiedMobilePickerViewProps["filters"] = [
     { id: "all", label: t("models.unified.all") },
-    // 「智能路由」那一块(2026-11-30 / 2026-12-02 用户裁决，与 Desktop 的「智能路由」那一格对应)：自定义路由页签命名为「自动」
-    // (有自己排的路由，或任务正由一条路由托管时才有)，以及每个合并后的供应商。在这一块里选模型才是交给路由挑来源；
-    // 合并进去的成员照常列在下面，在成员自己那一项里选就是只用那一家。
-    ...(modelGroupOptions?.rows.length || modelGroupOptions?.managedMeta
-      ? [{ id: MODEL_GROUPS_FILTER_ID, label: t("models.modelGroups.picker.autoTab"), routeBlock: true as const }]
+    // 「智能路由」一格(2026-12-05 用户裁决：手机的来源栏与 Desktop 左边那一列同构)：自己排的路由、任务正由一条路由托管，
+    // 或有合并后的供应商时才有。合并后的供应商收在这一格的页签里；在这一格里选模型才是交给路由挑来源。
+    // 合并进去的成员照常各占一格，在成员自己那一格里选就是只用那一家。
+    ...(modelGroupOptions?.rows.length || modelGroupOptions?.managedMeta || mergedRouteFilterIds.size
+      ? [{ id: MODEL_GROUPS_FILTER_ID, label: t("models.modelGroups.routing"), routeBlock: true as const }]
       : []),
-    ...listedProviders.filter((provider) => isMobileSourceRouteProviderId(provider.id)).map(providerFilter),
-    ...mergedPluginFilters,
     ...localPluginFilters,
     ...listedProviders.filter((provider) => !isMobileSourceRouteProviderId(provider.id)).map(providerFilter),
   ];
@@ -2496,10 +2966,11 @@ export function UnifiedModelPickerSheet(
   // 打开时默认定位到当前选中项所在那一栏（含对应厂商二级页签，2026-12-02 用户裁决）。
   const allFilterIds = new Set([
     ...localFilters.map((item) => item.id),
+    ...mergedRouteFilterIds,
     ...sourceFilters.map((item) => item.id),
     ...remotePluginFilters.map((item) => item.id),
   ]);
-  const initialSelectionFilter = (() => {
+  const initialSelectionSource = (() => {
     if (modelGroupActive) return allFilterIds.has(MODEL_GROUPS_FILTER_ID) ? MODEL_GROUPS_FILTER_ID : null;
     if (selectedPluginFilter) return allFilterIds.has(selectedPluginFilter) ? selectedPluginFilter : null;
     if (shownMergedSourceId) return allFilterIds.has(shownMergedSourceId) ? shownMergedSourceId : null;
@@ -2511,14 +2982,19 @@ export function UnifiedModelPickerSheet(
     if (sourceId && keepModel.modelId && allFilterIds.has(sourceId)) return sourceId;
     return null;
   })();
+  // 当前选的是合并后的供应商(或合并后的插件引擎)：停在「智能路由」那一格，页签停在它上面。
+  const initialMergedRoute = initialSelectionSource && mergedRouteFilterIds.has(initialSelectionSource)
+    ? initialSelectionSource
+    : null;
+  const initialSelectionFilter = initialMergedRoute ? MODEL_GROUPS_FILTER_ID : initialSelectionSource;
   const selectedLocalEntryModelId =
     initialSelectionFilter && initialSelectionFilter === sourceId
       ? rows.find((item) => item.selected && item.entry.providerId === sourceId)?.entry.modelId ?? keepModel.modelId
       : null;
-  const initialSelectionBrand =
+  const initialSelectionBrand = initialMergedRoute ?? (
     selectedLocalEntryModelId && !shownMergedSourceId
       ? modelBrand({ id: selectedLocalEntryModelId })?.key ?? null
-      : null;
+      : null);
   useEffect(() => {
     if (!p.visible || filterTouched.current || !initialSelectionFilter) return;
     setFilter(initialSelectionFilter);
@@ -2538,7 +3014,7 @@ export function UnifiedModelPickerSheet(
       : capability.supportsUltrafastMode ? ["standard", "fast", "ultrafast"] : ["standard", "fast"];
     const efforts = capability.efforts.length >= 2 ? capability.efforts : [];
     if (!efforts.length && !speeds.length) return null;
-    return { efforts, ...(capability.defaultEffort ? { recommendedEffort: capability.defaultEffort } : {}), speeds };
+    return { efforts, speeds };
   };
   // 一个来源里有好几家厂商的模型(Cindy AI 这样的聚合来源)时，列表顶上按厂商分一层：全部，或某一家。三家以上才出现；
   // 认不出厂商的模型只在「全部」里。「全部」来源、收藏与搜索时不分。每个来源各记各的选择。
@@ -2561,28 +3037,13 @@ export function UnifiedModelPickerSheet(
       ...(group.items ? { items: group.items.filter((item) => item.kind === "model" && modelBrand({ id: item.row.entry.modelId })?.key === activeBrand) } : {}),
     }))
     .filter((group) => group.rows.length > 0);
-  // Re-resolve the draft against current capabilities and the visible list on each
-  // render. A removed device, source or favorite cannot be applied from stale state.
-  const quickRow = quick
-    ? (showOther ? [...shownGroups, ...otherGroups] : shownGroups).flatMap(group => group.rows)
-      .find(item => quick.key ? item.key === quick.key : item.selected)
-    : undefined;
-  const quickCap = quickRow?.entry.capabilities[quickRow.config.agent];
-  const quickFast = !!quickRow && !!quickCap?.supportsFastMode && (!!quickRow.remoteDevice || fastCapable(quickRow.config.agent));
-  const quickEfforts: readonly string[] = quickCap?.efforts ?? [];
-  const quickConfig = quickRow && quick ? {
-    ...quickRow.config,
-    effort: quick.effort && quickEfforts.includes(quick.effort) ? quick.effort : quickRow.config.effort,
-    fast: quickFast && (quick.fast !== "ultrafast" || quickCap?.supportsUltrafastMode)
-      ? quick.fast ?? quickRow.config.fast : false,
-  } : null;
   const allSubTabs: UnifiedMobilePickerViewProps["subTabs"] | undefined =
     !query.trim() && shownFilter === "all" && prefs.favoritesReady
       ? {
           label: t("models.unified.all"),
           tabs: [
-            { key: BRAND_ALL, label: t("models.unified.all") },
-            { key: "favorites", label: t("models.unified.favorites") },
+            { key: BRAND_ALL, label: t("models.unified.subTabAll"), symbol: "all" },
+            { key: "favorites", label: t("models.unified.favorites"), symbol: "favorites" },
           ],
           active: allFavoritesSub ? "favorites" : BRAND_ALL,
           onSelect: (key: string) => {
@@ -2595,15 +3056,115 @@ export function UnifiedModelPickerSheet(
           },
         }
       : undefined;
+  // 只有一条合并路由、又没有自己排的路由时，「全部路由」和它是同一份列表，不分页签。
+  const smartRouteSubTabs: UnifiedMobilePickerViewProps["subTabs"] | undefined =
+    !query.trim()
+    && shownFilter === MODEL_GROUPS_FILTER_ID
+    && mergedRouteFilterIds.size + (modelGroupRows.length || modelGroupOptions?.managedMeta ? 1 : 0) > 1
+      ? {
+          label: t("models.modelGroups.routing"),
+          tabs: [
+            { key: BRAND_ALL, label: t("models.modelGroups.picker.allRoutes"), symbol: "all" },
+            ...(modelGroupRows.length || modelGroupOptions?.managedMeta
+              ? [{ key: "custom", label: t("models.modelGroups.picker.customRoutes"), symbol: "routes" as const }]
+              : []),
+            ...mergedBuiltInProviders.map((provider) => ({
+              key: provider.id,
+              label: sourceRouteShortNames.get(provider.name) ?? provider.name,
+              providerMark: providerFilter(provider).providerMark!,
+            })),
+            ...mergedPluginFilters.map((item) => ({
+              key: item.id,
+              label: sourceRouteShortNames.get(item.label) ?? item.label,
+              ...(item.pluginEngineMark ? { pluginEngineMark: item.pluginEngineMark } : {}),
+            })),
+          ],
+          active: smartRouteSubPick,
+          onSelect: (key: string) => {
+            subTouched.current = true;
+            const sub = key === BRAND_ALL ? null : key;
+            setSubPicks((previous) => Object.fromEntries([
+              ...Object.entries(previous).filter(([id]) => id !== MODEL_GROUPS_FILTER_ID),
+              ...(sub ? [[MODEL_GROUPS_FILTER_ID, sub] as [string, string]] : []),
+            ]));
+          },
+        }
+      : undefined;
+  const fallbackOption = p.unified.fallbackOption;
+  const shownFallbackOption = fallbackOption && (
+    !query.trim()
+    || `${fallbackOption.title} ${fallbackOption.subtitle ?? ""}`
+      .toLocaleLowerCase()
+      .includes(query.trim().toLocaleLowerCase())
+  )
+    ? {
+        title: fallbackOption.title,
+        ...(fallbackOption.subtitle ? { subtitle: fallbackOption.subtitle } : {}),
+        selected: fallbackOption.selected,
+        onSelect: () => {
+          void transact(async (isCurrent) => {
+            const applied = await fallbackOption.onSelect();
+            if (applied !== false && isCurrent()) p.onClose();
+          });
+        },
+      }
+    : undefined;
+  const matchedHostRoutedHarnesses =
+    row && pluginEngineOptions && !row.remoteDevice
+      ? matchingHostRoutedPluginHarnesses(
+          pluginEngineOptions.engines,
+          row.entry,
+          null,
+          provider,
+        ).map((engine) => {
+          const routedProviderId = pluginEngineHostRoutedProviderId(engine.key, row.entry.providerId);
+          const wireModelId = resolveHostRoutedPluginHarnessModelId(
+            engine,
+            row.entry,
+            row.config.agent,
+            row.config.modelId,
+          );
+          const selected =
+            effectivePluginEngineOptions?.active?.providerId === routedProviderId
+            && effectivePluginEngineOptions?.active?.modelId === wireModelId;
+          return {
+            key: engine.key,
+            name: engine.name,
+            ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}),
+            selected,
+            onSelect: () => {
+              void transact(async (isCurrent) => {
+                const applied = await pluginEngineOptions.onSelect({
+                  providerId: routedProviderId,
+                  modelId: wireModelId,
+                  ...(isPluginEngineEffort(row.config.effort) ? { effort: row.config.effort } : {}),
+                });
+                if (applied !== false && isCurrent()) {
+                  modelGroupOptions?.onAttach?.(null);
+                  p.onClose();
+                }
+              });
+            },
+          };
+        })
+      : [];
+  const showModelGroupsSection =
+    (all || (shownFilter === MODEL_GROUPS_FILTER_ID && (smartRouteSubPick === BRAND_ALL || smartRouteSubPick === "custom")))
+    && (modelGroupRows.length || modelGroupOptions?.managedMeta || modelGroupOptions?.unsupported);
   return (
     <UnifiedModelPickerView
       visible={p.visible}
-      {...(allSubTabs ? { subTabs: allSubTabs } : brandTabs && brandFilterId ? {
+      {...(allSubTabs ? { subTabs: allSubTabs } : smartRouteSubTabs ? { subTabs: smartRouteSubTabs } : brandTabs && brandFilterId ? {
         subTabs: {
           label: t("models.unified.brandTabs"),
           tabs: [
-            { key: BRAND_ALL, label: t("models.unified.all") },
-            ...brandTabs.map((brand) => ({ key: brand.key, label: brand.label, ...(brand.logoKind ? { logoKind: brand.logoKind } : {}) })),
+            { key: BRAND_ALL, label: t("models.unified.subTabAll"), symbol: "all" },
+            // 图标借用供应商那一套(同一份品牌图形)；没有图形的厂商按名字画首字(与 Desktop 相同)。
+            ...brandTabs.map((brand) => ({
+              key: brand.key,
+              label: brand.label,
+              providerMark: { name: brand.label, ...(brand.logoKind ? { logoKind: brand.logoKind } : {}) },
+            })),
           ],
           active: activeBrand,
           onSelect: (key: string) => {
@@ -2645,7 +3206,6 @@ export function UnifiedModelPickerSheet(
         setFilter(value);
         setOtherExpanded(null);
       }}
-      routesTitle={t("models.modelGroups.routing")}
       filters={[
         ...localFilters,
         ...sourceFilters,
@@ -2656,41 +3216,43 @@ export function UnifiedModelPickerSheet(
         count: otherCount, expanded: showOther, groups: showOther ? otherGroups : [],
         onToggle: () => setOtherExpanded(!showOther),
       } : undefined}
-      quick={otherCount || shownGroups.some(group => group.rows.length) ? {
-        active: !!quick,
-        onToggle: () => { if (!lock.current) setQuick(quick ? null : {}); },
-        row: quickRow && quickConfig ? { ...quickRow, config: quickConfig } : undefined,
-        efforts: quickEfforts,
-        fastCapable: quickFast,
-        ultrafastCapable: quickFast && !!quickCap?.supportsUltrafastMode,
-        onEffort: effort => {
-          if (!lock.current && quickRow && quickEfforts.includes(effort)) setQuick(current => current && { ...current, key: quickRow.key, effort });
-        },
-        onFast: fast => {
-          if (!lock.current && quickRow && quickFast && (fast !== "ultrafast" || quickCap?.supportsUltrafastMode))
-            setQuick(current => current && { ...current, key: quickRow.key, fast });
-        },
-        onApply: () => { if (quickRow && quickConfig) select({ ...quickRow, config: quickConfig }); },
-      } : undefined}
-      rowQuick={quick ? undefined : { optionsOf: quickOptions, onChange: (item, config) => change(config, false, item) }}
-      // 模型组那一段只在「全部」、搜索和「自动」那一项下面出现：选中某个来源时列的就是那个来源的模型(与 Desktop 相同；
-      // 2026-12-01 用户反馈：选了合并的 OpenAI，上面仍然冒出「日常主力」)。切到「自动」视图时隐藏冗余的「智能路由」组标题。
-      {...((all || shownFilter === MODEL_GROUPS_FILTER_ID)
-        && (modelGroupRows.length || modelGroupOptions?.managedMeta || modelGroupOptions?.unsupported)
+      rowQuick={{ optionsOf: quickOptions, onChange: (item, config) => change(config, false, item) }}
+      {...(showModelGroupsSection || hasModelGroupFavoriteRows
         ? {
             modelGroups: {
-              ...(shownFilter === MODEL_GROUPS_FILTER_ID ? {} : { title: t("models.modelGroups.title") }),
-              rows: modelGroupRows,
-              ...(modelGroupOptions?.unsupported ? {
+              ...(showModelGroupsSection
+                ? shownFilter === MODEL_GROUPS_FILTER_ID
+                  ? (smartRouteSubTabs && smartRouteSubPick === BRAND_ALL ? { title: t("models.modelGroups.picker.customRoutes") } : {})
+                  : { title: t("models.modelGroups.title") }
+                : {}),
+              rows: showModelGroupsSection ? modelGroupRows : [],
+              ...(showModelGroupsSection && modelGroupOptions?.unsupported ? {
                 unsupportedNotice: t("deviceLink.remoteError.capabilityUnavailable"),
               } : {}),
               onSelect: selectModelGroup,
-              ...(modelGroupOptions?.managedMeta ? { managedMeta: modelGroupOptions.managedMeta } : {}),
-              ...(detachModelGroup ? { onDetach: detachModelGroup } : {}),
+              ...(prefs.favoritesReady ? { onToggleFavorite: toggleModelGroupFavorite } : {}),
+              ...(showModelGroupsSection && modelGroupOptions?.managedMeta ? { managedMeta: modelGroupOptions.managedMeta } : {}),
+              ...(showModelGroupsSection && detachModelGroup ? { onDetach: detachModelGroup } : {}),
               ...(modelGroupOptions?.quickEffort ? { quickEffort: modelGroupOptions.quickEffort } : {}),
+              ...(rowEffortOptions && pickModelGroupEffort && rowEffortOptions.efforts.length >= 2
+                ? {
+                    rowEffort: {
+                      efforts: rowEffortOptions.efforts,
+                      hint: rowEffortOptions.hint ?? null,
+                      onPick: pickModelGroupEffort,
+                    },
+                  }
+                : {}),
             },
           }
         : {})}
+      {...(shownFallbackOption ? { fallbackOption: shownFallbackOption } : {})}
+      warningNotice={p.unified.warningNotice ?? null}
+      // 只写真实的电脑名：冷启动时名字还没读到，会先是「另一台电脑」这样的占位，那时不写这一行。
+      catalogDeviceLabel={knownMobileDeviceName(
+        hostDeviceId ?? '',
+        p.unified.catalogDeviceLabel ?? p.unified.remote?.hostDeviceName,
+      ) ?? null}
       {...(pluginEngineOptions && (pluginEngineGroups.length || hasPluginFavoriteRows)
         ? {
             pluginEngines: {
@@ -2707,6 +3269,7 @@ export function UnifiedModelPickerSheet(
         && !modelGroupActive
         && !shownMergedSourceId
         && !pluginEngineActive
+        && !selectedInOther
         && p.providersReady
         && modelNeedsReselection(p.modelVisibilityOverrides, p.agentKind, p.activeModelId, p.selectedProviderId)
           ? t('session.common.modelHiddenReselect', { model: p.activeModelId })
@@ -2715,11 +3278,11 @@ export function UnifiedModelPickerSheet(
       loading={!!p.loading}
       emptyHint={!query.trim() && offlineShareFilterIds.has(shownFilter)
         ? t("providerShare.picker.offlineNote")
-        : (p.emptyHint ?? t("models.picker.noResults"))}
-      onSelect={(value) => {
-        if (!quick) select(value);
-        else if (!value.disabled && !lock.current && value.key !== quickRow?.key) setQuick({ key: value.key });
-      }}
+        // 「收藏」页签还空着：告诉人怎么收藏，不说「没有匹配的模型」(那是搜不到时的话)。
+        : allFavoritesSub
+          ? t("models.unified.favoritesEmpty")
+          : (p.emptyHint ?? t("models.picker.noResults"))}
+      onSelect={select}
       onOptions={(row) => {
         if (lock.current) return;
         setPluginTarget(null);
@@ -2742,6 +3305,7 @@ export function UnifiedModelPickerSheet(
               agents: row.entry.candidates.filter((agent) =>
                 ALL_AGENTS.includes(agent),
               ),
+              ...(matchedHostRoutedHarnesses.length ? { hostRoutedHarnesses: matchedHostRoutedHarnesses } : {}),
               fastCapable:
                 !!cap?.supportsFastMode && (!!row.remoteDevice || fastCapable(row.config.agent)),
               onChange: change,

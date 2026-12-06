@@ -32,8 +32,14 @@ import {
   subscribeRemoteSubscriptionAccountsChanged,
 } from "@/device-link/DeviceLinkContext";
 import type { BalanceAccountUsage } from "@cindy/maker-shared/mixed-balance";
+import {
+  capacityPlanLabel,
+  sanitizeSubscriptionCapacityEstimates,
+  type SubscriptionCapacityEstimate,
+} from "@cindy/maker-shared/subscription-capacity";
 import type { BalancePool } from "./mobileMixedBalance";
 import {
+  mobileCycleQuota,
   mobileQuotaSource,
   mobileWeeklyQuota,
   quotaCountdown,
@@ -43,7 +49,12 @@ import {
 type QuotaValue = {
   source: QuotaSource;
   raw: unknown;
+  id?: string;
+  accountKey?: string;
   accountIdentity?: string | null;
+  plan?: string | null;
+  capacity?: SubscriptionCapacityEstimate[];
+  usage?: BalanceAccountUsage;
   members?: QuotaValue[];
   /** The whole account pool of this provider as read (paused accounts included): mixed balances average over it. */
   pool?: BalancePool;
@@ -62,9 +73,13 @@ type PickerPool = {
     limit: number;
     identity?: string;
     plan?: string;
+    planTier?: string;
+    planDisplayName?: string;
+    planType?: string;
     /** Host-verified login digest; the same login listed twice counts once. Older hosts omit it. */
     accountKey?: string;
     usage?: { claude?: unknown; codex?: { buckets: Record<string, unknown> } };
+    capacity?: unknown;
   }[];
 };
 
@@ -100,7 +115,7 @@ function quotaTimeKey(values: QuotaValues, now: number): string {
       quota && [
         quota.remaining,
         quota.resetsAt,
-        subscriptionQuotaOverview([quota], now).reset,
+        subscriptionQuotaOverview([mobileCycleQuota(quota)], now).reset,
         quota.resetsAt === null
           ? null
           : quotaCountdown(quota.resetsAt, now, undefined, quota.windowMinutes),
@@ -197,6 +212,7 @@ export function useMobileModelQuotas(
               key: quotaKey(catalog.deviceId, provider.id),
               source,
               poolKind: provider.subscriptionAccountPool ?? provider.subscriptionPool,
+              createdPool: Boolean(provider.subscriptionPool),
               identity: provider.openAiAccount ?? provider.subscriptionAccount,
             },
           ]
@@ -298,10 +314,11 @@ export function useMobileModelQuotas(
         deviceId: string;
         source: QuotaSource;
         poolKind?: "openai" | "anthropic";
+        createdPool?: boolean;
       }[];
       const values: QuotaValues = {};
       await Promise.all(
-        items.map(async ({ id, source, key, deviceId: sourceDeviceId, poolKind }) => {
+        items.map(async ({ id, source, key, deviceId: sourceDeviceId, poolKind, createdPool }) => {
           try {
             const sourceTaskId =
               sourceDeviceId === deviceId ? taskId : undefined;
@@ -340,9 +357,16 @@ export function useMobileModelQuotas(
               if (pool && account !== undefined) {
                 const accountValue = (member: typeof account): QuotaValue => {
                   const buckets = member?.usage?.codex?.buckets;
+                  const plan = capacityPlanLabel(source, member);
+                  const capacity = sanitizeSubscriptionCapacityEstimates(member?.capacity);
                   return {
                     source,
+                    ...(typeof member?.id === "string" ? { id: member.id } : {}),
+                    ...(typeof member?.accountKey === "string" && member.accountKey ? { accountKey: member.accountKey } : {}),
                     accountIdentity: member?.identity?.trim() || null,
+                    ...(typeof plan === "string" && plan.trim() ? { plan: plan.trim() } : {}),
+                    ...(capacity ? { capacity } : {}),
+                    ...(member?.usage ? { usage: member.usage as BalanceAccountUsage } : {}),
                     raw:
                       source === "claude"
                         ? (member?.usage?.claude ?? null)
@@ -360,15 +384,21 @@ export function useMobileModelQuotas(
                 };
                 const members = subscriptionQuotaAccounts(pool);
                 const balancePool: BalancePool = {
-                  accounts: pool.accounts.map((member) => ({
-                    ...(typeof member.id === "string" ? { id: member.id } : {}),
-                    paused: member.paused === true,
-                    status: member.status,
-                    running: member.running,
-                    ...(member.identity?.trim() ? { identity: member.identity.trim() } : {}),
-                    ...(typeof member.accountKey === "string" && member.accountKey ? { accountKey: member.accountKey } : {}),
-                    ...(member.usage ? { usage: member.usage as BalanceAccountUsage } : {}),
-                  })),
+                  accounts: pool.accounts.map((member) => {
+                    const plan = capacityPlanLabel(source, member);
+                    const capacity = sanitizeSubscriptionCapacityEstimates(member.capacity);
+                    return {
+                      ...(typeof member.id === "string" ? { id: member.id } : {}),
+                      paused: member.paused === true,
+                      status: member.status,
+                      running: member.running,
+                      ...(member.identity?.trim() ? { identity: member.identity.trim() } : {}),
+                      ...(typeof member.accountKey === "string" && member.accountKey ? { accountKey: member.accountKey } : {}),
+                      ...(typeof plan === "string" && plan.trim() ? { plan: plan.trim() } : {}),
+                      ...(capacity ? { capacity } : {}),
+                      ...(member.usage ? { usage: member.usage as BalanceAccountUsage } : {}),
+                    };
+                  }),
                 };
                 values[key] = {
                   ...(account && (pool.boundAccountId || members.length <= 1)
@@ -384,6 +414,7 @@ export function useMobileModelQuotas(
                 return;
               }
             }
+            if (createdPool) return;
             const channel =
               source === "codex"
                 ? "maker:usage:codex-rate-limits"

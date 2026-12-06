@@ -395,6 +395,13 @@
     "failed": "互動之頁未能啟，請察連線與法器之版後再試。"
   },
   "openLinkHost": "啟 {{host}}",
+  "structuredStatusRunning": "行之中",
+  "structuredStatusQueued": "待列",
+  "structuredStatusSuccess": "已成",
+  "structuredStatusFailure": "未成",
+  "structuredStatusWaiting": "候之",
+  "structuredStatusCancelled": "已罷",
+  "structuredStatusSkipped": "已略",
   "prStatus": {
     "checksFailed": "未成",
     "checksPending": "方行",

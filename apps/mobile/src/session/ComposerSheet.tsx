@@ -17,8 +17,12 @@ export interface ComposerSheetProps {
   /** Protect an unsaved or in-flight form; explicit Back/Save remains available. */
   preventDismiss?: boolean;
   nativeHeader?: ReactNode;
-  /** Keep the native root list mounted while a secondary page is shown. */
-  nativeRoot?: { active: boolean; header?: ReactNode; content: ReactNode; initialScrollTargetId?: string };
+  /**
+   * Keep the native root list mounted while a secondary page is shown.
+   * `scrollResetKey`: the root list starts again from the top whenever this changes (switching the list to another
+   * source, for example). Without it the list keeps the previous content's scroll offset.
+   */
+  nativeRoot?: { active: boolean; header?: ReactNode; content: ReactNode; initialScrollTargetId?: string; scrollResetKey?: string };
   visible: boolean;
   onClose(): void;
   onClosed?(): void;

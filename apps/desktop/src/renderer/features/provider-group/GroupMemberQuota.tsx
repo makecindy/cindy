@@ -338,8 +338,8 @@ function GroupMemberDeviceQuota({
     // 紧贴在电脑这一行下面：行本身已说明是哪台电脑，卡片不再出「Claude · 套餐」标题行。
     // 空内容不能带负边距，否则它会折叠到外层，把点击的格子先拉矮 4px。
     <div id={id} data-testid="provider-group-member-quota" className={cn((listedAccounts || visibleCard || note) && '-mt-1', inset)}>
-      {listedAccounts ? (
-        <GroupMemberAccountList accounts={listedAccounts} hideAccountNames={listedAccounts.length === 1} />
+      {listedAccounts && target.kind !== 'share' ? (
+        <GroupMemberAccountList accounts={listedAccounts} providerId={target.providerId} hideAccountNames={listedAccounts.length === 1} />
       ) : visibleCard ? (
         <QuotaHoverCard variant="embedded" hideIdentity account={visibleCard} />
       ) : note ? (

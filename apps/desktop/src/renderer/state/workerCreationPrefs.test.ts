@@ -1,18 +1,26 @@
 // @vitest-environment jsdom
 import { dataOwnerStorageKey } from '../../main/dataOwnerPath';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { resolveActivePluginEngine, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
+  applyWorkerRolesMutation,
+  fromRemoteWorkerDefaults,
+  fromRemoteWorkerRoles,
+  leadDefaultFromDraft,
   readLocalWorkerCreationSelection,
   readWorkerCreationPrefs,
   readWorkerRolePrefs,
   rememberWorkerRoleSubmission,
   restoreWorkerPermissionModePreference,
   setWorkerPermissionModePreference,
+  toRemoteWorkerRoles,
   workerModelSelectionScope,
   workerPermissionOverride,
   writeWorkerCreationPrefs,
+  type WorkerModelGroupSelection,
   type WorkerModelSelection,
+  type WorkerPluginEngineSelection,
 } from './workerCreationPrefs';
 
 // Test value: the production localStorage entry used to expose account ids in its
@@ -129,4 +137,144 @@ it.each(['missing', 'throwing'] as const)('leaves legacy preferences untouched w
   expect(window.localStorage.getItem('workerCreationPrefs')).toBe(legacy);
   writeWorkerCreationPrefs(prefs);
   expect(window.localStorage.getItem('workerCreationPrefs')).toBe(legacy);
+});
+
+// Regression(unit/jsdom): plugin engines and custom model groups must survive localStorage
+// persistence and remote host role sync without polluting legacy built-in agent slots or
+// leaking non-built-in routes into MCP local tool defaults.
+it('persists and syncs plugin engine, custom model group, and merged built-in routes without polluting legacy slots', () => {
+  const owner = 'route-owner';
+  const modelScope = workerModelSelectionScope(owner, 'local');
+  const pluginRoute: WorkerPluginEngineSelection = {
+    agent: 'acp',
+    providerId: 'acp-plugin:demo:engine',
+    model: 'engine-pro',
+    effort: 'high',
+    agentDeviceId: null,
+    modelGroup: 'src:merged:engine-pro',
+  };
+  const customGroupRoute: WorkerModelGroupSelection = {
+    kind: 'model-group',
+    modelGroup: 'route-aesthetic',
+  };
+  const mergedBuiltInRoute: WorkerModelSelection = {
+    ...route,
+    modelGroup: 'src:merged:test-model',
+  };
+
+  // 1. Plugin engine mutation updates role + host route, leaves legacy lastAgent/codex untouched,
+  // and does not leak into readLocalWorkerCreationSelection (built-in MCP defaults only).
+  const afterPlugin = applyWorkerRolesMutation(
+    { ...DEFAULT_WORKER_CREATION_PREFS, lastAgent: 'claude-code' },
+    owner,
+    {
+      kind: 'remember',
+      role: 'reviewer',
+      pluginEngine: {
+        providerId: pluginRoute.providerId,
+        model: pluginRoute.model,
+        effort: pluginRoute.effort,
+        agentDeviceId: null,
+        modelGroup: pluginRoute.modelGroup,
+      },
+      choice: {
+        agent: 'codex',
+        route: null,
+        pluginEngine: {
+          providerId: pluginRoute.providerId,
+          model: pluginRoute.model,
+          effort: pluginRoute.effort,
+          agentDeviceId: null,
+          modelGroup: pluginRoute.modelGroup,
+        },
+        modelGroup: null,
+      },
+    },
+  );
+  writeWorkerCreationPrefs(afterPlugin);
+  const reloadedPlugin = readWorkerCreationPrefs();
+  expect(reloadedPlugin.lastAgent).toBe('claude-code');
+  expect(reloadedPlugin.modelSelectionByHost?.[modelScope]).toEqual(pluginRoute);
+  expect(readWorkerRolePrefs(reloadedPlugin, owner).memory.reviewer?.modelSelectionByHost?.[modelScope]).toEqual(pluginRoute);
+  expect(readLocalWorkerCreationSelection(owner)).toBeNull();
+
+  // Remote round-trip preserves pluginEngine on both defaults and role memory.
+  const remotePlugin = toRemoteWorkerRoles(reloadedPlugin, owner);
+  expect(fromRemoteWorkerDefaults(remotePlugin, modelScope)?.modelSelectionByHost?.[modelScope]).toEqual(pluginRoute);
+  expect(fromRemoteWorkerRoles(remotePlugin, modelScope).memory.reviewer?.modelSelectionByHost?.[modelScope]).toEqual(pluginRoute);
+
+  // 2. Custom model group mutation replaces host route without clobbering legacy slots.
+  const afterGroup = applyWorkerRolesMutation(reloadedPlugin, owner, {
+    kind: 'remember',
+    role: 'developer',
+    modelGroup: customGroupRoute.modelGroup,
+    choice: { agent: 'codex', route: null, pluginEngine: null, modelGroup: customGroupRoute.modelGroup },
+  });
+  writeWorkerCreationPrefs(afterGroup);
+  const reloadedGroup = readWorkerCreationPrefs();
+  expect(reloadedGroup.lastAgent).toBe('claude-code');
+  expect(reloadedGroup.modelSelectionByHost?.[modelScope]).toEqual(customGroupRoute);
+  expect(readLocalWorkerCreationSelection(owner)).toBeNull();
+  const remoteGroup = toRemoteWorkerRoles(reloadedGroup, owner);
+  expect(fromRemoteWorkerDefaults(remoteGroup, modelScope)?.modelSelectionByHost?.[modelScope]).toEqual(customGroupRoute);
+  expect(fromRemoteWorkerRoles(remoteGroup, modelScope).memory.developer?.modelSelectionByHost?.[modelScope]).toEqual(customGroupRoute);
+
+  // 3. Built-in route with attached merged source route persists modelGroup, while
+  // readLocalWorkerCreationSelection returns the normalized built-in fields only.
+  writeWorkerCreationPrefs({
+    ...reloadedGroup,
+    modelSelectionByHost: { [modelScope]: mergedBuiltInRoute },
+  });
+  expect(readWorkerCreationPrefs().modelSelectionByHost?.[modelScope]).toEqual(mergedBuiltInRoute);
+  expect(readLocalWorkerCreationSelection(owner)).toEqual(route);
+
+  // 4. Permission update on untouched non-built-in route sends choice without route fields,
+  // updating owner override while keeping modelSelectionByHost and legacy agent slots untouched.
+  const afterPermissionOnly = applyWorkerRolesMutation(reloadedGroup, owner, {
+    kind: 'remember',
+    role: 'reviewer',
+    permission: 'auto',
+    choice: { agent: reloadedGroup.lastAgent },
+  });
+  expect(workerPermissionOverride(afterPermissionOnly, owner)).toBe('auto');
+  expect(afterPermissionOnly.modelSelectionByHost?.[modelScope]).toEqual(customGroupRoute);
+  expect(afterPermissionOnly.lastAgent).toBe('claude-code');
+});
+
+// Regression(unit): choosing a plugin engine on another computer or a received share clears the
+// draft's agentDeviceId and keeps the location only on the engine. The Worker that follows the
+// Lead must be anchored there; otherwise the popover looks the engine up on this computer.
+it('anchors the draft Lead default to the plugin engine device, not the cleared draft agent device', () => {
+  const localEngine: PluginEngineChoice = {
+    key: 'antigravity:agy', providerId: 'acp-plugin:antigravity:agy', ghostId: 'antigravity', harnessId: 'agy',
+    name: 'Antigravity', availability: { state: 'available' }, reportsUsage: true,
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  const engines: PluginEngineChoice[] = [
+    localEngine,
+    { ...localEngine, deviceId: 'device-studio', deviceName: 'Studio' },
+    { ...localEngine, deviceId: 'share:dash-agy', deviceName: 'dash' },
+  ];
+  const leadFor = (deviceId?: string) => leadDefaultFromDraft({
+    pluginEngine: resolveActivePluginEngine(engines, {
+      providerId: localEngine.providerId,
+      ...(deviceId ? { deviceId } : {}),
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    }),
+    agent: 'codex',
+    agentDeviceId: null,
+  });
+
+  for (const deviceId of ['device-studio', 'share:dash-agy']) {
+    expect(leadFor(deviceId)).toEqual({
+      model: { agent: 'acp', model: 'gemini-4-neon', providerId: localEngine.providerId, effort: 'high' },
+      agentDeviceId: deviceId,
+    });
+  }
+  expect(leadFor().agentDeviceId).toBeNull();
+  expect(leadDefaultFromDraft({
+    pluginEngine: null, agent: 'codex', model: 'test-model', agentDeviceId: 'device-studio',
+  }).agentDeviceId).toBe('device-studio');
 });

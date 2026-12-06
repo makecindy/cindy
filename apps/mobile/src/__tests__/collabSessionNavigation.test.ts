@@ -7,6 +7,7 @@ import {
   findStackedSessionRoute,
   navigateToCollabSession,
   planCollabSessionNavigation,
+  resolveOrcaSourceSessionTarget,
   type CollabSessionNavigator,
   type CollabSessionRouteLike,
   type CollabSessionStateLike,
@@ -35,6 +36,34 @@ const deviceList: CollabSessionTarget = {
   deviceId: "pc",
   deviceName: "PC",
 };
+
+describe("resolveOrcaSourceSessionTarget", () => {
+  const workers = [
+    { sessionId: "local-worker" },
+    {
+      sessionId: "proxy-worker",
+      executionDevice: {
+        deviceId: "executor", deviceName: "Executor", remoteSessionId: "real-worker", reachable: true,
+      },
+    },
+  ];
+
+  it.each(["proxy-worker", "pc::proxy-worker"])(
+    "opens the execution task for a report from %s",
+    (source) => {
+      expect(resolveOrcaSourceSessionTarget(source, "pc", workers)).toEqual({
+        deviceId: "executor", sessionId: "real-worker",
+      });
+    },
+  );
+
+  it.each([
+    ["local-worker", { sessionId: "local-worker" }],
+    ["different-pc::proxy-worker", { deviceId: "different-pc", sessionId: "proxy-worker" }],
+  ])("keeps the original target for %s", (source, target) => {
+    expect(resolveOrcaSourceSessionTarget(source, "pc", workers)).toEqual(target);
+  });
+});
 
 const route = (
   target: CollabSessionTarget,

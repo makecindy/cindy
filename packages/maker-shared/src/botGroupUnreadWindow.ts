@@ -72,8 +72,12 @@ export class BotGroupUnreadWindow {
   prefetch(after: string, fetch: (cursor: string) => Promise<GroupReadingPage>) {
     if (this.closed || this.firstRequest?.after === after) return;
     const page = fetch(after);
-    void page.catch(() => undefined);
-    this.firstRequest = { after, page };
+    const request = { after, page };
+    this.firstRequest = request;
+    // Discard a failed speculative prefetch (e.g. while offline) so later online load() fetches fresh.
+    void page.catch(() => {
+      if (this.firstRequest === request) this.firstRequest = undefined;
+    });
   }
   private closed = false;
   getSnapshot = () => this.state;
@@ -97,7 +101,19 @@ export class BotGroupUnreadWindow {
     try {
       const request = this.firstRequest;
       this.firstRequest = undefined;
-      const page = await (request?.after === after ? request.page : fetch(after));
+      let page: GroupReadingPage;
+      if (request?.after === after) {
+        try {
+          page = await request.page;
+        } catch {
+          if (this.closed) return;
+          // If an in-flight speculative prefetch rejected just as the room recovered online,
+          // retry once with a fresh verified fetch instead of landing on a retry-only error state.
+          page = await fetch(after);
+        }
+      } else {
+        page = await fetch(after);
+      }
       if (this.closed) return;
       if (page.next !== null && BigInt(page.next) <= BigInt(after)) throw new Error('INVALID_PAGE_CURSOR');
       const plans = new Map([...this.state.plans, ...page.plans].map(plan => [plan.id, plan]));
