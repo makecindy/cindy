@@ -419,6 +419,7 @@ describe('sender-chosen steering into an active turn', () => {
       vendorOptions: { orcaRole: 'worker', orcaWorkerId: 'worker-1' } };
     const pending = () => coordinator.getQueueControlSnapshot(sid).pendingQueue;
     const reports = createOrcaWorkerReportQueue({
+      onReportContentMutated: async () => {},
       getSessionQueueSnapshot: async () => ({ pendingQueue: pending(), consumingClientIds: [],
         isWorking: false, willQueue: true, queuePaused: true }),
       ensureQueueRestored: async () => true,

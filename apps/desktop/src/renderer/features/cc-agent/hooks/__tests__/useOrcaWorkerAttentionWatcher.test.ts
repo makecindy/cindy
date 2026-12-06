@@ -55,6 +55,50 @@ describe('computeWorkerAttentionUpdates', () => {
     expect(result.toMark).toEqual([WORKER_ID]);
   });
 
+  // 类 B 守卫（greptile 7ASlgg/7ASo5D 2026-12-07）：dropped 的压制窗口是显式
+  // 轮次内标记，与到达顺序无关——同回合的 done 被压制，重启后的 done 正常点亮。
+  it('suppresses the same-round done after running→dropped regardless of arrival order', () => {
+    const first = computeWorkerAttentionUpdates(
+      states([WORKER_ID, 'running']),
+      [worker(WORKER_ID, 'running', { reportState: 'dropped' })],
+      LEAD_ID,
+    );
+    const second = computeWorkerAttentionUpdates(
+      first.nextStateByWorkerId,
+      [worker(WORKER_ID, 'done', { reportState: 'dropped' })],
+      LEAD_ID,
+    );
+
+    expect(second.toMark).toEqual([]);
+    expect(second.nextStateByWorkerId.get(WORKER_ID)?.droppedActive).toBe(true);
+  });
+
+  it('marks a done after a restart following a dropped round', () => {
+    const dropped = computeWorkerAttentionUpdates(
+      states([WORKER_ID, 'running']),
+      [worker(WORKER_ID, 'running', { reportState: 'dropped' })],
+      LEAD_ID,
+    );
+    const settled = computeWorkerAttentionUpdates(
+      dropped.nextStateByWorkerId,
+      [worker(WORKER_ID, 'done', { reportState: 'dropped' })],
+      LEAD_ID,
+    );
+    const restarted = computeWorkerAttentionUpdates(
+      settled.nextStateByWorkerId,
+      [worker(WORKER_ID, 'running')],
+      LEAD_ID,
+    );
+    const doneAgain = computeWorkerAttentionUpdates(
+      restarted.nextStateByWorkerId,
+      [worker(WORKER_ID, 'done')],
+      LEAD_ID,
+    );
+
+    expect(doneAgain.toMark).toEqual([WORKER_ID]);
+    expect(doneAgain.nextStateByWorkerId.get(WORKER_ID)?.droppedActive).toBeFalsy();
+  });
+
   it('marks attention for first observed done status so remount can restore unread state', () => {
     const result = computeWorkerAttentionUpdates(
       new Map(),

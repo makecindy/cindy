@@ -744,6 +744,40 @@ describe('orca_worker_bridge MCP helpers', () => {
   // 跨设备路径（remoteWorkerBridge 的 invokeTool 带 manageWorkerStatus:false）：report
   // 之前只渲染不落库（P2 codex-connector 2026-12-07）。改走 persistWorkerReportOutcome，
   // captureLocalWorkerReport 不再参与跨设备回执。
+  // 类 A 守卫（codex 7ASlgi 2026-12-07）：handler 入口捕获的轮次身份必须原样
+  // 穿透到服务侧，持久化前的对账才不依赖 await 的位置。
+  it('threads the caller turn identity captured at handler entry into the persist path', async () => {
+    const lead = makeSession('lead-1');
+    const persistOutcome = vi.fn<(accepted: boolean, receipt?: OrcaWorkerReportReceipt) => Promise<void>>(async () => {});
+    const persistWorkerReportOutcome = vi.fn(() => persistOutcome);
+    const turnIdentity = { turnGeneration: 41, runtime: { marker: 'runtime-A' } };
+    const h = makeWorkerBridgeLeadHarness(lead, undefined, undefined, {
+      persistWorkerReportOutcome,
+      captureWorkerTurnIdentity: () => turnIdentity,
+    });
+    const ctx = {
+      sessionId: 'worker-session-1',
+      agentKind: 'claude-code',
+      workingDir: '/repo',
+      mcpCallerKind: 'root' as const,
+      mcpCallerAttested: true,
+      vendorOptions: {
+        orcaRole: 'worker' as const,
+        orcaWorkerId: 'worker-1',
+        orcaWorkerSessionId: 'worker-session-1',
+      },
+    };
+
+    const json = parseToolJson(await h.provider.invokeTool(ctx as never, 'send_to_lead', {
+      worker_id: 'worker-1',
+      message: 'done: schema locked',
+      report: { state: 'ready' as const, summary: '做完了' },
+    }, { manageWorkerStatus: false }));
+    expect(json).toMatchObject({ ok: true });
+    expect(h.captureLocalWorkerReport).not.toHaveBeenCalled();
+    expect(persistWorkerReportOutcome).toHaveBeenCalledWith('worker-session-1', turnIdentity);
+  });
+
   it('persists the cross-device report through persistWorkerReportOutcome', async () => {
     const lead = makeSession('lead-1');
     const persistOutcome = vi.fn<(accepted: boolean, receipt?: OrcaWorkerReportReceipt) => Promise<void>>(async () => {});
@@ -770,7 +804,7 @@ describe('orca_worker_bridge MCP helpers', () => {
 
     expect(json).toMatchObject({ ok: true });
     expect(h.captureLocalWorkerReport).not.toHaveBeenCalled();
-    expect(persistWorkerReportOutcome).toHaveBeenCalledWith('worker-session-1');
+    expect(persistWorkerReportOutcome).toHaveBeenCalledWith('worker-session-1', undefined);
     expect(persistOutcome).toHaveBeenCalledExactlyOnceWith(true, { delivered: true, report });
   });
 
@@ -878,7 +912,11 @@ describe('orca_worker_bridge MCP helpers', () => {
 
     expect(json).toMatchObject({ ok: true, recorded: 'progress' });
     expect(lead.sent).toEqual([]);
-    expect(recordWorkerReport).toHaveBeenCalledWith('worker-session-1', expect.objectContaining({ state: 'progress' }));
+    expect(recordWorkerReport).toHaveBeenCalledWith(
+      'worker-session-1',
+      expect.objectContaining({ state: 'progress' }),
+      undefined,
+    );
     expect(h.finishReport).not.toHaveBeenCalled();
   });
 
@@ -1042,7 +1080,7 @@ describe('orca_worker_bridge MCP helpers', () => {
     // Its old accepted callback must not settle that newer task again.
     await accepted?.();
     expect(h.statusUpdates).toHaveLength(0);
-    expect(h.captureLocalWorkerReport).toHaveBeenCalledWith('worker-session-1');
+    expect(h.captureLocalWorkerReport).toHaveBeenCalledWith('worker-session-1', undefined);
     // Only a report that reached the Lead counts as delivered; a queued one is recorded by its
     // queue id because the Worker can still withdraw it.
     expect(h.finishReport).toHaveBeenCalledExactlyOnceWith(

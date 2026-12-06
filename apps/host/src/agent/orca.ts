@@ -577,6 +577,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     reportWithdrawalStanding: team.workerReportWithdrawalStanding,
     adoptQueuedReport: team.adoptWorkerQueuedReport,
+    onReportContentMutated: (workerSessionId, queuedMessageIds) =>
+      team.workerReportQueuedContentMutated(workerSessionId, queuedMessageIds),
     log,
   });
   async function discardWorkerWorktree(id: string) {

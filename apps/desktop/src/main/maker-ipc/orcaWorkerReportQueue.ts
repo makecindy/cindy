@@ -82,7 +82,7 @@ export interface OrcaWorkerReportQueueDeps
    * 排队回报内容被改写/撤回/合并后回调（含受影响的全部 id，merge 含存留 id）。
    * latest_report 投影若来自其中一条，必须失效——否则面板继续声称已改掉的「等回复」。
    */
-  onReportContentMutated?(workerSessionId: string, queuedMessageIds: readonly string[]): Promise<void>;
+  onReportContentMutated(workerSessionId: string, queuedMessageIds: readonly string[]): Promise<void>;
   getSessionQueueSnapshot(sessionId: string): Promise<{
     pendingQueue: AgentInputQueuedMessage[];
     consumingClientIds: string[];

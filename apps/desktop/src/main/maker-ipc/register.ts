@@ -4882,9 +4882,21 @@ let dispatchInterAgentMessageHolder: DispatchOrcaInterAgentMessage | null = null
 /** Local/SSH sessions settle reports without completing the Worker turn. */
 export function captureLocalWorkerReport(
   sessionId: string,
+  expectedTurn?: { turnGeneration?: number; runtime?: unknown },
 ): (accepted: boolean, receipt?: WorkerReportReceipt) => Promise<void> {
   if (!orcaTeamServiceForEvents) throw new Error('Orca team service is not initialized');
-  return orcaTeamServiceForEvents.captureLocalWorkerReport(sessionId);
+  return orcaTeamServiceForEvents.captureLocalWorkerReport(sessionId, expectedTurn);
+}
+
+/**
+ * 类 A 守卫（codex 7ASlgi 2026-12-07）：Worker 工具 handler 的第一行同步捕获调用方
+ * 轮次身份；服务侧持久化前对账，轮次跨界的迟到数据不落库。
+ */
+export function captureWorkerTurnIdentity(
+  sessionId: string,
+): { turnGeneration?: number; runtime?: unknown } | undefined {
+  if (!orcaTeamServiceForEvents) throw new Error('Orca team service is not initialized');
+  return orcaTeamServiceForEvents.captureWorkerTurnIdentity(sessionId);
 }
 
 /**
@@ -4894,9 +4906,10 @@ export function captureLocalWorkerReport(
  */
 export function persistWorkerReportOutcome(
   sessionId: string,
+  expectedTurn?: { turnGeneration?: number; runtime?: unknown },
 ): (accepted: boolean, receipt?: WorkerReportReceipt) => Promise<void> {
   if (!orcaTeamServiceForEvents) throw new Error('Orca team service is not initialized');
-  return orcaTeamServiceForEvents.persistWorkerReportOutcome(sessionId);
+  return orcaTeamServiceForEvents.persistWorkerReportOutcome(sessionId, expectedTurn);
 }
 
 /**

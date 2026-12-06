@@ -106,7 +106,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
     expect(prompt).toContain('"[Auto-bridged batch: <n> worker reports]" wraps n independent reports');
     expect(prompt).toContain('review all of them this turn and issue only necessary follow-ups');
-    expect(prompt).toContain('never treat it as a terminal result');
+    expect(prompt).toContain('judge it by the message body itself');
   });
 
   it('declares create_workers while preserving batch result reporting boundaries', () => {

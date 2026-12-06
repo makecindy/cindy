@@ -23,6 +23,8 @@ export interface WorkerAttentionRecord {
 }
 
 export interface WorkerAttentionState {
+  /** dropped 仍在压制本工作回合的 done（类 B 守卫：显式标记取代顺序推导）。 */
+  droppedActive?: boolean;
   status: OrcaWorkerStatus;
   reportState: string | null;
 }
@@ -47,12 +49,30 @@ export function computeWorkerAttentionUpdates(
 
   for (const worker of currentWorkers) {
     currentWorkerIds.add(worker.workerId);
+    const prev = prevStateByWorkerId.get(worker.workerId);
+    // 类 B 守卫（greptile 7ASlgg/7ASo5D 2026-12-07）：dropped 的压制窗口用显式
+    // 轮次内标记维护，不再从上一次快照的 status 推导——到达顺序无关：
+    // - dropped 到达置位；done 消费压制（标记保留，防同回合多帧 done 反复触发）；
+    // - done 后重新开工（running）= 重启，清除——下次 done 正常点亮未读；
+    // - 新结构化回报取代 dropped，清除。
+    const restartAfterDropped =
+      prev?.droppedActive === true && prev?.status === 'done' && worker.status === 'running';
+    const supersededByNewReport =
+      prev?.droppedActive === true
+        && worker.reportState !== null
+        && worker.reportState !== 'dropped';
+    const droppedActive =
+      ((prev?.reportState !== 'dropped' && worker.reportState === 'dropped')
+        || prev?.droppedActive === true)
+        && !restartAfterDropped
+        && !supersededByNewReport;
+
     nextStateByWorkerId.set(worker.workerId, {
       status: worker.status,
       reportState: worker.reportState,
+      droppedActive,
     });
 
-    const prev = prevStateByWorkerId.get(worker.workerId);
     // `done` persists until the result is viewed and acknowledged, so an initial
     // snapshot can safely restore unread attention after a late mount or reload.
     // dropped 回报(Lead 已收下、无需回复)到达即撤销未读标记:先到的 done 标记也要清,
@@ -61,9 +81,9 @@ export function computeWorkerAttentionUpdates(
     const justDropped = isDropped && prev?.reportState !== 'dropped';
     if (justDropped) toClear.push(worker.workerId);
     const enteredDone = prev?.status !== 'done' && worker.status === 'done';
-    // dropped 只压制与它同期的那次 done;它不是永久静音——Worker 重新开工后再次
-    // done(本轮没有新的结构化回报)时,残留的 dropped 不能继续吞掉未读标记。
-    const droppedCoversThisDone = isDropped && (justDropped || prev?.status === 'done');
+    // dropped 压制同一次工作回合的 done（到达顺序无关）；重启后的 done 由已清除的
+    // droppedActive 放行，未读标记正常点亮。
+    const droppedCoversThisDone = isDropped && droppedActive;
     const isViewed = worker.focused && worker.leadSessionId === activeSessionId;
     // 同一轮里后到的可行动结论取代 dropped:未读要重新点亮,否则最新结论得不到提示。
     const supersededDropped = !isDropped

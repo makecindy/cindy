@@ -3127,6 +3127,75 @@ describe('OrcaTeamService', () => {
     expect(getWorker().status).toBe('running');
   });
 
+  // 类 A 守卫（codex 7ASlgi 2026-12-07）：handler 入口捕获的轮次身份在持久化前
+  // 对账——worker 已进入下一轮时，上一轮的迟到回执既不投影也不结算新派单。
+  it('drops a receipt whose worker turn advanced after the handler captured its identity', async () => {
+    let generation = 5;
+    const runtime = {
+      isTurnRunning: () => false,
+      getTurnGeneration: () => generation,
+      hasLiveBackgroundWork: async () => false,
+    };
+    const { deps, getWorker, service } = createDeps({ getLiveSession: () => runtime });
+    await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: '干活' });
+    const identity = service.captureWorkerTurnIdentity('worker-session-1');
+    expect(identity?.turnGeneration).toBe(5);
+
+    generation = 6; // 轮次 B 已开跑，回执迟到
+    await service.captureLocalWorkerReport('worker-session-1', identity)(true, {
+      delivered: true,
+      report: { state: 'ready', summary: 'turn-A conclusion' },
+    });
+    expect(getWorker().status).toBe('running');
+    // 派发本身会清屏旧报告：只断言迟到回执没有新增写入。
+    const writesAfterDispatch = vi.mocked(deps.setWorkerLatestReport).mock.calls.length;
+    expect(service.hasPendingWorkerReports('lead-1')).toBe(true);
+
+    // 同一回执换新身份后正常投影与结算（终态先行，与在途语义一致）。
+    const fresh = service.captureWorkerTurnIdentity('worker-session-1');
+    const terminal = service.handleWorkerTerminalTurn({
+      sessionId: 'worker-session-1',
+      status: 'done',
+      finalText: '文本',
+    });
+    await service.captureLocalWorkerReport('worker-session-1', fresh)(true, {
+      delivered: true,
+      report: { state: 'ready', summary: 'turn-A conclusion' },
+    });
+    await terminal;
+    expect(getWorker().status).toBe('done');
+    expect(vi.mocked(deps.setWorkerLatestReport).mock.calls.length).toBeGreaterThan(writesAfterDispatch);
+    expect(service.hasPendingWorkerReports('lead-1')).toBe(false);
+  });
+
+  // 类 D 守卫（codex 7ASlge + 7ASo5B 2026-12-07）：结算写回通用 done 之后，
+  // 已映射的结构化结论（waiting→idle 等）必须保留，不得被洗掉。
+  it('settles with the applied report conclusion instead of a generic done', async () => {
+    const { deps, getWorker, service } = createDeps();
+    await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: '干活' });
+    const finish = service.captureLocalWorkerReport('worker-session-1');
+    const terminal = service.handleWorkerTerminalTurn({
+      sessionId: 'worker-session-1',
+      status: 'done',
+      finalText: '文本',
+    });
+    await finish(true, {
+      delivered: true,
+      report: { state: 'waiting', summary: 'blocked on credentials', question: 'which account?' },
+    });
+    await terminal;
+    expect(getWorker().status).toBe('idle');
+    expect(deps.setWorkerLatestReport).toHaveBeenCalledWith(
+      'worker-1',
+      expect.objectContaining({ state: 'waiting' }),
+    );
+
+    const identity = service.captureWorkerTerminalTurn('worker-session-1');
+    await service.settleReportedWorker(identity);
+    expect(getWorker().status).toBe('idle');
+    expect(deps.updateWorkerStatus).not.toHaveBeenCalledWith('worker-1', 'done', expect.anything());
+  });
+
   it('keeps the lead report outstanding while delivery is rejected', async () => {
     const onLeadWorkerReportsSettled = vi.fn();
     const sendAutoBridgeToLead = vi.fn(async () => ({ accepted: false }));
