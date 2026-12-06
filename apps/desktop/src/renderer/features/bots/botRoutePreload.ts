@@ -2,11 +2,13 @@
  * 伙伴路由与设置抽屉的共享按需加载器。
  *
  * 与 GhostPluginRoute / lazyPreviewLightboxes 同款思路：
- * - router.tsx 与悬停／按下／空闲预取共用同一份 Promise 缓存；预渲染预取和 router.tsx
- *   的路由懒加载在失败后会清缓存允许重试（已挂载的 React.lazy 组件沿用标准 Suspense 行为）；
- * - 主窗口首屏不把伙伴路由静态打进首屏，首帧稳定后仅预热轻量的壳与聊天视图分包
- *   （BotsFeatureLayout + BotSessionView + RemoteBotSessionView），不包含重型设置抽屉；
- * - 侧栏悬停／按下伙伴条目时按目标类型预取对应分包，进入设置时预取抽屉分包。
+ * - router.tsx、CompanionSplitPane 与悬停／按下／空闲预取共用同一份 Promise 缓存；
+ *   预渲染预取和 router.tsx 的路由懒加载在失败后会清缓存允许重试（已挂载的 React.lazy
+ *   组件沿用标准 Suspense 行为）；
+ * - 主窗口首屏不把伙伴路由静态打进首屏，首帧稳定后仅预热聊天视图分包
+ *   （BotsFeatureLayout + BotSessionView + RemoteBotSessionView + BotGroupChatView），
+ *   不包含重型设置抽屉与设置子页；
+ * - 侧栏悬停／按下伙伴或群聊条目时按目标类型预取对应分包，进入设置时预取抽屉分包。
  */
 
 export function createCachedModuleLoader<T>(importModule: () => Promise<T>) {
@@ -79,8 +81,8 @@ const PRELOAD_DELAY_MS = 2_500;
 const PRELOAD_IDLE_TIMEOUT_MS = 5_000;
 
 /**
- * 主窗口可见且首帧稳定后，在空闲时预取轻量的伙伴布局与对话视图分包
- * （不含设置抽屉、渠道配置与群聊），让首次点入伙伴不必等待分包加载。
+ * 主窗口可见且首帧稳定后，在空闲时预取伙伴布局与聊天视图分包（含本地伙伴、远程伙伴与群聊，
+ * 不含重型设置抽屉与设置子页），让首次点入伙伴或群聊不必等待分包加载。
  */
 export function scheduleBotRoutePreload(): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -90,6 +92,7 @@ export function scheduleBotRoutePreload(): () => void {
     layoutLoader.preload();
     sessionLoader.preload();
     remoteSessionLoader.preload();
+    groupChatLoader.preload();
   };
   const start = () => {
     if (document.visibilityState !== 'visible') return;

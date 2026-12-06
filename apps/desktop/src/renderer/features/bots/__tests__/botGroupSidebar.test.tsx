@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/lib/toast';
 import type { BotGroupOpenPlanSummary, BotGroupSummary } from '../../../../shared/botGroupChat';
 import { botGroupReadKey, markBotRead, resetBotReadStateForTests } from '../botReadState';
+import { clearBotGroupDetails } from '../botGroupDetailCache';
 
 vi.mock('@/hooks/useProviderOnboarding', () => ({
   useProviderOnboarding: () => ({ visible: false }),
@@ -46,6 +47,8 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
   isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
+  isDataOwnerPushCurrent: () => true,
+  subscribeDataOwnerGeneration: () => () => {},
 }));
 
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
@@ -181,6 +184,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearBotGroupDetails();
   vi.restoreAllMocks();
 });
 
@@ -1047,5 +1051,53 @@ describe('group pinning and unpinning', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.server.settings.archive' }));
     await waitFor(() => expect(mocks.manage).toHaveBeenCalledOnce());
     expect(readPinnedBotGroups('owner')).toEqual({});
+  });
+});
+
+describe('group pointerDown prefetch', () => {
+  // 本地群聊（摘要省略 serverBacked）与服务端群聊在列表态和头像条态按主按键均须触发实时预取，
+  // 且本地群聊不触发无意义的 cacheOnly 重复读；当前选中项、右键和修饰键不预取。
+  it('prefetches live group detail on primary pointerDown for both local and server groups', async () => {
+    const getBotGroup = vi.fn(async () => ({ ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'pending' }));
+    window.electronAPI.maker.getBotGroup = getBotGroup;
+    window.electronAPI.maker.onBotGroupChanged = () => () => {};
+    mocks.groups = [
+      group({ id: 'g-active', name: '当前群聊' }),
+      group({ id: 'g-local', name: '本地群聊' }),
+      group({ id: 'g-server', name: '云端群聊', serverBacked: true }),
+    ];
+    mocks.params = { groupId: 'g-active' };
+    mocks.pathname = '/bots/groups/g-active';
+
+    const view = await renderSidebar();
+    const activeRow = view.container.querySelector('[data-bot-group-id="g-active"]')!;
+    const localRow = view.container.querySelector('[data-bot-group-id="g-local"]')!;
+    const serverRow = view.container.querySelector('[data-bot-group-id="g-server"]')!;
+
+    fireEvent.pointerDown(activeRow, { button: 0 });
+    fireEvent.pointerDown(localRow, { button: 2 });
+    fireEvent.pointerDown(localRow, { button: 0, metaKey: true });
+    fireEvent.pointerDown(localRow, { button: 0, shiftKey: true });
+    expect(getBotGroup).not.toHaveBeenCalled();
+
+    // 本地群聊只发 1 次实时读取，不发 cacheOnly。
+    fireEvent.pointerDown(localRow, { button: 0 });
+    expect(getBotGroup).toHaveBeenCalledTimes(1);
+    expect(getBotGroup).toHaveBeenLastCalledWith('g-local', undefined);
+
+    // 服务端群聊先发 cacheOnly 磁盘快照读，同时发起实时读取。
+    fireEvent.pointerDown(serverRow, { button: 0 });
+    expect(getBotGroup).toHaveBeenCalledWith('g-server', { cacheOnly: true });
+    expect(getBotGroup).toHaveBeenCalledWith('g-server', undefined);
+
+    // 头像条模式下点击不同群聊同样触发预取。
+    clearBotGroupDetails();
+    getBotGroup.mockClear();
+    writeTeammatesViewMode('owner', 'icons');
+    view.unmount();
+    await renderSidebar();
+    fireEvent.pointerDown(screen.getByRole('button', { name: '本地群聊' }), { button: 0 });
+    expect(getBotGroup).toHaveBeenCalledTimes(1);
+    expect(getBotGroup).toHaveBeenCalledWith('g-local', undefined);
   });
 });

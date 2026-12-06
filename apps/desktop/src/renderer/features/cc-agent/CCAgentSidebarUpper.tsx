@@ -4573,10 +4573,12 @@ function CollapsedView({
         onMouseEnter={() => {
           preloadBotChatRoute('home');
           preloadBotChatRoute('local');
+          preloadBotChatRoute('group');
         }}
         onFocus={() => {
           preloadBotChatRoute('home');
           preloadBotChatRoute('local');
+          preloadBotChatRoute('group');
         }}
         onClick={() => navigateToView('bots')}
       />

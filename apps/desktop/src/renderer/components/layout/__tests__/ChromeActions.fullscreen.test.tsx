@@ -261,6 +261,11 @@ function Harness({
       <OpenPath label="open companion base" to="/bots/cindy" />
       <OpenPath label="open remote companion" to="/bots/remote/mac-2/cindy" />
       <OpenPath label="open group" to="/bots/groups/g-1" />
+      <OpenPath label="open group 2" to="/bots/groups/g-2" />
+      <OpenPath
+        label="open group notification"
+        to="/bots/groups/g-1?messageId=40000000-0000-4000-8000-000000000001"
+      />
       <OpenPath label="open direct group" to="/bots/groups/g-1?conversationKind=direct" />
       <OpenDraft />
       {/* CodeMirror 文件编辑器的真实 DOM 形状(FileBodyView 的 PlaintextEditor)。 */}
@@ -591,5 +596,29 @@ describe('session browse history buttons', () => {
       botProfilesMock.set([]);
     });
     expect(history.snapshot().ids).toEqual(['b', '/bots/cindy']);
+  });
+
+  it('walks back and forward across group chats, tasks, and notification jumps without replaying messageId', async () => {
+    const user = userEvent.setup();
+    renderAt('/cc-agent/a');
+
+    // 从通知带 ?messageId=... 进入群聊，切去第二个群聊再切普通任务；后退/前进沿栈还原各群聊。
+    await user.click(screen.getByRole('button', { name: 'open group notification' }));
+    await user.click(screen.getByRole('button', { name: 'open group 2' }));
+    await user.click(screen.getByRole('button', { name: 'open b' }));
+
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-2');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-1');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyBack' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/a');
+
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-1');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/bots/groups/g-2');
+    await user.click(screen.getByRole('button', { name: 'titleBar.historyForward' }));
+    expect(screen.getByTestId('path').textContent).toBe('/cc-agent/b');
   });
 });

@@ -1,6 +1,13 @@
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
-import { beginBotGroupDetailRead, cachedBotGroupDetail, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
+import {
+  beginBotGroupDetailRead,
+  cachedBotGroupDetail,
+  consumeBotGroupLiveDetail,
+  forgetBotGroupDetail,
+  preloadBotGroupDetail,
+} from './botGroupDetailCache';
+import { botOpenRoute } from './botNavigation';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
 import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
@@ -167,7 +174,7 @@ import {
   openBotGroupPlan,
   type BotGroupUnreadBoundary,
 } from './botGroupPresentation';
-import { botGroupApi, editBotGroupPlanStep, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
+import { botGroupApi, editBotGroupPlanStep, getBotGroupListSnapshot, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
 import { preloadBotGroupSettingsDrawer } from './botRoutePreload';
 import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 import { useGroupMentionHistory, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
@@ -414,8 +421,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     return localBots.some(bot => bot.id === member.botId && bot.status !== 'archived');
   }, [localBots]);
   const openMemberDirectChat = useCallback((member: BotGroupMemberView) => {
+    const localBot = localBots.find(bot => bot.id === member.botId);
+    if (localBot) {
+      const { to, state } = botOpenRoute(localBot);
+      if (state) navigate(to, { state });
+      else navigate(to);
+      return;
+    }
     navigate(`/bots/${encodeURIComponent(member.botId)}`);
-  }, [navigate]);
+  }, [localBots, navigate]);
   const quoteDraftScope = useRef(captureDraftRecoveryScope(attachmentScope)).current;
   /** 引用回复 waiting in this group's composer; the page is rebuilt per group. */
   const [quoteDraft, setQuoteDraft] = useState<BotGroupQuoteView | null>(
@@ -556,7 +570,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         const cacheDetail = beginBotGroupDetailRead(owner, groupId, direct);
         const displayed = stateRef.current;
         const readAttachmentSeq = attachmentSeqRef.current;
-        if (!hasTimeline && reloadVersion === 0) void preloadBotGroupDetail(groupId, direct).then(cached => {
+        // 本地群聊摘要不带 serverBacked=true，其 getBotGroup 本身就是本地 SQLite 直读且不支持 cacheOnly，
+        // 跳过重复预读；未加载列表、直聊或已升级别名仍保留磁盘缓存预读路径。
+        const listedGroup = !direct
+          ? getBotGroupListSnapshot().groups.find((item) => item.id === groupId)
+          : undefined;
+        const knownLocalGroup = listedGroup !== undefined && listedGroup.serverBacked !== true;
+        if (!hasTimeline && reloadVersion === 0 && !knownLocalGroup) void preloadBotGroupDetail(groupId, direct).then(cached => {
           if (!cached || hasTimeline || !isCurrent()) return;
           hasTimeline = true;
           const cachedGroup = applyBufferedAttachmentsToGroup(cached, readAttachmentSeq);
@@ -575,14 +595,24 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         // Older pages are not re-read, so their shares ask for the reply's current state.
         const shownShares = shown ? botGroupShownShares([...displayed.older, ...readingMessages]) : [];
         const includeHistoricalThreads = !direct && threadListOpenRef.current;
-        const result = sourceMessageIds.length || shownShares.length || includeHistoricalThreads
-          ? await api.getBotGroup(groupId, {
-              ...(direct ? { conversationKind: 'direct' as const } : {}),
-              ...(includeHistoricalThreads ? { includeHistoricalThreads: true } : {}),
-              ...(sourceMessageIds.length ? { sourceMessageIds } : {}),
-              ...(shownShares.length ? { shownShares } : {}),
-            })
-          : await api.getBotGroup(groupId, direct ? { conversationKind: 'direct' } : undefined);
+        // 每次发起读取均先消费并清理可能残留的 pointerDown 预取，避免非首轮读取后旧预取跨读取存活。
+        const prefetchedLive = consumeBotGroupLiveDetail(owner, groupId, direct);
+        const canReuseLivePrefetch =
+          current === 1 &&
+          reloadVersion === 0 &&
+          !sourceMessageIds.length &&
+          !shownShares.length &&
+          !includeHistoricalThreads;
+        const result = canReuseLivePrefetch && prefetchedLive
+          ? await prefetchedLive
+          : sourceMessageIds.length || shownShares.length || includeHistoricalThreads
+            ? await api.getBotGroup(groupId, {
+                ...(direct ? { conversationKind: 'direct' as const } : {}),
+                ...(includeHistoricalThreads ? { includeHistoricalThreads: true } : {}),
+                ...(sourceMessageIds.length ? { sourceMessageIds } : {}),
+                ...(shownShares.length ? { shownShares } : {}),
+              })
+            : await api.getBotGroup(groupId, direct ? { conversationKind: 'direct' } : undefined);
         if (!isApplicable()) return;
         // A committed stream delta overtook this full read. Keep it on screen;
         // the already queued read starts after the delta and reconciles everything.
