@@ -23286,7 +23286,21 @@
         "deviceOutdated": "Cindy on {{device}} is out of date. Update it to run Workers there.",
         "dirRejected": "The folder wasn't found on {{device}} or can't be used. The Worker wasn't created.",
         "dirUnavailable": "The folder on {{device}} is temporarily unavailable. Check the connection or network drive, then try again. The Worker wasn't created."
-      }
+      },
+      "memberLabel": "Collaborator",
+      "temporaryWorker": "Temporary Worker",
+      "companionHint": "Uses this companion’s model, memory, skills, and capabilities.",
+      "enableBotCollabTitle": "Start collaboration with {{name}}",
+      "enableBotCollabDescription": "Create a dedicated collaboration task led by {{name}}, and pick a companion or temporary Worker to join.",
+      "companionLeadDefaultTitle": "{{name}} · Collaboration",
+      "companionGoalLabel": "What should we work on together?",
+      "carrySourceContext": "Include recent chat with {{name}} ({{count}} msgs)",
+      "companionGoalPlaceholderWithContext": "Describe the goal or assignment (leave blank to continue from recent chat with {{name}})",
+      "companionGoalPlaceholderNoContext": "Describe what you want to work on together or assign…",
+      "companionDefaultContinueTask": "Review the recent conversation context with {{name}} above, share your recommendations or next steps, and report back to {{name}}.",
+      "companionNeedsUpdate": "Update required",
+      "companionNeedsUpdateTip": "Update Cindy on “{{device}}” to invite Buddies from that computer.",
+      "remoteCompanionHint": "Runs as this Buddy on “{{device}}”, reusing its memory, Skills, and model settings there."
     },
     "rolePill": {
       "unread": "Unread update",
@@ -23338,7 +23352,11 @@
       "viewWorkerInMainWindow": "View in main window",
       "remoteWorkerLoading": "Loading the task on {{device}}…",
       "remoteWorkerUnreachable": "{{device}} can't be reached right now. This Worker's task will appear again once it reconnects.",
-      "closeAria": "Close"
+      "closeAria": "Close",
+      "leadCompanionLabel": "Lead · {{name}}",
+      "expandSplitWorkers": "Show two worker panes side by side",
+      "collapseSplitWorkers": "Switch back to single worker pane",
+      "carriedSourceContextBadge": "Recent context included"
     },
     "workerProject": {
       "missingDirectory": "This directory no longer exists. Choose another directory.",

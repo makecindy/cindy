@@ -23288,7 +23288,21 @@
         "deviceOutdated": "Cindy auf {{device}} ist veraltet. Aktualisiere Cindy, um dort Worker auszuführen.",
         "dirRejected": "Der Ordner auf {{device}} wurde nicht gefunden oder kann nicht verwendet werden. Der Worker wurde nicht erstellt.",
         "dirUnavailable": "Der Ordner auf {{device}} ist vorübergehend nicht verfügbar. Prüfe die Verbindung oder das Netzlaufwerk und versuche es erneut. Der Worker wurde nicht erstellt."
-      }
+      },
+      "memberLabel": "Mitglied",
+      "temporaryWorker": "Temporärer Worker",
+      "companionHint": "Nutzt Modell, Speicher, Skills und Fähigkeiten dieses Partners.",
+      "enableBotCollabTitle": "Zusammenarbeit mit {{name}} starten",
+      "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Partner oder temporären Worker.",
+      "companionLeadDefaultTitle": "{{name}} · Zusammenarbeit",
+      "companionGoalLabel": "Woran wollt ihr gemeinsam arbeiten?",
+      "carrySourceContext": "Letzten Chat mit {{name}} mitnehmen ({{count}} Nachr.)",
+      "companionGoalPlaceholderWithContext": "Ziel oder Aufgabe beschreiben (leer lassen, um den letzten Chat mit {{name}} fortzuführen)",
+      "companionGoalPlaceholderNoContext": "Beschreibe das gemeinsame Ziel oder die Aufgabe…",
+      "companionDefaultContinueTask": "Prüfe den obigen Gesprächskontext mit {{name}}, teile deine Empfehlungen oder nächsten Schritte und melde an {{name}} zurück.",
+      "companionNeedsUpdate": "Update erforderlich",
+      "companionNeedsUpdateTip": "Aktualisiere Cindy auf „{{device}}“, um Buddys von diesem Computer einzuladen.",
+      "remoteCompanionHint": "Läuft als dieser Buddy auf „{{device}}“ und nutzt dort Speicher, Skills und Modelleinstellungen."
     },
     "rolePill": {
       "unread": "Ungelesenes Update",
@@ -23340,7 +23354,11 @@
       "viewWorkerInMainWindow": "Im Hauptfenster ansehen",
       "remoteWorkerLoading": "Aufgabe auf {{device}} wird geladen…",
       "remoteWorkerUnreachable": "{{device}} ist gerade nicht erreichbar. Die Aufgabe dieses Workers wird wieder angezeigt, sobald die Verbindung wiederhergestellt ist.",
-      "closeAria": "Schließen"
+      "closeAria": "Schließen",
+      "leadCompanionLabel": "Lead · {{name}}",
+      "expandSplitWorkers": "Zwei Worker-Bereiche nebeneinander anzeigen",
+      "collapseSplitWorkers": "Zurück zu einem Worker-Bereich",
+      "carriedSourceContextBadge": "Letzter Kontext übernommen"
     },
     "workerProject": {
       "missingDirectory": "Dieses Verzeichnis existiert nicht mehr. Wähle ein anderes Verzeichnis.",

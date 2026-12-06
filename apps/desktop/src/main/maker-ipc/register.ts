@@ -816,6 +816,7 @@ import {
   getWorkerLink,
   isActiveWorkerStatus,
   isOrphanedTeamInit,
+  linkBotToCollabSession,
   listWorkersByLead,
   markTeamEnded,
   markWorkersStatusByTeam,
@@ -830,9 +831,22 @@ import {
   setSessionOrcaRole,
   setTeamWorkerPermissionMode,
   setWorkerFocus,
+  unlinkBotCollabSession,
   updateWorkerIdentity,
   updateWorkerStatus,
 } from '../localDb/orcaTeamStore.js';
+import {
+  captureBotCreatedTaskResponsibility,
+  recordBotCollabLeadResponsibility,
+} from './botTaskCreation.js';
+import {
+  buildCompanionLeadHandoff,
+  buildCompanionWorkerSourceContext,
+  forgetCollabLeadSourceSession,
+  formatCompanionCollabEntryMessage,
+  formatCompanionSourceExcerpt,
+  rememberCollabLeadSourceSession,
+} from './companionCollabContext.js';
 import {
   botLifecycleEvents,
   botProfileVersions,
@@ -855,7 +869,7 @@ import {
   followMovedCindyAutoRoutes,
   stagedCindyAutoSwitch,
 } from './cindyAutoRouteFollow.js';
-import { readEffectiveBotModelChain, readEffectiveBotModelSelection, setBotModelGroupPreview } from '../maker-host/bot-model-chain-settings-store.js';
+import { readEffectiveBotModelChain, readEffectiveBotModelSelection, readEffectiveBotPrimaryRoute, setBotModelGroupPreview } from '../maker-host/bot-model-chain-settings-store.js';
 import {
   isOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
@@ -4770,6 +4784,10 @@ interface EnableOrcaOptions {
   executionDeviceId?: string;
   /** 运行设备上的工作目录；缺省由那台分配。只在指定运行设备时生效。 */
   workingDir?: string;
+  /** 首个 Worker 绑定的已有伙伴 id（可选）。 */
+  botId?: string;
+  /** 从伙伴主对话发起协同时携带的来源上下文摘要（可选，注入首个 Worker 派单提示）。 */
+  sourceContextHandoff?: string;
   /** 首个 Worker 的 Agent 所在位置(远程供应商)；语义见 OrcaWorkerCreateParams.agentDeviceId。 */
   agentDeviceId?: string | null;
   worktree?: WorkerWorktreeRequest;
@@ -12065,10 +12083,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .limit(1);
       if (
         !row ||
-        row.source !== 'bot' ||
+        (row.source !== 'bot' && row.role !== 'collab') ||
         row.status !== 'active' ||
         (row.role !== 'canonical' && row.role !== 'delegation' && row.role !== 'group'
-          && row.role !== 'channel' && row.role !== 'thread' && row.role !== 'routine')
+          && row.role !== 'channel' && row.role !== 'thread' && row.role !== 'routine' && row.role !== 'collab')
       ) {
         return 'not-bot';
       }
@@ -13012,10 +13030,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     supportsModelGroup: true,
     supportsPluginEngines: true,
+    supportsCompanionWorker: true,
+    readExistingCompanion: readExistingCollabCompanion,
     openSession: createOrcaRemoteWorkerSessionOpener({
       openSession,
       modelGroupStart: modelGroupSessionStart,
       isSelfDeviceId: deviceId => deviceId === getSelfDeviceId(),
+      resolveBotWorkerSpec: resolveLocalBotWorkerSpec,
+      linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
+      unlinkBotCollabSession,
+      notifyBotJoinedCollab: async ({ botId, leadSessionId, leadTitle, workerSessionId }) => {
+        await postCompanionCollabEntryMessage({
+          role: 'worker',
+          botId,
+          leadSessionId,
+          targetSessionId: workerSessionId,
+          titleOverride: leadTitle,
+        });
+      },
       captureOwner: () => {
         const owner = getCurrentDbClientSnapshot();
         return () => { if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed'); };
@@ -14881,6 +14913,167 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await markOrcaRoleIfNeeded(sessionId, role);
   });
 
+  async function resolveLocalBotWorkerSpec(botId: string) {
+    const db = getDbClient().drizzle;
+    const [row] = await db
+      .select({
+        id: botProfiles.id,
+        displayName: botProfiles.displayName,
+        avatar: botProfiles.avatar,
+        avatarColor: botProfiles.avatarColor,
+        status: botProfiles.status,
+        capabilitiesJson: botProfileVersions.capabilitiesJson,
+      })
+      .from(botProfiles)
+      .innerJoin(
+        botProfileVersions,
+        and(
+          eq(botProfileVersions.botId, botProfiles.id),
+          eq(botProfileVersions.version, botProfiles.currentVersion),
+        ),
+      )
+      .where(eq(botProfiles.id, botId))
+      .limit(1);
+    if (!row || row.status !== 'active') {
+      return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: `companion "${botId}" not found or inactive` };
+    }
+    let caps: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(row.capabilitiesJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) caps = parsed as Record<string, unknown>;
+    } catch {
+      caps = {};
+    }
+    const firstRoute = await readEffectiveBotPrimaryRoute(caps);
+    if (!firstRoute) {
+      return { ok: false as const, errorCode: 'INVALID_PARAMS' as const, message: 'Companion has no configured model route' };
+    }
+    const rawHarness = typeof firstRoute?.harness === 'string'
+      ? firstRoute.harness
+      : typeof caps.harness === 'string'
+        ? caps.harness
+        : undefined;
+    const agent: EngineKind | undefined =
+      rawHarness === 'claude' || rawHarness === 'claude-code'
+        ? 'claude-code'
+        : rawHarness === 'codex'
+          ? 'codex'
+          : rawHarness === 'pi'
+            ? 'pi'
+            : rawHarness === 'acp'
+              ? 'acp'
+              : undefined;
+    const model = typeof firstRoute?.model === 'string' && firstRoute.model.trim()
+      ? firstRoute.model.trim()
+      : typeof caps.model === 'string' && caps.model.trim()
+        ? caps.model.trim()
+        : undefined;
+    const providerId = typeof firstRoute?.providerId === 'string' && firstRoute.providerId.trim()
+      ? firstRoute.providerId.trim()
+      : typeof caps.providerId === 'string' && caps.providerId.trim()
+        ? caps.providerId.trim()
+        : undefined;
+    const rawEffort = typeof firstRoute?.effort === 'string' ? firstRoute.effort : typeof caps.effort === 'string' ? caps.effort : undefined;
+    const effort: OrcaWorkerEffort | undefined = (rawEffort === 'minimal' || rawEffort === 'low' || rawEffort === 'medium' || rawEffort === 'high' || rawEffort === 'xhigh' || rawEffort === 'max' || rawEffort === 'ultra')
+      ? rawEffort
+      : undefined;
+    const rawFast = firstRoute?.fastMode !== undefined ? firstRoute.fastMode : caps.fastMode;
+    const fast: boolean | 'ultrafast' | undefined = (typeof rawFast === 'boolean' || rawFast === 'ultrafast') ? rawFast : undefined;
+    return {
+      ok: true as const,
+      botId: row.id,
+      displayName: row.displayName,
+      avatar: row.avatar,
+      avatarColor: row.avatarColor,
+      ...(agent ? { agent } : {}),
+      ...(model ? { model } : {}),
+      ...(providerId !== undefined ? { providerId } : {}),
+      ...(effort ? { effort } : {}),
+      ...(fast !== undefined ? { fast } : {}),
+      agentDeviceId: firstRoute.agentDeviceId ?? null,
+      ...(firstRoute.modelGroup ? { modelGroup: firstRoute.modelGroup } : {}),
+    };
+  }
+
+  async function readExistingCollabCompanion(sessionId: string) {
+    const db = getDbClient().drizzle;
+    const [row] = await db
+      .select({
+        id: botProfiles.id,
+        name: botProfiles.displayName,
+        avatar: botProfiles.avatar,
+        avatarColor: botProfiles.avatarColor,
+      })
+      .from(botSessionLinks)
+      .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+      .where(and(
+        eq(botSessionLinks.sessionId, sessionId),
+        eq(botSessionLinks.role, 'collab'),
+        isNull(botSessionLinks.archivedAt),
+      ))
+      .limit(1);
+    return row ?? null;
+  }
+
+  async function postCompanionCollabEntryMessage(params: {
+    role: 'lead' | 'worker';
+    botId: string;
+    leadSessionId: string;
+    targetSessionId: string;
+    preferredCanonicalSessionId?: string;
+    titleOverride?: string;
+  }): Promise<void> {
+    const ownerScope = captureDataOwnerBroadcastScope();
+    const db = getDbClient().drizzle;
+    let canonicalSessionId: string | null = null;
+    if (params.preferredCanonicalSessionId) {
+      const [preferred] = await db
+        .select({ sessionId: botSessionLinks.sessionId })
+        .from(botSessionLinks)
+        .where(
+          and(
+            eq(botSessionLinks.botId, params.botId),
+            eq(botSessionLinks.sessionId, params.preferredCanonicalSessionId),
+            eq(botSessionLinks.role, 'canonical'),
+            isNull(botSessionLinks.archivedAt),
+          ),
+        )
+        .limit(1);
+      if (preferred?.sessionId) canonicalSessionId = preferred.sessionId;
+    }
+    if (!canonicalSessionId) {
+      const ensured = await ensureBotCanonicalSession(params.botId, {
+        onCreated: broadcastSessionCreated,
+      });
+      if (!ensured.ok) return;
+      canonicalSessionId = ensured.sessionId;
+    }
+    const trimmedOverride = params.titleOverride?.trim();
+    const leadTitle = trimmedOverride || (
+      await db
+        .select({ title: sessions.title })
+        .from(sessions)
+        .where(eq(sessions.id, params.leadSessionId))
+        .limit(1)
+    )[0]?.title || null;
+    const content = formatCompanionCollabEntryMessage({
+      role: params.role,
+      title: leadTitle,
+      targetSessionId: params.targetSessionId,
+      locale: getResolvedMainLocale(),
+    });
+    await createDbMessage(
+      canonicalSessionId,
+      {
+        clientId: `collab-entry:${params.role}:${params.targetSessionId}`,
+        role: 'assistant',
+        content,
+        agentKind: null,
+      },
+      { broadcastOwnerScope: ownerScope },
+    );
+  }
+
   /**
    * enableOrcaInternal — 在已存在的 lead session 上开协同模式。
    *   1. 校验没有活跃 team(partial unique 也会兜底)
@@ -14931,6 +15124,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : {}),
       ...(opts.workingDir !== undefined ? { workingDir: opts.workingDir } : {}),
       ...(opts.worktree ? { worktree: opts.worktree } : {}),
+      ...(opts.botId !== undefined ? { botId: opts.botId } : {}),
+      ...(opts.sourceContextHandoff ? { sourceContextHandoff: opts.sourceContextHandoff } : {}),
       ...(opts.agentDeviceId !== undefined ? { agentDeviceId: opts.agentDeviceId } : {}),
     });
     if (!result.ok) throwOrcaServiceFailure(result);
@@ -20224,6 +20419,74 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     waitForLeadHistory: (...args) => orcaUiAssignmentHistoryGate.waitUntilQueryable(...args),
     runAssignmentOnce: (...args) => orcaUiAssignmentDispatchClaims.runOnce(...args),
     isRemoteWorker: id => orcaRemoteWorkersForHost?.runtime.isRemote(id) === true,
+    linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
+    unlinkBotCollabSession,
+    recordBotCreatedTask: async (sourceSessionId, createdSessionId) => {
+      const record = await captureBotCreatedTaskResponsibility(sourceSessionId);
+      if (record) await record(createdSessionId);
+    },
+    recordBotCollabLead: async (leadBotId, leadSessionId) => {
+      await recordBotCollabLeadResponsibility(leadBotId, leadSessionId);
+    },
+    notifyBotStartedCollab: async ({ botId, leadSessionId, sourceSessionId }) => {
+      await postCompanionCollabEntryMessage({
+        role: 'lead',
+        botId,
+        leadSessionId,
+        targetSessionId: leadSessionId,
+        preferredCanonicalSessionId: sourceSessionId,
+      });
+    },
+    prepareCompanionCollabContext: async ({
+      leadSessionId,
+      leadBotId,
+      sourceSessionId,
+      initialGoal,
+      workerLabel,
+    }) => {
+      const [botRow] = await getDbClient().drizzle
+        .select({ displayName: botProfiles.displayName })
+        .from(botProfiles)
+        .where(eq(botProfiles.id, leadBotId))
+        .limit(1);
+      const companionName = botRow?.displayName?.trim() || 'Companion';
+      const page = await getMessagesForHistory({
+        sessionIds: [sourceSessionId],
+        workdir: null,
+        fromMs: null,
+        toMs: null,
+        agentKind: null,
+        roles: ['user', 'assistant'],
+        includeRewound: false,
+        limit: 12,
+        cursor: null,
+        order: 'desc',
+      });
+      const excerpt = formatCompanionSourceExcerpt(page.items, companionName, { inputOrder: 'desc' });
+      if (!excerpt) return null;
+      const leadHandoff = buildCompanionLeadHandoff({
+        companionName,
+        sourceSessionId,
+        excerpt,
+        initialGoal,
+        workerLabel,
+      });
+      const generation = agentHandoffPending.readGeneration(leadSessionId);
+      agentHandoffPending.set(leadSessionId, leadHandoff, generation);
+      rememberCollabLeadSourceSession(leadSessionId, sourceSessionId);
+      const workerContextHandoff = buildCompanionWorkerSourceContext({
+        companionName,
+        sourceSessionId,
+        excerpt,
+      });
+      return {
+        workerContextHandoff,
+        clearOnRollback: () => {
+          agentHandoffPending.clear(leadSessionId);
+          forgetCollabLeadSourceSession(leadSessionId);
+        },
+      };
+    },
   });
 
   registerOrcaWorkerControlHandlers(createElectronIpcHandlerRegistry(), {
@@ -20790,6 +21053,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     markOrcaRoleIfNeeded: async (sessionId, role) => {
       await markOrcaRoleIfNeeded(sessionId, role);
     },
+    resolveBotWorkerSpec: resolveLocalBotWorkerSpec,
+    linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
+    unlinkBotCollabSession,
     closeWorkerSession: async (sessionId) => {
       if (!maker.getSession(sessionId)) return;
       await maker.closeSession(sessionId);
@@ -20827,6 +21093,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const orcaUiAssignmentDispatchClaims = createOrcaUiAssignmentDispatchClaims();
 
   const orcaLifecycleService = createOrcaLifecycleService({
+    notifyBotJoinedCollab: async ({ botId, leadSessionId, workerSessionId }) => {
+      await postCompanionCollabEntryMessage({
+        role: 'worker',
+        botId,
+        leadSessionId,
+        targetSessionId: workerSessionId,
+      });
+    },
     promoteSideChatLead: async (sessionId, teamId, workerId, assertCurrent) => {
       try {
         await assertCurrent?.();

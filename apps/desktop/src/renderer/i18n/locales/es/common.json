@@ -23549,7 +23549,21 @@
         "deviceOutdated": "Cindy en {{device}} está desactualizado. Actualízalo para ejecutar Workers allí.",
         "dirRejected": "No se encontró la carpeta en {{device}} o no se puede usar. No se creó el Worker.",
         "dirUnavailable": "La carpeta en {{device}} no está disponible temporalmente. Revisa la conexión o la unidad de red y vuelve a intentarlo. No se creó el Worker."
-      }
+      },
+      "memberLabel": "Colaborador",
+      "temporaryWorker": "Worker temporal",
+      "companionHint": "Usa el modelo, la memoria, las habilidades y las capacidades de este Amigo.",
+      "enableBotCollabTitle": "Iniciar colaboración con {{name}}",
+      "enableBotCollabDescription": "Crea una tarea de colaboración independiente dirigida por {{name}} y elige un Amigo o un Worker temporal para unirse.",
+      "companionLeadDefaultTitle": "{{name}} · Colaboración",
+      "companionGoalLabel": "¿En qué trabajarán juntos?",
+      "carrySourceContext": "Incluir chat reciente con {{name}} ({{count}} msgs)",
+      "companionGoalPlaceholderWithContext": "Describe el objetivo o tarea (déjalo vacío para continuar desde el chat reciente con {{name}})",
+      "companionGoalPlaceholderNoContext": "Describe la tarea o lo que quieres asignar…",
+      "companionDefaultContinueTask": "Revisa el contexto reciente con {{name}} arriba, comparte tus recomendaciones o próximos pasos e informa a {{name}}.",
+      "companionNeedsUpdate": "Requiere actualización",
+      "companionNeedsUpdateTip": "Actualiza Cindy en «{{device}}» para invitar Amigos de ese equipo.",
+      "remoteCompanionHint": "Se ejecuta como este Amigo en «{{device}}», reutilizando su memoria, Skills y modelo allí."
     },
     "rolePill": {
       "unread": "Actualización sin leer",
@@ -23602,7 +23616,11 @@
       "viewWorkerInMainWindow": "Ver en la ventana principal",
       "remoteWorkerLoading": "Cargando la tarea en {{device}}…",
       "remoteWorkerUnreachable": "No se puede acceder a {{device}} en este momento. La tarea de este Worker volverá a aparecer cuando se reconecte.",
-      "closeAria": "Cerrar"
+      "closeAria": "Cerrar",
+      "leadCompanionLabel": "Líder · {{name}}",
+      "expandSplitWorkers": "Mostrar dos paneles de Worker en paralelo",
+      "collapseSplitWorkers": "Volver a un solo panel de Worker",
+      "carriedSourceContextBadge": "Contexto reciente incluido"
     },
     "workerProject": {
       "missingDirectory": "Este directorio ya no existe. Elige otro directorio.",

@@ -23158,7 +23158,21 @@
         "deviceOutdated": "{{device}} 之 Cindy 版本過舊，更新後方能行 Worker。",
         "dirRejected": "{{device}} 上無此目錄，或不許用之。Worker 未立。",
         "dirUnavailable": "{{device}} 上之目錄暫不可達。請察相通或網路磁碟後再試。Worker 未立。"
-      }
+      },
+      "memberLabel": "與事者",
+      "temporaryWorker": "臨時 Worker",
+      "companionHint": "沿用此夥伴之模型、記憶、技能與諸能。",
+      "enableBotCollabTitle": "由 {{name}} 啟協同",
+      "enableBotCollabDescription": "立一由 {{name}} 統籌之獨立協同任務，擇一夥伴或臨時 Worker 與事。",
+      "companionLeadDefaultTitle": "{{name}} · 協同",
+      "companionGoalLabel": "此番協同所謀何事",
+      "carrySourceContext": "攜與{{name}}近語脈絡（{{count}}則）",
+      "companionGoalPlaceholderWithContext": "述此番所謀或所託（留白則承與{{name}}近語續之）",
+      "companionGoalPlaceholderNoContext": "述欲共成之事或所託之務…",
+      "companionDefaultContinueTask": "請據上文與{{name}}近語脈絡，陳所見與後策，復命於{{name}}。",
+      "companionNeedsUpdate": "須更版",
+      "companionNeedsUpdateTip": "請先更「{{device}}」上之 Cindy，再邀其夥伴共事。",
+      "remoteCompanionHint": "將在「{{device}}」以此夥伴身行之，沿用彼機所存記憶、Skill 與模型之設。"
     },
     "rolePill": {
       "unread": "新報未讀",
@@ -23209,7 +23223,11 @@
       "viewWorkerInMainWindow": "於主窗觀之",
       "remoteWorkerLoading": "方讀 {{device}} 上之差事…",
       "remoteWorkerUnreachable": "{{device}} 今不可達，復通後當自現此 Worker 之差事。",
-      "closeAria": "闔"
+      "closeAria": "闔",
+      "leadCompanionLabel": "主夥伴 · {{name}}",
+      "expandSplitWorkers": "並列二協同窗",
+      "collapseSplitWorkers": "復歸單協同窗",
+      "carriedSourceContextBadge": "已承近語"
     },
     "workerProject": {
       "missingDirectory": "目錄已不存，請重擇。",

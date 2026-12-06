@@ -7269,6 +7269,159 @@ describe('DeviceLinkClient', () => {
     h.client.stop();
   });
 
+  // Unit, 12-06 incident: continuous valid relay traffic masked the missing
+  // pong. Use the real client with a fake socket and a fixed heartbeat clock.
+  it.each([30_000, undefined])('checks overdue pongs independently of other traffic (timeout=%s)', async pongTimeoutMs => {
+    vi.useFakeTimers();
+    const warn = vi.fn();
+    const h = makeHarness({
+      timing: { pingIntervalMs: 15_000, pongTimeoutMs },
+      logger: { debug() {}, info() {}, warn, error() {} },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const first = h.current();
+      first.ack();
+      const activity = setInterval(() => {
+        first.push({ v: PROTOCOL_VERSION, kind: 'presence-changed',
+          payload: { deviceId: 'dev-b', online: true, deviceName: 'Test' } });
+      }, 5_000);
+      try {
+        await vi.advanceTimersByTimeAsync(44_999);
+        expect(first.terminated).toBe(false);
+        expect(first.sent.filter(frame => frame.kind === 'ping')).toHaveLength(2);
+        const pending = pongTimeoutMs === undefined ? null
+          : expect(h.client.invoke('dev-b', { channel: 'maker:send', args: ['fixture'] }))
+            .rejects.toMatchObject({ code: 'NOT_CONNECTED', inFlight: true });
+        await vi.advanceTimersByTimeAsync(1);
+        await pending;
+        if (pongTimeoutMs === undefined) {
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(first.terminated).toBe(false);
+          expect(h.sockets).toHaveLength(1);
+        } else {
+          expect(first.terminated).toBe(true);
+          expect(h.sockets).toHaveLength(1);
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining('heartbeat slow'));
+          await vi.advanceTimersByTimeAsync(5);
+          expect(h.sockets).toHaveLength(2);
+          h.current().ack();
+          expect(h.current().sent.filter(frame => frame.kind === 'invoke')).toHaveLength(0);
+          first.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+          first.emit('close', 1006);
+          expect(h.client.getStatus()).toBe('online');
+          expect(h.client.getRelayRttMs()).toBeNull();
+        }
+      } finally { clearInterval(activity); }
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // Unit: two pings can overlap on a healthy weak link. In-order replies
+  // just under the deadline must advance it to the next ping.
+  it('keeps the socket when each overlapping pong arrives within its deadline', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = h.current();
+      ws.ack();
+      await vi.advanceTimersByTimeAsync(44_999);
+      for (let i = 0; i < 4; i++) {
+        ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+        expect(h.client.getRelayRttMs()).toBe(29_999);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(ws.terminated).toBe(false);
+      }
+      expect(h.sockets).toHaveLength(1);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // Unit: prolonged loss on replacement sockets must not produce a reconnect
+  // storm. Drive the online-time floor, cap, and subsequent healthy reset.
+  it('lengthens the slow-pong online floor and resets after ten healthy minutes', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 } });
+    const expectSlowReconnect = async (onlineMs: number) => {
+      const ws = h.current();
+      ws.ack();
+      const activity = setInterval(() => ws.push({
+        v: PROTOCOL_VERSION, kind: 'presence-changed',
+        payload: { deviceId: 'dev-b', online: true, deviceName: 'Test' },
+      }), 5_000);
+      try {
+        await vi.advanceTimersByTimeAsync(onlineMs - 1);
+        expect(ws.terminated).toBe(false);
+        expect(h.client.getStatus()).toBe('online');
+        await vi.advanceTimersByTimeAsync(1);
+        expect(ws.terminated).toBe(true);
+        await vi.advanceTimersByTimeAsync(5);
+        expect(h.current()).not.toBe(ws);
+      } finally { clearInterval(activity); }
+    };
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      for (const onlineMs of [45_000, 45_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000]) {
+        await expectSlowReconnect(onlineMs);
+      }
+      const healthy = h.current();
+      const write = healthy.send.bind(healthy);
+      healthy.send = data => {
+        write(data);
+        if (healthy.sent.at(-1)?.kind === 'ping') healthy.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      };
+      healthy.ack();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(healthy.terminated).toBe(false);
+      healthy.send = write;
+      const activity = setInterval(() => healthy.push({
+        v: PROTOCOL_VERSION, kind: 'presence-changed',
+        payload: { deviceId: 'dev-b', online: true, deviceName: 'Test' },
+      }), 5_000);
+      try {
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(healthy.terminated).toBe(true);
+        await vi.advanceTimersByTimeAsync(5);
+      } finally { clearInterval(activity); }
+      await expectSlowReconnect(45_000);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // Unit: sleep interrupts an unanswered ping. Neither its deadline nor an
+  // old socket callback may age or acknowledge the resumed socket's ping.
+  it('starts fresh pong deadlines after system sleep', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const asleep = h.current();
+      asleep.ack();
+      await vi.advanceTimersByTimeAsync(40_000);
+      h.client.suspendConnectionsForSystemSleep();
+      expect(asleep.closed).toEqual({ code: 1001, reason: 'system-suspend' });
+      vi.setSystemTime(Date.now() + 3600_000);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(h.sockets).toHaveLength(1);
+
+      h.client.restartConnections('system-resume');
+      await vi.advanceTimersByTimeAsync(0);
+      const awake = h.current();
+      awake.ack();
+      await vi.advanceTimersByTimeAsync(15_000);
+      asleep.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(h.client.getRelayRttMs()).toBeNull();
+      expect(awake.terminated).toBe(false);
+      awake.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBe(29_999);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(awake.terminated).toBe(false);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it.each([1, 9, 11, 19])('last valid frame at %sms receives the full heartbeat idle budget', async (offset) => {
     vi.useFakeTimers();
     const h = makeHarness({ timing: { pingIntervalMs: 10, pongMissLimit: 1 } });

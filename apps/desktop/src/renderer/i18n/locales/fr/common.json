@@ -23549,7 +23549,21 @@
         "deviceOutdated": "La version de Cindy sur {{device}} est obsolète. Mettez-la à jour pour y exécuter des Workers.",
         "dirRejected": "Le dossier est introuvable sur {{device}} ou ne peut pas être utilisé. Le Worker n'a pas été créé.",
         "dirUnavailable": "Le dossier sur {{device}} est temporairement indisponible. Vérifiez la connexion ou le lecteur réseau, puis réessayez. Le Worker n'a pas été créé."
-      }
+      },
+      "memberLabel": "Collaborateur",
+      "temporaryWorker": "Worker temporaire",
+      "companionHint": "Utilise le modèle, la mémoire, les compétences et les capacités de ce compagnon.",
+      "enableBotCollabTitle": "Démarrer la collaboration avec {{name}}",
+      "enableBotCollabDescription": "Crée une tâche de collaboration dirigée par {{name}} avec un compagnon ou un Worker temporaire.",
+      "companionLeadDefaultTitle": "{{name}} · Collaboration",
+      "companionGoalLabel": "Sur quoi travailler ensemble ?",
+      "carrySourceContext": "Inclure les derniers échanges avec {{name}} ({{count}})",
+      "companionGoalPlaceholderWithContext": "Décrivez l'objectif ou la tâche (laissez vide pour poursuivre la discussion avec {{name}})",
+      "companionGoalPlaceholderNoContext": "Décrivez ce que vous souhaitez accomplir ensemble…",
+      "companionDefaultContinueTask": "Appuyez-vous sur le contexte récent avec {{name}} ci-dessus, proposez vos recommandations ou prochaines étapes et faites un retour à {{name}}.",
+      "companionNeedsUpdate": "Mise à jour requise",
+      "companionNeedsUpdateTip": "Mettez à jour Cindy sur « {{device}} » pour inviter les compagnons de cet ordinateur.",
+      "remoteCompanionHint": "S’exécute en tant que ce compagnon sur « {{device}} », en réutilisant sa mémoire, ses Skills et son modèle."
     },
     "rolePill": {
       "unread": "Mise à jour non lue",
@@ -23602,7 +23616,11 @@
       "viewWorkerInMainWindow": "Afficher dans la fenêtre principale",
       "remoteWorkerLoading": "Chargement de la tâche sur {{device}}…",
       "remoteWorkerUnreachable": "{{device}} est injoignable pour le moment. La tâche de ce Worker réapparaîtra dès sa reconnexion.",
-      "closeAria": "Fermer"
+      "closeAria": "Fermer",
+      "leadCompanionLabel": "Lead · {{name}}",
+      "expandSplitWorkers": "Afficher deux volets Worker côte à côte",
+      "collapseSplitWorkers": "Revenir à un seul volet Worker",
+      "carriedSourceContextBadge": "Contexte récent inclus"
     },
     "workerProject": {
       "missingDirectory": "Ce répertoire n'existe plus. Veuillez choisir un autre répertoire.",
