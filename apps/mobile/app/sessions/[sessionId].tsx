@@ -838,6 +838,7 @@ import {
   MobileSessionReferenceError,
   prepareMobileQueuedSessionReferences,
   prepareMobileQueuedSessionReferencesForSteer,
+  selectMobileSessionRefsForHydration,
 } from '@/session/sessionReferences';
 import { compactSessionMessageLabel, mobileSessionMessageDisplayText } from '@/session/sessionMessageText';
 import { copyMessageText } from '@/session/messageActions';
@@ -7629,7 +7630,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSending(false);
       return;
     }
-    const sessionRefsAtSend = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand
+    const rawSessionRefsAtSend = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand
       ? extractMobileSessionReferences(text, remoteSessionStore.getSessionDeviceId)
       : [];
     const dispatchBlockedAtSend = outboxDispatchBlockedNow();
@@ -7868,6 +7869,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const readyAttachments = independent ? [] : [...attachmentsRef.current];
           const readyPreviews = readyAttachments.map((attachment) => attachmentPreviews[attachment.id] ?? null);
           const permissionModeAtSend = permissionModeOrAsk(currentSession.permissionMode);
+          const sessionRefsAtSend = selectMobileSessionRefsForHydration(
+            rawSessionRefsAtSend,
+            agentReferencesAtSend,
+          );
           const item = buildOutboxItem({
             clientId: outboxClientId!, sessionId, text, quotesEncoded: quotesEncodedAtSend,
             sessionRefs: sessionRefsAtSend, agentReferences: agentReferencesAtSend,

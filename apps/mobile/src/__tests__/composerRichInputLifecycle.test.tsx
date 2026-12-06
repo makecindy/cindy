@@ -847,6 +847,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     remotePendingCatalog: null,
     commandNeedsRemoteSession: () => false,
     extractMobileSessionReferences: () => [],
+    selectMobileSessionRefsForHydration: () => [],
     runtimeOptions: { planModeSupported: true },
     permissionModeOrAsk: () => 'ask',
     createOutboxClientId: () => 'cid-1',

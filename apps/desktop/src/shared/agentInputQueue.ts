@@ -26,6 +26,7 @@ import {
   type AnnotationRegion,
 } from '@cindy/maker-shared/image-annotation';
 import {
+  agentInputMessageReferenceKey,
   describeAgentInputReference,
   projectAgentFacingText,
   projectLiteralUserText,
@@ -956,8 +957,42 @@ export function updateQueuedMessageContent(
   return merged;
 }
 
-/** Maximum structured task references accepted for a single input. */
+/**
+ * Maximum eager anchor-hydration side-channel entries carried on the wire for a
+ * single input. Users may include arbitrarily many task links in message text;
+ * plain session links are never eagerly hydrated and extra raw message anchors
+ * remain intact in `text`.
+ */
 export const MAX_SESSION_REFERENCES = 8;
+
+/**
+ * Select only raw, un-inlined message-anchor references for eager side-channel
+ * hydration.
+ *
+ * Plain session links already carry the session ID (and remote device when
+ * applicable) in the message text / `[Referenced conversation]` block so the
+ * agent can read history on demand via `get_task_digest` or `get_chat_history`.
+ * Quoted message chips already inlined in `agentReferences` carry their
+ * verbatim body in `[Referenced message]`. Only raw `?message=` links that are
+ * not already inlined need eager single-message hydration, capped at
+ * `MAX_SESSION_REFERENCES` to stay within the wire limit for older peers.
+ */
+export function selectSessionRefsForHydration(
+  refs: readonly AgentInputSessionRef[] | undefined,
+  inlineMessageKeys?: ReadonlySet<string>,
+): AgentInputSessionRef[] {
+  if (!refs || refs.length === 0) return [];
+  const selected: AgentInputSessionRef[] = [];
+  for (const ref of refs) {
+    if (!ref?.messageClientId) continue;
+    if (inlineMessageKeys?.has(agentInputMessageReferenceKey(ref.sessionId, ref.messageClientId))) {
+      continue;
+    }
+    selected.push(ref);
+    if (selected.length >= MAX_SESSION_REFERENCES) break;
+  }
+  return selected;
+}
 
 const SESSION_REF_LINK_RE =
   /(?:cindy|xdt-maker):\/\/session\/([A-Za-z0-9%~_-]+)(?:\?([A-Za-z0-9%&=~._-]*))?/g;

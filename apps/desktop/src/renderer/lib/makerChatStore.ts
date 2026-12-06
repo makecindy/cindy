@@ -154,6 +154,7 @@ import { readBotDirectMessageMeta } from '../../shared/botDirectMessage';
 import {
   deriveAutoTitleSeed,
   reconcileSessionRefsForText,
+  selectSessionRefsForHydration,
   type AutoTitleFallbackLabels,
   type AutoTitleSeed,
 } from '../../shared/agentInputQueue';
@@ -278,7 +279,12 @@ import { hasProviderErrorDetails } from '@/utils/streamInterruptError';
 import { parseReconnectAttemptMessage } from '@/utils/networkError';
 import { isOverloadErrorMessage, matchesOverloadRetryError, parseOverloadRetryProgress } from '@/utils/overloadError';
 import { parseTerminalRateLimitRetryProgress, TERMINAL_RATE_LIMIT_RETRY_REASON } from '@/utils/rateLimitRetry';
-import { modelRetryCounts, readModelRecoveryAction, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
+import {
+  collectInlineMessageReferenceKeys,
+  modelRetryCounts,
+  readModelRecoveryAction,
+  readModelRequestRetry,
+} from '@cindy/maker-shared/agent-input-projection';
 
 import {
   isAnnotationBurnInError,
@@ -16359,7 +16365,7 @@ function buildQueuedMessage(
   const attachmentPayload = buildUserMessageAttachmentPayload(files);
   const { serializedFiles, imageAttachments, fileAttachments, persistImageRefs, persistFileRefs } =
     attachmentPayload;
-  const sessionRefs = extractSessionRefs(text);
+  const sessionRefs = extractSessionRefs(text, undefined, opts?.agentReferences);
   const createOpts = buildCreateOptsForCurrentSession(
     sessionId,
     model,
@@ -16481,11 +16487,17 @@ function completeRemoteOptimisticMaterialization(
 function extractSessionRefs(
   text: string,
   previous?: readonly AgentInputSessionRef[],
+  agentReferences?: readonly AgentInputReference[],
 ): NonNullable<AgentInputQueuedMessage['sessionRefs']> {
   // 粘滞版归属解析(与 learn/goal/makerTransport 链路对齐):relay 瞬时重连
   // 会 clear sessionId→deviceId 注册表,裸查表在这个窗口把远程会话错判成
   // 本地 → 引用解析落到控制端空本地库,内容注入失败。
-  return reconcileSessionRefsForText(text, previous, getStickySessionDeviceId);
+  // 普通会话链接只传 sessionId（由模型按需读历史），已内联的消息芯片也已在正文携带原文；
+  // 仅对未内联的原始 `?message=` 锚点保留 side-channel 引用并受 8 条协议上限约束。
+  return selectSessionRefsForHydration(
+    reconcileSessionRefsForText(text, previous, getStickySessionDeviceId),
+    collectInlineMessageReferenceKeys(agentReferences),
+  );
 }
 
 export function buildCreateOptsForCurrentSession(
@@ -17072,7 +17084,12 @@ async function updateQueueItemContent(
     },
   );
   if (keepsReplyModelText) replacement.text = queued.text;
-  const replacementSessionRefs = extractSessionRefs(content.text, queued.sessionRefs);
+  const effectiveAgentReferences = textUnchanged ? queuedAgentReferences : content.agentReferences;
+  const replacementSessionRefs = extractSessionRefs(
+    content.text,
+    queued.sessionRefs,
+    effectiveAgentReferences,
+  );
   if (replacementSessionRefs.length > 0) replacement.sessionRefs = replacementSessionRefs;
   else delete replacement.sessionRefs;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
@@ -17091,6 +17108,11 @@ async function updateQueueItemContent(
       !keepsReplyModelText &&
       canFallbackQueueEditToText(queued, replacement, content, files)
     ) {
+      // update-text strips agentReferences, so any raw `?message=` link in the
+      // fallback text needs side-channel hydration even if it was an inline chip.
+      const fallbackTextSessionRefs = extractSessionRefs(content.text, queued.sessionRefs);
+      const fallbackRefsArg =
+        fallbackTextSessionRefs.length > 0 ? fallbackTextSessionRefs : undefined;
       try {
         ({ projection } = await runInputProjectionOperation(sessionId, (input) =>
           boundaryOpts
@@ -17098,11 +17120,11 @@ async function updateQueueItemContent(
                 sessionId,
                 clientId,
                 content.text,
-                replacement.sessionRefs,
+                fallbackRefsArg,
                 undefined,
                 boundaryOpts,
               )
-            : input.updateText(sessionId, clientId, content.text, replacement.sessionRefs),
+            : input.updateText(sessionId, clientId, content.text, fallbackRefsArg),
         ));
         usedTextFallback = true;
       } catch (fallbackError) {

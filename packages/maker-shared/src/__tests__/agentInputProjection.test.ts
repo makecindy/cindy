@@ -142,6 +142,9 @@ describe('agent-facing Composer projection', () => {
       sendToSession: { agentKind: 'claude-code', supportsRemote: true },
     });
     expect(projected).toContain('Action: this is the conversation the user referenced.');
+    expect(projected).toContain('History messages are not pre-injected');
+    expect(projected).toContain('name="get_task_digest"');
+    expect(projected).toContain('name="get_chat_history"');
     expect(projected).toContain('cindy_helper\'s call_tool');
     expect(projected).toContain('name="send_to_session"');
     expect(projected).toContain('target_session_id="session-b"');
@@ -165,6 +168,10 @@ describe('agent-facing Composer projection', () => {
     expect(projected).toContain('cindy_mcp_call_tool');
     expect(projected).toContain('server="cindy_helper"');
     expect(projected).toContain('tool="call_tool"');
+    expect(projected).toContain('History messages are not pre-injected');
+    expect(projected).toContain('"name":"get_task_digest"');
+    expect(projected).toContain('"session_id":"studio::session-b"');
+    expect(projected).toContain('"name":"get_chat_history"');
     expect(projected).toContain('Session ID: "session-b"');
     expect(projected).toContain('target_session_id":"studio::session-b"');
     expect(projected).toContain('deviceId::sessionId form');

@@ -689,13 +689,16 @@ function formatSessionReferenceAction(
   if (isRemoteTarget && !hint.supportsRemote) {
     return 'Action: this conversation is on another computer, and this task cannot send messages to it directly.';
   }
+  const readCall = hint.agentKind === 'pi'
+    ? `call cindy_mcp_call_tool with server="cindy_helper", tool="call_tool", and args={"name":"get_task_digest","args":{"session_id":${JSON.stringify(targetSessionId)}}} or args={"name":"get_chat_history","args":{"session_ids":[${JSON.stringify(targetSessionId)}]}}`
+    : `call cindy_helper's call_tool with name="get_task_digest" (session_id=${JSON.stringify(targetSessionId)}) or name="get_chat_history" (session_ids=[${JSON.stringify(targetSessionId)}])`;
   const call = hint.agentKind === 'pi'
     ? `call cindy_mcp_call_tool with server="cindy_helper", tool="call_tool", and args={"name":"send_to_session","args":{"target_session_id":${JSON.stringify(targetSessionId)},"message":"<message>"}}`
     : `call cindy_helper's call_tool with name="send_to_session" and args containing target_session_id=${JSON.stringify(targetSessionId)} and message="<message>"`;
   const remoteClause = isRemoteTarget
     ? ' Use the deviceId::sessionId form because this conversation is on another computer.'
     : '';
-  return `Action: this is the conversation the user referenced. Do not send merely because it is referenced; answer, read, or summarize it unless the surrounding request asks for delivery. If the user asks you to send a message to this conversation, ${call}.${remoteClause}`;
+  return `Action: this is the conversation the user referenced. History messages are not pre-injected; if you need its status or messages, ${readCall}. Do not send merely because it is referenced; answer, read, or summarize it unless the surrounding request asks for delivery. If the user asks you to send a message to this conversation, ${call}.${remoteClause}`;
 }
 
 function formatReference(

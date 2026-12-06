@@ -17,8 +17,10 @@ import {
   buildMakerUserMessage,
   canEditQueuedMessage,
   getAgentFacingText,
+  MAX_SESSION_REFERENCES,
   reconcileSessionRefsForText,
   sanitizeQueuedMessageForPersistence,
+  selectSessionRefsForHydration,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
   updateQueuedMessageContent,
   updateQueuedMessageText,
@@ -727,6 +729,29 @@ describe('agentInputQueue', () => {
     expect(projected).toContain('Session ID: "session-a"');
     expect(projected).toContain('Message ID: "message-a"');
     expect(projected).not.toContain(href);
+  });
+
+  it('selects only raw un-inlined message anchors for eager hydration and caps them at MAX_SESSION_REFERENCES', () => {
+    const refs = [
+      { sessionId: 'plain-1' },
+      { sessionId: 'plain-2', deviceId: 'dev-1' },
+      { sessionId: 'inlined', messageClientId: 'm-inline' },
+      ...Array.from({ length: 10 }, (_, index) => ({
+        sessionId: `anchor-${index}`,
+        messageClientId: `m-${index}`,
+        deviceId: 'dev-2',
+      })),
+    ];
+
+    const selected = selectSessionRefsForHydration(refs, new Set(['inlined\u0000m-inline']));
+    expect(selected).toHaveLength(MAX_SESSION_REFERENCES);
+    expect(selected).toEqual(
+      Array.from({ length: MAX_SESSION_REFERENCES }, (_, index) => ({
+        sessionId: `anchor-${index}`,
+        messageClientId: `m-${index}`,
+        deviceId: 'dev-2',
+      })),
+    );
   });
 
   it('leaves slash, long-paste text and file mentions unchanged for Agent delivery', () => {
