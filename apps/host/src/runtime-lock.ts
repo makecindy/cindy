@@ -25,7 +25,7 @@ export type HostRuntimeLeaseResult = HostRuntimeLease | HostRuntimeLeaseBusy;
 const SERVICE_LEASE_NAME = 'cindy-host-service.lock.db';
 const RUNTIME_LEASE_PREFIX = 'cindy-host-runtime-';
 const RUNTIME_LEASE_SUFFIX = '.lock.db';
-const heldLeaseFiles = new Map<string, fs.BigIntStats>();
+const knownLeaseFiles = new Map<string, { stat: fs.BigIntStats; state: 'held' | 'released' }>();
 
 export function isHostLeaseDatabaseName(name: string): boolean {
   return name === SERVICE_LEASE_NAME
@@ -44,11 +44,15 @@ function statLeaseFile(file: string): fs.BigIntStats | undefined | null {
   } catch { return null; }
 }
 
-/** Media reconciliation can exclude only a lock-only database held by this process. */
-export function isHeldHostLeaseFile(file: string, stat: fs.BigIntStats): boolean {
-  const held = heldLeaseFiles.get(file);
-  return held !== undefined && matchesLeaseFile(stat, held)
-    && stat.size === held.size && stat.mtimeNs === held.mtimeNs && stat.ctimeNs === held.ctimeNs;
+function matchesLeaseRevision(stat: fs.BigIntStats, expected: fs.BigIntStats): boolean {
+  return matchesLeaseFile(stat, expected) && stat.size === expected.size
+    && stat.mtimeNs === expected.mtimeNs && stat.ctimeNs === expected.ctimeNs;
+}
+
+/** Media reconciliation trusts a lock-only database only while its observed revision is unchanged. */
+export function knownHostLeaseFileState(file: string, stat: fs.BigIntStats): 'held' | 'released' | undefined {
+  const known = knownLeaseFiles.get(file);
+  return known && matchesLeaseRevision(stat, known.stat) ? known.state : undefined;
 }
 
 /**
@@ -89,14 +93,14 @@ function acquireLease(lockPath: string): HostRuntimeLeaseResult {
   } catch {
     return { held: false, lockPath, reason: 'unavailable' };
   }
-  let leasedFile: fs.BigIntStats | undefined;
+  let leasedFile: { stat: fs.BigIntStats; state: 'held' } | undefined;
   try {
     if (openedFile?.isFile() && database) {
       const otherObject = database.prepare("SELECT 1 FROM sqlite_schema WHERE NOT (type = 'table' AND name = 'ownership_lock') LIMIT 1").get();
       const stat = fs.lstatSync(lockPath, { bigint: true });
       if (!otherObject && matchesLeaseFile(stat, openedFile)) {
-        leasedFile = stat;
-        heldLeaseFiles.set(lockPath, stat);
+        leasedFile = { stat, state: 'held' };
+        knownLeaseFiles.set(lockPath, leasedFile);
       }
     }
   } catch {
@@ -106,8 +110,15 @@ function acquireLease(lockPath: string): HostRuntimeLeaseResult {
     held: true,
     lockPath,
     release() {
-      if (heldLeaseFiles.get(lockPath) === leasedFile) heldLeaseFiles.delete(lockPath);
       lock.release();
+      if (leasedFile && knownLeaseFiles.get(lockPath) === leasedFile) {
+        const after = statLeaseFile(lockPath);
+        if (after?.size && matchesLeaseRevision(after, leasedFile.stat)) {
+          knownLeaseFiles.set(lockPath, { stat: after, state: 'released' });
+        } else {
+          knownLeaseFiles.delete(lockPath);
+        }
+      }
     },
   };
 }

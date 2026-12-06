@@ -7,7 +7,7 @@ import type { LedgerDb } from '../../desktop/src/main/cindy-media/ledger.js';
 import { reconcileBlobs, summarizeReconciliation } from '../../desktop/src/main/cindy-media/storageReadCore.js';
 import { hostBlobStore } from './media-store.js';
 import { ownerDatabasePath } from './profile-path.mjs';
-import { isHeldHostLeaseFile, isHostLeaseDatabaseName } from './runtime-lock.js';
+import { isHostLeaseDatabaseName, knownHostLeaseFileState } from './runtime-lock.js';
 
 const OWNER_DB = /^(?:cindy|xdt)-.+\.db$/;
 const CANDIDATE_BATCH_SIZE = 256;
@@ -87,8 +87,8 @@ function knownMediaReferences(profileDir: string, ownerId: string, db: LedgerDb,
       const main = regularFile(file);
       if (!main) return null;
       const leaseShaped = file !== currentPath && isHostLeaseDatabaseName(name);
-      const heldLease = leaseShaped && isHeldHostLeaseFile(file, main);
-      if (leaseShaped ? !heldLease : !main.size) return null;
+      const leaseState = leaseShaped ? knownHostLeaseFileState(file, main) : undefined;
+      if (leaseShaped ? !leaseState && main.size !== 0n : main.size === 0n) return null;
       const wal = regularFile(file + '-wal');
       revisions.set(file, revision(main));
       revisions.set(file + '-wal', revision(wal));
@@ -98,10 +98,10 @@ function knownMediaReferences(profileDir: string, ownerId: string, db: LedgerDb,
       }
       const shm = regularFile(file + '-shm');
       const journal = regularFile(file + '-journal');
-      if (wal || shm || (journal && !heldLease)) return null;
+      if (wal || shm || (journal && leaseState !== 'held')) return null;
       revisions.set(file + '-shm', revision(shm));
       revisions.set(file + '-journal', revision(journal));
-      if (heldLease) continue;
+      if (leaseShaped) continue;
       // A rollback-mode writer can spill uncommitted pages without a sidecar.
       if (!hasWalHeader(file, main)) return null;
       readInactiveReferences(file, candidateHashes, seen);

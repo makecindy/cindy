@@ -292,6 +292,29 @@ test('persisted service and runtime lock databases do not hide definite orphans'
   assert.deepEqual(fingerprint(f.profile, { ignoreShm: true }), before);
 });
 
+for (const persisted of [false, true]) {
+  test('a released ' + (persisted ? 'persisted' : 'fresh') + ' runtime lease does not hide a later orphan', async t => {
+    const f = await fixture(t);
+    const formerOwner = 'former-fixture-owner';
+    if (persisted) {
+      const db = new Database(path.join(f.profile, 'cindy-host-runtime-' + formerOwner + '.lock.db'));
+      try { db.exec('CREATE TABLE ownership_lock (id INTEGER PRIMARY KEY NOT NULL)'); } finally { db.close(); }
+    }
+    const lease = acquireHostRuntimeLease(f.profile, formerOwner);
+    assert.equal(lease.held, true);
+    lease.release();
+    const before = ledgerFingerprint(lease.lockPath);
+    assert.equal(before[0]![2] > 0n, persisted);
+    assert.deepEqual(before.slice(1), [null, null, null]);
+    takeLeases(f, ownerId, 'both');
+    putBlob(f.profile, diskOnlyHash, 'disk');
+    assertOrphans(await f.call(reconcile), 1, 4);
+    assert.deepEqual(ledgerFingerprint(lease.lockPath), before);
+    put(lease.lockPath + '-journal', 'unverified rollback sidecar');
+    assertOrphans(await f.call(reconcile), 0, 0, true);
+  });
+}
+
 test('acquiring a runtime lease on a lease-shaped account ledger does not hide its references', async t => {
   const f = await fixture(t);
   const peer = f.openLedger('host-runtime-collision.lock');
