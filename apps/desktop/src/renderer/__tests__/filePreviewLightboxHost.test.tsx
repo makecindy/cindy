@@ -41,9 +41,11 @@
  * - 实测耗时:单文件 vitest run 用时 612ms(用例 526ms + 126ms)。
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
+import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { AgentActionRow } from '@/components/chat/AgentActionRow';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { TextLightbox } from '@/components/chat/TextLightbox';
@@ -130,14 +132,14 @@ const readTextFilePreview = vi.fn();
 const chatFetch = vi.fn();
 const readCached = vi.fn();
 
-function Harness({ message }: { message?: ChatMessage }) {
+function Harness({ message, result }: { message?: ChatMessage; result?: string }) {
   return (
     <ChatSessionFileProvider
       value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
     >
       <FilePreviewLightboxProvider>
         {message ? (
-          <AgentActionRow pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} message={message} />
+          <AgentActionRow pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} message={message} toolResult={result} />
         ) : null}
       </FilePreviewLightboxProvider>
     </ChatSessionFileProvider>
@@ -145,7 +147,7 @@ function Harness({ message }: { message?: ChatMessage }) {
 }
 
 /** 远程会话:文稿预览的取回走 chatFetch + readCached。 */
-function RemoteHarness({ message }: { message?: ChatMessage }) {
+function RemoteHarness({ message, result }: { message?: ChatMessage; result?: string }) {
   return (
     <ChatSessionFileProvider
       value={{
@@ -156,7 +158,7 @@ function RemoteHarness({ message }: { message?: ChatMessage }) {
     >
       <FilePreviewLightboxProvider>
         {message ? (
-          <AgentActionRow pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} message={message} />
+          <AgentActionRow pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} message={message} toolResult={result} />
         ) : null}
       </FilePreviewLightboxProvider>
     </ChatSessionFileProvider>
@@ -202,6 +204,96 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// #15873: ACP rows render the chip from a descriptor, so click and keyboard
+// activation must use that same structured target, including after input hydration.
+it.each(['click', 'Enter', ' '])('opens the structured ACP read target via %s', async key => {
+  const row = { ...mkTool('opaque', 'File ../../wrong.txt', {}), acp: { kind: 'read', path: 'notes.txt' } };
+  render(<Harness message={row} />);
+  const button = screen.getByRole('button');
+  if (key === 'click') fireEvent.click(button);
+  else fireEvent.keyDown(button, { key });
+  await waitFor(() => expect(screen.getByText('v1')).toBeTruthy());
+  expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: FILE_PATH });
+});
+
+it.each(['notes.txt', 'notes.txt ', ' notes.txt'])('reads the literal ACP filename "%s"', async name => {
+  const files = new Map([['/repo/notes.txt', 'plain'], ['/repo/notes.txt ', 'trailing'], ['/repo/ notes.txt', 'leading']]);
+  readTextFilePreview.mockImplementation(async ({ filePath }) => ({ success: true, data: files.get(filePath), size: 8 }));
+  const acp = readAcpToolPresentation({ acpKind: 'read', acpLocations: [{ path: '  ' }, { path: name }] });
+  render(<Harness message={{ ...mkTool('literal', 'Open file', { path: 'other.txt' }), acp }} />);
+  fireEvent.click(screen.getByRole('button'));
+  const target = '/repo/' + name;
+  await waitFor(() => expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: target }));
+  expect(await screen.findByText(files.get(target)!)).toBeTruthy();
+});
+
+it.each([Harness, RemoteHarness])('opens ACP directory output independently of path preview', async View => {
+  const user = userEvent.setup();
+  const row = { ...mkTool('read-target', 'Inspect', {}), acp: { kind: 'read' } };
+  const result = 'Directory contents: component.ts';
+  const view = render(<View message={row} result={result} />);
+  const primary = screen.getByRole('button');
+  await user.click(primary);
+  expect(screen.getByText(result)).toBeTruthy();
+  view.rerender(<View message={{ ...row, toolInput: { path: '/repo/src' } }} result={result} />);
+  const toggle = screen.getByRole('button', { name: i18n.t('bots.collab.collapseResult') });
+  await user.click(toggle);
+  expect(screen.queryByText(result)).toBeNull();
+  toggle.focus();
+  await user.keyboard('{Enter}');
+  expect(screen.getByText(result)).toBeTruthy();
+  await user.keyboard(' ');
+  expect(screen.queryByText(result)).toBeNull();
+  expect(readTextFilePreview).not.toHaveBeenCalled();
+  expect(chatFetch).not.toHaveBeenCalled();
+  view.rerender(<View message={{ ...row, toolInput: { path: '/repo/Makefile' } }} result="file contents" />);
+  await user.click(toggle);
+  await user.click(primary);
+  await waitFor(() => expect(screen.getByText('v1')).toBeTruthy());
+  if (View === Harness) expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: '/repo/Makefile' });
+  else expect(chatFetch).toHaveBeenCalled();
+});
+
+// #15873: the keyed row keeps local disclosure state across a late tool update.
+it.each(['click', 'Enter', ' '])('collapses details before opening the late ACP target via %s', async key => {
+  const row = { ...mkTool('same-id', 'File ../../wrong.txt', {}), acp: { kind: 'read' } };
+  const view = render(<Harness message={row} />);
+  const button = screen.getByRole('button');
+  fireEvent.click(button);
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+  view.rerender(<Harness message={{ ...row, acp: { kind: 'read', path: FILE_PATH } }} />);
+  const activate = () => key === 'click' ? fireEvent.click(button) : fireEvent.keyDown(button, { key });
+  activate();
+  expect(button.getAttribute('aria-expanded')).not.toBe('true');
+  expect(readTextFilePreview).not.toHaveBeenCalled();
+  activate();
+  await waitFor(() => expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: FILE_PATH }));
+});
+
+it('uses the hydrated ACP target when the preview had no path', async () => {
+  const row = { ...mkTool('compact', 'File ../../wrong.txt', {}), acp: { kind: 'read' } };
+  vi.spyOn(makerChatStore, 'hasCompactedToolPayload').mockReturnValue(true);
+  vi.spyOn(makerChatStore, 'hydrateCompactedMessage').mockResolvedValue({
+    toolUse: { ...row, toolInput: { AbsolutePath: FILE_PATH } },
+  });
+  render(<Harness message={row} />);
+  fireEvent.click(screen.getByRole('button'));
+  await waitFor(() => expect(screen.getByText('v1')).toBeTruthy());
+  expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: FILE_PATH });
+});
+
+it.each([
+  { ...mkTool('missing', 'File ../../wrong.txt', {}), acp: { kind: 'read' } },
+  mkTool('dir', 'ls', { path: '/repo' }),
+  { ...mkTool('mcp', 'File ../../wrong.txt', { path: FILE_PATH }), mcpToolName: 'mcp:cindy:lookup' },
+])('keeps $clientId inline without opening a document', row => {
+  render(<Harness message={row} />);
+  const button = screen.getByRole('button');
+  fireEvent.click(button);
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+  expect(readTextFilePreview).not.toHaveBeenCalled();
+});
+
 it('keeps the file preview open after the tool row that opened it is gone', async () => {
   const view = render(<Harness message={readMessage} />);
   fireEvent.click(screen.getByRole('button'));
@@ -213,8 +305,8 @@ it('keeps the file preview open after the tool row that opened it is gone', asyn
   expect(screen.getByText('v1')).toBeTruthy();
 });
 
-it('keeps the file diff preview open after the tool row that opened it is gone', async () => {
-  const view = render(<Harness message={fileChangeMessage} />);
+it.each([undefined, { kind: 'edit', path: FILE_PATH }])('keeps the file diff preview open after the tool row is gone (ACP %j)', async acp => {
+  const view = render(<Harness message={{ ...fileChangeMessage, acp }} />);
   fireEvent.click(screen.getByRole('button'));
   await waitFor(() =>
     expect(document.querySelector('[data-tool-payload-lightbox-overlay]')).toBeTruthy(),

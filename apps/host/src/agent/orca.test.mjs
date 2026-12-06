@@ -53,6 +53,7 @@ import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createInputQueue } from './input-queue.mjs';
 import { createHostOrca } from './orca.ts';
 import { createHostOrcaMcp } from './orca-mcp.ts';
+import { dispatchFactsForTurn, noteLeadDispatchFact } from '../../../desktop/src/main/maker-ipc/orcaDispatchClaims.ts';
 import { createHostRemoteWorker } from './orca-remote-worker.ts';
 import { createHostReviewContextResolver } from './review-context.ts';
 import { createHostSessionHandoff } from './session-handoff.ts';
@@ -299,6 +300,15 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       hasConfirmationChannel: id => host.hasOrcaConfirmationChannel(id), confirmationTimeoutMs, t: key => key, publish: hub.publish,
     });
     await orca.initialize();
+    // 派发主张账本（P1 2026-12-06）：Host 的记账主体就是 createHostOrca 暴露的同一个
+    // team；会话终结（main.ts 收口 session:closed）调 forgetSessionMemoryState 整本销毁，
+    // 不会随 Node 常驻进程无限累积。断言后清场，不污染后续派发流。
+    noteLeadDispatchFact('lead', {
+      dispatchId: 'client-host-1', turnGeneration: 0, workerId: 'worker',
+      workerLabel: 'Worker', delivery: 'direct', at: Date.now(),
+    });
+    orca.team.forgetSessionMemoryState('lead');
+    assert.equal(dispatchFactsForTurn('lead', 0).length, 0, 'host team forget clears the dispatch claim ledger');
     bindOrcaTeamStoreOutput({ broadcastSessionPatch: (sessionId, patch) => hub.publish({ type: 'session_changed', sessionId, patch }),
       compactSessionToolResults: async () => {} });
     const approval = createOrcaWorkerApprovalContext({

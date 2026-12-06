@@ -5,7 +5,7 @@
  * 原生 input 保留键盘、表单和读屏语义；统一 16px、主题强调色、焦点环与禁用态。
  * indeterminate 映射到原生属性（只能由脚本设置），用于「部分选中」。
  *
- * shape="circle" 只用于消息多选（分享对话选择，主人裁决 2026-11-25）：仍是原生 input，
+ * shape="circle" 只用于消息多选（分享对话选择，产品裁决 2026-11-25）：仍是原生 input，
  * 外观由 CheckCircleMark 画。按钮里需要同款指示时单独用 CheckCircleMark（纯装饰），
  * 不要在 button 里嵌 input。
  */

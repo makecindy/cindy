@@ -366,13 +366,21 @@ describe('send_to_session tool', () => {
       result: {
         ok: true, targetSessionId: 'tgt-3', agentKind: 'codex', wakeKind: 'provisioning',
         worktreeStatus: 'provisioning', targetTitle: 'PR #10', targetLastUserSendAt: null,
-        worktreePath: null, worktreeTemporaryLocation: true, providerDeviceId: null,
+        worktreePath: null, worktreeTemporaryLocation: true,
+        worktreeMultiboxWarnings: ['Unity Client/Library/ left behind'],
+        providerDeviceId: null,
       },
     });
     const payload = parse(await registry.call('send_to_session', { message: '跟进 PR #10', use_worktree: true }));
-    expect(payload).toMatchObject({ ok: true, wake_kind: 'provisioning', worktree_temporary_location: true });
+    expect(payload).toMatchObject({
+      ok: true,
+      wake_kind: 'provisioning',
+      worktree_temporary_location: true,
+      worktree_multibox_warnings: ['Unity Client/Library/ left behind'],
+    });
     expect(payload).not.toHaveProperty('worktree_base_fetched');
     expect(payload.worktree_warning).toContain('system temporary folder');
+    expect(payload.worktree_warning).toContain('Multibox: Unity Client/Library/ left behind');
   });
 
   it.each([

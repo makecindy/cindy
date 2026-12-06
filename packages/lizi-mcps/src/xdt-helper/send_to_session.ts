@@ -76,6 +76,8 @@ export type SendToSessionCallback = (params: {
       worktreeBaseStaleReason?: string;
       /** create + useWorktree:仓库位于会被系统自行清空的临时目录。旧版本与远程创建不回报。 */
       worktreeTemporaryLocation?: true;
+      /** create + useWorktree:Multibox 创建 worktree 时返回的非致命告警。 */
+      worktreeMultiboxWarnings?: string[];
       /** create:模型由哪台电脑提供;null = 任务所在电脑自己。省略 = 未知(旧版本目标电脑)或不适用(SSH)。 */
       providerDeviceId?: string | null;
       /** create:供应电脑继承自来源任务,不是调用方点名的。 */
@@ -327,10 +329,12 @@ export function worktreeBaseReceipt(input: {
   staleReason: string | undefined;
   requested: boolean;
   temporaryLocation?: boolean;
+  multiboxWarnings?: string[];
 }): {
   worktree_base_ref?: string;
   worktree_base_fetched?: false;
   worktree_temporary_location?: true;
+  worktree_multibox_warnings?: string[];
   worktree_warning?: string;
 } {
   const warnings: string[] = [];
@@ -349,6 +353,13 @@ export function worktreeBaseReceipt(input: {
   if (input.temporaryLocation) {
     receipt.worktree_temporary_location = true;
     warnings.push(TEMPORARY_LOCATION_WARNING);
+  }
+  const multiboxWarnings = input.multiboxWarnings?.filter((w) => w.trim().length > 0) ?? [];
+  if (multiboxWarnings.length > 0) {
+    receipt.worktree_multibox_warnings = multiboxWarnings;
+    for (const w of multiboxWarnings) {
+      warnings.push(`Multibox: ${w}`);
+    }
   }
   if (warnings.length > 0) receipt.worktree_warning = warnings.join(' ');
   return receipt;
@@ -643,6 +654,7 @@ export function registerSendToSessionTool(
               staleReason: result.worktreeBaseStaleReason,
               requested: base_ref !== undefined,
               temporaryLocation: result.worktreeTemporaryLocation === true,
+              multiboxWarnings: result.worktreeMultiboxWarnings,
             })
           : {}),
         ...(result.wakeKind === "created"

@@ -65,6 +65,7 @@ const sendReadyWorktrees = new Map<string, number>();
 interface RestoredWorktreeExtras {
   multibox?: boolean;
   multiboxEnv?: Record<string, string>;
+  multiboxWarnings?: string[];
 }
 
 const pendingRestoredExtras = new Map<string, RestoredWorktreeExtras>();
@@ -292,7 +293,12 @@ async function addRestoredWorktree(
     logMultiboxAddResult(worktreePath, stdout, parsed);
     if (snapshot) await deferCarriedMultiboxConfig(baseRepo, worktreePath, snapshot);
     const multiboxEnv = parsed && Object.keys(parsed.environment).length > 0 ? parsed.environment : undefined;
-    return { multibox: true, ...(multiboxEnv ? { multiboxEnv } : {}) };
+    const multiboxWarnings = parsed && parsed.warnings.length > 0 ? parsed.warnings : undefined;
+    return {
+      multibox: true,
+      ...(multiboxEnv ? { multiboxEnv } : {}),
+      ...(multiboxWarnings ? { multiboxWarnings } : {}),
+    };
   }
   const addArgs = ['-c', 'core.longpaths=true', 'worktree', 'add', worktreePath, branch];
   try {
@@ -365,6 +371,7 @@ function restoredWorktreeMeta(
     createdAt: new Date().toISOString(),
     ...(extras?.multibox ? { multibox: true } : {}),
     ...(extras?.multiboxEnv ? { multiboxEnv: extras.multiboxEnv } : {}),
+    ...(extras?.multiboxWarnings?.length ? { multiboxWarnings: extras.multiboxWarnings } : {}),
   };
 }
 
@@ -597,7 +604,7 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
       parsed.name,
     );
     if (!snapshotApplied) {
-      if (restoredExtras.multibox || restoredExtras.multiboxEnv) {
+      if (restoredExtras.multibox || restoredExtras.multiboxEnv || restoredExtras.multiboxWarnings?.length) {
         pendingRestoredExtras.set(extrasKey, restoredExtras);
       } else {
         pendingRestoredExtras.delete(extrasKey);

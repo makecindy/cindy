@@ -5,7 +5,7 @@
  *   - 私聊: userId = Discord 数字 user id, 每 (bot, owner) 一个长期会话(既有路由不变);
  *   - 服务器频道 / thread: userId = lane id `g/{guild}/{channel}[/{thread}]`(见 @cindy/im
  *     discord/lane.ts), 每个 lane 一个独立会话与独立托管目录, 频道共享上下文、thread 独立。
- *     个人 bot 只认主人，伙伴连接可显式允许成员；公共频道不接入本机桌面任务。
+ *     个人 bot 只认绑定用户，伙伴连接可显式允许成员；公共频道不接入本机桌面任务。
  */
 
 import { decodeDiscordLaneUserId, type DiscordIM } from '@cindy/im';
@@ -36,7 +36,7 @@ export interface DiscordAdapterPorts {
 }
 
 export interface DiscordAdapterOptions {
-  /** 伙伴自有连接：主人私聊进伙伴主任务，频道 / thread 进各自群专线。 */
+  /** 伙伴自有连接：本人私聊进伙伴主任务，频道 / thread 进各自群专线。 */
   /** 交给哪位伙伴: 固定 id(伙伴自有连接), 或每次现读(设置页那份个人机器人的「谁来回复」)。 */
   companionBotId?: string | (() => string | null);
   connectionKey?: string;
@@ -52,7 +52,7 @@ export function buildDiscordAdapterCore(
   const isCompanion = (): boolean => Boolean(
     typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId,
   );
-  // 完全访问是主人对这条任务的明确授权: 只有主人触发的轮次取缔逐轮确认策略,
+  // 完全访问是用户对这条任务的明确授权: 只有用户触发的轮次取缔逐轮确认策略,
   // 对象身份记录这批 policy(WeakSet 不延长排队 policy 的生命周期)。
   const ownerTurnPolicies = new WeakSet<object>();
   const prepareContext = createDiscordContext(discordIm, options.connectionKey, ports.supportsChannelTools);
@@ -120,9 +120,9 @@ export function buildDiscordAdapterCore(
         assertCurrent: origin.assertCurrent,
       };
     },
-    // 伙伴自有连接: 只有填进去的主人能私聊(传输层丢弃其他人), 主人私聊进伙伴主任务;
+    // 伙伴自有连接: 只有填进去的用户能私聊(传输层丢弃其他人), 本人私聊进伙伴主任务;
     // 仍按 id 判一次, 不靠「传输层一定挡住」。
-    // 频道 / thread 进入 group 专线，不能落到主人私聊主任务。
+    // 频道 / thread 进入 group 专线，不能落到本人私聊主任务。
     companionLane: (userId) => {
       const lane = decodeDiscordLaneUserId(userId);
       if (lane) return { kind: 'group', chatId: lane.channelId, threadId: lane.threadId };
@@ -131,9 +131,9 @@ export function buildDiscordAdapterCore(
     },
     // 公共频道不接入本机桌面任务 / 项目(/ctr /session /project 及其卡片)。
     blocksLocalTaskAccess: (userId) => decodeDiscordLaneUserId(userId) !== null,
-    // 频道轮次: 破坏性 / 不透明写走确认, 卡片点击只认主人(传输层已校验点击人)。
+    // 频道轮次: 破坏性 / 不透明写走确认, 卡片点击只认绑定用户(传输层已校验点击人)。
     // 伙伴自有连接(2026-10-16 裁决, 与 Telegram / 钉钉伙伴同口径): 伙伴设置里的权限档是唯一开关,
-    // 主人触发的轮次不另挂策略, 成员 / 外部用户触发的轮次只在破坏性动作上要主人确认。
+    // 用户触发的轮次不另挂策略, 成员 / 外部用户触发的轮次只在破坏性动作上要用户确认。
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker || !decodeDiscordLaneUserId(event.senderId)) return undefined;
       if (isCompanion()) {
@@ -143,7 +143,7 @@ export function buildDiscordAdapterCore(
       if (event.speaker.isOwner) ownerTurnPolicies.add(policy);
       return policy;
     },
-    // 个人 bot: 只有主人轮次的策略在完全访问下可取缔; 伙伴: 完全访问是主人对伙伴的明确授权,
+    // 个人 bot: 只有本人轮次的策略在完全访问下可取缔; 伙伴: 完全访问是用户对伙伴的明确授权,
     // 三种 Agent 都无法兑现逐轮策略, 成员轮次同样取缔而不是拒跑(要成员动手前先确认, 把伙伴设成 Auto 或 Ask)。
     turnPolicyOptionalForMode: (mode, policy) =>
       mode === 'bypassPermissions' && (isCompanion() || ownerTurnPolicies.has(policy)),
@@ -152,7 +152,7 @@ export function buildDiscordAdapterCore(
       const lane = decodeDiscordLaneUserId(event.senderId);
       return lane ? receivedHistoryScope('discord', event.contextId, lane.channelId, lane.threadId) : undefined;
     },
-    // 频道里多人场景由发言人行写明谁在说话(含主人标记); 私聊保持原样。
+    // 频道里多人场景由发言人行写明谁在说话(含用户标记); 私聊保持原样。
     prepareAgentTurnText: async (event) => {
       if (!event.speaker || !decodeDiscordLaneUserId(event.senderId)) return null;
       return prepareContext(event);

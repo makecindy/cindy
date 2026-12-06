@@ -62,7 +62,7 @@ export function SearchPanel({
     <div className="flex h-full min-h-0 w-full flex-col">
       {/* 1. Input Area — pt-1 pr-3 pb-2 pl-3 = [4, 12, 8, 12] */}
       <div className="pt-1 pr-3 pb-2 pl-3">
-        {/* 共享搜索框 panel 档（主人裁决 2026-11-27：所有搜索框都有清空）。Esc 清空是这里原有的
+        {/* 共享搜索框 panel 档（产品裁决 2026-11-27：所有搜索框都有清空）。Esc 清空是这里原有的
             行为，保留；data-workdir-search-input 是 doc 模式 Ctrl+Shift+F 跨组件聚焦的钩子
             （见 WorkdirBrowseSidebar 的 'workdir-open-project-search' 监听）。 */}
         <SearchInput

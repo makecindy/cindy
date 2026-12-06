@@ -1,12 +1,12 @@
 /**
  * 自建中转:加入链接与加入流程(Desktop / Mobile 共用,fetch 由宿主注入)。
  *
- * 加入链接 `<app>://relay/join?u=<中转地址>&c=<一次性加入码>&o=<主人公钥>&s=<配对秘密>`:主人电脑生成,
- * 另一台电脑粘贴,手机用系统相机扫二维码打开。加入码只能用一次、10 分钟有效;拿到它还要主人在自己的电脑上
+ * 加入链接 `<app>://relay/join?u=<中转地址>&c=<一次性加入码>&o=<所有者公钥>&s=<配对秘密>`:所有者电脑生成,
+ * 另一台电脑粘贴,手机用系统相机扫二维码打开。加入码只能用一次、10 分钟有效;拿到它还要用户在自己的电脑上
  * 同意,新设备才会拿到只对这个中转有效的凭证(`Authorization: CindyRelay <凭证>`),从不发送账号 token。
  *
- * `o` 与 `s` 只在链接里,不发给中转:新设备用 `s` 证明自己的签名公钥(主人核对后签发证书),
- * 用 `o` 核对中转转交的证书确实出自主人。设备签名见 selfHostedRelayAuth.ts。
+ * `o` 与 `s` 只在链接里,不发给中转:新设备用 `s` 证明自己的签名公钥(用户核对后签发证书),
+ * 用 `o` 核对中转转交的证书确实出自用户。设备签名见 selfHostedRelayAuth.ts。
  *
  * 中转端契约见 `packages/device-link-relay`(`/api/device-link/relay/*`)与 docs/self-hosted-relay-plan.md §6.3。
  */
@@ -38,7 +38,7 @@ export interface RelayJoinLink {
   baseUrl: string;
   /** 旧版(V1)加入码;只走 V2 的网络(别人分享给你的中转)没有它,此时必有 `agentNetCode`。 */
   code?: string;
-  /** 主人公钥(base64url):核对中转转交的设备证书。 */
+  /** 所有者公钥(base64url):核对中转转交的设备证书。 */
   ownerPublicKey: string;
   /** 一次性配对秘密(base64url):新设备用它证明自己的公钥。 */
   pairSecret: string;
@@ -46,7 +46,7 @@ export interface RelayJoinLink {
   agentNetCode?: string;
   /** 分享给其他账号:在这个中转上建自己网络的一次性邀请码(V2,self-hosted-relay-plan.md §5.5)。 */
   tenantCode?: string;
-  /** 主人账号的标记(`relayAccountTag`):打开链接的设备据此判断是自己的账号还是别人分享的。 */
+  /** 本人账号的标记(`relayAccountTag`):打开链接的设备据此判断是自己的账号还是别人分享的。 */
   ownerAccountTag?: string;
   /** 分享者的显示名(自己写的,只用于展示「X 分享」)。 */
   ownerName?: string;
@@ -81,7 +81,7 @@ export function relayPairingVerifyCode(crypto: Pick<RelayAuthCrypto, 'sha256' | 
   return String(value % 10_000).padStart(4, '0');
 }
 
-/** 链接属于别的账号(要在中转上建自己的网络),还是自己的账号(加入主人的网络)。 */
+/** 链接属于别的账号(要在中转上建自己的网络),还是自己的账号(加入用户的网络)。 */
 export function isRelayLinkForOtherAccount(
   crypto: Pick<RelayAuthCrypto, 'sha256' | 'utf8'>,
   link: RelayJoinLink,
@@ -214,11 +214,11 @@ export type RelayJoinErrorCode =
   /** 加入码无效、已用过或已过期。 */
   | 'CODE_INVALID'
   | 'RATE_LIMITED'
-  /** 主人拒绝了这次加入。 */
+  /** 用户拒绝了这次加入。 */
   | 'REJECTED'
-  /** 等待主人同意超时。 */
+  /** 等待用户同意超时。 */
   | 'EXPIRED'
-  /** 中转转交的证书不是加入链接里那位主人签发的:中转可能被人替换,不要加入。 */
+  /** 中转转交的证书不是加入链接里那位拥有者签发的:中转可能被人替换,不要加入。 */
   | 'OWNER_MISMATCH'
   | 'CANCELLED'
   | 'FAILED';
@@ -243,14 +243,14 @@ export interface RelayInfo {
 export interface RelayPairRequest {
   requestId: string;
   pollToken: string;
-  /** 4 位核对码:与主人电脑上显示的一致才应同意。 */
+  /** 4 位核对码:与所有者电脑上显示的一致才应同意。 */
   verifyCode: string;
 }
 
 export interface RelayPairResult {
   credential: string;
   deviceId: string;
-  /** 主人签发的设备证书(未核对,用 `acceptRelayDeviceCert` 核对)。 */
+  /** 拥有者签发的设备证书(未核对,用 `acceptRelayDeviceCert` 核对)。 */
   cert: unknown;
 }
 
@@ -337,7 +337,7 @@ export async function submitRelayPairRequest(
 }
 
 /**
- * 等主人同意:反复长轮询直到同意、拒绝、过期或超过 `deadlineMs`。
+ * 等用户同意:反复长轮询直到同意、拒绝、过期或超过 `deadlineMs`。
  * 凭证只返回一次;拿到后调用方必须立即保存到安全存储。
  */
 export async function waitForRelayApproval(
@@ -390,7 +390,7 @@ export interface RelayJoinIdentity {
 
 /**
  * 为这次加入生成本机签名密钥,并用链接里的配对秘密做公钥证明。
- * 同账号免链接加入时密钥事先生成、公钥已登记给主人电脑(relayAccountDirectory.ts),由 `key` 传入。
+ * 同账号免链接加入时密钥事先生成、公钥已登记给所有者电脑(relayAccountDirectory.ts),由 `key` 传入。
  */
 export function createRelayJoinIdentity(
   crypto: RelayAuthCrypto,
@@ -407,7 +407,7 @@ export function createRelayJoinIdentity(
   };
 }
 
-/** 核对主人签发的证书:必须出自链接里的主人、发给本机这把公钥。 */
+/** 核对拥有者签发的证书:必须出自链接里的用户、发给本机这把公钥。 */
 export function acceptRelayDeviceCert(
   crypto: RelayAuthCrypto,
   link: RelayJoinLink,
@@ -420,7 +420,7 @@ export function acceptRelayDeviceCert(
   return cert;
 }
 
-/** 取中转上全部设备证书(未核对;交给 `RelayFrameAuthenticator.setCertificates` 用主人公钥逐个核对)。 */
+/** 取中转上全部设备证书(未核对;交给 `RelayFrameAuthenticator.setCertificates` 用所有者公钥逐个核对)。 */
 export async function fetchRelayCertificates(
   fetchFn: RelayFetch,
   baseUrl: string,

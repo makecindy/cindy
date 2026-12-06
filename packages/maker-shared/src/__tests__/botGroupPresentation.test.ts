@@ -740,7 +740,7 @@ describe('enterprise human display name formatting', () => {
 });
 
 // Basis: bot-group-chat.md「群里显示什么」— only a companion someone else brought reads
-// 「伙伴名 (主人)」; one's own companions read plainly. With other people in the group a namesake
+// 「伙伴名 (所属用户)」; one's own companions read plainly. With other people in the group a namesake
 // keeps the owner, since a plain @ is read by everyone; alone it never does. Companions read
 // namesakes apart either way. Gap: owner labels were only covered for other accounts' companions,
 // so the test build showed 「青禾策划 (chrisz83+cindyqa1)」 to its own owner. Minimal failure: a
@@ -837,7 +837,7 @@ describe('companion labels as the signed-in account reads them', () => {
     }
   });
 
-  it('lets the composer read an old 「伙伴名 (主人)」 draft as my own companion, alone with the group Cindy', () => {
+  it('lets the composer read an old 「伙伴名 (所属用户)」 draft as my own companion, alone with the group Cindy', () => {
     const view = (member: typeof namesakeOfCindy | typeof groupCindy, alone: Parameters<typeof chatGroupMemberName>[1]) => ({
       botId: member.id, actorId: member.id, actorKind: 'bot', isOwned: 'ownerActorId' in member && member.ownerActorId === 'me',
       ownerName: 'ownerActorId' in member ? 'Chris' : '', name: chatGroupMemberName(member, alone, 'me'), avatar: '', avatarColor: '', status: 'active',

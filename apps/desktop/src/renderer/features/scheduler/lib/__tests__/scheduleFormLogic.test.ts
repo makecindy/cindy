@@ -483,6 +483,15 @@ function makeForm(overrides: Partial<ScheduleFormState> = {}): ScheduleFormState
 const hasKey = (obj: object, key: string): boolean =>
   Object.prototype.hasOwnProperty.call(obj, key);
 
+it('sends an own undefined modelAgentDeviceId for a new task without a model or device', () => {
+  const input = buildScheduleInput(makeForm());
+  // The form deliberately carries this key with undefined for "no model or device
+  // chosen". JSON drops it on the wire, so the Host create never receives null
+  // (which the scheduler rejects as an incomplete remote model selection).
+  expect(hasKey(input, 'modelAgentDeviceId')).toBe(true);
+  expect(input.modelAgentDeviceId).toBeUndefined();
+});
+
 describe('schedule timing mode conversion', () => {
   it('preserves the authoritative interval when cronExpr is stale', () => {
     const input = buildScheduleInput(makeForm({

@@ -60,7 +60,7 @@ const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {
   'features/right-sidebar/TabBar.tsx': { count: 1, reason: '标签栏横向滚动的边缘渐隐遮罩' },
   'features/right-sidebar/plugins/review/DiffViewer/ImageDiffPreview.tsx': { count: 4, reason: '透明底棋盘格，不是视觉渐变' },
   'styles/quota-tray.css': { count: 5, reason: 'Windows 托盘额度卡片：与 macOS 菜单栏面板相同的液柱玻璃槽，以及代替系统模糊材质的卡片背景（§2；2026-11-18 负责人裁决保留，PR #11277）；另有液柱「恢复到多少」的斜纹：单色硬边斜线图案，不是视觉渐变（§2 Recovery hatch，2026-12-05 用户裁决）' },
-  'styles/globals.css': { count: 26, reason: '字标扫光、折扣模型名的预算渐变（§2、exceptions/color.md §15.4）、列表与输入框的边缘渐隐遮罩（含评价列表顶部和桌面背景下消息列表底部）、单色叠层、输入框停止按钮的 AI 工作发光（composer.md、exceptions/motion.md；2026-11-18 负责人确认，2026-12-02 合简为单层无模糊流光）、选光球时状态文字的扫光（§2 Orb / Pixel Cat status palette）、状态动画取色浮层的色相滑条轨道、运行中工具活动组标题微光的透明度遮罩（§2、exceptions/motion.md）' },
+  'styles/globals.css': { count: 27, reason: '字标扫光、折扣模型名的预算渐变（§2、exceptions/color.md §15.4）、列表与输入框的边缘渐隐遮罩（含评价列表顶部和桌面背景下消息列表底部）、用户附图横向溢出的透明度遮罩（DESIGN.md 用户消息附图）、单色叠层、输入框停止按钮的 AI 工作发光（composer.md、exceptions/motion.md；2026-11-18 负责人确认，2026-12-02 合简为单层无模糊流光）、选光球时状态文字的扫光（§2 Orb / Pixel Cat status palette）、状态动画取色浮层的色相滑条轨道、运行中工具活动组标题微光的透明度遮罩（§2、exceptions/motion.md）' },
 };
 
 /** 这些是没有 Button 变体的裸按钮框，`enabled:hover:` 不会输给变体。 */
