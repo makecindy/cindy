@@ -26153,7 +26153,7 @@
     "title": "スマートルーティング",
     "description": "モデルプロバイダーに接続済みのソースをいくつかまとめて、ひとつの選択肢にします。モデル選択の「スマートルーティング」で選ぶと、どのソースを使うかは Cindy が決めます。",
     "routes": "ルート",
-    "routesDescription": "複数のソースをひとつの選択肢にまとめます。カスタムルートは指定した複数のモデルをまとめ、ルートがその中から 1 つを選びます。まとめたプロバイダーは同じプロバイダーの複数のアカウントやコンピューターを 1 つにまとめ、いつもどおりモデルを選ぶと、どれで動かすかはルートが決めます。同じブランドのプロバイダーは自動でまとめられます。",
+    "routesDescription": "複数のソースをひとつの選択肢にまとめます。スマートモデルは指定した複数のモデルをまとめ、ルートがその中から 1 つを選びます。スマートプロバイダーは同じプロバイダーの複数のアカウントやコンピューターを 1 つにまとめ、いつもどおりモデルを選ぶと、どれで動かすかはルートが決めます。同じブランドのプロバイダーは自動でまとめられます。",
     "sourceCount_one": "ソース {{count}} 件",
     "sourceCount_other": "ソース {{count}} 件",
     "strategy": {
@@ -26204,7 +26204,7 @@
       "managedBy": "「{{name}}」で継続管理中",
       "detach": "管理を解除",
       "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
-      "autoTab": "自動",
+      "autoTab": "スマートモデル",
       "routeDefault": "ルート既定",
       "taskEffortHint": "このタスクのみ",
       "draftEffortHint": "このタスクのみ",
@@ -26268,8 +26268,8 @@
       "noteHint": "このルートを使う場面を書いておくと、AI がモデル選択の参考にします。",
       "notePlaceholder": "例：複雑な設計・難しい調査、または普段の軽い作業",
       "routeType": "ルート種別",
-      "routeTypeModel": "カスタムルート",
-      "routeTypeProvider": "まとめたプロバイダー",
+      "routeTypeModel": "スマートモデル",
+      "routeTypeProvider": "スマートプロバイダー",
       "switchTypeConfirmTitle": "ルート種別を切り替えますか？",
       "switchTypeConfirmDescription": "追加済みのソースは削除されます。名前、選び方、例外は残ります。",
       "switchTypeConfirmTargetWarning": "ほかのルートでこのルートを指定している時間帯の例外も削除されます。",
@@ -26294,8 +26294,8 @@
       "chooseModel": "モデルを選択",
       "editSource": "ソースを編集",
       "duplicateSource": "このソース、モデル、実行エンジンの組み合わせはすでにこのルートにあります。",
-      "mergedUnavailable": "まとめたプロバイダーは現在利用できません",
-      "coveredByMerged": "まとめた {{name}} に含まれています。1 回だけ数えます",
+      "mergedUnavailable": "スマートプロバイダーは現在利用できません",
+      "coveredByMerged": "スマートプロバイダー {{name}} に含まれています。1 回だけ数えます",
       "notConnected": "未接続",
       "remove": "このルートから外す",
       "useSource": "このルートで {{name}} を使う",
@@ -26416,8 +26416,8 @@
       "sameModelsCount_other": "同名のモデル {{count}} 件のみ使用"
     },
     "kinds": {
-      "byModel": "カスタムルート",
-      "byProvider": "まとめたプロバイダー"
+      "byModel": "スマートモデル",
+      "byProvider": "スマートプロバイダー"
     },
     "buddies": {
       "title": "バディのモデル",

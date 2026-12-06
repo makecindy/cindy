@@ -26300,7 +26300,7 @@
     "title": "Smartes Routing",
     "description": "Fasse Quellen, die du unter Modellanbieter bereits hast, zu einer Auswahl zusammen. Wähle sie in der Modellauswahl unter „Smartes Routing“, und Cindy entscheidet, welche Quelle verwendet wird.",
     "routes": "Routen",
-    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Eine eigene Route stellt mehrere bestimmte Modelle zusammen und wählt eines davon aus. Ein zusammengefasster Anbieter vereint mehrere Konten oder Computer desselben Anbieters: Du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt. Anbieter derselben Marke werden automatisch zusammengefasst.",
+    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Ein smartes Modell stellt mehrere bestimmte Modelle zusammen und wählt eines davon aus. Ein smarter Anbieter vereint mehrere Konten oder Computer desselben Anbieters: Du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt. Anbieter derselben Marke werden automatisch zusammengefasst.",
     "sourceCount_one": "{{count}} Quelle",
     "sourceCount_other": "{{count}} Quellen",
     "strategy": {
@@ -26352,7 +26352,7 @@
       "managedBy": "Verwaltet von „{{name}}“",
       "detach": "Lösen",
       "detached": "Vom smarten Routing gelöst. Das aktuelle Modell bleibt aktiv.",
-      "autoTab": "Auto",
+      "autoTab": "Smarte Modelle",
       "routeDefault": "Routenstandard",
       "taskEffortHint": "Nur diese Aufgabe",
       "draftEffortHint": "Nur diese Aufgabe",
@@ -26416,8 +26416,8 @@
       "noteHint": "Beschreibe, wofür sich diese Route eignet, damit die KI sie passend auswählen kann.",
       "notePlaceholder": "z. B. komplexe Architektur, tiefes Debugging oder einfache Routineaufgaben",
       "routeType": "Routentyp",
-      "routeTypeModel": "Eigene Route",
-      "routeTypeProvider": "Zusammengefasster Anbieter",
+      "routeTypeModel": "Smartes Modell",
+      "routeTypeProvider": "Smarter Anbieter",
       "switchTypeConfirmTitle": "Routentyp wechseln?",
       "switchTypeConfirmDescription": "Bereits hinzugefügte Quellen werden entfernt. Name, Auswahlregel und Ausnahmen bleiben erhalten.",
       "switchTypeConfirmTargetWarning": "Zeitregeln anderer Routen, die auf diese Route verweisen, werden ebenfalls entfernt.",
@@ -26442,8 +26442,8 @@
       "chooseModel": "Modell auswählen",
       "editSource": "Quelle bearbeiten",
       "duplicateSource": "Diese Kombination aus Quelle, Modell und Ausführungsumgebung ist bereits in dieser Route vorhanden.",
-      "mergedUnavailable": "Zusammengefasster Anbieter nicht verfügbar",
-      "coveredByMerged": "Bereits Teil des zusammengefassten {{name}}; zählt nur einmal",
+      "mergedUnavailable": "Smarter Anbieter nicht verfügbar",
+      "coveredByMerged": "Bereits Teil des smarten Anbieters {{name}}; zählt nur einmal",
       "notConnected": "Nicht verbunden",
       "remove": "Aus dieser Route entfernen",
       "useSource": "Diese Route {{name}} verwenden lassen",
@@ -26564,8 +26564,8 @@
       "sameModelsCount_other": "Nur {{count}} gleichnamige Modelle"
     },
     "kinds": {
-      "byModel": "Eigene Routen",
-      "byProvider": "Zusammengefasste Anbieter"
+      "byModel": "Smarte Modelle",
+      "byProvider": "Smarte Anbieter"
     },
     "buddies": {
       "title": "Buddy-Modelle",

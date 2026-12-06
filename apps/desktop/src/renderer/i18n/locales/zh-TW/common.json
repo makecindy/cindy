@@ -26153,7 +26153,7 @@
     "title": "智慧路由",
     "description": "把模型供應商裡已有的幾個來源合成一個可選項。選模型時在「智慧路由」裡選它，由 Cindy 決定這次用哪個來源。",
     "routes": "路由",
-    "routesDescription": "把幾個來源合成一個選項。自訂路由把幾個指定的模型放在一起，由路由挑一個用；合併的供應商把同一家的幾個帳號、幾台電腦合成一個，模型照常自己選，由路由決定用哪個。同一家的會自動合好。",
+    "routesDescription": "把幾個來源合成一個選項。智慧模型把幾個指定的模型放在一起，由路由挑一個用；智慧供應商把同一家的幾個帳號、幾台電腦合成一個，模型照常自己選，由路由決定用哪個。同一家的會自動合好。",
     "sourceCount_other": "{{count}} 個來源",
     "strategy": {
       "expiring": {
@@ -26203,7 +26203,7 @@
       "managedBy": "目前由「{{name}}」持續託管",
       "detach": "解除託管",
       "detached": "已解除智慧路由託管，保留目前模型",
-      "autoTab": "自動",
+      "autoTab": "智慧模型",
       "routeDefault": "路由預設",
       "taskEffortHint": "僅目前任務",
       "draftEffortHint": "僅此次任務",
@@ -26267,8 +26267,8 @@
       "noteHint": "寫明這條路由適合做什麼，AI 選擇模型時會參考。",
       "notePlaceholder": "例如：複雜架構設計、疑難排錯，或日常輕量改動",
       "routeType": "路由類型",
-      "routeTypeModel": "自訂路由",
-      "routeTypeProvider": "合併的供應商",
+      "routeTypeModel": "智慧模型",
+      "routeTypeProvider": "智慧供應商",
       "switchTypeConfirmTitle": "切換路由類型？",
       "switchTypeConfirmDescription": "已經加入的來源會被移除。名稱、選法與例外會保留。",
       "switchTypeConfirmTargetWarning": "其他路由中指向這條路由的時段例外也會移除。",
@@ -26293,8 +26293,8 @@
       "chooseModel": "選一個模型",
       "editSource": "編輯來源",
       "duplicateSource": "這條路由已包含該來源、模型和引擎。",
-      "mergedUnavailable": "合併的供應商暫時無法使用",
-      "coveredByMerged": "已包含在合併的 {{name}} 裡，只算一次",
+      "mergedUnavailable": "智慧供應商暫時無法使用",
+      "coveredByMerged": "已包含在智慧供應商 {{name}} 裡，只算一次",
       "notConnected": "沒有連線",
       "remove": "移出這個路由",
       "useSource": "讓這個路由使用 {{name}}",
@@ -26411,8 +26411,8 @@
       "sameModelsCount_other": "只用它的 {{count}} 個同名模型"
     },
     "kinds": {
-      "byModel": "自訂路由",
-      "byProvider": "合併的供應商"
+      "byModel": "智慧模型",
+      "byProvider": "智慧供應商"
     },
     "buddies": {
       "title": "夥伴的模型",

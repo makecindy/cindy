@@ -26153,7 +26153,7 @@
     "title": "智慧路由",
     "description": "合模型供方已有之數源為一項。擇模型時於「智慧路由」取之，此番用何源，由 Cindy 定奪。",
     "routes": "路",
-    "routesDescription": "合數源為一項。自定之路聚數指定之模型，由路擇其一而用；合併之供應商合同家之數帳號、數電腦為一，擇模型如常，由路定用何者。同家者自合之。",
+    "routesDescription": "合數源為一項。智慧模型聚數指定之模型，由路擇其一而用；智慧供方合同家之數帳號、數電腦為一，擇模型如常，由路定用何者。同家者自合之。",
     "sourceCount_one": "{{count}} 源",
     "sourceCount_other": "{{count}} 源",
     "strategy": {
@@ -26204,7 +26204,7 @@
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
       "detached": "已解智慧路由常管，仍用今之模型",
-      "autoTab": "自動",
+      "autoTab": "智慧模型",
       "routeDefault": "路定",
       "taskEffortHint": "僅此務",
       "draftEffortHint": "僅此務",
@@ -26268,8 +26268,8 @@
       "noteHint": "明記此路所宜，智械擇模型時以為憑。",
       "notePlaceholder": "如：繁難構架、疑難排障，或日常輕務",
       "routeType": "路徑之類",
-      "routeTypeModel": "自定之路",
-      "routeTypeProvider": "合併之供應商",
+      "routeTypeModel": "智慧模型",
+      "routeTypeProvider": "智慧供方",
       "switchTypeConfirmTitle": "易路徑之類乎？",
       "switchTypeConfirmDescription": "既添之源將盡去。名、選法與例外仍存。",
       "switchTypeConfirmTargetWarning": "他路由指此路之時段例外亦將移除。",
@@ -26294,8 +26294,8 @@
       "chooseModel": "擇一模型",
       "editSource": "編輯所出",
       "duplicateSource": "此路已有此源、模型與引擎。",
-      "mergedUnavailable": "合併之供應商暫不可用",
-      "coveredByMerged": "已在合併之 {{name}} 中，僅計一次",
+      "mergedUnavailable": "智慧供方暫不可用",
+      "coveredByMerged": "已在智慧供方 {{name}} 中，僅計一次",
       "notConnected": "未連線",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
@@ -26416,8 +26416,8 @@
       "sameModelsCount_other": "唯用其同名模型 {{count}}"
     },
     "kinds": {
-      "byModel": "自定之路",
-      "byProvider": "合併之供應商"
+      "byModel": "智慧模型",
+      "byProvider": "智慧供方"
     },
     "buddies": {
       "title": "夥伴之模型",
