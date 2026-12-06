@@ -53,7 +53,6 @@ const SCHEDULE_FIELDS = {
   expireAt: 'optional', scheduleRevision: 'optional',
   scriptConfig: 'optional', prTrigger: 'optional', preRunHook: 'optional',
   webhookTrigger: 'optional', preRunPlugin: 'optional',
-  lifecycle: 'optional', residentConfig: 'optional',
 } as const;
 
 const NOTIFY_FIELDS = { desktop: 'required', feishu: 'required', wecomGroup: 'optional' } as const;

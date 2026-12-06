@@ -23,8 +23,6 @@ const RUN_PHASE: HostIpcSchema = {
   enum: ['loading', 'claiming', 'persisting', 'running', 'queued', 'cancelling', 'finalizing'],
 };
 const EXECUTION_MODE: HostIpcSchema = { type: 'string', enum: ['agent', 'script'] };
-/** 运行方式；resident = 持续运行（本 PR 新增）。 */
-const SCHEDULE_LIFECYCLE: HostIpcSchema = { type: 'string', enum: ['oneshot', 'resident'] };
 const WORKSPACE_KIND: HostIpcSchema = { type: 'string', enum: ['project', 'dialogue'] };
 const SOURCE: HostIpcSchema = { type: 'string', enum: ['user', 'project', 'bot'] };
 const COST_ATTRIBUTION: HostIpcSchema = {
@@ -99,8 +97,6 @@ const SCHEDULE = {
     preRunHook: OPTIONAL_OPAQUE,
     webhookTrigger: OPTIONAL_OPAQUE,
     preRunPlugin: OPTIONAL_OPAQUE,
-    lifecycle: { ...SCHEDULE_LIFECYCLE, optional: true },
-    residentConfig: OPTIONAL_OPAQUE,
     primaryHostKey: OPTIONAL_STRING,
     lastFiredAt: { type: 'number', optional: true },
     lastFinishedAt: { type: 'number', optional: true },
@@ -272,8 +268,6 @@ const CREATE_PROPERTIES = {
   silentWhenIdle: { type: 'boolean', optional: true },
   executionMode: { ...EXECUTION_MODE, optional: true },
   scriptConfig: OPTIONAL_OPAQUE,
-  lifecycle: { ...SCHEDULE_LIFECYCLE, optional: true },
-  residentConfig: OPTIONAL_OPAQUE,
   prTrigger: OPTIONAL_OPAQUE,
   preRunHook: OPTIONAL_OPAQUE,
   webhookTrigger: OPTIONAL_OPAQUE,
