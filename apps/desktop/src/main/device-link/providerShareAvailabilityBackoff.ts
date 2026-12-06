@@ -1,5 +1,5 @@
 /**
- * 备用执行后台同步（policy / publish / prepare / usage-read / usage-report）的确定性失败退避与幂等收敛态。
+ * 备用执行后台同步（policy / publish / prepare / catalog / usage-read / usage-report）的确定性失败退避与幂等收敛态。
  * 仅用于内存级节流、幂等去重与抑制重复 WARN 日志；绝不缓存成功授权，也不影响显式禁用／撤销路径。
  */
 export type StandbySyncFailureKind = 'not_found' | 'bad_request' | 'conflict';
@@ -27,6 +27,7 @@ export const STANDBY_USAGE_REPORT_BACKOFF_MAX_ENTRIES = 20_000;
 export const STANDBY_PREPARE_BACKOFF_MAX_ENTRIES = 20_000;
 const MAX_PUBLISHED_POLICY_ENTRIES = 1024;
 const MAX_CONVERGED_DISABLED_ENTRIES = 2048;
+const MAX_CATALOG_RESET_GENERATIONS = 2048;
 
 export function classifyStandbySyncFailure(error: unknown): StandbySyncFailureKind | null {
   if (!error || typeof error !== 'object') return null;
@@ -121,6 +122,7 @@ function keyMatchesShareId(key: string, shareId: string): boolean {
 
 export const standbyPublishBackoff = createStandbySyncBackoff();
 export const standbyPrepareBackoff = createStandbySyncBackoff({ maxEntries: STANDBY_PREPARE_BACKOFF_MAX_ENTRIES });
+export const standbyCatalogBackoff = createStandbySyncBackoff();
 export const standbyUsageImportBackoff = createStandbySyncBackoff();
 export const standbyUsageReportBackoff = createStandbySyncBackoff({ maxEntries: STANDBY_USAGE_REPORT_BACKOFF_MAX_ENTRIES });
 
@@ -215,9 +217,41 @@ export function resetStandbyUsageBackoff(options: { shareId?: string } = {}): vo
   }
 }
 
+let standbyCatalogResetSequence = 0;
+let standbyCatalogGlobalResetGeneration = 0;
+const standbyCatalogShareResetGenerations = new Map<string, number>();
+
+/** 单调递增的目录退避重置代次，用于隔离重置前在途请求迟到的 404/400/409 失败与 Promise 复用。 */
+export function standbyCatalogBackoffGeneration(shareId: string): number {
+  return Math.max(standbyCatalogGlobalResetGeneration, standbyCatalogShareResetGenerations.get(shareId) ?? 0);
+}
+
+export function resetStandbyCatalogBackoff(options: { shareId?: string } = {}): void {
+  if (!options.shareId) {
+    standbyCatalogGlobalResetGeneration = ++standbyCatalogResetSequence;
+    standbyCatalogShareResetGenerations.clear();
+    standbyCatalogBackoff.clear();
+    return;
+  }
+  const shareId = options.shareId;
+  const nextGeneration = ++standbyCatalogResetSequence;
+  standbyCatalogShareResetGenerations.delete(shareId);
+  if (standbyCatalogShareResetGenerations.size >= MAX_CATALOG_RESET_GENERATIONS) {
+    const oldestKey = standbyCatalogShareResetGenerations.keys().next().value!;
+    const oldestGeneration = standbyCatalogShareResetGenerations.get(oldestKey) ?? 0;
+    standbyCatalogShareResetGenerations.delete(oldestKey);
+    standbyCatalogGlobalResetGeneration = Math.max(standbyCatalogGlobalResetGeneration, oldestGeneration);
+  }
+  standbyCatalogShareResetGenerations.set(shareId, nextGeneration);
+  standbyCatalogBackoff.clearMatching(key => keyMatchesShareId(key, shareId));
+}
+
 export function resetAllStandbySyncBackoff(): void {
   standbyPublishBackoff.clear();
   standbyPrepareBackoff.clear();
+  standbyCatalogGlobalResetGeneration = ++standbyCatalogResetSequence;
+  standbyCatalogShareResetGenerations.clear();
+  standbyCatalogBackoff.clear();
   standbyUsageImportBackoff.clear();
   standbyUsageReportBackoff.clear();
   lastPublishedPolicies.clear();
