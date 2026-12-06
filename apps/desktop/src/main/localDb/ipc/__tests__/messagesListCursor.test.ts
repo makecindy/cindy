@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
 
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
@@ -11,6 +12,7 @@ import { historyViewLeaves, type HistoryViewPage, type HistoryDetailPage, type H
 import type { DbClient } from '../../client/DbClient';
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../usage/mediaTurnCost';
 import { readSessionCostDetails } from '../../../usage/sessionCostDetails';
+import { markAppContentWindow } from '../../../windowFocusClassifier';
 
 const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
@@ -1316,7 +1318,12 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
       .run(role, JSON.stringify(content));
     const sends: Array<{ args: unknown[]; storedAtSend: unknown }> = [];
     const stored = () => JSON.parse((sqlite.prepare('SELECT content FROM messages WHERE id = ?').get('sw') as { content: string }).content);
-    h.windows = [{ isDestroyed: () => false, webContents: { send: (...args) => sends.push({ args, storedAtSend: stored() }) } }];
+    const window: (typeof h.windows)[number] = {
+      isDestroyed: () => false,
+      webContents: { send: (...args) => sends.push({ args, storedAtSend: stored() }) },
+    };
+    markAppContentWindow(window as unknown as BrowserWindow);
+    h.windows = [window];
     h.ownerGeneration = 1;
     // The database worker's content update (client/tx), on this file's in-memory database.
     h.tx.mockImplementation(async (name: string, input: Record<string, unknown>) => {
@@ -2193,6 +2200,23 @@ describe('media user-round costs', () => {
     expect(result.costBreakdown.map(row => row.money.amount)).toEqual([.75, 1]);
     expect(select).not.toHaveBeenCalled();
     select.mockRestore();
+  });
+
+  it('returns the recorded task token total only for the task breakdown', async () => {
+    const { sqlite } = fixture();
+    sqlite.exec(`
+      CREATE TABLE daily_session_usage(
+        day TEXT NOT NULL, session_id TEXT NOT NULL, tokens INTEGER NOT NULL,
+        PRIMARY KEY(day, session_id)
+      );
+      INSERT INTO daily_session_usage(day, session_id, tokens) VALUES
+        ('2026-12-05', 's1', 1000), ('2026-12-06', 's1', 99000),
+        ('2026-12-06', 'other-session', 123);
+    `);
+    registerMessageIpc();
+    const read = h.handlers.get('local-db:messages:estimatedSessionValue')!;
+    expect(await read({}, 's1', { includeBreakdown: true })).toMatchObject({ recordedTaskTokens: 100_000 });
+    expect(await read({}, 's1')).not.toHaveProperty('recordedTaskTokens');
   });
 
   // A committed media fee must survive a missing follow-up patch. The older

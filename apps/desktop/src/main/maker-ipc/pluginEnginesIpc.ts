@@ -12,7 +12,12 @@
 import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
-import { ACP_PERMISSION_MODES } from '@cindy/maker-core';
+import { ACP_PERMISSION_MODES, supportsAcpAutoReview } from '@cindy/maker-core';
+import {
+  isAntigravityEngine,
+  pluginEngineDefaultProviderName,
+  pluginEngineProviderIconDataUrl,
+} from '@cindy/maker-shared/branding';
 import {
   getPluginHarnessRegistry,
   requestPluginHarnessRefresh,
@@ -30,6 +35,7 @@ import {
   PLUGIN_ENGINE_NAME_MAX,
   PLUGIN_ENGINES_INVOKE,
   PLUGIN_ENGINES_PUSH,
+  isPureHostRoutedPluginEngine,
   pluginEngineProviderId,
   isPluginEngineEffort,
   type PluginEnginePermissionMode,
@@ -97,15 +103,23 @@ function toModeView(mode: (typeof ACP_PERMISSION_MODES)[number]): PluginEnginePe
 }
 
 /**
- * The permission menu of an engine: the agent's own modes the plugin lists, then Cindy's Full
- * access (maker-core acpPermissionModes offers the same once the engine runs); else Cindy's two.
+ * The permission menu of an engine: the agent's own modes the plugin lists, together with Cindy's
+ * Auto-review (`auto`) where supported and Full access (maker-core acpPermissionModes offers the same once the
+ * engine runs); else Cindy's generic modes (`ask` / `auto` / `bypassPermissions`).
  */
 function enginePermissionModes(harness: PluginHarness): Pick<PluginEngineView, 'permissionModes' | 'defaultPermissionMode'> {
   const generic = ACP_PERMISSION_MODES.map(toModeView);
   if (!harness.modes?.length) return { permissionModes: generic, defaultPermissionMode: 'ask' };
+  const modes: PluginEnginePermissionMode[] = harness.modes.map((id) => ({ id, displayName: AGENT_MODE_NAMES[id] }));
+  const auto = generic.find((mode) => mode.id === 'auto');
+  if (auto && !harness.modes.includes('auto') && supportsAcpAutoReview(harness.modes)) {
+    const planIndex = modes.findIndex((mode) => mode.id === 'plan');
+    if (planIndex >= 0) modes.splice(planIndex, 0, auto);
+    else modes.push(auto);
+  }
   return {
     permissionModes: [
-      ...harness.modes.map((id) => ({ id, displayName: AGENT_MODE_NAMES[id] })),
+      ...modes,
       ...generic.filter((mode) => mode.id === 'bypassPermissions'),
     ],
     defaultPermissionMode: harness.defaultMode ?? harness.modes[0]!,
@@ -161,33 +175,64 @@ export function pluginEngineSettingsOf(harness: Pick<PluginHarness, 'key'>): Plu
   return settingsAccess?.read(harness.key) ?? {};
 }
 
+function defaultProviderNameOf(harness: PluginHarness): string {
+  return pluginEngineDefaultProviderName({
+    ghostId: harness.ghostId,
+    providerId: pluginEngineProviderId(harness.key),
+    name: harness.name,
+  });
+}
+
 /**
  * One provider of an engine: the engine itself, or a provider taken out of it (`key` =
  * `<engine>~<suffix>`, `declared` = the name Cindy gives it). Models, modes and availability come
  * from the engine; the name, hiding, turning off and model switches from that provider's own settings.
  */
-function toView(harness: PluginHarness, key = harness.key, declared = harness.name): PluginEngineView {
+function toView(harness: PluginHarness, key = harness.key, declared = defaultProviderNameOf(harness)): PluginEngineView {
   const settings = pluginEngineSettingsOf({ key });
+  const providerId = pluginEngineProviderId(key);
+  const branding = {
+    ghostId: harness.ghostId,
+    providerId,
+    name: harness.name,
+    iconDataUrl: harness.iconDataUrl,
+  };
+  const iconDataUrl = pluginEngineProviderIconDataUrl(branding);
   const listed = engineModels(harness).map(model => {
     const effort = settings.modelEfforts?.[model.id];
     return effort && model.efforts?.includes(effort)
       ? { ...model, defaultEffort: effort, declaredDefaultEffort: model.defaultEffort ?? null }
       : model;
   });
+  const pureHostRouted = isPureHostRoutedPluginEngine({
+    hostModelRouting: harness.hostModelRouting,
+    hostModelRoutingDeclared: harness.hostModelRoutingDeclared,
+    standaloneProvider: harness.standaloneProvider,
+    models: listed,
+    accounts: harness.accounts,
+  });
+  // Pure host-routed harnesses are no longer managed in Settings → Model providers (they are
+  // enabled/disabled via the plugin itself in Settings → Plugins). Ignore stale hidden/suspended
+  // prefs from earlier builds so previously suspended pure harnesses are never stuck disabled.
+  const suspended = pureHostRouted ? undefined : settings.suspended;
+  const hidden = pureHostRouted ? undefined : settings.hidden;
   const off = settings.disabledModels?.length ? new Set(settings.disabledModels) : null;
   const disabledModels = off ? listed.filter((model) => off.has(model.id)) : [];
+  const customName = settings.name && settings.name !== declared ? settings.name : undefined;
   return {
     key,
-    providerId: pluginEngineProviderId(key),
+    providerId,
     ghostId: harness.ghostId,
     harnessId: harness.harnessId,
-    name: settings.name ?? declared,
+    name: customName ?? declared,
+    ...(isAntigravityEngine(branding) ? { harnessBrand: 'antigravity' as const } : {}),
     ...(harness.description ? { description: harness.description } : {}),
-    ...(harness.iconDataUrl ? { iconDataUrl: harness.iconDataUrl } : {}),
+    ...(iconDataUrl ? { iconDataUrl } : {}),
     // Turned off by the user: reported like an engine its plugin cannot run, which every reader
     // (older phones and computers included) already keeps out of new tasks.
-    availability: settings.suspended ? { state: 'unavailable', reason: 'suspended' } : harness.availability,
+    availability: suspended ? { state: 'unavailable', reason: 'suspended' } : harness.availability,
     ...(harness.reportsUsage ? { reportsUsage: true } : {}),
+    ...(key === harness.key && harness.hostToolsOnly === true ? { hostToolsOnly: true as const } : {}),
     models: off ? listed.filter((model) => !off.has(model.id)) : listed,
     ...enginePermissionModes(harness),
     remoteUse: remoteUseAccess?.read(harness) ?? {
@@ -196,12 +241,21 @@ function toView(harness: PluginHarness, key = harness.key, declared = harness.na
       shareSupported: harness.remoteWorkspace === true && harness.guestWorkspace === true,
     },
     ...(off ? { defaultModelAllowed: false } : {}),
-    ...(settings.hidden ? { hidden: true as const } : {}),
-    ...(settings.suspended ? { suspended: true as const } : {}),
-    ...(settings.name ? { declaredName: declared } : {}),
+    ...(hidden ? { hidden: true as const } : {}),
+    ...(suspended ? { suspended: true as const } : {}),
+    ...(customName ? { declaredName: declared } : {}),
     ...(disabledModels.length > 0 ? { disabledModels } : {}),
     ...(settings.modelEfforts ? { modelEfforts: settings.modelEfforts } : {}),
     ...(harness.accounts ? { accounts: { methods: harness.accounts.methods.map((method) => ({ ...method })) } } : {}),
+    ...(harness.hostModelRouting ? {
+      hostModelRouting: {
+        protocols: [...harness.hostModelRouting.protocols],
+        ...(harness.hostModelRouting.providers ? { providers: [...harness.hostModelRouting.providers] } : {}),
+      },
+    } : {}),
+    ...(harness.hostModelRoutingDeclared ? { hostModelRoutingDeclared: true as const } : {}),
+    ...(harness.standaloneProvider || (disabledModels.length > 0 && disabledModels.length === listed.length && harness.hostModelRoutingDeclared)
+      ? { standaloneProvider: true as const } : {}),
   };
 }
 
@@ -212,11 +266,23 @@ function toView(harness: PluginHarness, key = harness.key, declared = harness.na
  */
 function separateProviderViews(harness: PluginHarness): PluginEngineView[] {
   if (!harness.accounts?.methods.length || !accountProvidersAccess) return [];
-  return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => ({
-    ...toView(harness, `${harness.key}~${suffix}`, identity ? `${harness.name} · ${identity}` : `${harness.name} ${index + 2}`),
-    accountProviderOf: harness.key,
-    remoteUse: { supported: false, enabled: false, shareSupported: false },
-  }));
+  const baseName = defaultProviderNameOf(harness);
+  return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => {
+    const {
+      hostModelRouting: _omitHostModelRouting,
+      hostModelRoutingDeclared: _omitHostModelRoutingDeclared,
+      ...view
+    } = toView(
+      harness,
+      `${harness.key}~${suffix}`,
+      identity ? `${baseName} · ${identity}` : `${baseName} ${index + 2}`,
+    );
+    return {
+      ...view,
+      accountProviderOf: harness.key,
+      remoteUse: { supported: false, enabled: false, shareSupported: false },
+    };
+  });
 }
 
 export function listPluginEngineViews(): PluginEngineView[] {
@@ -228,6 +294,11 @@ function withReportedModelDetails(view: PluginEngineView): PluginEngineView {
   if (view.availability.state === 'unavailable') return view;
   const reportedModelDetails = getReportedPluginEngineModelDetails(view.providerId);
   return reportedModelDetails.length ? { ...view, reportedModelDetails } : view;
+}
+
+/** Local views enriched with live ACP reported model details (never sent over remote catalogues). */
+export function listPluginEngineViewsWithDetails(): PluginEngineView[] {
+  return listPluginEngineViews().map(withReportedModelDetails);
 }
 
 const PREFS_FIELDS = new Set(['key', 'name', 'hidden', 'suspended', 'models', 'modelEffort', 'ownerStamp']);
@@ -314,7 +385,7 @@ export function pluginEngineDescriptors(views: readonly PluginEngineView[] = lis
   message?: string;
   models: Array<{ id: string; label: string; efforts?: string[] }>;
 }> {
-  return views.map((view) => ({
+  return views.filter((view) => !isPureHostRoutedPluginEngine(view)).map((view) => ({
     providerId: view.providerId,
     name: view.name,
     available: view.availability.state !== 'unavailable'
@@ -396,7 +467,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       return remotePluginEngineViews(listPluginEngineViews(), !omitIcons);
     }
     opts.assertTrusted(event);
-    return listPluginEngineViews().map(withReportedModelDetails);
+    return listPluginEngineViewsWithDetails();
   });
   // Picker opened: ask engine plugins to republish their models (cooldown per plugin in the registry).
   opts.handle(PLUGIN_ENGINES_INVOKE.REFRESH, (event, targetGhostId) => {
@@ -477,8 +548,8 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
         throwIpcError('INVALID_PARAMS', 'The plugin does not offer this level for the model');
       }
     }
-    // The plugin's own name is the default, not a display name to remember.
-    if (harness && engineKey === key && patch.name === harness.name) patch.name = null;
+    // The default provider name is the default, not a custom display name to remember.
+    if (harness && engineKey === key && patch.name === defaultProviderNameOf(harness)) patch.name = null;
     try {
       await access.update(key, patch);
     } catch {

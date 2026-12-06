@@ -161,7 +161,7 @@ function cursorKeyOf(externalKey: string): string {
 const NO_CONTEXT: GroupContextAssembly = { prefix: '', commit: () => undefined };
 
 export interface BuildGroupContextOptions {
-  /** 当前已确认绑定的主人可读显示名（用于区分群里「自己的 Cindy」与「其他成员的 Cindy」）。 */
+  /** 当前已确认绑定的用户可读显示名（用于区分群里「自己的 Cindy」与「其他成员的 Cindy」）。 */
   ownerName?: string | null;
 }
 

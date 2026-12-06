@@ -1,5 +1,22 @@
-import { normalizeRealtimeVoicePreferences, type RealtimeVoiceSelection } from './realtimeVoice.js';
-import { normalizeVoiceConversationPreferences, normalizeVoiceConversationSelection, normalizeSentencePlaybackOverrides, type VoiceConversationSelection } from './voiceConversation';
+import {
+  normalizeRealtimeTierVoicePreferences,
+  normalizeRealtimeVoicePreferences,
+  normalizeRealtimeVoiceSelection,
+  normalizeRealtimeVoiceTier,
+  type RealtimeVoiceSelection,
+  type RealtimeVoiceTier,
+  type RealtimeVoiceTierVoicePreferences,
+} from './realtimeVoice.js';
+import {
+  normalizeCompanionVoiceOverrides,
+  normalizeVoiceCallMode,
+  normalizeVoiceConversationPreferences,
+  normalizeVoiceConversationSelection,
+  normalizeSentencePlaybackOverrides,
+  type CompanionVoiceOverride,
+  type VoiceCallMode,
+  type VoiceConversationSelection,
+} from './voiceConversation';
 import type {
   DictationDictionaryAdviceInput,
   DictationDictionaryLearningAction,
@@ -93,13 +110,30 @@ export interface VoiceInputDictionaryCandidate {
 }
 
 export interface VoiceInputSettings {
-  /** Explicit speech selection; absent means follow the available catalog. */
+  /** App-wide default voice conversation mode override; absent follows DEFAULT_VOICE_CALL_MODE ('realtime'). */
+  voiceCallMode?: VoiceCallMode | null;
+  /** Server-switchable recommended realtime tier override ('pro'); absent follows 'standard'. */
+  defaultRealtimeTier?: RealtimeVoiceTier | null;
+  /** Per-tier voice/speed preferences while following recommended tiers (never snapshots modelId). */
+  realtimeTierVoicePreferences?: RealtimeVoiceTierVoicePreferences;
+  /** App-wide global realtime voice selection override (Custom mode); absent follows recommended tiers. */
+  defaultRealtimeSelection?: RealtimeVoiceSelection | null;
+  /** Last saved global realtime selection when cleared/switched, for picker continuity. */
+  previousDefaultRealtimeSelection?: RealtimeVoiceSelection | null;
+  /** App-wide global sentence playback override for speech mode; absent follows enabled default (true). */
+  defaultSentencePlaybackOverride?: boolean | null;
+  /** App-wide global AI opening greeting override for voice calls; absent follows enabled default (true). */
+  defaultOpeningGreetingOverride?: boolean | null;
+  /** Lightweight per-companion overrides (mode + voice) layered on top of global settings. */
+  companionVoiceOverrides?: Record<string, CompanionVoiceOverride>;
+  /** Explicit global speech (TTS) selection; absent means follow the available catalog. */
   conversationSelection?: VoiceConversationSelection | null;
-  /** Per-companion overrides; absence inherits the default without copying it. */
+  /** Legacy per-companion speech overrides; kept for backwards compatibility. */
   conversationSelections?: Record<string, VoiceConversationSelection | null>;
+  /** Legacy per-companion realtime overrides; kept for backwards compatibility. */
   realtimeSelections?: Record<string, RealtimeVoiceSelection>;
   previousRealtimeSelections?: Record<string, RealtimeVoiceSelection>;
-  /** Missing entries follow the enabled default; false waits for the complete reply. */
+  /** Legacy per-companion sentence playback overrides; kept for backwards compatibility. */
   conversationSentencePlayback?: Record<string, boolean>;
   language: VoiceInputLanguage;
   microphoneDeviceId: string | null;
@@ -169,6 +203,11 @@ export interface VoiceInputHistoryEntry {
   /** Local-only raw ASR transcript before refinement, when different from `text`. Never sent to refiner or cloud. */
   rawText?: string;
   createdAt: number;
+}
+
+export interface VoiceInputHistoryWriteReceipt {
+  id: string;
+  ownerGeneration: number;
 }
 
 export interface VoiceInputDataSnapshot {
@@ -355,6 +394,50 @@ const VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT = '--cindy-voice-global-shortcut-
  */
 export function createVoiceGlobalShortcutSupportedArgument(supported: boolean): string {
   return `${VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT}${supported ? '1' : '0'}`;
+}
+
+const VOICE_OVERLAY_OS_RELEASE_ARGUMENT = '--cindy-voice-overlay-os-release=';
+const VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT = '--cindy-voice-overlay-preferred-locale=';
+const VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT = '--cindy-voice-overlay-auth-persisted-hint=';
+
+export function createVoiceOverlayOsReleaseArgument(release: string): string {
+  return `${VOICE_OVERLAY_OS_RELEASE_ARGUMENT}${release}`;
+}
+
+export function readVoiceOverlayOsReleaseFromArgv(argv: readonly string[]): string {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_OS_RELEASE_ARGUMENT)) continue;
+    return argument.slice(VOICE_OVERLAY_OS_RELEASE_ARGUMENT.length);
+  }
+  return '';
+}
+
+export function createVoiceOverlayPreferredLocaleArgument(locale: string): string {
+  return `${VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT}${locale}`;
+}
+
+export function readVoiceOverlayPreferredLocaleFromArgv(argv: readonly string[]): string | null {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT)) continue;
+    const raw = argument.slice(VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT.length).trim();
+    return raw || null;
+  }
+  return null;
+}
+
+export function createVoiceOverlayAuthPersistedHintArgument(persisted: boolean): string {
+  return `${VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT}${persisted ? '1' : '0'}`;
+}
+
+export function readVoiceOverlayAuthPersistedHintFromArgv(argv: readonly string[]): boolean {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT)) continue;
+    return argument.slice(VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT.length) === '1';
+  }
+  return false;
 }
 
 /**
@@ -638,6 +721,26 @@ export function normalizeVoiceInputSettings(
   const defaults = getDefaultVoiceInputSettings(platform, region, options);
   if (!raw || typeof raw !== 'object') return defaults;
   const candidate = raw as Partial<VoiceInputSettings>;
+  const voiceCallMode = normalizeVoiceCallMode(candidate.voiceCallMode);
+  const rawRealtimeTier = normalizeRealtimeVoiceTier(candidate.defaultRealtimeTier);
+  const defaultRealtimeTier = rawRealtimeTier === 'pro' ? 'pro' : undefined;
+  const realtimeTierVoicePreferences = normalizeRealtimeTierVoicePreferences(
+    candidate.realtimeTierVoicePreferences,
+  );
+  const defaultRealtimeSelection = normalizeRealtimeVoiceSelection(candidate.defaultRealtimeSelection);
+  const previousDefaultRealtimeSelection = normalizeRealtimeVoiceSelection(
+    candidate.previousDefaultRealtimeSelection,
+  );
+  const defaultSentencePlaybackOverride =
+    typeof candidate.defaultSentencePlaybackOverride === 'boolean'
+      ? candidate.defaultSentencePlaybackOverride
+      : undefined;
+  const defaultOpeningGreetingOverride =
+    typeof candidate.defaultOpeningGreetingOverride === 'boolean'
+      ? candidate.defaultOpeningGreetingOverride
+      : undefined;
+  const companionVoiceOverrides = normalizeCompanionVoiceOverrides(candidate.companionVoiceOverrides);
+  const conversationSelection = normalizeVoiceConversationSelection(candidate.conversationSelection);
   const conversationSelections = normalizeVoiceConversationPreferences(candidate.conversationSelections);
   const realtimeSelections = normalizeRealtimeVoicePreferences(candidate.realtimeSelections);
   const previousRealtimeSelections = normalizeRealtimeVoicePreferences(candidate.previousRealtimeSelections);
@@ -648,8 +751,15 @@ export function normalizeVoiceInputSettings(
       ? normalizeVoiceInputShortcut(candidate.shortcut)
       : defaults.shortcut;
   return {
-    ...(normalizeVoiceConversationSelection(candidate.conversationSelection)
-      ? { conversationSelection: normalizeVoiceConversationSelection(candidate.conversationSelection) } : {}),
+    ...(voiceCallMode ? { voiceCallMode } : {}),
+    ...(defaultRealtimeTier ? { defaultRealtimeTier } : {}),
+    ...(Object.keys(realtimeTierVoicePreferences).length ? { realtimeTierVoicePreferences } : {}),
+    ...(defaultRealtimeSelection ? { defaultRealtimeSelection } : {}),
+    ...(previousDefaultRealtimeSelection ? { previousDefaultRealtimeSelection } : {}),
+    ...(defaultSentencePlaybackOverride !== undefined ? { defaultSentencePlaybackOverride } : {}),
+    ...(defaultOpeningGreetingOverride !== undefined ? { defaultOpeningGreetingOverride } : {}),
+    ...(Object.keys(companionVoiceOverrides).length ? { companionVoiceOverrides } : {}),
+    ...(conversationSelection ? { conversationSelection } : {}),
     ...(Object.keys(conversationSelections).length ? { conversationSelections } : {}),
     ...(Object.keys(realtimeSelections).length ? { realtimeSelections } : {}),
     ...(Object.keys(previousRealtimeSelections).length ? { previousRealtimeSelections } : {}),

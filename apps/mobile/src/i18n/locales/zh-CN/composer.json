@@ -44,7 +44,7 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "未能完成分享文件的接收。请检查存储空间，然后重新打开此页面重试。",
+    "shareReceiveFailed": "未能完成分享内容的接收，请重新打开此页面重试。",
     "emptyFile": "这个文件为空，不能作为附件发送。",
     "fileTooLarge": "文件超过 {{limit}}，只能在与电脑直连时发送，当前未能直连。请确认电脑端 Cindy 已更新到最新版本，并保持 App 在前台后重试。",
     "cancelled": "附件上传已取消。",
@@ -103,7 +103,6 @@
     "missingRefinerTargetProvider": "语音润色暂不可用，请重新登录 {{appName}} 后重试。",
     "emptyTranscript": "语音识别未返回文字，请重新录音。",
     "speakerFiltered": "已忽略其他人的声音",
-    "undoRefinement": "还原原文",
     "connectionInterrupted": "语音连接中断了，请检查网络后重试。",
     "recognitionStalled": "语音识别没有继续返回结果，请重试。",
     "transcriptKept": "{{message}}（识别出的文字已经保留，可以直接编辑）",

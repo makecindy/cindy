@@ -50,7 +50,6 @@ const registeredHandlers = new Map<string, IpcHandler>();
 
 // Notification 构造调用计数(每条 toast 一次)。
 const notificationCtor = vi.fn();
-const notificationClicks: Array<() => void> = [];
 const notificationInstances: FakeNotification[] = [];
 let keepNotificationsOpen = false;
 // Notification.isSupported() — 默认 true; 单独用例需改成 false 时,setMock 之前覆盖。
@@ -69,10 +68,6 @@ class FakeNotification extends EventEmitter {
     super();
     notificationInstances.push(this);
     notificationCtor(options);
-  }
-  override on(evt: string, cb: (...args: unknown[]) => void): this {
-    if (evt === 'click') notificationClicks.push(cb);
-    return super.on(evt, cb);
   }
   show(): void {
     this.visible = true;
@@ -98,6 +93,7 @@ vi.mock('electron', () => ({
   Notification: Object.assign(FakeNotification, {
     isSupported: () => notificationSupported,
   }),
+  dialog: { showMessageBox: vi.fn(async () => ({ response: 0 })) },
   nativeImage: {
     createFromPath: () => ({ isEmpty: () => true }),
     createFromBuffer: (bytes: Buffer) => ({ bytes, isEmpty: () => false }),
@@ -450,7 +446,7 @@ async function freshService() {
   vi.resetModules();
   registeredHandlers.clear();
   notificationCtor.mockClear();
-  notificationClicks.length = 0;
+  notificationInstances.length = 0;
   warn.mockClear();
   notificationSupported = true;
   ownerScopeCurrent = true;
@@ -585,16 +581,16 @@ describe('notificationService — channels 分发', () => {
     showDesktopSessionEvent(() => null, {
       sessionId: 'remote-task', deviceId: 'studio', messageClientId: 'answer', title: 'Reply', kind: 'done',
     });
-    notificationClicks[0]!();
+    notificationInstances[0]!.emit('click');
     expect(openMainWindowSession).toHaveBeenLastCalledWith('remote-task', { deviceId: 'studio', messageClientId: 'answer' });
     ownerScopeCurrent = false;
-    notificationClicks[0]!();
+    notificationInstances[0]!.emit('click');
     expect(openMainWindowSession).toHaveBeenCalledTimes(1);
     ownerScopeCurrent = true;
     initNotificationService(baseDeps(makeFeishuIm(null)));
     readSessionNotificationPreview.mockResolvedValue({ reply: { clientId: 'reply-original', text: 'Answer' } });
     await invokeHandler({ sessionId: 'original', title: 'Reply', kind: 'done' });
-    notificationClicks.at(-1)!();
+    notificationInstances.at(-1)!.emit('click');
     expect(openMainWindowSession).toHaveBeenLastCalledWith('original', { messageClientId: 'reply-original' });
   });
 
@@ -821,7 +817,7 @@ describe('notificationService — channels 分发', () => {
     showPrivacyScreenNotification('Privacy screen', 'Control permission required', openSettings);
     expect(notificationCtor).toHaveBeenCalledExactlyOnceWith({ title: 'Privacy screen', body: 'Control permission required' });
     expect(openSettings).not.toHaveBeenCalled();
-    notificationClicks[0]!();
+    notificationInstances[0]!.emit('click');
     expect(openSettings).toHaveBeenCalledOnce();
     await handler?.({}, false);
     showPrivacyScreenNotification('Privacy screen', 'Cover failed', openSettings);
@@ -1538,7 +1534,6 @@ describe('notificationService — channels 分发', () => {
     );
 
     notificationCtor.mockClear();
-    notificationClicks.length = 0;
     showDesktopSessionEvent(() => null, { sessionId: '', title: '', kind: 'error' });
     expect(notificationCtor).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2581,5 +2576,72 @@ describe('teammate reply previews', () => {
     initNotificationService(baseDeps(makeFeishuIm('owner')));
     await invokeHandler({ sessionId: 'bot-main', title: 'Mochi', kind: 'done' });
     expect(notificationCtor).toHaveBeenCalledWith(expect.objectContaining({ title: 'Cindy · Mochi', body: 'New reply' }));
+  });
+
+  it('suppresses local desktop banners and dismisses active ones while privacy screen is active without blocking mobile or Feishu', async () => {
+    keepNotificationsOpen = true;
+    const { initNotificationService, showDesktopChatMessage } = await freshService();
+    const { setLocalPrivacyScreenActive } = await import('../remote-desktop/privacyScreenPresence');
+    const { confirmSetupTransfer } = await import('../setup-migration/transferPrompt');
+    const feishuIm = makeFeishuIm('ou_owner');
+    initNotificationService(baseDeps(feishuIm));
+
+    await invokeHandler({
+      sessionId: 's-before',
+      title: 'Before Cover',
+      kind: 'done',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    expect(notificationCtor).toHaveBeenCalledTimes(1);
+    const activeBanner = notificationInstances[0]!;
+    const transfer = { requester: 'Other computer', code: '000000', secrets: [], ssh: null };
+    await confirmSetupTransfer(transfer, 1000, null);
+    expect(notificationCtor).toHaveBeenCalledTimes(2);
+    const transferBanner = notificationInstances[1]!;
+    expect(transferBanner.visible).toBe(true);
+
+    const owner = {};
+    setLocalPrivacyScreenActive(owner, true);
+    try {
+      expect(activeBanner.close).toHaveBeenCalledOnce();
+      expect(transferBanner.close).toHaveBeenCalledOnce();
+      expect(transferBanner.visible).toBe(false);
+
+      await invokeHandler({
+        sessionId: 's-during',
+        title: 'During Cover',
+        kind: 'done',
+        channels: { desktop: true, feishu: true, mobile: true },
+      });
+      expect(notificationCtor).toHaveBeenCalledTimes(2);
+      expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+
+      await showDesktopChatMessage(
+        {
+          conversationKind: 'direct',
+          groupId: 'g1',
+          groupName: 'Group',
+          messageId: 'm1',
+          senderName: 'Mochi',
+          preview: 'Secret message',
+          avatar: '',
+        },
+        () => true,
+      );
+      await confirmSetupTransfer(transfer, 1000, null);
+      expect(notificationCtor).toHaveBeenCalledTimes(2);
+    } finally {
+      setLocalPrivacyScreenActive(owner, false);
+      keepNotificationsOpen = false;
+    }
+
+    await invokeHandler({
+      sessionId: 's-after',
+      title: 'After Cover',
+      kind: 'done',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    expect(notificationCtor).toHaveBeenCalledTimes(3);
   });
 });

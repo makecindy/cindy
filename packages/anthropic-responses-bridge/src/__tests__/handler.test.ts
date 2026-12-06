@@ -5,6 +5,7 @@
  *   - count_tokens 本地估算、no-provider 400、buildHeaders 失败 502、未实现 wireProtocol fail-fast
  */
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
+import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createResponsesHandler, type BridgeSessionPrefs, type ResponsesBridgeHandler } from '../handler.js';
@@ -816,5 +817,95 @@ describe('createResponsesHandler', () => {
     expect(() => createResponsesHandler({
       providers: [providerConfig({ wireProtocol: 'openai-chat' as never })],
     })).toThrow(/wireProtocol/);
+  });
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：createResponsesHandler().handle（真实 ServerResponse 写回给 Claude Code 的
+ *   Anthropic SSE / 非流式 Message JSON）。
+ * - Bug依据：1ed8ec57fe9（同一事件的多条 data: 行未拼接，合法响应被当坏帧）、ff385ab4aa6（缺
+ *   Content-Type 的 SSE 在非流式 fallback 中不被识别）、461d7205129 / c7291e9c7ab（非流式 fallback
+ *   返回空 200）、89473f62587（上游流内错误被吞成空 200 SSE）。
+ * - 现有覆盖缺口：上方用例各用一种固定的分帧／切分；没有把「多行 data、CRLF、event/注释行、
+ *   任意字节切分（含 UTF-8 中间）、有无 Content-Type、流式／非流式、正常／失败／截断」组合起来。
+ * - 最小失败输入：回退 1ed8ec57fe9 → 单个跨两行 data: 的 output_text.delta 事件，文本丢失。
+ * - tier：unit（loopback listen(0) + stub fetch，与本文件其它用例相同）。实测耗时：property 部分约 1s。
+ */
+describe('properties from fix history', () => {
+  const ending = fc.constantFrom('completed' as const, 'failed' as const, 'truncated' as const);
+  it('any SSE framing and byte chunking yields exactly the upstream text, and failures never end as success', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.array(fc.string({ unit: 'grapheme', maxLength: 6 }), { minLength: 1, maxLength: 4 }),
+      fc.record({
+        newline: fc.constantFrom('\n', '\r\n'),
+        multiline: fc.boolean(),
+        eventLines: fc.boolean(),
+        comments: fc.boolean(),
+        contentType: fc.boolean(),
+        stream: fc.boolean(),
+      }),
+      ending,
+      fc.array(fc.nat(), { maxLength: 8 }),
+      async (deltas, format, end, cuts) => {
+        const nl = format.newline;
+        const events: Array<Record<string, unknown>> = [
+          { type: 'response.created', response: { id: 'r', model: 'gpt-5.5' } },
+          { type: 'response.output_item.added', output_index: 0, item: { type: 'message' } },
+          ...deltas.map((delta) => ({ type: 'response.output_text.delta', output_index: 0, delta })),
+          { type: 'response.output_item.done', output_index: 0, item: { type: 'message' } },
+        ];
+        if (end === 'completed') events.push({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 1, output_tokens: 1 } } });
+        if (end === 'failed') events.push({ type: 'response.failed', response: { status: 'failed', error: { code: 'server_error', message: 'boom' } } });
+        const body = events.map((event) => {
+          // Pretty-printing puts one JSON value over several data: lines (legal SSE).
+          const json = format.multiline ? JSON.stringify(event, null, 1) : JSON.stringify(event);
+          return (format.comments ? `: ping${nl}` : '')
+            + (format.eventLines ? `event: ${String(event.type)}${nl}` : '')
+            + json.split('\n').map((line) => `data: ${line}`).join(nl) + nl + nl;
+        }).join('') + (end === 'completed' ? `data: [DONE]${nl}${nl}` : '');
+        const bytes = new TextEncoder().encode(body);
+        const offsets = [...new Set(cuts.map((cut) => cut % (bytes.length + 1)))].sort((a, b) => a - b);
+        const pieces = [0, ...offsets].map((start, index, all) => bytes.subarray(start, all[index + 1] ?? bytes.length));
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const piece of pieces) controller.enqueue(piece);
+            controller.close();
+          },
+        }), { status: 200, headers: format.contentType ? { 'content-type': 'text/event-stream' } : {} })));
+        const handler = createResponsesHandler({ providers: [providerConfig()] });
+        const result = await invoke(handler, { model: 'chatgpt/gpt-5.5', messages: [], ...(format.stream ? { stream: true } : {}) });
+        const text = deltas.join('');
+
+        if (!format.stream) {
+          if (end !== 'completed') {
+            expect(result.status).not.toBe(200);
+            return;
+          }
+          expect(result.status).toBe(200);
+          const message = JSON.parse(result.text) as { content: Array<{ type: string; text?: string }> };
+          expect(message.content.filter((block) => block.type === 'text').map((block) => block.text).join('')).toBe(text);
+          return;
+        }
+        expect(result.status).toBe(200);
+        const downstream = result.text.split('\n\n').filter(Boolean).map((frame) => ({
+          event: /^event: (.*)$/m.exec(frame)?.[1],
+          data: JSON.parse(/^data: (.*)$/m.exec(frame)?.[1] ?? 'null') as Record<string, unknown> | null,
+        }));
+        const streamed = downstream
+          .filter((frame) => frame.event === 'content_block_delta')
+          .map((frame) => (frame.data?.delta as { text?: string } | undefined)?.text ?? '')
+          .join('');
+        expect(streamed).toBe(text);
+        const stops = downstream.filter((frame) => frame.event === 'message_stop').length;
+        const errors = downstream.filter((frame) => frame.event === 'error').length;
+        if (end === 'completed') {
+          expect([stops, errors]).toEqual([1, 0]);
+        } else {
+          expect(errors).toBe(1);
+          expect(stops).toBe(0);
+        }
+      },
+    ), { seed: 0x5e06, numRuns: 80 });
   });
 });

@@ -480,6 +480,31 @@ const FROZEN_REPLAY_DEFECT_GUARDS: Record<string, (db: Database.Database) => boo
   },
 };
 
+// 0085 only reads messages to rebuild daily_spend. Scope its input to paid
+// turns inside the replay transaction. Legacy turnCost without kind still
+// participates, including approximate API prices. An already-applied 0085
+// has lost the previous daily amount, so replay cannot safely subtract from it.
+function runMigrationCompanion(
+  db: Database.Database,
+  migration: MigrationFile,
+  run: (db: Database.Database) => void,
+): void {
+  if (
+    migration.fileName !== '0085_skinny_iron_man.sql' ||
+    !db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'agent_meta'").get()
+  ) {
+    run(db);
+    return;
+  }
+
+  db.exec(`CREATE TEMP VIEW messages AS SELECT * FROM main.messages
+    WHERE CASE WHEN json_valid(agent_meta)
+      THEN json_extract(agent_meta, '$.turnCost.kind') IS NOT 'value-estimate'
+      ELSE 0 END`);
+  run(db);
+  db.exec('DROP VIEW temp.messages');
+}
+
 export function runMigrationReplay(
   db: Database.Database,
   options: RunMigrationReplayOptions,
@@ -504,7 +529,7 @@ export function runMigrationReplay(
         if (typeof script?.run !== 'function') {
           throw new Error(`${migration.fileName} 同名 TS 脚本未导出 run()`);
         }
-        script.run(db);
+        runMigrationCompanion(db, migration, script.run);
       }
       writeSchemaVersion(db, migration.seq);
       writeMigrationHistory(

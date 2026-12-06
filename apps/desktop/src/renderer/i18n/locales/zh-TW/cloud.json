@@ -92,9 +92,12 @@
     "authDisconnected": "未連線",
     "cliDetect": {
       "groupLabel": "偵測到雲端 Cindy 上的 CLI",
+      "groupLabelDevice": "偵測到這台電腦上的 CLI",
       "action": "使用它的帳號",
       "hintLoggedIn": "偵測到 {{cli}} 已登入，可使用它的帳號連線",
-      "hintInstalled": "偵測到已安裝 {{cli}}"
+      "hintInstalled": "偵測到已安裝 {{cli}}",
+      "hintLoggedInDevice": "偵測到 {{cli}} 已登入，可使用它的帳號連線",
+      "hintInstalledDevice": "偵測到已安裝 {{cli}}"
     },
     "mcpCredentials": "授權設定",
     "mcpCredentialsAfterSave": "儲存後可在「授權設定」中填寫憑證。",

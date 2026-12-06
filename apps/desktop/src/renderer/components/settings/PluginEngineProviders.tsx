@@ -16,7 +16,11 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
-import { isAntigravityPluginId } from '@cindy/maker-shared/branding';
+import {
+  isAntigravityPluginId,
+  pluginEngineHarnessIconDataUrl,
+  pluginEngineHarnessName,
+} from '@cindy/maker-shared/branding';
 
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { useUninstallPlugin } from '@/features/plugin/lib/useUninstallPlugin';
@@ -45,7 +49,8 @@ import {
 } from '../../../shared/pluginEngines';
 import { providersSettings } from './ProvidersSection.settings-search';
 import { PluginModelAdvancedDialog } from './PluginModelAdvancedDialog';
-import { PROVIDER_PANE_HEADER_CLASS } from './ProviderAccountHeader';
+import { ProviderAccountHeader } from './ProviderAccountHeader';
+import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksInUse';
 import { SettingsTextInput } from './SettingsTextInput';
 import { SubscriptionAccountsSection } from './SubscriptionAccountsSection';
 
@@ -483,13 +488,34 @@ function EngineModels({ engine }: { engine: PluginEngineView }) {
   );
 }
 
+/** 执行 Harness 标识徽章：当供应商名与底层执行 Harness 不同（如 Google Gemini / Antigravity）时展示。 */
+export function PluginHarnessTag({ engine }: {
+  engine: { ghostId?: string | null; providerId: string; name: string; iconDataUrl?: string };
+}) {
+  const harnessName = pluginEngineHarnessName(engine);
+  if (harnessName === engine.name) return null;
+  const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  return (
+    <span
+      data-testid="plugin-engine-harness-tag"
+      className="inline-flex h-[18px] shrink-0 select-none items-center gap-1 rounded-full border px-2 text-11 font-medium"
+      style={{ borderColor: 'var(--settings-integration-avatar-border)', color: 'var(--text-secondary)' }}
+    >
+      <PluginEngineIcon size={11} iconDataUrl={harnessIconDataUrl} className="text-current" />
+      {harnessName}
+    </span>
+  );
+}
+
 /** 右栏：一个由插件提供的供应商。 */
 export function PluginEngineProviderDetail({
   engine,
+  taskUsage,
   remoteControlEnabled,
   pendingShareRequests,
   onManageShare,
 }: {
+  taskUsage?: ProviderTaskUsage;
   engine: PluginEngineView;
   /** null = 还没读到：先不显示「允许被远程调用」一行，免得闪一下「未允许远程控制」。 */
   remoteControlEnabled: boolean | null;
@@ -524,33 +550,12 @@ export function PluginEngineProviderDetail({
       : engine.hidden
         ? 'settings.providers.pill.hidden'
         : engineReady(engine) ? 'settings.providers.remote.statusReady' : 'settings.providers.wizard.engineState.unknown';
+  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: engine.name, pluginModels: engine.models.map(model => ({ id: model.id, name: model.displayName || model.id })) });
   return (
-    <div data-testid="plugin-engine-provider-detail" className="flex min-h-0 flex-1 flex-col">
-      <div className={PROVIDER_PANE_HEADER_CLASS}>
-        <div className="flex flex-wrap items-center gap-3 gap-y-2">
-          <div className="flex min-w-0 flex-auto basis-[220px] items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg" style={AVATAR_STYLE}>
-              <PluginEngineIcon size={18} iconDataUrl={engine.iconDataUrl} className="" />
-            </div>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span
-                  className="min-w-0 truncate text-14 font-medium leading-tight"
-                  style={{ color: engine.suspended ? 'var(--text-tertiary)' : 'var(--settings-section-title)' }}
-                >
-                  {engine.name}
-                </span>
-                <PluginTag size="detail" />
-              </div>
-              <span className="truncate text-13 leading-tight" style={{ color: 'var(--settings-integration-subtitle)' }}>
-                {engine.declaredName
-                  ? t('settings.providers.plugin.declaredName', { name: engine.declaredName })
-                  : engine.description || t('settings.providers.plugin.source')}
-              </span>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2.5">
-            <span role="status" className="inline-flex shrink-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+    <div ref={taskHeader.rootRef} data-testid="plugin-engine-provider-detail" className="flex min-h-0 flex-1 flex-col">
+      <ProviderAccountHeader icon={<PluginEngineIcon size={18} iconDataUrl={engine.iconDataUrl} className=""/>} title={engine.name} titleMuted={engine.suspended} subtitle={engine.declaredName ? t('settings.providers.plugin.declaredName', { name: engine.declaredName }) : engine.description || t('settings.providers.plugin.source')} badges={<><PluginTag size="detail"/><PluginHarnessTag engine={engine}/></>}
+        usageStatus={taskHeader.usageStatus}
+        actions={<><span role="status" className="inline-flex shrink-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
               <span
                 aria-hidden="true"
                 className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -565,22 +570,23 @@ export function PluginEngineProviderDetail({
               onClick={openPlugin}
             >
               {t('settings.providers.plugin.openPlugin')}
-            </Button>
-            <DropdownMenu>
+            </Button></>}
+        overflowMenu={(collapsed) => <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Tip text={t('settings.providers.detail.moreActionsAria')}>
-                  <button
+                  <button data-provider-tasks-overflow-trigger
                     type="button"
                     data-settings-search-action="Open the action menu of a provider that a plugin offers"
                     aria-label={t('settings.providers.detail.moreActionsAria')}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
+                    className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
                     style={{ color: 'var(--text-tertiary)' }}
                   >
-                    <MoreHorizontal size={18} />
+                    <MoreHorizontal size={18} />{taskHeader.runningDot(collapsed)}
                   </button>
                 </Tip>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+              <DropdownMenuContent align="end" onCloseAutoFocus={taskHeader.onCloseAutoFocus}>
+              {taskHeader.menuItem(collapsed)}
                 <DropdownMenuItem onClick={() => void rename(engine)}>
                   <Pencil size={18} className="mr-2.5" />
                   {t('settings.providers.pill.rename')}
@@ -613,10 +619,9 @@ export function PluginEngineProviderDetail({
                   {t('settings.ghosts.detail.dangerTitle')}
                 </DropdownMenuItem>
               </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        </div>
-      </div>
+            </DropdownMenu>}
+      />
+      {taskHeader.dialog}
 
       <div
         data-testid="provider-detail-scroll"

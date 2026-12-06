@@ -48,7 +48,8 @@ export interface ScheduleWebhookQueueState {
 type RetryBatch = NonNullable<ScheduleWebhookEndpointState['preparing']> & {
   endpointId?: string;
   previousStartedAt?: number;
-  previousDispatched?: number;
+  /** The handoff's write and the values it replaced: a deferral undoes exactly that write. */
+  handoff?: { startedAt: number; dispatched: number; previousStartedAt?: number; previousDispatched?: number };
 };
 
 export interface ScheduleWebhookQueueDeps {
@@ -327,8 +328,13 @@ export class ScheduleWebhookQueue {
         if (!endpoint || endpoint.endpointId !== batch.endpointId) continue;
         endpoint.preparing ??= batch;
         this.restorePreparing(endpoint);
-        endpoint.lastStartedAt = batch.previousStartedAt;
-        endpoint.dispatched = batch.previousDispatched;
+        // Roll back only the handoff's own write. A resetDispatched (resume, maxRuns edit) or
+        // another write after it is newer and must survive the deferral.
+        const { handoff } = batch;
+        if (handoff) {
+          if (endpoint.lastStartedAt === handoff.startedAt) endpoint.lastStartedAt = handoff.previousStartedAt;
+          if (endpoint.dispatched === handoff.dispatched) endpoint.dispatched = handoff.previousDispatched;
+        }
       }
       const result = await change(snapshot);
       await this.deps.save(snapshot);
@@ -375,7 +381,7 @@ export class ScheduleWebhookQueue {
     try {
       const schedule = await this.deps.getSchedule(id);
       if (this.stopped || this.deps.isBusy(id)) return;
-      const batch = await this.mutate(state => {
+      const batch: RetryBatch | undefined = await this.mutate(state => {
         const endpoint = state.endpoints[id];
         if (!endpoint) return;
         // Earlier queue files have no identity; retain their existing recovery
@@ -410,7 +416,6 @@ export class ScheduleWebhookQueue {
           ...preparing,
           endpointId: endpoint.endpointId,
           previousStartedAt: endpoint.lastStartedAt,
-          previousDispatched: endpoint.dispatched,
         };
       });
       if (!batch || this.stopped || this.cancelled.has(id)) return;
@@ -431,9 +436,11 @@ export class ScheduleWebhookQueue {
               return false;
             }
             const now = this.deps.now();
+            const previous = { previousStartedAt: current.lastStartedAt, previousDispatched: current.dispatched };
             current.preparing = undefined;
             current.lastStartedAt = now;
             current.dispatched = (current.dispatched ?? 0) + 1;
+            batch.handoff = { startedAt: now, dispatched: current.dispatched, ...previous };
             return true;
           });
           discarded = !accepted || this.cancelled.has(id);

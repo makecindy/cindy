@@ -5,12 +5,13 @@
  * 识别由 @cindy/model-providers/branding 双端共享；未知自定义供应商回退首字母 monogram，使用与桌面一致的 4px 方盒。XD mark 非正方形(158:282),渲染时在 size×size 盒内
  * 垂直居中,保证与正方形 mark 同行对齐。
  */
-import { useId, useState, type ReactNode } from 'react';
+import { memo, useId, useState, type ReactNode } from 'react';
 import { Image } from 'expo-image';
 import { utf8Bytes } from '@cindy/device-link';
 import { StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import Svg, { Defs, G, LinearGradient, Path, Stop } from 'react-native-svg';
+import { Sparkles } from 'lucide-react-native';
 
 import {
   ANTHROPIC_PROVIDER_PATH,
@@ -33,12 +34,16 @@ import {
 import { resolveModelIconKind } from '@cindy/model-providers/sections';
 
 import { providerMonogram } from './providerModelSections';
-import { RemoteSourceMark } from './RemoteSourceMark';
+import { RemoteSourceMark, RoutedCornerMark } from './RemoteSourceMark';
+import { isMobileSourceRouteProviderId } from './sourceRouteProviders';
 import { resolveProviderSvgColorScheme } from './resolveProviderSvgColorScheme';
+export { RoutedCornerMark };
 
 const MARK_SIZE = 18;
 /** 官方 mark 的字形边长:比 monogram 容器缩一档(桌面同比:行内 mark ≈ 12.3 vs 容器 18),避免视觉过重。 */
 const GLYPH_SIZE = 13;
+/** 没有品牌标的智能路由画星光时的笔画(Desktop ProviderMark 同值)。 */
+const ROUTE_FALLBACK_STROKE = 2.2;
 /** XD mark 横长,宽给一点补偿才与正方形 mark 视觉等重。 */
 const XD_WIDTH = GLYPH_SIZE + 2;
 
@@ -46,14 +51,6 @@ const XD_WIDTH = GLYPH_SIZE + 2;
 const GLYPH_INSET = { x: (MARK_SIZE - GLYPH_SIZE) / 2, y: (MARK_SIZE - GLYPH_SIZE) / 2 };
 const XD_INSET = { x: (MARK_SIZE - XD_WIDTH) / 2, y: (MARK_SIZE - XD_WIDTH * XD_ASPECT) / 2 };
 const MONOGRAM_INSET = { x: 0, y: 0 };
-
-/** 智能路由角标使用桌面 RouteSourceMark 的 Lucide Sparkle 路径。 */
-const ROUTED_BADGE_SIZE = 9;
-const ROUTED_BADGE_PATH =
-  'M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962'
-  + 'L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0'
-  + 'L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964'
-  + 'L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z';
 
 /** routed → 叠智能路由角标；remote → 叠远程标记(右上角波纹 + 点)；两者互斥，图形本身大小与位置不变。 */
 function withRemote(
@@ -65,33 +62,9 @@ function withRemote(
 ) {
   if (routed) {
     return (
-      <View
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        pointerEvents="none"
-        style={{ height: MARK_SIZE, width: MARK_SIZE }}
-      >
+      <RoutedCornerMark color={color} inset={inset} size={MARK_SIZE}>
         {node}
-        <View
-          style={{
-            position: 'absolute',
-            right: Math.max(-4, inset.x - 5),
-            top: Math.max(-3, inset.y - 4),
-          }}
-        >
-          <Svg height={ROUTED_BADGE_SIZE} viewBox="0 0 24 24" width={ROUTED_BADGE_SIZE}>
-            {/* 描边随 24 单位画布缩放，与桌面实心四角星的几何一致。 */}
-            <Path
-              d={ROUTED_BADGE_PATH}
-              fill={color}
-              stroke={color}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={0.6}
-            />
-          </Svg>
-        </View>
-      </View>
+      </RoutedCornerMark>
     );
   }
   if (!remote) return node;
@@ -148,14 +121,65 @@ export interface MobileProviderMarkProps {
   routed?: boolean;
 }
 
+const MAX_THEMED_SVG_SOURCE_CACHE = 256;
+const themedSvgSourceCache = new Map<string, { uri: string }>();
+
+function bytesToBinaryString(bytes: Uint8Array): string {
+  const CHUNK_SIZE = 0x4000;
+  let result = '';
+  for (let offset = 0; offset < bytes.length; offset += CHUNK_SIZE) {
+    const end = Math.min(offset + CHUNK_SIZE, bytes.length);
+    const codes: number[] = new Array(end - offset);
+    for (let i = offset; i < end; i++) codes[i - offset] = bytes[i]!;
+    result += String.fromCharCode(...codes);
+  }
+  return result;
+}
+
+/** 缓存主题化 SVG 的 data URI source 对象，消除每次渲染重复 resolve + UTF-8/base64 编码与大数组展开。 */
+export function resolveThemedProviderSvgSource(svg: string, mode: 'light' | 'dark'): { uri: string } {
+  if (isProviderConnectionImage(svg)) {
+    const existing = themedSvgSourceCache.get(svg);
+    if (existing) return existing;
+    const source = { uri: svg };
+    if (themedSvgSourceCache.size >= MAX_THEMED_SVG_SOURCE_CACHE) {
+      const oldest = themedSvgSourceCache.keys().next().value;
+      if (oldest !== undefined) themedSvgSourceCache.delete(oldest);
+    }
+    themedSvgSourceCache.set(svg, source);
+    return source;
+  }
+  const cacheKey = `${mode}\0${svg}`;
+  const existing = themedSvgSourceCache.get(cacheKey);
+  if (existing) return existing;
+  const themedSvg = resolveProviderSvgColorScheme(svg, mode);
+  const uri = `data:image/svg+xml;base64,${btoa(bytesToBinaryString(utf8Bytes(themedSvg)))}`;
+  const source = { uri };
+  if (themedSvgSourceCache.size >= MAX_THEMED_SVG_SOURCE_CACHE) {
+    const oldest = themedSvgSourceCache.keys().next().value;
+    if (oldest !== undefined) themedSvgSourceCache.delete(oldest);
+  }
+  themedSvgSourceCache.set(cacheKey, source);
+  return source;
+}
+
 /** 渲染单个供应商的来源徽标(官方 mark 或 monogram)。 */
 export function MobileProviderMark(props: MobileProviderMarkProps) {
+  const { mode } = useTheme();
+  return <MobileProviderMarkInner {...props} mode={mode} />;
+}
+
+const MobileProviderMarkInner = memo(function MobileProviderMarkInner({
+  mode,
+  ...props
+}: MobileProviderMarkProps & { mode: 'light' | 'dark' }) {
   const fallback = <DefaultProviderMark {...props} />;
   if (typeof props.customIcon !== 'string' || !props.customIcon) return fallback;
   return (
     <MobileCustomProviderIcon
       key={props.customIcon}
       svg={props.customIcon}
+      mode={mode}
       color={props.color}
       remote={props.remote}
       routed={props.routed}
@@ -163,31 +187,31 @@ export function MobileProviderMark(props: MobileProviderMarkProps) {
       {fallback}
     </MobileCustomProviderIcon>
   );
-}
+});
 
-function MobileCustomProviderIcon({ svg, children, color, remote, routed }: {
+const MobileCustomProviderIcon = memo(function MobileCustomProviderIcon({ svg, mode, children, color, remote, routed }: {
   svg: string;
+  mode: 'light' | 'dark';
   children: ReactNode;
   color?: string;
   remote?: boolean;
   routed?: boolean;
 }) {
-  const { mode } = useTheme();
-  const themedSvg = isProviderConnectionImage(svg) ? svg : resolveProviderSvgColorScheme(svg, mode);
+  const source = resolveThemedProviderSvgSource(svg, mode);
   return (
     <MobileProviderImage
-      key={themedSvg}
-      svg={themedSvg}
+      key={source.uri}
+      source={source}
       fallback={children}
       color={color}
       remote={remote}
       routed={routed}
     />
   );
-}
+});
 
-function MobileProviderImage({ svg, fallback, color, remote, routed }: {
-  svg: string;
+const MobileProviderImage = memo(function MobileProviderImage({ source, fallback, color, remote, routed }: {
+  source: { uri: string };
   fallback: ReactNode;
   color?: string;
   remote?: boolean;
@@ -197,11 +221,9 @@ function MobileProviderImage({ svg, fallback, color, remote, routed }: {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   if (failed) return fallback;
-  // expo-image's native data URL loaders support base64 on both platforms.
-  const uri = isProviderConnectionImage(svg) ? svg : `data:image/svg+xml;base64,${btoa(String.fromCharCode(...utf8Bytes(svg)))}`;
   return withRemote(
     <View accessible={false} style={styles.markBox}>
-      <Image source={{ uri }} contentFit="contain" style={{ width: GLYPH_SIZE, height: GLYPH_SIZE }}
+      <Image source={source} contentFit="contain" style={{ width: GLYPH_SIZE, height: GLYPH_SIZE }}
         onError={() => setFailed(true)} />
     </View>,
     remote,
@@ -209,9 +231,9 @@ function MobileProviderImage({ svg, fallback, color, remote, routed }: {
     color ?? colors.textSecondary,
     routed,
   );
-}
+});
 
-function DefaultProviderMark({
+const DefaultProviderMark = memo(function DefaultProviderMark({
   providerId,
   routing,
   logoKind,
@@ -288,6 +310,19 @@ function DefaultProviderMark({
     );
   }
 
+  // 智能路由(合并了整个供应商)没有品牌标时画路由的星光，不画名字的第一个字(与 Desktop ProviderMark 同一条规则、同一个笔画)。
+  if (isMobileSourceRouteProviderId(providerId)) {
+    return withRemote(
+      <View accessible={false} style={styles.markBox}>
+        <Sparkles color={fill} size={GLYPH_SIZE} strokeWidth={ROUTE_FALLBACK_STROKE} />
+      </View>,
+      remote,
+      GLYPH_INSET,
+      fill,
+      routed,
+    );
+  }
+
   return withRemote(
     <View style={[styles.monogram, { borderColor: fill }]}>
       <Text style={[styles.monogramText, color ? { color } : null]}>
@@ -299,7 +334,7 @@ function DefaultProviderMark({
     fill,
     routed,
   );
-}
+});
 
 export interface MobileModelIconMarkProps {
   /** 模型条目的展示图标 id(CatalogModel.icon,AI Gateway / 目录设定);undefined = 未设定。 */
@@ -322,7 +357,7 @@ export interface MobileModelIconMarkProps {
  * resolveModelIconKind 口径):已选的连接图标优先，否则使用模型厂牌 `icon`，缺省时回落来源供应商标。
  * 禁止在客户端按 model id 猜厂牌。
  */
-export function MobileModelIconMark({
+export const MobileModelIconMark = memo(function MobileModelIconMark({
   icon,
   customIcon,
   providerId,
@@ -369,7 +404,7 @@ export function MobileModelIconMark({
       routed={routed}
     />
   );
-}
+});
 
 function CindyArtwork({ fill }: { fill: string }) {
   return <Svg width={GLYPH_SIZE} height={GLYPH_SIZE} viewBox="0 0 24 24">

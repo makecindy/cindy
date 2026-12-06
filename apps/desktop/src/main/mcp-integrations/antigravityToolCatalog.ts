@@ -8,6 +8,10 @@ import {
   type JSONRPCMessage, type RequestId, type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import { ANTIGRAVITY_MCP_CLIENT_NAME } from '@cindy/maker-shared/branding';
+import {
+  collectNativeToolMedia,
+  type NativeToolMedia,
+} from '@cindy/maker-shared/tool-process-media';
 
 /*
  * agy (Antigravity CLI) puts every tool of the MCP servers it receives over ACP `session/new`
@@ -177,13 +181,14 @@ export interface ObservedMcpToolCallResult {
   input: unknown;
   fullText: string;
   isError: boolean;
+  processMedia?: NativeToolMedia[];
 }
 
 const MAX_IN_FLIGHT_OBSERVED_CALLS = 256;
 
 function extractMcpToolResponse(
   message: JSONRPCMessage,
-): { fullText: string; isError: boolean } | null {
+): { fullText: string; isError: boolean; processMedia?: NativeToolMedia[] } | null {
   if (isJSONRPCResultResponse(message)) {
     const result = message.result as {
       content?: unknown;
@@ -206,6 +211,7 @@ function extractMcpToolResponse(
         }
       }
     }
+    const processMedia = collectNativeToolMedia(result.content);
     if (parts.length === 0 && result.structuredContent !== undefined) {
       try {
         const serialized = JSON.stringify(result.structuredContent);
@@ -214,7 +220,11 @@ function extractMcpToolResponse(
         // ignore unserializable structuredContent
       }
     }
-    return { fullText: parts.join('\n'), isError: result.isError === true };
+    return {
+      fullText: parts.join('\n'),
+      isError: result.isError === true,
+      ...(processMedia.length > 0 ? { processMedia } : {}),
+    };
   }
   if (isJSONRPCErrorResponse(message)) {
     const text = typeof message.error?.message === 'string' && message.error.message.length > 0
@@ -275,6 +285,7 @@ class ObservedStreamableHTTPServerTransport extends StreamableHTTPServerTranspor
             input: pending.input,
             fullText: extracted.fullText,
             isError: extracted.isError,
+            ...(extracted.processMedia?.length ? { processMedia: extracted.processMedia } : {}),
           });
         }
       }

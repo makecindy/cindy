@@ -1291,8 +1291,14 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
   async ensureGlobalCodexAssets(): Promise<void> {
     const scope = preparationScope();
     await this.pendingAssetsPrep.ensure(scope.key, async () => {
-      await this.runEnsureGlobalCodexSkills(scope.ownerId);
-      await this.runEnsureGlobalCodexPlugins();
+      // Skills/rules and plugins touch disjoint paths under codexHome; run them concurrently
+      // while preserving error priority (verified skill catalog failure before plugin gate).
+      const [skillsResult, pluginsResult] = await Promise.allSettled([
+        this.runEnsureGlobalCodexSkills(scope.ownerId),
+        this.runEnsureGlobalCodexPlugins(),
+      ]);
+      if (skillsResult.status === 'rejected') throw skillsResult.reason;
+      if (pluginsResult.status === 'rejected') throw pluginsResult.reason;
       return true;
     });
   }

@@ -32,7 +32,7 @@ function thinking(n: number, text: string): HistoryMessageSource {
 }
 
 /** Outline reads omit bodies like the real Host; every write bumps the DB-wide revision. */
-function host(source: HistoryMessageSource[]) {
+function host(source: HistoryMessageSource[], options: { failHydrate?: ReadonlySet<string> } = {}) {
   let writes = 0;
   const list = async (_sid: string, opts: { before?: string; after?: string; limit: number }) => {
     const start = opts.after ? source.findIndex((r) => r.id === opts.after) + 1 : 0;
@@ -56,7 +56,10 @@ function host(source: HistoryMessageSource[]) {
       }
       return stamped;
     }),
-    hydrate: async (_sid, ids) => source.filter((row) => ids.includes(row.id)),
+    hydrate: async (_sid, ids) => {
+      if (ids.some((id) => options.failHydrate?.has(id))) throw new Error('HYDRATE_FAILED');
+      return source.filter((row) => ids.includes(row.id));
+    },
     revision: async () => `db:${writes}`,
     anchor: async (_sid, id) => {
       const found = source.find((row) => row.id === id);
@@ -91,7 +94,7 @@ const bigOutput = (n: number) => `line ${n}: ${'output '.repeat(3000)}`;
 afterEach(() => setHistoryWorkPageReader(null));
 
 describe('running work lines', () => {
-  it('attaches the latest five Host-projected lines to the running item without any body', async () => {
+  it('attaches the latest three Host-projected lines to the running item without any body', async () => {
     const source = [user(0), assistant(1, 'Starting.')];
     let n = 2;
     for (let step = 0; step < 8; step += 1) {
@@ -103,13 +106,48 @@ describe('running work lines', () => {
     const running = page.items.at(-1);
     if (running?.type !== 'work') throw new Error('missing running item');
     const lines = running.summary.lines!;
-    expect(lines).toHaveLength(5);
+    expect(lines).toHaveLength(3);
     expect(lines.at(-1)).toMatchObject({ kind: 'thinking', truncated: true });
     const last = lines.at(-1)!;
     expect(last.kind === 'thinking' ? last.text.length : Infinity).toBeLessThanOrEqual(160);
-    expect(lines.slice(0, 4).every((line) => line.kind === 'tool' && line.status === 'done')).toBe(true);
+    expect(lines.slice(0, 2).every((line) => line.kind === 'tool' && line.status === 'done')).toBe(true);
     expect(JSON.stringify(lines)).not.toContain('output output');
     expect(shape.running.get(running.key)).toBe(running.summary.revision);
+  });
+
+  // Basis: P4-1 (xdanger/cindy#118) — Host lines follow the shared slow-call rule. Gap: the Host
+  // reads only a bounded tail of rows, so a slow call older than that tail was never seen.
+  // Minimum: a still-running call followed by fifteen settled ones (beyond the first 24-row
+  // read) → the slow call, then the two newest settled calls. Tier: unit.
+  it('keeps a slow running call that started before the scanned tail on the first line', async () => {
+    const source = [user(0), toolUse(1, 'Bash', { command: 'pnpm test' })];
+    let n = 2;
+    for (let step = 0; step < 15; step += 1) {
+      source.push(toolUse(n, 'Read', { file_path: `/repo/file-${step}.ts` }), toolResult(n + 1, n, 'contents'));
+      n += 2;
+    }
+    const { page } = await host(source).page();
+    const running = page.items.at(-1);
+    if (running?.type !== 'work') throw new Error('missing running item');
+    expect(running.summary.lines!.map((line) => line.kind === 'tool' ? [line.key, line.status] : [line.key]))
+      .toEqual([['c1', 'running'], [`c${n - 4}`, 'done'], [`c${n - 2}`, 'done']]);
+  });
+
+  // Basis: P4-1 previews are a display hint; the extra older row is optional. Gap: a failed
+  // hydration of that row used to discard the complete three-row tail. Minimum: the pending
+  // row cannot be read while fifteen settled calls still produce a preview. Tier: unit.
+  it('keeps the complete tail when the older slow call cannot be hydrated', async () => {
+    const source = [user(0), toolUse(1, 'Bash', { command: 'pnpm test' })];
+    let n = 2;
+    for (let step = 0; step < 15; step += 1) {
+      source.push(toolUse(n, 'Read', { file_path: '/repo/file-' + step + '.ts' }), toolResult(n + 1, n, 'contents'));
+      n += 2;
+    }
+    const { page } = await host(source, { failHydrate: new Set(['m1']) }).page();
+    const running = page.items.at(-1);
+    if (running?.type !== 'work') throw new Error('missing running item');
+    expect(running.summary.lines!.map((line) => line.key))
+      .toEqual(['c' + (n - 6), 'c' + (n - 4), 'c' + (n - 2)]);
   });
 
   it('resolves intent from the full command before cutting it, so a long command keeps its intent', async () => {
@@ -244,7 +282,7 @@ describe('running work lines', () => {
     expect((await buildHistoryWorkPatch('s', delivered.shape)).kind).toBe('refresh');
   });
 
-  it('widens past repeated reads so five display lines survive de-duplication', async () => {
+  it('widens past repeated reads so a full set of display lines survives de-duplication', async () => {
     const source = [user(0)];
     let n = 1;
     for (const file of ['/a', '/b', '/c', '/d', '/e', '/z', '/z', '/z', '/z', '/z', '/z', '/z', '/z', '/z', '/z',
@@ -257,7 +295,7 @@ describe('running work lines', () => {
     const running = page.items.at(-1);
     if (running?.type !== 'work') throw new Error('missing running item');
     expect(running.summary.lines!.map((line) => line.kind === 'tool' && line.descriptor.kind === 'file' ? line.descriptor.filePath : line.kind))
-      .toEqual(['/b', '/c', '/d', '/e', '/z']);
+      .toEqual(['/d', '/e', '/z']);
   });
 });
 

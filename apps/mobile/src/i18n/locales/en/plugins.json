@@ -395,6 +395,13 @@
     "failed": "Could not enable interactive pages. Check the connection and plugin version, then try again."
   },
   "openLinkHost": "Open {{host}}",
+  "structuredStatusRunning": "Running",
+  "structuredStatusQueued": "Queued",
+  "structuredStatusSuccess": "Succeeded",
+  "structuredStatusFailure": "Failed",
+  "structuredStatusWaiting": "Waiting",
+  "structuredStatusCancelled": "Cancelled",
+  "structuredStatusSkipped": "Skipped",
   "prStatus": {
     "checksFailed": "Failed",
     "checksPending": "Pending",

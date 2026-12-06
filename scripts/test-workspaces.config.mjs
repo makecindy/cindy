@@ -384,6 +384,7 @@ const requiredUnitWorkspace = (name, cwd, { workers = 1, execution, pool, exclud
 export default {
   workspaces: [
     requiredUnitWorkspace('cindy-headless', 'apps/cindy-headless'),
+    requiredUnitWorkspace('@cindy/remote-daemon', 'apps/remote-daemon'),
     noCollectableWorkspace('@cindy/host', 'apps/host',
       'Uses node:test and runs in the dedicated Host regressions CI job on macOS, Windows and Linux (pnpm --dir apps/host test).'),
     {

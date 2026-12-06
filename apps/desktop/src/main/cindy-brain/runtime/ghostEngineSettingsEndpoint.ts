@@ -6,7 +6,9 @@
  * nothing is changed and nothing is read back. A page can name only an engine its own manifest
  * declares, and only right after a click or key press that Cindy itself saw in that page.
  */
-import type { GhostHarnessDecl } from '@cindy/plugin-protocol';
+import { isPureHostRoutedHarnessDecl, type GhostHarnessDecl } from '@cindy/plugin-protocol';
+import { isPureHostRoutedPluginEngine } from '../../../shared/pluginEngines.js';
+import type { PluginHarness } from '../pluginHarnesses.js';
 
 /** Longest accepted body: `{"id":"<engine id of at most 32 characters>"}` with room for whitespace. */
 const MAX_BODY_LENGTH = 256;
@@ -19,6 +21,9 @@ export async function handleGhostEngineSettingsRequest(args: {
   isCurrent: () => boolean;
   /** Null when the plugin is not installed; undefined when the manifest declares no harnesses. */
   declared: () => readonly GhostHarnessDecl[] | undefined | null;
+  registeredEngine: (harnessId: string) => (Pick<PluginHarness, 'accounts' | 'hostModelRouting' | 'hostModelRoutingDeclared' | 'standaloneProvider'> & {
+    models?: readonly unknown[];
+  }) | undefined;
   /** One-shot: true only when Cindy saw a click or key press in this plugin's page just now. */
   consumeUserGesture: () => boolean;
   /** Shows the engine in Settings → Model Providers; false when no window can show it. */
@@ -43,8 +48,13 @@ export async function handleGhostEngineSettingsRequest(args: {
   }
   const id = (raw as { id?: unknown }).id;
   if (typeof id !== 'string') return json(400, { error: 'Body must be {"id":"<engine id>"}' });
-  // Only the plugin's own declared engines: the page never chooses another plugin's or a built-in provider.
-  if (!declared.some((harness) => harness.id === id)) return json(403, { error: 'Engine is not declared in ghost.json' });
+  // Only the plugin's own declared standalone model engines: pure host-routed harnesses have no Model Providers page.
+  const declaredHarness = declared.find((harness) => harness.id === id);
+  if (!declaredHarness) return json(403, { error: 'Engine is not declared in ghost.json' });
+  const engine = args.registeredEngine(id);
+  if (engine ? isPureHostRoutedPluginEngine({ ...engine, models: engine.models ?? [] }) : isPureHostRoutedHarnessDecl(declaredHarness)) {
+    return json(403, { error: 'Host-routed harnesses are managed in plugin settings' });
+  }
   // Checked last so a malformed request does not use up the user's click.
   if (!args.consumeUserGesture()) return json(403, { error: 'Call this from a click or key press in the page' });
   if (!args.open(id)) return json(503, { error: 'No window can show the settings right now' });

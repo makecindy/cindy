@@ -2,6 +2,9 @@ vi.mock('@/session/SessionProjectMoveSheet', () => ({
   sessionAllowsProjectMove: () => false,
   useSessionProjectMoveSheet: () => ({ open: vi.fn(), parentClosed: vi.fn(), sheet: null }),
 }));
+vi.mock('@/session/SessionContextHeader', () => ({
+  SessionContextHeader: () => null,
+}));
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 vi.mock('@/session/TaskTags', () => ({ TaskMenuHeading: () => null, TaskTagsPanel: () => null }));
@@ -85,6 +88,7 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
       'presentationDetents',
       'interactiveDismissDisabled',
       'scrollContentBackground',
+      'scrollDismissesKeyboard',
     ].map((name) => [name, (params: unknown) => ({ modifier: name, params })]),
   ),
   shapes: { rectangle: () => ({ shape: 'rectangle' }) },

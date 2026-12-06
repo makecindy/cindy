@@ -56,10 +56,9 @@ describe('theme tokens', () => {
     }
   });
 
-  // P2-5: the home avatar ring is the one registered mobile status gradient (DESIGN.md §2).
-  // Its core stop must stay the semantic ink so the ring keeps reading as that state; the
-  // other stops need graphic contrast (WCAG 1.4.11, 3:1) on the toolbar and drawer surfaces,
-  // and the friendly palette must stay in the blue / orange families instead of green / red.
+  // Owner-approved A2-Full (2026-12-05, DESIGN.md §2): the home avatar glow stays full-bleed
+  // (inset 0), shares Desktop Stop's 8-hue comet spectrum while connecting in standard mode,
+  // keeps friendly mode in the orange family anchored on warningFg, and leaves connected clean.
   it('home avatar ring stops stay anchored to status inks, legible and color-blind safe', () => {
     const hue = (hex: string) => {
       const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
@@ -72,33 +71,29 @@ describe('theme tokens', () => {
       for (const friendly of [false, true]) {
         const inks = resolveThemeColors(mode, friendly);
         const ring = resolveHomeAvatarRingPalette(mode, friendly);
-        expect(ring.connected.core).toBe(inks.statusDone);
-        expect(ring.connecting.core).toBe(inks.warningFg);
-        expect(ring.sheen.opacity).toBeGreaterThan(0);
-        expect(ring.sheen.opacity).toBeLessThanOrEqual(1);
-        for (const [state, stops] of Object.entries({ connected: ring.connected, connecting: ring.connecting })) {
-          expect(new Set(Object.values(stops)).size, `${mode} ${state}`).toBe(4);
-          for (const stop of [stops.deep, stops.mid, stops.highlight]) {
+        expect(ring.comet.rimOpacity).toBeGreaterThan(0);
+        expect(ring.comet.rimOpacity).toBeLessThanOrEqual(1);
+        expect(ring.comet.washOpacity).toBeGreaterThan(0);
+        expect(ring.comet.washOpacity).toBeLessThanOrEqual(1);
+        if (friendly) {
+          expect(ring.comet.spectrum).toContain(inks.warningFg);
+          for (const stop of ring.comet.spectrum) {
+            expect(hue(stop), `${mode} friendly comet ${stop}`).toBeGreaterThanOrEqual(25);
+            expect(hue(stop), `${mode} friendly comet ${stop}`).toBeLessThanOrEqual(55);
             for (const surface of [inks.surface, inks.surfaceElevated]) {
-              expect(contrastRatio(stop, surface), `${mode} ${state} ${stop}`).toBeGreaterThanOrEqual(3);
+              expect(contrastRatio(stop, surface), `${mode} friendly comet ${stop}`).toBeGreaterThanOrEqual(3);
             }
           }
-          if (!friendly) continue;
-          const [low, high] = state === 'connected' ? [190, 230] : [25, 55];
-          for (const stop of Object.values(stops)) {
-            expect(hue(stop), `${mode} friendly ${state} ${stop}`).toBeGreaterThanOrEqual(low);
-            expect(hue(stop), `${mode} friendly ${state} ${stop}`).toBeLessThanOrEqual(high);
-          }
+        } else {
+          expect(ring.comet.spectrum).toHaveLength(8);
         }
       }
     }
     for (const geometry of Object.values(homeAvatarRingGeometry)) {
-      expect(Object.values(iconStroke)).toContain(geometry.stroke);
-      expect(geometry.inset).toBe(geometry.stroke + geometry.gap);
-      expect(geometry.gap).toBeGreaterThanOrEqual(1.75);
-      // The sheen arc stays inside the ring band, so neither layer clips the avatar edge.
-      expect(geometry.sheenOffset + geometry.sheenStroke / 2).toBeLessThanOrEqual(geometry.stroke / 2);
-      expect(geometry.sheenOffset - geometry.sheenStroke / 2).toBeGreaterThanOrEqual(-geometry.stroke / 2);
+      expect(geometry.inset).toBe(0);
+      expect(geometry.cometRim).toBeGreaterThan(0);
+      expect(geometry.offlineStroke).toBeGreaterThan(0);
+      expect(geometry.offlineHaloStroke).toBeGreaterThan(geometry.offlineStroke);
     }
   });
 
@@ -120,6 +115,7 @@ describe('theme tokens', () => {
 
   it('语义动效例外与 DESIGN.md §14.4 保持一致', () => {
     expect(motionDuration.spinnerCycle).toBe(1000);
+    expect(motionDuration.homeAvatarBeamCycle).toBe(3400);
     expect(motionDuration.sidebarTitleMarqueePerViewport).toBe(2400);
   });
 

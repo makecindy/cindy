@@ -978,6 +978,7 @@ export function RemotePluginCatalogSource({
   if (marketDetail) return (
     <PluginCatalogView overlay={overlay} notice={detailNotice} detail={{ market: {
       detail: marketDetail,
+      remote: true,
       busy,
       backLabel: relatedMarketTrail.current.length ? t('settings.back') : undefined,
       onBack: () => {

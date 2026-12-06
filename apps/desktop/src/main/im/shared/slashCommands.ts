@@ -224,7 +224,7 @@ export function createSlashHandlers(
       return true;
     }
 
-    // 公共对话(服务器频道)不接入本机桌面任务 / 项目: 接管会把主人的私人任务挂进公共场合。
+    // 公共对话(服务器频道)不接入本机桌面任务 / 项目: 接管会把用户的私人任务挂进公共场合。
     if (LOCAL_TASK_ACCESS_COMMANDS.has(cmd) && adapter.blocksLocalTaskAccess?.(ctx.userId)) {
       await safeSendText(ctx, ui.slash.localTaskAccessUnavailable?.(cmd) ?? ui.slash.unknownCommand(cmd));
       return true;
@@ -278,7 +278,7 @@ export function createSlashHandlers(
           await safeSendText(ctx, threadUi.newDeprecated);
           return true;
         }
-        // 连接已交给伙伴: 群 / 话题换一条新专线; 主人私聊不轮换伙伴主任务。
+        // 连接已交给伙伴: 群 / 话题换一条新专线; 本人私聊不轮换伙伴主任务。
         // 伙伴当前解析不出时回「伙伴暂时不可用」, 不走下面原有的 `/new`(与消息路由同口径)。
         // `/ctr` 接管中仍按原有 `/new` 处理(它会顺带结束接管)。
         if (
@@ -470,7 +470,7 @@ export function createSlashHandlers(
           return true;
         }
         // 结束当前 (bot, owner) 的接管, 让后续消息回到渠道默认 session。
-        // 飞书主人私聊可从尚未完成的选择菜单直接走到这里。
+        // 飞书本人私聊可从尚未完成的选择菜单直接走到这里。
         const identity: IdentityKey = {
           channel,
           botContextId: ctx.botContextId,
@@ -525,7 +525,7 @@ export function createSlashHandlers(
 
         // 列出 desktop 端所有 active 工作区让用户选一个接管。
         // 卡片发出后立刻 enterControl —— 锁住该 (bot, owner) 的 message 入口,
-        // 普通输入由 messageHandler 拦截；飞书主人私聊用发卡回执识别当前菜单。
+        // 普通输入由 messageHandler 拦截；飞书本人私聊用发卡回执识别当前菜单。
         // 注意: 卡片 send 失败就不 enter, 否则用户会被锁死且看不到任何卡片。
         const projects = await listProjectsForControl();
         const spec = cards.buildControlPickerCard({

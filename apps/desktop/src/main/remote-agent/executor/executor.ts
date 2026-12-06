@@ -250,7 +250,7 @@ export class RemoteExecutor {
    * 分享凭证卡；Git 命令核实后可免凭证确认，普通上限仍要批准时先用普通卡。上限本就放行、没有确认
    * 通道、任务已结束或用户没有允许时返回 false。
    */
-  async confirm(action: ExecutorAction, signal?: AbortSignal): Promise<boolean> {
+  async confirm(action: ExecutorAction, signal?: AbortSignal, onPrompt?: () => void): Promise<boolean> {
     const confirm = this.opts.confirm;
     if (this.closed || signal?.aborted || !confirm) return false;
     const credential = this.gate.needsCredentialConsent(action);
@@ -284,10 +284,10 @@ export class RemoteExecutor {
       onAbort = () => { settle(); resolve(false); };
       confirmationSignal.addEventListener('abort', onAbort, { once: true });
     });
-    const ask = (credential: boolean) => Promise.race([
-      confirm(action, confirmationSignal, credential).catch(() => false),
-      aborted,
-    ]);
+    const ask = (credential: boolean) => {
+      onPrompt?.();
+      return Promise.race([confirm(action, confirmationSignal, credential).catch(() => false), aborted]);
+    };
     const isApproved = (answer: ExecutorConfirmation) => isCurrent() && (answer === true || answer === 'session');
     try {
       if (previous) await Promise.race([previous, aborted]);

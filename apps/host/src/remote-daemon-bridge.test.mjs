@@ -1,0 +1,336 @@
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：验证 `attachHostToRemoteDaemon` 在无守护进程时安全返回 null，
+ *   连接运行中的独立守护进程后以 `kind: 'host'` 挂载、正常路由业务 RPC，且在调用
+ *   `prepareForHostUpgrade` 并断开 `cindy-host` 期间活跃远程桌面会话保持 0 中断。
+ * - Bug／规则依据：docs/remote-daemon-architecture.md（cindy-host 与独立远程守护进程解耦）。
+ * - 现有覆盖缺口：Host 侧独立桥接入口此前无独立单测覆盖。
+ * - 最小失败输入：Host 调用 prepareForHostUpgrade 后断开，若守护进程结束远桌则心跳失败。
+ * - tier：unit（本地 loopback 0 端口，无 sleep，运行 < 1s）。
+ */
+import assert from 'node:assert/strict';
+import { EventEmitter, once } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { WebSocketServer } from 'ws';
+import {
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  PROTOCOL_VERSION,
+  REMOTE_DESKTOP_CHANNEL,
+} from '@cindy/device-link';
+import { RemoteDaemonServer } from '../../remote-daemon/src/edge/daemonServer.ts';
+import { RemoteDaemonEdgeManager } from '../../remote-daemon/src/edge/edgeManager.ts';
+import { attachHostToRemoteDaemon } from './remote-daemon-bridge.ts';
+
+test('attachHostToRemoteDaemon advertises capabilities, tracks inbound links, and delivers guarded pushes', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-rd-caps-'));
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise((resolve) => wss.once('listening', () => resolve()));
+  const addr = wss.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const relayEvents = new EventEmitter();
+  let relaySock = null;
+  wss.on('connection', (sock) => {
+    relaySock = sock;
+    sock.on('message', (raw) => {
+      const env = JSON.parse(raw.toString('utf8'));
+      relayEvents.emit('frame', env);
+      if (env.kind === 'hello') {
+        sock.send(
+          JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'hello-ack',
+            payload: {
+              serverProtocolVersion: PROTOCOL_VERSION,
+              deviceId: 'host-daemon-caps-1',
+              userId: 'user-dash',
+              serverTime: Date.now(),
+            },
+          }),
+        );
+      }
+    });
+  });
+
+  const daemon = new RemoteDaemonServer({
+    rootDir: tmpRoot,
+    version: '0.1.0',
+    adapter: { platform: 'linux', listDisplays: async () => [], canControl: async () => false },
+  });
+  const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+  daemon.attachEdgeManager(edgeManager);
+  let host = null;
+  try {
+    await daemon.start();
+    const events = new EventEmitter();
+    host = await attachHostToRemoteDaemon({
+      rootDir: tmpRoot,
+      hostVersion: '2.1.0',
+      capabilities: [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+      onInvoke: async () => ({ ok: true }),
+      onEdgeStateChanged: (state) => {
+        if (state.connected) events.emit('edge-online', state);
+      },
+      onInboundLinkAccepted: (link) => events.emit('inbound-accepted', link),
+      onInboundLinkClosed: (ev) => events.emit('inbound-closed', ev),
+    });
+    assert.ok(host);
+
+    const online = once(events, 'edge-online', { signal: AbortSignal.timeout(4_000) });
+    host.syncSettings({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] });
+    host.syncEdgeConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Cloud-Host',
+      wsUrl: `ws://127.0.0.1:${addr.port}`,
+      accessToken: 'host-caps-jwt',
+    });
+    await online;
+
+    const acceptFramePromise = new Promise((resolve) => {
+      const onFrame = (env) => {
+        if (env.kind === 'link-accept' && env.dst === 'mobile-1') {
+          relayEvents.off('frame', onFrame);
+          resolve(env);
+        }
+      };
+      relayEvents.on('frame', onFrame);
+    });
+    const acceptedEventPromise = once(events, 'inbound-accepted', { signal: AbortSignal.timeout(4_000) });
+    relaySock.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'open-host-1',
+        src: 'mobile-1',
+        dst: 'host-daemon-caps-1',
+        payload: { controllerName: 'iPhone', protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+      }),
+    );
+    const [acceptFrame, [acceptedLink]] = await Promise.all([acceptFramePromise, acceptedEventPromise]);
+    assert.deepEqual(acceptFrame.payload.capabilities, [
+      DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+      DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+    ]);
+    assert.equal(acceptedLink.srcDeviceId, 'mobile-1');
+
+    // Stale generation guard must be dropped; matching guard must be delivered.
+    const pushFramePromise = new Promise((resolve) => {
+      const onFrame = (env) => {
+        if (env.kind === 'push' && env.dst === 'mobile-1') {
+          relayEvents.off('frame', onFrame);
+          resolve(env);
+        }
+      };
+      relayEvents.on('frame', onFrame);
+    });
+    host.sendPush('mobile-1', 'sessions:changed', { stale: true }, {
+      connectionEpoch: acceptedLink.connectionEpoch,
+      linkGeneration: acceptedLink.linkGeneration + 5,
+    });
+    const ownerStamp = { dataOwnerId: 'account-user', ownerGeneration: 3 };
+    host.sendPush('mobile-1', 'sessions:changed', { fresh: true }, {
+      connectionEpoch: acceptedLink.connectionEpoch,
+      linkGeneration: acceptedLink.linkGeneration,
+    }, ownerStamp);
+    const pushFrame = await pushFramePromise;
+    assert.deepEqual(pushFrame.payload, { channel: 'sessions:changed', payload: { fresh: true }, ownerStamp });
+
+    const closedEventPromise = once(events, 'inbound-closed', { signal: AbortSignal.timeout(4_000) });
+    relaySock.send(
+      JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'link-close',
+        src: 'mobile-1',
+        dst: 'host-daemon-caps-1',
+        payload: { reason: 'user' },
+      }),
+    );
+    const [closedEvent] = await closedEventPromise;
+    assert.equal(closedEvent.srcDeviceId, 'mobile-1');
+    assert.equal(closedEvent.linkGeneration, acceptedLink.linkGeneration);
+  } finally {
+    host?.dispose();
+    edgeManager.dispose();
+    await daemon.close();
+    for (const sock of wss.clients) sock.terminate();
+    await new Promise((resolve) => wss.close(resolve));
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('attachHostToRemoteDaemon returns null cleanly when no remote daemon is running', async () => {
+  const emptyRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-rd-empty-'));
+  try {
+    const attached = await attachHostToRemoteDaemon({
+      rootDir: emptyRoot,
+      hostVersion: '2.0.0',
+      onInvoke: async () => ({ ok: true }),
+    });
+    assert.equal(attached, null);
+  } finally {
+    await fs.rm(emptyRoot, { recursive: true, force: true });
+  }
+});
+
+test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge config, and keeps remote desktop live across host upgrade', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-rd-live-'));
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise((resolve) => wss.once('listening', resolve));
+  const addr = wss.address();
+  assert.ok(addr && typeof addr !== 'string');
+  wss.on('connection', (sock) => {
+    sock.on('message', (raw) => {
+      const env = JSON.parse(raw.toString('utf8'));
+      if (env.kind === 'hello') {
+        sock.send(
+          JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'hello-ack',
+            payload: {
+              serverProtocolVersion: PROTOCOL_VERSION,
+              deviceId: 'host-daemon-1',
+              userId: 'user-dash',
+              serverTime: Date.now(),
+            },
+          }),
+        );
+      }
+    });
+  });
+
+  const daemon = new RemoteDaemonServer({
+    rootDir: tmpRoot,
+    version: '0.1.0',
+    adapter: {
+      platform: 'linux',
+      listDisplays: async () => [{ id: 'cloud-1', name: 'Virtual Display', width: 1280, height: 720 }],
+      canControl: async () => true,
+    },
+  });
+  const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+  daemon.attachEdgeManager(edgeManager);
+  let hostV1 = null;
+  let hostV2 = null;
+  let replacement = null;
+  let reattached = null;
+  const edgeEvents = new EventEmitter();
+  let disconnectCount = 0;
+  try {
+    await daemon.start();
+
+    hostV1 = await attachHostToRemoteDaemon({
+      rootDir: tmpRoot,
+      hostVersion: '2.0.0',
+      onInvoke: async (_src, channel) => ({ host: '2.0.0', channel }),
+      onEdgeStateChanged: (state) => {
+        if (state.connected) edgeEvents.emit('connected', state);
+      },
+      onDisconnected: () => {
+        disconnectCount += 1;
+      },
+    });
+    assert.ok(hostV1, 'host v1 must attach to running daemon');
+    assert.equal(hostV1.daemonVersion, '0.1.0');
+    assert.equal(daemon.getStatus().upstream.kind, 'host');
+
+    // Sync delegated-relay edge config from Host -> Daemon connects to relay!
+    const edgeReady = once(edgeEvents, 'connected', { signal: AbortSignal.timeout(4_000) });
+    hostV1.syncSettings({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] });
+    hostV1.syncEdgeConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Cloud-Host',
+      wsUrl: `ws://127.0.0.1:${addr.port}`,
+      accessToken: 'host-short-jwt',
+      expiresAt: Date.now() + 60_000,
+    });
+    const [edge] = await edgeReady;
+    assert.equal(daemon.getStatus().deviceLinkConnected, true);
+    assert.equal(edge.mode, 'delegated-relay');
+
+    const started = await daemon.routeInboundInvoke('viewer-1', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'start', displayId: 'cloud-1', control: true },
+    ]);
+    assert.ok(started.lease);
+
+    const biz1 = await daemon.routeInboundInvoke('viewer-1', 'maker:list-active', []);
+    assert.deepEqual(biz1, { host: '2.0.0', channel: 'maker:list-active' });
+
+    // Upgrade cindy-host from 2.0.0 -> 2.1.0 while remote desktop & relay edge stay live!
+    hostV1.prepareForHostUpgrade('2.1.0');
+    await new Promise((r) => setImmediate(r));
+    hostV1.dispose();
+    await new Promise((r) => setImmediate(r));
+
+    const hb = await daemon.routeInboundInvoke('viewer-1', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'heartbeat', lease: started.lease },
+    ]);
+    assert.equal(hb.controlling, true);
+    assert.equal(daemon.getStatus().deviceLinkConnected, true);
+
+    hostV2 = await attachHostToRemoteDaemon({
+      rootDir: tmpRoot,
+      hostVersion: '2.1.0',
+      onInvoke: async (_src, channel) => ({ host: '2.1.0', channel }),
+      onDisconnected: (reason) => edgeEvents.emit('detached', reason),
+    });
+    assert.ok(hostV2, 'host v2 must reattach to same running daemon');
+    const biz2 = await daemon.routeInboundInvoke('viewer-1', 'maker:list-active', []);
+    assert.deepEqual(biz2, { host: '2.1.0', channel: 'maker:list-active' });
+
+    // Logout revocation from Host stops daemon edge and remote desktop immediately!
+    await hostV2.revokeEdgeAndWait('logout');
+    assert.equal(daemon.getStatus().deviceLinkConnected, false);
+    assert.equal(daemon.remoteDesktop.hasActiveSession(), false);
+    assert.equal(disconnectCount, 0);
+
+    const detached = once(edgeEvents, 'detached', { signal: AbortSignal.timeout(4_000) });
+    await daemon.close();
+    assert.deepEqual(await detached, ['daemon-shutdown']);
+
+    const attaching = attachHostToRemoteDaemon({
+      rootDir: tmpRoot,
+      hostVersion: '2.1.0',
+      restart: { previousInstanceId: hostV2.instanceId, isCurrent: () => true },
+      onInvoke: async (_src, channel) => ({ host: '2.1.0', channel }),
+      onEdgeStateChanged: (state) => {
+        if (state.connected) edgeEvents.emit('connected', state);
+      },
+    });
+    replacement = new RemoteDaemonServer({
+      rootDir: tmpRoot,
+      version: '0.2.0',
+      adapter: { platform: 'linux', listDisplays: async () => [], canControl: async () => false },
+    });
+    replacement.attachEdgeManager(new RemoteDaemonEdgeManager({ daemon: replacement }));
+    await replacement.start();
+    reattached = await attaching;
+    assert.ok(reattached);
+    assert.notEqual(reattached.instanceId, hostV2.instanceId);
+    assert.equal(reattached.daemonVersion, '0.2.0');
+    assert.equal(replacement.hasAuthorizationSettings(), false);
+    const reconnected = once(edgeEvents, 'connected', { signal: AbortSignal.timeout(4_000) });
+    reattached.syncSettings({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: ['revoked-while-away'] });
+    reattached.syncEdgeConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Cloud-Host',
+      wsUrl: 'ws://127.0.0.1:' + addr.port,
+      accessToken: 'host-restarted-short-jwt',
+    });
+    await reconnected;
+    assert.deepEqual(replacement.getSettings().revokedControllers, ['revoked-while-away']);
+    assert.equal(replacement.getStatus().deviceLinkConnected, true);
+  } finally {
+    reattached?.dispose();
+    await replacement?.close();
+    hostV1?.dispose();
+    hostV2?.dispose();
+    edgeManager.dispose();
+    await daemon.close();
+    for (const sock of wss.clients) sock.terminate();
+    await new Promise((resolve) => wss.close(resolve));
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

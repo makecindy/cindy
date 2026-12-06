@@ -77,6 +77,7 @@ export type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteF
 export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity } from './agents/base-agent.js';
 
 // core
+export { withAsyncQuestionChannelReply, type AsyncQuestionChannelReply } from './agents/shared/async-user-questions.js';
 export * from './session.js';
 export * from './session-send-outcome.js';
 export * from './maker.js';
@@ -140,13 +141,24 @@ export { LIBRARY_READ_ROOT, parseLibraryAssetRef, resolveLibraryAssetPath } from
 export {
   VoiceCallContext,
   nativeVoiceCallInstructions,
+  buildVoiceOpeningGreeting,
   formatVoiceCallHandoffMessage,
   buildRealtimeTranscriptionPrompt,
   sanitizeVoiceCallResultForSpeech,
   summarizeVoiceCallTaskProgress,
+  inlineUntrusted,
+  fenceQuotedText,
+  buildCompactActiveTasksSummary,
+  formatVoiceCallErrorResult,
   type NativeVoiceCallReference,
   type VoiceCallActiveTaskSummary,
+  type VoiceCallHandoffDelivery,
+  type VoiceCallInFlightHandoff,
+  type VoiceCallLiveQueueItem,
+  type VoiceCallLiveSessionState,
   type VoiceCallMainChatTurn,
+  type VoiceCallPendingInteractionSummary,
+  type VoiceCallTaskErrorKind,
   type VoiceCallTaskProgress,
   type VoiceCallTaskProgressEvent,
   type VoiceCallRecord,

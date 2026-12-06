@@ -258,6 +258,85 @@ describe('SidebarTabWindowsController', () => {
     expect(win.show).not.toHaveBeenCalled();
   });
 
+  it('tracks topicKey across open/adoptTab, delivers focus statePatch, and revives a hidden popped-out window', () => {
+    const h = makeHarness();
+    h.controller.open({
+      ...request('tab-topic', 'bot-group:g1'),
+      topicKey: 'group-thread:g1:root-1',
+    });
+    const win = h.created[0];
+    h.controller.markRendererReady(h.wc(win));
+    h.controller.markPresentationReady(h.wc(win));
+
+    expect(h.controller.getState()['tab-topic']).toMatchObject({
+      sessionId: 'bot-group:g1',
+      open: true,
+      topicKey: 'group-thread:g1:root-1',
+    });
+
+    // Adopting a second topic inside the popped-out window exposes its topicKey to every renderer.
+    h.controller.adoptTab(
+      h.wc(win),
+      'tab-topic-2',
+      'bot-group:g1',
+      null,
+      'group-thread:g1:root-2',
+    );
+    expect(h.controller.getState()['tab-topic-2']).toMatchObject({
+      sessionId: 'bot-group:g1',
+      open: true,
+      topicKey: 'group-thread:g1:root-2',
+    });
+
+    // Even if the popped-out window was natively hidden (e.g. Cmd+H), user-initiated focus revives it
+    // and delivers revealStatePatch to the target tab.
+    win.emitWindowEvent('hide');
+    win.show.mockClear();
+    win.focus.mockClear();
+    h.controller.focus('tab-topic-2', {
+      userInitiated: true,
+      statePatch: { focusMessageId: 'm-9', focusNonce: 42 },
+    });
+    expect(win.show).toHaveBeenCalledOnce();
+    expect(win.focus).toHaveBeenCalledOnce();
+    expect(h.sends.at(-2)).toMatchObject({
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: {
+        revealTabId: 'tab-topic-2',
+        revealStatePatch: { focusMessageId: 'm-9', focusNonce: 42 },
+      },
+    });
+    expect(h.controller.getState()['tab-topic-2']?.open).toBe(true);
+
+    // Closing the adopted tab removes its topicKey from state.
+    h.controller.closeForTab('tab-topic-2');
+    expect(h.controller.getState()['tab-topic-2']).toBeUndefined();
+  });
+
+  it('retains focus revealTabId and statePatch while a cold window is still pendingOpen', () => {
+    const h = makeHarness();
+    h.controller.open({
+      ...request('tab-cold', 'bot-group:g2'),
+      topicKey: 'group-thread:g2:root-1',
+    });
+    const win = h.created[0];
+    // Focus arrives before rendererReady/presentationReady: must not show a blank window yet,
+    // and must deliver revealTabId + revealStatePatch once rendererReady runs.
+    h.controller.focus('tab-cold', {
+      userInitiated: true,
+      statePatch: { focusMessageId: 'reply-3', focusNonce: 99 },
+    });
+    expect(win.show).not.toHaveBeenCalled();
+    h.controller.markRendererReady(h.wc(win));
+    expect(h.sends.at(-1)).toMatchObject({
+      channel: SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL,
+      payload: {
+        revealTabId: 'tab-cold',
+        revealStatePatch: { focusMessageId: 'reply-3', focusNonce: 99 },
+      },
+    });
+  });
+
   it('returns the tab to the sidebar with its snapshot on merge-back and tears down gracefully before closing', () => {
     const h = makeHarness();
     h.controller.open(request('tab-a'));

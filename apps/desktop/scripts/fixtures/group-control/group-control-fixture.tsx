@@ -73,6 +73,7 @@ interface GroupData {
   threadUnread?: boolean;
   /** The Thread panel answers reads and keeps the reader's follow switch. */
   threadPanel?: boolean;
+  threadRowHit?: boolean;
   threadWork?: boolean;
   threadWorkTall?: boolean;
   /** A server group that reports who has read a message: own messages with one or two checks and the read list. */
@@ -378,7 +379,9 @@ function groupFrom(data: GroupData) {
         authorBotId: data.members[i].botId, authorName: data.members[i].name, content: '',
         noticeCode: 'member-unavailable', runtimeFailureCode, createdAt: T0 + i * MINUTE })) : data.bodyAnswer ? bodyMessages() : data.arrangement ? arrangementMessages(data.arrangement) : data.division ? divisionMessages()
       : receipts ? receipts
-      : bubbles ? bubbles.map(m => (data.threadUnread && UNREAD[m.id as string] ? { ...m, threadUnread: UNREAD[m.id as string] } : m))
+      : bubbles ? bubbles
+        .filter(m => !data.threadRowHit || m.id === 'a1' || m.id === 'q2')
+        .map(m => (data.threadUnread && UNREAD[m.id as string] ? { ...m, threadUnread: UNREAD[m.id as string] } : m))
       : Array.from({ length: data.messages }, (_, i) => ({
       id: `m${i}`,
       ...(data.entryReadSequence ? { isSelf: false } : {}),

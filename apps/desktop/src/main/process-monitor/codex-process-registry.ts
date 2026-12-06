@@ -17,6 +17,8 @@ interface Registration {
   role: AgentProcessRole;
   /** 承载的宿主 session id；Codex 共享服务与未知归属为 null。 */
   sessionId: string | null;
+  /** 可选展示名（仅 ACP 插件引擎带当前语言引擎名，如 Antigravity；不含路径与命令行）。 */
+  label: string | null;
   instanceId: string;
   identity: symbol;
   codexChild?: ChildProcess;
@@ -28,7 +30,14 @@ export interface AgentProcessRegistration {
   kind: MonitoredAgentKind;
   role: AgentProcessRole;
   sessionId: string | null;
+  label?: string | null;
   instanceId: string;
+}
+
+function normalizeProcessLabel(label: string | null | undefined): string | null {
+  if (typeof label !== 'string') return null;
+  const trimmed = label.trim();
+  return trimmed ? trimmed.slice(0, 80) : null;
 }
 
 export function registerAgentProcess(
@@ -37,12 +46,14 @@ export function registerAgentProcess(
   role: AgentProcessRole,
   sessionId?: string | null,
   codexChild?: ChildProcess,
+  label?: string | null,
 ): () => void {
   const identity = Symbol(`${kind}-process-${pid}`);
   registrations.set(pid, {
     kind,
     role,
     sessionId: sessionId ?? null,
+    label: normalizeProcessLabel(label),
     instanceId: randomUUID(),
     identity,
     codexChild,
@@ -67,6 +78,7 @@ export function resolveAgentProcessRegistration(pid: number): AgentProcessRegist
     kind: registration.kind,
     role: registration.role,
     sessionId: registration.sessionId,
+    ...(registration.label ? { label: registration.label } : {}),
     instanceId: registration.instanceId,
   };
 }

@@ -25,9 +25,10 @@ describe('new task remote Agent wiring', () => {
     expect(select).toContain('setRemoteAgentChoice(null);');
     // 普通创建与目标模式都把远程选择落进草稿,且不按被控电脑的目录 / 登录拦。
     expect(source.split('applyRemoteAgentPick(draft, remoteAgentPick)')).toHaveLength(3);
-    expect(source.split(
-      'const runGuard = () => (effectiveDraft.agentDeviceId || effectiveDraft.pluginEngine) ? Promise.resolve({',
-    )).toHaveLength(3);
+    const remoteSourceGuard = 'const runGuard = () => (effectiveDraft.agentDeviceId || effectiveDraft.pluginEngine';
+    expect(source).toContain(remoteSourceGuard + ' || resolveModelRoute) ? Promise.resolve({');
+    expect(source).toContain(remoteSourceGuard + ') ? Promise.resolve({');
+    expect(source).toContain('confirmUnauthenticated: routedDraft.agentDeviceId || routedDraft.pluginEngine');
     expect(source).toContain('confirmUnauthenticated: effectiveDraft.agentDeviceId');
     expect(source).toContain("agentAuthVerdict === 'unauthenticated' || remoteAgentPick");
     // 恢复的远程位置与插件引擎拆分行为由 newSessionDraftRecovery.test.ts 直接调用生产

@@ -32,13 +32,20 @@ describe('durable quota waiting', () => {
   it('distinguishes missing and unreadable quota ledgers without overwriting them', async () => {
     const h = fixture(), store = h.create();
     expect(store.readAllStrict()).toEqual([]);
+    expect(store.blocksStartupQueueResume(h.record.sessionId)).toBe(false);
     await store.save(h.record);
+    const restarted = h.create();
+    expect(restarted.blocksStartupQueueResume(h.record.sessionId)).toBe(true);
+    expect(restarted.blocksStartupQueueResume('other-task')).toBe(false);
     writeFileSync(h.filePath(), '{unreadable');
     expect(h.create().readAll()).toEqual([]);
+    expect(restarted.blocksStartupQueueResume('other-task')).toBe(true);
     expect(() => store.readAllStrict()).toThrow('unavailable');
     expect(readFileSync(h.filePath(), 'utf8')).toBe('{unreadable');
     writeFileSync(h.filePath(), JSON.stringify({ waits: { [h.record.sessionId]: h.record } }));
     expect(store.readAllStrict()).toEqual([h.record]);
+    expect(await store.take(h.record.sessionId, h.record.id)).toBe(true);
+    expect(restarted.blocksStartupQueueResume(h.record.sessionId)).toBe(false);
   });
 
   it('does not trust a cached readable quota ledger after an access failure', async () => {

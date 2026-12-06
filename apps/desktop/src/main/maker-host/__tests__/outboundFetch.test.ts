@@ -652,8 +652,7 @@ describe('outboundFetch', () => {
     expect(firstInit.redirect).toBe('manual');
     expect(firstInit.dispatcher).toBeDefined();
     expect(secondUrl).toBe('https://cdn.example.net/final');
-    // 第二跳解析为直连 → 不带 dispatcher(走 undici 自己的全局池)。
-    expect(secondInit.dispatcher).toBeUndefined();
+    expect(secondInit.dispatcher).toBeInstanceOf(UndiciAgent);
     expect(resolverState.resolve).toHaveBeenCalledWith('https://cdn.example.net/final');
   });
 
@@ -836,9 +835,19 @@ describe('outboundUndiciFetch', () => {
   it('keeps using undici on both paths (callers consume undici Response)', async () => {
     await outboundUndiciFetch('https://api.openai.com/v1/models');
     expect(undiciState.fetch).toHaveBeenCalledTimes(1);
+    const [, directInit] = undiciState.fetch.mock.calls[0] as unknown as [unknown, Record<string, unknown>];
+    expect(directInit.dispatcher).toBeInstanceOf(UndiciAgent);
+    const customDispatcher = new UndiciAgent({ allowH2: false });
+    try {
+      await outboundUndiciFetch('https://api.openai.com/v1/models', { dispatcher: customDispatcher });
+      const [, customInit] = undiciState.fetch.mock.calls[1] as unknown as [unknown, Record<string, unknown>];
+      expect(customInit.dispatcher).toBe(customDispatcher);
+    } finally {
+      await customDispatcher.close();
+    }
     resolverState.resolve.mockResolvedValue('http://127.0.0.1:7890');
     await outboundUndiciFetch('https://api.openai.com/v1/models');
-    const [, init] = undiciState.fetch.mock.calls[1] as unknown as [unknown, Record<string, unknown>];
+    const [, init] = undiciState.fetch.mock.calls[2] as unknown as [unknown, Record<string, unknown>];
     expect(pick(init.dispatcher, 'https://api.openai.com/v1/models')).toBeInstanceOf(ProxyAgent);
   });
 });

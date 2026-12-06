@@ -10,6 +10,7 @@ import { marketItemMatchesInstalledGhost } from '@/features/plugin/lib/pluginMar
 import { pluginMarketErrorKey } from '@/features/plugin/lib/pluginMarketErrorKey';
 import { requestPluginEnginesRefresh, usePluginEngines } from '@/hooks/usePluginEngines';
 import { extractIpcError } from '@/utils/ipcError';
+import { isPureHostRoutedHarnessDecl } from '@cindy/plugin-protocol';
 import { ghostInstallApprovalToken } from '../../../shared/ghost';
 import { installedGhostStoragePart, sameDeliveryNamespaceState } from '../../../shared/pluginIdentity';
 import type { OfficialModelPlugin, PluginMarketDetail } from '../../../shared/pluginMarket';
@@ -22,7 +23,7 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
   item: OfficialModelPlugin;
   owner: DataOwnerGeneration;
   onBack: () => void;
-  onDone: () => void;
+  onDone: (providerId?: string) => void;
 }) {
   const { t } = useTranslation();
   const ghosts = useInstalledGhosts();
@@ -48,7 +49,7 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
         if (!active || !isDataOwnerGenerationCurrent(owner)) return;
         if (detail.pluginId !== item.pluginId || detail.ghostId !== item.ghostId || !sameDeliveryNamespaceState(item, detail) ||
             detail.scope !== 'public' || detail.sourceType !== 'server' || detail.publisherKind !== 'official' ||
-            !detail.manifest.harnesses?.some(engine => engine.protocol === 'acp')) {
+            !detail.manifest.harnesses?.some(engine => engine.protocol === 'acp' && !isPureHostRoutedHarnessDecl(engine))) {
           invalidateOfficialModelPlugin(owner, item.pluginId);
           setResult({ error: 'settings.ghosts.market.errors.stateChanged', identity });
           return;
@@ -74,7 +75,7 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
   const approved = ghost?.approval.state === 'approved' && !ghost.retirement;
   const instance = ghost && installedGhostStoragePart(ghost);
   const needsEngineUpdate = detail?.installState === 'update-available' && approved &&
-    !ghost.manifest.harnesses?.some(engine => engine.protocol === 'acp');
+    !ghost.manifest.harnesses?.some(engine => engine.protocol === 'acp' && !isPureHostRoutedHarnessDecl(engine));
   const configured = approved && ghost.enabled && !needsEngineUpdate;
   const engines = usePluginEngines(Boolean(configured)).filter(engine => engine.ghostId === instance);
   const canInstall = detail?.installState === 'not-installed';
@@ -118,7 +119,7 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
     </div>
     <div className="flex items-center justify-between px-4 py-3">
       <Button data-settings-search-action="Return to the provider list" variant="secondary" onClick={onBack}>{t('settings.providers.wizard.back')}</Button>
-      {configured ? <Button data-settings-search-action="Finish configuring the selected plugin" variant="cta" onClick={() => { requestPluginEnginesRefresh(instance); onDone(); }}>{t('settings.providers.wizard.finish')}</Button> :
+      {configured ? <Button data-settings-search-action="Finish configuring the selected plugin" variant="cta" onClick={() => { requestPluginEnginesRefresh(instance); onDone(engines[0]?.providerId); }}>{t('settings.providers.wizard.finish')}</Button> :
         canInstall || approved ? <Button data-settings-search-action="Install, update or enable the selected plugin" variant="cta" loading={busy} disabled={busy} onClick={() => void act()}>
           {t(canInstall ? 'settings.providers.wizard.installAndConfigure' : needsEngineUpdate ? 'settings.ghosts.market.update' : 'settings.ghosts.detail.enable')}</Button> :
         error ? <Button data-settings-search-action="Retry loading the selected plugin" variant="secondary" onClick={() => { setActionError(''); setReload(v => v + 1); }}>{t('settings.providers.wizard.retryPlugin')}</Button> : null}

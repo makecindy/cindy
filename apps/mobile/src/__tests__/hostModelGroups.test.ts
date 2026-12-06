@@ -27,14 +27,22 @@ import {
   applyHostModelGroupResult,
   stageHostSessionModelGroup,
   applyHostModelGroupRoute,
+  buildDraftModelGroupQuickEffort,
+  buildModelGroupTaskQuickEffort,
   buildHostModelGroupRouteNote,
+  hostModelGroupRowEffort,
+  modelGroupTaskEffortOverride,
   formatHostModelGroupSwitchOfferModel,
+  hostModelGroupUnavailableText,
+  isHostModelGroupTaskMissing,
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
+  hostModelGroupHint,
   markHostModelGroupsStale,
   parseHostModelGroupResult,
   parseHostModelGroupSessionBinding,
   parseHostModelGroupSwitchOffer,
+  pendingMergedRouteEffort,
   readHostModelGroups,
   resetHostModelGroupsCacheForTests,
   resolveHostModelGroup,
@@ -280,17 +288,63 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(maker.writeModelGroupRouteNote).toHaveBeenCalledWith({ sessionId: 's1', note: { pluginName: 'Daily', outcome: 'kept' } });
   });
 
+  it.each([
+    { supported: [], deferred: 'high', displayEffort: 'high', checkedEffort: null },
+    { supported: ['medium'], deferred: 'high', displayEffort: 'high', checkedEffort: null },
+    { supported: ['low', 'medium'], deferred: 'high', displayEffort: 'high', checkedEffort: null },
+    { supported: ['medium', 'high'], deferred: 'high', displayEffort: 'high', checkedEffort: 'high' },
+    { supported: ['low', 'medium'], deferred: undefined, displayEffort: 'medium', checkedEffort: 'medium' },
+  ])('keeps the staged effort visible without expanding the supported options: %j', ({ supported, deferred, displayEffort, checkedEffort }) => {
+    expect(pendingMergedRouteEffort(supported, 'medium', deferred)).toEqual({ displayEffort, checkedEffort });
+  });
+
   // unit: an existing task's picker saves a route for the next send; the preview's
   // device and model never appear in this write. New tasks still bind concrete sources.
   it('sends the existing-task bind request and requires the host acknowledgment', async () => {
     const maker = { bindModelGroupSession: vi.fn(async () => ({ deferred: true })) };
     await expect(stageHostSessionModelGroup(maker, 'task', 'daily', {
-      effort: 'high', fastMode: false, location: { agentDeviceId: null },
-    })).resolves.toBe(true);
+      effort: 'high', taskEffort: true, fastMode: false, location: { agentDeviceId: null },
+    })).resolves.toEqual({ staged: true });
     expect(maker.bindModelGroupSession).toHaveBeenCalledExactlyOnceWith({
       sessionId: 'task', selection: { type: 'route', id: 'daily' },
-      deferSelection: { effort: 'high', fastMode: false, location: { agentDeviceId: null } },
+      deferSelection: { effort: 'high', taskEffort: true, fastMode: false, location: { agentDeviceId: null } },
     });
+  });
+
+  // unit (#15910): a refused stage keeps the host's reason so the app can say what stopped it,
+  // and a task the host no longer has is told apart from an older host lacking the channel.
+  it('returns the host refusal when staging a route fails', async () => {
+    const refusal = Object.assign(new Error('[NOT_FOUND] Task not found'), { code: 'NOT_FOUND' });
+    const maker = { bindModelGroupSession: vi.fn(async () => { throw refusal; }) };
+    const stage = await stageHostSessionModelGroup(maker, 'task', 'daily');
+    expect(stage).toEqual({ staged: false, error: refusal });
+    expect(isHostModelGroupTaskMissing(refusal)).toBe(true);
+    expect(isHostModelGroupTaskMissing(new Error("[NOT_FOUND] no local IPC handler for channel 'model-groups:bind-session'"))).toBe(false);
+    expect(isHostModelGroupTaskMissing(new Error('[HARNESS_SWITCH_NOT_READY] Model selection changed'))).toBe(false);
+  });
+
+  // unit (#15910): with no usable source the notice says why each source was skipped.
+  it('explains why each source of an unavailable route was skipped', () => {
+    const unavailable = parseHostModelGroupResult({
+      outcome: 'unavailable', groupName: 'Expert', trace: [
+        { state: 'skipped', why: 'limited', modelName: 'Opus', sourceName: 'Anthropic', model: 'opus', providerId: 'anthropic' },
+        { state: 'skipped', why: 'unavailable', modelName: 'GPT', sourceName: 'OpenAI', agentDeviceId: 'studio' },
+        { state: 'skipped', why: 'somethingNew', modelName: 'Future', sourceName: 'Lab' },
+        { state: 'standby', why: 'standby', modelName: 'Kept', sourceName: 'Lab' },
+      ],
+    });
+    const t = ((key: string, values?: Record<string, unknown>) =>
+      (values ? `${key}${JSON.stringify(values)}` : key)) as unknown as Parameters<typeof hostModelGroupUnavailableText>[2];
+    const text = hostModelGroupUnavailableText(unavailable, 'Fallback', t, (id) => `Device(${id})`);
+    expect(text.startsWith('models.modelGroups.picker.switchUnavailableWhy')).toBe(true);
+    expect(text).toContain('Opus · Anthropic');
+    expect(text).toContain('models.modelGroups.why.limited');
+    expect(text).toContain('Device(studio)');
+    expect(text).toContain('models.modelGroups.why.unavailable');
+    expect(text).not.toContain('Future');
+    expect(text).not.toContain('Kept');
+    expect(hostModelGroupUnavailableText(parseHostModelGroupResult({ outcome: 'unavailable', groupName: '', trace: [] }), 'Fallback', t, String))
+      .toBe('models.modelGroups.picker.switchUnavailable{"name":"Fallback"}');
   });
 
   it('records which source the task uses when the host picked one', () => {
@@ -311,11 +365,146 @@ describe('the host computer\'s model groups over device-link', () => {
 describe('host model group strategies', () => {
   it('reads the real strategy and keeps modes whose strategy this app does not know', () => {
     const groups = parseCompanionModelGroups({ routes: [
-      { id: 'w', name: 'Weighted', strategy: 'rotate', pick: 'weighted', candidates: [] },
-      { id: 'n', name: 'Newer', strategy: 'someday', candidates: [] },
+      { id: 'w', name: 'Weighted', strategy: 'rotate', pick: 'weighted', effort: 'high', candidates: [] },
+      { id: 'n', name: 'Newer', strategy: 'someday', effort: '   ', candidates: [
+        { agentKind: 'codex', providerId: 'a', model: 'gpt', effort: 'max', off: true },
+        { agentKind: 'codex', providerId: 'b', model: 'gpt', effort: ' low ' },
+      ] },
       { id: 'o', name: 'Old host', strategy: 'order', candidates: [] },
     ] });
-    expect(groups?.map((group) => [group.id, group.strategy])).toEqual([['w', 'weighted'], ['n', undefined], ['o', 'order']]);
+    expect(groups?.map((group) => [group.id, group.strategy, group.effort])).toEqual([
+      ['w', 'weighted', 'high'],
+      ['n', undefined, 'low'],
+      ['o', 'order', undefined],
+    ]);
+    const t = ((key: string) => key) as Parameters<typeof hostModelGroupHint>[1];
+    expect(hostModelGroupHint(groups![1]!, t)).toContain('models.options.effortLevels.low');
+  });
+
+  // 2026-12-04 回归（含旧主机混合配置）：
+  // 1) 新主机下启用来源各有不同 effort 时标记 mixedEffort: true、不误报单一 effort，保留 routeEffort 与 candidateEfforts 供已落地匹配；
+  // 2) 旧主机省略 route.effort 且启用来源未统一时同样标记 mixedEffort: true，不静默归为首个来源或 medium。
+  it('detects mixed per-source efforts and preserves candidate overrides without flattening legacy routes', () => {
+    const groups = parseCompanionModelGroups({
+      routes: [
+        {
+          id: 'mixed',
+          name: 'Expert',
+          strategy: 'expiring',
+          effort: 'high',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'max', merged: { id: 'auto:anthropic', model: 'opus' } },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt' },
+          ],
+        },
+        {
+          id: 'legacy-mixed',
+          name: 'Legacy',
+          strategy: 'order',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'high' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt', effort: 'low' },
+          ],
+        },
+        {
+          id: 'uniform-override',
+          name: 'Uniform',
+          strategy: 'order',
+          effort: 'medium',
+          candidates: [
+            { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'xhigh' },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt', effort: 'xhigh' },
+          ],
+        },
+      ],
+    });
+    expect(groups?.[0]).toMatchObject({
+      id: 'mixed',
+      mixedEffort: true,
+      routeEffort: 'high',
+      candidateEfforts: [
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'max', mergedId: 'auto:anthropic', mergedModel: 'opus' },
+      ],
+    });
+    expect(groups?.[0]?.effort).toBeUndefined();
+    expect(groups?.[1]).toMatchObject({
+      id: 'legacy-mixed',
+      mixedEffort: true,
+    });
+    expect(groups?.[1]?.effort).toBeUndefined();
+    expect(groups?.[2]).toMatchObject({
+      id: 'uniform-override',
+      effort: 'xhigh',
+      routeEffort: 'medium',
+    });
+    expect(groups?.[2]?.mixedEffort).toBeUndefined();
+    // 新建任务显示路由默认，即使来源各自不同或全部覆写成另一个档。旧主机无路由默认时沿用迁移规则。
+    const t = ((key: string) => key) as Parameters<typeof hostModelGroupHint>[1];
+    const setEffort = vi.fn();
+    for (const [index, expected] of ['high', 'medium', 'medium'].entries()) {
+      const group = groups![index]!;
+      const draft = buildDraftModelGroupQuickEffort(group, null, t, setEffort);
+      expect(draft.effort).toBe('');
+      expect(draft.recommendedEffort).toBe(expected);
+      expect(draft.effortLabel).toBe(`models.options.effortLevels.${expected}`);
+      expect(hostModelGroupHint(group, t)).toContain(draft.effortLabel);
+    }
+    expect(setEffort).not.toHaveBeenCalled();
+    const draft = buildDraftModelGroupQuickEffort(groups![0]!, null, t, setEffort);
+    expect(draft.customOption?.label).toBe('models.modelGroups.picker.followRoute');
+    draft.onChange('high');
+    expect(setEffort).toHaveBeenLastCalledWith('high');
+    const override = buildDraftModelGroupQuickEffort(groups![0]!, 'max', t, setEffort);
+    expect(override.effortLabel).toBe('models.options.effortLevels.max');
+    override.onChange('low');
+    expect(setEffort).toHaveBeenLastCalledWith('low');
+    override.customOption!.onSelect();
+    expect(setEffort).toHaveBeenLastCalledWith(undefined);
+  });
+
+  // 2026-12-06 用户要求：自定义路由行尾也有强度胶囊，能显示、能设置，不写「自定义」。没选中的行挑一档 = 选中这条路由
+  // 并给这个任务定这一档；与电脑 #15763 同一口径，没有来源单独设档时挑回路由默认档就是跟随路由(不记覆盖)。
+  it('picks a route with a task effort from an unselected row and never labels the effort as custom', async () => {
+    const groups = parseCompanionModelGroups({
+      routes: [
+        { id: 'plain', name: 'Plain', strategy: 'order', effort: 'medium', candidates: [{ agentKind: 'cc', providerId: 'a', model: 'opus' }] },
+        {
+          id: 'mixed',
+          name: 'Mixed',
+          strategy: 'order',
+          effort: 'high',
+          candidates: [
+            { agentKind: 'cc', providerId: 'a', model: 'opus', effort: 'max' },
+            { agentKind: 'codex', providerId: 'b', model: 'gpt' },
+          ],
+        },
+      ],
+    })!;
+    const pick = vi.fn((_id: string, _override: string | undefined) => true);
+    const rowEffort = hostModelGroupRowEffort(groups, 'models.modelGroups.picker.taskEffortHint', pick);
+    expect(rowEffort.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(rowEffort.hint).toBe('models.modelGroups.picker.taskEffortHint');
+    expect(await rowEffort.onPick('plain', 'medium')).toBe(true);
+    expect(pick).toHaveBeenLastCalledWith('plain', undefined);
+    await rowEffort.onPick('plain', 'xhigh');
+    expect(pick).toHaveBeenLastCalledWith('plain', 'xhigh');
+    // 有来源单独设档：选路由默认档 = 统一用这一档，要记下；「跟随路由」不记。
+    await rowEffort.onPick('mixed', 'high');
+    expect(pick).toHaveBeenLastCalledWith('mixed', 'high');
+    await rowEffort.onPick('mixed', null);
+    expect(pick).toHaveBeenLastCalledWith('mixed', undefined);
+    expect(modelGroupTaskEffortOverride(groups[0]!, 'medium')).toBeUndefined();
+    expect(modelGroupTaskEffortOverride(groups[1]!, 'high')).toBe('high');
+    pick.mockClear();
+    expect(await rowEffort.onPick('gone', 'low')).toBe(false);
+    expect(await rowEffort.onPick('plain', 'turbo')).toBe(false);
+    expect(pick).not.toHaveBeenCalled();
+    // 进行中任务待切换时用的同一份：写具体档位，提示写「仅当前任务」。
+    const t = ((key: string) => key) as Parameters<typeof hostModelGroupHint>[1];
+    const pending = buildModelGroupTaskQuickEffort(groups[1]!, null, t, vi.fn(), 'models.modelGroups.picker.taskEffortHint');
+    expect(pending.effortLabel).toBe('models.options.effortLevels.high');
+    expect(pending.customOption?.label).toBe('models.modelGroups.picker.followRoute');
+    expect(pending.hint).toBe('models.modelGroups.picker.taskEffortHint');
   });
 
   it('explains the new strategies in the route note', () => {
@@ -409,6 +598,7 @@ describe('host model group strategies', () => {
       taskEffortLevel: 'xhigh',
       pendingSwitch: true,
       deferredEffort: 'max',
+      deferredFastMode: 'ultrafast',
     })).toMatchObject({
       routeName: 'Claude Pool',
       isSourceRoute: true,
@@ -417,6 +607,7 @@ describe('host model group strategies', () => {
       taskEffortLevel: 'xhigh',
       pendingSwitch: true,
       deferredEffort: 'max',
+      deferredFastMode: 'ultrafast',
     });
 
     expect(parseHostModelGroupSwitchOffer({
@@ -840,6 +1031,27 @@ describe('host model group strategies', () => {
       modelId: 'claude-opus',
       agentDeviceId: null,
     });
+
+    // Synthetic sroute: entries must strip member subscriptionPool alongside subscriptionAccountPool.
+    const createdSub = {
+      id: 'openai-sub-a1b2c3d4', name: 'OpenAI · two', source: 'builtin', agents: ['codex'], connected: true,
+      auth: { method: 'oauth' }, subscriptionPool: 'openai', subscriptionAccountPool: 'openai', routing: {},
+      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const subPayload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: createdSub.id }] }],
+      expandedRoutes: [{
+        id: 'auto:openai:gpt-6', name: 'GPT-6', strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [{ agentKind: 'codex', providerId: createdSub.id, model: 'gpt-6' }],
+      }],
+    });
+    const mergedSub = withMobileSourceRouteProviders([createdSub], subPayload);
+    const virtualSub = mergedSub.providers.find((item) => item.id === 'sroute:auto:openai');
+    expect(virtualSub).toBeDefined();
+    expect(virtualSub?.subscriptionPool).toBeUndefined();
+    expect(virtualSub?.subscriptionAccountPool).toBeUndefined();
   });
 });
 
@@ -878,7 +1090,8 @@ it.each([
     maker, nextAgentDeviceId: null, agentLocationMovable: true, selectComposerPluginEngine,
     selectUnifiedComposerModel: vi.fn(), sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
     deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
-    stageHostSessionModelGroup, applyHostModelGroupResult,
+    stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [],
+    hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String,
   };
   const pick = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
   expect(await pick('r')).toBe(true);
@@ -888,6 +1101,20 @@ it.each([
   } else {
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, deferSelection: {} }));
   }
+});
+
+// 2026-12-02 回归：手机端透传自定义路由 note（去控制字符、上限 300 字），并在副标题中展示单行说明。
+it('sanitizes custom route note on mobile and includes flattened note in hostModelGroupHint', () => {
+  const groups = parseCompanionModelGroups({
+    routes: [
+      { id: 'expert', name: '专家', note: '  复杂架构\x00设计\n疑难排障  ', strategy: 'expiring', candidates: [{ id: '1' }, { id: '2' }] },
+      { id: 'long', name: '长备注', note: 'x'.repeat(400), strategy: 'order', candidates: [] },
+    ],
+  }) ?? [];
+  expect(groups[0]?.note).toBe('复杂架构设计\n疑难排障');
+  expect(groups[1]?.note?.length).toBe(300);
+  const hint = hostModelGroupHint(groups[0]!, ((key: string) => key) as unknown as Parameters<typeof hostModelGroupHint>[1]);
+  expect(hint).toContain('复杂架构设计 疑难排障');
 });
 
 // 2026-12-03 回归：

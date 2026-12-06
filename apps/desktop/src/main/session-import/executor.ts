@@ -267,7 +267,8 @@ async function resolveRoute(
     if (pluginRoute) return pluginRoute;
   }
 
-  const selected = getSelectedNewMakerRoute(owner);
+  const rawSelected = getSelectedNewMakerRoute(owner);
+  const selected = rawSelected && !rawSelected.agentDeviceId ? rawSelected : undefined;
   const selectedKind: NativeHarness | null = selected
     ? selected.harness === 'claude' ? 'cc' : selected.harness === 'codex' ? 'codex' : selected.harness === 'pi' ? 'pi' : null
     : null;

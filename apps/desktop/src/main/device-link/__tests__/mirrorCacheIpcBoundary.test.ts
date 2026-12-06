@@ -130,6 +130,7 @@ vi.mock('../index', () => ({
   getUnresponsiveDeviceIds: () => [],
   clearDeviceResponsiveness: vi.fn(),
   setRemoteControlEnabled: vi.fn(),
+  setRemoteTerminalEnabled: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   rejoinThisDevice: vi.fn(),
   openRemoteLink: vi.fn(),
@@ -154,6 +155,7 @@ vi.mock('../index', () => ({
     changedAfterRequest: false,
     authoritativeName: null,
   }),
+  getSelfDeviceId: () => 'self-device',
 }));
 vi.mock('../dispatch.desktop', () => ({ getActiveControllers: () => [] }));
 vi.mock('../filePeer', () => ({ tryUploadPeerAttachment: vi.fn(async () => null) }));

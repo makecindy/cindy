@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   buildMessageRenderItems,
@@ -737,7 +738,9 @@ describe('message render shared model', () => {
     expect(task.update?.usage?.totalTokens).toBe(500);
   });
 
-  it('keeps progress text visible between folded action segments, then nests those segments at completion', () => {
+  // P4-2: a running turn folds its finished phases as they finish instead of waiting for the
+  // answer. Before, every earlier group and its narration stayed flat until the turn ended.
+  it('folds finished phases while running, keeping the current narration and group open, then completes under the same key', () => {
     const messages = [
       message({ kind: 'user', source: source('user', 'start', 1), body: 'start', label: 'user' }),
       message({
@@ -769,17 +772,24 @@ describe('message render shared model', () => {
     ];
 
     const active = buildMessageRenderItems(messages, { isSessionStreaming: true });
-    expect(active.map((item) => item.type)).toEqual([
-      'message',
-      'work_group',
-      'message',
-      'work_group',
-      'message',
-      'work_group',
-    ]);
-    expect(expectType(active[1], 'work_group').isStreaming).toBe(false);
-    expect(expectType(active[3], 'work_group').isStreaming).toBe(false);
-    expect(expectType(active[5], 'work_group').isStreaming).toBe(true);
+    expect(active.map((item) => item.type)).toEqual(['message', 'work_group']);
+    const fold = expectType(active[1], 'work_group');
+    expect(fold).toMatchObject({ key: 'work-summary-thinking-1', isStreaming: true, openTail: 2, startedAtMs: Date.parse(at(1)) });
+    expect(fold.children.map((child) => child.type)).toEqual(['work_group', 'message', 'work_group', 'message', 'work_group']);
+    expect(fold.children.map((child) => child.type === 'work_group' && child.isStreaming)).toEqual([false, false, false, false, true]);
+
+    // A streaming reply after the last group is the answer candidate: every phase folds above it.
+    const answering = buildMessageRenderItems([
+      ...messages,
+      message({ kind: 'assistant', source: source('final', 'Done.', 9), body: 'Done.', label: 'assistant', isStreaming: true }),
+    ], { isSessionStreaming: true });
+    expect(answering.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
+    expect(expectType(answering[1], 'work_group')).toMatchObject({ key: fold.key, isStreaming: true, openTail: 0 });
+
+    // Stopped without an answer: the last narration and group stay out of the closed fold.
+    const stopped = buildMessageRenderItems(messages);
+    expect(stopped.map((item) => item.type)).toEqual(['message', 'work_group']);
+    expect(expectType(stopped[1], 'work_group')).toMatchObject({ key: fold.key, isStreaming: false, openTail: 2 });
 
     const completed = buildMessageRenderItems([
       ...messages,
@@ -787,7 +797,8 @@ describe('message render shared model', () => {
     ]);
     expect(completed.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
     const summary = expectType(completed[1], 'work_group');
-    expect(summary.key).toBe('work-summary-thinking-1');
+    expect(summary.key).toBe(fold.key);
+    expect(summary.openTail).toBeUndefined();
     expect(summary.children.map((child) => child.type)).toEqual([
       'work_group',
       'message',
@@ -796,6 +807,55 @@ describe('message render shared model', () => {
       'work_group',
     ]);
     expect(summary.children.filter((child) => child.type === 'work_group')).toHaveLength(3);
+  });
+
+  // P4-2 invariants: what never folds while a turn runs, and when no outer fold appears at all.
+  it.each([
+    {
+      name: 'a single phase keeps its own group',
+      rows: ['assistant:Looking.', 'tool:Bash'],
+      expected: ['message', 'message', 'work_group'],
+    },
+    {
+      name: 'delivery prose stays outside and splits the fold',
+      rows: ['tool:Read', `assistant:${'Report line. '.repeat(60)}`, 'tool:Grep', 'assistant:Next.', 'tool:Bash'],
+      expected: ['message', 'work_group', 'message', 'summary'],
+    },
+    {
+      name: 'a steer stays outside the fold',
+      rows: ['tool:Read', 'assistant:Found.', 'tool:Grep', 'steer:also check docs', 'assistant:Ok.', 'tool:Bash'],
+      expected: ['message', 'summary', 'message', 'message', 'work_group'],
+    },
+    {
+      name: 'tool media stays outside the fold',
+      rows: ['tool:Read', 'assistant:Found.', 'media:Draw', 'assistant:Now tests.', 'tool:Bash', 'assistant:Last.', 'tool:Grep'],
+      expected: ['message', 'summary', 'tool_media', 'summary'],
+    },
+  ])('$name', ({ rows, expected }) => {
+    const messages = [message({ kind: 'user', source: source('user', 'go', 1), body: 'go', label: 'user' })];
+    rows.forEach((row, index) => {
+      const [kind, text] = row.split(/:(.*)/s);
+      const id = `row-${index}`;
+      const seconds = index + 2;
+      if (kind === 'thinking') {
+        messages.push(message({ kind: 'thinking', source: source(id, { text }, seconds), body: text, label: 'thinking' }));
+      } else if (kind === 'assistant') {
+        messages.push(message({ kind: 'assistant', source: source(id, text, seconds), body: text, label: 'assistant' }));
+      } else if (kind === 'steer') {
+        messages.push(message({ kind: 'user', source: { ...source(id, text, seconds), role: 'user', delivery: 'steer' }, body: text, label: 'user' }));
+      } else {
+        messages.push(message({
+          kind: 'tool',
+          source: source(id, { toolName: text, input: {} }, seconds),
+          body: text,
+          label: text,
+          ...(kind === 'media' ? { media: [{ kind: 'image', url: `${id}.png` }] } : {}),
+        }));
+      }
+    });
+    const items = buildMessageRenderItems(messages, { isSessionStreaming: true });
+    expect(items.map((item) => item.type === 'work_group' && item.key.startsWith('work-summary-') ? 'summary' : item.type))
+      .toEqual(expected);
   });
 
   it('uses a compact system card as an idempotent activity boundary inside a running turn', () => {
@@ -1797,7 +1857,12 @@ describe('message render todo grouping', () => {
     ])).toBeNull();
   });
 
-  it('treats explicit empty TaskList snapshots as clearing the latest task plan', () => {
+  // The pretty-printed variant guards the plain-text shortcut in front of
+  // JSON.parse: JSON objects may start with insignificant whitespace.
+  it.each([
+    ['compact', JSON.stringify({ tasks: [] })],
+    ['pretty-printed', `\r\n\t ${JSON.stringify({ tasks: [] }, null, 2)}\n`],
+  ])('treats explicit empty TaskList snapshots (%s) as clearing the latest task plan', (_name, snapshot) => {
     const create = tool('task1', 'TaskCreate', { subject: 'Collect logs' }, 'create-1');
     const listEmpty = tool('task2', 'TaskList', {}, 'list-1');
 
@@ -1805,7 +1870,7 @@ describe('message render todo grouping', () => {
       create,
       result('create-1', 'Task #abc created successfully: Collect logs'),
       listEmpty,
-      result('list-1', JSON.stringify({ tasks: [] })),
+      result('list-1', snapshot),
     ])).toBeNull();
   });
 
@@ -2038,5 +2103,46 @@ describe('message render todo grouping', () => {
     const items = buildMessageRenderItems(messages, { isSessionStreaming: false });
 
     expect(items.map((item) => item.type)).toEqual(['message', 'todo', 'message']);
+  });
+});
+
+/*
+ * 测试价值（fix 历史 → 性质）
+ * - 生产入口与可观察结果：formatDuration 是 Desktop / Mobile 工作时长、思考时长、子任务耗时的共享文案。
+ * - Bug 依据：d2e3da04f29（长耗时停在「90m」，不升到小时 / 天；升档后分钟被吞掉）。
+ * - 现有覆盖缺口：相邻用例只钉几个样本；这里对任意毫秒数断言各分量不越界（秒/分 < 60、时 < 24）、
+ *   ≥1 小时时总带分钟、按显示精度反解回的秒数与输入一致、且随输入单调不减。
+ * - 最小失败输入（回退验证实测收缩结果）：d2e3da04f29 父版本 formatDuration(3_599_500) → "60m"（分钟越界）。
+ * - tier：unit（纯函数，固定 seed）；单文件实测约 0.5 秒。
+ */
+describe('properties from fix history: formatDuration', () => {
+  const parse = (label: string) => {
+    const match = /^(?:(\d+)d )?(?:(\d+)h )?(?:(\d+)m)?(?: ?(\d+)s)?$/.exec(label);
+    expect(match, label).not.toBeNull();
+    const [, d, h, m, sec] = match!;
+    for (const [value, limit] of [[sec, 60], [m, 60], [h, 24]] as const) {
+      if (value !== undefined) expect(Number(value), label).toBeLessThan(limit);
+    }
+    if (d !== undefined || h !== undefined) expect(m, label).toBeDefined();
+    return Number(d ?? 0) * 86_400 + Number(h ?? 0) * 3_600 + Number(m ?? 0) * 60 + Number(sec ?? 0);
+  };
+  const ms = fc.oneof(
+    fc.integer({ min: 0, max: 40 * 86_400_000 }),
+    fc.integer({ min: 0, max: 7_300_000 }),
+    fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, -1),
+  );
+
+  it('every unit stays in range, hours always carry minutes, and the label round-trips', () => {
+    fc.assert(
+      fc.property(ms, ms, (a, b) => {
+        const total = Math.max(1, Math.round((Number.isFinite(a) ? a : 0) / 1000));
+        const shown = parse(formatDuration(a));
+        // ≥1 小时只显示到分钟，其余精确到秒。
+        expect(shown).toBe(total >= 3_600 ? total - (total % 60) : total);
+        const [lo, hi] = [a, b].map((v) => (Number.isFinite(v) ? v : 0)).sort((x, y) => x - y);
+        expect(parse(formatDuration(lo))).toBeLessThanOrEqual(parse(formatDuration(hi)));
+      }),
+      { seed: 20261240, numRuns: 500 },
+    );
   });
 });

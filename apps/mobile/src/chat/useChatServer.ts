@@ -692,7 +692,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       page.current = { identity, ...saved };
       if (opening.current.identity === identity && opening.current.shownMs < 0) { opening.current.shownMs = Date.now() - opening.current.at; opening.current.source = 'disk'; }
       setState(old => ({ identity, value: { kind: 'ready', group: view(saved.page, saved.self, saved.actors) },
-        online: old.identity === identity && old.online, verified: false, loadingOlder: false }));
+        online: old.identity === identity ? old.online : true, verified: false, loadingOlder: false }));
     });
     return () => { cancelled = true; };
   }, [api, identity, enabled, groupId, threadRootId]);
@@ -840,6 +840,16 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       if (run.isStale() || !valid() || generation !== accessGeneration.current) return;
       if (chatAccessLost(error)) loseAccess();
       else {
+        const rawCode = (error as { code?: unknown })?.code ?? (error instanceof Error ? error.message : undefined);
+        const code = typeof rawCode === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(rawCode) ? rawCode : 'CHAT_READ_FAILED';
+        const status = typeof (error as { status?: unknown })?.status === 'number' ? (error as { status: number }).status : undefined;
+        mobileDebugLog('warn', 'recovery', 'chat-group-sync-failed', {
+          code,
+          ...(status !== undefined ? { status } : {}),
+          reasons: run.reasons,
+          elapsedMs: Date.now() - started,
+          thread: !!threadRootId,
+        });
         setState(old => ({ identity, value: old.identity === identity && old.value.kind === 'ready' ? old.value : { kind: 'error', message: error instanceof Error && error.message === 'CHAT_ENDPOINT_UNAVAILABLE' ? error.message : 'CHAT_READ_FAILED' }, online: false, verified: old.identity === identity && old.verified, verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined, loadingOlder: false }));
         if (recoveryControl.current?.identity === identity) {
           recoveryControl.current.schedule(api.noteRateLimit(error));

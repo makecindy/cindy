@@ -162,8 +162,8 @@ describe('RolePillDropdown worker effort label', () => {
       expect(Number(triggerSource.querySelector('svg')?.getAttribute('width'))).toBeCloseTo(12.3);
       expect(Number(source.querySelector('svg')?.getAttribute('width'))).toBe(13);
       if (mode === 'managed') {
-        expect(Number(triggerSource.querySelector('[data-route-source-mark] > svg:last-child')?.getAttribute('width'))).toBe(7);
-        expect(Number(source.querySelector('[data-route-source-mark] > svg:last-child')?.getAttribute('width'))).toBe(8);
+        expect(Number(triggerSource.querySelector('[data-route-source-mark] > svg:last-child')?.getAttribute('width'))).toBe(8);
+        expect(Number(source.querySelector('[data-route-source-mark] > svg:last-child')?.getAttribute('width'))).toBe(9);
       } else if (mode === 'remote') {
         expect(Number(triggerSource.querySelector('[data-remote-source-mark] > svg:last-child')?.getAttribute('width'))).toBeCloseTo(15.744);
         expect(Number(source.querySelector('[data-remote-source-mark] > svg:last-child')?.getAttribute('width'))).toBeCloseTo(16.64);

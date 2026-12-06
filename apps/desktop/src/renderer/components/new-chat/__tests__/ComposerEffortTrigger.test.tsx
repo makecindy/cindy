@@ -353,4 +353,69 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     expect(trigger.getAttribute('data-scrubbing')).toBeNull();
     expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
   });
+
+  // 2026-12-04 回归：混合分来源自定义路由未覆盖时 effort 为 null，显示「自定义」且滑块呈未选中态；
+  // 键盘按 Enter（或在中间档 medium 落点）必须提交 medium，不再因兜底 value==='medium' 吞掉点击；
+  // 点击底栏路由设置入口回调 action 并收起浮层，覆写态可点击重置按钮恢复自定义。
+  it('handles unselected mixed-effort custom state, commits medium on selection, and supports reset and settings action', async () => {
+    const onEffortChange = vi.fn();
+    const onManage = vi.fn();
+    const onReset = vi.fn();
+    const { rerender } = render(
+      <ComposerEffortTrigger
+        shortcut={makeShortcut({
+          kind: 'route',
+          label: '自定义',
+          title: '专家',
+          effort: null,
+          recommended: null,
+          unselectedLabel: '自定义',
+          onEffortChange,
+          action: { label: '智能路由设置', onClick: onManage },
+        })}
+        ariaLabel="思考强度 · 专家"
+        menuLabel="思考强度"
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: '思考强度 · 专家' });
+    expect(trigger.textContent).toContain('自定义');
+    fireEvent.click(trigger);
+
+    const valueBadge = document.querySelector('[data-effort-quick-value="custom"]');
+    expect(valueBadge?.textContent).toContain('自定义');
+    const thumb = document.querySelector('[data-effort-thumb]');
+    expect(thumb?.getAttribute('data-unselected')).toBe('true');
+
+    const slider = document.querySelector('[role="slider"]') as HTMLElement;
+    fireEvent.keyDown(slider, { key: 'Enter' });
+    expect(onEffortChange).toHaveBeenCalledExactlyOnceWith('medium');
+
+    const settingsBtn = document.querySelector('[data-effort-quick-action]') as HTMLElement;
+    fireEvent.click(settingsBtn);
+    expect(onManage).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
+
+    rerender(
+      <ComposerEffortTrigger
+        shortcut={makeShortcut({
+          kind: 'route',
+          label: '中',
+          title: '专家',
+          effort: 'medium',
+          recommended: null,
+          unselectedLabel: '自定义',
+          resetAction: { label: '恢复自定义', onClick: onReset },
+          onEffortChange,
+        })}
+        ariaLabel="思考强度 · 专家"
+        menuLabel="思考强度"
+      />,
+    );
+    fireEvent.click(trigger);
+    const resetBtn = document.querySelector('[data-effort-quick-reset]') as HTMLElement;
+    expect(resetBtn?.textContent).toContain('恢复自定义');
+    fireEvent.click(resetBtn);
+    expect(onReset).toHaveBeenCalledTimes(1);
+  });
 });

@@ -1255,7 +1255,16 @@ function parsePayloadToolMediaActions(raw: unknown): ExtractedPayloadToolMediaAc
   return buttons.length > 0 ? { provider: 'mivo', jobId, buttons } : undefined;
 }
 
+/** First character that is not JSON insignificant whitespace (RFC 8259: space, tab, LF, CR). */
+const FIRST_NON_JSON_WHITESPACE = /[^ \t\n\r]/;
+
 function parsePayloadJsonObject(value: string): Record<string, unknown> | null {
+  // Only a JSON object yields a record, and it starts with `{` after optional
+  // whitespace. Most tool output is plain text (shell, file reads); letting
+  // JSON.parse throw on each one costs ~10µs, paid per tool result whenever a
+  // transcript is projected (ask-user context, mobile normalization).
+  const first = FIRST_NON_JSON_WHITESPACE.exec(value);
+  if (!first || value[first.index] !== '{') return null;
   try {
     return readPayloadRecord(JSON.parse(value));
   } catch {

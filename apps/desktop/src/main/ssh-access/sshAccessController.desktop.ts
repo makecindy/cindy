@@ -4,6 +4,7 @@
  * its peer and background-invoke ports and drives it next to the remote-control consent push; the settings IPC
  * (ipc.desktop.ts) and the SSH host list receive it here. Desktop only: the Node Host is never a controller.
  */
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import { SSH_ACCESS_CHANNEL, type SshAccessRequest } from '@cindy/device-link';
 import { generateOpenSshEd25519KeyPair } from '@cindy/maker-remote-ssh';
@@ -16,6 +17,7 @@ import {
   broadcastRemoteSshHostsChanged,
   listRemoteSshHostAliases,
   onRemoteSshHostRemoved,
+  readPinnedDeviceHostIdentityFile,
   renamePinnedDeviceHost,
   setRemoteSshDeviceHostResolver,
   upsertPinnedDeviceHost,
@@ -70,6 +72,8 @@ export function createDesktopSshAccessController(link: DesktopSshAccessControlle
     invoke: (deviceId, request: SshAccessRequest) => link.backgroundInvoke(deviceId, SSH_ACCESS_CHANNEL, [request]),
     probeAddress: (host, port) => probeSshBanner(port, { host }),
     hostAliases: () => listRemoteSshHostAliases(),
+    hostIdentityFile: (alias) => readPinnedDeviceHostIdentityFile(alias),
+    keyFileExists: (file) => fs.access(file).then(() => true, () => false),
     upsertHost: (spec, options) => upsertPinnedDeviceHost(spec, options),
     renameHost: (fromAlias, spec) => renamePinnedDeviceHost(fromAlias, spec),
     generateKeyPair: (comment) => generateOpenSshEd25519KeyPair(comment),

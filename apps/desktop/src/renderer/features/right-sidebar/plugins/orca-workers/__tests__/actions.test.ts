@@ -25,6 +25,7 @@ import {
   ensureOrcaWorkersTab,
   hydrateOrcaWorkersState,
   revealOrcaWorkersTab,
+  writeOrcaWorkersFocusIntent,
 } from '../actions';
 
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
@@ -229,6 +230,39 @@ describe('orca-workers tab actions', () => {
       focusWorkerSessionId: 'worker-a',
       focusWorkerHintRevision: 1,
       searchJump,
+    });
+
+    // Focusing another (or unanchored) worker without a new searchJump must clear any lingering jump.
+    await ensureOrcaWorkersTab('s1', { focusWorkerSessionId: 'worker-b' });
+    expect(getBucket('s1').tabs.find((candidate) => candidate.kind === 'orca-workers')?.state).toEqual({
+      focusWorkerSessionId: 'worker-b',
+      focusWorkerHintRevision: 2,
+      searchJump: null,
+    });
+  });
+
+  it('carries a pending remote message jump into the main window when refocusing the same Worker', async () => {
+    const searchJump = {
+      kind: 'conversation-search' as const,
+      sessionId: 'remote-worker-a',
+      messageId: 'message-a',
+      messageIdKind: 'clientId' as const,
+      messageClientId: 'message-a',
+    };
+    await ensureOrcaWorkersTab('s1', { focusWorkerSessionId: 'worker-a', searchJump });
+    const tab = getBucket('s1').tabs.find((candidate) => candidate.kind === 'orca-workers');
+    if (!tab) throw new Error('missing orca tab');
+
+    await consumeOrcaWorkersFocusHint('s1', tab.id, 1);
+    const revision = await writeOrcaWorkersFocusIntent('s1', tab.id, 'worker-a');
+    expect(revision).toBe(2);
+    expect(getBucket('s1').tabs.find((candidate) => candidate.id === tab.id)?.state).toEqual({
+      focusWorkerSessionId: 'worker-a', focusWorkerHintRevision: 2, searchJump,
+    });
+
+    await consumeOrcaWorkersSearchJump('s1', tab.id, 2);
+    expect(getBucket('s1').tabs.find((candidate) => candidate.id === tab.id)?.state).toEqual({
+      focusWorkerSessionId: null, focusWorkerHintRevision: 2, searchJump: null,
     });
   });
 

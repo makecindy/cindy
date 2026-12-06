@@ -9,6 +9,9 @@ export const IM_QUESTION_TIMEOUT_MS = 30 * 60_000;
 // One registry per transport instance; it only matches explicit question references.
 // Plain conversation never implicitly answers an asynchronous question.
 type Reply = Pick<IMMessageEvent, 'senderId' | 'text'> & Partial<IMMessageEvent>;
+export function imQuestionRespondent(event: Pick<Reply, 'speaker' | 'senderId'>) {
+  return event.speaker?.id ?? event.senderId;
+}
 type Pending = { code: string; lane: string; respondent: string; scope?: string;
   messages: Set<string>; current(): boolean; answer(text: string): Promise<boolean> };
 const pending = new WeakMap<TextChannelIM, Set<Pending>>();
@@ -18,7 +21,7 @@ export function findImQuestionReply(im: TextChannelIM, event: Reply): (() => Pro
     const coded = event.text.trim().match(/^\[?(Q[0-9a-f]{8})\]?\s+([\s\S]+)$/i);
     const quoted = event.replyContext?.messageId && entry.messages.has(event.replyContext.messageId);
     if (!quoted && coded?.[1].toLowerCase() !== entry.code.toLowerCase()) continue;
-    if (event.senderId !== entry.lane || (event.speaker?.id ?? event.senderId) !== entry.respondent
+    if (event.senderId !== entry.lane || imQuestionRespondent(event) !== entry.respondent
       || (entry.scope !== undefined && event.scopeKey !== entry.scope) || !entry.current()) {
       return async () => false; // Matched another person's question: never enqueue as a model turn.
     }

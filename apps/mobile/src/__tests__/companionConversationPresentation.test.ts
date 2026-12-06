@@ -69,6 +69,18 @@ it('keeps working prose through streaming metadata and tools, folding only after
   expect(completed.filter(item => item.type === 'message').map(item => item.message.body)).toEqual(['Help', 'Done']);
   expect(JSON.stringify(completed.find(item => item.type === 'work_group'))).toContain('Checking the refresh');
 });
+// P4-2: the main timeline now folds a running turn's finished phases into a summary. Companion
+// chats keep their own journal, so it must hold the same rows as before, not a nested summary.
+it('keeps the companion journal flat while the main timeline folds a running turn', () => {
+  const source = [...base, row('a4', 'assistant', 'Second progress'),
+    row('t5', 'tool_use', { toolName: 'Read', toolUseId: 't5', input: { path: 'next' } })];
+  const main = buildMobileMessageRenderItems(source, { isSessionStreaming: true });
+  expect(main.some(item => item.type === 'work_group' && item.openTail !== undefined)).toBe(true);
+  const visible = companionProcessItems(main, true);
+  const journal = visible.find(item => item.type === 'work_group' && item.teammateJournal);
+  expect(journal?.type === 'work_group' && journal.children.map(child => child.key))
+    .toEqual(['message-a1', 'work-t2', 'message-a4', 'work-t5']);
+});
 // #6351: this consumer expands work groups and infers contiguous sealed runs,
 // so grouping alone cannot prevent a failed sample becoming another reply.
 it.each(['retrying', 'completed', 'exhausted'] as const)(

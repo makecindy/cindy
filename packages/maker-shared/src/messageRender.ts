@@ -1,7 +1,8 @@
 import { hasRichAnswer, richAnswerMediaSources } from './richAnswer';
-import { groupWorkRuns } from './workRunGrouping.js';
+import { groupWorkRuns, type WorkProcessFoldState } from './workRunGrouping.js';
 import { isContinuationMessage } from './syntheticTrigger.js';
-export { collapseLegacyIdleGapCards, groupWorkRuns, groupTeammateProcess, type WorkRunGroupingAdapter } from './workRunGrouping.js';
+import { isAnsweredAsyncQuestionClientId } from './interaction.js';
+export { collapseLegacyIdleGapCards, groupWorkRuns, groupTeammateProcess, type WorkProcessFoldState, type WorkRunGroupingAdapter } from './workRunGrouping.js';
 import {
   type AgentTaskTerminalStatus,
   type AgentTaskUpdate,
@@ -227,6 +228,12 @@ export interface MessageRenderWorkGroupItem<
   isStreaming?: boolean;
   /** Epoch milliseconds of the first real activity, for a live elapsed timer. */
   startedAtMs?: number;
+  /**
+   * Present only on the summary of a turn that has no final answer yet (running or stopped):
+   * how many trailing children stay visible while the summary is closed — the current
+   * narration and the group it runs (or stopped) in.
+   */
+  openTail?: number;
 }
 
 export type MessageRenderItem<
@@ -1555,8 +1562,17 @@ function taskId(record: Record<string, unknown> | undefined): string | undefined
   return firstString(record, ['taskId', 'task_id', 'id']);
 }
 
+/** First character that is not JSON insignificant whitespace (RFC 8259: space, tab, LF, CR). */
+const FIRST_NON_JSON_WHITESPACE = /[^ \t\n\r]/;
+
 function tryParseJsonRecord(text: string | undefined): Record<string, unknown> | null {
   if (!text) return null;
+  // Only a JSON object can yield a record, and a JSON object's first
+  // non-whitespace character is `{`. Most Task results are plain text
+  // ("Task #3 created successfully: …"); letting JSON.parse throw on them cost
+  // ~10µs per call and plan derivation reads each result several times.
+  const first = FIRST_NON_JSON_WHITESPACE.exec(text);
+  if (!first || text[first.index] !== '{') return null;
   try {
     const parsed = JSON.parse(text) as unknown;
     return readRecord(parsed);
@@ -1586,6 +1602,7 @@ function groupMessageWorkRuns<TMessage extends MessageRenderNormalizedMessage>(
       userBoundaryEnd: (item, previousEnd) => maxTimestamp(previousEnd, itemEndTimestamp(item)),
       createGroup: createWorkGroup,
       createCompletedGroup: createCompletedWorkGroup,
+      createProcessFold: createProcessWorkFold,
       activeStandalone: (item, isStreaming) => item.type === 'todo' ? { ...item, isStreaming } : item,
     },
   );
@@ -1731,11 +1748,27 @@ function isWorkActivityItem<TMessage extends MessageRenderNormalizedMessage>(
       (item.type === 'message' && item.message.kind === 'assistant' && item.message.failedSamplingAttempt === true));
 }
 
-/** 边界项（用户消息 / assistant 正文）的时间戳；非 message 卡片不作为时间边界。 */
+function interactionAcceptedAtMs(
+  source: MessageRenderSourceMessageLike | undefined,
+): number | null {
+  const autoReview = source?.agentMeta?.autoReviewUserText;
+  if (!autoReview || typeof autoReview !== 'object' || Array.isArray(autoReview)) return null;
+  const acceptedAt = (autoReview as { acceptedAt?: unknown }).acceptedAt;
+  return typeof acceptedAt === 'number' && Number.isFinite(acceptedAt) && acceptedAt > 0
+    ? acceptedAt
+    : null;
+}
+
+/** 边界项（用户消息 / assistant 正文）的时间戳；非 message 卡片不作为时间边界，
+ *  交互卡按作答确认时刻（无则退回后续首活动锚点），不把等待人回答的时间算入工作时长。 */
 function boundaryTimestamp<TMessage extends MessageRenderNormalizedMessage>(
   item: MessageRenderItem<TMessage> | undefined,
 ): number | null {
-  return item?.type === 'message' ? itemTimestamp(item) : null;
+  if (item?.type !== 'message') return null;
+  if (item.message.kind === 'ask_user' || item.message.kind === 'plan_review') {
+    return interactionAcceptedAtMs(item.message.source);
+  }
+  return itemTimestamp(item);
 }
 
 function createWorkGroup<
@@ -1754,8 +1787,12 @@ function createWorkGroup<
     previousBoundaryMs !== null && (anchor === null || previousBoundaryMs <= anchor)
       ? previousBoundaryMs
       : anchor;
-  const end =
+  const nextIsHiddenAsyncAnswerBoundary =
     nextItem?.type === 'message'
+    && nextItem.message.kind === 'user'
+    && isAnsweredAsyncQuestionClientId(nextItem.message.source.clientId);
+  const end =
+    nextItem?.type === 'message' && !nextIsHiddenAsyncAnswerBoundary
       ? itemTimestamp(nextItem)
       : workRunFallbackEnd(children);
   const durationMs = start !== null && end !== null && end >= start ? end - start : undefined;
@@ -1806,6 +1843,30 @@ function createCompletedWorkGroup<TMessage extends MessageRenderNormalizedMessag
     key: `work-summary-${workChildKey(firstActivity ?? run[0])}`,
     children,
     isStreaming: false,
+  };
+}
+
+/**
+ * Summary of a turn without a final answer: its children are the activity groups already built
+ * plus the narration between them. Same key as the completed summary, so the remembered
+ * expansion carries over when the turn finishes.
+ */
+function createProcessWorkFold<TMessage extends MessageRenderNormalizedMessage>(
+  children: MessageRenderItem<TMessage>[],
+  nextItem: MessageRenderItem<TMessage> | undefined,
+  previousBoundaryMs: number | null,
+  state: WorkProcessFoldState,
+): MessageRenderWorkGroupItem<TMessage> {
+  const groupChildren = children as MessageRenderWorkChildItem<TMessage>[];
+  const flat = groupChildren.flatMap((child) => child.type === 'work_group' ? child.children : [child]);
+  const outer = createWorkGroup(flat, nextItem, state.running, previousBoundaryMs);
+  const firstActivity = flat.find((item) => item.type !== 'message' || item.message.kind === 'thinking');
+  return {
+    ...outer,
+    key: `work-summary-${workChildKey(firstActivity ?? flat[0])}`,
+    children: groupChildren,
+    isStreaming: state.running,
+    openTail: state.openTail,
   };
 }
 

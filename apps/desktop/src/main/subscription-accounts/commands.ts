@@ -85,10 +85,11 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
     throwIpcError('INVALID_PARAMS', 'Invalid account command');
   const value = raw as Record<string, unknown>;
-  // Built-in providers own the CLI default login; detection, connecting and creating start there.
+  // Built-in providers own the CLI default login; detection and connecting start there.
+  // Creating a separate provider starts from a built-in provider or a multi-account plugin engine.
   // Other commands may name any provider that owns accounts (2026-11-13); the executing host
   // resolves it against its own records and rejects unknown ones.
-  const builtinOnly = value.action === 'preview' || value.action === 'connect' || value.action === 'create';
+  const builtinOnly = value.action === 'preview' || value.action === 'connect';
   if (builtinOnly ? !isSubscriptionProvider(value.providerId) : !isAccountProviderIdShape(value.providerId))
     throwIpcError('INVALID_PARAMS', 'Invalid subscription provider');
   const providerId = value.providerId as string;
@@ -115,8 +116,8 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
     (value.target === 'default' || value.target === 'new')
   )
     return { action: 'connect', providerId, loginKey, target: value.target };
-  if (value.action === 'create' && isSubscriptionProvider(providerId) && validLoginKey)
-    return { action: 'create', providerId, loginKey };
+  if (value.action === 'create' && (isSubscriptionProvider(providerId) || isPluginEngineProviderIdShape(providerId)) && validLoginKey)
+    return { action: 'create', providerId, loginKey, ...pluginLoginFields(value, providerId) };
   // Plugin engines may move their original login too: it is an ordinary account there.
   if (value.action === 'place' && accountIdValid(accountId)
     && (accountId !== 'default' || isPluginEngineProviderIdShape(providerId))

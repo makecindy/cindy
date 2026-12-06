@@ -19,7 +19,11 @@ const binaryPath = process.env.CINDY_CLAUDE_TEST_BINARY;
 describe.skipIf(!binaryPath)(
   "background interruption with real Claude runtime",
   () => {
-    it("delivers a correction before the child completes and then settles once", async () => {
+    it.each([
+      { stopAfterConsumption: false, reuseResponseId: false },
+      { stopAfterConsumption: true, reuseResponseId: false },
+      { stopAfterConsumption: true, reuseResponseId: true },
+    ])("delivers a correction while running ($stopAfterConsumption, reused ID: $reuseResponseId)", async ({ stopAfterConsumption, reuseResponseId }) => {
       const root = await mkdtemp(
         path.join(tmpdir(), "cindy-background-steer-native-"),
       );
@@ -29,6 +33,7 @@ describe.skipIf(!binaryPath)(
       let correctionRequests = 0;
       let session: Session | undefined;
       let responseId = 0;
+      const processExits: Promise<void>[] = [];
       const reply = (
         res: ServerResponse,
         model: string,
@@ -41,7 +46,8 @@ describe.skipIf(!binaryPath)(
           {
             type: "message_start",
             message: {
-              id: `msg_${++responseId}`,
+              // #15185: proxy placeholder IDs are not request identities.
+              id: reuseResponseId ? "msg_gateway_placeholder" : `msg_${++responseId}`,
               type: "message",
               role: "assistant",
               model,
@@ -80,6 +86,12 @@ describe.skipIf(!binaryPath)(
         });
         events.push({ type: "message_stop" });
         res.writeHead(200, { "content-type": "text/event-stream" });
+        if (stopAfterConsumption && content.some(block => block.text === "CORRECTION_ACK")) {
+          // Keep the consumed-input response open until Session.abort().
+          res.write(events.slice(0, -2).map(event =>
+            `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+          return;
+        }
         res.end(
           events
             .map(
@@ -119,9 +131,8 @@ describe.skipIf(!binaryPath)(
           texts.some((text: string) => text.includes("BACKGROUND_STEER_START"))
         ) {
           parentRequests++;
-          const corrected = texts.some((text: string) =>
-            text.includes("BACKGROUND_STEER_CORRECTION"),
-          );
+          // Mid-tool steers may be nested inside a tool_result reminder.
+          const corrected = JSON.stringify(body.messages).includes("BACKGROUND_STEER_CORRECTION");
           if (corrected) correctionRequests++;
           reply(
             res,
@@ -131,8 +142,10 @@ describe.skipIf(!binaryPath)(
                   {
                     type: "tool_use",
                     id: "tool_background_worker",
-                    name: "Agent",
-                    input: {
+                    name: stopAfterConsumption ? "Bash" : "Agent",
+                    input: stopAfterConsumption ? {
+                      command: "sleep 3", description: "Wait for the controlled same-turn correction",
+                    } : {
                       description: "Controlled background worker",
                       subagent_type: "general-purpose",
                       prompt: "BACKGROUND_STEER_CHILD",
@@ -169,6 +182,13 @@ describe.skipIf(!binaryPath)(
       try {
         const agent = new ClaudeCodeAgent({
           binaryPath: binaryPath!,
+          // Query.close() requests shutdown but does not await OS process exit.
+          // Windows keeps its cwd locked until that exact process has exited.
+          registerLocalAgentProcess: () => {
+            let exited!: () => void;
+            processExits.push(new Promise<void>(resolve => { exited = resolve; }));
+            return exited;
+          },
           logger,
           runtimeConfig: { endpoint: `http://127.0.0.1:${port}` },
           auth: {
@@ -200,7 +220,20 @@ describe.skipIf(!binaryPath)(
           turnStallMs: 0,
         });
         session.onEvent((event) => seen.push(event));
-        await session.send("BACKGROUND_STEER_START");
+        await session.send("BACKGROUND_STEER_START", { messageUuid: "initial-user-input" });
+        if (stopAfterConsumption) {
+          await expect.poll(() => parentRequests, { timeout: 30_000 }).toBe(1);
+          await session.steer("BACKGROUND_STEER_CORRECTION", { messageUuid: "consumed-steer" });
+          await expect.poll(() => seen.some(event => event.type === "text" &&
+            JSON.stringify(event.data).includes("CORRECTION_ACK")), { timeout: 30_000 }).toBe(true);
+          expect(session.isTurnRunning()).toBe(true);
+          await session.abort();
+          await expect.poll(() => seen.some(event => event.type === 'done'), { timeout: 30_000 }).toBe(true);
+          expect(seen.flatMap(event => (event.data as { discardedSteerMessageUuids?: string[] })
+            ?.discardedSteerMessageUuids ?? [])).not.toContain("consumed-steer");
+          expect(correctionRequests).toBe(1);
+          return;
+        }
         await expect
           .poll(
             () =>
@@ -255,6 +288,7 @@ describe.skipIf(!binaryPath)(
       } finally {
         releaseChild?.();
         await session?.close();
+        await Promise.all(processExits);
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
         await rm(root, {

@@ -1,7 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { PluginEngineMark } from '@/session/PluginEngineMark';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import Svg, { ClipPath, Defs, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
 import type { MobileUsageWidgetSnapshot, MobileUsageWidgetSource as Source } from '@cindy/maker-shared/device-link-contract';
@@ -42,6 +41,9 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
   const corner = Math.min(13, width / 2);
   const fill = Math.min(1, Math.max(0, source.fill));
   const liquid = fill === 0 ? 0 : Math.max(3, innerHeight * fill);
+  const cycleFraction = !source.reserve && typeof source.cycleFill === 'number' && Number.isFinite(source.cycleFill) ? Math.min(1, Math.max(0, source.cycleFill)) : 0;
+  const cycleLiquid = cycleFraction > fill + 0.01 ? Math.max(liquid + 2, innerHeight * cycleFraction) : 0;
+  const partialCycleCap = cycleFraction < 0.985;
   const alert = source.level === 'error' ? colors.quotaBarCrit : source.level === 'warn' ? colors.quotaBarWarn : null;
   // With plenty left the widget's liquid is teal. The menu bar panel's is its ink at an
   // opacity, so the well shows through and only a low level brings color.
@@ -53,6 +55,11 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
         <Stop offset="0" stopColor={colors.surfaceElevated} /><Stop offset="1" stopColor={colors.surfaceChip} />
       </LinearGradient>
       <ClipPath id={'clip' + id}><Rect x={inset} y={inset} width={innerWidth} height={innerHeight} rx={corner - inset} /></ClipPath>
+      {cycleLiquid > 0 && (
+        <ClipPath id={'cycle' + id}>
+          <Rect x={inset} y={height - inset - cycleLiquid} width={innerWidth} height={cycleLiquid + 4} rx={Math.min(4, cycleLiquid / 2)} />
+        </ClipPath>
+      )}
     </Defs>
     {/* Tube wall: a hairline like the widget's, slightly heavier when emphasized (registered geometry). */}
     <Rect x={0.5} y={0.5} width={width - 1} height={height - 1} rx={corner} fill={'url(#well' + id + ')'}
@@ -60,6 +67,23 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
     <G clipPath={'url(#clip' + id + ')'}>
       {source.reserve && <Path d={Array.from({ length: Math.ceil((height + width) / 7) }, (_, i) =>
         `M${i * 7 - height},${height} l${height},-${height}`).join(' ')} stroke={colors.borderTranslucent} strokeWidth={iconStroke.regular} />}
+      {cycleLiquid > 0 && (
+        <G clipPath={'url(#cycle' + id + ')'}>
+          {/* Recovery level: a 1pt hatch and dashed edge like the widget's (registered geometry, not icon strokes). */}
+          <Rect x={inset} y={height - inset - cycleLiquid} width={innerWidth} height={cycleLiquid + 4} fill={colors.textSecondary} fillOpacity={0.1} />
+          <Path d={Array.from({ length: Math.ceil((height + width) / 6) }, (_, i) =>
+            `M${i * 6 - height},${height} l${height},-${height}`).join(' ')} stroke={colors.textSecondary} strokeOpacity={0.24} strokeWidth={1} />
+          {partialCycleCap && (
+            <Path
+              d={`M${inset},${height - inset - cycleLiquid + 0.5} H${inset + innerWidth}`}
+              stroke={colors.textSecondary}
+              strokeOpacity={0.65}
+              strokeWidth={1}
+              strokeDasharray="3 2.5"
+            />
+          )}
+        </G>
+      )}
       {liquid > 0 && (opening == null
         ? <Rect x={inset} y={height - inset - liquid} width={innerWidth} height={liquid + 4} rx={Math.min(4, liquid / 2)} fill={tint} fillOpacity={tintOpacity} />
         : <OpeningLiquid x={inset} bottom={height - inset} width={innerWidth} level={liquid} fraction={fill} index={opening} fill={tint} fillOpacity={tintOpacity} />)}
@@ -120,14 +144,14 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
             <View style={[s.identity, compact && s.compactIdentity]}>
               <View style={s.markSlot}>
                 {isAntigravityProviderId(source.id, source.detail?.title) || isAntigravityProviderId(source.id, source.name)
-                  ? <PluginEngineMark iconDataUrl={ANTIGRAVITY_MARK_DATA_URL} tint={colors.textPrimary} />
+                  ? <MobileProviderMark name={source.monogram || source.name} color={colors.textPrimary} logoKind="google" />
                   : <MobileProviderMark name={source.monogram || source.name} color={colors.textPrimary}
                       logoKind={source.logo ? providerMarks[source.logo] : undefined} providerId={source.logo === 'kimi' ? 'kimi-coding' : undefined} />}
               </View>
               <Text numberOfLines={1} ellipsizeMode="tail" style={s.name}>{source.name}</Text>
             </View>
             {!!when && <Text numberOfLines={1} ellipsizeMode="tail" adjustsFontSizeToFit minimumFontScale={0.75}
-              style={[s.when, level === 'crit' && s.quotaResetCrit, level === 'warn' && s.quotaResetWarn]}>{when}</Text>}
+              style={[s.when, level !== 'normal' && s.quotaResetSpare]}>{when}</Text>}
           </View>;
         })}
         {Array.from({ length: columns - row.length }, (_, spacer) => (
@@ -152,8 +176,8 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   identity: { alignItems: 'center', marginTop: spacing.sm, gap: spacing.xs, width: '100%' },
   compactIdentity: { marginTop: spacing.xs, gap: 0 },
   markSlot: { height: iconSize.lg, alignItems: 'center', justifyContent: 'center' },
-  quotaResetCrit: { color: c.quotaBarCrit },
-  quotaResetWarn: { color: c.quotaBarWarn },
+  // 到重置时用不完：「尽情用」的邀请色(2026-12-05 用户裁决)，不随离重置的远近变黄变红。
+  quotaResetSpare: { color: c.quotaBarSpare },
   name: { ...textStyles.micro, color: c.textSecondary, textAlign: 'center', width: '100%' },
   when: { ...textStyles.micro, color: c.textSecondary, fontWeight: fontWeight.medium, textAlign: 'center', fontVariant: ['tabular-nums'], width: '100%' },
 });

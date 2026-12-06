@@ -48,7 +48,7 @@ Desktop native crash dumps stay local and are never uploaded automatically.
 Diagnostic logs can be uploaded manually; a separate, default-off automatic crash
 log upload option is also available. Log uploads require privacy consent. See the
 [heartbeat implementation](../apps/desktop/src/main/heartbeatService.ts) and
-[log upload rules](dev-rules/log-upload-and-redaction.md).
+log redaction code in `apps/desktop/src/main/logger.ts`.
 
 **Building from source?** You are not required to keep analytics:
 
@@ -60,5 +60,5 @@ log upload option is also available. Log uploads require privacy consent. See th
   (`clientId` / `clientToken`). This does not mean all source builds default to off:
   the self-hosted release pipeline requires nonempty configuration, while local
   development permits empty values. See the
-  [Mobile build guide](../apps/mobile/docs/simulator-debugging.md).
+  `package.json` mobile scripts (`pnpm mobile:*`).
 

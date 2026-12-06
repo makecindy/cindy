@@ -32,6 +32,8 @@ export function EffortSlider({
   stops,
   value,
   recommended,
+  unselectedLabel = null,
+  canCommitCurrent = false,
   labelOf,
   onChange,
   disabled = false,
@@ -43,10 +45,14 @@ export function EffortSlider({
 }: {
   /** 该 (模型, 引擎) 支持的档位,低 → 高。长度必须 ≥2。 */
   stops: readonly Effort[];
-  /** 当前生效档位;不在 stops 里时回落到首档位置(调用方通常已收敛过)。 */
+  /** 当前生效档位;null 表示当前为混合自定义态（未选定单一档位，点/拖任意档位均触发 onChange）。 */
   value: Effort | null;
   /** 推荐档(目录 defaultEffort);气泡里标注「推荐」。 */
   recommended?: Effort | null;
+  /** value 为 null 时的读屏文案（如「自定义」）。 */
+  unselectedLabel?: string | null;
+  /** 允许显式确认当前显示档，用于默认档尚未写入的任务。 */
+  canCommitCurrent?: boolean;
   /** 档位 → 显示文案(i18n,绝不入库)。 */
   labelOf: (effort: Effort) => string;
   onChange: (effort: Effort) => void;
@@ -79,13 +85,18 @@ export function EffortSlider({
   }, [stopsKey]);
 
   const lastIndex = Math.max(0, stops.length - 1);
-  const valueIndex = Math.max(0, value ? stops.indexOf(value) : -1);
+  const resolvedValueIndex = value ? stops.indexOf(value) : -1;
+  const hasSelectedValue = resolvedValueIndex >= 0;
+  const fallbackIndex =
+    recommended && stops.includes(recommended) ? stops.indexOf(recommended) : Math.floor(lastIndex / 2);
+  const valueIndex = hasSelectedValue ? resolvedValueIndex : fallbackIndex;
   const externalActive = !disabled && externalDragPos !== null && externalDragPos !== undefined;
   const clampedExternalPos = externalActive
     ? Math.min(lastIndex, Math.max(0, externalDragPos))
     : null;
   const effectiveDragPos = dragPos ?? clampedExternalPos;
   const effectiveDragging = dragging || externalActive;
+  const isUnselected = !hasSelectedValue && effectiveDragPos === null;
   const activeIndex = effectiveDragPos === null ? valueIndex : Math.round(effectiveDragPos);
   const activeStop = stops[Math.min(lastIndex, Math.max(0, activeIndex))] ?? stops[0];
   const position = effectiveDragPos ?? valueIndex;
@@ -110,11 +121,11 @@ export function EffortSlider({
   );
 
   const commit = useCallback(
-    (index: number) => {
+    (index: number, explicitlyConfirmed = false) => {
       const next = stops[Math.min(lastIndex, Math.max(0, index))];
-      if (next && next !== value) onChange(next);
+      if (next && (next !== value || (explicitlyConfirmed && canCommitCurrent))) onChange(next);
     },
-    [lastIndex, onChange, stops, value],
+    [canCommitCurrent, lastIndex, onChange, stops, value],
   );
 
   // pointerup 挂在 document 上:拖出滑杆范围松手也要收尾,否则 dragging 态卡住、
@@ -132,7 +143,7 @@ export function EffortSlider({
       setDragging(false);
       draggingRef.current = false;
       // 先落值再清连续坐标:清早了会先闪回旧档再跳到新档。
-      if (!disabled) commit(index);
+      if (!disabled) commit(index, true);
       setDragPos(null);
     };
     const onCancel = (event?: PointerEvent | Event) => {
@@ -168,6 +179,12 @@ export function EffortSlider({
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;
+    if ((!hasSelectedValue || canCommitCurrent) && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      event.stopPropagation();
+      commit(valueIndex, true);
+      return;
+    }
     const delta =
       event.key === 'ArrowRight' || event.key === 'ArrowUp'
         ? 1
@@ -215,8 +232,8 @@ export function EffortSlider({
         aria-label={t('newChat.modelSelector.effortLabel')}
         aria-valuemin={0}
         aria-valuemax={lastIndex}
-        aria-valuenow={activeIndex}
-        aria-valuetext={activeStop ? labelOf(activeStop) : undefined}
+        aria-valuenow={isUnselected ? undefined : activeIndex}
+        aria-valuetext={isUnselected ? (unselectedLabel ?? undefined) : (activeStop ? labelOf(activeStop) : undefined)}
         aria-disabled={disabled}
         onPointerDown={onPointerDown}
         onKeyDown={onKeyDown}
@@ -229,7 +246,7 @@ export function EffortSlider({
         <div
           data-effort-fill
           className="absolute left-0 z-[1] h-3 rounded-full"
-          style={{ width: `${percent}%`, backgroundColor: color, transition }}
+          style={{ width: isUnselected ? '0%' : `${percent}%`, backgroundColor: color, transition }}
         />
         {stops.map((stop, index) =>
           index === 0 || index === lastIndex ? null : (
@@ -248,15 +265,17 @@ export function EffortSlider({
         )}
         <div
           data-effort-thumb
+          data-unselected={isUnselected ? 'true' : undefined}
           className={cn(
-            'absolute z-[3] -translate-x-1/2 rounded-full border-[2.5px] border-[var(--model-dropdown-bg)]',
+            'absolute z-[3] -translate-x-1/2 rounded-full border-[2.5px]',
+            isUnselected ? 'border-[var(--text-tertiary)]' : 'border-[var(--model-dropdown-bg)]',
           )}
           style={{
             left: `${percent}%`,
-            backgroundColor: color,
+            backgroundColor: isUnselected ? 'var(--model-dropdown-bg)' : color,
             // 设计稿的滑块「描边环」:2.5px 面板底色描边 + 4px 同色 22% 外晕。
             // 外晕是滑块在深浅两种轨道色上都能被一眼找到的原因,不是装饰。
-            boxShadow: `0 0 0 4px color-mix(in srgb, ${color} 22%, transparent)`,
+            boxShadow: isUnselected ? 'none' : `0 0 0 4px color-mix(in srgb, ${color} 22%, transparent)`,
             transition: `${live ? '' : 'left var(--motion-base) var(--motion-ease-out), background-color var(--motion-base) var(--motion-ease-out), '}width var(--motion-fast) var(--motion-ease-out), height var(--motion-fast) var(--motion-ease-out), box-shadow var(--motion-fast) var(--motion-ease-out)`,
           }}
         >

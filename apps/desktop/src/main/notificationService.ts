@@ -40,6 +40,8 @@ import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from
 import { drainPersistQueue } from './messagePersistBroadcaster.desktop';
 import { getInputHandoffNoticeOwnership } from './im/shared/inputHandoffChannelNotice';
 import { createLogger } from './logger';
+import { isLocalPrivacyScreenActive } from './remote-desktop/privacyScreenPresence';
+import { dismissLocalDesktopNotification, showLocalDesktopNotification } from './localDesktopNotification';
 import {
   getNotificationImageLabel,
   getSessionExternalNotificationText,
@@ -62,22 +64,18 @@ export function getDesktopNotificationsEnabled(): boolean {
 
 /** A local protection failure can happen while the owner is away. */
 export function showPrivacyScreenNotification(title: string, body: string, openSettings: () => void): void {
-  if (!desktopNotificationsEnabled || !Notification.isSupported()) return;
-  let notification: Notification | undefined;
-  const release = () => { if (notification) liveNotifications.delete(notification); };
+  showSettingsNotification(title, body, openSettings);
+}
+
+/** Background maintenance that needs the owner's action; clicking opens the related settings. */
+export function showSettingsNotification(title: string, body: string, openSettings: () => void): void {
+  if (!desktopNotificationsEnabled || isLocalPrivacyScreenActive() || !Notification.isSupported()) return;
   try {
-    notification = new Notification({ title, body });
-    liveNotifications.add(notification);
-    notification.on('click', () => {
-      release();
-      openSettings();
-    });
-    notification.on('close', release);
-    notification.on('failed', release);
-    notification.show();
+    const notification = new Notification({ title, body });
+    notification.on('click', () => openSettings());
+    showLocalDesktopNotification(notification);
   } catch (error) {
-    release();
-    log.warn('Could not show privacy screen notification', error);
+    log.warn('Could not show settings notification', error);
   }
 }
 
@@ -92,30 +90,25 @@ export async function showDesktopChatMessage(payload: ChatMessageNotification, c
     try { return new URL(window.webContents.getURL()).hash.split('?')[0] === `#/bots/groups/${payload.groupId}`; }
     catch { return false; }
   };
-  if (!current() || !desktopNotificationsEnabled || visible() || !Notification.isSupported()) return;
+  if (!current() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || visible() || !Notification.isSupported()) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const thumbnail = await Promise.race([
     companionAvatarThumbnail(payload.avatar).catch(() => undefined),
     new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 600); }),
   ]).finally(() => clearTimeout(timer));
-  if (!current() || !desktopNotificationsEnabled || visible()) return;
+  if (!current() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || visible()) return;
   const icon = thumbnail ? nativeImage.createFromBuffer(Buffer.from(thumbnail, 'base64')) : undefined;
   const notification = new Notification({ title: payload.conversationKind === 'direct' ? payload.senderName : [payload.groupName,payload.threadName].filter(Boolean).join(' · '),
     body: payload.conversationKind === 'direct' ? payload.preview : [payload.senderName,payload.preview].filter(Boolean).join(': '),
     ...(icon && !icon.isEmpty() ? { icon } : devNotificationIcon ? { icon: devNotificationIcon } : {}),
   });
-  liveNotifications.add(notification);
-  const release = () => { liveNotifications.delete(notification); };
   notification.on('click', () => {
-    release();
     if (current()) {
       if (payload.conversationKind === 'direct') openMainWindowChatMessage(payload.groupId, payload.messageId, payload.threadRootId, 'direct');
       else openMainWindowChatMessage(payload.groupId, payload.messageId, payload.threadRootId);
     }
   });
-  notification.on('close', release);
-  notification.on('failed', release);
-  notification.show();
+  showLocalDesktopNotification(notification);
 }
 
 // dev 下 electron.exe / Electron.app 自带的是默认图标，notification toast 没有
@@ -170,10 +163,6 @@ interface ShowSessionEventPayload {
  * 不能只依赖 Windows AUMID / macOS bundle 元数据标识来源：不同系统和通知中心
  * 展示的 app 元数据并不一致，只显示任务名时容易被误认成同名插件主动发出的通知。
  */
-// 防 GC：Electron Notification 实例如果不持引用，JS 引擎可能在 toast 还在显示
-// 时就回收掉，导致 click handler 丢失甚至触发异常事件。用 Set 持引用，等
-// close/click 后再 release。
-const liveNotifications = new Set<Notification>();
 // Completed replies replace one another. Action requests are tracked separately
 // until handled; errors retain their independent lifecycle.
 interface ReplyNotificationScope {
@@ -1010,6 +999,12 @@ function showDesktopToast(
 ): boolean {
   const body = previewBody ?? getSessionNotificationBody(kind);
 
+  // Never pop a local OS notification banner above an active privacy screen.
+  if (isLocalPrivacyScreenActive()) {
+    interaction?.release();
+    return false;
+  }
+
   // Electron Notification 在某些 Linux 桌面环境下可能不可用——静默兜底。
   if (!Notification.isSupported()) {
     interaction?.release();
@@ -1026,7 +1021,6 @@ function showDesktopToast(
     silent: !keepSystemSound && shouldSilenceTaskNotification(kind),
     ...(avatar && !avatar.isEmpty() ? { icon: avatar } : devNotificationIcon ? { icon: devNotificationIcon } : {}),
   });
-  liveNotifications.add(notif);
   const replyScope = replyKey ? replyNotificationScopes.get(replyKey) ?? {
     active: new Set<Notification>(), nextOrder: 0, shownOrder: 0,
   } as ReplyNotificationScope : undefined;
@@ -1037,7 +1031,6 @@ function showDesktopToast(
   }
 
   const release = () => {
-    liveNotifications.delete(notif);
     interaction?.release();
     // A dismissed predecessor can emit close/failed after its successor is shown.
     if (replyScope && replyKey) {
@@ -1049,20 +1042,16 @@ function showDesktopToast(
     }
   };
   const dismiss = () => {
-    try { notif.close(); }
+    try { dismissLocalDesktopNotification(notif); }
     catch (error) { log.warn('[notification] failed to dismiss notification:', error); }
-    finally { release(); } // Electron does not guarantee a close event.
   };
 
   notif.on('click', () => {
-    release();
     onClick();
   });
-  notif.on('close', release);
   notif.on('failed', (_e, error) => {
     // 通知发不出去时主动留痕，方便定位 AUMID / 系统通知开关 / Focus Assist 类问题。
     log.warn('[notification] failed to show:', error);
-    release();
   });
   if (interaction) {
     interaction.dismiss = dismiss;
@@ -1084,9 +1073,7 @@ function showDesktopToast(
       if (previous?.notification !== notif) previous?.dismiss();
     });
   }
-  try { notif.show(); }
-  catch (error) { release(); throw error; }
-  return true;
+  return showLocalDesktopNotification(notif, release);
 }
 
 /**

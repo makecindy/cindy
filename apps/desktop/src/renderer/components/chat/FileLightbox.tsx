@@ -19,6 +19,7 @@ import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import { useFileContent, type FileContent } from '@/features/cc-agent/workdir-browse/hooks/useFileContent';
 import { isImagePath } from '@/features/cc-agent/workdir-browse/lib/imageExt';
 import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
+import { isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { fetchChatFileToCache } from '@/lib/remoteFileOpen';
@@ -185,7 +186,8 @@ export function FileLightbox({
   const unrenderable =
     content.kind === 'binary' &&
     !isImagePath(content.stat.relPath) &&
-    !isPdfPath(content.stat.relPath);
+    !isPdfPath(content.stat.relPath) &&
+    !isXlsxPath(content.stat.relPath);
   if (local && kind === 'image')
     return (
       <ImageLightbox

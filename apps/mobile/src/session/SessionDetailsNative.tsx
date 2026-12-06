@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { ScrollViewProps } from "react-native";
 
 export interface SessionDetailsNativeProps {
   visible: boolean;
@@ -9,7 +10,18 @@ export interface SessionDetailsNativeProps {
   onBack?: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  pinnedTop?: ReactNode;
+  renderScrollContent?: (props: Pick<ScrollViewProps, "style" | "contentContainerStyle" | "keyboardShouldPersistTaps" | "testID">) => ReactNode;
   contentPaddingTop?: number;
+}
+
+export interface SessionDetailsTrailingAction {
+  label: string;
+  testID: string;
+  systemImage?: 'xmark';
+  disabled?: boolean;
+  danger?: boolean;
+  onPress(): void;
 }
 
 export interface SessionDetailsAction {
@@ -17,6 +29,7 @@ export interface SessionDetailsAction {
   testID: string;
   disabled?: boolean;
   danger?: boolean;
+  trailingAction?: SessionDetailsTrailingAction;
   onPress(): void;
 }
 

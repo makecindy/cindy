@@ -7,8 +7,12 @@ import type {
 export type ActiveMobileVoiceCallTarget = {
   deviceId: string;
   deviceName: string;
-  botId: string;
+  /** Companion ID when calling a Companion; absent for ordinary task sessions. */
+  botId?: string;
+  /** Display name of the companion or ordinary task. */
   botName: string;
+  /** Absent / 'companion' = Companion chat; 'session' = ordinary task session. */
+  kind?: 'companion' | 'session';
   sessionId: string;
   /** Call initiation surface; CarPlay and Apple Watch calls stay alive across phone screen lock. */
   origin?: 'phone' | 'carplay' | 'watch';
@@ -22,6 +26,8 @@ export type MobileVoiceCallStoreState = {
   transcriptOpen: boolean;
   settingsOpen: boolean;
   inlineOwner: { deviceId: string; sessionId: string } | null;
+  /** Top content clearance (pt) reserved when the floating voice bar is docked below the top header. */
+  floatingDockTopInset: number;
   startedAtMs: number | null;
   carPlayConnected: boolean;
   watchConnected: boolean;
@@ -31,6 +37,7 @@ type HostHandlers = {
   start(target: ActiveMobileVoiceCallTarget): void;
   toggleMute(): void;
   interrupt(): void;
+  finishUtterance(): void;
   end(): void;
   cancelExitCountdown(): void;
   retry(): void;
@@ -58,6 +65,7 @@ let state: MobileVoiceCallStoreState = {
   transcriptOpen: false,
   settingsOpen: false,
   inlineOwner: null,
+  floatingDockTopInset: 0,
   startedAtMs: null,
   carPlayConnected: false,
   watchConnected: false,
@@ -152,8 +160,16 @@ export const mobileVoiceCallStore = {
       target,
       snapshot,
       startedAtMs,
-      ...(target == null ? { transcriptOpen: false, settingsOpen: false } : {}),
+      ...(target == null
+        ? { transcriptOpen: false, settingsOpen: false, floatingDockTopInset: 0 }
+        : {}),
     });
+  },
+
+  setFloatingDockTopInset(inset: number): void {
+    const normalized = Number.isFinite(inset) && inset > 0 ? Math.round(inset) : 0;
+    if (state.floatingDockTopInset === normalized) return;
+    setState({ floatingDockTopInset: normalized });
   },
 
   startCall(target: ActiveMobileVoiceCallTarget): boolean {
@@ -168,6 +184,10 @@ export const mobileVoiceCallStore = {
 
   interrupt(): void {
     handlers?.interrupt();
+  },
+
+  finishUtterance(): void {
+    handlers?.finishUtterance();
   },
 
   endCall(): void {
@@ -285,6 +305,7 @@ export const mobileVoiceCallStore = {
       transcriptOpen: false,
       settingsOpen: false,
       inlineOwner: null,
+      floatingDockTopInset: 0,
       startedAtMs: null,
       carPlayConnected: false,
       watchConnected: false,
@@ -298,5 +319,13 @@ export function useMobileVoiceCallState(): MobileVoiceCallStoreState {
     mobileVoiceCallStore.subscribe,
     mobileVoiceCallStore.getState,
     mobileVoiceCallStore.getState,
+  );
+}
+
+export function useMobileVoiceFloatingTopInset(): number {
+  return useSyncExternalStore(
+    mobileVoiceCallStore.subscribe,
+    () => mobileVoiceCallStore.getState().floatingDockTopInset,
+    () => mobileVoiceCallStore.getState().floatingDockTopInset,
   );
 }

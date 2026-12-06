@@ -61,6 +61,12 @@ const BUILTIN_PLUGIN_ENGINE_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   'teamwork',
 ]);
 
+const HANDOFF_HEADERS = [
+  '[Session handoff · internal context]',
+  '[Session context rebuild · internal context]',
+  '[Session fork · internal context]',
+] as const;
+
 const HANDOFF_TERMINATORS = [
   "== End of handoff note; the user's new message follows ==",
   "== End of rebuild note; the user's new message follows ==",
@@ -68,6 +74,18 @@ const HANDOFF_TERMINATORS = [
   '== 交接说明结束,以下是用户的新消息 ==',
   '== 上下文重建说明结束,以下是用户的新消息 ==',
 ] as const;
+
+/**
+ * Safe UTF-8 byte ceiling for the combined text blocks of a single ACP `session/prompt` turn.
+ * Antigravity (`agy acp`) hard-truncates `<USER_REQUEST>` at 192,000 UTF-8 bytes, slicing off
+ * the tail where the user's actual message sits after briefing + handoff. Keeping text blocks
+ * within 176,000 bytes leaves headroom for ACP framing/metadata so user requests survive intact.
+ */
+export const ACP_SAFE_PROMPT_TEXT_UTF8_BYTES = 176_000;
+
+const ACP_HANDOFF_TRIM_NOTICE =
+  '\n\n[... earlier handoff replay omitted to fit engine prompt limit; use get_chat_history / search_chat_history if needed ...]\n\n';
+const ACP_HANDOFF_TRIM_HEAD_MAX_BYTES = 4_000;
 
 function isAsciiAlpha(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -420,6 +438,160 @@ const COMPACTION_BRIEFING_HEADER =
 export function formatPluginEngineCompactionBriefing(body: string): string {
   const trimmed = body.trim();
   return trimmed ? `${COMPACTION_BRIEFING_HEADER}\n\n${trimmed}` : '';
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function sliceUtf8Prefix(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !text) return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >>> 1;
+    const end = mid > 0 && mid < text.length && isHighSurrogate(text.charCodeAt(mid - 1)) ? mid - 1 : mid;
+    if (Buffer.byteLength(text.slice(0, end), 'utf8') <= maxBytes) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (lo > 0 && lo < text.length && isHighSurrogate(text.charCodeAt(lo - 1))) {
+    lo -= 1;
+  }
+  return text.slice(0, lo);
+}
+
+function sliceUtf8Suffix(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !text) return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const start = mid > 0 && mid < text.length && isLowSurrogate(text.charCodeAt(mid)) ? mid + 1 : mid;
+    if (Buffer.byteLength(text.slice(start), 'utf8') <= maxBytes) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  let start = lo;
+  if (start > 0 && start < text.length && isLowSurrogate(text.charCodeAt(start))) {
+    start += 1;
+  }
+  const nl = text.indexOf('\n', start);
+  if (nl >= start && nl - start < 256 && nl + 1 < text.length) {
+    start = nl + 1;
+  }
+  return text.slice(start);
+}
+
+function findStandaloneLineIndex(text: string, line: string): number {
+  let from = 0;
+  while (from <= text.length - line.length) {
+    const idx = text.indexOf(line, from);
+    if (idx < 0) return -1;
+    const startOk = idx === 0 || text.charCodeAt(idx - 1) === 10 /* '\n' */;
+    const afterIdx = idx + line.length;
+    const endOk = afterIdx === text.length || text.charCodeAt(afterIdx) === 10 /* '\n' */;
+    if (startOk && endOk) return idx;
+    from = idx + 1;
+  }
+  return -1;
+}
+
+function findHandoffBodySpan(text: string): { headerIdx: number; terminatorIdx: number } | null {
+  let terminatorIdx = -1;
+  for (const marker of HANDOFF_TERMINATORS) {
+    const idx = findStandaloneLineIndex(text, marker);
+    if (idx >= 0 && (terminatorIdx < 0 || idx < terminatorIdx)) {
+      terminatorIdx = idx;
+    }
+  }
+  if (terminatorIdx < 0) return null;
+  let headerIdx = -1;
+  for (const header of HANDOFF_HEADERS) {
+    const idx = findStandaloneLineIndex(text, header);
+    if (idx >= 0 && idx < terminatorIdx && (headerIdx < 0 || idx < headerIdx)) {
+      headerIdx = idx;
+    }
+  }
+  if (headerIdx < 0) return null;
+  return { headerIdx, terminatorIdx };
+}
+
+/**
+ * Ensures an ACP `session/prompt` block list stays within `maxUtf8Bytes` by trimming only the
+ * middle of a host-injected handoff replay (between the handoff header and terminator). The user's
+ * trailing message and any subsequent blocks are preserved byte-for-byte.
+ */
+export function fitAcpPromptBlocksToUtf8Budget<T extends { type: string; text?: string }>(
+  blocks: readonly T[],
+  maxUtf8Bytes = ACP_SAFE_PROMPT_TEXT_UTF8_BYTES,
+): { blocks: T[]; trimmed: boolean; beforeBytes: number; afterBytes: number } {
+  const beforeBytes = blocks.reduce(
+    (sum, block) => sum + (block.type === 'text' && typeof block.text === 'string'
+      ? Buffer.byteLength(block.text, 'utf8')
+      : 0),
+    0,
+  );
+  if (beforeBytes <= maxUtf8Bytes) {
+    return { blocks: blocks as T[], trimmed: false, beforeBytes, afterBytes: beforeBytes };
+  }
+  let targetIndex = -1;
+  let targetSpan: { headerIdx: number; terminatorIdx: number } | null = null;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i]!;
+    if (block.type !== 'text' || typeof block.text !== 'string') continue;
+    const span = findHandoffBodySpan(block.text);
+    if (span) {
+      targetIndex = i;
+      targetSpan = span;
+      break;
+    }
+  }
+  if (targetIndex < 0 || !targetSpan) {
+    return { blocks: blocks as T[], trimmed: false, beforeBytes, afterBytes: beforeBytes };
+  }
+
+  const targetBlock = blocks[targetIndex]!;
+  const originalText = targetBlock.text!;
+  const lead = originalText.slice(0, targetSpan.headerIdx);
+  const handoffBody = originalText.slice(targetSpan.headerIdx, targetSpan.terminatorIdx);
+  const tail = originalText.slice(targetSpan.terminatorIdx);
+
+  const bodyBytes = Buffer.byteLength(handoffBody, 'utf8');
+  const excessBytes = beforeBytes - maxUtf8Bytes;
+  const allowedBodyBytes = Math.max(0, bodyBytes - excessBytes);
+  const noticeBytes = Buffer.byteLength(ACP_HANDOFF_TRIM_NOTICE, 'utf8');
+
+  let trimmedBody: string;
+  if (allowedBodyBytes <= 0) {
+    trimmedBody = '';
+  } else if (allowedBodyBytes <= noticeBytes + 64) {
+    trimmedBody = sliceUtf8Prefix(handoffBody, allowedBodyBytes);
+  } else {
+    const usable = allowedBodyBytes - noticeBytes;
+    const headBudget = Math.min(Math.floor(usable * 0.25), ACP_HANDOFF_TRIM_HEAD_MAX_BYTES);
+    const tailBudget = Math.max(0, usable - headBudget);
+    trimmedBody =
+      sliceUtf8Prefix(handoffBody, headBudget) +
+      ACP_HANDOFF_TRIM_NOTICE +
+      sliceUtf8Suffix(handoffBody, tailBudget);
+  }
+
+  const nextText = `${lead}${trimmedBody}${tail}`;
+  const nextBlocks = [...blocks] as T[];
+  nextBlocks[targetIndex] = { ...targetBlock, text: nextText };
+  const afterBytes = beforeBytes - bodyBytes + Buffer.byteLength(trimmedBody, 'utf8');
+  return { blocks: nextBlocks, trimmed: true, beforeBytes, afterBytes };
 }
 
 /**

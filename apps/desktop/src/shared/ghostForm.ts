@@ -125,6 +125,8 @@ export interface GhostFormListField extends FieldBase {
   /** 「添加」按钮文案;null = 主机缺省。 */
   addText: string | null;
   maxItems: number;
+  /** 打开时条目都先收成摘要行;false(缺省)= 只有一条时直接展开。 */
+  collapsed: boolean;
   fields: GhostFormLeafField[];
 }
 
@@ -317,11 +319,15 @@ function parseFields(raw: unknown, max: number, name: string, sanitize: Sanitize
       if (!Number.isInteger(item.maxItems) || (item.maxItems as number) < 1 || (item.maxItems as number) > GHOST_FORM_LIST_MAX_ITEMS) {
         return { ok: false, message: `${at}.maxItems 须是 1–${GHOST_FORM_LIST_MAX_ITEMS} 的整数` };
       }
+      if (item.collapsed !== undefined && typeof item.collapsed !== 'boolean') {
+        return { ok: false, message: `${at}.collapsed 必须是布尔值` };
+      }
       const inner = parseFields(item.fields, GHOST_FORM_MAX_ITEM_FIELDS, `${at}.fields`, sanitize, false);
       if (!inner.ok) return inner;
       fields.push({
         type: 'list', key: item.key, label: label.value, hint: hint.value, itemLabel: itemLabel.value,
-        addText: addText.value, maxItems: item.maxItems as number, fields: inner.value as GhostFormLeafField[],
+        addText: addText.value, maxItems: item.maxItems as number, collapsed: item.collapsed === true,
+        fields: inner.value as GhostFormLeafField[],
       });
       continue;
     }

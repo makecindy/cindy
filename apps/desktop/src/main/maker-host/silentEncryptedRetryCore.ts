@@ -47,10 +47,13 @@ const store = createOverrideSettingsFile<SilentEncryptedRetrySettings>({
   log,
   label: 'silent encrypted retry',
 }); function readSilentEncryptedRetrySettings(): SilentEncryptedRetrySettings {
+  store.invalidateIfChanged();
   return store.read();
 } function readSilentEncryptedRetrySettingsState(): OverrideSettingsState<SilentEncryptedRetrySettings> {
+  store.invalidateIfChanged();
   return store.readState();
 } function writeSilentEncryptedRetryEnabled(enabled: boolean): void {
+  store.invalidateIfChanged();
   store.writePatch({ enabled });
   log.info('silent encrypted retry setting written', { enabled });
 } function resetSilentEncryptedRetrySettings(): SilentEncryptedRetrySettings {

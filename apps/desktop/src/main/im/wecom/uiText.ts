@@ -1,5 +1,5 @@
 /**
- * 企业微信个人 bot 的控制文案包。文案跟随主人在 Cindy 里选的界面语言
+ * 企业微信个人 bot 的控制文案包。文案跟随用户在 Cindy 里选的界面语言
  * (`imBot.text.wecom.*`), 每个叶子在读取 / 调用时现取, 切换语言后下一条消息即生效。
  */
 import type { IMUnsupportedEntry } from '@cindy/im';
@@ -18,9 +18,15 @@ export const ui = {
     get new() { return imText(`${K}.slash.new`); },
     get help() { return imText(`${K}.slash.help`); },
     unknownCommand: (cmd: string) => imText(`${K}.slash.unknownCommand`, { cmd }),
+    settings: ({ workspace, agent, model, effort, permission }) =>
+      imText(`${K}.slash.settings`, { workspace, agent, model, effort, permission }),
+    settingsCompanion: ({ workspace, agent, model, effort, permission }) =>
+      imText(`${K}.slash.settingsCompanion`, { workspace, agent, model, effort, permission }),
     get detachedBySlash() { return imText(`${K}.slash.detachedBySlash`); },
     get detachedByRevoke() { return imText(`${K}.slash.detachedByRevoke`); },
     get notAttached() { return imText(`${K}.slash.notAttached`); },
+    get companionDmNew() { return imText(`${K}.slash.companionDmNew`); },
+    get companionLaneNew() { return imText(`${K}.slash.companionLaneNew`); },
     get companionManagedCommand() { return imText(`${K}.slash.companionManagedCommand`); },
   },
   agent: {
@@ -78,6 +84,12 @@ export const ui = {
       title: (header: string) => `❓ ${header}`,
       get noOptionsHint() { return imText(`${K}.cards.ask.noOptionsHint`); },
       resolved: (optionLabel: string) => imText(`${K}.cards.ask.resolved`, { option: optionLabel }),
+      multi: {
+        get title() { return imText(`${K}.cards.ask.multi.title`); },
+        get multiSelectHint() { return imText(`${K}.cards.ask.multi.multiSelectHint`); },
+        get submitLabel() { return imText(`${K}.cards.ask.multi.submitLabel`); },
+        get selectedMark() { return imText(`${K}.cards.ask.multi.selectedMark`); },
+      },
     },
     plan: {
       get title() { return imText(`${K}.cards.plan.title`); },
@@ -115,9 +127,29 @@ export const ui = {
       get btnCancelFullAccess() { return imText(`${K}.cards.permissionMode.btnCancelFullAccess`); },
       get fullAccessCancelled() { return imText(`${K}.cards.permissionMode.fullAccessCancelled`); },
     },
+    project: {
+      get title() { return imText(`${K}.cards.project.title`); },
+      hint: (currentName: string) => imText(`${K}.cards.project.hint`, { name: currentName }),
+      get emptyBody() { return imText(`${K}.cards.project.emptyBody`); },
+      get btnDialogue() { return imText(`${K}.cards.project.btnDialogue`); },
+      get btnCancel() { return imText(`${K}.cards.project.btnCancel`); },
+      resolvedPick: (displayName: string) => imText(`${K}.cards.project.resolvedPick`, { name: displayName }),
+      get resolvedDialogue() { return imText(`${K}.cards.project.resolvedDialogue`); },
+      get resolvedCancel() { return imText(`${K}.cards.project.resolvedCancel`); },
+      switchFailed: (reason: string) => imText(`${K}.cards.project.switchFailed`, { reason }),
+      get attachedUnsupported() { return imText(`${K}.cards.project.attachedUnsupported`); },
+      get dialogueName() { return imText(`${K}.cards.project.dialogueName`); },
+    },
     control: {
       get title() { return imText(`${K}.cards.control.title`); },
       get emptyBody() { return imText(`${K}.cards.control.emptyBody`); },
+      recentSessions: {
+        get title() { return imText(`${K}.cards.control.recentSessions.title`); },
+        get hint() { return imText(`${K}.cards.control.recentSessions.hint`); },
+        get emptyBody() { return imText(`${K}.cards.control.recentSessions.emptyBody`); },
+        optionLabel: (title: string, workspaceName: string | null) =>
+          workspaceName ? `${title} · ${workspaceName}` : title,
+      },
       get hint() { return imText(`${K}.cards.control.hint`); },
       attachedSwitchHint: (sessionTitle: string) =>
         imText(`${K}.cards.control.attachedSwitchHint`, { sessionTitle }),
