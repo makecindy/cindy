@@ -228,7 +228,7 @@ describe('sender-chosen steering into an active turn', () => {
   };
   // Unit: unlike BUSY, an unavailable grant returned by the Worker send port
   // must not enqueue the same submission for another startup attempt.
-  it('does not silently queue an enterprise engine startup revocation', async () => {
+  it('does not silently queue a BYOK relay startup revocation', async () => {
     const h = createHarness({
       useHostSendTransaction: true,
       sendToSessionInternal: vi.fn(async () => ({

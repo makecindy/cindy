@@ -4093,9 +4093,9 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally { broker.destroyAll(); }
   });
 
-  // Unit: disabling an approved enterprise engine may stop it before the registry changes.
+  // Unit: disabling a BYOK-approved engine may stop it before the registry changes.
   // The real transport must carry host revocation, not classify this exit as a crash.
-  it('terminates enterprise relay authority when the plugin is disabled before the registry changes', async () => {
+  it('terminates BYOK relay authority when the plugin is disabled before the registry changes', async () => {
     const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }));
     const retireRelay = vi.fn();
     try {
@@ -4120,7 +4120,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
 
   // Unit through real relay and broker: closing the listener on child error
   // must not be mistaken for losing the actual account or approval.
-  it('keeps an authorized enterprise bootstrap error ordinary until the child exits', async () => {
+  it('keeps an authorized BYOK relay bootstrap error ordinary until the child exits', async () => {
     const { openByokModelRelay } = await import('../../maker-host/byokModelRelay.js');
     const relay = await openByokModelRelay({
       metadata: { modelId: 'model', protocol: 'anthropic-messages' },
@@ -4152,20 +4152,20 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
 
   // Review F, unit: the pending startup must report host revocation, not a child crash;
   // an otherwise identical ordinary crash keeps its existing startup failure.
-  it.each(['enterprise revocation', 'enterprise update', 'enterprise crash', 'ordinary crash'] as const)(
+  it.each(['BYOK relay revocation', 'BYOK relay plugin update', 'BYOK relay crash', 'ordinary crash'] as const)(
     'keeps the startup classification for %s', async (scenario) => {
-      const revoked = scenario === 'enterprise revocation';
-      const enterprise = scenario !== 'ordinary crash';
+      const revoked = scenario === 'BYOK relay revocation';
+      const usesByokRelay = scenario !== 'ordinary crash';
       const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }), false);
       try {
         const retire = vi.fn();
-        const starting = broker.spawnHarness('node-ghost', 'dsh', enterprise ? { hostModelProxy: {
+        const starting = broker.spawnHarness('node-ghost', 'dsh', usesByokRelay ? { hostModelProxy: {
           url: 'http://127.0.0.1:40000', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
           byokRelay: { current: () => true, revoke: retire, modelId: 'model', protocol: 'anthropic-messages' },
         } } : undefined).catch((error: unknown) => error);
         expect(spawned).toHaveLength(1);
         if (revoked) await broker.stopAndWait('node-ghost');
-        else if (scenario === 'enterprise update') await broker.stopAndWait('node-ghost', 'plugin-update');
+        else if (scenario === 'BYOK relay plugin update') await broker.stopAndWait('node-ghost', 'plugin-update');
         else spawned[0]!.proc.emit('exit', 1, null);
         const error = await starting;
         expect(error).toBeInstanceOf(AgentStartupStoppedError);
@@ -4173,7 +4173,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
           expect((error as Error).message).toBe(ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE);
           expect(error).toMatchObject({ cause: { info: { hostStopReason: 'byok-model-relay-revoked' } } });
           expect(retire).toHaveBeenCalled();
-        } else if (scenario === 'enterprise update') {
+        } else if (scenario === 'BYOK relay plugin update') {
           expect(error).toMatchObject({ message: ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE });
           expect((error as AgentStartupStoppedError).cause).not.toHaveProperty('info');
         } else {

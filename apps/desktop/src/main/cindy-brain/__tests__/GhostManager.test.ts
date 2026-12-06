@@ -7004,7 +7004,7 @@ describe('GhostManager · update(原位换版)', () => {
   }
 
   // Basis: host upgrades and same-source package updates cannot revoke recorded
-  // enterprise approval; changing source cannot inherit it. The consent tests
+  // BYOK relay approval; changing source cannot inherit it. The consent tests
   // only cover the confirmation decision, not the actual persisted install/update.
   // Unit (in-process manager, temporary packages): one engine, same manifest
   // except for the version, approving only the fixture marked as granted.
@@ -7012,7 +7012,7 @@ describe('GhostManager · update(原位换版)', () => {
     { scenario: 'same source package update', granted: true, changedSource: false },
     { scenario: 'source replacement', granted: true, changedSource: true },
     { scenario: 'old receipt with only ordinary harness approval', granted: false, changedSource: false },
-  ])('keeps enterprise approval scoped to its receipt across $scenario', async ({ granted, changedSource }) => {
+  ])('keeps BYOK relay approval scoped to its receipt across $scenario', async ({ granted, changedSource }) => {
     const manifest = {
       schemaVersion: 3, minCindyVersion: '0.1.61', id: 'hello', name: 'Enterprise fixture',
       version: '1.0.0', entry: 'main.js',

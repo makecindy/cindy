@@ -3073,7 +3073,7 @@ const syntheticPluginEngine: ActivePluginEngine = {
 // 覆盖缺口：已有发送测试直接传入 activePluginEngine，没有经过带宿主供应商的草稿解析。
 // 最小失败输入：只声明 byokModelRelay 的引擎绑定 BYOK；tier：unit（模拟 IPC，不发网络请求）。
 describe('local draft submission with a host-routed plugin engine', () => {
-  const enterpriseEngine = {
+  const byokRelayEngine = {
     ...syntheticPluginEngine.engine,
     key: '_ns__test__droid:droid',
     providerId: 'acp-plugin:_ns__test__droid:droid',
@@ -3095,7 +3095,7 @@ describe('local draft submission with a host-routed plugin engine', () => {
   };
 
   it.each([
-    { engine: enterpriseEngine, hostProviderId: 'byok-claude-code', modelId: 'byok-claude-code/claude-sonnet-5-5' },
+    { engine: byokRelayEngine, hostProviderId: 'byok-claude-code', modelId: 'byok-claude-code/claude-sonnet-5-5' },
     { engine: ordinaryEngine, hostProviderId: 'xai', modelId: 'grok-4.7' },
   ])('creates the ACP task and sends the selected $hostProviderId model', async ({ engine, hostProviderId, modelId }) => {
     const providerId = pluginEngineHostRoutedProviderId(engine.key, hostProviderId);
@@ -3111,7 +3111,7 @@ describe('local draft submission with a host-routed plugin engine', () => {
   });
 
   it.each([
-    { engine: enterpriseEngine, hostProviderId: 'xai', modelId: 'grok-4.7' },
+    { engine: byokRelayEngine, hostProviderId: 'xai', modelId: 'grok-4.7' },
     { engine: ordinaryEngine, hostProviderId: 'byok-claude-code', modelId: 'byok-claude-code/claude-sonnet-5-5' },
   ])('does not resolve $engine.name for $hostProviderId without its matching capability', ({ engine, hostProviderId, modelId }) => {
     expect(resolveActivePluginEngine([engine], {

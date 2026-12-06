@@ -265,7 +265,7 @@ export function resolveGhostFirstPartyPrivilege(facts: GhostFirstPartyFacts): Gh
   return deny('denied-unknown-origin');
 }
 
-/** Enterprise relay never inherits the legacy root/Forge exceptions used by older capabilities. */
+/** BYOK relay never inherits the legacy root/Forge exceptions used by older capabilities. */
 export function byokModelRelayOrganization(facts: GhostFirstPartyFacts): string | null {
   const organization = facts.currentOrganization;
   if (!organization?.orgSlug || facts.namespace !== organization.orgSlug || facts.namespace === 'local'

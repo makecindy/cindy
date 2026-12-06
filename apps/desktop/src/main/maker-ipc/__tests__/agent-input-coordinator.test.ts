@@ -928,8 +928,8 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
   });
 
   // Review G, unit: the real remote compact handler must reach the coordinator
-  // for the host's stored enterprise ACP route; other clear/review fences stay intact.
-  it('admits a phone compact request on a locally executing enterprise plugin task', async () => {
+  // for the host's stored BYOK ACP route; other clear/review fences stay intact.
+  it('admits a phone compact request on a locally executing BYOK relay task', async () => {
     const h = createHarness();
     const providerId = 'acp-plugin:host:droid@byok-claude-code';
     const compact = vi.spyOn(h.coordinator, 'compact').mockResolvedValue(h.coordinator.getProjection('local-droid'));
@@ -940,11 +940,11 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
 
   // Same real enqueue handler as mobile: phone uses the built-in wire
   // placeholder, while a shared guest must use the host-stamped route.
-  it.each(['phone', 'guest'] as const)('queues %s input against the existing local enterprise task', async caller => {
+  it.each(['phone', 'guest'] as const)('queues %s input against the existing local BYOK relay task', async caller => {
     const sid = 'local-droid';
     const h = createHarness();
     h.setRunning(true);
-    const item = makeItem('enterprise-input', 'Keep this input');
+    const item = makeItem('byok-input', 'Keep this input');
     const task = {
       ...item.createOpts, model: 'byok-claude-code/sonnet', providerId: 'acp-plugin:host:droid@byok-claude-code',
     };
@@ -17216,7 +17216,7 @@ describe('Bot subscription startup admission', () => {
   // Unit: real coordinator and send transaction. A failed, unpersisted A must
   // remain ordinary unsent when both an idle wake and a new user input arrive.
   it('keeps a revoked input unsent when the next input starts successfully', async () => {
-    const h = startupHarness(false, false, false, false, { failure: revokedStartup(), enterprise: true });
+    const h = startupHarness(false, false, false, false, { failure: revokedStartup(), byokRelay: true });
     h.coordinator.enqueue(h.sid, h.item);
     await flush();
     await h.sendToAgent.mock.results[0].value;
@@ -17250,9 +17250,9 @@ describe('Bot subscription startup admission', () => {
   // Unit: existing startup tests never explicitly resubmit an input retained
   // after revocation. Use one input, two refused starts and one permitted start;
   // only the explicit retry may start again, and each retry rechecks admission.
-  it('rechecks the enterprise grant on manual retry and only sends once it is restored', async () => {
+  it('rechecks the BYOK relay grant on manual retry and only sends once it is restored', async () => {
     const h = startupHarness(false, false, false, false, {
-      failure: revokedStartup(), enterprise: true, failingSources: 2,
+      failure: revokedStartup(), byokRelay: true, failingSources: 2,
     });
     await h.coordinator.ensureQueueRestored(h.sid);
     h.coordinator.enqueue(h.sid, h.item);
@@ -17296,7 +17296,7 @@ describe('Bot subscription startup admission', () => {
   // A single retained row must use the same projection before and after restart
   // and never become runnable during snapshot restoration or an idle wake.
   it('restores a revoked input as ordinary unsent after host restart', async () => {
-    const h = startupHarness(false, false, false, false, { failure: revokedStartup(), enterprise: true });
+    const h = startupHarness(false, false, false, false, { failure: revokedStartup(), byokRelay: true });
     await h.coordinator.ensureQueueRestored(h.sid);
     h.coordinator.enqueue(h.sid, h.item);
     await flush();
@@ -17309,7 +17309,7 @@ describe('Bot subscription startup admission', () => {
     })]);
 
     const restarted = startupHarness(false, false, false, false, {
-      failure: revokedStartup(), enterprise: true, failingSources: 0,
+      failure: revokedStartup(), byokRelay: true, failingSources: 0,
     });
     restarted.setLoadQueueSnapshot(async () => JSON.parse(JSON.stringify(saved)));
     await restarted.coordinator.ensureQueueRestored(h.sid);
@@ -17331,19 +17331,19 @@ describe('Bot subscription startup admission', () => {
   });
 
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
-    routed?: { failure: string | Error; failingSources?: number; enterprise?: boolean }) {
+    routed?: { failure: string | Error; failingSources?: number; byokRelay?: boolean }) {
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
     const networkRecovery = vi.fn();
     const h = createHarness({
       isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts), onNetworkRecoverableError: networkRecovery,
     });
-    if (routed?.enterprise) h.setAgentKind('acp');
+    if (routed?.byokRelay) h.setAgentKind('acp');
     const attemptCurrent = vi.spyOn(h.coordinator, 'isAutoResumeAttemptCurrent');
     const sid = 'startup-admission';
     let backup = false;
     const session: MakerSendTransactionSession = {
-      id: sid, instanceId: 'backup-runtime', agentKind: routed?.enterprise ? 'acp' : quota ? 'claude-code' : 'codex', workDir: '/repo', remoteHostId: null,
+      id: sid, instanceId: 'backup-runtime', agentKind: routed?.byokRelay ? 'acp' : quota ? 'claude-code' : 'codex', workDir: '/repo', remoteHostId: null,
       stablePermissionModeState: { mode: 'ask', generation: 0 },
       stablePlanModeState: { enabled: true, generation: 0 },
       isTurnRunning: () => false,
@@ -17421,10 +17421,10 @@ describe('Bot subscription startup admission', () => {
     h.isResumableTurnErrorCandidate.mockImplementation(hooks.canRecoverTurn);
     h.onResumableTurnError.mockImplementation(hooks.onResumableTurnError);
     const item = makeItem('original', 'original task', { createOpts: {
-      agentKind: routed?.enterprise ? 'acp' : 'claude-code', model: 'claude-opus-5-5', workingDir: '/repo', planMode: true,
+      agentKind: routed?.byokRelay ? 'acp' : 'claude-code', model: 'claude-opus-5-5', workingDir: '/repo', planMode: true,
     } });
     if (bot) botFallbackInputs.add(item.createOpts);
-    if (routed && !routed.enterprise) modelGroupOpts.add(item.createOpts);
+    if (routed && !routed.byokRelay) modelGroupOpts.add(item.createOpts);
     if (quota) {
       item.origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'daily-run' };
       scheduledQuotaInputs.add(item.createOpts);
@@ -17436,11 +17436,11 @@ describe('Bot subscription startup admission', () => {
   // Unit: production send transaction + queue coordinator, bootstrap is the only
   // startup failure injection. A revoked grant is a terminal error before the
   // provider sees input; the ordinary bootstrap errors remain recoverable offline.
-  it.each([false, true])('publishes terminal enterprise startup revocation (rehydrate=%s)', async rehydrate => {
+  it.each([false, true])('publishes terminal BYOK relay startup revocation (rehydrate=%s)', async rehydrate => {
     const cause = new AcpConnectionClosedError({ reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked' });
     const failure = rehydrate ? new AgentStartupCleanupPendingError(cause.message, { cause, whenStopped: Promise.resolve() })
       : new AgentStartupStoppedError(cause);
-    const h = startupHarness(false, false, rehydrate, false, { failure, enterprise: true });
+    const h = startupHarness(false, false, rehydrate, false, { failure, byokRelay: true });
     h.coordinator.enqueue(h.sid, h.item);
     await flush();
     const outcome = await h.sendToAgent.mock.results[0].value;
@@ -17458,7 +17458,7 @@ describe('Bot subscription startup admission', () => {
     const failure = new AgentStartupStoppedError(new AcpConnectionClosedError({
       reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
     }));
-    const h = startupHarness(false, false, rehydrate, false, { failure, enterprise: true, failingSources: 2 });
+    const h = startupHarness(false, false, rehydrate, false, { failure, byokRelay: true, failingSources: 2 });
     h.coordinator.enqueue(h.sid, h.item);
     await flush();
     await h.sendToAgent.mock.results[0].value;
@@ -17480,8 +17480,8 @@ describe('Bot subscription startup admission', () => {
     ['plugin update first', new Error(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, {
       cause: new AcpConnectionClosedError({ reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked' }),
     })],
-  ])('preserves ordinary enterprise startup failure for %s', async (_label, cause) => {
-    const h = startupHarness(false, false, false, false, { failure: new AgentStartupStoppedError(cause), enterprise: true });
+  ])('preserves ordinary BYOK relay startup failure for %s', async (_label, cause) => {
+    const h = startupHarness(false, false, false, false, { failure: new AgentStartupStoppedError(cause), byokRelay: true });
     h.coordinator.enqueue(h.sid, h.item);
     await flush();
     const outcome = await h.sendToAgent.mock.results[0].value;

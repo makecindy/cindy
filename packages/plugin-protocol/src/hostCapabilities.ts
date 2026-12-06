@@ -233,7 +233,7 @@ export interface GhostHostFeatureFlags {
   'models.remoteRoutes': boolean;
   /** The `model-prices` Host service serves the public registry price catalog (public reference prices only) to approved plugins. */
   [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: boolean;
-  /** The local execution host implements enterprise Anthropic Messages relay. */
+  /** The local execution host implements BYOK relay for Anthropic Messages. */
   'models.byokPluginRelay'?: boolean;
   /** `cindy.tasks` supports hidden background tasks (`agent.hiddenTasks`). */
   'tasks.hiddenTasks': boolean;

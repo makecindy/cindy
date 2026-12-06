@@ -388,7 +388,7 @@ export function isPureHostRoutedPluginEngine(
   return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared || engine.byokModelRelay);
 }
 
-/** Only enterprise relay is available: there is no engine-owned fallback model to offer. */
+/** Only BYOK relay is available: there is no engine-owned fallback model to offer. */
 export function isByokRelayOnlyPluginEngine(
   engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'byokModelRelay' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels'>,
 ): boolean {
@@ -442,8 +442,8 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
 ): T[] {
   // Host-routed harnesses are local-only (not offered for remote/borrowed computer model rows).
   if (deviceId != null) return [];
-  const enterprise = entry.providerId.startsWith('byok-');
-  if (enterprise ? provider?.source !== 'organization' : !isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
+  const isByok = entry.providerId.startsWith('byok-');
+  if (isByok ? provider?.source !== 'organization' : !isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
   const entryProtocols = new Set<string>();
   // Only match against protocols the provider endpoint actually serves (`outboundApi`), never the
   // model vendor's `nativeApi` (which may differ when a custom provider serves a model via compat).
@@ -461,7 +461,7 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
     if (engine.accountProviderOf || engine.key.includes('~')) return false;
     if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
     if (!supportsPluginEngineHostProvider(engine, entry.providerId)) return false;
-    if (enterprise) return entry.capabilities['claude-code']?.outboundApi === 'anthropic-messages';
+    if (isByok) return entry.capabilities['claude-code']?.outboundApi === 'anthropic-messages';
     const routing = engine.hostModelRouting;
     if (!routing) return false;
     const allowedProviders = routing.providers;
