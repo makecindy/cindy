@@ -18,7 +18,7 @@ import { decodeResizedImage } from '@/components/settings/avatarCropImage';
 import { cn } from '@/lib/utils';
 
 import { DeviceIcon } from './DeviceIcon';
-import { resolveAutoDevicePreset } from './deviceIconResolver';
+import { resolveAutoDevicePreset } from '../../../shared/deviceIconResolver';
 import {
   DEVICE_PRESET_ICON_IDS,
   getDeviceCustomIcon,

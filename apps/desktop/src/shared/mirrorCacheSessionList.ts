@@ -77,6 +77,7 @@ const SESSION_FIELD_WHITELIST = [
   'snoozedUntil',
   'snoozedAt',
   'archivedAt',
+  'inboxHandledAt',
   'preview',
   'userSendAt',
   'lastActivityAt',
@@ -150,6 +151,13 @@ export function coerceCachedSession(
         ? truncateCachedText(value)
         : value;
   }
+  // Offline rows use these same source fields for the live list's hide filters.
+  const automationOrigin = input.lastUserTurnFromAutomation;
+  if (typeof automationOrigin === 'boolean') out.lastUserTurnFromAutomation = automationOrigin;
+  const imChannel = input.imChannel;
+  if (imChannel === null || (typeof imChannel === 'string' && imChannel.length <= MAX_CACHED_TEXT_CHARS)) {
+    out.imChannel = imChannel;
+  }
   const companion = input.companion;
   if (isRecord(companion) && typeof companion.id === 'string' && typeof companion.role === 'string') {
     out.companion = {
@@ -198,6 +206,7 @@ export function coerceCachedSession(
       const deviceName = rawCreatedBy.deviceName;
       const botId = rawCreatedBy.botId;
       const botName = rawCreatedBy.botName;
+      const messageClientId = rawCreatedBy.messageClientId;
       if (
         sessionId.length <= MAX_COERCED_JSON_STRING_CHARS
         && isBoundedOptionalString(title)
@@ -205,11 +214,13 @@ export function coerceCachedSession(
         && isBoundedOptionalString(deviceName)
         && isBoundedOptionalString(botId)
         && isBoundedOptionalString(botName)
+        && isBoundedOptionalString(messageClientId)
       ) {
         const idChars =
           sessionId.length
           + (typeof deviceId === 'string' ? deviceId.length : 0)
-          + (typeof botId === 'string' ? botId.length : 0);
+          + (typeof botId === 'string' ? botId.length : 0)
+          + (typeof messageClientId === 'string' ? messageClientId.length : 0);
         const nameChars =
           (typeof title === 'string' ? title.length : 0)
           + (typeof deviceName === 'string' ? deviceName.length : 0)
@@ -224,6 +235,7 @@ export function coerceCachedSession(
           deviceName,
           botId,
           botName,
+          messageClientId,
         });
         if (createdBySession) out.createdBySession = createdBySession;
       }

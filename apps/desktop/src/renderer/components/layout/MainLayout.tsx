@@ -63,6 +63,7 @@ import {
   NewDeviceArrivalNotice,
 } from '@/features/remote-device/DeviceConnectionIndicator';
 import { DeviceStatusModal } from '@/features/remote-device/DeviceStatusModal';
+import { openDeviceStatusModal } from '@/features/remote-device/deviceStatusModalStore';
 import { DeviceIdentityConflictNotice } from '@/features/device-link/DeviceIdentityConflict';
 import { TaskRemoteDesktopButton } from '@/features/remote-desktop/TaskRemoteDesktopButton';
 import {
@@ -192,6 +193,7 @@ import { requestSessionSwitch } from '@/features/cc-agent/lib/sessionSwitchComma
 import { makeFolderPickerNewMakerRouteState } from '@/features/cc-agent/lib/newMakerRouteState';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
+import { CompanionShortcutBindings } from '@/features/bots/CompanionShortcutBindings';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
@@ -649,9 +651,13 @@ export function MainLayout() {
 
   // Task and companion focus changes share a split tree. Remounting the
   // outlet here would lose pending pane closes and in-progress chat input.
-  const contentFeatureKey = companionChatTarget(location.pathname, location.search)
-    ? 'cc-agent'
-    : location.pathname.split('/')[1] || 'root';
+  // Bare `/bots` is only an index hand-off into a companion chat under the
+  // same CCAgentFeatureLayout, so keeping it on `'cc-agent'` avoids an extra
+  // FadeSwitcher unmount/remount before the target chat mounts.
+  const contentFeatureKey =
+    location.pathname === '/bots' || companionChatTarget(location.pathname, location.search)
+      ? 'cc-agent'
+      : location.pathname.split('/')[1] || 'root';
   const isSettingsRoute =
     location.pathname === '/settings'
     || location.pathname === '/cloud-settings'
@@ -964,6 +970,7 @@ export function MainLayout() {
         | { type: 'gift-card'; code: string }
         | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
+        | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
     ) => {
       if (payload.type === 'chat-message') {
@@ -1055,6 +1062,13 @@ export function MainLayout() {
       }
       if (payload.type === 'settings-navigation') {
         void openSettingsNavigation(payload.target, navigate).catch(() => toast.error(t('settings.navigation.unavailable')));
+        return;
+      }
+      if (payload.type === 'device-management') {
+        // The menu bar / tray devices page: the same dialog as the sidebar's Manage devices. It only
+        // exists for a cloud account; otherwise the remote-control settings are the closest page.
+        if (authMode === 'cloud') openDeviceStatusModal({ tab: 'devices' });
+        else navigate('/settings?tab=remote-control');
         return;
       }
       if (payload.type === 'plugin-engine-settings') {
@@ -1870,6 +1884,18 @@ export function MainLayout() {
     return true;
   });
 
+  // 命令面板选中项目回车：和项目深度链接一样回到任务视图再定位，另外把收起 / 窄窗模式的
+  // 侧边栏展开，用户才看得到定位结果。
+  const handleRevealProject = useStableCallback((projectKey: string): boolean => {
+    const path = currentPathRef.current;
+    const inExpandedView = path.startsWith('/cc-agent') && !path.startsWith('/cc-agent/files/');
+    // 设置页由 ensureExpandedSidebar 自己导航回任务视图，这里不重复导航。
+    if (!inExpandedView && !isSettingsRoute) navigate('/cc-agent');
+    ensureExpandedSidebar();
+    requestProjectFocus(projectKey);
+    return true;
+  });
+
   const handleToggleInboxMode = useStableCallback((): boolean => {
     ensureExpandedSidebar();
     switchTaskListMode(taskListMode === 'inbox' ? 'tasks' : 'inbox');
@@ -2037,12 +2063,15 @@ export function MainLayout() {
             return handleOpenSidebarSearch();
           }
           return false;
+        case 'reveal-project':
+          return handleRevealProject(command.projectKey);
         default:
           return false;
       }
     });
   }, [
     handleOpenSidebarSearch,
+    handleRevealProject,
     handleToggleFileBrowser,
     handleToggleInboxMode,
     isRailMode,
@@ -2320,6 +2349,7 @@ export function MainLayout() {
     <FeatureSidebarSlotProvider
       isCollapsed={sidebarPeek.isPeekVisible ? false : isSidebarCollapsed || isRailMode}
     >
+      <CompanionShortcutBindings />
       <FirstRunGuide />
       <DeliveryReceiptHost />
       {!isSecondaryWindow() && <PrimaryWindowAgentIslandRemoteSync />}

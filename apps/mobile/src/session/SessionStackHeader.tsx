@@ -62,7 +62,7 @@ type HeaderProps = ActionsProps & SessionHeaderNativeTitleProps & {
 /** Horizontal system header keeps the existing custom title and native actions. */
 export function SessionStackHeader({ titleMaxWidth, listOnly, onBack, onOpenSessionList,
   available, detailsOnly, screen, filesDisabled, filesDisabledReason, onFiles, onDetails, onDesktop,
-  title, projectIcon, tags, pinned, syncing, syncingImmediately, notice, onTagsPress, onTitleDoubleTap }: HeaderProps) {
+  title, projectIcon, automation, tags, pinned, syncing, syncingImmediately, notice, onTagsPress, onTitleDoubleTap }: HeaderProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const backLabel = t('shared.back');
@@ -77,10 +77,13 @@ export function SessionStackHeader({ titleMaxWidth, listOnly, onBack, onOpenSess
   const pressDetails = useNavigationCallback(onDetails);
   const pressScreen = useNavigationCallback(screen?.onPress);
   const pressTags = useNavigationCallback(onTagsPress);
+  const pressAutomation = useNavigationCallback(automation?.onPress);
   const rename = useNavigationCallback(onTitleDoubleTap);
   const hasList = !!onOpenSessionList;
   const hasScreen = !!screen;
   const screenLabel = screen?.label;
+  const hasAutomation = !!automation;
+  const automationLabel = automation?.label;
   const canPressTags = !!onTagsPress;
   const canRename = !!onTitleDoubleTap;
   // Tags are JSON presentation data; equal snapshots may arrive as new arrays.
@@ -92,10 +95,20 @@ export function SessionStackHeader({ titleMaxWidth, listOnly, onBack, onOpenSess
       // Route-owned title options survive its unmount during a pop transition.
       headerTitle: () => <View style={{ width: titleMaxWidth, height: navigationChrome.target,
         minWidth: 0, flexShrink: 1, overflow: 'hidden', justifyContent: 'center' }}>
-        <SessionHeaderNativeTitle projectIcon={projectIcon} title={title} pinned={pinned} tags={stableTags} onTagsPress={canPressTags ? pressTags : undefined}
-          onTitleDoubleTap={canRename ? rename : undefined} syncing={syncing} syncingImmediately={syncingImmediately} notice={notice} />
+        <SessionHeaderNativeTitle
+          projectIcon={projectIcon}
+          automation={hasAutomation ? { label: automationLabel!, onPress: pressAutomation } : undefined}
+          title={title}
+          pinned={pinned}
+          tags={stableTags}
+          onTagsPress={canPressTags ? pressTags : undefined}
+          onTitleDoubleTap={canRename ? rename : undefined}
+          syncing={syncing}
+          syncingImmediately={syncingImmediately}
+          notice={notice}
+        />
       </View>,
-    }), [colors.textPrimary, titleMaxWidth, title, projectIcon, pinned, stableTags, canPressTags, canRename,
+    }), [colors.textPrimary, titleMaxWidth, title, projectIcon, hasAutomation, automationLabel, pressAutomation, pinned, stableTags, canPressTags, canRename,
       pressTags, rename, syncing, syncingImmediately, notice]);
   const leftItems = useMemo(() => listOnly ? (
     <Stack.Toolbar.Button icon="sidebar.left" accessibilityLabel={listLabel}

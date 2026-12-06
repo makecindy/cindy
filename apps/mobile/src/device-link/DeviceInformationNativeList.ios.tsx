@@ -61,6 +61,7 @@ export function DeviceInformationNativeList({
   appVersion,
   fields,
   busy,
+  onEditIcon,
   onRename,
   onDelete,
   onRefresh,
@@ -279,6 +280,14 @@ export function DeviceInformationNativeList({
               onPress={onOpenProviderShares}
               modifiers={[disabled(busy), tint(colors.textPrimary)]}
               testID="deviceInformation.providerShares"
+            />
+          ) : null}
+          {onEditIcon ? (
+            <Button
+              label={t('devices.management.iconEditor.edit')}
+              onPress={onEditIcon}
+              modifiers={[disabled(busy), tint(colors.textPrimary)]}
+              testID="deviceInformation.editIcon"
             />
           ) : null}
           <Button

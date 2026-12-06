@@ -649,7 +649,53 @@ function setVideoBackground(lease: string, background: boolean): void {
     background,
   } satisfies DesktopHostCommand);
 }
+// Give Chromium's WebRTC network thread a bounded window after peer.close() to
+// flush TURN REFRESH lifetime=0 before win.destroy() tears down its sockets.
+const DESKTOP_CAPTURE_CLOSE_GRACE_MS = 250;
+const pendingCaptureDestroys = new Set<() => void>();
+let hostPeerActive = false;
+
+function flushPendingCaptureDestroys(): void {
+  for (const finish of Array.from(pendingCaptureDestroys)) finish();
+}
+
+function closeDesktopCapture(contents: WebContents, destroy: () => void): void {
+  if (contents.isDestroyed()) {
+    destroy();
+    return;
+  }
+  let done = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    pendingCaptureDestroys.delete(finish);
+    if (timer !== undefined) clearTimeout(timer);
+    try {
+      if (!contents.isDestroyed()) contents.removeListener('destroyed', finish);
+    } catch {
+      // WebContents may already be torn down natively.
+    }
+    destroy();
+  };
+  pendingCaptureDestroys.add(finish);
+  try {
+    contents.once('destroyed', finish);
+    contents.send(DESKTOP_LOCAL.COMMAND, {
+      id: randomUUID(),
+      op: 'stop',
+    } satisfies DesktopHostCommand);
+  } catch {
+    finish();
+    return;
+  }
+  timer = setTimeout(finish, DESKTOP_CAPTURE_CLOSE_GRACE_MS);
+  timer.unref?.();
+}
+
 function stopVideo(): void {
+  const hadHostPeer = hostPeerActive;
+  hostPeerActive = false;
   videoPaused = false;
   offerGeneration++;
   portalReady = null;
@@ -672,7 +718,8 @@ function stopVideo(): void {
   host = null;
   preparingOffer = false;
   liveSession?.disconnect();
-  captureWindow.dispose();
+  if (hadHostPeer) captureWindow.dispose(closeDesktopCapture);
+  else captureWindow.dispose();
   if (pending) {
     clearTimeout(pending.timer);
     pending.reject(new Error('DESKTOP_VIDEO_STOPPED'));
@@ -695,15 +742,19 @@ async function sources(thumbnail = false, timeoutMs = REMOTE_DESKTOP_OFFER_BUDGE
     timeoutMs,
   );
 }
-function loadOfferIce(context?: DesktopOfferIceContext) {
+function loadOfferIce(context?: DesktopOfferIceContext): Promise<DesktopVideoIceConfig> {
+  if (context?.route === 'direct') return Promise.resolve({ kind: 'stun' });
   // CIS browser sessions have their own authorized controller identity, not a Device Link device.
   const peer = context?.peerDeviceId;
   return loadDesktopVideoIceConfig(peer?.startsWith('web:') ? undefined : peer);
 }
-function offerIceServers(config: DesktopVideoIceConfig, context?: DesktopOfferIceContext) {
-  const result = selectDesktopAnswerIce(config, context?.region);
+function offerIce(config: DesktopVideoIceConfig, context?: DesktopOfferIceContext) {
+  const result = selectDesktopAnswerIce(config, context?.region, context?.route);
   if (result.kind === 'region-unavailable') log.debug('offer ICE region unavailable');
-  return result.iceServers;
+  return {
+    iceServers: result.iceServers,
+    ...(result.iceTransportPolicy === 'relay' ? { iceTransportPolicy: 'relay' as const } : {}),
+  };
 }
 
 async function offer(
@@ -746,7 +797,7 @@ async function offer(
           settings,
           background: remoteDesktop.isBackgroundViewing(lease.lease),
           attemptId,
-          iceServers: offerIceServers(iceConfig, ice),
+          ...offerIce(iceConfig, ice),
         },
         REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
       );
@@ -886,7 +937,7 @@ async function offer(
         settings,
         background: remoteDesktop.isBackgroundViewing(lease.lease),
         attemptId,
-        iceServers: offerIceServers(iceConfig, ice),
+        ...offerIce(iceConfig, ice),
       },
       REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
     );
@@ -940,7 +991,7 @@ async function liveScreenOffer(
         settings,
         background: remoteDesktop.isBackgroundViewing(lease.lease),
         attemptId,
-        iceServers: offerIceServers(iceConfig, ice),
+        ...offerIce(iceConfig, ice),
       },
       REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
     );
@@ -1052,6 +1103,7 @@ function requestHost(
     pending = { id, op: command.op, resolve, reject, timer };
     try {
       currentHost.send(DESKTOP_LOCAL.COMMAND, command);
+      if (command.op === 'offer') hostPeerActive = true;
     } catch {
       stopVideo();
     }
@@ -1318,6 +1370,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       videoSettings: true,
       trickleIce: true,
       iceRegion: true,
+      iceTransportPolicy: true,
       backgroundViewing: true,
       systemAudio: supportsSystemAudio(),
       viewerDisplay,
@@ -1657,6 +1710,7 @@ export function registerRemoteDesktopIpc(
     clearInterval(timer);
     permissions.dismiss();
     remoteDesktop.stop(undefined, undefined, 'shutdown');
+    flushPendingCaptureDestroys();
   });
   onQuit('linux-privacy-lock', () => linuxPrivacy.lockOnExit(), 'async');
   onQuit('remote-desktop-restore', () => remoteDesktop.stopAndRestore(), 'async');

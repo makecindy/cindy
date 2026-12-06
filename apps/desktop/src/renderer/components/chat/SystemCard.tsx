@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { summarizeContextTextEstimate } from '@cindy/maker-shared/session-controls';
+import { formatModelRecoveryAction, formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import { useNavigate } from 'react-router-dom';
 
 import {
@@ -1025,8 +1026,9 @@ function AutoResumeActionRow({
   const usageLimitReset = info.usageLimitReset === true;
   const networkRecovery = info.networkRecovery === true;
   const hasProgress =
-    !usageLimitReset && !networkRecovery && info.attempt !== undefined && info.maxAttempts !== undefined;
-  const showSessionTotal = !usageLimitReset && !networkRecovery && info.sessionTotal !== undefined;
+    !usageLimitReset && !networkRecovery && info.recoveryAction !== 'switch-source'
+    && info.attempt !== undefined && info.maxAttempts !== undefined;
+  const showSessionTotal = !usageLimitReset && !networkRecovery && !info.recoveryAction && info.sessionTotal !== undefined;
   // **转圈的判据是"此刻真的有 turn 在跑",不是"是不是 ephemeral 行"。**
   //
   // 一次中断的进行中状态跨两种载体:退避那 3–20 秒是 ephemeral 行(state='live'),续跑
@@ -1041,13 +1043,11 @@ function AutoResumeActionRow({
   //   - 已回填          → ✓ / ✗ 定格,`inFlight` 不参与(终态优先)
   const live = state === 'live' || (inFlight === true && info.outcome === undefined);
   const outcome = live ? undefined : info.outcome;
+  const routeRecovery = formatModelRecoveryAction(info, live, t);
   const label = info.groupSwitchPending
     ? t('chat.systemCard.autoResumePending.groupSwitch')
     : info.agentSwitch
-    ? t(`chat.systemCard.autoResume.agentSwitch.${info.agentSwitch.cause}`, {
-        from: info.agentSwitch.from,
-        to: info.agentSwitch.to,
-      })
+    ? formatModelSourceSwitch(info.agentSwitch, t)
     : info.agentReconnect
     ? info.agentReconnect.computer
       ? t('chat.systemCard.autoResume.agentReconnect.named', { computer: info.agentReconnect.computer })
@@ -1060,6 +1060,8 @@ function AutoResumeActionRow({
     ? t('chat.systemCard.autoResume.labelUsageReset')
     : networkRecovery
     ? t('chat.systemCard.autoResume.labelNetworkRecovered')
+    : routeRecovery !== null
+    ? routeRecovery
     : live
     ? hasProgress
       ? t(
@@ -1085,7 +1087,7 @@ function AutoResumeActionRow({
         : t('chat.systemCard.autoResume.labelNeutral');
   // 供应商组正在换电脑时错误先不呈现：行内不带原始错误(它只用来认出终态 event 的回声)。
   const shownError = info.groupSwitchPending ? undefined : info.error;
-  const summary = info.reconnectStalled && !info.groupSwitchPending
+  const summary = live && info.recoveryAction && !info.agentSwitch ? undefined : info.reconnectStalled && !info.groupSwitchPending
     ? t('logic.errors.codexReconnectStalled')
     : summarizeInterruption(shownError);
   const canExpand = Boolean(shownError) || hasProgress || showSessionTotal;
@@ -1130,18 +1132,21 @@ function AutoResumeActionRow({
             <RefreshCw size={13} />
           )}
         </span>
-        <span className="text-14 text-[var(--msg-tool-card-chevron)] shrink-0">{label}</span>
+        <span
+          aria-live={live && routeRecovery ? 'polite' : undefined}
+          className={cn('text-14 text-[var(--msg-tool-card-chevron)]', routeRecovery ? 'min-w-0 break-words' : 'shrink-0')}
+        >{label}</span>
         {/* param 位:中断原因摘要。与动词同色同字号(工具行的命令同款处理),
             不加色 —— 设计规范禁止在正文里引入 chromatic 色。 */}
         {summary && (
           <span
             title={summary}
-            className="min-w-0 truncate text-14 text-[var(--msg-tool-card-chevron)]"
+            className={cn('min-w-0 truncate text-14 text-[var(--msg-tool-card-chevron)]', routeRecovery && 'flex-1')}
           >
             {summary}
           </span>
         )}
-        <span className="flex-1" />
+        {(!routeRecovery || !summary) && <span className="flex-1" />}
         <span aria-hidden="true" className={ACTIVITY_ROW_CHEVRON_SLOT_CLASS}>
           {canExpand ? expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} /> : null}
         </span>

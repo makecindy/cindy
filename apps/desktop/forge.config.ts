@@ -682,7 +682,7 @@ function signPackagedExes(buildPath: string): void {
 
 /**
  * macOS 打包显示名(与 win32metadata 同构):packaged 后把
- * .app 的 Info.plist 里 CFBundleDisplayName 改成 Cindy——Dock 名、Cmd+Tab、
+ * .app 的 Info.plist 里 CFBundleDisplayName 写成 BRAND_IDENTITY.displayName——Dock 名、Cmd+Tab、
  * Finder、系统通知读的都是它(显示优先级 CFBundleDisplayName > CFBundleName)。
  *
  * ⚠️ 绝不能改 CFBundleName:Electron 启动时用主 app 的 CFBundleName 拼
@@ -704,7 +704,7 @@ function signPackagedExes(buildPath: string): void {
  * cn 构建的 packager 本身就会把 CFBundleName/CFBundleDisplayName 写成 Cindy,
  * 对 cn 是冗余兜底;2026-07-26 global exe 名与 cn 统一为 'Cindy' 后 global
  * 同样只是冗余兜底;dev 构建的 packager name 仍是 'CindyDev',本步骤把
- * Dock 名、Cmd+Tab、系统通知的**显示层**拉回 Cindy(BRAND_NAME 各区共用),
+ * Dock 名、Cmd+Tab、系统通知的**显示层**统一为各区共用的品牌显示名,
  * 对 dev 是显示名的唯一来源。正式签名/公证(外部发布流程)发生在
  * postPackage 之后,本改动会被签名一起封印,不存在破坏签名问题。
  */
@@ -719,19 +719,25 @@ function applyMacPackagedDisplayName(buildPath: string, platform: string): void 
     // 只改 CFBundleDisplayName;CFBundleName 必须保持 packager name 原值,
     // 否则 Electron 找不到 Helper app(见函数头 ⚠️)。
     const key = 'CFBundleDisplayName';
-    // packager 必写该键,Set 即可;Add 兜底防未来 packager 行为变化。
-    const set = spawnSync('/usr/libexec/PlistBuddy', ['-c', `Set :${key} Cindy`, plistPath]);
-    if (set.status !== 0) {
-      const add = spawnSync('/usr/libexec/PlistBuddy', [
-        '-c',
-        `Add :${key} string Cindy`,
-        plistPath,
-      ]);
-      if (add.status !== 0) {
-        throw new Error(`[forge:postPackage] PlistBuddy failed to set ${key} in ${plistPath}`);
-      }
+    const displayName = BRAND_IDENTITY.displayName;
+    const plutil = '/usr/bin/plutil';
+    const keyType = spawnSync(plutil, ['-type', key, '--', plistPath], { encoding: 'utf8' });
+    if (keyType.status !== 0 && keyType.status !== 1) {
+      const detail = keyType.error?.message || keyType.signal || `exit ${keyType.status}`;
+      throw new Error(`[forge:postPackage] plutil could not check ${key} in ${plistPath}: ${detail}`);
     }
-    console.log(`[forge:postPackage] mac display name → Cindy (${appDir}/Contents/Info.plist)`);
+    // 缺键时显式插入。损坏或不可读的 plist 会在写入时报错。
+    const operation = keyType.status === 0 ? '-replace' : '-insert';
+    const result = spawnSync(plutil, [operation, key, '-string', displayName, '--', plistPath], {
+      encoding: 'utf8',
+    });
+    if (result.status !== 0) {
+      const detail =
+        result.error?.message || result.stderr?.trim() || result.stdout?.trim() ||
+        result.signal || `exit ${result.status}`;
+      throw new Error(`[forge:postPackage] plutil ${operation} failed for ${key} in ${plistPath}: ${detail}`);
+    }
+    console.log(`[forge:postPackage] mac display name → ${displayName} (${appDir}/Contents/Info.plist)`);
   }
 }
 
@@ -1151,6 +1157,7 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
   const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
   fs.mkdirSync(destDir, { recursive: true });
   if (platform === 'linux') {
+    fs.copyFileSync(path.join(__dirname, 'native', 'wayland-idle', 'monitor.cjs'), path.join(destDir, 'wayland-idle.cjs'));
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-input-guard.py'), path.join(destDir, 'linux-input-guard.py'));
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-x11-privacy-input.py'), path.join(destDir, 'linux-x11-privacy-input.py'));
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-gnome-display.py'), path.join(destDir, 'linux-gnome-display.py'));
@@ -2130,7 +2137,7 @@ const config: ForgeConfig = {
     // 互覆已被 owner 接受)/ dev 'CindyDev'(显式设值防 packager 回落
     // package.json productName 让 dev 与正式包撞名)。mac 的 Dock/Cmd+Tab/
     // 通知**显示名**由 postPackage 的 applyMacPackagedDisplayName 经
-    // CFBundleDisplayName 统一拉回 Cindy(对 dev 是唯一显示名来源;
+    // CFBundleDisplayName 使用 BRAND_IDENTITY.displayName(对 dev 是唯一显示名来源;
     // CFBundleName 不可动,Electron 靠它找 Helper,见该函数注释)。
     name: CINDY_EXE,
     executableName: CINDY_EXE,

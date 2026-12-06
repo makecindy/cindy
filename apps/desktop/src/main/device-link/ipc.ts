@@ -135,6 +135,7 @@ import {
   waitForNewerControllerDisplayNameDirectoryRefresh,
   getDeviceLinkPeerLinks,
   captureRemoteControlTargetAccess,
+  readDesktopWolPeerLinkIdentity,
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
@@ -728,18 +729,23 @@ export function readWolDirectorySnapshotForListResult(
     authoritative,
     ...(listed.accountDirectory === true ? { directoryScope: WOL_OFFICIAL_DIRECTORY_SCOPE } : {}),
     pruneAuthoritative: authoritative,
-    devices: listed.devices.map((device) => mapDeviceViewToWolAccountDevice(device, false)),
+    devices: listed.devices.map((device) =>
+      mapDeviceViewToWolAccountDevice(device, false, listed.stale === true || listed.partial === true)),
   };
 }
 
 function mapDeviceViewToWolAccountDevice(
   projectedDevice: DeviceLinkDeviceView,
   explicitlyDisabledOnline: boolean,
+  rememberedRow: boolean,
 ): WolAccountDevice {
   return {
     deviceId: projectedDevice.deviceId,
     online: projectedDevice.online,
     platform: projectedDevice.platform,
+    // Stale lists, and partial lists (one leg read plus rows remembered from the last complete list), may carry an
+    // older version; only rows of a complete fresh list may re-probe an old WOL peer.
+    ...(rememberedRow ? {} : { appVersion: projectedDevice.appVersion ?? null }),
     remoteControlEnabled: projectedDevice.remoteControlEnabled,
     remoteControlExplicitlyDisabled: explicitlyDisabledOnline,
     controlEnabled: projectedDevice.controlEnabled,
@@ -1018,7 +1024,7 @@ export function handleListDevices(
           } else {
             projectedDevice = stale ? { ...device, online: false } : device;
           }
-          wolDevices.push(mapDeviceViewToWolAccountDevice(projectedDevice, explicitlyDisabledOnline));
+          wolDevices.push(mapDeviceViewToWolAccountDevice(projectedDevice, explicitlyDisabledOnline, stale === true || partial));
           return projectedDevice;
         }),
         ...(stale ? { stale: true as const } : {}),
@@ -3028,6 +3034,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
         code: result.error.code,
       });
     },
+    readPeerLinkIdentity: (deviceId) => readDesktopWolPeerLinkIdentity(deviceId),
   });
 
   ipcMain.handle(DEVICE_LINK_INVOKE.WOL_GET_STATUS, (e) => {

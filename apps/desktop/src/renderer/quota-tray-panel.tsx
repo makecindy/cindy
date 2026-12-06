@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { ArrowLeft, ArrowUpRight, ChevronRight, Monitor, RefreshCw, Settings } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, ChevronRight, MonitorSmartphone, RefreshCw, Settings } from 'lucide-react';
 import wordmarkLight from '../../native/menubar/wordmark-light.png';
 import wordmarkDark from '../../native/menubar/wordmark-dark.png';
 import type { MenubarView } from '../shared/menubarQuota';
 import { QUOTA_PANEL_DESIGN } from '../shared/quotaPanelDesign';
 import type { QuotaTrayBridge } from '../shared/quotaTray';
-import { Chart, Logo, Manage, Detail, Usage, money, relative, tokens } from './quota-tray-pages';
+import { Chart, Devices, Logo, Manage, Detail, Usage, money, relative, text, tokens, usageBreakdown } from './quota-tray-pages';
 import { SourceValue, Tube } from './quota-tray-tube';
 import './styles/quota-tray.css';
 
@@ -45,7 +45,13 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
   const footer = useRef<HTMLElement>(null);
   const main = useRef<HTMLElement>(null);
   const isDetail = page.startsWith('detail:') && !!view.details[page.slice(7)];
-  const currentPage = view.gate ? 'main' : page.startsWith('detail:') && !isDetail ? 'main' : page;
+  const devices = view.devices ?? [];
+  const currentPage = view.gate || (page === 'devices' && !devices.length) ? 'main' : page.startsWith('detail:') && !isDetail ? 'main' : page;
+  // A page that fell back stays left, as in the Swift panel: the list or detail returning later must
+  // not pull the card off the main page by itself.
+  useLayoutEffect(() => {
+    if (currentPage !== page) setPage(currentPage);
+  }, [currentPage, page]);
   const go = (next: string) => {
     if (next === currentPage) return;
     setLeaving(matchMedia('(prefers-reduced-motion: reduce)').matches ? null : currentPage);
@@ -105,7 +111,6 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
     ...row, preview: row.status ? row.status + ' · ' + row.preview : row.preview,
     time: relative(view, row.lastActivityAtMs, now), pulse: row.phase === 'running',
   }));
-  const daily = view.usage.scopes[view.settings.scope].daily.slice(-30);
   const measured = view.sources.filter(source => source.fill !== null);
   const style = Object.fromEntries(Object.entries(design.colors).map(([name, pair]) => ['--' + name, `light-dark(${pair[0]}, ${pair[1]})`])) as CSSProperties;
   const tubeHeight = short ? design.metrics.tubeShort : design.metrics.tubeTall;
@@ -113,15 +118,13 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
     '--ring-size': (short ? design.metrics.ringShort : design.metrics.ringTall) + 'px',
     '--tile-radius': design.metrics.tileRadius + 'px', '--panel-radius': design.metrics.panelRadius + 'px' });
   const mainPage = <>
-    {view.remotelyControlled && <button className="remote" onClick={window.quotaTray.openRemoteControlSettings}><Monitor size={16}/>
-      <span>{s.remoteControlTitle}<small>{view.remoteControllerNames?.join(' · ') || s.remoteControlBody}</small></span><ChevronRight size={14}/></button>}
     <div className="headline"><h1>{view.gate ? s.gateTitle : view.headlinePrimary}</h1>
       <p className="secondary" data-alert={!view.gate && view.headlineAlert}>{view.gate ? s.gateBody : view.headlineSecondary}</p></div>
     {!view.gate && <>
       <section className="sources" data-dense={measured.length > 6}>{measured.map((source, index) =>
         <button key={source.id} className="source" style={{ animationDelay: (index * 60) + 'ms' }} aria-label={source.accessibilityLabel} onClick={() => go('detail:' + source.id)}>
           <SourceValue source={source} locale={view.locale} visible={!hidden} delay={index * 0.06}/>
-          <Tube fill={source.fill ?? 0} index={index} active={source.active} visible={!hidden} height={tubeHeight} emphasized={source.emphasized} level={source.level}/>
+          <Tube fill={source.fill ?? 0} cycleFill={source.cycleFill ?? null} index={index} active={source.active} visible={!hidden} height={tubeHeight} emphasized={source.emphasized} level={source.level}/>
           <Logo svg={source.logoSvg}/><span>{source.name}</span><small data-level={source.whenLevel}>{source.when}</small>
         </button>)}</section>
       {view.sources.filter(source => source.fill === null).map(source => <button className="unmeasured" key={source.id} onClick={() => go('detail:' + source.id)}>
@@ -153,20 +156,30 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
       <button className="usage tile" onClick={() => go('usage')} aria-label={s.expandUsage} title={s.expandUsage}>
         <span><small>{s[view.settings.scope === 'all' ? 'monthScopeAll' : 'monthScopeLocal']}</small>
           {view.usage.scopes[view.settings.scope].monthSummary?.map(line => <strong key={line}>{line}</strong>)}</span>
-        <Chart daily={daily}/><span className="expand">{s.expand}<ArrowUpRight size={14}/></span>
+        <Chart breakdown={usageBreakdown(view, 'models', 30)}/><span className="expand">{s.expand}<ArrowUpRight size={14}/></span>
       </button>
     </>}
   </>;
   const body = (which: string) => which === 'manage' ? <Manage view={view}/> : which === 'usage' ? <Usage view={view} onOpenDetail={sourceId => go(`detail:${sourceId}`)}/> :
+    which === 'devices' ? <Devices view={view} now={now} onOpenDeviceManagement={window.quotaTray.openDeviceManagement}/> :
     which.startsWith('detail:') ? <Detail view={view} id={which.slice(7)}/> : mainPage;
+  // The header's device button: other devices online, and the menu-bar dot while this computer is controlled.
+  const othersOnline = devices.filter(device => device.online && !device.isSelf).length;
+  const controllers = devices.filter(device => device.controlling).map(device => device.name);
+  const devicesSummary = [
+    ...controllers.length ? [text(view, 'devicesControlledHelp', { names: controllers.join(' · ') })] : [],
+    othersOnline ? text(view, 'devicesOtherOnline', { n: othersOnline }) : s.devicesNoneOnline,
+  ].join('\n');
   return <div className="panel" data-visible={!hidden} style={style}>
     <header ref={header}>
       {currentPage === 'main' ? <><picture><source media="(prefers-color-scheme: dark)" srcSet={wordmarkDark}/><img className="wordmark" src={wordmarkLight} alt="Cindy"/></picture>
         <small>{relative(view, view.updatedAtMs, now, true)}</small>
+        {devices.length > 0 && <button className="devices-button" aria-label={s.devicesTitle} aria-description={devicesSummary} title={devicesSummary}
+          data-controlled={controllers.length > 0} onClick={() => go('devices')}><MonitorSmartphone size={16} aria-hidden="true"/>{othersOnline > 0 && <span>{othersOnline}</span>}</button>}
         <button className="refresh icon-button" aria-label={s.refresh} onClick={() => { setSpins(spins + 1); window.quotaTray.refresh(); }}>
           <RefreshCw size={16} style={{ rotate: (spins * 360) + 'deg' }}/></button></> :
         <><button className="icon-button" aria-label={s.back} onClick={() => go('main')}><ArrowLeft size={16}/></button>
-          <b>{currentPage === 'manage' ? s.manageTitle : currentPage === 'usage' ? s.usageTitle : view.details[page.slice(7)]?.title}</b>
+          <b>{currentPage === 'manage' ? s.manageTitle : currentPage === 'usage' ? s.usageTitle : currentPage === 'devices' ? s.devicesTitle : view.details[page.slice(7)]?.title}</b>
           {currentPage === 'manage' && <button className="done primary" onClick={() => go('main')}>{s.done}</button>}</>}
     </header>
     <main ref={main}>

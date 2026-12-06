@@ -8,11 +8,11 @@ import { ChatSessionFileProvider } from '../../../src/renderer/components/chat/C
 import { LOCAL_FILE_ORIGIN } from '../../../src/renderer/lib/sessionFileOrigin';
 import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 
-const SHEET = '/fixture/2026-11-03-发票核对清单.xlsx';
-const SHEET_CACHE = '/fixture/cache-473d6dd49fb70e80510e-internal-name.xlsx';
+const ARCHIVE = '/fixture/2026-11-03-发票归档.zip';
+const ARCHIVE_CACHE = '/fixture/cache-473d6dd49fb70e80510e-internal-name.zip';
 const MARKDOWN = '/fixture/2026-11-03-发票核对说明.md';
 // 远端取回后的本地副本路径(stale 场景:远端不可达,只剩这份历史副本)。
-const CACHED_SHEET = '/fixture/cached/2026-11-03-发票核对清单.xlsx';
+const CACHED_ARCHIVE = '/fixture/cached/2026-11-03-发票归档.zip';
 
 const markdown = [
   '# 发票核对说明',
@@ -52,7 +52,7 @@ function Conversation() {
         已整理完成：八张发票按卡片分组，金额不一致的两条单独标出，核对清单和原始发票一起打包。
       </div>
       <div className="w-fit rounded-xl border border-[var(--border-default)] px-4 py-3 text-13">
-        2026-11-03-发票核对清单.xlsx · 59.7 KB
+        2026-11-03-发票归档.zip · 59.7 KB
       </div>
       <div className="max-w-[640px] text-14 leading-relaxed text-[var(--text-secondary)]">
         需要的话，我可以再按月份拆分成单独的表格。
@@ -76,7 +76,7 @@ function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 
     >
       <Conversation />
       <ToastContainer />
-      {open && kind === 'sheet' && <FileLightbox filePath={SHEET_CACHE} fileName={SHEET.split('/').pop()} onClose={() => setOpen(false)} />}
+      {open && kind === 'sheet' && <FileLightbox filePath={ARCHIVE_CACHE} fileName={ARCHIVE.split('/').pop()} onClose={() => setOpen(false)} />}
       {open && kind === 'markdown' && (
         <TextLightbox filePath={MARKDOWN} onClose={() => setOpen(false)} />
       )}
@@ -88,7 +88,7 @@ function Fixture({ kind }: { kind: 'sheet' | 'markdown' | 'image' | 'changed' | 
         />
       )}
       {open && kind === 'stale' && (
-        <FileLightbox filePath={SHEET} fileName={SHEET.split('/').pop()} onClose={() => setOpen(false)} />
+        <FileLightbox filePath={ARCHIVE} fileName={ARCHIVE.split('/').pop()} onClose={() => setOpen(false)} />
       )}
       {open && kind === 'image' && (
         <ImageLightbox src={image} filename="示例图片.png" onClose={() => setOpen(false)} />
@@ -106,7 +106,7 @@ mountPage({
       // 远程取回:只拿到历史副本(stale),面板上要标出来。
       chatFetch: async () => ({
         ok: true,
-        cachePath: CACHED_SHEET,
+        cachePath: CACHED_ARCHIVE,
         size: 61_133,
         stale: true,
       }),

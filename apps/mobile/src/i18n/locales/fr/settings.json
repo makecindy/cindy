@@ -642,6 +642,12 @@
     "configureRealtimeFallback": "Configurer la voix temps réel de secours",
     "restoreDefaults": "Rétablir les réglages vocaux par défaut",
     "sharedSectionTitle": "Reconnaissance partagée",
-    "sharedSectionHint": "Le dictionnaire et le filtre vocal s’appliquent aux conversations vocales et à la dictée."
+    "sharedSectionHint": "Le dictionnaire et le filtre vocal s’appliquent aux conversations vocales et à la dictée.",
+    "realtimeTierStandard": "Par défaut (Standard)",
+    "realtimeTierPro": "Haute qualité (Pro)",
+    "realtimeTierCustom": "Personnalisé",
+    "realtimeTierCustomHint": "Choisir un modèle vocal temps réel Cindy AI ou BYOK compatible",
+    "realtimeTierOptionWithPrice": "{{model}} · env. {{price}} / min",
+    "realtimeCustomModelTitle": "Modèle vocal temps réel personnalisé"
   }
 }

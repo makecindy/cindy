@@ -300,6 +300,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     chatDownload: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:download', params),
     chatCancel: (requestId: string): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:cancel', requestId),
     chatStat: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:stat', params),
+    chatResolveHome: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:resolve-home', params),
   },
   terminal: {
     create: (params: unknown): Promise<unknown> => ipcRenderer.invoke('terminal:create', params),

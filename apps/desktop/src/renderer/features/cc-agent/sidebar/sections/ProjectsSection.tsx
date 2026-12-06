@@ -112,6 +112,9 @@ import { useMainListEntries } from '../../hooks/useMainListEntries';
 import { sidebarPriorityContext } from '../../lib/sidebarPriorityContext';
 import { useViewedPriorityHold } from '../../hooks/useViewedPriorityHold';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
+import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import { buildSessionSourceLabelMap } from '../../lib/sessionSourceLabel';
 import { aggregateSessionLamps, type SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import { SidebarRightStatusIndicator } from '../SidebarRightStatusIndicator';
@@ -741,6 +744,28 @@ export function ProjectsSection({
     previousLampFoldExemptIds.current = next;
     return next;
   }, [priorityContext]);
+  // 被要求定位的项目(命令面板回车、项目链接)和当前任务所在项目一样不折进「显示全部」,
+  // 否则侧边栏只能滚到一个看不见的位置。渲染期同步记下目标而不是放进 effect:定位方下一帧
+  // 查找项目节点时它必须已经渲染出来。切到别的任务后恢复正常折叠。
+  const pendingFocus = usePendingProjectFocus();
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const [revealedProject, setRevealedProject] = useState<{
+    nonce: number;
+    comparisonKey: string;
+    viewedId: string | null;
+  } | null>(null);
+  if (pendingFocus && pendingFocus.nonce !== revealedProject?.nonce) {
+    const target = pendingFocus.workingDir;
+    setRevealedProject({
+      nonce: pendingFocus.nonce,
+      comparisonKey: projectComparisonKey(projectKeyForDeepLink(target, selfDeviceId) ?? `local:${target}`),
+      viewedId: viewedIdForSort ?? null,
+    });
+  }
+  const revealedComparisonKey =
+    revealedProject && revealedProject.viewedId === (viewedIdForSort ?? null)
+      ? revealedProject.comparisonKey
+      : null;
   const collapseEntries = useCallback(
     (entries: readonly MainListEntry[], showAll: boolean) =>
       getSessionListCollapseView({
@@ -749,10 +774,14 @@ export function ProjectsSection({
         showAll,
         disableCollapse: false,
         isFiltering: false,
-        isActiveEntry: (entry) => entrySessions(entry).some((s) => s.id === viewedIdForSort),
+        isActiveEntry: (entry) =>
+          entrySessions(entry).some((s) => s.id === viewedIdForSort)
+          || (revealedComparisonKey != null
+            && entry.kind === 'project'
+            && projectComparisonKey(entry.project.projectKey) === revealedComparisonKey),
         hasAttentionEntry: (entry) => entrySessions(entry).some((s) => lampFoldExemptIds.has(s.id)),
       }),
-    [viewedIdForSort, entrySessions, lampFoldExemptIds],
+    [viewedIdForSort, entrySessions, lampFoldExemptIds, revealedComparisonKey, projectComparisonKey],
   );
   const {
     visibleEntries: visibleMixedEntries,

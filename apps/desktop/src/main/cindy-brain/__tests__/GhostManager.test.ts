@@ -7707,6 +7707,7 @@ describe('instance reads for remote attribution (V2.10)', () => {
       expect(target).toEqual({
         dir: first!.dir,
         instanceKey: first!.instanceKey,
+        enabled: first!.enabled,
         manifest: expect.objectContaining({ id: first!.manifest.id, version: '1.0.0' }),
         approval: first!.approval,
         namespaceState: first!.namespaceState,
@@ -7716,6 +7717,20 @@ describe('instance reads for remote attribution (V2.10)', () => {
     } finally {
       lstatSpy.mockRestore();
     }
+
+    // 停用标记（.disabled）或 receipt.enabled=false 必须实时把 readInstalledInstanceTarget().enabled 压成 false，且不触碰市场账本。
+    const disabledMarker = path.join(first!.dir, '.disabled');
+    fs.writeFileSync(disabledMarker, '');
+    try {
+      sourceProjections = 0;
+      expect(manager.readInstalledInstanceTarget(keys[0]!)?.enabled).toBe(false);
+      expect(sourceProjections).toBe(0);
+    } finally {
+      fs.rmSync(disabledMarker, { force: true });
+    }
+    expect(manager.readInstalledInstanceTarget(keys[0]!)?.enabled).toBe(true);
+    // 注册表已就绪时，缺失/未通过实时校验的实例返回 null（权威未命中，调用方不得回退旧投影），而非 undefined。
+    expect(manager.readInstalledInstanceTarget('_root__missing')).toBeNull();
 
     // 把受管根替换成指向根外的软链/junction 时，下一次 readInstalledInstanceTarget 必须立即 fail closed。
     const outside = path.join(workDir, 'outside-target-root');

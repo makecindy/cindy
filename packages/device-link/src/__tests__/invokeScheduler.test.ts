@@ -18,6 +18,33 @@ const flush = async () => {
 };
 afterEach(() => vi.useRealTimers());
 
+// #15631: a paused automation must release its send lease immediately, even
+// when the target's foreground admission slots remain full.
+it('removes only the cancelled guarded retry while waiting for admission', async () => {
+  const scheduler = new InvokeScheduler();
+  const gate = deferred();
+  const active = Array.from({ length: 12 }, () => scheduler.run('peer', 'foreground', 30_000, () => gate.promise));
+  const cancelled = new AbortController();
+  const retry = vi.fn(async () => 'stale');
+  const other = vi.fn(async () => 'healthy');
+  const queued = scheduler.run('peer', 'foreground', 30_000, retry, undefined, cancelled.signal);
+  const sibling = scheduler.run('peer', 'foreground', 30_000, other);
+  const result = expect(queued).rejects.toMatchObject({ name: 'AbortError' });
+  try {
+    expect(scheduler.snapshot('peer')).toMatchObject({ active: 12, queued: 2 });
+    cancelled.abort();
+    await result;
+    expect(scheduler.snapshot('peer')).toMatchObject({ active: 12, queued: 1 });
+    expect(retry).not.toHaveBeenCalled();
+    expect(other).not.toHaveBeenCalled();
+  } finally {
+    gate.resolve();
+    await Promise.all(active);
+    await expect(sibling).resolves.toBe('healthy');
+  }
+  expect(retry).not.toHaveBeenCalled();
+});
+
 describe("invoke admission", () => {
   // Unit: a full ordinary waiting queue used to reject Stop before checking
   // its idle interactive slot. Existing coverage saturated active slots only.

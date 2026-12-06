@@ -14,6 +14,7 @@ import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
+  REMOTE_REPLY_SEGMENT_TIMEOUT_MS,
   REMOTE_VOICE_CALL_START_TIMEOUT_MS,
 } from './voiceCall.js';
 import {
@@ -209,6 +210,8 @@ export const MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
   // Even a small row count can contain one large message: the Android weak-link
   // regression took ~18s to deliver 200KB. Do not enqueue another copy at 15s.
   'local-db:messages:list': 30_000,
+  'local-db:messages:view': 30_000,
+  'local-db:messages:work-details': 30_000,
   'device-link:media:fetch': 30_000,
   'device-link:voice:dictionary-learning': 30_000,
   'device-link:voice:transcribe': 30_000,
@@ -302,6 +305,7 @@ export function resolveRemoteInvokeTimeoutMs(
   if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
     const op = (request as { op?: unknown }).op;
+    if (op === 'read-segment') return REMOTE_REPLY_SEGMENT_TIMEOUT_MS;
     if (op === 'start') return REMOTE_VOICE_CALL_START_TIMEOUT_MS;
     if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
     return undefined;

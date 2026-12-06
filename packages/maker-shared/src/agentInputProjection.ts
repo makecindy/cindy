@@ -1,5 +1,66 @@
+import { isAccountUsageLimitReachedText, readProviderBillingCode } from './errorRedaction.js';
 import { stripChatQuoteMarkerLines } from './chatQuotes.js';
 import { allDeepLinkSchemes, buildTaskDeepLink } from './brandIdentity.js';
+
+/** The recovery action the host has scheduled. Older hosts omit this display hint. */
+export type ModelRecoveryAction = 'retry' | 'retry-source' | 'switch-source';
+
+export function readModelRecoveryAction(value: unknown): ModelRecoveryAction | undefined {
+  return value === 'retry' || value === 'retry-source' || value === 'switch-source' ? value : undefined;
+}
+
+export function formatModelRecoveryAction(
+  info: { recoveryAction?: unknown; attempt?: unknown; maxAttempts?: unknown; outcome?: unknown },
+  live: boolean,
+  t: (key: string) => string,
+): string | null {
+  const action = readModelRecoveryAction(info.recoveryAction);
+  if (!action) return null;
+  if (!live) {
+    if (info.outcome === 'succeeded') return t('chat.routeRecovery.retrySucceeded');
+    if (info.outcome === 'failed') return t('chat.routeRecovery.retryFailed');
+    return t('chat.routeRecovery.retryRecord');
+  }
+  if (action === 'switch-source') return t('chat.routeRecovery.tryAnotherSource');
+  const label = t(action === 'retry-source' ? 'chat.routeRecovery.retryCurrentSource' : 'chat.routeRecovery.retrying');
+  const { attempt, maxAttempts } = info;
+  return modelRetryCounts(attempt, maxAttempts) ? `${label} · ${attempt}/${maxAttempts}` : label;
+}
+
+/** A route may switch accounts while retaining the same public model name. */
+export function formatModelSourceSwitch(
+  swap: { from: string; to: string; cause: string },
+  t: (key: string, names: { from: string; to: string }) => string,
+  prefix = 'chat.systemCard.autoResume.agentSwitch',
+): string {
+  return t(swap.from === swap.to ? 'chat.routeRecovery.sourceSwitched' : `${prefix}.${swap.cause}`,
+    { from: swap.from, to: swap.to });
+}
+
+/** A retry can be confirmed even when the engine does not supply a valid counter. */
+export function modelRetryCounts(attempt: unknown, maxAttempts: unknown): { attempt: number; maxAttempts: number } | null {
+  return typeof attempt === 'number' && Number.isSafeInteger(attempt) && attempt > 0
+    && typeof maxAttempts === 'number' && Number.isSafeInteger(maxAttempts) && maxAttempts >= attempt
+    ? { attempt, maxAttempts } : null;
+}
+
+/** Only an explicit retry event represents scheduled work. Diagnostic and terminal errors can carry old counters. */
+export function readModelRequestRetry(data: unknown): { attempt?: number; maxAttempts?: number } | null {
+  if (!data || typeof data !== 'object') return null;
+  const event = data as Record<string, unknown>;
+  if (event.isTerminal === true || event.willRetry !== true) return null;
+  const value = event.errorStatus ?? event.status;
+  const status = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : undefined;
+  const message = [event.message, event.sdkError].filter(value => typeof value === 'string').join(' ');
+  // Preserve actionable account errors even when a daemon keeps retrying the rejected request.
+  if (status === 401 || status === 402 || event.reason === 'acp-auth-required' || event.codexErrorInfo === 'usageLimitExceeded'
+    || isAccountUsageLimitReachedText(message) || readProviderBillingCode(status, message)
+    || /\b401\b|\bunauthori[sz]ed\b|Missing bearer|authentication_(?:error|failed)|invalid[\s_-]*api[\s_-]*key|api key not valid/i.test(message)) return null;
+  const counts = modelRetryCounts(event.retryAttempt, event.maxRetries);
+  if (counts) return counts;
+  const legacy = typeof event.message === 'string' && /\bReconnecting(?:\.{3}|…)\s*(\d+)\s*\/\s*(\d+)\b/i.exec(event.message);
+  return legacy ? modelRetryCounts(Number(legacy[1]), Number(legacy[2])) ?? {} : {};
+}
 
 /** Stable cross-client marker for a retryable local Codex resume preflight. */
 export const CODEX_RESUME_NOT_READY_MARKER = '[CODEX_RESUME_NOT_READY]';

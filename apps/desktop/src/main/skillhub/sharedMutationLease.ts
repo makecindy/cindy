@@ -35,6 +35,7 @@ const mutationContext = new AsyncLocalStorage<MutationContext[]>();
 export interface SkillMutationWaitOptions {
   /** Total bounded wait shared across every requested Skill lock. */
   waitMs?: number;
+  beforeAttempt?: () => void;
 }
 
 /** Nested projections reuse only leases in their own async call chain. */
@@ -93,6 +94,7 @@ export async function acquireSharedSkillMutationLease(
   pendingToken?: string,
   options: SkillMutationWaitOptions = {},
 ): Promise<SkillMutationRelease | null> {
+  options.beforeAttempt?.();
   let root: string;
   try {
     root = path.join(getAppDataDir(), 'Cindy', 'shared-skill-mutation-locks');
@@ -111,6 +113,7 @@ export async function acquireSharedSkillMutationLease(
   const waitDeadline = Date.now() + Math.max(0, options.waitMs ?? 0);
   const acquire = async (index: number): Promise<void> => {
     if (index === keys.length) {
+      options.beforeAttempt?.();
       const matchesKeys = (record: PendingMutation) =>
         record.keys.length === keys.length && record.keys.every((key) => keys.includes(key));
       if (readPending(root, keys).some((record) => record.keys.some((key) => keys.includes(key))
@@ -178,6 +181,7 @@ export async function acquireSharedSkillMutationLease(
       {
         label: 'skill-mutation',
         waitMs: Math.max(0, waitDeadline - Date.now()),
+        beforeAttempt: options.beforeAttempt,
       }, async (status) => {
         if (status.held) await acquire(index + 1);
       });

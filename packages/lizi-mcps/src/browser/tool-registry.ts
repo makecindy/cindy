@@ -1,3 +1,4 @@
+import { InvalidArgsFeedback } from '../shared/invalidArgs.js';
 import { z } from 'zod';
 import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
 
@@ -45,6 +46,7 @@ export interface BrowserToolSummary {
 }
 
 export class BrowserToolRegistry {
+  private readonly invalidArgs = new InvalidArgsFeedback();
   private readonly tools = new Map<string, BrowserToolDef>();
   private readonly compiledSchemas = new Map<string, z.ZodObject<z.ZodRawShape>>();
   /** Backend the workflow rules were last tailored to in this server session ('all' = untailored). */
@@ -166,13 +168,11 @@ export class BrowserToolRegistry {
         else if (issue.code === 'unrecognized_keys' && issue.path.length === 0) unknownKeys = true;
         else whole = true;
       }
-      let jsonSchema: unknown;
-      try {
-        jsonSchema = z.toJSONSchema(whole ? objSchema
-          : z.object(Object.fromEntries([...named].map((key) => [key, def.inputShape[key]!]))));
-      } catch {
-        jsonSchema = '<schema serialization failed>';
-      }
+      const schema = whole ? objSchema
+        : z.object(Object.fromEntries([...named].map((key) => [key, def.inputShape[key]!])));
+      const projection = whole ? undefined : {
+        fields: [...named], hint: '请按 schema 修正参数后重试(只列出有问题的字段;args 传 {} 可取完整 schema)',
+      };
       return {
         content: [
           {
@@ -181,11 +181,8 @@ export class BrowserToolRegistry {
               ok: false,
               errorCode: 'INVALID_ARGS',
               data: {
-                tool: name,
-                validation_errors: issues,
-                schema: jsonSchema,
+                ...this.invalidArgs.describe(name, rawArgs, issues, schema, projection),
                 ...(!whole && unknownKeys ? { validKeys: Object.keys(def.inputShape) } : {}),
-                hint: whole ? '请按 schema 修正参数后重试' : '请按 schema 修正参数后重试(只列出有问题的字段;args 传 {} 可取完整 schema)',
               },
             }),
           },

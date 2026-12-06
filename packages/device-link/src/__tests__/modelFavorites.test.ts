@@ -6,7 +6,10 @@ import {
   MODEL_FAVORITES_APPLY,
   MODEL_FAVORITES_CHANGED,
   MODEL_FAVORITE_TEXT_MAX_LENGTH,
+  MODEL_GROUP_FAVORITE_PROVIDER_ID,
+  MODEL_GROUP_FAVORITE_WIRE_AGENT,
   PLUGIN_ENGINE_FAVORITE_WIRE_AGENT,
+  isModelGroupFavoriteProviderId,
   agentDeviceFavoriteSource,
   parseAgentDeviceFavoriteSource,
   providerShareFavoriteSource,
@@ -121,4 +124,24 @@ it("round-trips local, remote-computer, and shared plugin engine favorites with 
     item: { providerId: engineProvider, modelId: "pro", agent: "cc", effort: "high" },
   });
   expect(() => parseModelFavorites([{ ...pluginItems[0]!, agent: "acp" }])).toThrow();
+});
+
+it("round-trips custom smart route favorites with MODEL_GROUP_FAVORITE_PROVIDER_ID", () => {
+  expect(isModelGroupFavoriteProviderId(MODEL_GROUP_FAVORITE_PROVIDER_ID)).toBe(true);
+  expect(isModelGroupFavoriteProviderId("anthropic")).toBe(false);
+  const routeFavorite = {
+    uid: "fav-route-1",
+    providerId: MODEL_GROUP_FAVORITE_PROVIDER_ID,
+    modelId: "route-daily",
+    agent: MODEL_GROUP_FAVORITE_WIRE_AGENT,
+  };
+  expect(parseModelFavorites([routeFavorite])).toEqual([routeFavorite]);
+  expect(parseModelFavoriteMutation({ kind: "add", item: routeFavorite })).toMatchObject({
+    kind: "add",
+    item: {
+      providerId: MODEL_GROUP_FAVORITE_PROVIDER_ID,
+      modelId: "route-daily",
+      agent: MODEL_GROUP_FAVORITE_WIRE_AGENT,
+    },
+  });
 });

@@ -75,6 +75,30 @@ function readBotMention(value: unknown, currentBotId: string): ComposerBotMentio
   };
 }
 
+function sameBotIdentity(a: BotChatBinding, b: BotChatBinding): boolean {
+  return (
+    a.id === b.id &&
+    a.sessionId === b.sessionId &&
+    a.templateId === b.templateId &&
+    a.name === b.name &&
+    a.avatar === b.avatar &&
+    a.avatarColor === b.avatarColor
+  );
+}
+
+function sameBotMentions(
+  a: readonly ComposerBotMention[],
+  b: readonly ComposerBotMention[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id || a[i].name !== b[i].name || a[i].description !== b[i].description) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * A Bot URL is a navigation projection, not authority to adopt an arbitrary
  * Cindy task. Check the durable Bot link before mounting the writable chat.
@@ -186,8 +210,12 @@ function BotSessionGateView() {
           return;
         }
         const unreadCount = getBotUnreadCounts()[botId] ?? 0;
+        const nextIdentity: BotChatBinding = { ...readBotChatIdentity(bot, botId), sessionId };
+        const nextMentions = bots
+          .map((candidate) => readBotMention(candidate, botId))
+          .filter((candidate): candidate is ComposerBotMention => candidate !== null);
         readOwner.current = owner;
-        setGate({
+        setGate((previous) => ({
           kind: 'ready',
           verified: true,
           // 欢迎语只属于主任务:渠道路由任务是「别处的对话被接进来」,
@@ -195,11 +223,17 @@ function BotSessionGateView() {
           isCanonical: activeProjection?.role === 'canonical',
           unreadBoundaryAt:
             activeProjection?.role === 'canonical' && unreadCount > 0 ? lastReadAt : null,
-          identity: { ...readBotChatIdentity(bot, botId), sessionId },
-          mentions: bots
-            .map((candidate) => readBotMention(candidate, botId))
-            .filter((candidate): candidate is ComposerBotMention => candidate !== null),
-        });
+          // Preserve cached references when validation confirms identical metadata,
+          // avoiding redundant memo invalidations across ChatInput / MessageStream.
+          identity:
+            previous.kind === 'ready' && sameBotIdentity(previous.identity, nextIdentity)
+              ? previous.identity
+              : nextIdentity,
+          mentions:
+            previous.kind === 'ready' && sameBotMentions(previous.mentions, nextMentions)
+              ? previous.mentions
+              : nextMentions,
+        }));
       })
       .catch((error: unknown) => {
         if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
@@ -219,6 +253,9 @@ function BotSessionGateView() {
     if (isDataOwnerGenerationCurrent(readOwner.current) && gate.kind === 'ready' && gate.verified && gate.isCanonical && botId && gate.identity.sessionId === sessionId) markBotRead(botId, at);
   }, [botId, gate, sessionId]);
 
+  if (gate.kind === 'ordinary' && location.state?.companionShortcut === true) {
+    return <SessionEntryError reason="missing" onRetry={() => setReloadVersion(value => value + 1)} />;
+  }
   if (gate.kind === 'ordinary' && botId && isBotDirectEntryState(location.state)) {
     // The sidebar skipped the Bot page on a roster that looked healthy; the fresh
     // read disagrees, so let that page validate and repair the main chat.
@@ -252,6 +289,8 @@ function BotSessionGateView() {
         {shadowed && gate.isCanonical && botId ? <CompanionShadowBanner botId={botId} name={(identity ?? gate.identity).name} /> : null}
         <div className="min-h-0 flex-1">
           <CCAgentSessionView
+            shortcutFocusKey={!readOnly && gate.isCanonical && location.state?.companionShortcut === true
+              ? location.key : undefined}
             botMentions={mentions}
             botIdentity={chatIdentity ?? gate.identity}
             botInvitationStage={gate.isCanonical ? liveInvitationStage : undefined}

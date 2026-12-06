@@ -164,6 +164,7 @@ export interface SessionRuntimeSelectionPorts {
   resolvePendingRuntimeAxisPatch: (sessionId: string, patch: SessionRuntimeAxisPatch) => Promise<SessionRuntimeAxisPatch>;
   rehydrateColdPiRuntimeForWindowVerification: ReturnType<typeof createColdPiRehydrationForWindowVerification>;
   updateScheduledPreference: (sessionId: string, patch: ScheduledModelPreferencePatch | null, expectedBaseline?: string | null) => Promise<unknown>;
+  updateRouteEffort?: (sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>;
   reconcileBotModelRoute: Pick<ReturnType<typeof createBotModelRouteReconciler>, 'acceptTaskChoice'>;
   log: Logger;
   localModelWindowSwitchErrorCode: (code: IpcErrorCode) => IpcErrorCode;
@@ -243,6 +244,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       resolvePendingRuntimeAxisPatch,
       rehydrateColdPiRuntimeForWindowVerification,
       updateScheduledPreference,
+      updateRouteEffort,
       reconcileBotModelRoute,
       log,
       localModelWindowSwitchErrorCode,
@@ -511,6 +513,18 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               effort: atomicSelection?.effort,
             });
         const effort = isPluginEngineEffort(target.effort) ? target.effort : undefined;
+        const sameAcpModelOnly = atomicSelection?.taskChoice === true && target.model === runtimeStatus.model
+          && (providerId == null || providerId === runtimeStatus.providerId);
+        const userSelection = internalOptions.source === 'user' && internalOptions.configStaged !== true;
+        if (userSelection && sameAcpModelOnly && effort && await updateRouteEffort?.(sessionId, effort, () => {
+          assertRuntimeOwnerCurrent();
+          assertSharedTaskCurrent.admit();
+        })) {
+          const response = { deferred: true, superseded: false };
+          if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
+          await broadcastSessionRuntimeProjection(sessionId);
+          return response;
+        }
         const hostRoutedAcpModelChanged =
           Boolean(acpHostProviderIdFromProviderId(runtimeStatus.providerId))
           && target.model !== runtimeStatus.model;
@@ -538,12 +552,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           }
           throw error;
         }
-        const sameAcpModelOnly =
-          atomicSelection?.taskChoice === true
-          && target.model === runtimeStatus.model
-          && (providerId == null || providerId === runtimeStatus.providerId);
-        if (internalOptions.source === 'user' && internalOptions.configStaged !== true) {
+        if (userSelection) {
           await updateScheduledPreference(sessionId, null);
+          await reconcileBotModelRoute.acceptTaskChoice(sessionId);
           if (sameAcpModelOnly) {
             if (effort) markModelGroupSessionTaskEffort(sessionId, effort);
           } else if (!internalOptions.preserveModelGroupBinding) {
@@ -1243,13 +1254,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           contextTokensKnown,
           contextTokens,
         );
-        // Rebuilding Pi can retire the live source. A preview marked as a rebuild
-        // cannot prove its target capacity using a task budget or a display fallback.
-        if (localWindowRebuild && runtimeAgentKind === 'pi' && runtimeRouteChanged && piPreview?.action === 'rebuild' &&
+        // A local Pi process can reload with its native history. Retiring the SSH
+        // handle would leave a cold task that cannot verify a switch back.
+        if (runtimeStatus.remoteHostId && localWindowRebuild && runtimeAgentKind === 'pi' &&
+            runtimeRouteChanged && piPreview?.action === 'rebuild' &&
             runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection &&
-            resolveConfiguredContextWindow(getActiveCatalog(), 'pi', targetRouteProviderId,
-              model, sessionContextWindowBudget, 'required') === null) {
-          if (rehydratedColdPiRuntime) await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId));
+            resolveWindowForRoute('pi', model, targetRouteProviderId, 'required') === null) {
           throwIpcError(localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
             'Pi cannot rebuild this task with an unverified target context window');
         }

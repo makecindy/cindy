@@ -37,6 +37,7 @@ interface MessageDeleteCommittedPayload {
   subagentRunIds: string[];
   updatedAt: number;
   preview: string | null;
+  lastUserTurnFromAutomation?: boolean;
 }
 
 export interface MessageDeleteHandlerDeps {

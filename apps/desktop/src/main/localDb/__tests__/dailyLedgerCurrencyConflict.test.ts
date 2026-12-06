@@ -37,7 +37,7 @@ import {
 } from '../dailySpend';
 import { getModelUsageSince, incrementDailyModelUsage } from '../dailyModelUsage';
 import { __resetUsageHistoryCacheForTesting, readUsageHistory, readUsageHistoryWith } from '../../usage/usageHistory';
-import { USD_TO_CNY_FIXED_RATE } from '../../../shared/regionalMoney';
+import { __resetUsdCnyRateForTesting, applyUsdCnyRate } from '../../../shared/usdCnyRate';
 import {
   __resetActiveLedgerCurrencyForTesting,
   setActiveLedgerCurrency,
@@ -171,9 +171,12 @@ describe('daily ledger multi-currency rows', () => {
 
   // 单测（内存 SQLite）：同一天切换结算币种后，今日金额和历史汇总必须一致。
   // 既有覆盖只检查各币种独立写入，未比较今日读取、写入回执与真实历史聚合入口。
-  // 最小输入：USD 4 + CNY 10；读取不得改库，后续增量也只写入原币种行。
+  // 最小输入：USD 4 + CNY 10；无论账号结算币种是什么，混合合计都按服务端汇率换成美元；
+  // 读取不得改库，后续增量也只写入原币种行。
   it.each(['CNY', 'USD'] as const)('aligns today reads and write receipts with history for a %s ledger without converting stored rows', async (currency) => {
     const harness = createHarness();
+    const rate = 7.25;
+    applyUsdCnyRate({ rate, publishedAt: '2026-12-05T00:00:00Z' });
     try {
       setActiveLedgerCurrency('USD');
       await incrementDailySpend(usd(4));
@@ -192,13 +195,10 @@ describe('daily ledger multi-currency rows', () => {
         isModelPricingRefreshInFlight: () => false,
         todayKey: () => localDayKey(),
       });
-      const expected =
-        currency === 'CNY'
-          ? 10 + 4 * USD_TO_CNY_FIXED_RATE
-          : 4 + 10 / USD_TO_CNY_FIXED_RATE;
+      const expected = 4 + 10 / rate;
       const today = await getTodaySpend();
       expect(today).toMatchObject({
-        currency,
+        currency: 'USD',
         approximate: true,
         estimateReasons: ['fixed-fx'],
       });
@@ -208,13 +208,14 @@ describe('daily ledger multi-currency rows', () => {
 
       const receipt = await incrementDailySpend(currency === 'CNY' ? cny(2) : usd(2));
       expect(receipt).toEqual({ day: localDayKey(), money: (await readHistory()).totals.today });
-      expect(receipt.money.amount).toBeCloseTo(expected + 2);
+      expect(receipt.money.amount).toBeCloseTo(expected + (currency === 'CNY' ? 2 / rate : 2));
       expect(rawRows()).toEqual([
         expect.objectContaining({ cost_currency: 'CNY', cost_amount: currency === 'CNY' ? 12 : 10, cost_usd: 0, cost_is_approximate: 0 }),
         expect.objectContaining({ cost_currency: 'USD', cost_amount: currency === 'USD' ? 6 : 4, cost_usd: 0, cost_is_approximate: 0 }),
       ]);
     } finally {
       harness.close();
+      __resetUsdCnyRateForTesting();
     }
   });
 

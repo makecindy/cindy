@@ -295,7 +295,7 @@ export interface GhostAgentNeeds {
    */
   observe?: boolean;
   /**
-   * companions = 只读查看伙伴(含主人其他电脑上的)名单、实时状态、工作阶段、待处理请求摘要与最新回复,
+   * companions = 只读查看伙伴(含用户其他电脑上的)名单、实时状态、工作阶段、待处理请求摘要与最新回复,
    * 并在主窗口打开伙伴的任务。不能替用户批准或回答;不依赖 tasks,需独立批准(companionsCapabilityApproved)。
    */
   companions?: boolean;
@@ -8655,10 +8655,31 @@ export function ghostCardDeclaresModelSelect(html: string, actionId: string): bo
  * 卡内图标位:插件在 span / div 上标 `data-ghost-icon="<名字>"`,宿主换成 App 里同一个
  * Lucide 图标(跟随主题颜色),与 App 其它地方统一。不认识的宿主保留插件写在里面的兜底图形。
  */
-export const GHOST_CARD_ICONS = ['settings', 'copy', 'rotate-ccw'] as const;
+export const GHOST_CARD_ICONS = ['settings', 'copy', 'rotate-ccw', 'refresh-cw', 'bell', 'file-text', 'external-link'] as const;
 export type GhostCardIconName = (typeof GHOST_CARD_ICONS)[number];
 export function isGhostCardIconName(value: string): value is GhostCardIconName {
   return (GHOST_CARD_ICONS as readonly string[]).includes(value);
+}
+
+/**
+ * 卡内通用状态词(`data-ghost-status`、`data-ghost-progress` 的分段):运行、排队、成功、失败、
+ * 等人处理、取消、跳过。电脑端照常显示插件自己画的样子;手机按 App 的状态图标与状态色原生绘制。
+ * 任何插件都可以用,不绑定某一种业务。
+ */
+export const GHOST_CARD_STATUSES = ['running', 'queued', 'success', 'failure', 'waiting', 'cancelled', 'skipped'] as const;
+export type GhostCardStatus = (typeof GHOST_CARD_STATUSES)[number];
+export function isGhostCardStatus(value: string): value is GhostCardStatus {
+  return (GHOST_CARD_STATUSES as readonly string[]).includes(value);
+}
+
+/** 分段进度条最多几段;更多的项由插件自己合并。 */
+export const GHOST_CARD_PROGRESS_MAX_SEGMENTS = 60;
+
+/** `data-ghost-progress="success,running,queued"`:逗号分隔的状态词,1–60 段;不合格整串作废。 */
+export function parseGhostCardProgress(value: string): GhostCardStatus[] | null {
+  const segments = value.trim().split(',').map(segment => segment.trim());
+  if (!segments.length || segments.length > GHOST_CARD_PROGRESS_MAX_SEGMENTS) return null;
+  return segments.every(isGhostCardStatus) ? segments as GhostCardStatus[] : null;
 }
 
 /** 取衍生卡的根 callId(非衍生卡原样返回)。 */
