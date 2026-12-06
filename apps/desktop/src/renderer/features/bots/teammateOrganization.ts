@@ -20,6 +20,7 @@ export interface TeammateOrganization {
   legacyUnpinned: string[];
   folderEdits?: Record<string, number>;
   pinEdits?: Record<string, number>;
+  verifiedAliases?: Record<string, string>;
 }
 
 export const emptyTeammateOrganization: TeammateOrganization = {
@@ -281,7 +282,7 @@ function validOrganizationEdits(edits: unknown): edits is Record<string, number>
 export function parseTeammateOrganization(raw: string | null): TeammateOrganization | null {
   if (raw === null) return emptyTeammateOrganization;
   try {
-    const { folders, membership, pins, legacyUnpinned, folderEdits, pinEdits }: TeammateOrganization = JSON.parse(raw);
+    const { folders, membership, pins, legacyUnpinned, folderEdits, pinEdits, verifiedAliases }: TeammateOrganization = JSON.parse(raw);
     if (!validOrganizationEdits(folderEdits) || !validOrganizationEdits(pinEdits) ||
         !Array.isArray(folders) || !Array.isArray(pins) || !Array.isArray(legacyUnpinned) ||
         !membership || typeof membership !== 'object' || Array.isArray(membership)) return null;
@@ -300,7 +301,10 @@ export function parseTeammateOrganization(raw: string | null): TeammateOrganizat
       if (depth > 1 && (depth - 1) % MAX_TEAMMATE_FOLDER_DEPTH === 0) liftedIds.add(folder.id);
     }
     const normalizedFolders = liftedIds.size ? promoteTeammateFolders(folders, null, folder => liftedIds.has(folder.id)) : folders;
+    const savedAliases = verifiedAliases && typeof verifiedAliases === 'object' && !Array.isArray(verifiedAliases) &&
+      Object.values(verifiedAliases).every(value => typeof value === 'string' && value.startsWith('["cloud",')) ? verifiedAliases : undefined;
     return { folders: normalizedFolders, membership, pins, legacyUnpinned,
+      ...(savedAliases ? { verifiedAliases: savedAliases } : {}),
       ...(folderEdits ? { folderEdits } : {}), ...(pinEdits ? { pinEdits } : {}) };
   } catch { return null; }
 }

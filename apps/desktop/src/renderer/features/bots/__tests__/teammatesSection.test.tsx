@@ -287,6 +287,47 @@ describe('one Cindy entry across devices', () => {
     }
   });
 
+  it('reads previously verified organization after an offline roster remount within the same account', async () => {
+    const localKey = '[null,"writer"]';
+    const peerKey = '["peer","writer"]';
+    const storageKey = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    const offline = mocks.cloud;
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' }), bot({ id: 'reader', name: 'Reader', pinnedAt: 10 })];
+    mocks.remoteBots = [{ ...remote('peer', 'Peer'), id: 'writer', name: 'Peer Writer', templateId: undefined }];
+    localStorage.setItem(storageKey, JSON.stringify({
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }],
+      membership: { [localKey]: 'work' }, pins: [localKey], legacyUnpinned: ['["cloud","actor-reader",null]'],
+    }));
+    mocks.cloud = { ...offline, enabled: true, selfDeviceId: 'desk', actors: [
+      { id: 'actor-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'desk' },
+      { id: 'actor-reader', externalId: 'reader', name: 'Reader', avatar: null, homeDeviceId: 'desk' },
+    ] };
+    const initial = await renderSidebar();
+    expect(screen.getByRole('region', { name: 'bots.folders.pinned' }).textContent).toContain('Writer');
+    initial.unmount();
+    mocks.verifiedCloud = offline;
+    try {
+      const restarted = await renderSidebar();
+      const pinned = screen.queryByRole('region', { name: 'bots.folders.pinned' });
+      expect.soft(pinned?.textContent).toContain('Writer');
+      expect.soft(pinned?.textContent).not.toContain('Reader');
+      expect.soft(screen.queryByText('bots.folders.membersPinned')).toBeTruthy();
+      mocks.cloud = offline;
+      restarted.rerender(<TeammatesSection />);
+      expect([...restarted.container.querySelectorAll('[data-teammate-organization-key]')]
+        .some(row => row.getAttribute('data-teammate-organization-key') === peerKey)).toBe(true);
+      mocks.dataOwnerId = 'other-owner';
+      setDataOwnerGeneration('other-owner');
+      restarted.rerender(<TeammatesSection />);
+      const otherPins = screen.getByRole('region', { name: 'bots.folders.pinned' });
+      expect(otherPins.textContent).toContain('Reader');
+      expect(otherPins.textContent).not.toContain('Writer');
+      expect(localStorage.getItem('sidebar.teammateOrganization.v1.owner.other-owner')).toBeNull();
+    } finally {
+      mocks.verifiedCloud = null;
+    }
+  });
+
   // PR #14913: the production dialog remains open while the cloud key replaces
   // the local key, then the user chooses Ungrouped. A same-ID device keeps its folder.
   it.each([false, true])('moves an open buddy dialog after verified migration or discards it on account switch (%s)', async switchAccount => {
