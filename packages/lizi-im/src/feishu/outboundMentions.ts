@@ -152,13 +152,6 @@ function mailboxComments(text: string) {
 function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
   const spans: Array<{ start: number; end: number }> = [];
   const { after, before } = mailboxComments(text);
-  // Keep the source delimiter even when padding separates it from the local part.
-  const angleStarts = new Map<number, number>();
-  if (before.size) {
-    for (const open of text.matchAll(/<(?:[ \t]|\r\n(?=[ \t]))*/g)) {
-      angleStarts.set(open.index + open[0].length, open.index);
-    }
-  }
   const wordStarts = new Map<number, number>();
   for (const atom of text.matchAll(/[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*/gi)) {
     wordStarts.set(atom.index + atom[0].length, atom.index);
@@ -168,6 +161,23 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     foldingSpace.lastIndex = skipAdjacentRanges(offset, after);
     foldingSpace.test(text);
     return foldingSpace.lastIndex;
+  }
+  function precedingSpace(offset: number): number {
+    while (text[offset - 1] === ' ' || text[offset - 1] === '\t') {
+      offset--;
+      if (offset >= 2 && text.startsWith('\r\n', offset - 2)) offset -= 2;
+    }
+    return offset;
+  }
+  function displayNameStart(open: number): number {
+    let cursor = open;
+    for (;;) {
+      const end = before.get(cursor) ?? precedingSpace(cursor);
+      const word = wordStarts.get(end);
+      if (word !== undefined) cursor = word;
+      else if (text[end - 1] === '.') cursor = end - 1;
+      else return end;
+    }
   }
   function recordLocal(start: number, end: number, quoted: boolean): boolean {
     const at = quoted ? skipMailboxPadding(end) : skipAdjacentRanges(end, after);
@@ -194,10 +204,10 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     }
     // After whitespace, an unqualified @name is also a standalone recipient.
     if (at > end && /[ \t]/.test(text[at - 1]) && !qualified) return false;
-    const open = angleStarts.get(first);
-    const close = open === undefined ? last : skipMailboxPadding(last);
-    if (open !== undefined && text[close] === '>') {
-      spans.push({ start: before.get(open) ?? open, end: after.get(close + 1) ?? close + 1 });
+    const open = precedingSpace(first) - 1;
+    const close = skipMailboxPadding(last);
+    if (text[open] === '<' && text[close] === '>') {
+      spans.push({ start: displayNameStart(open), end: after.get(close + 1) ?? close + 1 });
     } else if (quoted || first < start || at > end || after.has(at + 1) || last > hostEnd) {
       spans.push({ start: first, end: last });
     } else if (includeBare) spans.push({ start: at, end: last });
@@ -499,8 +509,9 @@ export async function resolveOutboundMentions(
       end = escape?.end ?? end + 1;
       if (!node?.alias || end > scanLimit) continue;
       if (end > limit) {
-        name = undefined;
-        break;
+        name = node.alias;
+        sourceEnd = end;
+        continue;
       }
       const after = skipAdjacentRanges(end, delimiters);
       // The card can strip even unequal backtick runs that CommonMark treats
@@ -516,9 +527,13 @@ export async function resolveOutboundMentions(
     }
     if (!name) continue;
     const id = aliases.get(name);
-    if (!id || !/^ou_[\w-]+$/.test(id)) continue;
-    const escaped = name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    result += text.slice(previous, offset) + (format === 'text' ? `<at user_id="${id}">${escaped}</at>` : `<at id="${id}"></at>`);
+    if (sourceEnd <= limit && id && /^ou_[\w-]+$/.test(id)) {
+      const escaped = name.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      result += text.slice(previous, offset) + (format === 'text' ? `<at user_id="${id}">${escaped}</at>` : `<at id="${id}"></at>`);
+    } else {
+      // The complete match stays literal, including any nested candidates.
+      result += text.slice(previous, sourceEnd);
+    }
     previous = sourceEnd;
   }
   return result + text.slice(previous);

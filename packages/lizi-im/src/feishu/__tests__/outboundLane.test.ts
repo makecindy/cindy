@@ -462,10 +462,11 @@ describe('feishu outbound lane routing', () => {
     const dotted = ' / a(note,@Alex).b@example.test / "a".(note,@Alex)b.c(team) @host.(via,@Alex)example.test';
     const quoted = ' / "a,@Alex" @example.test / "b,@Alex"\t@\r\n example.test / "c,@Alex"\r\n\t@host.test';
     const angle = ' / Alex (note,@Alex) <team@example.test> (via (ops,@Alex)) / (from @Alex)\r\n\t< "a b"@example.test >';
-    const protectedMail = mail + spaced + dotted + quoted + angle + ' / "a,\r\n @Alex\r\n\t@Alex"@example.test';
+    const display = ' / Alex (note,@Alex) Smith <team@example.test> / (ops,@Alex) A. "Sales Team"\r\n\tSmith <sales@example.test>';
+    const protectedMail = mail + spaced + dotted + quoted + angle + display + ' / "a,\r\n @Alex\r\n\t@Alex"@example.test';
     const prose = ' / "ping @Alex" @Alex / "ping @Alex"\r\n@example.test / a(note,@Alex)..b@example.test / @Alex / "open\r\n(ping @Alex)"@example.test / "open\n (ping @Alex)"@example.test';
     const incomplete = ' / (ping @Alex) <team> / (ping @Alex) <team@example.test';
-    const input = protectedMail + prose + incomplete;
+    const input = '(ping @Alex), ' + protectedMail + prose + incomplete;
     if (route === 'send') await outbound.sendText('g/oc_here', input);
     else if (route === 'text reply') await outbound.replyText('om_here', input, 'g/oc_here');
     else if (route === 'markdown reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
@@ -474,7 +475,7 @@ describe('feishu outbound lane routing', () => {
     const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
     const plain = route === 'send' || route === 'text reply';
     const mention = plain ? '<at user_id="ou_a">Alex</at>' : '<at id="ou_a"></at>';
-    expect(plain ? body.text : body.body.elements[0].content).toBe(protectedMail + (prose + incomplete).replaceAll('@Alex', mention));
+    expect(plain ? body.text : body.body.elements[0].content).toBe('(ping ' + mention + '), ' + protectedMail + (prose + incomplete).replaceAll('@Alex', mention));
   });
 
   // #14337: mailbox domains and member aliases may start with the same character reference.
@@ -533,6 +534,24 @@ describe('feishu outbound lane routing', () => {
     const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
     if (route === 'send') expect(body.text).toBe('<at user_id="ou_a">Alex</at>;<at user_id="ou_s">Sam</at>;**@Sam**' + literal + ' `@Alex;@Sam`');
     else expect(body.body.elements[0].content).toBe('<at id="ou_a"></at>;<at id="ou_s"></at>;**<at id="ou_s"></at>**' + encodedEmail + literal + ' @Alex;@Sam');
+  });
+
+  // #14337: an embedded candidate cannot disambiguate the complete roster name.
+  it.each(['send', 'markdown reply', 'finalize'])('preserves an ambiguous full name on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_1', name: 'Team @Alex' }, { member_id: 'ou_2', name: 'Team @Alex' },
+      { member_id: 'ou_a', name: 'Alex' },
+    ], has_more: false } });
+    const plain = route === 'send';
+    const ambiguous = plain ? '@Team @Alex' : '@Team @Alex / @Team **@Alex**';
+    const input = ambiguous + ',@Alex';
+    if (plain) await outbound.sendText('g/oc_here', input);
+    else if (route === 'markdown reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = plain ? larkMocks.create : route === 'finalize' ? larkMocks.patch : larkMocks.reply;
+    const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
+    expect(plain ? body.text : body.body.elements[0].content).toBe(ambiguous + ',' +
+      (plain ? '<at user_id="ou_a">Alex</at>' : '<at id="ou_a"></at>'));
   });
 
   // #14337 (unit): shared-prefix lookups must retain ambiguous and protected text.
