@@ -9114,14 +9114,21 @@ describe('makerChatStore text delta batching', () => {
   // #15873: an old controller fallback may omit ACP locations. Select the same
   // authoritative row for input and presentation on duplicate or out-of-order pages.
   it('keeps ACP locations with retained full input and accepts later full corrections', () => {
-    const map = (path: string | null | undefined, truncated: boolean) => makerChatStore.__mapServerMessagesForTest([{
+    const map = (path: string | null | undefined, truncated: boolean, kind: string | null = 'read') => makerChatStore.__mapServerMessagesForTest([{
       id: 'm', clientId: 'c', sessionId: SESSION_ID, role: 'tool_use', toolUseId: 'r',
-      content: { toolName: 'File', acpKind: 'read', ...(path === undefined ? {} : { acpLocations: path === null ? [] : [{ path }] }),
+      content: { toolName: 'File', ...(kind ? { acpKind: kind } : {}), ...(path === undefined ? {} : { acpLocations: path === null ? [] : [{ path }] }),
         input: { path: '/repo/wrong.js' } },
       agentMeta: truncated ? { remoteContentTruncated: true } : null, createdAt: '2026-06-15T00:00:00Z',
     }])[0];
     const merge = makerChatStore.__hydratePersistedMessageForTest;
     const oldPage = map(undefined, true);
+    const exact = '/repo/' + 'a'.repeat(1032) + '.js';
+    const withLateKind = merge(map(exact, false, null), oldPage);
+    const withLatePath = merge(map(undefined, false), map('/late.js', true, null));
+    for (const [merged, path] of [[withLateKind, exact], [withLatePath, '/late.js']] as const) {
+      expect(describeToolUse('File', merged.toolInput, merged)).toMatchObject({ kind: 'file', filePath: path });
+    }
+    expect(merge(map(null, false, null), map('/stale.js', true)).acp).toEqual({ kind: 'read', path: null });
     let row = map('/repo/first.js', false);
     for (const incoming of [oldPage, oldPage]) {
       row = merge(row, incoming);

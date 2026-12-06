@@ -32,7 +32,7 @@ import {
   CONTROLLER_CAPABILITY_TOOL_USE_EVENT_INPUT_OPTIONAL_V1,
 } from '@cindy/device-link';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
-import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
+import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { versionMessageBody } from '../sessionMessageReuse';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { encodeHistoryViewDelta } from '../historyViewDelta';
@@ -782,7 +782,7 @@ describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
   });
 
   // #15873: the first history page on a controller may already be truncated.
-  it.each([{ locations: [{ path: '/repo/correct.js ' }] }, { locations: [] }])('retains ACP locations $locations in a bounded tool envelope', ({ locations }) => {
+  it.each([{ locations: [{ path: '/repo/correct.js ' }] }, { locations: [] }, { locations: [{ path: '/repo/' + 'a'.repeat(1032) + '.js' }] }])('retains ACP locations $locations in a bounded tool envelope', ({ locations }) => {
     const sendInvokeResult = vi.fn().mockImplementationOnce(() => { throw tooLarge(); });
     const row = { role: 'tool_use', id: 'm1', clientId: 'c1', sessionId: 's1', toolUseId: 'read',
       content: { toolName: 'File', acpKind: 'read', acpLocations: locations,
@@ -790,8 +790,19 @@ describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
     __testing.sendInvokeResultSafe(mkClient({ sendInvokeResult }) as never, 'ctrl', 'req',
       { ok: true, result: [row] }, 'local-db:messages:list');
     expect(sendInvokeResult.mock.calls[1][2].result[0]).toMatchObject({
-      content: { acpKind: 'read', acpLocations: locations, input: { path: '/repo/wrong.js' } },
+      content: { acpKind: 'read' },
       agentMeta: { remoteContentTruncated: true },
+    });
+    const expected = (locations[0]?.path.length ?? 0) > 1024 ? undefined : locations;
+    const received = sendInvokeResult.mock.calls[1][2].result[0].content;
+    expect(received.acpLocations).toEqual(expected);
+    const presentation = mergeTruncatedToolPresentation(
+      { acp: readAcpToolPresentation({ acpLocations: locations }) },
+      { acp: readAcpToolPresentation(received) },
+    );
+    if (expected !== undefined) expect(received.input.path).toBe('/repo/wrong.js');
+    expect(describeToolUse(received.toolName, row.content.input, presentation)).toMatchObject({
+      kind: 'file', filePath: locations[0]?.path ?? '/repo/wrong.js',
     });
   });
 

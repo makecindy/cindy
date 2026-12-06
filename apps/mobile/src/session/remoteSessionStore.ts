@@ -2478,7 +2478,11 @@ function preferCompleteMessage(existing: RemoteMessage | undefined, incoming: Re
     const merged = mergeTruncatedToolPresentation(primary, secondary);
     if (merged.mcpToolName && !primary.mcpToolName) content = { ...content, mcpToolName: merged.mcpToolName };
     else if (merged.acp && merged.acp !== primary.acp) {
-      content = { ...content, acpKind: merged.acp.kind, acpLocations: other.content.acpLocations };
+      content = {
+        ...content,
+        ...(merged.acp.kind ? { acpKind: merged.acp.kind } : {}),
+        ...(merged.acp.path !== primary.acp?.path ? { acpLocations: other.content.acpLocations } : {}),
+      };
     }
   }
   if (existingTruncated) return content === incoming.content ? incoming : { ...incoming, content };

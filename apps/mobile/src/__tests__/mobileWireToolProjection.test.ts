@@ -114,6 +114,16 @@ describe('Desktop tool projection consumed by Mobile', () => {
       remoteSessionStore.mergeMessages(tool.sessionId, [row]);
       return remoteSessionStore.getMessages(tool.sessionId)[0];
     };
+    const longPath = '/repo/' + 'a'.repeat(1032) + '.js';
+    const locations = [{ path: longPath, line: 12 }];
+    merge({ ...full, content: { ...full.content, acpLocations: locations } });
+    const lateKind = merge({ ...page, content: { toolName: 'Change file', acpKind: 'edit', input: {} } });
+    expect(lateKind.content).toMatchObject({ input, acpKind: 'edit', acpLocations: locations });
+    const work = projectMobileWorkActivities([{ type: 'tool_group', key: 'late', tools: normalizeRemoteMessages([
+      lateKind, { ...tool, id: 'done', clientId: 'done', role: 'tool_result', content: 'ok' },
+    ]) }], false);
+    expect(summarizeWorkPhase(work.activities).editedFiles).toEqual([{ path: longPath, fileName: longPath.slice(6) }]);
+    merge(full);
     const filled = merge(page);
     expect(filled.content).toMatchObject({ input, acpKind: 'edit', acpLocations: page.content.acpLocations });
     const phase = summarizeWorkPhase(projectMobileWorkActivities([{
