@@ -94,6 +94,23 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
   });
 
+  it('uncovers after the system verified the owner, and starts the absence again', async () => {
+    // User decision 2026-11-17: resting a finger on the Touch ID sensor while the cover
+    // keeps the display awake is the owner coming back, so it uncovers instead of locking.
+    const { state, guard, away } = setup();
+    await away(AWAY_MS);
+    expect(guard.masked).toBe(true);
+    guard.ownerPresent();
+    expect(guard.masked).toBe(false);
+    expect(state.events).toEqual(['show', 'hide']);
+    // The assertion stays held: the biometric return usually lands after the display-idle
+    // threshold, and dropping it for one tick let macOS sleep or lock in the gap.
+    expect(state.awake).toBe(true);
+    await away(1_000);
+    expect(guard.masked).toBe(false);
+    expect(state.awake).toBe(true);
+  });
+
   // User decision 2026-12-01 (docs/product-rules/privacy-screen.md): while the privacy
   // screen is enabled, keep the display awake and cover after absence even with no task
   // running so the OS never auto-locks; remote exit covers stay awake until a lock too.
@@ -284,6 +301,25 @@ describe('AwayGuardController', () => {
     // The service keeps the masks up until macOS locks; the controller frees the display.
     expect(state.awake).toBe(false);
     expect(guard.masked).toBe(false);
+  });
+
+  // Codex P2 on #11076: 生物识别解除远程退出的遮罩后，persistent 还留在 true，
+  // 之后 Settings 的「试一次」会命中 `if (this.persistent) return true`，不设
+  // previewUntil，遮罩就一直不自动撤下。最小失败输入：覆盖 → 触摸验证 → 预览 →
+  // 等到 AWAY_GUARD_PREVIEW_MS。
+  it('lets a later preview expire after a biometric return', async () => {
+    const { state, guard } = setup();
+    state.enabled = false;
+    await guard.coverRemoteExit();
+    guard.ownerPresent();
+    expect(guard.masked).toBe(false);
+    await guard.preview();
+    await guard.tick();
+    expect(state.events).toEqual(['show', 'hide', 'show']);
+    state.now += AWAY_GUARD_PREVIEW_MS;
+    await guard.tick();
+    expect(state.events).toEqual(['show', 'hide', 'show', 'hide']);
+    expect(state.awake).toBe(false);
   });
 
   it('previews the cover even with the setting off and no work, then uncovers when it runs out', async () => {

@@ -1190,10 +1190,10 @@
   },
   "awayGuard": {
     "status": "Cindy sedang bekerja",
-    "hint": "Tekan tombol apa saja atau tombol Touch ID untuk mengunci, lalu buka dengan sidik jari atau kata sandi",
+    "hint": "Tekan tombol apa saja untuk mengunci, lalu buka dengan sidik jari atau kata sandi; saat dialog sistem muncul, sentuhkan jari ke {{biometry}} untuk langsung kembali ke desktop.",
     "lockFailed": {
       "status": "Cindy tidak bisa mengunci Mac ini",
-      "hint": "Sentuh komputer untuk mencoba mengunci lagi. Jika masih tidak bisa, verifikasi dengan Touch ID atau kata sandi untuk melepas penutup. Kamu juga bisa menutup layar laptop atau menekan tombol daya untuk mengunci.",
+      "hint": "Sentuh komputer untuk mencoba mengunci lagi. Jika masih tidak bisa, verifikasi dengan {{biometry}} atau kata sandi untuk melepas penutup. Kamu juga bisa menutup layar laptop atau menekan tombol daya untuk mengunci.",
       "hintWindows": "Sentuh komputer untuk mencoba mengunci lagi. Jika masih tidak bisa, verifikasi dengan Windows Hello atau PIN untuk melepas penutup. Kamu juga bisa menekan tombol logo Windows + L untuk mengunci."
     },
     "hintWindows": "Tekan tombol apa saja untuk mengunci, buka dengan Windows Hello atau kata sandi",
@@ -2740,10 +2740,10 @@
       "macRestartNote": "Di macOS, mulai ulang aplikasi agar berlaku.",
       "awayGuard": {
         "label": "Pakai penutup layar alih-alih mengunci",
-        "hint": "Saat AI memerlukan layar, komputer tidak mematikan layar atau mengunci; layar ditutup penutup dan AI tetap bekerja di belakangnya. Begitu ada yang menekan tombol atau mengklik, layar langsung terkunci, dan dibuka dengan Touch ID atau kata sandi. Jika tidak ada tugas, layar mati dan terkunci seperti biasa. Setelah kontrol jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
+        "hint": "Saat ini aktif, komputer tidak mematikan layar atau mengunci otomatis; penutup layar menutupinya saat kamu pergi sehingga AI bisa bekerja kapan saja di belakangnya. Menekan tombol atau mengklik akan langsung mengunci, dan buka dengan {{biometry}} atau kata sandi; saat dialog sistem muncul, sentuhkan jari ke {{biometry}} untuk langsung kembali ke desktop. Setelah sesi jarak jauh berakhir, penutup layar juga melindungi komputer ini.",
         "permission": "Izinkan Cindy di “Pengaturan Sistem → Privasi & Keamanan → Aksesibilitas” agar layar langsung terkunci begitu ada yang menyentuh komputer. Sebelum diizinkan, layar tetap akan mati dan terkunci seperti biasa.",
         "preview": "Coba sekarang",
-        "previewStarting": "Lepaskan tangan dari mouse dan keyboard; 3 detik kemudian penutup layar muncul. Tekan tombol apa saja untuk mengunci, lalu coba buka lagi.",
+        "previewStarting": "Lepaskan mouse dan keyboard; 3 detik kemudian penutup layar muncul. Sentuhkan jari ke {{biometry}} untuk kembali saat dialog sistem muncul, atau tekan tombol apa saja untuk mengunci.",
         "previewUnavailable": "Tidak dapat menampilkan penutup layar. Mulai ulang Cindy lalu coba lagi.",
         "delay": {
           "30": "30 detik",

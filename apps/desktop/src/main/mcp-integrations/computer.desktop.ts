@@ -18,6 +18,9 @@ const idleReader = createComputerIdleReader(
 if (isKdeWaylandSession()) void app.whenReady().then(idleReader.start);
 
 export const {
+  openComputerUseSessions,
+  setCaptureBarrier,
+  onComputerUseSessionsChange,
   getComputerDriverAppBundlePath,
   resetComputerDriverPermissionProbeCacheForTests,
   isComputerDriverPermissionProbePaused,

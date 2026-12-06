@@ -774,14 +774,17 @@ import { loadDesktopIceServers, loadDesktopVideoIceConfig } from './remote-deskt
 let instanceBinariesReady = false;
 import {
   isLinuxAwayCoverUp,
+  isPrivacyCoverUp,
   registerRemoteDesktopIpc,
+  remoteDesktop,
   syncControlledOverlay,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
+  setRemoteDesktopTransientOverlayCloser,
   startLinuxAwayCover,
 } from './remote-desktop';
 import { registerLocalNetworkIpc } from './local-network/index.js';
-import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
+import { isAwayCoverUp, ownerPromptTeardownSettled, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
 import { DisplayDemand } from './remote-desktop/displayDemand';
 import {
   autoUpdateComputerDriver,
@@ -790,6 +793,9 @@ import {
   seedDesktopScreenLocked,
   msSinceForeignDesktopInput,
   setPhysicalInputShielded,
+  openComputerUseSessions,
+  onComputerUseSessionsChange,
+  setCaptureBarrier,
 } from './mcp-integrations/computer.desktop.js';
 import { startComputerDriverAutoUpdate } from './mcp-integrations/computerDriverAutoUpdate.js';
 import { isComputerPermissionGuideActive } from './computer-permission-guide/window.js';
@@ -1288,7 +1294,13 @@ import { disposeRemoteFileBrowser } from './file-browser/remote-deps.js';
 import { registerFileBrowserDeviceOp } from './file-browser/device-op.js';
 import { registerSearchIpc } from './file-browser/search/index.js';
 import { registerVoiceInputIpc } from './voice-input/index.js';
-import { initRegionScreenshot, setRegionScreenshotLocale, stopRegionScreenshot } from './region-screenshot/index.js';
+import {
+  closeActiveRegionScreenshot,
+  initRegionScreenshot,
+  setRegionScreenshotLocale,
+  setRegionScreenshotPrivacyGuard,
+  stopRegionScreenshot,
+} from './region-screenshot/index.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
 import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { getRenderWatchdogContext } from './renderWatchdogContext.js';
@@ -6255,9 +6267,26 @@ const registerIpcHandlers = () => {
       enabled: () => readWindowBehaviorSettings().awayGuard,
       delaySeconds: () => readWindowBehaviorSettings().awayGuardDelaySeconds,
       screenLocked: isDesktopScreenLocked,
+      // The Agent driving this desktop must not find a system prompt in its screenshots
+      // or under its desktop clicks (2026-11-18 user decision).
+      computerInUse: () => openComputerUseSessions() > 0,
+      onComputerInUseChange: onComputerUseSessionsChange,
+      // A remote viewer receives this same screen: the system sheet must not sit in its
+      // video or under its injected clicks (docs/product-rules/privacy-screen.md).
+      // A viewer that just disconnected may still have injected input landing: the native
+      // helper keeps ownership until it closes (inputHost waits up to 1.5 s for that).
+      remoteInUse: () => remoteDesktop.hasActiveLease || remoteDesktop.leaseJustEnded(),
+      // The frozen selection overlay is one level above the masks: end it with the cover so
+      // a captured desktop is not left on screen while the owner is away. The in-session
+      // remote mask raises the same overlay, so it gets the same hook.
+      closeTransientOverlays: closeActiveRegionScreenshot,
       seedScreenLocked: seedDesktopScreenLocked,
       msSinceOwnerInput: () => msSinceForeignDesktopInput(),
     });
+    // Computer Use captures the same display through its own MCP session: the exclusion list
+    // that keeps the panel out of a remote viewer's frames does not reach it, so its calls
+    // wait for the Touch ID helper to close.
+    setCaptureBarrier(ownerPromptTeardownSettled);
     // Hyprland draws its privacy screen in the compositor; same policy, own loop.
     startLinuxAwayCover();
     setPhysicalInputShielded(() => isAwayCoverUp() || isLinuxAwayCoverUp());
@@ -6314,6 +6343,9 @@ const registerIpcHandlers = () => {
   }
 
   // 全局框选截图快捷键 (键盘快捷键设置里可改)，支持复制、保存、贴图与新任务。
+  // 隐私遮罩画在定格画面之下：遮罩在屏幕上的整个期间都不许新开框选，否则定格
+  // 桌面会露在遮罩上面（遮罩升起时另由 closeTransientOverlays 结束进行中的框选）。
+  setRegionScreenshotPrivacyGuard(isPrivacyCoverUp);
   initRegionScreenshot();
   onQuit('region-screenshot', stopRegionScreenshot);
 
@@ -12394,6 +12426,9 @@ app.on('ready', async () => {
   registerProviderGroupReshare();
   registerFilePeerIpc();
   registerLocalNetworkIpc();
+  // A remote viewer's privacy mask covers the whole screen; the frozen region-selection
+  // overlay would stay above it and be captured, so end it with the mask.
+  setRemoteDesktopTransientOverlayCloser(closeActiveRegionScreenshot);
   registerRemoteDesktopIpc(
     isGlobalVoiceInputOverlaySender,
     {

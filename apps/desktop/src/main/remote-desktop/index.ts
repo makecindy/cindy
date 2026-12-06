@@ -118,6 +118,7 @@ import {
   coverRemoteDesktopExit,
   displayNeededForWork,
   hostAwayAfterMs,
+  isAwayCoverMasked,
   isAwayCoverUp,
   privacyScreenAvailable,
   privacyScreenEnabled,
@@ -356,6 +357,18 @@ const linuxPrivacy = new LinuxPrivacyScreen(
 );
 export function isLinuxAwayCoverUp(): boolean {
   return linuxPrivacy.inputShielded;
+}
+
+/**
+ * Any privacy cover currently drawn on this computer: the away cover, the Linux
+ * compositor cover, or the in-session mask a viewer asked for. A new region-selection
+ * overlay draws one level above them and would show the frozen desktop, so starts are
+ * refused while this is true (the cover's own rise ends an in-flight start).
+ */
+export function isPrivacyCoverUp(): boolean {
+  // `masked` covers the startup too: masks take a moment to shield input, and an overlay
+  // started in that window would appear above them.
+  return isAwayCoverMasked() || linuxPrivacy.inputShielded || privacyScreen.active;
 }
 
 function supportsNativePrivacyScreen(): boolean {
@@ -1238,7 +1251,20 @@ function handoffWindowDeps(): Pick<
   };
 }
 
+/**
+ * A region selection draws the frozen desktop one level above our masks, so a viewer's
+ * stream would show that snapshot over the privacy cover. Away covers already end the
+ * selection (`closeTransientOverlays`); the in-session mask needs the same hook, wired by
+ * Main instead of imported here to keep this module free of the screenshot surface.
+ */
+let closeTransientOverlays: () => void = () => {};
+export function setRemoteDesktopTransientOverlayCloser(close: () => void): void {
+  closeTransientOverlays = close;
+}
+
 async function setPrivacyScreen(enabled: boolean, current: () => boolean): Promise<void> {
+  // The viewer asked for the cover: nothing may sit above it, including an open selection.
+  if (enabled) closeTransientOverlays();
   if (
     enabled &&
     (process.platform === 'darwin' || (process.platform === 'linux' && isX11Desktop())) &&
