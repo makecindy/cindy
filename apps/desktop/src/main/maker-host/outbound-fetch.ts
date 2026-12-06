@@ -908,7 +908,7 @@ async function followRedirectsThroughProxy(
   let method = String(request.init.method ?? 'GET');
   let body = request.init.body as Buffer | undefined;
   const headers = new Headers(request.init.headers as Array<[string, string]>);
-  let dispatcher: Dispatcher | undefined = initialDispatcher;
+  let dispatcher = initialDispatcher;
 
   for (let hop = 0; ; hop += 1) {
     const res = (await undiciFetch(url as never, {
@@ -917,7 +917,7 @@ async function followRedirectsThroughProxy(
       ...(body ? { body } : {}),
       redirect: 'manual',
       ...(signal ? { signal } : {}),
-      ...(dispatcher ? { dispatcher } : {}),
+      dispatcher,
     } as never)) as unknown as {
       status: number;
       headers: { get(name: string): string | null };
@@ -961,7 +961,8 @@ async function followRedirectsThroughProxy(
     // 3xx 的 body 不会被消费,显式取消以归还连接。
     await res.body?.cancel().catch(() => undefined);
     url = next.href;
-    dispatcher = await resolveOutboundDispatcher(url, { signal });
+    // Node Host does not install Desktop's global HTTP/1.1 dispatcher.
+    dispatcher = (await resolveOutboundDispatcher(url, { signal })) ?? getDirectAgent();
   }
 }
 

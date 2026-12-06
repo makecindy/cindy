@@ -82,7 +82,7 @@ async function startClientHelloCaptureServer(): Promise<{
   const server = createTcpServer((socket: Socket) => {
     const chunks: Buffer[] = [];
     socket.on('data', (chunk) => {
-      chunks.push(chunk);
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
       const parsed = parseTlsClientHello(Buffer.concat(chunks));
       if (!parsed) return;
       socket.destroy();
@@ -159,6 +159,7 @@ async function startSocks5Proxy(targetPort: number): Promise<{
       if (upstream) upstream.write(chunk);
     });
     clientSocket.on('error', () => upstream?.destroy());
+    clientSocket.on('close', () => upstream?.destroy());
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -248,5 +249,36 @@ describe('undici HTTP/1.1-only policy (prevents node:http2 SendPendingData OOM)'
     await undiciFetch(`https://127.0.0.1:${capture.port}/refine`, { dispatcher: refinerDispatcher }).catch(() => {});
     const hello = await helloPromise;
     expect(hello.alpn).toEqual(['http/1.1']);
+  });
+
+  it('keeps a 307 redirect from a proxy to direct HTTPS on HTTP/1.1 in Node Host', async () => {
+    const capture = await startClientHelloCaptureServer();
+    cleanups.push(capture.close);
+    const directUrl = `https://127.0.0.1:${capture.port}/direct`;
+    const redirectServer = createHttpServer((request, response) => {
+      request.resume();
+      request.on('end', () => {
+        response.writeHead(307, { location: directUrl, connection: 'close' });
+        response.end();
+      });
+    });
+    await new Promise<void>((resolve) => redirectServer.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => new Promise<void>((resolve) => redirectServer.close(() => resolve())));
+    const proxy = await startSocks5Proxy((redirectServer.address() as AddressInfo).port);
+    cleanups.push(proxy.close);
+    const transport = createOutboundTransport(async () => proxy.url, silentLog);
+    cleanups.push(async () => transport.resetOutboundFetchStateForTest());
+    // Host uses the npm undici default unless a dispatcher is passed explicitly.
+    const defaultAgent = new Agent();
+    cleanups.push(() => defaultAgent.close());
+    setGlobalDispatcher(defaultAgent);
+
+    const redirected = transport.outboundUndiciFetch('http://proxy-target.cindy.test/start', {
+      method: 'POST',
+      body: 'payload',
+      signal: AbortSignal.timeout(2_000),
+    });
+    await expect(redirected).rejects.toMatchObject({ cause: { code: 'ECONNRESET' } });
+    expect((await capture.nextHello()).alpn).toEqual(['http/1.1']);
   });
 });

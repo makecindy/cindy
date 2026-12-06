@@ -652,8 +652,7 @@ describe('outboundFetch', () => {
     expect(firstInit.redirect).toBe('manual');
     expect(firstInit.dispatcher).toBeDefined();
     expect(secondUrl).toBe('https://cdn.example.net/final');
-    // 第二跳解析为直连 → 不带 dispatcher(走 undici 自己的全局池)。
-    expect(secondInit.dispatcher).toBeUndefined();
+    expect(secondInit.dispatcher).toBeInstanceOf(UndiciAgent);
     expect(resolverState.resolve).toHaveBeenCalledWith('https://cdn.example.net/final');
   });
 
