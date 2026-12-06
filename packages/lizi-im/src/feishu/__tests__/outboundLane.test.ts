@@ -475,15 +475,22 @@ describe('feishu outbound lane routing', () => {
   });
 
   // #14337: check code and the following mention in the exact plain SDK body.
-  it.each(['create', 'reply'])('protects container fences in plain text on %s', async route => {
-    const code = '> ```js\n> const ticks = "```";\n> @Alex\n> ```\n\n- ~~~js\n  const ticks = "~~~";\n  @Alex\n  ~~~';
-    const text = code + '\n\n**@Alex** @Alex';
-    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
-    if (route === 'create') await outbound.sendText('g/oc_here', text);
-    else await outbound.replyText('om_here', text, 'g/oc_here');
+  it.each(['create', 'reply'])('protects block and inline code in plain text on %s', async route => {
+    const samples = [
+      '> ```js\n> const ticks = "```";\n> @Alex\n> ```\n\n- ~~~js\n  const ticks = "~~~";\n  @Alex\n  ~~~',
+      '>     @Alex\n\n- item\n\n      @Alex',
+      'A lone ` here.\n\nExample: `hello @Alex`.\n\nMultiline: `hello\n@Alex`.',
+      'Example ```\n@Alex',
+    ];
     const sdk = route === 'create' ? larkMocks.create : larkMocks.reply;
-    const data = sdk.mock.lastCall![0].data as { content: string };
-    expect(JSON.parse(data.content).text).toBe(code + '\n\n**@Alex** <at user_id="ou_a">Alex</at>');
+    for (const code of samples) {
+      const text = code + '\n\n**@Alex** @Alex';
+      larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+      if (route === 'create') await outbound.sendText('g/oc_here', text);
+      else await outbound.replyText('om_here', text, 'g/oc_here');
+      const data = sdk.mock.lastCall![0].data as { content: string };
+      expect.soft(JSON.parse(data.content).text).toBe(code + '\n\n**@Alex** <at user_id="ou_a">Alex</at>');
+    }
   });
 
   it('resolves a nested list mention while leaving an indented code sample literal', async () => {

@@ -12,12 +12,13 @@ const MAX_MEMBER_PAGES = 20;
 // with replacements only at valid mention positions.
 function markdownSyntax(text: string, format: 'text' | 'markdown') {
   const plain = format === 'text';
-  if (plain ? !/`{3}|~{3}/.test(text) : !/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
+  if (plain ? !/ {4}|\t|`|~{3}/.test(text) : !/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
   const protectedSpans: Array<{ start: number; end: number }> = [];
+  const paragraphs: Array<{ start: number; end: number }> = [];
   const textSpans: Array<{ start: number; end: number }> = [];
   const cells: Array<{ start: number; end: number; contentStart?: number }> = [];
   const hiddenMarkdown = new Map<number, number>();
-  const syntax = { protectedSpans, cells, textSpans, hiddenMarkdown };
+  const syntax = { protectedSpans, paragraphs, cells, textSpans, hiddenMarkdown };
   const table = !plain && text.includes('|');
   const pending = fromMarkdown(text, {
     extensions: table ? [cjkFriendlyExtension(), gfmTable()] : [cjkFriendlyExtension()],
@@ -31,10 +32,11 @@ function markdownSyntax(text: string, format: 'text' | 'markdown') {
     const start = node.position!.start.offset!;
     const end = node.position!.end.offset!;
     if (plain) {
-      // Plain SDK bodies retain Markdown punctuation. Only block code needs
-      // the parser's container boundaries; inline text keeps its own rules.
-      if (node.type === 'code') protectedSpans.push({ start: start + offset, end: end + offset });
-      else if (node.type === 'blockquote' || node.type === 'list' || node.type === 'listItem') {
+      // Plain sends keep Markdown punctuation visible but share its block and
+      // inline code boundaries. Keep paragraphs for the legacy inline fence below.
+      if (node.type === 'code' || node.type === 'inlineCode') protectedSpans.push({ start: start + offset, end: end + offset });
+      if (node.type === 'paragraph') paragraphs.push({ start: start + offset, end: end + offset });
+      if ('children' in node) {
         for (const child of node.children) pending.push(child);
       }
       continue;
@@ -146,6 +148,7 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
   const parsed = markdownSyntax(text, format);
   const syntax = format === 'markdown' ? parsed : undefined;
   const blocks = parsed?.protectedSpans ?? [];
+  const paragraphs = parsed?.paragraphs ?? [];
   const mailboxes = quotedMailboxSpans(text);
   let mailboxIndex = 0;
   const cells = syntax?.cells ?? [];
@@ -156,7 +159,8 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
   }
   let destinationEnds: Map<number, number> | undefined;
   const lastTagEnd = text.lastIndexOf('>');
-  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b|(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【,，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
+  const lineEnd = /[ \t]*\r?\n/y;
+  const tokens = /(`{3,}|~{3,})|<at\b|(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【,，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
@@ -204,29 +208,13 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
       }
       continue;
     }
-    if (format === 'text' && /^\s/.test(match[0])) {
-      const newline = text.indexOf('\n', tokens.lastIndex);
-      tokens.lastIndex = newline < 0 ? text.length : newline + 1;
-      continue;
-    }
     if (match[1]) {
-      // Parsed Markdown code was skipped above. An unmatched delimiter is
-      // literal text; pairing it here could consume the next block's opener.
-      if (format === 'markdown') continue;
-      const delimiter = match[1];
-      const prefix = text.slice(Math.max(0, match.index - 4), match.index);
-      const fenced = delimiter.length >= 3 && /(?:^|\n) {0,3}$/.test(prefix);
-      const closing = fenced ? /^ {0,3}(`+|~+)[ \t]*\r?$/gm : /(`+|~+)/g;
-      closing.lastIndex = tokens.lastIndex;
-      tokens.lastIndex = text.length;
-      let end: RegExpExecArray | null;
-      while ((end = closing.exec(text))) {
-        const run = end[1];
-        if (run === delimiter || (fenced && run[0] === delimiter[0] && run.length >= delimiter.length)) {
-          tokens.lastIndex = closing.lastIndex;
-          break;
-        }
-      }
+      // Plain callers also put a fence after prose at the end of a line.
+      // Preserve the rest of that paragraph, even if the next fence starts a new block.
+      while (paragraphs.length && paragraphs[paragraphs.length - 1].end <= match.index) paragraphs.pop();
+      const paragraph = paragraphs.at(-1);
+      lineEnd.lastIndex = tokens.lastIndex;
+      if (paragraph && paragraph.start <= match.index && lineEnd.test(text)) tokens.lastIndex = paragraph.end;
     } else if (match[0] === '@' || (format === 'markdown' && match[2])) {
       if (text[match.index - 1] === '|' && cell?.contentStart !== match.index) continue;
       const at = tokens.lastIndex - 1;
