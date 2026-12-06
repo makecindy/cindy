@@ -23,9 +23,12 @@ import { promisify } from 'node:util';
 import { readdirSync } from 'node:fs';
 import { release as osRelease } from 'node:os';
 import { createLogger } from '../logger';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { loadDesktopVideoIceConfig } from './iceConfig';
 import { remoteCredentialHost } from './credentialHost';
 import {
+  isDesktopAttemptId,
+  isDesktopIceRegion,
   isDesktopPermission,
   REMOTE_DESKTOP_OFFER_BUDGET,
   REMOTE_DESKTOP_MAX_FRAME_BYTES,
@@ -38,6 +41,8 @@ import {
   type RemoteDesktopDisplay,
   type RemoteDesktopLease,
   type RemoteDesktopVideoSettings,
+  type DesktopIceConfigDiagnostic,
+  type DesktopIceServer,
   type DesktopVideoIceConfig,
   selectDesktopAnswerIce,
 } from '@cindy/device-link';
@@ -48,6 +53,7 @@ import {
   type DesktopChannelResult,
   type DesktopHostReply,
 } from '../../shared/remoteDesktop';
+import { parseDesktopHostDiagnostic } from '../../shared/remoteDesktopDiagnostics';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { DesktopCaptureWindow } from './captureWindow';
 import { denyAppDesktopCapture } from './capturePermissions';
@@ -742,15 +748,63 @@ async function sources(thumbnail = false, timeoutMs = REMOTE_DESKTOP_OFFER_BUDGE
     timeoutMs,
   );
 }
-function loadOfferIce(context?: DesktopOfferIceContext): Promise<DesktopVideoIceConfig> {
+function loadOfferIce(
+  context?: DesktopOfferIceContext,
+  onDiagnostic?: (result: DesktopIceConfigDiagnostic) => void,
+): Promise<DesktopVideoIceConfig> {
   if (context?.route === 'direct') return Promise.resolve({ kind: 'stun' });
   // CIS browser sessions have their own authorized controller identity, not a Device Link device.
   const peer = context?.peerDeviceId;
-  return loadDesktopVideoIceConfig(peer?.startsWith('web:') ? undefined : peer);
+  return loadDesktopVideoIceConfig(peer?.startsWith('web:') ? undefined : peer, onDiagnostic);
 }
-function offerIce(config: DesktopVideoIceConfig, context?: DesktopOfferIceContext) {
+function summarizeIceServerUrls(servers: DesktopIceServer[]) {
+  const turnUrls = servers
+    .flatMap((server) => server.urls)
+    .filter((url) => /^turns?:/.test(url));
+  return {
+    serverCount: servers.length,
+    turnUrlCount: turnUrls.length,
+    turnUdpUrlCount: turnUrls.filter(
+      (url) => url.startsWith('turn:') && !url.endsWith('?transport=tcp'),
+    ).length,
+    turnTcpUrlCount: turnUrls.filter(
+      (url) => url.startsWith('turn:') && url.endsWith('?transport=tcp'),
+    ).length,
+    turnTlsUrlCount: turnUrls.filter((url) => url.startsWith('turns:')).length,
+  };
+}
+function offerIce(
+  config: DesktopVideoIceConfig,
+  context?: DesktopOfferIceContext,
+  attemptId?: string,
+  diagnostic?: DesktopIceConfigDiagnostic,
+) {
   const result = selectDesktopAnswerIce(config, context?.region, context?.route);
   if (result.kind === 'region-unavailable') log.debug('offer ICE region unavailable');
+  try {
+    log.info('remote-desktop host ice', {
+      attempt: attemptId && isDesktopAttemptId(attemptId) ? attemptId.slice(0, 8) : null,
+      configOutcome:
+        diagnostic?.outcome ?? (context?.route === 'direct' ? 'skipped-direct' : 'unknown'),
+      ...(diagnostic ? { configElapsedMs: diagnostic.elapsedMs } : {}),
+      ...(diagnostic?.status !== undefined ? { configStatus: diagnostic.status } : {}),
+      configKind: config.kind,
+      groupCount: config.kind === 'grouped' ? config.groups.length : 0,
+      selectionKind: result.kind,
+      requestedRoute: context?.route ?? 'auto',
+      requestedRegion:
+        context?.region === undefined
+          ? null
+          : isDesktopIceRegion(context.region)
+            ? context.region
+            : 'invalid',
+      iceTransportPolicy: result.iceTransportPolicy,
+      hasTurn: result.hasTurn,
+      ...summarizeIceServerUrls(result.iceServers),
+    });
+  } catch {
+    /* Diagnostics must never disrupt an offer. */
+  }
   return {
     iceServers: result.iceServers,
     ...(result.iceTransportPolicy === 'relay' ? { iceTransportPolicy: 'relay' as const } : {}),
@@ -783,7 +837,10 @@ async function offer(
       if (generation !== offerGeneration || !remoteDesktop.hasLease(lease.lease))
         throw new Error('DESKTOP_LEASE_EXPIRED');
       if (frame === null) throw new Error('DESKTOP_CAPTURE_PENDING');
-      const iceConfig = await loadOfferIce(ice);
+      let iceDiagnostic: DesktopIceConfigDiagnostic | undefined;
+      const iceConfig = await loadOfferIce(ice, (result) => {
+        iceDiagnostic = result;
+      });
       if (generation !== offerGeneration || !remoteDesktop.hasLease(lease.lease))
         throw new Error('DESKTOP_LEASE_EXPIRED');
       videoAttempt = attemptId;
@@ -797,7 +854,7 @@ async function offer(
           settings,
           background: remoteDesktop.isBackgroundViewing(lease.lease),
           attemptId,
-          ...offerIce(iceConfig, ice),
+          ...offerIce(iceConfig, ice, attemptId, iceDiagnostic),
         },
         REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
       );
@@ -820,9 +877,12 @@ async function offer(
     const ready = captureWindow.start();
     host = captureWindow.contents;
     const currentHost = host;
+    let iceDiagnostic: DesktopIceConfigDiagnostic | undefined;
     const [, iceConfig] = await Promise.all([
       ready,
-      loadOfferIce(ice),
+      loadOfferIce(ice, (result) => {
+        iceDiagnostic = result;
+      }),
       ...(settings?.audio && usesLinuxNativeAudio() ? [probeRawOutputArgs()] : []),
     ]);
     if (!current() || host !== currentHost || !currentHost || currentHost.isDestroyed())
@@ -937,7 +997,7 @@ async function offer(
         settings,
         background: remoteDesktop.isBackgroundViewing(lease.lease),
         attemptId,
-        ...offerIce(iceConfig, ice),
+        ...offerIce(iceConfig, ice, attemptId, iceDiagnostic),
       },
       REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
     );
@@ -976,7 +1036,14 @@ async function liveScreenOffer(
     const ready = captureWindow.start();
     host = captureWindow.contents;
     const currentHost = host;
-    const [, iceConfig] = await Promise.all([ready, loadOfferIce(ice), session.connect()]);
+    let iceDiagnostic: DesktopIceConfigDiagnostic | undefined;
+    const [, iceConfig] = await Promise.all([
+      ready,
+      loadOfferIce(ice, (result) => {
+        iceDiagnostic = result;
+      }),
+      session.connect(),
+    ]);
     if (!current() || host !== currentHost || !currentHost || currentHost.isDestroyed())
       throw new Error('DESKTOP_LEASE_EXPIRED');
     setVideoLease(lease.lease);
@@ -991,7 +1058,7 @@ async function liveScreenOffer(
         settings,
         background: remoteDesktop.isBackgroundViewing(lease.lease),
         attemptId,
-        ...offerIce(iceConfig, ice),
+        ...offerIce(iceConfig, ice, attemptId, iceDiagnostic),
       },
       REMOTE_DESKTOP_OFFER_BUDGET.hostMs,
     );
@@ -1691,6 +1758,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
   },
 });
 
+let disposeRemoteDesktopPowerListeners: (() => void) | null = null;
+
 export function registerRemoteDesktopIpc(
   isVoiceInputOwner?: Parameters<typeof denyAppDesktopCapture>[1],
   controllers?: RemoteDesktopControllerDirectory,
@@ -1708,6 +1777,8 @@ export function registerRemoteDesktopIpc(
   onQuit('remote-desktop-clipboard', stopLinuxClipboardWriter);
   onQuit('remote-desktop-stop', () => {
     clearInterval(timer);
+    disposeRemoteDesktopPowerListeners?.();
+    disposeRemoteDesktopPowerListeners = null;
     permissions.dismiss();
     remoteDesktop.stop(undefined, undefined, 'shutdown');
     flushPendingCaptureDestroys();
@@ -1873,11 +1944,16 @@ export function registerRemoteDesktopIpc(
         .catch(() => {});
     }
   };
-  powerMonitor.on('lock-screen', () => sessionChanged());
-  powerMonitor.on('unlock-screen', () => {
+  disposeRemoteDesktopPowerListeners?.();
+  const stopLockScreen = onPowerMonitorEvent('lock-screen', () => sessionChanged());
+  const stopUnlockScreen = onPowerMonitorEvent('unlock-screen', () => {
     sessionChanged(true);
     void linuxWindows.unlock().catch(() => {});
   });
+  disposeRemoteDesktopPowerListeners = () => {
+    stopLockScreen();
+    stopUnlockScreen();
+  };
   ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown, keyframe: unknown) => {
     captureWindow.assertSender(event);
     if (
@@ -1959,6 +2035,23 @@ export function registerRemoteDesktopIpc(
     if (event.sender !== host || typeof lease !== 'string' || lease !== videoLease)
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop viewer heartbeat');
     remoteDesktop.viewHeartbeat(lease);
+  });
+  ipcMain.handle(DESKTOP_LOCAL.DIAGNOSTIC, (event, lease: unknown, entry: unknown) => {
+    captureWindow.assertSender(event);
+    if (event.sender !== host || typeof lease !== 'string' || lease !== videoLease)
+      throwIpcError('PERMISSION_DENIED', 'Invalid desktop host diagnostic');
+    const parsed = parseDesktopHostDiagnostic(entry);
+    if (!parsed) throwIpcError('INVALID_PARAMS', 'Invalid desktop host diagnostic');
+    if (parsed.event === 'route') {
+      const { event: _event, ...fields } = parsed;
+      log.info('remote-desktop host route', fields);
+    } else if (parsed.event === 'state') {
+      const { event: _event, ...fields } = parsed;
+      log.info('remote-desktop host state', fields);
+    } else {
+      const { event: _event, ...fields } = parsed;
+      log.info('remote-desktop host ice-error', fields);
+    }
   });
   ipcMain.handle(DESKTOP_LOCAL.STATE, async (event, checkWindowsSupport: unknown) => {
     assertTrustedAppRendererEvent(event);

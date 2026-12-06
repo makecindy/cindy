@@ -85,8 +85,10 @@ it.each([false, true])('uses one display mode for the settings pool value and se
   const accounts = view.accounts.map((account, index) => ({
     ...account, planTier: 'max_20x', usage: { claude: {
       source: 'oauth-endpoint' as const, updatedAt: now, scoped: [],
-      fiveHour: { utilization: blocked || index === 0 ? 100 : 10, resetsAt: (now + 3_600_000) / 1000 },
-      sevenDay: { utilization: 20, resetsAt: (now + 3 * 86_400_000) / 1000 },
+      fiveHour: { utilization: blocked || index === 0 ? 100 : 10, resetsAt: (now + 3 * 3_600_000) / 1000 },
+      // Account 0's weekly resets before its 5h window: while the pool is healthy (blocked=false),
+      // its segment shows 80% with NO dashed recovery waterline.
+      sevenDay: { utilization: 20, resetsAt: (now + (index === 0 ? 3_600_000 : 3 * 86_400_000)) / 1000 },
     } },
   }));
   const pool = computeSettingsAccountsPool(accounts, 'claude', now);
@@ -94,9 +96,13 @@ it.each([false, true])('uses one display mode for the settings pool value and se
   expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(blocked ? '0' : '80');
   expect([...container.querySelectorAll('[data-pool-segment-remaining]')].map((segment) =>
     segment.getAttribute('data-pool-segment-remaining'))).toEqual(blocked ? ['0', '0'] : ['80', '80']);
+  const recoveryLayers = [...container.querySelectorAll('[data-quota-cycle-layer]')];
   if (blocked) {
+    expect(recoveryLayers).toHaveLength(2);
     expect(screen.getByText('quotaCard.remainingPercent').className).toContain('--quota-bar-crit');
     expect(screen.getByText('modelGroups.balance.cycleRemaining').className).not.toContain('--quota-bar-crit');
+  } else {
+    expect(recoveryLayers).toHaveLength(0);
   }
 });
 
@@ -144,6 +150,29 @@ it('reviews the current login again after idle time, without background scans or
   } finally {
     vi.useRealTimers();
   }
+});
+
+// Batch 5D, unit: the production control receives the typed Host refusal via its IPC port.
+it('hides existing login discovery when the Host does not support it', async () => {
+  const api = vi.fn().mockRejectedValue(new Error('[UNSUPPORTED_CAPABILITY] Existing logins unavailable'));
+  window.electronAPI.subscriptionAccounts.existingLogins = api;
+  await act(async () => { render(<ExistingSubscriptionLogins provider="anthropic" disabled={false}>Add</ExistingSubscriptionLogins>); });
+  expect(api).toHaveBeenCalledExactlyOnceWith({ action: 'discover-logins', providerId: 'anthropic' });
+  expect(screen.queryByRole('button', { name: 'subscriptionAccounts.existing.menu' })).toBeNull();
+  expect(screen.getByText('Add')).toBeTruthy();
+});
+
+it('explains an unsupported folder selection without saying the login could not be verified', async () => {
+  const info = vi.spyOn(toast, 'info').mockImplementation(() => '');
+  const api = vi.fn().mockResolvedValueOnce({ computer: 'Fixture', candidates: [] })
+    .mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] Existing logins unavailable'));
+  window.electronAPI.subscriptionAccounts.existingLogins = api;
+  await act(async () => { render(<ExistingSubscriptionLogins provider="anthropic" disabled={false}>Add</ExistingSubscriptionLogins>); });
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'subscriptionAccounts.existing.menu' }), { button: 0, pointerType: 'mouse' });
+  await act(async () => { fireEvent.click(screen.getByRole('menuitem')); });
+  expect(info).toHaveBeenCalledWith('subscriptionAccounts.managementUnavailable');
+  expect(screen.queryByRole('button', { name: 'subscriptionAccounts.existing.menu' })).toBeNull();
+  info.mockRestore();
 });
 
 // A folder picked outside the discovery roots can only be verified again through the picker.
@@ -443,15 +472,18 @@ describe('SubscriptionAccountsSection usage', () => {
   });
   // #9517, unit: existing settings tests never exercised an account operation
   // failure. A serialized provider-auth error must show the recovery instruction.
-  it('explains provider-managed authentication when account login fails', async () => {
+  it.each([
+    ['SUBSCRIPTION_CODEX_PROVIDER_AUTH', 'subscriptionAccounts.providerManagedAuth'],
+    ['UNSUPPORTED_CAPABILITY', 'subscriptionAccounts.managementUnavailable'],
+  ])('explains %s when adding an account is refused', async (code, message) => {
     const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
     vi.mocked(window.electronAPI.subscriptionAccounts.command).mockImplementation(async command => {
-      if (command.action === 'add') throw new Error('[SUBSCRIPTION_CODEX_PROVIDER_AUTH] Account unavailable');
+      if (command.action === 'add') throw new Error(`[${code}] Account unavailable`);
       return { ...view, providerId: 'openai' };
     });
     render(<SubscriptionAccountsSection providerId="openai" />);
     fireEvent.click(await screen.findByRole('button', { name: 'subscriptionAccounts.add' }));
-    await waitFor(() => expect(error).toHaveBeenCalledWith('subscriptionAccounts.providerManagedAuth'));
+    await waitFor(() => expect(error).toHaveBeenCalledWith(message));
   });
 
   it('shows each account quota and tier without a privileged default card', async () => {
@@ -741,6 +773,20 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     expect(command).toHaveBeenCalledWith({ action: 'read', providerId });
     fireEvent.click(within(row).getByRole('button', { name: 'commonUi.retry' }));
     await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'default' }));
+  });
+
+  it('shows unconfirmed plugin status without offering an active probe for read-only pools', async () => {
+    const view = pluginView([]);
+    if (!view.pluginEngine) throw new Error('Expected a plugin engine fixture');
+    view.pluginEngine.statusReadOnly = true;
+    view.accounts[0].status = 'unavailable';
+    const command = vi.fn(async () => view);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(within(row).getByText('subscriptionAccounts.statusUnconfirmed')).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+    expect(command).toHaveBeenCalledExactlyOnceWith({ action: 'read', providerId });
   });
 
   it('shows the identity, plan and usage the plugin reports, and adds an account with its sign-in method', async () => {

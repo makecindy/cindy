@@ -1260,7 +1260,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   /**
    * 交给 onPeerStreamAccepted 的流标识：每个会话一个，会话换了（对端重启、连接换了）就变，同一会话里重开链路不变，和 Device Link
-   * 对端的传输流一样。共享任务据此推进来源代次（index.ts sharedHostStreams）；原来固定一个值时，主人电脑重启后的新推送会被界面当成旧的丢掉。
+   * 对端的传输流一样。共享任务据此推进来源代次（index.ts sharedHostStreams）；原来固定一个值时，所有者电脑重启后的新推送会被界面当成旧的丢掉。
    */
   private streamIdFor(session: SessionHandle): string {
     let id = this.streamIds.get(session);

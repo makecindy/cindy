@@ -1,6 +1,8 @@
 import { currentCopilotUsage, type CopilotUsageSnapshot } from '../../../shared/copilotUsage';
 import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
+import type { QianfanPersonalUsageSnapshot } from '../../../shared/qianfanPersonalUsage';
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
+import type { BailianCodingUsageSnapshot } from '../../../shared/bailianCodingUsage';
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
@@ -471,29 +473,65 @@ export function buildOpenCodeGoUsageCard(snapshot: OpenCodeGoUsageSnapshot | nul
   };
 }
 
+export const COMMAND_CODE_WINDOW_LABELS = {
+  fiveHour: 'providerAccountUsage.kimi.limit_5h',
+  weekly: 'providerAccountUsage.kimi.limit_7d',
+  monthly: 'providerAccountUsage.kimi.limit_month_total',
+} as const;
+
 /** Command Code exposes 5-hour, weekly, and optional monthly subscription windows. */
 export function buildCommandCodeUsageCard(
   snapshot: CommandCodeUsageSnapshot | null,
   t: TFunction,
+  nowMs: number,
+  locale?: string,
 ): UsageCardAccount {
-  const labels = {
-    fiveHour: 'providerAccountUsage.kimi.limit_5h',
-    weekly: 'providerAccountUsage.kimi.limit_7d',
-    monthly: 'providerAccountUsage.kimi.limit_month_total',
-  } as const;
-  const windows: UsageCardWindow[] = snapshot?.windows.map(window => ({
+  const activeWindows = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs) ?? [];
+  const windows: UsageCardWindow[] = activeWindows.map(window => ({
     key: window.id,
-    title: t(labels[window.id]),
+    title: t(COMMAND_CODE_WINDOW_LABELS[window.id]),
     showRemaining: true,
     window: { utilization: window.usedPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
     paceWindowMinutes: window.id === 'fiveHour' ? 300 : window.id === 'weekly' ? 10_080 : undefined,
-  })) ?? [];
+  }));
+  const monthly = activeWindows.find(window => window.id === 'monthly');
+  const details: string[] = [];
+  if (snapshot && monthly && snapshot.monthlyCreditsGranted !== null && snapshot.monthlyCreditsGranted > 0) {
+    const format = new Intl.NumberFormat(locale, { maximumFractionDigits: 4 });
+    details.push(t('providerAccountUsage.commandCode.creditsLine', {
+      remaining: format.format(snapshot.monthlyCredits),
+      total: format.format(snapshot.monthlyCreditsGranted),
+    }));
+  }
   return {
     title: 'Command Code',
+    details,
     planLabel: snapshot?.planId ? snapshot.planId.toUpperCase() : undefined,
     windows,
     updatedAt: snapshot?.fetchedAt,
     emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
+export function buildQianfanPersonalUsageCard(snapshot: QianfanPersonalUsageSnapshot | null, t: TFunction, locale?: string): UsageCardAccount {
+  const current = snapshot && snapshot.expiresAt > Date.now() ? snapshot : null;
+  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
+  const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  return {
+    title: t('providerAccountUsage.qianfan.title'),
+    windows: current ? [{
+      key: 'qianfan-personal',
+      title: t('providerAccountUsage.kimi.limit_month_total'),
+      showRemaining: true,
+      window: { utilization: 100 * (current.used / current.total), resetsAt: null },
+    }] : [],
+    updatedAt: current?.fetchedAt,
+    details: current
+      ? [t(current.unit === 'credits' ? 'providerAccountUsage.mimo.creditsLine' : 'providerAccountUsage.qianfan.tokensLine', {
+          remaining: number.format(current.total - current.used), total: number.format(current.total),
+        }), t('providerAccountUsage.mimo.expiresAt', { at: date.format(current.expiresAt) })]
+      : undefined,
+    emptyText: current ? undefined : t('quotaCard.waiting'),
   };
 }
 
@@ -512,6 +550,29 @@ export function buildBailianPersonalUsageCard(snapshot: BailianPersonalUsageSnap
   };
 }
 
+export function buildBailianCodingUsageCard(snapshot: BailianCodingUsageSnapshot | null, t: TFunction, locale: string, now = Date.now()): UsageCardAccount {
+  const labels = {
+    per5Hour: 'providerAccountUsage.kimi.limit_5h',
+    perWeek: 'providerAccountUsage.kimi.limit_7d',
+    perBillMonth: 'providerAccountUsage.kimi.limit_month_total',
+  } as const;
+  const format = new Intl.NumberFormat(locale);
+  const current = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > now) ?? [];
+  return {
+    title: 'Bailian Coding Plan',
+    planLabel: snapshot?.level ?? undefined,
+    windows: current.map(window => ({
+      key: window.id,
+      title: t(labels[window.id]),
+      showRemaining: true,
+      window: { utilization: 100 * (1 - window.remaining / window.total), resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
+    })),
+    details: current.map(window => `${t(labels[window.id])} · ${format.format(window.remaining)} / ${format.format(window.total)}`),
+    updatedAt: snapshot?.fetchedAt,
+    emptyText: current.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
 export function buildStepFunPlanUsageCard(
   snapshot: StepFunPlanUsageSnapshot | null,
   t: TFunction,
@@ -519,7 +580,8 @@ export function buildStepFunPlanUsageCard(
   now = Date.now(),
 ): UsageCardAccount {
   const format = new Intl.NumberFormat(locale);
-  const windows = currentStepFunPlanBuckets(snapshot, now).map((bucket, index) => ({
+  const buckets = currentStepFunPlanBuckets(snapshot, now);
+  const windows = buckets.map((bucket, index) => ({
     key: `stepfun-plan-${index}`,
     title: t('providerAccountUsage.stepFunPlan.allowance'),
     showRemaining: true,
@@ -528,9 +590,13 @@ export function buildStepFunPlanUsageCard(
   }));
   return {
     title: 'Step Plan', windows, updatedAt: snapshot?.fetchedAt,
-    details: currentStepFunPlanBuckets(snapshot, now).map(bucket =>
-      `${format.format(BigInt(bucket.remaining))} / ${format.format(BigInt(bucket.total))} Credits`,
-    ),
+    details: buckets.flatMap(bucket => {
+      const credits = `${format.format(BigInt(bucket.remaining))} / ${format.format(BigInt(bucket.total))} Credits`;
+      const at = formatPlanPeriodEndAt(bucket.resetsAt ?? bucket.expiresAt, now, locale);
+      return at ? [credits, t(bucket.resetsAt === null
+        ? 'providerAccountUsage.stepFunPlan.expiresAt'
+        : 'providerAccountUsage.stepFunPlan.resetsAt', { at })] : [credits];
+    }),
     emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
   };
 }
@@ -546,7 +612,7 @@ function formatMimoCompactCredits(credits: number, locale?: string): string {
   }
 }
 
-function formatMimoPeriodEndAt(
+function formatPlanPeriodEndAt(
   resetsAtMs: number | null,
   nowMs: number,
   locale?: string,
@@ -633,7 +699,7 @@ export function buildMimoTokenPlanUsageCard(
       }),
     );
   }
-  const periodEndText = formatMimoPeriodEndAt(current.resetsAt, nowMs, locale);
+  const periodEndText = formatPlanPeriodEndAt(current.resetsAt, nowMs, locale);
   if (periodEndText) {
     details.push(
       t(

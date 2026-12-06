@@ -80,6 +80,7 @@ const mocks = vi.hoisted(() => ({
   editBotGroupPlanStep: vi.fn(),
   openPath: vi.fn(),
   pushes: [] as Array<(payload: BotGroupChangedPayload, stamp?: unknown) => void>,
+  authListeners: [] as Array<(state: { isAuthenticated: boolean; dataOwnerId?: string | null; ownerGeneration?: number }) => void>,
   toastError: vi.fn(),
   toastWarning: vi.fn(),
   toastInfo: vi.fn(),
@@ -398,6 +399,8 @@ beforeEach(() => {
   mocks.toastError.mockReset();
   mocks.toastInfo.mockReset();
   mocks.pushes = [];
+  mocks.authListeners = [];
+  mocks.ownerGeneration = { dataOwnerId: 'account-a', generation: 1 };
   mocks.cachedGroup = null;
   mocks.getBotGroup.mockReset().mockResolvedValue({ ok: true, group: detail() });
   mocks.sendBotGroupMessage.mockReset().mockResolvedValue({ ok: true, messageId: 'u2' });
@@ -421,6 +424,12 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
+      onAuthStateChange: (cb: (state: { isAuthenticated: boolean; dataOwnerId?: string | null; ownerGeneration?: number }) => void) => {
+        mocks.authListeners.push(cb);
+        return () => {
+          mocks.authListeners = mocks.authListeners.filter((entry) => entry !== cb);
+        };
+      },
       deviceLink: {
         invoke: mocks.remoteInvoke,
         subscribe: vi.fn(async () => ({ ok: true })),
@@ -490,6 +499,21 @@ describe('BotGroupChatView', () => {
       renderView();
       expect(screen.queryByText('Former room content')).toBeNull();
     } finally { get.mockRestore(); mocks.ownerGeneration = initial; }
+  });
+
+  it('reads a known local group once without a redundant cacheOnly read', async () => {
+    const localGroup = detail({ messages: [msg({ content: 'Local SQLite group message' })] });
+    delete (localGroup as { serverBacked?: boolean }).serverBacked;
+    window.electronAPI.maker.listBotGroups = vi.fn(async () => ({ ok: true as const, groups: [localGroup] }));
+    refreshBotGroups();
+    await waitFor(() => expect(getBotGroupListSnapshot().groups.some(g => g.id === localGroup.id)).toBe(true));
+
+    const get = vi.spyOn(window.electronAPI.maker, 'getBotGroup').mockResolvedValue({ ok: true, group: localGroup });
+    try {
+      renderView();
+      expect(await screen.findByText('Local SQLite group message')).toBeTruthy();
+      expect(get.mock.calls).toEqual([[localGroup.id, undefined]]);
+    } finally { get.mockRestore(); }
   });
 
   // Review 4362888100: main group and thread timelines own separate scroll roots.
@@ -844,6 +868,115 @@ describe('BotGroupChatView', () => {
       const reads = mocks.getBotGroup.mock.calls.length;
       await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
       expect(mocks.getBotGroup).toHaveBeenCalledTimes(reads);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  // Regression (Gatekeeper P1): when a ready timeline refresh fails with a non-retryable auth
+  // rejection or AUTH_REQUIRED response, timed retries stop without stranding the view; restoring
+  // same-owner auth refreshes the timeline automatically without needing a group push.
+  it.each(['AUTH_REQUIRED', 'ACCOUNT_REAUTH_REQUIRED'] as const)(
+    'stops timed retries on %s refresh failure and refreshes automatically on same-owner auth recovery',
+    async failureKind => {
+      const initial = detail({ serverBacked: true, historyRevision: 'live', messages: [msg({ id: 'm1', sequence: 1, content: 'Before auth drop' })] });
+      const refreshed = detail({
+        serverBacked: true,
+        historyRevision: 'live',
+        messages: [
+          msg({ id: 'm1', sequence: 1, content: 'Before auth drop' }),
+          msg({ id: 'm2', sequence: 2, content: 'Arrived after auth recovery' }),
+        ],
+      });
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: initial });
+      renderView();
+      await screen.findByText('Before auth drop');
+      vi.useFakeTimers();
+      try {
+        if (failureKind === 'AUTH_REQUIRED') {
+          mocks.getBotGroup.mockResolvedValue({ ok: false, errorCode: 'AUTH_REQUIRED', message: 'AUTH_REQUIRED' });
+        } else {
+          mocks.getBotGroup.mockRejectedValue(new Error("Error invoking remote method 'maker:bot-group:get': Error: [ACCOUNT_REAUTH_REQUIRED] reauth"));
+        }
+        const beforePush = mocks.getBotGroup.mock.calls.length;
+        await act(async () => {
+          mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'updated' }));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mocks.getBotGroup).toHaveBeenCalledTimes(beforePush + 1);
+
+        // No timed retries while auth remains invalid.
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(mocks.getBotGroup).toHaveBeenCalledTimes(beforePush + 1);
+
+        // Mismatched owner or generation auth pushes must not trigger a read.
+        await act(async () => {
+          mocks.authListeners.forEach(cb => cb({ isAuthenticated: true, dataOwnerId: 'other-account', ownerGeneration: 1 }));
+          mocks.authListeners.forEach(cb => cb({ isAuthenticated: true, dataOwnerId: 'account-a', ownerGeneration: 2 }));
+          mocks.authListeners.forEach(cb => cb({ isAuthenticated: false, dataOwnerId: 'account-a', ownerGeneration: 1 }));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mocks.getBotGroup).toHaveBeenCalledTimes(beforePush + 1);
+
+        // Same-owner auth recovery refreshes the ready timeline without any group push.
+        mocks.getBotGroup.mockResolvedValue({ ok: true, group: refreshed });
+        await act(async () => {
+          mocks.authListeners.forEach(cb => cb({ isAuthenticated: true, dataOwnerId: 'account-a', ownerGeneration: 1 }));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mocks.getBotGroup).toHaveBeenCalledTimes(beforePush + 2);
+        expect(screen.getByText('Arrived after auth recovery')).toBeTruthy();
+
+        // Routine auth updates after recovery must not emit redundant reads.
+        await act(async () => {
+          mocks.authListeners.forEach(cb => cb({ isAuthenticated: true, dataOwnerId: 'account-a', ownerGeneration: 1 }));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(mocks.getBotGroup).toHaveBeenCalledTimes(beforePush + 2);
+      } finally {
+        cleanup();
+        vi.useRealTimers();
+      }
+      expect(mocks.authListeners).toEqual([]);
+    },
+  );
+
+  it.each([false, true])('keeps the metadata cooldown across attachment auth rejection (auth in flight: %s)', async authInFlight => {
+    vi.useFakeTimers();
+    const readEarlier = detail({ messages: [msg({ id: 'older', sequence: 1, content: 'Earlier page', attachments: [{
+      id: 'file', name: 'pending.pdf', category: 'file', mimeType: 'application/pdf', size: 0, url: null, path: null, state: 'loading',
+    }] })] });
+    const latest = detail({ hasMoreBefore: true, messages: [msg({ id: 'newer', sequence: 2, content: 'Newer page' })] });
+    let rejectOlder!: (error: Error) => void;
+    const pendingOlder = () => new Promise((_resolve, reject) => { rejectOlder = reject; });
+    const authenticated = { isAuthenticated: true, dataOwnerId: 'account-a', ownerGeneration: 1 };
+    const notifyAuth = () => mocks.authListeners.forEach(listener => listener(authenticated));
+    mocks.getBotGroup.mockResolvedValueOnce({ ok: true, group: latest })
+      .mockResolvedValueOnce({ ok: true, group: readEarlier });
+    try {
+      await act(async () => { renderView(); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' })); });
+      expect(screen.getByText('Earlier page')).toBeTruthy();
+      mocks.getBotGroup.mockResolvedValueOnce({ ok: true, group: { ...latest, metadataRetryAt: Date.now() + 3_000 } })
+        .mockImplementationOnce(pendingOlder);
+      await act(async () => { mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })); });
+      expect(rejectOlder).toBeTypeOf('function');
+      const reads = mocks.getBotGroup.mock.calls.length;
+      mocks.getBotGroup.mockResolvedValueOnce({ ok: true, group: detail({ messages: [msg({ id: 'newer', sequence: 2, content: 'History recovered' })] }) })
+        .mockResolvedValue({ ok: true, group: readEarlier });
+      await act(async () => {
+        if (authInFlight) notifyAuth();
+        rejectOlder(new Error('AUTH_REQUIRED'));
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_999); });
+      expect(mocks.getBotGroup).toHaveBeenCalledTimes(reads);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      if (!authInFlight) {
+        expect(mocks.getBotGroup).toHaveBeenCalledTimes(reads);
+        await act(async () => notifyAuth());
+      }
+      expect(screen.getByText('History recovered')).toBeTruthy();
     } finally {
       cleanup();
       vi.useRealTimers();
@@ -6519,12 +6652,12 @@ it('waits for readable completed process before explaining final-only history', 
 it('keeps inspected tool details open when group work becomes history', async () => {
   const process = { groupId: 'g1', executionId: 'inspected', sessionId: 'inspected-lane', clientId: 'source', deviceId: 'original-mac' };
   const original = makerChatStore.getSnapshot(process.sessionId);
-  const snapshot = { ...original, messages: [{ clientId: 'tool', role: 'tool_use' as const,
-    content: '', toolName: 'Read', toolInput: { file_path: '/repo/notes.md' }, botPrivateReply: true,
+  const snapshot: typeof original = { ...original, messages: [{ clientId: 'tool', role: 'tool_use',
+    content: '', toolName: 'Change file', payloadCompacted: true, acp: { kind: 'edit', path: '/repo/notes.md' }, botPrivateReply: true,
     replyToClientId: 'bot-group:g1:inspected:bot', createdAt: new Date(1000).toISOString() }] };
   const read = vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue(snapshot);
   mocks.remoteInvoke.mockResolvedValue([{ clientId: 'source', role: 'user', content: 'Request' },
-    { clientId: 'tool', role: 'tool_use', content: { toolName: 'Read', input: { file_path: '/repo/notes.md' } } },
+    { clientId: 'tool', role: 'tool_use', content: { toolName: 'Change file', acpKind: 'edit', acpLocations: [{ path: '/repo/notes.md' }], input: {} } },
     { clientId: 'final', role: 'assistant', content: 'Answer', agentMeta: { turnCompleted: true } }]);
   try {
     const view = render(<Tooltip.Provider><WorkGroupBlock pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} journal isStreaming blockId={`group-process:${process.executionId}`}
@@ -6533,9 +6666,11 @@ it('keeps inspected tool details open when group work becomes history', async ()
     const segment = () => view.container.querySelector('[data-teammate-segment] > button');
     fireEvent.click(segment()!);
     expect(segment()?.getAttribute('aria-expanded')).toBe('true');
+    expect(view.container.querySelector('[data-agent-action-file-chip]')?.textContent).toContain('notes.md');
     view.rerender(<Tooltip.Provider><BotGroupProcess process={process}
       member={{ ...detail().members[0]!, isOwned: true, homeDeviceId: 'original-mac' }} /></Tooltip.Provider>);
     await waitFor(() => expect(segment()?.getAttribute('aria-expanded')).toBe('true'));
+    expect(view.container.querySelector('[data-agent-action-file-chip]')?.textContent).toContain('notes.md');
   } finally { read.mockRestore(); }
 });
 

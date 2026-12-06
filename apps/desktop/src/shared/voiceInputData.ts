@@ -205,6 +205,11 @@ export interface VoiceInputHistoryEntry {
   createdAt: number;
 }
 
+export interface VoiceInputHistoryWriteReceipt {
+  id: string;
+  ownerGeneration: number;
+}
+
 export interface VoiceInputDataSnapshot {
   settings: VoiceInputSettings;
   history: VoiceInputHistoryEntry[];
@@ -389,6 +394,50 @@ const VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT = '--cindy-voice-global-shortcut-
  */
 export function createVoiceGlobalShortcutSupportedArgument(supported: boolean): string {
   return `${VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT}${supported ? '1' : '0'}`;
+}
+
+const VOICE_OVERLAY_OS_RELEASE_ARGUMENT = '--cindy-voice-overlay-os-release=';
+const VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT = '--cindy-voice-overlay-preferred-locale=';
+const VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT = '--cindy-voice-overlay-auth-persisted-hint=';
+
+export function createVoiceOverlayOsReleaseArgument(release: string): string {
+  return `${VOICE_OVERLAY_OS_RELEASE_ARGUMENT}${release}`;
+}
+
+export function readVoiceOverlayOsReleaseFromArgv(argv: readonly string[]): string {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_OS_RELEASE_ARGUMENT)) continue;
+    return argument.slice(VOICE_OVERLAY_OS_RELEASE_ARGUMENT.length);
+  }
+  return '';
+}
+
+export function createVoiceOverlayPreferredLocaleArgument(locale: string): string {
+  return `${VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT}${locale}`;
+}
+
+export function readVoiceOverlayPreferredLocaleFromArgv(argv: readonly string[]): string | null {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT)) continue;
+    const raw = argument.slice(VOICE_OVERLAY_PREFERRED_LOCALE_ARGUMENT.length).trim();
+    return raw || null;
+  }
+  return null;
+}
+
+export function createVoiceOverlayAuthPersistedHintArgument(persisted: boolean): string {
+  return `${VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT}${persisted ? '1' : '0'}`;
+}
+
+export function readVoiceOverlayAuthPersistedHintFromArgv(argv: readonly string[]): boolean {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT)) continue;
+    return argument.slice(VOICE_OVERLAY_AUTH_PERSISTED_HINT_ARGUMENT.length) === '1';
+  }
+  return false;
 }
 
 /**

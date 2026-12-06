@@ -43,7 +43,6 @@ import {
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   computeWeightedQuotaPool,
-  isImminentRecoveryWindow,
   isShortQuotaWindow,
   isSinglePluginQuotaPool,
   quotaLevelAfterResets,
@@ -64,9 +63,11 @@ import {
   type MenubarModelUsage,
   type MenubarPlanCapacity,
   type MenubarQuotaAlert,
+  type MenubarQuotaVerdict,
   type MenubarRouting,
   type MenubarSettings,
   type MenubarSourceCell,
+  type MenubarSourceGroup,
   type MenubarStatusTextMode,
   type MenubarStrings,
   type MenubarTask,
@@ -81,7 +82,11 @@ import {
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
-export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'command-code' | 'stepfun-plan' | 'mimo-token-plan' | 'copilot' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
+export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'command-code' | 'stepfun-plan' | 'mimo-token-plan' | 'copilot' | 'bailian-personal' | 'bailian-coding' | 'zhipu' | 'plugin' | 'shared';
+
+export function isDisplayOnlyQuota(family: MenubarFamily): boolean {
+  return family === 'bailian-personal' || family === 'bailian-coding';
+}
 
 export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
@@ -94,6 +99,8 @@ export interface MenubarWindowInput {
   /** 0...100 used. */
   usedPercent: number;
   resetsAtMs: number | null;
+  /** Display-only end of a non-resetting allowance. */
+  expiresAtMs?: number;
   windowMinutes: number;
 }
 
@@ -350,9 +357,15 @@ const RESTORE_HORIZON_MS = 7 * DAY_MS;
 const MIN_PACE_ELAPSED = 0.03;
 /** Up to this many visible cells have room for the full "resets in …" phrase. */
 const ROOMY_CELL_LIMIT = 4;
+/** Above this many measured accounts the All models list pools a provider's accounts into one row. */
+const POOL_ACCOUNT_LIMIT = 6;
+/** A provider needs this many measured accounts to be worth a pooled row. */
+const POOL_MIN_MEMBERS = 3;
+/** A pooled row lists up to this many low accounts beneath it; more are summed up in one line. */
+const POOL_LISTED_LOW = 2;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
-const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'mimo-token-plan': 5, copilot: 5, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
+const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'mimo-token-plan': 5, copilot: 5, 'bailian-personal': 5, 'bailian-coding': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
   codex: ['codex', 'codex2'],
@@ -364,6 +377,7 @@ const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   'mimo-token-plan': ['fill', 'fill2', 'fill3'],
   copilot: ['fill'],
   'bailian-personal': ['fill'],
+  'bailian-coding': ['fill'],
   zhipu: ['fill', 'fill2', 'fill3'],
   plugin: ['fill', 'fill2', 'fill3'],
   shared: ['fill', 'fill2', 'fill3'],
@@ -386,20 +400,21 @@ interface SubscriptionState {
   windows: WindowState[];
   /** The limits this reading counts (model groups not in use and per-model limits left out). */
   counted: WindowState[];
-  /** The window the tube and headline read: tightest live window (Decision 1A: 5h constrains usableNow). */
+  /** The window the tube, detail headline, and verdicts read: cycle while healthy, or 5h at 0% when blocked. */
   limit: WindowState | null;
-  /** Immediately usable remaining % (Decision 1A: min across focused live windows). */
+  /** Displayed remaining %: cycle while healthy, 0% when a paired short window is exhausted. */
   remaining: number | null;
   /** Full-cycle window: the tightest long one (weekly, monthly). Read by the "use freely" check. */
   cycleLimit: WindowState | null;
-  /** Full-cycle remaining %, >= remaining when a 5h window throttles below it. */
+  /** Full-cycle remaining %, >= remaining when a paired 5h window is exhausted at 0%. */
   cycleRemaining: number | null;
-  /** The tightest window that actually limits the account; the detail page reports on it. */
-  tightest: WindowState | null;
 }
 
 function isShortWindowBlocked({ limit, cycleLimit }: Pick<SubscriptionState, 'limit' | 'cycleLimit'>): boolean {
-  return limit?.remaining === 0 && (cycleLimit?.remaining ?? 0) > 0 && isShortQuotaWindow(limit.window);
+  return limit != null
+    && limit.remaining <= 0
+    && (cycleLimit ? Math.round(cycleLimit.remaining) : 0) > 0
+    && isShortQuotaWindow(limit.window);
 }
 
 function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
@@ -428,10 +443,10 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
 }
 
 /**
- * An account reads what can be used right now: its tightest window. Its cycle is the tightest
- * long window (weekly, monthly, …), so a monthly limit below the weekly one is the cycle itself
- * and only a window of at most six hours counts as a throttle on top of it. Accounts without a
- * long window fall back to their tightest one. A plugin account metering several model groups
+ * An account normally displays its cycle (weekly, monthly, …) window while healthy. Only when a
+ * paired short window (at most six hours, e.g. 5h) is exhausted (0%) while cycle quota remains
+ * does it switch to the 5h window (0% + unlock countdown + upper cycle waterline). Accounts without
+ * a long window fall back to their tightest one. A plugin account metering several model groups
  * reads the groups of the models it has been spending on, so an idle group's low quota does not
  * stand for the one in use.
  */
@@ -444,28 +459,42 @@ function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): Sub
       (tightest, state) => (!tightest || state.remaining < tightest.remaining ? state : tightest),
       null,
     );
-  const tightest = tightestOf(limits);
   const isCycle = (state: WindowState): boolean => !isShortQuotaWindow(state.window);
   const poolGroups = groupPoolWindows(source.family, focused);
   let cycleLimit: WindowState | null = null;
   let limit: WindowState | null = null;
+  const resolveGroupLimits = (states: WindowState[]): { gCycle: WindowState | null; gLimit: WindowState | null } => {
+    const groupCycles = states.filter(isCycle);
+    const gCycle = tightestOf(groupCycles.length > 0 ? groupCycles : states);
+    const gShort = groupCycles.length > 0 ? tightestOf(states.filter((state) => !isCycle(state))) : null;
+    const gShortBlocked = gShort !== null
+      && gShort.remaining <= 0
+      && gCycle !== null
+      && Math.round(gCycle.remaining) > 0;
+    return { gCycle, gLimit: gShortBlocked ? gShort : gCycle };
+  };
+  const prefersLimit = (candidate: WindowState, current: WindowState | null): boolean => {
+    if (!current) return true;
+    if (candidate.remaining !== current.remaining) return candidate.remaining < current.remaining;
+    if (candidate.remaining <= 0) {
+      // Weekly/cycle 0% exhaustion always outranks another group's temporary 5h 0% throttle.
+      if (isCycle(candidate) !== isCycle(current)) return isCycle(candidate);
+      // Order-independent tie-break for multiple 0% groups: later reset aligns with recovery projection.
+      return (candidate.window.resetsAtMs ?? Infinity) > (current.window.resetsAtMs ?? Infinity);
+    }
+    return candidate.leftMs < current.leftMs;
+  };
   if (poolGroups) {
     // Multi-group plugin accounts: pair short & cycle windows strictly inside each model group.
     for (const group of poolGroups) {
-      const states = group.entries.map((entry) => entry.state);
-      const groupCycles = states.filter(isCycle);
-      const gCycle = tightestOf(groupCycles.length > 0 ? groupCycles : states);
-      const gUsable = tightestOf(states);
-      if (gCycle && (!cycleLimit || gCycle.remaining < cycleLimit.remaining)) cycleLimit = gCycle;
-      if (gUsable && (!limit || gUsable.remaining < limit.remaining)) limit = gUsable;
+      const { gCycle, gLimit } = resolveGroupLimits(group.entries.map((entry) => entry.state));
+      if (gCycle && prefersLimit(gCycle, cycleLimit)) cycleLimit = gCycle;
+      if (gLimit && prefersLimit(gLimit, limit)) limit = gLimit;
     }
   } else {
-    const cycles = focused.filter(isCycle);
-    cycleLimit = tightestOf(cycles.length > 0 ? cycles : focused);
-    const focusedTightest = tightestOf(focused);
-    limit = focusedTightest && cycleLimit && focusedTightest.remaining < cycleLimit.remaining
-      ? focusedTightest
-      : cycleLimit;
+    const resolved = resolveGroupLimits(focused);
+    cycleLimit = resolved.gCycle;
+    limit = resolved.gLimit;
   }
   return {
     windows,
@@ -474,7 +503,6 @@ function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): Sub
     remaining: limit ? limit.remaining : null,
     cycleLimit,
     cycleRemaining: cycleLimit ? cycleLimit.remaining : null,
-    tightest,
   };
 }
 
@@ -575,7 +603,8 @@ function quotaWindowScope(window: MenubarWindowInput) {
 }
 
 function isLiveQuotaWindow(window: MenubarWindowInput, nowMs: number): boolean {
-  return Number.isFinite(window.usedPercent) && (window.resetsAtMs === null || window.resetsAtMs > nowMs);
+  const deadline = window.resetsAtMs ?? window.expiresAtMs;
+  return Number.isFinite(window.usedPercent) && (deadline === undefined || deadline > nowMs);
 }
 
 /**
@@ -661,6 +690,13 @@ class Builder {
 
   private get t(): MenubarTranslate {
     return this.input.t;
+  }
+
+  private expiryLabel(atMs: number): string {
+    const date = new Intl.DateTimeFormat(this.input.locale, {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    }).format(atMs);
+    return this.t('cell.expiresAt', { date });
   }
 
   private state(source: MenubarSubscriptionInput): SubscriptionState {
@@ -889,7 +925,7 @@ class Builder {
 
   private actionableSubscriptions(): MenubarSubscriptionInput[] {
     // This console account is independently authorized, not bound to the model key.
-    return this.visibleSubscriptions().filter(source => source.family !== 'bailian-personal');
+    return this.visibleSubscriptions().filter(source => !isDisplayOnlyQuota(source.family));
   }
 
   private remaining(source: MenubarSubscriptionInput): number | null {
@@ -1003,7 +1039,7 @@ class Builder {
     if (!recommended) {
       const state = this.unusable();
       if (state === 'empty') {
-        const display = this.visibleSubscriptions().find(source => source.family === 'bailian-personal');
+        const display = this.visibleSubscriptions().find(source => isDisplayOnlyQuota(source.family));
         if (display) return { primary: display.brand, secondary: null, alert: false };
       }
       if (state !== 'none') {
@@ -1094,7 +1130,13 @@ class Builder {
       return [...candidates].sort((a, b) => a.remaining - b.remaining || a.leftMs - b.leftMs)[0]!;
     };
     const cycleLimit = pick([...(state.cycleLimit ? [state.cycleLimit] : []), ...scoped]);
-    const limit = pick([...(state.limit ? [state.limit] : []), ...scoped]);
+    const limit = state.limit
+      && isShortQuotaWindow(state.limit.window)
+      && state.limit.remaining <= 0
+      && cycleLimit !== null
+      && Math.round(cycleLimit.remaining) > 0
+      ? state.limit
+      : cycleLimit;
     return { limit, cycleLimit, counted: [...state.counted, ...scoped], windows };
   }
 
@@ -1181,7 +1223,7 @@ class Builder {
 
   /**
    * Percent left as a tube in the routing tree reads it. Without `models` it is the account's own
-   * tube (`min(cycle, 5h)` + optional upper `cycleFill`); with them only the windows governing
+   * tube (cycle while healthy, or 0% + upper `cycleFill` when 5h is exhausted); with them only the windows governing
    * those models count, and a per-model weekly limit caps the number. Also returns the unified
    * `poolMember` and cycle expiring signal so parent pools apply capacity-weighted math.
    */
@@ -1191,12 +1233,12 @@ class Builder {
     backed: boolean;
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
-    cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'>; cycleFill?: number };
+    cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
   } {
     if (source.kind !== 'subscription') return { cell: this.withLow(this.cell(source, false, roomy), source), remaining: null, backed: false };
     const narrowed = models === undefined ? undefined : this.narrowedState(source, models);
-    const cell = this.withLow(this.cell(source, false, roomy, narrowed), source);
     const state = narrowed ?? this.state(source);
+    const cell = this.withLow(this.cell(source, false, roomy, narrowed), source, state);
     const poolMember = this.poolMemberOf(source, models, state);
     const remaining = state.limit?.remaining ?? null;
     const cycleExpiring = remaining !== null && remaining > 0 ? this.cycleExpiringOf(source, state.cycleLimit) : undefined;
@@ -1206,20 +1248,32 @@ class Builder {
       backed: this.keptWorking(cell, source),
       shortWindowBlocked: isShortWindowBlocked(state),
       ...(poolMember ? { poolMember } : {}),
-      ...(cycleExpiring && remaining !== null ? { cycleExpiring: {
-        ...cycleExpiring, cycleFill: this.recoveryFillAt(state.counted, remaining, cycleExpiring.resetsAtMs),
-      } } : {}),
+      ...(cycleExpiring && remaining !== null ? { cycleExpiring } : {}),
     };
   }
 
-  private recoveryFillAt(counted: readonly WindowState[], remaining: number, resetsAtMs: number | null): number | undefined {
-    if (resetsAtMs === null || !isImminentRecoveryWindow(resetsAtMs, this.input.nowMs)) return undefined;
-    const projected = quotaLevelAfterResets(
-      counted.map((item) => ({ remainingPercent: item.remaining, resetsAtMs: item.window.resetsAtMs, cycle: true })),
-      resetsAtMs,
-      this.input.nowMs,
-    ).usable;
-    return projected > remaining + 0.5 ? clamp(projected / 100, 0, 1) : undefined;
+  private recoveryFillAt(
+    counted: readonly WindowState[],
+    limit: WindowState | null,
+    cycleLimit: WindowState | null,
+    resetsAtMs: number | null,
+  ): number | undefined {
+    if (!isShortWindowBlocked({ limit, cycleLimit })) return undefined;
+    const remaining = limit!.remaining;
+    if (resetsAtMs !== null && resetsAtMs > this.input.nowMs) {
+      const projected = quotaLevelAfterResets(
+        counted.map((item) => ({
+          remainingPercent: item.remaining,
+          resetsAtMs: item.window.resetsAtMs,
+          cycle: !isShortQuotaWindow(item.window),
+        })),
+        resetsAtMs,
+        this.input.nowMs,
+      ).usable;
+      return projected > remaining + 0.5 ? clamp(projected / 100, 0, 1) : undefined;
+    }
+    const cycleRemaining = cycleLimit?.remaining ?? 0;
+    return cycleRemaining > remaining + 0.5 ? clamp(cycleRemaining / 100, 0, 1) : undefined;
   }
 
   /** Provider-level name for an unmerged standalone subscription on the top row of Providers. */
@@ -1304,7 +1358,7 @@ class Builder {
   private quotaAlert(tubes: readonly MenubarAlertTube[]): MenubarQuotaAlert | undefined {
     // A display-only account (Bailian's console quota) is shown but Cindy never runs on it.
     const live = tubes.filter(({ cell, source }) =>
-      cell.fill !== null && !cell.stale && !(source?.kind === 'subscription' && source.family === 'bailian-personal'));
+      cell.fill !== null && !cell.stale && !(source?.kind === 'subscription' && isDisplayOnlyQuota(source.family)));
     if (live.length === 0) return undefined;
     // Used up with nothing keeping it working: credits, or the account's own balance.
     const empty = ({ cell, shortWindowBlocked }: MenubarAlertTube) => cell.low === true && cell.fill === 0 && !shortWindowBlocked;
@@ -1342,10 +1396,153 @@ class Builder {
     return cell.fill !== null && !cell.stale && (cell.reserve || this.balanceBacked(source));
   }
 
-  /** Marks a cell `low`: colored, read from a reachable computer, and not kept working by credits or a balance. */
-  private withLow(cell: MenubarSourceCell, source: MenubarSourceInput): MenubarSourceCell {
-    if (cell.fill !== null && cell.level !== 'normal' && !cell.stale && !this.keptWorking(cell, source)) cell.low = true;
+  /** Marks a colored, reachable cell as low unless backed or temporarily throttled. */
+  private withLow(cell: MenubarSourceCell, source: MenubarSourceInput, state?: Pick<SubscriptionState, 'limit' | 'cycleLimit'>): MenubarSourceCell {
+    if (cell.fill !== null && cell.level !== 'normal' && !cell.stale && !this.keptWorking(cell, source)
+      && !(state && isShortWindowBlocked(state))) cell.low = true;
     return cell;
+  }
+
+  // ── All models tab (macOS panel) ──────────────────────────────────────────
+
+  /**
+   * Says whether anything needs the user before any number does, over every account on its own
+   * row. The colored states name what the rows beneath show in color; the all-clear stays quiet.
+   */
+  private quotaVerdict(cells: readonly MenubarSourceCell[]): MenubarQuotaVerdict {
+    // A display-only account (Bailian's console quota) is listed, but Cindy never runs on it.
+    const displayOnly = new Set(this.visibleSubscriptions().filter((source) => isDisplayOnlyQuota(source.family)).map((source) => source.id));
+    const measured = cells.filter((cell) => cell.fill !== null && !displayOnly.has(cell.id));
+    const count = measured.length > 1 ? this.t('verdict.count', { n: measured.length }) : null;
+    // A reading from a computer that cannot be reached stays listed but says nothing about now.
+    const reachable = measured.filter((cell) => !cell.stale);
+    // A used-up window that credits or the account's own balance keep working is neither
+    // "used up" nor "running low".
+    const onCredits = reachable.some((cell) => cell.reserve) || this.visible.some((source) => this.balanceBacked(source));
+    const recommended = this.recommended();
+    const reserveIds = new Set(reachable.filter((cell) => cell.reserve).map((cell) => cell.id));
+    const throttled = this.actionableSubscriptions().flatMap((source) => {
+      if (source.lastSeenAtMs != null || reserveIds.has(source.id) || this.balanceBacked(source)) return [];
+      const state = this.state(source);
+      return isShortWindowBlocked(state) ? [{ source, resetsAtMs: state.limit?.window.resetsAtMs ?? null }] : [];
+    });
+    if (!recommended && !onCredits && throttled.length === 0) {
+      const state = this.unusable();
+      if (state === 'unread') return { text: this.t('verdict.unread'), level: 'normal', detail: null, count: null };
+      // Only display-only accounts (Bailian's console quota): name them as the headline does, rather
+      // than "nothing with a quota yet" above rows that show one.
+      if (state === 'empty' && displayOnly.size > 0) return { text: this.headline().primary, level: 'normal', detail: null, count };
+      if (state === 'empty') return { text: this.t('verdict.empty'), level: 'normal', detail: this.t('headline.emptyHint'), count: null };
+      // Name only a reset that brings quota back to this computer.
+      return { text: this.t('verdict.none'), level: 'error', detail: this.headline(true).secondary, count };
+    }
+    const subscriptionsMeasured = this.actionableSubscriptions().some((source) => this.usableRemaining(source) !== null);
+    if (recommended?.kind === 'balance' && subscriptionsMeasured && !onCredits && throttled.length === 0) {
+      return {
+        text: this.t('headline.subscriptionsUsed'),
+        level: 'error',
+        detail: this.t(recommended.quota ? 'headline.quota' : 'headline.balance'),
+        count,
+      };
+    }
+    const low = measured.filter((cell) => cell.low);
+    if (low.length > 0) {
+      const only = low.length === 1 ? low[0]! : null;
+      // Empty accounts are past "running low": say so, and when a single one is back if known.
+      const used = low.every((cell) => cell.fill === 0);
+      const backAtMs = only && used && typeof only.resetsAtMs === 'number' && only.resetsAtMs > this.input.nowMs ? only.resetsAtMs : null;
+      return {
+        text: !only
+          ? this.t(used ? 'verdict.usedMany' : 'verdict.low', { n: low.length })
+          : backAtMs !== null
+            ? this.t('headline.restore', { name: only.name, duration: this.duration(backAtMs - this.input.nowMs) })
+            : this.t(used ? 'verdict.usedOne' : 'headline.soon', { name: only.name }),
+        level: low.some((cell) => cell.level === 'error') ? 'error' : 'warn',
+        detail: null,
+        count,
+      };
+    }
+    if (throttled.length > 0) {
+      const next = throttled
+        .filter((entry): entry is { source: MenubarSubscriptionInput; resetsAtMs: number } =>
+          entry.resetsAtMs !== null && entry.resetsAtMs > this.input.nowMs)
+        .sort((left, right) => left.resetsAtMs - right.resetsAtMs)[0];
+      const recovery = next
+        ? this.t('headline.restore', { name: this.who(next.source), duration: this.duration(next.resetsAtMs - this.input.nowMs) })
+        : this.t('headline.waitReset');
+      return recommended?.kind === 'balance'
+        ? { text: this.t(recommended.quota ? 'headline.quota' : 'headline.balance'), level: 'normal', detail: recovery, count }
+        : { text: recovery, level: 'normal', detail: null, count };
+    }
+    const n = reachable.length;
+    const text = n === 1
+      ? this.t('verdict.fineOne', { name: reachable[0]!.name })
+      : n === 2
+        ? this.t('verdict.fineBoth')
+        : this.t('verdict.fineAll', { n });
+    return { text, level: 'normal', detail: null, count: null };
+  }
+
+  /**
+   * Pools a provider's accounts into one row once the list is long. Marks the member cells
+   * and returns the rows; a short list, or a provider with a couple of accounts, stays flat.
+   */
+  private pool(cells: MenubarSourceCell[]): MenubarSourceGroup[] {
+    const byId = new Map(cells.map((cell) => [cell.id, cell]));
+    const measured = cells.filter((cell) => cell.fill !== null);
+    if (measured.length <= POOL_ACCOUNT_LIMIT) return [];
+    const pools = new Map<string, { source: MenubarSubscriptionInput; members: MenubarSourceCell[] }>();
+    for (const source of this.visibleSubscriptions()) {
+      const cell = byId.get(source.id);
+      // An unreachable computer's reading keeps its own row, where its age shows: a short bar
+      // in the pooled row would pass an old level off as quota available now.
+      if (!cell || cell.fill === null || cell.stale) continue;
+      const id = `pool:${source.family}:${source.brand}`;
+      const entry = pools.get(id) ?? { source, members: [] };
+      entry.members.push(cell);
+      pools.set(id, entry);
+    }
+    const groups: MenubarSourceGroup[] = [];
+    for (const [id, { source, members }] of pools) {
+      if (members.length < POOL_MIN_MEMBERS) continue;
+      for (const cell of members) cell.groupId = id;
+      const low = members.filter((cell) => cell.low);
+      let summary: MenubarSourceGroup['summary'] = null;
+      if (low.length > POOL_LISTED_LOW) {
+        const resets = low
+          .map((cell) => cell.resetsAtMs ?? null)
+          .filter((at): at is number => at !== null && at > this.input.nowMs);
+        const used = low.every((cell) => cell.fill === 0);
+        const text = low.length === members.length
+          ? this.t(used ? 'pool.usedAll' : 'pool.lowAll')
+          : this.t(used ? 'pool.used' : 'pool.low', { n: low.length });
+        summary = {
+          text: resets.length ? `${text} · ${this.t('pool.nextReset')}` : text,
+          when: resets.length ? this.shortDuration(Math.min(...resets) - this.input.nowMs) : '',
+          level: low.some((cell) => cell.level === 'error') ? 'error' : 'warn',
+        };
+      }
+      // Averaged in whole millionths of a percent: summing fractions leaves 15 accounts at 10%
+      // a hair above 10, which would color the pool milder than every one of its members.
+      const percent = Math.round(members.reduce((sum, cell) => sum + (cell.fill ?? 0), 0) / members.length * 1e8) / 1e6;
+      const recoveries = percent === 0
+        ? members.flatMap(({ cycleFill, resetsAtMs, fill }) =>
+            cycleFill != null && resetsAtMs != null ? [{ resetsAtMs, gain: cycleFill - (fill ?? 0) }] : [])
+        : [];
+      const nextReset = Math.min(...recoveries.map(({ resetsAtMs }) => resetsAtMs));
+      const gain = recoveries.reduce((sum, recovery) => sum + (recovery.resetsAtMs === nextReset ? recovery.gain : 0), 0);
+      groups.push({
+        id,
+        logoSvg: source.logoSvg,
+        name: source.brand,
+        fill: percent / 100,
+        ...(gain > 0 ? { cycleFill: clamp(percent / 100 + gain / members.length, 0, 1) } : {}),
+        level: levelOf(percent),
+        summary,
+        accessibilityLabel: `${source.brand} · ${this.t('verdict.count', { n: members.length })}`,
+      });
+    }
+    return groups;
   }
 
   // ── Cells ─────────────────────────────────────────────────────────────────
@@ -1353,7 +1550,8 @@ class Builder {
   private cells(): MenubarSourceCell[] {
     const recommended = this.recommended();
     const roomy = this.visible.length <= ROOMY_CELL_LIMIT;
-    return this.visible.map((source) => this.withLow(this.cell(source, source === recommended, roomy), source));
+    return this.visible.map((source) => this.withLow(this.cell(source, source === recommended, roomy), source,
+      source.kind === 'subscription' ? this.state(source) : undefined));
   }
 
   /** A quota counts down to its reset like a subscription; a wallet says how long it lasts. */
@@ -1372,7 +1570,7 @@ class Builder {
     roomy: boolean,
     modelOverride?: { limit: WindowState | null; cycleLimit: WindowState | null; counted: WindowState[] },
   ): MenubarSourceCell {
-    const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true && !(source.kind === 'subscription' && source.family === 'bailian-personal') };
+    const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true && !(source.kind === 'subscription' && isDisplayOnlyQuota(source.family)) };
     if (source.kind === 'payg') {
       const label = this.t(source.billing === 'api' ? 'cell.payg' : 'cell.plan');
       const name = this.sourceTitle(source);
@@ -1473,6 +1671,8 @@ class Builder {
       when = this.ago(seenAtMs);
     } else if (limit.window.resetsAtMs !== null) {
       when = this.shortDuration(limit.window.resetsAtMs - this.input.nowMs);
+    } else if (limit.window.expiresAtMs !== undefined) {
+      when = this.expiryLabel(limit.window.expiresAtMs);
     } else if (cycleLimit.window.resetsAtMs !== null) {
       when = this.shortDuration(cycleLimit.window.resetsAtMs - this.input.nowMs);
     }
@@ -1485,11 +1685,11 @@ class Builder {
     const whenLevel = unusedAtReset ? panelLevel(resetTimeLevel(cycleLimit.leftMs, true)) : 'normal';
     const isExpiring = !source.shared && unusedAtReset && whenLevel !== 'normal'
       && cycleLimit.window.resetsAtMs !== null && cycleLimit.window.resetsAtMs > this.input.nowMs;
-    const resetsAtMs = seenAtMs !== null ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
-    // The hatched level is what can be used right after the countdown shown, drawn only when that
-    // is within five hours: every window that has reset by then is full again, every other one
-    // still caps (a weekly reset lifts neither the 5h window nor a monthly limit).
-    const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, remaining, resetsAtMs);
+    const resetsAtMs = seenAtMs !== null || limit.window.expiresAtMs !== undefined
+      ? null : (limit.window.resetsAtMs ?? cycleLimit.window.resetsAtMs);
+    // The hatched/dashed waterline is shown only when the account is truly blocked by a 5h/short
+    // limit at 0% while cycle quota remains, showing the level unlocked right after that reset.
+    const cycleFill = reserve ? undefined : this.recoveryFillAt((modelOverride ?? state).counted, limit, cycleLimit, resetsAtMs);
     return {
       ...base,
       name,
@@ -1664,19 +1864,19 @@ class Builder {
       : source.device && !source.shared
         ? this.who(source)
         : (custom ?? providerName ?? source.brand);
-    // The detail page is about what actually limits the account, not the tube's weekly view.
-    const limit = state.tightest;
+    // Align detail primary reading with the tube: cycle while healthy, 5h only when exhausted at 0%.
+    const limit = state.limit;
     const handle = this.handle(source);
     const resets = source.resetCredits?.count ?? 0;
     // An account on another computer runs there; this computer cannot start a task on it directly.
-    let actionLabel = source.family === 'bailian-personal'
+    let actionLabel = isDisplayOnlyQuota(source.family)
       ? this.t('action.manage')
       : source.device || source.shared
       ? this.t('action.openApp')
       : this.t('action.newTask', {
           name: source.pooled ? (providerName ?? source.brand) : (custom ?? handle ?? source.brand),
         });
-    let action: MenubarDetailAction = source.family === 'bailian-personal'
+    let action: MenubarDetailAction = isDisplayOnlyQuota(source.family)
       ? { kind: 'open-settings' }
       : source.device || source.shared
       ? { kind: 'open-app' }
@@ -1761,6 +1961,13 @@ class Builder {
     }
     const facts: MenubarFact[] = [];
     for (const window of limits) {
+      if (window.window.expiresAtMs !== undefined) {
+        facts.push({
+          label: this.windowLabel(window.window),
+          value: this.expiryLabel(window.window.expiresAtMs),
+          sub: this.t('fact.timeLeft', { duration: this.duration(window.window.expiresAtMs - this.input.nowMs) }),
+        });
+      }
       if (window.window.resetsAtMs === null) continue;
       facts.push({
         label: window.remaining <= 0 ? this.t('fact.resetsFull') : this.t('fact.windowResets', { window: this.windowLabel(window.window) }),
@@ -1953,9 +2160,19 @@ class Builder {
     const extraFacts = this.subscriptionExtraFacts(source, resets);
     const builtGroups = poolGroups.map((group) => {
       const entries = group.entries;
-      const groupLimit = entries.reduce((tightest, entry) =>
+      const cycleEntries = entries.filter((entry) => !isShortQuotaWindow(entry.state.window));
+      const groupCycle = (cycleEntries.length > 0 ? cycleEntries : entries).reduce((tightest, entry) =>
         entry.state.remaining < tightest.state.remaining ? entry : tightest,
       );
+      const shortEntries = cycleEntries.length > 0 ? entries.filter((entry) => isShortQuotaWindow(entry.state.window)) : [];
+      const groupShort = shortEntries.length > 0
+        ? shortEntries.reduce((tightest, entry) => (entry.state.remaining < tightest.state.remaining ? entry : tightest))
+        : null;
+      const groupLimit = groupShort !== null
+        && groupShort.state.remaining <= 0
+        && Math.round(groupCycle.state.remaining) > 0
+        ? groupShort
+        : groupCycle;
       const remaining = groupLimit.state.remaining;
       const level = levelOf(remaining);
       const multi = entries.length > 1;
@@ -1971,9 +2188,6 @@ class Builder {
           at: this.at(entry.state.window.resetsAtMs!),
         }))
         .join(this.t('headline.joiner'));
-      const groupCycle = entries.filter((entry) => !isShortQuotaWindow(entry.state.window))
-        .reduce<typeof groupLimit | null>((tightest, entry) =>
-          !tightest || entry.state.remaining < tightest.state.remaining ? entry : tightest, null) ?? groupLimit;
       const say = this.subscriptionSay(
         source, groupLimit.state, limitPeriod, refreshList, resets,
         this.detailSpare(source, groupCycle.state, this.periodLabel(groupCycle.periodRaw)),
@@ -2522,9 +2736,9 @@ class Builder {
       if (remaining === null || resetsAtMs === null || resetsAtMs <= this.input.nowMs) return [];
       const meta = source ? this.expiringMeta(source) : { title: cell.name };
       const key = memberKeyById.get(cell.id) ?? cell.id;
+      const { cycleFill: _droppedCycleFill, ...baseCell } = cell;
       const itemCell: MenubarSourceCell = {
-        ...cell,
-        cycleFill: state && state.remaining !== null ? this.recoveryFillAt(state.counted, state.remaining, resetsAtMs) : cell.cycleFill,
+        ...baseCell,
         id: `exp:${cell.id}`,
         emphasized: false,
         when: this.shortDuration(resetsAtMs - this.input.nowMs),
@@ -2580,6 +2794,13 @@ class Builder {
         shortWindowBlocked: source?.kind === 'subscription' && isShortWindowBlocked(this.state(source)),
       };
     }));
+    // The All models tab, only when the tree folds or reads accounts differently from one row each.
+    const allModels = routing && allModelsDiffer(routing, sources);
+    if (routing && allModels) {
+      routing.allModels = { label: this.t('routing.scopeAll') };
+      if (this.input.settings.routingScope === 'all') routing.defaultScope = 'all';
+    }
+    const sourceGroups = allModels ? this.pool(sources) : [];
     return {
       locale: this.input.locale,
       moneySymbol: this.input.moneySymbol,
@@ -2595,6 +2816,8 @@ class Builder {
       ...(expiring ?? {}),
       ...(quotaAlert ? { quotaAlert } : {}),
       sources,
+      ...(allModels ? { quotaVerdict: this.quotaVerdict(sources) } : {}),
+      ...(sourceGroups.length ? { sourceGroups } : {}),
       ...(routing ? { routing } : {}),
       details: this.details(),
       taskSummary: tasks.summary,
@@ -2618,7 +2841,7 @@ class Builder {
         if (source.available > 0 && (days === null || days > 1)) return false;
         continue;
       }
-      if (source.kind !== 'subscription' || source.family === 'bailian-personal') continue;
+      if (source.kind !== 'subscription' || isDisplayOnlyQuota(source.family)) continue;
       const remaining = this.cycleRemaining(source);
       if (remaining === null) {
         if (!source.lastSeenAtMs) {
@@ -2635,6 +2858,32 @@ class Builder {
     }
     return known > 0;
   }
+}
+
+/**
+ * Whether the All models tab would show something the Providers scope does not: an account that
+ * scope folds into a merged provider or an account pool, an account it leaves out, or one it reads
+ * for fewer models. When every top tube there is one account with the reading its row would have,
+ * the two views say the same thing and the panel keeps the tree alone.
+ */
+export function allModelsDiffer(routing: MenubarRouting, sources: readonly MenubarSourceCell[]): boolean {
+  const providers = routing.scopes.find((scope) => scope.id !== 'routes');
+  if (!providers || providers.nodeIds.length !== sources.length) return true;
+  const flat = new Map(sources.map((cell) => [cell.id, cell]));
+  const seen = new Set<string>();
+  for (const id of providers.nodeIds) {
+    const node = routing.nodes[id];
+    if (!node || node.childIds.length > 0 || !node.detailId || seen.has(node.detailId)) return true;
+    seen.add(node.detailId);
+    const cell = flat.get(node.detailId);
+    if (!cell) return true;
+    const routed = node.cell;
+    if (cell.value !== routed.value || cell.valueUnit !== routed.valueUnit || cell.valueLabel !== routed.valueLabel
+      || cell.fill !== routed.fill || cell.level !== routed.level || cell.reserve !== routed.reserve
+      || (cell.cycleFill ?? null) !== (routed.cycleFill ?? null) || (cell.resetsAtMs ?? null) !== (routed.resetsAtMs ?? null)
+      || cell.when !== routed.when || cell.whenLevel !== routed.whenLevel) return true;
+  }
+  return false;
 }
 
 export function buildMenubarView(input: MenubarBuildInput): MenubarView {

@@ -17,8 +17,19 @@ export interface ComposerSheetProps {
   /** Protect an unsaved or in-flight form; explicit Back/Save remains available. */
   preventDismiss?: boolean;
   nativeHeader?: ReactNode;
-  /** Keep the native root list mounted while a secondary page is shown. */
-  nativeRoot?: { active: boolean; header?: ReactNode; content: ReactNode; initialScrollTargetId?: string };
+  /**
+   * Keep the native root list mounted while a secondary page is shown.
+   * `scrollResetKey`: changes only when the Form must reset scroll offset (scrolled away or iOS < 18).
+   * `scrollModifiers`: extra SwiftUI scroll modifiers (such as `onScrollPhaseChange`) applied to the root Form.
+   */
+  nativeRoot?: {
+    active: boolean;
+    header?: ReactNode;
+    content: ReactNode;
+    initialScrollTargetId?: string;
+    scrollResetKey?: string;
+    scrollModifiers?: unknown[];
+  };
   visible: boolean;
   onClose(): void;
   onClosed?(): void;

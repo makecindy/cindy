@@ -5,6 +5,7 @@ import {
   projectSessionDetail,
   projectSessionReadResult,
   selectOrdinarySessionListRows,
+  selectOrdinarySessionWithCount,
   selectSessionWithCount,
 } from '../../desktop/src/main/localDb/sessionQueries.js';
 
@@ -23,11 +24,14 @@ export async function readHostSessionList(db: DbClient['drizzle'], body?: Record
   return rows.map(row => projectSessionReadResult(flattenSessionReadRow(row)));
 }
 
-export async function readHostSession(db: DbClient['drizzle'], sessionId: string) {
+export async function readHostSession(db: DbClient['drizzle'], sessionId: string, ordinaryOnly = false) {
   const [row, imAttached] = await Promise.all([
-    selectSessionWithCount(db, sessionId),
+    ordinaryOnly ? selectOrdinarySessionWithCount(db, sessionId) : selectSessionWithCount(db, sessionId),
     isSessionImAttachedInDb(db, sessionId),
   ]);
-  if (!row || row.status === 'deleted') throw new Error('session not found');
+  if (!row || row.status === 'deleted') {
+    if (ordinaryOnly) return null;
+    throw new Error('session not found');
+  }
   return { ...projectSessionDetail(row), imAttached };
 }

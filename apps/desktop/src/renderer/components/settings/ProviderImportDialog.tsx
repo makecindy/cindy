@@ -12,6 +12,7 @@ import type { ProviderImportPreview } from '../../../shared/providerImport';
 import { PROVIDER_IMPORT_EXAMPLE_JSON, PROVIDER_IMPORT_BATCH_EXAMPLE_JSON } from '../../../shared/providerImportExample';
 import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
+import { useProvidersPageApi } from './providersPageApi';
 
 interface ProviderImportDialogProps {
   importId: string;
@@ -21,6 +22,7 @@ interface ProviderImportDialogProps {
 
 /** The native picker and secret-bearing file stay in Main; only a draft id comes back. */
 export function ProviderImportFileButton({ onImported }: { onImported: (id: string | string[]) => void }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [showFormat, setShowFormat] = useState(false);
@@ -38,14 +40,14 @@ export function ProviderImportFileButton({ onImported }: { onImported: (id: stri
     busyRef.current = true;
     setBusy(true);
     try {
-      const id = await window.electronAPI.maker.importProviderFile();
+      const id = await pageApi.maker.importProviderFile();
       if (id) {
         if (alive.current) {
           setOpen(false);
           onImported(id);
         }
         else for (const draftId of Array.isArray(id) ? id : [id])
-          void window.electronAPI.maker.cancelProviderImport(draftId).catch(() => undefined);
+          void pageApi.maker.cancelProviderImport(draftId).catch(() => undefined);
       }
     } catch (error) {
       if (alive.current) {
@@ -164,6 +166,7 @@ export function ProviderImportFileButton({ onImported }: { onImported: (id: stri
 const NEW_CONNECTION_TARGET = '__new-connection';
 
 export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImportDialogProps) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const [preview, setPreview] = useState<ProviderImportPreview | null>(null);
   const previewRef = useRef<ProviderImportPreview | null>(null);
@@ -190,7 +193,7 @@ export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImpo
       // or a different import releases the secret-bearing draft.
       queueMicrotask(() => {
         if (!alive.current || activeImportId.current !== importId) {
-          void window.electronAPI.maker.cancelProviderImport(importId).catch(() => undefined);
+          void pageApi.maker.cancelProviderImport(importId).catch(() => undefined);
         }
       });
     };
@@ -200,7 +203,7 @@ export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImpo
     let cancelled = false;
     previewRef.current = null;
     setLoading(true);
-    void window.electronAPI.maker
+    void pageApi.maker
       .previewProviderImport(importId, target || undefined)
       .then((value) => {
         if (!cancelled && alive.current) {
@@ -226,7 +229,7 @@ export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImpo
     if (savingRef.current || !alive.current) return;
     alive.current = false;
     oauth.cancelOwnedLogin();
-    void window.electronAPI.maker.cancelProviderImport(importId).catch(() => undefined);
+    void pageApi.maker.cancelProviderImport(importId).catch(() => undefined);
     onClose(createdId ?? undefined);
   }
 
@@ -236,7 +239,7 @@ export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImpo
     setAuthorizing(true);
     const ownership = oauth.beginOwnedLogin();
     try {
-      const result = await window.electronAPI.maker.providerOAuthLogin(providerId, {
+      const result = await pageApi.maker.providerOAuthLogin(providerId, {
         ownerId: ownership.ownerId,
       });
       if (!alive.current) return;
@@ -267,7 +270,7 @@ export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImpo
         if (alive.current) await login(createdId, review.name);
         return;
       }
-      const result = await window.electronAPI.maker.confirmProviderImport(
+      const result = await pageApi.maker.confirmProviderImport(
         importId,
         target || undefined,
         interrupt,
@@ -304,7 +307,7 @@ export function ProviderImportDialog({ importId, onClose, onDone }: ProviderImpo
       else {
         // Main does not interrupt a confirmed write. If it failed after unmount,
         // release the now-retryable draft as well as the earlier cleanup attempt.
-        void window.electronAPI.maker.cancelProviderImport(importId).catch(() => undefined);
+        void pageApi.maker.cancelProviderImport(importId).catch(() => undefined);
       }
     }
   }
@@ -464,6 +467,7 @@ export function ProviderImportBatchDialog({ importIds, onClose, onDone }: {
   onClose: () => void;
   onDone: (providerId: string) => void;
 }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const [rows, setRows] = useState<BatchRow[]>(() => importIds.map(id => ({ id, status: 'loading', selected: false })));
   const [saving, setSaving] = useState(false);
@@ -494,7 +498,7 @@ export function ProviderImportBatchDialog({ importIds, onClose, onDone }: {
     let cancelled = false;
     void Promise.all(importIds.map(async id => {
       try {
-        const preview = await window.electronAPI.maker.previewProviderImport(id);
+        const preview = await pageApi.maker.previewProviderImport(id);
         return { id, preview, status: preview.authMethod === 'oauth' ? 'manual' : 'ready', selected: preview.authMethod !== 'oauth' } as BatchRow;
       } catch {
         return { id, status: 'invalid', selected: false } as BatchRow;
@@ -505,7 +509,7 @@ export function ProviderImportBatchDialog({ importIds, onClose, onDone }: {
       alive.current = false;
       queueMicrotask(() => {
         if (!alive.current) for (const id of importIds)
-          void window.electronAPI.maker.cancelProviderImport(id).catch(() => undefined);
+          void pageApi.maker.cancelProviderImport(id).catch(() => undefined);
       });
     };
   }, [importIds]);
@@ -529,7 +533,7 @@ export function ProviderImportBatchDialog({ importIds, onClose, onDone }: {
         patchRow(row.id, { status: 'saving' });
         try {
           // Never consent to interruption or run OAuth implicitly for a batch.
-          const result = await window.electronAPI.maker.confirmProviderImport(row.id);
+          const result = await pageApi.maker.confirmProviderImport(row.id);
           if (!alive.current) break;
           if (result.ok) {
             lastSavedId.current = result.providerId;
@@ -544,7 +548,7 @@ export function ProviderImportBatchDialog({ importIds, onClose, onDone }: {
             else patchRow(row.id, { status: 'failed' });
           }
         } finally {
-          if (!alive.current) void window.electronAPI.maker.cancelProviderImport(row.id).catch(() => undefined);
+          if (!alive.current) void pageApi.maker.cancelProviderImport(row.id).catch(() => undefined);
         }
       }
     } finally {

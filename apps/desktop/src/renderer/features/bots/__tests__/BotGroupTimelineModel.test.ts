@@ -213,7 +213,7 @@ describe('names in multi-owner groups', () => {
   const plain = { ...theirs, name: 'Dash', ownerName: 'Chris', isOwned: false };
   const mine = { ...theirs, name: 'LiZi', ownerName: 'Me', isOwned: true };
 
-  it('shows another owner’s teammate as 伙伴名 (主人昵称), once', () => {
+  it('shows another owner’s teammate as 伙伴名 (所属用户昵称), once', () => {
     expect(botGroupMemberDisplayName(theirs)).toBe('Cindy (Chris)');
     expect(botGroupMemberDisplayName(plain)).toBe('Dash (Chris)');
     expect(botGroupMemberDisplayName(mine)).toBe('LiZi');

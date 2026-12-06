@@ -653,6 +653,13 @@ function isLocalReviewHostKey(key: string): boolean {
   return key.startsWith(LOCAL_REVIEW_HOST_PREFIX);
 }
 
+function isLocalMemorySessionHostKey(key: string): boolean {
+  return !key.startsWith('remote:') &&
+    !isLocalControlPlaneHostKey(key) &&
+    !isLocalForkHostKey(key) &&
+    !isLocalReviewHostKey(key);
+}
+
 /** Explicit custom windows need a static catalog, so each such session gets its own app-server. */
 const LOCAL_CUSTOM_CONTEXT_HOST_PREFIX = 'local-custom-context:';
 
@@ -2170,7 +2177,8 @@ export class CodexAgent extends BaseAgent {
    *  - host 重建/dispose: server 重启会丢内存 enablement, 清掉对应 key 让下次 ensure 再 push
    *  - setMemory 后立即 RPC 同步所有 live host; 无 live host 时在下一次 startSession ensure 时补齐
    */
-  private memoryOverridePushedByHost = new Map<string, boolean | undefined>();
+  private memoryOverridePushedByHost = new Map<string, { enabled: boolean; process: object }>();
+  private guardedMemoryDispatches = new WeakMap<AppServerHost, object>();
   constructor(deps: AgentDeps) {
     super(deps);
     this.capabilities = this.buildCapabilities(CAPABILITIES);
@@ -6150,59 +6158,48 @@ assertRouteCurrent();
         `Cindy Review requires Codex app-server 0.145.0 or newer for plugin and Skill isolation (current: ${initResp.userAgent ?? 'unknown'})`,
       );
     }
-    if (requiresCodexCapabilitySkillDiscovery(capabilityRoutingPolicy)) {
-      try {
-        // Local custom providers use a dedicated control-plane host so skills/list
-        // cannot reload a reused ChatGPT OAuth session host. Remote sessions must
-        // keep discovery on their daemon because its cwd and CODEX_HOME are remote.
-        // See: https://github.com/makecindy/cindy/issues/3467
-        const useLocalSkillDiscoveryHost =
-          !opts.remoteHostId && sessionCredentialMode === 'provider-oauth';
-        const skillDiscoveryHostKey = useLocalSkillDiscoveryHost
-          ? codexLocalAuthHostIdentity(localControlPlaneHostKey('provider-oauth'), 'isolated')
-          : currentHostKey;
-        const skillDiscoveryHost = useLocalSkillDiscoveryHost
-          ? await this.getHost(undefined, 'provider-oauth', {
-              keyOverride: skillDiscoveryHostKey,
-              localAuthPolicy: 'isolated',
-              hostPurpose: 'control-plane',
-            })
-          : host;
-        const skillDiscoveryHostGeneration = useLocalSkillDiscoveryHost
-          ? (this.hostGenerations.get(skillDiscoveryHostKey) ?? 0)
-          : hostGeneration;
-        const assertCurrentSkillDiscoveryHost = (): void => {
-          assertCurrentHost('capability Skill discovery');
-          if (!useLocalSkillDiscoveryHost) return;
-          if (
-            this.hosts.get(skillDiscoveryHostKey) === skillDiscoveryHost
-            && (this.hostGenerations.get(skillDiscoveryHostKey) ?? 0)
-              === skillDiscoveryHostGeneration
-          ) {
-            return;
-          }
-          log.warn('codex Skill discovery rejected after control-plane host replacement', {
-            hostKey: skillDiscoveryHostKey,
-            credentialMode: sessionCredentialMode,
-          });
-          throw new Error(
-            'Codex Skill discovery expired because its control-plane app-server was replaced',
-          );
-        };
-        assertCurrentSkillDiscoveryHost();
+    // Local custom providers without a scoped runtime home use a control-plane
+    // host so skills/list cannot reload a reused ChatGPT OAuth session host.
+    // A scoped home (including guests) or a remote daemon owns its own catalog.
+    // See: https://github.com/makecindy/cindy/issues/3467
+    const skillDiscoveryHostKey = !opts.remoteHostId && !sessionStorage && sessionCredentialMode === 'provider-oauth'
+      ? codexLocalAuthHostIdentity(localControlPlaneHostKey('provider-oauth'), 'isolated')
+      : null;
+    const listSessionSkills = async (timeoutMs?: number, startupCatalog?: typeof refreshedSkills) => {
+      assertCurrentHost('Skill discovery');
+      if (skillDiscoveryHostKey === null) {
         // Reuse the force-reloaded catalog just fetched on this same host and
         // cwd right after prepareCodexSkills, avoiding a duplicate skills/list RPC.
-        // provider-oauth uses an isolated control-plane host (#3467) and always queries it.
-        const { skills, errors } =
-          !useLocalSkillDiscoveryHost && refreshedSkills
-            ? refreshedSkills
-            : await this.listSkillsForHost(
-                skillDiscoveryHost,
-                opts.workingDir,
-                false,
-                CRITICAL_THREAD_RPC_TIMEOUT_MS,
-              );
-        assertCurrentSkillDiscoveryHost();
+        const catalog = startupCatalog ?? await this.listSkillsForHost(host, opts.workingDir, false, timeoutMs);
+        assertCurrentHost('Skill discovery');
+        return catalog;
+      }
+      const skillDiscoveryHost = await this.getHost(undefined, 'provider-oauth', {
+        keyOverride: skillDiscoveryHostKey,
+        localAuthPolicy: 'isolated',
+        hostPurpose: 'control-plane',
+      });
+      const skillDiscoveryHostGeneration = this.hostGenerations.get(skillDiscoveryHostKey) ?? 0;
+      const assertCurrentSkillDiscoveryHost = (): void => {
+        assertCurrentHost('Skill discovery');
+        if (
+          this.hosts.get(skillDiscoveryHostKey) === skillDiscoveryHost
+          && (this.hostGenerations.get(skillDiscoveryHostKey) ?? 0) === skillDiscoveryHostGeneration
+        ) return;
+        log.warn('codex Skill discovery rejected after control-plane host replacement', {
+          hostKey: skillDiscoveryHostKey,
+          credentialMode: sessionCredentialMode,
+        });
+        throw new Error('Codex Skill discovery expired because its control-plane app-server was replaced');
+      };
+      assertCurrentSkillDiscoveryHost();
+      const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, false, timeoutMs);
+      assertCurrentSkillDiscoveryHost();
+      return catalog;
+    };
+    if (requiresCodexCapabilitySkillDiscovery(capabilityRoutingPolicy)) {
+      try {
+        const { skills, errors } = await listSessionSkills(CRITICAL_THREAD_RPC_TIMEOUT_MS, refreshedSkills);
         capabilityRoutingConfig = {
           ...capabilityRoutingConfig,
           ...buildCodexCapabilitySkillConfigOverrides(capabilityRoutingPolicy, [
@@ -7746,7 +7743,7 @@ assertRouteCurrent();
       if (!slash) return toAppServerInput(content, opts.workingDir);
 
       try {
-        const { skills } = await this.listSkillsForCwd(opts.workingDir, false);
+        const { skills } = await listSessionSkills();
         // 受邀者：斜杠只解析它自己带来的技能与 Codex 自带技能，不把本机用户的技能文件交给模型。
         const skill = selectInvocableCodexSkill(
           guestSkillAllowed ? skills.filter((candidate) => guestSkillAllowed(candidate.path, candidate.scope)) : skills,
@@ -9424,7 +9421,7 @@ assertRouteCurrent();
         // auto_review 负责；fallback 路由则由 user reviewer 把越界请求发回客户端，
         // 再由 Cindy reviewer 静默裁决。
         // MCP 的逐次审批标记不能覆盖用户选择的 Full access。
-        // 主人运行中选择 Full access 后，本轮 IM 策略同样跟随当前权限。
+        // 用户运行中选择 Full access 后，本轮 IM 策略同样跟随当前权限。
         if (
           mutablePermissionMode === 'bypassPermissions' &&
           !turnPolicyForcePrompt
@@ -17810,6 +17807,20 @@ assertRouteCurrent();
   // 控制走 experimentalFeature/enablement/set (in-memory 进程级 + 自动热重载所有 live thread),
   // 不写 config.toml 文件; 数据落 <CODEX_HOME>/memories/ + state_*.sqlite。
 
+  /** Read acknowledged local session state without starting or contacting an app-server. */
+  readAppliedMemoryStatus(): MemoryStatus | null {
+    let enabled: boolean | undefined;
+    for (const [key, host] of this.hosts) {
+      if (!host.activeSubscriptions || !isLocalMemorySessionHostKey(key)) continue;
+      const applied = this.memoryOverridePushedByHost.get(key);
+      if (!applied || applied.process !== host.writerCandidate || (enabled !== undefined && enabled !== applied.enabled)) {
+        return null;
+      }
+      enabled = applied.enabled;
+    }
+    return enabled === undefined ? null : { enabled, source: 'host-runtime' };
+  }
+
   async getMemoryStatus(): Promise<MemoryStatus> {
     // config/read 返回的 effective config 已经把 in-memory enablement 合并进去了
     // (config_processor.rs:99-110), 所以 setMemory 后立刻 read 也能看到新值
@@ -17846,7 +17857,10 @@ assertRouteCurrent();
     }
   }
 
-  async setMemory(enabled: boolean): Promise<MemorySetResult> {
+  async setMemory(enabled: boolean, options?: {
+    changedHostsOnly?: boolean;
+    beforeDispatch?: () => void;
+  }): Promise<MemorySetResult> {
     const log = this.deps.logger.child('codex/setMemory');
     log.info('setMemory ▶', { from: this.memoryOverride, to: enabled });
     this.memoryOverride = enabled;
@@ -17854,13 +17868,12 @@ assertRouteCurrent();
     if (this.hostCredentialModeSwitches.has(LOCAL_MCP_REFRESH_KEY)) return { effective: 'next-session' };
     // 立即 push, 让所有 live thread 通过 server 端 reload_user_config 拿到新值
     try {
-      const localSessionHosts = Array.from(this.hosts.entries()).filter(
-        ([key]) =>
-          !key.startsWith('remote:') &&
-          !isLocalControlPlaneHostKey(key) &&
-          !isLocalForkHostKey(key) &&
-          !isLocalReviewHostKey(key),
-      );
+      const localSessionHosts = Array.from(this.hosts.entries()).filter(([key, host]) => {
+        if (!isLocalMemorySessionHostKey(key)) return false;
+        if (!options?.changedHostsOnly) return true;
+        const applied = this.memoryOverridePushedByHost.get(key);
+        return applied?.enabled !== enabled || applied.process !== host.writerCandidate;
+      });
       if (localSessionHosts.length === 0) {
         log.info('setMemory ◀ no live app-server, will apply on next session');
         return { effective: 'next-session' };
@@ -17870,11 +17883,30 @@ assertRouteCurrent();
         // their native setting; model-list control-plane hosts have no live threads.
         const generation = this.hostGenerations.get(key);
         const release = this.acquireHostSessionBindingLease(key);
+        const ticket = {};
         try {
+          let dispatchedProcess: object | undefined;
+          const assertDispatch = options?.beforeDispatch;
           await host.request(Method.ExperimentalFeatureEnablementSet, {
             enablement: { memories: enabled },
-          });
-          this.memoryOverridePushedByHost.set(key, enabled);
+          }, { beforeDispatch: process => {
+            if (assertDispatch) {
+              assertDispatch();
+              if (this.hosts.get(key) !== host || this.hostGenerations.get(key) !== generation) {
+                throw new Error('Codex memory target changed before dispatch');
+              }
+              this.guardedMemoryDispatches.set(host, ticket);
+              this.memoryOverridePushedByHost.delete(key);
+            }
+            dispatchedProcess = process;
+          } });
+          const process = host.writerCandidate;
+          // Every acknowledgement belongs to the client that received the RPC.
+          if (process && process === dispatchedProcess && (!assertDispatch || (
+              this.guardedMemoryDispatches.get(host) === ticket
+              && this.hosts.get(key) === host && this.hostGenerations.get(key) === generation))) {
+            this.memoryOverridePushedByHost.set(key, { enabled, process });
+          }
           return key;
         } finally {
           if (this.hostGenerations.get(key) === generation) release();
@@ -17886,11 +17918,11 @@ assertRouteCurrent();
       if (err instanceof AgentNotAuthenticatedError) {
         // 未授权 → host 起不来, 但 memoryOverride 已记下, 等下次 ensure (startSession 触发) 再 push
         log.warn('setMemory: not authenticated, deferring push to next session');
-        this.memoryOverridePushedByHost.clear();
+        if (!options?.beforeDispatch) this.memoryOverridePushedByHost.clear();
         return { effective: 'next-session' };
       }
       // server 端 RPC 失败 → 把 push flag 重置, 下次 ensure 再试
-      this.memoryOverridePushedByHost.clear();
+      if (!options?.beforeDispatch) this.memoryOverridePushedByHost.clear();
       throw err;
     }
   }
@@ -17925,11 +17957,16 @@ assertRouteCurrent();
   ): Promise<void> {
     const targetValue = forcedValue ?? this.memoryOverride;
     if (targetValue === undefined) return; // 没设 override 不动 server, 让 server 走自带配置
-    if (this.memoryOverridePushedByHost.get(key) === targetValue) return; // 已 push 同值, no-op
+    const applied = this.memoryOverridePushedByHost.get(key);
+    if (applied?.enabled === targetValue && applied.process === host.writerCandidate) return;
+    let dispatchedProcess: object | undefined;
     await host.request(Method.ExperimentalFeatureEnablementSet, {
       enablement: { memories: targetValue },
-    });
-    this.memoryOverridePushedByHost.set(key, targetValue);
+    }, { beforeDispatch: process => { dispatchedProcess = process; } });
+    const process = host.writerCandidate;
+    if (process && process === dispatchedProcess) {
+      this.memoryOverridePushedByHost.set(key, { enabled: targetValue, process });
+    }
     this.deps.logger.info('codex: memoryOverride pushed to app-server', {
       memories: targetValue,
     });

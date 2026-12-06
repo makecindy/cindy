@@ -15,8 +15,8 @@ export async function requireXCompanion(botId: string): Promise<void> {
 }
 
 /**
- * 官方渠道交给伙伴时这条外部会话落进伙伴的哪条隐藏专线。官方机器人只把已绑定主人本人的消息派到
- * 这台电脑(群里谁 @ 就派给谁自己的电脑), 所以这里都是主人的轮次; 每个外部会话(私聊 / 群 / 话题 /
+ * 官方渠道交给伙伴时这条外部会话落进伙伴的哪条隐藏专线。官方机器人只把已绑定用户本人的消息派到
+ * 这台电脑(群里谁 @ 就派给谁自己的电脑), 所以这里都是用户的轮次; 每个外部会话(私聊 / 群 / 话题 /
  * X 公开串)各一条专线, 不复用伙伴的主对话(主对话只属于桌面与个人机器人的私聊)。
  */
 export async function resolveOfficialCompanionTarget(provider: string, botId: string, externalKey: string, subject = '') {

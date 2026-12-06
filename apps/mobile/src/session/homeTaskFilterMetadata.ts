@@ -1,8 +1,6 @@
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import type { RemoteSessionScheduleInfo } from './sessionList';
 
 export interface HomeTaskFilterMetadata {
-  scheduleIndex: ReadonlyMap<string, Pick<RemoteSessionScheduleInfo, 'hasActiveFollowUp' | 'latestRunAt'>>;
   ownedSharedSessions: ReadonlySet<string>;
 }
 
@@ -24,7 +22,6 @@ export function publishHomeTaskFilterMetadata(
   // Keep the last visible surface authoritative when the user opens a task.
   if (!focused && published?.surfaceId !== surfaceId) return;
   if (published?.surfaceId === surfaceId &&
-      published.metadata.scheduleIndex === metadata.scheduleIndex &&
       published.metadata.ownedSharedSessions === metadata.ownedSharedSessions) return;
   published = { owner, surfaceId, metadata };
   for (const listener of listeners) listener();

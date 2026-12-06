@@ -1,10 +1,41 @@
 {
+  "questions": {
+    "title": "Navegación de preguntas",
+    "current": "Actual",
+    "loadEarlier": "Cargar preguntas anteriores",
+    "loading": "Cargando…",
+    "count_one": "{{count}} pregunta",
+    "count_other": "{{count}} preguntas",
+    "attachments_one": "{{count}} archivo adjunto",
+    "attachments_other": "{{count}} archivos adjuntos",
+    "count_many": "{{count}} preguntas",
+    "attachments_many": "{{count}} archivos adjuntos",
+    "all": "Todas",
+    "mine": "Mías",
+    "showAll": "Mostrar todas las preguntas",
+    "onlyMine": "Mostrar solo mis preguntas"
+  },
   "githubPrs": {
     "status": {
       "open": "Abierto",
       "draft": "Borrador",
       "merged": "Fusionado",
       "closed": "Cerrado"
+    },
+    "details": {
+      "comments": "Comentarios",
+      "unresolvedCount": "{{count}} sin resolver",
+      "approvals": "Aprobaciones",
+      "approved": "Aprobado",
+      "changesRequested": "Cambios solicitados",
+      "reviewRequired": "Revisión necesaria",
+      "running": "En curso",
+      "queued": "En cola",
+      "openProvider": "Abrir en {{provider}}",
+      "checks": "Verificaciones",
+      "passed": "Con éxito",
+      "failed": "Con errores",
+      "skipped": "Omitidas o neutrales"
     },
     "statusUnavailable": "El estado aún no se ha cargado",
     "title": "Administrar enlaces de PR",
@@ -422,7 +453,9 @@
       "preparing": "Preparando…",
       "failed": "Error al cambiar",
       "usingPrevious": "Este mensaje usa {{actual}}; {{target}} aún no está listo."
-    }
+    },
+    "taskMoved": "Esta tarea ahora continúa en {{name}}. Esta copia es de solo lectura.",
+    "taskMoving": "Moviendo a {{name}}… No acepta mensajes nuevos hasta que termine el traslado."
   },
   "shareImage": {
     "title": "Compartir conversación",
@@ -765,7 +798,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "El modelo seleccionado ya no está disponible en su proveedor. Comprueba la conexión en Configuración o elige otro modelo disponible.",
     "MODEL_CATALOG_UNCONFIRMED": "No se ha podido confirmar la lista de modelos. Se ha conservado el modelo seleccionado. Actualiza la lista de modelos y vuelve a intentarlo.",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "No se envió el mensaje. Cindy no pudo confirmar a tiempo el registro de seguridad.",
-    "HARNESS_SWITCH_NOT_READY": "El cambio de Harness aún no está listo. Revisa los detalles del error y vuelve a intentarlo cuando el Harness esté listo.",
+    "HARNESS_SWITCH_NOT_READY": "El cambio de Harness aún no está listo. Vuelve a intentarlo en un momento.",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "Las cuentas disponibles para este modelo alcanzaron su límite de uso. Cambia de modelo o continúa cuando se restablezca la cuota.",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "Ninguna computadora del grupo de equipos puede ejecutar esta tarea en este momento. Es posible que estén desconectadas, en pausa, enfriándose o sin este modelo. Revisa el grupo en la página Remoto y compartido de este proveedor en la computadora.",
     "REMOTE_DAEMON_CLOSED": "La conexión remota se interrumpió, posiblemente durante una actualización. Este turno ha terminado. Envía el mensaje nuevamente.",

@@ -1,4 +1,5 @@
 import { preloadBotGroupDetail } from './botGroupDetailCache';
+import { preloadBotChatRoute } from './botRoutePreload';
 import { companionDragProps } from './companionDragProps';
 import {
   preventMiddleClickAutoscroll,
@@ -19,7 +20,7 @@ import { groupTeammateStatus } from './teammateRosterStatus';
  *
  * 未读角标是真实条数：main 随摘要给出最近（至多 99 条）别人发来的消息时间
  * （`incomingMessageTimes`），与本机读位比较；旧宿主没有这份列表时只显示 1。多人群里
- * 别人带来的伙伴按「伙伴名 (主人昵称)」显示（与群聊页同一规则）。
+ * 别人带来的伙伴按「伙伴名 (所属用户昵称)」显示（与群聊页同一规则）。
  */
 import { useId, type KeyboardEventHandler, type MouseEventHandler, type ReactNode } from 'react';
 import { Pin } from 'lucide-react';
@@ -167,7 +168,15 @@ export function BotGroupSidebarRow({
     <div className="relative">
     <div
       data-bot-group-id={group.id}
-      onPointerDown={event => { if (!selected && event.button === 0 && group.serverBacked) void preloadBotGroupDetail(group.id, group.conversationKind === 'direct'); }}
+      onMouseEnter={() => { if (!selected) preloadBotChatRoute('group'); }}
+      onFocus={() => { if (!selected) preloadBotChatRoute('group'); }}
+      onPointerDown={event => {
+        if (!selected && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+          const direct = group.conversationKind === 'direct';
+          preloadBotChatRoute('group');
+          if (group.serverBacked) void preloadBotGroupDetail(group.id, direct);
+        }
+      }}
       onMouseDown={preventMiddleClickAutoscroll}
       onClick={(event) => onOpenGroup(group.id, event)}
       onAuxClick={(event) => {

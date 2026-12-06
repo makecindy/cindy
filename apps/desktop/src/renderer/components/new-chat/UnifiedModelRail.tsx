@@ -36,10 +36,12 @@ import {
   useProviderWeeklyQuota,
   useProviderUsageSnapshots,
   useWeeklyQuotaFromSnapshots,
+  zhipuPickerQuota,
   type ProviderGroupUsageOf,
   type ProviderUsageScope,
 } from './useProviderWeeklyQuota';
 import { formatQuotaResetCountdown, formatQuotaResetDuration } from '../status/usageCardModel';
+import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { agentOptionOf } from './agentOptions';
 import { ProviderRailMark } from './UnifiedFlyoutHost';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
@@ -330,6 +332,7 @@ export function UnifiedModelRail({
               onClick={() => onSelect(item)}
               disabled={interactionDisabled}
               provider={providerUsage ? (isSourceRoute ? (routeMember && !routeMemberShare ? routeMember.provider : undefined) : usageProvider) : undefined}
+              routeQuota={isSourceRoute}
               pluginEngine={pluginEngineQuotaTarget}
               usageDeviceId={
                 routeMember
@@ -361,6 +364,7 @@ interface RailButtonProps {
   onClick: () => void;
   disabled: boolean;
   provider?: ProviderView;
+  routeQuota?: boolean;
   pluginEngine?: { key: string; deviceId: string | null };
   usageDeviceId: string | null;
   shareDeviceId?: string | null;
@@ -437,13 +441,13 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
       ? overview.primary.resetsAt / 1000
       : null;
   const weeklyRemaining = overview.primary ? Math.round(overview.primary.remainingPercent) : null;
-  const shortRemaining = overview.shortWindow ? Math.round(overview.shortWindow.remainingPercent) : null;
   const pluginShortThrottled =
-    weeklyRemaining !== null && shortRemaining !== null && shortRemaining < weeklyRemaining;
+    weeklyRemaining !== null && weeklyRemaining > 0
+    && overview.shortWindow !== null && overview.shortWindow.remainingPercent <= 0;
   const quota = overview.primary
     ? pluginShortThrottled
       ? {
-          usedPercent: 100 - overview.shortWindow!.remainingPercent,
+          usedPercent: 100,
           resetsAt:
             typeof overview.shortWindow?.resetsAt === 'number' && overview.shortWindow.resetsAt > 0
               ? overview.shortWindow.resetsAt / 1000
@@ -523,7 +527,9 @@ function SharedProviderQuotaButton(props: RailButtonProps & { shareDeviceId: str
 function ProviderQuotaButton(props: RailButtonProps & { provider: ProviderView }) {
   const { t } = useTranslation();
   const pickerAccount = useModelPickerAccount(props.provider.id, props.usageDeviceId);
-  const usage = useProviderUsageSnapshots(props.provider, { deviceId: props.usageDeviceId ?? null });
+  const usage = useProviderUsageSnapshots(props.provider, { deviceId: props.usageDeviceId ?? null }, {
+    allowBailianPersonal: !props.routeQuota,
+  });
   const quota = useWeeklyQuotaFromSnapshots(usage);
   const pool = useModelPoolQuota(props.provider.id, props.usageDeviceId, usage);
   const identity = pool?.isPool
@@ -542,9 +548,11 @@ function ProviderQuotaButton(props: RailButtonProps & { provider: ProviderView }
           shortThrottled: pool.shortThrottled,
         }
     : quota;
-  return (
-    <RailButtonView {...props} accountIdentity={identity} quota={displayedQuota} pool={pool} />
-  );
+  // A reset invalidates the percentage, not the tier in the ready snapshot.
+  const zhipuPlanLabel = !pool && usage.source === 'zhipu-coding-plan'
+    ? quota?.zhipuPlan?.plan ?? zhipuPickerQuota(usage.zhipuCodingPlan).plan
+    : null;
+  return <RailButtonView {...props} accountIdentity={identity} quota={displayedQuota} pool={pool} zhipuPlanLabel={zhipuPlanLabel} />;
 }
 
 function RailButtonView({
@@ -559,6 +567,7 @@ function RailButtonView({
   children,
   selectedUpload,
   quota: ownQuota,
+  zhipuPlanLabel,
   pool,
   pluginWarning,
   pluginResetSoon = false,
@@ -566,6 +575,7 @@ function RailButtonView({
   mixed,
 }: RailButtonProps & {
   quota?: ReturnType<typeof useProviderWeeklyQuota>;
+  zhipuPlanLabel?: string | null;
   pool?: ModelPoolQuota | null;
   pluginWarning?: { kind: 'limited' | 'low'; label: string } | null;
   pluginResetSoon?: boolean;
@@ -591,14 +601,24 @@ function RailButtonView({
     mixed?.left != null
       ? mixed.pool?.shortThrottled === true
       : pool?.shortThrottled === true || ownQuota?.shortThrottled === true;
+  const quotaLabelKey = mixed?.left == null && ownQuota?.monthly
+    ? 'quotaCard.monthlyLabel'
+    : ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel';
   const quotaLabel = pool?.hasAccountDetails
     ? pool.label
     : remaining === null
       ? null
       : showDualLayer && isShortThrottled
         ? `${t('quotaCard.remainingPercent', { percent: remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: cycleRemaining })}`
-        : `${t(ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
+        : `${t(mixed?.left == null ? ownQuota?.labelKey ?? quotaLabelKey : quotaLabelKey)} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
   const reset = formatQuotaResetCountdown(quota?.resetsAt, nowMs, t);
+  const zhipuWindows = mixed?.left == null ? ownQuota?.zhipuPlan?.windows : undefined;
+  const showZhipuPlan = mixed?.left == null && (zhipuPlanLabel || zhipuWindows?.length);
+  const zhipuLines = zhipuWindows?.map(window => [
+    t(window.labelKey),
+    t('quotaCard.remainingPercent', { percent: Math.round(100 - window.usedPercent) }),
+    formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes),
+  ].filter(Boolean).join(' · '));
   // 供应商组：组名不带某一台的账号，账号跟在「当前在 {电脑} 上运行」后面。
   const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t, customProviderName);
   const note = groupNote ? providerAccountLabel(groupNote, accountIdentity, t) : null;
@@ -628,7 +648,7 @@ function RailButtonView({
   const warningText = pool?.warningLabel ?? pluginWarning?.label ?? null;
   const description = mixed
     ? mixedBalanceDescription(mixed, t)
-    : [note, quotaLabel, ...(!pool?.hasAccountDetails ? [warningText] : []), ...(accountLines ?? []), ...(pluginTooltipLines ?? [])].filter(Boolean).join(' · ');
+    : [note, ...(showZhipuPlan ? [zhipuPlanLabel, ...(zhipuLines ?? [])] : [quotaLabel]), ...(!pool?.hasAccountDetails ? [warningText] : []), ...(accountLines ?? []), ...(pluginTooltipLines ?? [])].filter(Boolean).join(' · ');
   const tooltip = mixed ? (
     <MixedBalanceDetails balance={mixed} title={displayLabel} />
   ) : pool && (pool.hasAccountDetails || pool.warning) ? (
@@ -645,6 +665,12 @@ function RailButtonView({
       ))}
       {pluginResetSoon && <div className="text-11">{t('subscriptionAccounts.quotaResetHint')}</div>}
     </div>
+  ) : showZhipuPlan ? (
+    <>
+      <div>{[displayLabel, zhipuPlanLabel].filter(Boolean).join(' · ')}</div>
+      {note && <div>{note}</div>}
+      {zhipuLines?.map(line => <div key={line}>{line}</div>)}
+    </>
   ) : quotaLabel || note ? (
     <>
       <div>{displayLabel}</div>
