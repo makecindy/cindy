@@ -420,6 +420,22 @@ it('restores keyboard focus to the trigger when collapsing', async () => {
   expect(document.activeElement).toBe(trigger);
 });
 
+// #14774 复审 / unit：收起按钮把焦点显式交还触发器后不得留下悬空的 focus 所有权
+// 标志——浮层已关，没有内容卸载路径再去清它；用户随后点进非可聚焦的空白处（焦点
+// 掉到 body），失焦宽限定时器会误判「卡片失去已接管焦点」并把焦点抢回 chip。
+// 最小失败输入：展开态 → 焦点在触发器 → 点收起 → 触发器失焦掉到 body → 推进宽限时间。
+it('收起后失焦到 body 不再把焦点抢回 chip', async () => {
+  localStorage.setItem('usageChip.collapsed', 'false');
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  trigger.focus();
+  await act(async () => fireEvent.click(screen.getByTestId('task-usage-collapse')));
+  expect(document.activeElement).toBe(trigger);
+  act(() => { trigger.blur(); });
+  await act(async () => { vi.advanceTimersByTime(1_000); });
+  expect(document.activeElement).not.toBe(trigger);
+});
+
 // Unit regression #15000: the compact summary must keep the quota warning visible.
 // Collapsing compresses the label, it must not hide the total-week alarm behind a
 // healthy short-window number that only the hover card reveals.

@@ -2118,11 +2118,15 @@ export function TodaySpendChip({
   const handleUsageCollapse = () => {
     quotaPopoverPointerInsideRef.current = false;
     quotaPopoverFocusInsideRef.current = false;
-    closeQuotaPopoverImmediately();
+    // 先写焦点所有权再显式交还触发器，最后才关浮层：close 内部的 restore 会把所有权
+    // 消费掉（PluginEngineUsageChip 同款顺序）。反过来先关后写会留下悬空的 true——
+    // 浮层已关、没人再清它，之后失焦到 body 时宽限定时器会误判卡片失去焦点把焦点
+    // 抢回 chip。
     quotaPopoverRestoringFocusRef.current = true;
     quotaPopoverFocusTakenRef.current = true;
     quotaPopoverTriggerRef.current?.focus({ preventScroll: true });
     quotaPopoverRestoringFocusRef.current = false;
+    closeQuotaPopoverImmediately();
     setCollapsed(true);
   };
   const buttonClass = cn(
