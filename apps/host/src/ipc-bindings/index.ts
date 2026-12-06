@@ -12,6 +12,7 @@
  */
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
 import {
   BOT_IM_SETTINGS_RESULT_FIELDS,
   botImSettingsIpcBindings,
@@ -88,6 +89,11 @@ import {
 } from './maker-session-background-tasks.js';
 import { MAKER_SIDE_CHAT_RESULT_FIELDS, makerSideChatIpcBindings } from './maker-side-chat.js';
 import {
+  MAKER_TASK_PROJECTIONS_RESULT_FIELDS,
+  makerTaskProjectionsIpcBindings,
+  type MakerTaskProjectionsDeps,
+} from './maker-task-projections.js';
+import {
   PLUGIN_MARKET_RESULT_FIELDS,
   pluginMarketIpcBindings,
   type PluginMarketIpcDeps,
@@ -122,6 +128,7 @@ export type HostIpcResultFields = Readonly<Record<string, Readonly<Record<string
 export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
+  ...GIT_WORKTREE_RESULT_FIELDS,
   ...MAKER_BROWSER_RESULT_FIELDS,
   ...MAKER_COMPACTION_RESULT_FIELDS,
   ...MAKER_CONTEXT_WINDOW_RESULT_FIELDS,
@@ -136,6 +143,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_SESSION_BACKGROUND_ACTIVITY_RESULT_FIELDS,
   ...MAKER_SESSION_BACKGROUND_TASKS_RESULT_FIELDS,
   ...MAKER_SIDE_CHAT_RESULT_FIELDS,
+  ...MAKER_TASK_PROJECTIONS_RESULT_FIELDS,
   ...MAKER_USAGE_RESULT_FIELDS,
   ...PLUGIN_MARKET_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
@@ -144,6 +152,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
 export type HostIpcBindingsDeps =
   & BotImSettingsDeps
   & DatabaseSizeWarningDeps
+  & GitWorktreeDeps
   & MakerBrowserDeps
   & MakerCompactionDeps
   & MakerContextWindowDeps
@@ -156,6 +165,7 @@ export type HostIpcBindingsDeps =
   & MakerRuntimeRoutesDeps
   & MakerScheduleDeps
   & MakerSessionBackgroundTasksDeps
+  & MakerTaskProjectionsDeps
   & MakerUsageDeps
   & PluginMarketIpcDeps
   & SkillhubIpcDeps;
@@ -165,6 +175,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
   return {
     'bot-im-settings': botImSettingsIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
+    'git-worktree': gitWorktreeIpcBindings(deps),
     'maker-browser': makerBrowserIpcBindings(deps),
     'maker-compaction': makerCompactionIpcBindings(deps),
     'maker-context-window': makerContextWindowIpcBindings(deps),
@@ -179,6 +190,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-session-background-activity': makerSessionBackgroundActivityIpcBindings(),
     'maker-session-background-tasks': makerSessionBackgroundTasksIpcBindings(deps),
     'maker-side-chat': makerSideChatIpcBindings(),
+    'maker-task-projections': makerTaskProjectionsIpcBindings(deps),
     'maker-usage': makerUsageIpcBindings(deps),
     'plugin-market': pluginMarketIpcBindings(deps),
     skillhub: skillhubIpcBindings(deps),

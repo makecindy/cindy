@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "Quota do plano"
+      "allowance": "Quota do plano",
+      "resetsAt": "Repõe em {{at}}",
+      "expiresAt": "Expira em {{at}}",
+      "expiresIn": "Expira dentro de {{time}}"
     },
     "bailian": {
       "dashboard": "Abrir o painel de utilização do Bailian",
@@ -107,6 +110,9 @@
       "invalid-response": "O fornecedor devolveu dados de saldo ilegíveis. Tente mais tarde.",
       "throttled": "O saldo acabou de ser atualizado. Tente daqui a pouco.",
       "unknown": "O Cindy não consegue carregar o saldo do fornecedor. Tente mais tarde."
+    },
+    "commandCode": {
+      "creditsLine": "{{remaining}} / {{total}} créditos restantes"
     },
     "mimo": {
       "usage": "Ver utilização do MiMo Token Plan",
@@ -862,6 +868,10 @@
         "clear": "Mostrar tudo",
         "only": "Mostrar apenas {{name}}"
       },
+      "col": {
+        "unitPrice": "Preço médio/MTok",
+        "unitPriceTooltip": "Apenas a utilização com valor estimado: valor estimado ÷ tokens (incluindo leituras e escritas de cache), por milhão de tokens. Uma taxa de acerto de cache maior costuma reduzi-lo."
+      },
       "byParty": {
         "title": "Por pessoa",
         "col": {
@@ -1455,7 +1465,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarefa SSH não pode mudar de Harness. Escolha um modelo no Harness atual ou crie uma nova tarefa SSH com o Harness de que precisa.",
     "MODEL_SELECTION_UNAVAILABLE": "O modelo selecionado já não está disponível no respetivo fornecedor. Verifique a ligação nas Definições ou escolha outro modelo disponível.",
     "MODEL_CATALOG_UNCONFIRMED": "Não foi possível confirmar a lista de modelos. O modelo selecionado foi mantido. Atualiza a lista de modelos e tenta novamente.",
-    "HARNESS_SWITCH_NOT_READY": "A mudança de Harness não está pronta. Verifique os detalhes do erro e tente novamente quando o Harness estiver pronto.",
+    "HARNESS_SWITCH_NOT_READY": "A mudança de Harness ainda não está pronta. Tente novamente dentro de momentos.",
     "DEVICE_LINK_BUSY": "O computador remoto está ocupado. Tente novamente dentro de instantes.",
     "INVALID_PARAMS": "Entrada inválida. Verifique e tente novamente.",
     "PRECONDITION_FAILED": "Esta ação está indisponível no estado atual. Tente novamente.",
@@ -1700,6 +1710,7 @@
     "routing": {
       "scopeMerged": "Fornecedores",
       "scopeRoutes": "Roteamento inteligente",
+      "scopeAll": "Todos os modelos",
       "left": "{{name}} ainda tem {{n}}%.",
       "unread": "{{name}} ainda sem dados.",
       "expiring_one": "{{count}} quota será reposta em breve: utilize à vontade",
@@ -1722,6 +1733,25 @@
       "unreadable": "Sem dados",
       "a11y": "{{name}}, {{n}}% restante, {{detail}}"
     },
+    "verdict": {
+      "none": "Tudo esgotado",
+      "unread": "Quota ainda não consultada",
+      "empty": "Ainda não há fontes com quota",
+      "low": "{{n}} contas estão a esgotar-se",
+      "usedOne": "{{name}} esgotou-se",
+      "usedMany": "{{n}} contas esgotaram-se",
+      "fineOne": "{{name}} tem margem",
+      "fineBoth": "As duas contas têm margem",
+      "fineAll": "As {{n}} contas têm margem",
+      "count": "{{n}} contas"
+    },
+    "pool": {
+      "lowAll": "Todas a esgotar-se",
+      "low": "{{n}} a esgotar-se",
+      "usedAll": "Todas esgotadas",
+      "used": "{{n}} esgotadas",
+      "nextReset": "primeira reposição"
+    },
     "alert": {
       "none": "Tudo esgotado",
       "used": "{{n}} esgotadas",
@@ -1736,6 +1766,7 @@
       "lastsDays": "~{{n}}d restantes",
       "lastsDaysShort": "{{n}}d",
       "resetsIn": "Reposição dentro de {{duration}}",
+      "expiresAt": "Expira em {{date}}",
       "credits": "créditos"
     },
     "a11y": {
@@ -13685,7 +13716,7 @@
       },
       "migrationPending": "Parte do histórico anterior ainda está a ser carregada. Será efetuada uma nova tentativa automaticamente; esta conversa continua disponível.",
       "memberSeparator": ", ",
-      "ownerOf": "Proprietário de {{name}}",
+      "ownerOf": "Com {{name}}",
       "elapsed": {
         "seconds": "{{count}} s",
         "minutes": "{{count}} min",
@@ -20628,6 +20659,16 @@
         "unresolvedLabel": "Discussões de revisão por resolver",
         "checks": "Verificações",
         "following": "A acompanhar",
+        "comments": "Comentários",
+        "unresolvedCount": "{{count}} por resolver",
+        "approvals": "Aprovações",
+        "running": "Em execução",
+        "queued": "Em fila",
+        "review": {
+          "approved": "Aprovado",
+          "changesRequested": "Alterações pedidas",
+          "reviewRequired": "Revisão necessária"
+        },
         "checksTotal": "{{count}} no total",
         "failed": "Falhas",
         "passed": "Aprovadas",
@@ -26401,6 +26442,10 @@
       "deviceTitle": "Roteamento inteligente · {{device}}",
       "switched": "«{{name}}» mudou esta tarefa para {{model}}",
       "switchUnavailable": "«{{name}}» não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.",
+      "switchUnavailableWhy": "«{{name}}» não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Não foi possível mudar para «{{name}}»: {{reason}}",
+      "taskGone": "Não foi possível encontrar esta tarefa. Pode ter sido eliminada ou arquivada.",
       "selectedRouteUnavailable": "De momento, a rota selecionada não tem fontes disponíveis. A mensagem não foi enviada.",
       "chooseUnavailable": "«{{name}}» não tem agora nenhuma fonte utilizável, por isso não foi selecionada.",
       "mergedLabel_many": "{{name}} · rota ({{count}} fontes)",

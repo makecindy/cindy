@@ -48,7 +48,7 @@ export interface StoredImChatSettings {
   permissionMode: ImDefaultPermissionMode | null;
   /** 群成员也能提问；null = 平台默认。 */
   members: boolean | null;
-  /** 群成员连续问满上限、主人还没在群里说话：先不回答他们。 */
+  /** 群成员连续问满上限、用户还没在群里说话：先不回答他们。 */
   membersPaused: boolean;
 }
 

@@ -81,6 +81,7 @@ vi.mock('react-i18next', () => ({
         'todaySpend.unit.hour': '小时',
         'todaySpend.unit.minute': '分钟',
         'todaySpend.unit.second': '秒',
+        'providerAccountUsage.stepFunPlan.expiresIn': '{{time}}后到期',
         'quotaCard.fiveHourLabel': '5 小时',
         'quotaCard.weeklyLabel': '周限',
         'quotaCard.includedLabel': '其中 {{name}}',
@@ -96,6 +97,7 @@ vi.mock('react-i18next', () => ({
         'quotaCard.timeLabel': '耗时',
         'quotaCard.timeAndRateValue': '{{duration}} 速度：{{rate}} token/秒',
         'quotaCard.modelLabel': '模型',
+        'providerAccountUsage.commandCode.creditsLine': '剩余 {{remaining}} / {{total}} credits',
         'quotaCard.waiting': '等待额度数据',
         'quotaCard.latestMessageTitle': '最近一轮',
         'chat.messageActionBar.userTurnCostDetailsTitle': '本轮明细',
@@ -357,6 +359,41 @@ it.each(['auth', 'network'])('shows API account %s errors instead of waiting for
   expect(within(card).queryByText('等待额度数据')).toBeNull();
 });
 
+// 真实任务芯片和悬浮卡使用含未来到期、无重置的 Step Plan 快照，验证未打开悬浮卡也能走字（unit/jsdom）。
+it('ticks the Step Plan expiry on the closed chip and labels it separately from a real reset', async () => {
+  mocks.providers = [{
+    id: 'stepfun-plan',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: { pi: { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' } },
+  } as ProviderView];
+  const now = Date.now();
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready',
+    stale: false,
+    snapshot: {
+      kind: 'stepfun-plan-quota',
+      fetchedAt: now,
+      buckets: [
+        { total: '100', remaining: '61', usedPercent: 39, resetsAt: null, expiresAt: now + 30_000 },
+        { total: '100', remaining: '80', usedPercent: 20, resetsAt: now + 40_000, expiresAt: now + 50_000 },
+      ],
+    },
+  });
+  const view = render(<TodaySpendChip vendorKey="pi" providerId="ordinary-api" sessionId="session-1" />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  view.rerender(<TodaySpendChip vendorKey="pi" providerId="stepfun-plan" sessionId="session-1" />);
+  await act(async () => {});
+  const chip = screen.getByTestId('task-usage-trigger');
+  expect(chip.textContent).toContain('20秒后到期');
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(chip.textContent).toContain('19秒后到期');
+  const { card } = openCardFromHover();
+  expect(within(card).getByText('providerAccountUsage.stepFunPlan.expiresAt')).toBeTruthy();
+  expect(within(card).getByText('providerAccountUsage.stepFunPlan.resetsAt')).toBeTruthy();
+});
+
 // 测试价值
 // - 生产入口与可观察结果：TodaySpendChip → QuotaHoverCard；失败后底栏不显示旧百分比，卡片标明最近一次读取失败。
 // - Bug 依据：PR #14976 当前 head 的 review #4774910172。
@@ -504,6 +541,51 @@ it('renders MiMo Token Plan chip and popover with expiry and hides expired non-r
   expect(within(staleExpiredCard).queryByRole('progressbar')).toBeNull();
   expect(within(staleExpiredCard).queryByText('providerAccountUsage.mimo.creditsLine')).toBeNull();
   expect(within(staleExpiredCard).getByTestId('quota-status').textContent).toContain('providerAccountUsage.kimi.stale');
+});
+
+// Unit/jsdom: a real local task chip renders three provider windows and stops showing the
+// previous monthly credits at the reported period end, without requesting a new route.
+it('renders Command Code windows, live countdown, and monthly credits in the task popover', async () => {
+  mocks.providers = [{
+    id: 'command-code',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: {
+      codex: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+      'claude-code': { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+    },
+  } as ProviderView];
+  const now = Date.now();
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready', stale: false, agent: 'codex',
+    snapshot: {
+      kind: 'command-code-quota', planId: 'goat', fetchedAt: now,
+      monthlyCredits: 68.5, monthlyCreditsGranted: 100,
+      windows: [
+        { id: 'fiveHour', usedPercent: 25, resetsAt: now + 50_000 },
+        { id: 'weekly', usedPercent: 40, resetsAt: null },
+        { id: 'monthly', usedPercent: 31.5, resetsAt: now + 2_000 },
+      ],
+    },
+  });
+
+  render(<TodaySpendChip vendorKey="codex" providerId="command-code" sessionId="session-1" />);
+  await act(async () => {});
+  expect(mocks.fetchProviderAccountUsage).toHaveBeenCalledWith({ providerId: 'command-code', agent: 'codex', forceRefresh: false });
+  const chip = screen.getByTestId('task-usage-trigger');
+  expect(chip.textContent).toContain('50秒');
+  expect(chip.textContent).toContain('75%');
+  expect(chip.textContent).toContain('60%');
+  const { card } = openCardFromHover();
+  expect(within(card).getByText('GOAT')).toBeTruthy();
+  expect(within(card).getByText('剩余 68.5 / 100 credits')).toBeTruthy();
+  expect(within(card).getAllByRole('progressbar')).toHaveLength(3);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(chip.textContent).toContain('48秒');
+  expect(within(card).queryByText('剩余 68.5 / 100 credits')).toBeNull();
+  expect(within(card).getAllByRole('progressbar')).toHaveLength(2);
 });
 
 // #4907: QuotaHoverCard tests cover the threshold, but the real chip never supplied

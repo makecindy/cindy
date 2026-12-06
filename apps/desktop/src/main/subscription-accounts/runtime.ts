@@ -192,6 +192,8 @@ type Usage = {
   claudeUsage?: ReturnType<typeof parseClaudeSdkRateLimitInfo>;
   codexUsage?: ReturnType<typeof providerGroupCodexUsageFromReads>;
   codexCredits?: NonNullable<SubscriptionAccountUsage['codex']>['credits'];
+  /** Expiry times (ms) of this account's banked Codex reset credits; ranking only, never shared or persisted. */
+  codexResetCreditExpiries?: readonly number[];
   codexPlan?: string;
 };
 interface AccountSnapshot {

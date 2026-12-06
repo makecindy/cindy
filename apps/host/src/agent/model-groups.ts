@@ -274,7 +274,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       if (!row || !isModelGroupRecoverySource(row.source)) return null;
       const binding = await readModelGroupBindingForDispatch(sessionId);
       if (!binding) return null;
-      const projected = projectModelGroupSessionBinding({
+      const project = () => projectModelGroupSessionBinding({
         binding,
         config: readModelGroupsConfigForSelected(),
         current: {
@@ -285,6 +285,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         },
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
+      let projected = project();
+      if (!projected) {
+        await runtime.refreshAutoModelGroupRoutes({ waitRemote: true }).catch(() => undefined);
+        projected = project();
+      }
       if (!projected) return null;
       return projected.autoSwitch ? 'enabled' : 'disabled';
     } catch {
