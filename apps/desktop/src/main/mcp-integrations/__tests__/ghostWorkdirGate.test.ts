@@ -415,7 +415,7 @@ function manualOnlyGhost(): InstalledGhost {
   };
 }
 
-type TestAgentKind = 'claude-code' | 'codex' | 'pi';
+type TestAgentKind = 'claude-code' | 'codex' | 'pi' | 'acp';
 
 function makeDeps(
   agentKind: TestAgentKind = 'claude-code',
@@ -4403,7 +4403,7 @@ describe('plugin page audience and shared tool execution', () => {
   // its ALS grant into long-lived MCP callbacks. Existing tests only used live
   // tasks. Unit: real ticket/restore/ghost dispatch, bootstrap and IO are fakes.
   // Minimal input: one historical card, no live task, one later model-only call.
-  it.each(['claude-code', 'codex', 'pi'] as const)('isolates a cold page restore from later %s MCP requests', async (agentKind) => {
+  it.each(['claude-code', 'codex', 'pi', 'acp'] as const)('isolates a cold page restore from later %s MCP requests', async (agentKind) => {
     const ghost = pageGhost();
     ghost.manifest.tools!.push({ name: 'model_only', description: 'model only' });
     listMock.mockReturnValue([ghost]);
@@ -4414,16 +4414,18 @@ describe('plugin page audience and shared tool execution', () => {
       const session = await restorePluginPageSession(grant.sessionId, {
         getSession: () => undefined,
         getMeta: async () => ({ agentKind }),
-        buildCreateOpts: async (_id, meta) => meta,
+        buildCreateOpts: async (_id, meta) => ({ agentKind: meta.agentKind === 'acp' ? 'claude-code' as const : meta.agentKind }),
+        reconcileCreateOpts: async (_id, opts) => ({ ...opts, agentKind }),
         bootstrap: async (opts) => {
           expect(opts.id).toBe(grant.sessionId);
+          expect(opts.agentKind).toBe(agentKind);
           const model = makeDeps(agentKind, 'later-task');
           laterModelCall = AsyncResource.bind(() => model.callGhostTool({ ghostId: 'art', tool: 'model_only', args: {} }));
           return { id: opts.id, instanceId: 's1-instance', agentKind: opts.agentKind };
         },
         assertCurrent: grant.assertCurrent,
       });
-      const deps = getCindyGhostsMcpDeps({ sessionId: session.id, sessionInstanceId: session.instanceId, agentKind, workingDir: WORKDIR }, {}, pageCall);
+      const deps = getCindyGhostsMcpDeps({ sessionId: session.id, sessionInstanceId: session.instanceId, agentKind: session.agentKind, workingDir: WORKDIR }, {}, pageCall);
       expect(await deps.callGhostTool({ ghostId: 'art', tool: 'run', args: {} })).toMatchObject({ ok: true });
     }));
     expect(await laterModelCall()).toMatchObject({ ok: true });

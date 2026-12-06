@@ -24324,7 +24324,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       getSession: (id) => maker.getSession(id),
       getMeta: (id) => maker.getSessionMeta(id),
       buildCreateOpts: (id, meta) => buildCreateOptsForQueuedSession(id, meta, true),
-      bootstrap: async (opts) => (await bootstrapSession({ ...opts, effort: opts.effort as Effort | undefined, permissionMode: permissionModeOrAsk(opts.permissionMode) }, assertOwner)).session,
+      reconcileCreateOpts: async (id, opts) => {
+        const co = buildCreateOptsWithStderr({
+          ...opts,
+          effort: opts.effort as Effort | undefined,
+          permissionMode: permissionModeOrAsk(opts.permissionMode),
+        });
+        await reconcileCreateOptsAgainstDb(id, co);
+        await synthesizeOrcaVendorOptionsFromDb(id, co);
+        if (co.extraDirs === undefined) {
+          try {
+            const extraDirs = await readSessionExtraDirsFromDb(id);
+            if (extraDirs.length > 0) Object.assign(co, directoryGrantsForRuntime(extraDirs));
+          } catch (err) {
+            log.warn('plugin-page restore: read extra_dirs from DB failed (non-fatal)', {
+              sessionId: id,
+              err: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+        return co;
+      },
+      bootstrap: async (opts) => (await bootstrapSession(opts, assertOwner)).session,
       assertCurrent: async () => { await grant.assertCurrent(); assertOwner(); },
     }));
     await grant.assertCurrent();
