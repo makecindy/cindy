@@ -1,18 +1,64 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { safeStorage } from 'electron';
 import { findCatalogModel, getModel, type AgentKind, type CatalogModel, type Provider } from '@cindy/model-providers';
+import { readProviderBillingCode, type ProviderBillingCode } from '@cindy/maker-shared/error-redaction';
 import { isOpenAiApiEndpoint, openAiAccountGroupKind, type OpenAiGroupAccount, type OpenAiGroupApiAgent, type OpenAiGroupProbeResult } from '../../shared/openAiAccountGroup.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { isProviderGroupProviderId } from '../../shared/providerGroup.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
+import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { runProviderProbe, resolveSavedProbeSpec, type ProviderProbeSpec } from '../maker-host/provider-diagnostics.js';
 import { fetchProviderModels, invalidateOpenAiModelList, openAiModelsRequestKey, recentOpenAiModelList, type ProviderModelsFetchSpec } from '../maker-host/provider-model-fetch.js';
 import { customProviderCredentialFingerprint, getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
-import { isOpenAiGroupApiModel, openAiAccountHealthStore as store, openAiAccountHoldResult as holdResult, openAiGroupApiAgents as agents, readOpenAiGroupAccountHealth as readHealth, selectOpenAiGroupProbe, type OpenAiAccountHold as Hold } from './openAiAccountProjection.js';
+import { isOpenAiGroupApiModel, openAiGroupApiAgents as agents, selectOpenAiGroupProbe } from './openAiAccountProjection.js';
 import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } from './router.js';
 
 export { isOpenAiGroupApiModel, selectOpenAiGroupProbe } from './openAiAccountProjection.js';
 
-type Health = ReturnType<typeof readHealth>;
+type Hold = ({ code: 'AUTH_INVALID' } | { code: 'QUOTA_EXCEEDED'; billingCode: ProviderBillingCode })
+  & { version?: string; credential?: string };
+type Health = { blocked: Record<string, Hold> };
+
+const store = createOverrideSettingsFile<Health>({
+  label: 'openai-account-health',
+  log: desktopMakerLogger.child('openai-account-health'),
+  defaults: { blocked: {} },
+  scopeKey: activeOwnerScopeKey,
+  filePath: () => ownerScopedUserDataPath('openai-account-health.json'),
+  maxBytes: 256 * 1024,
+  logLoadedValue: false,
+  preserveUnreadableFile: true,
+  normalize(raw) {
+    const source = (raw as Partial<Health> | null)?.blocked;
+    const blocked: Record<string, Hold> = {};
+    if (!source || typeof source !== 'object') return { blocked };
+    for (const [key, value] of Object.entries(source)) {
+      const [id, agent, overflow] = key.split(':');
+      if (overflow !== undefined || !isProviderGroupProviderId(id) || !agents.some(item => item === agent)) continue;
+      const metadata = {
+        ...(typeof value?.version === 'string' && /^[a-f0-9-]{36}$/.test(value.version) ? { version: value.version } : {}),
+        ...(typeof value?.credential === 'string' && /^[A-Za-z0-9+/=]{16,1024}$/.test(value.credential) ? { credential: value.credential } : {}),
+      };
+      if (value?.code === 'AUTH_INVALID') blocked[key] = { code: value.code, ...metadata };
+      if (value?.code !== 'QUOTA_EXCEEDED') continue;
+      const billingCode = readProviderBillingCode(value.billingCode === 'payment_required' ? 402 : 429,
+        JSON.stringify({ error: { code: value.billingCode } }));
+      if (billingCode) blocked[key] = { code: value.code, billingCode, ...metadata };
+    }
+    return { blocked };
+  },
+});
+
+function readHealth(): Health {
+  store.invalidateIfChanged();
+  return store.read();
+}
+
+function holdResult(hold: Hold): OpenAiGroupProbeResult {
+  return hold.code === 'QUOTA_EXCEEDED' ? { ok: false, code: hold.code, billingCode: hold.billingCode } : { ok: false, code: hold.code };
+}
+
 const inFlight = new Map<string, Promise<OpenAiGroupProbeResult>>();
 const modelRejections = new Map<string, number>();
 const MODEL_REJECTION_TTL_MS = 5 * 60_000;

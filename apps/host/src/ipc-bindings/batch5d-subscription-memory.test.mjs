@@ -493,7 +493,8 @@ test('Host pool reads preserve saved API-key members, mixed order and API-only p
   await saveApiKeyPoolMembers('openai', [member], () => {}, [member.connectionId, 'default']);
   await saveApiKeyPoolMembers(standalone.connectionId, [standalone], () => {});
   fs.writeFileSync(ownerScopedUserDataPath('openai-account-health.json'), JSON.stringify({ blocked: {
-    [`${standalone.connectionId}:codex`]: { code: 'AUTH_INVALID' },
+    [`${member.connectionId}:codex`]: { code: 'AUTH_INVALID' },
+    [`${standalone.connectionId}:codex`]: { code: 'QUOTA_EXCEEDED', billingCode: 'credit_balance_exhausted', credential: 'Zml4dHVyZS1vbGQta2V5' },
   } }));
   const [saved] = apiKeyPoolMembers('openai');
   const [savedStandalone] = apiKeyPoolMembers(standalone.connectionId);
@@ -513,8 +514,8 @@ test('Host pool reads preserve saved API-key members, mixed order and API-only p
   const apiOnly = await h.invokeSubscription({ action: 'read', providerId: standalone.connectionId });
   assert.equal(apiOnly.configured, true);
   assert.deepEqual(apiOnly.accounts.map(account => account.apiKey?.connectionId), [standalone.connectionId]);
-  assert.equal(apiOnly.accounts[0].status, 'unavailable');
-  assert.deepEqual(apiOnly.accounts[0].apiKey.checks, [{ agent: 'codex', blocked: true, result: { ok: false, code: 'AUTH_INVALID' } }]);
+  assert.equal(apiOnly.accounts[0].status, 'ready');
+  assert.deepEqual(apiOnly.accounts[0].apiKey.checks, [{ agent: 'codex' }]);
   const session = await h.invokeSubscription({ action: 'session', providerId: 'openai', sessionId: 'fixture-api-task' });
   assert.equal(session.state, 'bound');
   assert.deepEqual(session.account, { kind: 'apiKey', isDefault: false, number: 2, paused: true, status: 'ready' });
@@ -522,7 +523,7 @@ test('Host pool reads preserve saved API-key members, mixed order and API-only p
     action: 'session', providerId: 'openai', routeProviderId: standalone.connectionId, nativeSessionId: 'fixture-api-native',
   });
   assert.equal(standaloneSession.state, 'bound');
-  assert.deepEqual(standaloneSession.account, { kind: 'apiKey', isDefault: false, number: 1, paused: false, status: 'unavailable' });
+  assert.deepEqual(standaloneSession.account, { kind: 'apiKey', isDefault: false, number: 1, paused: false, status: 'ready' });
   const otherRoute = await h.invokeSubscription({
     action: 'session', providerId: 'openai', routeProviderId: 'openai', nativeSessionId: 'fixture-api-native',
   });
@@ -531,7 +532,7 @@ test('Host pool reads preserve saved API-key members, mixed order and API-only p
   const movedSession = await h.invokeSubscription({
     action: 'session', providerId: 'openai', routeProviderId: 'openai', sessionId: 'fixture-api-moved',
   });
-  assert.deepEqual(movedSession.account, { kind: 'apiKey', isDefault: false, number: 2, paused: false, status: 'unavailable' });
+  assert.deepEqual(movedSession.account, { kind: 'apiKey', isDefault: false, number: 2, paused: false, status: 'ready' });
   setCustomProviders([]);
   const withoutEvidence = await h.invokeSubscription({ action: 'session', providerId: 'openai', sessionId: 'fixture-api-task' });
   assert.equal(withoutEvidence.state, 'bound');

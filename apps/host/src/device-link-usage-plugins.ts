@@ -61,7 +61,7 @@ import { onClaudeSessionRouteChange, readClaudeSessionRoute } from '../../deskto
 import { isNativeProviderAuthBound, isNativeProviderAuthSharedSystemCredential } from '../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { readCodexLocalAuthPreview } from '../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import { getSessionProvider } from '../../desktop/src/main/maker-host/session-provider-store.js';
-import { readOpenAiGroupAccountSnapshot } from '../../desktop/src/main/provider-group/openAiAccountProjection.js';
+import { projectOpenAiGroupApiRoutes } from '../../desktop/src/main/provider-group/openAiAccountProjection.js';
 import { userDataPath } from '../../desktop/src/main/userDataPath.js';
 import { readLegacySubscriptionQuota } from '../../desktop/src/main/subscription-accounts/legacyQuota.js';
 import { createPluginRegistry, type PluginRegistry } from '../../desktop/src/main/maker-host/plugins/index.js';
@@ -549,8 +549,8 @@ export async function readDefaultSubscriptionPoolView(
 }
 
 function projectSubscriptionApiKey(connectionId: string, connection: Provider | undefined, view: 'pool' | 'session') {
-  const checks = connection ? readOpenAiGroupAccountSnapshot(connection) : [];
-  const ready = checks.length ? checks.some(check => !check.blocked) : view === 'session';
+  const checks = connection ? projectOpenAiGroupApiRoutes(connection) : [];
+  const ready = view === 'session' || checks.length > 0;
   const status = ready ? 'ready' as const : 'unavailable' as const;
   return { apiKey: { connectionId, checks }, status };
 }

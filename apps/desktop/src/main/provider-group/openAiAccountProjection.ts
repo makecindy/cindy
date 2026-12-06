@@ -1,46 +1,8 @@
 import { isModelSelectableForNewRoute, providerModelRecord, type AgentKind, type CatalogModel, type Provider } from '@cindy/model-providers';
-import { readProviderBillingCode, type ProviderBillingCode } from '@cindy/maker-shared/error-redaction';
-import { isOpenAiApiEndpoint, openAiAccountGroupKind, type OpenAiGroupAccount, type OpenAiGroupApiAgent, type OpenAiGroupProbeResult } from '../../shared/openAiAccountGroup.js';
-import { isProviderGroupProviderId } from '../../shared/providerGroup.js';
-import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
-import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
-import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { isOpenAiApiEndpoint, openAiAccountGroupKind, type OpenAiGroupApiAgent } from '../../shared/openAiAccountGroup.js';
 import { providerRoutingForModel, routingServesWireModel } from '../maker-host/provider-route.js';
 
 export const openAiGroupApiAgents: readonly OpenAiGroupApiAgent[] = ['codex', 'pi'];
-export type OpenAiAccountHold = ({ code: 'AUTH_INVALID' } | { code: 'QUOTA_EXCEEDED'; billingCode: ProviderBillingCode })
-  & { version?: string; credential?: string };
-type Health = { blocked: Record<string, OpenAiAccountHold> };
-
-export const openAiAccountHealthStore = createOverrideSettingsFile<Health>({
-  label: 'openai-account-health',
-  log: desktopMakerLogger.child('openai-account-health'),
-  defaults: { blocked: {} },
-  scopeKey: activeOwnerScopeKey,
-  filePath: () => ownerScopedUserDataPath('openai-account-health.json'),
-  maxBytes: 256 * 1024,
-  logLoadedValue: false,
-  preserveUnreadableFile: true,
-  normalize(raw) {
-    const source = (raw as Partial<Health> | null)?.blocked;
-    const blocked: Record<string, OpenAiAccountHold> = {};
-    if (!source || typeof source !== 'object') return { blocked };
-    for (const [key, value] of Object.entries(source)) {
-      const [id, agent, overflow] = key.split(':');
-      if (overflow !== undefined || !isProviderGroupProviderId(id) || !openAiGroupApiAgents.some(item => item === agent)) continue;
-      const metadata = {
-        ...(typeof value?.version === 'string' && /^[a-f0-9-]{36}$/.test(value.version) ? { version: value.version } : {}),
-        ...(typeof value?.credential === 'string' && /^[A-Za-z0-9+/=]{16,1024}$/.test(value.credential) ? { credential: value.credential } : {}),
-      };
-      if (value?.code === 'AUTH_INVALID') blocked[key] = { code: value.code, ...metadata };
-      if (value?.code !== 'QUOTA_EXCEEDED') continue;
-      const billingCode = readProviderBillingCode(value.billingCode === 'payment_required' ? 402 : 429,
-        JSON.stringify({ error: { code: value.billingCode } }));
-      if (billingCode) blocked[key] = { code: value.code, billingCode, ...metadata };
-    }
-    return { blocked };
-  },
-});
 
 function openAiGroupApiRoute(provider: Provider, agent: AgentKind, model: CatalogModel) {
   if (!openAiGroupApiAgents.some(item => item === agent) || openAiAccountGroupKind(provider) !== 'apiKey'
@@ -80,20 +42,6 @@ export function selectOpenAiGroupProbe(provider: Provider, preferredAgent?: Open
   }
 }
 
-export function readOpenAiGroupAccountHealth(): Health {
-  openAiAccountHealthStore.invalidateIfChanged();
-  return openAiAccountHealthStore.read();
-}
-
-export function openAiAccountHoldResult(hold: OpenAiAccountHold): OpenAiGroupProbeResult {
-  return hold.code === 'QUOTA_EXCEEDED' ? { ok: false, code: hold.code, billingCode: hold.billingCode } : { ok: false, code: hold.code };
-}
-
-export function readOpenAiGroupAccountSnapshot(row: Provider): NonNullable<OpenAiGroupAccount['checks']> {
-  const { blocked } = readOpenAiGroupAccountHealth();
-  return openAiGroupApiAgents.flatMap(agent => {
-    if (!selectOpenAiGroupProbe(row, agent)) return [];
-    const hold = blocked[`${row.id}:${agent}`];
-    return [hold ? { agent, blocked: true as const, result: openAiAccountHoldResult(hold) } : { agent }];
-  });
+export function projectOpenAiGroupApiRoutes(row: Provider): { agent: OpenAiGroupApiAgent }[] {
+  return openAiGroupApiAgents.filter(agent => selectOpenAiGroupProbe(row, agent)).map(agent => ({ agent }));
 }
