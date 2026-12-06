@@ -302,6 +302,9 @@ test('Host detail preserves the task-list projection and rejects missing/deleted
     VALUES ('m1','task','user','"hello"',0),('m2','task','assistant','"reply"',1);`);
   const [listed] = await readHostSessionList(db);
   const detail = await readHostSession(db, 'task');
+  // Older controllers distinguish an explicit false from a missing field.
+  assert.equal(listed.lastUserTurnFromAutomation, false);
+  assert.equal(detail.lastUserTurnFromAutomation, false);
   assert.deepEqual(detail._count, { messages: 2 });
   assert.deepEqual(detail, { ...listed, turnElapsedMs: null, imAttached: false });
   sqlite.exec(`CREATE TABLE IF NOT EXISTS im_bindings (target_session_id TEXT);
