@@ -868,6 +868,10 @@
         "clear": "Mostrar tudo",
         "only": "Mostrar apenas {{name}}"
       },
+      "col": {
+        "unitPrice": "Preço médio/MTok",
+        "unitPriceTooltip": "Valor estimado ÷ total de tokens (incluindo leituras e gravações de cache), por milhão de tokens. Uma taxa de acerto de cache maior costuma reduzi-lo."
+      },
       "byParty": {
         "title": "Por pessoa",
         "col": {

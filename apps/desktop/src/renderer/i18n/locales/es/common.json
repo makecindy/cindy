@@ -868,6 +868,10 @@
         "clear": "Mostrar todo",
         "only": "Mostrar solo {{name}}"
       },
+      "col": {
+        "unitPrice": "Precio combinado/MTok",
+        "unitPriceTooltip": "Importe estimado ÷ tokens totales (incluidas lecturas y escrituras de caché), por millón de tokens. Una mayor tasa de aciertos de caché suele reducirlo."
+      },
       "byParty": {
         "title": "Por persona",
         "col": {
