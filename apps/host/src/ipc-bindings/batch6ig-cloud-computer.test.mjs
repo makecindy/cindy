@@ -193,7 +193,8 @@ test('cloud computers use the Host bearer and keep each action within the curren
   assert.deepEqual(await invoke('list'), { supported: false, machines: [], maxComputers: 0 });
   await assert.rejects(invoke('power', POWER), { code: 'PERMISSION_DENIED' });
   status = 409;
-  await assert.rejects(invoke('reconnect', { computerId: COMPUTER_ID }), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(invoke('power', POWER), { code: 'CLOUD_COMPUTER_STATE_CHANGED' });
+  await assert.rejects(invoke('reconnect', { computerId: COMPUTER_ID }), { code: 'CLOUD_COMPUTER_STATE_CHANGED' });
   status = 401;
   const beforeRejectedWrites = calls.length;
   await assert.rejects(invoke('power', POWER), reauth);

@@ -55,13 +55,15 @@ function writeCloudComputersCache(api: object, entry: CachedCloudComputers): voi
 
 type PendingPower = { action: CloudComputerPowerAction; revision: number; afterRead: number };
 
+type CloudComputerWriteError = 'ACCOUNT_REAUTH_REQUIRED' | 'PRECONDITION_FAILED' | 'PERMISSION_DENIED' | 'RESULT_UNKNOWN' | 'FAILED';
+
 export type CloudComputerPowerOutcome =
   | { ok: true }
-  | { ok: false; code: 'STATE_CHANGED' | 'PERMISSION_DENIED' | 'RESULT_UNKNOWN' | 'FAILED' };
+  | { ok: false; code: 'STATE_CHANGED' | CloudComputerWriteError };
 
 export type CloudComputerReconnectOutcome =
   | { ok: true; expiresAt: string }
-  | { ok: false; code: 'UNAVAILABLE' | 'PERMISSION_DENIED' | 'RESULT_UNKNOWN' | 'FAILED' };
+  | { ok: false; code: 'UNAVAILABLE' | CloudComputerWriteError };
 
 export interface UseCloudComputersState {
   supported: boolean;
@@ -79,11 +81,19 @@ export interface UseCloudComputersState {
   requestReconnect: (machine: CloudComputerMachine) => Promise<CloudComputerReconnectOutcome>;
 }
 
-function classifyError(error: unknown): 'STATE_CHANGED' | 'PERMISSION_DENIED' | 'RESULT_UNKNOWN' | 'FAILED' {
+function classifyError(error: unknown): 'STATE_CHANGED' | CloudComputerWriteError {
   const code = extractIpcError(error)?.code;
-  if (code === 'PRECONDITION_FAILED') return 'STATE_CHANGED';
-  if (code === 'PERMISSION_DENIED' || code === 'RESULT_UNKNOWN') return code;
-  return 'FAILED';
+  switch (code) {
+    case 'CLOUD_COMPUTER_STATE_CHANGED':
+      return 'STATE_CHANGED';
+    case 'ACCOUNT_REAUTH_REQUIRED':
+    case 'PRECONDITION_FAILED':
+    case 'PERMISSION_DENIED':
+    case 'RESULT_UNKNOWN':
+      return code;
+    default:
+      return 'FAILED';
+  }
 }
 
 function createOperationId(): string {
@@ -362,7 +372,7 @@ export function useCloudComputers(options: {
         if (code === 'RESULT_UNKNOWN' && ownerRef.current === targetOwner) {
           void refresh(true);
         }
-        if (code === 'STATE_CHANGED') {
+        if (code === 'STATE_CHANGED' && ownerRef.current === targetOwner) {
           operationIdsRef.current.delete(opKey);
           void refresh();
         }
@@ -404,7 +414,7 @@ export function useCloudComputers(options: {
       } catch (error) {
         const code = classifyError(error);
         if (code === 'STATE_CHANGED') {
-          void refresh();
+          if (ownerRef.current === targetOwner) void refresh();
           return { ok: false, code: 'UNAVAILABLE' };
         }
         if (code === 'RESULT_UNKNOWN' && ownerRef.current === targetOwner) {

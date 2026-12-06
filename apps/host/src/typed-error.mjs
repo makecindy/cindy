@@ -17,6 +17,7 @@ export const STATUS_BY_CODE = Object.freeze({
   NOT_FOUND: 404,
   HOOK_ENDPOINT_UNAVAILABLE: 503,
   PRECONDITION_FAILED: 409,
+  CLOUD_COMPUTER_STATE_CHANGED: 409,
   OWNER_CHANGED: 409,
   UNSUPPORTED_CAPABILITY: 501,
   // A model change refused by the task's state (sessionRuntimeSelectionApply.ts).

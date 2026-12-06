@@ -27,7 +27,7 @@ function mapApiError(error: unknown, fallbackMessage: string): never {
       throwIpcError('NOT_FOUND', error.message || fallbackMessage);
     }
     if (error.statusCode === 409) {
-      throwIpcError('PRECONDITION_FAILED', error.message || fallbackMessage);
+      throwIpcError('CLOUD_COMPUTER_STATE_CHANGED', error.message || fallbackMessage);
     }
   }
   throw error;
