@@ -566,6 +566,9 @@ it('sends a complete stateless OAuth HTTP replay without foreign reasoning on th
   const native = { type: 'reasoning', id: 'rs_native', summary: [], encrypted_content: 'gAAAA-openai' };
   const nativeRef = { type: 'item_reference', id: native.id };
   const report = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Inspection complete.' }] };
+  const legacyReport = { ...report, id: 'chatcmpl_legacy_msg_0' };
+  const foreign = { ...BRIDGED_REASONING, id: 'provider_reasoning_0' };
+  const foreignRef = { type: 'item_reference', id: foreign.id };
   const toolCall = { type: 'function_call', call_id: 'call_inspect', name: 'inspect', arguments: '{}' };
   const toolResult = { type: 'function_call_output', call_id: 'call_inspect', output: '8 workers' };
   const compacted = { type: 'compaction', encrypted_content: 'gAAAA-compact' };
@@ -574,9 +577,16 @@ it('sends a complete stateless OAuth HTTP replay without foreign reasoning on th
   const upstream = createServer(async (req, res) => {
     const body = JSON.parse(await readBody(req));
     sent.push(body);
+    if (body.input.some((item: { id?: string }) => item.id === legacyReport.id)) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: {
+        message: `Invalid 'input[0].id': '${legacyReport.id}'. Expected an ID that begins with 'msg'.`,
+      } }));
+      return;
+    }
     const isCompleteReplay = body.store === false && body.previous_response_id == null && body.conversation == null;
     const rejectsReplay = isCompleteReplay && body.input.some((item: { id?: string }) =>
-      item.id === stale.id || item.id === BRIDGED_REASONING.id);
+      item.id === stale.id || item.id === BRIDGED_REASONING.id || item.id === foreign.id);
     res.writeHead(rejectsReplay ? 400 : 200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ output: [] }));
   });
@@ -598,6 +608,16 @@ it('sends a complete stateless OAuth HTTP replay without foreign reasoning on th
       expect((await postReplay(request, 'thread-isolation')).status).toBe(200);
     }
     expect(sent.slice(1).map(request => request.input)).toEqual(linked.map(request => request.input));
+
+    // Activate real item-ID recovery before replaying noncanonical reasoning and its reference.
+    const recoveryStart = sent.length;
+    expect((await postReplay({ ...body, store: true, input: [legacyReport] }, 'thread-isolation')).status).toBe(200);
+    expect(sent.slice(recoveryStart).map(request => request.input)).toEqual([[legacyReport], [report]]);
+
+    const replayStart = sent.length;
+    const activeReplay = { ...body, input: [foreign, foreignRef, native, nativeRef, legacyReport] };
+    expect((await postReplay(activeReplay, 'thread-isolation')).status).toBe(200);
+    expect(sent.slice(replayStart).map(request => request.input)).toEqual([[native, nativeRef, report]]);
   } finally {
     unregister('session-isolation');
     await disposeCodexProxy();

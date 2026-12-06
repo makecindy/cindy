@@ -4201,6 +4201,7 @@ function resolveCodexCustomProviderRoutingDecision(
 }
 
 function createTransformRequestChain(
+  filterOAuthReplayReasoning: (body: unknown, ctx: RequestTransformCtx) => Record<string, unknown> | null,
   frozenAuthInjection?: CodexProxyAuthInjection,
   execAdapter = createCodexResponsesCompatibilityAdapter({ logger: log }),
   pricing: XaiRequestPricing = new Map(),
@@ -4246,6 +4247,11 @@ function createTransformRequestChain(
   execFunctionAdapterTransform.onRequestSettled = (requestId) => {
     execAdapter.releaseResponse(requestId);
   };
+  const stripResponsesItemIds = createActiveStripTransform({
+    controller: responsesItemIdStripController,
+    enabled: () => true,
+    strip: stripNonCanonicalResponsesItemIdsFromBody,
+  });
   const transforms: RequestTransform[] = [
     createArmedHttpRecoveryStripTransform(),
     createActiveStripTransform({
@@ -4280,11 +4286,11 @@ function createTransformRequestChain(
     }),
     // issue #4738: 上游拒绝过一次不合规 message/reasoning id 后, 该 thread 后续每次发送
     // 前都预洗, 避免每轮先 400 再重试。
-    createActiveStripTransform({
-      controller: responsesItemIdStripController,
-      enabled: () => true,
-      strip: stripNonCanonicalResponsesItemIdsFromBody,
-    }),
+    (body, ctx) => {
+      // Remove orphaned references while foreign reasoning still has its item ID.
+      const compatible = filterOAuthReplayReasoning(body, ctx);
+      return stripResponsesItemIds(compatible ?? body, ctx) ?? compatible;
+    },
     // issue #4227: 同理, 上游拒绝过一次超长 item id 后, 该 thread 后续发送前预改写。
     createActiveStripTransform({
       controller: responsesItemIdLengthStripController,
@@ -4458,9 +4464,11 @@ async function createCodexProxyHandle(
     : modelRoute;
   const frozenReasoning = createCustomProviderReasoningTransform(frozenCustomProviderRoutes);
   const replayProjection = new WeakMap<Readonly<Record<string, string>>, { deferred: boolean; openAiSubscription: boolean }>();
+  const filterOAuthReplayReasoning = (body: unknown, ctx: RequestTransformCtx) =>
+    replayProjection.get(ctx.headers)?.openAiSubscription && isPlainObject(body) && body.store === false
+      ? stripIncompatibleOAuthReasoning(body) : null;
   const projectResponsesReplay: RequestTransform = (body, ctx) => {
-    const compatible = replayProjection.get(ctx.headers)?.openAiSubscription
-      && isPlainObject(body) && body.store === false ? stripIncompatibleOAuthReasoning(body) : null;
+    const compatible = filterOAuthReplayReasoning(body, ctx);
     return normalizeReplayCallIds(compatible ?? body, ctx) ?? compatible;
   };
   // Bind the diagnostic to the resolved upstream request, before the response
@@ -4899,8 +4907,10 @@ async function createCodexProxyHandle(
     // 默认上游 = gateway(含 /v1)；普通模型 + oauth 由 routingTransform 覆盖到 ChatGPT。
     upstream: () => buildCodexGatewayBaseUrl(),
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
-    transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
-      ctx => { plaintextCollaborationResponses.add(ctx.headers); }).map(
+    transformRequest: createTransformRequestChain(
+      filterOAuthReplayReasoning, frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
+      ctx => { plaintextCollaborationResponses.add(ctx.headers); },
+    ).map(
       (transform): RequestTransform => {
         // Namespaced Responses use a frozen Provider route. Preserve its native
         // fields and model. The dedicated transform below reconciles effort
