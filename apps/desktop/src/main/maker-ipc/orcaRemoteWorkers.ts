@@ -119,7 +119,8 @@ export async function invokeDeviceValue(
     result.error.code === 'IPC_ERROR'
       ? (/^\[([A-Z_]+)\]/.exec(result.error.message)?.[1] ?? 'IPC_ERROR')
       : result.error.code;
-  throw new Error(`[${code}] ${result.error.message}`);
+  const prefix = `[${code}]`;
+  throw new Error(result.error.message.startsWith(prefix) ? result.error.message : `${prefix} ${result.error.message}`);
 }
 
 function codeOf(err: unknown): string | null {
@@ -773,8 +774,9 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     assertOwner(owner);
     const receipt = await invoke(row.deviceId, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, [{ sessionId: row.remoteSessionId }])
       .catch(err => {
+        deps.log.warn('Orca Worker archive request failed', { deviceId: row.deviceId, channel: ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, code: codeOf(err) });
         if (codeOf(err) === 'CHANNEL_NOT_ALLOWED') {
-          throw new Error('请更新 Worker 所在电脑上的 Cindy 后重试归档。');
+          throw new Error('[UNSUPPORTED_CAPABILITY] 请更新 Worker 所在电脑上的 Cindy 后重试归档。');
         }
         throw err;
       });
@@ -808,6 +810,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     const remote = (sessionId: string) => runtime.isRemote(sessionId);
     const wrapped: OrcaTeamServiceDeps = {
       ...base,
+      isRemoteWorkerSession: isRemoteWorker,
       sendAutoBridgeToLead: (lead, message, workerId, report, reportClientId, sourceMessageClientId) => report
         ? runtime.runReportDelivery(report.proxySessionId, report.inputClientIds,
           async (clientId, onRejected) => {

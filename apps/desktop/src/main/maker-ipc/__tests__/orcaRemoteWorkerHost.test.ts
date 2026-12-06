@@ -313,6 +313,30 @@ describe('orca remote worker host', () => {
     expect(deps.closeRuntime).toHaveBeenCalledWith(request.sessionId);
   });
 
+  // #16159: a lost provider reply must retry only the originally selected run.
+  it('pins the provider generation before close and replays the completed archive', async () => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    const target = { sessionId: request.sessionId, runId: 'first' };
+    deps.providerArchive = vi.fn()
+      .mockResolvedValueOnce(target)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ...target, runtimeClosed: true, runId: 'second' })
+      .mockResolvedValueOnce({ ...target, runtimeClosed: true });
+    const raw = { sessionId: request.sessionId };
+    await expect(host.archive(raw)).rejects.toThrow('offline');
+    expect(sessions.get(request.sessionId)?.orcaRemoteLead?.archiveRun).toEqual({ deviceId: 'dev-xdpc', runId: 'first' });
+    const restarted = createOrcaRemoteWorkerHost(deps);
+    await expect(restarted.archive(raw)).rejects.toThrow(/unconfirmed/);
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    await expect(restarted.archive(raw)).resolves.toEqual({ runtimeClosed: true });
+    await expect(restarted.archive(raw)).resolves.toEqual({ runtimeClosed: true });
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'first');
+    expect(vi.mocked(deps.providerArchive).mock.calls.map(args => args[2])).toEqual([undefined, 'first', 'first', 'first']);
+  });
+
   it('marks release once and keeps the task', async () => {
     const { host, deps, sessions } = setup();
     await host.open(request);

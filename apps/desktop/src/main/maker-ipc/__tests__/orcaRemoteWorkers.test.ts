@@ -147,7 +147,7 @@ describe('invokeDeviceValue', () => {
     await expect(invokeDeviceValue(async () => ok(3), 'd', 'c', [])).resolves.toBe(3);
     await expect(
       invokeDeviceValue(async () => fail('IPC_ERROR', '[NOT_FOUND] gone'), 'd', 'c', []),
-    ).rejects.toThrow(/^\[NOT_FOUND\]/);
+    ).rejects.toMatchObject({ message: '[NOT_FOUND] gone' });
     await expect(
       invokeDeviceValue(async () => fail('DEVICE_OFFLINE', 'offline'), 'd', 'c', []),
     ).rejects.toThrow(/^\[DEVICE_OFFLINE\]/);
@@ -783,6 +783,32 @@ describe('wrapTeamDeps', () => {
       }
     },
   );
+
+  // #16159: both public archive adapters reach this service. A persisted terminal
+  // status alone cannot retire the proxy or release its team slot.
+  it.each(['done', 'error'] as const)('archives a %s Worker only after the execution host confirms its stop', async status => {
+    let confirmed = false;
+    const h = await trackedTeam({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:archive'
+        ? confirmed ? ok({ runtimeClosed: true }) : fail('IPC_ERROR', '[UNSUPPORTED_CAPABILITY] No stop receipt')
+        : undefined });
+    try {
+      await h.deps.updateWorkerStatus('w-1', status);
+      store.getRemoteWorkerByProxySession.mockResolvedValue(restoredRow as never);
+      const archive = () => h.service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1' });
+      await expect(archive()).resolves.toEqual({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'No stop receipt' });
+      expect(h.getWorker().status).toBe(status);
+      expect(h.deps.clearManualInterrupt).not.toHaveBeenCalled();
+      expect(store.archiveSingleWorkerSession).not.toHaveBeenCalled();
+      confirmed = true;
+      await expect(archive()).resolves.toMatchObject({ ok: true });
+      expect(store.archiveSingleWorkerSession).toHaveBeenCalledOnce();
+      expect(h.workers.runtime.isRemote('proxy-1')).toBe(false);
+    } finally {
+      store.getRemoteWorkerByProxySession.mockResolvedValue(null);
+      h.workers.stop();
+    }
+  });
 
   // #11042 / PR #11060: unit, real TeamService + remote adapter. Existing report
   // tests never acknowledged done. A foreground-idle remote has no background
@@ -1746,6 +1772,18 @@ describe('remote open recovery', () => {
     expect(remoteInvoke.mock.calls.some(([, channel]) => channel === 'maker:orca:remote-worker:release')).toBe(false);
     workers.stop();
   });
+
+  // #16159: "local" is relative to the selected execution computer.
+  it.each([['local', null], ['mac-mini', null], ['lead-pc', 'lead-pc']] as const)(
+    'opens a remote Worker with provider %s on the requested route', async (provider, expected) => {
+      const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
+        channel === 'maker:orca:remote-worker:caps' ? ok({ version: 1, agentDevice: true }) : undefined });
+      try {
+        await workers.openRemoteWorker({ ...openInput, agentDeviceId: provider });
+        expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:open',
+          [expect.objectContaining({ agentDeviceId: expected })]);
+      } finally { workers.stop(); }
+    });
 
   it('reuses the same remote session id after losing an open reply', async () => {
     let opens = 0;

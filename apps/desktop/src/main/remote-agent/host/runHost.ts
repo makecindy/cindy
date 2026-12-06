@@ -591,6 +591,7 @@ interface Run {
   /** 按闲置收回结束(收尾的 `closed` 行带 idleReclaimed)。 */
   idleReclaimed?: boolean;
   closedAt?: number;
+  nativeStopConfirmed?: true;
   closing: boolean;
   handle?: AgentSessionHandle;
   tunnel?: RunTunnel;
@@ -904,6 +905,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
   const sharedImageJobs = createSharedImageJobs();
   const runs = new Map<string, Run>();
+  // The stream is short lived. Keep the latest owner generation separately so
+  // purging a newer stream can never make an earlier run current again.
+  const workerArchiveRuns = new Map<string, { owner: unknown; runId: string; stopped: boolean }>();
   // The authenticated controller negotiates reporting while the (much slower) model runtime starts.
   // Credentials only cross the control channel. Ownership and expiry are checked again at attachment.
   const reportingHandshakes = new Map<string, { nonce?: string; expires: number; owner: unknown;
@@ -3579,6 +3583,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (mode === 'detach' && run.handle.detach) await run.handle.detach({ reason: teardown });
         else await run.handle.close({ reason: teardown });
         stopped = mode === 'close';
+        if (stopped) run.nativeStopConfirmed = true;
       } catch (error) {
         deps.log?.warn('remote agent close failed', { runId: run.id, error: String(error) });
       }
@@ -3614,6 +3619,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (!skipClosedEvent) run.log.append({ t: 'closed', reason, ...(run.idleReclaimed ? { idleReclaimed: true } : {}) });
     run.log.end();
     run.closedAt = now();
+    const generation = run.sessionId && workerArchiveRuns.get(key(run.controller, run.sessionId));
+    if (generation && generation.runId === run.id && run.nativeStopConfirmed && !run.relay && !run.groupRouted) {
+      generation.stopped = true;
+    }
     deps.log?.info('remote agent run finished', { runId: run.id, reason, ...(run.idleReclaimed ? { idleReclaimed: true } : {}) });
   }
 
@@ -4261,6 +4270,50 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (queue) queue.allocation = undefined;
     }
     switch (request.op) {
+      case 'worker-archive': {
+        const scope = key(controller, request.sessionId);
+        const generation = workerArchiveRuns.get(scope);
+        if (!generation) fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+        const assertGeneration = () => {
+          if (disposed || trustOf(controller) !== 'owner' || !deps.isControllerAuthorized(controller)
+            || !deps.isOwnerCurrent(generation.owner) || workerArchiveRuns.get(scope) !== generation
+            || (request.runId && generation.runId !== request.runId)) {
+            fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+          }
+        };
+        assertGeneration();
+        const runId = generation.runId;
+        if ([...runs.values()].some(other => other.controller === controller && other.sessionId === request.sessionId
+          && other.id !== runId && (!other.nativeStopConfirmed || other.closedAt === undefined))) {
+          fail('REMOTE_AGENT_BUSY', 'Earlier Worker provider run is unconfirmed');
+        }
+        const registered = runs.get(key(controller, runId));
+        if (registered && startingRuns.has(registered)) fail('REMOTE_AGENT_BUSY', 'Worker provider run is starting');
+        if (generation.stopped) return { sessionId: request.sessionId, runId, runtimeClosed: true };
+        const run = requireRun(controller, runId);
+        if (run.sessionId !== request.sessionId || run.trust !== 'owner' || run.relay || run.relayKey) {
+          fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+        }
+        const busy = () => run.activeTurn || run.turnRunning || run.handle?.isTurnRunning?.()
+          || busyForReclaim(run) || (run.asyncQuestionsPending ?? 0) > 0;
+        if (!request.runId) {
+          if (!run.closing && busy()) fail('REMOTE_AGENT_BUSY', 'Worker provider run is busy');
+          return { sessionId: run.sessionId, runId };
+        }
+        if (!run.closing) {
+          if (busy() || await run.handle?.hasLiveBackgroundWork?.()) {
+            fail('REMOTE_AGENT_BUSY', 'Worker provider run is busy');
+          }
+          assertGeneration();
+          if (busy()) fail('REMOTE_AGENT_BUSY', 'Worker provider run is busy');
+          await finishRun(run, 'closed', 'navigation');
+        }
+        assertGeneration();
+        if (run.closedAt === undefined || !run.nativeStopConfirmed) {
+          fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
+        }
+        return { sessionId: run.sessionId, runId: run.id, runtimeClosed: true };
+      }
       case 'native-history': {
         if (trustOf(controller) !== 'owner' || !deps.nativeHistory) fail('REMOTE_AGENT_UNSUPPORTED', 'native history transfer is unavailable');
         const owner = deps.captureOwner();
@@ -5036,6 +5089,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(pluginGuestAccountRecovery && payload.acceptsGroupSwitch === true ? { pluginAccountSwitch: true } : {}),
           ...(reserved && !relayTo ? { groupLoad: reserved } : {}),
         };
+        if (run.trust === 'owner' && !run.relayKey && !groupRouted && !relayTo) {
+          const scope = key(controller, payload.sessionId);
+          workerArchiveRuns.delete(scope);
+          workerArchiveRuns.set(scope, { owner: run.owner, runId: run.id, stopped: false });
+          if (workerArchiveRuns.size > 4096) workerArchiveRuns.delete(workerArchiveRuns.keys().next().value!);
+        }
         runs.set(key(controller, request.runId), run);
         startingRuns.add(run);
         ensureSweep();

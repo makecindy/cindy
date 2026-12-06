@@ -244,7 +244,8 @@ export interface OrcaRemoteWorkerHostDeps {
   }>;
   /** null = live local handle; undefined = consult the persisted execution route. */
   liveAgentDeviceId?(sessionId: string): string | null | undefined;
-  closeRuntime?(sessionId: string): Promise<void>;
+  providerArchive?(deviceId: string, sessionId: string, runId?: string): Promise<unknown>;
+  closeRuntime?(sessionId: string, providerRun?: string): Promise<void>;
   captureOwner?(): () => void;
   writeRemoteLead(sessionId: string, lead: OrcaRemoteLead): Promise<void>;
   /** 同一任务 id 的 open / release 串行。 */
@@ -364,12 +365,36 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
         }
         const liveDevice = deps.liveAgentDeviceId?.(sessionId);
         const agentDevice = liveDevice === undefined ? session.agentDeviceId : liveDevice;
-        if (agentDevice) {
-          fail('UNSUPPORTED_CAPABILITY', 'Worker 使用另一台电脑上的 Agent，当前无法确认该电脑已停止 Agent。Worker 已保留，稍后可重试归档。');
-        }
+        let pin = lead.archiveRun;
+        if (pin && pin.deviceId !== agentDevice) fail('PRECONDITION_FAILED', 'Worker provider changed');
         if (!deps.closeRuntime) fail('UNSUPPORTED_CAPABILITY', 'Worker archive unavailable');
-        deps.onMutationStarted?.();
-        await deps.closeRuntime(sessionId);
+        if (agentDevice) {
+          if (!deps.providerArchive) fail('UNSUPPORTED_CAPABILITY', '无法确认供应电脑上的 Worker 已停止。');
+          if (!pin) {
+            const target = await deps.providerArchive(agentDevice, sessionId);
+            assertOwner?.();
+            if (!target || typeof target !== 'object' || !('sessionId' in target) || target.sessionId !== sessionId
+              || !('runId' in target) || typeof target.runId !== 'string' || !target.runId || target.runId.length > 128) {
+              fail('PRECONDITION_FAILED', 'Worker provider run unavailable');
+            }
+            pin = { deviceId: agentDevice, runId: target.runId };
+            deps.onMutationStarted?.();
+            await deps.writeRemoteLead(sessionId, { ...lead, archiveRun: pin });
+            assertOwner?.();
+          } else {
+            deps.onMutationStarted?.();
+          }
+          const receipt = await deps.providerArchive(agentDevice, sessionId, pin.runId);
+          assertOwner?.();
+          if (!receipt || typeof receipt !== 'object' || !('sessionId' in receipt) || receipt.sessionId !== sessionId
+            || !('runId' in receipt) || receipt.runId !== pin.runId || !('runtimeClosed' in receipt) || receipt.runtimeClosed !== true) {
+            fail('PRECONDITION_FAILED', 'Worker provider stop is unconfirmed');
+          }
+          await deps.closeRuntime(sessionId, pin.runId);
+        } else {
+          deps.onMutationStarted?.();
+          await deps.closeRuntime(sessionId);
+        }
         assertOwner?.();
         await deps.writeRemoteLead(sessionId, { ...lead, releasedAt: deps.now(), runtimeClosed: true });
         return { runtimeClosed: true };

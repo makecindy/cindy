@@ -429,7 +429,8 @@ describe('idle reclaim by the provider', () => {
     return handle;
   }
 
-  async function openBusy(minutes: number, busy: Busy, kind: 'claude-code' | 'codex' | 'pi' = 'claude-code') {
+  async function openBusy(minutes: number, busy: Busy, kind: 'claude-code' | 'codex' | 'pi' = 'claude-code',
+    isOwnerCurrent = () => true) {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let handle!: ReturnType<typeof busyHandle>;
     const started = whenStarted();
@@ -437,7 +438,7 @@ describe('idle reclaim by the provider', () => {
       readLimits: () => ({ perDevice: 16, total: 64, idleMinutes: minutes }),
       isAgentAvailable: () => true,
       startHosted: async (input) => { handle = busyHandle(input, busy); started.resolve(); return handle; },
-      isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot,
+      isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent, runsRoot,
       now: () => clock,
     });
     await host.handle('controller-1', { op: 'open', runId: RUN_1, agentKind: kind, payload: { json: openPayload('task-1') } });
@@ -461,6 +462,49 @@ describe('idle reclaim by the provider', () => {
     };
     return { host, handle: () => handle, pass, rows, cursor: () => cursor };
   }
+
+  // #16159: only the same-account controller can close the pinned idle native run.
+  it.each([true, false])('returns a Worker stop receipt only after native close (failure=%s)', async failure => {
+    const busy = { turn: true, background: 0, wake: 0 };
+    const { host, handle, pass } = await openBusy(0, busy);
+    const target = { op: 'worker-archive', sessionId: 'task-1' };
+    const stop = { ...target, runId: RUN_1 };
+    const close = vi.spyOn(handle(), 'close');
+    try {
+      await expect(host.handle('foreign', target)).rejects.toThrow();
+      await expect(host.handle('controller-1', target)).rejects.toThrow(/busy/);
+      await expect(host.handle('controller-1', stop)).rejects.toThrow(/busy/);
+      busy.turn = false;
+      await expect(host.handle('controller-1', target)).resolves.toEqual({ sessionId: 'task-1', runId: RUN_1 });
+      await expect(host.handle('controller-1', { ...stop, runId: RUN_2 })).rejects.toThrow();
+      expect(close).not.toHaveBeenCalled();
+      if (failure) close.mockRejectedValueOnce(new Error('process still running'));
+      if (failure) {
+        await expect(host.handle('controller-1', stop)).rejects.toThrow(/unconfirmed/);
+        await expect(host.handle('controller-1', stop)).rejects.toThrow(/unconfirmed/);
+      } else {
+        const receipt = { sessionId: 'task-1', runId: RUN_1, runtimeClosed: true };
+        await expect(host.handle('controller-1', stop)).resolves.toEqual(receipt);
+        await pass(65_000);
+        await expect(host.handle('controller-1', { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }))
+          .resolves.toMatchObject({ runs: [{ missing: true }] });
+        await expect(host.handle('controller-1', stop)).resolves.toEqual(receipt);
+      }
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally { await host.dispose(); }
+  });
+
+  it('keeps the native Worker running when ownership changes during the idle probe', async () => {
+    let current = true;
+    const { host, handle } = await openBusy(0, { turn: false, background: 0, wake: 0 }, 'codex', () => current);
+    const close = vi.spyOn(handle(), 'close');
+    handle().hasLiveBackgroundWork = async () => { current = false; return false; };
+    try {
+      await expect(host.handle('controller-1', { op: 'worker-archive', sessionId: 'task-1', runId: RUN_1 }))
+        .rejects.toThrow(/cannot be confirmed/);
+      expect(close).not.toHaveBeenCalled();
+    } finally { await host.dispose(); }
+  });
 
   // Unit regression: app shutdown used to mark even idle runs aborted. Read the
   // real shutdown stream, including the reason an older controller will see.
