@@ -169,7 +169,7 @@ function useAvatarRowCapacity(element: HTMLDivElement | null): number {
  * 点伙伴只切换主区域,左栏不再整栏切换。显示方式与收起状态独立，按账号记住。
  * 收起默认仅保留未读或等待处理的聊天，列表模式下可选择收起时显示所有头像。通知由任务侧栏负责。
  */
-export function TeammatesSection() {
+export function TeammatesSection({ onNestedTaskKeys }: { onNestedTaskKeys?: (keys: ReadonlySet<string>) => void } = {}) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const navigate = useNavigate();
@@ -604,6 +604,15 @@ export function TeammatesSection() {
     return list;
   }, [currentCindy, displayedChats, iconChats, showIconStrip]);
   const nestedTasksByPartner = useBotNestedTasksMap(nestedPartners);
+  const visibleNestedTaskKeys = JSON.stringify([...new Set(
+    collapsed || (showIconStrip && !iconTasksExpanded) ? [] :
+      [...nestedTasksByPartner].flatMap(([key, summary]) =>
+        !showIconStrip && nestedExpandOverrides[key] === false ? [] :
+          summary.sidebarTasks.map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`)),
+  )].sort());
+  useEffect(() => {
+    onNestedTaskKeys?.(new Set(JSON.parse(visibleNestedTaskKeys) as string[]));
+  }, [onNestedTaskKeys, visibleNestedTaskKeys]);
   const mergeWithNestedStatus = (
     base: TeammateStatus,
     summary?: BotWorkspaceTasksSummary,
@@ -1725,11 +1734,7 @@ export function TeammatesSection() {
                       const rect = event.currentTarget.getBoundingClientRect();
                       openContextMenu('bot', bot.id, event.currentTarget, rect.left + 10, rect.bottom);
                     }}
-                    className={cn(
-                      'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-2 pl-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-                      localNestedSummary && localNestedSummary.sidebarTasks.length > 0 ? 'pr-1' : 'pr-2.5',
-                      SIDEBAR_LIST_ROW_HEIGHT_CLASS,
-                    )}
+                    className={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}
                   >
                     <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -1762,6 +1767,7 @@ export function TeammatesSection() {
                         >
                           {showRunning ? <TeammateRunningPreview>{subtitleText}</TeammateRunningPreview> : subtitleText}
                         </span>
+                        {!localNestedSummary?.sidebarTasks.length && <TeammateRowStatus status={status} />}
                       </span>
                     </span>
                     {/* Reserve the timestamp column so status changes do not shift the preview. */}
@@ -1771,7 +1777,7 @@ export function TeammatesSection() {
                         {duplicatingBotId === bot.id ? (
                           <Spinner size={12} role="status" aria-label={t('bots.list.duplicating')} className={mutedClass} />
                         ) : null}
-                        <TeammateRowStatus status={mergeWithNestedStatus(status, localNestedSummary)} inline />
+                        {localNestedSummary?.sidebarTasks.length ? <TeammateRowStatus status={mergeWithNestedStatus(status, localNestedSummary)} inline /> : null}
                       </span>
                     </span>
                   </button>

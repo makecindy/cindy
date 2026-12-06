@@ -68,6 +68,7 @@ import { buildSessionDeepLink } from '@/lib/deepLink';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   clearSessionAttention,
+  clearSystemSessionAttention,
   useSessionAttentionKind,
 } from '@/lib/sessionAttentionStore';
 import * as sessionService from '@/lib/sessionService';
@@ -154,9 +155,9 @@ export function BotTaskDetailPane({
   // Register this embedded Level-2 task with the host partner right sidebar so plugins
   // (e.g. GitHub / OpenDesign / preview) open their taskView/preview tabs visibly alongside「近况」.
   useEffect(() => {
-    if (!viewVisible || !selectedTaskId || !rootSessionId) return;
-    return registerEmbeddedSidebarHost(selectedTaskId, rootSessionId);
-  }, [rootSessionId, selectedTaskId, viewVisible]);
+    if (!viewVisible || !selectedTaskId || !rootSessionId || taskItem?.session.remoteHostId) return;
+    return registerEmbeddedSidebarHost(selectedTaskId, rootSessionId, isRemoteHost ? effectiveDeviceId : null);
+  }, [effectiveDeviceId, isRemoteHost, rootSessionId, selectedTaskId, taskItem?.session.remoteHostId, viewVisible]);
 
   // Reset inline title edit state when switching tasks.
   useEffect(() => {
@@ -183,9 +184,11 @@ export function BotTaskDetailPane({
   // Never clear 'awaiting' (must be answered) or 'error' (must be explicitly handled).
   useEffect(() => {
     if (!viewVisible || !selectedTaskId) return;
-    if (selectedAttentionKind !== 'done') return;
-    clearSessionAttention(selectedTaskId, { intent: 'passive' });
-  }, [selectedAttentionKind, selectedTaskId, viewVisible]);
+    if (status !== 'done' || (selectedAttentionKind !== 'done' && taskItem?.attention !== 'done')) return;
+    if (!clearSessionAttention(selectedTaskId, { intent: 'passive' }) && isRemoteHost) {
+      clearSystemSessionAttention(selectedTaskId);
+    }
+  }, [isRemoteHost, selectedAttentionKind, selectedTaskId, status, taskItem?.attention, viewVisible]);
 
   // Esc returns to Level-1 overview only when no interactive prompt is active and
   // focus is either inside Level-2 or on the document root (never hijack the middle chat).
@@ -313,10 +316,10 @@ export function BotTaskDetailPane({
     const session = taskItem?.session;
     if (!session || remoteWritesBlocked) return;
     const confirmed = await confirm({
-      title: t('ccAgent.sidebar.deleteDialog.title'),
-      description: t('ccAgent.sidebar.deleteDialog.description'),
-      confirmText: t('ccAgent.sidebar.deleteDialog.confirm'),
-      cancelText: t('common.cancel'),
+      title: t('ccAgent.sidebar.confirmDelete.title'),
+      description: t('ccAgent.sidebar.confirmDelete.description'),
+      confirmText: t('ccAgent.sidebar.confirmDelete.confirm'),
+      cancelText: t('ccAgent.sidebar.confirmDelete.cancel'),
       confirmVariant: 'destructive',
     });
     if (!confirmed) return;
@@ -330,9 +333,9 @@ export function BotTaskDetailPane({
     });
     try {
       await navigator.clipboard.writeText(url);
-      toast.success(t('ccAgent.sidebar.sessionMenu.linkCopied'));
+      toast.success(t('ccAgent.sidebar.deepLink.copied'));
     } catch {
-      toast.error(t('ccAgent.sidebar.sessionMenu.linkCopyFailed'));
+      toast.error(t('ccAgent.sidebar.deepLink.copyFailed'));
     }
   }, [effectiveDeviceId, selectedTaskId, t]);
 
@@ -383,7 +386,7 @@ export function BotTaskDetailPane({
             type="button"
             data-testid="bot-glance-back"
             onClick={onBack}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-1.5 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
             <ArrowLeft size={13} aria-hidden />
             <span>{t('bots.glance.tabTitle')}</span>
@@ -423,7 +426,7 @@ export function BotTaskDetailPane({
                     type="button"
                     data-testid="bot-glance-task-menu"
                     aria-label={t('ccAgent.sessionHeader.moreActions')}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                   >
                     <Ellipsis size={14} aria-hidden />
                   </button>
@@ -463,7 +466,7 @@ export function BotTaskDetailPane({
                 data-testid="bot-glance-open-in-main"
                 aria-label={t('bots.workspace.openInMain')}
                 onClick={() => void openInMain()}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 <ArrowUpRight size={14} aria-hidden />
               </button>
@@ -556,11 +559,10 @@ export function BotTaskDetailPane({
               const kind = confirmed?.ok ? confirmed.status : null;
               const Icon = kind ? PR_STATUS_ICON[kind] : GitPullRequest;
               return (
+                <Tip key={prStatusKey(pr)} text={`${pr.owner}/${pr.repo} ${prNumberLabel(pr)}`}>
                 <button
-                  key={prStatusKey(pr)}
                   type="button"
                   onClick={() => void window.electronAPI.openExternal(sessionPrUrl(pr))}
-                  title={`${pr.owner}/${pr.repo} ${prNumberLabel(pr)}`}
                   className="inline-flex h-6 max-w-full items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-11 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                 >
                   <Icon
@@ -574,6 +576,7 @@ export function BotTaskDetailPane({
                     {prKindLabel(pr)} {prNumberLabel(pr)}
                   </span>
                 </button>
+                </Tip>
               );
             })}
           </div>
@@ -600,14 +603,15 @@ export function BotTaskDetailPane({
               <dt className="text-[var(--text-tertiary)]">{t('bots.workspace.metaWorkspace')}</dt>
               <dd className="min-w-0">
                 {canOpenWorkdir ? (
+                  <Tip text={fullWorkdirPath ?? folderName}>
                   <button
                     type="button"
-                    title={fullWorkdirPath ?? undefined}
                     onClick={() => void handleOpenWorkdir()}
                     className="block max-w-full truncate font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline"
                   >
                     {folderName}
                   </button>
+                  </Tip>
                 ) : (
                   <span
                     title={fullWorkdirPath ?? undefined}
@@ -678,7 +682,7 @@ export function BotTaskDetailPane({
                 onSelectTask(prevTask.session.id, prevTask.session.deviceLinkDeviceId ?? null)
               }
               className={cn(
-                'inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-11 transition-colors',
+                'inline-flex h-6 items-center gap-0.5 rounded-full px-1.5 text-11 transition-colors',
                 'enabled:hover:bg-[var(--surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40',
               )}
             >
@@ -694,7 +698,7 @@ export function BotTaskDetailPane({
                 onSelectTask(nextTask.session.id, nextTask.session.deviceLinkDeviceId ?? null)
               }
               className={cn(
-                'inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-11 transition-colors',
+                'inline-flex h-6 items-center gap-0.5 rounded-full px-1.5 text-11 transition-colors',
                 'enabled:hover:bg-[var(--surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40',
               )}
             >

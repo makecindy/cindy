@@ -6,7 +6,6 @@ import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
 import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
 import {
-  matchesTaskCreators,
   useTaskCreatorIndex,
   useTaskCreatorOptions,
 } from '@/features/bots/botFollowScopes';
@@ -32,6 +31,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 
 import {
   useContext,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -1766,6 +1766,12 @@ function ExpandedView({
 
   const taskCreatorIndex = useTaskCreatorIndex();
   const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
+  const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const dedupeNestedTasks = !filter.isSessionContentFiltered && selectedMachineId === MACHINE_ALL;
+  const alreadyShownWithPartner = useCallback((session: Session) => (
+    session.status === 'active' && !session.pinnedAt && session.id !== activeSessionId &&
+    nestedTaskKeys.has(`${session.deviceLinkDeviceId ?? ''}:${session.id}`)
+  ), [activeSessionId, nestedTaskKeys]);
   const activityFilteredSessions = useMemo(() => {
     const tasks = filterSidebarTasks(
       sidebarSessions,
@@ -1776,16 +1782,9 @@ function ExpandedView({
       filter.pluginSources === 'all' || filter.pluginSources === undefined
         ? tasks
         : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
-    // Partner-attributed tasks live nested under each partner row in TeammatesSection
-    // instead of duplicating into the global session list. Keep pinned tasks, the active
-    // main-pane task, and explicitly filtered partner creators visible here.
-    if (creators === 'all' && taskCreatorIndex.size > 0) {
-      return pluginFiltered.filter(
-        (session) =>
-          Boolean(session.pinnedAt) ||
-          session.id === activeSessionId ||
-          matchesTaskCreators(session, 'none', taskCreatorIndex),
-      );
+    // Only the ordinary task list hands entries off to the visible partner section.
+    if (dedupeNestedTasks) {
+      return pluginFiltered.filter((session) => !alreadyShownWithPartner(session));
     }
     return pluginFiltered;
   }, [
@@ -1798,7 +1797,8 @@ function ExpandedView({
     taskCreatorIndex,
     remoteScheduleIndex,
     filter.pluginSources,
-    activeSessionId,
+    alreadyShownWithPartner,
+    dedupeNestedTasks,
   ]);
   const statusIndependentSidebarSessions = useMemo(() => {
     const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selectedMachineId)
@@ -2357,10 +2357,15 @@ function ExpandedView({
       ...(inboxFilter.projectsAsSet === null || inboxFilter.projectsAsSet.has(DIALOGUE_FILTER_KEY) ? inboxGroups.dialogues : []),
       ...(inboxFilter.projects === 'all' ? inboxGroups.unclassified : []),
     ];
+    const dedupeInbox = selectedMachineId === MACHINE_ALL && inboxFilter.projects === 'all' &&
+      inboxFilter.creators === 'all' && inboxFilter.vendor === 'all' && inboxFilter.lastActivity === 'all' &&
+      !inboxFilter.hideAutomations && !inboxFilter.hideIm && !inboxFilter.hideTaskCreated &&
+      (filter.pluginSources === 'all' || filter.pluginSources === undefined);
+    if (dedupeInbox) return scoped.filter((session) => !alreadyShownWithPartner(session));
     const inboxVendorPredicate = harnessFilterPredicate(inboxFilter.vendor);
     return inboxVendorPredicate ? scoped.filter(inboxVendorPredicate) : scoped;
   }, [inboxGroups, teammatesElsewhere, hiddenProjectKeys, localPlatform,
-    inboxFilter]);
+    inboxFilter, alreadyShownWithPartner, selectedMachineId, filter.pluginSources]);
 
   const inboxLocalUrgentSessionIds = useMemo(() => new Set(
     [...scheduleSessionIndex].filter(([, info]) => info.hasUnreadFailedRun).map(([id]) => id),
@@ -4123,7 +4128,7 @@ function ExpandedView({
           {/* 搜索时原列表只隐藏、不卸载:置顶段折叠等本地 state 才能保住。 */}
           <div hidden={searchActive} className="flex flex-col gap-2">
             {/* 伙伴段:侧栏第一层,固定在置顶上方(2026-10-13 定稿),/bots 与 /cc-agent 共用。 */}
-            <TeammatesSection />
+            <TeammatesSection onNestedTaskKeys={setNestedTaskKeys} />
             <SharedTasksSection activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}

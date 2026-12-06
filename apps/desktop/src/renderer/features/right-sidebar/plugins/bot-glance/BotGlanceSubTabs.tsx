@@ -27,14 +27,14 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { usePrStatuses } from '@/contexts/PrRefsContext';
-import { teammateProjectSchedules } from '@/features/bots/BotAutomationsSettings';
-import { useBotImConnections } from '@/features/bots/botImConnectionClient';
+import { teammateProjectSchedules, useTeammateAutomationToggle } from '@/features/bots/BotAutomationsSettings';
+import { botImConnectionApi, useBotImConnections } from '@/features/bots/botImConnectionClient';
+import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
 import type { BotWorkspaceOutputFile } from '@/features/bots/useBotWorkspaceData';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
 import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
 import { useSchedules } from '@/features/scheduler/hooks/useSchedules';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
-import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import type { BotImConnectionView } from '../../../../../shared/botImConnection';
 import type { BotMemoryDetail, BotMemorySummary } from '../../../../../shared/botMemory';
@@ -74,7 +74,7 @@ export function BotPanelAutomationsSection({
   const navigate = useNavigate();
   const { schedules, loading } = useSchedules();
   const [open, setOpen] = useState(true);
-  const [pendingId, setPendingId] = useState<string | null>(null);
+  const { pending: pendingId, toggle: toggleSchedule } = useTeammateAutomationToggle();
 
   const items = useMemo(
     () => teammateProjectSchedules(schedules, botId).sort((a, b) => a.name.localeCompare(b.name)),
@@ -82,23 +82,6 @@ export function BotPanelAutomationsSection({
   );
   const workspace =
     items[0]?.workingDir ?? (homeDir ? `${homeDir.replace(/[\\/]+$/, '')}/workspace` : null);
-
-  const toggleSchedule = async (schedule: Schedule, enable: boolean) => {
-    if (pendingId) return;
-    setPendingId(schedule.id);
-    try {
-      if (enable) await window.electronAPI.maker.schedule.resume(schedule.id);
-      else await window.electronAPI.maker.schedule.pause(schedule.id);
-    } catch (error) {
-      toast.error(
-        t('scheduler.toast.actionFailed', {
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    } finally {
-      setPendingId(null);
-    }
-  };
 
   return (
     <section className="flex flex-col gap-0.5" data-testid="bot-glance-automations">
@@ -125,7 +108,7 @@ export function BotPanelAutomationsSection({
           <button
             type="button"
             onClick={() => navigate(`/cc-agent/scheduled?workingDir=${encodeURIComponent(workspace)}`)}
-            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            className="inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
           >
             <Plus size={12} aria-hidden />
             <span>{t('bots.workspace.addAutomation')}</span>
@@ -216,13 +199,15 @@ export function BotPanelChannelsTab({
   botId,
   botName,
   onOpenSettings,
+  target,
 }: {
   botId: string;
   botName: string;
   onOpenSettings: () => void;
+  target?: BotSettingsTarget;
 }) {
   const { t } = useTranslation();
-  const { payload, loading } = useBotImConnections();
+  const { payload, loading } = useBotImConnections(target ? target.channels.im : botImConnectionApi(), target);
 
   const connections = useMemo(
     () => (payload?.connections ?? []).filter((conn) => conn.botId === botId),
@@ -247,7 +232,7 @@ export function BotPanelChannelsTab({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
           >
             <Settings2 size={13} aria-hidden />
             <span>{t('bots.workspace.manage')}</span>
@@ -331,10 +316,12 @@ export function BotPanelMemoryTab({
   botId,
   botName,
   onOpenSettings,
+  target,
 }: {
   botId: string;
   botName: string;
   onOpenSettings: () => void;
+  target?: BotSettingsTarget;
 }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
@@ -345,7 +332,7 @@ export function BotPanelMemoryTab({
 
   useEffect(() => {
     let alive = true;
-    const api = window.electronAPI?.localDb?.bots?.memory;
+    const api = target ? target.memory : window.electronAPI?.localDb?.bots?.memory;
     if (!api || typeof api.list !== 'function') {
       setEntries([]);
       return;
@@ -364,7 +351,7 @@ export function BotPanelMemoryTab({
       alive = false;
       clearTimeout(timer);
     };
-  }, [botId, query]);
+  }, [botId, query, target]);
 
   useEffect(() => {
     if (!selectedFile) {
@@ -372,7 +359,7 @@ export function BotPanelMemoryTab({
       return;
     }
     let alive = true;
-    const api = window.electronAPI?.localDb?.bots?.memory;
+    const api = target ? target.memory : window.electronAPI?.localDb?.bots?.memory;
     if (!api || typeof api.read !== 'function') return;
     setLoadingDetail(true);
     void api
@@ -389,7 +376,7 @@ export function BotPanelMemoryTab({
     return () => {
       alive = false;
     };
-  }, [botId, selectedFile]);
+  }, [botId, selectedFile, target]);
 
   return (
     <div
@@ -409,7 +396,7 @@ export function BotPanelMemoryTab({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
           >
             <Settings2 size={13} aria-hidden />
             <span>{t('bots.workspace.manage')}</span>
@@ -604,7 +591,7 @@ export function BotPanelOutputsTab({
                     <button
                       type="button"
                       onClick={() => onOpenTask(file.childSessionId!)}
-                      className="shrink-0 rounded-md px-1.5 py-0.5 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]"
+                      className="shrink-0 rounded-full px-1.5 py-0.5 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]"
                     >
                       {t('bots.collab.viewResult')}
                     </button>

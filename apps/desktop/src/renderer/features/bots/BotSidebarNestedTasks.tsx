@@ -9,6 +9,7 @@
  * - Clicking any task keeps/opens the partner's main chat and drills directly into Level-2 detail
  *   in the right-sidebar「近况」panel without page refresh. Hover reveals `↗` to open full-width.
  */
+import { useState } from 'react';
 import { ArrowUpRight, ChevronDown, ChevronRight } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -297,6 +298,7 @@ export function BotIconStripActiveTasks({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
+  const [showAll, setShowAll] = useState(false);
 
   if (entries.length === 0) return null;
 
@@ -356,8 +358,7 @@ export function BotIconStripActiveTasks({
     });
   };
 
-  const visibleEntries = entries.slice(0, MAX_NESTED_VISIBLE);
-  const hiddenCount = entries.length - visibleEntries.length;
+  const visibleEntries = showAll ? entries : entries.slice(0, MAX_NESTED_VISIBLE);
 
   return (
     <div data-testid="bot-icons-active-tasks" className="pr-0 pl-3 pb-1">
@@ -466,31 +467,15 @@ export function BotIconStripActiveTasks({
           );
         })}
 
-        {hiddenCount > 0 && visibleEntries[0] ? (
+        {entries.length > MAX_NESTED_VISIBLE ? (
           <button
             type="button"
-            onClick={() => {
-              const first = visibleEntries[0];
-              if (!first?.bot.sessionId || !first.partnerRoute) return;
-              if (!first.partnerSelected) {
-                if (first.partnerRouteState !== undefined) {
-                  navigate(first.partnerRoute, { state: first.partnerRouteState });
-                } else {
-                  navigate(first.partnerRoute);
-                }
-              }
-              void openBotGlanceTab({
-                sessionId: first.bot.sessionId,
-                bot: first.bot,
-                cloudHome: first.cloudHome,
-                selectedTaskId: null,
-                userInitiated: true,
-              });
-            }}
+            aria-expanded={showAll}
+            onClick={() => setShowAll((value) => !value)}
             className="flex h-6 items-center gap-1 rounded-lg px-2.5 text-left text-11 leading-[1.333] text-[var(--sidebar-list-muted)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)]"
           >
             <span className="tabular-nums">
-              {t('bots.workspace.viewAllTasks', { count: entries.length })}
+              {showAll ? t('bots.list.showLess') : t('bots.workspace.viewAllTasks', { count: entries.length })}
             </span>
           </button>
         ) : null}

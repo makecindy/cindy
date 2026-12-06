@@ -3157,12 +3157,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     contentFilterCount === 0 &&
     effectiveTeammateFilter === 'all' &&
     visibleTeammateRows.length > 0;
+  const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
   const homeForTaskList = useMemo(
     () =>
       dedupeTeammateTasksInHome
-        ? omitClaimedTeammateTasks(filteredHome, teammateTaskGrouping.claimedSessionKeys)
+        ? omitClaimedTeammateTasks(filteredHome, nestedTaskKeys)
         : filteredHome,
-    [dedupeTeammateTasksInHome, filteredHome, teammateTaskGrouping.claimedSessionKeys],
+    [dedupeTeammateTasksInHome, filteredHome, nestedTaskKeys],
   );
   useEffect(() => {
     if (!screenFocused) return;
@@ -4568,6 +4569,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           cloudTeammateIds={cloudTeammateIds}
           cindyTeammateIds={cindyTeammateIds}
           onOpenTask={openTeammateTask}
+          onNestedTaskKeys={setNestedTaskKeys}
         />
         {sharedRows.length > 0 ? <DisclosureItem clip style={styles.projectGroup} testID="home.sharedGroup">
           <Pressable

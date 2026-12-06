@@ -15,12 +15,12 @@
  * inline-flex 不打断文本流;不硬编码颜色(规则 16)。
  */
 
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { AppWindow, CornerDownRight } from 'lucide-react';
-import { matchPath, useLocation, useNavigate } from 'react-router-dom';
+import { matchPath, UNSAFE_LocationContext, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore';
-import { useRemoteBots } from '@/features/bots/useRemoteBots';
+import { canonicalBotSessionId, getBotProfiles } from '@/features/bots/botStore';
+import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { openBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { useRightSidebarHost } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 
@@ -63,13 +63,11 @@ function compactMessageLinkLabel(text: string): string {
 /** Shared task navigation for chat links and inert plugin-card links. */
 export function useSessionLinkTarget(href: string) {
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const pathname = useContext(UNSAFE_LocationContext)?.location.pathname;
   const localDeviceId = useOptionalAuthDeviceId();
   const navigationMode = useSessionNavigationMode();
   const reportSessionNavigation = useSessionNavigationIntent();
   const rightSidebarHost = useRightSidebarHost();
-  const localBots = useBotProfiles();
-  const remoteBots = useRemoteBots();
   const target = useMemo(() => parseSessionDeepLinkHref(href), [href]);
   const navigationRequestVersionRef = useRef(0);
   const sessionId = target?.sessionId ?? null;
@@ -83,7 +81,7 @@ export function useSessionLinkTarget(href: string) {
   );
   const openTarget = async (separate: boolean) => {
     if (!target || !sessionId) return;
-    if (!separate && !messageClientId && navigationMode !== 'sidebar-embedded' && rightSidebarHost) {
+    if (pathname && !separate && !messageClientId && navigationMode !== 'sidebar-embedded' && rightSidebarHost) {
       const localBotRoute = matchPath('/bots/:botId/session/:sessionId', pathname);
       const remoteBotRoute = matchPath('/bots/remote/:deviceId/:botId/session/:sessionId', pathname);
       const hostSessionId = localBotRoute?.params.sessionId ?? remoteBotRoute?.params.sessionId;
@@ -91,10 +89,10 @@ export function useSessionLinkTarget(href: string) {
       const hostDeviceId = remoteBotRoute?.params.deviceId;
       if (hostSessionId && hostBotId && sessionId !== hostSessionId) {
         const localMatch = !hostDeviceId
-          ? localBots.find((b) => b.id === hostBotId && canonicalBotSessionId(b) === hostSessionId)
+          ? getBotProfiles().find((b) => b.id === hostBotId && canonicalBotSessionId(b) === hostSessionId)
           : undefined;
         const remoteMatch = hostDeviceId
-          ? remoteBots.find((b) => b.id === hostBotId && b.deviceId === hostDeviceId)
+          ? readRemoteBots().find((b) => b.id === hostBotId && b.deviceId === hostDeviceId)
           : undefined;
         const partner = localMatch
           ? {

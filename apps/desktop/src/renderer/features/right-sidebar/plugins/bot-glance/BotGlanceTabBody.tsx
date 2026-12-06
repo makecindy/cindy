@@ -9,6 +9,11 @@
  * - Level 2: Clicking any task drills in-place into `BotTaskDetailPane` without leaving
  *   the partner's main chat.
  */
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { Spinner } from '@/components/ui/spinner';
+import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
+import { createRemoteBotSettingsTarget } from '@/features/bots/remoteBotSettingsTarget';
+import { hostDeclaresBotSettings, readBotSettingsCaps } from '@/features/bots/remoteBotSettingsClient';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   ArrowUpRight,
@@ -186,7 +191,7 @@ function TaskRow({
               event.stopPropagation();
               onOpenInMain();
             }}
-            className="mr-1.5 hidden h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] focus-visible:flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] group-hover:flex"
+            className="mr-1.5 hidden h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] focus-visible:flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] group-hover:flex"
           >
             <ArrowUpRight size={13} aria-hidden />
           </button>
@@ -257,6 +262,55 @@ function FileOutputRow({
       </span>
     </button>
   );
+}
+
+/** Remote tabs read only through the partner's own computer, including during capability discovery. */
+function BotGlanceScopedSettings({ bot, online, page, onOpenSettings }: {
+  bot: BotChatIdentity & { deviceId: string };
+  online: boolean;
+  page: 'channels' | 'memory';
+  onOpenSettings: () => void;
+}) {
+  const { t } = useTranslation();
+  const [result, setResult] = useState<BotSettingsTarget | 'unavailable' | null>(null);
+  const { deviceId, deviceName, id: botId } = bot;
+  useEffect(() => {
+    if (!online) return;
+    let current = true;
+    const owner = getDataOwnerGeneration();
+    const isCurrent = () => current && isDataOwnerGenerationCurrent(owner);
+    setResult(null);
+    void (async () => {
+      try {
+        if (await hostDeclaresBotSettings(deviceId) && isCurrent()) {
+          const { ops } = await readBotSettingsCaps(deviceId);
+          const supported = page === 'memory'
+            ? ops.includes('memory.list') && ops.includes('memory.read')
+            : ops.includes('channels.im.list');
+          if (isCurrent() && supported) {
+            setResult(createRemoteBotSettingsTarget({
+              deviceId, deviceName: deviceName ?? '', botId, ops: new Set(ops), online: isCurrent,
+            }).target);
+            return;
+          }
+        }
+      } catch {
+        // A failed remote read must never fall back to local data.
+      }
+      if (isCurrent()) setResult('unavailable');
+    })();
+    return () => { current = false; };
+  }, [botId, deviceId, deviceName, online, page]);
+
+  if (!online || result === 'unavailable') {
+    return <p role="status" className="px-3.5 py-3 text-12 text-[var(--text-secondary)]">
+      {!online ? t('bots.remote.offlineDescription', { name: bot.name, device: deviceName ?? t('bots.cloud.unknownDevice') })
+        : t('bots.remoteSettings.loadFailed')}
+    </p>;
+  }
+  if (!result) return <Spinner size={18} aria-label={t('ccAgent.common.loading')} />;
+  const Settings = page === 'memory' ? BotPanelMemoryTab : BotPanelChannelsTab;
+  return <Settings target={result} botId={botId} botName={bot.name} onOpenSettings={onOpenSettings} />;
 }
 
 export function BotGlanceTabBody({
@@ -513,7 +567,8 @@ export function BotGlanceTabBody({
   // Level-2: in-panel live task detail view.
   if (activeSubTab === 'overview' && state.selectedTaskId) {
     const selectedItem =
-      data.allTasks.find((item) => item.session.id === state.selectedTaskId) ?? null;
+      data.allTasks.find((item) => item.session.id === state.selectedTaskId &&
+        (item.session.deviceLinkDeviceId ?? null) === (state.selectedTaskDeviceId ?? null)) ?? null;
     const delegation = data.delegationsByChildId.get(state.selectedTaskId) ?? null;
     return (
       <div className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]">
@@ -543,11 +598,22 @@ export function BotGlanceTabBody({
     return (
       <div className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]">
         {topTabStrip}
-        <BotPanelChannelsTab
-          botId={liveBot.id}
-          botName={liveBot.name}
-          onOpenSettings={() => openSettingsPage('channels')}
-        />
+        {viewVisible ? liveBot.deviceId ? (
+          <BotGlanceScopedSettings
+            key={`${liveBot.deviceId}:${liveBot.id}:channels`}
+            bot={{ ...liveBot, deviceId: liveBot.deviceId }}
+            online={remoteBots.some((bot) => bot.deviceId === liveBot.deviceId && bot.id === liveBot.id && bot.online)}
+            page="channels"
+            onOpenSettings={() => openSettingsPage('channels')}
+          />
+        ) : (
+          <BotPanelChannelsTab
+            key={liveBot.id}
+            botId={liveBot.id}
+            botName={liveBot.name}
+            onOpenSettings={() => openSettingsPage('channels')}
+          />
+        ) : null}
       </div>
     );
   }
@@ -556,11 +622,22 @@ export function BotGlanceTabBody({
     return (
       <div className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]">
         {topTabStrip}
-        <BotPanelMemoryTab
-          botId={liveBot.id}
-          botName={liveBot.name}
-          onOpenSettings={() => openSettingsPage('memory')}
-        />
+        {viewVisible ? liveBot.deviceId ? (
+          <BotGlanceScopedSettings
+            key={`${liveBot.deviceId}:${liveBot.id}:memory`}
+            bot={{ ...liveBot, deviceId: liveBot.deviceId }}
+            online={remoteBots.some((bot) => bot.deviceId === liveBot.deviceId && bot.id === liveBot.id && bot.online)}
+            page="memory"
+            onOpenSettings={() => openSettingsPage('memory')}
+          />
+        ) : (
+          <BotPanelMemoryTab
+            key={liveBot.id}
+            botId={liveBot.id}
+            botName={liveBot.name}
+            onOpenSettings={() => openSettingsPage('memory')}
+          />
+        ) : null}
       </div>
     );
   }
@@ -573,7 +650,7 @@ export function BotGlanceTabBody({
           prs={data.prs}
           files={data.files}
           onOpenFile={(file) => void openOutputFile(file)}
-          onOpenTask={(sessionId) => selectTask(sessionId, null)}
+          onOpenTask={(sessionId) => selectTask(sessionId, remoteProjectsStore.getSessionDeviceId(sessionId) ?? null)}
         />
       </div>
     );
@@ -636,7 +713,7 @@ export function BotGlanceTabBody({
                   <button
                     type="button"
                     data-testid="bot-glance-computers-trigger"
-                    className="inline-flex h-6 max-w-[116px] items-center gap-1 rounded-md px-1.5 text-11 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                    className="inline-flex h-6 max-w-[116px] items-center gap-1 rounded-full px-1.5 text-11 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                   >
                     <Monitor size={12} className="shrink-0" aria-hidden />
                     <span className="min-w-0 truncate">{currentComputerName}</span>
@@ -663,7 +740,7 @@ export function BotGlanceTabBody({
                   type="button"
                   aria-label={t('bots.settings')}
                   onClick={() => openSettingsPage()}
-                  className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 >
                   <Settings2 size={13} aria-hidden />
                 </button>
@@ -750,7 +827,7 @@ export function BotGlanceTabBody({
                 <button
                   type="button"
                   onClick={() => switchSubTab('outputs')}
-                  className="rounded-md px-1.5 py-0.5 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                  className="rounded-full px-1.5 py-0.5 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                 >
                   {t('bots.workspace.viewAllShort')}
                 </button>

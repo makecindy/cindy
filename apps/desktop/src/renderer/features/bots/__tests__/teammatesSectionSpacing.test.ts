@@ -94,12 +94,14 @@ describe('伙伴行的间距基线', () => {
   });
 
   it('时间保留 main 的右列布局，较长的相对时间不折行', () => {
+    const subtitleStart = source.indexOf('{showRunning ? <TeammateRunningPreview>{subtitleText}');
     const start = source.indexOf(
       '<span className="flex min-w-10 shrink-0 self-stretch flex-col items-end justify-between whitespace-nowrap py-0.5">',
+      subtitleStart,
     );
     const metaColumn = source.slice(start, source.indexOf('</button>', start));
     expect(metaColumn).toContain('flex min-h-4 items-center justify-end');
-    const subtitle = source.slice(source.indexOf('{showRunning ? <TeammateRunningPreview>{subtitleText}'), start);
+    const subtitle = source.slice(subtitleStart, start);
     expect(subtitle).toContain('<TeammateRowStatus status={status} />');
     expect(metaColumn).toContain("cn('min-h-4 text-11 tabular-nums', mutedClass)");
   });

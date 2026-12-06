@@ -27,8 +27,8 @@ import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLink
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
-import { canonicalBotSessionId, useBotProfiles } from '@/features/bots/botStore';
-import { useRemoteBots } from '@/features/bots/useRemoteBots';
+import { canonicalBotSessionId, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
+import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import {
   openBotGlanceTab,
   useActiveBotGlanceTaskId,
@@ -111,7 +111,7 @@ export function collectBotStartedTasks(turn: readonly ChatMessage[]): BotStarted
 export function currentBuddyName(
   sessionId: string | undefined,
   onThisComputer: boolean,
-  bots: ReturnType<typeof useBotProfiles>,
+  bots: ReturnType<typeof getBotProfiles>,
 ): string | null {
   if (!sessionId || !onThisComputer) return null;
   const bare = sessionId.includes('::') ? sessionId.slice(sessionId.lastIndexOf('::') + 2) : sessionId;
@@ -150,8 +150,6 @@ export function useOpenLinkedTask(
   const { t } = useTranslation();
   const selfDeviceId = useOptionalAuthDeviceId();
   const rightSidebarHost = useRightSidebarHost();
-  const localBots = useBotProfiles();
-  const remoteBots = useRemoteBots();
   const target = parseLinkedSessionTarget(sessionId);
   // An explicit receipt device wins over the computer hosting the teammate chat.
   const deviceId = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
@@ -164,35 +162,35 @@ export function useOpenLinkedTask(
   );
   if (!target || navigationMode === 'sidebar-embedded') return null;
 
-  const hostPartner = hostSessionId
-    ? (() => {
-        const localMatch = localBots.find((b) => canonicalBotSessionId(b) === hostSessionId);
-        if (localMatch) {
-          return {
-            id: localMatch.id,
-            name: localMatch.name,
-            templateId: localMatch.templateId,
-            avatar: localMatch.avatar,
-            avatarColor: localMatch.avatarColor,
-          };
-        }
-        const remoteMatch = remoteBots.find((b) => b.sessionId === hostSessionId);
-        if (remoteMatch) {
-          return {
-            id: remoteMatch.id,
-            name: remoteMatch.name,
-            templateId: remoteMatch.templateId,
-            deviceId: remoteMatch.deviceId,
-            deviceName: remoteMatch.deviceName,
-            avatar: remoteMatch.avatar,
-            avatarColor: remoteMatch.avatarColor,
-          };
-        }
-        return null;
-      })()
-    : null;
-
   return () => {
+    const hostPartner = rightSidebarHost && hostSessionId && !messageClientId
+      ? (() => {
+          const localMatch = getBotProfiles().find((b) => canonicalBotSessionId(b) === hostSessionId);
+          if (localMatch) {
+            return {
+              id: localMatch.id,
+              name: localMatch.name,
+              templateId: localMatch.templateId,
+              avatar: localMatch.avatar,
+              avatarColor: localMatch.avatarColor,
+            };
+          }
+          const remoteMatch = readRemoteBots().find((b) => b.sessionId === hostSessionId);
+          if (remoteMatch) {
+            return {
+              id: remoteMatch.id,
+              name: remoteMatch.name,
+              templateId: remoteMatch.templateId,
+              deviceId: remoteMatch.deviceId,
+              deviceName: remoteMatch.deviceName,
+              avatar: remoteMatch.avatar,
+              avatarColor: remoteMatch.avatarColor,
+            };
+          }
+          return null;
+        })()
+      : null;
+
     if (rightSidebarHost && hostSessionId && hostPartner && !messageClientId) {
       const targetDeviceId =
         deviceId && deviceId !== 'local' && deviceId !== selfDeviceId ? deviceId : null;

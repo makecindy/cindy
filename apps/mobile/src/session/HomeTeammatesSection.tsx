@@ -49,6 +49,7 @@ import { cloudCompanionRoute } from './teammateNavigation';
 import { taskTeammateKey } from './teammateTaskSource';
 import {
   mergeMobileTeammateStatus,
+  mobileSessionIdentityKey,
   type MobileTeammateTasksSummary,
 } from './teammateWorkspaceTasks';
 import type { RemoteSession } from './types';
@@ -72,7 +73,7 @@ export function useHomeTeammatesSectionContext() {
   return useMemo(() => ({ navigation, route, shared }), [navigation, route, shared]);
 }
 
-export function HomeTeammatesSection({ context, active, refreshKey, visible, query, viewMode = 'list', onChangeViewMode, showCollapsedAvatars, onChangeShowCollapsedAvatars, showFooter, push, swipeRegistry, runDisclosure, prepareDisclosure, activeTasksByTeammate, cloudTeammateIds, cindyTeammateIds, onOpenTask }: {
+export function HomeTeammatesSection({ context, active, refreshKey, visible, query, viewMode = 'list', onChangeViewMode, showCollapsedAvatars, onChangeShowCollapsedAvatars, showFooter, push, swipeRegistry, runDisclosure, prepareDisclosure, activeTasksByTeammate, cloudTeammateIds, cindyTeammateIds, onOpenTask, onNestedTaskKeys }: {
   context: ReturnType<typeof useHomeTeammatesSectionContext>;
   /** The home is the screen in front. */
   active: boolean;
@@ -99,17 +100,18 @@ export function HomeTeammatesSection({ context, active, refreshKey, visible, que
   cindyTeammateIds?: ReadonlySet<string>;
   /** Direct push to a partner's active task screen (mobile single-pane navigation). */
   onOpenTask?(session: RemoteSession): void;
+  onNestedTaskKeys?(keys: ReadonlySet<string>): void;
 }) {
   const { navigation, route, shared } = context;
   if (!shared) return null;
   return <NavigationContext.Provider value={navigation}><NavigationRouteContext.Provider value={route}>
     <SectionContent shared={shared} active={active} refreshKey={refreshKey} visible={visible} query={query} viewMode={viewMode} onChangeViewMode={onChangeViewMode} showCollapsedAvatars={showCollapsedAvatars} onChangeShowCollapsedAvatars={onChangeShowCollapsedAvatars} showFooter={showFooter}
       push={push} swipeRegistry={swipeRegistry} runDisclosure={runDisclosure} prepareDisclosure={prepareDisclosure}
-      activeTasksByTeammate={activeTasksByTeammate} cloudTeammateIds={cloudTeammateIds} cindyTeammateIds={cindyTeammateIds} onOpenTask={onOpenTask} />
+      activeTasksByTeammate={activeTasksByTeammate} cloudTeammateIds={cloudTeammateIds} cindyTeammateIds={cindyTeammateIds} onOpenTask={onOpenTask} onNestedTaskKeys={onNestedTaskKeys} />
   </NavigationRouteContext.Provider></NavigationContext.Provider>;
 }
 
-function SectionContent({ shared, active, refreshKey, visible, query, viewMode, onChangeViewMode, showCollapsedAvatars, onChangeShowCollapsedAvatars, showFooter, push: hostPush, swipeRegistry, runDisclosure, prepareDisclosure, activeTasksByTeammate, cloudTeammateIds, cindyTeammateIds, onOpenTask }: {
+function SectionContent({ shared, active, refreshKey, visible, query, viewMode, onChangeViewMode, showCollapsedAvatars, onChangeShowCollapsedAvatars, showFooter, push: hostPush, swipeRegistry, runDisclosure, prepareDisclosure, activeTasksByTeammate, cloudTeammateIds, cindyTeammateIds, onOpenTask, onNestedTaskKeys }: {
   shared: NonNullable<ReturnType<typeof useHomeRoster>>;
   active: boolean; refreshKey: number; visible: boolean; query: string; showFooter: boolean;
   viewMode: HomeTeammatesViewMode;
@@ -123,6 +125,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   cloudTeammateIds?: ReadonlySet<string>;
   cindyTeammateIds?: ReadonlySet<string>;
   onOpenTask?(session: RemoteSession): void;
+  onNestedTaskKeys?(keys: ReadonlySet<string>): void;
 }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
@@ -383,6 +386,17 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const hasOptions = !search && optionSections.length > 0;
   // The invitation trigger is independent of device/roster loading; no empty body is reserved.
   const shown = visible && (search ? entries.length > 0 : canInvite || !!error || !(!entries.length && (!canCreate || roster.loading)));
+  const reachableTaskKeys = JSON.stringify([...new Set(
+    shown && !collapsed && onOpenTask && (!showStrip || stripTasksExpanded)
+      ? (showStrip || showAll ? entries : preview).flatMap(entry => entry.kind === 'bot'
+        ? (activeTasksByTeammate?.get(teammateKeyForRow(entry.row))?.sidebarTasks ?? [])
+          .map(({ session }) => mobileSessionIdentityKey(session))
+        : [])
+      : [],
+  )].sort());
+  useEffect(() => {
+    onNestedTaskKeys?.(new Set(JSON.parse(reachableTaskKeys) as string[]));
+  }, [onNestedTaskKeys, reachableTaskKeys]);
   const title = t('devices.companions.title');
   const create = (trigger: (press: () => void, label: string) => ReactElement) => showCreate
     ? creator.renderTrigger(trigger(creator.press, creator.label)) : null;

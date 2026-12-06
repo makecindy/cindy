@@ -60,6 +60,8 @@ export type RsbWindowCommand =
       resourceViewId?: string;
       resourceInput?: Record<string, unknown>;
       resourceWorkingDir?: string;
+      targetSessionId?: string;
+      targetDeviceId?: string | null;
       /** Verifiable Host event, consumed only by the renderer that accepts the tab. */
       usageActivation?: PluginViewUsageActivation;
       /** Main 从路由请求写入的来源；缺省为被动，仅用于保留选中与焦点语义。 */

@@ -6,7 +6,7 @@ import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import type { PluginViewUsageActivation } from '../../../../shared/pluginUsage';
 import { routeSidebarCommand } from './detachedSidebarRouting';
-import { resolveEmbeddedSidebarHost } from './embeddedSidebarHost';
+import { resolveEmbeddedSidebarTarget } from './embeddedSidebarHost';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 
 /**
@@ -23,17 +23,21 @@ export async function openPluginTaskTab(
     resourceInput?: Record<string, unknown>;
     resourceWorkingDir?: string;
     usageActivation?: PluginViewUsageActivation;
+    /** Matched task and computer forwarded by the existing detached sidebar command. */
+    embeddedTarget?: { sessionId: string; deviceId: string | null };
   } = {},
 ): Promise<void> {
   const userInitiated = options.userInitiated !== false;
   const { usageActivation } = options;
-  const hostSessionId = resolveEmbeddedSidebarHost(sessionId);
-  const targetSessionId = hostSessionId !== sessionId ? sessionId : undefined;
+  const target = options.embeddedTarget ? undefined : resolveEmbeddedSidebarTarget(sessionId);
+  const hostSessionId = target?.hostSessionId ?? sessionId;
+  const targetSessionId = options.embeddedTarget?.sessionId ?? (target ? sessionId : undefined);
+  const targetDeviceId = options.embeddedTarget ? options.embeddedTarget.deviceId : target?.deviceId;
   const resource = {
     ...(options.resourceViewId ? { resourceViewId: options.resourceViewId } : {}),
     ...(options.resourceInput ? { resourceInput: options.resourceInput } : {}),
     ...(options.resourceWorkingDir ? { resourceWorkingDir: options.resourceWorkingDir } : {}),
-    ...(targetSessionId ? { targetSessionId } : {}),
+    ...(targetSessionId ? { targetSessionId, targetDeviceId } : {}),
   };
   const route = await routeSidebarCommand(
     { type: 'open-plugin-task', sessionId: hostSessionId, instanceId, ...resource, ...(usageActivation ? { usageActivation } : {}) },
@@ -47,7 +51,8 @@ export async function openPluginTaskTab(
         tab.kind === 'plugin-task' &&
         (tab.state as PluginTaskTabState | null)?.instanceId === instanceId &&
         (tab.state as PluginTaskTabState | null)?.resourceViewId === options.resourceViewId &&
-        ((tab.state as PluginTaskTabState | null)?.targetSessionId ?? hostSessionId) === sessionId,
+        ((tab.state as PluginTaskTabState | null)?.targetSessionId ?? hostSessionId) === (targetSessionId ?? sessionId) &&
+        (tab.state as PluginTaskTabState | null)?.targetDeviceId === targetDeviceId,
     );
     let tabId = existing?.id;
     if (existing) {
@@ -56,7 +61,7 @@ export async function openPluginTaskTab(
           ...(state as PluginTaskTabState),
           resourceInput: options.resourceInput ?? {},
           resourceWorkingDir: options.resourceWorkingDir,
-          ...(targetSessionId ? { targetSessionId } : {}),
+          ...(targetSessionId ? { targetSessionId, targetDeviceId } : {}),
         }));
       }
       await setActiveTab(hostSessionId, existing.id, { userInitiated });

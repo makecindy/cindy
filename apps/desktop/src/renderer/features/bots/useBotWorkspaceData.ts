@@ -180,11 +180,14 @@ function resolveTaskItem(
   const isAwaiting =
     hasPendingInteraction || (rawAttention === 'awaiting' && (!isRunning || isRemote));
 
+  const hasUnreadCompletion = rawAttention === 'done' ||
+    (remoteActivity?.phase === 'completed' && remoteActivity.attention === true);
   const isUnstartedDraft =
     !isRunning &&
     !isAwaiting &&
     !hasError &&
     !rawAttention &&
+    !hasUnreadCompletion &&
     session.status === 'active' &&
     !session.userSendAt &&
     !session.lastTurnEndedAt &&
@@ -207,7 +210,7 @@ function resolveTaskItem(
       ? 'awaiting'
       : status === 'error'
         ? 'error'
-        : status === 'done' && rawAttention === 'done'
+        : status === 'done' && hasUnreadCompletion
           ? 'done'
           : null;
 
@@ -276,6 +279,7 @@ export function classifyBotWorkspaceTasks(
     deviceId: string,
   ) => RemoteSessionActivity | null | undefined = getRemoteSessionActivity,
   localRunningSnapshot: ReadonlyMap<string, SessionStatusInfo> = EMPTY_RUNNING_SNAPSHOT,
+  historyLimit = Infinity,
 ): BotWorkspaceTasksSummary {
   const needsYou: BotWorkspaceTaskItem[] = [];
   const inProgress: BotWorkspaceTaskItem[] = [];
@@ -312,7 +316,10 @@ export function classifyBotWorkspaceTasks(
     return b.activityAt - a.activityAt;
   });
 
-  const allTasks = [...needsYou, ...inProgress, ...planned, ...done];
+  const history = done.filter((item) => item.attention !== 'done' && item.inboxSection !== 'inbox');
+  const omitted = new Set(history.slice(historyLimit));
+  const recentDone = done.filter((item) => !omitted.has(item));
+  const allTasks = [...needsYou, ...inProgress, ...planned, ...recentDone];
   const sidebarTasks = allTasks.filter(
     (item) =>
       item.inboxSection === 'inbox' ||
@@ -327,11 +334,11 @@ export function classifyBotWorkspaceTasks(
     needsYou,
     inProgress,
     planned,
-    done,
+    done: recentDone,
     needsYouCount: needsYou.length,
     inProgressCount: inProgress.length,
     plannedCount: planned.length,
-    doneCount: done.length,
+    doneCount: recentDone.length,
     unreadDoneCount,
   };
 }
@@ -441,9 +448,7 @@ export function useBotWorkspaceData(
             task.orcaRole !== 'worker' &&
             (task.status === 'active' || task.status === 'archived') &&
             matchesTaskCreators(task, [creatorKey], creators),
-        )
-        .sort((a, b) => sessionActivityMs(b) - sessionActivityMs(a))
-        .slice(0, BOT_WORKSPACE_TASK_LIMIT),
+        ),
     [local, remote, creators, creatorKey, bot.sessionId],
   );
 
@@ -470,6 +475,7 @@ export function useBotWorkspaceData(
         localActivityMap,
         getRemoteSessionActivity,
         localRunningSnapshot,
+        BOT_WORKSPACE_TASK_LIMIT,
       );
     },
     [
@@ -482,7 +488,7 @@ export function useBotWorkspaceData(
     ],
   );
 
-  const taskIds = useMemo(() => rawTasks.map((task) => task.id), [rawTasks]);
+  const taskIds = useMemo(() => summary.allTasks.map(({ session }) => session.id), [summary.allTasks]);
   const { registerPrConsumer } = usePrActions();
   useEffect(() => {
     if (!subscribePrs) return;

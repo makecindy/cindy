@@ -197,6 +197,24 @@ afterEach(() => {
 });
 
 describe('classifyBotWorkspaceTasks', () => {
+  it('limits settled history without losing older active tasks or remote unread completions', () => {
+    const old = '2026-12-01T09:00:00Z';
+    const running = makeSession({ id: 'old-running', title: 'Running', userSendAt: old, updatedAt: old });
+    const remote = makeSession({ id: 'remote-done', title: 'Remote done', deviceLinkDeviceId: 'mac-2', workingDir: '/fixture/owners/owner-1/bots/bot-1/workspace', userSendAt: old, updatedAt: old, lastTurnEndedAt: Date.parse(old) });
+    const history = ['one', 'two'].map(id => makeSession({ id, title: id, status: 'archived', userSendAt: old, updatedAt: '2026-12-05T09:00:00Z' }));
+    const classify = (attention: boolean) => classifyBotWorkspaceTasks(
+      [...history, running, remote], new Set([running.id]), new Map(), new Map(),
+      (sessionId, deviceId) => deviceId === 'mac-2' && sessionId === remote.id
+        ? { sessionId, phase: 'completed', attention, compactDetail: '' } : null,
+      undefined, 1,
+    );
+    const fresh = classify(true);
+    expect(fresh.sidebarTasks.map(({ session }) => session.id)).toEqual([running.id, remote.id]);
+    expect(fresh.done.map(({ session }) => session.id)).toContain(remote.id);
+    expect(fresh.done).toHaveLength(2);
+    expect(classify(false).sidebarTasks.map(({ session }) => session.id)).toEqual([running.id]);
+  });
+
   it('groups tasks across CC / Codex / Pi into needsYou, inProgress, planned, and done with exact status semantics', () => {
     const errTask = makeSession({ id: 't-err', title: 'Fix CI', agentKind: 'codex', userSendAt: '2026-12-06T09:30:00Z', updatedAt: '2026-12-06T09:30:00Z' });
     const waitTask = makeSession({ id: 't-wait', title: 'Confirm migration', agentKind: 'cc', userSendAt: '2026-12-06T09:50:00Z', updatedAt: '2026-12-06T09:50:00Z' });
