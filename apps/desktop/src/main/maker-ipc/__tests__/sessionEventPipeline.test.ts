@@ -1927,6 +1927,27 @@ describe('production Session event pipeline', () => {
     },
   );
 
+  // 压住的详情要连轮次归属一起冻住：补落发生在这条事件之后（退避 3–20 秒），那时
+  // `event` 早已不在手上。归属丢了就按前台落库，而读侧把前台 error 行当轮次边界 ——
+  // 迟到的后台错误会截断前台空闲唤醒的结果卡恢复（#5270 Codex P2）。
+  it('keeps the background turn scope on the stashed error detail', async () => {
+    const h = harness();
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+    h.emit(event('error', { message: '后台任务失败', reason: 'sdk_crash' }, { turnScope: 'background' } as Partial<AgentEvent>));
+    const [, stashed] = h.deps.autoResumeBookkeeping.stashSuppressedError.mock.calls[0]!;
+    expect(stashed).toMatchObject({ message: '后台任务失败', turnScope: 'background' });
+    await h.dispose();
+  });
+
+  it('does not add a turn scope to a foreground suppressed error', async () => {
+    const h = harness();
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+    h.emit(event('error', { message: 'boom', reason: 'sdk_crash' }));
+    const [, data] = h.deps.autoResumeBookkeeping.stashSuppressedError.mock.calls[0]!;
+    expect(data).not.toHaveProperty('turnScope');
+    await h.dispose();
+  });
+
   it('holds the error row while a provider group switches computers instead of writing it', async () => {
     const h = harness();
     const stashProviderGroupHeldError = vi.fn(() => true);

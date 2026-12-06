@@ -3766,7 +3766,9 @@ const {
     // 3–20 秒之后),onTurnErrorEvent 无 agentMeta 时按 register 记录的 turnDedupId 做多窗
     // dedup(saveTurnStartedAtForDeferred 已在压住那一刻存好 turn 开始时刻)。
     persistSuppressedError: (sessionId, detail) => {
-      const persistId = onTurnErrorEvent(sessionId, detail, null);
+      // 轮次归属是压住那一刻冻下来的（补落时原事件已不在手上），照原样传给落库侧，
+      // 否则迟到的后台终态错误会落成前台边界（#5270）。
+      const persistId = onTurnErrorEvent(sessionId, detail, null, undefined, detail.turnScope ?? 'turn');
       if (persistId && typeof detail.message === 'string' && detail.message) {
         agentInputCoordinatorHolder?.bindErrorPersistId(sessionId, persistId, detail.message, { emit: true });
       }

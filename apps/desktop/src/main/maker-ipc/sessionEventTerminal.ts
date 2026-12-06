@@ -437,9 +437,13 @@ export function finishSessionTerminalEvent(
     // 压住的错误详情必须在这里存一份:决策推迟场景下 onResumableTurnError 还没被调用过
     // (它自己那份 set 发生在接管成立时),不存就无从补落。同 clientId 内容,覆盖无害。
     if (autoResumeSuppressesPersist) {
+      // 轮次归属跟着详情一起冻住：补落发生在这条事件之后（退避 3–20 秒），那时 `event`
+      // 早已不在手上，不带上就按前台落库，迟到的后台错误会截断空闲唤醒的结果卡恢复（#5270）。
       deps.autoResumeBookkeeping.stashSuppressedError(
         session.id,
-        attributedEvent.data,
+        event.turnScope === 'background'
+          ? { ...(attributedEvent.data as Record<string, unknown> | null | undefined), turnScope: 'background' }
+          : attributedEvent.data,
         deps.agentInputCoordinatorHolder?.getAutoResumeAttemptToken(session.id) ?? null,
         deps.agentInputCoordinatorHolder?.getAutoResumeDeferredOwner(session.id) ?? null,
       );

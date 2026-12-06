@@ -20294,6 +20294,31 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(mocks.touchUserSendInDb).toHaveBeenCalledTimes(1);
   });
 
+  // 重试副本用随机 clientId，原始唤醒只在 retrySourceClientId 上（`storedRowRetryCopy`）。
+  // done 时刻的快照取的是 `getActiveInputClientIds`，那里面就包含重试源 —— 派发诊断只记
+  // head.clientId 的话，成功重试的这条唤醒配不上自己的快照，维护者的验收数据就断了（#5270）。
+  it('records the completion wake retry source as a coordinator delivery', async () => {
+    const h = createHarness();
+    const sid = 'completion-wake-retry-source';
+    h.setResumableTurnErrorTakeover(TAKEOVER_INFO);
+    h.setHasAssistantProgressAfter(async () => false);
+    await failAfterDispatch(h, sid, makeItem('bot-delegation-completion:delegation-9', 'task finished'));
+
+    await expect(
+      h.coordinator.autoRetryLastError(sid, TAKEOVER_INFO.sessionTotal),
+    ).resolves.toBe('resumed');
+    await flush();
+
+    // 诊断只记一条 JSON 行（`bot completion wake {...}`），与 explicit-stop 同一套写法。
+    const deliveries = mocks.logger.info.mock.calls
+      .map(([line]) => (typeof line === 'string' && line.startsWith('bot completion wake ') ? line.slice('bot completion wake '.length) : null))
+      .filter((json): json is string => json !== null)
+      .map(json => JSON.parse(json) as { kind: string; delivery: string });
+    // 重试副本（随机 clientId + retrySourceClientId）和原始唤醒各记一笔。
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries.every(entry => entry.kind === 'delivery' && entry.delivery === 'coordinator')).toBe(true);
+  });
+
   // Unit: an accepted Codex turn may already have run tools before its first
   // persisted output. Manual continuation must not replay that input or exit Plan.
   it('continues a reconnect-stalled turn manually after automatic recovery is declined', async () => {
