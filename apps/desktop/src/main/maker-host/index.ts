@@ -3106,6 +3106,23 @@ export function getMaker(): Maker {
         readDisabledSkillPaths: readRuntimeDisabledSkillPaths,
       }),
     });
+    // 自定义提示词栅栏退役陈旧启动后，引擎专属收尾走宿主回调：清 Codex 冷
+    // 恢复标记，保证下一次 resume 重投最新指令（maker-core 不触引擎存储）。
+    // 清除失败不能静默吞掉：标记残留会让下一次 resume 跳过最新
+    // developerInstructions（评审 PRRT_kwDOTgdRUs6_0rSZ）；退避重试一次，
+    // 仍失败则落日志上报。
+    _maker.onStaleStartupPromptRetired = (session) => {
+      if (session.agentKind !== 'codex') return;
+      const clearMarker = () => writeCodexHistoryHasProductPrompt(session.id, false);
+      void clearMarker()
+        .catch(() => new Promise<void>((resolve) => { setTimeout(resolve, 500); }).then(clearMarker))
+        .catch((err: unknown) => {
+          desktopMakerLogger.child('maker-host').warn(
+            'codex cold-recovery marker clear failed after stale-start retirement',
+            { sessionId: session.id, error: String(err) },
+          );
+        });
+    };
     botRuntimeResourcePreflight = async (opts) => {
       const preflightOpts = { ...opts };
       return hydrateBotProfileRuntime(preflightOpts, buildBotRuntimeDeps(), {

@@ -1383,6 +1383,26 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     expect(openSession).not.toHaveBeenCalled();
   });
 
+  it('fenceRetired 重建前重读最新提示词与代数（PRRT_kwDOTgdRUs6_-UF-）', async () => {
+    const runner = createMakerHookSessionRunner({ log });
+    const stale = makeFakeSession('sess-new');
+    (stale as unknown as { hasStartedClosing: () => boolean }).hasStartedClosing = () => true;
+    fakeMaker.createSession.mockImplementationOnce(async () => stale as never);
+    const readLatest = vi.fn(async () => ({ userPrompt: 'HOOK-PROMPT-V2', generation: 7 }));
+    (fakeMaker as unknown as { readLatestStartupUserPrompt: unknown }).readLatestStartupUserPrompt = readLatest;
+
+    const outcome = await runner.run(baseReq({}));
+
+    expect(outcome.status).toBe('ok');
+    expect(readLatest).toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(2);
+    // 重建请求带重读后的最新值，不是 fenceRetired 触发时的旧值
+    expect(fakeMaker.createSession.mock.calls[1]?.[0]).toMatchObject({
+      userPrompt: 'HOOK-PROMPT-V2',
+      startupUserPromptGeneration: 7,
+    });
+  });
+
   it('createOnly keeps the durable task when userSendAt enrichment fails', async () => {
     h.touchUserSendInDb.mockRejectedValueOnce(new Error('db busy'));
     const runner = createMakerHookSessionRunner({ log });

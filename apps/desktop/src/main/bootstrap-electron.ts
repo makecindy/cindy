@@ -69,6 +69,7 @@ import { configureAdditionalSettingsRuntime } from './host-settings/additionalRu
 import { initializeCloudDeviceLinkDefaults } from './instance-runtime/device-link-defaults.js';
 import { retainProviderPresentationAfterAuthChange } from './maker-host/provider-presentation-store.js';
 import { codexAccountState } from './maker-host/codex-account-auth.desktop.js';
+import { installWindowUserPromptReader } from './maker-host/userPromptWindowRead.desktop.js';
 import { syncSubscriptionAccountUsage } from './usage/subscriptionAccountUsage.js';
 import {
   clearSubscriptionAccountDiscoveredModels,
@@ -3752,6 +3753,8 @@ function clearSecondaryWindowPrewarmTimer(): void {
   secondaryWindowPrewarmTimer = null;
 }
 
+// 自定义提示词的窗口读取：启动即注入（Host 无窗口，不注入时 admit 保留已存启动提示词）。
+installWindowUserPromptReader();
 setAppSessionCommitBoundaryHook(() => {
   notifyPluginIdleOwnerChanged();
   cancelLocalAgentConfirmations();

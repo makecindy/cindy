@@ -6238,7 +6238,7 @@
       "title": "个性",
       "subtitle": "自订提示词",
       "description": "为君之助手添指令与上下文。",
-      "placeholder": "于此书自订指令，将附于 Claude / Codex 系统提示词之末。\n\n· 唯于 {{appName}} 内嵌之 Agent 会话生效；既有会话守启动时之快照，改之则次一新会话方施。\n· 欲令诸 Claude Code 会话（含终端直跑、他 IDE）硬性生效：于 ~/.claude/settings.json 设 SessionStart hook（harness 级强制）。\n· Codex CLI 可于 ~/.codex/hooks.json 设 SessionStart hook 强制注入（harness 级，与 CC 同款）；或经 ~/.codex/AGENTS.md 自动加载（软约束，模型或略之）。",
+      "placeholder": "于此书自订指令，将附于 Claude / Codex 系统提示词之末。\n\n· 唯于 {{appName}} 内嵌之 Agent 会话生效。既存之会话，存后下次发送即用新令；方在运行之回合，俟其终、且后台之务亦毕，而后换。\n· 欲令诸 Claude Code 会话（含终端直跑、他 IDE）硬性生效：于 ~/.claude/settings.json 设 SessionStart hook（harness 级强制）。\n· Codex CLI 可于 ~/.codex/hooks.json 设 SessionStart hook 强制注入（harness 级，与 CC 同款）；或经 ~/.codex/AGENTS.md 自动加载（软约束，模型或略之）。",
       "ariaLabel": "自订指令",
       "save": "存之",
       "overLimit": " — 已逾长度之限",

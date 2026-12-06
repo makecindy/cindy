@@ -6271,7 +6271,7 @@
       "title": "Personalização",
       "subtitle": "Prompts personalizados",
       "description": "Dê aos seus assistentes instruções e contexto adicionais.",
-      "placeholder": "Insira suas instruções personalizadas aqui. Elas serão adicionadas ao final do prompt de sistema do Claude / Codex.\n\n· Aplica-se apenas às sessões integradas do {{appName}}. As sessões existentes mantêm a configuração inicial; as alterações entram em vigor na próxima nova sessão.\n· Para impor isso em todas as sessões do Claude Code (terminal, outras IDEs etc.), configure um hook SessionStart em ~/.claude/settings.json (aplicação no nível do Harness).\n· Codex CLI: configure um hook SessionStart em ~/.codex/hooks.json para injeção determinística (mesmo mecanismo de Harness do CC); ou use ~/.codex/AGENTS.md (carregado automaticamente, apenas orientação não obrigatória).",
+      "placeholder": "Insira suas instruções personalizadas aqui. Elas serão adicionadas ao final do prompt de sistema do Claude / Codex.\n\n· Aplica-se apenas às sessões integradas do {{appName}}. Ao salvar, as sessões ociosas aplicam as novas instruções na próxima mensagem; as sessões ocupadas só mudam depois que o turno em andamento e seu trabalho em segundo plano terminam.\n· Para impor isso em todas as sessões do Claude Code (terminal, outras IDEs etc.), configure um hook SessionStart em ~/.claude/settings.json (aplicação no nível do Harness).\n· Codex CLI: configure um hook SessionStart em ~/.codex/hooks.json para injeção determinística (mesmo mecanismo de Harness do CC); ou use ~/.codex/AGENTS.md (carregado automaticamente, apenas orientação não obrigatória).",
       "ariaLabel": "Instruções personalizadas",
       "save": "Salvar",
       "overLimit": " — limite excedido",

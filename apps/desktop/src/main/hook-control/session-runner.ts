@@ -160,6 +160,11 @@ import {
 } from './interactions.js';
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
+import { readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
+import {
+  whenColdCodexMarkerSweepSettled,
+  whenUserPromptInvalidationSettled,
+} from '../maker-host/user-prompt-runtime-invalidation.js';
 import { imText } from '../im/shared/imText.js';
 import { taskMoveImNotice } from '../im/shared/taskMoveNotice.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
@@ -1377,6 +1382,34 @@ export function createMakerHookSessionRunner(
           sessionProviderId = rowProviderId;
           createOpts.providerId = rowProviderId;
         }
+        if (!req.isNew) {
+          // 复用路径直发前：软退役意图挂起且闲态时先关旧运行时（后台在跑
+          // 则 deferred，直发按原样投递、由回合收口边界收敛）。
+          // 读意图前先等本轮保存的整轮失效落定：活退役标记在元数据扫描后才
+          // 发布，不等会把消息派发到旧启动快照（评审 PRRT_kwDOTgdRUs7AAR8A）。
+          await whenUserPromptInvalidationSettled();
+          const existing = readImRuntimePorts().maker().getSession(req.sessionId);
+          if (existing?.hasPendingSoftRetirement?.() && !existing.isTurnRunning()) {
+            await existing.closeAfterCurrentTurn({ soft: true }).catch(() => {});
+          }
+          // 重建与普通恢复都必须接住最新自定义指令：该路径不走
+          // bootstrapSession 的 admit 终读，这里同边界补读（先代数后值）。
+          // 普通恢复此前沿用请求快照，保存后的第一次恢复会拿旧值。
+          // 读值前先等冷清扫落定：未落定时 Maker.createSessionOnce 按 DB 里
+          // 仍为 true 的行标记省略重建指令，发布后清标记无法补投
+          // （review PRRT_kwDOTgdRUs6_-UF6）。
+          await whenColdCodexMarkerSweepSettled();
+          try {
+            const resolved = await readImRuntimePorts()
+              .maker()
+              .readLatestStartupUserPrompt(readWindowUserPrompt);
+            if (typeof resolved.userPrompt === 'string') {
+              (createOpts as { userPrompt?: string }).userPrompt = resolved.userPrompt;
+              (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
+                resolved.generation;
+            }
+          } catch { /* 读取失败沿用请求快照（不带注入） */ }
+        }
         session = req.isNew
           ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
               sessionProviderId = admitted.providerId;
@@ -1442,6 +1475,68 @@ export function createMakerHookSessionRunner(
             void ports.removeWorktree(req.sessionId).catch(() => undefined);
           }
           return fail(err instanceof Error ? err.message : String(err));
+        }
+      }
+
+      // 自定义提示词栅栏竞态:保存落在启动读值之后、createSession 栅栏收口之前时,
+      // 刚取得的实例返回前就带旧代数并被栅栏软退役 —— 闲态即关,随后的
+      // sendHookTurn 会被 ensureActive 拒(SESSION_CLOSING/CLOSED),hook 轮次首条
+      // 消息失败。与桌面发送事务(makerSendTransaction 预检分支)同口径:发送前
+      // 先落定挂起的软退役,闲态关掉旧运行时后重建再投递;忙(deferred,后台在跑)
+      // 按原实例投递,由回合收口边界收敛。重建复用上方同一获取路径;createOpts
+      // 已带最新读值,重建实例不会二次触发栅栏。
+      let fenceRetired = false;
+      // 终止已开始时 hasPendingSoftRetirement 翻 false，但栅栏软关仍可能刚落
+      // 进来 —— 已在关停就直接重建（评审 PRRT_kwDOTgdRUs6_1Uq4）。
+      if (session.hasStartedClosing?.()) {
+        fenceRetired = true;
+      } else if ((session.hasPendingSoftRetirement?.() ?? false) && !session.isTurnRunning()) {
+        const retired = await session
+          .closeAfterCurrentTurn({ soft: true })
+          .catch(() => undefined);
+        fenceRetired = retired === 'closed';
+      }
+      if (fenceRetired) {
+        // 提示词保存可能落在 fenceRetired 判定与重建之间：重读最新值与代数，
+        // 否则用旧代数重建的实例会被发布栅栏立刻软退役，首个 hook turn 发给
+        // 正在关闭的实例（review PRRT_kwDOTgdRUs6_-UF-）。读取失败沿用
+        // fenceRetired 触发时的旧值。
+        try {
+          const refreshed = await readImRuntimePorts()
+            .maker()
+            .readLatestStartupUserPrompt(readWindowUserPrompt);
+          if (typeof refreshed.userPrompt === 'string') {
+            (createOpts as { userPrompt?: string }).userPrompt = refreshed.userPrompt;
+            (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
+              refreshed.generation;
+          } else {
+            delete (createOpts as { userPrompt?: string }).userPrompt;
+            delete (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration;
+          }
+        } catch { /* 读取失败沿用触发时的旧值 */ }
+        try {
+          session = req.isNew
+            ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
+                sessionProviderId = admitted.providerId;
+                return startSession({
+                  ...createOpts,
+                  model: admitted.model,
+                  ...(admitted.providerId !== null ? { providerId: admitted.providerId } : {}),
+                  ...(admitted.effort !== undefined ? { effort: admitted.effort || undefined } : {}),
+                });
+              }, assertAccount)
+            : await startSession(createOpts);
+        } catch (err) {
+          // session 未建成: 预建 worktree 同步回收(同上方新建失败路径), 防孤儿泄漏
+          if (req.isNew && ports.getWorktree(req.sessionId)) {
+            void ports.removeWorktree(req.sessionId).catch(() => undefined);
+          }
+          return fail(err instanceof Error ? err.message : String(err));
+        }
+        // 重建期间再次落地的保存可能已把新实例软退役：发布点栅栏接管后本实例
+        // 正在关闭，投递会丢回复 —— 终止本次执行，下次触发重走完整获取路径。
+        if (session.hasStartedClosing?.()) {
+          return fail(imText('imBot.text.hook.run.rebuiltButRetired'));
         }
       }
 

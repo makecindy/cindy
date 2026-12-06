@@ -231,6 +231,11 @@ import {
   type PermissionModeChangeResult,
 } from './permissionModeControl';
 import { adoptStagedInboundFiles } from './inboundFileStaging';
+import { readWindowUserPrompt } from '../../maker-host/userPromptWindowRead.js';
+import {
+  whenColdCodexMarkerSweepSettled,
+  whenUserPromptInvalidationSettled,
+} from '../../maker-host/user-prompt-runtime-invalidation.js';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
 import { needsAskMultiCard } from './interactionCardModel';
 
@@ -2200,7 +2205,22 @@ export function createTurnRunner(
         }
         await refreshSessionAfterPendingAgentSwitch(state, rowId, userId);
       } else {
-        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId);
+        // 自定义提示词保存的软退役意图挂起时：直发不再复用旧指令运行时。
+        // 闲态先关（栅栏同参幂等），随后的重建把运行时换绑为最新指令实例
+        // （rebind 保观察者；旧实例由发布点栅栏延迟退役，后台在跑不中断）。
+        // 有在途回合则维持原样，由回合收口边界收敛。
+        // 先等本轮保存的整轮失效落定：活退役标记在元数据扫描后才发布，
+        // 不等会把消息派发到旧启动快照（评审 PRRT_kwDOTgdRUs7AAR8A）。
+        await whenUserPromptInvalidationSettled();
+        const softPending = state.makerSession.hasPendingSoftRetirement?.() ?? false;
+        if (softPending && !state.makerSession.isTurnRunning()) {
+          await state.makerSession.closeAfterCurrentTurn({ soft: true }).catch(() => {});
+        }
+        await refreshSessionAfterPendingAgentSwitch(
+          state, rowId, userId,
+          softPending && !state.makerSession.isTurnRunning()
+            ? { forceRefresh: true } : undefined,
+        );
       }
       // 重建/换绑期间 state 仍可能被别的路径清掉（用户关任务、账号边界…）。新运行时若没有
       // 观察者，继续 send 只会把这一轮的输出丢在没人收的地方；宁可明确失败并留下 code。
@@ -2939,6 +2959,25 @@ export function createTurnRunner(
       // Maker retries the retired instance's close before publishing its replacement.
       // Keep this turn's observer alive across that exact instance's close event.
       rebuildingRuntimeCloses.add(current ?? previous);
+      // 自定义提示词保存后：直发重建不走 bootstrapSession 的 admit 终读，
+      // 这里同边界补读（先代数后值）并把最新指令带进重建的启动参数；读取
+      // 失败沿用「不带注入」的旧行为，由发布点栅栏/下次发送收敛。
+      // 读值前先等冷清扫落定：未落定时 Maker.createSessionOnce 会按 DB 里
+      // 仍为 true 的行标记省略重建指令，发布后清标记无法补投
+      // （review PRRT_kwDOTgdRUs6_-UF6）。远程/设备会话无本机清扫等待。
+      if (agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId) {
+        await whenColdCodexMarkerSweepSettled();
+      }
+      let rebuiltPromptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
+      try {
+        const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
+        if (typeof latestPrompt.userPrompt === 'string') {
+          rebuiltPromptPatch = {
+            userPrompt: latestPrompt.userPrompt,
+            startupUserPromptGeneration: latestPrompt.generation,
+          };
+        }
+      } catch { /* 读取失败沿用旧行为 */ }
       current = await runtime.createSession({
         id: sessionId,
         agentKind,
@@ -2952,6 +2991,7 @@ export function createTurnRunner(
         agentDeviceId: row.agentDeviceId ?? undefined,
         remoteHostId: row.remoteHostId ?? undefined,
         resumeSessionId: row.sdkSessionId ?? undefined,
+        ...rebuiltPromptPatch,
         ...startOverride,
         vendorOptions: ownsChannelOutput(state)
           ? adapter.buildVendorOptions(userId, state.scopeKey)
@@ -3318,6 +3358,33 @@ export function createTurnRunner(
     // "总结当前状态" 就变成总结空会话, agent 输出短促/无内容; 用户看到渠道卡片
     // 停在 "灵感正在路上..." 然后秒收 finalize, 像是没回应 (Bug 2)。
     // 非接管路径 (渠道默认 session) 也带上, 进程重启后能继续之前的会话。
+    // 自定义提示词「保存即退役」：进程重启后活运行时全灭，IM 冷复活走这里。
+    // 存档 userPrompt 不入 DB（renderer localStorage），缺读会以无提示词起
+    // 会话（评审 PRRT_kwDOTgdRUs6_1Uq-）。与 register admit / Goal 恢复同边界
+    // 现读 + 代数配对；仅本机任务，读取失败保留冷复活原状。
+    let coldStartPatch: {
+      userPrompt?: string;
+      hostStartupPreferences?: { userPrompt?: string };
+      startupUserPromptGeneration?: number;
+    } = {};
+    if (row.agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId) {
+      // 读值前先等冷清扫落定，否则 Maker.createSessionOnce 按 DB 里仍为
+      // true 的行标记省略重建指令，发布后清标记无法补投
+      // （review PRRT_kwDOTgdRUs6_-UF6）。
+      await whenColdCodexMarkerSweepSettled();
+      try {
+        const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
+        if (typeof latestPrompt.userPrompt === 'string') {
+          coldStartPatch = {
+            userPrompt: latestPrompt.userPrompt,
+            hostStartupPreferences: { userPrompt: latestPrompt.userPrompt },
+            startupUserPromptGeneration: latestPrompt.generation,
+          };
+        }
+      } catch {
+        // 读取失败不阻塞冷复活；下次保存仍会栅栏命中。
+      }
+    }
     const makerSession = await runtime.createSession({
       id: row.id,
       agentKind: row.agentKind,
@@ -3336,6 +3403,7 @@ export function createTurnRunner(
       title: preserveSessionConfig ? undefined : adapter.sessions.defaultTitle(userId),
       vendorOptions,
       resumeSessionId: row.sdkSessionId ?? undefined,
+      ...coldStartPatch,
     });
 
     // 把 desktop 端的 IPC fan-out (broadcastToAllWindows + messagePersistBroadcaster

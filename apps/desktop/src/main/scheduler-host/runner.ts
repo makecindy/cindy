@@ -105,6 +105,7 @@ import {
   hydrateSessionProvider,
 } from '../maker-host/session-provider-store.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 import {
   CredentialModeSwitchBusyError,
   crossesCodexSessionCustomProviderIdentity,
@@ -394,6 +395,19 @@ export interface MakerScheduleRunnerDeps {
    */
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'>;
   maker: Maker;
+  /**
+   * 自定义提示词的窗口侧读取器（Electron 通道在宿主层注入；Node Host 无此
+   * 通道时不注入，定时任务保持原启动选项）。注入后定时任务与 IM/hook 直发
+   * 同口径：先捕获启动代数再读值，发布点栅栏兜底。
+   */
+  readCurrentUserPrompt?: () => Promise<string | undefined>;
+  /**
+   * 冷 Codex 标记清扫落定等待（Electron 通道在宿主层注入；Node Host 无此
+   * 通道时不注入、不等）。提示词读值/重建前等待，否则 Maker
+   * createSessionOnce 按 DB 里仍为 true 的行标记省略重建指令，发布后
+   * 清标记无法补投（review PRRT_kwDOTgdRUs6_-UF6/-UF-）。
+   */
+  waitForStartupPromptSweep?: () => Promise<void>;
   /** Use the ordinary task startup funnel, including provider-group allocation.
    * The funnel may update the options to the member it actually selected. */
   bootstrapSession?: (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void) => ReturnType<Maker['createSession']>;
@@ -742,6 +756,46 @@ export class MakerScheduleRunner implements ScheduleRunner {
     private readonly deps: MakerScheduleRunnerDeps,
     private readonly runtime: SchedulerRunnerRuntime,
   ) {}
+
+  /**
+   * 读最新启动提示词并捕获代数（先代数后值）。读取失败返回空 patch（保持
+   * 原启动选项，由保存即退役与发布点栅栏收敛）。仅本机普通任务调用。
+   */
+  private async readStartupPromptPatch(): Promise<{
+    userPrompt?: string;
+    startupUserPromptGeneration?: number;
+  }> {
+    const reader = this.deps.readCurrentUserPrompt;
+    if (!reader) return {};
+    // 三态语义（评审 PRRT_kwDOTgdRUs7AUGBf）：reader resolve(string 含 '')才是
+    // 真实值，resolve(undefined) 是「从未设置」，reject 才是读失败。Maker 的
+    // readLatestStartupUserPrompt 会把 reject 吞成 undefined，所以先直读一次
+    // 判定失败面：读失败时放弃本轮 fire——若继续，Maker 自读同样失败，会把
+    // 新代数记在「无提示词」会话上，发布栅栏按代数一致放行，自定义提示词
+    // 就此静默丢失。
+    let first: string | undefined;
+    try {
+      first = await reader();
+    } catch (err) {
+      throw new Error(
+        `SCHEDULE_STARTUP_PROMPT_READ_FAILED: preference read rejected (${err instanceof Error ? err.message : String(err)}); deferring fire`,
+        { cause: err },
+      );
+    }
+    if (first === undefined) {
+      // 从未设置：无提示词是真实态，交给既有创建路径（Maker 自读同一 reader）。
+      return {};
+    }
+    const latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
+    if (typeof latest.userPrompt !== 'string') {
+      // 直读有值而包装读丢失：第二次读失败被 Maker 吞掉（保存流只写不删键，
+      // 不存在「两读之间值被移除」的合法路径）。与首读同口径 fail closed。
+      throw new Error(
+        'SCHEDULE_STARTUP_PROMPT_READ_FAILED: wrapped read lost a prior non-empty prompt; deferring fire',
+      );
+    }
+    return { userPrompt: latest.userPrompt, startupUserPromptGeneration: latest.generation };
+  }
 
   private createSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void): ReturnType<Maker['createSession']> {
     signal?.throwIfAborted();
@@ -2583,7 +2637,23 @@ export class MakerScheduleRunner implements ScheduleRunner {
       ? { workspaceKind: 'dialogue' as const, projectDir: null }
       : await projectForScheduledTask(schedule, this.deps.projectForNewTask);
     throwIfFireAborted(ctx.signal, 'session creation');
+    // 自定义提示词：定时任务也是本机普通任务，同边界补读最新指令并捕获启动
+    // 代数（先代数后值，与 IM/hook 直发重建同口径）。读取器由宿主注入 ——
+    // 本文件被 Node Host 复用，不能直接引 Electron 通道；宿主未注入时保持
+    // 原状，由保存即退役与发布点栅栏收敛。
+    let promptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
+    if (this.deps.readCurrentUserPrompt) {
+      await this.deps.waitForStartupPromptSweep?.();
+      try {
+        promptPatch = await this.readStartupPromptPatch();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'SCHEDULE_STARTUP_PROMPT_READ_EMPTY';
+        await this.notifyFailureSilent(schedule, ctx, message);
+        throw error;
+      }
+    }
     const createSessionOpts = {
+      ...promptPatch,
       ...membership,
       id: sessionId,
       agentKind: effectiveAgentKind,
@@ -3018,6 +3088,40 @@ export class MakerScheduleRunner implements ScheduleRunner {
           }, ctx.signal, holder.assertOwner);
         }
         setSessionProvider(session.id, verdict.providerId);
+      }
+    }
+
+    // 自定义提示词「保存即失效」:软退役挂起的会话在派发前先软关闭。
+    // closed 则就地重建(Maker.createSession 会等关停并重建句柄,新运行时读到
+    // 最新启动提示词);deferred(后台仍在跑)按原运行时投递,由回合收口/空闲
+    // 回收收敛 —— 与 makerSendTransaction 的派发预检分支同口径。必须在 waiter
+    // 与 IPC 广播绑定到实例之前换实例,否则重建后的回复不进本轮监听。
+    // 终止已开始时 hasPendingSoftRetirement 翻 false,但栅栏软关仍可能刚落进来
+    // —— 已在关停就跳过 close 直接重建(评审 PRRT_kwDOTgdRUs6_1Uq4)。
+    // 读意图前先等本轮保存的整轮失效落定：活退役标记在元数据扫描后才发布，
+    // 不等会把本轮派发到旧启动快照(评审 PRRT_kwDOTgdRUs7AAR8A)。
+    await whenUserPromptInvalidationSettled();
+    if (session.hasPendingSoftRetirement?.() || session.hasStartedClosing?.()) {
+      if (
+        session.hasStartedClosing?.()
+        || (await session.closeAfterCurrentTurn?.({ soft: true })) === 'closed'
+      ) {
+        this.deps.logger.info?.('[runner] startup prompt retired, rebuilding runtime before scheduled dispatch', { sessionId: session.id });
+        // 提示词保存可能落在栅栏判定与重建之间：重读最新值与代数，否则用旧
+        // 代数重建的实例会被发布栅栏立刻软退役，本轮派发丢回复
+        // （review PRRT_kwDOTgdRUs6_-UF-）。重建前先等冷清扫落定，否则
+        // Maker.createSessionOnce 按 DB 里仍为 true 的行标记省略重建指令。
+        await this.deps.waitForStartupPromptSweep?.();
+        const refreshedPromptPatch = await this.readStartupPromptPatch();
+        session = await this.deps.maker.createSession({
+          ...createSessionOpts,
+          ...refreshedPromptPatch,
+          ...(typeof refreshedPromptPatch.userPrompt !== 'string'
+            ? { userPrompt: undefined, startupUserPromptGeneration: undefined }
+            : {}),
+        });
+        // 同 recycle 重建:wireSessionToIpc 按 Session 实例幂等,换实例需重接。
+        this.runtime.wireSessionToIpc(session);
       }
     }
 

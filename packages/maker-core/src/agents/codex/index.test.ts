@@ -1965,6 +1965,10 @@ function installFakeHost(
         cwd: '/repo',
       };
     }
+    if (method === Method.ThreadInjectItems) {
+      // Native history injections (teammate guide / refreshed user prompt) succeed silently.
+      return {};
+    }
     if (method === Method.ThreadResume) {
       return {
         thread: { id: 'resume-thread-id' },
@@ -7150,6 +7154,88 @@ describe('CodexAgent.startSession developerInstructions', () => {
       historyHasProductPrompt: true,
     });
     await handle.close();
+  });
+
+  it('injects the refreshed user prompt after native resume when history lacks it', async () => {
+    const agent = new CodexAgent(createDeps({ systemPrompt: 'HOST PRODUCT PROMPT' }));
+    const host = installFakeHost(agent, method => (method === Method.ThreadInjectItems ? {} : undefined));
+
+    const handle = await agent.startSession({
+      sessionId: 'session-native-resume-swept',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      resumeSessionId: '123e4567-e89b-12d3-a456-426614174000',
+      codexHistoryHasProductPrompt: false,
+      userPrompt: 'REFRESHED USER PROMPT',
+    });
+    const resumeParams = host.request.mock.calls.find(([method]) => method === Method.ThreadResume)?.[1] as {
+      developerInstructions?: string;
+    };
+    const injectParams = host.request.mock.calls.find(([method]) => method === Method.ThreadInjectItems)?.[1] as {
+      threadId: string;
+      items: Array<{ type: string; role: string; content: Array<{ type: string; text: string }> }>;
+    };
+
+    // The resume override alone is ignored by Codex (observed on 0.145/0.166), so the
+    // refreshed value must also reach the history as a developer item.
+    expect(resumeParams.developerInstructions).toContain('REFRESHED USER PROMPT');
+    expect(injectParams).toBeDefined();
+    expect(injectParams.threadId).toBe('resume-thread-id');
+    expect(injectParams.items).toHaveLength(1);
+    expect(injectParams.items[0].role).toBe('developer');
+    expect(injectParams.items[0].content[0].text).toContain('replace earlier host-provided user instructions');
+    expect(injectParams.items[0].content[0].text).toContain('REFRESHED USER PROMPT');
+    expect(handle.codexProductPromptDelivery).toEqual({
+      threadId: 'resume-thread-id',
+      historyHasProductPrompt: true,
+    });
+    await handle.close();
+  });
+
+  it('downgrades delivery to retryable when post-resume user prompt injection fails', async () => {
+    const agent = new CodexAgent(createDeps({ systemPrompt: 'HOST PRODUCT PROMPT' }));
+    const host = installFakeHost(agent, method => {
+      if (method === Method.ThreadInjectItems) throw new Error('instruction injection rejected');
+      return undefined;
+    });
+
+    const handle = await agent.startSession({
+      sessionId: 'session-native-resume-inject-failed',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      resumeSessionId: '123e4567-e89b-12d3-a456-426614174000',
+      codexHistoryHasProductPrompt: false,
+      userPrompt: 'REFRESHED USER PROMPT',
+    });
+
+    expect(host.request.mock.calls.some(([method]) => method === Method.ThreadInjectItems)).toBe(true);
+    // historyHasProductPrompt=false keeps the sweep verdict pending so the next
+    // resume retries the injection instead of trusting a delivery that never happened.
+    expect(handle.codexProductPromptDelivery).toEqual({
+      threadId: 'resume-thread-id',
+      historyHasProductPrompt: false,
+    });
+    await handle.close();
+  });
+
+  it('does not repeat the user prompt injection for the same thread within one process', async () => {
+    const agent = new CodexAgent(createDeps({ systemPrompt: 'HOST PRODUCT PROMPT' }));
+    const host = installFakeHost(agent, method => (method === Method.ThreadInjectItems ? {} : undefined));
+
+    for (const sessionId of ['session-native-resume-repeat-a', 'session-native-resume-repeat-b']) {
+      const handle = await agent.startSession({
+        sessionId,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        resumeSessionId: '123e4567-e89b-12d3-a456-426614174000',
+        codexHistoryHasProductPrompt: false,
+        userPrompt: 'REFRESHED USER PROMPT',
+      });
+      await handle.close();
+    }
+
+    const injections = host.request.mock.calls.filter(([method]) => method === Method.ThreadInjectItems);
+    expect(injections).toHaveLength(1);
   });
 
   it('omits developerInstructions from thread/resume params when codex proxy is inactive and history already has product prompt', async () => {

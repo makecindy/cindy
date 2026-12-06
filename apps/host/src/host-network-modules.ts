@@ -106,4 +106,5 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'packages/remote-file-service/src/slackUpload.ts': { uses: ['fetch ×1'], route: 'no-connection', reason: 'Loaded through @cindy/mcps. The Host passes no slackHook, so cindy_send_file never uploads there; uploads run on the desktop or inside the SSH remote file service.' },
   'packages/responses-anthropic-bridge/src/handler.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Global fetch only as the default of fetchImpl; the Host\'s bridges pass outboundFetch' },
   'packages/responses-chat-bridge/src/handler.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Global fetch only as the default of fetchImpl; anthropicCompatProxyHostCore.ts passes outboundFetch (hostOutbound on the Host)' },
+
 };

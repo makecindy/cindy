@@ -341,6 +341,20 @@ describe('sender-chosen steering into an active turn', () => {
     expect(result).not.toHaveProperty('reportRejected');
     expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
   });
+  it('startup prompt pending retirement (closable): skips direct dispatch and falls through to lazy rebuild (PRRT_kwDOTgdRUs7AUGBc)', async () => {
+    const session = createLiveSession(async () => ({ accepted: true }));
+    (session as unknown as { hasPendingSoftRetirement: () => boolean }).hasPendingSoftRetirement = () => true;
+    const closeAfterCurrentTurn = vi.fn(async () => 'closed' as const);
+    (session as unknown as { closeAfterCurrentTurn: unknown }).closeAfterCurrentTurn = closeAfterCurrentTurn;
+    const h = createHarness({ getLiveSession: () => session });
+    await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      ...report, reportClientId: 'durable-report', source: 'lead', senderLabel: 'Lead',
+    });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(closeAfterCurrentTurn).toHaveBeenCalledWith({ soft: true });
+    // null 落到外层 lazy 重建路径（sendToInternal），不在旧启动快照 runtime 上直发
+    expect(h.deps.sendToSessionInternal).toHaveBeenCalled();
+  });
   it.each(['cancelled', 'throw', 'accepted-then-error'] as const)('only stamps proven report rejection: %s', async mode => {
     const session = createLiveSession(async () => {
       if (mode === 'throw') throw new Error('send result unknown');

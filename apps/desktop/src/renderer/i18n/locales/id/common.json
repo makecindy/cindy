@@ -6177,7 +6177,7 @@
       "title": "Personalisasi",
       "subtitle": "Prompt kustom",
       "description": "Beri asistenmu instruksi dan konteks tambahan.",
-      "placeholder": "Masukkan instruksi kustom di sini; isinya ditambahkan ke akhir system prompt Claude / Codex.\n\n· Hanya berlaku untuk sesi Agent bawaan {{appName}}; sesi yang sudah ada mempertahankan snapshot ketika dimulai, dan perubahan baru berlaku pada sesi baru berikutnya.\n· Agar berlaku wajib untuk semua sesi Claude Code (termasuk yang dijalankan langsung dari terminal dan IDE lain): konfigurasikan hook SessionStart di ~/.claude/settings.json (penegakan tingkat harness).\n· Codex CLI dapat memakai hook SessionStart di ~/.codex/hooks.json untuk injeksi wajib (tingkat harness, sama seperti CC); atau dimuat otomatis lewat ~/.codex/AGENTS.md (panduan lunak, model bisa mengabaikannya).",
+      "placeholder": "Masukkan instruksi kustom di sini; isinya ditambahkan ke akhir system prompt Claude / Codex.\n\n· Hanya berlaku untuk sesi Agent bawaan {{appName}}. Setelah disimpan, sesi yang menganggur menerapkan instruksi baru pada pengiriman berikutnya; sesi yang sedang bekerja beralih hanya setelah giliran berjalan dan pekerjaan latar belakangnya selesai.\n· Agar berlaku wajib untuk semua sesi Claude Code (termasuk yang dijalankan langsung dari terminal dan IDE lain): konfigurasikan hook SessionStart di ~/.claude/settings.json (penegakan tingkat harness).\n· Codex CLI dapat memakai hook SessionStart di ~/.codex/hooks.json untuk injeksi wajib (tingkat harness, sama seperti CC); atau dimuat otomatis lewat ~/.codex/AGENTS.md (panduan lunak, model bisa mengabaikannya).",
       "ariaLabel": "Instruksi kustom",
       "save": "Simpan",
       "overLimit": " — melebihi batas panjang",

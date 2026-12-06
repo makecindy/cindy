@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getUserPrompt, setUserPromptOwner } from '@/lib/userPromptStore';
+import { getUserPrompt, setUserPrompt, setUserPromptOwner } from '@/lib/userPromptStore';
 
 afterEach(() => {
   localStorage.clear();
@@ -28,5 +28,51 @@ describe('userPromptStore legacy migration', () => {
 
     expect(getUserPrompt()).toBe('owner prompt');
     expect(localStorage.getItem('userPrompt.value')).toBe('legacy prompt');
+  });
+});
+
+describe('userPromptStore mutation notify', () => {
+  const mutated = vi.fn(async () => ({ requested: 0, deferred: 0, failed: 0 }));
+
+  beforeEach(() => {
+    mutated.mockClear();
+    (window as { electronAPI?: unknown }).electronAPI = {
+      userPromptRuntime: { mutated },
+    };
+  });
+
+  afterEach(() => {
+    delete (window as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('notifies the host runtime bridge when the value changes', () => {
+    setUserPrompt('fresh instructions');
+    expect(mutated).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the notify when saving an identical value', () => {
+    setUserPrompt('fresh instructions');
+    mutated.mockClear();
+
+    setUserPrompt('fresh instructions');
+
+    expect(mutated).not.toHaveBeenCalled();
+  });
+
+  it('skips the notify when the write fails', () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota');
+    });
+    try {
+      setUserPrompt('fresh instructions');
+      expect(mutated).not.toHaveBeenCalled();
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
+  it('does not throw when the host bridge is missing', () => {
+    delete (window as { electronAPI?: unknown }).electronAPI;
+    expect(() => setUserPrompt('fresh instructions')).not.toThrow();
   });
 });

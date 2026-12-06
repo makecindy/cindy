@@ -16,6 +16,7 @@ import type {
 } from '../../shared/agentInputQueue.js';
 import { createLogger } from '../logger.js';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 import type {
   CollabDispatchFailureOutcome,
   CollabDispatchQueuedOutcome,
@@ -102,6 +103,9 @@ interface PersistedUserMessageSession {
   agentKind?: EngineKind;
   isTurnRunning?: () => boolean;
   getTurnGeneration?: () => number;
+  /** 启动提示词软退役意图（真会话恒有；测试假件缺失则跳过，对齐可选调用门惯例）。 */
+  hasPendingSoftRetirement?: () => boolean;
+  closeAfterCurrentTurn?: (opts?: { soft?: boolean }) => Promise<'closed' | 'deferred'>;
   capabilities?: { sameTurnSteer: { supported: boolean } };
   remoteHostId?: string | null;
   send: (
@@ -807,6 +811,22 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         // 项目资源漂移:回收旧 runtime 后转 queued/lazy 路径(sendToSessionInternal
         // 的 lazy-resume 会重扫重算 argv 重建),不在旧 argv 上跑这一轮。
         if (await deps.recycleProjectResourceRuntime?.(params.targetSessionId) === true) {
+          return null;
+        }
+        // 保存与直发并发时，活退役标记在元数据扫描后才发布；先等本轮保存失效
+        // 落定再读软退役意图（评审 PRRT_kwDOTgdRUs7AUGBc，对齐
+        // makerSendTransaction 的检查点）。已落定时等价于一个已 resolve 的
+        // microtask，无额外开销。pending 退役且闲置可收口时改走外层
+        // lazy-resume 重建（拿最新启动提示词）；deferred（后台仍在跑）按既有
+        // 语义继续在原 runtime 上投递这一轮，收口边界再退役。
+        await whenUserPromptInvalidationSettled();
+        if (
+          live.hasPendingSoftRetirement?.()
+          && (await live.closeAfterCurrentTurn?.({ soft: true })) === 'closed'
+        ) {
+          log.info('orca inter-agent: startup prompt retired before direct send, deferring to lazy rebuild', {
+            targetSessionId: params.targetSessionId,
+          });
           return null;
         }
         const origin = await resolveOrigin();

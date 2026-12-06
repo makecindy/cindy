@@ -39,6 +39,10 @@ import {
   readBuiltInSkillDescriptorsInRequestScope,
   runWithManagedSkillsRequestScope,
 } from '../maker-host/managed-skills.js';
+import {
+  invalidateLocalUserPromptRuntimes,
+  whenColdCodexMarkerSweepSettled,
+} from '../maker-host/user-prompt-runtime-invalidation.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
@@ -63,6 +67,7 @@ import { readTaskRuntimePluginSettings, writeRuntimePluginSettings } from '../ma
 import { resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
 import { getToolResultRetention } from '../cindy-brain/toolResultRetention.js';
 import { registerPreferenceControlIpc } from '../app-settings/preferences.js';
+import { readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
 import { configureModelSettingsActions } from '../app-settings/models.js';
 import { McpSetupBridge } from './mcpSetupBridge.js';
 import type { McpSetupProposal, McpSetupRequest } from '../../shared/mcpSetup.js';
@@ -75,6 +80,7 @@ import { callPluginAttachmentProvider, callPluginAttachmentTool } from '../mcp-a
 import { captureMediaRefCompensationScope } from '../cindy-media/refCompensationJournal.desktop.js';
 import { removeRefById } from '../cindy-media/ledger.js';
 import { ghostToolDeclaresHandoff } from '../../shared/ghost.js';
+import { USER_PROMPT_MUTATED } from '../../shared/userPromptRuntime.js';
 import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
@@ -1094,6 +1100,8 @@ import {
   readSessionWorkingDirFromDb,
   readSessionWorkingDirRow,
   listVisibleActiveSessionDirectoryGrants,
+  readCodexHistoryHasProductPrompt,
+  writeCodexHistoryHasProductPrompt,
 } from '../maker-host/session-storage.js';
 import { createLibraryExtraDirSyncCoalescer, libraryExtraDirSyncTargets } from './libraryExtraDirSyncTargets.js';
 import {
@@ -9060,6 +9068,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     broadcastNewMakerDraftChanged();
   });
 
+  // 自定义提示词保存 → 退役本机存量普通运行时（忙者回合结束后退役，见
+  // maker-host/user-prompt-runtime-invalidation.ts）。冷会话不处理：发送请求
+  // 自带最新值（sessionRequest.userPrompt）。云端实例的保存走各实例自己的窗口。
+  ipcMain.handle(USER_PROMPT_MUTATED, async (event) => {
+    assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    // 账号边界切换中的过期通知直接丢弃，避免旧账号的保存退役新账号刚起的运行时。
+    if (isAppSessionBoundaryPending()) return { requested: 0, deferred: 0, failed: 0 };
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    if (result.coldSweepFailed) {
+      log.warn('user prompt save: cold codex marker sweep did not run (list failure)');
+    }
+    return {
+      requested: result.requestedSessionIds.length,
+      deferred: result.deferredSessionIds.length,
+      failed: result.failedSessionIds.length,
+      coldSweepFailed: result.coldSweepFailed,
+    };
+  });
+
   // ── 元能力 ─────────────────────────────────────────────────────────────
   ipcMain.handle(MAKER_INVOKE.LIST_AVAILABLE_AGENTS, () => {
     return maker.listAvailableAgents();
@@ -11433,7 +11460,50 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       displayReasoning: o.displayReasoning,
     };
     // 托管云实例用实例自己保存的个性化正文，不用控制端传来的副本。
-    if (getInstanceConfig()) await captureHostPersonalization(o);
+    let hostedPromptBase: string | undefined;
+    if (getInstanceConfig()) {
+      await captureHostPersonalization(o);
+      // 注入前基线：applyProjectContextInjection 等后续注入都挂在它上面，
+      // admit 终读据此切出尾段，只替换个性化正文、保留项目知识入口。
+      hostedPromptBase = o.userPrompt;
+      // 注入前同边界捕获启动代数：托管终读失败时保留该代数（与旧正文绑定），
+      // 发布点栅栏仍会命中；终读成功则以新代数覆盖。
+      (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
+        maker.readLocalStartupUserPromptGeneration();
+    }
+    // 本地任务：请求快照可能已旧。先做一次预检前现读（早读）并同边界捕获
+    // 启动代数；基线在早读之后固定（后续 append 都挂在早读结果上）。预检
+    // 完成后、建会话前还有终读+代数同边界捕获（见下方 admit 前），终读覆盖
+    // 预检横跨保存的窗口；终读失败时保留早读代数，发布点栅栏仍会命中。
+    if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId && o.userPrompt !== undefined) {
+      // 预检前同边界捕获启动代数：预检与终读两次读取都失败时仍保留该代数
+      // （与请求快照正文绑定）——横跨预检的保存会推进代数，发布点栅栏命中；
+      // 缺捕获时 Maker 会默认成保存后当代数，陈旧正文被放行（评审
+      // PRRT_kwDOTgdRUs6_2xCr）。终读成功则以新代数覆盖。
+      (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
+        maker.readLocalStartupUserPromptGeneration();
+      try {
+        const fresh = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
+        // CreateOpts 与 HostStartupPreferences 的 userPrompt 都是 readonly；
+        // 仓库惯例用局部投影解除（同 remoteHostId 的 mutableCreateOpts 先例）。
+        const mutable = o as {
+          userPrompt?: string;
+          hostStartupPreferences: { userPrompt?: string };
+          startupUserPromptGeneration?: number;
+        };
+        // 代数只与真正读到的正文配对安装：读取失败（userPrompt 为 undefined）时
+        // 不得把旧正文配上当代数——那会让发布点栅栏误判「已最新」而放过陈旧
+        // 运行时（评审 PRRT_kwDOTgdRUs6_aF9_）。
+        if (typeof fresh.userPrompt === 'string') {
+          if (fresh.userPrompt !== mutable.userPrompt) {
+            mutable.userPrompt = fresh.userPrompt;
+            mutable.hostStartupPreferences.userPrompt = fresh.userPrompt;
+          }
+          mutable.startupUserPromptGeneration = fresh.generation;
+        }
+      } catch { /* 预检快照兜底；代数未捕获则栅栏不命中，但终读仍在 */ }
+    }
+    const bootstrapUserPromptBase = o.userPrompt;
     startTimer.lap('workdir');
     assertAccess?.();
     // Plugin engines bring their own models and sign-in: never wait on (or fail with) the Cindy
@@ -11504,6 +11574,76 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const admitLocalRoute = (): Promise<void> => admitLocalSessionRoute(o);
     if (!agentOnOtherDevice) await admitLocalRoute();
     startTimer.lap('admit');
+    // 终读 + 代数同边界捕获（maker.readLatestStartupUserPrompt）：预检可能
+    // 横跨一次保存，发布点栅栏认代数不认时间——这里用早读基线保留预检期间
+    // 被追加的指令后缀（Orca briefing 等），只替换基段；读取失败/账号边界
+    // 异常时保留快照，由保存即退役在下次发送收敛。
+    if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId && !o.reviewMode
+      && o.agentKind !== 'acp' && bootstrapUserPromptBase !== undefined) {
+      try {
+        const latest = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
+        const current = o.userPrompt ?? '';
+        const suffix = current.startsWith(bootstrapUserPromptBase)
+          ? current.slice(bootstrapUserPromptBase.length)
+          : '';
+        const mutable = o as {
+          userPrompt?: string;
+          hostStartupPreferences: { userPrompt?: string };
+          startupUserPromptGeneration?: number;
+        };
+        if (typeof latest.userPrompt === 'string') {
+          mutable.userPrompt = latest.userPrompt + suffix;
+          mutable.hostStartupPreferences.userPrompt = mutable.userPrompt;
+          // 代数只与读到的正文绑定安装；读取失败时保留早读代数（与旧正文
+          // 绑定），发布点栅栏仍会在预检期间的保存上命中。
+          mutable.startupUserPromptGeneration = latest.generation;
+        }
+      } catch { /* 预检快照兜底，保存即退役收敛 */ }
+    }
+    // 托管实例（getInstanceConfig）：captureHostPersonalization 的早读
+    // 同样会被预检横跨 —— 同一最终边界重读并绑定启动代数，发布点栅栏
+    // 对托管启动同样成立；读取失败保留快照，由保存即退役在下次发送收敛。
+    if (getInstanceConfig()) {
+      // 基线与尾段见上方早读处的 hostedPromptBase；终读只替换个性化正文、
+      // 保留注入尾段（项目知识入口等），同本地终读分支口径。
+      const injectedSuffix = hostedPromptBase !== undefined && o.userPrompt?.startsWith(hostedPromptBase)
+        ? o.userPrompt.slice(hostedPromptBase.length)
+        : '';
+      try {
+        const hosted = await maker.readLatestStartupUserPrompt(async () => {
+          await captureHostPersonalization(o);
+          if (injectedSuffix && typeof o.userPrompt === 'string') o.userPrompt += injectedSuffix;
+          return o.userPrompt;
+        });
+        if (typeof hosted.userPrompt === 'string') {
+          (o as { startupUserPromptGeneration?: number }).startupUserPromptGeneration = hosted.generation;
+        }
+      } catch { /* 预检快照兜底，保存即退役收敛 */ }
+    }
+    // Codex 冷恢复标记的竞态窗闭合（清扫写入与启动读标记无串行化，见
+    // user-prompt-runtime-invalidation 的冷清扫）：请求里的
+    // codexHistoryHasProductPrompt 是行快照，可能早于一次保存的清扫写入。
+    // admit 边界现读：true 则先清再显式传 false —— 与清扫写入同值幂等，
+    // 无论谁先谁后，本次启动都拿到「历史未含产品提示词」并在 resume 重投
+    // 最新 developerInstructions（投递回调随后把标记写回 true）。读取失败
+    // 维持请求快照原语义。
+    if (!getInstanceConfig() && !o.remoteHostId && o.agentKind === 'codex' && o.resumeSessionId && o.id) {
+      try {
+        // 保存 IPC 先推进代数、再做关闭等待：冷恢复可能排在清扫落定之前。
+        // admit 边界先等最近一次冷标记清扫落定再读行值，读取/清扫的先后就
+        // 不再决定本次启动用旧还是新指令。
+        await whenColdCodexMarkerSweepSettled();
+        const rowMarker = await readCodexHistoryHasProductPrompt(o.id);
+        // 行值 false：保存时清扫已把「线程历史含旧提示词」的标记清掉，快照
+        // 里的 true 已过期，显式传 false 让 resume 重投最新 developerInstructions
+        // （投递回调随后把标记写回 true）。行值 true：清扫未触及本行，线程
+        // 历史与当前提示词一致，保留标记（resume 跳过重投，不重复）。读取
+        // 失败维持请求快照语义。
+        if (rowMarker === false) {
+          (o as { codexHistoryHasProductPrompt?: boolean }).codexHistoryHasProductPrompt = false;
+        }
+      } catch { /* 行读取失败则维持请求快照语义 */ }
+    }
     assertAccess?.();
     let nativeRelocation: Awaited<ReturnType<typeof relocateForFreshStart>> | undefined;
     while (!session) {

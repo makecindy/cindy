@@ -551,6 +551,13 @@ export class Maker {
    * value is unchanged after every startup hook has settled.
    */
   private localPiPackageRuntimeGeneration = 0;
+  private localUserPromptRuntimeGeneration = 0;
+  /**
+   * 宿主可选注入：自定义提示词栅栏退役一次陈旧启动后调用，供宿主做引擎专属
+   * 收尾（如清 Codex 冷恢复标记，保证下一次 resume 重投最新指令）。
+   * 栅栏退役是引擎无关的，maker-core 不触引擎私有存储。
+   */
+  onStaleStartupPromptRetired?: (session: Session) => void;
   /**
    * startSession 已返回、但 Session 尚未发布时 cleanup 失败的 handle。后续同 id
    * create 必须先把它确认关闭，不能丢失所有权后再 spawn 一个并存进程。
@@ -789,6 +796,25 @@ export class Maker {
     const localPiPackageGeneration = (
       opts.agentKind === 'pi' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? this.localPiPackageRuntimeGeneration : null;
+    // 自定义提示词栅栏：三个引擎都把 userPrompt 烤进进程启动参数，启动入口
+    // 记代数、发布后比对；落后的启动**不拒绝**（在途发送照常完成），发布后
+    // 延迟退役（见 activeSessions.set 之后），下一次发送以新值惰建。bot 档在
+    // startSession 清空 userPrompt 不消费该设置，发布点单独排除。
+    const localUserPromptGeneration = (
+      opts.agentKind !== 'acp' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
+    ) ? (typeof opts.startupUserPromptGeneration === 'number'
+      // 桌面侧在读取 userPrompt 的同一启动边界捕获：预检（本地模型冷启动等）
+      // 横跨保存时，旧代数在发布点命中栅栏 → 发布后延迟退役。
+      ? opts.startupUserPromptGeneration
+      : this.localUserPromptRuntimeGeneration)
+    : null;
+    const staleLocalStartupCause = (): 'pi-package' | null => {
+      if (
+        localPiPackageGeneration !== null
+        && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
+      ) return 'pi-package';
+      return null;
+    };
 
     this.logger.debug('createSession ↓', {
       localSessionId: id,
@@ -1074,10 +1100,8 @@ export class Maker {
     // Reject a stale local Pi handle before creating or updating durable task
     // metadata. A startup invalidated by a package mutation was never published
     // and must not leave a ghost task or overwrite an existing sdkSessionId.
-    if (
-      localPiPackageGeneration !== null
-      && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
-    ) {
+    const staleCauseAtStart = staleLocalStartupCause();
+    if (staleCauseAtStart) {
       let cleanupFailed = false;
       try {
         await handle.close({ reason: 'navigation' });
@@ -1093,7 +1117,9 @@ export class Maker {
           error: String(closeError),
         });
       }
-      const error = new Error('Local Pi runtime startup was invalidated by a package change; retry the task.');
+      const error = new Error(
+        'Local Pi runtime startup was invalidated by a package change; retry the task.',
+      );
       await notifyStartFailed('agent-start', error, cleanupFailed);
       throw error;
     }
@@ -1188,7 +1214,9 @@ export class Maker {
         await this.storage.compareAndClearSdkSessionId(id, handle.id, nativeOwner);
       }
     };
-    const rejectStaleLocalPiAfterPersistence = async (): Promise<never> => {
+    const rejectStaleLocalPiAfterPersistence = async (
+      cause: 'pi-package' | 'user-prompt' = 'pi-package',
+    ): Promise<never> => {
       try {
         await rollbackStaleLocalPiMetadata();
       } catch (error) {
@@ -1215,15 +1243,15 @@ export class Maker {
       // This handle was never published. Ordinary onClose may release a task's
       // worktree and other durable ownership, so it belongs only to published
       // session closure—not startup rollback.
-      const error = new Error('Local Pi runtime startup was invalidated by a package change; retry the task.');
+      const error = new Error(
+        'Local Pi runtime startup was invalidated by a package change; retry the task.',
+      );
       await notifyStartFailed('storage', error, cleanupFailed);
       throw error;
     };
-    if (
-      localPiPackageGeneration !== null
-      && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
-    ) {
-      return rejectStaleLocalPiAfterPersistence();
+    const staleCauseAfterPersistence = staleLocalStartupCause();
+    if (staleCauseAfterPersistence) {
+      return rejectStaleLocalPiAfterPersistence(staleCauseAfterPersistence);
     }
 
     const delivery = handle.codexProductPromptDelivery;
@@ -1261,11 +1289,9 @@ export class Maker {
       }
     }
 
-    if (
-      localPiPackageGeneration !== null
-      && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
-    ) {
-      return rejectStaleLocalPiAfterPersistence();
+    const staleCauseBeforePublish = staleLocalStartupCause();
+    if (staleCauseBeforePublish) {
+      return rejectStaleLocalPiAfterPersistence(staleCauseBeforePublish);
     }
 
     if (signal?.aborted) return rejectCancelledStartup();
@@ -1376,6 +1402,32 @@ export class Maker {
 
     this.activeSessions.set(meta.id, session);
     this.emit({ type: 'session:created', session });
+    // 自定义提示词栅栏收口：捕获后保存过提示词的启动在这里延迟退役 —— 不拒绝
+    // 启动、不触碰启动关键区（codex 线程锁等资源仍由原启动路径管理），在途发送
+    // 照常完成；关闭走常规 closeSessionIfCurrent（soft 退役：忙会话等回合结束，
+    // 且不阻塞新消息——「换提示词」不是「禁止发消息」）。bot 档
+    // 在 startSession 清空 userPrompt，不消费该设置，不进栅栏。
+    if (
+      localUserPromptGeneration !== null
+      && localUserPromptGeneration !== this.localUserPromptRuntimeGeneration
+      && !isolatedBotProfile(startOpts.botRuntimeProfile)
+    ) {
+      try {
+        this.onStaleStartupPromptRetired?.(session);
+      } catch {
+        // 宿主收尾失败不影响退役本身。
+      }
+      void this.closeSessionIfCurrent(session, 'runtime-refresh', {
+        afterCurrentTurn: true,
+        soft: true,
+      })
+        .catch((error) => {
+          this.logger.warn('failed to retire runtime after a custom prompt change', {
+            sessionId: meta.id,
+            error: String(error),
+          });
+        });
+    }
     return session;
   }
 
@@ -1522,6 +1574,45 @@ export class Maker {
     this.localPiPackageRuntimeGeneration += 1;
   }
 
+  /**
+   * Advance the local custom-instructions (userPrompt) boundary synchronously.
+   * Any ordinary local startup that captured an older value retires after
+   * publish（延迟退役，不拒绝在途启动，与包栅栏的拒绝语义不同）：desktop 在
+   * 保存自定义提示词时先推进栅栏，再退役已发布的存量运行时
+   * （apps/desktop/src/main/maker-host）。
+   */
+  advanceLocalUserPromptRuntimeGeneration(): void {
+    this.localUserPromptRuntimeGeneration += 1;
+  }
+
+  /** Desktop only：读当前启动代数（托管早读绑代数用，见 maker-ipc/register.ts）。 */
+  readLocalStartupUserPromptGeneration(): number {
+    return this.localUserPromptRuntimeGeneration;
+  }
+
+  /**
+   * Desktop only：把「读取 userPrompt」与「捕获启动代数」绑定为同一边界。
+   * main 侧预检（本地模型就绪、指令注入等）可能横跨一次保存——先读值后捕获
+   * 代数会让旧值配上新代数、漏过发布点栅栏；因此先捕获代数再读值，中间的
+   * 保存只会造成一次多余的发布后退役，不会漏接。由 main 在预检完成后、
+   * 建会话前调用，保证「重建必读新值」对预检窗口成立。
+   */
+  /**
+   * 同边界读取最新启动提示词并捕获启动代数：先取代数再读值（中间的保存只会
+   * 触发发布后退役，不会漏接）。读取器失败不 reject —— 返回 undefined 值并
+   * 保留已捕获的代数。契约：调用方只在读到正文时安装该代数，读取失败则
+   * 保留早读代数（与旧正文绑定），否则旧值配新代数会漏过发布点栅栏
+   * （makerSendTransaction / hook / IM 直发共用该语义）。
+   */
+  readLatestStartupUserPrompt(
+    read: () => string | undefined | Promise<string | undefined>,
+  ): Promise<{ userPrompt: string | undefined; generation: number }> {
+    const generation = this.localUserPromptRuntimeGeneration;
+    return Promise.resolve(read())
+      .then((userPrompt) => ({ userPrompt, generation }))
+      .catch(() => ({ userPrompt: undefined, generation }));
+  }
+
   /** 列出所有当前激活的 session */
   listActiveSessions(): Session[] {
     return Array.from(this.activeSessions.values());
@@ -1536,7 +1627,12 @@ export class Maker {
   async closeSessionIfCurrent(
     session: Session,
     reason: Exclude<MakerSessionCloseReason, 'unexpected'> = 'requested',
-    opts?: { afterCurrentTurn?: boolean; failureEvent?: () => AgentEvent; onlyIfIdle?: boolean },
+    opts?: {
+    afterCurrentTurn?: boolean;
+    soft?: boolean;
+    failureEvent?: () => AgentEvent;
+    onlyIfIdle?: boolean;
+  },
   ): Promise<'closed' | 'deferred' | void> {
     if (this.activeSessions.get(session.id) !== session) return;
     let idleClose: Promise<boolean> | undefined;

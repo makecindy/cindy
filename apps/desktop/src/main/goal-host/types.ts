@@ -159,6 +159,10 @@ export interface SessionLike {
   ): Promise<SessionSendResult>;
   onEvent(listener: (event: AgentEvent) => void): () => void;
   getStatus?(): SessionStatus;
+  /** 「保存即退役」栅栏面（真 Session 结构上满足，fakes 可省略；见 maker-core session.ts）。 */
+  hasPendingSoftRetirement?(): boolean;
+  hasStartedClosing?(): boolean;
+  closeAfterCurrentTurn?(opts?: { soft?: boolean }): Promise<'closed' | 'deferred'>;
   getTurnGeneration?(): number;
   isTurnRunning(): boolean;
   abort(): Promise<void>;

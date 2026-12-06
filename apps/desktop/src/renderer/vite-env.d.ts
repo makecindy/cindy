@@ -1352,6 +1352,7 @@ interface ElectronAPI {
   liveScreenEmbed?: import('../shared/remoteDesktopViewer').LiveScreenEmbedBridge;
   liveScreenRelay?: import('../shared/liveScreenView').LiveScreenRelayBridge;
   appPreferenceControl?: import('../shared/appPreferenceControl').AppPreferenceControlBridge;
+  userPromptRuntime?: import('../shared/userPromptRuntime').UserPromptRuntimeBridge;
   appearanceSettings: {
     loadPluginFont?: (role: string) => Promise<{ family: string; bytes: ArrayBuffer }>;
     onWallpaperPlaylistChanged: (listener: () => void) => () => void;

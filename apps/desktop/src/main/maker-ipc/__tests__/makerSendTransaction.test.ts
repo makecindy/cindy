@@ -310,6 +310,40 @@ describe('local application task takeover', () => {
   });
 });
 
+describe('startup prompt soft-retirement rebuild', () => {
+  function softDeps(closeResult: 'closed' | 'deferred') {
+    const { deps, session } = createDeps();
+    const live = createSession({
+      hasPendingSoftRetirement: () => true,
+      closeAfterCurrentTurn: vi.fn(async () => closeResult),
+    });
+    deps.getSession = () => live;
+    return { deps, live, session };
+  }
+
+  it('rebuilds the runtime when the soft-retired session closes before dispatch', async () => {
+    const { deps, live } = softDeps('closed');
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', 'hello', { id: 'session-1', agentKind: 'pi', workingDir: 'C:\\repo' });
+    expect(live.closeAfterCurrentTurn).toHaveBeenCalledWith({ soft: true });
+    expect(live.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps the live-send path while background work defers the retirement', async () => {
+    const { deps, live } = softDeps('deferred');
+    await createMakerSendTransaction(deps).sendToAgentAccepted(
+      'session-1', 'hello', { id: 'session-1', agentKind: 'pi', workingDir: 'C:\\repo' });
+    expect(live.send).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the live-send path when no createOpts can rebuild the runtime', async () => {
+    const { deps, live } = softDeps('closed');
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'hello');
+    expect(live.closeAfterCurrentTurn).not.toHaveBeenCalled();
+    expect(live.send).toHaveBeenCalledOnce();
+  });
+});
+
 describe('project resource drift recycling', () => {
   function driftDeps() {
     const { deps, session } = createDeps();
