@@ -16,12 +16,6 @@ def update(channel,values):
  tmp=p.with_suffix('.tmp');ET.ElementTree(root).write(tmp,encoding='UTF-8',xml_declaration=True);tmp.chmod(0o600);tmp.replace(p)
 update('xfwm4',[('general/theme','string','Arc')])
 update('xsettings',[('Net/ThemeName','string','Arc'),('Net/IconThemeName','string','Papirus')])
-update('xfce4-panel',[
- ('panels/panel-1/position','string','p=0;x=640;y=764'),('panels/panel-1/size','uint','48'),
- ('panels/panel-1/icon-size','uint','32'),('panels/panel-1/length','uint','1'),
- ('panels/panel-1/length-adjust','bool','true'),('panels/panel-1/position-locked','bool','true'),
- ('plugins/plugin-1/expand','bool','false'),('plugins/plugin-1/grouping','uint','1'),
- ('plugins/plugin-1/show-labels','bool','false')])
 # GTK defaults are available before xfsettingsd claims the XSettings selection.
 # This also gives early-starting panel widgets the unmodified packaged theme.
 gtk=home/'.config/gtk-3.0/settings.ini'
