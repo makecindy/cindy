@@ -1456,7 +1456,43 @@
     "lockOnExitHintPrivacy": "Mostra a tela de privacidade ao sair, para a IA continuar trabalhando; tocar no computador o bloqueia.",
     "lockedEnablePrivacyHint": "Para a IA continuar usando este computador enquanto você está fora, ative a tela de privacidade nas Configurações dele → Geral → Quando você está fora.",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
-    "openPermissionInNewWindow": "Abrir em outra janela"
+    "openPermissionInNewWindow": "Abrir em outra janela",
+    "monitorWall": {
+      "subtitle": "{{online}} de {{total}} computadores online · Prévia econômica",
+      "refresh": "Atualizar",
+      "emptyTitle": "Ainda não há outros computadores",
+      "emptyDescription": "Entre no Cindy em outro computador para visualizar telas e abrir a área de trabalho remota aqui.",
+      "previewAlt": "Prévia da tela de {{name}}",
+      "openDesktop": "Abrir área de trabalho",
+      "badge": {
+        "pendingHandoff": "Entrada pendente",
+        "pendingApproval": "Aguardando confirmação"
+      },
+      "status": {
+        "offline": "Offline",
+        "loading": "Carregando prévia…",
+        "locked": "Tela bloqueada",
+        "privacyCovered": "Modo privacidade ativo",
+        "disabled": "Área de trabalho remota desativada",
+        "permissionRequired": "Permissão de tela necessária",
+        "upgradeRequired": "Atualize o Cindy para visualizar",
+        "upgradeRequiredHint": "Este computador está em uma versão mais antiga do Cindy.",
+        "unavailable": "Prévia indisponível"
+      }
+    },
+    "aiBar": {
+      "ariaLabel": "Ações rápidas do Agent",
+      "sendFrame": "Enviar tela para a tarefa",
+      "sendFrameHint": "Capturar a tela remota atual e anexar à tarefa.",
+      "captureBlockedSensitive": "A captura de tela fica desativada durante entrada sensível de senha.",
+      "captureFailed": "Não foi possível capturar a tela atual.",
+      "frameSent": "Tela anexada à tarefa.",
+      "handBack": "Concluído, devolver ao Agent",
+      "handBackHint": "Avisar o Agent que a ação manual terminou para verificar e continuar.",
+      "handBackPrompt": "Concluí a operação manual na área de trabalho remota. Verifique a tela atual e continue a tarefa.",
+      "handBackSent": "Devolvido ao Agent.",
+      "handBackFailed": "Não foi possível enviar o sinal de devolução."
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "O controle remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nela.",
@@ -11492,7 +11528,8 @@
         "activity": "Activity",
         "thisDevice": "Este dispositivo",
         "thisDeviceOn": "Ativo",
-        "thisDeviceOff": "Inativo"
+        "thisDeviceOff": "Inativo",
+        "monitorWall": "Mural de telas"
       },
       "e2eeBadge": "Agent-Net E2EE",
       "selfBadge": "This device · {{name}}",

@@ -602,12 +602,12 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     dst: string,
     requestId: string,
     payload: InvokeResultPayload,
-    sendGuard?: OutboundSendGuard,
+    sendControl?: Parameters<DeviceLinkClient['sendInvokeResult']>[3],
     allowClosedLegacyResponse?: boolean,
   ): void {
     const connection = this.legacyReplies.delete(dst + '\0' + requestId) ? this.legacy : this.routed(dst);
-    if (connection) connection.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
-    else super.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
+    if (connection) connection.sendInvokeResult(dst, requestId, payload, sendControl, allowClosedLegacyResponse);
+    else super.sendInvokeResult(dst, requestId, payload, sendControl, allowClosedLegacyResponse);
   }
 
   override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {

@@ -569,6 +569,7 @@ import {
   drainComposerAttachments,
   queueComposerAnnotationSubmission,
 } from '@/session/composerAttachmentInbox';
+import { useRemoteDesktopHandBackConsumer } from '@/session/useRemoteDesktopHandBackConsumer';
 import {
   isHiddenPendingQueueClientId,
   isExecutionPausedLocks,
@@ -3618,7 +3619,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!deviceId) return;
     guardedPush({
       pathname: '/devices/desktop/[deviceId]',
-      params: { deviceId, deviceName, liveScreen: liveScreenParam(screen) },
+      params: {
+        deviceId,
+        deviceName,
+        ...(sessionId ? { sessionId } : {}),
+        liveScreen: liveScreenParam(screen),
+      },
     });
   };
   const homeNewSessionActionRef = newSessionActionRef;
@@ -4906,9 +4912,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // handler 就位才 drain(review P1):虽然 ref 在首次 render 就已赋值、focus
       // 回调必然晚于它,但这是脆弱的时序耦合——ref 为空时把信箱留到下次 focus,
       // 提交永不静默丢失。
+      const currentAccountKey = auth.user?.id
+        ? `${auth.user.id}:${auth.accountGeneration}`
+        : undefined;
       const annotationsApi = composerAnnotationsRef.current;
       if (annotationsApi) {
-        const submissions = drainComposerAnnotationSubmissions(sessionId);
+        const submissions = drainComposerAnnotationSubmissions(sessionId, currentAccountKey);
         if (submissions.length > 0) {
           // 串行逐条 await(review P1):并发 void 发起会让多条提交在各自第一个
           // await 之前同步读到同一份"入队前"剩余槎位数,绕过附件上限;串行后
@@ -4947,8 +4956,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return () => {
         if (composerFocusFrame !== null) cancelAnimationFrame(composerFocusFrame);
       };
-    }, [canUseComposer, routeFocusComposerRequestKey, sessionId]),
+    }, [auth.accountGeneration, auth.user?.id, canUseComposer, routeFocusComposerRequestKey, sessionId]),
   );
+
+  useRemoteDesktopHandBackConsumer({
+    sessionId,
+    accountKey: auth.user?.id ? `${auth.user.id}:${auth.accountGeneration}` : null,
+    focused: liveScreensFocused,
+    canUseComposer,
+    composerDraftHydrated,
+    hasDevice: Boolean(deviceId),
+    hasSession: Boolean(currentSession),
+    sending,
+    messageEditSubmitting,
+    modelSheetOpen,
+    sendHandBack: (text, callbacks) => send({
+      independentText: text,
+      clientIdOverride: callbacks.clientId,
+      onMessageEntered: callbacks.onEntered,
+      onMessageAccepted: callbacks.onAccepted,
+    }),
+  });
 
   useFocusEffect(
     useCallback(() => {
@@ -7435,8 +7463,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     draftOverride?: string;
     documentOverride?: ComposerDocument;
     independentText?: string;
+    /** Stable idempotent client ID for retries of a single hand-back signal. */
+    clientIdOverride?: string;
     /** 编辑消息提交流程内部的重发:绕过编辑入口与提交锁。 */
     messageEditResend?: boolean;
+    /** Invoked synchronously once pre-send busy/hydration guards pass and send lock is acquired. */
+    onMessageEntered?: () => void;
+    /** Invoked synchronously once the message is durably accepted by outbox or remote enqueue. */
+    onMessageAccepted?: () => void;
   } = {}) {
     const clickedAt = Date.now();
     const independent = options.independentText !== undefined;
@@ -7464,6 +7498,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     if (sendInFlightRef.current || sending) return;
     sendInFlightRef.current = true;
+    options.onMessageEntered?.();
     setSending(true);
     const messageWorkLease = remoteSessionStore.acquireSessionMessageWork(sessionId, true);
     const ownerAtSend = getMobileAuthOwner();
@@ -7684,7 +7719,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (finishHandoff()) return;
       finishHandoff = undefined;
     }
-    const outboxClientId = useDurableOutbox ? createOutboxClientId() : undefined;
+    const outboxClientId = useDurableOutbox ? (options.clientIdOverride ?? createOutboxClientId()) : undefined;
     const planModeAtSend = runtimeOptions?.planModeSupported === true
       ? (readSessionRowNow() ?? currentSession).planModeEnabled === true
       : undefined;
@@ -7941,6 +7976,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           committed = true;
           messageAccepted = true;
+          options.onMessageAccepted?.();
           mobileDebugLog('debug', 'device-link', 'send saved on phone', {
             client: item.clientId.slice(-8), clickToSavedMs: Date.now() - clickedAt,
           });
@@ -8385,6 +8421,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // 消息已由 A 路径落定；若等待期间切到 B，只停止旧 continuation，不能再用
       // A 的附件 id / plan 状态去清理 B 的 composer UI。
       messageAccepted = enqueueAccepted;
+      if (enqueueAccepted) options.onMessageAccepted?.();
       // 取消归档属于任务本身,不属于页面:电脑已接收就要做,即使用户已离开这个页面。
       if (enqueueAccepted) void unarchiveSessionAfterSend(sessionId, deviceId, invoke);
       if (!sendScopeStillAlive()) return messageAccepted;
@@ -12741,7 +12778,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 if (!deviceId) return;
                 guardedPush({
                   pathname: '/devices/desktop/[deviceId]',
-                  params: { deviceId, deviceName },
+                  params: { deviceId, deviceName, sessionId },
                 });
               }}
               liveScreen={taskLiveScreens[0] ? {
@@ -12870,7 +12907,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 icon: Monitor,
                 onPress: () => {
                   setSettingsOpen(false);
-                  guardedPush({ pathname: '/devices/desktop/[deviceId]', params: { deviceId, deviceName } });
+                  guardedPush({ pathname: '/devices/desktop/[deviceId]', params: { deviceId, deviceName, sessionId } });
                 },
               },
               ...(!isScopedPeer(deviceId) && !currentSession.remoteHostId?.trim() ? [{

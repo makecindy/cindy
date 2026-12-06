@@ -22,6 +22,7 @@ import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionRe
 import { DeviceManagementList } from '@/device-link/DeviceManagementList';
 import { DeviceManagementDialogs } from '@/device-link/DeviceManagementDialogs';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
+import { MobileMonitorWall } from '@/remote-desktop/MobileMonitorWall';
 import { useMultiDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
 import {
   isStalePeerUpdateTarget,
@@ -141,6 +142,7 @@ function DeviceManagementContent() {
   const connections = useDeviceConnectionReadings(focused, onlineIds, getDeviceConnections);
   const monitoring = useMultiDeviceLiveMonitoring(rows, focused, manager.loaded);
 
+  const [viewMode, setViewMode] = useState<'list' | 'wall'>('list');
   const [updateTarget, setUpdateTarget] = useState<PeerUpdateConfirmTarget | null>(null);
   const [updateSubmitting, setUpdateSubmitting] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -228,6 +230,44 @@ function DeviceManagementContent() {
         backTestID="deviceManagement.back"
         onBack={() => goBackGuarded(router)}
       />
+      <View style={styles.modeSwitchRow} testID="deviceManagement.viewModeSwitch">
+        <Pressable
+          accessibilityRole="tab"
+          accessibilityState={{ selected: viewMode === 'list' }}
+          onPress={() => setViewMode('list')}
+          style={({ pressed }) => [
+            styles.modeTab,
+            viewMode === 'list' && styles.modeTabActive,
+            pressed && mobileInteractionStyles.pressed,
+          ]}
+          testID="deviceManagement.viewMode.list"
+        >
+          <Text
+            numberOfLines={1}
+            style={[styles.modeTabLabel, viewMode === 'list' && styles.modeTabLabelActive]}
+          >
+            {t('devices.management.viewMode.list')}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="tab"
+          accessibilityState={{ selected: viewMode === 'wall' }}
+          onPress={() => setViewMode('wall')}
+          style={({ pressed }) => [
+            styles.modeTab,
+            viewMode === 'wall' && styles.modeTabActive,
+            pressed && mobileInteractionStyles.pressed,
+          ]}
+          testID="deviceManagement.viewMode.wall"
+        >
+          <Text
+            numberOfLines={1}
+            style={[styles.modeTabLabel, viewMode === 'wall' && styles.modeTabLabelActive]}
+          >
+            {t('devices.management.viewMode.wall')}
+          </Text>
+        </Pressable>
+      </View>
       <CloudComputerAction />
       {manager.error ? (
         <ErrorNotice accessibilityRole="alert" style={styles.errorBlock} message={manager.error}>
@@ -259,26 +299,40 @@ function DeviceManagementContent() {
           style={styles.empty}
         />
       ) : null}
-      <DeviceManagementList
-        rows={rows}
-        connections={connections}
-        busy={manager.loading || manager.renameSaving || manager.deleteSaving}
-        liveStatuses={monitoring.statuses}
-        peerUpdates={monitoring.updates}
-        onRequestPeerUpdate={onRequestPeerUpdate}
-        peerUpdateSubmittingDeviceId={updateSubmitting ? updateTarget?.deviceId ?? null : null}
-        wolTargets={monitoring.wolTargets}
-        onRequestWolWake={(device, proxyIds) => void onRequestWolWake(device, proxyIds)}
-        onOpen={(device) =>
-          guardedPush({
-            pathname: '/devices/manage/[deviceId]',
-            params: { deviceId: device.deviceId },
-          })
-        }
-        onRename={manager.openRename}
-        onDelete={manager.openDelete}
-        onRefresh={refresh}
-      />
+      {viewMode === 'wall' ? (
+        <MobileMonitorWall
+          rows={rows}
+          active={focused && viewMode === 'wall'}
+          onRefreshList={refresh}
+          onOpenDesktop={(deviceId, deviceName) =>
+            guardedPush({
+              pathname: '/devices/desktop/[deviceId]',
+              params: { deviceId, deviceName },
+            })
+          }
+        />
+      ) : (
+        <DeviceManagementList
+          rows={rows}
+          connections={connections}
+          busy={manager.loading || manager.renameSaving || manager.deleteSaving}
+          liveStatuses={monitoring.statuses}
+          peerUpdates={monitoring.updates}
+          onRequestPeerUpdate={onRequestPeerUpdate}
+          peerUpdateSubmittingDeviceId={updateSubmitting ? updateTarget?.deviceId ?? null : null}
+          wolTargets={monitoring.wolTargets}
+          onRequestWolWake={(device, proxyIds) => void onRequestWolWake(device, proxyIds)}
+          onOpen={(device) =>
+            guardedPush({
+              pathname: '/devices/manage/[deviceId]',
+              params: { deviceId: device.deviceId },
+            })
+          }
+          onRename={manager.openRename}
+          onDelete={manager.openDelete}
+          onRefresh={refresh}
+        />
+      )}
       <DeviceManagementDialogs manager={manager} />
       <PeerUpdateConfirmModal
         error={updateError}
@@ -298,6 +352,36 @@ function DeviceManagementContent() {
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   screen: { backgroundColor: colors.surface, flex: 1 },
+  modeSwitchRow: {
+    flexDirection: 'row',
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.sm,
+    padding: spacing.xs,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  modeTab: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 36,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.md,
+  },
+  modeTabActive: {
+    backgroundColor: colors.cta,
+  },
+  modeTabLabel: {
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    fontWeight: fontWeight.medium,
+    lineHeight: lineHeight.caption,
+  },
+  modeTabLabelActive: {
+    color: colors.ctaText,
+  },
   cloudBar: {
     flexDirection: 'row',
     gap: spacing.sm,

@@ -220,5 +220,41 @@
   "keySpace": "Espaço",
   "lockOnExitHintPrivacy": "Mostra o ecrã de privacidade ao sair, para a IA continuar a trabalhar; tocar no computador bloqueia-o.",
   "lockedEnablePrivacyHint": "Para a IA continuar a utilizar este computador enquanto se ausenta, ative o ecrã de privacidade nas respetivas Definições → Geral → Quando se ausenta.",
-  "protectingOnExit": "A mostrar o ecrã de privacidade…"
+  "protectingOnExit": "A mostrar o ecrã de privacidade…",
+  "monitorWall": {
+    "subtitle": "{{online}} de {{total}} computadores online · Pré-visualização leve",
+    "refresh": "Atualizar",
+    "emptyTitle": "Ainda sem outros computadores",
+    "emptyDescription": "Inicie sessão no Cindy noutro computador para pré-visualizar ecrãs e abrir o ambiente de trabalho remoto aqui.",
+    "previewAlt": "Pré-visualização de {{name}}",
+    "openDesktop": "Abrir ambiente de trabalho",
+    "badge": {
+      "pendingHandoff": "Entrada pendente",
+      "pendingApproval": "Requer confirmação"
+    },
+    "status": {
+      "offline": "Offline",
+      "loading": "A carregar pré-visualização…",
+      "locked": "Ecrã bloqueado",
+      "privacyCovered": "Ecrã de privacidade ativo",
+      "disabled": "Ambiente de trabalho remoto desativado",
+      "permissionRequired": "Permissão de ecrã necessária",
+      "upgradeRequired": "Atualize o Cindy para pré-visualizar",
+      "upgradeRequiredHint": "Este computador tem uma versão anterior do Cindy.",
+      "unavailable": "Pré-visualização indisponível"
+    }
+  },
+  "aiBar": {
+    "ariaLabel": "Ações rápidas do Agent",
+    "sendFrame": "Enviar ecrã para a tarefa",
+    "sendFrameHint": "Capturar o ecrã remoto atual e anexá-lo à tarefa.",
+    "captureBlockedSensitive": "A captura de ecrã está desativada durante a introdução sensível.",
+    "captureFailed": "Não foi possível capturar o ecrã atual.",
+    "frameSent": "Ecrã anexado à tarefa.",
+    "handBack": "Concluído, devolver ao Agent",
+    "handBackHint": "Indicar ao Agent que a operação manual terminou para verificar e continuar.",
+    "handBackPrompt": "Concluí a operação manual no ambiente de trabalho remoto. Verifique o ecrã atual e continue a tarefa.",
+    "handBackSent": "Devolvido ao Agent.",
+    "handBackFailed": "Não foi possível enviar o sinal de devolução."
+  }
 }

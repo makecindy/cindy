@@ -51,6 +51,7 @@ export function createDirectRuntimeBridge(options: { maxPeers?: number; reserved
     const s = { events, buffered: 0, queue: new Map<number, number>(), sequence: 0, acknowledged: 0, open: false, release };
     sessions.set(connection, s);
     return {
+      asyncQueuedSend: true,
       offer: () => invoke(connection, 'offer'), accept: (sdp) => invoke(connection, 'accept', sdp),
       answer: async (sdp) => { await invoke(connection, 'answer', sdp); },
       send(text) {

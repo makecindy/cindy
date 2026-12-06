@@ -1425,7 +1425,43 @@
     "lockOnExitHintPrivacy": "終了時にプライバシースクリーンを表示し、AI は作業を続けられます。パソコンに触れるとロックされます。",
     "lockedEnablePrivacyHint": "離席中もこのパソコンを AI に使わせるには、このパソコンの「設定 → 一般 → 離席中」でプライバシースクリーンをオンにしてください。",
     "revealCurrentApp": "{{app}} を Finder に表示",
-    "openPermissionInNewWindow": "新しいウインドウで開く"
+    "openPermissionInNewWindow": "新しいウインドウで開く",
+    "monitorWall": {
+      "subtitle": "{{online}}/{{total}} 台のコンピューターがオンライン · 省帯域プレビュー",
+      "refresh": "更新",
+      "emptyTitle": "他のコンピューターがありません",
+      "emptyDescription": "別のコンピューターで Cindy にサインインすると、ここで画面プレビューとリモートデスクトップ起動ができます。",
+      "previewAlt": "{{name}} の画面プレビュー",
+      "openDesktop": "デスクトップを開く",
+      "badge": {
+        "pendingHandoff": "入力待ち",
+        "pendingApproval": "確認待ち"
+      },
+      "status": {
+        "offline": "オフライン",
+        "loading": "プレビューを読み込み中…",
+        "locked": "画面ロック中",
+        "privacyCovered": "プライバシー保護中",
+        "disabled": "リモートデスクトップ無効",
+        "permissionRequired": "画面収録の権限が必要",
+        "upgradeRequired": "プレビューには更新が必要",
+        "upgradeRequiredHint": "このコンピューターの Cindy は旧バージョンのためプレビュー非対応です。",
+        "unavailable": "プレビュー利用不可"
+      }
+    },
+    "aiBar": {
+      "ariaLabel": "Agent クイックアクション",
+      "sendFrame": "現在の画面をタスクへ送信",
+      "sendFrameHint": "表示中のリモート画面をキャプチャしてタスクに添付します。",
+      "captureBlockedSensitive": "機密の代理入力中は画面キャプチャが無効になります。",
+      "captureFailed": "現在の画面をキャプチャできませんでした。",
+      "frameSent": "画面をタスクに添付しました。",
+      "handBack": "手動操作完了、Agent に引き継ぐ",
+      "handBackHint": "手動操作が完了したことを Agent に伝え、画面確認と続行を依頼します。",
+      "handBackPrompt": "リモートデスクトップでの手動操作が完了しました。現在の画面を確認してタスクを続行してください。",
+      "handBackSent": "Agent に引き継ぎました。",
+      "handBackFailed": "引き継ぎシグナルを送信できませんでした。"
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "この操作を開始したパソコンではリモート操作が無効です。対象のタスクを開き、そこで直接操作してください。",
@@ -11328,7 +11364,8 @@
         "activity": "アクティビティ",
         "thisDevice": "このデバイス",
         "thisDeviceOn": "オン",
-        "thisDeviceOff": "オフ"
+        "thisDeviceOff": "オフ",
+        "monitorWall": "モニターウォール"
       },
       "e2eeBadge": "Agent-Net E2E暗号化",
       "selfBadge": "このデバイス · {{name}}",

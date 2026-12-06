@@ -1438,7 +1438,43 @@
     "lockOnExitHintPrivacy": "Zeigt beim Beenden den Sichtschutz, damit die KI weiterarbeiten kann; eine Berührung am Computer sperrt ihn.",
     "lockedEnablePrivacyHint": "Damit die KI diesen Computer weiter nutzen kann, während du weg bist, aktiviere auf ihm den Sichtschutz unter Einstellungen → Allgemein → Wenn du weg bist.",
     "revealCurrentApp": "{{app}} im Finder zeigen",
-    "openPermissionInNewWindow": "In neuem Fenster öffnen"
+    "openPermissionInNewWindow": "In neuem Fenster öffnen",
+    "monitorWall": {
+      "subtitle": "{{online}} von {{total}} Computern online · Datensparende Vorschau",
+      "refresh": "Aktualisieren",
+      "emptyTitle": "Noch keine weiteren Computer",
+      "emptyDescription": "Melde dich auf einem anderen Computer bei Cindy an, um hier Vorschauen zu sehen und Remote-Desktop zu öffnen.",
+      "previewAlt": "Bildschirmvorschau von {{name}}",
+      "openDesktop": "Desktop öffnen",
+      "badge": {
+        "pendingHandoff": "Eingabe nötig",
+        "pendingApproval": "Bestätigung nötig"
+      },
+      "status": {
+        "offline": "Offline",
+        "loading": "Vorschau wird geladen…",
+        "locked": "Bildschirm gesperrt",
+        "privacyCovered": "Sichtschutz aktiv",
+        "disabled": "Remote-Desktop aus",
+        "permissionRequired": "Bildschirmberechtigung nötig",
+        "upgradeRequired": "Cindy für Vorschau aktualisieren",
+        "upgradeRequiredHint": "Auf diesem Computer läuft eine ältere Cindy-Version.",
+        "unavailable": "Vorschau nicht verfügbar"
+      }
+    },
+    "aiBar": {
+      "ariaLabel": "Agent-Schnellaktionen",
+      "sendFrame": "Bildschirm an Aufgabe senden",
+      "sendFrameHint": "Aktuellen Remote-Bildschirm erfassen und an die Aufgabe anhängen.",
+      "captureBlockedSensitive": "Bildschirmaufnahme ist während sensibler Eingabeübergabe deaktiviert.",
+      "captureFailed": "Aktueller Bildschirm konnte nicht erfasst werden.",
+      "frameSent": "Bildschirm an die Aufgabe angehängt.",
+      "handBack": "Fertig, an Agent übergeben",
+      "handBackHint": "Agent mitteilen, dass der manuelle Schritt abgeschlossen ist und er fortfahren kann.",
+      "handBackPrompt": "Ich habe den manuellen Schritt auf dem Remote-Desktop abgeschlossen. Bitte prüfe den aktuellen Bildschirm und fahre fort.",
+      "handBackSent": "An Agent übergeben.",
+      "handBackFailed": "Übergabesignal konnte nicht gesendet werden."
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "Die Fernsteuerung ist auf dem Computer deaktiviert, auf dem diese Aktion gestartet wurde. Öffne die Zielaufgabe und führe die Aktion dort aus.",
@@ -11391,7 +11427,8 @@
         "activity": "Activity",
         "thisDevice": "Dieses Gerät",
         "thisDeviceOn": "Ein",
-        "thisDeviceOff": "Aus"
+        "thisDeviceOff": "Aus",
+        "monitorWall": "Monitorwand"
       },
       "e2eeBadge": "Agent-Net E2EE",
       "selfBadge": "This device · {{name}}",

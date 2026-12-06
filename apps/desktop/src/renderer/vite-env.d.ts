@@ -4699,7 +4699,13 @@ interface ElectronAPI {
   fetchReleaseNotesIndex: () => Promise<string[] | null>;
 
   // ── Device Link (设备互联/跨设备远程控制) ─────────────────────────────
-  openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }) => Promise<void>;
+  openRemoteDesktop: (target: {
+    deviceId: string;
+    name: string;
+    handoff?: string;
+    sessionId?: string;
+    sessionTitle?: string;
+  }) => Promise<void>;
   remoteDesktopViewer: import('../shared/remoteDesktopViewer').RemoteDesktopViewerApi;
   /** 主窗口：为某台设备打开 SSH 终端窗口。 */
   openDeviceTerminal: (target: { deviceId: string; name: string }) => Promise<void>;

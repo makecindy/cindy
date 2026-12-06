@@ -219,5 +219,41 @@
   "keySpace": "스페이스",
   "lockOnExitHintPrivacy": "종료하면 프라이버시 화면을 표시하여 AI가 계속 작업할 수 있습니다. 컴퓨터를 건드리면 잠깁니다.",
   "lockedEnablePrivacyHint": "자리를 비운 동안에도 AI가 이 컴퓨터를 계속 사용하게 하려면, 이 컴퓨터의 “설정 → 일반 → 자리를 비울 때”에서 프라이버시 화면을 켜세요.",
-  "protectingOnExit": "프라이버시 화면을 표시하는 중…"
+  "protectingOnExit": "프라이버시 화면을 표시하는 중…",
+  "monitorWall": {
+    "subtitle": "{{online}}/{{total}}대 컴퓨터 온라인 · 저대역폭 미리보기",
+    "refresh": "새로고침",
+    "emptyTitle": "다른 컴퓨터가 없습니다",
+    "emptyDescription": "다른 컴퓨터에서 Cindy에 로그인하면 여기서 화면을 미리 보고 원격 데스크톱을 열 수 있습니다.",
+    "previewAlt": "{{name}} 화면 미리보기",
+    "openDesktop": "데스크톱 열기",
+    "badge": {
+      "pendingHandoff": "입력 대기",
+      "pendingApproval": "확인 대기"
+    },
+    "status": {
+      "offline": "오프라인",
+      "loading": "미리보기 불러오는 중…",
+      "locked": "화면 잠김",
+      "privacyCovered": "프라이버시 가림막 켜짐",
+      "disabled": "원격 데스크톱 꺼짐",
+      "permissionRequired": "화면 기록 권한 필요",
+      "upgradeRequired": "미리보려면 Cindy 업데이트 필요",
+      "upgradeRequiredHint": "이 컴퓨터의 Cindy 버전이 오래되어 썸네일 미리보기를 지원하지 않습니다.",
+      "unavailable": "미리보기를 사용할 수 없음"
+    }
+  },
+  "aiBar": {
+    "ariaLabel": "Agent 빠른 작업 표시줄",
+    "sendFrame": "현재 화면을 작업으로 보내기",
+    "sendFrameHint": "현재 원격 화면을 캡처해 연결된 작업에 이미지로 첨부합니다.",
+    "captureBlockedSensitive": "민감한 대리 입력 중에는 화면 캡처가 비활성화됩니다.",
+    "captureFailed": "현재 화면을 캡처하지 못했습니다.",
+    "frameSent": "현재 화면을 작업에 첨부했습니다.",
+    "handBack": "수동 조작 완료, Agent에게 넘기기",
+    "handBackHint": "수동 작업이 끝났음을 알려 Agent가 화면을 확인하고 이어서 진행하도록 합니다.",
+    "handBackPrompt": "원격 데스크톱에서 수동 조작을 마쳤습니다. 현재 화면을 확인하고 작업을 이어서 진행해 주세요.",
+    "handBackSent": "Agent에게 제어권을 넘겼습니다.",
+    "handBackFailed": "인계 신호를 보내지 못했습니다."
+  }
 }

@@ -152,6 +152,10 @@
       }
     },
     "systemSection": "Sistema e versão",
+    "viewMode": {
+      "list": "Dispositivos",
+      "wall": "Mural de telas"
+    },
     "wol": {
       "wakeButton": "Acordar",
       "wakeA11y": "Acordar {{name}} pela LAN",

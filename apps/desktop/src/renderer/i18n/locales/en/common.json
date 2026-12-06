@@ -1438,7 +1438,43 @@
     "lockOnExitHintPrivacy": "Shows the privacy screen when you exit, so AI can keep working; touching the computer locks it.",
     "lockedEnablePrivacyHint": "To let AI keep using this computer while you're away, turn on the privacy screen in its Settings → General → When You're Away.",
     "revealCurrentApp": "Show {{app}} in Finder",
-    "openPermissionInNewWindow": "Open in a new window"
+    "openPermissionInNewWindow": "Open in a new window",
+    "monitorWall": {
+      "subtitle": "{{online}} of {{total}} computers online · Low-bandwidth preview",
+      "refresh": "Refresh",
+      "emptyTitle": "No other computers yet",
+      "emptyDescription": "Sign in to Cindy on another computer to preview screens and open remote desktop here.",
+      "previewAlt": "{{name}} screen preview",
+      "openDesktop": "Open desktop",
+      "badge": {
+        "pendingHandoff": "Input needed",
+        "pendingApproval": "Needs confirmation"
+      },
+      "status": {
+        "offline": "Offline",
+        "loading": "Loading preview…",
+        "locked": "Screen locked",
+        "privacyCovered": "Privacy screen active",
+        "disabled": "Remote desktop off",
+        "permissionRequired": "Screen permission needed",
+        "upgradeRequired": "Update Cindy to preview",
+        "upgradeRequiredHint": "This computer has an older version of Cindy.",
+        "unavailable": "Preview unavailable"
+      }
+    },
+    "aiBar": {
+      "ariaLabel": "Agent quick actions",
+      "sendFrame": "Send screen to task",
+      "sendFrameHint": "Capture the current remote screen and attach it to the task.",
+      "captureBlockedSensitive": "Screen capture is disabled during sensitive input handoff.",
+      "captureFailed": "Could not capture the current screen.",
+      "frameSent": "Screen attached to task.",
+      "handBack": "Done, hand back to Agent",
+      "handBackHint": "Tell Agent that your manual step is finished so it can check the screen and continue.",
+      "handBackPrompt": "I have completed the manual step on the remote desktop. Inspect the current screen and continue.",
+      "handBackSent": "Handed back to Agent.",
+      "handBackFailed": "Could not send the hand-back signal."
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.",
@@ -11390,7 +11426,8 @@
         "activity": "Activity",
         "thisDevice": "This device",
         "thisDeviceOn": "On",
-        "thisDeviceOff": "Off"
+        "thisDeviceOff": "Off",
+        "monitorWall": "Monitor Wall"
       },
       "e2eeBadge": "Agent-Net E2EE",
       "selfBadge": "This device · {{name}}",

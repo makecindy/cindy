@@ -5431,6 +5431,24 @@ function getPendingInteractionsForSession(sessionId: string): PendingInteraction
 }
 
 /**
+ * Total count of pending non-handoff user confirmations/questions across all sessions.
+ * Surfaced as a secret-free attention badge count on the same-account monitor wall.
+ */
+export function getPendingInteractionCount(): number {
+  let count = 0;
+  for (const entry of pendingInteractionResolvers.values()) {
+    if (!entry.migrated) count += 1;
+  }
+  count += mcpSetupBridge.pendingSnapshots().length;
+  count += issueConfirmBridge.pendingSnapshots().length;
+  count += renameSessionsConfirmBridge.pendingSnapshots().length;
+  count += orcaWorkerPermissionConfirmBridge.pendingSnapshots().length;
+  count += ghostGrantConfirmBridge.pendingSnapshots().length;
+  count += ghostSetupInteractionBridge.pendingSnapshots().length;
+  return count;
+}
+
+/**
  * Agent-owned interactions are queue/zombie boundaries. Desktop-only confirms
  * are Host tool waiters: they are recoverable UI state, but must not block a
  * later user turn or be cleared by turn-idle reconciliation.

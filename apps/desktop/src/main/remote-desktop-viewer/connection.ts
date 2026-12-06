@@ -39,6 +39,7 @@ export class RemoteViewerConnection {
   target: RemoteViewerTarget | null = null;
   active = false;
   generation = 0;
+  sessionBindingGen = 0;
   private owner = '';
   private lease: string | null = null;
   private starting: { lockScreen: boolean } | null = null;
@@ -89,12 +90,40 @@ export class RemoteViewerConnection {
     if (!samePeer) this.lifecycle = null;
     this.owner = owner;
     this.target = target;
+    this.sessionBindingGen += 1;
     this.attempted = false;
     this.caps = null;
     this.preferencesValue = this.deps.preferences?.(target.deviceId) ?? {
       ...DEFAULT_VIEWER_PREFERENCES,
     };
     this.safetyState.invalidate(true);
+  }
+  /**
+   * Updates the linked task session on an already-bound viewer window and bumps
+   * `sessionBindingGen` so any in-flight AI bar action targeting the previous task
+   * is invalidated.
+   */
+  rebindSession(sessionId: string | undefined, sessionTitle: string | undefined): boolean {
+    if (!this.target) return false;
+    const normalizedId = sessionId?.trim() || undefined;
+    const normalizedTitle = sessionTitle || undefined;
+    if (
+      this.target.sessionId === normalizedId &&
+      this.target.sessionTitle === normalizedTitle
+    ) {
+      return false;
+    }
+    const next: RemoteViewerTarget = {
+      deviceId: this.target.deviceId,
+      name: this.target.name,
+      ...(this.target.handoff ? { handoff: this.target.handoff } : {}),
+      ...(this.target.screen ? { screen: this.target.screen } : {}),
+      ...(normalizedId ? { sessionId: normalizedId } : {}),
+      ...(normalizedTitle ? { sessionTitle: normalizedTitle } : {}),
+    };
+    this.target = next;
+    this.sessionBindingGen += 1;
+    return true;
   }
   isCurrentOwner(): boolean {
     return this.owner === this.deps.owner();
@@ -107,6 +136,7 @@ export class RemoteViewerConnection {
       target: this.target,
       active: this.active,
       generation: this.generation,
+      sessionBindingGen: this.sessionBindingGen,
       resume: this.attempted,
     };
   }

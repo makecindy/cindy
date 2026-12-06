@@ -152,6 +152,10 @@
       }
     },
     "systemSection": "Système et version",
+    "viewMode": {
+      "list": "Appareils",
+      "wall": "Mur d'écrans"
+    },
     "wol": {
       "wakeButton": "Réveiller",
       "wakeA11y": "Réveiller {{name}} sur le réseau local",

@@ -37,6 +37,7 @@ import {
   PROTOCOL_VERSION,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
+  REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
@@ -75,8 +76,13 @@ vi.mock('../../logger', async (importOriginal) => ({
 vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => deviceLinkSettings.value,
 }));
+const syntheticDaemonThumbnailCapture = vi.hoisted(() => vi.fn());
 // Observe dispatch's teardown calls without loading the unrelated desktop runtime.
-vi.mock('../../remote-desktop', () => ({ remoteDesktop: { stop: vi.fn(), signalingLost: vi.fn() }, requestRemoteDesktop: vi.fn() }));
+vi.mock('../../remote-desktop', () => ({
+  remoteDesktop: { stop: vi.fn(), signalingLost: vi.fn() },
+  requestRemoteDesktop: vi.fn(),
+  requestRemoteDesktopThumbnail: syntheticDaemonThumbnailCapture,
+}));
 const sharedTask = vi.hoisted(() => ({ refresh: vi.fn(), capture: vi.fn() }));
 vi.mock('../sharedTaskDispatch.js', async (original) => ({
   ...await original<typeof import('../sharedTaskDispatch.js')>(),
@@ -326,6 +332,58 @@ describe('daemon business dispatch', () => {
     } finally {
       invokeRegistry.reset();
     }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经独立守护进程委托入口 `dispatchDaemonBusinessInvoke` 调用 `REMOTE_DESKTOP_THUMBNAIL_CHANNEL`，
+  //   在宿主抓帧句柄返回合成 JPEG 的夹具下，验证同账号控制端直接返回无像素 `unavailable` 且不触发抓屏，撤权/关闭/访客分别返回
+  //   `ACCESS_REVOKED` / `REMOTE_DISABLED` / `CHANNEL_NOT_ALLOWED`，全程零像素。
+  // - Bug／规则依据：PR #15383 合入 #15119 后复审指出，独立守护进程跨进程异步桥接与普通可靠队列无法保证最终写帧前同步复核隐私授权。
+  // - 现有覆盖缺口：此前仅覆盖内嵌 DeviceLinkClient，未覆盖 `dispatchDaemonBusinessInvoke` 委托入口。
+  // - 最小失败输入：向 `dispatchDaemonBusinessInvoke` 发 `REMOTE_DESKTOP_THUMBNAIL_CHANNEL` 请求且抓帧桩返回合成 JPEG。
+  // - tier：unit（内存中 dispatch 入口 + 合成抓帧桩）。
+  it('fails closed without capturing pixels on REMOTE_DESKTOP_THUMBNAIL_CHANNEL under daemon delegation', async () => {
+    const SYNTHETIC_JPEG = 'SYNTHETIC_DAEMON_THUMBNAIL_JPEG_BASE64';
+    syntheticDaemonThumbnailCapture.mockReset();
+    syntheticDaemonThumbnailCapture.mockResolvedValue({
+      version: 1,
+      status: 'ok',
+      format: 'jpeg',
+      dataBase64: SYNTHETIC_JPEG,
+      width: 320,
+      height: 180,
+      capturedAt: '2026-12-04T00:00:00.000Z',
+    });
+    const req = [{ version: 1, maxWidth: 320, format: 'jpeg' }];
+
+    const reply = await dispatchDaemonBusinessInvoke('phone', REMOTE_DESKTOP_THUMBNAIL_CHANNEL, req);
+    expect(reply).toEqual({
+      version: 1,
+      status: 'unavailable',
+      capturedAt: expect.any(String),
+    });
+    expect(JSON.stringify(reply)).not.toContain(SYNTHETIC_JPEG);
+    expect(syntheticDaemonThumbnailCapture).not.toHaveBeenCalled();
+
+    // Shared-task and provider-share guests remain blocked with CHANNEL_NOT_ALLOWED.
+    await expect(
+      dispatchDaemonBusinessInvoke(sharedTaskGuestPeer('task-1', 'member-1', 'guest-1'), REMOTE_DESKTOP_THUMBNAIL_CHANNEL, req),
+    ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    await expect(
+      dispatchDaemonBusinessInvoke(providerShareHostPeer('share-1', 'guest-2'), REMOTE_DESKTOP_THUMBNAIL_CHANNEL, req),
+    ).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+
+    // Revoked controller and remote-control-disabled host fail closed before capture.
+    deviceLinkSettings.value.revokedControllers = ['phone'];
+    await expect(
+      dispatchDaemonBusinessInvoke('phone', REMOTE_DESKTOP_THUMBNAIL_CHANNEL, req),
+    ).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+    deviceLinkSettings.value.revokedControllers = [];
+    deviceLinkSettings.value.remoteControlEnabled = false;
+    await expect(
+      dispatchDaemonBusinessInvoke('phone', REMOTE_DESKTOP_THUMBNAIL_CHANNEL, req),
+    ).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
+    expect(syntheticDaemonThumbnailCapture).not.toHaveBeenCalled();
   });
 
   it('holds the remote-invoke busy lease for the whole daemon-forwarded business call (#15119)', async () => {

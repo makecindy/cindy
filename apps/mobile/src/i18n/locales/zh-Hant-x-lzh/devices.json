@@ -152,6 +152,10 @@
       }
     },
     "systemSection": "系統與版次",
+    "viewMode": {
+      "list": "器物錄",
+      "wall": "監工壁"
+    },
     "wol": {
       "wakeButton": "遠端喚醒",
       "wakeA11y": "透過區域網路遠端喚醒 {{name}}",

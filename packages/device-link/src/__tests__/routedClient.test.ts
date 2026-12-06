@@ -11,9 +11,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkClient, type DeviceLinkClientOptions, type WsLike } from '../client.js';
 import { RoutedDeviceLinkClient } from '../routedClient.js';
-import { PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, providerShareGuestPeer, sharedTaskHostPeer, type Envelope } from '../protocol.js';
+import { REMOTE_DESKTOP_THUMBNAIL_CHANNEL } from '../remoteDesktopThumbnail.js';
+import {
+  PROTOCOL_VERSION,
+  PROVIDER_SHARE_RELAY_CAPABILITY,
+  SHARED_TASK_RELAY_CAPABILITY,
+  providerShareGuestPeer,
+  sharedTaskHostPeer,
+  type Envelope,
+} from '../protocol.js';
 import { RELAY_AUTH_CHANNEL } from '../selfHostedRelayAuth.js';
-import { MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES } from '../transport.js';
+import {
+  DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+  MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES,
+} from '../transport.js';
 
 type Handler = (...args: unknown[]) => void;
 
@@ -757,6 +768,186 @@ describe('RoutedDeviceLinkClient', () => {
     });
     await expect(opening).resolves.toMatchObject({ capabilities: ['agent-net-v2'] });
     client.stop();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：生产 `RoutedDeviceLinkClient` 处理瞬态像素回复（`ephemeral: true` + `authorizeSend` + `fallbackPayload`），
+  //   断言底层 socket 实际写出的线缆帧与连接打开记录。
+  // - Bug／规则依据：PR #15383 评审指出，当主连接底层为异步排队型 socket（`asyncQueuedSend: true`，如 AgentNetWorkerSocket）时，
+  //   必须在入队前就返回无像素 `unavailable`，同时保留「仅使用 Agent-Net」的传输策略；受支持的同步直写连接则在授权时出图、等待期间撤权时零像素。
+  // - 现有覆盖缺口：已有 routedClient 测试未覆盖 `asyncQueuedSend` 能力门控与 `ephemeral` 像素回包在同步/异步连接下的行为差异。
+  // - 最小失败输入：向主连接（`asyncQueuedSend: true`）与兼容直写连接分别投递合成 JPEG 缩略图回复，并覆盖等待期撤权与仅 Agent-Net 策略。
+  // - tier：unit（fake WebSocket + fake timers，无真实网络等待）。
+  it('enforces ephemeral pixel send capability across RoutedDeviceLinkClient primary async-queued and supported direct sockets', async () => {
+    const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_PIXELS_ROUTED_BASE64';
+    const pixelPayload = {
+      ok: true as const,
+      result: { version: 1, status: 'ok', mimeType: 'image/jpeg', dataBase64: SYNTHETIC_JPEG, width: 320, height: 180, capturedAt: '2026-12-03T00:00:00.000Z' },
+    };
+    const fallbackPayload = {
+      ok: true as const,
+      result: { version: 1, status: 'unavailable', capturedAt: '2026-12-03T00:00:00.000Z' },
+    };
+
+    // 1) "Agent-Net only" policy: primary is async-queued (`asyncQueuedSend: true`), legacy disabled.
+    const onlyEncryptedSockets: FakeWs[] = [];
+    let legacyCreateCalls = 0;
+    const onlyEncryptedClient = new RoutedDeviceLinkClient(
+      {
+        getWsUrl: () => 'ws://agent-net-primary',
+        getToken: async () => 'agent-net-local-node',
+        getHello: () => ({ deviceName: 'host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (url, headers) => {
+          const ws = Object.assign(new FakeWs(url, headers as Record<string, string>), { asyncQueuedSend: true as const });
+          onlyEncryptedSockets.push(ws);
+          return ws;
+        },
+      },
+      undefined,
+      {
+        active: () => false,
+        useForPeer: () => false,
+        options: {
+          getWsUrl: () => 'ws://legacy-must-stay-off',
+          getToken: async () => 'account-token',
+          getHello: () => ({ deviceName: 'host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+          createWebSocket: (url, headers) => {
+            legacyCreateCalls += 1;
+            return new FakeWs(url, headers as Record<string, string>);
+          },
+        },
+      },
+    );
+    onlyEncryptedClient.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const primaryAsync = onlyEncryptedSockets[0]!;
+    primaryAsync.ack();
+    await vi.advanceTimersByTimeAsync(1);
+    primaryAsync.sent.length = 0;
+
+    onlyEncryptedClient.sendInvokeResult('peer-agent-net', 'req-async-1', pixelPayload, {
+      authorizeSend: () => true,
+      ephemeral: true,
+      fallbackPayload,
+    });
+    expect(legacyCreateCalls).toBe(0);
+    expect(primaryAsync.sent.some((frame) => JSON.stringify(frame).includes(SYNTHETIC_JPEG))).toBe(false);
+    const asyncFallback = primaryAsync.sent.find((frame) => frame.kind === 'invoke-result' && frame.id === 'req-async-1');
+    expect(asyncFallback?.payload).toEqual(fallbackPayload);
+    onlyEncryptedClient.stop();
+
+    // 2) Supported synchronous direct socket (legacy compatibility connection):
+    //    authorized sends synthetic JPEG; revoking before or while waiting emits ZERO pixels.
+    const hybridSockets: FakeWs[] = [];
+    const hybridClient = new RoutedDeviceLinkClient(
+      {
+        getWsUrl: () => 'ws://agent-net-primary',
+        getToken: async () => 'agent-net-local-node',
+        getHello: () => ({ deviceName: 'host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (url, headers) => {
+          const ws = Object.assign(new FakeWs(url, headers as Record<string, string>), { asyncQueuedSend: true as const });
+          hybridSockets.push(ws);
+          return ws;
+        },
+      },
+      undefined,
+      {
+        active: () => true,
+        useForPeer: (peer) => peer === 'legacy-peer',
+        options: {
+          getWsUrl: () => 'ws://legacy-direct',
+          getToken: async () => 'account-token',
+          getHello: () => ({ deviceName: 'host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+          createWebSocket: (url, headers) => {
+            const ws = new FakeWs(url, headers as Record<string, string>);
+            hybridSockets.push(ws);
+            return ws;
+          },
+        },
+      },
+    );
+    const inboundRequests: Envelope[] = [];
+    hybridClient.onFrame((frame) => { if (frame.kind === 'invoke') inboundRequests.push(frame); });
+    hybridClient.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const hybridPrimary = hybridSockets.find((s) => s.url === 'ws://agent-net-primary')!;
+    const legacyDirect = hybridSockets.find((s) => s.url === 'ws://legacy-direct')!;
+    hybridPrimary.ack();
+    legacyDirect.ack();
+    await vi.advanceTimersByTimeAsync(1);
+    legacyDirect.sent.length = 0;
+
+    // 2a) Authorized reply on supported legacy direct socket emits synthetic JPEG.
+    legacyDirect.push({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'req-direct-ok', src: 'legacy-peer', dst: 'dev-self', payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [] } });
+    expect(inboundRequests.some((f) => f.id === 'req-direct-ok')).toBe(true);
+    hybridClient.sendInvokeResult('legacy-peer', 'req-direct-ok', pixelPayload, {
+      authorizeSend: () => true,
+      ephemeral: true,
+      fallbackPayload,
+    });
+    const okFrame = legacyDirect.sent.find((frame) => frame.kind === 'invoke-result' && frame.id === 'req-direct-ok');
+    expect(okFrame?.payload).toEqual(pixelPayload);
+
+    // 2b) Revoked before send (e.g. privacy cover / OS lock during capture) emits ZERO pixels and pixel-free unavailable.
+    legacyDirect.sent.length = 0;
+    legacyDirect.push({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'req-direct-revoked', src: 'legacy-peer', dst: 'dev-self', payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [] } });
+    let authorized = true;
+    authorized = false;
+    hybridClient.sendInvokeResult('legacy-peer', 'req-direct-revoked', pixelPayload, {
+      authorizeSend: () => authorized,
+      ephemeral: true,
+      fallbackPayload,
+    });
+    expect(legacyDirect.sent.some((frame) => JSON.stringify(frame).includes(SYNTHETIC_JPEG))).toBe(false);
+    const revokedFrame = legacyDirect.sent.find((frame) => frame.kind === 'invoke-result' && frame.id === 'req-direct-revoked');
+    expect(revokedFrame?.payload).toEqual(fallbackPayload);
+
+    // 2c) Waiting on an unready reliable link on the direct socket: ephemeral pixels are never queued
+    //     for delayed release; revoking while waiting emits ZERO pixels after link recovery.
+    const legacyConn = hybridClient.legacyConnection()!;
+    const legacyPeerMap = (legacyConn as unknown as {
+      peerTransport: Map<string, { reliable: boolean; sendPhase: string; streamId: string; nextSeq: number; pending: Map<number, { envelope: Envelope }> }>;
+    }).peerTransport;
+    legacyDirect.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: 'open-1',
+      src: 'legacy-peer',
+      dst: 'dev-self',
+      payload: {
+        controllerName: 'Legacy',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '1',
+        capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+        transportStreamId: 'stream-legacy-1',
+        transportBaseSeq: 1,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    hybridClient.sendLinkAccept('legacy-peer', 'open-1', { appVersion: '1', allowlistHash: 'unit' });
+    const legacyPeerState = legacyPeerMap.get('legacy-peer')!;
+    expect(legacyPeerState.reliable).toBe(true);
+    legacyPeerState.sendPhase = 'down';
+    legacyDirect.sent.length = 0;
+
+    let waitAuthorized = true;
+    legacyDirect.push({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'req-direct-wait', src: 'legacy-peer', dst: 'dev-self', payload: { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [] } });
+    await vi.advanceTimersByTimeAsync(1);
+    hybridClient.sendInvokeResult('legacy-peer', 'req-direct-wait', pixelPayload, {
+      authorizeSend: () => waitAuthorized,
+      ephemeral: true,
+      fallbackPayload,
+    });
+    expect(
+      Array.from(legacyPeerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
+    ).toBe(false);
+    // Revoke authorization while the link is waiting and verify zero pixels leave the wire.
+    waitAuthorized = false;
+    expect(legacyDirect.sent.some((frame) => JSON.stringify(frame).includes(SYNTHETIC_JPEG))).toBe(false);
+    const waitFallback = legacyDirect.sent.find((frame) => frame.kind === 'invoke-result' && frame.id === 'req-direct-wait');
+    expect(waitFallback?.payload).toEqual(fallbackPayload);
+
+    hybridClient.stop();
   });
 
   // 依据：PR #14634 第九轮复审回归（兼容路由探测等待旧连接应答期间若调用授权失效，切回主连接前须关闭临时探测链路并阻止主连接或 openOnPrimary 握手）。

@@ -19,11 +19,13 @@
  * - tier：unit，两个真实的 SessionPeer 在内存里相连，真实的 Node 压缩编码器。 */
 import { describe, expect, it, vi } from 'vitest';
 import { AgentNetSessionLinks, SESSION_INVOKE_REPLAY, SessionPeer, agentNetSessionLane, routeSessionPeers, type AgentNetSessionLinksOptions, type SessionLane } from '@cindy/agent-net';
-import { DeviceLinkError, DeviceLinkUnsentInvokeError, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
+import { DeviceLinkError, DeviceLinkUnsentInvokeError, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_THUMBNAIL_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
   type InvokePayload, type InvokeResultPayload } from '@cindy/device-link';
 import WebSocket from 'ws';
 import { createRelayFixture } from '../../../../../../scripts/device-link/relayFixture';
 import { desktopTransferCodec } from '../transferCodec';
+import { createInboundDispatch, type InboundDispatchPorts } from '../dispatch';
+import { createRemoteDesktopThumbnailHandler, type ThumbnailImageLike } from '../../remote-desktop/thumbnail';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 const openPayload = { controllerName: 'test', protocolVersion: 1, appVersion: 'test' };
@@ -1982,6 +1984,154 @@ describe('AgentNetSessionLinks', () => {
       vi.useRealTimers();
     }
   });
+
+  it('routes desktop thumbnails via Device Link when Agent-Net owns the control link and fails closed on direct Agent-Net thumbnail invokes', async () => {
+    const relay = await createRelayFixture();
+    const { links, connect } = pair();
+    connect();
+
+    const makeClient = (id: string, deviceName: string) => new DeviceLinkClient({
+      getWsUrl: () => relay.url,
+      getToken: async () => `fixture-${id}`,
+      getHello: () => ({
+        deviceName,
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+      }),
+      createWebSocket: (url, headers) => new WebSocket(url, { headers }) as never,
+      logger: quiet,
+    });
+
+    const hostDl = makeClient('a-host', 'Host Mac');
+    const ctrlDl = makeClient('b-controller', 'Controller Mac');
+    const hostPeerLinks = routeSessionPeers(hostDl, links.host, quiet);
+    const ctrlPeerLinks = routeSessionPeers(ctrlDl, links.controller, quiet);
+
+    let privacyCovered = false;
+    const fakeImage = (): ThumbnailImageLike => ({
+      isEmpty: () => false,
+      getSize: () => ({ width: 640, height: 360 }),
+      resize: () => fakeImage(),
+      toJPEG: () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+    });
+    const hostThumbnail = createRemoteDesktopThumbnailHandler({
+      readSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        revokedControllers: [],
+      }),
+      isPrivacyCovered: () => privacyCovered,
+      readLockState: async () => 'unlocked',
+      readScreenPermission: async () => 'granted',
+      captureDisplay: async () => ({
+        image: fakeImage(),
+        displayId: '1',
+        displayCount: 1,
+      }),
+      now: () => Date.UTC(2026, 11, 4, 6, 0, 0),
+    });
+
+    const dispatch = createInboundDispatch({
+      app: { getVersion: () => '1.0.0' },
+      readDeviceLinkSettings: () => ({
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: true,
+        keepAwake: false,
+        revokedControllers: [],
+      }),
+      noteControllerAccessAllowed: vi.fn(),
+      noteControllerAccessDenied: vi.fn(),
+      syncRemoteControlAccessGeneration: vi.fn(),
+      dispatchLocalInvoke: vi.fn(async () => undefined),
+      assertRemoteBotInvocationAllowed: vi.fn(),
+      projectRemoteSessionResult: (_ch: string, _args: unknown, value: unknown) => value,
+      projectRemoteBotPush: (_ch: string, payload: unknown) => payload,
+      hasRemoteBotSessionLookup: () => false,
+      setRemoteBotSessionLookup: vi.fn(),
+      captureSharedTaskPeer: () => null,
+      captureSharedTaskPush: () => null,
+      assertSharedTaskInvoke: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      sharedTaskMetadataTopic: () => null,
+      sharedTaskAccessFailure: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      MAX_SHARED_TASK_TOPICS: 32,
+      refreshSharedTaskPeer: vi.fn(),
+      releaseSharedTaskWatchesOnWorkdirChange: vi.fn(),
+      admitSharedTaskFsWatchTopics: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'denied' } }),
+      readTelegramRemoteStatus: vi.fn(async () => ({ online: false })),
+      setTelegramRemoteOnline: vi.fn(async () => ({ online: false })),
+      setBroadcastTapListener: vi.fn(),
+      broadcastTap: {
+        setBroadcastTapListener: vi.fn(),
+        tapBroadcast: vi.fn(),
+        isTapActive: () => false,
+      },
+      RECOVERY_CHECKPOINT_MARKER: '__checkpoint__',
+      sanitizeBotAuthorizationMetaForRemote: (m: unknown) => m,
+      projectInteractionDismissedForRemote: (p: unknown) => p,
+      projectInteractionRequestForRemote: (p: unknown) => p,
+      remoteWorkingDirRejectionToIpcError: () => new Error('denied'),
+      executeTaskTags: vi.fn(async () => ({ ok: false })),
+      TASK_TAG_CHANNEL: 'local-db:task-tags:execute',
+      requestRemoteDesktopThumbnail: (peer: string, value: unknown) => hostThumbnail(peer, value),
+    } as unknown as InboundDispatchPorts);
+
+    const unwireHost = dispatch.wireInboundDispatch(hostPeerLinks);
+    try {
+      hostDl.start();
+      ctrlDl.start();
+      await Promise.all([hostDl.waitUntilOnline(5_000), ctrlDl.waitUntilOnline(5_000)]);
+
+      // Control link opens over Agent-Net (Device Link has no control link open).
+      await ctrlPeerLinks.openLink('a-host', openPayload, 5_000);
+      expect(links.controller.ownsOutbound('a-host')).toBe(true);
+      expect(ctrlDl.isLinkReady('a-host')).toBe(false);
+
+      // 1) Authorized thumbnail invoke via routeSessionPeers travels over Device Link and returns pixels.
+      const okRes = await ctrlPeerLinks.invoke(
+        'a-host',
+        { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [{ version: 1, maxWidth: 640 }] },
+        5_000,
+      );
+      expect(okRes).toMatchObject({
+        ok: true,
+        result: { version: 1, status: 'ok', format: 'jpeg', dataBase64: expect.any(String) },
+      });
+
+      // 2) After privacy cover activates, thumbnail invoke stops returning pixels immediately.
+      privacyCovered = true;
+      const blockedRes = await ctrlPeerLinks.invoke(
+        'a-host',
+        { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [{ version: 1, maxWidth: 640 }] },
+        5_000,
+      );
+      expect(blockedRes).toMatchObject({
+        ok: true,
+        result: { version: 1, status: 'privacy-covered' },
+      });
+      expect('dataBase64' in ((blockedRes as { result?: Record<string, unknown> }).result ?? {})).toBe(false);
+
+      // 3) Direct Agent-Net thumbnail invoke (e.g. from an older peer) fails closed with pixel-free unavailable.
+      privacyCovered = false;
+      const directAgentNetRes = await links.controller.invoke(
+        'a-host',
+        { channel: REMOTE_DESKTOP_THUMBNAIL_CHANNEL, args: [{ version: 1, maxWidth: 640 }] },
+        5_000,
+      );
+      expect(directAgentNetRes).toMatchObject({
+        ok: true,
+        result: { version: 1, status: 'unavailable' },
+      });
+      expect('dataBase64' in ((directAgentNetRes as { result?: Record<string, unknown> }).result ?? {})).toBe(false);
+    } finally {
+      unwireHost();
+      ctrlDl.stop();
+      hostDl.stop();
+      await relay.close();
+    }
+  });
+
 
   it('pins remote terminal requests and pushes strictly to Device Link even when an Agent-Net session is active, and rejects remote terminal over Agent-Net sessions', async () => {
     const { links } = pair();

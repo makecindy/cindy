@@ -179,6 +179,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   app: 'read',
   remoteDesktop: 'unbound',
   requestRemoteDesktop: 'unbound',
+  requestRemoteDesktopThumbnail: 'unbound',
   remoteCredentialHost: 'unbound',
   readDeviceLinkSettings: 'read',
   // remoteControlAccessCore.ts: generation counters and the observed-revocation set, in memory.

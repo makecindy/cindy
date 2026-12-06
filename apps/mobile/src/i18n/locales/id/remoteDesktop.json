@@ -219,5 +219,41 @@
   "keySpace": "Spasi",
   "lockOnExitHintPrivacy": "Menutup layar setelah keluar dari desktop jarak jauh, jadi AI bisa tetap bekerja; begitu ada yang menyentuh komputer, layar terkunci.",
   "lockedEnablePrivacyHint": "Agar AI tetap bisa memakai komputer ini saat kamu pergi, aktifkan penutup layar di “Pengaturan → Umum → Saat kamu pergi” miliknya.",
-  "protectingOnExit": "Menampilkan layar privasi…"
+  "protectingOnExit": "Menampilkan layar privasi…",
+  "monitorWall": {
+    "subtitle": "{{online}} dari {{total}} komputer online · Pratinjau hemat data",
+    "refresh": "Muat ulang",
+    "emptyTitle": "Belum ada komputer lain",
+    "emptyDescription": "Masuk ke Cindy di komputer lain untuk melihat pratinjau layar dan membuka desktop jarak jauh di sini.",
+    "previewAlt": "Pratinjau layar {{name}}",
+    "openDesktop": "Buka desktop",
+    "badge": {
+      "pendingHandoff": "Perlu input",
+      "pendingApproval": "Perlu konfirmasi"
+    },
+    "status": {
+      "offline": "Offline",
+      "loading": "Memuat pratinjau…",
+      "locked": "Layar terkunci",
+      "privacyCovered": "Layar privasi aktif",
+      "disabled": "Desktop jarak jauh nonaktif",
+      "permissionRequired": "Izin rekam layar diperlukan",
+      "upgradeRequired": "Perbarui Cindy untuk pratinjau",
+      "upgradeRequiredHint": "Komputer ini menjalankan versi Cindy yang lebih lama.",
+      "unavailable": "Pratinjau tidak tersedia"
+    }
+  },
+  "aiBar": {
+    "ariaLabel": "Tindakan cepat Agent",
+    "sendFrame": "Kirim layar ke tugas",
+    "sendFrameHint": "Ambil tangkapan layar jarak jauh saat ini dan lampirkan ke tugas.",
+    "captureBlockedSensitive": "Tangkapan layar dinonaktifkan selama input sensitif berlangsung.",
+    "captureFailed": "Gagal menangkap layar saat ini.",
+    "frameSent": "Layar dilampirkan ke tugas.",
+    "handBack": "Selesai, serahkan ke Agent",
+    "handBackHint": "Beri tahu Agent bahwa langkah manual selesai agar dapat memeriksa layar dan melanjutkan.",
+    "handBackPrompt": "Saya telah menyelesaikan langkah manual di desktop jarak jauh. Silakan periksa layar saat ini dan lanjutkan tugas.",
+    "handBackSent": "Diserahkan kembali ke Agent.",
+    "handBackFailed": "Gagal mengirim sinyal penyerahan."
+  }
 }

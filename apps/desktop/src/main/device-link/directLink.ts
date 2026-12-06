@@ -110,6 +110,7 @@ export const desktopDirectRuntime: DirectRuntime = {
       return session ??= bridge.runtime.create(id, events, options);
     };
     return {
+      asyncQueuedSend: true,
       offer: async () => (await get()).offer(),
       accept: async (sdp) => (await get()).accept(sdp),
       answer: async (sdp) => (await get()).answer(sdp),

@@ -152,6 +152,10 @@
       }
     },
     "systemSection": "系统与版次",
+    "viewMode": {
+      "list": "器物录",
+      "wall": "监工壁"
+    },
     "wol": {
       "wakeButton": "远程唤醒",
       "wakeA11y": "通过局域网远程唤醒 {{name}}",

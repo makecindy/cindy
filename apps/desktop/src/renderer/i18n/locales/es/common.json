@@ -1456,7 +1456,43 @@
     "lockOnExitHintPrivacy": "Muestra la pantalla de privacidad al salir para que la IA siga trabajando; tocar la computadora la bloquea.",
     "lockedEnablePrivacyHint": "Para que la IA siga usando esta computadora mientras no estás, activa la pantalla de privacidad en su Configuración → General → Cuando no estás.",
     "revealCurrentApp": "Mostrar {{app}} en el Finder",
-    "openPermissionInNewWindow": "Abrir en otra ventana"
+    "openPermissionInNewWindow": "Abrir en otra ventana",
+    "monitorWall": {
+      "subtitle": "{{online}} de {{total}} equipos en línea · Vista previa ligera",
+      "refresh": "Actualizar",
+      "emptyTitle": "Aún no hay otros equipos",
+      "emptyDescription": "Inicia sesión en Cindy en otro equipo para ver su vista previa y abrir el escritorio remoto aquí.",
+      "previewAlt": "Vista previa de {{name}}",
+      "openDesktop": "Abrir escritorio",
+      "badge": {
+        "pendingHandoff": "Entrada pendiente",
+        "pendingApproval": "Requiere confirmación"
+      },
+      "status": {
+        "offline": "Sin conexión",
+        "loading": "Cargando vista previa…",
+        "locked": "Pantalla bloqueada",
+        "privacyCovered": "Pantalla de privacidad activa",
+        "disabled": "Escritorio remoto desactivado",
+        "permissionRequired": "Permiso de pantalla requerido",
+        "upgradeRequired": "Actualiza Cindy para ver",
+        "upgradeRequiredHint": "Este equipo ejecuta una versión anterior de Cindy.",
+        "unavailable": "Vista previa no disponible"
+      }
+    },
+    "aiBar": {
+      "ariaLabel": "Acciones rápidas de Agent",
+      "sendFrame": "Enviar pantalla a la tarea",
+      "sendFrameHint": "Capturar la pantalla remota actual y adjuntarla a la tarea.",
+      "captureBlockedSensitive": "La captura de pantalla está desactivada durante la entrada segura de contraseñas.",
+      "captureFailed": "No se pudo capturar la pantalla actual.",
+      "frameSent": "Pantalla adjuntada a la tarea.",
+      "handBack": "Listo, devolver a Agent",
+      "handBackHint": "Avisar a Agent de que la acción manual terminó para que revise y continúe.",
+      "handBackPrompt": "He completado la operación manual en el escritorio remoto. Revisa la pantalla actual y continúa con la tarea.",
+      "handBackSent": "Control devuelto a Agent.",
+      "handBackFailed": "No se pudo enviar la señal de devolución."
+    }
   },
   "ipcError": {
     "taskActionSourceControlOff": "El control remoto está desactivado en el ordenador que inició esta acción. Abre la tarea de destino y realiza la acción allí.",
@@ -11492,7 +11528,8 @@
         "activity": "Activity",
         "thisDevice": "Este dispositivo",
         "thisDeviceOn": "Activado",
-        "thisDeviceOff": "Desactivado"
+        "thisDeviceOff": "Desactivado",
+        "monitorWall": "Muro de pantallas"
       },
       "e2eeBadge": "Agent-Net E2EE",
       "selfBadge": "This device · {{name}}",

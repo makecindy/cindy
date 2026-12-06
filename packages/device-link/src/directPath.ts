@@ -21,6 +21,11 @@ export interface DeviceLinkDirectChannel {
   send(text: string): void;
   /** 本地已排队、尚未交给网络的字节数(如 RTCDataChannel.bufferedAmount)；缺省视为 0。 */
   readonly bufferedAmount?: number;
+  /**
+   * 为 true 表示 `send()` 会跨进程 IPC / WebView 桥异步排队后再写入 RTC，
+   * 无法在不可延迟的提交边界复核主进程 `authorizeSend`。瞬态像素回复不得走此通道。
+   */
+  readonly asyncQueuedSend?: boolean;
   /** 释放通道。客户端切回 relay、对端下线、链路关闭或停止时调用；可重复调用。 */
   close(reason: DeviceLinkDirectCloseReason): void;
 }

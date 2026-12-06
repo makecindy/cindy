@@ -7065,7 +7065,8 @@ export function ChatInput({
         !(sessionId && hasPendingAgentSendDispatch(sessionId)) &&
         !composerMutationLockedRef.current &&
         !isEditorEmpty(editor) &&
-        latestAttachmentsRef.current.some((file) => file.url === request.attachmentUrl);
+        (!request.attachmentUrl ||
+          latestAttachmentsRef.current.some((file) => file.url === request.attachmentUrl));
       if (ready) {
         takeComposerSubmitRequest(storageKey);
         void composerSubmitRequestSendRef.current?.();

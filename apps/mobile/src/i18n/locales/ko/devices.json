@@ -152,6 +152,10 @@
       }
     },
     "systemSection": "시스템 및 버전",
+    "viewMode": {
+      "list": "기기 목록",
+      "wall": "모니터 월"
+    },
     "wol": {
       "wakeButton": "원격 깨우기",
       "wakeA11y": "LAN으로 {{name}} 깨우기",

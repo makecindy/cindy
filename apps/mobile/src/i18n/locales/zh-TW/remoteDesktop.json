@@ -219,5 +219,41 @@
   "keySpace": "空白鍵",
   "lockOnExitHintPrivacy": "退出遠端桌面後蓋上隱私畫面，AI 可以繼續工作；有人碰電腦就會鎖定。",
   "lockedEnablePrivacyHint": "想讓 AI 在你離開時繼續使用這台電腦，可以在它的「設定 → 通用 → 離開電腦時」中開啟隱私畫面。",
-  "protectingOnExit": "正在蓋上隱私畫面…"
+  "protectingOnExit": "正在蓋上隱私畫面…",
+  "monitorWall": {
+    "subtitle": "{{online}}/{{total}} 台電腦在線 · 低影格率省流預覽",
+    "refresh": "重新整理",
+    "emptyTitle": "尚無其他電腦",
+    "emptyDescription": "在另一台電腦登入 Cindy 後，即可在此一覽畫面並點擊進入遠端桌面。",
+    "previewAlt": "{{name}} 畫面預覽",
+    "openDesktop": "進入遠端桌面",
+    "badge": {
+      "pendingHandoff": "待代輸入",
+      "pendingApproval": "待確認"
+    },
+    "status": {
+      "offline": "離線",
+      "loading": "正在取得畫面…",
+      "locked": "螢幕已鎖定",
+      "privacyCovered": "防窺遮罩開啟中",
+      "disabled": "未開啟遠端桌面",
+      "permissionRequired": "需要錄影權限",
+      "upgradeRequired": "需升級 Cindy 以預覽",
+      "upgradeRequiredHint": "該電腦上的 Cindy 版本較舊，暫不支援縮圖預覽。",
+      "unavailable": "暫時無法預覽畫面"
+    }
+  },
+  "aiBar": {
+    "ariaLabel": "Agent 快捷介入動作列",
+    "sendFrame": "擷取目前畫面傳給目前任務",
+    "sendFrameHint": "將目前遠端畫面附加到關聯任務作為圖片上下文。",
+    "captureBlockedSensitive": "敏感代輸入密碼狀態下已停用擷取畫面，以確保不留痕。",
+    "captureFailed": "無法取得目前遠端畫面。",
+    "frameSent": "已將目前畫面附加至任務。",
+    "handBack": "人工操作完成，交還給 Agent",
+    "handBackHint": "向關聯任務送出繼續訊號，讓 Agent 立即接手檢查畫面結果。",
+    "handBackPrompt": "我已完成遠端桌面的人工操作，請檢查目前畫面並繼續任務。",
+    "handBackSent": "已交還給 Agent 繼續處理。",
+    "handBackFailed": "送出交還訊號失敗。"
+  }
 }

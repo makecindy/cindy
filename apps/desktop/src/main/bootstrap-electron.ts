@@ -1101,6 +1101,7 @@ import {
   setGoalAskAnswerObserver,
   withSendToSessionLock,
   pendingRequestForAlert,
+  getPendingInteractionCount,
   tryGetBotGroupChatService,
 } from './maker-ipc/register.js';
 import { acceptBotReadStateHostPush } from './maker-ipc/botReadStateHostPush.js';
@@ -12376,6 +12377,7 @@ app.on('ready', async () => {
       notifyRemoteDesktopSessionChanged,
     },
     getLiveScreenHost,
+    getPendingInteractionCount,
   );
   void startupPurgeDrain
     .then(({ purged, pending }) => {

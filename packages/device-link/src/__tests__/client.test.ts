@@ -16948,6 +16948,707 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
     }
   });
 
+  it('enforces transport-layer authorizeSend and disables delayed initial send / replay for ephemeral pixel replies on reliable queues', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: {
+        pingIntervalMs: 600_000,
+        transportRetryIntervalMs: 1_000,
+        transportMaxRetryAttempts: 4,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      h.current().ack();
+      const ws = h.current();
+
+      // Establish a real reliable inbound link for peer 'ctrl-1'.
+      const linked = establishInboundReliableLink(h, 'stream-ctrl-1', 1, 'ctrl-1');
+      await vi.advanceTimersByTimeAsync(0);
+      await linked;
+      ws.sent.length = 0;
+
+      // 1) Ready reliable link + ephemeral pixel reply: first send leaves the wire ONCE.
+      // Without ACK, retry timer fires -> reliable queue MUST retire it to payload-free
+      // transport-skip and NEVER retransmit the pixel payload.
+      let liveAllowed = true;
+      const pixelMarker = 'SENSITIVE_JPEG_PIXELS_1';
+      h.client.sendInvokeResult(
+        'ctrl-1',
+        'req-ephemeral-1',
+        { ok: true, result: { status: 'ok', dataBase64: pixelMarker } },
+        { authorizeSend: () => liveAllowed, ephemeral: true },
+      );
+
+      const initialPixelFrames = ws.sent.filter((env) => JSON.stringify(env).includes(pixelMarker));
+      expect(initialPixelFrames).toHaveLength(1);
+
+      // Advance past retry interval with no ACK from controller.
+      ws.sent.length = 0;
+      await vi.advanceTimersByTimeAsync(1_500);
+      const retryPixelFrames = ws.sent.filter((env) => JSON.stringify(env).includes(pixelMarker));
+      expect(retryPixelFrames).toHaveLength(0);
+      const retrySkipFrames = ws.sent.filter((env) => {
+        if (env.kind !== 'invoke-result' || env.id !== 'req-ephemeral-1') return false;
+        const t = parseTransportPayload(env.payload);
+        return t !== null && isTransportSkipPayload(JSON.parse(t.data));
+      });
+      expect(retrySkipFrames.length).toBeGreaterThanOrEqual(1);
+
+      // 2) Unready reliable link + ephemeral pixel reply: when peer link is NOT send-ready
+      // (closed / awaiting reconnect), ephemeral reply MUST NOT be retained in peer.pending
+      // for delayed initial send after link recovery.
+      const peerState = (h.client as unknown as {
+        peerTransport: Map<string, { sendPhase: string; pending: Map<number, { envelope: Envelope }> }>;
+      }).peerTransport.get('ctrl-1')!;
+      peerState.sendPhase = 'down';
+      ws.sent.length = 0;
+
+      // Payload > MAX_FRAME_BYTES cannot take the unlinked bare-frame shortcut and would
+      // normally sit in peer.pending awaiting link recovery; ephemeral must drop it cleanly.
+      const largePixelMarker = 'SENSITIVE_DELAYED_PIXELS_2';
+      h.client.sendInvokeResult(
+        'ctrl-1',
+        'req-ephemeral-unready',
+        { ok: true, result: { status: 'ok', dataBase64: `${largePixelMarker}_${'A'.repeat(200_000)}` } },
+        { authorizeSend: () => liveAllowed, ephemeral: true },
+      );
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(largePixelMarker)),
+      ).toBe(false);
+
+      // Flip privacy gate off and recover the link: zero delayed pixel frames leave the wire.
+      liveAllowed = false;
+      const relinked = establishInboundReliableLink(h, 'stream-ctrl-1-v2', 1, 'ctrl-1');
+      await vi.advanceTimersByTimeAsync(0);
+      await relinked;
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(largePixelMarker))).toBe(false);
+
+      // 3) Even a non-ephemeral reliable reply queued while link is down MUST be retired to
+      // transport-skip (zero payload bytes sent) if authorizeSend flips to false before recovery.
+      let gatedAllowed = true;
+      peerState.sendPhase = 'down';
+      ws.sent.length = 0;
+      const gatedMarker = 'SENSITIVE_GATED_QUEUED_3';
+      h.client.sendInvokeResult(
+        'ctrl-1',
+        'req-gated-queued',
+        { ok: true, result: { status: 'ok', dataBase64: `${gatedMarker}_${'B'.repeat(200_000)}` } },
+        { authorizeSend: () => gatedAllowed },
+      );
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(gatedMarker)),
+      ).toBe(true);
+
+      // Invalidate send authorization before link recovers.
+      gatedAllowed = false;
+      ws.sent.length = 0;
+      const relinked2 = establishInboundReliableLink(h, 'stream-ctrl-1-v3', 1, 'ctrl-1');
+      await vi.advanceTimersByTimeAsync(0);
+      await relinked2;
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(gatedMarker))).toBe(false);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：共享 `DeviceLinkClient.sendInvokeResult` 在「同步直连 + 异步排队中继 socket」组合下，
+  //   断言可靠队列满（队首已重试触发 `trySendResultPastStalledWindow` 拥塞旁路）时异步中继队列零像素且控制端收到无像素 `unavailable`。
+  // - Bug／规则依据：PR #15383 复审指出，可靠队列满时 `trySendResultPastStalledWindow` 写中继裸帧未校验实际中继 `asyncQueuedSend`，
+  //   可能将瞬态像素排入异步 socket。
+  // - 现有覆盖缺口：此前单测未组合「同步直连 + 异步中继 + 队列满拥塞旁路」。
+  // - 最小失败输入：占满 `MAX_TRANSPORT_PENDING_MESSAGES` 并让队首重试一次，随后在异步中继 + 同步直连下发送合成 JPEG 瞬态缩略图。
+  // - tier：unit（fake WebSocket + 内存直连通道 + fake timers）。
+  it('never bypasses an async-queued relay socket when the reliable queue is full under a synchronous direct path', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: {
+        pingIntervalMs: 600_000,
+        transportRetryIntervalMs: 2_000,
+        transportMaxRetryAttempts: 6,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      (ws as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws.ack();
+
+      const linked = establishInboundReliableLink(h, 'stream-stalled-sync-direct', 1, 'ctrl-stalled');
+      await vi.advanceTimersByTimeAsync(0);
+      await linked;
+
+      const directSent: string[] = [];
+      const syncDirect: DeviceLinkDirectChannel = {
+        send: (text) => { directSent.push(text); },
+        bufferedAmount: 0,
+        close: () => undefined,
+      };
+      h.client.attachDirectPath('ctrl-stalled', syncDirect);
+
+      // Fill the reliable queue with non-discardable replies and trigger an immediate retry pass
+      // so head.attempts >= 2 (stalled full window eligible for trySendResultPastStalledWindow)
+      // while the synchronous direct path remains live alongside the async relay socket.
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        h.client.sendInvokeResult('ctrl-stalled', `fill-${i}`, { ok: true, result: i });
+      }
+      (h.client as unknown as {
+        retryPending(dst: string, opts: { ignoreInterval: boolean }): void;
+      }).retryPending('ctrl-stalled', { ignoreInterval: true });
+      const stalledHead = (h.client as unknown as {
+        peerTransport: Map<string, { pending: Map<number, { sent: boolean; attempts: number }> }>;
+      }).peerTransport.get('ctrl-stalled')!.pending.values().next().value!;
+      expect(stalledHead.sent).toBe(true);
+      expect(stalledHead.attempts).toBeGreaterThanOrEqual(2);
+      expect(h.client.getPeerLinkSnapshots().find((s) => s.deviceId === 'ctrl-stalled')?.path).toBe('direct');
+      ws.sent.length = 0;
+      directSent.length = 0;
+
+      const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_STALLED_WINDOW_BASE64';
+      const fallbackPayload = {
+        ok: true as const,
+        result: { version: 1, status: 'unavailable', capturedAt: '2026-12-04T00:00:00.000Z' },
+      };
+      h.client.sendInvokeResult(
+        'ctrl-stalled',
+        'req-stalled-thumb',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+
+      // Zero pixel bytes ever enter the async relay queue or direct channel.
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(directSent.some((raw) => raw.includes(SYNTHETIC_JPEG))).toBe(false);
+      // Controller immediately receives the pixel-free unavailable fallback via stalled-window bypass.
+      const reply = ws.sent.find((env) => env.kind === 'invoke-result' && env.id === 'req-stalled-thumb');
+      expect(reply?.payload).toEqual(fallbackPayload);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：共享 `DeviceLinkClient.sendInvokeResult` 在「同步直连 + 异步排队中继 socket」组合下，
+  //   断言同步直连首帧写出失败回退中继时，异步中继零像素、不留 `transport-skip` 占位导致超时，且控制端立即收到无像素 `unavailable`。
+  // - Bug／规则依据：PR #15383 复审指出，直连首写失败落回异步中继时原路径调用 `dropReliablePendingForRequest` 清掉 `ephemeral`，
+  //   导致 `sendPeerEnvelope` 跳过 `fallbackPayload`，控制端可能等到超时。
+  // - 现有覆盖缺口：此前单测未覆盖「同步直连首写抛错 → 异步中继回退」分支。
+  // - 最小失败输入：同步直连 `send()` 首写抛错 + 异步中继 `ws.asyncQueuedSend = true`，发送合成 JPEG 瞬态缩略图。
+  // - tier：unit（fake WebSocket + 内存直连通道 + fake timers）。
+  it('returns pixel-free unavailable without queueing pixels on an async relay socket when synchronous direct first write fails', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: {
+        pingIntervalMs: 600_000,
+        transportRetryIntervalMs: 1_000,
+        transportMaxRetryAttempts: 4,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      (ws as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws.ack();
+
+      const linked = establishInboundReliableLink(h, 'stream-direct-fail', 1, 'ctrl-fail');
+      await vi.advanceTimersByTimeAsync(0);
+      await linked;
+
+      const failingDirect: DeviceLinkDirectChannel = {
+        send: () => { throw new Error('SYNTHETIC_DIRECT_FIRST_WRITE_FAILURE'); },
+        bufferedAmount: 0,
+        close: () => undefined,
+      };
+      h.client.attachDirectPath('ctrl-fail', failingDirect);
+      ws.sent.length = 0;
+
+      const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_DIRECT_FIRST_WRITE_FAIL_BASE64';
+      const fallbackPayload = {
+        ok: true as const,
+        result: { version: 1, status: 'unavailable', capturedAt: '2026-12-04T00:00:00.000Z' },
+      };
+      h.client.sendInvokeResult(
+        'ctrl-fail',
+        'req-direct-first-fail',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+
+      // Zero pixel bytes ever enter the async relay queue or remain in peer.pending.
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      const peerState = (h.client as unknown as {
+        peerTransport: Map<string, { pending: Map<number, { envelope: Envelope }> }>;
+      }).peerTransport.get('ctrl-fail')!;
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
+      ).toBe(false);
+
+      // Controller immediately receives the pixel-free unavailable fallback (not a silent transport-skip timeout).
+      const replyFrames = ws.sent.filter((env) => env.kind === 'invoke-result' && env.id === 'req-direct-first-fail');
+      expect(replyFrames.length).toBeGreaterThanOrEqual(1);
+      const decodedReplies = replyFrames.map((env) => {
+        const wrapped = parseTransportPayload(env.payload);
+        return wrapped ? JSON.parse(wrapped.data) : env.payload;
+      });
+      expect(decodedReplies).toContainEqual(fallbackPayload);
+      expect(decodedReplies.some((payload) => isTransportSkipPayload(payload))).toBe(false);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：共享 `DeviceLinkClient.sendInvokeResult` 在「同步直连 + 异步中继」下、
+  //   可靠队列刚满且队首尚未重试（`attempts === 1`，无法走拥塞旁路）时，断言瞬态像素零写出、零保留，
+  //   并在收到 ACK 腾出槽位后最终交付无像素 `unavailable`（控制端不超时）。
+  // - Bug／规则依据：PR #15383 复审指出，队首 `attempts === 1` 时 `trySendResultPastStalledWindow` 拒绝旁路，
+  //   无像素 `unavailable` 遇 `BACKPRESSURE` 被吞会导致回复永久丢失、控制端超时。
+  // - 现有覆盖缺口：此前满队列用例仅覆盖队首已重试（`attempts >= 2`）场景，未覆盖刚满未重试 + ACK 补发。
+  // - 最小失败输入：占满 `MAX_TRANSPORT_PENDING_MESSAGES`（不重试，队首 `attempts === 1`）+ 发送合成 JPEG 瞬态缩略图 + 收到 `ackSeq = 1`。
+  // - tier：unit（fake WebSocket + 内存同步直连通道 + fake timers）。
+  it('delivers pixel-free unavailable once an ACK frees capacity when the reliable queue is freshly full (head attempts === 1)', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: {
+        pingIntervalMs: 600_000,
+        transportRetryIntervalMs: 2_000,
+        transportMaxRetryAttempts: 6,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      (ws as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws.ack();
+
+      const linked = establishInboundReliableLink(h, 'stream-fresh-full', 1, 'ctrl-fresh');
+      await vi.advanceTimersByTimeAsync(0);
+      await linked;
+
+      const directSent: string[] = [];
+      const syncDirect: DeviceLinkDirectChannel = {
+        send: (text) => { directSent.push(text); },
+        bufferedAmount: 0,
+        close: () => undefined,
+      };
+      h.client.attachDirectPath('ctrl-fresh', syncDirect);
+
+      // Fill the reliable queue without any retry so head.sent === true and head.attempts === 1.
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        h.client.sendInvokeResult('ctrl-fresh', `fill-${i}`, { ok: true, result: i });
+      }
+      const peerState = (h.client as unknown as {
+        peerTransport: Map<string, {
+          streamId: string;
+          pending: Map<number, { sent: boolean; attempts: number; envelope: Envelope }>;
+          deferredEphemeralFallbacks?: Map<string, { payload: InvokeResultPayload; expiresAt: number }>;
+        }>;
+      }).peerTransport.get('ctrl-fresh')!;
+      const head = peerState.pending.values().next().value!;
+      expect(head.sent).toBe(true);
+      expect(head.attempts).toBe(1);
+      expect(h.client.getPeerLinkSnapshots().find((s) => s.deviceId === 'ctrl-fresh')?.path).toBe('direct');
+      ws.sent.length = 0;
+      directSent.length = 0;
+
+      const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_FRESH_FULL_QUEUE_BASE64';
+      const fallbackPayload = {
+        ok: true as const,
+        result: { version: 1, status: 'unavailable', capturedAt: '2026-12-04T00:00:00.000Z' },
+      };
+      h.client.sendInvokeResult(
+        'ctrl-fresh',
+        'req-fresh-full-thumb',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+
+      // Zero pixels in async relay, direct channel, peer.pending, or deferred fallback map.
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(directSent.some((raw) => raw.includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
+      ).toBe(false);
+      expect(
+        Array.from(peerState.deferredEphemeralFallbacks?.values() ?? []).some((e) => JSON.stringify(e.payload).includes(SYNTHETIC_JPEG)),
+      ).toBe(false);
+      expect(peerState.deferredEphemeralFallbacks?.get('req-fresh-full-thumb')?.payload).toEqual(fallbackPayload);
+
+      // Controller ACKs seq 1 -> frees one pending slot -> bounded pixel-free fallback moves into peer.pending.
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'ctrl-fresh',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: peerState.streamId, ackSeq: 1 },
+        },
+      });
+      expect(peerState.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
+      ).toBe(false);
+
+      // Controller ACKs the remaining earlier in-flight replies -> receive window advances -> pixel-free fallback leaves wire.
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'ctrl-fresh',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: peerState.streamId, ackSeq: MAX_TRANSPORT_PENDING_MESSAGES },
+        },
+      });
+
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(directSent.some((raw) => raw.includes(SYNTHETIC_JPEG))).toBe(false);
+
+      const emittedReplies = [
+        ...ws.sent.map((env) => JSON.stringify(env)),
+        ...directSent,
+      ]
+        .map((raw) => JSON.parse(raw) as Envelope)
+        .filter((env) => env.kind === 'invoke-result' && env.id === 'req-fresh-full-thumb')
+        .map((env) => {
+          const wrapped = parseTransportPayload(env.payload);
+          return wrapped ? JSON.parse(wrapped.data) : env.payload;
+        });
+      expect(emittedReplies).toContainEqual(fallbackPayload);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：异步中继 socket 处于共享发送缓冲上限（`bufferedAmount` 满）、对端已就绪但可靠队列为空
+  //   （无在途帧、无任何新 ACK 到达）时，发送合成 JPEG 瞬态缩略图；验证缓冲降零后由发送排水定时器自动补发无像素
+  //   `unavailable`，且异步中继、可靠队列与暂存队列全程零像素；若缓冲持续满到过期则自动清理定时器不泄漏。
+  // - Bug／规则依据：PR #15383 复审指出，仅靠 ACK 触发 `flushDeferredEphemeralFallbacks` 在对端可靠队列为空且遭遇共享
+  //   socket 背压时永远收不到新 ACK，导致无像素回复卡住。
+  // - 现有覆盖缺口：已有用例仅覆盖满队列 + ACK 触发，未覆盖空队列 + 共享 socket 背压排水恢复。
+  // - 最小失败输入：空可靠队列 + 异步中继 `ws.bufferedAmount` 达上限 + 发送合成 JPEG + 缓冲降零推进时钟（无新 ACK）。
+  // - tier：unit（fake WebSocket + fake timers）。
+  it('flushes deferred pixel-free unavailable when shared relay socket backpressure drains without any new ACK', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: {
+        pingIntervalMs: 600_000,
+        transportRetryIntervalMs: 2_000,
+        transportMaxRetryAttempts: 4,
+        requestTimeoutMs: 5_000,
+      },
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      (ws as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws.ack();
+
+      const linked = establishInboundReliableLink(h, 'stream-socket-bp', 1, 'ctrl-bp');
+      await vi.advanceTimersByTimeAsync(0);
+      await linked;
+      ws.sent.length = 0;
+
+      const peerState = (h.client as unknown as {
+        peerTransport: Map<string, {
+          pending: Map<number, { envelope: Envelope }>;
+          deferredEphemeralFallbacks?: Map<string, { payload: InvokeResultPayload; expiresAt: number }>;
+          retryTimer: ReturnType<typeof setInterval> | null;
+        }>;
+      }).peerTransport.get('ctrl-bp')!;
+      expect(peerState.pending.size).toBe(0);
+
+      // Saturate shared relay socket bufferedAmount so the initial fallback send hits socket BACKPRESSURE.
+      ws.bufferedAmount = 32 * 1024 * 1024;
+      const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_SOCKET_BACKPRESSURE_BASE64';
+      const fallbackPayload = {
+        ok: true as const,
+        result: { version: 1, status: 'unavailable', capturedAt: '2026-12-04T00:00:00.000Z' },
+      };
+      h.client.sendInvokeResult(
+        'ctrl-bp',
+        'req-socket-bp-thumb',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+
+      // Zero pixels anywhere while socket is saturated; pixel-free fallback is deferred and drain timer armed.
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(peerState.pending.size).toBe(0);
+      expect(peerState.deferredEphemeralFallbacks?.get('req-socket-bp-thumb')?.payload).toEqual(fallbackPayload);
+      expect(peerState.retryTimer).not.toBeNull();
+
+      // Shared relay socket drains back to 0 with NO ACK arriving at all -> retry/drain timer flushes fallback.
+      ws.bufferedAmount = 0;
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(peerState.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
+      ).toBe(false);
+      const emitted = ws.sent
+        .filter((env) => env.kind === 'invoke-result' && env.id === 'req-socket-bp-thumb')
+        .map((env) => {
+          const wrapped = parseTransportPayload(env.payload);
+          return wrapped ? JSON.parse(wrapped.data) : env.payload;
+        });
+      expect(emitted).toContainEqual(fallbackPayload);
+
+      // Bounded lifetime check: if socket stays permanently saturated past requestTimeoutMs,
+      // expired deferred fallbacks are dropped and the empty peer stops its retryTimer cleanly.
+      peerState.pending.clear();
+      ws.sent.length = 0;
+      ws.bufferedAmount = 32 * 1024 * 1024;
+      h.client.sendInvokeResult(
+        'ctrl-bp',
+        'req-socket-bp-expire',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+      expect(peerState.deferredEphemeralFallbacks?.has('req-socket-bp-expire')).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(peerState.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+      expect(peerState.retryTimer).toBeNull();
+      expect(ws.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经真实 `openLink` / `link-accept` 重连恢复链路时，若可靠队列在重放前仅剩可丢弃的未 ACK
+  //   `maker:event` 推送并被 `dropDiscardablePendingPrefix` 清空，验证 `replayPending` 在清理后统一处理空队列：
+  //   1) 重连 socket 已可写时立即补发暂存的无像素 `unavailable`（无需任何新 ACK）；
+  //   2) 重连 socket 仍处于共享背压时保留有界 `retryTimer` 唤醒并在背压降零后无 ACK 自动补发；全程零像素。
+  // - Bug／规则依据：PR #15383 复审指出 `replayPending` 仅在清理前检查空队列，清掉最后一条旧推送后早返回导致暂存回复失活。
+  // - 现有覆盖缺口：已有用例仅覆盖在线空队列背压排水，未覆盖重连清理最后一条旧推送后队列变空经 `openLink`/`link-accept` 恢复。
+  // - 最小失败输入：1 条未 ACK `maker:event` + 共享异步中继背压暂存无像素回复 -> 断链重连 + `openLink`/`link-accept`（无新 ACK）。
+  // - tier：unit（fake WebSocket + fake timers）。
+  it('flushes deferred pixel-free unavailable after openLink/link-accept reconnect drops the last stale push without any new ACK', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: {
+        pingIntervalMs: 600_000,
+        reconnectBaseMs: 100,
+        reconnectMaxMs: 100,
+        transportRetryIntervalMs: 2_000,
+        transportMaxRetryAttempts: 4,
+        requestTimeoutMs: 10_000,
+      },
+    });
+    const completeOpenLink = async (peer: string, streamId: string, beforeAccept?: () => void) => {
+      const opened = h.client.openLink(peer, { controllerName: 'Ctrl', protocolVersion: 1, appVersion: '1' });
+      const request = h.current().sent.filter((e) => e.kind === 'link-open' && e.dst === peer).at(-1)!;
+      expect(request).toBeDefined();
+      beforeAccept?.();
+      h.current().push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-accept',
+        id: request.id,
+        src: peer,
+        payload: {
+          appVersion: '1',
+          allowlistHash: 'hash',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          transportStreamId: streamId,
+        },
+      });
+      await opened;
+    };
+    const decodeSentResults = (ws: { sent: Envelope[] }, requestId: string) => ws.sent
+      .filter((env) => env.kind === 'invoke-result' && env.id === requestId)
+      .map((env) => {
+        const wrapped = parseTransportPayload(env.payload);
+        return wrapped ? JSON.parse(wrapped.data) : env.payload;
+      });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws1 = h.current();
+      (ws1 as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws1.ack();
+
+      await completeOpenLink('ctrl-rc', 'stream-rc-1');
+      ws1.sent.length = 0;
+
+      const peerState = (h.client as unknown as {
+        peerTransport: Map<string, {
+          pending: Map<number, { envelope: Envelope }>;
+          deferredEphemeralFallbacks?: Map<string, { payload: InvokeResultPayload; expiresAt: number }>;
+          retryTimer: ReturnType<typeof setInterval> | null;
+        }>;
+      }).peerTransport.get('ctrl-rc')!;
+
+      const SYNTHETIC_JPEG = 'SYNTHETIC_JPEG_RECONNECT_DROP_PUSH_BASE64';
+      const fallbackPayload = {
+        ok: true as const,
+        result: { version: 1, status: 'unavailable', capturedAt: '2026-12-04T00:00:00.000Z' },
+      };
+
+      // Case 1: 1 un-ACKed discardable maker:event push + saturated async relay -> deferred fallback ->
+      // reconnect with writable socket + openLink/link-accept drops last push and immediately emits unavailable.
+      h.client.sendPush('ctrl-rc', 'maker:event', { kind: 'stale-push-1' });
+      expect(peerState.pending.size).toBe(1);
+      ws1.bufferedAmount = 32 * 1024 * 1024;
+      h.client.sendInvokeResult(
+        'ctrl-rc',
+        'req-rc-writable',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+      expect(peerState.deferredEphemeralFallbacks?.has('req-rc-writable')).toBe(true);
+      expect(ws1.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+
+      ws1.close(1006, 'relay-drop-1');
+      await vi.advanceTimersByTimeAsync(250);
+      const ws2 = h.current();
+      expect(ws2).not.toBe(ws1);
+      (ws2 as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws2.ack();
+      ws2.sent.length = 0;
+
+      await completeOpenLink('ctrl-rc', 'stream-rc-1');
+      expect(peerState.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+      expect(decodeSentResults(ws2, 'req-rc-writable')).toContainEqual(fallbackPayload);
+      expect(ws2.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+      expect(
+        Array.from(peerState.pending.values()).some((entry) => JSON.stringify(entry.envelope).includes(SYNTHETIC_JPEG)),
+      ).toBe(false);
+
+      // Case 2: reconnect while shared relay socket is still saturated as link-accept arrives ->
+      // replayPending drops stale push, preserves bounded drain wake-up on empty pending, and flushes once drained.
+      peerState.pending.clear();
+      ws2.sent.length = 0;
+      h.client.sendPush('ctrl-rc', 'maker:event', { kind: 'stale-push-2' });
+      expect(peerState.pending.size).toBe(1);
+      ws2.bufferedAmount = 32 * 1024 * 1024;
+      h.client.sendInvokeResult(
+        'ctrl-rc',
+        'req-rc-bp',
+        {
+          ok: true,
+          result: {
+            version: 1,
+            status: 'ok',
+            mimeType: 'image/jpeg',
+            dataBase64: SYNTHETIC_JPEG,
+            width: 320,
+            height: 180,
+            capturedAt: '2026-12-04T00:00:00.000Z',
+          },
+        },
+        { authorizeSend: () => true, ephemeral: true, fallbackPayload },
+      );
+      expect(peerState.deferredEphemeralFallbacks?.has('req-rc-bp')).toBe(true);
+
+      ws2.close(1006, 'relay-drop-2');
+      await vi.advanceTimersByTimeAsync(250);
+      const ws3 = h.current();
+      expect(ws3).not.toBe(ws2);
+      (ws3 as unknown as { asyncQueuedSend?: boolean }).asyncQueuedSend = true;
+      ws3.ack();
+      ws3.sent.length = 0;
+
+      await completeOpenLink('ctrl-rc', 'stream-rc-1', () => {
+        ws3.bufferedAmount = 32 * 1024 * 1024;
+      });
+      expect(peerState.pending.size).toBe(0);
+      expect(peerState.deferredEphemeralFallbacks?.has('req-rc-bp')).toBe(true);
+      expect(peerState.retryTimer).not.toBeNull();
+      expect(ws3.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+
+      ws3.bufferedAmount = 0;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(peerState.deferredEphemeralFallbacks?.size ?? 0).toBe(0);
+      expect(decodeSentResults(ws3, 'req-rc-bp')).toContainEqual(fallbackPayload);
+      expect(ws3.sent.some((env) => JSON.stringify(env).includes(SYNTHETIC_JPEG))).toBe(false);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+
   it('replaces queued reliable invoke-result and push payloads on sendGuard revocation across toggle OFF->ON without stalling sequence numbers', async () => {
     vi.useFakeTimers();
     const relay = new MemoryRelay();

@@ -219,5 +219,41 @@
   "keySpace": "空格",
   "lockOnExitHintPrivacy": "退出远程桌面后盖上隐私屏，AI 可以继续工作；有人碰电脑就会锁屏。",
   "lockedEnablePrivacyHint": "想让 AI 在你离开时继续用这台电脑，可以在它的「设置 → 通用 → 离开电脑时」里开启隐私屏。",
-  "protectingOnExit": "正在盖上隐私屏…"
+  "protectingOnExit": "正在盖上隐私屏…",
+  "monitorWall": {
+    "subtitle": "{{online}}/{{total}} 台电脑在线 · 低帧率省流预览",
+    "refresh": "刷新",
+    "emptyTitle": "暂无其他电脑",
+    "emptyDescription": "在另一台电脑登录 Cindy 后，即可在此一屏预览并点击进入远程桌面。",
+    "previewAlt": "{{name}} 画面预览",
+    "openDesktop": "进入远程桌面",
+    "badge": {
+      "pendingHandoff": "待代输入",
+      "pendingApproval": "待确认"
+    },
+    "status": {
+      "offline": "离线",
+      "loading": "正在获取画面…",
+      "locked": "屏幕已锁定",
+      "privacyCovered": "防窥遮罩开启中",
+      "disabled": "未开启远程桌面",
+      "permissionRequired": "需要录屏权限",
+      "upgradeRequired": "需升级 Cindy 以预览",
+      "upgradeRequiredHint": "该电脑上的 Cindy 版本较旧，暂不支持缩略预览。",
+      "unavailable": "暂无法预览画面"
+    }
+  },
+  "aiBar": {
+    "ariaLabel": "Agent 快捷介入动作条",
+    "sendFrame": "截当前画面发给当前任务",
+    "sendFrameHint": "将当前远控画面附给关联任务作为图片上下文。",
+    "captureBlockedSensitive": "敏感代输入密码态下已禁用抓帧，不留痕保护中。",
+    "captureFailed": "无法获取当前远控画面。",
+    "frameSent": "已将当前画面附给任务。",
+    "handBack": "人工操作完成，交还给 Agent",
+    "handBackHint": "向关联任务发送继续信号，让 Agent 立刻接手检查页面结果。",
+    "handBackPrompt": "我已完成远程桌面的人工操作，请检查当前画面并继续任务。",
+    "handBackSent": "已交还给 Agent 继续处理。",
+    "handBackFailed": "发送交还信号失败。"
+  }
 }
