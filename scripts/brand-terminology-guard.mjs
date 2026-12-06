@@ -35,7 +35,15 @@ const RELATIONSHIP_RULE_DOCS = new Set([
   'i18n/GLOSSARY.md',
 ]);
 
-function isAllowedRelationshipRuleCitation(file, line) {
+function isAllowedRelationshipRuleCitation(file, line, index) {
+  // Published bundle records are immutable. Allow only this historical line, not the directory.
+  if (
+    index === 0 &&
+    file === 'apps/desktop/resources/system-skills/_versions/2026-11-16-provider-sharing-shared-task-authority.md' &&
+    line === '明确共享任务中的 Agent 沿任务原权限管理主' + '人的供应商分享成员，不新增访客工具权限门。'
+  ) {
+    return true;
+  }
   if (!RELATIONSHIP_RULE_DOCS.has(file)) return false;
   if (file === 'i18n/glossary.json') {
     return /禁|forbidden|"[主ご주仆僕]/.test(line);
@@ -61,10 +69,18 @@ const LOCALE_FORBIDDEN_RELATIONSHIP_RES = [
   },
 ];
 
-// 运行期提示词与工具描述源码中禁止使用不对等英文称谓（your/my + owner/master）。
-const RUNTIME_PROMPT_SOURCE_RE = /^(?:apps|packages)\/[^/]+\/src\/.+\.(?:ts|tsx|js|jsx|mjs|cjs|md)$/;
+// 检查运行期提示词源码及随应用交付给模型的技能正文和参考资料。
+const RUNTIME_PROMPT_SOURCE_RE = /^(?:(?:apps|packages)\/[^/]+\/src|apps\/desktop\/resources\/(?:system-skills|bot-packages)|deploy\/linux-desktop\/runtime-skills)\/.+\.(?:ts|tsx|js|jsx|mjs|cjs|md)$/;
 const RUNTIME_PROMPT_EXCLUDED_RE = /(?:^|\/)(?:__tests__|vendor|i18n\/locales)\/|\.(?:test|spec)\.[^/]+$|documentPreviewAssets\.generated\.ts$/;
-const RUNTIME_PROMPT_OWNER_RE = new RegExp('\\b(?:your|my)\\s+(?:' + 'owner' + '|' + 'master' + ')\\b', 'i');
+const PACKAGED_PARTNER_MANIFEST_RE = /^apps\/desktop\/resources\/bot-packages\/[^/]+\/[^/]+\/manifest\.json$/;
+// Only the technical master-key and Git branch phrases are exempt, not later matches on the same line.
+const RUNTIME_PROMPT_OWNER_RE = /\b(?:your|my)\s+(?:owner\b|master\b(?!\s+(?:keys?|branch(?:es)?)\b))/i;
+const ENGLISH_RELATIONSHIP_RULE = {
+  re: RUNTIME_PROMPT_OWNER_RE,
+  replacement: 'the user / user (or person name directly)',
+};
+const LOCALE_RELATIONSHIP_RULES = [...LOCALE_FORBIDDEN_RELATIONSHIP_RES, ENGLISH_RELATIONSHIP_RULE];
+const PARTNER_MANIFEST_RELATIONSHIP_RULES = [ENGLISH_RELATIONSHIP_RULE];
 
 // Agent 工具名会直接显示在工具调用卡片和模型上下文中，也属于产品身份。
 // 字符串拆开书写，避免 guard 把自己的规则定义误判成违规。
@@ -151,18 +167,19 @@ const agentToolIdentifierViolations = [];
 const localeViolations = [];
 const relationshipViolations = [];
 
-function collectLocaleRelationshipViolations(file, node, path, out) {
+function collectJsonRelationshipViolations(file, node, path, rules, out) {
   if (typeof node === 'string') {
-    for (const rule of LOCALE_FORBIDDEN_RELATIONSHIP_RES) {
-      if (rule.re.test(node)) {
-        out.push({ file, location: `key "${path}"`, term: rule.label, replacement: rule.replacement });
+    for (const rule of rules) {
+      const match = node.match(rule.re);
+      if (match) {
+        out.push({ file, location: `key "${path}"`, term: rule.label ?? match[0], replacement: rule.replacement });
       }
     }
     return;
   }
   if (node && typeof node === 'object') {
     for (const [k, v] of Object.entries(node)) {
-      collectLocaleRelationshipViolations(file, v, path ? `${path}.${k}` : k, out);
+      collectJsonRelationshipViolations(file, v, path ? `${path}.${k}` : k, rules, out);
     }
   }
 }
@@ -178,18 +195,22 @@ for (const file of files) {
 
   const text = buffer.toString('utf8');
 
-  if (LOCALE_FILE_RE.test(file) || ANY_LOCALE_JSON_RE.test(file)) {
+  const isBrandLocale = LOCALE_FILE_RE.test(file);
+  const isLocale = ANY_LOCALE_JSON_RE.test(file);
+  const isPartnerManifest = PACKAGED_PARTNER_MANIFEST_RE.test(file);
+  if (isBrandLocale || isLocale || isPartnerManifest) {
     let parsed;
     try {
       parsed = JSON.parse(text);
     } catch {
       fail(`${file} is not valid JSON`);
     }
-    if (LOCALE_FILE_RE.test(file)) {
+    if (isBrandLocale) {
       collectLocaleViolations(file, parsed, '', localeViolations);
     }
-    if (ANY_LOCALE_JSON_RE.test(file)) {
-      collectLocaleRelationshipViolations(file, parsed, '', relationshipViolations);
+    if (isLocale || isPartnerManifest) {
+      const rules = isLocale ? LOCALE_RELATIONSHIP_RULES : PARTNER_MANIFEST_RELATIONSHIP_RULES;
+      collectJsonRelationshipViolations(file, parsed, '', rules, relationshipViolations);
     }
   }
   const checkRuntimePrompt = RUNTIME_PROMPT_SOURCE_RE.test(file) && !RUNTIME_PROMPT_EXCLUDED_RE.test(file);
@@ -221,7 +242,7 @@ for (const file of files) {
       }
       for (const { term, replacement } of FORBIDDEN_RELATIONSHIP_TERMS) {
         if (!line.includes(term)) continue;
-        if (isAllowedRelationshipRuleCitation(file, line)) continue;
+        if (isAllowedRelationshipRuleCitation(file, line, index)) continue;
         relationshipViolations.push({
           file,
           location: `${index + 1}`,
@@ -231,7 +252,8 @@ for (const file of files) {
       }
       if (checkRuntimePrompt) {
         const trimmed = line.trim();
-        const isPureComment = trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*');
+        const isPureComment = !file.endsWith('.md') &&
+          (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'));
         if (!isPureComment) {
           const match = line.match(RUNTIME_PROMPT_OWNER_RE);
           if (match) {
@@ -239,7 +261,7 @@ for (const file of files) {
               file,
               location: `${index + 1}`,
               term: match[0],
-              replacement: 'the user / user (or person name directly)',
+              replacement: ENGLISH_RELATIONSHIP_RULE.replacement,
             });
           }
         }

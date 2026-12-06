@@ -104,3 +104,59 @@ test('brand CLI blocks master-servant relationship terms in source, locales, and
   assert.equal(allowedTechnical.status, 0, allowedTechnical.stderr);
   assert.match(allowedTechnical.stdout, /PASS/);
 });
+
+test('brand CLI checks shipped Skill instructions and packaged partner prompts', () => {
+  const skill = 'apps/desktop/resources/system-skills/test-skill/SKILL.md';
+  const reference = 'apps/desktop/resources/system-skills/test-skill/references/workflow.md';
+  const partner = 'apps/desktop/resources/bot-packages/test-partner/1.0.0/manifest.json';
+  const cloudSkill = 'deploy/linux-desktop/runtime-skills/test-skill/SKILL.md';
+  const locale = 'apps/mobile/src/i18n/locales/en/common.json';
+  const result = runGuardWithFiles({
+    [skill]: 'Address your owner by title.',
+    [reference]: '* Ask my master before continuing.',
+    [partner]: JSON.stringify({ profile: { identitySource: 'Start here.\nYour master expects updates.' } }),
+    [locale]: JSON.stringify({ sample: 'Contact your owner.' }),
+    [cloudSkill]: 'Wait for your owner to answer.',
+  });
+
+  assert.equal(result.status, 1, result.stdout);
+  for (const path of [skill, reference, cloudSkill]) {
+    assert.ok(result.stderr.includes(path + ':1'), result.stderr);
+  }
+  assert.ok(result.stderr.includes(partner + ':key "profile.identitySource"'), result.stderr);
+  assert.ok(result.stderr.includes(locale + ':key "sample"'), result.stderr);
+});
+
+test('brand CLI permits technical key and branch phrases without masking later violations', () => {
+  const source = 'packages/maker-core/src/examplePrompt.ts';
+  const skill = 'apps/desktop/resources/system-skills/test-skill/SKILL.md';
+  const clean = runGuardWithFiles({
+    [source]: 'const example = "Rotate your master key and push to my master branch.";',
+    [skill]: '* Rotate my master keys and compare your master branches.',
+  });
+  assert.equal(clean.status, 0, clean.stderr);
+
+  const violation = runGuardWithFiles({
+    [source]: 'const example = "Rotate your master key, then ask my master.";',
+    [skill]: '* Compare your master branches, then notify your owner.',
+  });
+  assert.equal(violation.status, 1, violation.stdout);
+  assert.ok(violation.stderr.includes(source + ':1 uses "my master"'), violation.stderr);
+  assert.ok(violation.stderr.includes(skill + ':1 uses "your owner"'), violation.stderr);
+});
+
+test('brand CLI only permits the exact immutable historical bundle entry', () => {
+  const folder = 'apps/desktop/resources/system-skills/_versions/';
+  const old = folder + '2026-11-16-provider-sharing-shared-task-authority.md';
+  const wording = '明确共享任务中的 Agent 沿任务原权限管理主' + '人的供应商分享成员，不新增访客工具权限门。';
+  const clean = runGuardWithFiles({ [old]: wording });
+  assert.equal(clean.status, 0, clean.stderr);
+
+  const violation = runGuardWithFiles({
+    [old]: wording + '\n新增：主' + '人',
+    [folder + '2026-12-06-sample.md']: wording,
+  });
+  assert.equal(violation.status, 1, violation.stdout);
+  assert.ok(violation.stderr.includes(old + ':2'), violation.stderr);
+  assert.ok(violation.stderr.includes(folder + '2026-12-06-sample.md:1'), violation.stderr);
+});
