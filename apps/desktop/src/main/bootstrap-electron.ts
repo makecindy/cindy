@@ -1802,6 +1802,7 @@ function installHostClientMode(): boolean {
       ipcProxy.invalidate();
     }
     authManager.receiveHostAuthState(auth);
+    eventBridge.refreshOwner();
     if (ownerChanged && nextOwner !== null) {
       void ghostsSync?.refresh().catch(() => undefined);
       void modelVisibilitySync?.refresh().catch(() => undefined);
@@ -1812,6 +1813,7 @@ function installHostClientMode(): boolean {
     baseUrl: delegation.baseUrl,
     token: delegation.token,
     instanceId: delegation.instanceId,
+    owner: projectWindowOwnerStamp,
     beforeEvents: async (signal) => {
       // A (re)connected stream may face another Host build: negotiate again on next use.
       ipcProxy.invalidate();
