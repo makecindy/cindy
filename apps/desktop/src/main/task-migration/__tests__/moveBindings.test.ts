@@ -163,6 +163,19 @@ it('packs the automations and goals that go along, without this computer\'s Webh
   expect(() => readTaskMoveBindings(bundle, new Set(['lead']))).toThrow('MIGRATION_INVALID_MANIFEST');
 });
 
+it('uses the live goal pause reason for packing without exporting that reason', async () => {
+  h.goals.set('lead', {
+    ...goal,
+    sessionId: 'lead',
+    status: 'paused',
+    lastReason: 'paused: stopped by user',
+  });
+  const bundle = await packTaskMoveBindings(['lead'], (current) =>
+    current.lastReason === 'paused: stopped by user' ? 'active' : current.status,
+  );
+  expect(bundle.goals).toEqual([{ sessionId: 'lead', ...goal }]);
+});
+
 it('sets them up again for the tasks on the new computer, mapped to its folders and itself', async () => {
   const members = new Map([
     ['lead', 'lead-new'],

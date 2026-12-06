@@ -15,7 +15,7 @@ import {
 import { getDbClient } from '../localDb/client/current';
 import { scheduleHostAccess, pauseScheduleClearingUnread } from '../maker-ipc/schedule';
 import { getGoalController } from '../goal-host';
-import { TERMINAL_GOAL_STATUSES } from '../goal-host/types';
+import { TERMINAL_GOAL_STATUSES, type GoalStatusPayload } from '../goal-host/types';
 import { bindingStore, executeDetach } from '../im/binding';
 import { getImOrchestrator } from '../im/shared/orchestrator';
 import { taskMoveImNotice } from '../im/shared/taskMoveNotice';
@@ -194,7 +194,10 @@ function portableInput(schedule: Schedule): MovedSchedule['input'] {
 }
 
 /** Source, while packing: the automations and goals that go along. */
-export async function packTaskMoveBindings(sessionIds: string[]): Promise<TaskMoveBindingsBundle> {
+export async function packTaskMoveBindings(
+  sessionIds: string[],
+  goalStatusForExport?: (goal: GoalStatusPayload) => MovedGoal['status'],
+): Promise<TaskMoveBindingsBundle> {
   const schedules: MovedSchedule[] = [];
   for (const schedule of await boundSchedules(sessionIds)) {
     if (stayReason(schedule)) continue;
@@ -213,7 +216,7 @@ export async function packTaskMoveBindings(sessionIds: string[]): Promise<TaskMo
     goals.push({
       sessionId,
       objective: goal.objective,
-      status: goal.status,
+      status: goalStatusForExport?.(goal) ?? goal.status,
       budgetTokens: goal.budgetTokens,
       maxTurns: goal.maxTurns,
       noProgressLimit: goal.noProgressLimit,

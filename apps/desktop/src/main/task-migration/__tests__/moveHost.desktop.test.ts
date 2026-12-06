@@ -58,7 +58,13 @@ function useGoal(initial: MovedGoal) {
   vi.mocked(getGoalController).mockReturnValue(
     { getStatus } as unknown as ReturnType<typeof getGoalController>,
   );
-  vi.mocked(packTaskMoveBindings).mockImplementation(async () => ({ schedules: [], goals: [current] }));
+  vi.mocked(packTaskMoveBindings).mockImplementation(async (_sessions, goalStatusForExport) => {
+    const goal = await getStatus();
+    return {
+      schedules: [],
+      goals: [{ ...current, status: goalStatusForExport?.(goal) ?? goal.status }],
+    };
+  });
   return (changes: Partial<MovedGoal>, reason = 'paused: stopped by user') => {
     current = { ...current, ...changes };
     lastReason = reason;
@@ -113,6 +119,21 @@ it('keeps an independently paused goal paused on the target', async () => {
   const [[host]] = vi.mocked(setTaskMoveHost).mock.calls;
 
   await host.stopTurn('task', 'stop-and-move');
+
+  expect((await host.bindings.pack(['task'], 'stop-and-move')).goals).toEqual([
+    { ...sourceGoal, status: 'paused' },
+  ]);
+});
+
+it('keeps a later pause of the same goal even after recording the stop snapshot', async () => {
+  const update = useGoal(sourceGoal);
+  vi.mocked(stopSessionTurnExplicitly).mockImplementation(async () => {
+    update({ status: 'paused' });
+  });
+  const [[host]] = vi.mocked(setTaskMoveHost).mock.calls;
+
+  await host.stopTurn('task', 'stop-and-move');
+  update({ status: 'paused' }, 'paused by user');
 
   expect((await host.bindings.pack(['task'], 'stop-and-move')).goals).toEqual([
     { ...sourceGoal, status: 'paused' },

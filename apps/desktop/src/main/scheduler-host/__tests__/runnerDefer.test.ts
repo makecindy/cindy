@@ -40,8 +40,8 @@ vi.mock('../workdir-resolver', () => ({ resolveWorkingDir: mocks.resolveWorkingD
 vi.mock('../runners/_shared', () => ({ backfillSessionMeta: mocks.backfillSessionMeta }));
 vi.mock('../../task-migration/moveFence', () => ({
   readTaskMoveStateSafely: mocks.movedTask,
-  taskMoveInputMessage: (state: { deviceId: string; sessionId: string }) =>
-    `TASK_MOVED: now ${state.deviceId}::${state.sessionId}`,
+  taskMoveInputMessage: (state: { state: string; deviceId: string; sessionId: string }) =>
+    state.state === 'moving' ? 'TASK_MOVING: please wait' : `TASK_MOVED: now ${state.deviceId}::${state.sessionId}`,
 }));
 
 import { MakerScheduleRunner, buildScheduledRunPrompt } from '../runner.desktop';
@@ -170,6 +170,17 @@ describe('MakerScheduleRunner 顺延 / 礼让', () => {
     expect(maker.createSession).not.toHaveBeenCalled();
     expect(h.send).not.toHaveBeenCalled();
     expect(mocks.resolveWorkingDir).not.toHaveBeenCalled();
+    expect(notifier.notify).not.toHaveBeenCalled();
+  });
+
+  it('defers a due one-shot while its task is moving without sending or notifying', async () => {
+    mocks.movedTask.mockReturnValueOnce({ state: 'moving', deviceId: 'studio', sessionId: 'new-1' });
+    const session = createSessionHarness(async () => ({ accepted: true }));
+    const { runner, notifier } = createRunnerHarness(session.session);
+
+    expect(await runner.fire(heartbeatSchedule({ recurring: false }), { ...createFireContext(), timed: true }))
+      .toMatchObject({ deferred: true, deferReason: 'task-moving', sessionId: 'heartbeat-session' });
+    expect(session.send).not.toHaveBeenCalled();
     expect(notifier.notify).not.toHaveBeenCalled();
   });
 

@@ -86,7 +86,7 @@ import {
   type ModelRouteRejectReason,
 } from '../maker-host/model-route-guard.js';
 
-import { ScheduleQueueInterruptedError, SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
+import { ScheduleQueueInterruptedError, SCHEDULER_RUN_ID_VENDOR_OPTION, TASK_MOVING_DEFER_REASON } from '@cindy/maker-scheduler';
 import type {
   Schedule,
   ScheduleRun,
@@ -600,6 +600,25 @@ class QueuedSlotUnavailableError extends Error {}
  */
 class RoutineDispatchDeferredError extends AcceptedCallbackDispatchCancelled {}
 
+interface TaskMoveBlock {
+  state: 'moving' | 'moved';
+  message: string;
+}
+
+class TaskMoveDispatchBlocked extends AcceptedCallbackDispatchCancelled {
+  constructor(readonly block: TaskMoveBlock) {
+    super('[SEND_CANCELLED_BEFORE_DISPATCH] ' + block.message);
+  }
+}
+
+function taskMoveBlockFromQueueRejection(message: string): TaskMoveBlock | undefined {
+  const detail = message.startsWith('[PRECONDITION_FAILED] ')
+    ? message.slice('[PRECONDITION_FAILED] '.length)
+    : message;
+  if (detail.startsWith('TASK_MOVING:')) return { state: 'moving', message: detail };
+  if (detail.startsWith('TASK_MOVED:')) return { state: 'moved', message: detail };
+}
+
 /**
  * 落库权限 / Plan 与运行中的会话都可读且稳定，但两者不同。权限切换在途时会话读不到稳定
  * 快照，不会走到这里；这种失配不会自行消失（例如会话以别的档位启动后一直运行），
@@ -696,7 +715,7 @@ export interface SchedulerRunnerRuntime {
   restoreScheduledTarget: typeof import('./restore-target.desktop').restoreScheduledTarget;
   resolveRecoveredWorkingDir?: (sessionId: string, workingDir: string) => string;
   /** Why a task takes no input here: it moved (or is moving) to another computer. Null when it does. */
-  movedTaskNote?: (sessionId: string) => string | null;
+  taskMoveBlock?: (sessionId: string) => TaskMoveBlock | null;
   peekWorkingDirectoryRecoveryNote?: (sessionId: string, workingDir: string) => string | null;
   consumeWorkingDirectoryRecoveryNote?: (sessionId: string, note: string) => void;
 }
@@ -1028,12 +1047,24 @@ export class MakerScheduleRunner implements ScheduleRunner {
       | 'routine-permission-unavailable'
       | 'routine-dispatch-invalidated'
       | 'queued-model-changed'
+      | typeof TASK_MOVING_DEFER_REASON
       | 'queue-wait-timeout',
   ): FireResult {
     this.deps.logger.info?.(
       `[runner] defer fire (${reason}) schedule=${schedule.id} retryIn=${RETRY_DELAY_MS}ms`,
     );
     return { sessionId, deferred: true, deferRetryMs: RETRY_DELAY_MS, deferReason: reason };
+  }
+
+  private readTaskMoveBlock(schedule: Schedule): TaskMoveBlock | null {
+    return schedule.targetSessionId ? this.runtime.taskMoveBlock?.(schedule.targetSessionId) ?? null : null;
+  }
+
+  private settleTaskMoveBlock(schedule: Schedule, ctx: FireContext, block: TaskMoveBlock): FireResult {
+    const sessionId = schedule.targetSessionId!;
+    if (block.state === 'moving') return this.deferFire(schedule, sessionId, TASK_MOVING_DEFER_REASON);
+    if (ctx.resumeSessionId) throw new Error(block.message);
+    return { skipped: true, sessionId, resultText: block.message };
   }
 
   /**
@@ -1393,6 +1424,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
   ): Promise<FireResult> {
     const waitingSessionId = await this.deps.findUsageLimitWait?.(schedule.id);
     throwIfFireAborted(ctx.signal, 'quota wait check');
+    const moveBlock = this.readTaskMoveBlock(schedule);
+    if (moveBlock) return this.settleTaskMoveBlock(schedule, ctx, moveBlock);
     if (waitingSessionId) {
       if (this.canDefer(schedule, ctx)) return this.deferFire(schedule, waitingSessionId, 'usage-limit-wait');
       const message = 'SCHEDULE_USAGE_LIMIT_WAIT: this schedule already has a task waiting for quota recovery';
@@ -1404,15 +1437,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const errMsg = `invalid effort: ${schedule.effort}`;
       await this.notifyFailureSilent(schedule, ctx, errMsg);
       throw new Error(errMsg);
-    }
-
-    // A task that moved to another computer is read-only here. Its own automations went along or
-    // were paused; anything else firing at it (a teammate's routine) skips, and the run says
-    // where the task continues now.
-    const movedNote = schedule.targetSessionId ? this.runtime.movedTaskNote?.(schedule.targetSessionId) : null;
-    if (movedNote) {
-      if (ctx.resumeSessionId) throw new Error(movedNote);
-      return { skipped: true, sessionId: schedule.targetSessionId!, resultText: movedNote };
     }
 
     // A scheduled message restores its ordinary target just like user input.
@@ -3162,6 +3186,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
       sendStarted = true;
+      const dispatchMoveBlock = this.readTaskMoveBlock(schedule);
+      if (dispatchMoveBlock) throw new TaskMoveDispatchBlocked(dispatchMoveBlock);
       const sendResult = await session.send(outgoingMessage as never, {
         origin,
         ...(isHeartbeat || schedule.source === 'bot' || agentDeviceId || ctx.webhook
@@ -3216,6 +3242,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
         },
         planMode: routinePermissions?.planMode ?? heartbeatPermissions?.planMode ?? false,
         onAccepted: async (signal) => {
+          const acceptingMoveBlock = this.readTaskMoveBlock(schedule);
+          if (acceptingMoveBlock) throw new TaskMoveDispatchBlocked(acceptingMoveBlock);
           // createSession 之后到真正 dispatch 之间仍会 await 模型切换、baseline
           // 等准备工作。复用 desktop session 时不能在这些准备阶段把用户正在跑的
           // turn 误标成 headless；只在本轮 send 真正跨过接受边界后 acquire。
@@ -3271,6 +3299,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             // to cancel this one pre-dispatch send.
             throw new RoutineDispatchDeferredError('Routine revision changed before dispatch');
           }
+          const lateMoveBlock = this.readTaskMoveBlock(schedule);
+          if (lateMoveBlock) throw new TaskMoveDispatchBlocked(lateMoveBlock);
           // 不在派发阶段提前 bump userSendAt / lastActivityAt：无论 silentWhenIdle
           // 还是轮内调用 schedule_silence_current_run，都要等本轮终态确认需要提醒或
           // 失败时（统一经 deliverScheduleRunNotification：finalizeRun /
@@ -3326,7 +3356,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       // A preparation guard proves this turn never reached the vendor. Reuse
       // the exact message. A deferral retries with a new clientId, so no tombstone is kept.
       if (
-        (err instanceof RoutineDispatchDeferredError ||
+        (err instanceof TaskMoveDispatchBlocked ||
+          err instanceof RoutineDispatchDeferredError ||
           err instanceof QueuedRouteDisabledError ||
           err instanceof ScheduledDispatchStoppedError) &&
         acceptedMessageClientId
@@ -3355,6 +3386,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // the engine's skipped settlement so cron/interval scheduling remains
         // owned by the engine, without a short deferred retry.
         return this.settleStoppedDispatch(schedule, ctx, session.id, holder, err);
+      }
+      if (err instanceof TaskMoveDispatchBlocked) {
+        waiter.stopListening();
+        ctx.signal.removeEventListener('abort', onAbort);
+        return this.settleTaskMoveBlock(schedule, ctx, err.block);
       }
       if (err instanceof ScheduledBillingWaitError) {
         waiter.stopListening();
@@ -3622,6 +3658,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
         },
         options,
       );
+    } catch (err) {
+      if (!ctx.signal.aborted && err instanceof TaskMoveDispatchBlocked) {
+        return this.settleTaskMoveBlock(schedule, ctx, err.block);
+      }
+      throw err;
     } finally {
       headlessTurn.closed = true;
       headlessTurn.release?.();
@@ -3778,6 +3819,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
 
     const enqueuePrompt = options?.enqueuePrompt ?? sq.enqueuePrompt.bind(sq);
+    const enqueueMoveBlock = this.readTaskMoveBlock(schedule);
+    if (enqueueMoveBlock) throw new TaskMoveDispatchBlocked(enqueueMoveBlock);
     const enqueueResult = await enqueuePrompt({
       signal: ctx.signal,
       sessionId,
@@ -3789,6 +3832,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
           : schedule.prompt,
       origin,
       onPreparing: async () => {
+        const preparingMoveBlock = this.readTaskMoveBlock(schedule);
+        if (preparingMoveBlock) throw new TaskMoveDispatchBlocked(preparingMoveBlock);
         const live = this.deps.maker.getSession(sessionId);
         const selection = routingBaseline.resolvedSelection;
         preparingLocalCodexRebuild = !live && schedule.targetSessionId === sessionId &&
@@ -3838,6 +3883,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         );
       },
       onPreparationFailed: (error) => {
+        if (error instanceof TaskMoveDispatchBlocked) failAfterAccept(error);
         failDispatch(error instanceof Error ? error : new Error(String(error)));
       },
       onAccepted: async (queuedPermissions) => {
@@ -4013,6 +4059,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
           blockAcceptedDispatch(live, 'routine revision changed');
           return;
         }
+        const acceptingMoveBlock = this.readTaskMoveBlock(schedule);
+        if (acceptingMoveBlock) {
+          const error = new TaskMoveDispatchBlocked(acceptingMoveBlock);
+          if (!acceptingReplacement) failDispatch(error);
+          failAfterAccept(error);
+          throw error;
+        }
         if (!waiterSlot.current) {
           // A shared reconnect revalidates acceptance on the replacement.
           // The existing waiter follows Maker lifecycle events for this run.
@@ -4052,7 +4105,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         failDispatch(err);
       },
       onPersistedFailure: (message, recovering) => {
-        if (recovering) {
+        const moveBlock = taskMoveBlockFromQueueRejection(message);
+        if (moveBlock && schedule.targetSessionId && !dispatched && !recovering) {
+          failDispatch(new TaskMoveDispatchBlocked(moveBlock));
+        } else if (recovering) {
           pendingRecoveryFailure = schedulerFailureDetail(message);
         } else {
           failDispatch(new Error(pendingRecoveryFailure === undefined
@@ -4064,8 +4120,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // → run 按 aborted 收尾，周期任务仍会重排。
         failDispatch(new ScheduleQueueInterruptedError('queued heartbeat prompt removed before dispatch (aborted)'));
       },
+    }).catch((error: unknown) => {
+      const moveBlock = error instanceof Error && taskMoveBlockFromQueueRejection(error.message);
+      if (moveBlock && schedule.targetSessionId && !dispatched) throw new TaskMoveDispatchBlocked(moveBlock);
+      throw error;
     });
     if ('retry' in enqueueResult) {
+      const moveBlock = this.readTaskMoveBlock(schedule);
+      if (moveBlock) throw new TaskMoveDispatchBlocked(moveBlock);
       // 崩溃恢复快照尚未成功读回 → 持久化去重做不了,顺延本次 fire(90s 后重试,
       // 届时恢复多半已完成);一次性任务无法顺延,按可见失败收口。
       if (this.canDefer(schedule, ctx)) {
@@ -4177,6 +4239,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
         });
       }
       if (dispatched) return;
+      const moveBlock = this.readTaskMoveBlock(schedule);
+      if (moveBlock) {
+        dispatchCancelled = true;
+        failDispatch(new TaskMoveDispatchBlocked(moveBlock));
+        sq.removeQueuedPrompt(sessionId, clientId);
+        return;
+      }
       if (!sq.isPromptTracked(sessionId, clientId)) {
         failDispatch(pendingRecoveryFailure !== undefined
           ? new Error(formatAutoResumeFailure(pendingRecoveryFailure))

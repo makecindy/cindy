@@ -39,9 +39,9 @@ export class MakerScheduleRunner extends SharedScheduleRunner {
       restoreScheduledTarget: (...args) => restoreScheduledTarget(...args),
       resolveRecoveredWorkingDir: (sessionId, workingDir) =>
         workingDirectoryRecovery.resolve(sessionId, workingDir),
-      movedTaskNote: (sessionId) => {
+      taskMoveBlock: (sessionId) => {
         const moved = readTaskMoveStateSafely(sessionId);
-        return moved ? taskMoveInputMessage(moved) : null;
+        return moved ? { state: moved.state, message: taskMoveInputMessage(moved) } : null;
       },
       peekWorkingDirectoryRecoveryNote: (sessionId, workingDir) =>
         workingDirectoryRecovery.peek(sessionId, workingDir),
