@@ -5,7 +5,7 @@
  * 而不是只对比 sha256。
  *
  * 设计:
- *   - publish 成功后,把当前 skill 目录原样复制到 userData/skillhub-snapshots/{name}/
+ *   - publish 成功后,把当前 skill 目录原样复制到该账号的 skillhub-snapshots/{name}/
  *     (使用 base64url(name) 做目录名,避免 ' / ' 这种少见但合法的 skill 名打穿)
  *   - 每个 skill 只保留最新一份(覆盖),不分版本
  *   - 排除规则 = folderHash 一致(明确高风险 / 平台噪声路径),保证 hash 对得上
@@ -44,18 +44,12 @@ export function getSnapshotPath(name: string, ownerId?: string | null): string {
 
 function readableSnapshotPath(name: string, ownerId?: string | null): string | null {
   try {
-    if (ownerId) {
-      const scoped = getSnapshotPath(name, ownerId);
-      const physical = path.join(fs.realpathSync.native(getUserDataDir()), path.relative(getUserDataDir(), scoped));
-      try {
-        if (fs.realpathSync.native(scoped) !== physical || !fs.lstatSync(scoped, { bigint: true }).isDirectory()) return null;
-        return physical;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null;
-      }
-    }
-    const legacy = getSnapshotPath(name);
-    return fs.statSync(legacy, { bigint: true }).isDirectory() ? legacy : null;
+    if (ownerId !== undefined && !ownerId) return null;
+    const snapshot = getSnapshotPath(name, ownerId);
+    const profile = getUserDataDir();
+    const physical = path.join(fs.realpathSync.native(profile), path.relative(profile, snapshot));
+    return fs.realpathSync.native(snapshot) === physical && fs.lstatSync(snapshot, { bigint: true }).isDirectory()
+      ? physical : null;
   } catch { return null; }
 }
 

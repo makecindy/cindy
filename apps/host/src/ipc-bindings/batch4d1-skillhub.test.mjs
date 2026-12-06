@@ -350,7 +350,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   assert.equal((await call('set-enabled', toggle)).cindyEnabled, false);
   assert.equal((await call('scan', scan)).skills.find(skill => skill.name === 'fixture').cindyEnabled, false);
   // Renew the same path's grant while an actual filesystem read is paused.
-  await writeSnapshot(absolutePath, 'fixture');
+  await writeSnapshot(absolutePath, 'fixture', owner.dataOwnerId);
   for (const [channel, params] of [['get-folder-hash', selection], ['get-snapshot-diff', { ...selection, name: 'fixture' }], ['compare-published', selection]]) {
     const entered = Promise.withResolvers();
     const resume = Promise.withResolvers();
@@ -376,7 +376,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     ['get-snapshot-diff', { absolutePath: privateSkill.absolutePath, name: 'private' }],
     ['compare-published', { absolutePath: privateSkill.absolutePath, skillId: privateSkill.id }],
   ];
-  await writeSnapshot(privateSkill.absolutePath, 'private'); // Intentional fixture setup, before the hold fingerprint.
+  await writeSnapshot(privateSkill.absolutePath, 'private', owner.dataOwnerId); // Intentional fixture setup, before the hold fingerprint.
   const beforePluginReads = fileTree(root);
   assert.equal((await call(...privateRecordReads[0])).manifest[0].path, 'SKILL.md');
   assert.equal((await call(...privateRecordReads[1])).hasSnapshot, true);

@@ -10,7 +10,7 @@ import { physicalIdentity } from '../../../desktop/src/main/skillhub/skillScanGr
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { renameSyncWithRetry, stageExclusiveFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
-import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
+import { RequestNotSentError, ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { getSnapshotPath, readPublishFile, stagePublishSnapshot } from '../../../desktop/src/main/skillhub/snapshot.js';
 import { SkillhubMarketService, type SkillhubMarketFetcher, type SetPublishedVisibilityParams, type UpdatePublishedFields } from '../../../desktop/src/main/skillhub/marketService.js';
 import { publishedManifest } from '../../../desktop/src/main/skillhub/publishedComparison.js';
@@ -64,6 +64,7 @@ interface PendingVisibility {
   visibility: SetPublishedVisibilityParams['visibility'];
   previousScope?: SetPublishedVisibilityParams['previousCatalogScope'];
   terminal?: 'rejected' | 'deleted';
+  dispatched?: boolean;
   memberId?: string;
   ownerType?: string;
 }
@@ -115,7 +116,8 @@ function readReceipt(dir: string): Pending | null {
         || (value.previousScope !== undefined && !['market', 'team'].includes(value.previousScope))) {
         throw new Error('Invalid visibility receipt');
       }
-      if (value.terminal !== undefined && value.terminal !== 'rejected' && value.terminal !== 'deleted') throw new Error('Invalid visibility receipt');
+      if ((value.terminal !== undefined && value.terminal !== 'rejected' && value.terminal !== 'deleted')
+        || (value.dispatched !== undefined && typeof value.dispatched !== 'boolean')) throw new Error('Invalid visibility receipt');
       return value as PendingVisibility;
     }
     if (typeof value.folderHash !== 'string' || !hash.test(value.folderHash)
@@ -342,7 +344,7 @@ export function createSkillhubPublication(
         const checkStage = bindStage(dir, check);
         checkStage();
         const receipt = readReceipt(dir);
-        if (receipt && !('kind' in receipt) && receipt.dispatched === false) {
+        if (receipt?.dispatched === false) {
           checkStage();
           fs.rmSync(dir, { recursive: true, force: true });
           rejected.delete(dir); attemptedRecovery.delete(dir);
@@ -498,14 +500,17 @@ export function createSkillhubPublication(
   }
 
   function market(ctx: Context, updateRegistryCatalogScope?: ConstructorParameters<typeof SkillhubMarketService>[0]['updateRegistryCatalogScope'],
-    beforeRequest?: () => void) {
+    beforeRequest?: () => void, beforeDispatch?: () => void) {
     const check = service.beginWrite(ctx);
     const ownerCtx = detached(ctx);
     return new SkillhubMarketService({
       fetch: (route, options) => {
         check();
         beforeRequest?.();
-        return ownerFetch(ownerCtx)(route, { ...options, beforeHop: check, beforeDispatch: check });
+        return ownerFetch(ownerCtx)(route, { ...options, beforeHop: check, beforeDispatch: () => {
+          check();
+          beforeDispatch?.();
+        } });
       },
       assertWriteAllowed: () => {
         check();
@@ -521,6 +526,7 @@ export function createSkillhubPublication(
     const ownerId = ctx.owner.dataOwnerId!;
     if (operations.has(ownerId)) throwIpcError('PRECONDITION_FAILED', 'Another publication is in progress');
     const operation: { dir?: string; check?: () => void } = {};
+    let dispatched = false;
     operations.set(ownerId, operation);
     try {
       await recover(ctx);
@@ -530,6 +536,7 @@ export function createSkillhubPublication(
       const receipt: PendingVisibility = {
         kind: 'visibility', name: params.name, authorId,
         visibility: params.visibility, previousScope: params.previousCatalogScope,
+        dispatched: false,
         ...(ports.memberId?.() ? { memberId: ports.memberId!()! } : {}),
         ...(ports.ownerType?.() ? { ownerType: ports.ownerType!()! } : {}),
       };
@@ -545,9 +552,18 @@ export function createSkillhubPublication(
         operation.dir = fs.mkdtempSync(path.join(work, 'publish-'));
         operation.check = bindStage(operation.dir, check);
         writeReceipt(operation.dir, receipt, operation.check);
+      }, () => {
+        const dir = operation.dir!;
+        const checkStage = operation.check!;
+        checkStage();
+        const pending = readReceipt(dir);
+        if (!pending || !('kind' in pending) || pending.terminal) throw new Error('Visibility receipt missing before dispatch');
+        if (!pending.dispatched) writeReceipt(dir, { ...pending, dispatched: true }, checkStage);
+        dispatched = true;
       });
       return await current.setPublishedVisibility(params);
     } catch (err) {
+      if (!dispatched && err instanceof RequestNotSentError && err.cause instanceof Error) throw err.cause;
       if (operation.dir && err instanceof ServerApiError && err.statusCode >= 400 && err.statusCode < 500 && err.statusCode !== 408) {
         try {
           const receipt = readReceipt(operation.dir);

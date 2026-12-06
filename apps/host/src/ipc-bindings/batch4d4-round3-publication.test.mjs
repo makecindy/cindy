@@ -145,7 +145,9 @@ async function fixture(context, controls = {}) {
       return reply({deleted:true});
     }
     if (route.endsWith('/set-visibility')) {
+      if (controls.dropVisibility) return res.destroy();
       if (controls.holdVisibility) enterHold();
+      if (controls.acceptVisibility) return reply({ visibility: 'shared' });
       return reply({error:{code:'NOT_AUTHOR',message:'Synthetic denial'}},403);
     }
     assert.equal(req.method,'GET');
@@ -163,10 +165,14 @@ async function fixture(context, controls = {}) {
   const hubUrl = await listen(t, hub);
   const logs = [];
   const bindings = () => skillhubIpcBindings({ skillhub: {
-    getMaker: () => ({ listCustomizations: async () => ({ errors: [], items: [
-      { kind: 'skill', engine: 'claude-code', scope: controls.userSkill ? 'user' : 'project', name, absolutePath,
-        mdPath: path.join(absolutePath, 'SKILL.md'), ...(controls.userSkill ? {} : { workingDir: project }) },
-    ] }) }),
+    getMaker: () => ({ listCustomizations: async () => {
+      const pause = controls.pauseScan;
+      if (pause) { pause.started.resolve(); await pause.release.promise; }
+      return { errors: [], items: controls.omitSkill ? [] : [
+        { kind: 'skill', engine: 'claude-code', scope: controls.userSkill ? 'user' : 'project', name, absolutePath,
+          mdPath: path.join(absolutePath, 'SKILL.md'), ...(controls.userSkill ? {} : { workingDir: project }) },
+      ] };
+    } }),
     getProjectRoots: async () => controls.userSkill ? [] : [project],
     getProjectRootsSync: () => controls.userSkill ? [] : [project],
     getManagedSkillRoots: () => [], getBuiltInSkills: () => [],
@@ -209,7 +215,11 @@ async function fixture(context, controls = {}) {
     entries: SKILLHUB_IPC, bindings: bindings(), assertWritable, log: event => logs.push(event),
   });
   let route = newRoute();
-  const ipcRoute = { manifest: () => route.manifest(), handle: args => route.handle(args) };
+  const ipcRoute = { manifest: () => route.manifest(), handle: args => {
+    const result = route.handle(args);
+    if (args.channel === 'skillhub:publish') controls.publishEntered?.resolve();
+    return result;
+  } };
   const token = 'fixture-local-token';
   const server = createHostServer({ instanceId: 'fixture-host', token, isOwnerReady: () => true,
     probe: () => ({}), ipcRoute, events, getAuthState: () => ({ ...owner, canEnterApp: true }) });
@@ -252,6 +262,51 @@ test('a user Skill publishes and reconciles after a hold without a project', { t
   assert.match(fs.readFileSync(path.join(fixtureState.absolutePath, 'SKILL.md'), 'utf8'), /^version: 1.1.0$/m);
   assert.equal(fixtureState.commits.length, 1);
 });
+
+test('publishing after rename waits for the refresh already in progress', { timeout: 5000 }, async t => {
+  const controls = { publishEntered: Promise.withResolvers() };
+  const fixtureState = await fixture(t, controls);
+  const pause = controls.pauseScan = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+  t.after(pause.release.resolve);
+  const refresh = fixtureState.scan();
+  await pause.started.promise;
+  const publishing = capture(fixtureState.publish());
+  await controls.publishEntered.promise;
+  pause.release.resolve();
+  assert.equal((await refresh).success, true);
+  assert.equal((await publishing).success, true);
+  assert.equal(fixtureState.commits.length, 1);
+});
+
+for (const [mode, title] of [
+  ['pending', 'an unchanged pending refresh does not interrupt publication'],
+  ['completed', 'a completed refresh that confirms the grant does not interrupt publication'],
+  ['omitted', 'a completed refresh that drops a grant stops publication'],
+]) {
+  test(title, { timeout: 5000 }, async t => {
+    const controls = { bInit: Promise.withResolvers(), bRelease: Promise.withResolvers() };
+    const fixtureState = await fixture(t, controls);
+    t.after(controls.bRelease.resolve);
+    const publishing = capture(fixtureState.publish());
+    await controls.bInit.promise;
+    controls.omitSkill = mode === 'omitted';
+    const pause = controls.pauseScan = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+    t.after(pause.release.resolve);
+    const refresh = fixtureState.scan();
+    await pause.started.promise;
+    if (mode !== 'pending') {
+      pause.release.resolve();
+      assert.equal((await refresh).success, true);
+    }
+    controls.bRelease.resolve();
+    const result = await publishing;
+    pause.release.resolve();
+    assert.equal((await refresh).success, true);
+    if (mode === 'omitted') assert.notEqual(result.success, true);
+    else assert.equal(result.success, true);
+    assert.equal(fixtureState.commits.length, mode === 'omitted' ? 0 : 1);
+  });
+}
 for (const [operation,token] of [['commit',2],['DELETE',1]]) {
   test('P1-1 '+operation+' at actual dispatch', async t=>{
     const f=await fixture(t,{holdOnToken:token});
@@ -358,6 +413,33 @@ test('P1-4(b) visibility rejection crossing hold keeps history after rebuild',as
   const retry=await capture(f.invoke('set-published-visibility',[{name:f.name,visibility:'shared'}],null));
   assert.equal(retry.code,'REMOTE_RESULT_UNKNOWN');
   console.log('cross-hold visibility',{ack,exits,retry,commits:f.commits.length,requests:f.requests});
+});
+
+test('an unsent visibility update is cleared after a hold and can be retried', { timeout: 5000 }, async t => {
+  const fixtureState = await fixture(t, { holdOnToken: 1, acceptVisibility: true });
+  const change = () => fixtureState.invoke('set-published-visibility', [{ name: fixtureState.name, visibility: 'shared' }], null);
+  assert.equal((await capture(change())).code, 'PRECONDITION_FAILED');
+  assert.equal(fixtureState.held(), true);
+  assert.equal(fixtureState.stages().length, 1);
+  assert.equal(fixtureState.requestsOf('POST', '/set-visibility'), 0);
+
+  assert.equal((await fixtureState.resetRoute()).success, true);
+  assert.deepEqual(fixtureState.requests, []);
+  assert.equal(fixtureState.stages().length, 0);
+  assert.equal((await change()).success, true);
+  assert.equal(fixtureState.requestsOf('POST', '/set-visibility'), 1);
+  assert.equal(fixtureState.stages().length, 0);
+});
+
+test('an unacknowledged visibility update is not sent again after rebuilding', { timeout: 5000 }, async t => {
+  const fixtureState = await fixture(t, { dropVisibility: true });
+  const change = () => fixtureState.invoke('set-published-visibility', [{ name: fixtureState.name, visibility: 'shared' }], null);
+  assert.notEqual((await capture(change())).success, true);
+  assert.equal(fixtureState.requestsOf('POST', '/set-visibility'), 1);
+  assert.equal((await fixtureState.resetRoute()).success, true);
+  assert.equal((await capture(change())).code, 'REMOTE_RESULT_UNKNOWN');
+  assert.equal(fixtureState.requestsOf('POST', '/set-visibility'), 1);
+  assert.equal(fixtureState.stages().length, 1);
 });
 test('pre-commit writes run before the receipt exists and the publication still succeeds',async t=>{
   const controls={bInit:Promise.withResolvers(),bRelease:Promise.withResolvers()};
