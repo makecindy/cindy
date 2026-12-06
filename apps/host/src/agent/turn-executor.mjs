@@ -794,7 +794,7 @@ export function createTurnExecutor(deps) {
       const productOwner = deps.productTurn && (event.type === 'done' || isTerminalTurnErrorEvent(event))
         && event.turnScope !== 'background' && !isTurnContinuationBoundaryEvent(event)
         ? guardProductTurn(sessionId, () => deps.productTurn.capture(session, event)) : null;
-      const recoveryTerminal = recovery && event.type === 'error' && isTerminalTurnErrorEvent(event)
+      const recoveryTerminal = recovery && !turn.assertMarkerCurrent && event.type === 'error' && isTerminalTurnErrorEvent(event)
         && event.turnScope !== 'background'
         ? { session, event, history, fields, isStopping: deps.isStoppingRuntime(), isGatewayProxyTokenRecovery: gatewayKeyRejected,
           // A recovery that claims the terminal holds its failure; its final failure settles it.
@@ -1558,22 +1558,16 @@ export function createTurnExecutor(deps) {
       turn.goalReservation = { session, get generation() { return turn.generation; }, settled };
       turn.observeGoalEvent = observe;
       turn.confirmGoalSettlement = resolve;
-      pendingGoalTurns.set(id, turn);
       return turn.goalReservation;
     },
     pendingGoalSettlement(id) {
       const turn = pendingGoalTurns.get(id);
-      return turn?.terminal && !turn.running ? turn.goalReservation : undefined;
+      return turn?.terminal && !turn.running ? turn : undefined;
     },
-    confirmGoalSettlement(id, reservation) {
-      const turn = pendingGoalTurns.get(id);
-      if (turn?.goalReservation !== reservation || !turn.goalEndDurable) return;
+    confirmGoalSettlement(id, turn) {
+      if (pendingGoalTurns.get(id) !== turn || !turn.goalEndDurable) return;
       pendingGoalTurns.delete(id);
-      turn.confirmGoalSettlement();
-    },
-    discardUndispatchedGoalSettlement(id, reservation) {
-      const turn = pendingGoalTurns.get(id);
-      if (turn?.goalReservation === reservation && !turn.terminal) pendingGoalTurns.delete(id);
+      turn.confirmGoalSettlement?.();
     },
     async beginHostTurn(id, assertAdmission, assertMarkerCurrent) {
       deps.assertCurrent();
@@ -1595,6 +1589,7 @@ export function createTurnExecutor(deps) {
       historyFor(id).noteTurnStarted(id);
       turn.preparing = (async () => {
         await deps.markStarted?.(id, assertAdmission);
+        if (assertMarkerCurrent) pendingGoalTurns.set(id, turn);
         deps.assertCurrent();
         if (turns.get(id) !== turn || deps.getMaker()?.getSession(id) !== session) throw new Error('Host Session was replaced');
       })();
@@ -1610,7 +1605,10 @@ export function createTurnExecutor(deps) {
         if (assertMarkerCurrent) settleGitBaseline(id, turn, 'discard');
         if (!turn.running || turn.terminal) return;
         try { assertAdmission?.(); }
-        catch { turn.withdrawnOnBoundary = true; }
+        catch {
+          turn.withdrawnOnBoundary = true;
+          if (pendingGoalTurns.get(id) === turn) pendingGoalTurns.delete(id);
+        }
         await finish(id, turn);
       };
     },

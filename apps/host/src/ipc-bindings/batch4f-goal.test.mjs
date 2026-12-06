@@ -14,6 +14,7 @@ import { asc, eq } from 'drizzle-orm';
 import {
   findHostIpcEntry, HOST_IPC_FAMILIES, HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
+import { CODEX_HISTORY_OVERSIZED_REASON, CONTEXT_OVERFLOW_REASON, UNSUPPORTED_REQUEST_OPTION_REASON } from '@cindy/maker-core';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { messages, sessionGoals, sessions } from '../../../desktop/src/main/localDb/schema.ts';
@@ -46,7 +47,7 @@ const TOKEN = 'fixture-token';
 const logger = { info() {}, warn() {}, error() {} };
 const deferred = () => Promise.withResolvers();
 
-async function fixture(context, gitSnapshot, { silentStopEnabled = true } = {}) {
+async function fixture(context, gitSnapshot, { silentStopEnabled = true, rollover } = {}) {
   const t = lifoCleanup(context);
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-goal-http-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -98,7 +99,7 @@ async function fixture(context, gitSnapshot, { silentStopEnabled = true } = {}) 
   let onAbort = () => {};
   const abort = live.abort.bind(live);
   live.send = async (message, options) => {
-    if (rejectProvider()) return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    if (rejectProvider(options)) return { accepted: false, reason: 'provider-rejected-before-dispatch' };
     return providerReceipt(await providerSend(message, {
       ...options,
       beforeProviderStart: () => receive(options),
@@ -113,6 +114,7 @@ async function fixture(context, gitSnapshot, { silentStopEnabled = true } = {}) 
   const queueHooks = hostRuntimeSelectionQueueHooks(() => selection, { isSessionRestarting: () => false });
   const queue = createInputQueue({
     ...queueHooks,
+    getRecoveryRollover: rollover && (() => rollover),
     userDataDir: () => root,
     hasAssistantProgressAfter: async () => true,
     getGitSnapshot: () => gitSnapshot,
@@ -710,6 +712,57 @@ test('an unsettled Goal keeps its turn marker when IM attempts a direct turn und
   assert.equal((await sendIm()).accepted, true);
   assert.equal(f.live.sent.length, 2);
 });
+
+for (const reason of [CONTEXT_OVERFLOW_REASON, CODEX_HISTORY_OVERSIZED_REASON, UNSUPPORTED_REQUEST_OPTION_REASON]) {
+  test('a Goal error never replays an ordinary input: ' + reason, { timeout: 10_000 }, async t => {
+    const claims = [];
+    const f = await fixture(t, undefined, { rollover: {
+      claim(...args) { claims.push(args); return 'claimed'; },
+      async tryRecover() { return true; },
+    } });
+    assert.equal((await f.set()).status, 200);
+    const stream = new AbortController();
+    t.after(() => stream.abort());
+    const response = await f.connect(stream.signal);
+    const identity = { sessionInstanceId: f.live.instanceId, sessionTurnGeneration: f.live.generation,
+      turnOrigin: f.live.getCurrentTurnOrigin(), turnScope: 'foreground' };
+    f.live.emit({ type: 'error', data: { message: 'Fixture recoverable error', reason, isTerminal: true }, ...identity });
+    f.live.emit({ type: 'done', data: {}, ...identity });
+    const update = (await readGoalPush(response)).payload.goal;
+    assert.equal(update.status, 'blocked');
+    assert.deepEqual(claims, []);
+    assert.equal(f.live.sent.length, 1);
+    assert.equal(f.a.client.drizzle.select().from(messages).all().filter(row => row.role === 'error').length, 1);
+  });
+}
+
+for (const refusal of ['before reserve', 'after reserve', 'throw after reserve']) {
+  test('an undispatched Goal keeps its failed marker until Resume: ' + refusal, { timeout: 10_000 }, async t => {
+    const f = await fixture(t);
+    f.a.sqlite.exec(
+      "CREATE TEMP TRIGGER fail_goal_end BEFORE UPDATE OF last_turn_ended_at ON sessions BEGIN SELECT RAISE(FAIL, 'fixture EIO'); END",
+    );
+    const marker = f.a.sqlite.prepare('SELECT active_turn_started_at, last_turn_ended_at FROM sessions WHERE id = ?');
+    f.rejectSend(options => {
+      if (refusal !== 'before reserve') options.onTurnReserved(f.live.generation + 1);
+      if (refusal === 'throw after reserve') throw new Error('fixture provider throw');
+      return true;
+    });
+    await f.set();
+    const before = marker.get(TASK);
+    assert.ok(before.active_turn_started_at > 0);
+    assert.equal(before.last_turn_ended_at, null);
+    const beginIm = () => withSendToSessionLock(TASK, () => f.queue.beginImTurnUnderSendLock(TASK));
+    await assert.rejects(beginIm, /PRECONDITION_FAILED.*Goal/);
+    assert.deepEqual(marker.get(TASK), before);
+    assert.equal(f.live.sent.length, 0);
+
+    f.a.sqlite.exec('DROP TRIGGER fail_goal_end');
+    assert.equal((await f.resume()).status, 200);
+    assert.ok(marker.get(TASK).last_turn_ended_at >= before.active_turn_started_at);
+    await beginIm();
+  });
+}
 
 for (const boundary of ['fast terminal and objective write failure', 'user Stop']) {
   test('the Goal end marker stays protected after ' + boundary, { timeout: 10_000 }, async t => {

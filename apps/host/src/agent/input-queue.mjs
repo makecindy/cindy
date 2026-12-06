@@ -839,10 +839,7 @@ export function createInputQueue(deps) {
             }
             throw error;
           } finally {
-            if (!accepted) {
-              if (reservation) executor.discardUndispatchedGoalSettlement(id, reservation);
-              await abandon?.();
-            }
+            if (!accepted) await abandon?.();
           }
         }, signal),
       wireHostSession: session => { assertCurrent(); executor.wireHostSession(session); },
