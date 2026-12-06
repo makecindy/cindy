@@ -147,7 +147,7 @@ async function fixture(context, controls = {}) {
     if (route.endsWith('/set-visibility')) {
       if (controls.dropVisibility) return res.destroy();
       if (controls.holdVisibility) enterHold();
-      if (controls.acceptVisibility) return reply({ visibility: 'shared' });
+      if (controls.acceptVisibility) return reply({ visibility: controls.visibilityResult ?? 'shared' });
       return reply({error:{code:'NOT_AUTHOR',message:'Synthetic denial'}},403);
     }
     assert.equal(req.method,'GET');
@@ -168,7 +168,8 @@ async function fixture(context, controls = {}) {
       return reply({slug:name,version:'1.1.0',files});
     }
     return reply({slug:name,version:controls.hubVersion ?? '1.1.0',pendingVersion:controls.pendingVersion,
-      moderationStatus:controls.moderationStatus,visibility:'public',owner:{slug:'fixture-author',name:'Fixture'},isMine:true});
+      moderationStatus:controls.moderationStatus,visibility:controls.publishedVisibility ?? 'public',
+      visibilityReview:controls.visibilityReview,owner:{slug:'fixture-author',name:'Fixture'},isMine:true});
   });
   const hubUrl = await listen(t, hub);
   const logs = [];
@@ -461,6 +462,46 @@ test('an unacknowledged visibility update is not sent again after rebuilding', {
   assert.equal(fixtureState.requestsOf('POST', '/set-visibility'), 1);
   assert.equal(fixtureState.stages().length, 1);
 });
+for (const state of ['rejected', 'pending', 'unknown']) {
+  test('unacknowledged public visibility settles according to review state: ' + state, { timeout: 5000 }, async t => {
+    const controls = { dropVisibility: true, publishedVisibility: 'shared' };
+    const f = await fixture(t, controls);
+    await registry.addInstall(f.name, f.absolutePath, { ...row('fixture-author', '1.0.0'), catalogScope: 'team' });
+    const before = await registry.getInstall(f.name, f.absolutePath);
+    const changeVisibility = visibility => f.invoke('set-published-visibility', [{
+      name: f.name, visibility, previousCatalogScope: 'team',
+    }], null);
+    assert.notEqual((await capture(changeVisibility('public'))).success, true);
+    assert.equal(f.stages().length, 1);
+    assert.equal(f.requestsOf('POST', '/set-visibility'), 1);
+
+    if (state !== 'unknown') controls.visibilityReview = { requestedVisibility: 'public', status: state };
+    const requestsBefore = f.requests.length;
+    assert.equal((await f.resetRoute()).success, true);
+    assert.ok(f.requests.slice(requestsBefore).every(([method]) => method === 'GET'));
+    assert.equal(f.requestsOf('POST', '/set-visibility'), 1);
+    const after = await registry.getInstall(f.name, f.absolutePath);
+    if (state === 'pending') {
+      assert.deepEqual(f.stages(), []);
+      assert.equal(after?.catalogScope, undefined);
+    } else {
+      assert.deepEqual(after, before);
+      if (state === 'rejected') {
+        assert.deepEqual(f.stages(), []);
+        controls.dropVisibility = false;
+        controls.acceptVisibility = true;
+        controls.visibilityResult = 'private';
+        assert.equal((await changeVisibility('private')).success, true);
+        assert.equal(f.requestsOf('POST', '/set-visibility'), 2);
+      } else {
+        assert.equal(f.stages().length, 1);
+        assert.equal((await capture(changeVisibility('private'))).code, 'REMOTE_RESULT_UNKNOWN');
+        assert.equal(f.requestsOf('POST', '/set-visibility'), 1);
+      }
+    }
+  });
+}
+
 test('pre-commit writes run before the receipt exists and the publication still succeeds',async t=>{
   const controls={bInit:Promise.withResolvers(),bRelease:Promise.withResolvers()};
   const f=await fixture(t,controls);

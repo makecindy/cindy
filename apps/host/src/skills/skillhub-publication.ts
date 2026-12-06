@@ -72,6 +72,7 @@ type Pending = PendingPublication | PendingVisibility;
 class PublicationSourceUnavailable extends Error {}
 
 type PublicationProof = { mode: 'apply' | 'repair-only'; authorId: string };
+type VisibilityProof = { mode: 'apply'; authorId: string } | { mode: 'retire' };
 
 function isLaterRelease(current: string | null | undefined, previous: string): boolean {
   const release = /^\d+\.\d+\.\d+$/;
@@ -181,6 +182,14 @@ export function createSkillhubPublication(
   // proves the current publication through GETs only.
   const rejected = new Set<string>();
   const attemptedRecovery = new Map<string, number>();
+
+  function retireReceipt(dir: string, check: () => void): void {
+    check();
+    fs.rmSync(dir, { recursive: true, force: true });
+    rejected.delete(dir);
+    attemptedRecovery.delete(dir);
+  }
+
   onAppSessionInvalidated(() => {
     active?.service.cancel();
     active?.service.stopScanPoll();
@@ -316,8 +325,7 @@ export function createSkillhubPublication(
     } catch (error) {
       if (!(error instanceof PublicationSourceUnavailable)) throw error;
     }
-    checkScope();
-    fs.rmSync(dir, { recursive: true });
+    retireReceipt(dir, checkScope);
   }
 
   async function provePublished(ctx: Context, receipt: PendingPublication): Promise<PublicationProof | null> {
@@ -340,17 +348,18 @@ export function createSkillhubPublication(
     await registryService.updateCatalogScopeForSkill(receipt.name,
       receipt.visibility === 'shared' ? 'team' : undefined, receipt.previousScope,
       { strict: true, authorId: receipt.authorId, check });
-    check();
-    fs.rmSync(dir, { recursive: true });
+    retireReceipt(dir, check);
   }
 
-  async function proveVisibility(ctx: Context, receipt: PendingVisibility): Promise<string | null> {
+  async function proveVisibility(ctx: Context, receipt: PendingVisibility): Promise<VisibilityProof | null> {
     const market = new SkillhubMarketService({ fetch: ownerFetch(ctx) });
     const response = await market.info(receipt.name, receipt.visibility === 'shared' ? 'team' : undefined);
-    if (!('info' in response) || !(response.info?.isMine || response.info?.canManage)) return null;
-    const effective = response.info.visibilityReview?.status === 'pending'
-      ? response.info.visibilityReview.requestedVisibility : response.info.publishedVisibility;
-    return effective === receipt.visibility ? response.info.authorId : null;
+    if (!('info' in response) || !(response.info?.isMine || response.info?.canManage) || !response.info.authorId) return null;
+    const review = response.info.visibilityReview;
+    const effective = review?.status === 'pending' ? review.requestedVisibility : response.info.publishedVisibility;
+    if (effective === receipt.visibility) return { mode: 'apply', authorId: response.info.authorId };
+    if (review?.status === 'rejected' && review.requestedVisibility === receipt.visibility) return { mode: 'retire' };
+    return null;
   }
 
   async function recover(ctx: Context, waitMs = PUBLICATION_RECOVERY_FOREGROUND_WAIT_MS) {
@@ -381,10 +390,7 @@ export function createSkillhubPublication(
           checkStage();
           const receipt = readReceipt(dir);
           if (!receipt || receipt.dispatched === false || rejected.has(dir) || receipt.terminal) {
-            checkStage();
-            fs.rmSync(dir, { recursive: true, force: true });
-            rejected.delete(dir);
-            attemptedRecovery.delete(dir);
+            retireReceipt(dir, checkStage);
             continue;
           }
           const now = Date.now();
@@ -392,19 +398,18 @@ export function createSkillhubPublication(
           remoteChecks++;
           attemptedRecovery.set(dir, now);
           if ('kind' in receipt) {
-            const authorId = await proveVisibility(ownerCtx, receipt);
-            if (!authorId) continue;
-            if (receipt.authorId !== authorId) {
-              receipt.authorId = authorId;
-              writeReceipt(dir, receipt, checkStage);
+            const proof = await proveVisibility(ownerCtx, receipt);
+            if (!proof) continue;
+            if (proof.mode === 'retire') {
+              retireReceipt(dir, checkStage);
+            } else {
+              await finalizeVisibility(dir, { ...receipt, authorId: proof.authorId }, checkStage);
             }
-            await finalizeVisibility(dir, receipt, checkStage);
           } else {
             const proof = await provePublished(ownerCtx, receipt);
             if (!proof) continue;
             await finalize(ownerCtx, dir, receipt, checkStage, proof);
           }
-          attemptedRecovery.delete(dir);
         } catch { /* Keep the receipt and its exact snapshot for the next writable access. */ }
       }
     };
@@ -516,11 +521,7 @@ export function createSkillhubPublication(
     } finally {
       operations.delete(ownerId);
       if (!durable && operation.dir && checkStage) {
-        try {
-          checkStage();
-          fs.rmSync(operation.dir, { recursive: true, force: true });
-          rejected.delete(operation.dir);
-        }
+        try { retireReceipt(operation.dir, checkStage); }
         catch { /* A later writable access removes the uncommitted stage. */ }
       }
     }
@@ -634,10 +635,7 @@ export function createSkillhubPublication(
           if (target && receipt && JSON.stringify(receipt) === JSON.stringify(target.receipt)) {
             const checkStage = bindStage(target.dir, check);
             writeReceipt(target.dir, { ...receipt, terminal: 'deleted' }, checkStage);
-            checkStage();
-            fs.rmSync(target.dir, { recursive: true, force: true });
-            rejected.delete(target.dir);
-            attemptedRecovery.delete(target.dir);
+            retireReceipt(target.dir, checkStage);
           }
         } catch { /* Keep the remote deletion result if the profile is no longer writable. */ }
         return result;
