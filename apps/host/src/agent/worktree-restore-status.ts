@@ -141,7 +141,16 @@ export async function readHostWorktreeRestoreStatus(
   const parsed = parseManagedWorktreePath(normalized);
   if (!parsed) return { state: 'no-worktree' };
 
-  const repo = (await resolveOwnedDirectory(parsed.baseRepo, scope)) ?? denied();
+  const ownedRepo = await resolveOwnedDirectory(parsed.baseRepo, scope);
+  if (!ownedRepo) {
+    if (row.projectDir && path.isAbsolute(row.projectDir) && path.resolve(row.projectDir) === parsed.baseRepo
+      && row.worktreePath && path.isAbsolute(row.worktreePath) && path.resolve(row.worktreePath) === normalized
+      && !(await boundProbe(parsed.baseRepo, budget, () => directoryExists(parsed.baseRepo)))) {
+      return { state: 'gone', worktreePath: worktree };
+    }
+    denied();
+  }
+  const repo = ownedRepo;
   const parent = path.join(repo, path.basename(path.dirname(normalized)));
   const candidate = path.join(parent, parsed.name);
   const { checkout, exists } = await boundProbe(candidate, budget, async () => {
@@ -210,8 +219,9 @@ export async function readHostWorktreeRestoreStatus(
       return record;
     },
     async refExists(_baseRepo, ref) {
-      try { return (await runGit(['rev-parse', '--verify', '--quiet', ref])).stdout.trim().length > 0; }
-      catch { return false; }
+      const { stdout, stderr } = await runGit(['for-each-ref', '--count=1', '--format=%(refname)', ref]);
+      if (stderr.trim()) throw new Error('Cannot verify worktree recovery branch');
+      return stdout.trim() === ref;
     },
     getRestorableSnapshotSha: (base, id, options) => getRestorableSnapshotSha(base, id, { ...options, runGit }),
     getRestorableAutoStashSha: (base, id, name, options) => getRestorableAutoStashSha(base, id, name, { ...options, runGit }),

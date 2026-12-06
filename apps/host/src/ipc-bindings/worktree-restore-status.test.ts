@@ -220,9 +220,41 @@ test('restore status refuses repository, checkout and Git metadata paths outside
   const foreignGit = path.join(outside, '.git');
   fs.mkdirSync(foreignGit);
   fs.writeFileSync(path.join(foreignGit, 'HEAD'), 'ref: refs/heads/cindy/live\n');
-  fs.writeFileSync(path.join(f.live, '.git'), 'gitdir: ' + foreignGit + '\n');
-  await assert.rejects(f.invoke('live'), { code: 'PERMISSION_DENIED' });
+  const foreignGitCheckout = path.join(f.repo, '.cindy-worktrees', 'foreign-git');
+  fs.mkdirSync(foreignGitCheckout);
+  fs.writeFileSync(path.join(foreignGitCheckout, '.git'), 'gitdir: ' + foreignGit + '\n');
+  f.bindPath('missing', foreignGitCheckout);
+  await assert.rejects(f.invoke('missing'), { code: 'PERMISSION_DENIED' });
   assert.equal(f.routeResult()?.status, 403);
+});
+
+test('a missing bound project is gone without reading through a dangling project link', async t => {
+  const f = await fixture(t);
+  fs.renameSync(f.repo, path.join(f.root, 'moved'));
+  const before = fingerprint(f.root);
+  assert.deepEqual(await f.invoke('missing'), { state: 'gone', worktreePath: f.missing });
+  assert.deepEqual(fingerprint(f.root), before);
+
+  fs.symlinkSync(path.join(f.root, 'nonexistent'), f.repo, 'junction');
+  await assert.rejects(f.invoke('missing'), { code: 'PERMISSION_DENIED' });
+});
+
+test('an unverifiable repository does not report a missing branch', async t => {
+  const f = await fixture(t);
+  f.git('branch', '-D', 'xdt/missing');
+  assert.deepEqual(await f.invoke('missing'), { state: 'gone', worktreePath: f.missing });
+
+  f.git('branch', 'xdt/missing');
+  fs.writeFileSync(path.join(f.repo, '.git', 'refs', 'heads', 'xdt', 'missing'), 'invalid\n');
+  const brokenRef = fingerprint(f.root);
+  await assert.rejects(f.invoke('missing'), { code: 'INTERNAL' });
+  assert.deepEqual(fingerprint(f.root), brokenRef);
+
+  fs.writeFileSync(path.join(f.repo, '.git', 'HEAD'), 'invalid\n');
+  const before = fingerprint(f.root);
+  await assert.rejects(f.invoke('missing'), { code: 'INTERNAL' });
+  assert.equal(f.routeResult()?.status, 500);
+  assert.deepEqual(fingerprint(f.root), before);
 });
 
 test('restore status refuses to deliver a snapshot following a switch of account or DB epoch', async t => {
