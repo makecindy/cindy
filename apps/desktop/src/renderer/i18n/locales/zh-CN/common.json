@@ -21040,7 +21040,10 @@
         "finishSendToFeishu": "完成时发送到飞书机器人",
         "finishSendToWecomGroup": "完成时发送到企业微信群",
         "configWecomGroup": "配置企业微信群通知",
-        "configFeishu": "配置飞书机器人"
+        "configFeishu": "配置飞书机器人",
+        "finishSendToGroup": "发到群聊",
+        "groupPickerPlaceholder": "选择群聊",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "运行任务",
@@ -21676,6 +21679,26 @@
     "aiResolve": {
       "singlePrompt": "请帮我排查下面这条运行受阻的自动化，查明完整原因和当前可用的解决选项：\n\n自动化：{{name}}\n{{details}}\n\n请先用可用的自动化、订阅用量、模型供应商和日志工具核查现状以及当前有余量的替代方案；先给出清晰结论和建议，再用简短选项让我一步确认后再修改自动化配置、切换模型来源或重新运行。",
       "multiPrompt_other": "请帮我排查下面这 {{count}} 项运行受阻的自动化，汇总共同原因与各自状态，并查明当前可用的解决选项：\n\n{{details}}\n\n请先用可用的自动化、订阅用量、模型供应商和日志工具核查现状以及当前有余量的替代方案；先给出清晰结论和建议，再用简短选项让我一步确认后再修改自动化配置、切换模型来源或重新运行。"
+    },
+    "groupConfirm": "确认后，将此计划的结果发到群「{{name}}」",
+    "groupUnavailable": "结果保留在这台电脑。请检查群聊连接、群内身份和成员状态。",
+    "groupConfirmChanged": "计划或群聊绑定已变化，请重新打开详情确认。",
+    "groupDeliveryBadge": "发到群「{{name}}」· {{sender}}",
+    "groupDelivery": {
+      "SILENT": "静默，未发到群聊",
+      "boundGroup": "{{name}}绑定的群聊",
+      "sent": "已发送到群聊",
+      "failed": "未能发送到群聊。{{reason}}",
+      "unknown": "群聊发送状态未知，请查看原群。",
+      "CONFIRM": "尚未授权，或计划与群绑定已变更。请在计划详情确认。",
+      "CONNECTION": "群聊服务暂不可用。",
+      "GROUP_UNAVAILABLE": "目标群已归档、解散或不可访问。",
+      "NOT_GROUP_MEMBER": "所选伙伴尚未加入该群。",
+      "ASSISTANT_DISABLED": "该群已关闭 @Cindy。",
+      "BOT_UNAVAILABLE": "当前电脑无法代表所选伙伴发言（未启用或宿主在另一台电脑）。",
+      "RATE_LIMITED": "发得太频繁。",
+      "UNKNOWN": "未能确认是否已送达群聊。",
+      "FAILED": "群聊服务未接受本次发送。"
     }
   },
   "issueTracker": {

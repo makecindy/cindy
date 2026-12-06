@@ -21040,7 +21040,10 @@
         "finishSendToFeishu": "完了時に Feishu Bot に送信",
         "finishSendToWecomGroup": "完了時に WeCom グループへ送信",
         "configWecomGroup": "WeCom グループ通知を設定",
-        "configFeishu": "Feishu Bot を設定"
+        "configFeishu": "Feishu Bot を設定",
+        "finishSendToGroup": "グループに送信",
+        "groupPickerPlaceholder": "グループを選択",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "実行セッション",
@@ -21676,6 +21679,26 @@
     "aiResolve": {
       "singlePrompt": "次の停止している自動化を調査し、根本原因と利用可能な解決策を特定してください。\n\n自動化: {{name}}\n{{details}}\n\nまず利用可能な自動化・サブスクリプション利用量・プロバイダー・ログのツールで現状と代替案を確認してください。設定変更・モデル切替・再実行は行わず、原因と推奨案を簡潔な選択肢で提示し、私が確認してから実行してください。",
       "multiPrompt_other": "次の {{count}} 件の停止している自動化を調査し、共通原因と個別の状態、利用可能な解決策をまとめてください。\n\n{{details}}\n\nまず利用可能な自動化・サブスクリプション利用量・プロバイダー・ログのツールで現状と代替案を確認してください。設定変更・モデル切替・再実行は行わず、原因と推奨案を簡潔な選択肢で提示し、私が確認してから実行してください。"
+    },
+    "groupConfirm": "確認して今後の結果をグループ「{{name}}」へ送信",
+    "groupUnavailable": "結果はこの端末に保存されました。グループ接続とメンバー権限を確認してください。",
+    "groupConfirmChanged": "スケジュールまたはグループ設定が変更されました。詳細を開き直して確認してください。",
+    "groupDeliveryBadge": "グループ「{{name}}」へ送信 · {{sender}}",
+    "groupDelivery": {
+      "SILENT": "サイレント実行のためグループ未送信",
+      "boundGroup": "{{name}}に紐づくグループ",
+      "sent": "グループに送信しました",
+      "failed": "グループへの送信に失敗しました。{{reason}}",
+      "unknown": "グループへの送信状態が不明です。グループを確認してください。",
+      "CONFIRM": "未承認、またはスケジュール/グループ設定が変更されました。詳細で確認してください。",
+      "CONNECTION": "グループサービスに接続できません。",
+      "GROUP_UNAVAILABLE": "対象グループはアーカイブ・解散済みか利用できません。",
+      "NOT_GROUP_MEMBER": "選択した仲間はこのグループのメンバーではありません。",
+      "ASSISTANT_DISABLED": "このグループでは @Cindy が無効です。",
+      "BOT_UNAVAILABLE": "この端末からは選択した仲間として投稿できません。",
+      "RATE_LIMITED": "送信頻度が高すぎます。",
+      "UNKNOWN": "送信完了を確認できませんでした。",
+      "FAILED": "グループサービスが送信を拒否しました。"
     }
   },
   "issueTracker": {

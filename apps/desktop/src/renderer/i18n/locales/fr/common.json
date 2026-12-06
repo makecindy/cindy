@@ -21410,7 +21410,10 @@
         "finishSendToFeishu": "Envoyer le résultat à FeishuBot",
         "finishSendToWecomGroup": "Envoyer le résultat au groupe WeCom",
         "configWecomGroup": "Configurer les notifications du groupe WeCom",
-        "configFeishu": "Configurer FeishuBot"
+        "configFeishu": "Configurer FeishuBot",
+        "finishSendToGroup": "Envoyer au groupe Cindy",
+        "groupPickerPlaceholder": "Choisir un groupe",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "Session d'exécution",
@@ -22048,6 +22051,26 @@
       "multiPrompt_many": "Examinez ces {{count}} automatisations bloquées, résumez les causes communes et individuelles et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou les relancer.",
       "multiPrompt_one": "Examinez cette automatisation bloquée, trouvez la cause racine et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou relancer l’automatisation.",
       "multiPrompt_other": "Examinez ces {{count}} automatisations bloquées, résumez les causes communes et individuelles et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou les relancer."
+    },
+    "groupConfirm": "Envoyer les prochains résultats à {{name}}",
+    "groupUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion au groupe et les droits d’accès.",
+    "groupConfirmChanged": "L’automatisation ou son groupe a changé. Rouvrez les détails pour confirmer l’envoi.",
+    "groupDeliveryBadge": "Envoie à {{name}} en tant que {{sender}}",
+    "groupDelivery": {
+      "SILENT": "Exécution silencieuse, aucun envoi au groupe",
+      "boundGroup": "le groupe Cindy lié à {{name}}",
+      "sent": "Envoyé au groupe Cindy",
+      "failed": "Impossible d’envoyer au groupe Cindy. {{reason}}",
+      "unknown": "Envoi incertain. Vérifiez le groupe.",
+      "CONFIRM": "L’envoi n’est pas autorisé ou le groupe a changé. Confirmez l’envoi dans les détails.",
+      "CONNECTION": "La connexion au groupe Cindy est indisponible.",
+      "GROUP_UNAVAILABLE": "Le groupe est archivé, dissous ou indisponible.",
+      "NOT_GROUP_MEMBER": "Le ami sélectionné ne fait pas partie de ce groupe.",
+      "ASSISTANT_DISABLED": "@Cindy est désactivée dans ce groupe.",
+      "BOT_UNAVAILABLE": "Le ami sélectionné ne peut pas publier depuis cet ordinateur.",
+      "RATE_LIMITED": "Trop d’envois rapprochés.",
+      "UNKNOWN": "Impossible de confirmer l’envoi.",
+      "FAILED": "Le service de groupe a refusé le message."
     }
   },
   "issueTracker": {

@@ -9,7 +9,7 @@ export function createHostGroupChatRequest(ports: {
 }) {
   return async function request<T>(
     baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string,
-    assertCurrent?: () => void, readOnly = false,
+    assertCurrent?: () => void, readOnly = false, prepareHop?: () => Promise<void> | void,
   ): Promise<T> {
     const owner = getCurrentDbClientSnapshot();
     try {
@@ -23,6 +23,7 @@ export function createHostGroupChatRequest(ports: {
           'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH',
           'STOP_REQUESTED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_ARCHIVED', 'EXECUTION_NOT_FOUND',
           'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED'],
+        prepareHop,
         beforeHop() {
           signal.throwIfAborted();
           if (owner !== getCurrentDbClientSnapshot() || baseUrl !== ports.endpoint() || isAppSessionBoundaryPending())
