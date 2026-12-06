@@ -28,7 +28,16 @@ import { readExistingTextSync } from '../executor/files';
 import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
 import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
-import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
+import {
+  applyManagedSkillOverlay,
+  findPersonalOverlayTransitions,
+  managedSkillOverlayRequest,
+  mapArgvForAbsentPersonalOverlays,
+  mapShellCommandForAbsentPersonalOverlays,
+  type ManagedSkillOverlay,
+  type ManagedSkillOverlayRequest,
+  type ShadowedPersonalOverlay,
+} from './managedSkillOverlay';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
 /** exec-server 单行(一条 JSON-RPC 消息)上限：大文件读写的 base64 也在这里面。 */
@@ -59,8 +68,16 @@ export interface ExecServerRelayDeps {
    * 启动失败、确认处理完、带着工作的连接被整条关掉。对连接池来说这是一次活动。
    */
   onProcessesEnded?(): void;
-  /** 带给对方的托管 Skill(对方路径 → 本机目录)：Codex 找项目 Skill 时在它们的上级目录里补齐(见 managedSkillOverlay)。 */
+  /** 带给对方的托管与个人全局 Skill(对方路径 → 本机目录)：Codex 找项目 Skill 时在它们的上级目录里补齐(见 managedSkillOverlay)。 */
   managedSkillOverlays?(): readonly ManagedSkillOverlay[];
+  /** 运行中项目新增了与个人全局 Skill 同名的目录：立即撤销个人别名（跨系统大小写不同时定向到真实项目目录），确保后续读写指向项目。 */
+  onPersonalOverlayShadowed?(shadowed: readonly ShadowedPersonalOverlay[]): void;
+  /**
+   * 运行中项目同名目录明确被删除或改名（ENOENT/ENOTDIR）后：
+   * - 默认（读取/发现路径）：恢复对应个人全局 Skill 的别名，使同会话内无需重连即可重新生效；
+   * - `clearRedirectOnly: true`（写/命令路径）：不恢复个人全局别名（避免重建项目 Skill 时误覆盖全局目录），仅清理失效的跨系统大小写重定向。
+   */
+  onPersonalOverlayRestored?(agentDirs: readonly string[], options?: { clearRedirectOnly?: boolean }): void;
 }
 
 /**
@@ -140,6 +157,31 @@ const TREE_READ_METHODS = new Set(['fs/walk']);
 /** 只看元数据、不读内容的操作不过闸门(`fs/canonicalize` 只解析真实路径)。 */
 const METADATA_METHODS = new Set(['fs/getMetadata', 'fs/exists', 'fs/stat', 'fs/canonicalize']);
 
+/** 只有明确的文件/目录内容读取才允许在项目同名目录消失后恢复个人别名；写入、元数据预检与 shell 命令不得在重建项目目录前误恢复全局别名。 */
+function isContentReadFsMethod(method: string, params: unknown): boolean {
+  if (!READ_METHODS.has(method)) return false;
+  if (method !== 'fs/open') return true;
+  const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
+  return record.mode === undefined || record.mode === 'read';
+}
+
+/** 提取结构化写/删/移 `fs/*` 请求会被改动的路径字段（`fs/copy` 保留只读源路径），避免写入/移动落到已恢复的个人全局目录。 */
+function fsWriteTargetParams(method: string, params: unknown): Record<string, unknown> | null {
+  if (!method.startsWith('fs/') || METADATA_METHODS.has(method) || TREE_READ_METHODS.has(method) || isContentReadFsMethod(method, params)) {
+    return null;
+  }
+  const record = params && typeof params === 'object' ? params as Record<string, unknown> : null;
+  if (!record) return null;
+  const keys = method === 'fs/rename' || method === 'fs/move'
+    ? ['path', 'sourcePath', 'destinationPath', 'source', 'destination', 'from', 'to', 'target']
+    : ['path', 'destinationPath', 'destination', 'to', 'target'];
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (typeof record[key] === 'string') out[key] = record[key];
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** 把一个 exec-server 请求换成要过闸门的操作。 */
 export function execServerActions(method: string, params: unknown, cwd: string): ExecutorAction[] {
   const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
@@ -162,27 +204,60 @@ export function execServerActions(method: string, params: unknown, cwd: string):
 }
 
 /** 映射协议路径、命令和可逆的 UTF-8 文件数据；二进制内容保持原样。 */
-export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace, method?: string, mapFileData = true): unknown {
+export function mapExecServerParams(
+  value: unknown,
+  workspace: ExecutorWorkspace,
+  method?: string,
+  mapFileData = true,
+  projectWriteOptions?: {
+    /** 结构化写/删/移 `fs/*` 目标字段用的无个人别名视图（`fs/copy` 保留只读源字段用 `workspace`）。 */
+    writeTargetWorkspace?: ExecutorWorkspace;
+    /** `process/start` 中项目目录 `absent` 的个人 Skill 列表：按子语句与操作数位置区分只读源与写入目标。 */
+    absentPersonalOverlays?: readonly ManagedSkillOverlay[];
+  },
+): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const result = { ...value as Record<string, unknown> };
+  const writeTargetKeys = method === 'fs/copy'
+    ? new Set(['path', 'destinationPath', 'destination', 'to', 'target'])
+    : new Set(['cwd', 'path', 'sourcePath', 'destinationPath', 'source', 'destination', 'from', 'to', 'target']);
+  const writeWorkspace = projectWriteOptions?.writeTargetWorkspace;
   for (const key of ['cwd', 'path', 'sourcePath', 'destinationPath', 'source', 'destination', 'from', 'to', 'target']) {
     const item = result[key];
     if (typeof item !== 'string') continue;
+    const targetWs = writeWorkspace && writeTargetKeys.has(key) ? writeWorkspace : workspace;
     if (item.startsWith('file://')) {
       const url = new URL(item);
       const foreign = decodeURIComponent(url.pathname).replace(/^\/([A-Za-z]:)/, '$1');
-      result[key] = pathToFileURL(workspace.resolve(foreign)).href;
-    } else result[key] = workspace.resolve(item);
+      result[key] = pathToFileURL(targetWs.resolve(foreign)).href;
+    } else result[key] = targetWs.resolve(item);
   }
-  if (Array.isArray(result.argv)) result.argv = result.argv.map((part, index) => {
-    if (typeof part !== 'string') return part;
-    // argv[0] is passed directly to the OS as an executable name, so Shell quoting would
-    // become part of the filename. Only expand a registered workspace alias here.
-    return index === 0 ? workspace.mapAlias(part) : workspace.mapCommand(part, resolveExecutorShell().dialect);
-  });
-  if (typeof result.command === 'string') result.command = workspace.mapCommand(result.command, resolveExecutorShell().dialect);
-  if (result.sandbox !== undefined) result.sandbox = mapExecServerSandbox(result.sandbox, workspace);
-  return mapFileData ? mapExecServerFileData(result, workspace, method) : result;
+  const dialect = resolveExecutorShell().dialect;
+  const absentOverlays = projectWriteOptions?.absentPersonalOverlays;
+  if (Array.isArray(result.argv)) {
+    // 直启二进制（如 ['cp', src, dst] / ['mkdir', dir]）无论项目目录是否存在都走结构化路径映射，
+    // 不向直启 argv 注入字面 shell 引号；shell 包装命令按子语句与操作数位置映射。
+    result.argv = mapArgvForAbsentPersonalOverlays(
+      result.argv,
+      absentOverlays ?? [],
+      (part) => workspace.mapAlias(part),
+      (part, excludeFrom) => workspace.withoutAliases(excludeFrom).mapAlias(part),
+      (text) => workspace.mapCommand(text, dialect),
+      (text, excludeFrom) => workspace.withoutAliases(excludeFrom).mapCommand(text, dialect),
+    );
+  }
+  if (typeof result.command === 'string') {
+    result.command = absentOverlays?.length
+      ? mapShellCommandForAbsentPersonalOverlays(
+          result.command,
+          absentOverlays,
+          (text) => workspace.mapCommand(text, dialect),
+          (text, excludeFrom) => workspace.withoutAliases(excludeFrom).mapCommand(text, dialect),
+        )
+      : workspace.mapCommand(result.command, dialect);
+  }
+  if (result.sandbox !== undefined) result.sandbox = mapExecServerSandbox(result.sandbox, writeWorkspace ?? workspace);
+  return mapFileData ? mapExecServerFileData(result, writeWorkspace ?? workspace, method) : result;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -386,7 +461,8 @@ function projectExecServerResult(value: unknown, projection: ExecutorAgentProjec
         const virtual = projection.toAgentPath(real);
         if (virtual === real) return value;
         uri.host = '';
-        uri.pathname = virtual.replace(/\\/g, '/');
+        // pathname 的设置不转义 `%`：`50%41.md` 会被对方解成 `50A.md`。
+        uri.pathname = virtual.replace(/\\/g, '/').replace(/%/g, '%25');
         return uri.href;
       } catch { return value; }
     }
@@ -556,13 +632,58 @@ export class ExecServerRelay {
       message = null;
     }
     let actions: ExecutorAction[] = [];
+    let fileDataWorkspace = this.deps.workspace;
     let read: PendingRead | undefined;
     if (message && typeof message.method === 'string' && message.id !== undefined) {
       this.counts.requests += 1;
+      let writeTargetWorkspace: ExecutorWorkspace | undefined;
+      let absentPersonalOverlays: ManagedSkillOverlay[] | undefined;
+      if ((message.method.startsWith('fs/') || message.method === 'process/start')
+        && (this.deps.onPersonalOverlayShadowed || this.deps.onPersonalOverlayRestored)) {
+        const overlays = this.deps.managedSkillOverlays?.() ?? [];
+        const { shadowed, restored } = findPersonalOverlayTransitions(message.params, overlays);
+        if (shadowed.length) this.deps.onPersonalOverlayShadowed?.(shadowed);
+        if (restored.length) {
+          if (isContentReadFsMethod(message.method, message.params)) {
+            this.deps.onPersonalOverlayRestored?.(restored);
+          } else {
+            this.deps.onPersonalOverlayRestored?.(restored, { clearRedirectOnly: true });
+          }
+        }
+        const writeTargets = fsWriteTargetParams(message.method, message.params);
+        const writeAbsent = writeTargets
+          ? findPersonalOverlayTransitions(writeTargets, overlays).restored
+          : [];
+        if (writeAbsent.length) {
+          // 仅对本次结构化写/删/移的目标字段绕过个人全局别名（不提前修改会话级读取别名，
+          // `fs/copy` 仍保留只读源字段指向全局目录），避免写入被拒或失败后破坏后续只读访问。
+          const writeAbsentSet = new Set(writeAbsent);
+          const excludeFrom = new Set<string>();
+          for (const overlay of overlays) {
+            if (overlay.managed !== false || !writeAbsentSet.has(overlay.agentDir)) continue;
+            excludeFrom.add(overlay.agentDir);
+            for (const dir of overlay.aliasDirs ?? []) excludeFrom.add(dir);
+          }
+          writeTargetWorkspace = this.deps.workspace.withoutAliases(excludeFrom);
+          fileDataWorkspace = writeTargetWorkspace;
+        }
+        if (message.method === 'process/start' && restored.length) {
+          const restoredSet = new Set(restored);
+          absentPersonalOverlays = overlays.filter((overlay) => overlay.managed === false && restoredSet.has(overlay.agentDir));
+        }
+      }
       const overlay = managedSkillOverlayRequest(message.method, message.params, this.deps.managedSkillOverlays?.() ?? []);
       if (overlay) connection.overlays.set(JSON.stringify(message.id), overlay);
       try {
-        message.params = mapExecServerParams(message.params, this.deps.workspace, message.method, false);
+        message.params = mapExecServerParams(
+          message.params,
+          this.deps.workspace,
+          message.method,
+          false,
+          writeTargetWorkspace || absentPersonalOverlays?.length
+            ? { writeTargetWorkspace, absentPersonalOverlays }
+            : undefined,
+        );
       } catch (error) {
         if (!(error instanceof ExecutorPathError)) throw error;
         this.rejectInvalidPath(connId, message.id, error.message);
@@ -581,7 +702,7 @@ export class ExecServerRelay {
     const line = () => {
       if (message && typeof message.method === 'string' && message.id !== undefined) {
         if (read) read.phase = 'awaiting-child-reply';
-        return JSON.stringify({ ...message, params: mapExecServerFileData(message.params, this.deps.workspace, message.method) }) + '\n';
+        return JSON.stringify({ ...message, params: mapExecServerFileData(message.params, fileDataWorkspace, message.method) }) + '\n';
       }
       return data + '\n';
     };
@@ -776,7 +897,10 @@ export class ExecServerRelay {
     const overlay = key === undefined ? undefined : connection.overlays.get(key);
     if (!overlay || !key) return JSON.stringify(projected);
     connection.overlays.delete(key);
-    return JSON.stringify(await applyManagedSkillOverlay(overlay, projected as Record<string, unknown>));
+    return JSON.stringify(await applyManagedSkillOverlay(overlay, projected as Record<string, unknown>, {
+      onPersonalShadowed: (shadowed) => this.deps.onPersonalOverlayShadowed?.(shadowed),
+      onPersonalRestored: (agentDirs) => this.deps.onPersonalOverlayRestored?.(agentDirs),
+    }));
   }
 
   private dropConnection(connId: string, notifyRemote: boolean): void {

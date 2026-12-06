@@ -89,7 +89,13 @@ import {
   type SharedReconnectSendEvidence,
 } from './proxyHandle';
 import { ExecServerRelay } from './execServerRelay';
-import type { ManagedSkillOverlay } from './managedSkillOverlay';
+import {
+  parseSyncedSkillMeta,
+  resolveLiveCodexSkill,
+  type ManagedSkillOverlay,
+  type ShadowedPersonalOverlay,
+} from './managedSkillOverlay';
+import { guestInstructionAsset } from '../host/guestIsolation';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
 import { isSharedTaskAuthorizationDenied } from './poller';
@@ -290,6 +296,40 @@ export function managedAliasSources(
 ): Set<string> {
   const shadow = shadowDir.replace(/[\\/]+$/, '');
   return new Set(personalRoots.filter((root) => root.managed).map((root) => `${shadow}/${root.relative}`));
+}
+
+/** 个人全局 Skill 的映射在影子目录里的虚拟路径(`shadowAliases` 生成的 `from`)。 */
+export function personalSkillAliasSources(
+  shadowDir: string,
+  personalRoots: ReadonlyArray<{ relative: string; managed?: true }>,
+): Set<string> {
+  const shadow = shadowDir.replace(/[\\/]+$/, '');
+  return new Set(
+    personalRoots
+      .filter((root) => !root.managed && /^\.(?:agents|codex|claude)\/skills\//.test(root.relative))
+      .map((root) => `${shadow}/${root.relative}`),
+  );
+}
+
+/** 将影子路径集合同步展开到 `previousMirrorRoots`，与 `shadowAliases` 保持一致。 */
+function expandAliasFromsForProjection(
+  froms: Iterable<string>,
+  projection: { mirrorRoot?: string; previousMirrorRoots?: string[]; virtualWorkspace?: boolean },
+): Set<string> {
+  const result = new Set<string>(froms);
+  if (!projection.virtualWorkspace || !Array.isArray(projection.previousMirrorRoots)) return result;
+  const mirrorRoot = projection.mirrorRoot?.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!mirrorRoot) return result;
+  for (const previous of projection.previousMirrorRoots) {
+    if (typeof previous !== 'string') continue;
+    const root = previous.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!root || root === mirrorRoot) continue;
+    for (const raw of froms) {
+      const normalized = raw.replace(/\\/g, '/');
+      if (normalized.startsWith(`${mirrorRoot}/`)) result.add(root + normalized.slice(mirrorRoot.length));
+    }
+  }
+  return result;
 }
 
 export function shadowAliases(
@@ -717,7 +757,85 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments, fetch: deps.fetchMcp });
+  /** 当前被实时项目目录遮蔽的个人全局 Skill（值记录跨系统大小写重定向目标，无重定向时为 undefined）。 */
+  const shadowedPersonalRedirects = new Map<string, string | undefined>();
+  const revokeShadowedPersonalOverlays = (shadowedList: readonly ShadowedPersonalOverlay[]) => {
+    if (!shadowedList.length) return;
+    const effective = shadowedList.map((item) => (
+      item.preserveExistingRedirect && shadowedPersonalRedirects.has(item.agentDir)
+        ? { agentDir: item.agentDir, redirectProjectDir: shadowedPersonalRedirects.get(item.agentDir) }
+        : item
+    ));
+    const changed = effective.filter(
+      (item) => !shadowedPersonalRedirects.has(item.agentDir) || shadowedPersonalRedirects.get(item.agentDir) !== item.redirectProjectDir,
+    );
+    if (!changed.length) return;
+    const agentDirs = changed.map((item) => item.agentDir);
+    for (const item of changed) shadowedPersonalRedirects.set(item.agentDir, item.redirectProjectDir);
+    const removeFroms = lastProjection ? expandAliasFromsForProjection(agentDirs, lastProjection) : new Set(agentDirs);
+    for (const from of removeFroms) personalSkillAliasFroms.delete(from);
+    const redirects: Array<{ from: string; to: string }> = [];
+    for (const item of changed) {
+      if (!item.redirectProjectDir) continue;
+      const froms = lastProjection ? expandAliasFromsForProjection([item.agentDir], lastProjection) : new Set([item.agentDir]);
+      for (const from of froms) {
+        redirects.push({ from, to: item.redirectProjectDir });
+        personalSkillAliasFroms.add(from);
+      }
+    }
+    workspace.addAliases(redirects, removeFroms);
+  };
+  const restoreShadowedPersonalOverlays = (
+    agentDirs: readonly string[],
+    options?: { clearRedirectOnly?: boolean },
+  ) => {
+    if (!agentDirs.length || !shadowedPersonalRedirects.size) return;
+    if (options?.clearRedirectOnly) {
+      const staleRedirects = agentDirs.filter((dir) => shadowedPersonalRedirects.get(dir) !== undefined);
+      if (!staleRedirects.length) return;
+      for (const dir of staleRedirects) shadowedPersonalRedirects.set(dir, undefined);
+      const removeFroms = lastProjection ? expandAliasFromsForProjection(staleRedirects, lastProjection) : new Set(staleRedirects);
+      for (const from of removeFroms) personalSkillAliasFroms.delete(from);
+      workspace.addAliases([], removeFroms);
+      return;
+    }
+    const toRestore = new Set(agentDirs.filter((dir) => shadowedPersonalRedirects.has(dir)));
+    if (!toRestore.size) return;
+    const removeFroms = new Set<string>();
+    const restoredAliases: Array<{ from: string; to: string }> = [];
+    for (const overlay of managedSkillOverlays) {
+      if (overlay.managed !== false || !toRestore.has(overlay.agentDir)) continue;
+      shadowedPersonalRedirects.delete(overlay.agentDir);
+      const froms = lastProjection ? expandAliasFromsForProjection([overlay.agentDir], lastProjection) : new Set([overlay.agentDir]);
+      for (const from of froms) {
+        removeFroms.add(from);
+        restoredAliases.push({ from, to: overlay.localDir });
+        personalSkillAliasFroms.add(from);
+      }
+    }
+    if (restoredAliases.length || removeFroms.size) workspace.addAliases(restoredAliases, removeFroms);
+  };
+  const router = createReverseHttpRouter({
+    executor,
+    mcpTarget: (name) => mcp.servers.get(name),
+    hostToolsOnly,
+    attachments,
+    fetch: deps.fetchMcp,
+    ...(kind === 'codex' && !hostToolsOnly
+      ? {
+          resolveCodexSkill: async (name: string, requestSignal?: AbortSignal) => {
+            if (!lastProjection?.shadowDir) return { skill: null, complete: false };
+            return resolveLiveCodexSkill(name, workspace.workingDir, lastProjection.shadowDir, managedSkillOverlays, {
+              guest: Boolean(deps.credentialConsent),
+              signal: requestSignal,
+              authorizeRead: (localPath) => executor.check({ kind: 'read', path: localPath }).ok,
+              onPersonalShadowed: revokeShadowedPersonalOverlays,
+              onPersonalRestored: restoreShadowedPersonalOverlays,
+            });
+          },
+        }
+      : {}),
+  });
 
   // 连回对方时按最新值打开(换模型、推理强度等在已让出名额时只记在这里)。
   let model = opts.model;
@@ -744,9 +862,14 @@ async function prepareAndStartRemoteAgentSession(
   let lastStarted: RemoteStartedInfo | null = null;
 
   let personalRoots: Array<{ relative: string; local: string; managed?: true }> = [];
+  let personalFilePaths: string[] = [];
+  let personalSyncedMeta = new Map<string, { name: string; entryFile: string }>();
   /** 上一次打开时托管 Skill 的映射来源：这次不再有的要撤掉。 */
   let managedAliasFroms = new Set<string>();
-  /** 托管 Skill 在对方影子目录里的位置 → 本机目录(Codex 经执行环境找 Skill 时补齐上级目录，见 managedSkillOverlay)。 */
+  /** 上一次打开时个人全局 Skill 的映射来源：重连或项目新增同名目录时撤掉旧映射。 */
+  let personalSkillAliasFroms = new Set<string>();
+  let lastProjection: Parameters<typeof shadowAliases>[0] | null = null;
+  /** 托管与个人全局 Skill 在对方影子目录里的位置 → 本机目录(Codex 经执行环境找 Skill 时补齐上级目录，见 managedSkillOverlay)。 */
   let managedSkillOverlays: ManagedSkillOverlay[] = [];
   /** 正在连或连着的那条连接(Codex 的执行环境帧经它推给对方)。 */
   let active: RemoteAgentRunClient | null = null;
@@ -790,6 +913,8 @@ async function prepareAndStartRemoteAgentSession(
         // 后台终端跑完：闲置从这时算起。
         onProcessesEnded: () => touch(),
         managedSkillOverlays: () => managedSkillOverlays,
+        onPersonalOverlayShadowed: revokeShadowedPersonalOverlays,
+        onPersonalOverlayRestored: restoreShadowedPersonalOverlays,
       })
     : null;
 
@@ -956,16 +1081,57 @@ async function prepareAndStartRemoteAgentSession(
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
     // 连回时只补新映射，不替换已有的(见 ExecutorWorkspace.addAliases)。
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
+      lastProjection = projection;
       const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
-      const managed = managedAliasSources(projection.shadowDir, personalRoots);
+      const managed = expandAliasFromsForProjection(managedAliasSources(projection.shadowDir, personalRoots), projection);
+      const personalSkills = expandAliasFromsForProjection(personalSkillAliasSources(projection.shadowDir, personalRoots), projection);
       if (reconnect) {
-        // 托管 Skill 每次连回都重新同步(插件更新后目录也变了)：这次的以新的为准，上次有、这次已停用或卸载的也撤掉；
-        // 其余映射只补新的。
-        workspace.addAliases(aliases, new Set([...managedAliasFroms, ...managed]));
+        // 托管 Skill 与个人全局 Skill 每次连回都重新同步：这次的以新的为准，上次有、这次已停用/删除或
+        // 被项目同名目录覆盖的映射一并撤掉；其余映射只补新的。
+        workspace.addAliases(aliases, new Set([...managedAliasFroms, ...managed, ...personalSkillAliasFroms, ...personalSkills]));
       } else workspace.setAliases(aliases);
       managedAliasFroms = managed;
+      personalSkillAliasFroms = personalSkills;
+      shadowedPersonalRedirects.clear();
       const shadow = projection.shadowDir.replace(/[\\/]+$/, '');
-      managedSkillOverlays = personalRoots.filter((root) => root.managed).map((root) => ({ agentDir: `${shadow}/${root.relative}`, localDir: root.local }));
+      const overlays: ManagedSkillOverlay[] = [];
+      for (const root of personalRoots) {
+        if (root.managed) {
+          overlays.push({
+            agentDir: `${shadow}/${root.relative}`,
+            localDir: root.local,
+            managed: true,
+            ...(deps.credentialConsent ? { skipCredentials: true } : {}),
+          });
+          continue;
+        }
+        const rootPrefix = root.relative.startsWith('.agents/skills/')
+          ? '.agents/skills'
+          : root.relative.startsWith('.codex/skills/')
+            ? '.codex/skills'
+            : null;
+        if (!rootPrefix) continue;
+        const prefix = `${root.relative}/`;
+        const files = personalFilePaths
+          .filter((filePath) => filePath.startsWith(prefix))
+          .map((filePath) => filePath.slice(prefix.length));
+        if (!files.length) continue;
+        const agentDir = `${shadow}/${root.relative}`;
+        const syncedMeta = personalSyncedMeta.get(root.relative);
+        overlays.push({
+          agentDir,
+          aliasDirs: [...expandAliasFromsForProjection([agentDir], projection)],
+          rootDir: `${shadow}/${rootPrefix}`,
+          localDir: root.local,
+          projectDir: path.join(workspace.workingDir, ...root.relative.split('/')),
+          projectRootDir: path.join(workspace.workingDir, ...rootPrefix.split('/')),
+          managed: false,
+          files,
+          ...(syncedMeta ? { syncedMeta } : {}),
+          ...(deps.credentialConsent ? { skipCredentials: true } : {}),
+        });
+      }
+      managedSkillOverlays = overlays;
       workspace.setVirtualRoot(virtualRoot);
       if (virtualRoot && attachmentRoots) {
         const native = /^[A-Za-z]:|^\\\\/.test(virtualRoot) ? path.win32 : path.posix;
@@ -1329,6 +1495,28 @@ async function prepareAndStartRemoteAgentSession(
     requireOpen();
     personalRoots = collectedPersonal?.roots ?? [];
     const personal = collectedPersonal?.personal ?? { files: [] };
+    // 受邀者任务：运行端会用 guestInstructionAsset 丢弃含 frontmatter hooks 的 Markdown，控制端 overlay 与之一致。
+    const effectivePersonalFiles = deps.credentialConsent
+      ? personal.files.flatMap(guestInstructionAsset)
+      : personal.files;
+    personalFilePaths = effectivePersonalFiles.map((file) => file.path);
+    const nextSyncedMeta = new Map<string, { name: string; entryFile: string }>();
+    for (const root of personalRoots) {
+      if (root.managed) continue;
+      if (!root.relative.startsWith('.agents/skills/') && !root.relative.startsWith('.codex/skills/')) continue;
+      const prefix = `${root.relative}/`;
+      const entry = effectivePersonalFiles.find((file) => file.path.startsWith(prefix) && /^skill\.md$/i.test(file.path.slice(prefix.length)));
+      if (!entry) continue;
+      nextSyncedMeta.set(
+        root.relative,
+        parseSyncedSkillMeta(
+          entry.path.slice(prefix.length),
+          Buffer.from(entry.data, 'base64').toString('utf8'),
+          path.basename(root.local),
+        ),
+      );
+    }
+    personalSyncedMeta = nextSyncedMeta;
     const importFiles =
       !hostToolsOnly && kind === 'claude-code' && deps.collectImports
         ? await timing

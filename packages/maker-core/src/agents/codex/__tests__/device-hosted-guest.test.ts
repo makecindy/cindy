@@ -5,6 +5,7 @@
  * 同账号托管会话不变。
  */
 import { promises as fs } from 'node:fs';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -153,6 +154,7 @@ interface Fixture {
   makerMemoryEnabled?: boolean;
   /** 任务所在电脑带来了自己的托管 Skill。 */
   controllerManagedSkills?: boolean;
+  tunnelUrl?: string;
 }
 
 /** app-server 的功能清单，分两页返回。 */
@@ -356,7 +358,7 @@ async function startHosted(fixture: Fixture) {
     platform: 'darwin',
     shell: 'zsh',
     isGitRepo: false,
-    tunnelUrl: 'http://127.0.0.1:4000/',
+    tunnelUrl: fixture.tunnelUrl ?? 'http://127.0.0.1:4000/',
     tunnelToken: 'tok',
     mcpServers: fixture.mcpServers ?? ['cindy_contacts'],
     mirrorRoot,
@@ -1080,6 +1082,122 @@ describe('Codex device-hosted guest sessions', () => {
       expect(fixture.getHost).not.toHaveBeenCalledWith(undefined, 'provider-oauth', expect.objectContaining({ hostPurpose: 'control-plane' }));
     }
     await handle.close();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：CodexAgent.startSession + handle.send 解析远端托管会话的显式 /skill；
+  //   同名 Skill 在 user（Agent 电脑）与 repo（任务电脑同步到影子目录）同时存在时优先选 repo，且强制刷新
+  //   skills/list 缓存避免重连后命中旧影子目录。
+  // - Bug／规则依据：同账号远端 Codex 同步全局 Skill 到影子目录后，显式调用须命中任务电脑的副本而非旧缓存或本机同名副本。
+  // - 现有覆盖缺口：原有 slash 用例只含不重名的 private / guest，未验证同名 repo 优先与 forceReload=true。
+  // - 最小失败输入：会话宿主的 skills/list 先返回 user 同名项再返回 repo 同名项；解析应强制刷新并选 repo。
+  // - tier：unit（复用同文件内存 app-server fixture）。
+  it('prefers the synced repo-scope Skill over an Agent-host user Skill and reloads skills on hosted turns', async () => {
+    const fixture = await startHosted({ guest: false });
+    const repoCopy = path.join(fixture.workingDir, '.agents', 'skills', 'shared', 'SKILL.md');
+    const hostCopy = path.join(fixture.codexHome, 'skills', 'shared', 'SKILL.md');
+    const handle = await fixture.started;
+    const request = fixture.request.getMockImplementation()!;
+    fixture.request.mockClear();
+    fixture.request.mockImplementation(async (method, params) => {
+      if (method !== Method.SkillsList) return request(method, params);
+      return {
+        data: [{
+          cwd: fixture.workingDir,
+          skills: [
+            { name: 'shared', description: 'host user copy', path: hostCopy, scope: 'user', enabled: true },
+            { name: 'shared', description: 'task synced copy', path: repoCopy, scope: 'repo', enabled: true },
+          ],
+          errors: [],
+        }],
+      };
+    });
+    await handle.send({ type: 'user', content: '/shared run' });
+    expect(threadParams(fixture.request, Method.SkillsList)).toMatchObject({
+      cwds: [fixture.workingDir],
+      forceReload: true,
+    });
+    const turn = threadParams(fixture.request, Method.TurnStart);
+    const skillInputs = (turn.input as Array<{ type: string; path?: string }>).filter((item) => item.type === 'skill');
+    expect(skillInputs.map((item) => item.path)).toEqual([repoCopy]);
+    await handle.close();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：CodexAgent.startSession + handle.send 经隧道 `/codex/resolve-skill` 实时解析显式 `/skill`；
+  //   验证实时返回的新 Skill 与 defaultPrompt 生效、控制端权威返回 null 时不回退命中旧 repo 快照、guest 越权路径被
+  //   guestSkillAllowed 拒绝，以及旧控制端 404 时无缝回退到 skills/list(forceReload=true)。
+  // - Bug／规则依据：运行中项目新增或改名 Skill 时，影子目录快照会过时；显式斜杠必须与控制端实时发现来源一致。
+  // - 现有覆盖缺口：上方用例均走默认离线隧道回退路径，未验证 `/codex/resolve-skill` 权威解析与安全边界。
+  // - 最小失败输入：真实本地回环 HTTP 端点依次返回 200 live skill、200 null、200 越权路径与 404。
+  // - tier：unit（本地 127.0.0.1:0 回环 HTTP）。
+  it('resolves explicit slash skills live via controller tunnel, refuses stale repo fallback on null, enforces guest root, and falls back on 404', async () => {
+    let responder: (name: string) => { status: number; body: Record<string, unknown> } = () => ({ status: 404, body: {} });
+    const server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => { raw += chunk; });
+      req.on('end', () => {
+        if (req.url !== '/codex/resolve-skill' || req.headers.authorization !== 'Bearer tok') {
+          res.writeHead(404, { 'content-type': 'application/json' }).end('{}');
+          return;
+        }
+        const parsed = JSON.parse(raw || '{}') as { name?: string };
+        const reply = responder(parsed.name ?? '');
+        res.writeHead(reply.status, { 'content-type': 'application/json' }).end(JSON.stringify(reply.body));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const tunnelUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+    const fixture = await startHosted({ guest: true, guestHome: true, tunnelUrl });
+    const handle = await fixture.started;
+    const lastTurnInput = () => {
+      const calls = fixture.request.mock.calls.filter(([method]) => method === Method.TurnStart);
+      return (calls[calls.length - 1]?.[1] as { input?: Array<{ type: string; name?: string; path?: string; text?: string }> })?.input ?? [];
+    };
+    try {
+      // 1. 实时返回运行中新增的项目 Skill 与 defaultPrompt。
+      const liveSkillPath = path.join(fixture.workingDir, '.agents', 'skills', 'foo', 'SKILL.md');
+      responder = (name) => name === 'project-foo'
+        ? { status: 200, body: { skill: { name: 'project-foo', path: liveSkillPath, defaultPrompt: 'LIVE_DEFAULT_PROMPT' } } }
+        : { status: 200, body: { skill: null } };
+      await handle.send({ type: 'user', content: '/project-foo' });
+      expect(lastTurnInput()).toEqual([
+        { type: 'skill', name: 'project-foo', path: liveSkillPath },
+        { type: 'text', text: 'LIVE_DEFAULT_PROMPT' },
+      ]);
+
+      // 2. 控制端权威答复 null（complete: true）：即使旧快照里存在 repo-scope 的 `guest`，也不回退命中旧快照。
+      await handle.send({ type: 'user', content: '/guest run' });
+      expect(lastTurnInput().some((item) => item.type === 'skill')).toBe(false);
+
+      // 2b. 控制端扫描预算耗尽（complete: false）：不误判为权威“无匹配”，允许回退到已同步快照。
+      responder = () => ({ status: 200, body: { skill: null, complete: false } });
+      await handle.send({ type: 'user', content: '/guest run' });
+      expect(lastTurnInput().filter((item) => item.type === 'skill').map((item) => item.path)).toEqual([fixture.guestSkill]);
+
+      // 2c. 项目扫描未完（complete: false）但控制端返回了下层全局候选：同步目录里存在不同路径的同名项目 Skill 时优先项目，否则采用下层候选。
+      const lowerGlobalPath = path.join(fixture.workingDir, '.agents', 'skills', 'another-dir', 'SKILL.md');
+      responder = (name) => name === 'guest'
+        ? { status: 200, body: { skill: { name: 'guest', path: lowerGlobalPath }, complete: false } }
+        : { status: 200, body: { skill: { name: 'only-global', path: lowerGlobalPath }, complete: false } };
+      await handle.send({ type: 'user', content: '/guest run' });
+      expect(lastTurnInput().filter((item) => item.type === 'skill').map((item) => item.path)).toEqual([fixture.guestSkill]);
+      await handle.send({ type: 'user', content: '/only-global run' });
+      expect(lastTurnInput().filter((item) => item.type === 'skill').map((item) => item.path)).toEqual([lowerGlobalPath]);
+
+      // 3. 恶意受邀者返回会话目录外的宿主机路径：guestSkillAllowed 拒绝。
+      responder = () => ({ status: 200, body: { skill: { name: 'private', path: fixture.hostSkill } } });
+      await handle.send({ type: 'user', content: '/private run' });
+      expect(lastTurnInput().some((item) => item.type === 'skill')).toBe(false);
+
+      // 4. 旧控制端返回 404：无缝回退到影子目录 skills/list 命中允许的 guest Skill。
+      responder = () => ({ status: 404, body: { error: 'unknown path' } });
+      await handle.send({ type: 'user', content: '/guest run' });
+      expect(lastTurnInput().filter((item) => item.type === 'skill').map((item) => item.path)).toEqual([fixture.guestSkill]);
+    } finally {
+      await handle.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('drops the spawn model-override switch from a shared user\'s app-server configuration', () => {
