@@ -4,6 +4,7 @@ import {
   inspectGroupScheduleGrant,
   pruneOrphanGroupScheduleGrants,
   readGroupRunDeliveries,
+  sameGroupDelivery,
   writeGroupScheduleGrant,
 } from './cindyGroupDeliveryStore.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
@@ -86,7 +87,36 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
 
   override async update(...args: Parameters<SharedScheduleStorage['update']>) {
     await sweepOrphanGrants(this);
-    return super.update(...args);
+    const [id, patch] = args;
+    if (!Object.hasOwn(patch, 'groupDelivery')) return super.update(...args);
+    // Any change of delivery target (on, off, or another route) revokes earlier
+    // consent. The fingerprint ignores revision and time, so a kept grant would
+    // approve the same route restored later without consent (A→off→A or A→B→A).
+    const owner = getCurrentDbClientSnapshot();
+    const check = () => {
+      if (!owner || owner !== getCurrentDbClientSnapshot()) throw new Error('GROUP_ACCOUNT_CHANGED');
+      assertCleanup(this);
+    };
+    const revoke = () => writeGroupScheduleGrant(id, null, check, undefined, { assertWritable: check });
+    const lookup = inspectGroupScheduleGrant(id);
+    const changed = Boolean(lookup.grant || (!lookup.readable && patch.groupDelivery))
+      && !sameGroupDelivery((await this.get(id))?.groupDelivery, patch.groupDelivery ?? undefined);
+    // Setting a target fails closed, including on an unreadable ledger.
+    if (changed && patch.groupDelivery) {
+      check();
+      await revoke();
+    }
+    const saved = await super.update(...args);
+    // Turning it off is never blocked by the ledger; a grant left here is revoked on re-enable.
+    if (changed && !patch.groupDelivery && saved && !saved.groupDelivery) {
+      try {
+        check();
+        await revoke();
+      } catch {
+        // Re-enabling revokes it before the route can deliver again.
+      }
+    }
+    return saved;
   }
 
   override async insertRun(...args: Parameters<SharedScheduleStorage['insertRun']>) {

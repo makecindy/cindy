@@ -181,7 +181,7 @@ export function weeklyQuota(
   return { usedPercent: Math.max(0, Math.min(100, used)), resetsAt };
 }
 
-/** Pair a live weekly quota with a tighter live short window (e.g. 5h) for dual-layer display. */
+/** Pair a live weekly quota with an exhausted (<=0%) short window (e.g. 5h) for dual-layer display. */
 export function combineWeeklyWithShortWindow(
   weekly: ProviderWeeklyQuota | null,
   shortUsed: unknown,
@@ -192,11 +192,10 @@ export function combineWeeklyWithShortWindow(
   const short = weeklyQuota(shortUsed, shortResetsAtSec, nowMs);
   if (!short) return weekly;
   const weeklyRemaining = Math.round(100 - weekly.usedPercent);
-  const shortRemaining = Math.round(100 - short.usedPercent);
-  if (shortRemaining < weeklyRemaining) {
+  if (short.usedPercent >= 100 && weeklyRemaining > 0) {
     return {
       ...weekly,
-      usedPercent: short.usedPercent,
+      usedPercent: 100,
       resetsAt: short.resetsAt ?? weekly.resetsAt,
       cycleRemaining: weeklyRemaining,
       shortThrottled: true,
@@ -230,9 +229,16 @@ export function codexWeeklyQuota(
 export { providerUsageReaderSource, providerWeeklyQuotaSource };
 
 export function pickerAccountWeeklyQuota(providerId: string, account: ModelPickerAccountInfo, now: number) {
-  return providerId === 'openai'
-    ? codexWeeklyQuota({ buckets: poolCodexBuckets(account.usage), planType: account.plan ?? null, web: null }, now)
-    : weeklyQuota(account.usage?.claude?.sevenDay?.utilization, account.usage?.claude?.sevenDay?.resetsAt, now);
+  if (providerId === 'openai') {
+    return codexWeeklyQuota({ buckets: poolCodexBuckets(account.usage), planType: account.plan ?? null, web: null }, now);
+  }
+  const weekly = weeklyQuota(account.usage?.claude?.sevenDay?.utilization, account.usage?.claude?.sevenDay?.resetsAt, now);
+  return combineWeeklyWithShortWindow(
+    weekly,
+    account.usage?.claude?.fiveHour?.utilization,
+    account.usage?.claude?.fiveHour?.resetsAt,
+    now,
+  );
 }
 
 export interface ProviderUsageSnapshots {
@@ -461,7 +467,9 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
     });
     const short = live.find(window => window.windowMinutes === FIVE_HOUR_WINDOW_MINUTES);
     const weekly = live.find(window => window.windowMinutes === WEEKLY_WINDOW_MINUTES);
-    const shortThrottled = !!short && !!weekly && short.usedPercent > weekly.usedPercent;
+    const shortThrottled = !!short && !!weekly
+      && short.usedPercent >= 100
+      && Math.round(100 - weekly.usedPercent) > 0;
     const tightest = shortThrottled ? short : weekly ?? short;
     return tightest ? {
       usedPercent: tightest.usedPercent,
