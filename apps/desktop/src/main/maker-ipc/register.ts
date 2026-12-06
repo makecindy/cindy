@@ -14138,8 +14138,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     resolveBuiltinPermissionMode,
     getLiveSession: (sessionId) => maker.getSession(sessionId),
     closeSession: (sessionId) => maker.closeSession(sessionId, 'agent-switch'),
-    listMessagesForHandoff: (sessionId, after) =>
-      listMessagesForAgentHandoff(sessionId, 2000, after, 'replay'),
+    listMessagesForHandoff: (sessionId, after, visibleProgressOnly) =>
+      listMessagesForAgentHandoff(sessionId, 2000, after, visibleProgressOnly ? 'visible-progress' : 'replay'),
     findParkedEngineSession: (sessionId, targetDbKind, fromAgentDeviceId) =>
       findParkedEngineSession(sessionId, targetDbKind, fromAgentDeviceId),
     applyAgentSwitchToDb: createAgentSwitchDbApply(applyAgentSwitchToSessionRow, resolveConfiguredContextWindow),

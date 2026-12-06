@@ -44,6 +44,7 @@ export interface HandoffSourceMessage {
   role: string;
   content: unknown;
   createdAt: number; // unix ms
+  rowid?: number;
   /** 生产 tool_result 的关联列；content 经常是纯字符串，不能靠信封里的 toolUseId。 */
   toolUseId?: string | null;
   /**
@@ -652,33 +653,34 @@ interface ReplayRecord {
  * Never use the hidden reply body, or match a card across a terminal refusal. */
 function visibleQuestionTimeline(messages: HandoffSourceMessage[], history: HandoffSourceMessage[]): HandoffSourceMessage[] {
   const cards = new Map<string, HandoffSourceMessage>();
+  const deliveries = new Map<string, string>();
   for (const row of history) {
-    if (isHandoffSafetyRefusal(row)) cards.clear();
-    if (row.role !== 'ask_user') continue;
-    const card = asRecord(row.content);
-    if (card?.status === 'answered' && typeof card.requestId === 'string') cards.set(card.requestId, row);
+    if (isHandoffSafetyRefusal(row)) {
+      cards.clear();
+      deliveries.clear();
+    } else if (row.role === 'ask_user') {
+      const card = asRecord(row.content);
+      if (card?.status === 'answered' && typeof card.requestId === 'string') cards.set(card.requestId, row);
+    } else if (row.role === 'user' && row.clientId) {
+      const id = answeredAsyncQuestionRequestId(row.clientId);
+      if (id && cards.has(id) && !deliveries.has(id)) deliveries.set(id, row.clientId);
+    }
   }
-  const delivered = new Map<string, HandoffSourceMessage>();
-  for (const row of messages) {
-    const id = row.role === 'user' && answeredAsyncQuestionRequestId(row.clientId);
-    if (id && cards.has(id) && !delivered.has(id)) delivered.set(id, row);
-  }
-  if (!delivered.size) return messages;
   return messages.flatMap(row => {
     const id = row.role === 'user' && answeredAsyncQuestionRequestId(row.clientId);
-    if (id && delivered.get(id) === row) return [cards.get(id)!];
+    if (id) return deliveries.get(id) === row.clientId ? [cards.get(id)!] : [];
     const cardId = row.role === 'ask_user' && asRecord(row.content)?.requestId;
-    return typeof cardId === 'string' && delivered.has(cardId) ? [] : [row];
+    return typeof cardId === 'string' && deliveries.has(cardId) ? [] : [row];
   });
 }
 
-function visiblePlanReviewTimeline(messages: HandoffSourceMessage[], history: HandoffSourceMessage[], watermark?: number) {
+function visibleDecisionTimeline(messages: HandoffSourceMessage[], history: HandoffSourceMessage[], watermark?: number) {
   // The original card and its eventual feedback belong to the same turn.
   // Never move a pre-refusal card across a terminal boundary.
   const reviews = new Map<string, HandoffSourceMessage>();
   for (const row of history) {
     if (isHandoffSafetyRefusal(row)) reviews.clear();
-    if (row.role === 'plan_review' && row.clientId) reviews.set(row.clientId, row);
+    if ((row.role === 'plan_review' || row.role === 'ask_user') && row.clientId) reviews.set(row.clientId, row);
   }
   const updated = new Map<string, HandoffSourceMessage>();
   for (const [id, row] of reviews) {
@@ -1076,9 +1078,9 @@ export function buildHandoff(
     ? '== Conversation while you were away =='
     : '== Conversation replay ==';
   const entries: ReplayEntry[] = [];
-  const history = options.workStateMessages ?? messages;
+  const history = opts.mode === 'delta' ? options.workStateMessages ?? messages : messages;
   const timeline = opts.visibleProgressOnly ? visibleQuestionTimeline(
-    visiblePlanReviewTimeline(messages, opts.mode === 'delta' && opts.deltaWatermarkCreatedAt !== undefined ? history : messages,
+    visibleDecisionTimeline(messages, opts.mode === 'delta' && opts.deltaWatermarkCreatedAt !== undefined ? history : messages,
       opts.mode === 'delta' ? opts.deltaWatermarkCreatedAt : undefined), history,
   ) : messages;
   for (const message of timeline) {

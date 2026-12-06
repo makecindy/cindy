@@ -2141,11 +2141,8 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
       providerId: null,
       sdkSessionId: 'sdk-parked-codex',
     });
-    // 增量素材按水位线取
-    expect(deps.listMessagesForHandoff).toHaveBeenCalledWith('s1', {
-      createdAt: 100,
-      rowid: 7,
-    });
+    expect(deps.listMessagesForHandoff).toHaveBeenCalledTimes(1);
+    expect(deps.listMessagesForHandoff).toHaveBeenCalledWith('s1', undefined, true);
     const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
     expect(boundary.resumed).toBe(true);
     // Same-device engine switches still record the departure device so a later
@@ -2157,6 +2154,19 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
     expect(boundary.handoff).not.toContain('/repo/a.ts');
     expect(boundary.handoff).not.toContain('最早的问题');
     expect(boundary.handoff).toContain('离开期间的问题');
+  });
+
+  it('uses rowid to place a delivered answer in the departure millisecond', async () => {
+    const { deps } = makeResumeDeps({ listMessagesForHandoff: vi.fn(async () => [
+      { role: 'ask_user', content: { requestId: 'q', status: 'answered', question: 'Which fruit?', reply: 'Apple' },
+        createdAt: 1, rowid: 1 },
+      { role: 'assistant', content: 'Before departure', createdAt: 100, rowid: 6 },
+      { role: 'user', clientId: 'question-reply:answered:q:a', content: '', createdAt: 100, rowid: 8 },
+    ]) });
+    await performSessionAgentSwitch(deps, validParams);
+    const handoff = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1].handoff;
+    expect(handoff.match(/Apple/g)).toHaveLength(1);
+    expect(handoff).not.toContain('Before departure');
   });
 
   it('passes the task device so a thread parked on another computer is not resumed', async () => {

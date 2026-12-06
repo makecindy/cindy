@@ -91,6 +91,24 @@ describe('visible handoff decisions and inputs', () => {
     const text = buildHandoffText([reply], { ...opts, mode: 'delta', workStateMessages: full });
     expect(text).not.toMatch(/Sort order|Ascending|private/);
   });
+  it('places an answer without a delivery at its persisted acceptance time', () => {
+    const resolved = { ...card, clientId: 'card', createdAt: 3,
+      agentMeta: { autoReviewUserText: { acceptedAt: 20, text: 'private receipt' } } };
+    const deltaAt = (time: number) => buildHandoffText([], { ...opts, mode: 'delta',
+      workStateMessages: [resolved], deltaWatermarkCreatedAt: time });
+    expect(deltaAt(10).match(/Ascending/g)).toHaveLength(1);
+    expect(deltaAt(30)).not.toContain('Ascending');
+    expect(deltaAt(10)).not.toContain('private');
+  });
+  it('cannot bind an orphan delivery to a later card after a refusal', () => {
+    const stop = msg('error', { reason: 'provider-safety-refusal' }, 2);
+    const lateCard = { ...card, createdAt: 4 };
+    const orphan = { ...reply, createdAt: 3 };
+    const history = [stop, orphan, lateCard];
+    const text = buildHandoffText([orphan], { ...opts, mode: 'delta', workStateMessages: history });
+    expect(text).not.toMatch(/Sort order|Ascending|private/);
+    expect(buildHandoffText(history, opts).match(/Ascending/g)).toHaveLength(1);
+  });
   it('preserves exact JSON receipts including SDK-looking text', () => {
     for (const literal of ['[{"type":"fruit","name":"pear"}]', '[{"type":"text","text":"pear"}]']) {
       const text = buildHandoffText([{ ...msg('user', literal), agentMeta: { autoReviewUserText: literal } }], opts);

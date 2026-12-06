@@ -401,6 +401,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   listMessagesForHandoff(
     sessionId: string,
     after?: { createdAt: number; rowid: number },
+    visibleProgressOnly?: boolean,
   ): Promise<HandoffSourceMessage[]>;
   /**
    * Phase 2:查目标引擎的停泊原生会话(边界行派生)。缺省(测试最小 harness /
@@ -1639,10 +1640,10 @@ export async function performSessionAgentSwitch(
   const parked = deps.findParkedEngineSession && toDbKind !== 'acp' && !rebuildingRoute && !orcaGroupReturnRebuild
     ? await readBeforeAgentSwitch(deps.findParkedEngineSession(sessionId, toDbKind, currentAgentDeviceId), signal)
     : null;
-  const fullSourceMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId), signal);
-  throwIfAgentSwitchAborted(signal);
   const visibleProgressOnly = !sameEngine && (row.source == null || row.source === 'desktop')
     && !row.orcaRole && !row.orcaRemoteLead;
+  const fullSourceMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId, undefined, visibleProgressOnly), signal);
+  throwIfAgentSwitchAborted(signal);
   if (visibleProgressOnly && params.retryClientId) {
     const retryIndex = fullSourceMessages.findIndex(message => message.role === 'user' && message.clientId === params.retryClientId);
     if (fullSourceMessages.some((message, index) => index > retryIndex && isHandoffSafetyRefusal(message))) {
@@ -1690,10 +1691,14 @@ export async function performSessionAgentSwitch(
   const buildFullHandoff = () => full ??= buildHandoff(fullSourceMessages, handoffOptsBase);
   let replay: ReturnType<typeof buildHandoff>;
   if (parked) {
-    const deltaMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId, {
-      createdAt: parked.watermarkCreatedAt,
-      rowid: parked.watermarkRowid,
-    }), signal);
+    // Match deliveries and cards from one read, including the rowid tie at departure.
+    const deltaMessages = visibleProgressOnly
+      ? fullSourceMessages.filter(message => message.createdAt > parked.watermarkCreatedAt
+        || (message.createdAt === parked.watermarkCreatedAt && (message.rowid ?? 0) > parked.watermarkRowid))
+      : await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId, {
+        createdAt: parked.watermarkCreatedAt,
+        rowid: parked.watermarkRowid,
+      }), signal);
     replay = buildHandoff(deltaMessages, {
       ...handoffOptsBase,
       mode: 'delta',
