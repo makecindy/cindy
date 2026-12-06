@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 const inert = Object.fromEntries([
   ['features/first-run-guide/FirstRunGuide', 'FirstRunGuide'],
   ['components/performance-trace/PerformanceTrace', 'PerformanceTrace,openPerformanceTrace'],
-  ['features/bots/ChatInviteHost', 'ChatInviteHost,reportMalformedChatInvite,requestChatInvite'],
+  ['features/bots/ChatInviteHost', 'ChatInviteHost,reportMalformedChatInvite,requestChatInvite,requestPublicGroup'],
   ['features/device-link/JoinSharedTaskDialog', 'JoinSharedTaskDialog'],
   ['components/layout/BrowserWebviewPool', 'BrowserWebviewPool'],
   ['components/layout/ChromeActions', 'ChromeActions'],
@@ -19,7 +19,6 @@ const inert = Object.fromEntries([
   ['components/log-support/StartupRecoveryDialogs', 'StartupRecoveryDialogs'],
   ['components/layout/GlobalDropImportListener', 'GlobalDropImportListener'],
   ['components/settings/SessionShareImportWizard', 'SessionShareImportWizard'],
-  ['features/remote-device/ControlledBanner', 'ControlledBanner'],
   ['features/remote-desktop/TaskRemoteDesktopButton', 'TaskRemoteDesktopButton'],
   ['components/layout/CredentialStoreBanner', 'CredentialStoreBanner'],
   ['features/scheduler/components/ScheduleSessionIndexOwner', 'ScheduleSessionIndexOwner'],
@@ -27,6 +26,8 @@ const inert = Object.fromEntries([
   ['features/provider-share/ProviderShareGlobalHost', 'ProviderShareGlobalHost'],
   ['features/relay-share/RelayShareGlobalHost', 'RelayShareGlobalHost'],
   ['components/sidebar/UpdateBanner', 'FloatingUpdateBanner'],
+  ['components/sidebar/MobileDownloadDialog', 'MobileDownloadDialog'],
+  ['components/auth/LegalTermsUpdateGate', 'LegalTermsUpdateGate'],
   ['hooks/usePendingAlertAttention', 'usePendingAlertAttention'],
   ['hooks/useCorruptionRestoredToast', 'useCorruptionRestoredToast'],
   ['hooks/useSchemaDriftWarningToast', 'useSchemaDriftWarningToast'],
@@ -44,6 +45,7 @@ export default {
   notCovered: 'Actual plugin installation, MCP App communication, native OS window lifecycle. Unrelated background UI/hosts are inert; the iframe is labeled fixture content.',
   stubs: {
     ...inert,
+    'src/renderer/features/remote-device/ControlledBanner': 'const empty = []; export const ControlledBanner = () => null; export const useControlledBy = () => empty;',
     'src/renderer/contexts/AuthContext': 'export const useAuth = () => ({ dataOwnerId: "fixture", dataOwnerGeneration: 1, dataOwnerRecoveryEpoch: 0 }); export const useOptionalDataOwnerGeneration = () => 1; export const useOptionalAuthDeviceId = () => null; export const useOptionalAuthUser = () => null;',
     'src/renderer/hooks/useUpdateNotice': 'export const useUpdateNotice = () => ({ open: false, releaseNotes: null });',
     'src/renderer/features/cc-agent/useSessionBrowseHistory': 'export const useSessionBrowseHistory = () => ({});',
