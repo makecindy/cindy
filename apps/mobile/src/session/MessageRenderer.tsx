@@ -29,6 +29,7 @@ import { LegendListRowContext, useRowStateHook } from './listRowState';
 import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { AudioAttachmentCard } from './AudioAttachmentCard';
 import { CompanionLearningFooter } from './CompanionLearningFooter';
+import { MemoryReadsFooter } from './MemoryReadsFooter';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
 import {
   CompanionStartedTasks,
@@ -4969,9 +4970,14 @@ function MessageBubble({
         <CompanionThreadSummary message={item.message} topics={actions.companionThreads} />
       </View>
       ) : null}
-      {actions.companion && item.message.kind === 'assistant' && item.message.body.trim() ? (
+      {/* 保存回执：伙伴对话里点开伙伴设置；普通任务的记忆页只在电脑上，这里只显示一行文字。 */}
+      {item.message.kind === 'assistant' && item.message.body.trim() ? (
         <CompanionLearningFooter receipts={item.message.source.agentMeta?.botLearning}
-          onOpenSettings={actions.onOpenCompanionSettings} />
+          onOpenSettings={actions.companion ? actions.onOpenCompanionSettings : undefined} />
+      ) : null}
+      {/* 读回执：本轮调用了 memory_read 时的底部折叠条，手机端只展开查看标题，不跳设置页。 */}
+      {item.message.kind === 'assistant' && item.message.body.trim() ? (
+        <MemoryReadsFooter reads={item.message.source.agentMeta?.memoryReads} />
       ) : null}
       {actions.companion && item.message.kind === 'assistant' && item.message.turnCompleted === true
         && item.message.body.trim() ? readBotTaskResults(item.message.source.agentMeta?.botTaskResults).map(

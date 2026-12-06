@@ -89,7 +89,6 @@ import { preparePinnedClaudeSkillInvocation } from './pinned-skill-invocation.js
 import { isBotMcpServerAllowed } from '../shared/bot-runtime-policy.js';
 import { SYSTEM_PROMPT_APPEND as MAKER_SYSTEM_PROMPT_APPEND } from './system-prompt-append.js';
 import { loadMemoryContext } from '../../memory/context.js';
-import { MemoryFlushController } from '../../memory/flush-controller.js';
 import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
 import type {
   Capabilities,
@@ -1940,7 +1939,6 @@ export class ClaudeCodeAgent extends BaseAgent {
     // 失败 (manager 没注入 / store init 抛错) 静默跳过, agent 仍能跑。
     let makerMemoryRules = '';
     let makerMemoryIndex = '';
-    let memoryFlushController: MemoryFlushController | null = null;
     let mutableModel = opts.model;
     let mutableProviderId = opts.providerId ?? null;
     let midConversationSystemProviderId = opts.providerId;
@@ -1993,8 +1991,13 @@ export class ClaudeCodeAgent extends BaseAgent {
     // 本地会话额外做 git worktree 归一化 (#2379)。已注入的 makerMemoryScopeKey
     // (含 bot:) 原样透传。Maker Memory 关闭时跳过 git 探测 (Codex #2399 P1):
     // 解析结果本就不会被用, 失败还能空耗 3s timeout。
+    const memoryScopeProjectDir = opts.workspaceKind === 'dialogue' ? undefined : opts.projectDir;
     const memoryScopeKey = makerMemoryEnabled
-      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
+      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(
+          opts.workingDir,
+          opts.remoteHostId,
+          memoryScopeProjectDir ? { projectDir: memoryScopeProjectDir } : undefined,
+        )))
       : (opts.makerMemoryScopeKey ?? opts.workingDir);
     // This per-session injection flag must not mutate the shared manager.
     if (makerMemoryEnabled && makerMemory) {
@@ -2006,11 +2009,6 @@ export class ClaudeCodeAgent extends BaseAgent {
         });
         makerMemoryRules = memoryContext.rules;
         makerMemoryIndex = memoryContext.index;
-        memoryFlushController = new MemoryFlushController({
-          logger: log.child('memory-flush'),
-          workdir: memoryScopeKey,
-          agentKind: 'claude-code',
-        });
         log.debug('maker memory loaded for session', {
           rulesBytes: makerMemoryRules.length,
           indexBytes: makerMemoryIndex.length,
@@ -6537,16 +6535,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                 // 归零立即 arm: ball 回上游, 不等下一条 SDK message 起表 (会留 idle 窗口)。
                 if (pendingToolIds.size === 0) armUpstreamResponseIdle();
               },
-              ...(memoryFlushController || autoCompactController
+              ...(autoCompactController
                 ? {
                     onUsageUpdate: (used, window) => {
-                      memoryFlushController?.onUsageUpdate(used, window);
-                      autoCompactController?.onUsageUpdate(used, window);
+                      autoCompactController.onUsageUpdate(used, window);
                     },
                     onCompactBoundary: () => {
                       hostAutoCompactInFlight = false;
-                      memoryFlushController?.onCompactBoundary();
-                      autoCompactController?.onCompactBoundary();
+                      autoCompactController.onCompactBoundary();
                     },
                   }
                 : {}),
