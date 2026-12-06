@@ -55,6 +55,7 @@ import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import {
   buildHandoff,
   buildUserReplayHandoff,
+  isHandoffSafetyRefusal,
   resolvePluginHandoffMaxUtf8Bytes,
   type BuildHandoffOptions,
   type UserReplayHandoff,
@@ -1640,6 +1641,14 @@ export async function performSessionAgentSwitch(
     : null;
   const fullSourceMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId), signal);
   throwIfAgentSwitchAborted(signal);
+  const visibleProgressOnly = !sameEngine && (row.source == null || row.source === 'desktop')
+    && !row.orcaRole && !row.orcaRemoteLead;
+  if (visibleProgressOnly && params.retryClientId) {
+    const retryIndex = fullSourceMessages.findIndex(message => message.role === 'user' && message.clientId === params.retryClientId);
+    if (fullSourceMessages.some((message, index) => index > retryIndex && isHandoffSafetyRefusal(message))) {
+      throwIpcError('PRECONDITION_FAILED', 'A refused turn cannot be retried on another engine');
+    }
+  }
   const fromEngineName = fromDbKind === 'acp'
     ? deps.describePluginEngine?.(row.providerId) ?? PLUGIN_ENGINE_FALLBACK_LABEL
     : null;
@@ -1653,6 +1662,7 @@ export async function performSessionAgentSwitch(
     // 附带早期原文检索指引(get_chat_history / search_chat_history 定向到本会话)。
     sessionId,
     reason: 'agent-switch' as const,
+    visibleProgressOnly,
     // Only the local ACP endpoint's reports are available here; remote and shared targets keep the fallback.
     targetContextWindow: !builtinTarget
       ? (!targetAgentDeviceId && pluginTarget && typeof normalizedProviderId === 'string'
