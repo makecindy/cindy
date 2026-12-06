@@ -890,17 +890,22 @@ it('drops the image-input declaration when set back to undeclared', async () => 
   try {
     const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' },
       runtimes: { pi: { baseUrl: 'https://chat.example.invalid/v1',
-        models: [{ id: 'glm-5.3', name: 'GLM-5.3', supportsImageInput: false }] } } }), connected: true } as ProviderView;
+        models: [{ id: 'glm-5.3', name: 'GLM-5.3', supportsImageInput: false,
+          modalities: { input: ['text'], output: ['text'] } }] } } }), connected: true } as ProviderView;
     render(<ModelAdvancedDrawer provider={source} row={{ id: 'glm-5.3', name: 'GLM-5.3', avail: ['pi'],
       byAgent: { pi: source.models.pi![0] } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
       onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
     const trigger = screen.getByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' });
     expect(trigger.textContent).toContain('settings.providers.models.advanced.unsupported');
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.supported' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('menuitemradio', { name: 'settings.providers.models.advanced.undeclared' }));
-    await waitFor(() => expect(update).toHaveBeenCalledOnce());
-    const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    const config = update.mock.calls[1]![0] as Parameters<typeof buildUserProvider>[0];
     expect(config.runtimes.pi!.models[0]!).not.toHaveProperty('supportsImageInput');
+    expect(config.runtimes.pi!.models[0]!.modalities).toEqual({ input: ['text'], output: ['text'] });
     // 未声明 ≠ 不支持：重建后不携带能力字段，跟目录/名称推断走（缺省口径不变）。
     expect(buildUserProvider(config).models.pi![0]!.supportsImageInput).toBeUndefined();
   } finally { cleanup(); Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
