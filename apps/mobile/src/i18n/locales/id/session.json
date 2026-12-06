@@ -1,10 +1,39 @@
 {
+  "questions": {
+    "title": "Navigasi pertanyaan",
+    "current": "Sedang dilihat",
+    "loadEarlier": "Muat pertanyaan sebelumnya",
+    "loading": "Memuat…",
+    "count_one": "{{count}} pertanyaan",
+    "count_other": "{{count}} pertanyaan",
+    "attachments_one": "{{count}} lampiran",
+    "attachments_other": "{{count}} lampiran",
+    "all": "Semua",
+    "mine": "Saya",
+    "showAll": "Tampilkan semua pertanyaan",
+    "onlyMine": "Tampilkan hanya pertanyaan saya"
+  },
   "githubPrs": {
     "status": {
       "open": "Terbuka",
       "draft": "Draf",
       "merged": "Sudah di-merge",
       "closed": "Ditutup"
+    },
+    "details": {
+      "comments": "Komentar",
+      "unresolvedCount": "{{count}} belum selesai",
+      "approvals": "Persetujuan",
+      "approved": "Disetujui",
+      "changesRequested": "Perubahan diminta",
+      "reviewRequired": "Perlu ditinjau",
+      "running": "Berjalan",
+      "queued": "Dalam antrean",
+      "openProvider": "Buka di {{provider}}",
+      "checks": "Pemeriksaan",
+      "passed": "Lulus",
+      "failed": "Gagal",
+      "skipped": "Dilewati atau netral"
     },
     "statusUnavailable": "Status belum dimuat",
     "title": "Kelola tautan PR",
@@ -316,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "Tugas ini sekarang berlanjut di {{name}}. Salinan ini hanya baca.",
+    "taskMoving": "Memindahkan ke {{name}}… Tugas tidak menerima pesan baru sampai pemindahan selesai.",
     "fileUploadFailed": "Tidak bisa mengunggah “{{name}}”. {{reason}}",
     "thinking": "Berpikir…",
     "replyStreaming": "Membuat…",

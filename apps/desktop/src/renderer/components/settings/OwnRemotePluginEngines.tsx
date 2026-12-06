@@ -39,7 +39,8 @@ import { cn } from '@/lib/utils';
 
 import type { PluginEngineView } from '../../../shared/pluginEngines';
 import { PluginEngineUsage, PluginHarnessTag, PluginTag } from './PluginEngineProviders';
-import { PROVIDER_PANE_HEADER_CLASS } from './ProviderAccountHeader';
+import { ProviderAccountHeader } from './ProviderAccountHeader';
+import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksInUse';
 import { ReadOnlyProviderModelSection } from './ReadOnlyProviderModels';
 import {
   computeSettingsAccountsPool,
@@ -176,9 +177,11 @@ export function OwnRemotePluginEngineRows({
  */
 export function OwnRemotePluginEngineDetail({
   entry,
+  taskUsage,
   pendingShareRequests = 0,
   onManage,
 }: {
+  taskUsage?: ProviderTaskUsage;
   entry: OwnRemotePluginEngine;
   pendingShareRequests?: number;
   onManage?: () => void;
@@ -194,31 +197,12 @@ export function OwnRemotePluginEngineDetail({
     () => engine.models.map((model) => ({ id: model.id, name: model.displayName || model.id })),
     [engine.models],
   );
+  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: engine.name, pluginModels: models });
   return (
-    <div data-testid="own-remote-plugin-engine-detail" className="flex min-h-0 flex-1 flex-col">
-      <div className={PROVIDER_PANE_HEADER_CLASS}>
-        <div className="flex flex-wrap items-center gap-3 gap-y-2">
-          <div className="flex min-w-0 flex-auto basis-[220px] items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg" style={AVATAR_STYLE}>
-              <RemoteEngineIcon engine={engine} size={18} />
-            </div>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span
-                  className="min-w-0 truncate text-14 font-medium leading-tight"
-                  style={{ color: engine.suspended ? 'var(--text-tertiary)' : 'var(--settings-section-title)' }}
-                >
-                  {engine.name}
-                </span>
-                <PluginTag size="detail" />
-                <PluginHarnessTag engine={engine} />
-              </div>
-              <span className="truncate text-13 leading-tight" style={{ color: 'var(--settings-integration-subtitle)' }}>
-                {entry.deviceName}
-              </span>
-            </div>
-          </div>
-          <span role="status" className="inline-flex shrink-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+    <div ref={taskHeader.rootRef} data-testid="own-remote-plugin-engine-detail" className="flex min-h-0 flex-1 flex-col">
+      <ProviderAccountHeader icon={<RemoteEngineIcon engine={engine} size={18}/>} title={engine.name} titleMuted={engine.suspended} subtitle={entry.deviceName} badges={<><PluginTag size="detail"/><PluginHarnessTag engine={engine}/></>}
+        usageStatus={taskHeader.usageStatus}
+        actions={<><span role="status" className="inline-flex shrink-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
             <span
               aria-hidden="true"
               className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -232,22 +216,23 @@ export function OwnRemotePluginEngineDetail({
           </span>
           {onManage && (
             <ProviderShareEntryButton groupSize={null} pendingCount={pendingShareRequests} onOpen={onManage} />
-          )}
-          <DropdownMenu>
+          )}</>}
+        overflowMenu={(collapsed) => <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Tip text={t('settings.providers.detail.moreActionsAria')}>
-                <button
+                <button data-provider-tasks-overflow-trigger
                   type="button"
                   aria-label={t('settings.providers.detail.moreActionsAria')}
                   data-settings-search-action="Open the remote provider actions menu"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
+                  className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
                   style={{ color: 'var(--text-tertiary)' }}
                 >
-                  <MoreHorizontal size={18} />
+                  <MoreHorizontal size={18} />{taskHeader.runningDot(collapsed)}
                 </button>
               </Tip>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent align="end" onCloseAutoFocus={taskHeader.onCloseAutoFocus}>
+              {taskHeader.menuItem(collapsed)}
               <DropdownMenuItem
                 disabled={!disable.available}
                 onClick={() => {
@@ -281,9 +266,9 @@ export function OwnRemotePluginEngineDetail({
                 )}
               </DropdownMenuItem>
             </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
+          </DropdownMenu>}
+      />
+      {taskHeader.dialog}
 
       <div
         data-testid="provider-detail-scroll"

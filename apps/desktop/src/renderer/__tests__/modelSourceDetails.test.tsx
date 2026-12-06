@@ -513,6 +513,43 @@ describe('model source second line', () => {
     }
   });
 
+  // Uses the real model-source context: a hook-only test misses both reader admission and propagation.
+  it('renders bound Coding Plan quota in local model details and never reads it for a remote directory', async () => {
+    const coding: ProviderView = {
+      ...provider('bailian-coding'),
+      auth: { method: 'apiKey' },
+      agents: ['codex'],
+      routing: { codex: { upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding' } },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready',
+      stale: false,
+      snapshot: {
+        kind: 'bailian-coding-quota', level: 'pro', fetchedAt: now,
+        windows: [{ id: 'perWeek', remaining: 62, total: 100, resetsAt: now + 60_000 }],
+      },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    try {
+      const view = render(<ModelSourceUsageProvider providers={[coding]} scope={local}>{details(coding.id, 'qwen3')}</ModelSourceUsageProvider>);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toContain('pro');
+      expect(view.container.textContent).toContain('62%');
+      view.unmount();
+      const remote = render(
+        <ModelSourceUsageProvider providers={[coding]} scope={{ deviceId: 'remote-peer' }}>{details(coding.id, 'qwen3')}</ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(remote.container.textContent).not.toContain('62%');
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   // 测试价值
   // - 生产入口与可观察结果：ModelSourceUsageProvider → useProviderUsageSnapshots 对多条 MiMo 路由（无百炼）
   //   不钉引擎，交给主进程挑有密钥的那条 MiMo 路由。

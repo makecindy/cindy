@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { app, dialog, shell, type BrowserWindow } from 'electron';
-import sharp from 'sharp';
+import { getSharp } from '../utils/lazySharp.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import type { RoutineInput } from '@cindy/maker-scheduler';
 import { normalizeBotName } from '../../shared/botCreation.js';
@@ -284,7 +284,7 @@ export async function previewCompanionImport(sourceId: string, controller: strin
     // Tone map before resizing: the thumbnail below would otherwise misread PQ / HLG pixels as sRGB.
     const { buffer } = await toSdrAvatarImage({ buffer: original, mimeType: validateBotAvatarBuffer(original) });
     scope.assert();
-    snapshot.avatarImageBase64 = (await sharp(buffer, { limitInputPixels: 40_000_000 }).resize(256, 256, { fit: 'cover' }).jpeg({ quality: 65 }).toBuffer()).toString('base64');
+    snapshot.avatarImageBase64 = (await getSharp()(buffer, { limitInputPixels: 40_000_000 }).resize(256, 256, { fit: 'cover' }).jpeg({ quality: 65 }).toBuffer()).toString('base64');
     scope.assert();
   }
   const id = randomUUID();

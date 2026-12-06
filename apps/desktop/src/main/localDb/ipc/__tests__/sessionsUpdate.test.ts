@@ -224,11 +224,13 @@ vi.mock('../../../maker-host/session-context-budget-store.js', async (importOrig
 
 import { PendingCredentialSwitchService } from '../../../maker-ipc/pendingCredentialSwitch.js';
 import {
+  createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
   createSessionRuntimeProjection,
   createSessionRuntimeProjector,
   createUpdateScheduledPreference,
 } from '../../../maker-ipc/sessionRuntimeProjection.js';
+import { projectModelGroupSessionBinding } from '../../../model-groups/sessionBindings.js';
 import { readAgentSwitchSessionRow } from '../../../maker-ipc/agentSwitchDepsCore.js';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../../maker-ipc/sessionRuntimeControl.js';
 
@@ -3465,6 +3467,175 @@ describe('task snooze persistence', () => {
       JSON.stringify((lastBroadcast?.[1] as { patch: Record<string, unknown> }).patch),
     ) as Record<string, unknown>;
     expect(serializedPatch).toMatchObject(example.expectedPatch);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：createSessionRuntimeProjector + projectScheduledPreferences +
+  //   projectModelGroupSessionBinding（真实 DB 行映射）；验证存在未恢复的 scheduled_model_baseline 时，
+  //   读库投影必须用投影后的 agentDeviceId 与 ACP 路由字段匹配智能路由绑定，不能拿临时物理行覆盖。
+  // - Bug／规则依据：2026-12-06 任务「个人版」线上复现——基线在离线 Mac mini、物理行是定时临时本地模型，
+  //   createSessionRuntimeProjector 误传物理行 agentDeviceId=null，导致 modelGroupBinding 丢失、按钮变「模型读取失败」。
+  // - 现有覆盖缺口：先前测试只验证了无基线 ACP 任务与无绑定的基线投影，未覆盖「基线 + 智能路由绑定」。
+  // - 最小失败输入：物理行 codex/xd/auto/null，scheduledModelBaseline 为远程 CC 或本地 ACP，绑定 pickedKey 对应基线。
+  // - tier：unit。
+  it.each([
+    {
+      name: 'remote built-in baseline during local scheduled override',
+      sessionId: 'sched-remote-mg',
+      row: { agentKind: 'codex', agentDeviceId: null, model: 'auto', providerId: 'xd' },
+      baseline: {
+        scopeId: 's-remote',
+        agentKind: 'claude-code' as const,
+        agentDeviceId: 'mac-mini',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+        effort: 'high' as const,
+        fastMode: false,
+      },
+      pickedKey: 'cc\u0000anthropic\u0000claude-opus-5-5\u0000mac-mini',
+      routeName: 'Work Main',
+    },
+    {
+      name: 'local ACP baseline during built-in scheduled override',
+      sessionId: 'sched-acp-mg',
+      row: { agentKind: 'codex', agentDeviceId: 'mac-mini', model: 'auto', providerId: 'xd' },
+      baseline: {
+        scopeId: 's-acp',
+        agentKind: 'acp' as const,
+        agentDeviceId: null,
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:agy:agy',
+        effort: 'high' as const,
+        fastMode: false,
+      },
+      pickedKey: 'acp\u0000acp-plugin:agy:agy\u0000gemini-4-neon',
+      routeName: 'Expert',
+    },
+  ])('preserves modelGroupBinding from projected scheduled baseline: $name', async (example) => {
+    const rawBaseline = JSON.stringify(example.baseline);
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Managed Baseline', 'active', ?, ?, ?, ?, 'high', 0, ?, 1, 1)`,
+    ).run(example.sessionId, example.row.agentKind, example.row.agentDeviceId, example.row.model, example.row.providerId, rawBaseline);
+    const config = {
+      routes: [{ id: 'r-main', name: example.routeName, strategy: 'order' as const, candidates: [] }],
+    };
+    const bindingEntry = { selection: { type: 'route' as const, id: 'r-main' }, pickedKey: example.pickedKey, at: 1 };
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const projector = createSessionRuntimeProjector({
+      projectScheduledPreferences: projection.projectScheduledPreferences,
+      runtimePluginsSelected: () => false,
+      projectModelGroupBinding: (_id, current) =>
+        projectModelGroupSessionBinding({ binding: bindingEntry, config, current }) ?? undefined,
+    });
+    setSessionRuntimeProjector(projector);
+    try {
+      const row = await sessionQueries.selectSessionWithCount(getDbClient().drizzle, example.sessionId);
+      const mapped = sessionToCamel(row!);
+      expect(mapped.agentDeviceId ?? null).toBe(example.baseline.agentDeviceId);
+      expect(mapped.modelGroupBinding).toMatchObject({
+        selection: { type: 'route', id: 'r-main' },
+        routeName: example.routeName,
+        autoSwitch: true,
+      });
+    } finally {
+      setSessionRuntimeProjector(null);
+    }
+  });
+
+  // 测试价值：验证 createRetireScheduledBaseline 在智能路由发前接管离线基线后，原子清除基线、
+  // 恢复被定时运行收窄的 permissionMode（含活跃会话实例）并广播最终路由。tier：unit。
+  it('retires scheduledModelBaseline, restores narrowed permissionMode, and broadcasts settled route', async () => {
+    const sessionId = 'retire-sched-mg';
+    const rawBaseline = JSON.stringify({
+      scopeId: 's-retire',
+      agentKind: 'claude-code',
+      agentDeviceId: 'offline-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'bypassPermissions',
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Retire Baseline', 'active', 'codex', NULL, 'gpt-6.2-astra', 'openai', 'high', 0, 'default', ?, 1, 1)`,
+    ).run(sessionId, rawBaseline);
+
+    const setPermissionMode = vi.fn(async () => {});
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const retire = createRetireScheduledBaseline({
+      broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
+      resolvePermissionMode: (_target, saved) => saved,
+      getLiveSession: () => ({ stablePermissionModeState: { mode: 'default' }, setPermissionMode }),
+      closeSession: vi.fn(async () => {}),
+    });
+
+    // Mismatched expected baseline must no-op.
+    expect(await retire(sessionId, '{"wrong":true}', {
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra', agentDeviceId: null,
+    })).toBe(false);
+
+    expect(await retire(sessionId, rawBaseline, {
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra', agentDeviceId: null,
+    })).toBe(true);
+
+    const stored = h.sqlite!.prepare(
+      'SELECT scheduled_model_baseline AS baseline, permission_mode AS permissionMode FROM sessions WHERE id = ?',
+    ).get(sessionId) as { baseline: string | null; permissionMode: string };
+    expect(stored).toEqual({ baseline: null, permissionMode: 'bypassPermissions' });
+    expect(setPermissionMode).toHaveBeenCalledWith('bypassPermissions');
+    expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', {
+      sessionId,
+      patch: expect.objectContaining({
+        agentDeviceId: null,
+        permissionMode: 'bypassPermissions',
+        runtimeBaselineRecoveryPending: false,
+      }),
+    });
+  });
+
+  // 测试价值：活跃引擎拒绝恢复的权限档时，createRetireScheduledBaseline 曾吞掉错误，基线已清、
+  // 界面显示恢复档，引擎却继续按定时档跑后续回合；须关闭该实例，让下一回合按落定的档重建。tier：unit。
+  it('closes the live session when it rejects the restored permissionMode', async () => {
+    const sessionId = 'retire-sched-live-reject';
+    const rawBaseline = JSON.stringify({
+      scopeId: 's-retire-reject',
+      agentKind: 'claude-code',
+      agentDeviceId: 'offline-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'plan',
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Retire Reject', 'active', 'codex', NULL, 'gpt-6.2-astra', 'openai', 'high', 0, 'acceptEdits', ?, 1, 1)`,
+    ).run(sessionId, rawBaseline);
+
+    const live = {
+      stablePermissionModeState: { mode: 'acceptEdits' },
+      setPermissionMode: vi.fn(async () => { throw new Error('set_config_option failed'); }),
+    };
+    const closeSession = vi.fn(async () => {});
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const retire = createRetireScheduledBaseline({
+      broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
+      resolvePermissionMode: (_target, saved) => saved,
+      getLiveSession: () => live,
+      closeSession,
+    });
+
+    expect(await retire(sessionId, rawBaseline, {
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-astra', agentDeviceId: null,
+    })).toBe(true);
+
+    expect(live.setPermissionMode).toHaveBeenCalledWith('plan');
+    expect(closeSession).toHaveBeenCalledWith(sessionId);
+    expect(h.sqlite!.prepare(
+      'SELECT scheduled_model_baseline AS baseline, permission_mode AS permissionMode FROM sessions WHERE id = ?',
+    ).get(sessionId)).toEqual({ baseline: null, permissionMode: 'plan' });
   });
 
   // 2026-11-27 回归：globalMemoryTidyRuntime 曾向 broadcastSessionPatched 传数字 updatedAt，

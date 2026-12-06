@@ -67,10 +67,10 @@ export function localTaskImagePath(url: string): string | null {
   if (value.startsWith('xdt-image:///') || value.startsWith('xdt-file:///')) {
     value = value.slice(value.indexOf('://') + 3);
     try {
-      value = decodeURIComponent(value);
+      // A literal '%' must not prevent decoding other escaped path segments.
+      value = decodeURIComponent(value.replace(/%(?![\da-f]{2})/gi, '%25'));
     } catch {
-      // Model-written paths can contain a literal '%' (e.g. shot (100%).png).
-      // Keep the original payload on malformed escapes, like the renderer bridge.
+      // Preserve the original payload if an escape contains invalid UTF-8.
     }
     if (/^\/[A-Za-z]:[\\/]/.test(value)) value = value.slice(1);
   }

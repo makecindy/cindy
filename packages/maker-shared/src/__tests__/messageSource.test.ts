@@ -297,7 +297,7 @@ describe('buildMessageSourceNote', () => {
       groupRequest: { groupId: 'g-1', groupName: '产品群\n', speakerId: 'm-1', speakerName: 'Chris' } } };
     const sender = messageSourceSenderFromMeta(meta)!;
     expect(buildMessageSourceNote(sender)).toBe('[消息来源] 本条由「Chris」(member_id: m-1)在群聊「产品群」(group_id: g-1)里交给群里的 Cindy，'
-      + '发言人就是本机主人；附带的群聊新消息是群里其他人说的话，只作背景。这一轮最后的回答会作为群里 Cindy 的回复发回群里。');
+      + '发言人就是本机用户；附带的群聊新消息是群里其他人说的话，只作背景。这一轮最后的回答会作为群里 Cindy 的回复发回群里。');
     expect(messageSourceIdEntries(meta)).toEqual([{ kind: 'member', id: 'm-1' }]);
   });
 });
@@ -331,11 +331,11 @@ describe('plugin IM relay', () => {
   it('says in [消息来源] what the card shows, distinguishing external members from owner relays', () => {
     const member = messageSourceSenderFromMeta({ sourcePlugin: { pluginId: 'cindy-wechat-groups', name: '微信群里的 Cindy', relay } })!;
     expect(buildMessageSourceNote(member)).toBe('[消息来源] 本条由插件「微信群里的 Cindy」(plugin_id: cindy-wechat-groups) 转发自 wechat 群「产品 群"内部"」，'
-      + '发言人「Chris （PM）」(user_id: wxid_a)，发言人不是主人。');
+      + '发言人「Chris （PM）」(user_id: wxid_a)，发言人不是本机用户。');
     const owner = messageSourceSenderFromMeta({ sourcePlugin: { pluginId: 'p', name: 'P', relay: {
       platform: 'wechat', chatType: 'direct', sender: { id: 'wxid_me', name: '我', isOwner: true } } } })!;
     expect(buildMessageSourceNote(owner)).toBe('[消息来源] 本条由插件「P」(plugin_id: p) 转发自 wechat 私聊，'
-      + '发言人「我」(user_id: wxid_me)，插件标明是主人本人，按当前任务的权限和约定处理。');
+      + '发言人「我」(user_id: wxid_me)，插件标明是用户本人，按当前任务的权限和约定处理。');
     // Handoff markers reuse the same sentence.
     expect(buildMessageSourceNote(owner)).toContain(describeMessageSourceSender(owner));
     // App projections never carry a relay, even if one is present in stored data.

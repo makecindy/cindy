@@ -23,7 +23,7 @@ function parse(result: { content: Array<{ type: string; text?: string }> }) {
   return { text: block.text, json: JSON.parse(block.text) as Record<string, unknown> };
 }
 
-const longText = '这件任务在等主人确认是否删除旧的数据表并迁移索引'.repeat(30);
+const longText = '这件任务在等用户确认是否删除旧的数据表并迁移索引'.repeat(30);
 const digest: TaskDigestWire = {
   session_id: 'laptop::s-9',
   device: 'MacBook',

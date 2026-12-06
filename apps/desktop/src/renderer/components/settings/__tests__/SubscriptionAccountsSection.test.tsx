@@ -152,6 +152,29 @@ it('reviews the current login again after idle time, without background scans or
   }
 });
 
+// Batch 5D, unit: the production control receives the typed Host refusal via its IPC port.
+it('hides existing login discovery when the Host does not support it', async () => {
+  const api = vi.fn().mockRejectedValue(new Error('[UNSUPPORTED_CAPABILITY] Existing logins unavailable'));
+  window.electronAPI.subscriptionAccounts.existingLogins = api;
+  await act(async () => { render(<ExistingSubscriptionLogins provider="anthropic" disabled={false}>Add</ExistingSubscriptionLogins>); });
+  expect(api).toHaveBeenCalledExactlyOnceWith({ action: 'discover-logins', providerId: 'anthropic' });
+  expect(screen.queryByRole('button', { name: 'subscriptionAccounts.existing.menu' })).toBeNull();
+  expect(screen.getByText('Add')).toBeTruthy();
+});
+
+it('explains an unsupported folder selection without saying the login could not be verified', async () => {
+  const info = vi.spyOn(toast, 'info').mockImplementation(() => '');
+  const api = vi.fn().mockResolvedValueOnce({ computer: 'Fixture', candidates: [] })
+    .mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] Existing logins unavailable'));
+  window.electronAPI.subscriptionAccounts.existingLogins = api;
+  await act(async () => { render(<ExistingSubscriptionLogins provider="anthropic" disabled={false}>Add</ExistingSubscriptionLogins>); });
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'subscriptionAccounts.existing.menu' }), { button: 0, pointerType: 'mouse' });
+  await act(async () => { fireEvent.click(screen.getByRole('menuitem')); });
+  expect(info).toHaveBeenCalledWith('subscriptionAccounts.managementUnavailable');
+  expect(screen.queryByRole('button', { name: 'subscriptionAccounts.existing.menu' })).toBeNull();
+  info.mockRestore();
+});
+
 // A folder picked outside the discovery roots can only be verified again through the picker.
 it('keeps an expired custom folder selection on the explicit picker path', async () => {
   vi.useFakeTimers();
@@ -449,15 +472,18 @@ describe('SubscriptionAccountsSection usage', () => {
   });
   // #9517, unit: existing settings tests never exercised an account operation
   // failure. A serialized provider-auth error must show the recovery instruction.
-  it('explains provider-managed authentication when account login fails', async () => {
+  it.each([
+    ['SUBSCRIPTION_CODEX_PROVIDER_AUTH', 'subscriptionAccounts.providerManagedAuth'],
+    ['UNSUPPORTED_CAPABILITY', 'subscriptionAccounts.managementUnavailable'],
+  ])('explains %s when adding an account is refused', async (code, message) => {
     const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
     vi.mocked(window.electronAPI.subscriptionAccounts.command).mockImplementation(async command => {
-      if (command.action === 'add') throw new Error('[SUBSCRIPTION_CODEX_PROVIDER_AUTH] Account unavailable');
+      if (command.action === 'add') throw new Error(`[${code}] Account unavailable`);
       return { ...view, providerId: 'openai' };
     });
     render(<SubscriptionAccountsSection providerId="openai" />);
     fireEvent.click(await screen.findByRole('button', { name: 'subscriptionAccounts.add' }));
-    await waitFor(() => expect(error).toHaveBeenCalledWith('subscriptionAccounts.providerManagedAuth'));
+    await waitFor(() => expect(error).toHaveBeenCalledWith(message));
   });
 
   it('shows each account quota and tier without a privileged default card', async () => {
@@ -747,6 +773,20 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     expect(command).toHaveBeenCalledWith({ action: 'read', providerId });
     fireEvent.click(within(row).getByRole('button', { name: 'commonUi.retry' }));
     await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'default' }));
+  });
+
+  it('shows unconfirmed plugin status without offering an active probe for read-only pools', async () => {
+    const view = pluginView([]);
+    if (!view.pluginEngine) throw new Error('Expected a plugin engine fixture');
+    view.pluginEngine.statusReadOnly = true;
+    view.accounts[0].status = 'unavailable';
+    const command = vi.fn(async () => view);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(within(row).getByText('subscriptionAccounts.statusUnconfirmed')).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+    expect(command).toHaveBeenCalledExactlyOnceWith({ action: 'read', providerId });
   });
 
   it('shows the identity, plan and usage the plugin reports, and adds an account with its sign-in method', async () => {

@@ -55,7 +55,7 @@ const FAST_MODE: HostIpcSchema = {
   ],
 };
 
-const SCHEDULE: HostIpcSchema = {
+const SCHEDULE = {
   type: 'object',
   properties: {
     id: ID,
@@ -104,9 +104,11 @@ const SCHEDULE: HostIpcSchema = {
     expireAt: { type: 'number', optional: true, nullable: true },
     scheduleRevision: { type: 'number', optional: true },
   },
-};
+} as const satisfies HostIpcSchema;
 
-const RUN: HostIpcSchema = {
+const SCHEDULE_GROUP = { ...SCHEDULE, properties: { ...SCHEDULE.properties, groupDelivery: OPTIONAL_OPAQUE } } as const;
+
+const RUN = {
   type: 'object',
   properties: {
     id: ID,
@@ -131,10 +133,15 @@ const RUN: HostIpcSchema = {
     triggerSource: { type: 'string', enum: ['webhook', 'pr-status', 'pr-check'], optional: true },
     readAt: { type: 'number', optional: true },
     heartbeatAt: { type: 'number', optional: true },
-    // Added by the Host's Feishu delivery ledger; older clients ignore it.
+    // Added by the Host's Feishu delivery ledger; older clients ignore them.
     feishuNeedsConfirmation: { type: 'boolean', optional: true },
   },
-};
+} as const satisfies HostIpcSchema;
+
+const RUN_GROUP = {
+  ...RUN,
+  properties: { ...RUN.properties, groupNeedsConfirmation: { type: 'boolean', optional: true } },
+} as const satisfies HostIpcSchema;
 
 const SIDEBAR_RUN: HostIpcSchema = {
   type: 'object',
@@ -270,7 +277,7 @@ const CREATE_PROPERTIES = {
   expireAt: { type: 'number', optional: true, nullable: true },
 } as const satisfies Readonly<Record<string, HostIpcSchema>>;
 
-const CREATE_INPUT: HostIpcSchema = { type: 'object', properties: CREATE_PROPERTIES };
+const CREATE_INPUT = { type: 'object', properties: CREATE_PROPERTIES } as const satisfies HostIpcSchema;
 
 /**
  * Patch keys whose own undefined means "clear the stored value". The desktop
@@ -292,7 +299,7 @@ export const MAKER_SCHEDULE_PATCH_CLEAR_KEYS: readonly string[] = Object.freeze(
 
 const PATCH_CLEAR_KEY_SET: ReadonlySet<string> = new Set(MAKER_SCHEDULE_PATCH_CLEAR_KEYS);
 
-const PATCH_INPUT: HostIpcSchema = {
+const PATCH_INPUT = {
   type: 'object',
   properties: Object.fromEntries(
     Object.entries(CREATE_PROPERTIES).map(([key, schema]) => {
@@ -304,7 +311,7 @@ const PATCH_INPUT: HostIpcSchema = {
       }];
     }),
   ),
-};
+} as const satisfies HostIpcSchema;
 
 const EXPECTED: HostIpcSchema = { type: 'json', optional: true };
 
@@ -335,6 +342,15 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     sender: 'trusted-app-renderer',
     params: [CREATE_INPUT],
     result: SCHEDULE,
+  },
+  {
+    channel: 'maker:schedule:create:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [{ ...CREATE_INPUT, properties: { ...CREATE_PROPERTIES, groupDelivery: OPTIONAL_OPAQUE } }],
+    result: SCHEDULE_GROUP,
   },
   {
     channel: 'maker:schedule:delete',
@@ -391,6 +407,55 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     result: { type: 'number' },
   },
   {
+    channel: 'maker:schedule:get:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [ID],
+    result: { ...SCHEDULE_GROUP, nullable: true },
+  },
+  {
+    channel: 'maker:schedule:group-delivery',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [ID, OPTIONAL_STRING],
+    result: {
+      type: 'object',
+      nullable: true,
+      properties: {
+        state: { type: 'string', enum: ['confirm', 'authorized', 'unavailable'] },
+        name: OPTIONAL_STRING,
+        senderName: OPTIONAL_STRING,
+        sender: { type: 'string', enum: ['assistant', 'bot'], optional: true },
+        reason: OPTIONAL_STRING,
+        token: OPTIONAL_STRING,
+      },
+    },
+  },
+  {
+    channel: 'maker:schedule:group-delivery-targets',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [],
+    result: { type: 'array', items: {
+      type: 'object',
+      properties: {
+        id: ID,
+        name: { type: 'string' },
+        assistantEnabled: { type: 'boolean' },
+        eligibleBuddies: { type: 'array', items: {
+          type: 'object',
+          properties: { botId: ID, name: { type: 'string' } },
+        } },
+      },
+    } },
+  },
+  {
     channel: 'maker:schedule:list',
     contractVersion: 1,
     audience: ['local'],
@@ -409,6 +474,15 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     result: { type: 'array', items: RUN },
   },
   {
+    channel: 'maker:schedule:list-runs:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [ID, { type: 'number', optional: true, nullable: true }],
+    result: { type: 'array', items: RUN_GROUP },
+  },
+  {
     channel: 'maker:schedule:list-sidebar-index-runs',
     contractVersion: 1,
     audience: ['local'],
@@ -423,6 +497,15 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
         inflightPolicies: { type: 'array', items: POLICY },
       },
     },
+  },
+  {
+    channel: 'maker:schedule:list:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [FILTER],
+    result: { type: 'array', items: SCHEDULE_GROUP },
   },
   {
     channel: 'maker:schedule:mark-all-runs-read',
@@ -491,5 +574,14 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     sender: 'trusted-app-renderer',
     params: [ID, PATCH_INPUT, EXPECTED],
     result: SCHEDULE,
+  },
+  {
+    channel: 'maker:schedule:update:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [ID, { ...PATCH_INPUT, properties: { ...PATCH_INPUT.properties, groupDelivery: OPTIONAL_OPAQUE } }, EXPECTED],
+    result: SCHEDULE_GROUP,
   },
 ];

@@ -15,7 +15,7 @@ import {
 } from '../controller';
 import { buildContinuationDirective, buildFirstTurnDirective } from '../directive';
 import { MAX_CONSECUTIVE_OVERLOAD_TURNS } from '../usageLimit';
-import { publishUiSessionIntervention, resetUiContinuationListenersForTest } from '../../maker-ipc/uiContinuationSignal';
+import { onUiSessionIntervention, publishUiSessionIntervention, resetUiContinuationListenersForTest } from '../../maker-ipc/uiContinuationSignal';
 import { createMakerSteerTransaction, type MakerSteerTransactionDeps } from '../../maker-ipc/makerSteerTransaction';
 import { createWireNoteMemory } from '../../maker-ipc/wireNoteMemory';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
@@ -428,7 +428,7 @@ function makeController(depOverrides: Partial<GoalControllerDeps> = {}) {
     },
     ...depOverrides,
   };
-  const controller = new GoalController(deps);
+  const controller = new GoalController({ ...deps, onIntervention: onUiSessionIntervention });
   return {
     controller,
     storage,
@@ -1479,7 +1479,7 @@ describe('GoalController', () => {
       persistGoalNotice: async () => {},
       persistUserMessage: async () => {},
     };
-    const controller = new GoalController(deps);
+    const controller = new GoalController({ ...deps, onIntervention: onUiSessionIntervention });
     await controller.setGoal({ sessionId: 's1', objective: '修一修' }); // 不带 agentKind
     expect((await storage.get('s1'))?.agentKind).toBe('codex');
   });
@@ -5064,6 +5064,36 @@ describe('GoalController', () => {
 });
 
 // ── dispose / GoalControllerDisposedError ───────────────────────────────────
+
+describe('GoalController moved goals', () => {
+  it('keeps a moved goal with its progress, paused until the task continues, and never replaces one', async () => {
+    const local = makeController();
+    const moved = seededGoal({
+      objective: 'ship the release',
+      status: 'active',
+      turnsUsed: 4,
+      tokensUsed: 900,
+      maxTurns: 20,
+      usageResetAt: 5,
+    });
+    expect(await local.controller.importMovedGoal(moved)).toBe(true);
+    expect(await local.storage.get('s1')).toMatchObject({
+      objective: 'ship the release',
+      status: 'paused',
+      turnsUsed: 4,
+      tokensUsed: 900,
+      maxTurns: 20,
+      usageResetAt: null,
+      startedAt: 100,
+    });
+    expect(local.updates.at(-1)?.goal).toMatchObject({ status: 'paused', turnsUsed: 4 });
+    // No objective message and no turn: the move's own continuation comes first.
+    expect(local.userMessages).toEqual([]);
+    expect(local.session.sends).toEqual([]);
+    expect(await local.controller.importMovedGoal({ ...moved, objective: 'other' })).toBe(false);
+    expect((await local.storage.get('s1'))?.objective).toBe('ship the release');
+  });
+});
 
 describe('GoalController disposal', () => {
   it('setGoal rejects after dispose', async () => {

@@ -48,6 +48,7 @@ import {
   pluginEngineExecutionDeviceId,
   pluginEngineSessionCapabilities,
   resolveMobilePluginEngineFavorite,
+  resolveNewSessionPluginEngineSelection,
   matchesPluginEngineFavoriteQuery,
   setCachedPluginEngines,
   type MobilePluginEngine,
@@ -279,6 +280,23 @@ describe('creating a task on a plugin engine', () => {
       fastMode: false, workspaceKind: 'project', workingDir: '/repo',
     });
     expect(opts).not.toHaveProperty('agentDeviceId');
+  });
+
+  it('creates a task with the bound host source and concrete model of a catalog-less harness', () => {
+    const engines = normalizePluginEngines([{
+      ...desktopView,
+      models: [],
+      defaultModelAllowed: false,
+      hostModelRouting: { protocols: ['openai-chat'], providers: ['xai'] },
+    }]);
+    const providerId = DSH + '@xai';
+    const model = 'grok-4';
+    const active = resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model, effort: 'high' }, 'default');
+    expect(active?.engine.providerId).toBe(DSH);
+    expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(draft, active ? {
+      providerId: active.providerId, model: active.modelId, effort: active.effort ?? '', permissionMode: active.permissionMode,
+    } : null))).toMatchObject({ agentKind: 'acp', providerId, model, effort: 'high' });
+    expect(resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model }, 'default')?.effort).toBeNull();
   });
 
   // 桌面对插件引擎隐藏额外目录、引擎也不接受；手机此前仍把记住的额外目录带进创建。最小失败输入：extraDirs=['/docs']。

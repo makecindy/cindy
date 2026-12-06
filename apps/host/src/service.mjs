@@ -1,6 +1,7 @@
 import { holdError } from './agent/profile-hold.ts';
 import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
+import { readScopedHostSession } from './session-read-scope.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 /**
@@ -33,6 +34,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
   // allowed while held without opening them to Web cookies or remote Device Link callers.
   trustedRead: Object.freeze([
     '/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status',
+    '/api/ghosts/mirrors', '/api/ghosts/composer-list',
   ]),
   // Stopping or interrupting the running turn.
   stop: Object.freeze(['/api/input/stop']),
@@ -270,7 +272,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.deleteSession(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/sessions/get') {
-        return { status: 200, body: await deps.getSession(String(body.sessionId ?? '')) };
+        return readScopedHostSession(deps, body, context.trustedNativeClient);
     }
     if (url.pathname === '/api/sessions/discard') {
         return { status: 200, body: await deps.discardProvisionalSession(String(body.sessionId ?? '')) };
@@ -328,6 +330,18 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/ghosts') {
         return { status: 200, body: await deps.ghosts() };
+    }
+    if (url.pathname === '/api/ghosts/mirrors') {
+        if (!context.trustedNativeClient) {
+            throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        }
+        return { status: 200, body: await deps.ghostMirrors() };
+    }
+    if (url.pathname === '/api/ghosts/composer-list') {
+        if (!context.trustedNativeClient) {
+            throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+        }
+        return { status: 200, body: await deps.ghostComposerList(body?.workingDir, { ownerId: body?.ownerId, ownerGeneration: body?.ownerGeneration }) };
     }
     if (url.pathname === '/api/ghosts/runtime-states') {
         return { status: 200, body: await deps.pluginRuntimeStates() };
@@ -496,7 +510,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.clearSession(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/resume') {
-        return { status: 200, body: await deps.input.resume(String(body.sessionId ?? '')) };
+        return { status: 200, body: await deps.input.resume(String(body.sessionId ?? ''), body.options) };
     }
     if (url.pathname === '/api/input/retry-last-error') {
         const confirmedRecoveryClientId = typeof body.confirmedRecoveryClientId === 'string' && body.confirmedRecoveryClientId.trim().length > 0

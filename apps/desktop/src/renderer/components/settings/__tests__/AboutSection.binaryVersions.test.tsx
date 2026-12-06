@@ -37,7 +37,7 @@ function mockOnline(byKind: Partial<Record<'claude-code' | 'codex', Online>>) {
   );
 }
 
-async function openMenu(name: 'Claude Code' | 'Codex') {
+async function openMenu(name: 'Claude Code' | 'Codex' | 'Pi') {
   await waitFor(() => expect(screen.queryByText('settings.about.harnessChecking')).toBeNull());
   fireEvent.keyDown(screen.getByRole('button', { name: `settings.about.harnessManage ${name}` }), { key: 'ArrowDown' });
   await screen.findByRole('menu');
@@ -103,6 +103,39 @@ describe('AboutSection agent binary versions', () => {
       expect(screen.getByText('0.145.0')).toBeTruthy();
       expect(screen.getByText('0.84.4')).toBeTruthy();
     });
+  });
+
+  // Client-mode regression, unit. A Host update result must never offer Desktop
+  // preparation/relaunch or mount the local Pi manager.
+  it('reads Host versions without checking for updates until requested and never offers a local update', async () => {
+    Object.assign(window.electronAPI, { hostClientMode: true, appDisplayVersion: '7.8.9' });
+    getBinaryVersion.mockImplementation((kind: string, options?: { checkLatest?: boolean }) =>
+      Promise.resolve({ ...versionResult(kind, options, CODEX_UPDATE),
+        version: { 'claude-code': '1.0.1', codex: '1.0.2', pi: '1.0.3' }[kind] }),
+    );
+    renderRows();
+
+    expect(screen.getByText('settings.about.desktopClientVersionLabel')).toBeTruthy();
+    expect(screen.getByText('7.8.9')).toBeTruthy();
+    await screen.findByText('1.0.3');
+    expect(getBinaryVersion.mock.calls).toEqual([['claude-code'], ['codex'], ['pi']]);
+    for (const [name, version] of [['Claude Code', '1.0.1'], ['Codex', '1.0.2'], ['Pi', '1.0.3']]) {
+      expect(screen.getByText(`settings.about.hostVersionLabel ${name}`)).toBeTruthy();
+      expect(screen.getByText(version)).toBeTruthy();
+    }
+    expect(getState).not.toHaveBeenCalled();
+    await openMenu('Pi');
+    const update = screen.getByRole('menuitem', { name: /harnessUpdateButton Pi/ });
+    expect(update.getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByText('settings.about.hostHarnessUpdateUnavailable')).toBeTruthy();
+    fireEvent.click(update);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'settings.about.harnessCheck' }));
+    expect(getBinaryVersion).toHaveBeenCalledTimes(4);
+    expect(getBinaryVersion).toHaveBeenLastCalledWith('pi', { checkLatest: true });
+    await openMenu('Pi');
+    expect(screen.getByRole('menuitem', { name: /harnessUpdateButton Pi.*1\.1\.0/ }).getAttribute('aria-disabled')).toBe('true');
+    expect(prepareHarnessUpdate).not.toHaveBeenCalled();
+    expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
   });
 
   it('shows the existing not-ready state when Pi is unavailable', async () => {

@@ -543,7 +543,7 @@ describe('plugin engines in the new-task picker', () => {
   // 2026-11-22(插件引擎进入「设置 → 模型供应商」)：用户在那里隐藏的引擎不在选择器里占位，已选着它的任务照常显示；
   // 另一台电脑把自己的引擎隐藏，是那台电脑选择器的事，开放给本机任务用的那一份照常列出。
   // 依据：configuration-and-overrides.md「隐藏只改陈列」。最小失败输入：隐藏的引擎仍占一格；当前任务选着的引擎被
-  // 隐藏后从选择器里消失；主人隐藏后借用方也看不到。tier：unit(jsdom)。
+  // 隐藏后从选择器里消失；用户隐藏后借用方也看不到。tier：unit(jsdom)。
   it('keeps an engine the user hid out of the picker, except for the task already on it or a borrowing computer', () => {
     const hiddenDsh = { ...dsh, hidden: true as const };
     const view = renderDraftPicker({ engines: [hiddenDsh, known], active: null, onSelect: vi.fn() });
@@ -1014,6 +1014,48 @@ describe('host-routed plugin engine trigger', () => {
     renderTrigger(grok, xai.id, grokId, [unrelated, xai]);
     const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Grok 4.7' });
     expect(trigger.textContent).toBe('Grok 4.7');
+  });
+
+  const wireModelId = 'fixture-wire-id';
+  const boundModel = (id: string, name: string): CatalogModel => ({
+    ...row(id, name),
+    selectedInterface: {
+      profileId: 'fixture-interface', providerId: 'custom-host', revision: '1',
+      api: 'openai-responses', wireModelId,
+      route: { baseUrl: 'https://fixture.invalid', wireProtocol: 'openai-responses' },
+      defaults: {}, compatibility: [], preferred: true,
+    },
+  });
+
+  // Codex review #15838, unit/jsdom: the chosen provider's active interface
+  // can use a different ID from the catalog row. The existing cases only
+  // exercise identical IDs. Render the real trigger with a saved wire ID.
+  it('shows the catalog name for the saved wire ID of the host model interface', () => {
+    const provider = source('custom-host', boundModel('fixture-catalog-id', 'Host catalog model'), 'user');
+    renderTrigger(grok, provider.id, wireModelId, [provider]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Host catalog model' });
+    expect(trigger.textContent).toBe('Host catalog model');
+  });
+
+  // Codex #15947, unit/jsdom: the saved wire ID does not identify which runtime
+  // projected this model. Two catalog rows sharing it must not yield the first
+  // runtime's name; two projections of one row must still show the name.
+  it.each([
+    { piId: 'pi-catalog-id', piName: 'Pi catalog model', label: 'Model details unavailable' },
+    { piId: 'fixture-catalog-id', piName: 'Host catalog model', label: 'Host catalog model' },
+  ])('resolves cross-runtime interface bindings to $label', ({ piId, piName, label }) => {
+    const codexModel = boundModel('fixture-catalog-id', 'Host catalog model');
+    const primary = source('custom-host', codexModel, 'user');
+    const provider: ProviderView = {
+      ...primary, agents: ['codex', 'pi'],
+      models: { codex: [codexModel], pi: [boundModel(piId, piName)] },
+    };
+    renderTrigger(grok, provider.id, wireModelId, [provider]);
+    expect(screen.getByRole('button', { name: `Select model. Current: Grok · ${label}` })).toBeTruthy();
+    if (label === 'Model details unavailable') {
+      expect(screen.queryByText('Host catalog model')).toBeNull();
+      expect(screen.queryByText('Pi catalog model')).toBeNull();
+    }
   });
 
   it('keeps the unavailable label when only another source knows the model', () => {

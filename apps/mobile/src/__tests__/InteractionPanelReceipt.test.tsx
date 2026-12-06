@@ -635,7 +635,7 @@ it.each(['push-first', 'receipt-first', 'lost-receipt', 'other-client'] as const
   },
 );
 
-it.each(['send', 'close', 'stopped', 'stopped-empty', 'already-answered', 'unconfirmed', 'unknown-steer'])('retains edited async answers across expiry and new questions: %s', async (action) => {
+it.each(['send', 'close', 'stopped', 'stopped-empty', 'execution-pause', 'already-answered', 'unconfirmed', 'unknown-steer'])('retains edited async answers across expiry and new questions: %s', async (action) => {
   remoteSessionStore.setPendingInteractions('s1', [{
     persistId: 'original-row',
     request: { kind: 'ask_user_question', requestId, delivery: 'async', questions: [{ question: 'Original?' }] },
@@ -660,11 +660,19 @@ it.each(['send', 'close', 'stopped', 'stopped-empty', 'already-answered', 'uncon
     permissionMode: 'ask', workingDir: '/repo' });
   asyncReply.input.steer.mockResolvedValue(action === 'unknown-steer' ? undefined : false);
   const projection = remoteSessionStore.getInputProjection('s1');
-  asyncReply.input.enqueue.mockResolvedValue({ ...projection, queuePaused: action === 'stopped' });
+  asyncReply.input.enqueue.mockResolvedValue({
+    ...projection,
+    queuePaused: action === 'stopped' || action === 'execution-pause',
+    queueInteractionLocks: action === 'execution-pause' ? ['execution-pause'] : [],
+  });
   asyncReply.input.resume.mockResolvedValue({ ...projection, queuePaused: false });
-  if (action === 'stopped') {
-    await act(async () => remoteSessionStore.setInputProjection('s1', { ...projection, queuePaused: true }));
-    expect(host.querySelector('[data-testid="interaction.ask.submitButton"]')?.getAttribute('aria-label')).toBe('interaction.panel.sendAndContinue');
+  if (action === 'stopped' || action === 'execution-pause') {
+    await act(async () => remoteSessionStore.setInputProjection('s1', {
+      ...projection, queuePaused: true, queueInteractionLocks: action === 'execution-pause' ? ['execution-pause'] : [],
+    }));
+    expect(host.querySelector('[data-testid="interaction.ask.submitButton"]')?.getAttribute('aria-label')).toBe(
+      action === 'stopped' ? 'interaction.panel.sendAndContinue' : 'interaction.panel.submitAnswerAccessibility',
+    );
   }
   if (action === 'stopped-empty') {
     expect(host.querySelector('[data-testid="interaction.ask.submitButton"]')?.getAttribute('aria-label')).toBe('interaction.panel.sendAndContinue');
@@ -679,7 +687,7 @@ it.each(['send', 'close', 'stopped', 'stopped-empty', 'already-answered', 'uncon
     expect(onError.mock.calls).toEqual([[null]]);
     expect(host.textContent).toContain('New?');
   }
-  if (action === 'send' || action === 'stopped' || action === 'stopped-empty') {
+  if (action === 'send' || action === 'stopped' || action === 'stopped-empty' || action === 'execution-pause') {
     expect(asyncReply.input.enqueue).toHaveBeenCalledOnce();
     expect(asyncReply.input.enqueue.mock.calls[0][1]).toMatchObject({
       clientId: expect.stringMatching(/^question-reply:codex:test:0:[a-f0-9]{64}$/),
@@ -692,6 +700,7 @@ it.each(['send', 'close', 'stopped', 'stopped-empty', 'already-answered', 'uncon
     expect(asyncReply.input.enqueue.mock.calls[0][1].chatMessage.content).toBe('> Original?\n\nFinished');
     expect(asyncReply.input.enqueue.mock.calls[0][1].persistedContent).not.toContain('cindy_question_context');
     expect(asyncReply.input.resume).toHaveBeenCalledTimes(action === 'stopped' ? 1 : 0);
+    if (action === 'stopped') expect(asyncReply.input.resume).toHaveBeenCalledWith('s1', { resumeExecution: false });
   } else expect(asyncReply.input.enqueue).not.toHaveBeenCalled();
 });
 

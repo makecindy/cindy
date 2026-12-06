@@ -82,7 +82,11 @@ import {
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
-export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'command-code' | 'stepfun-plan' | 'mimo-token-plan' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
+export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'command-code' | 'stepfun-plan' | 'mimo-token-plan' | 'bailian-personal' | 'bailian-coding' | 'zhipu' | 'plugin' | 'shared';
+
+export function isDisplayOnlyQuota(family: MenubarFamily): boolean {
+  return family === 'bailian-personal' || family === 'bailian-coding';
+}
 
 export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
@@ -361,7 +365,7 @@ const POOL_MIN_MEMBERS = 3;
 const POOL_LISTED_LOW = 2;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
-const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'mimo-token-plan': 5, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
+const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'mimo-token-plan': 5, 'bailian-personal': 5, 'bailian-coding': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
   codex: ['codex', 'codex2'],
@@ -372,6 +376,7 @@ const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   'stepfun-plan': ['fill', 'fill2', 'fill3'],
   'mimo-token-plan': ['fill', 'fill2', 'fill3'],
   'bailian-personal': ['fill'],
+  'bailian-coding': ['fill'],
   zhipu: ['fill', 'fill2', 'fill3'],
   plugin: ['fill', 'fill2', 'fill3'],
   shared: ['fill', 'fill2', 'fill3'],
@@ -919,7 +924,7 @@ class Builder {
 
   private actionableSubscriptions(): MenubarSubscriptionInput[] {
     // This console account is independently authorized, not bound to the model key.
-    return this.visibleSubscriptions().filter(source => source.family !== 'bailian-personal');
+    return this.visibleSubscriptions().filter(source => !isDisplayOnlyQuota(source.family));
   }
 
   private remaining(source: MenubarSubscriptionInput): number | null {
@@ -1033,7 +1038,7 @@ class Builder {
     if (!recommended) {
       const state = this.unusable();
       if (state === 'empty') {
-        const display = this.visibleSubscriptions().find(source => source.family === 'bailian-personal');
+        const display = this.visibleSubscriptions().find(source => isDisplayOnlyQuota(source.family));
         if (display) return { primary: display.brand, secondary: null, alert: false };
       }
       if (state !== 'none') {
@@ -1352,7 +1357,7 @@ class Builder {
   private quotaAlert(tubes: readonly MenubarAlertTube[]): MenubarQuotaAlert | undefined {
     // A display-only account (Bailian's console quota) is shown but Cindy never runs on it.
     const live = tubes.filter(({ cell, source }) =>
-      cell.fill !== null && !cell.stale && !(source?.kind === 'subscription' && source.family === 'bailian-personal'));
+      cell.fill !== null && !cell.stale && !(source?.kind === 'subscription' && isDisplayOnlyQuota(source.family)));
     if (live.length === 0) return undefined;
     // Used up with nothing keeping it working: credits, or the account's own balance.
     const empty = ({ cell, shortWindowBlocked }: MenubarAlertTube) => cell.low === true && cell.fill === 0 && !shortWindowBlocked;
@@ -1405,7 +1410,7 @@ class Builder {
    */
   private quotaVerdict(cells: readonly MenubarSourceCell[]): MenubarQuotaVerdict {
     // A display-only account (Bailian's console quota) is listed, but Cindy never runs on it.
-    const displayOnly = new Set(this.visibleSubscriptions().filter((source) => source.family === 'bailian-personal').map((source) => source.id));
+    const displayOnly = new Set(this.visibleSubscriptions().filter((source) => isDisplayOnlyQuota(source.family)).map((source) => source.id));
     const measured = cells.filter((cell) => cell.fill !== null && !displayOnly.has(cell.id));
     const count = measured.length > 1 ? this.t('verdict.count', { n: measured.length }) : null;
     // A reading from a computer that cannot be reached stays listed but says nothing about now.
@@ -1564,7 +1569,7 @@ class Builder {
     roomy: boolean,
     modelOverride?: { limit: WindowState | null; cycleLimit: WindowState | null; counted: WindowState[] },
   ): MenubarSourceCell {
-    const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true && !(source.kind === 'subscription' && source.family === 'bailian-personal') };
+    const base = { id: source.id, kind: source.kind, logoSvg: source.logoSvg, emphasized, active: source.consuming === true && !(source.kind === 'subscription' && isDisplayOnlyQuota(source.family)) };
     if (source.kind === 'payg') {
       const label = this.t(source.billing === 'api' ? 'cell.payg' : 'cell.plan');
       const name = this.sourceTitle(source);
@@ -1863,14 +1868,14 @@ class Builder {
     const handle = this.handle(source);
     const resets = source.resetCredits?.count ?? 0;
     // An account on another computer runs there; this computer cannot start a task on it directly.
-    let actionLabel = source.family === 'bailian-personal'
+    let actionLabel = isDisplayOnlyQuota(source.family)
       ? this.t('action.manage')
       : source.device || source.shared
       ? this.t('action.openApp')
       : this.t('action.newTask', {
           name: source.pooled ? (providerName ?? source.brand) : (custom ?? handle ?? source.brand),
         });
-    let action: MenubarDetailAction = source.family === 'bailian-personal'
+    let action: MenubarDetailAction = isDisplayOnlyQuota(source.family)
       ? { kind: 'open-settings' }
       : source.device || source.shared
       ? { kind: 'open-app' }
@@ -2835,7 +2840,7 @@ class Builder {
         if (source.available > 0 && (days === null || days > 1)) return false;
         continue;
       }
-      if (source.kind !== 'subscription' || source.family === 'bailian-personal') continue;
+      if (source.kind !== 'subscription' || isDisplayOnlyQuota(source.family)) continue;
       const remaining = this.cycleRemaining(source);
       if (remaining === null) {
         if (!source.lastSeenAtMs) {

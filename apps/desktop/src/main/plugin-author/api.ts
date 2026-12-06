@@ -20,6 +20,7 @@ import {
   publishContextSchema,
   personalPluginChangesSchema,
   personalPluginListSchema,
+  personalPluginReviewReadsSchema,
   personalReleaseListSchema,
   type AuthorDepartment,
   type Colleague,
@@ -27,6 +28,8 @@ import {
   type PersonalPluginDetail,
   type PersonalPublishContext,
   type PersonalPluginPage,
+  type PersonalPluginReviewReadInput,
+  type PersonalPluginReviewReads,
   type PersonalPluginSummary,
   type PersonalPluginUpdate,
   type PersonalReleasePage,
@@ -106,7 +109,12 @@ export class PluginAuthorApi {
     apiPath: string,
     schema: S,
     logLabel: string,
-    init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
+    init: {
+      method?: string;
+      body?: unknown;
+      signal?: AbortSignal;
+      expectedErrors?: Array<{ status: number; code?: string }>;
+    } = {},
   ): Promise<z.infer<S>> {
     const owner = this.owner();
     const raw = await this.deps.fetch<unknown>(apiPath, {
@@ -125,7 +133,7 @@ export class PluginAuthorApi {
       beforeHop: () => {
         if (this.deps.ownerKey() !== owner) throwIpcError('OWNER_CHANGED', 'Account changed');
       },
-      expectedErrors: [{ status: 404, code: 'NOT_FOUND' }],
+      expectedErrors: init.expectedErrors ?? [{ status: 404, code: 'NOT_FOUND' }],
     });
     if (this.deps.ownerKey() !== owner) throwIpcError('OWNER_CHANGED', 'Account changed');
     const parsed = schema.safeParse(raw);
@@ -169,6 +177,17 @@ export class PluginAuthorApi {
   async changes(signal?: AbortSignal): Promise<PersonalPluginChanges> {
     return this.request('plugin', '/api/personal/plugins/changes', personalPluginChangesSchema,
       '/api/personal/plugins/changes', { signal });
+  }
+
+  /** Per-account review notification read markers synced across clients. */
+  async reviewReads(signal?: AbortSignal): Promise<PersonalPluginReviewReads> {
+    return this.request('plugin', '/api/personal/plugins/review-reads', personalPluginReviewReadsSchema,
+      '/api/personal/plugins/review-reads', { signal, expectedErrors: [{ status: 404 }, { status: 405 }] });
+  }
+
+  async markReviewReads(reads: PersonalPluginReviewReadInput[]): Promise<PersonalPluginReviewReads> {
+    return this.request('plugin', '/api/personal/plugins/review-reads', personalPluginReviewReadsSchema,
+      '/api/personal/plugins/review-reads', { method: 'PUT', body: { reads }, expectedErrors: [{ status: 404 }, { status: 405 }] });
   }
 
   /**

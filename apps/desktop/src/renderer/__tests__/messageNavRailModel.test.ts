@@ -66,7 +66,7 @@ describe('deriveNavRailEntries', () => {
       [{ hookSource: { ...hook, origin: { sender: { isOwner: false } } } }, false],
       [{ sourcePlugin: { pluginId: 'relay' }, hookSource: hook }, false],
       [{ automationOrigin: { kind: 'session', senderBotId: 'bot' } }, false],
-      // 群请求也会记录队友点名 Cindy 的话（chatServer 只给主人原话加核实戳），照聊天署名写发言人。
+      // 群请求也会记录队友点名 Cindy 的话（chatServer 只给用户原话加核实戳），照聊天署名写发言人。
       [{ automationOrigin: { kind: 'session', groupRequest: { groupId: 'g', speakerId: 'teammate' } } }, false],
       [{ automationOrigin: { kind: 'session', senderBotId: 'bot', groupThread: { groupId: 'g', speakerId: 'member' } } }, false],
       [{ sharedAuthorName: 'Alex', sourceDevice: remote }, false],
@@ -831,6 +831,19 @@ it('shows readable delegated history only on attributed task messages', () => {
   expect(resolveUserDisplayText({ content, automationOrigin: { kind: 'session' } }))
     .toContain('第一段\n\n保留 `\\n`');
   expect(resolveUserDisplayText({ content })).toBe(content);
+});
+
+// Unit / shared display projection: preserve code examples and extract only
+// the completed legacy host prefix; the existing navigation cases do not
+// cover a code span in rich text or the optional hint.
+it('keeps IM code examples literal and strips the legacy thread hint', () => {
+  const hook = (content: string) => resolveUserDisplayText({ content, hookSource: { im: 'feishu' } });
+  const code = '<p>Example: `<b>text</b>`</p>';
+  expect(hook(code)).toBe(code);
+  expect(hook('<p><b>text</b></p>')).toBe('text');
+  expect(hook('<thread_context>Earlier message</thread_context>\n(thread 历史中的消息)\nActual question')).toBe('Actual question');
+  expect(hook('<thread_context>Earlier message')).toBe('<thread_context>Earlier message');
+  expect(hook('<thread_context>Earlier message</thread_context>\n(thread 历史中的消息')).toBe('(thread 历史中的消息');
 });
 
 describe('pickScrubEdgeDirection', () => {

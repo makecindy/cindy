@@ -68,7 +68,19 @@ function stateToInsert(state: GoalState): GoalInsert {
 }
 
 export class GoalStorage implements GoalStorageLike {
-  constructor(private readonly getDb: () => GoalDrizzleDb) {}
+  constructor(
+    private readonly getDb: () => GoalDrizzleDb,
+    private readonly assertSynchronousWrite?: () => void,
+  ) {}
+
+  private async write(query: PromiseLike<unknown> & { run(): unknown }): Promise<void> {
+    if (this.assertSynchronousWrite) {
+      this.assertSynchronousWrite();
+      query.run();
+    } else {
+      await query;
+    }
+  }
 
   async get(sessionId: string): Promise<GoalState | null> {
     const rows = await this.getDb()
@@ -86,10 +98,10 @@ export class GoalStorage implements GoalStorageLike {
    */
   async upsert(state: GoalState): Promise<void> {
     const row = stateToInsert(state);
-    await this.getDb()
+    await this.write(this.getDb()
       .insert(sessionGoals)
       .values(row)
-      .onConflictDoUpdate({ target: sessionGoals.sessionId, set: row });
+      .onConflictDoUpdate({ target: sessionGoals.sessionId, set: row }));
   }
 
   /**
@@ -116,12 +128,12 @@ export class GoalStorage implements GoalStorageLike {
     if (patch.lastReason !== undefined) set.lastReason = patch.lastReason;
     if (patch.updatedAt !== undefined) set.updatedAt = patch.updatedAt;
     if (Object.keys(set).length === 0) return this.get(sessionId);
-    await this.getDb().update(sessionGoals).set(set).where(eq(sessionGoals.sessionId, sessionId));
+    await this.write(this.getDb().update(sessionGoals).set(set).where(eq(sessionGoals.sessionId, sessionId)));
     return this.get(sessionId);
   }
 
   async clear(sessionId: string): Promise<void> {
-    await this.getDb().delete(sessionGoals).where(eq(sessionGoals.sessionId, sessionId));
+    await this.write(this.getDb().delete(sessionGoals).where(eq(sessionGoals.sessionId, sessionId)));
   }
 
   async listActive(): Promise<GoalState[]> {
