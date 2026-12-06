@@ -3,7 +3,6 @@
  */
 
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
-import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult, ControlWorkerEngine } from '../lizi_xdtHelperMcpServer.js';
@@ -25,6 +24,7 @@ export interface WorkerSummary {
 
 export interface ListWorkersDeps {
   sessionId: string | undefined;
+  readCreationBatches?: (leadSessionId: string) => object[];
   getSessionContext?: () => {
     sessionId?: string;
   };
@@ -34,7 +34,7 @@ export interface ListWorkersDeps {
 }
 
 const DESCRIPTION =
-  '列出当前 team 所有 worker(role/agent/label/status/focused)。focused=true 是当前 UI 展示的。';
+  '列出当前 team 所有 worker(role/agent/label/status/focused)。focused=true 是当前 UI 展示的。creation_batches 可找回本 Lead 的慢批次与各项首单回执，完成后保留一小时。';
 
 export function registerListWorkersTool(
   registry: XdtHelperToolRegistry,
@@ -57,7 +57,9 @@ export function registerListWorkersTool(
         }
         return errorPayload('INTERNAL', result.message);
       }
+      const batches = deps.readCreationBatches?.(ctx.sessionId) ?? [];
       return okPayload({
+        ...(batches.length ? { creation_batches: batches } : {}),
         workers: result.workers,
         count: result.workers.length,
       });

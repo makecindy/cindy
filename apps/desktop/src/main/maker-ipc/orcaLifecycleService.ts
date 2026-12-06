@@ -20,6 +20,15 @@ import {
 export const ORCA_WORKER_READY_MESSAGE =
   '[系统] Orca Worker 已就绪，当前没有待执行任务。不要调用任何工具来等待、观察或轮询 Lead。只回复一句简短确认并立即结束本轮；Lead 后续会主动发送任务。';
 
+function canRetryInitialTask(result: DispatchWorkerTaskResult | undefined): boolean {
+  if (!result || result.dispatched || result.queued) return false;
+  const outcome = result.dispatchOutcome;
+  if (outcome.kind === 'session-dispatch') return outcome.reason === 'provider-rejected-before-dispatch';
+  // SEND_FAILED also covers exceptions without a receipt. Never replay those.
+  return outcome.code === 'HOST_NOT_READY' || outcome.code === 'SESSION_RUNNING'
+    || outcome.code === 'SESSION_NOT_FOUND' || outcome.code === 'LAZY_CREATE_FAILED';
+}
+
 /** 开启协同时的一次性入参；负责把 UI/MCP 的 worker 偏好归一到 worker 创建内核。 */
 export interface OrcaEnableTeamParams {
   leadSessionId: string;
@@ -347,12 +356,28 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     let dispatchResult: DispatchWorkerTaskResult | undefined;
     try {
       if (initialTask) {
-        dispatchResult = await dispatchInitialTask({
+        const task = {
           workerSessionId: created.workerSessionId,
           message: initialTask,
           ...(params.initialTaskImages ? { imagePaths: params.initialTaskImages } : {}),
           context: `create_worker/${created.workerSessionId}/initial_task`,
-        }, assertCreatedCurrent);
+        };
+        dispatchResult = await dispatchInitialTask(task, assertCreatedCurrent);
+        // Only retry an explicit pre-dispatch rejection. An exception, remote
+        // acknowledgement loss, or queued input can all hide a successful send.
+        if (params.retryRejectedInitialTask && canRetryInitialTask(dispatchResult)) {
+          await assertCreatedCurrent?.();
+          dispatchResult = await dispatchInitialTask(task, assertCreatedCurrent);
+        }
+        // SEND_FAILED is also used for exceptions after handing input to an
+        // adapter. A missing acknowledgement cannot prove the worker is idle.
+        if (params.retryRejectedInitialTask && dispatchResult?.dispatchOutcome.kind === 'host-send'
+          && dispatchResult.dispatchOutcome.code === 'SEND_FAILED') {
+          dispatchResult = { dispatched: false, dispatchOutcome: {
+            ...dispatchResult.dispatchOutcome, code: 'DELIVERY_UNKNOWN',
+            message: 'Initial task delivery could not be confirmed.',
+          } };
+        }
       } else {
         await deps.sendWorkerReadyPlaceholder({
           workerSessionId: created.workerSessionId,

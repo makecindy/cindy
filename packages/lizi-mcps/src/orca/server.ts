@@ -73,6 +73,7 @@ import {
 } from '../xdt-helper/index.js';
 import type { ControlResult, ControlWorkerAgent, ControlWorkerEngine } from '../types.js';
 import { resolveLiziMcpSessionContext } from '../session-context.js';
+import { readWorkerCreationBatches } from '../xdt-helper/create_workers.js';
 import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 
 // ── Host deps ──────────────────────────────────────────────────────────────
@@ -120,6 +121,7 @@ export interface OrcaMcpDeps {
     agentDeviceId?: string | null;
     initialTask?: string;
     initialTaskImages?: string[];
+    retryRejectedInitialTask?: boolean;
   }) => Promise<import('../xdt-helper/create_worker.js').CreateWorkerControlResult>;
   /** 列出当前 workflow 所有 worker。 */
   listWorkers: (params: { leadSessionId: string }) => Promise<
@@ -574,6 +576,7 @@ export function createOrcaMcpServer(
     sessionId: ctx.sessionId,
     getSessionContext,
     listWorkers: deps.listWorkers,
+    readCreationBatches: lead => readWorkerCreationBatches(deps.createWorker, lead),
   });
   registerSwitchFocusTool(sink, {
     sessionId: ctx.sessionId,
