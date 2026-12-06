@@ -23,10 +23,10 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/turn-change-sets/list', '/api/project-info/get', '/api/project-info/image', '/api/project-aliases/list',
     '/api/recent-workdirs/list', '/api/ghosts', '/api/ghosts/runtime-states', '/api/ghosts/card', '/api/ghosts/cards',
     '/api/plugins/list', '/api/providers', '/api/agents', '/api/agents/auth-state', '/api/agents/status',
-    '/api/plugin-engines/list', '/api/plugin-engines/refresh', '/api/plugin-engines/usage',
+    '/api/plugin-engines/list', '/api/plugin-engines/usage',
     '/api/agents/codex-runtime-route', '/api/model-access', '/api/usage/model-pricing', '/api/usage/reference-model-pricing',
     '/api/interactions/pending', '/api/input/projection', '/api/agent-commands', '/api/agent-skills', '/api/capabilities',
-    '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state', '/api/notifications/clear-session-attention',
+    '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
     '/api/model-groups/switch-offer', '/api/model-groups/decisions',
   ]),
@@ -36,6 +36,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/relaunch/blocking-activity', '/api/relaunch/blocking-summary', '/api/relaunch/status',
     '/api/ghosts/mirrors', '/api/ghosts/composer-list',
   ]),
+  desktopControl: Object.freeze(['/api/plugin-engines/refresh', '/api/notifications/clear-session-attention']),
   // Stopping or interrupting the running turn.
   stop: Object.freeze(['/api/input/stop']),
   // Answering the running turn: its permission requests and questions, and its plugin prompts. An
@@ -46,6 +47,7 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
   // mode asks the Host to renew through this path; refused, the window takes it as a failed renewal.
   renew: Object.freeze(['/api/auth/refresh']),
 });
+const READ_DURING_OWNER_DRAIN = new Set([...HOST_PATHS_ALLOWED_WHILE_HELD.read, ...HOST_PATHS_ALLOWED_WHILE_HELD.trustedRead]);
 const ALLOWED_WHILE_HELD = new Set(Object.values(HOST_PATHS_ALLOWED_WHILE_HELD).flat());
 
 /** Owner business operations shared by HTTP and authenticated Device Link.
@@ -73,7 +75,7 @@ export function createHostService(deps) {
         || pathname === '/api/auth/accounts/add/captcha-url'
         || pathname === '/api/auth/accounts/add/cancel';
       if (held && !isReadOrCancel) {
-        return { status: 409, body: { error: 'HOST_PROFILE_IN_USE_BY_DESKTOP' } };
+        return { status: 409, body: { error: held?.reason === 'HOST_OWNER_WRITE_DRAINING' ? held.reason : 'HOST_PROFILE_IN_USE_BY_DESKTOP' } };
       }
       try {
         if (pathname === '/api/auth/accounts/list') {
@@ -115,7 +117,8 @@ export function createHostService(deps) {
       }
     }
 
-    if (held && !ALLOWED_WHILE_HELD.has(pathname)) throw holdError(held);
+    const allowed = held?.reason === 'HOST_OWNER_WRITE_DRAINING' ? READ_DURING_OWNER_DRAIN : ALLOWED_WHILE_HELD;
+    if (held && !allowed.has(pathname)) throw holdError(held);
     if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false)
       throw holdError(held);
 

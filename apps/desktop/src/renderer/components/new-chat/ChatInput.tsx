@@ -512,6 +512,7 @@ import { appendMentionChip } from './mentionChipInsertion';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { readSessionProviderGroup } from '@/features/provider-group/sessionProviderGroup';
 import { providersSettingsPath } from '@/features/provider-share/providerShareNavigation';
+import { openRemoteDeviceSettings } from '@/features/cc-agent/sidebar/remoteScheduleNavigation';
 import { makerApiFor, makerApiForDevice, makerApiForSticky, subscribeRemoteCredentialSwitchOutcome } from '@/lib/makerTransport';
 import { SESSION_LINK_DROP_MIME } from '@/lib/sessionLinkDrop';
 
@@ -9507,6 +9508,9 @@ export function ChatInput({
   const handleNavigateToProviders = useCallback((target?: ProvidersNavigationTarget) => {
     navigate(providersSettingsPath(target));
   }, [navigate]);
+  const handleManageDeviceProviders = useCallback((targetDeviceId: string) => {
+    openRemoteDeviceSettings(navigate, targetDeviceId, 'providers');
+  }, [navigate]);
 
   const handleReconnectSource = useCallback(() => {
     const params = new URLSearchParams({ tab: 'providers' });
@@ -10663,6 +10667,7 @@ export function ChatInput({
                             device: deviceLinkDeviceId
                               ? { deviceId: deviceLinkDeviceId, name: deviceLinkDeviceName }
                               : null,
+                            onManageDeviceProviders: handleManageDeviceProviders,
                           },
                         }
                       : {})}

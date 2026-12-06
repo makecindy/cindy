@@ -92,9 +92,12 @@
     "authDisconnected": "未接続",
     "cliDetect": {
       "groupLabel": "クラウド Cindy で検出された CLI",
+      "groupLabelDevice": "このコンピューターで検出された CLI",
       "action": "そのアカウントを使用",
       "hintLoggedIn": "クラウド Cindy で {{cli}} にログイン済みです。そのアカウントで接続できます",
-      "hintInstalled": "クラウド Cindy に {{cli}} がインストールされています"
+      "hintInstalled": "クラウド Cindy に {{cli}} がインストールされています",
+      "hintLoggedInDevice": "このコンピューターで {{cli}} にログイン済みです。そのアカウントで接続できます",
+      "hintInstalledDevice": "このコンピューターに {{cli}} がインストールされています"
     },
     "mcpCredentials": "認証設定",
     "mcpCredentialsAfterSave": "保存後、「認証設定」で認証情報を入力できます。",
