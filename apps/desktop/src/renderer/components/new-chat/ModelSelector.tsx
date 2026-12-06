@@ -1463,7 +1463,11 @@ function ModelSelectorContentView({
   }>({ scope: '', value: 'pending' });
   useEffect(() => {
     if (!poolAttributionEnabled) {
-      setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'legacy' });
+      setAnthropicPoolAttributionState((current) =>
+        current.scope === poolAttributionScope && current.value === 'legacy'
+          ? current
+          : { scope: poolAttributionScope, value: 'legacy' },
+      );
       return;
     }
     const api = window.electronAPI?.subscriptionAccounts;
