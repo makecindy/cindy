@@ -33,6 +33,7 @@ import {
   font,
   foregroundStyle,
   frame,
+  id,
   padding,
   presentationDetents,
   interactiveDismissDisabled,
@@ -211,6 +212,7 @@ export function ComposerSheet({
                       scrollContentBackground("hidden"),
                       scrollDismissesKeyboard("interactively"),
                       ...((nativeRoot.scrollModifiers ?? []) as never[]),
+                      ...(nativeRoot.scrollResetKey ? [id(nativeRoot.scrollResetKey)] : []),
                     ]}
                   >
                     {nativeRoot.content}

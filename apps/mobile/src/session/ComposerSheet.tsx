@@ -19,14 +19,15 @@ export interface ComposerSheetProps {
   nativeHeader?: ReactNode;
   /**
    * Keep the native root list mounted while a secondary page is shown.
-   * `scrollModifiers`: extra SwiftUI scroll modifiers (such as `scrollPosition`) applied to the root Form
-   * so programmatic scroll-to-top does not recreate the Form subtree.
+   * `scrollResetKey`: changes only when the Form must reset scroll offset (scrolled away or iOS < 18).
+   * `scrollModifiers`: extra SwiftUI scroll modifiers (such as `onScrollPhaseChange`) applied to the root Form.
    */
   nativeRoot?: {
     active: boolean;
     header?: ReactNode;
     content: ReactNode;
     initialScrollTargetId?: string;
+    scrollResetKey?: string;
     scrollModifiers?: unknown[];
   };
   visible: boolean;

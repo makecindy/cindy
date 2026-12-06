@@ -17,13 +17,17 @@ const h = vi.hoisted(() => ({
   viewCalls: 0,
   lastViewProps: null as any,
   bottomSheetProps: null as any,
-  scrollTargetSet: vi.fn(),
+  iosVersion: '18.2',
+  onScrollPhaseChange: null as null | ((phase: string, geometry: { contentOffsetY: number }) => void),
   pricingCalls: 0,
   apiKeyCalls: 0,
 }));
 
 vi.mock('react-native', () => ({
-  Platform: { OS: 'ios' },
+  Platform: {
+    OS: 'ios',
+    get Version() { return h.iosVersion; },
+  },
   View: ({ children }: any) => createElement('div', null, children),
   ScrollView: ({ children }: any) => createElement('section', null, children),
   StyleSheet: { create: (styles: any) => styles, hairlineWidth: 1 },
@@ -110,7 +114,6 @@ vi.mock('@expo/ui/swift-ui', async () => {
         get() { return this.value; },
         set(next: any) {
           this.value = next;
-          h.scrollTargetSet(next);
         },
       });
       return ref.current;
@@ -125,8 +128,12 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
     'lineLimit', 'listRowBackground', 'listRowInsets', 'listRowSeparator', 'listStyle',
     'multilineTextAlignment', 'onGeometryChange', 'opacity', 'padding', 'pickerStyle',
     'presentationDetents', 'presentationDragIndicator', 'scrollContentBackground', 'scrollDisabled',
-    'scrollDismissesKeyboard', 'scrollPosition', 'submitLabel', 'tag', 'textInputAutocapitalization', 'tint',
+    'scrollDismissesKeyboard', 'submitLabel', 'tag', 'textInputAutocapitalization', 'tint',
   ].map((k) => [k, (val: any) => ({ [k]: val })])),
+  onScrollPhaseChange: (cb: (phase: string, geometry: { contentOffsetY: number }) => void) => {
+    h.onScrollPhaseChange = cb;
+    return { onScrollPhaseChange: true };
+  },
   shapes: { rectangle: () => ({}), capsule: () => ({}), circle: () => ({}), roundedRectangle: (v: any) => v },
 }));
 vi.mock('@/session/ComposerSheet', () => import('@/session/ComposerSheet.ios'));
@@ -191,7 +198,8 @@ describe('mobile model picker performance guards', () => {
     h.viewCalls = 0;
     h.lastViewProps = null;
     h.bottomSheetProps = null;
-    h.scrollTargetSet.mockReset();
+    h.iosVersion = '18.2';
+    h.onScrollPhaseChange = null;
     h.pricingCalls = 0;
     h.apiKeyCalls = 0;
     container = document.createElement('div');
@@ -294,7 +302,7 @@ describe('mobile model picker performance guards', () => {
     expect(container.querySelector('[data-testid="heavy-body"]')).toBeNull();
   });
 
-  it('keeps the iOS Form identity stable across search first-char and uses native SF symbols for row chrome', () => {
+  it('avoids Form .id() rebuild when already at top on iOS 18+, and uses Form-compatible .id() reset once scrolled or on iOS < 18', () => {
     const row = (id: string) => ({
       key: id,
       entry: { displayName: id, modelId: id, providerId: 'anthropic', capabilities: { 'claude-code': { efforts: ['low', 'high'] } } },
@@ -326,31 +334,54 @@ describe('mobile model picker performance guards', () => {
       onSelect: vi.fn(),
       onOptions: vi.fn(),
     };
+    const formIdModifier = () => {
+      const form = container.querySelector('[data-form="true"]')!;
+      const modifiers = JSON.parse(form.getAttribute('data-modifiers') ?? '[]');
+      return modifiers.find((m: any) => 'id' in m)?.id;
+    };
 
+    // Case 1: iOS 18+ at top — no scroll occurred, so entering search keeps Form identity stable (no .id() rebuild).
     act(() => root.render(createElement(IosModelPickerView, baseProps)));
-    const formBefore = container.querySelector('[data-form="true"]')!;
-    expect(formBefore).not.toBeNull();
-    const modifiersBefore = JSON.parse(formBefore.getAttribute('data-modifiers') ?? '[]');
-    // Must not attach .id(...) to Form (which recreates the entire SwiftUI subtree on search).
-    expect(modifiersBefore.some((m: any) => 'id' in m)).toBe(false);
-    // Pure chrome icons (chevron.down, checkmark, magnifyingglass) render as native SF Symbols, not RNHostView.
+    expect(formIdModifier()).toBeUndefined();
     expect(container.querySelector('[data-sf-symbol="chevron.down"]')).not.toBeNull();
     expect(container.querySelector('[data-sf-symbol="checkmark"]')).not.toBeNull();
+    expect(h.onScrollPhaseChange).not.toBeNull();
 
-    // First search character while useDeferredValue still holds the old list (queryPending=true):
-    // Form stays mounted and defers scroll-to-top instead of scrolling to the stale pre-search row.
-    h.scrollTargetSet.mockClear();
-    act(() => root.render(createElement(IosModelPickerView, { ...baseProps, query: 'c', queryPending: true })));
-    const formAfter = container.querySelector('[data-form="true"]')!;
-    expect(formAfter).toBe(formBefore);
-    expect(h.scrollTargetSet).not.toHaveBeenCalledWith('anthropic:claude-1');
-    expect(h.scrollTargetSet).not.toHaveBeenCalledWith('anthropic:claude-2');
-
-    // Deferred filtered groups arrive (queryPending=false): scrolls to the actual first filtered row.
     const filteredGroups = [{ key: 'anthropic', title: 'Anthropic', rows: [row('claude-2')] }];
+    act(() => root.render(createElement(IosModelPickerView, { ...baseProps, query: 'c', queryPending: true })));
+    expect(formIdModifier()).toBeUndefined();
     act(() => root.render(createElement(IosModelPickerView, { ...baseProps, query: 'c', queryPending: false, groups: filteredGroups })));
-    expect(container.querySelector('[data-form="true"]')).toBe(formBefore);
-    expect(h.scrollTargetSet).toHaveBeenCalledWith('anthropic:claude-2');
+    expect(formIdModifier()).toBeUndefined();
+
+    // Case 2: User scrolls down inside search, then clears search — waits for queryPending=false,
+    // then bumps Form-compatible .id() so SwiftUI Form reliably resets scroll to top.
+    act(() => {
+      h.onScrollPhaseChange?.('interacting', { contentOffsetY: 480 });
+    });
+    act(() => root.render(createElement(IosModelPickerView, { ...baseProps, query: '', queryPending: true, groups: filteredGroups })));
+    expect(formIdModifier()).toBeUndefined();
+    act(() => root.render(createElement(IosModelPickerView, { ...baseProps, query: '', queryPending: false })));
+    expect(formIdModifier()).toBe('form-1');
+
+    // Case 3: User scrolls down and switches source filter — immediately bumps Form-compatible .id().
+    act(() => {
+      h.onScrollPhaseChange?.('interacting', { contentOffsetY: 320 });
+    });
+    act(() => root.render(createElement(IosModelPickerView, { ...baseProps, filter: 'anthropic' })));
+    expect(formIdModifier()).toBe('form-2');
+
+    // Case 4: iOS < 18 (onScrollPhaseChange unavailable) — filter/search transitions always reset Form via .id() once settled.
+    act(() => root.unmount());
+    root = createRoot(container);
+    h.iosVersion = '17.5';
+    h.onScrollPhaseChange = null;
+    act(() => root.render(createElement(IosModelPickerView, baseProps)));
+    expect(h.onScrollPhaseChange).toBeNull();
+    expect(formIdModifier()).toBeUndefined();
+    act(() => root.render(createElement(IosModelPickerView, { ...baseProps, query: 'c', queryPending: true })));
+    expect(formIdModifier()).toBeUndefined();
+    act(() => root.render(createElement(IosModelPickerView, { ...baseProps, query: 'c', queryPending: false, groups: filteredGroups })));
+    expect(formIdModifier()).toBe('form-1');
   });
 
   it('gates useDeviceModelPricing and useDeviceApiKeyStatus RPCs behind enabled', async () => {

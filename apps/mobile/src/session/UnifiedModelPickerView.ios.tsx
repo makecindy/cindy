@@ -58,15 +58,15 @@ import {
   listRowInsets,
   listRowSeparator,
   multilineTextAlignment,
+  onScrollPhaseChange,
   opacity,
-  scrollPosition,
   submitLabel,
   id,
 } from "@expo/ui/swift-ui/modifiers";
 import type { ReactNode } from "react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import type { TFunction } from "i18next";
 import { iconSize, iconStroke, radius, useTheme, type ThemeColors } from "@/theme";
 import {
@@ -1661,14 +1661,11 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     </Text>
   );
   const rootActive = !options && !pluginOptions && !page;
-  const { initialScrollTargetId, firstScrollTargetId } = useMemo(() => {
+  const initialScrollTargetId = useMemo(() => {
     let before = (p.fallbackOption ? 1 : 0) + (p.modelGroups?.managedMeta ? 1 : 0);
-    let first: string | undefined;
     const visit = (groupKey: string, rows: readonly { key: string; selected: boolean }[]) => {
       for (const row of rows) {
-        const scrollId = `${groupKey}:${row.key}`;
-        if (!first) first = scrollId;
-        if (row.selected) return scrollId;
+        if (row.selected) return `${groupKey}:${row.key}`;
         before += 1;
       }
       return null;
@@ -1691,21 +1688,35 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     }
     for (const group of p.pluginEngines?.groups ?? []) found ??= visit(group.key, group.rows);
     for (const group of otherGroups) found ??= visit(group.key, group.rows);
-    return {
-      initialScrollTargetId: !navigated && found && before >= 4 ? found : undefined,
-      firstScrollTargetId: first,
-    };
+    return !navigated && found && before >= 4 ? found : undefined;
   }, [favoritesGroup, navigated, otherGroups, p.fallbackOption, p.modelGroups, p.pluginEngines?.groups]);
-  // 换来源、换页签、进出搜索通过 scrollPosition 原生命令回顶，不改 Form 的 .id()，避免销毁整棵 SwiftUI 树与数百个 RNHostView。
-  // 当 queryPending 为 true（useDeferredValue 尚未提交过滤结果）时先挂起回顶，待新结果列表就绪后再滚动到真实首行。
-  const scrollTarget = useNativeState<string | null>(null);
+  // SwiftUI Form 不响应 scrollPosition(id:)，纯 JS/TS 零原生改动下需通过 Form 的 .id() 回顶。
+  // 为避免用户未滚动时搜索首字仍销毁重建整棵 Form 与数百个 RNHostView：
+  // 1) iOS 18+ 通过 onScrollPhaseChange 感知是否离开顶部，已在顶部时跳过重建；
+  // 2) 确实已滚离顶部（含 initialScrollTargetId 自动定位）或 iOS < 18 时，待 useDeferredValue
+  //    过滤结果提交（!queryPending）后再递增 formResetEpoch，既保证 Form 真正回顶，又不阻塞按键输入。
+  const canObserveScrollPhase =
+    typeof onScrollPhaseChange === "function" &&
+    Platform.OS === "ios" &&
+    Number.parseInt(String(Platform.Version ?? ""), 10) >= 18;
+  const [formResetEpoch, setFormResetEpoch] = useState(0);
+  const scrolledAwayRef = useRef(Boolean(initialScrollTargetId));
+  const baselineOffsetYRef = useRef<number | null>(null);
   const scrollViewKey = searching ? "search" : `${p.filter}/${p.subTabs?.active ?? ""}`;
   const prevScrollViewKeyRef = useRef<string | null>(null);
   const pendingScrollTopRef = useRef(false);
   useEffect(() => {
+    if (initialScrollTargetId) {
+      scrolledAwayRef.current = true;
+    }
+  }, [initialScrollTargetId]);
+  useEffect(() => {
     if (!p.visible) {
       prevScrollViewKeyRef.current = null;
       pendingScrollTopRef.current = false;
+      scrolledAwayRef.current = Boolean(initialScrollTargetId);
+      baselineOffsetYRef.current = null;
+      setFormResetEpoch(0);
       return;
     }
     if (prevScrollViewKeyRef.current === null) {
@@ -1718,15 +1729,36 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     }
     if (pendingScrollTopRef.current && !p.queryPending) {
       pendingScrollTopRef.current = false;
-      if (firstScrollTargetId) {
-        scrollTarget.set(null);
-        scrollTarget.set(firstScrollTargetId);
+      if (!canObserveScrollPhase || scrolledAwayRef.current) {
+        scrolledAwayRef.current = false;
+        baselineOffsetYRef.current = null;
+        setFormResetEpoch((epoch) => epoch + 1);
       }
     }
-  }, [firstScrollTargetId, p.queryPending, p.visible, scrollTarget, scrollViewKey]);
+  }, [canObserveScrollPhase, initialScrollTargetId, p.queryPending, p.visible, scrollViewKey]);
   const scrollModifiers = useMemo(
-    () => (typeof scrollPosition === "function" ? [scrollPosition(scrollTarget, { anchor: "top" })] : undefined),
-    [scrollTarget],
+    () =>
+      canObserveScrollPhase
+        ? [
+            onScrollPhaseChange((phase, geometry) => {
+              const offsetY = geometry?.contentOffsetY;
+              if (phase === "idle") {
+                if (typeof offsetY === "number" && Number.isFinite(offsetY)) {
+                  if (baselineOffsetYRef.current === null) {
+                    if (!scrolledAwayRef.current) {
+                      baselineOffsetYRef.current = offsetY;
+                    }
+                  } else {
+                    scrolledAwayRef.current = offsetY - baselineOffsetYRef.current > 8;
+                  }
+                }
+                return;
+              }
+              scrolledAwayRef.current = true;
+            }),
+          ]
+        : undefined,
+    [canObserveScrollPhase],
   );
   return (
     <ComposerSheet
@@ -1744,6 +1776,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         header: listHeader,
         content: listContent,
         initialScrollTargetId,
+        scrollResetKey: formResetEpoch > 0 ? `form-${formResetEpoch}` : undefined,
         scrollModifiers,
       }}
     >
