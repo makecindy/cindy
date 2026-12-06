@@ -595,6 +595,41 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     } finally { begin.mockRestore(); match.mockRestore(); }
   });
 
+  it.each([
+    { result: '  NO_REPLY  ', group: true, stop: true },
+    { result: 'The literal NO_REPLY is documented', group: true, stop: false },
+    { result: 'NO_REPLY', group: false, stop: false },
+  ])('settles a Feishu-bound run with Cindy delivery=$group: $result', async ({ result, group, stop }) => {
+    const feishu = await import('../feishuDelivery.js');
+    const cindy = await import('../cindyGroupDelivery.js');
+    const match = vi.spyOn(feishu, 'scheduledFeishuTarget').mockReturnValue('official');
+    const finishFeishu = vi.fn(async () => undefined);
+    const finishCindy = vi.fn(async () => undefined);
+    const beginFeishu = vi.spyOn(feishu, 'beginScheduledFeishuDelivery').mockResolvedValue({ finish: finishFeishu, release: vi.fn() });
+    const groupId = '20000000-0000-4000-8000-000000000100';
+    const beginCindy = vi.spyOn(cindy, 'beginScheduledCindyGroupDelivery').mockResolvedValue({
+      targetRoute: { groupId, sender: 'assistant', threadRootId: null, botId: null, implicit: false },
+      finish: finishCindy, advancePersistentBinding: vi.fn(),
+    });
+    try {
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      const queue = createQueueHarness({ busy: true });
+      const { runner, notifier } = createRunnerHarness(h.session, queue.deps);
+      const schedule = heartbeatSchedule(group ? { groupDelivery: { groupId, sender: 'assistant' } } : {});
+      runner.attachScheduler({ get: async () => schedule, isRunSilenced: () => false } as unknown as Scheduler);
+      const fire = runner.fire(schedule, createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      h.emit({ type: 'text', data: { text: result, isFinal: true, isFullText: true }, source: 'claude-code' });
+      h.emit({ type: 'done', data: { status: 'success' }, source: 'claude-code' });
+      expect((await fire).resultText).toBe(stop ? undefined : result);
+      expect(finishFeishu).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
+      if (group) expect(finishCindy).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
+      else expect(beginCindy).not.toHaveBeenCalled();
+      if (stop) expect(notifier.notify).not.toHaveBeenCalled();
+    } finally { beginCindy.mockRestore(); beginFeishu.mockRestore(); match.mockRestore(); }
+  });
+
   // #10802 / unit: before accept there is no Session event listener. The
   // scheduler must settle from the queued failure callback, not its later poll.
   // Only the real typed snapshot deadline is handed to #10834's backoff recovery;

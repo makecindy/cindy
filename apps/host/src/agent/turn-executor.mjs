@@ -13,6 +13,7 @@ import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-ho
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
 import { assertHostTaskExecutionSupported as assertSupported, isScheduledDeviceAgentTask, prepareHostUserMessage } from './send-preflight.ts';
 import { createHostLearnInvocationCapture } from './learn-capture.ts';
@@ -1137,6 +1138,17 @@ export function createTurnExecutor(deps) {
         }
         turn?.check();
         rememberLiveSessionSettings(session, opts);
+        Object.assign(session, {
+          sessionReadHint: resolveAgentSessionReadHint({
+            agentKind: session.agentKind,
+            remoteHostId: session.remoteHostId,
+            supportsRemote: false,
+            supportsTaskDigest: false,
+            hasHelperMcp: session.agentKind === 'acp'
+              ? session.hasAcceptedMcpServer?.('cindy_helper') === true
+              : undefined,
+          }),
+        });
         setSessionProvider(opts.id, opts.providerId ?? null);
         wireNotes.reset(opts.id);
         if (turn) bindTurnSession(opts.id, session);
@@ -1595,7 +1607,9 @@ export function createTurnExecutor(deps) {
         if (!assertMarkerCurrent && live && live !== session) return;
         if (assertMarkerCurrent) settleGitBaseline(id, turn, 'discard');
         if (!turn.running || turn.terminal) return;
-        try { assertAdmission?.(); }
+        // A Goal's admission includes its caller's request signal. A disconnect leaves
+        // the Host owning the marker it started, so only marker ownership withdraws its end.
+        try { (assertMarkerCurrent ?? assertAdmission)?.(); }
         catch {
           turn.withdrawnOnBoundary = true;
           if (pendingGoalTurns.get(id) === turn) pendingGoalTurns.delete(id);
@@ -1656,10 +1670,26 @@ export function createTurnExecutor(deps) {
         // As the bootstrap above (the desktop restores through bootstrapSession too).
         const runtimeOverride = applySessionRuntimeOverrideForStart(start, false);
         if (!start.agentDeviceId) await deps.admitLocalRoute(start);
-        deps.assertCurrent(); await assertCurrent();
+        deps.assertCurrent();
+        const settling = assertCurrent();
+        await settling;
         session = await maker.createSession({ ...start });
-        await persistStartedSessionProvider(session, start, assertCurrent, runtimeOverride);
+        // The provider write runs its guard synchronously. A sync guard (the Goal's) stays at the write;
+        // an async one (a plugin page grant, a remote compact) settles here, and the write keeps the owner check.
+        if (settling) await assertCurrent();
+        await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride);
         rememberLiveSessionSettings(session, start);
+        Object.assign(session, {
+          sessionReadHint: resolveAgentSessionReadHint({
+            agentKind: session.agentKind,
+            remoteHostId: session.remoteHostId,
+            supportsRemote: false,
+            supportsTaskDigest: false,
+            hasHelperMcp: session.agentKind === 'acp'
+              ? session.hasAcceptedMcpServer?.('cindy_helper') === true
+              : undefined,
+          }),
+        });
       }
       deps.assertCurrent(); await assertCurrent();
       listen(id, session);

@@ -69,6 +69,10 @@ import {
   stabilizeHookCommand,
 } from '../scheduler-host/hook-script-generator.js';
 import { authorizeSavedSchedule, confirmFeishuDelivery, feishuDeliveryPreview } from '../scheduler-host/feishuDelivery.js';
+import {
+  authorizeSavedCindyGroupSchedule,
+  type GroupServiceGetter,
+} from '../scheduler-host/cindyGroupDelivery.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
 import { getActiveOwnerPluginSkillProjection, getGhostManager } from '../cindy-brain/index.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
@@ -87,7 +91,7 @@ import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
-import { createScheduleOperations, normalizeNullableIntervalMs, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
+import { createScheduleGroupDeliveryWindowOperations, createScheduleOperations, normalizeNullableIntervalMs, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
 import {
   resolveBoundSessionGenerationRoute,
   shouldResolveBoundSessionGenerationRoute,
@@ -373,7 +377,11 @@ function buildCreateScheduleInput(
  * 调用,因此需要每次先 removeHandler;新 API handler 不依赖 scheduler 实例闭包,
  * scheduler 切换通过 setSchedulerReady 喂入,handler 本身永远不需要重注册。
  */
-export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
+export function registerScheduleHandlers(
+  getMaker?: () => Maker | null,
+  getGroupService: GroupServiceGetter = () => null,
+  listGroupRooms: Parameters<typeof createScheduleGroupDeliveryWindowOperations>[0]['listRooms'] = async () => [],
+): void {
   log.info('registering maker:schedule:* IPC handlers (boot-eager, awaiting readiness)');
 
   const resolveSessionWorkDir = async (sessionId: string): Promise<string | undefined> => {
@@ -407,13 +415,26 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
         const owner = captureDataOwnerBroadcastScope();
         const saved = await run() as Schedule;
         // Changing another field on an old automation is not consent to begin external delivery.
-        if (saved?.targetSessionId && isDataOwnerBroadcastScopeCurrent(owner)) await authorizeSavedSchedule(saved, 'desktop');
+        if (saved && isDataOwnerBroadcastScopeCurrent(owner)) {
+          if (saved.targetSessionId) await authorizeSavedSchedule(saved, 'desktop');
+          if (saved.groupDelivery || saved.targetSessionId) {
+            await authorizeSavedCindyGroupSchedule(saved, 'desktop', getGroupService);
+          }
+        }
         return saved;
       }
       if (channel === MAKER_INVOKE.SCHEDULE_UPDATE && !isDeviceLinkInvoke()) {
         const started = performance.now();
         try {
-          const saved = await run();
+          const patch = args[1] && typeof args[1] === 'object' ? (args[1] as Record<string, unknown>) : null;
+          const requestedGroupDelivery =
+            patch && Object.prototype.hasOwnProperty.call(patch, 'groupDelivery') && patch.groupDelivery;
+          const owner = requestedGroupDelivery && isTrustedAppRendererEvent(_event)
+            ? captureDataOwnerBroadcastScope() : undefined;
+          const saved = await run() as Schedule;
+          if (saved && owner && isDataOwnerBroadcastScopeCurrent(owner)) {
+            await authorizeSavedCindyGroupSchedule(saved, 'desktop', getGroupService);
+          }
           log.info(channel, { outcome: 'resolved', durationMs: Math.round(performance.now() - started) });
           return saved;
         } catch (error) {
@@ -440,6 +461,19 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
       return feishuDeliveryPreview(schedule);
     });
   });
+
+  const groupDeliveryUi = createScheduleGroupDeliveryWindowOperations({
+    withScheduler, getService: getGroupService, listRooms: listGroupRooms,
+    broadcast: broadcastSchedulerEvent,
+  });
+  for (const [channel, handler] of Object.entries(groupDeliveryUi)) {
+    ipcMain.handle(channel, async (event, ...args: unknown[]) => {
+      if (isDeviceLinkInvoke() || !isTrustedAppRendererEvent(event)) {
+        throwIpcError('INVALID_PARAMS', 'Confirm delivery on the automation host.');
+      }
+      return Reflect.apply(handler, undefined, args);
+    });
+  }
 
   // 表单「AI 生成」:按用户自然语言描述生成前置检查脚本(utility model 单次生成,
   // 带供应商回退链),落盘后返回可直接填入的命令。修改流传 currentCommand,
