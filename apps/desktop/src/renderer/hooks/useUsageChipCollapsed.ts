@@ -50,7 +50,12 @@ export function useUsageChipCollapsed() {
       }
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key === STORAGE_KEY || event.key === null) sync();
+      if (event.key !== STORAGE_KEY && event.key !== null) return;
+      // Another window successfully persisted a value, so discard this renderer's
+      // failed-write fallback before reading the shared preference again.
+      memoryPreference = null;
+      canPersistPreference = true;
+      sync();
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener(CHANGE_EVENT, onChange);
