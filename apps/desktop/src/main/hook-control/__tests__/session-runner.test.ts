@@ -1,3 +1,5 @@
+import { createHookQuestionPublisher } from '../questionPublisher';
+import { createCardReplySender } from '../taskCards';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
 /**
  * session-runner.test.ts
@@ -178,6 +180,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
   return {
     Session: actual.Session,
+    withAsyncQuestionChannelReply: actual.withAsyncQuestionChannelReply,
     hasSessionPermissionUpdates: actual.hasSessionPermissionUpdates,
     isAutoReviewUnavailableNotice: actual.isAutoReviewUnavailableNotice,
     isAutoReviewNoAvailableModelNotice: actual.isAutoReviewNoAvailableModelNotice,
@@ -194,6 +197,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
     parseOverloadError: actual.parseOverloadError,
     parseOverloadRetryProgress: actual.parseOverloadRetryProgress,
     parseTerminalRateLimitRetryProgress: actual.parseTerminalRateLimitRetryProgress,
+    TERMINAL_RATE_LIMIT_RETRY_REASON: actual.TERMINAL_RATE_LIMIT_RETRY_REASON,
     parseToolLoopErrorDetails: actual.parseToolLoopErrorDetails,
     UPSTREAM_OVERLOAD_REASON: actual.UPSTREAM_OVERLOAD_REASON,
     UPSTREAM_STREAM_INTERRUPTED_REASON: actual.UPSTREAM_STREAM_INTERRUPTED_REASON,
@@ -4557,6 +4561,103 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
       ),
     };
   }
+
+  // R3: a question can still be answered after turn.end. Verify the actual Session follow-up
+  // and official outbound frame, rather than just the card's answered state (unit).
+  it.each(['feishu', 'desktop'] as const)('returns only the late answer submitted on Feishu (%s)', async surface => {
+    const endFirst = Promise.withResolvers<void>();
+    const endAnswer = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    let running = false;
+    let ask!: import('@cindy/maker-core').InteractionResolver;
+    const handle = {
+      id: 'runtime', agentKind: 'codex', model: 'm',
+      send: vi.fn(async () => { running = true; }),
+      close: async () => { closed.resolve(); }, isTurnRunning: () => running,
+      setInteractionResolver(resolve: typeof ask) { ask = resolve; },
+      async *events() {
+        await endFirst.promise;
+        running = false;
+        yield { type: 'done', data: {} } as AgentEvent;
+        await endAnswer.promise;
+        yield { type: 'text', data: { text: 'follow-up', isFinal: true } } as AgentEvent;
+        running = false;
+        yield { type: 'done', data: {} } as AgentEvent;
+        await closed.promise;
+      },
+    };
+    const logger = { ...log, debug() {}, trace() {}, error() {}, fatal() {}, child() { return this; } };
+    const session = new Session({ id: 'sess-new', agentKind: 'codex', workDir: 'D:/repo',
+      handle: handle as unknown as AgentSessionHandle, logger, turnStallMs: 0,
+      capabilities: { sameTurnSteer: { supported: true } } as Capabilities });
+    fakeMaker.createSession.mockResolvedValueOnce(session as never);
+    fakeMaker.getSession.mockReturnValue(session);
+    const answer = Promise.withResolvers<import('@cindy/maker-core').InteractionDecision>();
+    installDesktopInteractionHandler(session, () => answer.promise, undefined, (_id, decision) => answer.resolve({ ...decision }));
+    let click!: (button: string, text?: string) => Promise<boolean>;
+    const publisher = createHookQuestionPublisher({ requestId: 'turn', sequential: true,
+      send: () => true, register: (_id, callback) => { click = callback; return () => {}; } });
+    const sender = createCardReplySender();
+    const emitted: string[] = [];
+    const sendQuestionReply = (text: string, key: string) => sender.send({ route: {
+      channel: 'official', conversation: 'feishu:topic:app:chat:root:user:g0', group: true,
+      scopeId: 'app', bindingId: 'binding', respondent: 'user', companion: null,
+    } }, text, key, frame => {
+      if (frame.type !== 'tool.request' || !frame.payload.args) throw new Error('Expected an outbound frame');
+      expect(frame.payload.args).toMatchObject({ bindingId: 'binding', chatId: 'chat', threadId: 'root' });
+      emitted.push(String(frame.payload.args.text));
+      sender.result({ replyTo: frame.payload.requestId, ok: true });
+      return true;
+    });
+    try {
+      const run = createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: 'D:/repo',
+        source: { im: 'feishu' }, onQuestion: publisher.open, sendQuestionReply }));
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledOnce());
+      void ask({ kind: 'ask_user_question', delivery: 'async', requestId: 'question',
+        questions: [{ question: 'Pick?', options: [{ label: 'A' }] }] });
+      await vi.waitFor(() => expect(click).toBeTypeOf('function'));
+      endFirst.resolve();
+      await run;
+      await publisher.drain();
+      if (surface === 'feishu') {
+        await click('question:reply', 'A');
+      } else {
+        answer.resolve({ kind: 'ask_user_question', answers: { 'Pick?': 'A' } });
+      }
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledTimes(2));
+      const finished = Promise.withResolvers<void>();
+      session.onEvent(ev => { if (ev.type === 'done') finished.resolve(); });
+      endAnswer.resolve();
+      await finished.promise;
+      await Promise.resolve();
+      expect(emitted).toEqual(surface === 'feishu' ? ['follow-up'] : []);
+      expect(await click('question:reply', 'A')).toBe(false);
+    } finally {
+      endFirst.resolve(); endAnswer.resolve(); closed.resolve();
+      await session.close();
+    }
+  });
+
+  // Unit: a bound automation has no incoming dispatch. Accept only the receipt for its own card.
+  it.each([true, false])('matches the bound create receipt to the original operation (matching=%s)', async matching => {
+    const sender = createCardReplySender();
+    const args = { op: 'create' as const, revision: 1, expiresAt: 1000, operationId: 'op', cardId: 'card',
+      requestId: 'bound:52da1e2f-fbf1-490e-a2f6-9d104d826faa', card: { title: 'scheduled' } };
+    const route = { channel: 'official' as const, conversation: 'feishu:topic:app:chat:root:user:g0',
+      group: true, scopeId: 'app', bindingId: 'binding', respondent: 'user', companion: null };
+    const sent = sender.createBound(route, args, frame => {
+      if (frame.type !== 'tool.request') throw new Error('Expected a gateway tool request');
+      expect(frame.payload.tool).toBe('feishu.create_bound_card');
+      expect(frame.payload.args).toMatchObject({ bindingId: 'binding', externalKey: route.conversation, requestId: args.requestId });
+      sender.result({ replyTo: frame.payload.requestId, ok: true, result: {
+        requestId: args.requestId, operationId: args.operationId, revision: 1,
+        cardId: matching ? args.cardId : 'other', ok: true,
+      } });
+      return true;
+    });
+    if (matching) await expect(sent).resolves.toBeUndefined();
+    else await expect(sent).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
+  });
 
   // Unit regression: native async questions must reach Telegram outside its turn-scoped card carrier.
   it.each(['async', 'blocking'] as const)('routes %s Telegram questions through the shared App answer gate', async mode => {

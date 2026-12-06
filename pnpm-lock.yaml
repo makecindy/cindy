@@ -1418,6 +1418,15 @@ importers:
       discord.js:
         specifier: ^14.16.0
         version: 14.27.0
+      micromark:
+        specifier: 4.0.2
+        version: 4.0.2(supports-color@8.1.1)
+      micromark-extension-cjk-friendly:
+        specifier: 2.0.1
+        version: 2.0.1(micromark-util-types@2.0.2)(micromark@4.0.2(supports-color@8.1.1))
+      micromark-extension-gfm-autolink-literal:
+        specifier: 2.1.0
+        version: 2.1.0
     devDependencies:
       '@eslint/js':
         specifier: ^9.0.0
@@ -1666,6 +1675,9 @@ importers:
 
   packages/maker-shared:
     dependencies:
+      marked:
+        specifier: ^16.4.2
+        version: 16.4.2
       parse5:
         specifier: 8.0.1
         version: 8.0.1

@@ -9,6 +9,7 @@
  */
 
 export { runFileService, type FileServiceOptions } from './server.js';
+export { statAbsPath, readAbsFileChunk, type AbsFileStat, type AbsFilePolicyOptions } from './absFile.js';
 export { WorkdirWatchManager, type RemoteFileTreeEvent } from './watch.js';
 export {
   FileServiceClient,

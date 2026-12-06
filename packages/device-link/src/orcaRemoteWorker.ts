@@ -99,6 +99,7 @@ export interface OrcaRemoteWorkerBridgeRequest {
   args: Record<string, unknown>;
   /** Host-captured inputs consumed by the reporting turn; absent on older peers. */
   reportedInputClientIds?: string[];
+  senderMessageClientId?: string;
 }
 
 export function parseOrcaRemoteWorkerBridgeRequest(raw: unknown): OrcaRemoteWorkerBridgeRequest {
@@ -116,6 +117,9 @@ export function parseOrcaRemoteWorkerBridgeRequest(raw: unknown): OrcaRemoteWork
     tool: raw.tool as OrcaRemoteWorkerBridgeRequest['tool'], args: raw.args,
     ...(raw.reportedInputClientIds !== undefined
       ? { reportedInputClientIds: [...new Set(raw.reportedInputClientIds as string[])] }
+      : {}),
+    ...(raw.tool === 'send_to_lead' && isOrcaRemoteWorkerSessionId(raw.senderMessageClientId)
+      ? { senderMessageClientId: raw.senderMessageClientId }
       : {}),
   };
 }

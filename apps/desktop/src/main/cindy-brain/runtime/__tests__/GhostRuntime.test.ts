@@ -79,6 +79,34 @@ describe('GhostRuntime · 状态机', () => {
     expect(handles[0].destroyed).toBe(true);
   });
 
+  it.each([true, false])('discards a replaced sandbox whether the load succeeds (%s) or fails', async loadSucceeds => {
+    const previous = chipGhost();
+    const replacement = { ...previous, dir: '/fake/replacement/demo' };
+    let current = previous;
+    const oldHandle = new FakeHandle();
+    const newHandle = new FakeHandle();
+    const finishLoad = Promise.withResolvers<void>();
+    oldHandle.load = () => finishLoad.promise;
+    const onStateChanged = vi.fn();
+    const runtime = new GhostRuntime({
+      adapter: { create: ghost => ghost === previous ? oldHandle : newHandle },
+      isInstallCurrent: ghost => ghost === current,
+      onStateChanged,
+    });
+    const stale = runtime.spawn(previous);
+    current = replacement;
+    if (loadSucceeds) finishLoad.resolve();
+    else finishLoad.reject(new Error('fixture load interrupted'));
+    await expect(stale).resolves.toMatchObject({ ok: false });
+    expect(oldHandle.destroyed).toBe(true);
+    expect(runtime.stateOf('demo')).toBe('off');
+    expect(onStateChanged).not.toHaveBeenCalledWith('demo', 'running');
+    await expect(runtime.spawn(replacement)).resolves.toMatchObject({ ok: true });
+    await expect(runtime.spawn(previous)).resolves.toMatchObject({ ok: false });
+    expect(newHandle.destroyed).toBe(false);
+    expect(runtime.stateOf('demo')).toBe('running');
+  });
+
   it('spawn 幂等:running 中再 spawn 不新建沙箱', async () => {
     const { runtime, handles } = setup();
     await runtime.spawn(chipGhost());

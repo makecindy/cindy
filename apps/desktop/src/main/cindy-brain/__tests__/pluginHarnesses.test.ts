@@ -555,6 +555,8 @@ describe('plugin harness registry', () => {
     r.publish({ harnesses: [{ id: 'dsh', available: true, remoteWorkspace: true }] });
     r.registry.reconcile();
     expect(r.registry.list()[0]).toMatchObject({ remoteWorkspace: true });
+    await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, hostToolsOnly: true }))
+      .rejects.toThrow('REMOTE_AGENT_UNSUPPORTED');
     expect(r.registry.list()[0]).not.toHaveProperty('guestWorkspace');
     await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true })).resolves.toBe(r.process);
     expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true });
@@ -567,11 +569,20 @@ describe('plugin harness registry', () => {
     expect(r.registry.list()[0]).toMatchObject({ remoteWorkspace: true, guestWorkspace: true });
     await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, guestWorkspace: true })).resolves.toBe(r.process);
     expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, guestWorkspace: true });
+
+    r.publish({ harnesses: [{ id: 'dsh', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }] });
+    r.registry.reconcile();
+    expect(r.registry.list()[0]).toMatchObject({ hostToolsOnly: true });
+    await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, hostToolsOnly: true })).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
+    await expect(r.registry.spawn('dsh-plugin:dsh', { remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }))
+      .rejects.toThrow('REMOTE_AGENT_UNSUPPORTED');
     // An unavailable engine cannot keep the mode: it is not startable either way.
-    r.publish({ harnesses: [{ id: 'dsh', available: false, remoteWorkspace: true, guestWorkspace: true }] });
+    r.publish({ harnesses: [{ id: 'dsh', available: false, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }] });
     r.registry.reconcile();
     expect(r.registry.list()[0]).not.toHaveProperty('remoteWorkspace');
     expect(r.registry.list()[0]).not.toHaveProperty('guestWorkspace');
+    expect(r.registry.list()[0]).not.toHaveProperty('hostToolsOnly');
   });
 
   // 回归：启动或切号边界期首次 list() 缓存空列表后，owner scope 稳定变化时 list() 必须自动重算并通知

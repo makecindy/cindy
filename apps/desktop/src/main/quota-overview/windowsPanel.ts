@@ -219,7 +219,7 @@ export class WindowsQuotaPanel {
       } else if (action === 'detail-action' && typeof id === 'string' && this.panel.view?.details[id]) {
         this.panel.handle({ type: 'detail-action', sourceId: id });
         this.dismiss();
-      } else if (action === 'open-provider-settings' || action === 'open-remote-control-settings') {
+      } else if (action === 'open-provider-settings' || action === 'open-device-management') {
         this.panel.handle({ type: action });
         this.dismiss();
       } else if (action === 'open-session' && typeof id === 'string') {

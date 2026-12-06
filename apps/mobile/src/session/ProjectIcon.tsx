@@ -32,7 +32,7 @@ import {
   fontWeight,
   iconStroke,
 } from "@/theme";
-import { projectSymbolIcons } from "./projectSymbolIcons";
+import { projectSymbolIcon } from "./projectSymbolIcons";
 export function ProjectIcon({
   value,
   projectKey,
@@ -158,7 +158,7 @@ export function ProjectIcon({
     );
   }
   const compactSymbolSize = size * 0.75;
-  const Icon = symbol ? projectSymbolIcons[symbol.name] : Folder;
+  const Icon = symbol ? projectSymbolIcon(symbol.name, symbol.color) : Folder;
   if (symbol?.color === "white")
     return (
       <View

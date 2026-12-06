@@ -73,6 +73,7 @@ export const appSettingsSections: AppSettingsSection[] = [{
     const value = { ...state.value };
     const defaults = { ...state.defaults };
     delete value.customWallpaperUrl;
+    delete value.singleWallpaperUrlDuringPlaylist;
     delete defaults.customWallpaperUrl;
     return { ...state, value, defaults };
   },

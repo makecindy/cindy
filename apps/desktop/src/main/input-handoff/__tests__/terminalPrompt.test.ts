@@ -43,6 +43,7 @@ function harness() {
     createDriver: () => null,
     hostPid: 1,
     remoteInputAvailable: () => true,
+    captureWakeRoute: () => undefined,
     continueAgent: async (_s, _r, message) => { continued.push(message); },
     terminalRetentionMs: 0,
   });

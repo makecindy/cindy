@@ -69,6 +69,7 @@ export function createOrganizationReviewUpdates(deps: {
     const token: PersonalPluginChanges = await api.changes();
     if (deps.ownerKey() !== owner) return [];
     if (cache?.owner === owner && cache.token.changedAt === token.changedAt && cache.token.eventCount === token.eventCount) {
+      cache = { ...cache, token };
       return [...cache.entries.values()];
     }
     const entries = new Map<string, OrganizationDecision>();
@@ -92,6 +93,19 @@ export function createOrganizationReviewUpdates(deps: {
     /** Whether `key` is the current result of this organization plugin (guards read markers). */
     isCurrent(pluginId: string, key: string): boolean {
       return cache?.owner === deps.ownerKey() && cache?.entries.get(pluginId)?.key === key;
+    },
+    currentDecision(pluginId: string, key: string): OrganizationDecision | null {
+      if (cache?.owner !== deps.ownerKey()) return null;
+      const entry = cache.entries.get(pluginId);
+      return entry && entry.key === key ? entry : null;
+    },
+    readUpdatedAt(): string | null | undefined {
+      return cache && cache.owner === deps.ownerKey() ? cache.token.readUpdatedAt : undefined;
+    },
+    updateReadUpdatedAt(readUpdatedAt: string | null): void {
+      if (cache && cache.owner === deps.ownerKey()) {
+        cache = { ...cache, token: { ...cache.token, readUpdatedAt } };
+      }
     },
     /**
      * The last change signal read for the current owner. It moves on any author-visible change

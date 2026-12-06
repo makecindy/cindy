@@ -62,7 +62,7 @@ export interface CardActionDispatchDeps {
    * key = 新结果的画布卡位(衍生卡位,极端回退原 callId)。sessionId 查无
    * (老卡无会话归属)时不上报。
    */
-  onActivityStart?(key: string, sessionId: string): void;
+  onActivityStart?(key: string, sessionId: string, ghostId: string): void;
   ownerScope?: GhostOwnerScope;
   now?(): number;
   /** 卡内模型下拉框选中的模型当前是否可用(本机按 cindy.pickModel 同一判据,远程按那里的目录)。 */
@@ -291,7 +291,7 @@ export class GhostCardActionDispatcher {
 
     // 呼吸起点:投递成功即亮(意识后台干活从这一刻开始;结束/兜底由
     // 活动跟踪器按 card-update state / TTL 收口)。
-    if (sessionId && !change) this.deps.onActivityStart?.(fields ? callId : spawnCallId, sessionId);
+    if (sessionId && !change && ownerUsable()) this.deps.onActivityStart?.(fields ? callId : spawnCallId, sessionId, ghostId);
 
     if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
     return { ok: true };

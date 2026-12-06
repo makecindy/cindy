@@ -26,7 +26,9 @@ export interface ScheduleNotifierRuntime {
   getMobileNotifyGeneration(): number;
   isSessionNotificationsMutedSync(sessionId: string): boolean;
   isRunProjectMuted?(target: { sessionId?: string; workingDir?: string }): Promise<boolean>;
-  showSessionNotification(payload: { sessionId: string; title: string; kind: 'done' | 'error' }): void;
+  showSessionNotification(payload: { sessionId: string; title: string; kind: 'done' | 'error'; body?: string }): void;
+  /** Optional localized short failure reason for desktop OS notifications. */
+  formatFailureNotificationBody?: (run: ScheduleRun) => string | undefined;
   sendMobileSessionNotify(payload: {
     sessionId: string; title: string; kind: 'done' | 'error'; generation: number; detail?: string;
     eventId: string; attentionExempt: true;
@@ -106,11 +108,15 @@ export class ScheduleNotifier implements Notifier {
   }
 
   private notifyDesktop(schedule: Schedule, run: ScheduleRun): void {
+    const body = run.status === 'failed'
+      ? this.runtime.formatFailureNotificationBody?.(run)
+      : undefined;
     this.runtime.showSessionNotification({
       sessionId: run.sessionId ?? '',
       title: schedule.name,
       // Notifier 只接收终态 run；除 success 外都表示任务没有完成，不能显示“已完成”。
       kind: run.status === 'success' ? 'done' : 'error',
+      ...(body ? { body } : {}),
     });
   }
 

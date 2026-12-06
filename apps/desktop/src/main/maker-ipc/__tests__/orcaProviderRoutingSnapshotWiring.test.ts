@@ -4,7 +4,12 @@ import { resolve } from 'node:path';
 import { BUNDLED_CATALOG, buildRegistry, type Catalog } from '@cindy/model-providers';
 import { describe, expect, it, vi } from 'vitest';
 
-import { deviceAvailableModels, localAvailableModels, readOrcaWorkerProviderRoutingContext } from '../orcaProviderRoutingContext.js';
+import {
+  deviceAvailableModels,
+  localAvailableModels,
+  readOrcaWorkerProviderRoutingContext,
+  readOrcaWorkerProviderRoutingContextSnapshot,
+} from '../orcaProviderRoutingContext.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
   /\r\n?/g,
@@ -190,6 +195,22 @@ describe('localAvailableModels (#6970)', () => {
       ]);
       expect(JSON.stringify(models)).not.toContain('private.invalid');
     }
+  });
+
+  it('reads snapshot-only provider views without side effects or discovery waits for hot session admission', async () => {
+    const listProviders = vi.fn(async (opts?: { allowSideEffects?: boolean; snapshotOnly?: boolean; getCatalog?: () => Catalog }) => {
+      opts?.getCatalog?.();
+      return buildRegistry(BUNDLED_CATALOG, { openai: true });
+    });
+    const routing = await readOrcaWorkerProviderRoutingContextSnapshot({
+      providerService: { listProviders },
+      getCatalog: () => BUNDLED_CATALOG,
+    });
+    expect(listProviders).toHaveBeenCalledWith(expect.objectContaining({
+      allowSideEffects: false,
+      snapshotOnly: true,
+    }));
+    expect(routing.availability.codex.some((p) => p.id === 'openai')).toBe(true);
   });
 
   it('drops catalog models that no enabled provider offers', () => {

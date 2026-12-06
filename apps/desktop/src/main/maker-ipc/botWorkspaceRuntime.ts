@@ -12,7 +12,7 @@ import { botGroupPlans, botProfileVersions, botProfiles, botSessionLinks, sessio
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
-import { botGroupPlanRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
+import { botGroupPlanRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, isReadOnlyProjectGroupLane, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
 
 export interface BotWorkspaceRuntimeDeps {
   ensureWorkspaceDir?: typeof ensureBotWorkspaceDir;
@@ -117,6 +117,10 @@ export async function prepareBotWorkspaceRuntime(
     opts.workspaceKind = lane.workspaceKind === 'dialogue' ? 'dialogue' : 'project';
     opts.projectDir = lane.projectDir ?? undefined;
     opts.remoteHostId = undefined;
+    if (isReadOnlyProjectGroupLane(groupRouteKey)) {
+      opts.readOnlyTools = true;
+      opts.permissionMode = 'ask';
+    }
     return;
   }
   const workspace = await privateBotWorkspace(botId, await readTeammateProjectMode(botId), deps);

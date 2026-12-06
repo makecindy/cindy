@@ -1,0 +1,133 @@
+import { pruneOrphanScheduleGrants, readRunDeliveries, deliverySummary, inspectScheduleGrant, writeScheduleGrant } from './feishuDeliveryStore.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { DrizzleScheduleStorage as SharedScheduleStorage } from './storage.js';
+
+/** How many orphan grants one write boundary may clean before yielding. */
+const ORPHAN_SWEEP_LIMIT = 16;
+
+/**
+ * Per-instance request admission and outstanding cleanup debt. These live beside
+ * the class instead of on it so the subclass keeps the base storage's structural
+ * shape (Desktop types the shared storage as its own subclass).
+ *
+ * The debt carries a generation: a sweep that started with an older generation
+ * must not clear a newer debt registered by a concurrent delete while it was
+ * waiting for the ledger lock.
+ */
+const cleanupAdmission = new WeakMap<object, () => void>();
+const sweepPending = new WeakMap<object, number>();
+let sweepGeneration = 0;
+
+function markSweepPending(storage: object): void {
+  sweepGeneration += 1;
+  sweepPending.set(storage, sweepGeneration);
+}
+
+function assertCleanup(storage: object): void {
+  cleanupAdmission.get(storage)?.();
+}
+
+/**
+ * Finish a grant cleanup that an earlier delete could not perform. Runs at the
+ * start of a write, when the profile hold that refused it is gone; bounded so a
+ * large ledger cannot stall that write.
+ */
+async function sweepOrphanGrants(storage: object): Promise<void> {
+  const generation = sweepPending.get(storage);
+  if (generation === undefined) return;
+  try {
+    assertCleanup(storage);
+    const { settled } = await pruneOrphanScheduleGrants(() => assertCleanup(storage), ORPHAN_SWEEP_LIMIT);
+    // This answer only covers the ledger snapshot from when the sweep started.
+    // A concurrent delete may have registered a newer debt while we waited for
+    // the lock; only the same generation may be cleared.
+    if (settled && sweepPending.get(storage) === generation) sweepPending.delete(storage);
+  } catch {
+    // Still held or still changing accounts: keep the debt for the next write.
+    // A newer registration keeps its own generation; nothing to rewrite here.
+  }
+}
+
+export class FeishuScheduleStorage extends SharedScheduleStorage {
+  constructor(
+    getDb: ConstructorParameters<typeof SharedScheduleStorage>[0],
+    broadcast: ConstructorParameters<typeof SharedScheduleStorage>[1],
+    withReplanRequestLimit?: ConstructorParameters<typeof SharedScheduleStorage>[2],
+    assertWrite?: ConstructorParameters<typeof SharedScheduleStorage>[3],
+    /**
+     * Host-only strict admission for the grant ledger. The SQL guard stops at
+     * the delete's commit, but the file write belongs to the same request, so a
+     * hold or disconnect that lands after the row is gone must stop it too.
+     * Desktop passes nothing and keeps its existing in-process semantics.
+     */
+    assertCleanupAdmitted?: () => void,
+  ) {
+    super(getDb, broadcast, withReplanRequestLimit, assertWrite);
+    if (assertCleanupAdmitted) {
+      cleanupAdmission.set(this, assertCleanupAdmitted);
+      // Host start: finish any orphan left by a crash or by a refused delete.
+      // Desktop keeps its existing lazy behavior with no admission callback.
+      markSweepPending(this);
+    }
+  }
+
+  override async insert(...args: Parameters<SharedScheduleStorage['insert']>) {
+    await sweepOrphanGrants(this);
+    return super.insert(...args);
+  }
+
+  override async update(...args: Parameters<SharedScheduleStorage['update']>) {
+    await sweepOrphanGrants(this);
+    return super.update(...args);
+  }
+
+  override async insertRun(...args: Parameters<SharedScheduleStorage['insertRun']>) {
+    await sweepOrphanGrants(this);
+    return super.insertRun(...args);
+  }
+
+  override async delete(id: string) {
+    await sweepOrphanGrants(this);
+    const owner = getCurrentDbClientSnapshot();
+    await super.delete(id);
+    if (!owner || owner !== getCurrentDbClientSnapshot()) {
+      markSweepPending(this);
+      return;
+    }
+    const grant = inspectScheduleGrant(id);
+    if (!grant.readable) {
+      // An unreadable ledger hides whether this plan still has a grant. Register
+      // the debt instead of assuming there was nothing to clean.
+      markSweepPending(this);
+      return;
+    }
+    if (!grant.grant) return;
+    const check = () => {
+      if (owner !== getCurrentDbClientSnapshot()) throw new Error('CARD_ACCOUNT_CHANGED');
+      assertCleanup(this);
+    };
+    try {
+      check();
+      await writeScheduleGrant(id, null, check, undefined, { assertWritable: check });
+    } catch {
+      // The plan row is already gone. Leaving the grant is the safe state: the
+      // bounded orphan sweep removes it as soon as a write is admitted again.
+      markSweepPending(this);
+    }
+  }
+
+  override async listRuns(...args: Parameters<SharedScheduleStorage['listRuns']>) {
+    const owner = getCurrentDbClientSnapshot();
+    const rows = await super.listRuns(...args);
+    if (!owner || owner !== getCurrentDbClientSnapshot()) return rows;
+    const read = readRunDeliveries();
+    return rows.map(row => {
+      const result = read(row.id);
+      if (!result) return row;
+      // Keep delivery history visible on older remote/mobile clients using the existing result field.
+      const summary = deliverySummary(result);
+      return { ...row, feishuNeedsConfirmation: Object.values(result).includes('CONFIRM'),
+        resultText: [summary, row.resultText].filter(Boolean).join('\n\n') };
+    });
+  }
+}

@@ -130,6 +130,8 @@ export interface PluginEngineView {
    * not offered.
    */
   remoteUse?: { supported: boolean; enabled: boolean; shareSupported?: boolean };
+  /** The engine can run same-account remote application tasks using only their MCP server. */
+  hostToolsOnly?: true;
   /**
    * What the user set for this engine on its own computer (Settings → Model providers). All four
    * are absent until the user changes something, and on a Cindy version from before they existed.
@@ -235,6 +237,7 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
       ...(typeof view.defaultModelAllowed === 'boolean' ? { defaultModelAllowed: view.defaultModelAllowed } : {}),
       permissionModes,
       defaultPermissionMode: isPluginEnginePermissionModeId(view.defaultPermissionMode) ? view.defaultPermissionMode : 'ask',
+      ...(view.hostToolsOnly === true ? { hostToolsOnly: true as const } : {}),
       remoteUse: {
         supported: remoteUse.supported === true,
         enabled: remoteUse.enabled === true,
