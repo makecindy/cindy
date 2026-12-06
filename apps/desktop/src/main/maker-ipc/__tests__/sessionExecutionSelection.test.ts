@@ -445,4 +445,29 @@ describe('plugin runner local plugin-engine (ACP) admission', () => {
     expect(f.admitBuiltinSession).toHaveBeenCalledExactlyOnceWith('acp-task');
     expect(f.send).not.toHaveBeenCalled();
   });
+
+  it('defers failed local admission when the task has an available smart route fallback', async () => {
+    let canFallback = true;
+    const admit = createLocalGhostSessionAdmission({
+      captureOwner: () => () => {},
+      readSessionMeta: async () => ({
+        agentKind: 'codex',
+        model: 'gpt-6-astra',
+        providerId: 'openai',
+        effort: 'high',
+      }),
+      hasPendingAgentSwitch: () => false,
+      admitBuiltinSession: async () => {
+        throw new Error('当前本地来源已断开');
+      },
+      admitPluginEngineSession: () => {
+        throw new Error('ACP 不可用');
+      },
+      canSmartRouteFallback: async () => canFallback,
+    });
+    await expect(admit('routed-task')).resolves.toBeUndefined();
+
+    canFallback = false;
+    await expect(admit('routed-task')).rejects.toThrow('当前本地来源已断开');
+  });
 });

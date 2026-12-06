@@ -17989,6 +17989,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           overrides,
         );
       },
+      canSmartRouteFallback: async sessionId => {
+        const row = await getSessionRowSnapshot(sessionId);
+        if (!row || row.status !== 'active' || row.scheduledModelBaseline || !isModelGroupRecoverySource(row.source)) {
+          return false;
+        }
+        const binding = await activeModelGroupBinding(sessionId, row);
+        if (!binding || binding.selection.type !== 'route') return false;
+        if (!(await isModelGroupAutoSwitchEnabledForSelection(binding.selection))) return false;
+        return modelGroupSessionStart.canRoute(binding.selection.id).catch(() => false);
+      },
     }),
     readPluginName: getInstalledGhostName,
     send: sendToSessionInternal,
@@ -18256,6 +18266,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           isRemotePluginEngineDisabled: (deviceId, providerId) =>
             isProviderDisabled(readModelDisableOverrides(), remoteProviderDisableKey(deviceId, providerId)),
         });
+        if (config.modelGroup && config.modelGroupStart) {
+          pendingPluginGroupStarts.set(pluginGroupKey(pluginId, resolved.route), {
+            groupId: config.modelGroup,
+            token: config.modelGroupStart,
+          });
+          if (pendingPluginGroupStarts.size > 64) {
+            const oldest = pendingPluginGroupStarts.keys().next().value;
+            if (oldest !== undefined) pendingPluginGroupStarts.delete(oldest);
+          }
+        }
         return { ...target, ...resolved };
       },
       assertImProjectDispatch: (pluginId, project, task, granted) => {
@@ -18293,6 +18313,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const selection = peekModelGroupSessionBinding(taskId)?.selection;
         return selection?.type === 'route' ? selection.id : undefined;
       },
+      isModelGroupAutoSwitchEnabled: groupId =>
+        isModelGroupAutoSwitchEnabledForSelection({ type: 'route', id: groupId }),
       setModel: async (taskId, route, assertUnchanged, permissionMode, options) => {
         const outcome = await applyPluginTaskModelRoute(
           {
@@ -18396,16 +18418,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         // Receipt persistence/provider lookup can yield after the first resolution.
         // For stateful Smart Routing strategies (rotate/weighted/live quota), reuse the already-prepared
         // token and validate the concrete picked route directly instead of re-running prepare() twice.
+        const { modelGroup: _routeGroup, ...concreteRoute } = route;
+        const concreteKeys = ['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId'] as const;
         const activeGroupId = requestedRoute ? requestedRoute.modelGroup : cfg?.modelGroup;
-        const pendingGroup = activeGroupId ? pendingPluginGroupStarts.get(pluginGroupKey(pluginId, route)) : undefined;
+        const pendingGroup = activeGroupId ? pendingPluginGroupStarts.get(pluginGroupKey(pluginId, concreteRoute)) : undefined;
         if (pendingGroup && activeGroupId === pendingGroup.groupId) {
-          pendingPluginGroupStarts.delete(pluginGroupKey(pluginId, route));
-          const verified = await resolveRoute(pluginId, route, callId);
-          if ((Object.keys(verified) as Array<keyof PluginTaskRoute>).some(key => verified[key] !== route[key]))
+          pendingPluginGroupStarts.delete(pluginGroupKey(pluginId, concreteRoute));
+          const verified = await resolveRoute(pluginId, concreteRoute, callId);
+          if (concreteKeys.some(key => verified[key] !== concreteRoute[key]))
             throw new PluginTaskError('ROUTE_UNAVAILABLE', 'Plugin task route changed');
         } else {
           const currentRoute = await resolveRoute(pluginId, requestedRoute, callId);
-          if ((Object.keys(currentRoute) as Array<keyof PluginTaskRoute>).some(key => currentRoute[key] !== route[key]))
+          if (concreteKeys.some(key => currentRoute[key] !== concreteRoute[key]))
             throw new PluginTaskError('ROUTE_UNAVAILABLE', 'Plugin task route changed');
         }
         const requestedWorkingDir = targetContext ? targetContext.workingDir : (!isolatedWorkspace ? cfg?.workingDir : undefined);
@@ -21380,6 +21404,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   }
 
+  async function isModelGroupAutoSwitchEnabledForSelection(selection: ModelGroupSelection): Promise<boolean> {
+    let config = readModelGroupsConfigForSelected();
+    if (!findModelGroupRoute(config, selection)) {
+      await refreshAutoModelGroupRoutes({ waitRemote: true }).catch(() => undefined);
+      config = readModelGroupsConfigForSelected();
+    }
+    return modelGroupAutoSwitchFor(config, selection);
+  }
+
   async function activeModelGroupBinding(sessionId: string, row: {
     source?: string | null; agentKind?: string | null; model?: string | null; providerId?: string | null; agentDeviceId?: string | null;
   }) {
@@ -21703,7 +21736,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (await hasExplicitSessionTaskModel(sessionId)) return false;
     const binding = await activeModelGroupBinding(sessionId, row);
     if (!binding) return false;
-    return modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection);
+    return isModelGroupAutoSwitchEnabledForSelection(binding.selection);
   };
 
   canUseBotRuntimeFallbackHolder = async (sessionId) => {
@@ -21711,7 +21744,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!row || row.status !== 'active' || row.scheduledModelBaseline) return false;
     if (await hasExplicitSessionTaskModel(sessionId)) return false;
     const binding = await activeModelGroupBinding(sessionId, row);
-    if (binding && !modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection)) {
+    if (binding && !(await isModelGroupAutoSwitchEnabledForSelection(binding.selection))) {
       return false;
     }
     const [link] = await getDbClient()
@@ -23626,7 +23659,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const groupBinding = row && isModelGroupRecoverySource(row.source)
         ? await activeModelGroupBinding(sessionId, row) : null;
       if (groupBinding) {
-        modelGroupInputs.set(createOpts, modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), groupBinding.selection) ? 'enabled' : 'disabled');
+        modelGroupInputs.set(createOpts, (await isModelGroupAutoSwitchEnabledForSelection(groupBinding.selection)) ? 'enabled' : 'disabled');
       } else {
         modelGroupInputs.delete(createOpts);
       }
@@ -23737,7 +23770,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const groupBinding = !ownsQuotaRoute() && botInput && isModelGroupRecoverySource(botInput.source)
           ? await activeModelGroupBinding(sessionId, botInput) : null;
         if (groupBinding) {
-          modelGroupInputs.set(args[2], modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), groupBinding.selection) ? 'enabled' : 'disabled');
+          modelGroupInputs.set(args[2], (await isModelGroupAutoSwitchEnabledForSelection(groupBinding.selection)) ? 'enabled' : 'disabled');
         } else {
           modelGroupInputs.delete(args[2]);
         }

@@ -42,19 +42,30 @@ export function createLocalGhostSessionAdmission(deps: {
   hasPendingAgentSwitch(id: string): boolean;
   admitBuiltinSession(id: string): Promise<unknown>;
   admitPluginEngineSession(source: LocalGhostSessionMeta): unknown;
+  /** When the task's current local source is unavailable, allow dispatch if its bound smart route has a healthy fallback. */
+  canSmartRouteFallback?(id: string): Promise<boolean> | boolean;
 }): (sessionId: string) => Promise<unknown> {
   return async (sessionId) => {
     const assertOwner = deps.captureOwner();
     assertOwner();
     const meta = await deps.readSessionMeta(sessionId);
     assertOwner();
-    if (meta?.agentKind === 'acp') {
-      if (deps.hasPendingAgentSwitch(sessionId)) {
-        throw new Error('发起任务正在切换模型，请稍后重试');
+    try {
+      if (meta?.agentKind === 'acp') {
+        if (deps.hasPendingAgentSwitch(sessionId)) {
+          throw new Error('发起任务正在切换模型，请稍后重试');
+        }
+        return deps.admitPluginEngineSession(meta);
       }
-      return deps.admitPluginEngineSession(meta);
+      return await deps.admitBuiltinSession(sessionId);
+    } catch (error) {
+      assertOwner();
+      if (meta && !deps.hasPendingAgentSwitch(sessionId) && (await deps.canSmartRouteFallback?.(sessionId)) === true) {
+        assertOwner();
+        return undefined;
+      }
+      throw error;
     }
-    return deps.admitBuiltinSession(sessionId);
   };
 }
 

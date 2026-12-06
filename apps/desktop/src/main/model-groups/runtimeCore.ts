@@ -339,8 +339,13 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     current: ModelGroupTurnCurrentRoute,
     turn: ModelGroupTurnContext = {},
   ): Promise<ModelGroupTurnDecision> {
-    await refreshAutoModelGroupRoutes({ waitRemote: false });
-    return evaluateModelGroupBeforeSend(
+    const scope = ports.scope();
+    const remoteCatalogNeedsWait = Boolean(
+      ports.locations && (ports.remoteViews || ports.remotePluginEngines)
+      && (!remoteCatalogs || remoteCatalogs.scope !== scope || remoteCatalogs.provisional || !Number.isFinite(remoteCatalogs.at)),
+    );
+    await refreshAutoModelGroupRoutes({ waitRemote: remoteCatalogNeedsWait });
+    const runEvaluate = () => evaluateModelGroupBeforeSend(
       {
         readBinding: readModelGroupBindingForDispatch,
         ...(ports.taskAccount ? { readTaskAccount: ports.taskAccount } : {}),
@@ -352,6 +357,12 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       current,
       turn,
     );
+    const first = await runEvaluate();
+    if (first.action === 'keep' && first.reason === 'route-missing' && !remoteCatalogNeedsWait) {
+      await refreshAutoModelGroupRoutes({ waitRemote: true });
+      return runEvaluate();
+    }
+    return first;
   }
 
   async function pickModelGroupRoute(
