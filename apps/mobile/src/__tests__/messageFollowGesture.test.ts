@@ -11,6 +11,7 @@ import { createMobileTailFollower } from '@/session/messageTailFollower';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { mobileDebugEnabled, mobileDebugLog, setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { createScrollDebugSampler } from '@/debug/scrollDebugSampler';
+import { spacing } from '@/theme/tokens';
 
 // Execute the production callbacks without mounting Markdown/media/native views. Unlike source
 // assertions, this harness interleaves touch, native scroll, content-size, timers and frame delivery.
@@ -108,6 +109,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 600),
     ...scrollModel, ...state, createMobileTailFollower, mobileDebugEnabled, mobileDebugLog,
+    Platform: { OS: 'android' }, spacing,
     sampleScrollDebug: createScrollDebugSampler(),
     initialRevealProgress: { setValue: vi.fn() }, setListRevealed: vi.fn(),
     listRef: ref({
@@ -838,12 +840,25 @@ describe('streaming follow yields to the reader', () => {
     expect(h.tailScroll).not.toHaveBeenCalled();
   });
 
+  // Android entry trace, unit/jsdom: the native viewport was already at its end, but the
+  // virtual height retained one removed row gap. Unlike the stale-scroll case below, this
+  // exact input must reveal the history without issuing a corrective scroll.
+  it('reveals an Android history at the native end when the virtual height includes the last row gap', () => {
+    const h = harness();
+    h.state.scrollMetricsRef.current = { contentHeight: 1702.48, offsetY: 788.19, viewportHeight: 914.29 };
+    h.listContentLength.current = 1718.375;
+    h.runStickToLatestVerify();
+    vi.advanceTimersByTime(64);
+    expect(h.tailScroll).not.toHaveBeenCalled();
+    expect(h.setListRevealed).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   // 测试价值：复现日志中滞后短列表 onScroll(ch=18618, oy=17662) 覆写 scrollMetricsRef 后
   // LegendList 已恢复真实高度(141834)的场景，确认 tailFollower 不假收敛并补滚到底，tier unit/jsdom。
   it('recovers when a delayed short-layout onScroll arrives after LegendList has already expanded', () => {
     const h = harness();
     h.state.scrollMetricsRef.current = { contentHeight: 141834, offsetY: 140878, viewportHeight: 956 };
-    h.listContentLength.current = 141834;
+    h.listContentLength.current = 141834 + spacing.lg;
     // Delayed native scroll sample from a transient short-list frame clamps offsetY to 17662.
     h.handleScroll({ nativeEvent: { contentSize: { height: 18618 },
       contentOffset: { y: 17662 }, layoutMeasurement: { height: 956 } } });

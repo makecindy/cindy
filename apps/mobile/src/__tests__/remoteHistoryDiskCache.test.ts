@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { setImmediate as nextEventLoopTurn } from 'node:timers/promises';
@@ -28,6 +29,11 @@ vi.mock('react-native', () => ({ AppState: { addEventListener: (_event: string, 
   appState.add(listener);
   return { remove: () => { appState.delete(listener); } };
 } } }));
+// Node has no Expo native module, so supply the same SHA-256 at the device boundary.
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'sha256' },
+  digestStringAsync: async (algorithm: string, text: string) => createHash(algorithm).update(text).digest('hex'),
+}));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: (dir?: string, options?: unknown) => {
   gate.ioCalls.push({ dir, options });
   return {

@@ -57,6 +57,17 @@ export function mobileMessageListEndOffset(metrics: MessageScrollMetrics): numbe
   return Math.max(0, metrics.contentHeight - metrics.viewportHeight);
 }
 
+/** A stale native scroll sample can be too short, but LegendList includes a gap that its native container removes. */
+export function mobileMessageListEffectiveContentHeight(
+  nativeHeight: number,
+  legendLength: number | undefined,
+  trailingGap: number,
+): number {
+  if (legendLength === undefined || !Number.isFinite(legendLength)) return nativeHeight;
+  const nativeLength = legendLength - trailingGap;
+  return nativeLength > nativeHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE ? nativeLength : nativeHeight;
+}
+
 // ── 贴底跟随的解除 / 恢复判定(对齐桌面版 autoFollowIntent 语义)──
 // 修复背景(桌面版同源 bug 的手机版变体):近底判定原来是纯距离阈值
 // (≥228px),流式期间内容增长会触发 handleContentSize 的 scrollToEnd 与
