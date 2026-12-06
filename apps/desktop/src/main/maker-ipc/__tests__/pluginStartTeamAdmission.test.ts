@@ -26,6 +26,7 @@ function fixture(initial = 'active', afterConfirmation = initial, useDefaults = 
   });
   const deps = { service, getCurrentDbClientSnapshot: () => epoch, PluginTaskError, assertPluginTaskResult, startOrcaTeamForCaller: start,
     isPluginTaskAuthorized: () => true, isPluginTaskPermissionAllowed,
+    orcaLifecycleService: { getLeadPermissionMode: () => task.permissionMode },
     getPluginTaskDefaults: () => useDefaults ? ({ permissionMode: configuredPermission }) : undefined };
   const run = new Function(...Object.keys(deps), js)(...Object.values(deps));
   return { run: () => run('plugin', { kind: 'startTeam', taskId: 'task', ...(workerPermissionMode ? { workerPermissionMode } : {}) }), start, create };
@@ -152,10 +153,12 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
   // Full access preference stays untouched, with no extra Worker confirmation. Gap: only the
   // no-choice path was covered. Minimal failing input: workerPermissionMode 'auto', preference Full. Unit.
   it.each([
-    { coordinator: 'auto', requested: 'auto' },
-    { coordinator: 'bypassPermissions', requested: 'auto' },
-    { coordinator: 'bypassPermissions', requested: 'bypassPermissions' },
-  ] as const)('$coordinator coordinator stores team-only $requested Workers', async ({ coordinator, requested }) => {
+    { coordinator: 'auto', requested: 'auto', live: undefined },
+    { coordinator: 'bypassPermissions', requested: 'auto', live: undefined },
+    { coordinator: 'bypassPermissions', requested: 'bypassPermissions', live: undefined },
+    { coordinator: 'bypassPermissions', requested: 'bypassPermissions', live: 'auto' },
+    { coordinator: 'bypassPermissions', requested: 'bypassPermissions', live: null },
+  ] as const)('$coordinator coordinator requests team-only $requested Workers (live override: $live)', async ({ coordinator, requested, live }) => {
     let preference: 'auto' | 'bypassPermissions' = requested === 'auto' ? 'bypassPermissions' : 'auto';
     const before = preference;
     const task = { taskId: 'task', status: 'active', revision: 1, permissionMode: coordinator, planModeEnabled: false,
@@ -165,7 +168,7 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
       getActiveTeamByLead: vi.fn(async () => null),
       createActiveTeam: vi.fn(async () => ({ id: 'team', leadSessionId: 'task' })),
       isOrphanedTeamInit: vi.fn(async () => false), getWorkerPermissionMode: () => preference,
-      getLeadPermissionMode: () => coordinator,
+      getLeadPermissionMode: () => live === undefined ? coordinator : live,
       setWorkerPermissionMode: vi.fn(mode => { preference = mode; }), setTeamWorkerPermissionMode,
       createWorkerInTeam: vi.fn(), dispatchWorkerTask: vi.fn(), markTeamEnded: vi.fn(),
       setSessionOrcaRole: vi.fn(async () => { task.revision++; }), clearKnownNonOrcaSession: vi.fn(),
@@ -181,9 +184,15 @@ describe('plugin team activation uses the native lifecycle compensation', () => 
       startOrcaTeamWithPermissionGate, orcaWorkerPermissionConfirmBridge: { request: confirm }, t: (key: string) => key,
       orcaLifecycleService: createOrcaLifecycleService(deps) };
     const run = new Function(...Object.keys(callbacks), wired)(...Object.values(callbacks));
-    await expect(run('plugin', { kind: 'startTeam', taskId: 'task', workerPermissionMode: requested }))
-      .resolves.toMatchObject({ ok: true, teamId: 'team', workerPermissionMode: requested });
-    expect(setTeamWorkerPermissionMode).toHaveBeenCalledWith('team', requested);
+    const result = run('plugin', { kind: 'startTeam', taskId: 'task', workerPermissionMode: requested });
+    if (live !== undefined) {
+      await expect(result).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      expect(deps.createActiveTeam).not.toHaveBeenCalled();
+      expect(setTeamWorkerPermissionMode).not.toHaveBeenCalled();
+    } else {
+      await expect(result).resolves.toMatchObject({ ok: true, teamId: 'team', workerPermissionMode: requested });
+      expect(setTeamWorkerPermissionMode).toHaveBeenCalledWith('team', requested);
+    }
     expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
     expect(preference).toBe(before);
     expect(confirm).not.toHaveBeenCalled();

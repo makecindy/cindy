@@ -18750,8 +18750,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       try {
         const ownerEpoch = getCurrentDbClientSnapshot()?.clientEpoch;
         const admittedLeadAgentKind = await assertLeadCollabProjectEnabled(leadSessionId);
+        const startTeam = async (params: Parameters<typeof orcaLifecycleService.startTeam>[0]) => {
+          const start = async () => {
+            await assertCurrent?.();
+            return orcaLifecycleService.startTeam({ ...params, admittedLeadAgentKind }, assertCurrent ? () => assertCurrent(true) : undefined);
+          };
+          return completeOperation ? completeOperation(start) : start();
+        };
+        if (persistWorkerPermissionMode === false) return await startTeam({ leadSessionId, workerPermissionMode, persistWorkerPermissionMode });
         return await startOrcaTeamWithPermissionGate(
-          { leadSessionId, workerPermissionMode, ...(persistWorkerPermissionMode === false ? { persistWorkerPermissionMode } : {}) },
+          { leadSessionId, workerPermissionMode },
           {
             getCurrentWorkerPermissionMode: getWorkerPermissionModeFromCreationPrefs,
             getLeadPermissionMode: (sessionId) => orcaLifecycleService.getLeadPermissionMode?.(sessionId),
@@ -18761,14 +18769,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 description: `${t('newChat.chatInput.fullAccessConfirmation.description')} ${t('newChat.chatInput.fullAccessConfirmation.note')}`,
               }, () => ownerEpoch !== undefined && !isAppSessionBoundaryPending()
                 && getCurrentDbClientSnapshot()?.clientEpoch === ownerEpoch),
-            startTeam: async (params) => {
-              const start = async () => {
-                await assertCurrent?.();
-                return orcaLifecycleService.startTeam({ ...params, admittedLeadAgentKind }, assertCurrent ? () => assertCurrent(true) : undefined);
-              };
-              // Track only admitted native work, never the permission dialog.
-              return completeOperation ? completeOperation(start) : start();
-            },
+            startTeam,
           },
         );
       } catch (err) {
@@ -18936,6 +18937,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         const result = await startOrcaTeamForCaller(task.taskId, workerPermissionMode, async (activationStarted) => {
           if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
+          if (workerPermissionMode === 'bypassPermissions' && await orcaLifecycleService.getLeadPermissionMode?.(task.taskId) !== 'bypassPermissions') {
+            throw new PluginTaskError('PERMISSION_DENIED', 'Full access Workers need a Full access plugin coordinator');
+          }
           const fresh = await service.get(pluginId, task.taskId);
           if (epoch !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
           assertPluginWorkerAuthorized(pluginId, fresh);

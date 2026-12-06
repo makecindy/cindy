@@ -97,7 +97,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
   if (Object.keys(value).some((key) => !['type', 'kind', 'mobilePageId', ...allowed[kind]].includes(key)))
     return false;
   if (kind === 'startTeam' && value.workerPermissionMode !== undefined && !isPluginTeamWorkerPermissionMode(value.workerPermissionMode)) return false;
-  if (kind === 'requestWriteAccess' && value.mode !== undefined && !['acceptEdits', 'auto', 'bypassPermissions'].includes(String(value.mode))) return false;
+  if (kind === 'requestWriteAccess' && value.mode !== undefined && value.mode !== 'acceptEdits' && !isPluginTeamWorkerPermissionMode(value.mode)) return false;
   const requires = (key: string) => text(value[key], 128);
   if (value.imProject !== undefined && (!text(value.imProject, 4096) || (value.imProject as string).includes('\0'))) return false;
   if (kind === 'create' && value.imProject !== undefined &&

@@ -269,7 +269,7 @@ it('collaboration accepts only a team Worker permission on startTeam',()=>{
 it('allows Auto and Full access requests, never plan or ask', () => {
  expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode:'auto'})).toBe(true);
  expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode:'bypassPermissions'})).toBe(true);
- for(const mode of ['plan','ask','default'])
+ for(const mode of ['plan','ask','default',null,['acceptEdits'],['auto'],['bypassPermissions']])
   expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode})).toBe(false);
 });
 
