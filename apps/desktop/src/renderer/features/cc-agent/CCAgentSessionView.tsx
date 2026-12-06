@@ -1392,10 +1392,18 @@ function CCAgentSessionContent({
     navigate(`${location.pathname}?${search.toString()}`);
   }, [botChatIdentity, location.pathname, location.search, navigate]);
   // assistant 气泡左侧的伙伴头像。节点在整场对话里是同一个,memo 住让 MessageItem
-  // 的 memo 比较仍然成立(否则每帧新节点 = 全流重渲染)。
+  // 的 memo 比较仍然成立(否则每帧新节点 = 全流重渲染)。仅依赖头像渲染字段，避免
+  // BotSessionView 验证完成切换 canonicalChat 时打穿整条消息流的 memo。
+  const hasBotAvatar = Boolean(botChatIdentity);
+  const botAvatarId = botChatIdentity?.id;
+  const botAvatarName = botChatIdentity?.name;
+  const botAvatarValue = botChatIdentity?.avatar;
+  const botAvatarColor = botChatIdentity?.avatarColor;
+  const botAvatarDeviceId = botChatIdentity?.deviceId;
   const botAssistantAvatar = useMemo(
     () => (botChatIdentity ? <BotAvatar bot={botChatIdentity} size="sm" /> : null),
-    [botChatIdentity],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- BotAvatar only reads avatar identity fields
+    [hasBotAvatar, botAvatarId, botAvatarName, botAvatarValue, botAvatarColor, botAvatarDeviceId],
   );
 
   // worktree-parallel-sessions:订阅当前 session 的 worktree 创建态(creating/failed)。
