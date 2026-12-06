@@ -7936,13 +7936,20 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         await expect(perm1).resolves.toMatchObject({ behavior: 'allow' });
 
         // (2) Partial body text + tool activity before second DM permission -> finalize clean body only (no "工作中").
+        const generatedImage = '/media/generated.png';
+        mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({
+          absPath: url.includes('generated.png') ? generatedImage : '/media/inline-only.png',
+        }));
         h.emit({ type: 'tool_use', data: { toolName: 'Read', toolUseId: 'dm-tu-2', input: { path: 'a.ts' } } });
-        h.emit({ type: 'text', data: { text: '先查一下日志。', isFinal: true } });
+        h.emit({ type: 'tool_result_full', data: { fullText: '{"xdt_image_url":"xdt-image://generated.png"}' } });
+        h.emit({ type: 'text', data: {
+          text: '先查一下日志。![](xdt-image://generated.png)\n\n![](xdt-image://inline-only.png)', isFinal: true,
+        } });
         await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledTimes(2));
         const perm2 = h.dispatchInteraction({ kind: 'permission', requestId: 'dm-perm-2', toolName: 'Read', input: { path: 'a.ts' } });
         await waitForAssertion(() => expect(dmIm.sendInteractiveCard).toHaveBeenCalledTimes(2));
         expect(stream2.finalize).toHaveBeenCalledTimes(1);
-        expect(stream2.finalize).toHaveBeenCalledWith('先查一下日志。');
+        expect(stream2.finalize).toHaveBeenCalledWith('先查一下日志。\n\n![](xdt-image://inline-only.png)');
         expect(String(stream2.finalize.mock.calls[0]?.[0])).not.toContain('工作中');
         decideByRequestId.get('dm-perm-2')!({ kind: 'permission', behavior: 'allow' });
         await expect(perm2).resolves.toMatchObject({ behavior: 'allow' });
@@ -7952,6 +7959,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         h.emit({ type: 'done', data: {} });
         await waitForAssertion(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
         expect(stream3.finalize).toHaveBeenCalledWith('日志正常。', expect.anything());
+        expect(stream3.addExtraImageAbsPath).toHaveBeenCalledExactlyOnceWith(generatedImage);
+        expect(stream3.addExtraImageAbsPath).toHaveBeenCalledBefore(stream3.finalize);
       } finally {
         await localRunner.disposeAllSessions();
       }

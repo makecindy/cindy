@@ -5924,7 +5924,17 @@ export function createTurnRunner(
     const rawBody = turn.outputCardPrefix
       ? turn.outputCardPrefix + turn.presenter.wholeText()
       : turn.presenter.wholeText();
-    const cleanBody = composeOutboundBody(rawBody, true);
+    const outboundBody = composeOutboundBody(rawBody, true);
+    const cleanBody = turn.mediaAbsPaths.length === 0 ? outboundBody : transformXdtRefs(outboundBody, {
+      image: (ref) => {
+        const original = outboundBody.slice(ref.start, ref.end);
+        try {
+          return turn.mediaAbsPaths.includes(resolveImageUrl(ref.url)) ? '' : original;
+        } catch {
+          return original;
+        }
+      },
+    });
     const hasCleanBody = cleanBody.trim().length > 0;
     const explicitOutputCard = turn.outputCardMessageId !== null;
     // Detach synchronously before awaiting finalize so concurrent interactions
