@@ -45,7 +45,7 @@ export interface GhCliTokenSourceDeps {
   execFileFn?: (
     file: string,
     args: string[],
-    opts: { timeout: number; env: NodeJS.ProcessEnv; windowsHide?: boolean },
+    opts: { timeout: number; env: NodeJS.ProcessEnv; windowsHide?: boolean; signal?: AbortSignal },
     cb: (err: Error | null, stdout: string, stderr: string) => void,
   ) => void;
   existsFn?: (p: string) => boolean;
@@ -60,9 +60,10 @@ export interface GhCliTokenSourceDeps {
 export function checkGhAccount(
   binary: string,
   run: NonNullable<GhCliTokenSourceDeps['execFileFn']> = execFile,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   return new Promise((resolve, reject) => {
-    run(binary, GH_AUTH_CHECK_ARGS, { timeout: GH_PROBE_TIMEOUT_MS, env: ghAccountEnv(), windowsHide: true },
+    run(binary, GH_AUTH_CHECK_ARGS, { timeout: GH_PROBE_TIMEOUT_MS, env: ghAccountEnv(), windowsHide: true, ...(signal ? { signal } : {}) },
       (error, _stdout, stderr) => {
         if (!error) return resolve(true);
         const { code, killed } = error as Error & { code?: string | number; killed?: boolean };

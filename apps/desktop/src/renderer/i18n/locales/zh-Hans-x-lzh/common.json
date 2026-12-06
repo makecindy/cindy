@@ -20149,6 +20149,10 @@
           "install": {
             "hint": "点此连 GitHub",
             "aria": "PR #{{number}} 状态不可用：连 GitHub"
+          },
+          "refresh": {
+            "hint": "点击重授 GitHub 组织之权",
+            "aria": "PR #{{number}} 须 SAML SSO 授权：重授 GitHub 组织之权"
           }
         },
         "setup": {
@@ -20157,7 +20161,7 @@
           "cancel": "罢",
           "retry": "再试",
           "done": "毕",
-          "openBrowser": "启 GitHub 授权",
+          "openBrowser": "录码并启 GitHub",
           "deviceCode": "一次性设备码",
           "copyCode": "录设备码",
           "copied": "已录",
@@ -20206,6 +20210,11 @@
             },
             "error": {
               "title": "连接未竟"
+            },
+            "refresh": {
+              "title": "重授 GitHub 之权",
+              "description": "重授此机 GitHub CLI，以通组织 SAML SSO 或更权界，旧有 Git 设不改。",
+              "descriptionOrg": "为组织 {{org}} 重授此机 GitHub CLI（SAML SSO），旧有 Git 设不改。"
             }
           },
           "errors": {
@@ -20287,7 +20296,10 @@
             "cliDescription": "可沿用本机登录；个人通知等 GitHub App 不支持的功能仍需要此方式。",
             "disconnect": "断开 GitHub App 连接",
             "repositories": "正在关注 {{count}} 个仓库"
-          }
+          },
+          "refresh": "重新授权",
+          "ssoHint": "若访启 SAML SSO 之组织仓库，授权页须并点该组织旁 Authorize。",
+          "ssoHintOrg": "于 GitHub 授权页见 {{org}} 旁 Authorize，须并点之，再允 GitHub CLI。"
         },
         "unresolved": "{{count}} 条未决之 review 评论",
         "checksFailed": "{{count}} 项查验未成",
@@ -20346,7 +20358,8 @@
           "notFound": "MR 不存，或今之名籍无权柄览之"
         },
         "merge": "合并",
-        "conflicts": "有冲突"
+        "conflicts": "有冲突",
+        "ghSsoRequired": "此组织须 GitHub SAML SSO 授权，今凭证未允，无从察 PR 状"
       }
     },
     "schedule": {

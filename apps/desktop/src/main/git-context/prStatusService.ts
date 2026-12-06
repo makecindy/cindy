@@ -167,6 +167,7 @@ export interface PrStatusServiceDeps {
     failedToken: string,
   ) => Promise<RepoAccountRecovery>;
   /** 查单条 PR。404 等错误直接抛(带 status 的错误对象)。 */
+  invalidateGithubTokenCache?: () => void;
   readGitlabToken?: (host: string) => Promise<GlabTokenResult>;
   fetchGitlab?: (token: string, q: PrStatusQuery) => Promise<PrRemoteState>;
   rejectGitlabToken?: (host: string) => void;
@@ -240,8 +241,12 @@ export class PrStatusService {
   private readonly forbiddenBackoffTtlMs: number;
   private readonly now: () => number;
   private readonly cache = new Map<string, CacheEntry>();
-  private readonly forbiddenBackoffUntil = new Map<string, number>();
+  private readonly forbiddenBackoffUntil = new Map<
+    string,
+    { until: number; reason: 'fetch-failed' | 'gh-sso-required' }
+  >();
   private readonly inFlight = new Map<string, Promise<PrStatusResult>>();
+  private hasGithubAuthFailure = false;
   private generation = 0;
   private scope = '';
 
@@ -251,6 +256,17 @@ export class PrStatusService {
     this.cache.clear();
     this.forbiddenBackoffUntil.clear();
     this.inFlight.clear();
+    this.hasGithubAuthFailure = false;
+  }
+
+  invalidateGithubAuthFailures(): void {
+    const hasGithubBackoff = [...this.forbiddenBackoffUntil.keys()].some((k) => k.startsWith('github:'));
+    if (!this.hasGithubAuthFailure && !hasGithubBackoff) return;
+    this.hasGithubAuthFailure = false;
+    for (const key of [...this.forbiddenBackoffUntil.keys()]) {
+      if (key.startsWith('github:')) this.forbiddenBackoffUntil.delete(key);
+    }
+    this.deps.invalidateGithubTokenCache?.();
   }
 
   invalidateGitlabAuthFailures(): void {
@@ -307,20 +323,27 @@ export class PrStatusService {
     return this.ttlMs;
   }
 
-  private isForbiddenBackoffActive(key: string, now: number): boolean {
-    const until = this.forbiddenBackoffUntil.get(key);
-    if (until === undefined) return false;
-    if (until > now) return true;
+  private activeForbiddenBackoffReason(
+    key: string,
+    now: number,
+  ): 'fetch-failed' | 'gh-sso-required' | null {
+    const entry = this.forbiddenBackoffUntil.get(key);
+    if (entry === undefined) return null;
+    if (entry.until > now) return entry.reason;
     this.forbiddenBackoffUntil.delete(key);
-    return false;
+    return null;
   }
 
-  private recordForbiddenBackoff(key: string, now: number): void {
+  private recordForbiddenBackoff(
+    key: string,
+    now: number,
+    reason: 'fetch-failed' | 'gh-sso-required' = 'fetch-failed',
+  ): void {
     if (this.forbiddenBackoffTtlMs <= 0) return;
     if (this.forbiddenBackoffUntil.size >= 200 && !this.forbiddenBackoffUntil.has(key)) {
       this.forbiddenBackoffUntil.delete(this.forbiddenBackoffUntil.keys().next().value!);
     }
-    this.forbiddenBackoffUntil.set(key, now + this.forbiddenBackoffTtlMs);
+    this.forbiddenBackoffUntil.set(key, { until: now + this.forbiddenBackoffTtlMs, reason });
   }
 
   /**
@@ -360,14 +383,15 @@ export class PrStatusService {
         planned.push({ kind: 'hit', result: cached.result });
         continue;
       }
-      if (!refresh && this.isForbiddenBackoffActive(key, now)) {
+      const backoffReason = !refresh ? this.activeForbiddenBackoffReason(key, now) : null;
+      if (backoffReason) {
         if (cached && cached.staleUntil > now) {
           this.touchCache(key, cached);
           planned.push({ kind: 'hit', result: cached.result });
         } else {
           planned.push({
             kind: 'hit',
-            result: { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' },
+            result: { ok: false, ...prStatusQuery(q), reason: backoffReason },
           });
         }
         continue;
@@ -451,12 +475,13 @@ export class PrStatusService {
       }
       const previous = cached && cached.staleUntil > now ? cached.result : undefined;
       if (previous && cached) this.touchCache(key, cached);
-      if (this.isForbiddenBackoffActive(key, now)) {
+      const backoffReason = this.activeForbiddenBackoffReason(key, now);
+      if (backoffReason) {
         return {
           kind: 'fresh' as const,
           q,
           key,
-          status: mask(previous ?? { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' }),
+          status: mask(previous ?? { ok: false, ...prStatusQuery(q), reason: backoffReason }),
         };
       }
       if (q.provider !== 'gitlab' && !this.inFlight.has(key) && !githubColdOrStale.has(key)) {
@@ -514,6 +539,7 @@ export class PrStatusService {
     const reason =
       r.reason === 'gh-missing' ||
       r.reason === 'gh-not-logged-in' ||
+      r.reason === 'gh-sso-required' ||
       r.reason === 'glab-missing' ||
       r.reason === 'glab-not-logged-in'
         ? 'no-token'
@@ -570,6 +596,10 @@ export class PrStatusService {
     const status = (err as { status?: unknown })?.status;
     if (status === 401) {
       if (gitlab) this.deps.rejectGitlabToken?.(q.host!);
+      else {
+        this.hasGithubAuthFailure = true;
+        this.deps.invalidateGithubTokenCache?.();
+      }
       return {
         result: {
           ok: false,
@@ -581,6 +611,15 @@ export class PrStatusService {
     }
     if (status === 404) return { result: { ok: false, ...base, reason: 'not-found' } };
     const code = (err as { code?: unknown })?.code;
+    if (!gitlab && code === 'GITHUB_SAML_SSO_REQUIRED') {
+      this.hasGithubAuthFailure = true;
+      this.deps.invalidateGithubTokenCache?.();
+      return {
+        result: { ok: false, ...base, reason: 'gh-sso-required' },
+        forbiddenBackoff: true,
+      };
+    }
+    if (!gitlab && status === 403) this.hasGithubAuthFailure = true;
     log.warn('fetch pr status failed', {
       key: `${q.owner}/${q.repo}#${q.prNumber}`,
       status: typeof status === 'number' ? status : undefined,
@@ -678,6 +717,9 @@ export class PrStatusService {
         items.forEach(({ q }, idx) => {
           const read = reads.get(repoKey(q))!;
           if (!read.ok) {
+            if (read.reason === 'gh-missing' || read.reason === 'gh-not-logged-in') {
+              this.hasGithubAuthFailure = true;
+            }
             unreadable.set(idx, read.reason === 'gh-timeout' || read.reason === 'gh-exec-failed'
               ? 'no-token'
               : read.reason);
@@ -800,7 +842,11 @@ export class PrStatusService {
           for (let i = 0; i < items.length; i += 1) {
             const { result, forbiddenBackoff } = mapped[i]!;
             if (forbiddenBackoff) {
-              this.recordForbiddenBackoff(items[i]!.key, fetchedAt);
+              this.recordForbiddenBackoff(
+                items[i]!.key,
+                fetchedAt,
+                !result.ok && result.reason === 'gh-sso-required' ? 'gh-sso-required' : 'fetch-failed',
+              );
             } else if (result.ok || result.reason === 'not-found') {
               this.forbiddenBackoffUntil.delete(items[i]!.key);
               this.commitCachedResult(items[i]!.key, items[i]!.q, result);
@@ -850,7 +896,11 @@ export class PrStatusService {
             }
           }
           if (forbiddenBackoff) {
-            this.recordForbiddenBackoff(key, this.now());
+            this.recordForbiddenBackoff(
+              key,
+              this.now(),
+              !result.ok && result.reason === 'gh-sso-required' ? 'gh-sso-required' : 'fetch-failed',
+            );
             return result;
           }
           this.forbiddenBackoffUntil.delete(key);
@@ -881,6 +931,9 @@ export class PrStatusService {
       return { result: { ok: false, ...base, reason: 'no-token' } };
     }
     if (!read.ok) {
+      if (!gitlab && (read.reason === 'gh-missing' || read.reason === 'gh-not-logged-in')) {
+        this.hasGithubAuthFailure = true;
+      }
       // 超时 / 执行故障用户做不了什么,不引导;缺失与未登录交给 UI 引导。
       return {
         result: {

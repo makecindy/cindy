@@ -1,4 +1,5 @@
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
+import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
 import { readGithubTokenDetailed } from './githubToken.desktop.js';
 import { glabCliTokenSource } from './glabCliTokenSource';
 import { createGitlabTokenChain, gitlabPluginToken } from './gitlabTokenChain';
@@ -67,7 +68,6 @@ import {
 import type { GithubReadService } from './githubReadService';
 import type { GithubReadMethod } from '@cindy/maker-shared';
 import { optionalNullableString, requireString, throwIpcError } from '../utils/ipcValidate';
-import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
 import { createRepoAccountResolver } from './repoAccountResolver.js';
 import { registerGithubSetupIpc } from './githubSetupIpc.js';
 import { GitContextService } from './GitContextService.js';
@@ -434,6 +434,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   prStatusService = new PrStatusService({
     readToken: (q) => repoAccounts.tokenFor(q),
     recoverToken: (q, failedToken) => repoAccounts.recover(q, failedToken),
+    invalidateGithubTokenCache: () => getSharedGhCliTokenSource().invalidate(),
     // Account configured for the instance in the GitLab plugin first, then local glab sign-in.
     readGitlabToken: (host) => gitlabTokens.readTokenDetailed(host),
     fetchGitlab: (token, query) => fetchGitlabMrStatus(token, query, outboundFetch),
@@ -491,6 +492,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   }
   app.on('browser-window-focus', () => {
     prStatusService?.invalidateGitlabAuthFailures();
+    prStatusService?.invalidateGithubAuthFailures();
   });
   githubReadService = createGithubReadService(prStatusService);
   setGithubReadRuntime({
