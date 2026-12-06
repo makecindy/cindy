@@ -94,4 +94,3 @@ export function readTaskMoveBindings(
   }
   return value as unknown as TaskMoveBindingsBundle;
 }
-
