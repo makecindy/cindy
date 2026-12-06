@@ -369,6 +369,8 @@ export interface RemoteAgentCaps {
    * same account (`open` with the plugin engine kind). Never declared to shared users.
    */
   pluginEngines?: true;
+  /** The host accepts host-tools-only local applications for opted-in plugin engines. */
+  pluginEngineLocalApplication?: true;
   version: number;
   agents: Array<{ kind: RemoteAgentKind; available: boolean }>;
   maxRuns: number;
@@ -994,6 +996,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.sharedImageGeneration === true ? { sharedImageGeneration: true } : {}),
     ...(v.sharedBuiltinOpenAiImage === true ? { sharedBuiltinOpenAiImage: true as const } : {}),
     ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
+    ...(v.pluginEngineLocalApplication === true ? { pluginEngineLocalApplication: true as const } : {}),
     ...(v.guestRelay === true ? { guestRelay: true } : {}),
     ...(v.directGuestExecution === true ? { directGuestExecution: true } : {}),
     ...(v.directGuestStandby === true ? { directGuestStandby: true as const } : {}),

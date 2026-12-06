@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "正在自動重試",
+    "retryCurrentSource": "正在重試目前的來源",
+    "sourceSwitched": "已切換至其他來源",
+    "tryAnotherSource": "正在嘗試其他來源…",
+    "retryRecord": "自動重試",
+    "retrySucceeded": "自動重試成功",
+    "retryFailed": "自動重試未成功"
+  },
   "teammateProcess": {
     "retry": "重試",
     "empty": "本輪沒有可顯示的過程記錄",

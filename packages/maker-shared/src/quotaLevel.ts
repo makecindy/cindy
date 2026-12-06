@@ -43,10 +43,13 @@ export function strongerQuotaLevel(...levels: QuotaLevel[]): QuotaLevel {
 }
 
 /**
- * Reset-time color on the tube surfaces (Mac panel, iPhone widgets): a window longer than a day
- * that will not be used up at the current pace, so what is left goes to waste at the reset. It is
- * independent of the liquid color: a yellow tube can still reset with a quarter unused.
- * A day or less to go is yellow, six hours or less is red (owner decision 2026-10-31).
+ * Reset-time mark on every surface: a window longer than a day that will not be used up at the
+ * current pace, so what is left is free to use before it refills. It is independent of the liquid
+ * color: a yellow tube can still reset with a quarter unused.
+ * Owner decision 2026-12-05: this is an invitation to use the quota freely, not a loss warning.
+ * `warn` (a day or less to go) and `crit` (six hours or less) only say how near the reset is;
+ * every renderer paints both in the one "use freely" teal, never yellow or red (which the
+ * 2026-10-31 decision used). The two levels stay because shipped widgets and helpers read them.
  */
 export const QUOTA_RESET_WARN_MS = 24 * 60 * 60_000;
 export const QUOTA_RESET_CRIT_MS = 6 * 60 * 60_000;
@@ -63,7 +66,7 @@ export function resetTimeLevel(leftMs: number, unusedAtReset: boolean): QuotaLev
 /**
  * Quota is only "expiring unused" when at least this many percentage points would still be left at
  * the reset at the current pace. Less than that is as good as used up: a nearly empty account is
- * not worth a reminder to hurry (owner decisions 2026-12-01 and 2026-12-04, when an 8% tube kept
+ * not worth an invitation to use it (owner decisions 2026-12-01 and 2026-12-04, when an 8% tube kept
  * showing a red countdown and an expiring pill on the menu bar).
  */
 export const QUOTA_EXPIRING_MIN_UNUSED_PERCENT = 10;

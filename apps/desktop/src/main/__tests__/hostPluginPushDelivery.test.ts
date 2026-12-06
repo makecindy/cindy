@@ -1,0 +1,84 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { deliverHostPluginPush, type HostPluginPushWindow } from '../hostPluginPushDelivery';
+
+const activeOwner = { dataOwnerId: 'account-a', ownerGeneration: 7 };
+
+type Fixture = HostPluginPushWindow & { trusted: boolean };
+
+function windowFixture(trusted: boolean): Fixture {
+  return { webContents: { send: vi.fn() }, trusted };
+}
+
+type Overrides = Partial<{
+  channel: string;
+  payload: unknown;
+  ownerStamp: unknown;
+  activeOwner: typeof activeOwner;
+  boundaryPending: boolean;
+}>;
+
+function deliver(windows: Fixture[], overrides: Overrides = {}): number {
+  return deliverHostPluginPush({
+    channel: 'ghosts:card-updated',
+    payload: { card: 'fixture' },
+    ownerStamp: { ...activeOwner },
+    windows,
+    isTrusted: window => window.trusted,
+    activeOwner,
+    boundaryPending: false,
+    ...overrides,
+  });
+}
+
+describe('deliverHostPluginPush', () => {
+  it('delivers a Host ghost push once to each trusted window of the same owner generation', () => {
+    const trusted = [windowFixture(true), windowFixture(true)];
+    const untrusted = windowFixture(false);
+
+    expect(deliver([...trusted, untrusted])).toBe(2);
+    for (const window of trusted) expect(window.webContents.send).toHaveBeenCalledTimes(1);
+    expect(trusted[0].webContents.send).toHaveBeenCalledWith('ghosts:card-updated', { card: 'fixture' },
+      { ...activeOwner });
+    expect(untrusted.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it('drops a push produced for another account', () => {
+    const windows = [windowFixture(true)];
+
+    expect(deliver(windows, { ownerStamp: { dataOwnerId: 'account-b', ownerGeneration: 7 } })).toBe(0);
+    expect(windows[0].webContents.send).not.toHaveBeenCalled();
+  });
+
+  it('drops a push from the same account but an older generation', () => {
+    const windows = [windowFixture(true)];
+
+    expect(deliver(windows, { ownerStamp: { dataOwnerId: 'account-a', ownerGeneration: 6 } })).toBe(0);
+    expect(windows[0].webContents.send).not.toHaveBeenCalled();
+  });
+
+  it('drops a ghost push that carries no owner stamp', () => {
+    const windows = [windowFixture(true)];
+
+    expect(deliver(windows, { ownerStamp: undefined })).toBe(0);
+    expect(windows[0].webContents.send).not.toHaveBeenCalled();
+  });
+
+  it('drops a ghost push while an account switch is pending', () => {
+    const windows = [windowFixture(true)];
+
+    expect(deliver(windows, { boundaryPending: true })).toBe(0);
+    expect(windows[0].webContents.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps delivering the other Host pushes, stamped or not', () => {
+    const windows = [windowFixture(true), windowFixture(true)];
+
+    expect(deliver(windows, { channel: 'usage:today-spend-changed', ownerStamp: undefined })).toBe(2);
+    expect(deliver(windows, { channel: 'usage:today-spend-changed',
+      ownerStamp: { dataOwnerId: 'account-b', ownerGeneration: 1 } })).toBe(2);
+    expect(windows[0].webContents.send).toHaveBeenCalledWith('usage:today-spend-changed', { card: 'fixture' });
+    expect(windows[0].webContents.send).toHaveBeenLastCalledWith('usage:today-spend-changed', { card: 'fixture' },
+      { dataOwnerId: 'account-b', ownerGeneration: 1 });
+  });
+});

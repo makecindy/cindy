@@ -1529,7 +1529,11 @@ interface ElectronAPI {
     ) => () => void;
     /** Main 已结算(超时、取消或账号切换)某次确认，窗口应收起对应确认框。 */
     onInstallConsentDismissed: (callback: (payload: { requestId: string }) => void) => () => void;
-    resolveInstallConsent: (requestId: string, confirmed: boolean) => Promise<{ handled: boolean }>;
+    resolveInstallConsent: (
+      requestId: string,
+      confirmed: boolean,
+      options?: { deferAfterEngineTurns?: boolean },
+    ) => Promise<{ handled: boolean }>;
     /** Plugin 快捷行最近使用顺序(最新在前,首帧同步读取避免排序跳变)。 */
     recentUsageSync: () => { ids: string[] };
     /** 成功发送一次 Plugin 指令后记录最近使用。 */
@@ -6371,6 +6375,18 @@ interface ElectronAPI {
       viewerBotId: string,
     ) => Promise<import('../shared/botDirectMessage').BotDirectMessageThreadResult>;
     chatServer: import('../shared/botGroupChat').ChatServerApi;
+    groupBotSettingsList: (
+      groupId: string,
+    ) => Promise<Record<string, import('../shared/groupBotSettings').GroupBotSettingsEntry>>;
+    groupBotSettingsGet: (
+      input: { groupId: string; botId: string },
+    ) => Promise<import('../shared/groupBotSettings').GroupBotSettingsView>;
+    groupBotSettingsSet: (
+      input: { groupId: string; botId: string; patch: import('../shared/groupBotSettings').GroupBotSettingsPatch },
+    ) => Promise<import('../shared/groupBotSettings').GroupBotSettingsView>;
+    groupBotSettingsResumeGuests: (
+      input: { groupId: string; botId: string },
+    ) => Promise<import('../shared/groupBotSettings').GroupBotSettingsView>;
     listBotGroups: () => Promise<import('../shared/botGroupChat').BotGroupListResult>;
     getBotGroup: (
       groupId: string,
@@ -8265,6 +8281,7 @@ interface ElectronAPI {
           }
         | UtilityTextFailure
       >;
+      feishuDelivery: (id: string, token?: string) => Promise<{ state: 'confirm' | 'authorized' | 'unavailable'; name?: string; token?: string } | null>;
       listRuns: (id: string, limit?: number) => Promise<unknown[]>;
       /** { runs, inflightRunIds, inflightPolicies } —— 形态见 features/scheduler/lib/scheduleSidebarIndexRuns。 */
       listSidebarIndexRuns: () => Promise<unknown>;

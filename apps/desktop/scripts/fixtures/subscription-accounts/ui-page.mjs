@@ -192,7 +192,7 @@ export default {
     // How the accounts are picked is set right here (2026-11-28 user decision; it used to be set only under Smart routing).
     await page.getByTestId('route-strategy-control').getByRole('combobox', { name: await ui.t('modelGroups.settings.pick'), exact: true }).waitFor();
     // Every account's bars share one column, whatever each account's own labels and numbers are.
-    const bars = await page.getByRole('progressbar').evaluateAll(elements =>
+    const bars = await page.locator('[data-testid="subscription-account"] [role="progressbar"]').evaluateAll(elements =>
       elements.map(element => {
         const box = element.getBoundingClientRect();
         return `${Math.round(box.left)}-${Math.round(box.right)}`;
