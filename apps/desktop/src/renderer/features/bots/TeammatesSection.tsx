@@ -107,7 +107,7 @@ import {
 } from './teammatesSectionPrefs';
 import { toast } from '@/lib/toast';
 import { TeammateFolderDialog, TeammateFolderList, type TeammateFolderDialogRequest } from './TeammateFolders';
-import { teammateFolderPath, teammatePinnedKeys, type TeammateOrganizationAction } from './teammateOrganization';
+import { singletonCindyKey, teammateFolderPath, teammatePinnedKeys, type TeammateOrganizationAction } from './teammateOrganization';
 import { useTeammateOrganization } from './useTeammateOrganization';
 import {
   BotModelSelectionRequiredError,
@@ -167,7 +167,6 @@ export function TeammatesSection() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { dataOwnerId } = useAuth();
-  const { organization, update: updateOrganization, buddyOrganizationKey, resolveBuddyKey } = useTeammateOrganization(dataOwnerId);
   const [folderDialog, setFolderDialog] = useState<{
     request: TeammateFolderDialogRequest;
     owner: ReturnType<typeof getDataOwnerGeneration>;
@@ -270,6 +269,9 @@ export function TeammatesSection() {
   const allBots = useBotProfiles();
   const profileLoadState = useBotProfilesLoadState();
   const profilesLoaded = hasLoadedBotProfiles();
+  const { organization, update: updateOrganization, buddyOrganizationKey, resolveBuddyKey } = useTeammateOrganization(
+    dataOwnerId, profilesLoaded ? singletonCindyKey(allBots, rosterRemoteBots) : undefined,
+  );
   // A demoted local copy runs on its main computer now; it is listed there, not here.
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const { groups } = useBotGroupList();

@@ -12,13 +12,13 @@ import { useTranslation } from 'react-i18next';
 import { BotAvatar } from './BotAvatar';
 import { useBotGroupList } from './botGroupStore';
 import { botDeviceLabel, filterBotRoster, sortBotRoster } from './botRosterDisplay';
-import { useBotProfiles } from './botStore';
+import { hasLoadedBotProfiles, useBotProfiles } from './botStore';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots, withoutShadowedBots } from './companionCloudPresentation';
 import { useRemoteBots } from './useRemoteBots';
 import { Badge } from '@/components/ui/badge';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { teammateFolderPath } from './teammateOrganization';
+import { singletonCindyKey, teammateFolderPath } from './teammateOrganization';
 import { useTeammateOrganization } from './useTeammateOrganization';
 
 export interface TeammateSearchMatch {
@@ -44,9 +44,11 @@ export function useTeammateSearchMatches(
 ): TeammateSearchMatch[] {
   const cloud = useCompanionCloud();
   const { dataOwnerId } = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const { organization, buddyOrganizationKey } = useTeammateOrganization(dataOwnerId);
   const allBots = useBotProfiles();
   const rosterRemoteBots = useRemoteBots();
+  const { organization, buddyOrganizationKey } = useTeammateOrganization(
+    dataOwnerId, hasLoadedBotProfiles() ? singletonCindyKey(allBots, rosterRemoteBots) : undefined,
+  );
   // 与伙伴段同一份名册:隐藏已交给别的电脑的本机副本,每个云端伙伴只在主力电脑上列一行。
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const remoteBots = useMemo(() => cloudRemoteBots(cloud, rosterRemoteBots), [rosterRemoteBots, cloud]);

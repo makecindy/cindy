@@ -235,6 +235,40 @@ describe('teammate sidebar organization', () => {
     expect(updateTeammateOrganization(owner, null, aliases)).toBe(false);
   });
 
+  it.each([true, false])('migrates the explicitly scoped singleton Cindy organization after live verification (pin: %s)', pinned => {
+    const owner = getDataOwnerGeneration();
+    const cindy = '["cindy"]';
+    const device = '[null,"cindy-default"]';
+    const canonical = '["cloud","actor-cindy",null]';
+    expect(updateTeammateOrganization(owner, add('work'))).toBe(true);
+    const move = { type: 'move-buddy' as const, key: cindy, folderId: 'work' };
+    expect(updateTeammateOrganization(owner, move, new Map(), false, device)).toBe(true);
+    expect(updateTeammateOrganization(owner, { type: 'pin', key: cindy, pinned, legacy: pinned ? ['buddy'] : ['buddy', cindy] }, new Map(), false, device)).toBe(true);
+    if (pinned) expect(updateTeammateOrganization(owner, { type: 'reorder', key: cindy, adjacent: 'buddy', legacy: [] }, new Map(), false, device)).toBe(true);
+    const aliases = new Map([[device, canonical]]);
+    expect(updateTeammateOrganization(owner, null, new Map(), false, device)).toBe(false);
+    expect(updateTeammateOrganization(owner, null, aliases, true, device)).toBe(true);
+    expect.soft(load('owner-a').membership).toEqual({ [canonical]: 'work' });
+    expect.soft(teammatePinnedKeys(load('owner-a'), [canonical])).toEqual(pinned ? [canonical, 'buddy'] : ['buddy']);
+    expect(load('owner-a').verifiedAliases).toEqual({ [device]: canonical });
+  });
+
+  it('leaves historical aggregated Cindy records and other accounts untouched', () => {
+    const cindy = '["cindy"]';
+    const device = '[null,"cindy-default"]';
+    const canonical = '["cloud","actor-cindy",null]';
+    const owner = getDataOwnerGeneration();
+    const aliases = new Map([[device, canonical]]);
+    expect(updateTeammateOrganization(owner, add('work'))).toBe(true);
+    expect(updateTeammateOrganization(owner, { type: 'move-buddy', key: cindy, folderId: 'work' })).toBe(true);
+    expect(updateTeammateOrganization(owner, { type: 'pin', key: cindy, pinned: true, legacy: [] }, new Map(), false, device)).toBe(true);
+    expect(updateTeammateOrganization(owner, null, aliases, true, device)).toBe(true);
+    expect(load('owner-a')).toMatchObject({ membership: { [cindy]: 'work' }, pins: [cindy] });
+    setDataOwnerGeneration('owner-b');
+    expect(updateTeammateOrganization(owner, null, aliases, true, device)).toBe(false);
+    expect(load('owner-b').pins).toEqual([]);
+  });
+
   it('migrates only verified device keys, keeping canonical overrides and explicit unpins', () => {
     const owner = getDataOwnerGeneration();
     const local = '[null,"same"]';

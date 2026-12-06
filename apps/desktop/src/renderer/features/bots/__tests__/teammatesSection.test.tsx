@@ -248,6 +248,28 @@ describe('one Cindy entry across devices', () => {
     description: '', preview: `${deviceName} preview`, activityAt: 1, sessionId: `${deviceId}-chat`, online: true, ...extra,
   });
 
+  it.each([false, true])('claims a newly pinned default Cindy only when its device is unambiguous (%s)', async multiple => {
+    const key = 'sidebar.teammateOrganization.v1.owner.fixture-owner';
+    mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy' })];
+    mocks.remoteBots = multiple ? [remote('peer', 'Peer')] : [];
+    const view = await renderSidebar();
+    const row = multiple ? screen.getByTestId('cindy-device-row').querySelector('button')! : screen.getByText('Cindy').closest('button')!;
+    fireEvent.contextMenu(row);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    const read = () => JSON.parse(localStorage.getItem(key)!);
+    expect(read().pins).toEqual(['["cindy"]']);
+    mocks.cloud = { ...mocks.cloud, enabled: true, selfDeviceId: 'desk', actors: [
+      { id: 'actor-cindy', externalId: 'cindy-default', name: 'Cindy', avatar: null, homeDeviceId: 'desk' },
+    ] };
+    view.rerender(<TeammatesSection />);
+    expect(read().pins).toEqual(multiple ? ['["cindy"]'] : ['["cloud","actor-cindy",null]']);
+    if (multiple) {
+      mocks.remoteBots = [];
+      view.rerender(<TeammatesSection />);
+      expect(read().pins).toEqual(['["cindy"]']);
+    }
+  });
+
   it('keeps an existing folder and manual pin when the cloud identity arrives', async () => {
     mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
     localStorage.setItem('sidebar.teammateOrganization.v1.owner.fixture-owner', JSON.stringify({

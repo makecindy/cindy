@@ -22,6 +22,7 @@ export interface TeammateOrganization {
   pinEdits?: Record<string, number>;
   pinOrderEdits?: Record<string, number>;
   verifiedAliases?: Record<string, string>;
+  singletonCindyDeviceKey?: string;
 }
 
 export const emptyTeammateOrganization: TeammateOrganization = {
@@ -39,13 +40,21 @@ export type TeammateOrganizationAction =
   | { type: 'pin'; key: string; pinned: boolean; legacy: readonly string[] }
   | { type: 'reorder'; key: string; adjacent: string; legacy: readonly string[] };
 
+type OrganizationBuddy = { id: string; deviceId?: string; templateId?: string };
+export const LEGACY_CINDY_ORGANIZATION_KEY = JSON.stringify(['cindy']);
+
+export function singletonCindyKey(local: readonly OrganizationBuddy[], remote: readonly OrganizationBuddy[]): string | undefined {
+  const candidates = new Set([...local, ...remote].filter(isCindyDeviceBot).map(taskBotKey));
+  return candidates.size === 1 ? candidates.values().next().value : undefined;
+}
+
 export function teammateOrganizationKey(
-  bot: { id: string; deviceId?: string; templateId?: string },
+  bot: OrganizationBuddy,
   cloud: CompanionCloudSnapshot,
 ): string {
   const actor = cloudCompanionAt(cloud, bot.deviceId ?? cloud.selfDeviceId ?? undefined, bot.id);
   if (actor) return JSON.stringify(['cloud', actor.id, null]);
-  if (isCindyDeviceBot(bot)) return JSON.stringify(['cindy']);
+  if (isCindyDeviceBot(bot)) return LEGACY_CINDY_ORGANIZATION_KEY;
   return taskBotKey(bot);
 }
 
@@ -316,7 +325,8 @@ function validOrganizationEdits(edits: unknown): edits is Record<string, number>
 export function parseTeammateOrganization(raw: string | null): TeammateOrganization | null {
   if (raw === null) return emptyTeammateOrganization;
   try {
-    const { folders, membership, pins, legacyUnpinned, folderEdits, pinEdits, pinOrderEdits, verifiedAliases }: TeammateOrganization = JSON.parse(raw);
+    const { folders, membership, pins, legacyUnpinned, folderEdits, pinEdits, pinOrderEdits, verifiedAliases,
+      singletonCindyDeviceKey }: TeammateOrganization = JSON.parse(raw);
     if (!validOrganizationEdits(folderEdits) || !validOrganizationEdits(pinEdits) || !validOrganizationEdits(pinOrderEdits) ||
         !Array.isArray(folders) || !Array.isArray(pins) || !Array.isArray(legacyUnpinned) ||
         !membership || typeof membership !== 'object' || Array.isArray(membership)) return null;
@@ -339,6 +349,7 @@ export function parseTeammateOrganization(raw: string | null): TeammateOrganizat
       Object.values(verifiedAliases).every(value => typeof value === 'string' && value.startsWith('["cloud",')) ? verifiedAliases : undefined;
     return { folders: normalizedFolders, membership, pins, legacyUnpinned,
       ...(savedAliases ? { verifiedAliases: savedAliases } : {}),
+      ...(typeof singletonCindyDeviceKey === 'string' ? { singletonCindyDeviceKey } : {}),
       ...(pinOrderEdits ? { pinOrderEdits } : {}),
       ...(folderEdits ? { folderEdits } : {}), ...(pinEdits ? { pinEdits } : {}) };
   } catch { return null; }
