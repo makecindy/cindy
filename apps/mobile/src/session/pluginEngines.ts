@@ -488,6 +488,8 @@ export interface UnifiedMobilePluginEngineQuota {
   /** Sources page label aligned with built-in sourceQuota (e.g. "7d · 95% left"). */
   sourceLabel?: string;
   remaining?: number;
+  /** Upper recovery target % when a short (<=6h) window is exhausted at 0% while cycle quota remains. */
+  cycleRemaining?: number;
   level: QuotaLevel;
   accessibilityLabel: string;
   /** Pool-total expiring unused % for mixed-balance multi-account plugin headers (renders QuotaLeftPie). */
@@ -614,7 +616,12 @@ export function formatPluginEnginePickerQuota(
       };
     });
     const availablePools = pools.filter((pool) => !pool.overview.limited);
-    const barPools = availablePools.length > 0 ? availablePools : pools;
+    const allPoolsLimited = availablePools.length === 0;
+    const barPools = allPoolsLimited ? pools : availablePools;
+    const minBarRemaining = Math.min(...barPools.map((pool) => pool.remaining));
+    const allShortBlockedWithCycle = allPoolsLimited
+      && minBarRemaining > 0
+      && barPools.every((pool) => pool.overview.shortWindow !== null && pool.overview.shortWindow.remainingPercent <= 0);
     const summary = groups
       .map((group) => (group.statusText ? `${group.label} · ${group.statusText}` : `${group.label} ${group.remaining}%`))
       .join(' · ');
@@ -623,7 +630,8 @@ export function formatPluginEnginePickerQuota(
       sourceLabel: groups
         .map((group) => (group.statusText ? `${group.label} · ${group.statusText}` : `${group.label} ${formatPercent(group.remaining)}`))
         .join(' · '),
-      remaining: Math.min(...barPools.map((pool) => pool.remaining)),
+      remaining: allShortBlockedWithCycle ? 0 : minBarRemaining,
+      ...(allShortBlockedWithCycle ? { cycleRemaining: minBarRemaining } : {}),
       level: strongerQuotaLevel(...groups.map((group) => group.level)),
       accessibilityLabel: groups.map((group) => group.accessibilityLabel).join(' · '),
       isMultiGroup: true,
@@ -636,11 +644,15 @@ export function formatPluginEnginePickerQuota(
     const remaining = Math.round(clampPluginQuotaPercent(primary.remainingPercent));
     const exhaustedStatus = formatMobileExhaustedStatus(overview, now, countdown, labels);
     if (exhaustedStatus) {
+      const shortBlockedWithCycle = overview.shortWindow !== null
+        && overview.shortWindow.remainingPercent <= 0
+        && remaining > 0;
       return {
         summary: exhaustedStatus,
         statusText: exhaustedStatus,
         sourceLabel: exhaustedStatus,
-        remaining,
+        remaining: shortBlockedWithCycle ? 0 : remaining,
+        ...(shortBlockedWithCycle ? { cycleRemaining: remaining } : {}),
         level: 'normal',
         accessibilityLabel: exhaustedStatus,
       };

@@ -138,10 +138,9 @@ export function mobileWeeklyQuota(
         ? shortResets
         : null;
     if (shortResetsAt === null || shortResetsAt * 1000 > now) {
-      const shortRemaining = Math.round(Math.max(0, Math.min(100, 100 - shortUsed)));
-      if (shortRemaining < weeklyRemaining) {
+      if (shortUsed >= 100 && weeklyRemaining > 0) {
         return {
-          remaining: shortRemaining,
+          remaining: 0,
           resetsAt: shortResetsAt ?? resetsAt,
           windowMinutes: shortWindowMinutes ?? windowMinutes,
           cycleRemaining: weeklyRemaining,

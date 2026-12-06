@@ -23,6 +23,7 @@ import {
   accountResetSoon as sharedAccountResetSoon,
   labelHasModelScope,
   scopedLabelAppliesToModel,
+  windowsRemainingPercent,
   type AccountResetSoon as SharedAccountResetSoon,
 } from '@cindy/maker-shared/mixed-balance';
 import type { PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
@@ -409,8 +410,7 @@ export function shareAccountQuotaWindows(
 export function shareAccountLeftPercent(
   account: ProviderShareQuotaAccount, nowMs: number, model?: PluginQuotaModelRef | null,
 ): number | null {
-  return tightestRemainingPercent(shareAccountQuotaWindows(account, nowMs, model ? [model] : [])
-    .map((window) => window.remainingPercent));
+  return windowsRemainingPercent(shareAccountQuotaWindows(account, nowMs, model ? [model] : []));
 }
 
 /** 这个不记名账号的余额卡：各窗口剩多少、多久后重置；写法与分享详情页一致，不含任何账号身份。 */

@@ -265,7 +265,7 @@ export function PoolQuotaSummaryBanner({
           const remaining = pool.shortThrottled ? member.usableNowPercent : member.cycleRemainingPercent;
           const memberLeft = Math.round(Math.max(0, Math.min(100, remaining)));
           const memberLevel = remainingQuotaLevel(memberLeft);
-          const memberRecovery = memberRecoveryTargetPercent(member, nowMs);
+          const memberRecovery = pool.shortThrottled ? memberRecoveryTargetPercent(member, nowMs) : null;
           const showMemberRecovery = memberRecovery !== null && memberRecovery > memberLeft + 0.5;
           const tipParts = [
             member.name,

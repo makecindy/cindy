@@ -441,13 +441,13 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
       ? overview.primary.resetsAt / 1000
       : null;
   const weeklyRemaining = overview.primary ? Math.round(overview.primary.remainingPercent) : null;
-  const shortRemaining = overview.shortWindow ? Math.round(overview.shortWindow.remainingPercent) : null;
   const pluginShortThrottled =
-    weeklyRemaining !== null && shortRemaining !== null && shortRemaining < weeklyRemaining;
+    weeklyRemaining !== null && weeklyRemaining > 0
+    && overview.shortWindow !== null && overview.shortWindow.remainingPercent <= 0;
   const quota = overview.primary
     ? pluginShortThrottled
       ? {
-          usedPercent: 100 - overview.shortWindow!.remainingPercent,
+          usedPercent: 100,
           resetsAt:
             typeof overview.shortWindow?.resetsAt === 'number' && overview.shortWindow.resetsAt > 0
               ? overview.shortWindow.resetsAt / 1000
