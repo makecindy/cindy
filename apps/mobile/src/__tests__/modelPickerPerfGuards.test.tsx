@@ -337,11 +337,20 @@ describe('mobile model picker performance guards', () => {
     expect(container.querySelector('[data-sf-symbol="chevron.down"]')).not.toBeNull();
     expect(container.querySelector('[data-sf-symbol="checkmark"]')).not.toBeNull();
 
-    // First search character: Form instance stays mounted and scrolls to top via scrollPosition state.
-    act(() => root.render(createElement(IosModelPickerView, { ...baseProps, query: 'c' })));
+    // First search character while useDeferredValue still holds the old list (queryPending=true):
+    // Form stays mounted and defers scroll-to-top instead of scrolling to the stale pre-search row.
+    h.scrollTargetSet.mockClear();
+    act(() => root.render(createElement(IosModelPickerView, { ...baseProps, query: 'c', queryPending: true })));
     const formAfter = container.querySelector('[data-form="true"]')!;
     expect(formAfter).toBe(formBefore);
-    expect(h.scrollTargetSet).toHaveBeenCalledWith('anthropic:claude-1');
+    expect(h.scrollTargetSet).not.toHaveBeenCalledWith('anthropic:claude-1');
+    expect(h.scrollTargetSet).not.toHaveBeenCalledWith('anthropic:claude-2');
+
+    // Deferred filtered groups arrive (queryPending=false): scrolls to the actual first filtered row.
+    const filteredGroups = [{ key: 'anthropic', title: 'Anthropic', rows: [row('claude-2')] }];
+    act(() => root.render(createElement(IosModelPickerView, { ...baseProps, query: 'c', queryPending: false, groups: filteredGroups })));
+    expect(container.querySelector('[data-form="true"]')).toBe(formBefore);
+    expect(h.scrollTargetSet).toHaveBeenCalledWith('anthropic:claude-2');
   });
 
   it('gates useDeviceModelPricing and useDeviceApiKeyStatus RPCs behind enabled', async () => {

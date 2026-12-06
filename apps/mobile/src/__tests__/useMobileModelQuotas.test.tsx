@@ -777,3 +777,227 @@ it('caps cross-device quota RPC concurrency to 4 and short-circuits when hidden'
   expect(h.invoke).toHaveBeenCalledTimes(7);
   expect(maxInFlight).toBe(4);
 });
+
+it('isolates old in-flight requests across connectionEpoch reconnect and quick close-reopen without corrupting new batch concurrency or dedupe', async () => {
+  type Deferred = { deviceId: string; resolve: (value: unknown) => void };
+  const calls: Deferred[] = [];
+  const poolFor = (identity: string, usedPercent: number) => ({
+    providerId: 'openai',
+    configured: true,
+    accounts: [{
+      identity,
+      status: 'ready',
+      paused: false,
+      running: 0,
+      limit: 4,
+      usage: { codex: { buckets: { codex: { secondary: { ...window(4 * 86400), usedPercent } } } } },
+    }],
+  });
+  h.invoke.mockImplementation((deviceId: string) => new Promise((resolve) => {
+    calls.push({ deviceId, resolve });
+  }));
+
+  const remoteCatalogs = Array.from({ length: 4 }, (_, i) => ({ deviceId: `dev-${i + 1}`, providers }));
+  // Batch 1: 5 total devices -> 4 in flight, 1 queued.
+  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs, visible: true })));
+  expect(calls).toHaveLength(4);
+  const batch1 = calls.splice(0, 4);
+
+  // Reconnect (connectionEpoch bumps) while all 4 requests from batch 1 are still pending.
+  h.connectionEpoch = 2;
+  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs, visible: true })));
+  expect(calls).toHaveLength(4);
+  const batch2 = calls.slice();
+
+  // Settle all 4 stale batch-1 requests: must NOT write stale state, must NOT decrement batch-2 running,
+  // and must NOT launch batch-2's 5th queued device early.
+  await act(async () => {
+    for (const req of batch1) req.resolve(poolFor('stale-batch1@example.test', 95));
+    await Promise.resolve();
+  });
+  expect(calls).toHaveLength(4);
+  expect(view.quotas.openai.accountIdentity).toBeNull();
+  expect(view.quotas.openai.remaining).toBeUndefined();
+
+  // Re-trigger incremental sync with an added 6th device: batch 2 still has 4 active in-flight slots,
+  // so neither the 5th nor 6th starts early and none of batch-2's in-flight keys are duplicated.
+  const expanded = [...remoteCatalogs, { deviceId: 'dev-5', providers }];
+  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs: expanded, visible: true })));
+  expect(calls).toHaveLength(4);
+
+  // Quick close -> reopen while batch 2 is still in flight creates a fresh batch 3.
+  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs: expanded, visible: false })));
+  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs: expanded, visible: true })));
+  expect(calls).toHaveLength(8);
+  const batch3 = calls.slice(4);
+
+  // Late batch-2 settlements must not corrupt batch 3's concurrency cap or write stale data.
+  await act(async () => {
+    for (const req of batch2) req.resolve(poolFor('stale-batch2@example.test', 90));
+    await Promise.resolve();
+  });
+  expect(calls).toHaveLength(8);
+  expect(view.quotas.openai.accountIdentity).toBeNull();
+
+  // Completing one batch-3 request pumps exactly one queued item (from 4 -> 5 in batch 3) and updates state.
+  await act(async () => {
+    batch3[0].resolve(poolFor('fresh-batch3@example.test', 15));
+    await Promise.resolve();
+  });
+  expect(calls).toHaveLength(9);
+  expect(view.quotas.openai.accountIdentity).toBe('fresh-batch3@example.test');
+  expect(view.quotas.openai.remaining).toBe(85);
+});
+
+it('ignores late completions after account-change invalidation without corrupting replacement inFlight or concurrency cap', async () => {
+  type Deferred = { deviceId: string; resolve: (value: unknown) => void };
+  const calls: Deferred[] = [];
+  const poolFor = (identity: string, usedPercent: number) => ({
+    providerId: 'openai',
+    configured: true,
+    accounts: [{
+      identity,
+      status: 'ready',
+      paused: false,
+      running: 0,
+      limit: 4,
+      usage: { codex: { buckets: { codex: { secondary: { ...window(4 * 86400), usedPercent } } } } },
+    }],
+  });
+  h.invoke.mockImplementation((deviceId: string) => new Promise((resolve) => {
+    calls.push({ deviceId, resolve });
+  }));
+
+  const remoteCatalogs = Array.from({ length: 4 }, (_, i) => ({ deviceId: `dev-${i + 1}`, providers }));
+  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs, visible: true })));
+  expect(calls).toHaveLength(4);
+  const oldHostCall = calls.find((c) => c.deviceId === 'host')!;
+
+  // Account change on host invalidates host's old token and immediately launches a replacement host request.
+  await act(async () => {
+    for (const listener of h.changed) listener('host');
+    await Promise.resolve();
+  });
+  expect(calls).toHaveLength(5);
+  const newHostCall = calls[4];
+  expect(newHostCall.deviceId).toBe('host');
+
+  // Late completion of old host request must NOT delete newHostCall's inFlight entry,
+  // must NOT free a slot early for queued dev-4, and must NOT write stale quota.
+  await act(async () => {
+    oldHostCall.resolve(poolFor('stale-before-change@example.test', 99));
+    await Promise.resolve();
+  });
+  expect(calls).toHaveLength(5);
+  expect(view.quotas.openai.accountIdentity).toBeNull();
+  expect(view.quotas.openai.remaining).toBeUndefined();
+
+  // Adding another remote catalog while newHostCall + 3 remotes are still in flight must NOT duplicate host or exceed cap 4.
+  await act(async () => root.render(createElement(Probe, {
+    sources: providers,
+    remoteCatalogs: [...remoteCatalogs, { deviceId: 'dev-5', providers }],
+    visible: true,
+  })));
+  expect(calls).toHaveLength(5);
+
+  // Replacement host request finishes and updates state cleanly, pumping the next queued device.
+  await act(async () => {
+    newHostCall.resolve(poolFor('fresh-after-change@example.test', 25));
+    await Promise.resolve();
+  });
+  expect(calls).toHaveLength(6);
+  expect(view.quotas.openai.accountIdentity).toBe('fresh-after-change@example.test');
+  expect(view.quotas.openai.remaining).toBe(75);
+});
+
+it('invalidates removed or replaced provider specs (identity/pool changes) while keeping untouched devices and rejecting late or failed reads', async () => {
+  const deferredByCall: Array<{ deviceId: string; resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
+  const poolFor = (identity: string, usedPercent: number) => ({
+    providerId: 'openai',
+    configured: true,
+    accounts: [{
+      identity,
+      status: 'ready',
+      paused: false,
+      running: 0,
+      limit: 4,
+      usage: { codex: { buckets: { codex: { secondary: { ...window(4 * 86400), usedPercent } } } } },
+    }],
+  });
+  let mode: 'immediate' | 'defer' | 'reject-host' = 'immediate';
+  h.invoke.mockImplementation((deviceId: string) => {
+    if (mode === 'immediate') {
+      return Promise.resolve(
+        deviceId === 'host'
+          ? poolFor('alice@old.test', 20)
+          : poolFor(`${deviceId}@v1.test`, 30),
+      );
+    }
+    if (mode === 'reject-host' && deviceId === 'host') {
+      return Promise.reject(new Error('host-read-failed'));
+    }
+    return new Promise((resolve, reject) => {
+      deferredByCall.push({ deviceId, resolve, reject });
+    });
+  });
+
+  const hostAlice = [{ id: 'openai', connected: true, auth: { method: 'oauth', native: 'codex' }, openAiAccount: { source: 'oauth', identity: 'alice@old.test' } }] as unknown as ProviderView[];
+  const hostBob = [{ id: 'openai', connected: true, auth: { method: 'oauth', native: 'codex' }, openAiAccount: { source: 'oauth', identity: 'bob@new.test' } }] as unknown as ProviderView[];
+  const remoteOnline = [{ deviceId: 'remote-a', providers }];
+  const remoteOffline = [{ deviceId: 'remote-a', providers, offline: true }];
+
+  // Initial load: both host (alice) and remote-a resolve.
+  await act(async () => root.render(createElement(Probe, { sources: hostAlice, remoteCatalogs: remoteOnline })));
+  expect(view.quotas.openai.accountIdentity).toBe('alice@old.test');
+  expect(view.quotas.openai.remaining).toBe(80);
+  expect(view.quotaOf('remote-a', 'openai')?.accountIdentity).toBe('remote-a@v1.test');
+  expect(view.quotaOf('remote-a', 'openai')?.remaining).toBe(70);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+
+  // Remove remote-a (offline): remote-a quota disappears immediately, host stays intact.
+  await act(async () => root.render(createElement(Probe, { sources: hostAlice, remoteCatalogs: remoteOffline })));
+  expect(view.quotaOf('remote-a', 'openai')).toBeUndefined();
+  expect(view.quotas.openai.accountIdentity).toBe('alice@old.test');
+
+  // Re-add remote-a: must trigger a fresh fetch (never reuse stale pre-offline value) while host is NOT re-fetched.
+  mode = 'defer';
+  await act(async () => root.render(createElement(Probe, { sources: hostAlice, remoteCatalogs: remoteOnline })));
+  expect(h.invoke).toHaveBeenCalledTimes(3);
+  expect(deferredByCall).toHaveLength(1);
+  expect(deferredByCall[0].deviceId).toBe('remote-a');
+  expect(view.quotaOf('remote-a', 'openai')?.accountIdentity).toBeNull();
+  await act(async () => {
+    deferredByCall.shift()!.resolve(poolFor('remote-a@v2.test', 40));
+    await Promise.resolve();
+  });
+  expect(view.quotaOf('remote-a', 'openai')?.accountIdentity).toBe('remote-a@v2.test');
+  expect(view.quotaOf('remote-a', 'openai')?.remaining).toBe(60);
+
+  // Start a deferred read for hostAlice (simulating in-flight poll) then replace host provider with hostBob whose read fails.
+  await act(async () => {
+    for (const listener of h.changed) listener('host');
+    await Promise.resolve();
+  });
+  expect(deferredByCall).toHaveLength(1);
+  const lateAliceRead = deferredByCall.shift()!;
+  expect(lateAliceRead.deviceId).toBe('host');
+
+  mode = 'reject-host';
+  await act(async () => root.render(createElement(Probe, { sources: hostBob, remoteCatalogs: remoteOnline })));
+  // Untouched remote-a stays intact and is not re-queried.
+  expect(view.quotaOf('remote-a', 'openai')?.accountIdentity).toBe('remote-a@v2.test');
+  expect(view.quotaOf('remote-a', 'openai')?.remaining).toBe(60);
+  // Even though hostBob's read failed, host must NOT keep stale alice identity/quota or pool balance.
+  expect(view.quotas.openai.accountIdentity).toBeNull();
+  expect(view.quotas.openai.remaining).toBeUndefined();
+  expect(view.balancePoolOf(null, 'openai')).toBeUndefined();
+
+  // Late response from old hostAlice read arrives after hostBob replaced it: must be discarded.
+  await act(async () => {
+    lateAliceRead.resolve(poolFor('alice@old.test', 10));
+    await Promise.resolve();
+  });
+  expect(view.quotas.openai.accountIdentity).toBeNull();
+  expect(view.quotas.openai.remaining).toBeUndefined();
+  expect(view.balancePoolOf(null, 'openai')).toBeUndefined();
+});

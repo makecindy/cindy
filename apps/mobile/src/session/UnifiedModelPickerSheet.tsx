@@ -436,6 +436,8 @@ export interface UnifiedMobilePickerViewProps {
   title: string;
   testID: string;
   query: string;
+  /** True while `useDeferredValue(query)` has not yet caught up with the immediate input `query`. */
+  queryPending?: boolean;
   onQuery(value: string): void;
   filter: string;
   onFilter(value: string): void;
@@ -570,6 +572,7 @@ const MODEL_GROUP_MOBILE_WIRE_AGENT: AgentKind =
   MODEL_GROUP_FAVORITE_WIRE_AGENT === "cc" ? "claude-code" : MODEL_GROUP_FAVORITE_WIRE_AGENT;
 const CLOSED_UNMOUNT_FALLBACK_MS = NATIVE_SHEET_DISMISS_FALLBACK_MS + 100;
 const EMPTY_GROUPS: UnifiedMobileGroup[] = [];
+const EMPTY_PLUGIN_ENGINE_LIST: readonly MobilePluginEngine[] = [];
 
 export function UnifiedModelPickerSheet(
   p: ModelPickerSheetProps & { unified: UnifiedMobilePickerOptions },
@@ -1948,24 +1951,36 @@ function UnifiedModelPickerSheetBody(
       },
       focus,
     );
-  const standalonePluginEngines = effectivePluginEngineOptions
-    ? effectivePluginEngineOptions.engines.filter((engine) =>
-        !isPureHostRoutedPluginEngine(engine) || isSamePluginEngineChoice(effectivePluginEngineOptions.active, engine))
-    : [];
-  const matchingPluginEngines = effectivePluginEngineOptions
-    ? all
-      ? standalonePluginEngines
-      : listFilter === MODEL_GROUPS_FILTER_ID
-        ? standalonePluginEngines.filter(
+  const standalonePluginEngines = useMemo(
+    () =>
+      effectivePluginEngineOptions
+        ? effectivePluginEngineOptions.engines.filter(
             (engine) =>
-              !engine.deviceId
-              && isMobileSourceRouteProviderId(engine.providerId)
-              && (smartRouteSubPick === BRAND_ALL || smartRouteSubPick === pluginEngineFilterId(engine.providerId, engine.deviceId)),
+              !isPureHostRoutedPluginEngine(engine) ||
+              isSamePluginEngineChoice(effectivePluginEngineOptions.active, engine),
           )
-        : standalonePluginEngines.filter(
-            (engine) => pluginEngineFilterId(engine.providerId, engine.deviceId) === listFilter,
-          )
-    : [];
+        : EMPTY_PLUGIN_ENGINE_LIST,
+    [effectivePluginEngineOptions],
+  );
+  const matchingPluginEngines = useMemo(
+    () =>
+      effectivePluginEngineOptions
+        ? all
+          ? standalonePluginEngines
+          : listFilter === MODEL_GROUPS_FILTER_ID
+            ? standalonePluginEngines.filter(
+                (engine) =>
+                  !engine.deviceId &&
+                  isMobileSourceRouteProviderId(engine.providerId) &&
+                  (smartRouteSubPick === BRAND_ALL ||
+                    smartRouteSubPick === pluginEngineFilterId(engine.providerId, engine.deviceId)),
+              )
+            : standalonePluginEngines.filter(
+                (engine) => pluginEngineFilterId(engine.providerId, engine.deviceId) === listFilter,
+              )
+        : EMPTY_PLUGIN_ENGINE_LIST,
+    [effectivePluginEngineOptions, all, standalonePluginEngines, listFilter, smartRouteSubPick],
+  );
   const pluginEngineGroups = useMemo(() => (effectivePluginEngineOptions && matchingPluginEngines.length
     ? buildPluginEngineGroups(
         { engines: matchingPluginEngines, active: effectivePluginEngineOptions.active },
@@ -3604,6 +3619,7 @@ function UnifiedModelPickerSheetBody(
       }
       testID={p.testID ?? "modelSheet"}
       query={query}
+      queryPending={query !== deferredQuery}
       onQuery={handleQuery}
       filter={shownFilter}
       onFilter={handleFilter}

@@ -1697,12 +1697,15 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     };
   }, [favoritesGroup, navigated, otherGroups, p.fallbackOption, p.modelGroups, p.pluginEngines?.groups]);
   // 换来源、换页签、进出搜索通过 scrollPosition 原生命令回顶，不改 Form 的 .id()，避免销毁整棵 SwiftUI 树与数百个 RNHostView。
+  // 当 queryPending 为 true（useDeferredValue 尚未提交过滤结果）时先挂起回顶，待新结果列表就绪后再滚动到真实首行。
   const scrollTarget = useNativeState<string | null>(null);
   const scrollViewKey = searching ? "search" : `${p.filter}/${p.subTabs?.active ?? ""}`;
   const prevScrollViewKeyRef = useRef<string | null>(null);
+  const pendingScrollTopRef = useRef(false);
   useEffect(() => {
     if (!p.visible) {
       prevScrollViewKeyRef.current = null;
+      pendingScrollTopRef.current = false;
       return;
     }
     if (prevScrollViewKeyRef.current === null) {
@@ -1711,12 +1714,16 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     }
     if (prevScrollViewKeyRef.current !== scrollViewKey) {
       prevScrollViewKeyRef.current = scrollViewKey;
+      pendingScrollTopRef.current = true;
+    }
+    if (pendingScrollTopRef.current && !p.queryPending) {
+      pendingScrollTopRef.current = false;
       if (firstScrollTargetId) {
         scrollTarget.set(null);
         scrollTarget.set(firstScrollTargetId);
       }
     }
-  }, [firstScrollTargetId, p.visible, scrollTarget, scrollViewKey]);
+  }, [firstScrollTargetId, p.queryPending, p.visible, scrollTarget, scrollViewKey]);
   const scrollModifiers = useMemo(
     () => (typeof scrollPosition === "function" ? [scrollPosition(scrollTarget, { anchor: "top" })] : undefined),
     [scrollTarget],

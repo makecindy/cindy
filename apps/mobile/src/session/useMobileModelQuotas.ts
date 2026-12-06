@@ -279,8 +279,26 @@ type QuotaSourceItem = {
   source: QuotaSource;
   poolKind?: "openai" | "anthropic";
   createdPool: boolean;
+  identity: ProviderView["openAiAccount"] | ProviderView["subscriptionAccount"] | null;
   spec: string;
 };
+
+interface QuotaFetchEngine {
+  fence: string;
+  active: boolean;
+  nextToken: number;
+  deviceEpochs: Map<string, number>;
+  inFlightByKey: Map<string, { token: number; spec: string }>;
+  inFlightTokens: Set<number>;
+  completedSpec: Map<string, string>;
+  knownSpecByKey: Map<string, string>;
+  queue: QuotaSourceItem[];
+  queuedByKey: Map<string, string>;
+  syncSources: (
+    items: readonly QuotaSourceItem[],
+    specByKey: ReadonlyMap<string, string>,
+  ) => void;
+}
 
 type PresentedQuotaValue = Partial<NonNullable<ReturnType<typeof mobileWeeklyQuota>>> & {
   source: QuotaSource;
@@ -321,8 +339,14 @@ export function useMobileModelQuotas(
         : JSON.stringify([targetDeviceId, providerId]),
     [deviceId],
   );
-  const { sourceRows, sourcesKey } = useMemo(() => {
-    if (!visible) return { sourceRows: [] as QuotaSourceItem[], sourcesKey: "[]" };
+  const { sourceRows, sourceSpecByKey, sourcesKey } = useMemo(() => {
+    if (!visible) {
+      return {
+        sourceRows: [] as QuotaSourceItem[],
+        sourceSpecByKey: new Map<string, string>() as ReadonlyMap<string, string>,
+        sourcesKey: "[]",
+      };
+    }
     const map = new Map<string, QuotaSourceItem>();
     const catalogs = [
       { deviceId, providers },
@@ -338,6 +362,7 @@ export function useMobileModelQuotas(
         const key = quotaKey(catalog.deviceId, provider.id);
         const poolKind = provider.subscriptionAccountPool ?? provider.subscriptionPool;
         const createdPool = Boolean(provider.subscriptionPool);
+        const identity = provider.openAiAccount ?? provider.subscriptionAccount ?? null;
         map.set(key, {
           id: provider.id,
           deviceId: catalog.deviceId,
@@ -345,31 +370,65 @@ export function useMobileModelQuotas(
           source,
           poolKind,
           createdPool,
-          spec: JSON.stringify([catalog.deviceId, provider.id, source, poolKind ?? null, createdPool]),
+          identity,
+          spec: JSON.stringify([catalog.deviceId, provider.id, source, poolKind ?? null, createdPool, identity]),
         });
       }
     }
     const items = [...map.values()];
+    const specByKey = new Map<string, string>();
+    for (const item of items) specByKey.set(item.key, item.spec);
     return {
       sourceRows: items,
+      sourceSpecByKey: specByKey as ReadonlyMap<string, string>,
       sourcesKey: items.length === 0 ? "[]" : items.map((item) => item.spec).join("\u0001"),
     };
   }, [visible, deviceId, providers, remoteCatalogs, quotaKey]);
 
-  // Fence isolates device/task/connection changes, NOT incremental remote catalog arrivals.
+  // Fence isolates device/task/open-cycle/connection changes, NOT incremental remote catalog arrivals.
+  const openEpochRef = useRef(0);
+  const prevVisibleRef = useRef(visible);
+  if (visible && !prevVisibleRef.current) {
+    openEpochRef.current += 1;
+  }
+  prevVisibleRef.current = visible;
+  const openEpoch = openEpochRef.current;
   const fence = useMemo(
-    () => JSON.stringify([scope, taskId, status, connectionEpoch]),
-    [scope, taskId, status, connectionEpoch],
+    () => JSON.stringify([scope, taskId, visible, openEpoch, status, connectionEpoch]),
+    [scope, taskId, visible, openEpoch, status, connectionEpoch],
   );
   const [state, setState] = useState<{
     fence: string;
     values: QuotaValues;
+    specs: Readonly<Record<string, string>>;
     settled: ReadonlySet<string>;
   }>();
   const [now, setNow] = useState(Date.now);
 
-  const activeValues = state?.fence === fence ? state.values : undefined;
-  const activeSettled = state?.fence === fence ? state.settled : undefined;
+  const activeValues = useMemo<QuotaValues | undefined>(() => {
+    if (!visible || state?.fence !== fence) return undefined;
+    let filtered: QuotaValues | undefined;
+    for (const [key, value] of Object.entries(state.values)) {
+      const expectedSpec = sourceSpecByKey.get(key);
+      if (expectedSpec !== undefined && state.specs[key] === expectedSpec) {
+        if (!filtered) filtered = {};
+        filtered[key] = value;
+      }
+    }
+    return filtered;
+  }, [visible, state, fence, sourceSpecByKey]);
+
+  const activeSettled = useMemo<ReadonlySet<string> | undefined>(() => {
+    if (!visible || state?.fence !== fence) return undefined;
+    const next = new Set<string>();
+    for (const key of state.settled) {
+      const expectedSpec = sourceSpecByKey.get(key);
+      if (expectedSpec !== undefined && state.specs[key] === expectedSpec) {
+        next.add(key);
+      }
+    }
+    return next;
+  }, [visible, state, fence, sourceSpecByKey]);
 
   const clockSnapshot = useRef({
     values: {} as QuotaValues,
@@ -443,9 +502,11 @@ export function useMobileModelQuotas(
     };
   }, [visible, hasDisplayDeadlines, activeValues, pluginEngineQuotas]);
 
-  // Per-(deviceId, providerId) incremental fetch engine with concurrency cap (4) and dedupe.
+  // Per-(deviceId, providerId) incremental fetch engine with concurrency cap (4), per-batch lifecycle, and dedupe.
   const sourceRowsRef = useRef(sourceRows);
   sourceRowsRef.current = sourceRows;
+  const sourceSpecByKeyRef = useRef(sourceSpecByKey);
+  sourceSpecByKeyRef.current = sourceSpecByKey;
   const invokeRef = useRef(invoke);
   invokeRef.current = invoke;
   const taskIdRef = useRef(taskId);
@@ -453,44 +514,32 @@ export function useMobileModelQuotas(
   const deviceIdRef = useRef(deviceId);
   deviceIdRef.current = deviceId;
 
-  const engineRef = useRef<{
-    fence: string;
-    active: boolean;
-    deviceEpochs: Map<string, number>;
-    inFlight: Map<string, string>;
-    completedSpec: Map<string, string>;
-    queue: QuotaSourceItem[];
-    queuedKeys: Set<string>;
-    running: number;
-    enqueue: (items: readonly QuotaSourceItem[], force?: boolean) => void;
-  }>({
-    fence: "",
-    active: false,
-    deviceEpochs: new Map(),
-    inFlight: new Map(),
-    completedSpec: new Map(),
-    queue: [],
-    queuedKeys: new Set(),
-    running: 0,
-    enqueue: () => {},
-  });
+  const engineRef = useRef<QuotaFetchEngine | null>(null);
 
   useEffect(() => {
     if (!visible || status !== "online") {
-      engineRef.current.active = false;
-      engineRef.current.queue = [];
-      engineRef.current.queuedKeys.clear();
+      if (engineRef.current) {
+        engineRef.current.active = false;
+        engineRef.current.queue = [];
+        engineRef.current.queuedByKey.clear();
+        engineRef.current = null;
+      }
       return;
     }
-    const engine = engineRef.current;
-    engine.fence = fence;
-    engine.active = true;
-    engine.deviceEpochs = new Map();
-    engine.inFlight = new Map();
-    engine.completedSpec = new Map();
-    engine.queue = [];
-    engine.queuedKeys = new Set();
-    engine.running = 0;
+    const engine: QuotaFetchEngine = {
+      fence,
+      active: true,
+      nextToken: 0,
+      deviceEpochs: new Map(),
+      inFlightByKey: new Map(),
+      inFlightTokens: new Set(),
+      completedSpec: new Map(),
+      knownSpecByKey: new Map(sourceSpecByKeyRef.current),
+      queue: [],
+      queuedByKey: new Map(),
+      syncSources: () => {},
+    };
+    engineRef.current = engine;
 
     const readSingleItem = async (item: QuotaSourceItem): Promise<QuotaValue | undefined> => {
       const { id, source, deviceId: sourceDeviceId, poolKind, createdPool } = item;
@@ -609,43 +658,105 @@ export function useMobileModelQuotas(
     };
 
     let active = true;
+    const isCurrentEngine = () => active && engine.active && engineRef.current === engine;
+
+    const invalidateKeys = (keys: ReadonlySet<string>) => {
+      if (keys.size === 0) return;
+      for (const key of keys) {
+        engine.completedSpec.delete(key);
+        const activeInFlight = engine.inFlightByKey.get(key);
+        if (activeInFlight) {
+          engine.inFlightByKey.delete(key);
+          engine.inFlightTokens.delete(activeInFlight.token);
+        }
+        engine.queuedByKey.delete(key);
+      }
+      engine.queue = engine.queue.filter((item) => !keys.has(item.key));
+      setState((previous) => {
+        if (previous?.fence !== fence) return previous;
+        let changed = false;
+        const nextValues: QuotaValues = {};
+        for (const [k, v] of Object.entries(previous.values)) {
+          if (keys.has(k)) {
+            changed = true;
+          } else {
+            nextValues[k] = v;
+          }
+        }
+        const nextSpecs: Record<string, string> = {};
+        for (const [k, spec] of Object.entries(previous.specs)) {
+          if (keys.has(k)) {
+            changed = true;
+          } else {
+            nextSpecs[k] = spec;
+          }
+        }
+        const nextSettled = new Set(previous.settled);
+        for (const key of keys) {
+          if (nextSettled.delete(key)) changed = true;
+        }
+        return changed
+          ? { fence, values: nextValues, specs: nextSpecs, settled: nextSettled }
+          : previous;
+      });
+    };
+
     const pump = () => {
-      if (!active || !engine.active || AppState.currentState !== "active") return;
-      while (engine.running < MAX_QUOTA_FETCH_CONCURRENCY && engine.queue.length > 0) {
+      if (!isCurrentEngine() || AppState.currentState !== "active") return;
+      while (engine.inFlightTokens.size < MAX_QUOTA_FETCH_CONCURRENCY && engine.queue.length > 0) {
         const item = engine.queue.shift()!;
-        engine.queuedKeys.delete(item.key);
-        if (engine.inFlight.get(item.key) === item.spec) continue;
+        if (engine.queuedByKey.get(item.key) === item.spec) {
+          engine.queuedByKey.delete(item.key);
+        }
+        // Drop queued items whose source was removed or replaced before launch.
+        if (sourceSpecByKeyRef.current.get(item.key) !== item.spec) continue;
+        if (engine.inFlightByKey.get(item.key)?.spec === item.spec) continue;
+        const token = ++engine.nextToken;
         const deviceEpoch = engine.deviceEpochs.get(item.deviceId) ?? 0;
-        engine.inFlight.set(item.key, item.spec);
-        engine.running += 1;
+        engine.inFlightByKey.set(item.key, { token, spec: item.spec });
+        engine.inFlightTokens.add(token);
         void readSingleItem(item)
           .catch(() => undefined)
           .then((result) => {
-            if (engine.inFlight.get(item.key) === item.spec) {
-              engine.inFlight.delete(item.key);
+            // Release only this request's own slot on its own engine instance.
+            engine.inFlightTokens.delete(token);
+            const activeEntry = engine.inFlightByKey.get(item.key);
+            const ownsInFlight = activeEntry?.token === token;
+            if (ownsInFlight) {
+              engine.inFlightByKey.delete(item.key);
             }
-            engine.running = Math.max(0, engine.running - 1);
             const stillCurrent =
-              active &&
-              engine.active &&
-              engine.fence === fence &&
+              isCurrentEngine() &&
+              ownsInFlight &&
               (engine.deviceEpochs.get(item.deviceId) ?? 0) === deviceEpoch &&
+              sourceSpecByKeyRef.current.get(item.key) === item.spec &&
               AppState.currentState === "active";
             if (stillCurrent) {
               engine.completedSpec.set(item.key, item.spec);
               setState((previous) => {
                 const prevValues = previous?.fence === fence ? previous.values : {};
+                const prevSpecs = previous?.fence === fence ? previous.specs : {};
                 const prevSettled = previous?.fence === fence ? previous.settled : undefined;
                 const nextSettled = new Set(prevSettled);
                 nextSettled.add(item.key);
-                const nextValues = result !== undefined
-                  ? { ...prevValues, [item.key]: result }
-                  : prevValues;
-                return { fence, values: nextValues, settled: nextSettled };
+                const nextSpecs = { ...prevSpecs, [item.key]: item.spec };
+                let nextValues: QuotaValues;
+                if (result !== undefined) {
+                  nextValues = { ...prevValues, [item.key]: result };
+                } else if (prevSpecs[item.key] === item.spec) {
+                  // Preserve last good quota across transient periodic poll failures for the exact same spec.
+                  nextValues = prevValues;
+                } else {
+                  const { [item.key]: _stale, ...rest } = prevValues;
+                  nextValues = rest;
+                }
+                return { fence, values: nextValues, specs: nextSpecs, settled: nextSettled };
               });
               setNow(Date.now());
             }
-            pump();
+            if (isCurrentEngine()) {
+              pump();
+            }
           });
       }
     };
@@ -658,7 +769,7 @@ export function useMobileModelQuotas(
       }
     };
     const refreshAll = () => {
-      if (AppState.currentState !== "active") return;
+      if (!isCurrentEngine() || AppState.currentState !== "active") return;
       const items = sourceRowsRef.current;
       if (items.length === 0) return;
       engine.completedSpec.clear();
@@ -669,23 +780,56 @@ export function useMobileModelQuotas(
         timer = setInterval(refreshAll, 30000);
       }
     };
-    const enqueue = (items: readonly QuotaSourceItem[], force = false) => {
-      if (!active || !engine.active || AppState.currentState !== "active") return;
+    const enqueue = (items: readonly QuotaSourceItem[], force = false, prioritize = false) => {
+      if (!isCurrentEngine() || AppState.currentState !== "active") return;
+      const toAdd: QuotaSourceItem[] = [];
       for (const item of items) {
+        if (sourceSpecByKeyRef.current.get(item.key) !== item.spec) continue;
         if (!force && engine.completedSpec.get(item.key) === item.spec) continue;
-        if (engine.inFlight.get(item.key) === item.spec) continue;
-        if (engine.queuedKeys.has(item.key)) continue;
-        engine.queuedKeys.add(item.key);
-        engine.queue.push(item);
+        if (engine.inFlightByKey.get(item.key)?.spec === item.spec) continue;
+        if (engine.queuedByKey.get(item.key) === item.spec) continue;
+        if (engine.queuedByKey.has(item.key)) {
+          engine.queue = engine.queue.filter((queued) => queued.key !== item.key);
+        }
+        engine.queuedByKey.set(item.key, item.spec);
+        toAdd.push(item);
+      }
+      if (toAdd.length > 0) {
+        if (prioritize) engine.queue.unshift(...toAdd);
+        else engine.queue.push(...toAdd);
       }
       if (items.length > 0) ensurePollingTimer();
       pump();
     };
-    engine.enqueue = enqueue;
+    engine.syncSources = (items, specByKey) => {
+      if (!isCurrentEngine()) return;
+      const staleKeys = new Set<string>();
+      for (const [key, prevSpec] of engine.knownSpecByKey) {
+        if (specByKey.get(key) !== prevSpec) staleKeys.add(key);
+      }
+      for (const [key, prevSpec] of engine.completedSpec) {
+        if (specByKey.get(key) !== prevSpec) staleKeys.add(key);
+      }
+      for (const [key, entry] of engine.inFlightByKey) {
+        if (specByKey.get(key) !== entry.spec) staleKeys.add(key);
+      }
+      for (const [key, queuedSpec] of engine.queuedByKey) {
+        if (specByKey.get(key) !== queuedSpec) staleKeys.add(key);
+      }
+      if (staleKeys.size > 0) {
+        invalidateKeys(staleKeys);
+      }
+      engine.knownSpecByKey = new Map(specByKey);
+      if (items.length > 0) {
+        enqueue(items, false);
+      } else {
+        stopTimers();
+      }
+    };
 
     const resume = () => {
       stopTimers();
-      if (AppState.currentState !== "active") return;
+      if (!isCurrentEngine() || AppState.currentState !== "active") return;
       refreshAll();
       ensurePollingTimer();
     };
@@ -693,27 +837,12 @@ export function useMobileModelQuotas(
 
     const unsubscribeAccounts = subscribeRemoteSubscriptionAccountsChanged(
       (changedDeviceId) => {
+        if (!isCurrentEngine()) return;
         const affected = sourceRowsRef.current.filter((row) => row.deviceId === changedDeviceId);
         if (affected.length === 0) return;
         engine.deviceEpochs.set(changedDeviceId, (engine.deviceEpochs.get(changedDeviceId) ?? 0) + 1);
-        const affectedKeys = new Set(affected.map((row) => row.key));
-        for (const key of affectedKeys) {
-          engine.completedSpec.delete(key);
-          engine.inFlight.delete(key);
-          engine.queuedKeys.delete(key);
-        }
-        engine.queue = engine.queue.filter((item) => !affectedKeys.has(item.key));
-        setState((previous) => {
-          if (previous?.fence !== fence) return previous;
-          const nextValues: QuotaValues = {};
-          for (const [k, v] of Object.entries(previous.values)) {
-            if (!affectedKeys.has(k)) nextValues[k] = v;
-          }
-          const nextSettled = new Set(previous.settled);
-          for (const key of affectedKeys) nextSettled.delete(key);
-          return { fence, values: nextValues, settled: nextSettled };
-        });
-        enqueue(affected, true);
+        invalidateKeys(new Set(affected.map((row) => row.key)));
+        enqueue(affected, true, true);
       },
     );
 
@@ -726,18 +855,21 @@ export function useMobileModelQuotas(
       active = false;
       engine.active = false;
       engine.queue = [];
-      engine.queuedKeys.clear();
+      engine.queuedByKey.clear();
+      if (engineRef.current === engine) {
+        engineRef.current = null;
+      }
       stopTimers();
       app.remove();
       unsubscribeAccounts();
     };
   }, [fence, visible, status, invoke]);
 
-  // Incremental enqueue when new remote catalogs arrive while open (zero reset of existing quotas).
+  // Incremental source sync while open: prune removed/changed specs and enqueue only new/changed keys.
   useEffect(() => {
-    if (!visible || status !== "online" || sourceRows.length === 0) return;
-    engineRef.current.enqueue(sourceRows, false);
-  }, [visible, status, fence, sourcesKey, sourceRows]);
+    if (!visible || status !== "online") return;
+    engineRef.current?.syncSources(sourceRows, sourceSpecByKey);
+  }, [visible, status, fence, sourcesKey, sourceRows, sourceSpecByKey]);
 
   const quotas = useMemo<Record<string, PresentedQuotaValue>>(() => {
     if (!visible) return EMPTY_QUOTAS;
