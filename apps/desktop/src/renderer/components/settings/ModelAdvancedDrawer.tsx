@@ -505,6 +505,15 @@ export function ModelAdvancedDrawer({
           model.modalities = { ...model.modalities, input: inputModalities.filter((modality) => modality !== 'image') };
         } else {
           delete model.supportsImageInput;
+          // A prior "supported" selection may have added image to modalities.
+          // Undeclared restores the authored modality set instead of leaving a
+          // synthetic image capability behind.
+          if (model.modalities?.input.includes('image')) {
+            model.modalities = {
+              ...model.modalities,
+              input: model.modalities.input.filter((modality) => modality !== 'image'),
+            };
+          }
         }
         touched = true;
       }
