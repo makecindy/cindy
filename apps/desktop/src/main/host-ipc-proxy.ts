@@ -40,6 +40,7 @@ import {
   HOST_IPC_REJECTION,
   checkHostIpcValue,
   findHostIpcEntry,
+  hostIpcAccessForArgs,
   hostIpcFingerprint,
   hostIpcPath,
   type HostIpcEntry,
@@ -417,11 +418,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     async invoke(entry, args, document) {
       document?.signal.throwIfAborted();
       const before = { instanceId, owner: deps.readOwner() };
+      const access = hostIpcAccessForArgs(entry, args);
       try {
         return await attempt(entry, args, before.owner, document);
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
-        if (entry.access !== 'read') {
+        if (access !== 'read') {
           // Never replay a write automatically, and only clear cached attachment
           // state if it still belongs to the failed instance so concurrent calls
           // that already moved to a newer Host are never clobbered.
@@ -485,17 +487,30 @@ export function registerHostIpcProxies(input: {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
   const entries = input.entries ?? HOST_IPC_ENTRIES;
+  const outboxCommand = entries.find(entry => entry.channel === 'maker:bot-group:outbox-command');
   // One signal cancels every in-flight invocation for the old document. The
   // next document receives a fresh token even when its WebContents is reused.
-  const documents = new WeakMap<IpcMainInvokeEvent['sender'], { id: string; abort: AbortController }>();
-  const newDocument = () => ({ id: randomUUID(), abort: new AbortController() });
+  type Document = { id: string; abort: AbortController; outboxOwner?: unknown };
+  const documents = new WeakMap<IpcMainInvokeEvent['sender'], Document>();
+  const newDocument = (): Document => ({ id: randomUUID(), abort: new AbortController() });
   function currentDocument(sender: IpcMainInvokeEvent['sender']) {
     let document = documents.get(sender);
     if (document) return document;
     document = newDocument();
     documents.set(sender, document);
-    const revoke = () => documents.get(sender)?.abort.abort(createIpcError('CONNECTION_CANCELLED', 'The window document changed'));
+    const revoke = () => {
+      const closing = documents.get(sender);
+      if (!closing || closing.abort.signal.aborted) return;
+      closing.abort.abort(createIpcError('CONNECTION_CANCELLED', 'The window document changed'));
+      // Release even after the claim HTTP response completed. Host scopes this
+      // command to the old document and keeps sends that already started.
+      if (outboxCommand && closing.outboxOwner) {
+        void input.proxy.invoke(outboxCommand, [{ action: 'release', owner: closing.outboxOwner }],
+          { id: closing.id, signal: new AbortController().signal }).catch(() => undefined);
+      }
+    };
     sender.once('destroyed', () => { revoke(); documents.delete(sender); });
+    sender.on('render-process-gone', revoke);
     sender.on('did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
       if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isInPlace)) revoke();
     });
@@ -516,8 +531,12 @@ export function registerHostIpcProxies(input: {
     input.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args) => {
       admit(event);
-      const { id, abort } = currentDocument(event.sender);
-      const document = { id, signal: abort.signal };
+      const current = currentDocument(event.sender);
+      if (entry === outboxCommand) {
+        const command = args[0] as { action?: unknown; owner?: unknown } | undefined;
+        if (command?.action === 'claim') current.outboxOwner = command.owner;
+      }
+      const document = { id: current.id, signal: current.abort.signal };
       return input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
     });
   }

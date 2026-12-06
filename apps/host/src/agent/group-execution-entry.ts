@@ -50,6 +50,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   assistant: string | null;
   projection: Projection;
   controllerRequest: ChatRequest;
+  rethrowOutboxError(error: unknown): void;
   snapshot(roomId: string): Promise<Snapshot>;
   controllerSnapshot(roomId: string): Promise<Snapshot>;
   feed: ReturnType<typeof createHostGroupChanges>;
@@ -82,7 +83,10 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
       supportsPersonalMentionHistory: me.capabilities?.personalMentionHistory === 1 }),
     safe: async (fn, failure) => {
       try { return await fn(); }
-      catch (error) { return failure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error); }
+      catch (error) {
+        ports.rethrowOutboxError(error);
+        return failure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error);
+      }
     },
   });
   const bindings = {

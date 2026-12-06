@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -38,6 +39,16 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { createHostGroupEntry } from './group-entry.ts';
+import { createHostGroupChatRequest } from './group-chat-request.ts';
+import { createHostServerApi } from '../server-api.ts';
+import { createHostServer } from '../server.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostBotGroupOutboxRuntime } from '../ipc-bindings/maker-bot-group-outbox-runtime.ts';
+import { makerBotGroupOutboxIpcBindings } from '../ipc-bindings/maker-bot-group-outbox.ts';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostGroupToolAuthority } from './group-execution-local.ts';
 import { installTaskTitleWriter } from '../../../desktop/src/main/maker-ipc/createdTaskTitles.ts';
 import { createHostAutoTitle } from './auto-title.ts';
@@ -72,7 +83,7 @@ async function until(predicate, label) {
   throw new Error(`Did not observe ${label}`);
 }
 
-async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0 } = {}) {
+async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0, loopback = false } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -285,8 +296,57 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     }
     throw new Error(`Unexpected fixture route ${method} ${route}`);
   }
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: t0 });
-  const advance = async (ms = 250) => { t.mock.timers.tick(ms); await tick(); };
+  let endpoint = 'https://chat.test';
+  let chatServer;
+  let networkRequest = request;
+  let nextMessageFence;
+  let dropReceipt;
+  const messagePost = (route, method) => method === 'POST' && route.endsWith('/messages');
+  if (loopback) {
+    chatServer = createServer(async (req, res) => {
+      try {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+        const route = req.url.slice(3);
+        const result = await request(route, undefined, req.method, body, req.headers['x-chat-actor']);
+        if (dropReceipt && messagePost(route, req.method)) {
+          dropReceipt();
+          req.socket.destroy();
+          return;
+        }
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(result));
+      } catch (error) {
+        res.writeHead(error instanceof ChatResponseError ? error.status : 500);
+        res.end(JSON.stringify({ code: error.message }));
+      }
+    });
+    await new Promise(resolve => chatServer.listen(0, '127.0.0.1', resolve));
+    endpoint = `http://127.0.0.1:${chatServer.address().port}`;
+    let beforeNetwork;
+    const serverApi = createHostServerApi({
+      token() {
+        if (beforeNetwork) queueMicrotask(beforeNetwork);
+        beforeNetwork = undefined;
+        return 'test-account-token';
+      },
+      refresh: async () => false, invalidate: async () => {}, locale: () => 'en',
+    });
+    const chatRequest = createHostGroupChatRequest({ endpoint: () => endpoint, serverApi });
+    networkRequest = (route, signal, method, body, actorId, beforeHop, readOnly, prepareHop, beforeDispatch) => chatRequest(
+      endpoint, route, signal, method, body, actorId,
+      () => {
+        beforeHop?.();
+        if (messagePost(route, method)) {
+          beforeNetwork = nextMessageFence;
+          nextMessageFence = undefined;
+        }
+      }, readOnly, prepareHop, beforeDispatch,
+    );
+  }
+  if (!loopback) t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: t0 });
+  const advance = async (ms = 250) => { if (!loopback) t.mock.timers.tick(ms); await tick(); };
   let bound;
   let queue;
   let maker;
@@ -295,6 +355,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   let pausedCardActivity;
   let failCardRegistration = false;
   let profileGeneration = 0;
+  let profileHeld = false;
   let profileGenerationReads = 0;
   function launch() {
     maker = createFakeMaker();
@@ -339,13 +400,13 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       taskActions: { input: id => queue.taskActionInput(id) },
     });
     bound = createHostGroupEntry({
-      endpoint: () => 'https://chat.test', token: () => 'test-account-token', profileHeld: () => false,
+      endpoint: () => endpoint, token: () => 'test-account-token', profileHeld: () => profileHeld,
       profileHoldGeneration() {
         profileGenerationReads++;
         lose('profile-generation');
         return profileGeneration;
       },
-      request, captureAccess: () => () => { if (!authority) throw new Error('NO_CONTROL'); },
+      request: networkRequest, captureAccess: () => () => { if (!authority) throw new Error('NO_CONTROL'); },
       openSocket: async () => {
         const socket = Object.assign(new EventEmitter(), {
           OPEN: 1, readyState: 1, sent: [],
@@ -399,6 +460,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   }
   t.after(async () => {
     await closeRuntime();
+    if (chatServer) {
+      chatServer.closeAllConnections();
+      await new Promise(resolve => chatServer.close(resolve));
+    }
     try { assert.deepEqual(failures.filter(f => f instanceof Error), []); }
     finally { clearCurrentDbClient(); await database.dispose(); rmSync(profile, { recursive: true, force: true }); }
   });
@@ -419,6 +484,18 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
     listScheduleGroupRooms: () => bound.listScheduleGroupRooms(),
     listReadOnlyGroups: () => bound.list(context, { client: client(false), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }),
+    groupEntry: () => bound,
+    outboxRoot: path.join(profile, 'outbox'),
+    profileHoldGeneration: () => profileGeneration,
+    assertWritable() { if (profileHeld) throwIpcError('PRECONDITION_FAILED', 'Fixture profile is held'); },
+    hold(value) { profileHeld = value; profileGeneration++; },
+    switchOwner() {
+      const next = 'outbox-next-owner';
+      configureHostOwner({ userDataDir: profile, ownerId: next });
+      setCurrentDbClient(database, next);
+    },
+    beforeMessageDispatch(action) { nextMessageFence = action; },
+    dropMessageReceipt(afterPost = () => {}) { dropReceipt = afterPost; },
     async sendToSession(sessionId, args) {
       const provider = toolService.providers.find(p => p.name === 'cindy_helper');
       const agent = provider.toHostTools({ sessionId, agentKind: 'claude-code', workingDir: profile });
@@ -467,6 +544,89 @@ for (const legacy of [false, true]) {
     assert.notEqual(detail.supportsGroupAssistant, true);
   });
 }
+
+// In-process integration with two loopback HTTP servers. The Host IPC route, group
+// authorizer, message service and actual fetch are production code. Each boundary
+// changes after token acquisition, while the outbound adapter awaits the dispatcher.
+test('outbox dispatch uses the real group service and fences the last hop', async t => {
+  for (const scenario of ['normal', 'hold', 'hold cycle', 'owner switch', 'lost receipt', 'lost receipt while held']) {
+    await t.test(scenario, async t => {
+      const f = await fixture(t, { loopback: true });
+      const owner = () => {
+        const stamp = getActiveDataOwnerPushStamp();
+        return { dataOwnerId: stamp.dataOwnerId, generation: stamp.ownerGeneration };
+      };
+      const createRuntime = () => createHostBotGroupOutboxRuntime({
+        currentOwner: owner, boundaryPending: () => false,
+        holdGeneration: f.profileHoldGeneration, assertWritable: f.assertWritable,
+        ownerRoot: () => f.outboxRoot, db: () => f.database, parseBlobUrl: () => null,
+        groupEntry: f.groupEntry, publish() {},
+      });
+      let runtime = createRuntime();
+      const command = findHostIpcEntry('maker:bot-group:outbox-command');
+      const send = findHostIpcEntry('maker:bot-group:send');
+      const entries = [findHostIpcEntry('maker:bot-group:outbox'), command, send];
+      const getAuthState = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
+      const route = createHostIpcRoute({ instanceId: 'outbox-live', entries,
+        bindings: Object.fromEntries(entries.map(({channel}) => [channel, (args, ctx) =>
+          makerBotGroupOutboxIpcBindings(runtime)[channel](args, ctx)])),
+        readOwnerStamp: getActiveDataOwnerPushStamp,
+        assertWritable: f.assertWritable,
+      });
+      const server = createHostServer({
+        token: 'fixture', instanceId: 'outbox-live', ipcRoute: route, getAuthState,
+        probe: () => ({ runtime: { state: 'ready' } }), isOwnerReady: () => true,
+        serverLog: { info() {}, debug() {}, warn() {}, error() {} },
+      });
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      t.after(async () => {
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+        runtime.dispose();
+      });
+      const proxy = createHostIpcProxy({ baseUrl: `http://127.0.0.1:${server.address().port}`, token: 'fixture',
+        instanceId: 'outbox-live', readOwner: getAuthState, applyAuthState() {} });
+      const document = { id: 'window-1', signal: new AbortController().signal };
+      const cmd = (action, fields) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], document);
+      const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: 'Fixture',
+        mentions: { all: false, botIds: [] } };
+      const { entry } = await cmd('enqueue', { enqueueOperationId: 'submitted', entry: {
+        input, status: 'sending', createdAt: 1, after: 0, draft: input.text, tracked: [], attachments: [],
+        files: [], attachmentScope: input.groupId, signature: 'fixture',
+      } });
+      const claim = () => cmd('claim', { groupId: input.groupId, clientId: input.clientId, entryRevision: entry.entryRevision });
+      const { execution } = await claim();
+      const posts = () => f.requests.filter(req => req.method === 'POST' && req.body?.operationId === input.clientId).length;
+      if (scenario === 'owner switch') f.beforeMessageDispatch(f.switchOwner);
+      if (scenario === 'hold') f.beforeMessageDispatch(() => f.hold(true));
+      if (scenario === 'hold cycle') f.beforeMessageDispatch(() => { f.hold(true); f.hold(false); });
+      if (scenario === 'lost receipt') f.dropMessageReceipt();
+      if (scenario === 'lost receipt while held') f.dropMessageReceipt(() => f.hold(true));
+
+      const delivery = proxy.invoke(send, [input, execution], document);
+      if (scenario === 'normal') {
+        assert.equal((await delivery).ok, true);
+        assert.equal(posts(), 1);
+      } else {
+        const lost = scenario.startsWith('lost receipt');
+        const code = scenario === 'owner switch' ? 'OWNER_CHANGED' : lost ? 'RESULT_UNKNOWN' : 'PRECONDITION_FAILED';
+        await assert.rejects(delivery, { code });
+        assert.equal(posts(), lost ? 1 : 0);
+        if (scenario === 'lost receipt while held') {
+          runtime.dispose();
+          runtime = createRuntime();
+          f.hold(false);
+        }
+        if (lost) {
+          const { entries: [failed] } = await cmd('snapshot');
+          assert.equal(failed.status, 'failed');
+          await assert.rejects(claim(), /OUTBOX_NOT_CLAIMABLE/);
+          assert.equal(posts(), 1);
+        }
+      }
+    });
+  }
+});
 
 test('uses the account socket and same claim and result receipts on loss and reconnect', async t => {
   const f = await fixture(t);
