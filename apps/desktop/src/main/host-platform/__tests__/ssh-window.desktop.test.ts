@@ -9,8 +9,9 @@ const native = vi.hoisted(() => ({
   destroyed: vi.fn(),
   hidden: vi.fn(),
   ready: vi.fn(),
-  reset: vi.fn(),
+  reset: vi.fn(async () => undefined),
   constructed: vi.fn(),
+  window: vi.fn<(window: { hide(): void; show(): void }) => void>(),
 }));
 vi.mock('electron', () => ({
   dialog: { showMessageBox: native.dialog },
@@ -18,6 +19,7 @@ vi.mock('electron', () => ({
     constructor(options: unknown) {
       super();
       native.constructed(options);
+      native.window(this);
     }
     visible = false;
     destroyed = false;
@@ -28,7 +30,7 @@ vi.mock('electron', () => ({
       executeJavaScriptInIsolatedWorld: (_world: number, [{ code }]: { code: string }[]) => {
         if (code === 'globalThis.sshPrompt?.answer ?? null') return native.password();
         if (code.startsWith('if (globalThis.sshPrompt?.id')) return native.reset();
-        return native.ready();
+        return native.ready(code);
       },
     });
     async loadURL() {}
@@ -149,5 +151,43 @@ describe('Host SSH window authorization', () => {
     expect(native.hidden).toHaveBeenCalled();
     expect(native.reset).toHaveBeenCalled();
     expect(native.destroyed).not.toHaveBeenCalled();
+  });
+
+  it('keeps the passphrase pending across a native child hide and restore', async () => {
+    const { window } = windowFixture();
+    const started = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<string>();
+    native.ready.mockResolvedValueOnce(true);
+    native.password.mockImplementationOnce(() => { started.resolve(); return reply.promise; });
+    const pending = runSshWindowRequest(window, phrase, new AbortController().signal);
+    await started.promise;
+    const [modal] = native.window.mock.lastCall!;
+    modal.hide();
+    modal.show();
+    reply.resolve('fixture-after-restore');
+    await expect(pending).resolves.toBe('fixture-after-restore');
+  });
+
+  it('presents queued passphrases in order and skips a cancelled waiter', async () => {
+    const { window } = windowFixture();
+    const started = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<string>();
+    native.ready.mockClear().mockResolvedValue(true);
+    native.password.mockClear()
+      .mockImplementationOnce(() => { started.resolve(); return reply.promise; })
+      .mockResolvedValueOnce('second-fixture-answer');
+    const initial = runSshWindowRequest(window, phrase, new AbortController().signal);
+    await started.promise;
+    const cancelled = new AbortController();
+    const skipped = runSshWindowRequest(window, { ...phrase, host: '127.0.0.2' }, cancelled.signal);
+    const next = runSshWindowRequest(window, { ...phrase, host: '127.0.0.3' }, new AbortController().signal);
+    cancelled.abort();
+    await expect(skipped).rejects.toMatchObject({ name: 'AbortError' });
+    expect(native.ready).toHaveBeenCalledTimes(1);
+    reply.resolve('first-fixture-answer');
+    await expect(initial).resolves.toBe('first-fixture-answer');
+    await expect(next).resolves.toBe('second-fixture-answer');
+    expect(native.ready).toHaveBeenCalledTimes(2);
+    expect(native.ready).toHaveBeenLastCalledWith(expect.stringContaining('[127.0.0.3]:22'));
   });
 });

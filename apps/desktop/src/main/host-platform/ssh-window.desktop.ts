@@ -25,6 +25,7 @@ interface PassphrasePresentation {
 
 const passphraseWindows = new WeakMap<BrowserWindow, ResourceUsageWindowController>();
 const activePrompts = new WeakMap<BrowserWindow, PassphrasePresentation>();
+const passphraseTails = new WeakMap<BrowserWindow, Promise<void>>();
 
 function runInPrompt(window: BrowserWindow, code: string): Promise<unknown> {
   return window.webContents.executeJavaScriptInIsolatedWorld(promptWorld, [{ code }]);
@@ -71,6 +72,7 @@ function passphraseController(parent: BrowserWindow): ResourceUsageWindowControl
   const controller = new ResourceUsageWindowController({
     activityChannel: null,
     prewarmWork: false,
+    pauseWhenHidden: false,
     requirePresentationReady: true,
     resolveNativeTitle: () => t('settings.remote.keys.passLabel'),
     isOpenSender: sender => sender === parent.webContents && isTrustedAppRendererWindow(parent) && parent.isVisible(),
@@ -95,14 +97,14 @@ function passphraseController(parent: BrowserWindow): ResourceUsageWindowControl
       contents.setWindowOpenHandler(() => ({ action: 'deny' }));
       contents.on('will-frame-navigate', event => event.preventDefault());
       contents.on('before-input-event', (_event, input) => {
-        if (input.key === 'Escape') activePrompts.get(parent)?.finish(null);
+        const prompt = activePrompts.get(parent);
+        if (input.key === 'Escape' && prompt?.window === window) prompt.finish(null);
       });
       const cancel = () => {
         const prompt = activePrompts.get(parent);
         if (prompt?.window === window) prompt.finish(null);
       };
       window.once('closed', cancel);
-      window.on('hide', cancel);
       const mounted = Promise.resolve().then(async () => {
         if (window.isDestroyed()) return;
         await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(promptDocument)}`);
@@ -138,7 +140,30 @@ export function prewarmSshPassphraseWindow(parent: BrowserWindow): void {
 }
 
 async function requestPassphrase(parent: BrowserWindow, target: string, signal: AbortSignal) {
-  if (activePrompts.has(parent)) return null;
+  signal.throwIfAborted();
+  const previous = passphraseTails.get(parent);
+  const { promise: done, resolve: release } = Promise.withResolvers<void>();
+  const tail = previous ? previous.then(() => done) : done;
+  passphraseTails.set(parent, tail);
+  void tail.then(() => {
+    if (passphraseTails.get(parent) === tail) passphraseTails.delete(parent);
+  });
+  try {
+    if (previous) {
+      const { promise: cancelled, reject } = Promise.withResolvers<never>();
+      const abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      try { await Promise.race([previous, cancelled]); }
+      finally { signal.removeEventListener('abort', abort); }
+    }
+    signal.throwIfAborted();
+    return await presentPassphrase(parent, target, signal);
+  } finally {
+    release();
+  }
+}
+
+async function presentPassphrase(parent: BrowserWindow, target: string, signal: AbortSignal) {
   const controller = passphraseController(parent);
   const { promise, resolve } = Promise.withResolvers<string | null>();
   const prompt: PassphrasePresentation = { id: randomUUID(), target, finish: resolve };
