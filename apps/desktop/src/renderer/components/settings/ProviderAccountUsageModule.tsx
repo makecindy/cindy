@@ -30,6 +30,7 @@ import { useProviderAccountUsage } from '../../hooks/useProviderAccountUsage';
 import { Button } from '../ui/button';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
 import { buildBailianCodingUsageCard, buildBailianPersonalUsageCard, buildQianfanPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildMimoTokenPlanUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard } from '../status/usageCardModel';
+import { useProvidersPageApi } from './providersPageApi';
 
 export function ProviderAccountUsageModule({
   provider,
@@ -38,6 +39,7 @@ export function ProviderAccountUsageModule({
   provider?: ProviderView;
   reader?: Parameters<typeof useProviderAccountUsage>[4];
 }) {
+  const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const stepFun = !reader && isStepFunPlanProvider(provider);
@@ -47,7 +49,7 @@ export function ProviderAccountUsageModule({
   const kimi = !stepFun && isKimiCodingProviderView(provider);
   const opencodeGo = !stepFun && isOpenCodeGoProviderView(provider);
   const commandCode = !stepFun && isCommandCodeProviderView(provider);
-  const qianfan = !reader && !!window.electronAPI?.maker?.setQianfanQuotaConnection && isQianfanPersonalProviderView(provider);
+  const qianfan = !reader && !!pageApi.maker?.setQianfanQuotaConnection && isQianfanPersonalProviderView(provider);
   const bailian = !stepFun && !reader && isBailianPersonalProviderView(provider);
   const bailianCoding = !stepFun && !reader && isBailianCodingProviderView(provider);
   const [bailianBusy, setBailianBusy] = useState(false);
@@ -57,7 +59,7 @@ export function ProviderAccountUsageModule({
     setBailianBusy(true);
     setBailianFailure(null);
     try {
-      const result = await window.electronAPI.maker.setBailianQuotaConnection({ providerId: provider.id, action, ...(confirmationId ? { confirmationId } : {}) });
+      const result = await pageApi.maker.setBailianQuotaConnection({ providerId: provider.id, action, ...(confirmationId ? { confirmationId } : {}) });
       if (result.status === 'unavailable' && (action === 'connect' || result.error !== 'no-credentials')) setBailianFailure(result.error);
       usage.refresh();
     } catch {
@@ -71,7 +73,7 @@ export function ProviderAccountUsageModule({
     setQianfanBusy(true);
     setQianfanFailure(null);
     try {
-      const result = await window.electronAPI.maker.setQianfanQuotaConnection?.({ providerId: provider.id, action });
+      const result = await pageApi.maker.setQianfanQuotaConnection?.({ providerId: provider.id, action });
       if (result?.status === 'unavailable' && result.error !== 'no-credentials') setQianfanFailure(result.error);
       usage.refresh();
     } catch {
@@ -146,7 +148,7 @@ export function ProviderAccountUsageModule({
         variant="embedded"
         account={account}
         dashboardLabel={qianfan ? t('todaySpend.openProxyUsage') : bailian || bailianCoding ? t('providerAccountUsage.bailian.dashboard') : opencodeGo || commandCode ? undefined : mimo ? t('providerAccountUsage.mimo.usage') : kimi ? t('providerAccountUsage.kimi.usage') : stepFun ? 'Step Plan' : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
-        onOpenDashboard={!opencodeGo && !commandCode && dashboardUrl ? () => void window.electronAPI.openExternal(dashboardUrl) : undefined}
+        onOpenDashboard={!opencodeGo && !commandCode && dashboardUrl ? () => void pageApi.openExternal(dashboardUrl) : undefined}
       >
         {qianfan && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
           {snapshot && <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.qianfan.note')}</p>}
