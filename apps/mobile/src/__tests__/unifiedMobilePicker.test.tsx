@@ -2408,3 +2408,112 @@ it('syncs custom smart route favorites via model-group-favorite: and builds smar
   expect([allTab.symbol, customTab.symbol]).toEqual(['all', 'routes']);
   expect(mergedTab.providerMark).toMatchObject({ providerId: 'sroute:auto:account', routed: true });
 });
+
+it('reads, saves, and resets non-recommended engine preferences consistently when a merged row spans different members per agent', async () => {
+  const providers: any[] = [
+    {
+      id: 'member-a', name: 'Member A', connected: true, source: 'builtin', auth: { method: 'api-key' },
+      agents: ['claude-code'],
+      models: { 'claude-code': [{ id: 'shared-id', name: 'Shared Model', efforts: ['low', 'high'], defaultEffort: 'low' }] },
+      routing: { 'claude-code': {} },
+    },
+    {
+      id: 'member-b', name: 'Member B', connected: true, source: 'builtin', auth: { method: 'api-key' },
+      agents: ['pi'],
+      models: { pi: [{ id: 'shared-id', name: 'Shared Model', efforts: ['low', 'high'], defaultEffort: 'low' }] },
+      routing: { pi: {} },
+    },
+  ];
+  const payload = {
+    groups: [],
+    sourceRoutes: [{
+      id: 'auto:shared',
+      name: 'Shared Pool',
+      sources: [{ providerId: 'member-a' }, { providerId: 'member-b' }],
+    }],
+    expandedRoutes: [
+      {
+        id: 'src:shared:cc',
+        name: 'Shared Model',
+        parent: { id: 'auto:shared', name: 'Shared Pool', model: 'shared-id' },
+        candidates: [{ agentKind: 'cc' as const, providerId: 'member-a', model: 'shared-id' }],
+      },
+      {
+        id: 'src:shared:pi',
+        name: 'Shared Model',
+        parent: { id: 'auto:shared', name: 'Shared Pool', model: 'shared-id' },
+        candidates: [{ agentKind: 'pi' as const, providerId: 'member-b', model: 'shared-id' }],
+      },
+    ],
+  };
+  test.entriesFor = (list: any[]) => list.map((prov) => ({
+    providerId: prov.id,
+    modelId: 'shared-id',
+    displayName: 'Shared Model',
+    recommended: prov.id === 'member-b' ? 'pi' : 'claude-code',
+    candidates: prov.id === 'sroute:auto:shared' ? ['claude-code', 'pi'] : prov.agents,
+    nativeAgent: null,
+    capabilities: {
+      ...(prov.models?.['claude-code']
+        ? { 'claude-code': { wireModelId: 'shared-id', efforts: ['low', 'high'], defaultEffort: 'low', supportsFastMode: false, contextWindow: 200000 } }
+        : {}),
+      ...(prov.models?.pi
+        ? { pi: { wireModelId: 'shared-id', efforts: ['low', 'high'], defaultEffort: 'low', supportsFastMode: false, contextWindow: 200000 } }
+        : {}),
+    },
+  }));
+  const effortStore = new Map<string, string>();
+  const fastStore = new Map<string, boolean | 'ultrafast'>();
+  const modelMemory = {
+    getEffort: (agent: string, pid: string, mid: string) => effortStore.get(`${agent}:${pid}:${mid}`),
+    setEffort: (agent: string, pid: string, mid: string, effort: string) => { effortStore.set(`${agent}:${pid}:${mid}`, effort); },
+    clearEffort: (agent: string, pid: string, mid: string) => { effortStore.delete(`${agent}:${pid}:${mid}`); },
+    getFast: (agent: string, pid: string, mid: string) => fastStore.get(`${agent}:${pid}:${mid}`),
+    setFast: (agent: string, pid: string, mid: string, fast: boolean | 'ultrafast') => { fastStore.set(`${agent}:${pid}:${mid}`, fast); },
+    clearFast: (agent: string, pid: string, mid: string) => { fastStore.delete(`${agent}:${pid}:${mid}`); },
+  };
+  await mount(undefined, {
+    existingSessionRoute: false,
+    providers,
+    agentKind: 'claude-code',
+    activeModelId: 'other-model',
+    selectedProviderId: 'other-provider',
+    modelMemory,
+    unified: {
+      scope: 'user-device',
+      agents: ['claude-code', 'pi'],
+      loadCapabilities: async () => ({ hasFastMode: false }),
+      onSelect: vi.fn(async () => true),
+      modelGroups: {
+        rows: [],
+        sourceRoutesPayload: payload,
+        activeRouteId: null,
+        onSelect: vi.fn(async () => true),
+      },
+    },
+  });
+
+  const mergedGroup = () => test.view.groups.find((g: any) => g.key === 'sroute:auto:shared');
+  const mergedRow = () => mergedGroup().rows[0];
+  expect(mergedRow().config).toMatchObject({ agent: 'claude-code', effort: 'low' });
+
+  // Open details on the unselected merged row and switch to non-recommended Pi + high effort.
+  await act(async () => test.view.onOptions(mergedRow()));
+  await act(async () => test.view.options.onChange({
+    ...test.view.options.row.config,
+    agent: 'pi',
+    effort: 'high',
+    fast: false,
+  }));
+
+  // Next render must keep Pi + high effort (not revert to claude-code) and store Pi's effort on member-b.
+  expect(mergedRow().config).toMatchObject({ agent: 'pi', effort: 'high' });
+  expect(effortStore.get('pi:member-b:shared-id')).toBe('high');
+  expect(test.view.options.canReset).toBe(true);
+
+  // Reset restores recommended claude-code and clears both engine override and member-b's Pi effort.
+  await act(async () => test.view.options.onReset());
+  expect(mergedRow().config).toMatchObject({ agent: 'claude-code', effort: 'low' });
+  expect(effortStore.get('pi:member-b:shared-id')).toBeUndefined();
+  expect(Object.keys(test.prefs.engines)).toEqual([]);
+});
