@@ -136,6 +136,7 @@ import {
 } from './manager.js';
 import { createDesktopHookTransport } from './transport.desktop.js';
 import { registerSlackToolBridge, unregisterSlackToolBridge } from './slackToolBridge.js';
+import { createTelegramDeliveryBridge, purgeTelegramDeliveryJournals, registerTelegramDeliveryBridge, type TelegramDeliveryBridge } from './telegramDelivery.js';
 import { createHookBindingStore } from './bindings.js';
 import { createHookRequestLedger } from './requestLedger.js';
 import { createHookMediaStore } from '../cindy-media/hookOutbox.js';
@@ -182,6 +183,9 @@ function closeCloudAuthorizationWindows(): Promise<void> {
 }
 onQuit('cloud-authorization-windows', () => cloudAuthorizationTeardown, 'async');
 let observedAuthRealm: ReturnType<typeof authManager.getActiveAuthRealm> | null = null;
+/** Owner-scoped journal directory of the active Telegram delivery bridge (sent text lives in `.sent`). */
+let telegramDeliveryDirectory: string | null = null;
+
 function hookControlAvailable(): boolean {
   return !isHostClientMode() && getAppCapabilities().canUseCindyAccountServices;
 }
@@ -676,6 +680,10 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
     });
   }
   if (!manager) {
+    let telegramDelivery: TelegramDeliveryBridge | null = null;
+    const deliveryBindings = createHookBindingStore({
+      filePath: ownerScopedUserDataPath('hook-bindings.json'), log,
+    });
     const mediaStore = createHookMediaStore();
     const dispatcher = createHookDispatcher({
       // 两个 provider 复用 dispatcher，但连接身份和服务地址彼此隔离。
@@ -855,6 +863,8 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       onSlackBindUpdate: payload => uploadConsent.onUpdate(payload),
       store,
       isAvailable: hookControlAvailable,
+      onTelegramDeliveryResult: (result) => telegramDelivery?.onResult(result),
+      listTelegramDeliveryKeys: (connectionId) => deliveryBindings.listKeys?.(connectionId) ?? [],
       createTransport: createDesktopHookTransport,
       getTelegramUrl: () => getClientEndpoint('telegramHookWsUrl'),
       getXUrl: () => getClientEndpoint('xHookWsUrl'),
@@ -940,6 +950,13 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
     // Slack 网关工具桥: lizi_slack provider 经叶子注册表取用(不直接 import
     // 本模块, 避免 mcp-providers <-> ipc 的静态引用闭环)
     const m = manager;
+    telegramDeliveryDirectory = ownerScopedUserDataPath('telegram-delivery-receipts');
+    telegramDelivery = createTelegramDeliveryBridge({
+      directory: telegramDeliveryDirectory,
+      status: () => m.telegramDeliveryStatus(),
+      send: (payload) => m.sendTelegramDelivery(payload),
+    });
+    registerTelegramDeliveryBridge(telegramDelivery);
     registerGroupImageReader(async (lane, downloadToken) => {
       if (!hookControlAvailable()) return null;
       const binding = m.snapshot().telegram.binding;
@@ -1690,16 +1707,32 @@ export async function stopHookControlAccount(): Promise<void> {
 }
 
 /** Stop and discard all state tied to the current data owner; IPC stays registered. */
-export function resetHookControlOwnerBoundary(options?: { clearPersisted?: boolean }): void {
+export function resetHookControlOwnerBoundary(options?: { clearPersisted?: boolean }): Promise<void> {
   void closeCloudAuthorizationWindows();
   cloudAuthorizationWindows = null;
   mirrorWorkspacePrefs.invalidateOwnerBoundary();
   unregisterSlackToolBridge();
+  registerTelegramDeliveryBridge(null);
+  // Account deletion removes the owner's delivery journals (`.sent` keeps the actual Telegram
+  // text and entities). The bridge is unregistered first and journal writes are synchronous, so
+  // nothing recreates the directory afterwards; a late in-flight result write fails on the
+  // missing directory instead. Ordinary logout / quit keep the journals for idempotent replay.
+  // The returned promise settles after the purge so the account-deletion boundary awaits it
+  // instead of finishing (or quitting) while the removal is still pending.
+  const deliveryDirectory = telegramDeliveryDirectory;
+  telegramDeliveryDirectory = null;
+  const journalPurge = purgeTelegramDeliveryJournals(deliveryDirectory, options?.clearPersisted).then(
+    () => undefined,
+    (error: unknown) => {
+      log.warn(`telegram delivery journal purge failed: ${String(error)}`);
+    },
+  );
   registerGroupImageReader(null);
   resetGroupContextCursorsSafely(options);
   manager?.dispose();
   manager = null;
   store = null;
+  return journalPurge;
 }
 export function disposeHookControl(): void {
   disposeAuthListener?.();
@@ -1709,5 +1742,5 @@ export function disposeHookControl(): void {
   observedAuthRealm = null;
   // App quit is not an account unbind: preserve the durable cursor and only
   // discard the in-memory cache so the next process resumes incrementally.
-  resetHookControlOwnerBoundary({ clearPersisted: false });
+  void resetHookControlOwnerBoundary({ clearPersisted: false });
 }
