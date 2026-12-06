@@ -32,6 +32,8 @@ export type {
   CindyGhostInfoHostResult,
   CindyGhostInfoResult,
   CindyGhostManualErrorCode,
+  CindyGhostManualHit,
+  CindyGhostManualRequest,
   CindyGhostManualIndexItem,
   CindyGhostManualResult,
   CindyGhostSetupAllowedAction,
