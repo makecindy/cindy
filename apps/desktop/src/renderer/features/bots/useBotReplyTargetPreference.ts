@@ -1,6 +1,6 @@
 /**
  * 「显示回复对应的消息」偏好（docs/product-rules/cindy-bots-runtime.md「回复对应的消息」）：打开后，
- * 伙伴的回复上方标出它回的是主人哪一条消息。默认关；只存 override（开时写 `true`，关回默认即删除），
+ * 伙伴的回复上方标出它回的是用户哪一条消息。默认关；只存 override（开时写 `true`，关回默认即删除），
  * 模块级内存值作跨实例真值、`storage` 事件跨窗口同步，与 useMessageNavRailPreference 同一做法。
  */
 import { useCallback, useEffect, useState } from 'react';

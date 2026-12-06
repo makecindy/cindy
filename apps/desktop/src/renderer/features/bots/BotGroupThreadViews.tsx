@@ -10,7 +10,8 @@ import { formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { SessionQuickSendProvider } from '@/components/chat/SessionQuickSendContext';
 import { CHAT_BODY_CLASS } from '@/components/chat/chatChrome';
-import { formatAbsolute, useRelativeTime } from '@/hooks/useRelativeTime';
+import { MessageRelativeTimeText } from '@/components/chat/MessageRelativeTimeText';
+import { formatAbsolute } from '@/hooks/useRelativeTime';
 import { SHARE_EXCLUDE_ATTR, SHARE_MESSAGE_ATTR } from '@/lib/shareConversationImage';
 import { cn } from '@/lib/utils';
 import type {
@@ -117,7 +118,6 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
 }) {
   const { t } = useTranslation();
   const createdAt = share.createdAt ? new Date(share.createdAt).toISOString() : undefined;
-  const relative = useRelativeTime(createdAt, { hovered: false });
   const member = memberFor(members, share.authorBotId);
   const available = share.status === 'available';
   return (
@@ -132,7 +132,7 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
               <BotAvatar size="xs" bot={{ name: share.authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }} />
               <span className="min-w-0 truncate text-13 font-medium text-[var(--text-primary)]">{share.authorName}</span>
             </>}
-            {relative ? <time dateTime={createdAt} title={formatAbsolute(createdAt)} className="shrink-0">{relative}</time> : null}
+            {createdAt ? <time dateTime={createdAt} title={formatAbsolute(createdAt)} className="shrink-0"><MessageRelativeTimeText createdAt={createdAt} /></time> : null}
             {share.edited ? <span className="shrink-0">{t(key('edited'))}</span> : null}
           </figcaption>
           {share.content.trim() ? (

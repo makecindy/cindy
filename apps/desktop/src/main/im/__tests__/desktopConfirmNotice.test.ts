@@ -157,7 +157,7 @@ describe('desktop confirm notice copy follows the interface language', () => {
   });
 });
 
-// 复盘(2026-11):Agent 取刚生成图片的本机路径时,飞书只收到「插件文件授权」提醒,主人看不懂
+// 复盘(2026-11):Agent 取刚生成图片的本机路径时,飞书只收到「插件文件授权」提醒,用户看不懂
 // 在确认什么。经真实确认桥触发提醒,reveal_path 必须按实际事情称呼,其余 lane 保持原称呼。
 describe('文件授权确认桥的 IM 提醒按 lane 称呼卡片', () => {
   it.each<[GhostGrantLane, string, string]>([

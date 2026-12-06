@@ -46,8 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "Confirm account binding",
+    "bailianCodingNote": "Confirm that the Coding Plan under the Bailian account you signed into is the one used by this connection. Quota comes from the account you bind for this app session.",
     "stepFunPlan": {
-      "allowance": "Plan allowance"
+      "allowance": "Plan allowance",
+      "resetsAt": "Resets {{at}}",
+      "expiresAt": "Expires {{at}}",
+      "expiresIn": "Expires in {{time}}"
     },
     "bailian": {
       "dashboard": "Open Bailian quota dashboard",
@@ -107,6 +112,9 @@
       "invalid-response": "The provider returned unreadable balance data. Retry later.",
       "throttled": "The balance was just refreshed. Retry a bit later.",
       "unknown": "Cindy cannot load the provider balance. Retry later."
+    },
+    "commandCode": {
+      "creditsLine": "{{remaining}} / {{total}} credits remaining"
     },
     "mimo": {
       "usage": "View MiMo Token Plan usage",
@@ -853,6 +861,10 @@
         "clear": "Show all",
         "only": "Show only {{name}}"
       },
+      "col": {
+        "unitPrice": "Blended price/MTok",
+        "unitPriceTooltip": "Only usage with an estimated amount: estimated amount ÷ tokens (including cache reads and writes), per million tokens. A higher cache hit rate usually lowers it."
+      },
       "byParty": {
         "title": "By person",
         "col": {
@@ -1437,7 +1449,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "This SSH task cannot switch Harness. Choose a model in its current Harness, or create a new SSH task with the Harness you need.",
     "MODEL_SELECTION_UNAVAILABLE": "The selected model is no longer available from its provider. Check the connection in Settings or choose another available model.",
     "MODEL_CATALOG_UNCONFIRMED": "The model list could not be confirmed. Your selected model has been kept. Refresh the model list and try again.",
-    "HARNESS_SWITCH_NOT_READY": "The Harness switch is not ready. Check the error details and retry after the Harness is ready.",
+    "HARNESS_SWITCH_NOT_READY": "The Harness switch is not ready yet. Try again in a moment.",
     "DEVICE_LINK_BUSY": "The remote computer is busy. Try again shortly.",
     "INVALID_PARAMS": "Some input isn’t valid. Check it and try again.",
     "PRECONDITION_FAILED": "This action isn’t available in the current state.",
@@ -1673,6 +1685,7 @@
     "routing": {
       "scopeMerged": "Providers",
       "scopeRoutes": "Smart routing",
+      "scopeAll": "All models",
       "left": "{{name}} has {{n}}% left.",
       "unread": "{{name}} has no reading yet.",
       "expiring_one": "{{count}} quota refills soon, so use it freely",
@@ -1690,6 +1703,25 @@
       "unreadable": "No reading",
       "a11y": "{{name}}, {{n}}% left, {{detail}}"
     },
+    "verdict": {
+      "none": "Everything is used up",
+      "unread": "Quota not read yet",
+      "empty": "Nothing with a quota yet",
+      "low": "{{n}} accounts are low on quota",
+      "usedOne": "{{name}} is used up",
+      "usedMany": "{{n}} accounts are used up",
+      "fineOne": "{{name}} has room",
+      "fineBoth": "Both accounts have room",
+      "fineAll": "All {{n}} accounts have room",
+      "count": "{{n}} accounts"
+    },
+    "pool": {
+      "lowAll": "All low on quota",
+      "low": "{{n}} low on quota",
+      "usedAll": "All used up",
+      "used": "{{n}} used up",
+      "nextReset": "first reset"
+    },
     "alert": {
       "none": "Everything is used up",
       "used": "{{n}} used up",
@@ -1704,6 +1736,7 @@
       "lastsDays": "~{{n}}d left",
       "lastsDaysShort": "{{n}}d",
       "resetsIn": "Resets in {{duration}}",
+      "expiresAt": "Expires {{date}}",
       "credits": "credits"
     },
     "a11y": {
@@ -13564,7 +13597,7 @@
       },
       "migrationPending": "Some earlier history is still uploading. It will retry automatically; this chat remains available.",
       "memberSeparator": ", ",
-      "ownerOf": "{{name}}’s owner",
+      "ownerOf": "With {{name}}",
       "elapsed": {
         "seconds": "{{count}} sec",
         "minutes": "{{count}} min",
@@ -20386,6 +20419,16 @@
         "unresolvedLabel": "Unresolved Review Threads",
         "checks": "Checks",
         "following": "Following",
+        "comments": "Comments",
+        "unresolvedCount": "{{count}} unresolved",
+        "approvals": "Approvals",
+        "running": "Running",
+        "queued": "Queued",
+        "review": {
+          "approved": "Approved",
+          "changesRequested": "Changes requested",
+          "reviewRequired": "Review required"
+        },
         "checksTotal": "{{count}} total",
         "failed": "Failed",
         "passed": "Passed",
@@ -21462,6 +21505,7 @@
       "runDeleted": "Run deleted",
       "restarted": "Restarted",
       "runFailed": "Failed to run: {{error}}",
+      "runOutcomeUnknown": "The run's result is unknown — check the run history.",
       "actionFailed": "Action failed: {{error}}",
       "renameFailed": "Rename failed: {{error}}",
       "deleteFailed": "Failed to delete: {{error}}",
@@ -22075,14 +22119,14 @@
     "codeField": "Verification code",
     "filledHint": "Already has content. Leave empty to keep it.",
     "record": {
-      "doneOn_one": "Owner finished {{count}} input step on {{device}}",
-      "doneOn_other": "Owner finished {{count}} input steps on {{device}}",
-      "doneHost_one": "Owner finished {{count}} input step on the host computer",
-      "doneHost_other": "Owner finished {{count}} input steps on the host computer",
-      "donePhone_one": "Owner finished {{count}} input step on a phone",
-      "donePhone_other": "Owner finished {{count}} input steps on a phone",
-      "doneElsewhere_one": "Owner finished {{count}} input step on another device",
-      "doneElsewhere_other": "Owner finished {{count}} input steps on another device",
+      "doneOn_one": "Finished {{count}} input step on {{device}}",
+      "doneOn_other": "Finished {{count}} input steps on {{device}}",
+      "doneHost_one": "Finished {{count}} input step on the host computer",
+      "doneHost_other": "Finished {{count}} input steps on the host computer",
+      "donePhone_one": "Finished {{count}} input step on a phone",
+      "donePhone_other": "Finished {{count}} input steps on a phone",
+      "doneElsewhere_one": "Finished {{count}} input step on another device",
+      "doneElsewhere_other": "Finished {{count}} input steps on another device",
       "done": "Input handoff finished",
       "nothingToFill": "Nothing to type; handed back to the agent",
       "cancelled": "Input handoff cancelled",
@@ -25870,6 +25914,7 @@
     "refresh": "Refresh quota"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "Subscription accounts can’t be managed in this window.",
     "pluginLoginTimeout": "Sign-in timed out. Try signing in again.",
     "pluginLoginBusy": "A sign-in is already in progress. Wait for it to finish.",
     "pluginLoginUnsupported": "The plugin does not support this sign-in method.",
@@ -25970,6 +26015,7 @@
     "ready": "Connected",
     "signedOut": "Sign in required",
     "unavailable": "Status unavailable",
+    "statusUnconfirmed": "Status unconfirmed",
     "limited": "Quota reached",
     "remove": "Remove account",
     "removeTitle": "Remove {{name}}?",
@@ -26094,6 +26140,10 @@
       "deviceTitle": "Smart routing · {{device}}",
       "switched": "“{{name}}” switched this task to {{model}}",
       "switchUnavailable": "“{{name}}” has no source this task can use right now. The model was not changed.",
+      "switchUnavailableWhy": "“{{name}}” has no source this task can use right now. The model was not changed. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Couldn't switch to “{{name}}”: {{reason}}",
+      "taskGone": "This task can't be found. It may have been deleted or archived.",
       "selectedRouteUnavailable": "The selected route has no available sources right now. The message was not sent.",
       "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected.",
       "mergedLabel_one": "{{name}} · route ({{count}} source)",

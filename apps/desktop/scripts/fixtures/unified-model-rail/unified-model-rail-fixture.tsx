@@ -195,6 +195,28 @@ function SharedFavoritesFixture() {
   /></main>;
 }
 
+const bailianProvider: ProviderView = {
+  id: 'fixture-bailian', name: '阿里云百炼 Token Plan', source: 'user',
+  agents: ['codex'], auth: { method: 'apiKey' }, access: { kind: 'api' }, connected: true,
+  routing: { codex: {
+    upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    authStrategy: 'api-key-header',
+    catalogPresetId: 'aliyun-bailian-token-plan-cn', usagePresetId: 'aliyun-bailian-token-plan-cn',
+  } },
+  models: { codex: [{ id: 'qwen4-max', name: 'Qwen4 Max', contextWindow: 200000, efforts: [] }] },
+};
+
+function BailianQuotaFixture() {
+  return <main className="p-4"><UnifiedModelPanel
+    providers={[bailianProvider]} scope="draft" providerUsage={{ deviceId: null }}
+    query="" sourceVersion="fixture" isVisible={() => true}
+    selected={{ providerId: bailianProvider.id, modelId: 'qwen4-max' }}
+    liveAgentKind="codex" agentFastModeCapable={() => false} priceOf={() => null}
+    providerLabel={() => bailianProvider.name} effortLabelOf={(_agent, effort) => effort}
+    onSelect={() => {}}
+  /></main>;
+}
+
 function Fixture({ scenario }: { scenario: string }) {
   const { t } = useTranslation();
   const gateway = scenario.startsWith('cindy-');
@@ -251,6 +273,15 @@ void mountPage({
     return { maker: {
     getModelContextLimit: async () => ({ limit: 272000, isCustomized: false }),
     onProvidersChanged: subscription('providersChanged'),
+    ...(ctx.case === 'bailian-personal' ? {
+      fetchProviderAccountUsage: async () => ({
+        status: 'ready', stale: false,
+        snapshot: {
+          kind: 'bailian-personal-quota', usedPercent: 23,
+          resetsAt: Date.now() + (12 * 24 + 3) * 3_600_000, fetchedAt: Date.now(),
+        },
+      }),
+    } : {}),
     // agent 级 Fast 能力:useAgentCapabilities → electronAPI.maker.getCapabilities;
     // 缺了它 unifiedAgentFastCapable 恒 false,行速度同样会被折掉。
     getCapabilities: async () => ({
@@ -274,5 +305,6 @@ void mountPage({
       },
     } } : {}) };
   },
-  render: ctx => ctx.case === 'share-favorite-recovery' ? <SharedFavoritesFixture /> : <Fixture scenario={ctx.case} />,
+  render: ctx => ctx.case === 'share-favorite-recovery' ? <SharedFavoritesFixture />
+    : ctx.case === 'bailian-personal' ? <BailianQuotaFixture /> : <Fixture scenario={ctx.case} />,
 });

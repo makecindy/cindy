@@ -37,6 +37,7 @@ import {
   resolvePnpmInvocation,
   usablePnpmExecPath,
 } from '../../../scripts/shared/pnpm-invocation.mjs';
+import { maybeDetachDevCommandInDarwinTerminal } from '../../../scripts/dev-terminal.mjs';
 import { ensureMobileEnv, formatMobileEnvStatus } from './ensure-mobile-env.mjs';
 import {
   ensureWindowsAndroidEmulator,
@@ -70,7 +71,14 @@ import {
 const mobileDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const worktreeRoot = resolve(mobileDir, '../..');
 const DEFAULT_PORT = 8081;
-const { region, passthrough: regionPassthrough } = extractMobileDevRegionArgs(applySimMockArg(process.argv.slice(2)));
+const { detached: detachedInTerminal, passthrough: terminalPassthrough } = maybeDetachDevCommandInDarwinTerminal({
+  scriptName: 'mobile:sim:start',
+  label: 'mobile',
+  rootDir: worktreeRoot,
+  argv: process.argv.slice(2),
+});
+if (detachedInTerminal) process.exit(0);
+const { region, passthrough: regionPassthrough } = extractMobileDevRegionArgs(applySimMockArg(terminalPassthrough));
 const { takeover, passthrough: takeoverPassthrough } = extractSimTakeoverArgs(regionPassthrough);
 const androidArgs = extractAndroidSimulatorArgs(takeoverPassthrough);
 const portArgs = extractSimMetroPortArgs(androidArgs.passthrough, DEFAULT_PORT);

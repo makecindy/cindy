@@ -37,7 +37,7 @@ export function createChatGroupSend(ports: {
   quoteSnapshot(roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean): Promise<BotGroupQuoteView & { recipientActorId?: string }>;
   isCompanion(member: Member): boolean;
   memberName(member: Member, members: Member[]): string;
-  /** The name other members read too (「伙伴名 (主人)」), still accepted for one's own companion. */
+  /** The name other members read too (「伙伴名 (所属用户)」), still accepted for one's own companion. */
   publicMemberName(member: Member, members: Member[]): string;
   markStartedHere(roomId: string, planId: string): void;
   media: Pick<ReturnType<typeof createChatMediaCore>, 'upload'>;
