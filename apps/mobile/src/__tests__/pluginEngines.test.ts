@@ -33,6 +33,8 @@ import {
   formatPluginEnginePickerQuota,
   MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
   getCachedControlledPluginEngines,
+  hasSettledControlledPluginEngineCatalogue,
+  hasSettledPluginEngineCatalogue,
   getCachedPluginEngines,
   invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
@@ -51,6 +53,7 @@ import {
   resolveNewSessionPluginEngineSelection,
   matchesPluginEngineFavoriteQuery,
   setCachedPluginEngines,
+  setMobileAppForegroundForPluginEngines,
   type MobilePluginEngine,
 } from '@/session/pluginEngines';
 import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
@@ -927,4 +930,294 @@ describe('a task running on a plugin engine', () => {
       vi.useRealTimers();
     }
   });
+});
+
+// #14511 审查 P2：连接代次前进时那次读取仍挂在在途请求上，旧请求失败后必须还有一次补读，
+// 否则目录一直不算落定，新建页停在「读取中」。
+it('queues a trailing read when a join lands on an in-flight controlled read that then fails', async () => {
+  vi.useFakeTimers();
+  setMobileAuthOwner('acct-join-inflight');
+  try {
+    let rejectFirst!: (error: Error) => void;
+    const invoke = vi.fn()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(async () => [
+        { ...desktopView, remoteUse: { supported: true, enabled: true } },
+      ]) as unknown as RemoteInvoke;
+    const active = { force: true, isActive: () => true };
+
+    const first = loadControlledPluginEngines('host-join', 'studio-join', invoke, active);
+    expect(hasSettledControlledPluginEngineCatalogue('host-join', 'studio-join')).toBe(false);
+    // 代次前进：hook 重跑，但只搭上同一条在途请求。
+    const joined = loadControlledPluginEngines('host-join', 'studio-join', invoke, active);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    rejectFirst(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+    await Promise.all([first, joined]);
+    await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(hasSettledControlledPluginEngineCatalogue('host-join', 'studio-join')).toBe(true);
+    expect(getCachedControlledPluginEngines('host-join', 'studio-join')).toHaveLength(1);
+  } finally {
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
+  }
+});
+
+// #14511: after a failed creation the draft waits for the recovered engine's
+// catalogue. A successful read that no longer lists the engine is proof it is
+// gone, while a failed read must keep the page waiting instead.
+it('settles a source catalogue only after a successful read', async () => {
+  setMobileAuthOwner('settled-owner');
+  try {
+    expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-studio')).toBe(false);
+    const emptyInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('settled-host', 'settled-studio', emptyInvoke, { force: true });
+    expect(getCachedControlledPluginEngines('settled-host', 'settled-studio')).toEqual([]);
+    expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-studio')).toBe(true);
+
+    const failingInvoke = vi.fn(async () => {
+      throw Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('settled-host', 'settled-other', failingInvoke, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-other')).toBe(false);
+
+    // A push invalidation whose re-read has not landed (or timed out) leaves the last
+    // successful entry behind; that stale answer must not read as "the engine is gone".
+    invalidateControlledPluginEnginesCache('settled-host', 'settled-studio');
+    expect(getCachedControlledPluginEngines('settled-host', 'settled-studio')).toEqual([]);
+    expect(hasSettledControlledPluginEngineCatalogue('settled-host', 'settled-studio')).toBe(false);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
+// 审查 P1：来源被移除/撤销时，任务端给的是权威的 PRECONDITION_FAILED。这跟超时不同，
+// 恢复草稿不能一直停在「读取中」，要落到「引擎不可用」让用户改选。
+it('settles an authoritative controlled-source removal as an empty answer', async () => {
+  setMobileAuthOwner('settled-owner');
+  try {
+    expect(hasSettledControlledPluginEngineCatalogue('removed-host', 'removed-studio')).toBe(false);
+    const removedInvoke = vi.fn(async () => {
+      throw Object.assign(new Error('[PRECONDITION_FAILED] source removed'), { code: 'PRECONDITION_FAILED' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('removed-host', 'removed-studio', removedInvoke, { force: true });
+    expect(getCachedControlledPluginEngines('removed-host', 'removed-studio')).toEqual([]);
+    expect(hasSettledControlledPluginEngineCatalogue('removed-host', 'removed-studio')).toBe(true);
+
+    // 之后的失效(推送/回前台)仍要重新读，不能拿这份空答案当新鲜结果。
+    invalidateControlledPluginEnginesCache('removed-host', 'removed-studio');
+    expect(hasSettledControlledPluginEngineCatalogue('removed-host', 'removed-studio')).toBe(false);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
+// 审查 P1：同一来源先成功、再被推送/回前台失效，重读拿到权威的 PERMISSION_DENIED
+// （来源被撤销）时，这条回答也必须算落地；否则条目里的 settledUnavailable 与代次脱节，
+// 恢复草稿会一直停在「读取中」而不是落到「引擎不可用」。
+it('settles an authoritative removal that answers an invalidation', async () => {
+  setMobileAuthOwner('settled-owner');
+  try {
+    const emptyInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('set-then-revoked-host', 'set-then-revoked-studio', emptyInvoke, { force: true });
+    expect(hasSettledControlledPluginEngineCatalogue('set-then-revoked-host', 'set-then-revoked-studio')).toBe(true);
+
+    invalidateControlledPluginEnginesCache('set-then-revoked-host', 'set-then-revoked-studio');
+    expect(hasSettledControlledPluginEngineCatalogue('set-then-revoked-host', 'set-then-revoked-studio')).toBe(false);
+
+    const revokedInvoke = vi.fn(async () => {
+      throw Object.assign(new Error('[PERMISSION_DENIED] source revoked'), { code: 'PERMISSION_DENIED' });
+    }) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('set-then-revoked-host', 'set-then-revoked-studio', revokedInvoke, { force: true });
+
+    expect(getCachedControlledPluginEngines('set-then-revoked-host', 'set-then-revoked-studio')).toEqual([]);
+    expect(hasSettledControlledPluginEngineCatalogue('set-then-revoked-host', 'set-then-revoked-studio')).toBe(true);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
+it('does not treat an invalidated local catalogue as a settled answer', () => {
+  setCachedPluginEngines('settled-local', [], true);
+  expect(hasSettledPluginEngineCatalogue('settled-local')).toBe(true);
+  invalidatePluginEnginesCache('settled-local');
+  expect(hasSettledPluginEngineCatalogue('settled-local')).toBe(false);
+});
+
+// #14511 review: a backgrounded app never receives `maker:plugin-engines:changed`, so the
+// entry it left behind resumes "fresh" and the recovered-engine verdict would trust a list
+// read before the gap. Coming back to the foreground must ask for one re-read instead.
+it('asks every known catalogue for a re-read after the app returns to the foreground', async () => {
+  setMobileAuthOwner('resume-owner');
+  try {
+    setCachedPluginEngines('resume-local', [], true);
+    const emptyInvoke = vi.fn(async () => []) as unknown as RemoteInvoke;
+    await loadControlledPluginEngines('resume-host', 'resume-studio', emptyInvoke, { force: true });
+    expect(hasSettledPluginEngineCatalogue('resume-local')).toBe(true);
+    expect(hasSettledControlledPluginEngineCatalogue('resume-host', 'resume-studio')).toBe(true);
+
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+
+    expect(hasSettledPluginEngineCatalogue('resume-local')).toBe(false);
+    expect(hasSettledControlledPluginEngineCatalogue('resume-host', 'resume-studio')).toBe(false);
+
+
+    // 审查 P2：后台前就发起的被控来源读取没有缓存条目，只能从 in-flight 里找到；
+    // 回前台后它的 finally 要能补一次读，否则恢复草稿会一直停在「读取中」。
+    vi.useFakeTimers();
+    try {
+      let resolveSlow!: (list: MobilePluginEngine[]) => void;
+      const slowInvoke = vi.fn()
+        .mockImplementationOnce(() => new Promise<MobilePluginEngine[]>((resolve) => { resolveSlow = resolve; }))
+        .mockImplementation(async () => []) as unknown as RemoteInvoke;
+      const slowRead = loadControlledPluginEngines('resume-host', 'resume-inflight', slowInvoke, {
+        force: true,
+        isActive: () => true,
+      });
+      setMobileAppForegroundForPluginEngines(false);
+      setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+      resolveSlow([]);
+      await slowRead;
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+      expect(slowInvoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 补读落定后，同一个空目录才重新算作「已读到的答案」。
+    await loadPluginEngines('resume-local', {
+      listPluginEngines: async () => [],
+      refreshPluginEngines: async () => undefined,
+    }, { isActive: () => true });
+    expect(hasSettledPluginEngineCatalogue('resume-local')).toBe(true);
+  } finally {
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+  }
+});
+
+// #14511 review P2: one resume used to install one coalesced notify per historically cached
+// device (plus one per controlled host), so a user with several computers got a storm of
+// synchronous store publications for a single round of re-reads.
+it('publishes one resume notification for every cached catalogue', async () => {
+  setMobileAuthOwner('resume-coalesce-owner');
+  vi.useFakeTimers();
+  try {
+    setCachedPluginEngines('coalesce-a', [], true);
+    setCachedPluginEngines('coalesce-b', [], true);
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+    expect(hasSettledPluginEngineCatalogue('coalesce-a')).toBe(false);
+    expect(hasSettledPluginEngineCatalogue('coalesce-b')).toBe(false);
+
+    // 两台的代次都在同一轮里推过一次：各读一次就能重新落定，不需要等第二个窗口。
+    const readers = {
+      listPluginEngines: vi.fn(async () => []),
+      refreshPluginEngines: async () => undefined,
+    };
+    await Promise.all([
+      loadPluginEngines('coalesce-a', readers, { isActive: () => true }),
+      loadPluginEngines('coalesce-b', readers, { isActive: () => true }),
+    ]);
+    expect(readers.listPluginEngines).toHaveBeenCalledTimes(2);
+    expect(hasSettledPluginEngineCatalogue('coalesce-a')).toBe(true);
+    expect(hasSettledPluginEngineCatalogue('coalesce-b')).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+  }
+});
+
+// #14511 review: iOS reports `inactive` for Control Center and system permission sheets. That
+// return never swallowed a push, so it must not invalidate every catalogue (and bust the
+// controlled cooldown) the way an actual background stay does.
+it('keeps catalogues settled when the app only went inactive', async () => {
+  setMobileAuthOwner('inactive-owner');
+  try {
+    setCachedPluginEngines('inactive-local', [], true);
+    expect(hasSettledPluginEngineCatalogue('inactive-local')).toBe(true);
+
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true);
+
+    expect(hasSettledPluginEngineCatalogue('inactive-local')).toBe(true);
+  } finally {
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+  }
+});
+
+// #14511 review P2: the resume re-read can reject before Device Link finishes reconnecting
+// (1.5s budget), which left the catalogue stale with no further invalidation coming, so the
+// recovered draft stayed on 「读取中」 forever.
+it('retries a resume re-read that failed before the link was back', async () => {
+  setMobileAuthOwner('retry-owner');
+  vi.useFakeTimers();
+  try {
+    setCachedPluginEngines('retry-local', [], true);
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+    expect(hasSettledPluginEngineCatalogue('retry-local')).toBe(false);
+
+    const reader = {
+      listPluginEngines: vi.fn()
+        .mockRejectedValueOnce(new Error('[DEVICE_LINK_OFFLINE] link not ready'))
+        .mockResolvedValue([]),
+      refreshPluginEngines: async () => undefined,
+    };
+    await loadPluginEngines('retry-local', reader, { isActive: () => true });
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(1);
+    expect(hasSettledPluginEngineCatalogue('retry-local')).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(2);
+    expect(hasSettledPluginEngineCatalogue('retry-local')).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+  }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：`invalidatePluginEnginesCache` + `loadPluginEngines` 的定次补读。
+// - Bug／规则依据：#14511 审查 P2：电脑一直离线时三次补读用尽后，尝试计数停在 cap；
+//   之后 Device Link 重连带来的新失效不会再补读，恢复草稿一直停在「读取中」。
+// - 现有覆盖缺口：相邻用例只覆盖一次补读成功，没有覆盖「预算用尽后新失效重新武装」。
+// - 最小失败输入：一共产次读全部因离线失败，其间再发生一次新的失效。
+// - tier：unit（注入 reader + fake timers）。
+it('re-arms the bounded stale-read retries for a new invalidation', async () => {
+  vi.useFakeTimers();
+  try {
+    setMobileAuthOwner('retry-rearm-owner');
+    const deviceId = 'retry-rearm-local';
+    const reader = {
+      listPluginEngines: vi.fn(async () => { throw new Error('[DEVICE_LINK_OFFLINE] link not ready'); }),
+      refreshPluginEngines: async () => undefined,
+    };
+    invalidatePluginEnginesCache(deviceId);
+    await loadPluginEngines(deviceId, reader, { isActive: () => true });
+    // 前三次补读把这一代次（invalidation generation）的预算用完。
+    await vi.advanceTimersByTimeAsync(1_500 + 4_000 + 8_000);
+    const usedUp = reader.listPluginEngines.mock.calls.length;
+    expect(usedUp).toBe(4);
+    // 再用完这一轮：预算耗尽后不再补读。
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(usedUp);
+    expect(hasSettledPluginEngineCatalogue(deviceId)).toBe(false);
+
+    // 链路重连后新的失效是新一轮恢复，必须重新武装补读预算。
+    invalidatePluginEnginesCache(deviceId);
+    await loadPluginEngines(deviceId, reader, { isActive: () => true });
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(usedUp + 1);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(reader.listPluginEngines).toHaveBeenCalledTimes(usedUp + 2);
+  } finally {
+    vi.useRealTimers();
+    setMobileAuthOwner(null);
+  }
 });

@@ -18,6 +18,7 @@ import {
   canResolveStoredAgentRuntime,
   assertSubmitModelResolved,
   isNewSessionRuntimePending,
+  resolveRecoveredPluginEngineState,
   isStoredAgentRestorePending,
   nextStoredAgentRestoreStep,
   type StoredAgentRestoreState,
@@ -606,7 +607,7 @@ describe('isNewSessionRuntimePending', () => {
     const goalStart = source.indexOf('const createGoalSession = useCallback(');
     expect(source.slice(goalStart, goalStart + 400)).toContain('if (runtimePendingRef.current) return;');
     expect(source).toContain('disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}');
-    expect(source).toContain('pluginEngineChoice.controlledDeviceId === selectedDeviceId');
+    expect(source).toContain('recoveredPluginEngineCatalogueSettled = pluginEngineChoice?.controlledDeviceId === selectedDeviceId');
   });
 
   it('aborts creation instead of sending an empty model after the submit-time catalog check', () => {
@@ -3307,5 +3308,40 @@ describe('plugin engine new-session helpers', () => {
     const resolvedRemote = await resolveNewSessionSkillDraft(remoteDraft, 'dev-a', maker);
     expect(maker.listAgentSkills).not.toHaveBeenCalled();
     expect(resolvedRemote.firstMessage).toBe('/review check');
+  });
+});
+
+// #14511: a failed creation restores the draft with a pending plugin engine. Once
+// that source's catalogue has been read and the engine is gone, the page must say
+// so instead of waiting forever; submit stays blocked either way.
+describe('resolveRecoveredPluginEngineState', () => {
+  const base = {
+    recoveryPending: true as const,
+    controlledDeviceId: 'host-a',
+    selectedDeviceId: 'host-a',
+    engineAvailable: false,
+    catalogueSettled: false,
+  };
+  it('keeps waiting while the engine catalogue has not returned', () => {
+    expect(resolveRecoveredPluginEngineState(base)).toBe('pending');
+  });
+  it('reports an unavailable engine once the catalogue returned without it', () => {
+    expect(resolveRecoveredPluginEngineState({ ...base, catalogueSettled: true })).toBe('unavailable');
+  });
+  it('returns to the normal state when the engine is selectable again', () => {
+    expect(resolveRecoveredPluginEngineState({ ...base, engineAvailable: true, catalogueSettled: true })).toBe('ready');
+  });
+  // Review P2: the retained list still holds the engine while a push or foreground resume
+  // asked for a fresh catalogue; accepting it there submits an engine disabled in the gap.
+  it('keeps waiting when a retained list still shows the engine but the catalogue is being re-read', () => {
+    expect(resolveRecoveredPluginEngineState({ ...base, engineAvailable: true })).toBe('pending');
+  });
+  it('ignores the recovered choice on another controlled device', () => {
+    expect(resolveRecoveredPluginEngineState({ ...base, selectedDeviceId: 'host-b' })).toBe('idle');
+    expect(resolveRecoveredPluginEngineState({ ...base, selectedDeviceId: 'host-b', catalogueSettled: true })).toBe('idle');
+  });
+  it('stays idle without a recovered choice', () => {
+    expect(resolveRecoveredPluginEngineState({ ...base, recoveryPending: undefined })).toBe('idle');
+    expect(resolveRecoveredPluginEngineState({ ...base, recoveryPending: undefined, catalogueSettled: true })).toBe('idle');
   });
 });

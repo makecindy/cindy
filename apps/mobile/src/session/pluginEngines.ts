@@ -1106,6 +1106,11 @@ interface CacheEntry {
   engines: MobilePluginEngine[];
   /** 这台电脑支持这个 channel(读到过列表，哪怕是空的)。 */
   supported: boolean;
+  /**
+   * 目录被权威判定为「没有可用引擎」(来源被移除/撤销，PRECONDITION_FAILED 等)。
+   * 同样是空列表 + supported:false 也可能只是超时或离线，那不算答案。
+   */
+  settledUnavailable?: boolean;
 }
 
 const EMPTY_ENGINES: MobilePluginEngine[] = [];
@@ -1132,7 +1137,21 @@ const CONTROLLED_REREAD_MS = 15_000;
 /** Short per-device coalescing window for rapid `maker:plugin-engines:changed` push bursts. */
 export const MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS = 250;
 const pushNotifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** 待通知的恢复失效目标：同一轮里再恢复一次也只会多攒目标，不会多一次通知。 */
+const pendingResumeNotifyDeviceIds = new Set<string>();
+const pendingResumeNotifyHostIds = new Set<string>();
 const trailingReadTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/**
+ * A read that answers an invalidation can still fail before Device Link finishes its 1.5s
+ * reconnect budget (`maker:list-plugin-engines` rejects while the link is offline). That
+ * failure leaves the catalogue stale with no further invalidation coming, so the
+ * recovered-engine verdict would stay on 「读取中」 forever. Retry a bounded number of times;
+ * a later push or a later foreground return settles it as well.
+ */
+const STALE_READ_RETRY_DELAYS_MS = [1_500, 4_000, 8_000] as const;
+const staleReadRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Bounded stale-read budget per device, tagged with the invalidation generation it spends. */
+const staleReadRetryAttempts = new Map<string, { generation: number; attempt: number }>();
 const deviceNotifyVersion = new Map<string, number>();
 const controlledNotifyVersion = new Map<string, number>();
 const activeDeviceReaders = new Map<string, number>();
@@ -1199,6 +1218,8 @@ function isControlledLocationsCacheStale(controlledDeviceId: string): boolean {
 function clearPushNotifyTimers(): void {
   for (const timer of pushNotifyTimers.values()) clearTimeout(timer);
   pushNotifyTimers.clear();
+  pendingResumeNotifyDeviceIds.clear();
+  pendingResumeNotifyHostIds.clear();
   for (const timer of trailingReadTimers.values()) clearTimeout(timer);
   trailingReadTimers.clear();
 }
@@ -1211,6 +1232,39 @@ function scheduleTrailingRead(key: string, work: () => void): void {
   }, MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
   (timer as unknown as { unref?: () => void })?.unref?.();
   trailingReadTimers.set(key, timer);
+}
+
+function scheduleStaleReadRetry(
+  deviceId: string,
+  reader: PluginEngineReader,
+  options?: { isActive?: () => boolean },
+): void {
+  if (staleReadRetryTimers.has(deviceId)) return;
+  // A new invalidation is a new recovery round (a push, or the reconnect-triggered read after
+  // returning to the foreground): re-arm the budget instead of staying capped for the rest of
+  // the session, which would leave the catalogue 「读取中」 after a late reconnect.
+  const generation = deviceInvalidationGen.get(deviceId) ?? 0;
+  const recorded = staleReadRetryAttempts.get(deviceId);
+  const attempt = recorded?.generation === generation ? recorded.attempt : 0;
+  if (attempt >= STALE_READ_RETRY_DELAYS_MS.length) return;
+  staleReadRetryAttempts.set(deviceId, { generation, attempt: attempt + 1 });
+  const timer = setTimeout(() => {
+    if (staleReadRetryTimers.get(deviceId) === timer) staleReadRetryTimers.delete(deviceId);
+    const checkActive = options?.isActive ?? (() => hasActiveDeviceReader(deviceId));
+    if (!isPluginEngineCacheStale(deviceId) || !checkActive()) return;
+    void loadPluginEngines(deviceId, reader, options);
+  }, STALE_READ_RETRY_DELAYS_MS[attempt]);
+  (timer as unknown as { unref?: () => void })?.unref?.();
+  staleReadRetryTimers.set(deviceId, timer);
+}
+
+function clearStaleReadRetry(deviceId: string): void {
+  const timer = staleReadRetryTimers.get(deviceId);
+  if (timer) {
+    clearTimeout(timer);
+    staleReadRetryTimers.delete(deviceId);
+  }
+  staleReadRetryAttempts.delete(deviceId);
 }
 
 function scheduleCoalescedInvalidationNotify(key: string, bumpTargets: () => void): void {
@@ -1323,12 +1377,23 @@ export function setCachedControlledPluginEngines(
   agentDeviceId: string,
   engines: MobilePluginEngine[],
   supported: boolean,
-): void {
+  settledUnavailable = false,
+): boolean {
   const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
   const previous = controlledCache.get(key);
-  if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) return;
-  controlledCache.set(key, { engines: engines.length ? engines : EMPTY_ENGINES, supported });
+  if (
+    previous
+    && previous.supported === supported
+    && (previous.settledUnavailable === true) === settledUnavailable
+    && sameEngines(previous.engines, engines)
+  ) return false;
+  controlledCache.set(key, {
+    engines: engines.length ? engines : EMPTY_ENGINES,
+    supported,
+    ...(settledUnavailable ? { settledUnavailable: true } : {}),
+  });
   publish();
+  return true;
 }
 
 export function getCachedControlledPluginEngines(
@@ -1337,6 +1402,25 @@ export function getCachedControlledPluginEngines(
 ): readonly MobilePluginEngine[] {
   if (!controlledDeviceId || !agentDeviceId) return EMPTY_ENGINES;
   return controlledCache.get(controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId))?.engines ?? EMPTY_ENGINES;
+}
+
+/**
+ * Same distinction for a controlled computer's sources: read through this computer,
+ * the answer arrives as an engine list, so a successful empty read means the engine is
+ * gone while a rejected or timed-out read says nothing about it. An entry left behind by
+ * an invalidation whose re-read has not landed yet is not an answer either.
+ */
+export function hasSettledControlledPluginEngineCatalogue(
+  controlledDeviceId: string | null | undefined,
+  agentDeviceId: string | null | undefined,
+): boolean {
+  if (!controlledDeviceId || !agentDeviceId) return false;
+  const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
+  const entry = controlledCache.get(key);
+  if (!entry) return false;
+  // 权威的「这个来源已经没了」也是答案：否则恢复草稿会在读取中一直等下去。
+  if (entry.supported !== true && entry.settledUnavailable !== true) return false;
+  return !isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId);
 }
 
 const EVICT_CONTROLLED_CATALOG_ERROR_CODES = new Set([
@@ -1405,7 +1489,15 @@ export function loadControlledPluginEngines(
   }
   const key = controlledPluginEngineCacheKey(controlledDeviceId, agentDeviceId);
   const existing = controlledInFlight.get(key);
-  if (existing) return existing;
+  if (existing) {
+    // 这次调用只是搭上在途的那一条（例如连接代次前进后 hook 重跑）。它若失败，不会再有下一次
+    // 失效来触发重读，目录就一直不算落定、新建页停在「读取中」；所以排一次补读，由 finally 在
+    // 它结束后统一调度（#14511 审查 P2）。
+    if (!hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId)) {
+      controlledRereadAfterInFlight.add(key);
+    }
+    return existing;
+  }
   const now = Date.now();
   const lastRead = controlledLastReadAt.get(key) ?? 0;
   const stale = isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId);
@@ -1413,6 +1505,9 @@ export function loadControlledPluginEngines(
     return Promise.resolve();
   }
   const startGen = controlledReadGen(controlledDeviceId, agentDeviceId);
+  // Same as the local read: only a read that answers an invalidation settles the source,
+  // and an identical list still has to tell subscribers that the catalogue caught up.
+  const answersInvalidation = startGen > (controlledSourceLoadedGen.get(key) ?? 0);
   const run = invoke<unknown>(controlledDeviceId, 'maker:model-catalog:read', [{
     op: 'read',
     agentDeviceId,
@@ -1429,15 +1524,21 @@ export function loadControlledPluginEngines(
         deviceName: options?.deviceName,
         favoriteSource: options?.favoriteSource,
       });
-      setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, offered, true);
+      const published = setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, offered, true);
+      if (!published && answersInvalidation && currentGen === startGen) publish();
     })
     .catch((error: unknown) => {
       if (!isMobileAuthOwnerCurrent(owner)) return;
       if (shouldEvictControlledCatalogError(error)) {
-        if (controlledReadGen(controlledDeviceId, agentDeviceId) === startGen) {
+        // 权威的「这个来源已经没了」也是答案：与成功路径一样推进代次，否则这条回答
+        // 永远算「没落地」，恢复草稿会一直停在读取中（审查 P1）。
+        const currentGen = controlledReadGen(controlledDeviceId, agentDeviceId);
+        controlledSourceLoadedGen.set(key, Math.max(controlledSourceLoadedGen.get(key) ?? 0, startGen));
+        if (currentGen === startGen) {
           controlledLastReadAt.set(key, Date.now());
         }
-        setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
+        const published = setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false, true);
+        if (!published && answersInvalidation && currentGen === startGen) publish();
       } else if (!controlledCache.has(key)) {
         setCachedControlledPluginEngines(controlledDeviceId, agentDeviceId, [], false);
       }
@@ -1455,7 +1556,7 @@ export function loadControlledPluginEngines(
             if (
               isMobileAuthOwnerCurrent(owner)
               && checkActive()
-              && isControlledPluginEngineCacheStale(controlledDeviceId, agentDeviceId)
+              && !hasSettledControlledPluginEngineCatalogue(controlledDeviceId, agentDeviceId)
             ) {
               void loadControlledPluginEngines(controlledDeviceId, agentDeviceId, invoke, options);
             }
@@ -1498,7 +1599,15 @@ function loadControlledPluginEngineLocations(
     return Promise.resolve([]);
   }
   const existing = controlledLocationsInFlight.get(controlledDeviceId);
-  if (existing) return existing;
+  if (existing) {
+    // 代次在这一轮读取在途期间又前进了（连接代次前进后 hook 重跑、失效补读）：这次调用只是
+    // 搭车，旧请求失败后不会再有触发，位置清单会一直停在旧值；排一次补读，由 finally 调度
+    // （#14511 审查 P2）。
+    if (isControlledLocationsCacheStale(controlledDeviceId)) {
+      controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
+    }
+    return existing;
+  }
   const now = Date.now();
   const lastRead = controlledLocationsReadAt.get(controlledDeviceId) ?? 0;
   const stale = isControlledLocationsCacheStale(controlledDeviceId);
@@ -1589,12 +1698,13 @@ function sameEngines(a: readonly MobilePluginEngine[], b: readonly MobilePluginE
 export const pluginUsageReader = createPluginHarnessUsageReader();
 
 /** 读到的列表写进缓存；内容没变不通知。 */
-export function setCachedPluginEngines(deviceId: string, engines: MobilePluginEngine[], supported: boolean): void {
+export function setCachedPluginEngines(deviceId: string, engines: MobilePluginEngine[], supported: boolean): boolean {
   const previous = cache.get(deviceId);
-  if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) return;
+  if (previous && previous.supported === supported && sameEngines(previous.engines, engines)) return false;
   pluginUsageReader.retainReportingEngines(getMobileAuthOwner(), deviceId, supported ? engines : []);
   cache.set(deviceId, { engines: engines.length ? engines : EMPTY_ENGINES, supported });
   publish();
+  return true;
 }
 
 export function getCachedPluginEngines(deviceId: string | null | undefined): readonly MobilePluginEngine[] {
@@ -1603,6 +1713,17 @@ export function getCachedPluginEngines(deviceId: string | null | undefined): rea
 
 export function hasCachedPluginEngineCatalogue(deviceId: string | null | undefined): boolean {
   return !!deviceId && cache.has(deviceId);
+}
+
+/**
+ * Whether this computer's engine catalogue was read and has not been invalidated since.
+ * A failed or unsupported read also leaves an empty cache entry, so only `supported`
+ * separates "no engines" from "we never heard back"; a stale entry means a later
+ * invalidation asked for a re-read that has not landed yet (possibly timed out), which is
+ * not evidence that an engine is gone.
+ */
+export function hasSettledPluginEngineCatalogue(deviceId: string | null | undefined): boolean {
+  return !!deviceId && cache.get(deviceId)?.supported === true && !isPluginEngineCacheStale(deviceId);
 }
 
 /** Whether a local or same-account remote plugin engine declares `reportsUsage: true`. */
@@ -1663,11 +1784,78 @@ const pendingAffectedHostsBySource = new Map<string, Set<string>>();
 let mobileAppForeground = true;
 const appForegroundListeners = new Set<() => void>();
 
-/** Driven by DeviceLinkContext's AppState listener so every plugin-engine hook pauses push refreshes in background. */
-export function setMobileAppForegroundForPluginEngines(active: boolean): void {
+/**
+ * Driven by DeviceLinkContext's AppState listener so every plugin-engine hook pauses push
+ * refreshes in background.
+ *
+ * `resumedFromBackground` marks the return that actually left the app (`background`), because
+ * only that gap can swallow a push. iOS reports `inactive` for Control Center, the app
+ * switcher and system permission sheets; those returns keep the last push and must not
+ * invalidate every catalogue behind the controlled cooldown.
+ */
+export function setMobileAppForegroundForPluginEngines(
+  active: boolean,
+  options?: { resumedFromBackground?: boolean },
+): void {
   if (mobileAppForeground === active) return;
   mobileAppForeground = active;
+  // #14511: the push that says a catalogue changed cannot reach a backgrounded app, so the
+  // entry left behind resumes "fresh" and a consumer that only reads a fresh cache (the
+  // recovered-engine verdict) would trust a list it may have missed. Coming back from a real
+  // background stay therefore asks every known catalogue for one re-read.
+  if (active && options?.resumedFromBackground === true) invalidateKnownPluginEngineCataloguesForResume();
   for (const listener of appForegroundListeners) listener();
+}
+
+function invalidateKnownPluginEngineCataloguesForResume(): void {
+  // Bump every generation first, then notify once: per-key timers would deliver one store
+  // publication per historically cached device (and one more per controlled host) right after
+  // a resume, which is O(cached devices) synchronous re-renders for a single round of reads.
+  for (const deviceId of new Set([...cache.keys(), ...inFlight.keys()])) {
+    pendingResumeNotifyDeviceIds.add(deviceId);
+    invalidatePluginEnginesCache(deviceId, { deferNotify: true });
+  }
+  // A read that started before the app backgrounded has no cache entry yet, so it is in
+  // flight only: it needs the same marker, or its `finally` finds nothing to re-read and
+  // the recovered remote engine stays on 「读取中」.
+  const controlledHostIds = new Set<string>();
+  for (const key of new Set([...controlledCache.keys(), ...controlledInFlight.keys()])) {
+    try {
+      const pair = JSON.parse(key) as unknown;
+      if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') {
+        controlledHostIds.add(pair[0]);
+        pendingResumeNotifyHostIds.add(pair[0]);
+        invalidateControlledPluginEnginesCache(pair[0], pair[1], { deferNotify: true });
+      }
+    } catch {
+      // ignore malformed key
+    }
+  }
+  // 位置清单要按电脑整条失效：只发过 `op: 'locations'` 的电脑在上面两张表里都不在；而已经有
+  // 引擎条目的电脑，按来源失效不会动位置代次（来源已经在旧位置清单里时那条分支直接返回），
+  // 后台期间新加的分享同样读不回来。两类都要覆盖（#14511 审查 P2）。
+  for (const hostId of new Set([
+    ...controlledHostIds,
+    ...controlledLocationsCache.keys(),
+    ...controlledLocationsInFlight.keys(),
+  ])) {
+    pendingResumeNotifyHostIds.add(hostId);
+    invalidateControlledLocationsForResume(hostId);
+  }
+  if (pendingResumeNotifyDeviceIds.size === 0 && pendingResumeNotifyHostIds.size === 0) return;
+  scheduleCoalescedInvalidationNotify('resume', () => {
+    for (const deviceId of pendingResumeNotifyDeviceIds) {
+      deviceNotifyVersion.set(deviceId, (deviceNotifyVersion.get(deviceId) ?? 0) + 1);
+      const affectedHosts = pendingAffectedHostsBySource.get(deviceId);
+      pendingAffectedHostsBySource.delete(deviceId);
+      if (affectedHosts) for (const hostId of affectedHosts) pendingResumeNotifyHostIds.add(hostId);
+    }
+    for (const hostId of pendingResumeNotifyHostIds) {
+      controlledNotifyVersion.set(hostId, (controlledNotifyVersion.get(hostId) ?? 0) + 1);
+    }
+    pendingResumeNotifyDeviceIds.clear();
+    pendingResumeNotifyHostIds.clear();
+  });
 }
 
 function useMobileAppForeground(): boolean {
@@ -1692,6 +1880,11 @@ export function clearPluginEngineCache(): void {
   deviceInvalidationGen.clear();
   deviceLoadedGen.clear();
   rereadAfterInFlight.clear();
+  // An exhausted budget has no timer left but keeps its counter; the reset below zeroes the
+  // generation it was tagged with, so a stale entry would be trusted again after sign-in.
+  for (const deviceId of new Set([...staleReadRetryTimers.keys(), ...staleReadRetryAttempts.keys()])) {
+    clearStaleReadRetry(deviceId);
+  }
   controlledInFlight.clear();
   controlledLastReadAt.clear();
   controlledSourceInvalidationGen.clear();
@@ -1716,7 +1909,7 @@ export function clearPluginEngineCache(): void {
  * Retains the last known list until re-read so UI labels/icons do not flicker, preserves the
  * 60s picker refresh cooldown, and coalesces rapid push bursts for only affected consumers.
  */
-export function invalidatePluginEnginesCache(deviceId: string): void {
+export function invalidatePluginEnginesCache(deviceId: string, options?: { deferNotify?: boolean }): void {
   if (!deviceId) return;
   deviceInvalidationGen.set(deviceId, (deviceInvalidationGen.get(deviceId) ?? 0) + 1);
   if (inFlight.has(deviceId)) rereadAfterInFlight.add(deviceId);
@@ -1743,6 +1936,7 @@ export function invalidatePluginEnginesCache(deviceId: string): void {
       // ignore malformed key
     }
   }
+  if (options?.deferNotify) return;
   scheduleCoalescedInvalidationNotify(`device:${deviceId}`, () => {
     deviceNotifyVersion.set(deviceId, (deviceNotifyVersion.get(deviceId) ?? 0) + 1);
     const hosts = pendingAffectedHostsBySource.get(deviceId);
@@ -1755,8 +1949,28 @@ export function invalidatePluginEnginesCache(deviceId: string): void {
   });
 }
 
+/**
+ * 回前台补读只要位置清单时用：整台电脑的位置代次前进一次，在飞的那条请求因此排上补读。
+ * 引擎条目按来源失效（见 `invalidateControlledPluginEnginesCache`），但来源已经出现在位置
+ * 清单里时那条路径不动位置代次，新加进来的分享就永远读不回来。
+ */
+function invalidateControlledLocationsForResume(controlledDeviceId: string): void {
+  controlledLocationsInvalidationGen.set(
+    controlledDeviceId,
+    (controlledLocationsInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
+  );
+  controlledLocationsReadAt.delete(controlledDeviceId);
+  if (controlledLocationsInFlight.has(controlledDeviceId)) {
+    controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
+  }
+}
+
 /** Mark routed plugin-engine caches stale for a controlled task computer (scoped to one source when provided). */
-export function invalidateControlledPluginEnginesCache(controlledDeviceId: string, sourceDeviceId?: string): void {
+export function invalidateControlledPluginEnginesCache(
+  controlledDeviceId: string,
+  sourceDeviceId?: string,
+  options?: { deferNotify?: boolean },
+): void {
   if (!controlledDeviceId) return;
   if (sourceDeviceId) {
     const key = controlledPluginEngineCacheKey(controlledDeviceId, sourceDeviceId);
@@ -1774,9 +1988,11 @@ export function invalidateControlledPluginEnginesCache(controlledDeviceId: strin
         controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
       }
     }
-    scheduleCoalescedInvalidationNotify(`controlled:${controlledDeviceId}`, () => {
-      controlledNotifyVersion.set(controlledDeviceId, (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1);
-    });
+    if (!options?.deferNotify) {
+      scheduleCoalescedInvalidationNotify(`controlled:${controlledDeviceId}`, () => {
+        controlledNotifyVersion.set(controlledDeviceId, (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1);
+      });
+    }
     return;
   }
   controlledHostInvalidationGen.set(
@@ -1803,6 +2019,7 @@ export function invalidateControlledPluginEnginesCache(controlledDeviceId: strin
       // ignore malformed key
     }
   }
+  if (options?.deferNotify) return;
   scheduleCoalescedInvalidationNotify(`controlled:${controlledDeviceId}`, () => {
     controlledNotifyVersion.set(controlledDeviceId, (controlledNotifyVersion.get(controlledDeviceId) ?? 0) + 1);
   });
@@ -1825,16 +2042,27 @@ export function loadPluginEngines(
   const existing = inFlight.get(deviceId);
   if (existing) return existing;
   const startGen = deviceInvalidationGen.get(deviceId) ?? 0;
+  // This read answers an invalidation when the pushed generation is ahead of the one the
+  // cache was loaded at. Such a read settles the catalogue even when it returns the same
+  // list, and subscribers waiting on that settlement only learn about it here.
+  const answersInvalidation = startGen > (deviceLoadedGen.get(deviceId) ?? 0);
   const run = reader.listPluginEngines()
     .then((engines) => {
       if (!isMobileAuthOwnerCurrent(owner)) return;
+      clearStaleReadRetry(deviceId);
       deviceLoadedGen.set(deviceId, Math.max(deviceLoadedGen.get(deviceId) ?? 0, startGen));
-      setCachedPluginEngines(deviceId, engines, true);
+      const published = setCachedPluginEngines(deviceId, engines, true);
+      if (!published && answersInvalidation && (deviceInvalidationGen.get(deviceId) ?? 0) === startGen) publish();
     })
     .catch(() => {
       // 旧电脑没有这个 channel，或读失败：保留已读到的列表与失效标记以便下次重试。
       if (isMobileAuthOwnerCurrent(owner) && !cache.has(deviceId)) {
         setCachedPluginEngines(deviceId, [], false);
+      }
+      // 这条读本身就在回答失效代次（回前台补读）时，失败后没有新的失效来触发下一次，
+      // 目录会一直停在「已失效」：定次补读，链路接上后落定。
+      if (answersInvalidation && isMobileAuthOwnerCurrent(owner)) {
+        scheduleStaleReadRetry(deviceId, reader, options);
       }
     })
     .finally(() => {

@@ -276,6 +276,7 @@ import {
   filterRemoteDirectoryEntries,
   isCurrentRemoteBrowseRequest,
   isNewSessionRuntimePending,
+  resolveRecoveredPluginEngineState,
   normalizeRemoteDirectoryDrives,
   shouldRetryRemoteBrowseDrives,
   normalizeCreateSessionResult,
@@ -454,6 +455,10 @@ import {
   findPluginEngine,
   pluginEngineModelName,
   resolveNewSessionPluginEngineSelection,
+  pluginEngineModelRows,
+  pluginEnginePermissionMode,
+  hasSettledControlledPluginEngineCatalogue,
+  hasSettledPluginEngineCatalogue,
   resolvePluginEngineEffort,
   useControlledRemotePluginEngines,
   usePluginEngines,
@@ -858,7 +863,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     discoverAll: pluginEngineDraftEligible && modelSheetOpen,
     invoke,
     keepDeviceIds: pluginEngineKeepDeviceIds,
-    connectionEpoch,
+    // 被控端挂在 scoped/legacy 链路上时，它自己的重连才会让刚被恢复失效的清单重新可读；
+    // 全局 connectionEpoch 不动这里就会一直停在「读取中」(#14511)。
+    connectionEpoch: deviceConnectionEpoch,
   });
   const allDraftPluginEnginesRaw = useMemo(
     () => remotePluginEngines.engines.length
@@ -1711,10 +1718,40 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   });
   // A recovered plugin choice is separate from the draft and cannot be validated until
   // the plugin catalog returns. Never submit the draft's built-in fallback in that gap.
-  const recoveredPluginEnginePending = pluginEngineChoice?.recoveryPending === true
-    && pluginEngineChoice.controlledDeviceId === selectedDeviceId
-    && !activePluginEngineRaw;
-  const creationPending = runtimePending || recoveredPluginEnginePending;
+  // Once that source's catalog has been read and the engine is gone, waiting is no longer
+  // useful: keep the choice (and the submit guard) but tell the user to pick another one.
+  // 守卫看的是「这个来源现在的目录落定没」，不是「这次选择是不是恢复来的」：
+  // 用户主动选中的引擎在之后的推送/回前台失效里同样可能被移除，那时不能再按旧行提交
+  // (审查 P1)。目录重新读回来后会落到 ready 或 unavailable。
+  const recoveredPluginEngineCatalogueSettled = pluginEngineChoice?.controlledDeviceId === selectedDeviceId
+    && (pluginEngineChoice?.selection.deviceId
+      ? hasSettledControlledPluginEngineCatalogue(pluginEngineChoice.controlledDeviceId, pluginEngineChoice.selection.deviceId)
+      : hasSettledPluginEngineCatalogue(selectedDeviceId));
+  const recoveredPluginEngineState = resolveRecoveredPluginEngineState({
+    // 有选择、但目录未落定或引擎已不在时都要挡住提交。
+    recoveryPending: pluginEngineChoice
+      ? (!recoveredPluginEngineCatalogueSettled || !activePluginEngineRaw)
+      : undefined,
+    controlledDeviceId: pluginEngineChoice?.controlledDeviceId,
+    selectedDeviceId,
+    engineAvailable: !!activePluginEngineRaw,
+    catalogueSettled: recoveredPluginEngineCatalogueSettled,
+  });
+  const recoveredPluginEnginePending = recoveredPluginEngineState === 'pending';
+  const recoveredPluginEngineUnavailable = recoveredPluginEngineState === 'unavailable';
+  const creationPending = runtimePending || recoveredPluginEnginePending || recoveredPluginEngineUnavailable;
+  // 恢复中的原引擎已不可用：等下去也不会有结果，改为让用户改选(不静默换成内置模型)。
+  // 药丸只有一行 12px，放不下成句原因与补救：药丸显示短状态，完整指引走无障碍提示与
+  // 目标模式面板里的可见说明(那里是普通 Text，能换行)。
+  const pendingModelLabel = recoveredPluginEngineUnavailable
+    ? t('session.new.pluginEngineUnavailable')
+    : t('session.new.modelLoading');
+  const pendingModelHint = recoveredPluginEngineUnavailable
+    ? t('session.new.pluginEngineUnavailableHint')
+    : pendingModelLabel;
+  const goalPendingHint = recoveredPluginEngineUnavailable
+    ? t('session.new.pluginEngineUnavailableGoal')
+    : t('session.new.modelLoading');
   const runtimePendingRef = useRef(runtimePending);
   runtimePendingRef.current = creationPending;
   useEffect(() => {
@@ -1771,14 +1808,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           : null,
       ].filter(Boolean).join(' · ')
     : null;
+  // 恢复中的引擎在目录落定前不能沿用旧名字：药丸要先说「读取中」/「引擎不可用」，
+  // 否则禁用提交按钮对看得见的用户没有任何解释(审查 P2)。
+  const recoveredPluginEngineBlocking = recoveredPluginEnginePending || recoveredPluginEngineUnavailable;
   // 草稿底层模型的名字：模式没选到来源、沿用原模型时，说明里写它。
-  const basePillModelSummary = pluginEnginePillSummary ?? (remoteAgentPick
+  const basePillModelSummary = recoveredPluginEngineBlocking
+    ? pendingModelLabel
+    : pluginEnginePillSummary ?? (remoteAgentPick
     ? [
         composerModelLabel(remoteAgentPick.model, remoteAgentModelName),
         effortLabelFromRuntime({ currentModel: null, effortOptions: runtimeOptions.effortOptions }, remoteAgentPick.effort),
       ].filter(Boolean).join(' · ')
     : creationPending
-      ? t('session.new.modelLoading')
+      ? pendingModelLabel
       : draft.model.trim()
         ? runtimeSummary.modelSummary
         : t('session.new.noModelSelected'));
@@ -2090,9 +2132,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   ]);
   const selectedDraft = useMemo(() => applyPluginEnginePick(draft, pluginEnginePick), [draft, pluginEnginePick]);
   const createValidation = useMemo(() => {
-    if (creationPending) return t('session.new.modelLoading');
+    if (creationPending) return pendingModelHint;
     return validateNewSessionDraft(selectedDraft, draftContent);
-  }, [selectedDraft, draftContent, creationPending, t]);
+  }, [selectedDraft, draftContent, creationPending, pendingModelHint, t]);
   const composerHasMessage = draft.firstMessage.trim().length > 0;
   // 「按下即录」的乐观反馈(与会话页/桌面同款,详见 [sessionId].tsx 同名状态注释)。
   const voiceStartPendingSeqRef = useRef(0);
@@ -3064,9 +3106,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setAttachedSourceRouteChoice(null);
     setPinnedSourceDeviceId(selectedDeviceId);
     const carriedPermission = newSessionPreferences?.lastPermissionMode ?? draft.permissionMode;
+    // 从还没落定的目录里挑一行(推送/回前台刚让它失效)时，保留恢复守卫：
+    // 读回来以后引擎可能已经没了，不能让这次选择绕过「不可用」提示直接提交(审查 P1)。
+    const selectionCataloguePending = selection.deviceId
+      ? !hasSettledControlledPluginEngineCatalogue(selectedDeviceId, selection.deviceId)
+      : !hasSettledPluginEngineCatalogue(selectedDeviceId);
     setPluginEngineChoice((current) => ({
       controlledDeviceId: selectedDeviceId,
       selection,
+      ...(selectionCataloguePending ? { recoveryPending: true as const } : {}),
       permissionMode:
         (current?.controlledDeviceId === selectedDeviceId ? current.permissionMode : null)
         ?? carriedPermission,
@@ -7597,7 +7645,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             busy={goalBusy}
             disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}
             disabledHint={creationPending
-              ? t('session.new.modelLoading')
+              ? goalPendingHint
               : worktreeCreateBlocked && worktreeControlCaptionKey
                 ? t(worktreeControlCaptionKey)
                 : undefined}
