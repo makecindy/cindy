@@ -57,9 +57,15 @@ mountPage({
           device('phone', 'iPhone', { platform: 'ios' }),
         ],
       }),
-      taskMigration: async (deviceId: string | null, command: { action: string; sessionId?: string }) => {
+      taskMigration: async (
+        deviceId: string | null,
+        command: { action: string; sessionId?: string; changesOnly?: boolean },
+      ) => {
         const id = deviceId ?? 'laptop';
-        if (command.action === 'caps') return { supported: true, deviceId: id, ...caps[id] };
+        // A Git project whose commits Studio can rebuild from the repository.
+        const gitMove = ctx.data.changesOnly === true;
+        if (command.action === 'caps')
+          return { supported: true, deviceId: id, ...caps[id], ...(gitMove && id === 'studio' ? { gitMove: true } : {}) };
         if (command.action === 'move-info')
           return {
             supported: true,
@@ -70,7 +76,14 @@ mountPage({
             },
           };
         if (command.action === 'estimate')
-          return { supported: true, deviceId: id, estimate: { fileCount: 1284, bytes: 88_000_000 } };
+          return {
+            supported: true,
+            deviceId: id,
+            estimate:
+              gitMove && command.changesOnly
+                ? { fileCount: 5, bytes: 23_440, changesOnly: { commits: 1 } }
+                : { fileCount: 1284, bytes: 88_000_000 },
+          };
         if (command.action === 'status') return statuses[command.sessionId ?? ''] ?? { supported: true, deviceId: id };
         return { supported: true, deviceId: id };
       },

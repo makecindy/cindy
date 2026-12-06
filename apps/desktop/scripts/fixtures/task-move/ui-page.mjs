@@ -13,6 +13,7 @@ export default {
   cases: {
     default: { about: 'Dialog for a running task: one computer can take it, the others say why not, bindings listed' },
     idle: { about: 'Dialog for an idle task: no wait/stop choice', data: { running: false } },
+    changes: { about: 'Dialog for a Git project: only the code changes go, into the same repository there', data: { running: false, changesOnly: true }, viewport: { width: 760, height: 1000 } },
     banners: { about: 'Waiting, moving with progress, moved with paused bindings, failed with size detail, and both dividers', data: { view: 'banners' } },
     narrow: { about: 'Banners and dividers at 320px', data: { view: 'banners' }, viewport: { width: 320, height: 900 } },
     'narrow-dialog': { about: 'Dialog at 320px', viewport: { width: 320, height: 720 } },
@@ -74,5 +75,11 @@ export default {
     await dialog.getByText(await ui.t('taskMove.bindings.scheduleNamed', { name: 'Nightly' }), { exact: true }).waitFor();
     const start = dialog.getByRole('button', { name: await ui.t('taskMove.dialog.start', { name: 'Studio' }) });
     assert.equal(await start.isEnabled(), true);
+    if (ui.data.changesOnly) {
+      await dialog.getByText(await ui.t('taskMigration.sameRepository'), { exact: true }).waitFor();
+      await dialog.getByText(await ui.t('taskMigration.sameRepositoryHint'), { exact: true }).waitFor();
+      const summary = (await ui.t('taskMigration.changesSummary', { count: 5, size: '\u0000' })).split('\u0000')[0];
+      await dialog.getByText(summary, { exact: false }).waitFor();
+    }
   },
 };
