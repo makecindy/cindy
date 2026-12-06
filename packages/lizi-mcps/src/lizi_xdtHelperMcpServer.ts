@@ -1,6 +1,10 @@
 import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { registerListAvailableModelsTool, type ListAvailableModelsDeps } from './xdt-helper/list_available_models.js';
 import { registerPiRuntimeTools, type PiRuntimeCallbacks } from './xdt-helper/pi_runtime.js';
+import {
+  registerAiVirtualDisplayTools,
+  type AiVirtualDisplayToolCallbacks,
+} from './xdt-helper/ai_virtual_display.js';
 import { registerSessionToolCatalogTools, type SessionToolCatalogCallbacks } from './xdt-helper/session_tool_catalog.js';
 import { registerTerminalTools, type TerminalToolCallbacks } from './xdt-helper/terminal.js';
 import { registerFileTools, type FileToolCallbacks } from './xdt-helper/files.js';
@@ -622,6 +626,8 @@ export interface XdtHelperMcpDeps {
   workspaceMigration?: WorkspaceMigrationCallbacks;
   /** What machines this account has and their live resources. */
   machines?: ListMachinesCallbacks;
+  /** Persistent independent AI virtual display (macOS / Linux headless canvas). */
+  aiVirtualDisplay?: AiVirtualDisplayToolCallbacks;
   /**
    * 官方反馈 issue 提交回调(弹确认卡片 → 用户确认 → POST server)。host 注入后,
    * feedback 类工具 submit_github_issue 会被注册; 不注入则不出现在 list_tools 里。
@@ -962,6 +968,12 @@ function createXdtHelperCore(
   if (deps.providerSharing) registerProviderSharingTools(registry, deps.providerSharing, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.providerSettings) registerProviderSettingsTools(registry, deps.providerSettings, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.piRuntime) registerPiRuntimeTools(registry, deps.piRuntime, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.aiVirtualDisplay) {
+    registerAiVirtualDisplayTools(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      callbacks: deps.aiVirtualDisplay,
+    });
+  }
   if (deps.sessionToolCatalog) registerSessionToolCatalogTools(registry, deps.sessionToolCatalog, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.appSettings) registerAppSettingsTools(registry, deps.appSettings, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.themePackages) registerThemePackageTool(registry, deps.themePackages, () => resolveLiziMcpSessionContext(sessionCtx));

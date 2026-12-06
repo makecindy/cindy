@@ -26836,5 +26836,31 @@
         "countPrefix": "Ulangi tindakan N kali"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Layar virtual AI",
+    "description": "Jalankan otomatisasi peramban dan pekerjaan desktop Agent di layar terisolasi tanpa merebut fokus dari layar utama Anda.",
+    "statusRunning": "Berjalan",
+    "statusIdle": "Mati",
+    "statusUnsupported": "Tidak tersedia",
+    "start": "Mulai layar virtual",
+    "stop": "Hentikan",
+    "routeBrowser": "Pindahkan peramban Agent ke sini",
+    "backend": {
+      "macos-cg-virtual-display": "Layar ekstensi macOS CoreGraphics",
+      "linux-hyprland-headless": "Layar headless Linux Hyprland",
+      "linux-xvfb": "Layar headless Linux Xvfb",
+      "windows-unsupported": "Windows (belum didukung)",
+      "unsupported": "Tidak tersedia"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows memerlukan driver tampilan virtual bertanda tangan dan direncanakan untuk pembaruan terpisah.",
+    "linuxDependencyHint": "Pasang Xvfb (misalnya xvfb atau xorg-server-xvfb) atau jalankan Cindy di Hyprland untuk mengaktifkan layar virtual AI.",
+    "errorGeneric": "Tidak dapat memperbarui layar virtual AI. Periksa izin sistem atau dependensi lalu coba lagi.",
+    "routeBrowserSuccess": "Peramban Agent dipindahkan ke layar virtual AI tanpa merebut fokus.",
+    "routeBrowserXvfbHint": "Gunakan DISPLAY {{display}} untuk menjalankan sesi peramban headless di layar virtual ini.",
+    "routeBrowserMissing": "Tidak ada peramban terkelola Cindy yang berjalan. Mulai otomatisasi peramban terlebih dahulu.",
+    "permissionRequired": "Berikan izin Aksesibilitas di Pengaturan Sistem untuk memindahkan jendela tanpa merebut fokus."
   }
 }

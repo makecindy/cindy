@@ -288,6 +288,8 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         links.closeLink(dst, reason, direction);
         if (direction !== 'inbound' && (target.isLinkReady(dst) || target.needsLinkRecovery(dst))) {
           target.closeLink(dst, reason, direction);
+        } else if (direction === 'inbound' && reason !== 'transport-timeout') {
+          target.retireInboundPendingFrames?.(dst);
         }
       } else target.closeLink(dst, reason, direction);
     },

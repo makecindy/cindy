@@ -26718,5 +26718,31 @@
         "countPrefix": "數字前綴重複執行次數"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI 獨立虛擬螢幕",
+    "description": "在獨立工作畫布中執行 Agent 瀏覽器自動化與桌面操作，不搶佔主螢幕焦點。",
+    "statusRunning": "執行中",
+    "statusIdle": "未開啟",
+    "statusUnsupported": "暫不支援",
+    "start": "開啟虛擬螢幕",
+    "stop": "關閉",
+    "routeBrowser": "將 Agent 瀏覽器移入畫布",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics 延伸虛擬螢幕",
+      "linux-hyprland-headless": "Linux Hyprland 無頭虛擬螢幕",
+      "linux-xvfb": "Linux Xvfb 無頭虛擬螢幕",
+      "windows-unsupported": "Windows（暫不支援）",
+      "unsupported": "不可用"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows 需要已簽署的虛擬顯示驅動程式，暫不在目前版本支援，將於後續版本另行提供。",
+    "linuxDependencyHint": "請先安裝 Xvfb（例如 xvfb 或 xorg-server-xvfb）或在 Hyprland 環境下執行，以啟用 AI 獨立虛擬螢幕。",
+    "errorGeneric": "無法操作 AI 獨立虛擬螢幕，請檢查系統權限或相依套件後重試。",
+    "routeBrowserSuccess": "已將 Agent 瀏覽器移入 AI 獨立虛擬螢幕，未搶佔主螢幕焦點。",
+    "routeBrowserXvfbHint": "請使用 DISPLAY {{display}} 在此虛擬螢幕中啟動無頭瀏覽器。",
+    "routeBrowserMissing": "找不到執行中的 Cindy 託管瀏覽器，請先啟動瀏覽器自動化。",
+    "permissionRequired": "請在系統設定中授予輔助使用權限，以在不搶佔焦點的情況下移動視窗。"
   }
 }

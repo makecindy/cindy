@@ -27188,5 +27188,31 @@
         "countPrefix": "Repetir ação N vezes"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Tela virtual AI",
+    "description": "Execute a automação do navegador e o trabalho de área de trabalho do Agent em uma tela isolada sem roubar o foco da sua tela principal.",
+    "statusRunning": "Em execução",
+    "statusIdle": "Desligada",
+    "statusUnsupported": "Indisponível",
+    "start": "Iniciar tela virtual",
+    "stop": "Parar",
+    "routeBrowser": "Mover navegador do Agent para cá",
+    "backend": {
+      "macos-cg-virtual-display": "Tela estendida macOS CoreGraphics",
+      "linux-hyprland-headless": "Tela headless Linux Hyprland",
+      "linux-xvfb": "Tela headless Linux Xvfb",
+      "windows-unsupported": "Windows (ainda não suportado)",
+      "unsupported": "Indisponível"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "O Windows exige um driver de tela virtual assinado e está previsto para uma atualização separada.",
+    "linuxDependencyHint": "Instale o Xvfb (por exemplo, xvfb ou xorg-server-xvfb) ou execute o Cindy no Hyprland para habilitar a tela virtual AI.",
+    "errorGeneric": "Não foi possível atualizar a tela virtual AI. Verifique as permissões do sistema ou dependências e tente novamente.",
+    "routeBrowserSuccess": "O navegador do Agent foi movido para a tela virtual AI sem tirar o foco.",
+    "routeBrowserXvfbHint": "Use DISPLAY {{display}} para iniciar sessões de navegador headless nesta tela virtual.",
+    "routeBrowserMissing": "Nenhum navegador gerenciado pelo Cindy em execução foi encontrado. Inicie primeiro a automação do navegador.",
+    "permissionRequired": "Conceda permissão de Acessibilidade nos Ajustes do Sistema para mover janelas sem roubar o foco."
   }
 }

@@ -4706,6 +4706,7 @@ interface ElectronAPI {
   /** 只在设备终端窗口的 preload 里存在。 */
   deviceTerminal: import('../shared/deviceTerminal').DeviceTerminalApi;
   remoteDesktop: import('../shared/remoteDesktop').RemoteDesktopApi;
+  aiVirtualDisplay: import('../shared/aiVirtualDisplay').AiVirtualDisplayApi;
   localNetwork: import('../shared/localNetwork').LocalNetworkApi;
   selfHostedRelay: import('../shared/selfHostedRelay').SelfHostedRelayApi;
   sharedTask: {

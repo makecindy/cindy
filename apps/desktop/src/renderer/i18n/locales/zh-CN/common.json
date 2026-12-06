@@ -26718,5 +26718,31 @@
         "countPrefix": "数字前缀重复执行次数"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI 独立虚拟屏",
+    "description": "在独立工作画布中运行 Agent 浏览器自动化与桌面操作，不抢占主屏焦点。",
+    "statusRunning": "运行中",
+    "statusIdle": "未开启",
+    "statusUnsupported": "暂不支持",
+    "start": "开启虚拟屏",
+    "stop": "关闭",
+    "routeBrowser": "将 Agent 浏览器移入画布",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics 扩展虚拟屏",
+      "linux-hyprland-headless": "Linux Hyprland 无头虚拟屏",
+      "linux-xvfb": "Linux Xvfb 无头虚拟屏",
+      "windows-unsupported": "Windows（暂不支持）",
+      "unsupported": "不可用"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows 需要签名虚拟显示驱动，暂不在当前版本支持，将在后续版本单独提供。",
+    "linuxDependencyHint": "请先安装 Xvfb 与 xauth（如 xvfb、xauth 或 xorg-server-xvfb、xorg-xauth），或在 Hyprland 环境下运行，以启用 AI 独立虚拟屏。",
+    "errorGeneric": "无法操作 AI 独立虚拟屏，请检查系统权限或依赖后重试。",
+    "routeBrowserSuccess": "已将 Agent 浏览器移入 AI 独立虚拟屏，未抢占主屏焦点。",
+    "routeBrowserXvfbHint": "当前虚拟屏为无头画布（DISPLAY {{display}}）；启动或重启 Agent 浏览器时，Cindy 会自动配置显示与认证环境。",
+    "routeBrowserMissing": "未找到运行中的 Cindy 托管浏览器，请先启动浏览器自动化。",
+    "permissionRequired": "请在系统设置中授予辅助功能权限，以在不抢占焦点的情况下移动窗口。"
   }
 }

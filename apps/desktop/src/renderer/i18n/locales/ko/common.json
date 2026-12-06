@@ -26723,5 +26723,31 @@
         "countPrefix": "숫자 접두사로 N회 반복"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI 가상 디스플레이",
+    "description": "메인 화면의 포커스를 빼앗지 않고 독립된 디스플레이에서 Agent 브라우저 자동화와 데스크톱 작업을 실행합니다.",
+    "statusRunning": "실행 중",
+    "statusIdle": "꺼짐",
+    "statusUnsupported": "사용 불가",
+    "start": "가상 디스플레이 시작",
+    "stop": "중지",
+    "routeBrowser": "Agent 브라우저 이동",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics 확장 디스플레이",
+      "linux-hyprland-headless": "Linux Hyprland 헤드리스 디스플레이",
+      "linux-xvfb": "Linux Xvfb 헤드리스 디스플레이",
+      "windows-unsupported": "Windows(아직 미지원)",
+      "unsupported": "사용 불가"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows는 서명된 가상 디스플레이 드라이버가 필요하여 별도 업데이트로 지원할 예정입니다.",
+    "linuxDependencyHint": "AI 가상 디스플레이를 사용하려면 Xvfb(예: xvfb 또는 xorg-server-xvfb)를 설치하거나 Hyprland 환경에서 Cindy를 실행하세요.",
+    "errorGeneric": "AI 가상 디스플레이를 업데이트할 수 없습니다. 시스템 권한이나 종속성을 확인한 뒤 다시 시도하세요.",
+    "routeBrowserSuccess": "포커스를 빼앗지 않고 Agent 브라우저를 AI 가상 디스플레이로 이동했습니다.",
+    "routeBrowserXvfbHint": "이 가상 디스플레이에서 헤드리스 브라우저를 실행하려면 DISPLAY {{display}}를 사용하세요.",
+    "routeBrowserMissing": "실행 중인 Cindy 관리 브라우저를 찾지 못했습니다. 먼저 브라우저 자동화를 시작하세요.",
+    "permissionRequired": "포커스를 빼앗지 않고 창을 이동하려면 시스템 설정에서 손쉬운 사용 권한을 허용하세요."
   }
 }

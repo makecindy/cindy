@@ -71,6 +71,10 @@ import {
 } from './topics.js';
 import { REMOTE_DESKTOP_INVOKE_MS } from './remoteDesktopIce.js';
 import {
+  AI_VIRTUAL_DISPLAY_CHANNEL,
+  AI_VIRTUAL_DISPLAY_TIMEOUT_MS,
+} from './aiVirtualDisplay.js';
+import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_CHANNELS,
 } from './remoteResources.js';
@@ -916,6 +920,8 @@ export const REMOTE_INVOKE_ALLOWLIST: ReadonlySet<string> = new Set([
   // Dedicated Host-only OAuth transaction. Args/replies are never forwarded to Renderer.
   'device-link:plugin-oauth:v3',
   'device-link:remote-desktop:v1',
+  // Same-account AI virtual display lifecycle & non-focus-stealing window routing; never exposed to shared-task guests.
+  AI_VIRTUAL_DISPLAY_CHANNEL,
   ...CORE_INVOKE_CHANNELS,
   ...EXTENDED_INVOKE_CHANNELS,
 ]);
@@ -1062,6 +1068,8 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   [FILE_PEER_CHANNEL]: 30_000,
   // Capture renderer readiness + source enumeration + offer, then reply delivery.
   "device-link:remote-desktop:v1": REMOTE_DESKTOP_INVOKE_MS,
+  // AI virtual display creation/probe/window routing (CoreGraphics / Hyprland / Xvfb settle).
+  [AI_VIRTUAL_DISPLAY_CHANNEL]: AI_VIRTUAL_DISPLAY_TIMEOUT_MS,
   // 被控端 CMD_TIMEOUT_MS(30s)+ CMD_KILL_GRACE_MS(5s)+ 5s 回程余量
   'desktop-cmd:run': 40_000,
   // 被控端 worktree:create 原生路径含 git worktree add(--no-checkout)+ 白名单文件选择性

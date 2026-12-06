@@ -26723,5 +26723,31 @@
         "countPrefix": "冠數以重行多次"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI 獨立虛屏",
+    "description": "另闢虛屏以行 Agent 覽器與桌面之務，不奪主屏焦點。",
+    "statusRunning": "運行中",
+    "statusIdle": "未啟",
+    "statusUnsupported": "未及支應",
+    "start": "啟虛屏",
+    "stop": "止",
+    "routeBrowser": "移 Agent 覽器入屏",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics 延伸虛屏",
+      "linux-hyprland-headless": "Linux Hyprland 無頭虛屏",
+      "linux-xvfb": "Linux Xvfb 無頭虛屏",
+      "windows-unsupported": "Windows（未及支應）",
+      "unsupported": "不可用"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows 須具署名虛屏驅動，今版未及，俟後別立更新。",
+    "linuxDependencyHint": "請先裝 Xvfb（如 xvfb 或 xorg-server-xvfb），或於 Hyprland 中啟之。",
+    "errorGeneric": "未能治 AI 獨立虛屏，請核系統權限或所依後複試。",
+    "routeBrowserSuccess": "已移 Agent 覽器入 AI 獨立虛屏，主屏焦點無擾。",
+    "routeBrowserXvfbHint": "請以 DISPLAY {{display}} 啟無頭覽器而附此虛屏。",
+    "routeBrowserMissing": "未見運行中之 Cindy 託管覽器，請先啟之。",
+    "permissionRequired": "請於系統設定授輔助功能權，俾移窗而不奪焦點。"
   }
 }

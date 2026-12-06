@@ -1,46 +1,72 @@
 /**
- * Process-local permission generation for the local "allow remote control" switch.
+ * Process-local permission generation for the local "allow remote control" switch
+ * and per-controller revocation, synchronized with the monotonic revocation versions
+ * persisted under the shared settings write lock.
  *
- * A transition of the switch ends every routing context retained under the
- * previous permission. This generation is deliberately in-memory: a process
- * restart already drops all prepared contexts, and a persisted generation would
- * outlive the memory it is meant to fence.
+ * A transition of the switch or an external instance's revoke-then-restore cycle ends
+ * every routing context retained under the previous permission. Each process seeds its
+ * baseline version from disk on first observation, so cross-instance revocations are
+ * never missed even if the permission is restored before this process polls, while a
+ * fresh restart never inherits stale in-memory state.
  */
 import type { readDeviceLinkSettings } from './settings-store.desktop.js';
+import { effectiveControllerRevocationVersion } from './settings-store.js';
 
 
 export type RemoteControlAccessScope = 'all' | { deviceId: string };
 type Listener = (scope: RemoteControlAccessScope) => void;
 export interface RemoteControlAccessPorts {
 readDeviceLinkSettings: typeof readDeviceLinkSettings;
+/** Optional cap on in-memory per-device local bump entries (defaults to 4096; override in tests). */
+deviceGenerationLimit?: number;
 }
 export function createRemoteControlAccess(ports: RemoteControlAccessPorts) {
 const { readDeviceLinkSettings } = ports;
+const deviceGenerationLimit =
+  typeof ports.deviceGenerationLimit === 'number' &&
+  Number.isSafeInteger(ports.deviceGenerationLimit) &&
+  ports.deviceGenerationLimit >= 1
+    ? ports.deviceGenerationLimit
+    : 4096;
 
 
 const listeners = new Set<Listener>();
 let generation = 0;
 let observed: boolean | null = null;
+let observedRevocationVersion: number | null = null;
 let notifiedGeneration = 0;
+/**
+ * Per-device in-memory bump watermark (only populated on explicit local revocations).
+ * Evicting the oldest entry advances `localDeviceGenerationFloor`, and each local bump
+ * allocates a strictly higher sequence number, while `deviceAccessGeneration(deviceId)`
+ * adds the live persisted `effectiveControllerRevocationVersion(...)` directly from disk.
+ * Therefore memory eviction can NEVER make an old captured generation match a later one.
+ */
 const deviceGenerations = new Map<string, number>();
-const DEVICE_GENERATION_LIMIT = 4096;
+let localDeviceGenerationFloor = 0;
 /** Admission denials observed by this process; each transition ends the peer's routes once. */
 const observedRevoked = new Set<string>();
 const OBSERVED_REVOKED_LIMIT = 1024;
 
 /**
  * Observe the shared settings file. Reading it here also catches an external
- * instance's write, so every capture closure sees the new generation even
- * before the periodic owner poll runs.
+ * instance's write — including a disable-then-re-enable cycle whose intermediate
+ * `false` snapshot was never seen — via `remoteControlRevocationVersion`.
  */
 function observe(): boolean {
-  const enabled = readDeviceLinkSettings().remoteControlEnabled;
+  const settings = readDeviceLinkSettings();
+  const enabled = settings.remoteControlEnabled;
+  const persistedVersion = settings.remoteControlRevocationVersion ?? 0;
   if (observed === null) {
     observed = enabled;
+    observedRevocationVersion = persistedVersion;
     return false;
   }
-  if (observed === enabled) return false;
+  const enabledChanged = observed !== enabled;
+  const versionAdvanced = persistedVersion > (observedRevocationVersion ?? 0);
+  if (!enabledChanged && !versionAdvanced) return false;
   observed = enabled;
+  if (versionAdvanced) observedRevocationVersion = persistedVersion;
   generation += 1;
   return true;
 }
@@ -75,9 +101,17 @@ function syncRemoteControlAccessGeneration(): number {
   return generation;
 }
 
-/** Per-controller access generation; only a revoke of that device advances it. */
+/**
+ * Per-controller access generation: sum of the monotonic in-memory bump watermark
+ * (falling back to `localDeviceGenerationFloor` after memory eviction) and the live
+ * persisted `effectiveControllerRevocationVersion` from shared settings.
+ * Pure read — never mutates memory maps, so idle reads never trigger evictions.
+ */
 function deviceAccessGeneration(deviceId: string): number {
-  return deviceGenerations.get(deviceId) ?? 0;
+  if (!deviceId) return 0;
+  const local = deviceGenerations.get(deviceId) ?? localDeviceGenerationFloor;
+  const persisted = effectiveControllerRevocationVersion(readDeviceLinkSettings(), deviceId);
+  return local + persisted;
 }
 
 /** The controller's per-device revocation is part of the same access scope. */
@@ -95,11 +129,17 @@ function isControllerAccessAllowed(deviceId: string): boolean {
  */
 function bumpDeviceAccessGeneration(deviceId: string): number {
   if (!deviceId) return 0;
-  if (deviceGenerations.size >= DEVICE_GENERATION_LIMIT && !deviceGenerations.has(deviceId)) {
-    deviceGenerations.delete(deviceGenerations.keys().next().value!);
+  const currentLocal = Math.max(deviceGenerations.get(deviceId) ?? 0, localDeviceGenerationFloor);
+  deviceGenerations.delete(deviceId);
+  while (deviceGenerations.size >= deviceGenerationLimit) {
+    const [evictedId, evictedLocal] = deviceGenerations.entries().next().value!;
+    deviceGenerations.delete(evictedId);
+    if (evictedLocal > localDeviceGenerationFloor) {
+      localDeviceGenerationFloor = evictedLocal;
+    }
   }
-  const next = (deviceGenerations.get(deviceId) ?? 0) + 1;
-  deviceGenerations.set(deviceId, next);
+  const nextLocal = Math.max(currentLocal, localDeviceGenerationFloor) + 1;
+  deviceGenerations.set(deviceId, nextLocal);
   for (const listener of listeners) {
     try {
       listener({ deviceId });
@@ -107,7 +147,7 @@ function bumpDeviceAccessGeneration(deviceId: string): number {
       // A consumer cannot undo the revocation boundary.
     }
   }
-  return next;
+  return deviceAccessGeneration(deviceId);
 }
 
 /**

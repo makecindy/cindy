@@ -902,6 +902,8 @@ interface PendingReliableMessage {
   expiresAt?: number;
   /** Optional pre-wire authorization guard re-evaluated before initial send and every retry. */
   sendGuard?: OutboundSendGuard;
+  /** True once an invoke-result was replaced in-place with a sanitized revocation error payload. */
+  sanitizedRevokedReply?: boolean;
 }
 
 type ReliableSendPhase = 'down' | 'awaiting-confirm' | 'ready';
@@ -2397,8 +2399,11 @@ export class DeviceLinkClient {
     this.cancelTimeoutCloseNotify(dst);
     this.pendingInboundLinkOffers.delete(dst);
     const peer = this.peerTransport.get(dst);
-    // 被控端主动关掉某个控制端（撤销、踢出、关闭远控、退出）：它的增量基准不再需要。
-    if (direction === 'inbound' && reason !== 'transport-timeout') this.releaseInboundPeer(dst);
+    // 被控端主动关掉某个控制端（撤销、踢出、关闭远控、退出）：它的增量基准与未确认入站回包不再需要。
+    if (direction === 'inbound' && reason !== 'transport-timeout') {
+      this.retireInboundPendingFrames(dst);
+      this.releaseInboundPeer(dst);
+    }
     if (direction === 'inbound') {
       if (isProviderSharePeer(dst)) {
         this.clearProviderShareDirectLease(dst);
@@ -2762,6 +2767,42 @@ export class DeviceLinkClient {
       || peer?.unlinkedLegacyResponseIds.has(requestId) === true;
     this.sendPeerEnvelope(env, allowClosed, undefined, sendGuard);
     if (peer?.unlinkedLegacyResponseIds.has(requestId)) peer.unlinkedLegacyResponseIds.delete(requestId);
+  }
+
+  /**
+   * Invalidates all unacknowledged inbound-direction reliable pending frames
+   * (`invoke-result` and `push`) queued for `dst` under a previous inbound
+   * authorization, replacing each with a `transport-skip` placeholder and
+   * dropping any leading discardable prefix — while preserving
+   * `pendingInboundLinkOffers` (so a fresh `link-open` offer can be accepted
+   * immediately) and any outbound mutual-control `invoke` frames.
+   */
+  retireInboundPendingFrames(dst: string): number {
+    const peer = this.peerTransport.get(dst);
+    if (!peer) return 0;
+    peer.acceptedInboundLinkOpen = null;
+    if (peer.pending.size === 0) return 0;
+    let retired = 0;
+    for (const [seq, pending] of peer.pending) {
+      if (
+        (pending.envelope.kind !== 'invoke-result' && pending.envelope.kind !== 'push')
+        || isTransportSkipPayload(pending.envelope.payload)
+        || pending.sanitizedRevokedReply
+      ) {
+        continue;
+      }
+      if (pending.envelope.kind === 'invoke-result' && pending.sendGuard?.revokedPayload) {
+        this.replacePendingInvokeResultPayload(peer, seq, pending, pending.sendGuard.revokedPayload);
+        retired += 1;
+        continue;
+      }
+      this.replacePendingWithSkip(peer, seq, pending);
+      retired += 1;
+    }
+    if (retired > 0) {
+      this.dropDiscardablePendingPrefix(dst, peer, false, 'after inbound authorization revocation');
+    }
+    return retired;
   }
 
   /** 被控端:回 link-accept。返回 true 表示这是当前入站链路已应答过的同一 link-open，只原样重发了那个 accept。 */
@@ -3376,6 +3417,7 @@ export class DeviceLinkClient {
     pending.envelope = nextEnvelope;
     pending.bytes = nextBytes;
     pending.sendGuard = undefined;
+    pending.sanitizedRevokedReply = true;
     pending.expiresAt = undefined;
     resetReliableSendRound(pending);
     pending.sent = false;

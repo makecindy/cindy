@@ -27187,5 +27187,31 @@
         "countPrefix": "Répéter l’action N fois"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Écran virtuel AI",
+    "description": "Exécutez l’automatisation navigateur et les actions bureau de l’Agent sur un écran isolé sans voler le focus de votre écran principal.",
+    "statusRunning": "En cours d'exécution",
+    "statusIdle": "Désactivé",
+    "statusUnsupported": "Indisponible",
+    "start": "Démarrer l’écran virtuel",
+    "stop": "Arrêter",
+    "routeBrowser": "Déplacer le navigateur Agent ici",
+    "backend": {
+      "macos-cg-virtual-display": "Écran étendu macOS CoreGraphics",
+      "linux-hyprland-headless": "Écran sans tête Linux Hyprland",
+      "linux-xvfb": "Écran sans tête Linux Xvfb",
+      "windows-unsupported": "Windows (non pris en charge)",
+      "unsupported": "Indisponible"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows nécessite un pilote d’affichage virtuel signé et sera pris en charge dans une mise à jour séparée.",
+    "linuxDependencyHint": "Installez Xvfb (par exemple xvfb ou xorg-server-xvfb) ou exécutez Cindy sous Hyprland pour activer l’écran virtuel AI.",
+    "errorGeneric": "Impossible de mettre à jour l’écran virtuel AI. Vérifiez les autorisations système ou les dépendances puis réessayez.",
+    "routeBrowserSuccess": "Le navigateur Agent a été déplacé sur l’écran virtuel AI sans prendre le focus.",
+    "routeBrowserXvfbHint": "Utilisez DISPLAY {{display}} pour lancer des sessions navigateur sans tête sur cet écran virtuel.",
+    "routeBrowserMissing": "Aucun navigateur géré par Cindy en cours d'exécution. Démarrez d’abord l’automatisation navigateur.",
+    "permissionRequired": "Accordez l’autorisation Accessibilité dans les Réglages Système pour déplacer les fenêtres sans voler le focus."
   }
 }

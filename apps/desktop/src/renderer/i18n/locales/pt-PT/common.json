@@ -27187,5 +27187,31 @@
         "countPrefix": "Repetir ação N vezes"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Ecrã virtual AI",
+    "description": "Execute a automação do navegador e o trabalho de ambiente de trabalho do Agent num ecrã isolado sem roubar o foco do ecrã principal.",
+    "statusRunning": "Em execução",
+    "statusIdle": "Desligado",
+    "statusUnsupported": "Indisponível",
+    "start": "Iniciar ecrã virtual",
+    "stop": "Parar",
+    "routeBrowser": "Mover navegador do Agent para aqui",
+    "backend": {
+      "macos-cg-virtual-display": "Ecrã estendido macOS CoreGraphics",
+      "linux-hyprland-headless": "Ecrã sem monitor Linux Hyprland",
+      "linux-xvfb": "Ecrã sem monitor Linux Xvfb",
+      "windows-unsupported": "Windows (ainda não suportado)",
+      "unsupported": "Indisponível"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "O Windows requer um controlador de ecrã virtual assinado e está previsto para uma atualização separada.",
+    "linuxDependencyHint": "Instale o Xvfb (por exemplo, xvfb ou xorg-server-xvfb) ou execute o Cindy em Hyprland para ativar o ecrã virtual AI.",
+    "errorGeneric": "Não foi possível atualizar o ecrã virtual AI. Verifique as permissões do sistema ou dependências e tente novamente.",
+    "routeBrowserSuccess": "O navegador do Agent foi movido para o ecrã virtual AI sem retirar o foco.",
+    "routeBrowserXvfbHint": "Utilize DISPLAY {{display}} para iniciar sessões de navegador sem interface neste ecrã virtual.",
+    "routeBrowserMissing": "Não foi encontrado nenhum navegador gerido pelo Cindy em execução. Inicie primeiro a automação do navegador.",
+    "permissionRequired": "Conceda permissão de Acessibilidade nas Definições do Sistema para mover janelas sem roubar o foco."
   }
 }

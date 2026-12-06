@@ -27187,5 +27187,31 @@
         "countPrefix": "Repetir acción N veces"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "Pantalla virtual AI",
+    "description": "Ejecuta la automatización del navegador y el trabajo de escritorio del Agent en una pantalla aislada sin robar el foco de tu pantalla principal.",
+    "statusRunning": "En ejecución",
+    "statusIdle": "Desactivada",
+    "statusUnsupported": "No disponible",
+    "start": "Iniciar pantalla virtual",
+    "stop": "Detener",
+    "routeBrowser": "Mover navegador del Agent aquí",
+    "backend": {
+      "macos-cg-virtual-display": "Pantalla extendida macOS CoreGraphics",
+      "linux-hyprland-headless": "Pantalla sin monitor Linux Hyprland",
+      "linux-xvfb": "Pantalla sin monitor Linux Xvfb",
+      "windows-unsupported": "Windows (aún no compatible)",
+      "unsupported": "No disponible"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows requiere un controlador de pantalla virtual firmado y está previsto para una actualización independiente.",
+    "linuxDependencyHint": "Instala Xvfb (por ejemplo, xvfb o xorg-server-xvfb) o ejecuta Cindy en Hyprland para habilitar la pantalla virtual AI.",
+    "errorGeneric": "No se pudo actualizar la pantalla virtual AI. Comprueba los permisos del sistema o las dependencias e inténtalo de nuevo.",
+    "routeBrowserSuccess": "El navegador del Agent se movió a la pantalla virtual AI sin quitar el foco.",
+    "routeBrowserXvfbHint": "Usa DISPLAY {{display}} para iniciar sesiones de navegador sin interfaz en esta pantalla virtual.",
+    "routeBrowserMissing": "No se encontró ningún navegador administrado por Cindy en ejecución. Inicia primero la automatización del navegador.",
+    "permissionRequired": "Concede el permiso de Accesibilidad en Ajustes del Sistema para mover ventanas sin robar el foco."
   }
 }

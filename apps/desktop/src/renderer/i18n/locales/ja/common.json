@@ -26723,5 +26723,31 @@
         "countPrefix": "回数指定で繰り返し実行"
       }
     }
+  },
+  "aiVirtualDisplay": {
+    "title": "AI 仮想ディスプレイ",
+    "description": "メイン画面のフォーカスを奪わずに、独立したディスプレイ上で Agent のブラウザ自動化やデスクトップ作業を実行します。",
+    "statusRunning": "稼働中",
+    "statusIdle": "オフ",
+    "statusUnsupported": "利用不可",
+    "start": "仮想ディスプレイを開始",
+    "stop": "停止",
+    "routeBrowser": "Agent ブラウザを移動",
+    "backend": {
+      "macos-cg-virtual-display": "macOS CoreGraphics 拡張ディスプレイ",
+      "linux-hyprland-headless": "Linux Hyprland ヘッドレスディスプレイ",
+      "linux-xvfb": "Linux Xvfb ヘッドレスディスプレイ",
+      "windows-unsupported": "Windows（未対応）",
+      "unsupported": "利用不可"
+    },
+    "metaGeometry": "{{width}} × {{height}} · ID {{id}}",
+    "metaX11": "DISPLAY {{display}}",
+    "windowsHint": "Windows では署名付き仮想ディスプレイドライバーが必要なため、今後の別アップデートで対応予定です。",
+    "linuxDependencyHint": "AI 仮想ディスプレイを有効にするには、Xvfb（xvfb または xorg-server-xvfb など）をインストールするか、Hyprland 環境で実行してください。",
+    "errorGeneric": "AI 仮想ディスプレイを更新できませんでした。システム権限や依存関係を確認して再試行してください。",
+    "routeBrowserSuccess": "フォーカスを奪わずに Agent ブラウザを AI 仮想ディスプレイへ移動しました。",
+    "routeBrowserXvfbHint": "この仮想ディスプレイでヘッドレスブラウザを実行するには DISPLAY {{display}} を使用してください。",
+    "routeBrowserMissing": "実行中の Cindy 管理ブラウザが見つかりません。先にブラウザ自動化を開始してください。",
+    "permissionRequired": "フォーカスを奪わずにウィンドウを移動するには、システム設定でアクセシビリティ権限を許可してください。"
   }
 }

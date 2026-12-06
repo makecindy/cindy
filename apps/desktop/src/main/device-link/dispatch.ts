@@ -175,8 +175,9 @@ import {
 import { isModelVisible } from '@cindy/model-providers/sections';
 import type { app } from 'electron';
 import type { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
+import type { requestAiVirtualDisplay } from '../ai-virtual-display';
 import type { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
+import { AI_VIRTUAL_DISPLAY_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinks } from '@cindy/agent-net';
 import { isDeferredHistoryPush, deferredToolBoundary, buildHistoryWorkPatch, thinkingDeltaUpdatesWorkLine } from './historyViewPush';
 import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyViewDelta';
@@ -190,6 +191,7 @@ import { createToolBodyPushProjector } from './toolBodyProjection';
 import { createToolResultLiveLimiter } from './toolResultLiveLimit';
 import { normalizeSessionProviderId } from '../maker-host/session-provider-store.js';
 import type { DeviceLinkSettings, readDeviceLinkSettings } from './settings-store.desktop';
+import { effectiveControllerRevocationVersion } from './settings-store.js';
 import type { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
@@ -440,6 +442,8 @@ interface CachedRemoteInvokeResult {
   result: InvokeResultPayload;
   bytes: number;
   fingerprint: string;
+  admittedControlRevocationVersion?: number;
+  admittedDeviceRevocationVersion?: number;
   channel?: string;
   remoteTerminalOp?: string;
   remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
@@ -450,6 +454,8 @@ interface InFlightRemoteInvoke {
   bytes: number;
   fingerprint: string;
   linkEpoch: number;
+  admittedControlRevocationVersion?: number;
+  admittedDeviceRevocationVersion?: number;
   remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
   coalescedWaiter?: boolean;
   coalescedWaiters?: number;
@@ -465,6 +471,10 @@ interface QueuedRemoteInvokeResult {
   queuedAt: number;
   remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
   coalescedWaiter?: boolean;
+  /** Cross-instance global revocation version captured when this reply was queued. */
+  controlRevocationVersion?: number;
+  /** Cross-instance per-controller revocation version captured when this reply was queued. */
+  deviceRevocationVersion?: number;
 }
 
 /** 列表或共享任务订阅恢复时通知 host 定向补发活动状态。 */
@@ -598,6 +608,7 @@ export interface InboundDispatchPorts {
   app: Pick<typeof app, "getVersion">;
   remoteDesktop?: Pick<typeof remoteDesktop, 'stop' | 'signalingLost'>;
   requestRemoteDesktop?: typeof requestRemoteDesktop;
+  requestAiVirtualDisplay?: typeof requestAiVirtualDisplay;
   remoteCredentialHost?: Pick<typeof remoteCredentialHost, 'close' | 'closeAll' | 'dispose'>;
   readDeviceLinkSettings: typeof readDeviceLinkSettings;
   noteControllerAccessAllowed: typeof noteControllerAccessAllowed;
@@ -716,6 +727,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     app,
     remoteDesktop,
     requestRemoteDesktop = unavailable('requestRemoteDesktop'),
+    requestAiVirtualDisplay = unavailable('requestAiVirtualDisplay'),
     remoteCredentialHost,
     readDeviceLinkSettings,
     noteControllerAccessAllowed,
@@ -1915,9 +1927,38 @@ const acceptedLinkControllers = new Map<string, {
   githubPluginOrigin: boolean;
   /** The same-account link-open (request id and payload) this link answered; a repeated copy does not reset it. */
   openKey?: string;
+  /** Cross-instance global revocation version observed when this ordinary link was admitted. */
+  admittedControlRevocationVersion?: number;
+  /** Cross-instance per-controller revocation version observed when this ordinary link was admitted. */
+  admittedDeviceRevocationVersion?: number;
   pendingCatalog?: LatestStatePushStage;
   pendingPluginCatalog?: LatestStatePushStage;
 }>();
+
+const CONTROLLER_RETAINED_VERSION_LIMIT = 4096;
+/**
+ * Tracks the revocation versions `{ control, device }` under which an ordinary peer's
+ * retained reconnect state (remembered topics, offlinePushQueue, remoteInvokeResultOutbox,
+ * completed invoke dedup, history view deltas) was last admitted. Unlike
+ * `acceptedLinkControllers`, entries survive ordinary disconnect (`deactivateControllerState`)
+ * and are cleared only on explicit purge (`purgeRevokedController`) or global teardown
+ * (`dropAllControllers`), so an offline peer reconnecting after a cross-instance revoke->restore
+ * cannot flush pre-revocation backlog.
+ */
+const controllerRetainedStateVersion = new Map<string, { control: number; device: number }>();
+
+function recordControllerRetainedStateVersion(
+  deviceId: string,
+  control: number,
+  device: number,
+): void {
+  if (!deviceId || isScopedPeer(deviceId)) return;
+  controllerRetainedStateVersion.delete(deviceId);
+  if (controllerRetainedStateVersion.size >= CONTROLLER_RETAINED_VERSION_LIMIT) {
+    controllerRetainedStateVersion.delete(controllerRetainedStateVersion.keys().next().value!);
+  }
+  controllerRetainedStateVersion.set(deviceId, { control, device });
+}
 
 function clearAcceptedControllerLinks(): void {
   for (const link of acceptedLinkControllers.values()) {
@@ -3860,9 +3901,12 @@ function dropAllControllers(
     ...topicSubscriptionControllers,
     ...acceptedLinkControllers.keys(),
     ...reportedControllerNameByDevice.keys(),
+    ...controllerRetainedStateVersion.keys(),
+    ...subscriptions.getKnownControllerIds(),
   ]);
   let shutdownNotified = 0;
   for (const dst of controllerIds) {
+    retireClientInboundPendingFrames(client, dst);
     if (reason !== 'shutdown' || shutdownNotified < MAX_SHUTDOWN_LINK_CLOSE_PEERS) {
       try {
         client.closeLink(dst, reason, 'inbound');
@@ -3882,6 +3926,7 @@ function dropAllControllers(
   remoteExecutionTracker.clearAll();
   topicSubscriptionControllers.clear();
   clearAcceptedControllerLinks();
+  controllerRetainedStateVersion.clear();
   controllerConnectionEpochByDevice.clear();
   controllerLinkGenerationByDevice.clear();
   reportedControllerNameByDevice.clear();
@@ -4029,6 +4074,281 @@ function forgetControllerInvokeState(deviceId: string): void {
   clearRemoteInvokeStateFor(deviceId);
 }
 
+/** Lists all currently tracked ordinary (non-scoped) controllers for cross-instance revocation sweeps. */
+function getTrackedControllerIds(): string[] {
+  const ids = new Set<string>([
+    ...acceptedLinkControllers.keys(),
+    ...controllerRetainedStateVersion.keys(),
+    ...subscriptions.getControllerIds(),
+    ...subscriptions.getKnownControllerIds(),
+    ...topicSubscriptionControllers,
+    ...reportedControllerNameByDevice.keys(),
+  ]);
+  for (const key of inFlightRemoteInvokeResults.keys()) {
+    const sep = key.indexOf('\u0000');
+    if (sep > 0) ids.add(key.slice(0, sep));
+  }
+  for (const key of completedRemoteInvokeResults.keys()) {
+    const sep = key.indexOf('\u0000');
+    if (sep > 0) ids.add(key.slice(0, sep));
+  }
+  for (const queued of remoteInvokeResultOutbox.values()) {
+    ids.add(queued.src);
+  }
+  return [...ids].filter((id) => !isScopedPeer(id));
+}
+
+/**
+ * Returns true if `deviceId` does not hold a fresh admitted link (or retained
+ * offline reconnect state) at or above the given global and per-controller
+ * revocation versions.
+ */
+function isControllerLinkBeforeRevocation(
+  deviceId: string,
+  minControlRevocationVersion: number,
+  minDeviceRevocationVersion: number,
+): boolean {
+  const link = acceptedLinkControllers.get(deviceId);
+  if (link) {
+    return (
+      (link.admittedControlRevocationVersion ?? 0) < minControlRevocationVersion ||
+      (link.admittedDeviceRevocationVersion ?? 0) < minDeviceRevocationVersion
+    );
+  }
+  if (hasStaleVersionedInvokeState(deviceId, minControlRevocationVersion, minDeviceRevocationVersion)) {
+    return true;
+  }
+  const retained = controllerRetainedStateVersion.get(deviceId);
+  if (retained) {
+    return (
+      retained.control < minControlRevocationVersion ||
+      retained.device < minDeviceRevocationVersion
+    );
+  }
+  if (hasUnversionedRetainedControllerState(deviceId)) {
+    return true;
+  }
+  return !hasAnyVersionedInvokeState(deviceId);
+}
+
+function retireClientInboundPendingFrames(client: PeerLinks | null | undefined, dst: string): void {
+  if (!client) return;
+  try {
+    client.retireInboundPendingFrames?.(dst);
+  } catch (err) {
+    log.warn(`retireInboundPendingFrames to ${shortId(dst)} failed: ${String(err)}`);
+  }
+}
+
+/**
+ * Single unified cleanup for an ordinary controller's stale pre-revocation authorization:
+ * retires unacknowledged inbound reliable-transport pending frames, clears dispatch
+ * invoke dedup/outbox/in-flight state (advancing remoteInvokeLinkEpoch), purges active
+ * link and retained offline queues/subscriptions/history deltas, and optionally closes
+ * the inbound transport link.
+ */
+function retireStaleControllerAuthorization(
+  src: string,
+  options: {
+    client?: PeerLinks | null;
+    preservePendingOpen?: boolean;
+    closeReason?: 'toggle-off' | 'revoked';
+  } = {},
+): void {
+  const client = options.client ?? activeClient;
+  retireClientInboundPendingFrames(client, src);
+  forgetControllerInvokeState(src);
+  purgeRevokedController(src, options.preservePendingOpen ?? false);
+  if (options.closeReason && client) {
+    try {
+      client.closeLink(src, options.closeReason, 'inbound');
+    } catch (err) {
+      log.warn(`closeLink to ${shortId(src)} failed during ${options.closeReason}: ${String(err)}`);
+    }
+  }
+}
+
+/**
+ * Conservative cleanup when `controllerRetainedStateVersion` was evicted at a non-zero
+ * revocation version while NO active link and NO self-versioned invoke entry is stale:
+ * clears ONLY unversioned retained subscription/push/history-delta state while preserving
+ * valid self-versioned invoke entries, `remoteInvokeLinkEpoch`, and running command
+ * attribution in `remoteExecutionTracker`.
+ */
+function purgeUnversionedRetainedState(
+  src: string,
+  options: { client?: PeerLinks | null } = {},
+): void {
+  if (!hasAnyVersionedInvokeState(src)) {
+    retireClientInboundPendingFrames(options.client ?? activeClient, src);
+  }
+  controllerRetainedStateVersion.delete(src);
+  topicSubscriptionControllers.delete(src);
+  offlinePushQueue.clear(src);
+  clearHistoryViewDeltas(src);
+  clearSessionActivityStage(src);
+  clearSessionPatchStage(src);
+  clearLatestStatePushStage(src);
+  clearScheduleEventPushStage(src);
+  clearSessionSyncStage(src);
+  clearMakerEventBatchStage(src);
+  const wasKnown = subscriptions.getKnownControllerIds().includes(src);
+  subscriptions.forgetKnownController(src);
+  if (wasKnown) {
+    syncForwarding();
+  }
+}
+
+/**
+ * Drops only ordinary controllers whose admitted link predates a cross-instance
+ * revocation version, leaving links admitted after restore untouched.
+ */
+function dropControllersBeforeRevocation(
+  client: PeerLinks,
+  reason: 'toggle-off' | 'revoked',
+  minControlRevocationVersion: number,
+  minDeviceRevocationVersionFor?: (deviceId: string) => number,
+  onlyDeviceIds?: ReadonlySet<string>,
+): string[] {
+  const dropped: string[] = [];
+  for (const dst of getTrackedControllerIds()) {
+    if (onlyDeviceIds && !onlyDeviceIds.has(dst)) continue;
+    const minDeviceVersion = minDeviceRevocationVersionFor?.(dst) ?? 0;
+    if (!isControllerLinkBeforeRevocation(dst, minControlRevocationVersion, minDeviceVersion)) {
+      continue;
+    }
+    const onlyUnversionedStale =
+      !acceptedLinkControllers.has(dst)
+      && !controllerRetainedStateVersion.has(dst)
+      && !hasStaleVersionedInvokeState(dst, minControlRevocationVersion, minDeviceVersion)
+      && hasAnyVersionedInvokeState(dst)
+      && hasUnversionedRetainedControllerState(dst);
+    if (onlyUnversionedStale) {
+      purgeUnversionedRetainedState(dst, { client });
+      continue;
+    }
+    clearReportedControllerName(dst);
+    retireStaleControllerAuthorization(dst, { client, closeReason: reason });
+    dropped.push(dst);
+  }
+  return dropped;
+}
+
+/** Checks whether an existing ordinary link was admitted before a persisted revocation. */
+function isExistingLinkStaleForSettings(src: string, settings: DeviceLinkSettings): boolean {
+  const link = acceptedLinkControllers.get(src);
+  if (!link) return false;
+  const controlVer = settings.remoteControlRevocationVersion ?? 0;
+  const deviceVer = effectiveControllerRevocationVersion(settings, src);
+  return (
+    (link.admittedControlRevocationVersion ?? 0) < controlVer ||
+    (link.admittedDeviceRevocationVersion ?? 0) < deviceVer
+  );
+}
+
+function hasUnversionedRetainedControllerState(deviceId: string): boolean {
+  if (topicSubscriptionControllers.has(deviceId)) return true;
+  if (subscriptions.getKnownControllerIds().includes(deviceId)) return true;
+  if (offlinePushQueue.snapshot(deviceId).length > 0) return true;
+  return false;
+}
+
+function hasStaleVersionedInvokeState(
+  deviceId: string,
+  minControlVersion: number,
+  minDeviceVersion: number,
+): boolean {
+  const prefix = `${deviceId}\u0000`;
+  const isEntryBefore = (controlVer?: number, deviceVer?: number): boolean => {
+    if (controlVer === undefined || deviceVer === undefined) {
+      return minControlVersion > 0 || minDeviceVersion > 0;
+    }
+    return controlVer < minControlVersion || deviceVer < minDeviceVersion;
+  };
+  for (const [key, entry] of inFlightRemoteInvokeResults) {
+    if (
+      key.startsWith(prefix)
+      && isEntryBefore(entry.admittedControlRevocationVersion, entry.admittedDeviceRevocationVersion)
+    ) {
+      return true;
+    }
+  }
+  for (const [key, entry] of completedRemoteInvokeResults) {
+    if (
+      key.startsWith(prefix)
+      && isEntryBefore(entry.admittedControlRevocationVersion, entry.admittedDeviceRevocationVersion)
+    ) {
+      return true;
+    }
+  }
+  for (const queued of remoteInvokeResultOutbox.values()) {
+    if (
+      queued.src === deviceId
+      && isEntryBefore(queued.controlRevocationVersion, queued.deviceRevocationVersion)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasAnyVersionedInvokeState(deviceId: string): boolean {
+  const prefix = `${deviceId}\u0000`;
+  for (const key of inFlightRemoteInvokeResults.keys()) {
+    if (key.startsWith(prefix)) return true;
+  }
+  for (const key of completedRemoteInvokeResults.keys()) {
+    if (key.startsWith(prefix)) return true;
+  }
+  for (const queued of remoteInvokeResultOutbox.values()) {
+    if (queued.src === deviceId) return true;
+  }
+  return false;
+}
+
+type RetainedStateStaleness = 'fresh' | 'unversioned-only' | 'stale';
+
+/**
+ * Classifies an ordinary peer's retained state against the current persisted revocation versions:
+ * - `'stale'`: confirmed stale via self-versioned invoke entries or a stale `controllerRetainedStateVersion`
+ *   (requires full authorization retirement including invoke dedup/outbox and epoch advance).
+ * - `'unversioned-only'`: `controllerRetainedStateVersion` was evicted at a non-zero revocation version
+ *   while NO active link and NO self-versioned invoke entry is stale, and unversioned state
+ *   (remembered subscriptions / offline push queue) exists (purge only the unversioned state while
+ *   preserving valid in-flight/cached/outbox invoke entries and `remoteInvokeLinkEpoch`).
+ * - `'fresh'`: no stale or unknown-version retained state.
+ */
+function classifyRetainedStateStaleness(
+  src: string,
+  settings: DeviceLinkSettings,
+): RetainedStateStaleness {
+  const controlVer = settings.remoteControlRevocationVersion ?? 0;
+  const deviceVer = effectiveControllerRevocationVersion(settings, src);
+  if (hasStaleVersionedInvokeState(src, controlVer, deviceVer)) {
+    return 'stale';
+  }
+  const activeLink = acceptedLinkControllers.get(src);
+  if (activeLink && !isExistingLinkStaleForSettings(src, settings)) {
+    return 'fresh';
+  }
+  const retained = controllerRetainedStateVersion.get(src);
+  if (retained) {
+    return retained.control < controlVer || retained.device < deviceVer ? 'stale' : 'fresh';
+  }
+  if (hasUnversionedRetainedControllerState(src) && (controlVer > 0 || deviceVer > 0)) {
+    return 'unversioned-only';
+  }
+  return 'fresh';
+}
+
+function isRetainedStateStaleForSettings(src: string, settings: DeviceLinkSettings): boolean {
+  return classifyRetainedStateStaleness(src, settings) === 'stale';
+}
+
+function hasUnversionedRetainedStateNeedingPurge(src: string, settings: DeviceLinkSettings): boolean {
+  return classifyRetainedStateStaleness(src, settings) === 'unversioned-only';
+}
+
 /** 显式撤销时清理短时离线队列与 remembered topic，避免恢复后重放撤权期间数据。 */
 function purgeRevokedController(deviceId: string, preservePendingOpen = false): void {
   stopFilePeers?.(deviceId);
@@ -4037,8 +4357,10 @@ function purgeRevokedController(deviceId: string, preservePendingOpen = false): 
   remoteTerminal?.()?.controllerGone(deviceId);
   invalidateRemoteTerminalAuthorizationForDevice(deviceId);
   const changed = deactivateControllerState(deviceId, undefined, undefined, false, preservePendingOpen);
+  controllerRetainedStateVersion.delete(deviceId);
   topicSubscriptionControllers.delete(deviceId);
   offlinePushQueue.clear(deviceId);
+  clearHistoryViewDeltas(deviceId);
   const wasKnown = subscriptions.getKnownControllerIds().includes(deviceId);
   subscriptions.forgetKnownController(deviceId);
   remoteExecutionTracker.clearDevice(deviceId);
@@ -4284,20 +4606,22 @@ function handleLinkOpen(
     flushRemoteInvokeResultOutbox(src);
     return;
   }
+  const settings = readDeviceLinkSettings();
   // 第二道开关校验(server 已是第一道)
-  if (!readDeviceLinkSettings().remoteControlEnabled) {
+  if (!settings.remoteControlEnabled) {
     syncRemoteControlAccessGeneration();
+    retireStaleControllerAuthorization(src, { client });
     // server 正常不会转发到这里;真到了说明状态不一致,静默不 accept
     log.warn(`link-open from ${shortId(src)} rejected: remote control disabled locally`);
     return;
   }
   // 逐设备黑名单:已撤销访问权限的控制端,发 link-close('revoked') 给明确信号
   // (legacy openLink 仍会超时,但控制端据此 link-close 标记「已撤销」),不接受其 link-open。
-  if (isControllerRevoked(src)) {
+  if (settings.revokedControllers?.includes(src)) {
     noteControllerAccessDenied(src);
-    // 清理必须每次都做:限频只挡 closeLink/日志,不能把 purge 也吞掉。
-    // 否则短暂解禁再撤权时,restore 窗口里装上的订阅会在 throttle 内继续收 push。
-    purgeRevokedController(src);
+    // 清理必须每次都做:限频只挡 closeLink/日志,不能把可靠层/dispatch 清理也吞掉。
+    // 否则短暂解禁再撤权时,restore 窗口里装上的订阅或旧待确认帧会在 throttle 内残留。
+    retireStaleControllerAuthorization(src, { client });
     const now = Date.now();
     const last = revokedLinkOpenRejectAt.get(src) ?? 0;
     if (now - last >= REVOKED_LINK_OPEN_REJECT_INTERVAL_MS) {
@@ -4306,6 +4630,23 @@ function handleLinkOpen(
       client.closeLink(src, 'revoked', 'inbound');
     }
     return;
+  }
+  const admittedControlRevocationVersion = settings.remoteControlRevocationVersion ?? 0;
+  const admittedDeviceRevocationVersion = effectiveControllerRevocationVersion(settings, src);
+  // Sync in-memory access generations against persisted cross-instance revocation versions
+  // before admitting the restored link so pre-revocation queued work is fenced immediately.
+  syncRemoteControlAccessGeneration();
+  noteControllerAccessAllowed(src);
+  if (isExistingLinkStaleForSettings(src, settings) || isRetainedStateStaleForSettings(src, settings)) {
+    // Retire stale pre-revocation link, dispatch reconnect backlog, AND any unacknowledged
+    // inbound reliable-transport pending frames BEFORE admitting the restored link or
+    // flushing any backlog, while keeping the newly received inbound link-open offer intact.
+    retireStaleControllerAuthorization(src, { client, preservePendingOpen: true });
+  } else if (hasUnversionedRetainedStateNeedingPurge(src, settings)) {
+    // Only unversioned retained state (remembered subscriptions / offline pushes) lost its
+    // version-map entry while self-versioned invoke state remains fresh: purge unversioned
+    // state conservatively without dropping valid in-flight/cached invokes or bumping epoch.
+    purgeUnversionedRetainedState(src, { client });
   }
   const name = resolveControllerName(src, payload?.controllerName) ?? src.slice(0, 8);
   // 老控制端无 subscribe 能力:link-open 视作订阅 legacy '*'(全量转发 + 横幅),向后兼容。
@@ -4352,7 +4693,16 @@ function handleLinkOpen(
   }
   markControllerLinkActive(client, src, capabilities);
   const link = acceptedLinkControllers.get(src);
-  if (link) link.openKey = openKey;
+  if (link) {
+    link.openKey = openKey;
+    link.admittedControlRevocationVersion = admittedControlRevocationVersion;
+    link.admittedDeviceRevocationVersion = admittedDeviceRevocationVersion;
+  }
+  recordControllerRetainedStateVersion(
+    src,
+    admittedControlRevocationVersion,
+    admittedDeviceRevocationVersion,
+  );
   noteControllerAccessAllowed(src);
   subscriptions.clearHistoryViews(src);
   if (knownModernController) {
@@ -4378,16 +4728,17 @@ async function handleInvoke(
   payload: PeerInvokePayload | undefined,
 ): Promise<void> {
   const cacheKey = `${src}\u0000${requestId}`;
-  const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const payloadJson = JSON.stringify(payload) ?? '';
   // 远程终端请求（尤其是 write）可能含明文口令/掩码输入，去重指纹必须走摘要而非原文。
   const fingerprint =
     payload?.channel === DL_REMOTE_TERMINAL_CHANNEL
       ? `sha256:${createHash('sha256').update(payloadJson, 'utf8').digest('hex')}`
       : payloadJson;
-  const admissionFailure = currentRemoteInvokeAdmissionFailure(src);
+  const admissionFailure = currentRemoteInvokeAdmissionFailure(src, client);
   if (admissionFailure) {
-    if (!await sendAuthorizedInvokeResultSafe(
+    // Direct denial produced by this admission check (REMOTE_DISABLED / ACCESS_REVOKED / etc.):
+    // send immediately without re-entering async Bot authorization or a second admission re-check.
+    if (!sendInvokeResultSafe(
       client,
       src,
       requestId,
@@ -4417,6 +4768,17 @@ async function handleInvoke(
     }
     return;
   }
+  // Capture the epoch and revocation versions AFTER admission so stale retained-state retirement in
+  // currentRemoteInvokeAdmissionFailure fences prior work without dropping this restored invoke,
+  // and so this in-flight entry stays self-verifying even if controllerRetainedStateVersion evicts `src`.
+  const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
+  const admittedSettings = !isScopedPeer(src) ? readDeviceLinkSettings() : null;
+  const admittedControlRevocationVersion = admittedSettings
+    ? (admittedSettings.remoteControlRevocationVersion ?? 0)
+    : undefined;
+  const admittedDeviceRevocationVersion = admittedSettings
+    ? effectiveControllerRevocationVersion(admittedSettings, src)
+    : undefined;
   if (!isScopedPeer(src) && payload?.transfer) {
     const transferOpts = parseInvokeTransferOptions(payload.transfer);
     if (transferOpts?.retired) {
@@ -4445,6 +4807,8 @@ async function handleInvoke(
       payload?.args,
       fingerprint,
       queued.coalescedWaiter,
+      queued.controlRevocationVersion,
+      queued.deviceRevocationVersion,
       queued.remoteTerminalAuth,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'queued invoke-result could not be retried');
@@ -4466,6 +4830,8 @@ async function handleInvoke(
       payload?.args,
       fingerprint,
       false,
+      cached.admittedControlRevocationVersion,
+      cached.admittedDeviceRevocationVersion,
       cached.remoteTerminalAuth,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'cached invoke-result could not be queued');
@@ -4479,19 +4845,44 @@ async function handleInvoke(
       return;
     }
     if (inFlight.linkEpoch !== invokeLinkEpoch) return;
-    const result = await inFlight.promise;
-    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) return;
-    if (!await sendAuthorizedInvokeResultSafe(
+    const rawResult = await inFlight.promise;
+    const inFlightControlVer = inFlight.admittedControlRevocationVersion ?? admittedControlRevocationVersion;
+    const inFlightDeviceVer = inFlight.admittedDeviceRevocationVersion ?? admittedDeviceRevocationVersion;
+    const decision = postAwaitInvokeResultStillAuthorized(
       client,
       src,
-      requestId,
-      result,
-      payload?.channel,
-      payload?.args,
-      fingerprint,
-      inFlight.coalescedWaiter,
-      inFlight.remoteTerminalAuth,
-    )) {
+      invokeLinkEpoch,
+      rawResult,
+      inFlightControlVer,
+      inFlightDeviceVer,
+    );
+    if (decision.kind === 'drop') return;
+    const sent = decision.kind === 'denial'
+      ? sendInvokeResultSafe(
+        client,
+        src,
+        requestId,
+        decision.result,
+        payload?.channel,
+        payload?.args,
+        fingerprint,
+        inFlight.coalescedWaiter,
+        inFlight.remoteTerminalAuth,
+      )
+      : await sendAuthorizedInvokeResultSafe(
+        client,
+        src,
+        requestId,
+        decision.result,
+        payload?.channel,
+        payload?.args,
+        fingerprint,
+        inFlight.coalescedWaiter,
+        inFlightControlVer,
+        inFlightDeviceVer,
+        inFlight.remoteTerminalAuth,
+      );
+    if (!sent) {
       throw new DeviceLinkError('BACKPRESSURE', 'in-flight invoke-result could not be queued');
     }
     return;
@@ -4507,18 +4898,36 @@ async function handleInvoke(
     return;
   }
   if (payload && isSubscriptionChannel(payload.channel)) {
-    const dispatch = dispatchSubscriptionInvoke(src, payload, () => (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch);
+    const dispatch = dispatchSubscriptionInvoke(
+      src,
+      payload,
+      () => (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch,
+      client,
+    );
     const result = dispatch instanceof Promise ? await dispatch : dispatch;
     if (!result) return;
-    if (!await sendAuthorizedInvokeResultSafe(
-      client,
-      src,
-      requestId,
-      result,
-      payload.channel,
-      payload.args,
-      fingerprint,
-    )) {
+    const isDirectAdmissionDenial =
+      !result.ok && (result.error.code === 'REMOTE_DISABLED' || result.error.code === 'ACCESS_REVOKED');
+    const sent = isDirectAdmissionDenial
+      ? sendInvokeResultSafe(
+        client,
+        src,
+        requestId,
+        result,
+        payload.channel,
+        payload.args,
+        fingerprint,
+      )
+      : await sendAuthorizedInvokeResultSafe(
+        client,
+        src,
+        requestId,
+        result,
+        payload.channel,
+        payload.args,
+        fingerprint,
+      );
+    if (!sent) {
       throw new DeviceLinkError('BACKPRESSURE', 'subscription invoke-result could not be queued');
     }
     return;
@@ -4559,22 +4968,33 @@ async function handleInvoke(
       );
       return;
     }
+    const waiterControlVer = existingListing.admittedControlRevocationVersion ?? admittedControlRevocationVersion;
+    const waiterDeviceVer = existingListing.admittedDeviceRevocationVersion ?? admittedDeviceRevocationVersion;
     const waiterEntry: InFlightRemoteInvoke = {
       channel: payload?.channel,
       promise: existingListing.promise,
       bytes: invokeBytes,
       fingerprint,
       linkEpoch: invokeLinkEpoch,
+      admittedControlRevocationVersion: waiterControlVer,
+      admittedDeviceRevocationVersion: waiterDeviceVer,
       coalescedWaiter: true,
     };
     inFlightRemoteInvokeResults.set(cacheKey, waiterEntry);
     inFlightRemoteInvokeBytes += invokeBytes;
     inFlightCoalescedWaiterCount += 1;
     existingListing.coalescedWaiters = (existingListing.coalescedWaiters ?? 0) + 1;
-    let joined: InvokeResultPayload;
+    let decision: PostAwaitInvokeDecision;
     try {
-      joined = normalizeInvokeResultForWire(await existingListing.promise);
-      if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) return;
+      const rawJoined = normalizeInvokeResultForWire(await existingListing.promise);
+      decision = postAwaitInvokeResultStillAuthorized(
+        client,
+        src,
+        invokeLinkEpoch,
+        rawJoined,
+        waiterControlVer,
+        waiterDeviceVer,
+      );
     } finally {
       if (inFlightRemoteInvokeResults.get(cacheKey) === waiterEntry) {
         inFlightRemoteInvokeResults.delete(cacheKey);
@@ -4583,16 +5003,31 @@ async function handleInvoke(
         existingListing.coalescedWaiters = Math.max(0, (existingListing.coalescedWaiters ?? 1) - 1);
       }
     }
-    if (!await sendAuthorizedInvokeResultSafe(
-      client,
-      src,
-      requestId,
-      joined,
-      payload?.channel,
-      payload?.args,
-      fingerprint,
-      true,
-    )) {
+    if (decision.kind === 'drop') return;
+    const sent = decision.kind === 'denial'
+      ? sendInvokeResultSafe(
+        client,
+        src,
+        requestId,
+        decision.result,
+        payload?.channel,
+        payload?.args,
+        fingerprint,
+        true,
+      )
+      : await sendAuthorizedInvokeResultSafe(
+        client,
+        src,
+        requestId,
+        decision.result,
+        payload?.channel,
+        payload?.args,
+        fingerprint,
+        true,
+        waiterControlVer,
+        waiterDeviceVer,
+      );
+    if (!sent) {
       throw new DeviceLinkError('BACKPRESSURE', 'coalesced invoke-result could not be queued');
     }
     return;
@@ -4669,12 +5104,14 @@ async function handleInvoke(
     payload?.channel,
     payload?.args,
   ).finally(releaseBusyLease);
-  const inFlightEntry = {
+  const inFlightEntry: InFlightRemoteInvoke = {
     channel: payload?.channel,
     promise: resultPromise,
     bytes: invokeBytes,
     fingerprint,
     linkEpoch: invokeLinkEpoch,
+    admittedControlRevocationVersion,
+    admittedDeviceRevocationVersion,
     ...(invokeTerminalAuth !== undefined ? { remoteTerminalAuth: invokeTerminalAuth } : {}),
   };
   inFlightRemoteInvokeResults.set(cacheKey, inFlightEntry);
@@ -4694,10 +5131,19 @@ async function handleInvoke(
       log.debug(`remote invoke slow execution ${slowResultLabel}`
         + ` executionWaitMs=${executionWaitMs} ok=${result.ok} stagesMs=${JSON.stringify(timing.stages)}`);
     }
-    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) {
-      if (slowResultLabel) log.debug(`remote invoke slow result dropped ${slowResultLabel} reason=link-reset`);
+    const decision = postAwaitInvokeResultStillAuthorized(
+      client,
+      src,
+      invokeLinkEpoch,
+      result,
+      admittedControlRevocationVersion,
+      admittedDeviceRevocationVersion,
+    );
+    if (decision.kind === 'drop') {
+      if (slowResultLabel) log.debug(`remote invoke slow result dropped ${slowResultLabel} reason=revoked`);
       return;
     }
+    result = decision.result;
   } finally {
     if (inFlightRemoteInvokeResults.get(cacheKey) === inFlightEntry) {
       inFlightRemoteInvokeResults.delete(cacheKey);
@@ -4766,26 +5212,161 @@ function settleRemoteInvokeWithOrphanDeadline(
   });
 }
 
-function currentRemoteInvokeAdmissionFailure(src: string): InvokeResultPayload | null {
+/**
+ * Single ordinary-controller admission gate reused by invoke, subscribe, and
+ * post-await reply verification. Retires BOTH dispatch state and unacknowledged
+ * reliable-transport pending frames before recording a restored version.
+ */
+function admitOrdinaryController(src: string, client?: PeerLinks | null): InvokeResultPayload | null {
+  const settings = readDeviceLinkSettings();
+  if (!settings.remoteControlEnabled) {
+    // This real admission is the first local observation of an external close.
+    // End retained continuity before the denial leaves, even if the controller
+    // never receives a link-close.
+    syncRemoteControlAccessGeneration();
+    retireStaleControllerAuthorization(src, { client });
+    return { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } };
+  }
+  if (settings.revokedControllers?.includes(src)) {
+    noteControllerAccessDenied(src);
+    retireStaleControllerAuthorization(src, { client });
+    return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
+  }
+  if (isExistingLinkStaleForSettings(src, settings)) {
+    syncRemoteControlAccessGeneration();
+    noteControllerAccessAllowed(src);
+    retireStaleControllerAuthorization(src, { client, closeReason: 'revoked' });
+    return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
+  }
+  if (isRetainedStateStaleForSettings(src, settings)) {
+    retireStaleControllerAuthorization(src, { client });
+  } else if (hasUnversionedRetainedStateNeedingPurge(src, settings)) {
+    purgeUnversionedRetainedState(src, { client });
+  }
+  syncRemoteControlAccessGeneration();
+  noteControllerAccessAllowed(src);
+  if (!controllerRetainedStateVersion.has(src)) {
+    recordControllerRetainedStateVersion(
+      src,
+      settings.remoteControlRevocationVersion ?? 0,
+      effectiveControllerRevocationVersion(settings, src),
+    );
+  }
+  return null;
+}
+
+function currentRemoteInvokeAdmissionFailure(src: string, client?: PeerLinks | null): InvokeResultPayload | null {
   if (isProviderSharePeer(src)) {
     if (providerShareGuestAccess(src)) return null;
     logProviderShareDenial(src, 'admission');
     return providerShareInvokeAccessFailure(src);
   }
   if (isSharedTaskPeer(src)) return captureSharedTaskPeer(src) ? null : sharedTaskAccessFailure(src);
-  if (!readDeviceLinkSettings().remoteControlEnabled) {
-    // This real admission is the first local observation of an external close.
-    // End retained continuity before the denial leaves, even if the controller
-    // never receives a link-close.
-    syncRemoteControlAccessGeneration();
-    return { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } };
+  return admitOrdinaryController(src, client);
+}
+
+type PostAwaitInvokeDecision =
+  | { kind: 'drop' }
+  | { kind: 'denial'; result: InvokeResultPayload }
+  | { kind: 'deliver'; result: InvokeResultPayload };
+
+function isAdmittedVersionBeforeSettings(
+  src: string,
+  settings: DeviceLinkSettings,
+  admittedControlVersion?: number,
+  admittedDeviceVersion?: number,
+): boolean {
+  if (isScopedPeer(src)) return false;
+  if (
+    admittedControlVersion !== undefined
+    && admittedControlVersion < (settings.remoteControlRevocationVersion ?? 0)
+  ) {
+    return true;
   }
-  if (isControllerRevoked(src)) {
-    noteControllerAccessDenied(src);
-    return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
+  if (
+    admittedDeviceVersion !== undefined
+    && admittedDeviceVersion < effectiveControllerRevocationVersion(settings, src)
+  ) {
+    return true;
   }
-  noteControllerAccessAllowed(src);
-  return null;
+  return false;
+}
+
+function postAwaitInvokeResultStillAuthorized(
+  client: PeerLinks,
+  src: string,
+  invokeLinkEpoch: number,
+  result: InvokeResultPayload,
+  admittedControlVersion?: number,
+  admittedDeviceVersion?: number,
+): PostAwaitInvokeDecision {
+  if (activeClient !== null && activeClient !== client) {
+    return { kind: 'drop' };
+  }
+  const epochMoved = (remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch;
+  if (!isScopedPeer(src)) {
+    const currentSettings = readDeviceLinkSettings();
+    // If the peer is still globally disabled or explicitly revoked, return only the sanitized
+    // admission denial — even if a sibling coalesced flight already retired state and bumped
+    // remoteInvokeLinkEpoch 1 microtask earlier (without retiring that sibling's denial frame).
+    if (!currentSettings.remoteControlEnabled) {
+      if (!epochMoved) {
+        currentRemoteInvokeAdmissionFailure(src, client);
+      }
+      return {
+        kind: 'denial',
+        result: { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } },
+      };
+    }
+    if (currentSettings.revokedControllers?.includes(src)) {
+      if (!epochMoved) {
+        currentRemoteInvokeAdmissionFailure(src, client);
+      }
+      return {
+        kind: 'denial',
+        result: { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } },
+      };
+    }
+    if (epochMoved) {
+      return { kind: 'drop' };
+    }
+    // Check the entry's own captured admission versions directly so bounded-map eviction of
+    // controllerRetainedStateVersion during slow execution cannot allow a pre-revocation
+    // reply to cross a revoke->restore boundary.
+    if (isAdmittedVersionBeforeSettings(src, currentSettings, admittedControlVersion, admittedDeviceVersion)) {
+      syncRemoteControlAccessGeneration();
+      noteControllerAccessAllowed(src);
+      retireStaleControllerAuthorization(src, {
+        client,
+        closeReason: acceptedLinkControllers.has(src) ? 'revoked' : undefined,
+      });
+      return { kind: 'drop' };
+    }
+  } else if (epochMoved) {
+    return { kind: 'drop' };
+  }
+  const admission = currentRemoteInvokeAdmissionFailure(src, client);
+  if (activeClient !== null && activeClient !== client) {
+    return { kind: 'drop' };
+  }
+  if (admission) {
+    // If an ordinary peer is already restored (neither globally disabled nor currently in
+    // revokedControllers), admission rejected a stale pre-revocation link and already sent
+    // closeLink('revoked') — drop the old reply so nothing is sent or queued under the
+    // restored version. Otherwise return the sanitized admission denial (REMOTE_DISABLED /
+    // ACCESS_REVOKED) without leaking the handler's result or business error.
+    if (!isScopedPeer(src)) {
+      const settings = readDeviceLinkSettings();
+      if (settings.remoteControlEnabled && !settings.revokedControllers?.includes(src)) {
+        return { kind: 'drop' };
+      }
+    }
+    return { kind: 'denial', result: admission };
+  }
+  if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) {
+    return { kind: 'drop' };
+  }
+  return { kind: 'deliver', result };
 }
 
 function remoteListingFlightKey(src: string, payload: InvokePayload): string {
@@ -4918,6 +5499,8 @@ function rememberRemoteInvokeResult(
   key: string,
   fingerprint: string,
   result: InvokeResultPayload,
+  admittedControlRevocationVersion?: number,
+  admittedDeviceRevocationVersion?: number,
   channel?: string,
   remoteTerminalOp?: string,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
@@ -4934,6 +5517,8 @@ function rememberRemoteInvokeResult(
     result,
     bytes,
     fingerprint,
+    admittedControlRevocationVersion,
+    admittedDeviceRevocationVersion,
     ...(channel !== undefined ? { channel } : {}),
     ...(remoteTerminalOp !== undefined ? { remoteTerminalOp } : {}),
     ...(remoteTerminalAuthAtCapture !== undefined
@@ -5073,17 +5658,55 @@ async function authorizeRemoteBotResult(
 
 /** Revalidate cached/replayed replies without executing a mutation twice. */
 async function sendAuthorizedInvokeResultSafe(
-  ...args: Parameters<typeof sendInvokeResultSafe>
+  client: PeerLinks,
+  src: string,
+  requestId: string,
+  result: InvokeResultPayload,
+  channel?: string,
+  args?: unknown[],
+  fingerprint?: string,
+  coalescedWaiter = false,
+  admittedControlVersion?: number,
+  admittedDeviceVersion?: number,
+  remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
 ): Promise<boolean> {
-  if (!hasRemoteBotSessionLookup()) return sendInvokeResultSafe(...args);
-  const [client, src] = args;
+  if (!hasRemoteBotSessionLookup()) {
+    return sendInvokeResultSafe(
+      client,
+      src,
+      requestId,
+      result,
+      channel,
+      args,
+      fingerprint,
+      coalescedWaiter,
+      remoteTerminalAuthAtCapture,
+    );
+  }
   const epoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
-  args[3] = await authorizeRemoteBotResult(args[4], args[5], args[3]);
-  if (activeClient !== client || (remoteInvokeLinkEpoch.get(src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return true;
-  const admission = currentRemoteInvokeAdmissionFailure(src);
-  if (admission) args[3] = admission;
-  return sendInvokeResultSafe(...args);
+  const authorizedResult = await authorizeRemoteBotResult(channel, args, result);
+  if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return true;
+  const decision = postAwaitInvokeResultStillAuthorized(
+    client,
+    src,
+    epoch,
+    authorizedResult,
+    admittedControlVersion,
+    admittedDeviceVersion,
+  );
+  if (decision.kind === 'drop') return true;
+  return sendInvokeResultSafe(
+    client,
+    src,
+    requestId,
+    decision.result,
+    channel,
+    args,
+    fingerprint,
+    coalescedWaiter,
+    remoteTerminalAuthAtCapture,
+  );
 }
 
 /**
@@ -5149,6 +5772,19 @@ function sendInvokeResultSafe(
   // 远程 Agent 的每个 op 自带幂等(poll 按游标、其余按各自 id 去重)，高频的事件流结果不进
   // 全局去重缓存，免得冲掉其它控制端非幂等调用的去重记录。Agent-Net 会话上的文件块
   // (stream-read / stream-rpc)同理：会话不重发，块又多又大，不进这份缓存。
+  const queuedSettings = !isScopedPeer(src) ? readDeviceLinkSettings() : null;
+  const activeLink = !isScopedPeer(src) ? acceptedLinkControllers.get(src) : undefined;
+  const retained = !isScopedPeer(src) ? controllerRetainedStateVersion.get(src) : undefined;
+  const controlRevocationVersion = queuedSettings
+    ? (activeLink?.admittedControlRevocationVersion
+      ?? retained?.control
+      ?? (queuedSettings.remoteControlRevocationVersion ?? 0))
+    : undefined;
+  const deviceRevocationVersion = queuedSettings
+    ? (activeLink?.admittedDeviceRevocationVersion
+      ?? retained?.device
+      ?? effectiveControllerRevocationVersion(queuedSettings, src))
+    : undefined;
   const remoteTerminalOp = extractRemoteTerminalOp(channel, args);
   if (
     fingerprint !== undefined
@@ -5165,6 +5801,8 @@ function sendInvokeResultSafe(
       key,
       fingerprint,
       attempt.result,
+      controlRevocationVersion,
+      deviceRevocationVersion,
       channel,
       remoteTerminalOp,
       remoteTerminalAuthAtCapture,
@@ -5187,6 +5825,8 @@ function sendInvokeResultSafe(
       ? { remoteTerminalAuth: remoteTerminalAuthAtCapture }
       : {}),
     ...(coalescedWaiter ? { coalescedWaiter: true } : {}),
+    ...(controlRevocationVersion !== undefined ? { controlRevocationVersion } : {}),
+    ...(deviceRevocationVersion !== undefined ? { deviceRevocationVersion } : {}),
   });
 }
 
@@ -5429,9 +6069,27 @@ function flushMakerEventBatchesOnReconnect(): void {
   }
 }
 
+function isOutboxEntryRevoked(queued: QueuedRemoteInvokeResult): boolean {
+  if (isScopedPeer(queued.src)) return false;
+  const settings = readDeviceLinkSettings();
+  if (!settings.remoteControlEnabled || settings.revokedControllers?.includes(queued.src)) {
+    return true;
+  }
+  const currentControlVer = settings.remoteControlRevocationVersion ?? 0;
+  const currentDeviceVer = effectiveControllerRevocationVersion(settings, queued.src);
+  return (
+    (queued.controlRevocationVersion ?? 0) < currentControlVer ||
+    (queued.deviceRevocationVersion ?? 0) < currentDeviceVer
+  );
+}
+
 const botInvokeOutboxChecks = new Set<string>();
 function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeResult, client: PeerLinks): void {
   if (botInvokeOutboxChecks.has(key)) return;
+  if (isOutboxEntryRevoked(queued)) {
+    removeRemoteInvokeResultOutboxEntry(key);
+    return;
+  }
   botInvokeOutboxChecks.add(key);
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const epoch = remoteInvokeLinkEpoch.get(queued.src) ?? 0;
@@ -5439,11 +6097,20 @@ function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeRe
   void authorizeRemoteBotResult(queued.channel, queued.args, queued.result).then((result) => {
     if (remoteInvokeResultOutbox.get(key) !== queued || activeClient !== client ||
         (remoteInvokeLinkEpoch.get(queued.src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return;
+    if (isOutboxEntryRevoked(queued)) {
+      removeRemoteInvokeResultOutboxEntry(key);
+      return;
+    }
+    const admissionFailure = currentRemoteInvokeAdmissionFailure(queued.src, client);
+    // Re-check after admission check because it may have retired/purged this peer's stale outbox entry.
+    if (remoteInvokeResultOutbox.get(key) !== queued || activeClient !== client ||
+        (remoteInvokeLinkEpoch.get(queued.src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner) ||
+        isOutboxEntryRevoked(queued)) return;
     sendInvokeResultSafe(
       client,
       queued.src,
       queued.requestId,
-      currentRemoteInvokeAdmissionFailure(queued.src) ?? result,
+      admissionFailure ?? result,
       queued.channel,
       queued.args,
       queued.fingerprint,
@@ -5471,6 +6138,10 @@ function flushRemoteInvokeResultOutbox(onlySrc?: string): void {
         `dropping expired invoke-result outbox entry for ${queued.channel ?? '?'} ` +
         `to ${shortId(queued.src)} request=${shortId(queued.requestId)} queuedMs=${now - queued.queuedAt}`,
       );
+      removeRemoteInvokeResultOutboxEntry(key);
+      continue;
+    }
+    if (isOutboxEntryRevoked(queued)) {
       removeRemoteInvokeResultOutboxEntry(key);
       continue;
     }
@@ -5834,14 +6505,15 @@ function dispatchSubscriptionInvoke(
   src: string,
   payload: InvokePayload,
   isCurrent: () => boolean,
+  client?: PeerLinks,
 ): InvokeResultPayload | null | Promise<InvokeResultPayload | null> {
   if (!isCurrent()) return null;
   const admitting = admitSharedTaskSubscription(src, payload);
-  if (!admitting) return handleSubscriptionFrame(src, payload);
+  if (!admitting) return handleSubscriptionFrame(src, payload, undefined, client);
   return admitting.then((settle) => {
     if (!isCurrent()) return null;
     const admission = settle();
-    return handleSubscriptionFrame(src, admission.payload, admission.verifiedFsWatchTopics);
+    return handleSubscriptionFrame(src, admission.payload, admission.verifiedFsWatchTopics, client);
   });
 }
 
@@ -5899,6 +6571,7 @@ function handleSubscriptionFrame(
   src: string,
   payload: InvokePayload,
   verifiedFsWatchTopics: ReadonlySet<string> = new Set(),
+  client?: PeerLinks | null,
 ): InvokeResultPayload {
   // Provider-share guests never subscribe: the remote agent is poll-only.
   if (isProviderSharePeer(src)) return PROVIDER_SHARE_ACCESS_FAILURE;
@@ -5910,18 +6583,13 @@ function handleSubscriptionFrame(
     } catch {
       return sharedTaskAccessFailure(src, sharedTask);
     }
+    if (readDeviceLinkSettings().revokedControllers?.includes(src)) {
+      return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
+    }
+  } else {
+    const admissionFailure = admitOrdinaryController(src, client);
+    if (admissionFailure) return admissionFailure;
   }
-  // 被控开关(server 已 gate invoke,这里二次兜底)
-  if (!isSharedTaskPeer(src) && !readDeviceLinkSettings().remoteControlEnabled) {
-    syncRemoteControlAccessGeneration();
-    return { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } };
-  }
-  // 逐设备黑名单:已撤销 → 拒绝订阅(控制端据此 ACCESS_REVOKED 标记「已撤销」+ 移除该设备)。
-  if (isControllerRevoked(src)) {
-    if (!isSharedTaskPeer(src)) noteControllerAccessDenied(src);
-    return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' } };
-  }
-  if (!isSharedTaskPeer(src)) noteControllerAccessAllowed(src);
   const arg = (payload.args ?? [])[0];
   const o =
     arg && typeof arg === 'object'
@@ -7148,6 +7816,14 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     try { return { ok: true, result: await timing.measure('handler', () => requestRemoteDesktop(src, payload.args?.[0])) }; }
     catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : 'DESKTOP_UNAVAILABLE' } }; }
   }
+  if (payload.channel === AI_VIRTUAL_DISPLAY_CHANNEL) {
+    // 仅限同账号授权设备：严禁向共享任务访客或供应商分享受邀者开放。
+    if (!isSameAccountController(src)) {
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
+    }
+    try { return { ok: true, result: await timing.measure('handler', () => requestAiVirtualDisplay(src, payload.args?.[0])) }; }
+    catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : 'VIRTUAL_DISPLAY_UNAVAILABLE' } }; }
+  }
 
   // Review sessions may be mirrored to controllers for visibility, but their
   // only input is the host's direct reviewer.send() call. Reject before the
@@ -7705,6 +8381,7 @@ const __testing = {
     remoteInvokeLinkEpoch.clear();
     topicSubscriptionControllers.clear();
     clearAcceptedControllerLinks();
+    controllerRetainedStateVersion.clear();
     controllerConnectionEpochByDevice.clear();
     controllerLinkGenerationByDevice.clear();
     controllerDisplayNameByDevice.clear();
@@ -7864,6 +8541,9 @@ return {
   pushSessionActivityToController,
   pushToTopicSubscribers,
   dropAllControllers,
+  dropControllersBeforeRevocation,
+  getTrackedControllerIds,
+  isControllerLinkBeforeRevocation,
   deactivateController,
   deactivateAllControllers,
   handleControllerOffline,

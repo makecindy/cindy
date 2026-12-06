@@ -6,6 +6,8 @@ import {
   createBrowserControlRuntime,
   browserUploadDirectory,
   setBrowserControlRuntimeConfig,
+  setBrowserLaunchDisplayEnvProvider,
+  type BrowserLaunchDisplayEnv,
   type BrowserProxyRoute,
   type BrowserControlRuntime,
 } from '@cindy/browser-control-runtime';
@@ -77,6 +79,8 @@ import type { createBrowserBackendSettingsStore } from '../browser-backend-setti
 import type { createUserRecipeLoader, UserRecipesResult } from '../browser-recipes/loader.js';
 import type { createUserRecipeWriter, WriteUserRecipeResult } from '../browser-recipes/writer.js';
 
+export type { BrowserLaunchDisplayEnv };
+
 export interface BrowserRuntimePorts {
   tempDir(): string;
   /** Assembly-owned launch defaults; isolated hosts must not claim Desktop's port. */
@@ -85,6 +89,8 @@ export interface BrowserRuntimePorts {
   recipes: ReturnType<typeof createUserRecipeLoader> & ReturnType<typeof createUserRecipeWriter>;
   secretIo: { readStrict(key: string): string | null; write(key: string, value: string): boolean };
   createEmbeddedBackend(resolveUploadRoots: (sessionId: string) => Promise<string[]>): BrowserBackend;
+  /** Optional Linux Xvfb display + XAUTHORITY pair passed per-spawn to managed Chrome only. */
+  getLaunchDisplayEnv?: () => BrowserLaunchDisplayEnv | null;
 }
 export async function openManagedBrowserForLogin(
   externalBackend: {
@@ -157,6 +163,9 @@ export async function openManagedBrowserForLogin(
 
 /** Own browser state in the execution host, never in a disposable UI attachment. */
 export function createBrowserRuntime(ports: BrowserRuntimePorts) {
+if (ports.getLaunchDisplayEnv) {
+  setBrowserLaunchDisplayEnvProvider(ports.getLaunchDisplayEnv);
+}
 const app = { getPath: (_: 'temp') => ports.tempDir() };
 const genericOAuthSecretIo = ports.secretIo;
 const { readBrowserBackendSettings, readBrowserBackendSettingsState, writeBrowserBackendKind, writeBrowserUseRealProfile, resetBrowserBackendSettings } = ports.settings;
@@ -267,6 +276,22 @@ function currentRealProfileLaunchOpts(): {
   return {
     useRealProfile,
     ...(remembered ? { cdpPort: remembered } : {}),
+  };
+}
+
+function getManagedBrowserIdentity(): {
+  cdpPort: number;
+  cdpHttpUrl: string;
+  managedUserDataDir?: string;
+  useRealProfile: boolean;
+} {
+  const guard = currentGuardIdentity();
+  const parsedPort = Number(new URL(guard.cdpHttpUrl).port);
+  return {
+    cdpPort: Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : lastManagedIdentity.cdpPort,
+    cdpHttpUrl: guard.cdpHttpUrl,
+    ...(guard.managedUserDataDir ? { managedUserDataDir: guard.managedUserDataDir } : {}),
+    useRealProfile: lastManagedIdentity.useRealProfile,
   };
 }
 
@@ -784,5 +809,5 @@ function disposeBrowserRuntime(): Promise<void> {
   externalChromeBackend.beginQuiescence();
   return backendController.dispose().finally(() => externalBackend.dispose());
 }
-return { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind };
+return { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, getManagedBrowserIdentity, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind };
 }
