@@ -582,6 +582,7 @@ export async function hydrateBotProfileRuntime(
     .where(eq(botProfiles.id, row.botId))
     .limit(1);
   if (!profile) return null;
+  if (isCollabLane && profile.status !== 'active') throw new Error('Companion is not active');
   const [version] = await db
     .select()
     .from(botProfileVersions)

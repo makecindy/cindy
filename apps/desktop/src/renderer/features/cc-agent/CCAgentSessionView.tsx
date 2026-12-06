@@ -4344,7 +4344,7 @@ function CCAgentSessionContent({
             || t('orca.createWorker.companionLeadDefaultTitle', { name: botChatIdentity.name });
           const createdLead = await sessionService.create({
             title: leadTitle,
-            ...(form.workingDir ? { workingDir: form.workingDir, workspaceKind: 'project' as const } : {
+            ...(!form.executionDeviceId && form.workingDir ? { workingDir: form.workingDir, workspaceKind: 'project' as const } : {
               ...(session?.workingDir ? { workingDir: session.workingDir } : {}),
               workspaceKind:
                 session?.workspaceKind === 'project'
@@ -4358,6 +4358,7 @@ function CCAgentSessionContent({
             permissionMode: session?.permissionMode,
             fastMode: session?.fastMode,
             providerId: session?.providerId ?? undefined,
+            agentDeviceId: session?.agentDeviceId ?? undefined,
           });
           try {
             await window.electronAPI.maker.enableOrca(createdLead.id, {

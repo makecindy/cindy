@@ -662,7 +662,7 @@ function draftEnableOrcaOptions(
   const workerLocation = cfg.agentDeviceId !== undefined && !cfg.executionDeviceId
     ? { agentDeviceId: cfg.agentDeviceId }
     : {};
-  if (workerLocation.agentDeviceId !== undefined && workerLocation.agentDeviceId !== providersAgentDeviceId) {
+  if (!cfg.botId && !cfg.executionDeviceId && workerLocation.agentDeviceId !== undefined && workerLocation.agentDeviceId !== providersAgentDeviceId) {
     return {
       workerAgent: preferredAgent,
       role: cfg.role,
@@ -678,7 +678,7 @@ function draftEnableOrcaOptions(
     };
   }
   // 放到另一台电脑的 Worker：模型与来源是按那台的目录选的，不能拿本机目录收窄或换 agent。
-  if (cfg.executionDeviceId) {
+  if (cfg.botId || cfg.executionDeviceId) {
     return {
       workerAgent: preferredAgent,
       role: cfg.role,
@@ -691,7 +691,7 @@ function draftEnableOrcaOptions(
       delegateTask: cfg.initialTask,
       ...(deferDelegateTask ? { deferDelegateTask: true } : {}),
       workerPermissionMode: cfg.workerPermissionMode,
-      executionDeviceId: cfg.executionDeviceId,
+      ...(cfg.executionDeviceId ? { executionDeviceId: cfg.executionDeviceId } : {}),
       ...(cfg.agentDeviceId !== undefined ? { agentDeviceId: cfg.agentDeviceId } : {}),
       ...(cfg.executionWorkingDir ? { workingDir: cfg.executionWorkingDir } : {}),
     };

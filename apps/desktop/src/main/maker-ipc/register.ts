@@ -868,7 +868,7 @@ import {
   followMovedCindyAutoRoutes,
   stagedCindyAutoSwitch,
 } from './cindyAutoRouteFollow.js';
-import { readEffectiveBotModelChain, readEffectiveBotModelSelection, setBotModelGroupPreview } from '../maker-host/bot-model-chain-settings-store.js';
+import { readEffectiveBotModelChain, readEffectiveBotModelSelection, readEffectiveBotPrimaryRoute, setBotModelGroupPreview } from '../maker-host/bot-model-chain-settings-store.js';
 import {
   isOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
@@ -12062,10 +12062,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .limit(1);
       if (
         !row ||
-        row.source !== 'bot' ||
+        (row.source !== 'bot' && row.role !== 'collab') ||
         row.status !== 'active' ||
         (row.role !== 'canonical' && row.role !== 'delegation' && row.role !== 'group'
-          && row.role !== 'channel' && row.role !== 'thread' && row.role !== 'routine')
+          && row.role !== 'channel' && row.role !== 'thread' && row.role !== 'routine' && row.role !== 'collab')
       ) {
         return 'not-bot';
       }
@@ -14923,8 +14923,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     } catch {
       caps = {};
     }
-    const chain = Array.isArray(caps.modelChain) ? caps.modelChain : [];
-    const firstRoute = chain[0] && typeof chain[0] === 'object' ? (chain[0] as Record<string, unknown>) : null;
+    const firstRoute = await readEffectiveBotPrimaryRoute(caps);
+    if (!firstRoute) {
+      return { ok: false as const, errorCode: 'INVALID_PARAMS' as const, message: 'Companion has no configured model route' };
+    }
     const rawHarness = typeof firstRoute?.harness === 'string'
       ? firstRoute.harness
       : typeof caps.harness === 'string'
@@ -14967,6 +14969,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(providerId !== undefined ? { providerId } : {}),
       ...(effort ? { effort } : {}),
       ...(fast !== undefined ? { fast } : {}),
+      agentDeviceId: firstRoute.agentDeviceId ?? null,
+      ...(firstRoute.modelGroup ? { modelGroup: firstRoute.modelGroup } : {}),
     };
   }
 
@@ -21031,14 +21035,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     resolveBotWorkerSpec: resolveLocalBotWorkerSpec,
     linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
     unlinkBotCollabSession,
-    notifyBotJoinedCollab: async ({ botId, leadSessionId, workerSessionId }) => {
-      await postCompanionCollabEntryMessage({
-        role: 'worker',
-        botId,
-        leadSessionId,
-        targetSessionId: workerSessionId,
-      });
-    },
     closeWorkerSession: async (sessionId) => {
       if (!maker.getSession(sessionId)) return;
       await maker.closeSession(sessionId);
@@ -21076,6 +21072,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const orcaUiAssignmentDispatchClaims = createOrcaUiAssignmentDispatchClaims();
 
   const orcaLifecycleService = createOrcaLifecycleService({
+    notifyBotJoinedCollab: async ({ botId, leadSessionId, workerSessionId }) => {
+      await postCompanionCollabEntryMessage({
+        role: 'worker',
+        botId,
+        leadSessionId,
+        targetSessionId: workerSessionId,
+      });
+    },
     promoteSideChatLead: async (sessionId, teamId, workerId, assertCurrent) => {
       try {
         await assertCurrent?.();

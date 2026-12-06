@@ -471,6 +471,8 @@ export interface OrcaWorkerCreationDeps {
         providerId?: string | null;
         effort?: OrcaWorkerEffort;
         fast?: boolean | 'ultrafast';
+        agentDeviceId?: string | null;
+        modelGroup?: string;
       }
     | { ok: false; errorCode: 'NOT_FOUND' | 'INVALID_PARAMS'; message: string }
   >;
@@ -478,12 +480,6 @@ export interface OrcaWorkerCreationDeps {
   linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
   /** 回滚清理：移除 collab 伙伴绑定。 */
   unlinkBotCollabSession?(sessionId: string): Promise<void>;
-  /** 可选：Worker 伙伴加入协同成功后，在其主对话写入可点击的协同任务入口消息。 */
-  notifyBotJoinedCollab?(params: {
-    botId: string;
-    leadSessionId: string;
-    workerSessionId: string;
-  }): Promise<void>;
   closeWorkerSession(sessionId: string): Promise<void>;
   archiveWorkerSession(sessionId: string): Promise<void>;
   forgetWorkerSession(sessionId: string): void;
@@ -1221,27 +1217,31 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         request = {
           ...request,
           botId,
+          useCreationPrefs: false,
           ...(!request.agent && !request.modelGroup ? { agent: 'claude-code' as EngineKind } : {}),
         };
-      } else if (deps.resolveBotWorkerSpec) {
+      } else if (deps.resolveBotWorkerSpec && deps.linkBotToCollabSession) {
         const botSpec = await deps.resolveBotWorkerSpec(botId);
         if (!botSpec.ok) return botSpec;
         await assertCurrent?.();
         request = {
           ...request,
           botId: botSpec.botId,
-          ...(!request.agent && !request.modelGroup && botSpec.agent
+          useCreationPrefs: false,
+          ...((!request.agent || (!request.model && !request.providerId)) && !request.modelGroup && botSpec.agent
             ? {
                 agent: botSpec.agent,
-                ...(request.model === undefined && botSpec.model ? { model: botSpec.model } : {}),
+                ...(!request.model?.trim() && botSpec.model ? { model: botSpec.model } : {}),
                 ...(request.providerId === undefined && botSpec.providerId !== undefined ? { providerId: botSpec.providerId } : {}),
                 ...(request.effort === undefined && botSpec.effort ? { effort: botSpec.effort } : {}),
                 ...(request.fast === undefined && botSpec.fast !== undefined ? { fast: botSpec.fast } : {}),
+                ...(request.agentDeviceId === undefined && botSpec.agentDeviceId !== undefined ? { agentDeviceId: botSpec.agentDeviceId } : {}),
+                ...(!request.model && !request.providerId && botSpec.modelGroup ? { modelGroup: botSpec.modelGroup } : {}),
               }
             : {}),
         };
       } else {
-        request = { ...request, botId };
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Companion Workers are unavailable on this host' };
       }
     }
     // 插件引擎是显式选择：不读也不写创建偏好(偏好会同步到其他设备，插件引擎只在本机)。
@@ -2034,14 +2034,6 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           await cleanupBootstrappedWorkerSession(workerSession.id);
           await deps.removeWorker(workerId).catch(() => undefined);
           return toInternalFailure(err);
-        }
-
-        if (params.botId && deps.notifyBotJoinedCollab) {
-          void deps.notifyBotJoinedCollab({
-            botId: params.botId,
-            leadSessionId: params.leadSessionId,
-            workerSessionId: workerSession.id,
-          }).catch(() => undefined);
         }
 
         // Carry the resolved spawn facts through lifecycle/accepted callbacks only;

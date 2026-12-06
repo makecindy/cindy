@@ -28,7 +28,7 @@ const publish = (next: RemoteBot[]) => {
   next = next.map(bot => cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot);
   // A projection lookup is in memory. Never scan localStorage for each delegation result.
   snapshot = next.map(bot => ({ ...bot, readAt: getRemoteBotReadAt(bot.deviceId, bot.id) }));
-  setRemoteBotsSnapshot(owner ? snapshot : empty);
+  setRemoteBotsSnapshot(owner ? snapshot : empty, owner);
   const readStatus = getBotReadStateSyncStatus();
   if (owner && !isSecondaryWindow() && readStatus.phase === 'ready'
     && !readStatus.corruptSources.includes(CACHE_PREFIX + owner)) {

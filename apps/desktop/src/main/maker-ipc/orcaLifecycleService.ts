@@ -118,6 +118,7 @@ export interface OrcaLifecycleDeps {
   setWorkerPermissionMode(workerPermissionMode: OrcaWorkerPermissionMode): void | Promise<void>;
   createWorkerInTeam(params: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & OrcaWorkerCreateRequest, assertCurrent?: () => Promise<void>,
     onCreated?: (assertCreatedCurrent: () => Promise<void>) => void): Promise<OrcaWorkerCreationResult>;
+  notifyBotJoinedCollab?(params: { botId: string; leadSessionId: string; workerSessionId: string }): Promise<void>;
   dispatchWorkerTask(params: {
     targetSessionId: string;
     message: string;
@@ -365,6 +366,11 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       return internalFailure(err);
     }
     await deps.promoteSideChatLead?.(params.leadSessionId, team.id, created.workerId, assertCreatedCurrent);
+    if (params.botId && !created.executionDeviceId) {
+      void deps.notifyBotJoinedCollab?.({
+        botId: params.botId, leadSessionId: params.leadSessionId, workerSessionId: created.workerSessionId,
+      }).catch(() => undefined);
+    }
     deps.broadcastSessionCreated(created.workerSessionId);
     deps.broadcastOrcaWorkerChanged(params.leadSessionId);
     return {
@@ -591,6 +597,11 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     }
 
     await deps.promoteSideChatLead?.(params.leadSessionId, team.id, created.workerId, assertCreatedCurrent);
+    if (params.botId && !created.executionDeviceId) {
+      void deps.notifyBotJoinedCollab?.({
+        botId: params.botId, leadSessionId: params.leadSessionId, workerSessionId: created.workerSessionId,
+      }).catch(() => undefined);
+    }
     deps.broadcastSessionCreated(created.workerSessionId);
     deps.broadcastOrcaWorkerChanged(params.leadSessionId);
     return {

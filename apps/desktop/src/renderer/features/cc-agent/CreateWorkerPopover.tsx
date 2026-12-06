@@ -502,7 +502,6 @@ export function CreateWorkerPopover({
     () => (selectedBotKey ? eligibleCompanions.find((item) => item.key === selectedBotKey && item.supported) ?? null : null),
     [eligibleCompanions, selectedBotKey],
   );
-  const selectedRemoteBot = selectedCompanion?.kind === 'remote' ? selectedCompanion : null;
   // 选中的插件引擎；null = 用内置模型。支持本机、同账号其他电脑与分享的插件引擎，也支持被控/远端执行电脑。
   // 被停用、卸载或报告不可用时按没选处理，回到下面的内置模型。
   const [pluginEngine, setPluginEngine] = useState<PluginEngineSelection | null>(null);
@@ -1568,6 +1567,12 @@ export function CreateWorkerPopover({
         selectExecutionDevice(null);
       }
       setSelectedBotKey(choice.key);
+      modelSelectionChosenRef.current = false;
+      restoredModelSelectionRef.current = false;
+      setPluginEngine(null);
+      setPluginEngineOrigin(null);
+      setModelGroup(null);
+      setModelGroupOrigin(null);
       const bot = choice.bot;
       const primaryRoute = bot.capabilities?.modelChain?.[0];
       const rawHarness = primaryRoute?.harness ?? bot.capabilities?.harness;
@@ -1580,14 +1585,30 @@ export function CreateWorkerPopover({
       const nextProvider = primaryRoute?.providerId ?? bot.capabilities?.providerId ?? null;
       const nextEffort = (primaryRoute?.effort ?? bot.capabilities?.effort ?? '') as Effort;
       const nextFast = primaryRoute?.fastMode ?? bot.capabilities?.fastMode ?? false;
+      const nextLocation = primaryRoute?.agentDeviceId ?? bot.capabilities?.agentDeviceId ?? null;
+      if (rawHarness === 'acp' && nextProvider && nextModel) {
+        modelSelectionChosenRef.current = true;
+        restoredModelSelectionRef.current = false;
+        setAgentDeviceId(nextLocation);
+        setPluginEngine({
+          providerId: nextProvider,
+          modelId: nextModel,
+          ...(nextLocation ? { deviceId: nextLocation } : {}),
+          ...(nextEffort ? { effort: nextEffort as PluginEngineEffort } : {}),
+        });
+        setPluginEngineOrigin('restored');
+        setModelGroup(primaryRoute?.modelGroup ?? null);
+        setModelGroupOrigin(primaryRoute?.modelGroup ? 'restored' : null);
+        return;
+      }
       if (nextAgent && nextModel) {
         modelSelectionChosenRef.current = true;
         restoredModelSelectionRef.current = false;
         setPluginEngine(null);
         setPluginEngineOrigin(null);
-        setModelGroup(null);
-        setModelGroupOrigin(null);
-        setAgentDeviceId(primaryRoute?.agentDeviceId ?? bot.capabilities?.agentDeviceId ?? null);
+        setModelGroup(primaryRoute?.modelGroup ?? null);
+        setModelGroupOrigin(primaryRoute?.modelGroup ? 'restored' : null);
+        setAgentDeviceId(nextLocation);
         setAgent(nextAgent);
         setModel(nextModel);
         setProviderSource(nextProvider);
@@ -1751,11 +1772,12 @@ export function CreateWorkerPopover({
     !companionLaunchContext
     || initialTask.trim().length > 0
     || (companionHasContext && carrySourceContext);
-  const usingRemoteCompanionDefaults = Boolean(
-    selectedRemoteBot && !modelSelectionChosenRef.current && !pluginEngine && !customModelGroup,
+  const usingCompanionDefaults = Boolean(
+    selectedCompanion && !modelSelectionChosenRef.current && !pluginEngine && !modelGroup,
   );
   const canCreate =
     !resettingPermission &&
+    (!selectedBotKey || !!selectedCompanion) &&
     (!localProjectEnabled || project.ready) &&
     !isSubmitting &&
     companionGoalSatisfied &&
@@ -1764,8 +1786,8 @@ export function CreateWorkerPopover({
     !remoteDirInvalid &&
     (!requireWorkerPermissionModeSupport || !remoteWorkerPermissionModeUnsupported) &&
     // 远端伙伴未显式改模型时由目标电脑按该伙伴自己的模型配置启动，不阻塞于远端通用目录。
-    (usingRemoteCompanionDefaults
-      ? executionDevice?.supportsCompanionWorker === true
+    (usingCompanionDefaults
+      ? selectedCompanion?.kind === 'local' || executionDevice?.supportsCompanionWorker === true
       : pluginEngine
         ? !!activePluginEngine && !agentLocationUnsendable
         : customModelGroup
@@ -2056,19 +2078,17 @@ export function CreateWorkerPopover({
         ? effort
         : (submitEffortMeta?.defaultEffort ?? undefined);
     try {
-      const deferModelToRemoteCompanion = Boolean(
-        selectedRemoteBot && !modelSelectionChosenRef.current && !modelGroup,
-      );
+      const deferModelToCompanion = usingCompanionDefaults;
       await onCreate({
         ...(localProjectEnabled ? project.fields : {}),
         role: activeRole,
         ...(selectedCompanion ? { botId: selectedCompanion.id } : {}),
         agent,
-        model: deferModelToRemoteCompanion ? '' : model,
+        model: deferModelToCompanion ? '' : model,
         ...(modelGroup ? { modelGroup } : {}),
-        effort: deferModelToRemoteCompanion ? undefined : submitEffort,
-        fast: deferModelToRemoteCompanion ? undefined : (currentModelSupportsFast ? fast : undefined),
-        providerId: deferModelToRemoteCompanion ? null : submitProviderId,
+        effort: deferModelToCompanion ? undefined : submitEffort,
+        fast: deferModelToCompanion ? undefined : (currentModelSupportsFast ? fast : undefined),
+        providerId: deferModelToCompanion ? null : submitProviderId,
         ...(companionLaunchContext ? { carrySourceContext: effectiveCarrySourceContext } : {}),
         initialTask: effectiveInitialTask,
         ...(supportsWorkerPermissionModeSelection && !followingPermission
@@ -2084,7 +2104,7 @@ export function CreateWorkerPopover({
           : {}),
         // 任务所在电脑支持时总是显式带上 Worker 的 Agent 位置(null = 任务所在电脑)，不依赖
         // 创建时 Lead 的位置；不支持的老被控端不带，Worker 跟 Lead(与面板读的目录一致)。
-        ...(agentLocationSelectable ? { agentDeviceId } : {}),
+        ...(agentLocationSelectable && !deferModelToCompanion ? { agentDeviceId } : {}),
       });
     } finally {
       submittingRef.current = false;
@@ -2128,7 +2148,7 @@ export function CreateWorkerPopover({
     leadDeviceId,
     remoteRoles,
     selectedCompanion,
-    selectedRemoteBot,
+    usingCompanionDefaults,
     companionLaunchContext,
     companionHasContext,
     carrySourceContext,

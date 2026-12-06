@@ -212,6 +212,13 @@ describe('orca remote worker host', () => {
     expect(deps.openSession).toHaveBeenCalledTimes(1);
   });
 
+  it('does not acknowledge a retry when a persisted companion binding is absent', async () => {
+    const { host, deps } = setup();
+    await host.open({ ...request, botId: 'buddy' });
+    await expect(host.open({ ...request, botId: 'buddy' })).rejects.toThrow(/PRECONDITION_FAILED/);
+    expect(deps.openSession).toHaveBeenCalledOnce();
+  });
+
   it.each(['archived', 'deleted'] as const)('does not reopen a %s task after rebuilding the host', async status => {
     const { host, deps, sessions } = setup();
     await host.open(request);

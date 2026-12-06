@@ -1418,6 +1418,8 @@ export function getMaker(): Maker {
               cursor: null,
               order: order ?? 'desc',
             });
+            // The source is a bounded context excerpt, not a continuation of Lead history.
+            page = { ...page, nextCursor: null, hasMore: false };
           }
         }
         return {

@@ -42,6 +42,8 @@ export type RemoteCompanionWorkerSpecResult =
       providerId?: string | null;
       effort?: string;
       fast?: boolean | 'ultrafast';
+      agentDeviceId?: string | null;
+      modelGroup?: string;
     }
   | { ok: false; errorCode: string; message: string };
 
@@ -100,6 +102,8 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
           ...(spec.providerId !== undefined && spec.providerId !== null ? { providerId: spec.providerId } : {}),
           ...(spec.effort ? { effort: spec.effort } : {}),
           ...(spec.fast !== undefined ? { fastMode: spec.fast } : {}),
+          ...(spec.agentDeviceId !== undefined ? { agentDeviceId: spec.agentDeviceId } : {}),
+          ...(spec.modelGroup ? { modelGroup: spec.modelGroup, agentKind: spec.agent === 'acp' ? 'claude-code' : spec.agent } : {}),
         };
       }
     }
@@ -311,6 +315,9 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
               ? await deps.readExistingCompanion(request.sessionId).catch(() => null)
               : null;
             assertOwner?.();
+            if (request.botId && existingCompanion?.id !== request.botId) {
+              fail('PRECONDITION_FAILED', 'remote companion binding is missing or differs');
+            }
             return {
               sessionId: request.sessionId,
               workingDir: existing.workingDir ?? '',
@@ -318,7 +325,7 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
               agentKind: existing.agentKind,
               effort: existing.effort,
               fastMode: existing.fastMode,
-              ...(request.modelGroup || request.agentDeviceId !== undefined || existing.agentKind === 'acp'
+              ...(request.botId || request.modelGroup || request.agentDeviceId !== undefined || existing.agentKind === 'acp'
                 ? { agentDeviceId: existing.agentDeviceId ?? null, providerId: existing.providerId ?? null } : {}),
               ...(existingCompanion ? { companion: existingCompanion } : {}),
             };
