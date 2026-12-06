@@ -118,7 +118,7 @@ export function useMobileModelPreferences(scope: string, visible = true, transie
     value: transient && draft?.scope === effectiveScope
       ? draft.value
       : { favorites: remote.items, engines } as MobileModelPreferences,
-    save: async (value: MobileModelPreferences) => {
+    save: async (value: MobileModelPreferences, options?: { removeEngineKey?: string }) => {
       if (transient) {
         if (scopeRef.current === effectiveScope) setDraft({ scope: effectiveScope, value });
         return;
@@ -127,7 +127,8 @@ export function useMobileModelPreferences(scope: string, visible = true, transie
       if (scopeRef.current !== effectiveScope) return;
       const currentState = state?.scope === effectiveScope ? state : null;
       const prevEngines = currentState?.value.engines ?? EMPTY_PREFERENCES.engines;
-      if (currentState && JSON.stringify(prevEngines) === JSON.stringify(value.engines)) return;
+      const explicitResetUnhydrated = !currentState?.hydratedFromDisk && !!options?.removeEngineKey;
+      if (currentState && JSON.stringify(prevEngines) === JSON.stringify(value.engines) && !explicitResetUnhydrated) return;
       let nextEngines: Record<string, AgentKind> = value.engines;
       let preservedFavorites = currentState ? currentState.value.favorites : [];
       if (!currentState?.hydratedFromDisk) {
@@ -142,6 +143,7 @@ export function useMobileModelPreferences(scope: string, visible = true, transie
           for (const modelKey of Object.keys(prevEngines)) {
             if (!(modelKey in value.engines)) delete mergedEngines[modelKey];
           }
+          if (options?.removeEngineKey) delete mergedEngines[options.removeEngineKey];
           nextEngines = mergedEngines;
           preservedFavorites = recovered.value.favorites;
         } catch (err) {

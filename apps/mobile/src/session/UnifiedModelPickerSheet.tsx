@@ -2802,7 +2802,7 @@ function UnifiedModelPickerSheetBody(
           const key = modelKey(enginePrefStored.providerId, enginePrefStored.modelId);
           if (reset) delete engines[key];
           else engines[key] = config.agent;
-          await prefs.save({ ...prefs.value, engines });
+          await prefs.save({ ...prefs.value, engines }, reset ? { removeEngineKey: key } : undefined);
         }
         if (reset) {
           // Reset the model's overrides, including the previous engine's

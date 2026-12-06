@@ -217,4 +217,29 @@ describe('useMobileModelPreferences', () => {
     expect(latest.value.engines).toEqual({ 'existing:model': 'pi', 'new:model': 'codex' });
     expect(JSON.parse(h.store.get(scopedKey)!).engines).toEqual({ 'existing:model': 'pi', 'new:model': 'codex' });
   });
+
+  it('applies explicit reset deletion during unhydrated recovery while preserving unrelated persisted engines', async () => {
+    setMobileAuthOwner('u1', 'global');
+    const accountKey = getMobileAuthOwner().accountKey;
+    const scopedKey = `cindy:mobileModelPicker:v1:${accountKey}:["u1","devA"]`;
+    h.store.set(
+      scopedKey,
+      JSON.stringify({ favorites: [], engines: { 'reset:model': 'pi', 'keep:model': 'codex' } }),
+    );
+
+    h.getItem.mockRejectedValueOnce(new Error('transient io failure'));
+    await act(async () => {
+      root.render(createElement(Probe, { scope: '["u1","devA"]' }));
+    });
+    expect(latest.ready).toBe(true);
+    expect(latest.value.engines).toEqual({});
+
+    // Explicit reset passes empty engines map plus removeEngineKey: must delete reset:model on disk and keep keep:model.
+    await act(async () => {
+      await latest.save({ favorites: [], engines: {} }, { removeEngineKey: 'reset:model' });
+    });
+    expect(latest.storageError).toBeNull();
+    expect(latest.value.engines).toEqual({ 'keep:model': 'codex' });
+    expect(JSON.parse(h.store.get(scopedKey)!).engines).toEqual({ 'keep:model': 'codex' });
+  });
 });
