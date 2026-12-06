@@ -41,7 +41,8 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import { readMessageSourceDevice } from '@cindy/maker-shared/message-source';
-import { buildClientEnvironmentNote } from './mobileClientPromptNote.js';
+import { buildClientEnvironmentNote, isSessionCommandMessage } from './mobileClientPromptNote.js';
+import { isOwnerManualInput } from '../input-handoff/ownerMessage.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
@@ -358,13 +359,18 @@ export function withReplaySourceNotes(
   wire: OverflowReplayWireMessage,
   agentMeta: Record<string, unknown> | null | undefined,
   sendToSession?: AgentSendToSessionHint,
+  sessionCommandNames?: readonly string[],
 ): OverflowReplayWireMessage {
   if (!agentMeta) return wire;
+  // 重放的是本会话可派发的命令时同样不能前置说明：命令离开开头后 CLI 只当普通文本，
+  // 重放这一轮就白跑（与派发侧的占位规则一致）。带图片 / 文件的消息不算命令轮。
+  if (isSessionCommandMessage(wire, sessionCommandNames)) return wire;
+  const visibleText = typeof wire === 'string' ? wire : extractPlainText(wire.content);
   const sourceNote = buildWireMessageSourceNote(
     { origin: agentMeta.origin, sourcePlugin: agentMeta.sourcePlugin, sharedTaskAuthor: agentMeta.sharedTaskAuthor,
       autoReviewUserText: agentMeta.autoReviewUserText },
     {
-      visibleText: typeof wire === 'string' ? wire : extractPlainText(wire.content),
+      visibleText,
       autoResume: agentMeta.autoResume === true,
       sendToSession,
     },
@@ -379,12 +385,31 @@ export function withReplaySourceNotes(
   return typeof next === 'string' ? { type: 'user', content: next } : (next as OverflowReplayWireMessage);
 }
 
-/** 没有来源说明时沿用原有的 agentFacingWireContent（行为不变），有则交带说明的 wire。 */
+/**
+ * 没有来源说明时沿用原有的 agentFacingWireContent（行为不变），有则交带说明的 wire。
+ * 命令轮是例外：说明不能前置，交回旧会话确认过的那份 payload 原样重放 —— 命令本来就在
+ * 第一块，它后面的会话引用 / 仅模型上下文 / 附件都还在，不按信封重装（那会丢掉引用，
+ * 还会把一次普通消息改判成原生命令）。
+ */
 function replayWireWithSourceNotes(
   sourceWire: OverflowReplayWireMessage,
   plan: Extract<OverflowRolloverPlan, { action: 'rebuild' }>,
   sendToSession?: AgentSendToSessionHint,
+  sessionCommandNames?: readonly string[],
 ): unknown {
+  // 形态判定与派发侧共用（`singleTextContent` + 命令清单）：带图片 / 文件或正文之外还有
+  // 文本块的消息不是命令轮，重放照常补来源说明，与首次派发一致。
+  // 命令豁免只给用户本人的输入：来源方（任务 / 调度 / 插件 / 共享任务成员）写下的
+  // `/name` 不是用户点的，重放照常补来源说明、留在普通文本里，不能借重放调起
+  // `explicit-only` 的 Skill（与派发侧 `isOwnerManualInput` 同一口径）。
+  const meta = plan.sourceUserAgentMeta;
+  const ownerManualInput = isOwnerManualInput({
+    origin: meta?.origin,
+    sourcePlugin: meta?.sourcePlugin,
+    sharedTaskAuthor: meta?.sharedTaskAuthor,
+    botTaskCoordination: meta?.botTaskCoordinationInput,
+  });
+  if (ownerManualInput && isSessionCommandMessage(sourceWire, sessionCommandNames)) return sourceWire;
   const withNotes = withReplaySourceNotes(sourceWire, plan.sourceUserAgentMeta, sendToSession);
   return withNotes === sourceWire ? plan.sourceUserAgentFacingWireContent : withNotes;
 }
@@ -510,6 +535,8 @@ export interface ContextOverflowRolloverDeps {
     isTurnRunning(): boolean;
     listBackgroundTasks?(): ReadonlyArray<unknown>;
     getUsageSnapshot?(): { contextTokens: number; contextWindow: number; needsRollover?: boolean };
+    /** Claude 会话能派发的命令名；重放命令时不再前置说明。 */
+    readSessionCommandNames?(): Promise<readonly string[] | undefined> | undefined;
   } | null | undefined;
   /**
    * The task's runtime whatever its engine, a plugin engine's included (getLiveSession reads only
@@ -545,13 +572,19 @@ export interface ContextOverflowRolloverDeps {
     sessionId: string,
     content: unknown,
     agentFacingWireContent?: unknown,
-    recovery?: { signal?: AbortSignal; continueFromHistory?: false } | {
+    recovery?: {
+      signal?: AbortSignal;
+      continueFromHistory?: false;
+      /** 旧会话已确认的命令清单：新运行时可能还没初始化完，读出来是「不知道」。 */
+      sessionCommandNames?: readonly string[];
+    } | {
       signal?: AbortSignal;
       continueFromHistory: true;
       piCacheCompatibility?: PiCacheCompatibility;
       sourceUserContent: unknown;
       sourceUserClientId: string;
       sourceCapabilitySelectionText: string;
+      sessionCommandNames?: readonly string[];
     },
   ): Promise<{ accepted: boolean }>;
   getRecoveryAbortSignal?(sessionId: string, skippedInput?: ClaimedOversizedInput): AbortSignal;
@@ -954,13 +987,20 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         continuedInputs.set(sessionId, plan.sourceUserClientId);
       }
 
-      if (runtime) await deps.closeSession(sessionId);
-      signal?.throwIfAborted();
-      if (checkExternalOwner && deps.hasExternalRecoveryOwner?.(sessionId)) return false;
       const sourceWire = persistedUserContentToWireMessage(
         plan.sourceUserAgentFacingWireContent ?? plan.sourceUserContent,
       );
       const sourceText = typeof sourceWire === 'string' ? sourceWire : sourceWire.content;
+      // 命令清单在关运行时之前读（读的是本会话引擎当时的清单），只在原始输入行首是斜杠
+      // 时才读；读失败按「不知道」降级，与派发侧的占位规则保持一致。
+      const replayLeadsWithSlash = extractPlainText(plan.sourceUserContent).trimStart().startsWith('/');
+      const sessionCommandNames = replayLeadsWithSlash
+        ? await Promise.resolve(live?.readSessionCommandNames?.()).catch(() => undefined)
+        : undefined;
+      signal?.throwIfAborted();
+      if (runtime) await deps.closeSession(sessionId);
+      signal?.throwIfAborted();
+      if (checkExternalOwner && deps.hasExternalRecoveryOwner?.(sessionId)) return false;
       const label = engineLabelForOverflow(sessionRow.agentKind);
       const { handoff, handoffCoverage } = buildHandoff(plan.handoffMessages, {
         fromLabel: label,
@@ -995,14 +1035,15 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       const replay = await deps.replayUserMessage(
         sessionId,
         oversized ? CODEX_HISTORY_CONTINUE_MESSAGE : plan.sourceUserContent,
-        oversized ? undefined : replayWireWithSourceNotes(sourceWire, plan, sendToSession),
+        oversized ? undefined : replayWireWithSourceNotes(sourceWire, plan, sendToSession, sessionCommandNames),
         oversized ? {
           signal,
           continueFromHistory: true,
           sourceUserContent: plan.sourceUserContent,
           sourceUserClientId: plan.sourceUserClientId,
           sourceCapabilitySelectionText: typeof sourceText === 'string' ? sourceText : extractPlainText(sourceText),
-        } : { signal },
+          sessionCommandNames,
+        } : { signal, sessionCommandNames },
       );
       signal?.throwIfAborted();
       if (!replay.accepted) {

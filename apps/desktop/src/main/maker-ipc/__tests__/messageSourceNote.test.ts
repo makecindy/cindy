@@ -6,7 +6,7 @@ import { bindTaskActionInput } from '../taskActionAuthorization.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { HOST_ONLY_AGENT_PREFIX, buildMakerUserMessage, sanitizeQueuedMessageForPersistence } from '../../../shared/agentInputQueue';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn';
 
@@ -15,6 +15,9 @@ import {
   readWireSourceDevice,
   readWireSourcePlugin,
 } from '../messageSourceNote';
+import { createMakerSteerTransaction } from '../makerSteerTransaction';
+import { createWireNoteMemory } from '../wireNoteMemory';
+import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
 
 const taskOrigin = {
   kind: 'session',
@@ -204,6 +207,77 @@ describe('wire source readers', () => {
   });
 });
 
+// Issue 11637, regression: steer(插话)与 send 事务各自组装说明,命令清单也要到达这一路。
+// 从手机插话 `/subtask-fork ping` 时正文原样送达;下一条普通插话仍带设备说明。
+describe('steer keeps a session command at the head of the wire input', () => {
+  const phone = { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' as const };
+
+  function steerWith(commandNames: readonly string[] | undefined) {
+    const steer = vi.fn(async (_content: string, _opts: Record<string, unknown>) => {});
+    const session = {
+      steer,
+      agentKind: 'claude-code' as const,
+      capabilities: { sameTurnSteer: { supported: true } },
+      isTurnRunning: () => true,
+      getTurnGeneration: () => 1,
+      readSessionCommandNames: async () => commandNames,
+    };
+    const transaction = createMakerSteerTransaction({
+      maker: { getSession: () => session as never, getSessionMeta: async () => ({}) },
+      assertInputAllowed: async () => {},
+      assertInputCurrent: () => {},
+      prepareUserMessageForAgent: async (_id, message) => message as string,
+      readReplyQuoteNote: async () => null,
+      readAutoReviewHistory: async () => [],
+      readSessionSource: async () => null,
+      getHostSourceDevice: () => ({ deviceId: 'mac-1', name: 'Mac' }),
+      getResolvedMainLocale: () => null,
+      getMainClassicalStyle: () => DEFAULT_CLASSICAL_REPLY_STYLE,
+      wireNoteMemory: createWireNoteMemory(),
+      inputHandoffSteerNote: () => null,
+      inputHandoffNoteDelivered: () => {},
+      mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume() {} }),
+      publishUiSessionIntervention: () => {},
+      log: { info() {}, warn() {}, debug() {} },
+    });
+    return { steer, transaction };
+  }
+
+  it('delivers the command verbatim and still notes the next ordinary steer', async () => {
+    const { steer, transaction } = steerWith(['subtask-fork']);
+    await transaction('session-1', '/subtask-fork ping', { sourceDevice: phone });
+    expect(vi.mocked(steer).mock.calls[0][0]).toBe('/subtask-fork ping');
+    await transaction('session-1', '继续', { sourceDevice: phone });
+    expect(vi.mocked(steer).mock.calls[1][0]).toContain('[客户端说明]');
+  });
+
+  it('notes an input whose command list is unknown', async () => {
+    const { steer, transaction } = steerWith(undefined);
+    await transaction('session-1', '/subtask-fork ping', { sourceDevice: phone });
+    expect(vi.mocked(steer).mock.calls[0][0]).toContain('[客户端说明]');
+  });
+
+  // Issue 11637 review (Codex P1): 命令豁免只给用户本人的输入。另一个任务 / 插件插话写下的
+  // `/name` 不是用户点的，仍要加来源说明、留在普通文本里。
+  it('keeps a source-authored catalog command as ordinary text', async () => {
+    const { steer, transaction } = steerWith(['subtask-fork']);
+    await transaction('session-1', '/subtask-fork ping', {
+      sourceOrigin: { kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: '周报', displayText: 'hello' },
+    });
+    const sent = vi.mocked(steer).mock.calls[0][0] as string;
+    expect(sent).toContain('[消息来源]');
+    expect(sent.endsWith('/subtask-fork ping')).toBe(true);
+
+    const plugin = steerWith(['subtask-fork']);
+    await plugin.transaction('session-1', '/subtask-fork ping', {
+      sourcePlugin: { pluginId: 'p-1', name: 'Reviewer' },
+    });
+    const pluginSent = vi.mocked(plugin.steer).mock.calls[0][0] as string;
+    expect(pluginSent).toContain('[消息来源]');
+    expect(pluginSent.endsWith('/subtask-fork ping')).toBe(true);
+  });
+});
+
 describe('delivery-path wiring (source contract)', () => {
   const read = (rel: string) =>
     readFileSync(resolve(process.cwd(), rel), 'utf8').replace(/\r\n?/g, '\n');
@@ -236,7 +310,11 @@ describe('delivery-path wiring (source contract)', () => {
       'async function sendUserMessageWithAwaitedGitBaseline',
       'async function readSenderIdentity',
     );
-    expect(direct).toContain('shouldPrependMobileClientPromptNote(message, session.agentKind)');
+    // Issue 11637 review (Codex P1): 命令清单只对用户本人输入的轮次生效。
+    expect(direct).toContain('const ownerManualInput = isOwnerManualInput({ origin: source?.origin, sourcePlugin: source?.sourcePlugin });');
+    expect(direct).toContain('const allowsWireNotes = shouldPrependMobileClientPromptNote(message, session.agentKind, sessionCommandNames)');
+    // 命令轮里交接同样让开,留到下一条普通消息。
+    expect(direct).toContain('const pendingHandoff = allowsWireNotes ? await agentHandoffPending.peek(session.id) : null;');
     expect(direct).toContain(
       'prependNoteToWireUserMessage(withHandoff as HandoffWireMessage, sourceNote)',
     );

@@ -96,23 +96,35 @@ function singleTextContent(message: unknown): string | null {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return null;
   const content = (message as { content?: unknown }).content;
   if (typeof content === 'string') return content;
-  if (!Array.isArray(content) || content.length !== 1) return null;
-  const part = content[0];
+  if (!Array.isArray(content) || content.length === 0) return null;
+  const [part, ...rest] = content;
   if (!part || typeof part !== 'object' || Array.isArray(part)) return null;
   const { type, text } = part as { type?: unknown; text?: unknown };
-  return (
-    (type === 'text' || type === 'input_text' || type === 'output_text')
-    && typeof text === 'string'
-  ) ? text : null;
+  if (type !== 'text' && type !== 'input_text' && type !== 'output_text') return null;
+  if (typeof text !== 'string') return null;
+  // 引用文件时队列消息是 `[text, mention…]`（agentInputQueue 的 buildMakerUserMessage）：
+  // mention 只是元数据，正文仍在第一块，Claude 侧折叠回纯文本时命令仍在开头。
+  // 图片 / 文件块不算 —— 它们会把正文挤出开头，那种消息照旧加说明。
+  const metadataOnly = rest.every((block) => (
+    block !== null && typeof block === 'object' && !Array.isArray(block)
+    && (block as { type?: unknown }).type === 'mention'
+  ));
+  return metadataOnly ? text : null;
 }
 
 /**
  * 原生命令必须位于消息开头；环境说明不能抢占这个位置。
- * Claude 旁路 /compact 和 Learn 技能调用；Pi 与插件引擎的 slash 输入交由各自的命令发现处理。
+ * Claude 旁路 /compact、Learn 技能调用，以及当前会话命令清单里的命令与 Skill
+ * （含 `disable-model-invocation: true` 的 Skill —— 模型看不到它，但用户手打 `/name` 能派发）；
+ * Pi 与插件引擎的 slash 输入交由各自的命令发现处理。
+ *
+ * `sessionCommandNames` 由会话从引擎自己的命令清单读出，未知时（远端或不支持上报）
+ * 传 undefined：那时不认任何自定义命令，保持加说明的旧行为。
  */
 export function shouldPrependMobileClientPromptNote(
   message: unknown,
   agentKind: string,
+  sessionCommandNames?: readonly string[],
 ): boolean {
   const text = singleTextContent(message);
   // Pi owns command discovery. Leave slash inputs intact so its runtime can
@@ -139,8 +151,61 @@ export function shouldPrependMobileClientPromptNote(
   if (text === null) return true;
   // Learn's exact-path pin is expanded at the provider boundary, where the
   // command must still lead the input. Keep its aliases free of wire notes.
-  return !/^\/compact(?:\s|$)/.test(text)
-    && !/^\/(?:(?:skill|cindy):)?learn(?:\s|$)/i.test(text.trimStart());
+  if (isBuiltinHeadCommand(text)) {
+    return false;
+  }
+  return !startsWithSessionCommand(text, sessionCommandNames);
+}
+
+/** 内置命令：无论会话命令清单说什么都不加说明（`/compact` 与 Learn 别名）。 */
+function isBuiltinHeadCommand(text: string): boolean {
+  return /^\/compact(?:\s|$)/.test(text)
+    || /^\/(?:(?:skill|cindy):)?learn(?:\s|$)/i.test(text.trimStart());
+}
+
+/**
+ * 当前会话能派发的命令名；只对 Claude 且行首是斜杠时去问会话，其余一律 undefined。
+ * 读失败/超时同样是 undefined —— 调用方按「不知道」保持加说明的旧行为。
+ *
+ * 内置命令（`/compact`、Learn 别名）先在这里挡掉：判定不看清单，读了也白等一次
+ * SDK 应答（上限 5s），而这段时间发生在进 send/steer 之前，用户会看到发送卡住。
+ */
+export async function readSessionCommandNamesForInput(
+  session: { agentKind: string; readSessionCommandNames?(): Promise<readonly string[] | undefined> | undefined },
+  message: unknown,
+): Promise<readonly string[] | undefined> {
+  if (session.agentKind !== 'claude-code') return undefined;
+  const text = singleTextContent(message);
+  // 与 `startsWithSessionCommand` 同一个 token 判据：斜杠必须在字节 0、后面跟非空白。
+  // 缩进的斜杠（`  /name`）和单独的 `/` 永远命中不了清单，读了只会白等一次 SDK 应答。
+  if (text === null || !/^\/\S/.test(text) || isBuiltinHeadCommand(text)) return undefined;
+  try {
+    return await session.readSessionCommandNames?.();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 行首 `/name` 的 name 是否在本会话的命令清单里。斜杠后的整名直接与清单比较，
+ * 不另加比引擎更窄的命名限制（SkillHub 允许 `123-review` 这类数字开头的名字，
+ * 插件 Skill 会挂成 `cindy-plugin-demo:123-review`）；清单外的相似词（`/compactness`）、
+ * 路径（`/tmp/...`）与未注册命令仍按普通消息处理。
+ */
+export function startsWithSessionCommand(text: string, names?: readonly string[]): boolean {
+  if (!names?.length) return false;
+  const match = /^\/(\S+)/.exec(text);
+  return match !== null && names.includes(match[1]!);
+}
+
+/**
+ * 消息形态层面的命令判定：只有正文在第一块、其余块都是 mention 元数据时才算命令轮，
+ * 带图片 / 文件的消息一律不算（与派发侧 `shouldPrependMobileClientPromptNote` 同一规则）。
+ * 重放侧与派发侧共用，避免一边加说明、另一边跳过。
+ */
+export function isSessionCommandMessage(message: unknown, names?: readonly string[]): boolean {
+  const text = singleTextContent(message);
+  return text !== null && startsWithSessionCommand(text, names);
 }
 
 /**

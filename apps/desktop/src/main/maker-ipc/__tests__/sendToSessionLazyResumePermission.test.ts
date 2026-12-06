@@ -53,6 +53,10 @@ import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
 import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
+import { shouldPrependMobileClientPromptNote as shouldPrependMobileClientPromptNoteReal } from '../mobileClientPromptNote.js';
+import { isOwnerManualInput } from '../../input-handoff/ownerMessage.js';
+import { prependHandoffToUserMessage, prependNoteToWireUserMessage as prependNoteToWireUserMessageReal } from '../agentHandoff.js';
+import { buildWireMessageSourceNote } from '../messageSourceNote.js';
 import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
 import { checkWorktreeBaseRefArg } from '../../worktree/sourceRef.js';
 import { isInSystemTemporaryDirectory } from '../../worktree/temporaryLocation.js';
@@ -64,6 +68,14 @@ import { providerGroupSwitchCause } from '../../provider-group/failurePolicy.js'
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import { toGroupTaskFile } from '../groupTaskFiles.js';
+
+// 说明判定与交接拼接在 harness 里默认都是桩；这条用例要验证它们组合起来的真实结果。
+const wireNotesReal = {
+  shouldPrependMobileClientPromptNote: shouldPrependMobileClientPromptNoteReal,
+  prependHandoffToUserMessage,
+  prependNoteToWireUserMessage: prependNoteToWireUserMessageReal,
+  buildWireMessageSourceNote,
+};
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
   /\r\n?/g,
@@ -274,6 +286,8 @@ function botTaskDispatchHarness(
     agentHandoffPending: { peek: asyncNoop },
     wireNoteMemory: createWireNoteMemory(),
     shouldPrependMobileClientPromptNote: () => false,
+    readSessionCommandNamesForInput: asyncNoop,
+    isOwnerManualInput,
     channelTurnReservation, channelTurnSourceFor, captureHostWakeRoute, hostWakeRouteFor, runHostWake, stampHostWakeInput,
     beginTurnChangeSetAtDispatch: asyncNoop,
     // Plugin-engine guards from register.ts use the real helpers.
@@ -2565,5 +2579,52 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect(runModelGroup).not.toHaveBeenCalled();
     expect(h.sentTo).toEqual([]);
+  });
+});
+
+// Issue 11637 review (Greptile / Codex P1): 空闲直发是第三条派发点。待交接内容同样会让到
+// 命令前面,所以命令轮要把交接顺延到下一条普通消息 —— 否则命令仍被顶开、交接还被消费掉。
+describe('idle direct send keeps a session command first', () => {
+  const run = async (message: string, commandNames: readonly string[]) => {
+    const sent: unknown[] = [];
+    const live = {
+      id: 'child',
+      agentKind: 'claude-code',
+      remoteHostId: null,
+      isTurnRunning: () => false,
+      getStatus: () => 'active',
+      send: async (wire: unknown) => { sent.push(wire); return { accepted: true }; },
+    };
+    const peek = vi.fn(async () => 'HANDOFF-TEXT');
+    const consume = vi.fn();
+    const h = botTaskDispatchHarness(
+      { child: { permissionMode: 'auto', planModeEnabled: false } },
+      { child: live },
+      {
+        agentHandoffPending: { peek, consume },
+        readSessionCommandNamesForInput: async () => commandNames,
+        ...wireNotesReal,
+      },
+    );
+    const result = await h.sendToSessionInternal({
+      targetSessionId: 'child',
+      message,
+      persistedContent: message,
+    });
+    return { result, wire: sent[0], peek, consume };
+  };
+
+  it('defers the pending handoff for a catalog command and keeps the command at position 0', async () => {
+    const { result, wire, peek } = await run('/subtask-fork ping', ['subtask-fork']);
+    expect(result).toMatchObject({ ok: true });
+    expect(peek).not.toHaveBeenCalled();
+    // 正文逐字节是命令本身，交接没有被消费掉也没挤到前面。
+    expect(wire).toEqual({ type: 'user', content: '/subtask-fork ping' });
+  });
+
+  it('still prepends the pending handoff for an ordinary message', async () => {
+    const { wire, peek } = await run('继续', ['subtask-fork']);
+    expect(peek).toHaveBeenCalledWith('child');
+    expect((wire as { content: string }).content).toContain('HANDOFF-TEXT');
   });
 });

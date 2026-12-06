@@ -15,3 +15,17 @@ export interface MessageSource {
 export function isOwnerOwnMessage(source: MessageSource): boolean {
   return !(source.sharedTaskAuthor || source.sourcePlugin || source.botTaskCoordination || source.appMessageGuard);
 }
+
+/**
+ * The owner typing here: their own words, not relayed by another task, a schedule, a group, a
+ * plugin or an App card. A `/name` may only open a native command round for this input — one a
+ * model, a schedule or a plugin wrote would fire a Skill the user never asked for
+ * (`explicit-only` / `disable-model-invocation`; see maker-ipc/mobileClientPromptNote).
+ *
+ * An unknown origin keeps the old behaviour: notes are prepended, so the `/name` stays literal.
+ */
+export function isOwnerManualInput(source: MessageSource & { origin?: unknown }): boolean {
+  const origin = source.origin;
+  const kind = origin && typeof origin === 'object' ? (origin as { kind?: unknown }).kind : undefined;
+  return (kind === undefined || kind === 'desktop') && isOwnerOwnMessage(source);
+}

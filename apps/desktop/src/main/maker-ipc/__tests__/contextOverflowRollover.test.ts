@@ -2573,6 +2573,122 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
+  // Issue 11637 review (Codex P1), guard: 溢出重建后重放的是同一条命令。说明被前置后命令
+  // 不再位于开头，CLI 只当普通文本 —— 这一轮重放等于没发生，用户看到的是命令被吞掉。
+  it('replays a catalog command without the rebuilt source notes', async () => {
+    const command = msg('user', '/subtask-fork ping', 'u1');
+    // 落库的是派发前的 agent-facing wire（说明在派发那一刻才前置，不进落库副本）。
+    command.agentMeta = {
+      sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' },
+      agentFacingWireContent: { type: 'user', content: '/subtask-fork ping' },
+    };
+    const deps = makeDeps([command]);
+    deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()), agentKind: 'codex' });
+    const readSessionCommandNames = vi.fn(async () => ['subtask-fork']);
+    deps.getLiveSession.mockReturnValue({
+      isTurnRunning: () => false,
+      readSessionCommandNames,
+    } as never);
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
+    expect(readSessionCommandNames).toHaveBeenCalledOnce();
+    // 命令仍在开头，重放照旧交那份 payload，不另加 [客户端说明]。
+    expect(deps.replayUserMessage.mock.calls[0]?.[2]).toEqual({ type: 'user', content: '/subtask-fork ping' });
+    // Review (Codex P1): 重建后的 Claude 新运行时可能还没初始化完，清单再读一次会拿到
+    // undefined —— 那就会重新前置交接段把命令顶开。旧会话已经确认过的清单必须传下去。
+    expect(deps.replayUserMessage.mock.calls[0]?.[3]).toEqual(
+      expect.objectContaining({ sessionCommandNames: ['subtask-fork'] }),
+    );
+  });
+
+  // Review (Codex P2): 重放侧的命令豁免同样只给用户本人的输入。插件 / 任务 / 调度的
+  // `/name` 不是用户点的，重放要照常补来源说明（留在普通文本里），否则插件能借重放
+  // 调起 `explicit-only` 的 Skill。
+  it('keeps a source-authored catalog command literal during replay', async () => {
+    const command = msg('user', '/subtask-fork ping', 'u1');
+    command.agentMeta = {
+      sourcePlugin: { pluginId: 'p-1', name: 'Reviewer' },
+      agentFacingWireContent: { type: 'user', content: '/subtask-fork ping' },
+    };
+    const deps = makeDeps([command]);
+    deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()), agentKind: 'codex' });
+    deps.getLiveSession.mockReturnValue({
+      isTurnRunning: () => false,
+      readSessionCommandNames: async () => ['subtask-fork'],
+    } as never);
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
+    const replayed = JSON.stringify(deps.replayUserMessage.mock.calls[0]?.[2]);
+    expect(replayed).toContain('[消息来源]');
+    expect(replayed).toContain('/subtask-fork ping');
+  });
+
+  // Review (Codex P2): 命令消息也可能带着一份会话引用（`SESSION_REFERENCE_DATA_V1` 块）。
+  // 按信封重装只剩一行正文，引用就丢了；重放必须交回派发时那份 payload。
+  it('replays a catalog command with its session reference block intact', async () => {
+    const command = msg('user', '/subtask-fork ping', 'u1');
+    command.agentMeta = {
+      agentFacingWireContent: {
+        type: 'user',
+        content: [
+          { type: 'text', text: '/subtask-fork ping' },
+          { type: 'text', text: 'SESSION_REFERENCE_DATA_V1\njson_utf16_length=2\n{}\nEND_SESSION_REFERENCE_DATA_V1' },
+        ],
+      },
+    };
+    const deps = makeDeps([command]);
+    deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()), agentKind: 'codex' });
+    deps.getLiveSession.mockReturnValue({
+      isTurnRunning: () => false,
+      readSessionCommandNames: async () => ['subtask-fork'],
+    } as never);
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
+    expect(JSON.stringify(deps.replayUserMessage.mock.calls[0]?.[2])).toContain('SESSION_REFERENCE_DATA_V1');
+  });
+
+  // Review (Codex P1): 真实落库的原始输入是 `stringifyUserContent` 的
+  // `{text, images, files, …}` 信封（agentHandoffHistory 解析后就是这个形状），
+  // 不是裸字符串。判定若只认字符串 / wire 对象，这个形状取不到正文 → 照旧前置说明。
+  it('replays a catalog command whose persisted content is an envelope', async () => {
+    const command = msg('user', '/subtask-fork ping', 'u1');
+    command.content = { text: '/subtask-fork ping', images: [], files: [] };
+    command.agentMeta = { sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' } };
+    const deps = makeDeps([command]);
+    deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()), agentKind: 'codex' });
+    const readSessionCommandNames = vi.fn(async () => ['subtask-fork']);
+    deps.getLiveSession.mockReturnValue({
+      isTurnRunning: () => false,
+      readSessionCommandNames,
+    } as never);
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
+    expect(readSessionCommandNames).toHaveBeenCalledOnce();
+    // 交回去的是原始输入（不带说明），不是加了 [客户端说明] 的那一份。
+    expect(deps.replayUserMessage.mock.calls[0]?.[2]).toBe('/subtask-fork ping');
+  });
+
+  it('still notes a non-command replay and skips the roster read', async () => {
+    const source = msg('user', '继续', 'u1');
+    source.agentMeta = { sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' } };
+    const deps = makeDeps([source]);
+    deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()), agentKind: 'codex' });
+    const readSessionCommandNames = vi.fn(async () => ['subtask-fork']);
+    deps.getLiveSession.mockReturnValue({
+      isTurnRunning: () => false,
+      readSessionCommandNames,
+    } as never);
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).resolves.toBe(true);
+    expect(readSessionCommandNames).not.toHaveBeenCalled();
+    expect(JSON.stringify(deps.replayUserMessage.mock.calls[0]?.[2])).toContain('[客户端说明]');
+  });
+
   it('recovers the input identity outside a tool-heavy history window', async () => {
     const deps = makeDeps([
       { ...msg('tool_result', 'Saved revision 42', 'r1'), toolUseId: 't1' },
@@ -2834,6 +2950,43 @@ describe('withReplaySourceNotes', () => {
     expect(
       withReplaySourceNotes('继续', { sourcePlugin: { pluginId: 'p' }, autoResume: true }),
     ).toBe('继续');
+  });
+
+  // Issue 11637 review (Codex P1): 溢出重放是第四条会前置说明的路径。命令被说明顶开后
+  // CLI 只当普通文本，这一轮重放等于白跑。
+  it('keeps a session command at the head of the replayed input', () => {
+    const meta = { sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' } };
+    const wire = '/subtask-fork ping';
+    expect(withReplaySourceNotes(wire, meta, undefined, ['subtask-fork'])).toBe(wire);
+    // 清单未知 / 清单外 / 非行首，都按旧行为加说明。
+    expect(JSON.stringify(withReplaySourceNotes(wire, meta))).toContain('[客户端说明]');
+    expect(JSON.stringify(withReplaySourceNotes(wire, meta, undefined, ['other']))).toContain('[客户端说明]');
+    expect(JSON.stringify(withReplaySourceNotes('/compactness', meta, undefined, ['subtask-fork'])))
+      .toContain('[客户端说明]');
+  });
+
+  // Review (Greptile P2): 带图片 / 文件的消息不是命令轮 —— 派发侧明确让它照旧加说明，
+  // 重放侧若用「抽取纯文本」判定就会跳过说明，模型收到的上下文与首次发送不同。
+  it('still notes a command-shaped replay that carries attachments', () => {
+    const meta = { sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' } };
+    const wire = {
+      type: 'user' as const,
+      content: [
+        { type: 'text', text: '/subtask-fork ping' },
+        { type: 'image', path: '/tmp/a.png' },
+      ],
+    };
+    expect(JSON.stringify(withReplaySourceNotes(wire, meta, undefined, ['subtask-fork'])))
+      .toContain('[客户端说明]');
+    // mention 是元数据，命令仍在开头 —— 这一种仍不加说明。
+    const withMention = {
+      type: 'user' as const,
+      content: [
+        { type: 'text', text: '/subtask-fork @"docs/spec.md"' },
+        { type: 'mention', path: 'docs/spec.md' },
+      ],
+    };
+    expect(withReplaySourceNotes(withMention, meta, undefined, ['subtask-fork'])).toBe(withMention);
   });
 });
 
