@@ -52,7 +52,7 @@ export function host(
 export function fakeDb(overrides: Partial<DbClient> = {}): DbClient {
   return {
     tx: overrides.tx ?? vi.fn(),
-    query: overrides.query ?? vi.fn(),
+    query: overrides.query ?? vi.fn(async () => []),
     queryOne: overrides.queryOne ?? vi.fn(),
     exec: overrides.exec ?? vi.fn(),
     drizzle: {} as DbClient['drizzle'],

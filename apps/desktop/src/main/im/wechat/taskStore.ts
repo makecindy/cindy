@@ -51,6 +51,10 @@ export interface WechatCommitBatchInput {
   mediaRefs?: WechatPollMediaRefInput[];
   fileAttachments?: WechatPollFileAttachmentInput[];
   maxQueuedTasks?: number;
+  signal?: AbortSignal;
+  commitFence?: Int32Array;
+  pollEffects?: { peerId: string; contextToken: string }[];
+  controlCommands?: { commandTaskId: string; peerId?: string }[];
 }
 
 export interface WechatTask {
@@ -223,37 +227,66 @@ export class WechatTaskStore {
     });
   }
 
-  commitPollBatch(input: WechatCommitBatchInput): Promise<WechatCommitPollBatchResult> {
-    return this.#db.tx('wechatCommitPollBatch', {
-      bindingEpoch: input.bindingEpoch,
-      expectedCursor: input.expectedCursor,
-      nextCursor: input.nextCursor,
-      expiryNotice: input.expiryNotice,
-      now: input.now,
-      messages: input.messages.map((message) => ({
-        id: message.id,
-        platformMessageId: message.platformMessageId,
-        platformSeq: message.platformSeq,
-        peerId: message.peerId,
-        receivedAt: message.receivedAt,
-        platformCreatedAt: message.platformCreatedAt,
-        expiresAt: message.receivedAt + DEFAULT_TASK_TTL_MS,
-        sessionId: message.sessionId,
-        conversationEpoch: message.conversationEpoch,
-        payloadJson: message.payloadJson,
-        context: encryptWechatContextToken(
-          message.contextToken,
-          this.#dataKey,
-          input.bindingEpoch,
-          message.id,
-        ),
-        overloadReply: message.overloadReply,
-      })),
-      mediaBlobs: input.mediaBlobs ?? [],
-      mediaRefs: input.mediaRefs ?? [],
-      fileAttachments: input.fileAttachments ?? [],
-      maxQueuedTasks: input.maxQueuedTasks,
-    });
+  async commitPollBatch(input: WechatCommitBatchInput): Promise<WechatCommitPollBatchResult> {
+    // Shared with the SQLite worker, not a cloned boolean: invalidation can win
+    // while synchronous SQL is executing. 0 = open, 1 = invalid, 2 = committed.
+    const commitFence =
+      input.commitFence ?? new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    const invalidate = () => {
+      Atomics.compareExchange(commitFence, 0, 0, 1);
+    };
+    input.signal?.addEventListener('abort', invalidate, { once: true });
+    if (input.signal?.aborted) invalidate();
+    try {
+      const outboxContexts = [];
+      for (const effect of input.pollEffects ?? []) {
+        outboxContexts.push(
+          ...(await this.#prepareOutboxContexts({
+            ...effect,
+            bindingEpoch: input.bindingEpoch,
+            now: input.now,
+          })),
+        );
+      }
+      return await this.#db.tx('wechatCommitPollBatch', {
+        bindingEpoch: input.bindingEpoch,
+        expectedCursor: input.expectedCursor,
+        nextCursor: input.nextCursor,
+        expiryNotice: input.expiryNotice,
+        now: input.now,
+        messages: input.messages.map((message) => ({
+          id: message.id,
+          platformMessageId: message.platformMessageId,
+          platformSeq: message.platformSeq,
+          peerId: message.peerId,
+          receivedAt: message.receivedAt,
+          platformCreatedAt: message.platformCreatedAt,
+          expiresAt: message.receivedAt + DEFAULT_TASK_TTL_MS,
+          sessionId: message.sessionId,
+          conversationEpoch: message.conversationEpoch,
+          payloadJson: message.payloadJson,
+          context: encryptWechatContextToken(
+            message.contextToken,
+            this.#dataKey,
+            input.bindingEpoch,
+            message.id,
+          ),
+          overloadReply: message.overloadReply,
+        })),
+        mediaBlobs: input.mediaBlobs ?? [],
+        mediaRefs: input.mediaRefs ?? [],
+        fileAttachments: input.fileAttachments ?? [],
+        maxQueuedTasks: input.maxQueuedTasks,
+        commitFence,
+        outboxContexts,
+        controlCommands: input.controlCommands ?? [],
+      });
+    } catch (error) {
+      invalidate();
+      throw error;
+    } finally {
+      input.signal?.removeEventListener('abort', invalidate);
+    }
   }
 
   async leaseNextTask(args: {
@@ -305,24 +338,44 @@ export class WechatTaskStore {
     contextToken: string;
     now: number;
   }): Promise<void> {
-    let afterTaskId = '';
-    for (;;) {
-      const rows = await this.#db.query<{ taskId: string }>(
-        `SELECT DISTINCT i.id AS taskId
-         FROM wechat_inbox i
-         INNER JOIN wechat_outbox o
-           ON o.binding_epoch = i.binding_epoch AND o.task_id = i.id
-         WHERE i.binding_epoch = ? AND i.peer_id = ? AND i.status IN ('delivery_pending', 'expired')
-           AND o.status IN ${WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL} AND i.id > ?
-         ORDER BY i.id LIMIT ?`,
-        [args.bindingEpoch, args.peerId, afterTaskId, WECHAT_CONTEXT_BATCH_SIZE],
-      );
-      if (rows.length === 0) return;
-      await this.#db.tx('wechatRefreshOutboxContexts', {
+    for (const prepared of await this.#prepareOutboxContexts(args)) {
+      await this.#db.tx('wechatRefreshOutboxContexts', prepared);
+    }
+  }
+
+  async #prepareOutboxContexts(args: {
+    bindingEpoch: string;
+    peerId: string;
+    contextToken: string;
+    now: number;
+  }) {
+    // Candidates only: a task may finish (or expire inside the poll batch)
+    // between this read and the refresh transaction, so every live task of the
+    // peer gets a ciphertext, plus expired tasks that still have a refreshable
+    // receipt. The worker decides eligibility at commit time. Chunks match the
+    // worker's per-refresh limit.
+    const rows = await this.#db.query<{ taskId: string }>(
+      `SELECT i.id AS taskId
+       FROM wechat_inbox i
+       WHERE i.binding_epoch = ? AND i.peer_id = ?
+         AND (
+           i.status IN ('pending', 'dispatching', 'accepted_running', 'waiting_desktop', 'delivery_pending')
+           OR (i.status = 'expired' AND EXISTS (
+             SELECT 1 FROM wechat_outbox o
+             WHERE o.binding_epoch = i.binding_epoch AND o.task_id = i.id
+               AND o.status IN ${WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL}
+           ))
+         )
+       ORDER BY i.id`,
+      [args.bindingEpoch, args.peerId],
+    );
+    const batches = [];
+    for (let index = 0; index < rows.length; index += WECHAT_CONTEXT_BATCH_SIZE) {
+      batches.push({
         bindingEpoch: args.bindingEpoch,
         peerId: args.peerId,
         now: args.now,
-        contexts: rows.map(({ taskId }) => ({
+        contexts: rows.slice(index, index + WECHAT_CONTEXT_BATCH_SIZE).map(({ taskId }) => ({
           taskId,
           context: encryptWechatContextToken(
             args.contextToken,
@@ -332,9 +385,8 @@ export class WechatTaskStore {
           ),
         })),
       });
-      if (rows.length < WECHAT_CONTEXT_BATCH_SIZE) return;
-      afterTaskId = rows[rows.length - 1]!.taskId;
     }
+    return batches;
   }
 
   releaseDispatch(bindingEpoch: string, taskId: string): Promise<boolean> {
