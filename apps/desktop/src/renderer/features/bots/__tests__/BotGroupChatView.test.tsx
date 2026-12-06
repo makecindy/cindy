@@ -942,6 +942,47 @@ describe('BotGroupChatView', () => {
     },
   );
 
+  it.each([false, true])('keeps the metadata cooldown across attachment auth rejection (auth in flight: %s)', async authInFlight => {
+    vi.useFakeTimers();
+    const readEarlier = detail({ messages: [msg({ id: 'older', sequence: 1, content: 'Earlier page', attachments: [{
+      id: 'file', name: 'pending.pdf', category: 'file', mimeType: 'application/pdf', size: 0, url: null, path: null, state: 'loading',
+    }] })] });
+    const latest = detail({ hasMoreBefore: true, messages: [msg({ id: 'newer', sequence: 2, content: 'Newer page' })] });
+    let rejectOlder!: (error: Error) => void;
+    const pendingOlder = () => new Promise((_resolve, reject) => { rejectOlder = reject; });
+    const authenticated = { isAuthenticated: true, dataOwnerId: 'account-a', ownerGeneration: 1 };
+    const notifyAuth = () => mocks.authListeners.forEach(listener => listener(authenticated));
+    mocks.getBotGroup.mockResolvedValueOnce({ ok: true, group: latest })
+      .mockResolvedValueOnce({ ok: true, group: readEarlier });
+    try {
+      await act(async () => { renderView(); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' })); });
+      expect(screen.getByText('Earlier page')).toBeTruthy();
+      mocks.getBotGroup.mockResolvedValueOnce({ ok: true, group: { ...latest, metadataRetryAt: Date.now() + 3_000 } })
+        .mockImplementationOnce(pendingOlder);
+      await act(async () => { mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })); });
+      expect(rejectOlder).toBeTypeOf('function');
+      const reads = mocks.getBotGroup.mock.calls.length;
+      mocks.getBotGroup.mockResolvedValueOnce({ ok: true, group: detail({ messages: [msg({ id: 'newer', sequence: 2, content: 'History recovered' })] }) })
+        .mockResolvedValue({ ok: true, group: readEarlier });
+      await act(async () => {
+        if (authInFlight) notifyAuth();
+        rejectOlder(new Error('AUTH_REQUIRED'));
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_999); });
+      expect(mocks.getBotGroup).toHaveBeenCalledTimes(reads);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      if (!authInFlight) {
+        expect(mocks.getBotGroup).toHaveBeenCalledTimes(reads);
+        await act(async () => notifyAuth());
+      }
+      expect(screen.getByText('History recovered')).toBeTruthy();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   // Regression: returning to a group must not replay its consumed creation intent.
   it('does not reopen a created invitation or regenerate its link after leaving and returning', async () => {
     mocks.locationState = { createdGroupInvite: 'g1' };

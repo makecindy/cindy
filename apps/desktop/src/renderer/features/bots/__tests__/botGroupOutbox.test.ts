@@ -1329,6 +1329,47 @@ it('stops background outbox polling on PERMISSION_DENIED and resumes if a later 
   }
 });
 
+it.each([false, true])('recovers a rejected outbox snapshot when same-owner auth arrives in flight: %s', async authInFlight => {
+  vi.useFakeTimers();
+  let authChanged: ((state: { isAuthenticated: boolean; dataOwnerId: string; ownerGeneration: number }) => void) | undefined;
+  const events = Object.assign(new EventTarget(), { electronAPI: {
+    onAuthStateChange: (callback: NonNullable<typeof authChanged>) => { authChanged = callback; },
+  } });
+  vi.stubGlobal('window', events);
+  const bridge = coordinatedBridge();
+  const command = mocks.command!;
+  let rejectSnapshot!: (error: Error) => void;
+  const snapshot = vi.fn().mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSnapshot = reject; }))
+    .mockImplementation(command);
+  mocks.command = request => request.action === 'snapshot' ? snapshot(request) : command(request);
+  await bridge.main.command(bridge.sender, { action: 'enqueue', owner: { dataOwnerId: 'account-1', generation: 0 }, enqueueOperationId: 'queued-before-auth', entry: {
+    ...draft(), createdAt: Date.now(), status: 'sending', after: 0, attachments: [],
+  } });
+  mocks.send.mockResolvedValue({ ok: true, messageId: 'sent-after-auth' });
+  const stop = startBotGroupOutbox();
+  const authenticated = { isAuthenticated: true, dataOwnerId: 'account-1', ownerGeneration: 0 };
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    if (authInFlight) authChanged?.(authenticated);
+    rejectSnapshot(new Error('AUTH_REQUIRED'));
+    await vi.advanceTimersByTimeAsync(0);
+    if (!authInFlight) {
+      authChanged?.({ ...authenticated, ownerGeneration: 1 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(snapshot).toHaveBeenCalledTimes(1);
+      expect(mocks.send).not.toHaveBeenCalled();
+      authChanged?.(authenticated);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sent', messageId: 'sent-after-auth' });
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
 // Regression (b825d1c99ec70c39 sibling): background outbox polling must not hammer sendBotGroupMessage
 // or getBotGroup every 5s when main reports AUTH_REQUIRED, while preserving manual retry and resuming
 // automatically once same-owner cloud auth is restored.

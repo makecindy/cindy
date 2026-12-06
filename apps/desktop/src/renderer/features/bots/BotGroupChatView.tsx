@@ -564,6 +564,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       const settleReactions = reactionReads.beginRead();
       const owner = getDataOwnerGeneration();
       const requestAuthRecovery = authRecoveryEpoch;
+      const settleAuthFailure = (code: string) => {
+        clearRetry();
+        haltedAuthCode = null;
+        if (!isRecoverableOnAuthStateChange(code)) return;
+        if (authRecoveryEpoch !== requestAuthRecovery) load(additionalSources, changedIds);
+        else haltedAuthCode = code;
+      };
       const api = botGroupApi();
       const isCurrent = () => !cancelled && current === version && isDataOwnerGenerationCurrent(owner);
       // Reads run one at a time, so a result is never older than what is on screen; only the
@@ -663,7 +670,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             const refreshed = await refreshPendingBotGroupAttachments(displayed.older, latestFrom, async (before) => {
               const pageSeq = attachmentSeqRef.current;
               const page = await api.getBotGroup(groupId, { ...(direct ? { conversationKind: 'direct' as const } : {}), beforeSequence: before });
-              if (!page.ok || !isCurrent() || !acceptHistoryPage(page.group, nextGroup.historyRevision)) return null;
+              if (!isCurrent()) return null;
+              if (!page.ok) {
+                if (isRecoverableOnAuthStateChange(page.errorCode)) settleAuthFailure(page.errorCode);
+                return null;
+              }
+              if (!acceptHistoryPage(page.group, nextGroup.historyRevision)) return null;
               const patched = applyBufferedAttachments(page.group.messages, pageSeq);
               for (const message of patched) received.add(message);
               return patched;
@@ -695,16 +707,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             haltedAuthCode = null;
             retryRead(owner, additionalSources, changedIds, result.retryAt);
           } else if (isRecoverableOnAuthStateChange(result.errorCode)) {
-            if (authRecoveryEpoch !== requestAuthRecovery) {
-              haltedAuthCode = null;
-              if (readAfter <= Date.now()) readAfter = 0;
-              queued = {
-                sources: [...new Set([...(queued?.sources ?? []), ...additionalSources])],
-                changed: [...new Set([...(queued?.changed ?? []), ...changedIds])],
-              };
-            } else {
-              haltedAuthCode = result.errorCode;
-            }
+            settleAuthFailure(result.errorCode);
           } else {
             haltedAuthCode = null;
           }
@@ -716,24 +719,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           if (!authCode) {
             haltedAuthCode = null;
             retryRead(owner, additionalSources, changedIds);
-          } else if (isRecoverableOnAuthStateChange(authCode)) {
-            if (authRecoveryEpoch !== requestAuthRecovery) {
-              haltedAuthCode = null;
-              if (readAfter <= Date.now()) readAfter = 0;
-              queued = {
-                sources: [...new Set([...(queued?.sources ?? []), ...additionalSources])],
-                changed: [...new Set([...(queued?.changed ?? []), ...changedIds])],
-              };
-            } else {
-              haltedAuthCode = authCode;
-            }
           } else {
-            haltedAuthCode = null;
+            settleAuthFailure(authCode);
           }
         }
       } finally {
         inFlight = false;
-        if (queued && !cancelled && !readAfter) load();
+        if (queued && !haltedAuthCode && !cancelled && isDataOwnerGenerationCurrent(owner)) load();
       }
     };
     /**
@@ -745,8 +737,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       if (inFlight || readAfter > Date.now()) {
         queued = { sources: [...new Set([...(queued?.sources ?? []), ...additionalSources])],
           changed: [...new Set([...(queued?.changed ?? []), ...changedIds])] };
+        if (!inFlight && retryTimer === undefined) retryRead(getDataOwnerGeneration(), [], [], readAfter);
         return;
       }
+      readAfter = 0;
       const pending = queued;
       queued = null;
       void run([...(pending?.sources ?? []), ...additionalSources], [...(pending?.changed ?? []), ...changedIds]);
@@ -907,7 +901,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       if (isRecoverableOnAuthStateChange(haltedAuthCode)) {
         haltedAuthCode = null;
         authRecoveryEpoch += 1;
-        if (readAfter <= Date.now()) readAfter = 0;
         load();
       } else if (inFlight) {
         authRecoveryEpoch += 1;

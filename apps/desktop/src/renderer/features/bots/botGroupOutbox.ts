@@ -300,14 +300,18 @@ export function startBotGroupOutbox(): () => void {
   };
   const run = async () => {
     if (!current() || !owner.dataOwnerId || !coordinator()) return;
+    const requestAuthEpoch = authRecoveryEpoch;
     // A missing/mismatched bridge must not reintroduce a second whole-row writer.
     try {
       await refreshCoordinator();
     } catch (error) {
+      if (!current()) return;
+      const authCode = nonRetryableChatAuthErrorCode(error);
+      if (isRecoverableOnAuthStateChange(authCode)) return pauseForAuth(requestAuthEpoch) === 'recovered';
       // Non-complete or unassigned windows are rejected by Main with PERMISSION_DENIED.
       // Stop background polling immediately instead of hammering Main every 5s; if Main
       // later admits this window and pushes an invalidation, polling resumes cleanly.
-      if (current() && nonRetryableChatAuthErrorCode(error)) {
+      if (authCode) {
         accessDenied = true;
         detachBackgroundPolling();
       }
@@ -390,7 +394,14 @@ export function startBotGroupOutbox(): () => void {
   };
   let reconciling = false;
   let running = false;
-  const tick = () => { if (!running) { running = true; void run().catch(() => undefined).finally(() => { running = false; }); } };
+  const tick = () => {
+    if (running) return;
+    running = true;
+    void run().catch(() => false).then(retryAfterAuth => {
+      running = false;
+      if (retryAfterAuth && current() && !authPaused) tick();
+    });
+  };
   const off = botGroupApi()?.onBotGroupOutboxChanged?.(event => {
     if (event.owner.dataOwnerId === owner.dataOwnerId && event.owner.generation === owner.generation) tick();
   });
