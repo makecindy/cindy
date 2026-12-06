@@ -43,6 +43,11 @@ const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 5 * 60_000;
 const BACKOFF_JITTER_RATIO = 0.2;
 const ONE_HOUR_MS = 60 * 60_000;
+/**
+ * 「真正跑起来了」的门槛：就绪后活过这段时间才把退避计数清零。
+ * 取得比最短退避长一个量级，足以把「握手成功、随即崩」的循环留在指数退避上。
+ */
+const STABLE_READY_MS = 30_000;
 const LEASE_ACTIVITY_FLUSH_MS = 30_000;
 const MEMORY_SAMPLE_INTERVAL_MS = 5_000;
 const MEMORY_LIMIT_STREAK = 3;
@@ -97,7 +102,13 @@ export interface ResidentSupervisorDeps {
 
 interface PendingEvent {
   seq: number;
-  runId: string;
+  /**
+   * 回收在途能力调用用的桶键。执行体登记能力调用时用的是实例级
+   * `resident:<id>:g<gen>`（见 createExecutor 的 runId），不是调度派发的
+   * ctx.runId；两者不同桶，按 ctx.runId 回收清不掉执行体的在途写授权
+   * （review P1）。这里直接记实例键，与登记端严格同源。
+   */
+  capabilityRunId: string;
   reject(error: Error): void;
 }
 
@@ -125,6 +136,11 @@ interface Instance {
   lastMemorySampleAt: number;
   nextSeq: number;
   attempt: number;
+  /**
+   * 本次就绪的时刻。退避计数只在「上一代就绪后稳定活过 STABLE_READY_MS」时清零：
+   * 每次握手就清零会让「能 ready、随即崩」的脚本永远停在最小退避（review P2）。
+   */
+  readyAt: number | null;
   circuitUntil: number | null;
   hardCircuit: boolean;
   backoffTimer: ReturnType<typeof setTimeout> | null;
@@ -216,7 +232,7 @@ export class ResidentSupervisor {
     void this.flushLease(inst, { state: 'busy' });
     const eventPromise = executor.sendEvent(seq, event, ctx.firedAt, ctx.runId);
     const pending = new Promise<never>((_resolve, reject) => {
-      inst.pendingEvent = { seq, runId: ctx.runId, reject };
+      inst.pendingEvent = { seq, capabilityRunId: residentRunId(inst), reject };
     });
     pending.catch(() => {});
 
@@ -255,7 +271,7 @@ export class ResidentSupervisor {
       }
       if (outcome.kind === 'aborted') {
         inst.pendingEvent = null;
-        this.finalizeCapabilityCalls(ctx.runId);
+        this.finalizeCapabilityCalls(residentRunId(inst));
         executor.sendCancel(seq, 'aborted');
         executor.abandonEvent(seq);
         inst.state = 'ready';
@@ -265,7 +281,7 @@ export class ResidentSupervisor {
       }
       if (outcome.kind === 'timeout') {
         // 先发取消，宽限内应答则按该应答收尾；否则按无响应处置（杀树）。
-        this.finalizeCapabilityCalls(ctx.runId);
+        this.finalizeCapabilityCalls(residentRunId(inst));
         executor.sendCancel(seq, 'event hard cap exceeded');
         const grace = await Promise.race([
           eventPromise.then(() => 'answered' as const).catch(() => 'answered' as const),
@@ -475,6 +491,7 @@ export class ResidentSupervisor {
       lastMemorySampleAt: 0,
       nextSeq: 0,
       attempt: 0,
+      readyAt: null,
       circuitUntil: null,
       hardCircuit: false,
       backoffTimer: null,
@@ -623,7 +640,7 @@ export class ResidentSupervisor {
           workingDir: inst.schedule.workingDir,
           targetSessionId: inst.schedule.targetSessionId,
         },
-        runId: `resident:${inst.schedule.id}:g${inst.generation}`,
+        runId: residentRunId(inst),
         firedAt: this.now(),
         heartbeatIntervalMs: inst.config.heartbeatIntervalMs,
         handleCall: (method, params) => {
@@ -633,7 +650,7 @@ export class ResidentSupervisor {
           return this.deps.callCapability({
             schedule: inst.schedule,
             generation: inst.generation,
-            runId: `resident:${inst.schedule.id}:g${inst.generation}`,
+            runId: residentRunId(inst),
             method,
             params,
           });
@@ -750,18 +767,18 @@ export class ResidentSupervisor {
     inst.state = 'ready';
     inst.everReady = true;
     inst.startTimedOut = false;
-    inst.attempt = 0;
+    inst.readyAt = this.now();
     inst.lastActivityAt = this.now();
     inst.pid = inst.executor.pid;
     inst.startedAt = inst.executor.startedAt;
     this.settleReady(inst);
     // 冷却后的自动尝试成功：清零重启计数（设计 D5）。
+    // 但「成功」是稳定跑起来，不是一次握手：否则握手后立刻崩的脚本每次都从最小退避开始。
     if (inst.circuitUntil !== null) {
       inst.circuitUntil = null;
       inst.hardCircuit = false;
       inst.restartTimestamps = [];
       inst.restartCount = 0;
-      inst.attempt = 0;
     }
     void this.flushLease(inst, {
       state: 'ready',
@@ -792,7 +809,7 @@ export class ResidentSupervisor {
       inst.pendingEvent = null;
       pending.reject(new Error('执行体在事件完成前结束'));
       // 事件随执行体一起收尾：在途能力写授权不能留到下一次启动。
-      this.finalizeCapabilityCalls(pending.runId);
+      this.finalizeCapabilityCalls(pending.capabilityRunId);
     }
     if (unexpected) {
       inst.state = 'completed';
@@ -846,7 +863,7 @@ export class ResidentSupervisor {
       inst.pendingEvent = null;
       pending.reject(new Error('执行体已退出'));
       // 事件带着在途能力调用一起死了：回收写授权，避免下一个执行体沿用。
-      this.finalizeCapabilityCalls(pending.runId);
+      this.finalizeCapabilityCalls(pending.capabilityRunId);
     }
     if (inst.stopping) {
       inst.state = 'stopped';
@@ -886,6 +903,12 @@ export class ResidentSupervisor {
     }
     inst.state = 'failed';
     inst.lastError = `执行体退出（${detail}）`;
+    // 上一代真的稳定跑过一段时间才算「重启成功」：退避计数回零。
+    // 只握手不干活的脚本会一直在指数退避上，不会被「ready 即重计」放大成崩溃风暴。
+    if (inst.readyAt !== null && this.now() - inst.readyAt >= STABLE_READY_MS) {
+      inst.attempt = 0;
+    }
+    inst.readyAt = null;
     this.settleReady(inst, new Error(inst.lastError));
     if (!inst.desired || this.shuttingDown) {
       void this.flushLease(inst, { state: 'failed', pid: null, startedAt: null, lastError: inst.lastError });
@@ -1233,6 +1256,14 @@ const ACTIVE_LEASE_STATES = new Set<ResidentLeaseState>([
   'backoff',
   'stopping',
 ]);
+
+/**
+ * 执行体登记能力调用时用的桶键。必须与 createExecutor 传入的 runId 严格同源：
+ * 登记与回收走同一个桶，否则拆执行体时清不掉它的在途写授权（review P1）。
+ */
+function residentRunId(inst: Instance): string {
+  return `resident:${inst.schedule.id}:g${inst.generation}`;
+}
 
 /** 指数退避：1s 起倍增，5min 封顶，带 0–20% 抖动（设计「退避重启」）。 */
 export function backoffDelayMs(attempt: number, random: () => number = Math.random): number {

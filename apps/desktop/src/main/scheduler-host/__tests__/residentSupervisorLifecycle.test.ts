@@ -83,6 +83,8 @@ type FakeOptions = {
   exitOnStart?: boolean;
   /** 在 start 后延迟这么久再发 ready（fake timer 下单位毫秒）。 */
   readyAfterMs?: number;
+  /** ready 之后再过这么久就退出（fake timer 下单位毫秒），用来验证「只握手不干活」的退避。 */
+  exitAfterReadyMs?: number;
   sendEvent?: (seq: number) => Promise<unknown>;
   dropped?: number;
 };
@@ -116,6 +118,14 @@ function makeFake(events: FakeOptions = {}) {
       const ready = () => options.onReady({ type: 'ready', protocol: 'cindy-script/1', lifecycle: 'resident', heartbeatIntervalMs: 1_000 });
       if (events.readyAfterMs !== undefined) setTimeout(ready, events.readyAfterMs);
       else queueMicrotask(ready);
+      if (events.exitAfterReadyMs !== undefined) {
+        setTimeout(() => {
+          if (exited) return;
+          exited = true;
+          executor.hasExited = true;
+          options.onExit({ code: 1, signal: null });
+        }, (events.readyAfterMs ?? 0) + events.exitAfterReadyMs);
+      }
     },
     sendEvent: (seq: number) =>
       events.sendEvent?.(seq) ??
@@ -254,6 +264,21 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(fakes.length).toBe(2);
   });
 
+  it('keeps backing off when a script readies and then crashes immediately', async () => {
+    // PR #15827 review (P2)：每次收到 ready 就把重试计数清零，会让「握手成功但立刻崩溃」
+    // 的脚本永远停在最小退避（1s）上，形成崩溃风暴。只有稳定运行过才算重启成功。
+    const { supervisor, fakes } = harness({ fake: { ready: true, exitAfterReadyMs: 50 } });
+    const input = schedule({ residentConfig: config({ maxRestartsPerHour: 50, breakerCooldownMs: 600_000 }) });
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+
+    // 20 秒窗口。若退避被 ready 清零，每轮都是 1s，能拉起约 20 次；
+    // 正确行为是 1s,2s,4s,8s… 累计只够 4~5 次。
+    await vi.advanceTimersByTimeAsync(20_000);
+    const crashes = fakes.length;
+    expect(crashes).toBeGreaterThanOrEqual(2);
+    expect(crashes).toBeLessThanOrEqual(6);
+  });
+
   it('does not count a slow start as a dead heartbeat after restart', async () => {
     const { supervisor, fakes } = harness({ fake: { readyAfterMs: 1_500 } });
     const input = schedule({
@@ -340,7 +365,7 @@ describe('ResidentSupervisor lifecycle', () => {
     await vi.advanceTimersByTimeAsync(0);
     controller.abort();
     await assertion;
-    expect(finalize).toHaveBeenCalledWith('run-abort');
+    expect(finalize).toHaveBeenCalledWith('resident:sched-lifecycle:g1');
   });
 
   it('releases in-flight capability grants when an event exceeds the hard cap', async () => {
@@ -360,7 +385,7 @@ describe('ResidentSupervisor lifecycle', () => {
     const assertion = expect(pending).rejects.toThrow(/上限/);
     await vi.advanceTimersByTimeAsync(150);
     await assertion;
-    expect(finalize).toHaveBeenCalledWith('run-timeout');
+    expect(finalize).toHaveBeenCalledWith('resident:sched-lifecycle:g1');
   });
 
   it('releases in-flight capability grants when the executor dies mid-event', async () => {
@@ -384,7 +409,7 @@ describe('ResidentSupervisor lifecycle', () => {
     const options = (fakes[0]!.executor as unknown as { options: ResidentExecutorOptions }).options;
     options.onExit({ code: 1, signal: null });
     await assertion;
-    expect(finalize).toHaveBeenCalledWith('run-exit');
+    expect(finalize).toHaveBeenCalledWith('resident:sched-lifecycle:g1');
   });
 
   it('releases in-flight capability grants when the executor completes mid-event', async () => {
@@ -406,7 +431,7 @@ describe('ResidentSupervisor lifecycle', () => {
     const options = (fakes[0]!.executor as unknown as { options: ResidentExecutorOptions }).options;
     options.onComplete({ type: 'complete', protocol: 'cindy-script/1', resultText: '任务完成' });
     await assertion;
-    expect(finalize).toHaveBeenCalledWith('run-complete');
+    expect(finalize).toHaveBeenCalledWith('resident:sched-lifecycle:g1');
   });
 
   it('keeps capability grants when an event completes normally', async () => {

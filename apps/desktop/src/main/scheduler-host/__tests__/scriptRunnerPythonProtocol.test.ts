@@ -548,6 +548,69 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
     }
   }, 20_000);
 
+  it('marks a None handler result as quiet so empty ticks do not produce unread', async () => {
+    if (!PYTHON) return;
+    // PR #15827 review (P2)：None 是「安静成功」的约定写法；只回 ok 不回 quiet，
+    // 宿主就会把每次空跑当有结果计入未读。
+    for (const file of ['protocol.py', 'maker_client.py']) {
+      cpSync(path.join(PYTHON_CLIENT_DIR, file), path.join(tmp, file));
+    }
+    writeFileSync(
+      path.join(tmp, 'quiet_none.py'),
+      [
+        'import maker_client',
+        '',
+        'def handle(event):',
+        '    return None',
+        '',
+        'maker_client.run_events(handle)',
+      ].join('\n'),
+    );
+    const child = spawn(PYTHON!.executable, ['-S', 'quiet_none.py'], {
+      cwd: tmp,
+      env: { ...process.env, PYTHONUTF8: '1', PYTHONNOUSERSITE: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    try {
+      const frames: Record<string, unknown>[] = [];
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (chunk: string) => {
+        for (const line of chunk.split('\n')) {
+          if (!line.trim()) continue;
+          try {
+            frames.push(JSON.parse(line) as Record<string, unknown>);
+          } catch {
+            // 协议外杂音忽略
+          }
+        }
+      });
+      child.stdin?.write(`${JSON.stringify({
+        protocol: 'cindy-script/1',
+        type: 'start',
+        context: { scheduleId: 's', scheduleName: 'n', runId: 'r', firedAt: 1, workingDir: tmp },
+        lifecycle: 'resident',
+        heartbeatIntervalMs: 60_000,
+      })}\n`);
+      await waitFor(() => frames.some((f) => f.type === 'ready'));
+      child.stdin?.write(`${JSON.stringify({
+        protocol: 'cindy-script/1',
+        type: 'event',
+        seq: 7,
+        runId: 'r',
+        trigger: 'tick',
+        firedAt: 1,
+      })}\n`);
+      await waitFor(() => frames.some((f) => f.type === 'event_result'));
+      const replied = frames.find((f) => f.type === 'event_result') as Record<string, unknown>;
+      expect(replied.ok).toBe(true);
+      expect(replied.quiet).toBe(true);
+      child.stdin?.end();
+    } finally {
+      await disposeChild(child);
+    }
+  }, 30_000);
+
   it('resident client exits quietly on host EOF without emitting complete', async () => {
     if (!PYTHON) return;
     writeFileSync(

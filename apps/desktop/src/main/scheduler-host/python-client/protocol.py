@@ -490,7 +490,9 @@ class DuplexClient:
         elif isinstance(outcome, str):
             self._reply_event(seq, ok=True, summary=outcome)
         else:
-            self._reply_event(seq, ok=True)
+            # None = 安静成功：显式带 quiet，否则宿主会把这次跑完当成「无摘要结果」
+            # 计入未读，空事件刷出一堆未读提示（review P2）。
+            self._reply_event(seq, ok=True, quiet=True)
         self._release_cancel(seq)
 
     def _reply_event(self, seq: int, ok: bool, **extra: Any) -> None:
