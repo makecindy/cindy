@@ -798,7 +798,7 @@ describe('maker:event hot path ordering', () => {
 
     expect(updateStart).toBeGreaterThanOrEqual(0);
     expect(updateSource).not.toContain('const existing = await this.get(sessionId);');
-    const writeIndex = updateSource.indexOf('await this.getDb().update(sessionGoals)');
+    const writeIndex = updateSource.indexOf('await this.write(this.getDb().update(sessionGoals)');
     const postWriteReadIndex = updateSource.lastIndexOf('return this.get(sessionId);');
     expect(writeIndex).toBeGreaterThanOrEqual(0);
     expect(postWriteReadIndex).toBeGreaterThan(writeIndex);

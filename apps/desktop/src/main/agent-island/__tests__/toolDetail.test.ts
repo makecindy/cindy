@@ -154,5 +154,8 @@ describe('formatIslandToolDetail', () => {
       .toBe('intent:test');
     expect(formatIslandToolDetail('Read', { file_path: '/repo/a.ts' }, { wording: fake }))
       .toBe('verb:read a.ts');
+    expect(formatIslandToolDetail('sleep', { durationMs: 45_000 }, { wording: fake }))
+      .toBe('verb:wait 45s');
+    expect(detail('sleep', { durationMs: 45_000 })).toBe('等待 45s');
   });
 });

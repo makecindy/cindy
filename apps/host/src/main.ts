@@ -179,7 +179,7 @@ import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.j
 import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
-import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
+import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
   hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted,
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
@@ -225,6 +225,7 @@ import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-r
 import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
+import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -2238,6 +2239,9 @@ const touchUserSend = createHostTouchUserSend({
   broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
 });
 const inputQueue = createInputQueue({
+  beforeGoalStop: (id: string) => hostGoal.beforeStop(id),
+  goalInputIdle: (id: string) => hostGoal.inputIdle(id),
+  retireGoals: () => { hostGoal.retire(); },
   supportsScheduledDeviceAgent: true,
   isWorktreeProvisioningBlocked: (id: string) => hostWorktreeProvisioning?.isBlocked(id) ?? false,
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
@@ -2310,7 +2314,8 @@ const inputQueue = createInputQueue({
   loadQueueSnapshot: loadAgentInputQueueSnapshotState,
   getPersistedClientIds: getPersistedInputClientIds,
   markStarted: markSessionTurnStartedDurable,
-  markEnded: async (sessionId: string, endedAt: number) => {
+  markEnded: async (sessionId: string, endedAt: number, assertAdmission?: () => void) => {
+    if (assertAdmission) return markGoalTurnEndedDurable(sessionId, endedAt, assertAdmission);
     markSessionTurnEnded(sessionId, endedAt);
     await drainSessionActiveTurnWrites(sessionId);
   },
@@ -2719,6 +2724,31 @@ async function withNativeSkillHandoff<T>(transition: () => T): Promise<T> {
   return transition();
 }
 const reportSkillRecoveryError = () => hostLog.warn('Skill uninstall recovery remains pending');
+
+const hostGoal = createHostGoalRuntime({
+  input: {
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
+    profileHoldReason: inputQueue.profileHoldReason,
+    isTurnRunning: inputQueue.isTurnRunning,
+    goalInputBlocked: inputQueue.goalInputBlocked,
+    schedulerQueue: inputQueue.schedulerQueue,
+    restoreSession: inputQueue.restoreSession,
+    withGoalTurn: inputQueue.withGoalTurn,
+    stop: inputQueue.stop,
+  },
+  getOwner: getCurrentDbClientSnapshot,
+  ownerStamp: getActiveDataOwnerPushStamp,
+  isReady: () => runtime.state === 'ready' && !!agentGraph && !isAppSessionBoundaryPending(),
+  getSession: id => agentGraph?.maker.getSession(id),
+  pendingHandoff,
+  getDefaults: createHostGoalDefaults(profileDir, createLogger('goal-settings-store')),
+  insertMessage: insertSessionMessage,
+  publish: (payload, ownerStamp) => eventHub.publish({
+    type: 'plugin_push', channel: MAKER_PUSH.GOAL_STATUS_CHANGED, payload, ownerStamp,
+  }),
+  logger: createLogger('goal-host'),
+});
+
 const ipcLog = createLogger('host-ipc');
 /** `pluginApiBaseUrl` of the current endpoint manifest; empty when the manifest has none. */
 const pluginMarketBaseUrl = () => {
@@ -2778,6 +2808,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
     },
+    goal: hostGoal,
     skillhub: {
       readCloudUserId: () => account.authenticated ? accountUser?.id ?? null : null,
       registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },

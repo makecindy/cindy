@@ -4,6 +4,7 @@ import {
   createdPathsFromDescriptor,
   describeToolUse,
   formatCollabToolResultText,
+  formatWaitDuration,
   humanizeToolToken,
   parseToolName,
   sourcePathCandidatesFromDescriptor,
@@ -393,6 +394,27 @@ describe('describeToolUse — search / web / todo / task tools', () => {
   it('maps TodoWrite / update_plan to todo', () => {
     expect(describeToolUse('TodoWrite', { todos: [] })).toEqual({ kind: 'todo', toolName: 'TodoWrite' });
     expect(describeToolUse('update_plan', null)).toEqual({ kind: 'todo', toolName: 'update_plan' });
+  });
+
+  it('maps sleep to wait descriptors and formats wait durations', () => {
+    expect(describeToolUse('sleep', { durationMs: 45_000 })).toEqual({
+      kind: 'wait',
+      toolName: 'sleep',
+      durationMs: 45_000,
+    });
+    expect(describeToolUse('sleep', { duration_ms: 90_000 })).toEqual({
+      kind: 'wait',
+      toolName: 'sleep',
+      durationMs: 90_000,
+    });
+    expect(describeToolUse('sleep', {})).toEqual({
+      kind: 'wait',
+      toolName: 'sleep',
+    });
+    expect(formatWaitDuration(500)).toBe('500ms');
+    expect(formatWaitDuration(45_000)).toBe('45s');
+    expect(formatWaitDuration(90_000)).toBe('1m 30s');
+    expect(formatWaitDuration(3_600_000)).toBe('1h');
   });
 
   it('extracts Task description and subagent type', () => {

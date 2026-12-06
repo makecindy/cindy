@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -74,7 +75,7 @@ export function CompanionVoiceSettings(props: Props) {
     session.pendingRenameSessionsConfirm ||
     session.pendingGhostGrantConfirm ||
     session.pendingRemoteDesktopConfirmation ||
-    session.queuePaused,
+    isQueueEffectivelyPaused(session),
   );
   const preview = useMemo(
     () =>

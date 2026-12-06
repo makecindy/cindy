@@ -91,6 +91,9 @@ function formatSubagentActivity(
   if (toolName === 'view_image') {
     return { label: t('chat.agentActionRow.verb.read'), ...(detail ? { detail } : {}) };
   }
+  if (toolName === 'sleep') {
+    return { label: t('chat.agentActionRow.verb.waited'), ...(detail ? { detail } : {}) };
+  }
   const parsed = parseToolName(toolName);
   if (parsed.kind === 'mcp') {
     return {
