@@ -469,6 +469,66 @@ describe('sessionQuotaRouting projections', () => {
     expect(result?.segments[0].key).not.toBe(result?.segments[1].key);
   });
 
+  it('counts attributed media in the task total and provider shares', () => {
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1, 'actual-cost') },
+      { category: 'conversation', providerId: 'deepseek', model: 'deepseek-reasoner', money: usd(1, 'actual-cost') },
+      { category: 'additional', providerId: 'xd', model: 'image-model', money: usd(4, 'actual-cost') },
+    ];
+    const result = buildProviderConsumptionSummary({ costDetails, currentProviderId: 'deepseek', t: mockT });
+    expect(result?.totalCostText).toBe('$6.00');
+    expect(result?.segments).toMatchObject([
+      { role: 'current', label: 'DeepSeek', costText: '$1.00', sharePercent: 17 },
+      { role: 'previous', label: 'OpenAI', costText: '$1.00', sharePercent: 17 },
+      { role: 'earlier', label: 'Cindy AI', costText: '$4.00', sharePercent: 67 },
+    ]);
+    const legacyMedia = buildProviderConsumptionSummary({
+      costDetails: costDetails.map((row) => row.category === 'additional'
+        ? { ...row, providerId: undefined, model: '', billingSource: 'cindy-ai' }
+        : row),
+      currentProviderId: 'deepseek',
+      t: mockT,
+    });
+    expect(legacyMedia).toEqual(result);
+  });
+
+  it('includes the unitemized remainder in model scope and suppresses a split when known costs are missing', () => {
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1, 'actual-cost') },
+      { category: 'conversation', providerId: 'openai', model: 'gpt-6', money: usd(1, 'actual-cost') },
+      { category: 'conversation', providerId: 'openai', model: '', money: usd(10, 'actual-cost') },
+    ];
+    const actualMoney = usd(12, 'actual-cost');
+    const input = {
+      costDetails,
+      currentProviderId: 'openai',
+      currentModelId: 'gpt-6',
+      sessionUsage: { actualMoney, estimatedValueMoney: null, totalMoney: actualMoney },
+      t: mockT,
+    };
+    const result = buildProviderConsumptionSummary(input);
+    expect(result?.totalCostText).toBe('$12.00');
+    expect(result?.segments).toMatchObject([
+      { role: 'current', label: 'GPT-6', costText: '$1.00', sharePercent: 8 },
+      { role: 'previous', label: 'GPT-5', costText: '$1.00', sharePercent: 8 },
+      { role: 'earlier', label: mockT('usageCost.unknownModel'), costText: '$10.00', sharePercent: 83 },
+    ]);
+    expect(buildProviderConsumptionSummary({ ...input, costDetails: costDetails.slice(0, 2) })).toBeNull();
+    const withMedia = buildProviderConsumptionSummary({
+      ...input,
+      costDetails: [
+        ...costDetails,
+        { category: 'additional', providerId: 'openai', model: 'image-model', money: usd(4, 'actual-cost') },
+      ],
+    });
+    expect(withMedia?.totalCostText).toBe('$16.00');
+    expect(withMedia?.segments).toMatchObject([
+      { role: 'current', costText: '$1.00' },
+      { role: 'previous', costText: '$1.00' },
+      { role: 'earlier', costText: '$14.00', foldedCount: 2 },
+    ]);
+  });
+
   it('folds 4+ providers into current, previous, and earlier folded count', () => {
     const costDetails: UsageCostRow[] = [
       { category: 'conversation', providerName: 'OpenAI', model: 'gpt-5', money: usd(0.5) },
@@ -664,7 +724,7 @@ describe('sessionQuotaRouting projections', () => {
 
   it('removes the task-wide breakdown when the visible ledger excludes cleared history', () => {
     const costDetails: UsageCostRow[] = [
-      { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1, 'actual-cost') },
+      { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(11, 'actual-cost') },
       { category: 'conversation', providerId: 'deepseek', model: 'deepseek-reasoner', money: usd(1, 'actual-cost') },
     ];
     const lifetimeCost = usd(12, 'actual-cost');

@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   providers: [] as ProviderView[],
   accountSnapshots: {} as Record<string, RateLimitSnapshot>,
   displaySnapshot: {
+    historyLoaded: false,
     messages: [] as Array<Record<string, unknown>>,
   },
   sessionUsage: {
@@ -54,6 +55,7 @@ vi.mock('react-i18next', () => ({
     t: (key: string, options: Record<string, string | number> = {}) => {
       const templates: Record<string, string> = {
         'quotaCard.usageTitle': '用量明细',
+        'settings.providers.xd.title': 'Cindy AI',
         'quotaCard.staleData': '数据更新于 {{minutes}} 分钟前',
         'todaySpend.openXaiUsage': '打开 Grok 用量页面',
         'todaySpend.codex.sessionTokensLine': '本任务 Token {{tokens}}',
@@ -269,6 +271,7 @@ beforeEach(() => {
   vi.spyOn(quotaFullCelebrations, 'observe').mockImplementation(history.observe.bind(history));
   vi.useFakeTimers();
   setLatestUsageMessage();
+  mocks.displaySnapshot.historyLoaded = false;
   mocks.sessionUsage = {
     actualMoney: null,
     estimatedValueMoney: null,
@@ -307,6 +310,26 @@ afterEach(async () => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.clearAllMocks();
+});
+
+it.each([
+  ['codex', 'codex/gpt-6-astra'],
+  ['codex', 'gpt-6-astra'],
+  ['pi', 'deepseek-reasoner'],
+] as const)('shows the gateway as current on the default %s route (%s) before its next receipt', (vendorKey, modelId) => {
+  mocks.codexAuthInjection = 'env-key';
+  mocks.displaySnapshot.historyLoaded = true;
+  mocks.displaySnapshot.messages = ['openai', 'deepseek'].map((providerId) => ({
+    clientId: providerId,
+    role: 'assistant',
+    turnUsageDetails: { ...TURN_USAGE_DETAILS, providerId },
+  }));
+
+  render(<TodaySpendChip vendorKey={vendorKey} modelId={modelId} sessionId="session-1" />);
+  const { card } = openCardFromHover();
+  const breakdown = within(card).getByTestId('quota-provider-breakdown');
+  expect(breakdown.querySelector('[data-segment-role="current"]')?.textContent).toContain('Cindy AI');
+  expect(breakdown.querySelector('[data-segment-role="previous"]')?.textContent).toContain('DeepSeek');
 });
 
 // PR #7031: replace the brittle three-route source regex with actual navigation.

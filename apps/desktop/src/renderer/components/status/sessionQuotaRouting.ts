@@ -6,7 +6,12 @@
  */
 
 import type { TFunction } from 'i18next';
-import type { UsageBillingSource, UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
+import {
+  messageUsageCostRows,
+  sumUsageAmounts,
+  type UsageBillingSource,
+  type UsageCostRow,
+} from '@cindy/maker-shared/usage-cost-details';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { Session } from '@/lib/ccAgent.types';
@@ -351,7 +356,70 @@ interface RawBucket {
   models: Set<string>;
   tokens: number;
   amountsByCurrency: Map<'USD' | 'CNY', { amount: number; approximate: boolean; isEstimate: boolean }>;
-  lastSeenOrder: number;
+  lastConversationOrder: number;
+}
+
+interface UsageFact {
+  source: { key: string; label: string };
+  model: string | null;
+  category: UsageCostRow['category'];
+  tokens: number;
+  money?: RegionalMoney;
+}
+
+function createBucket(key: string, label: string): RawBucket {
+  return { key, label, models: new Set(), tokens: 0, amountsByCurrency: new Map(), lastConversationOrder: 0 };
+}
+
+function mergeBuckets(target: RawBucket, buckets: Iterable<RawBucket>) {
+  for (const bucket of buckets) {
+    target.tokens += bucket.tokens;
+    for (const [currency, money] of bucket.amountsByCurrency) {
+      addMoneyToBucket(target, {
+        amount: money.amount,
+        currency,
+        approximate: money.approximate,
+        kind: money.isEstimate ? 'value-estimate' : 'actual-cost',
+      });
+    }
+  }
+  return target;
+}
+
+function projectUsageBuckets(facts: readonly UsageFact[], scope: 'provider' | 'model', t: TFunction) {
+  const buckets = new Map<string, RawBucket>();
+  // Every fact contributes exactly once, including additional costs and missing model IDs.
+  for (const [index, fact] of facts.entries()) {
+    const modelKey = modelBucketKey(fact.model);
+    const modelLabel = fact.model && modelKey ? formatItemizedUsageModelLabel(fact.model) : null;
+    const additional = fact.category === 'additional';
+    const [key, label] = scope === 'provider'
+      ? [fact.source.key, fact.source.label]
+      : additional ? ['additional-costs', t('usageCost.additional')]
+        : [modelKey ?? 'unrecorded-model', modelLabel ?? t('usageCost.unknownModel')];
+    const bucket = buckets.get(key) ?? createBucket(key, label);
+    if (!additional) {
+      bucket.lastConversationOrder = index + 1;
+      if (scope === 'provider' && modelLabel) bucket.models.add(modelLabel);
+    }
+    bucket.tokens += fact.tokens;
+    if (fact.money) addMoneyToBucket(bucket, fact.money);
+    buckets.set(key, bucket);
+  }
+  return buckets;
+}
+
+function knownSessionCosts(sessionUsage: SessionUsageMoney | null | undefined) {
+  if (!sessionUsage) return [];
+  const actual = sessionUsage.actualAmounts?.length
+    ? sessionUsage.actualAmounts
+    : sessionUsage.actualMoney ? [sessionUsage.actualMoney] : [];
+  const estimates = sessionUsage.estimatedAmounts?.length
+    ? sessionUsage.estimatedAmounts
+    : sessionUsage.estimatedValueMoney ? [sessionUsage.estimatedValueMoney] : [];
+  return sumUsageAmounts(actual.length || estimates.length
+    ? [...actual, ...estimates]
+    : sessionUsage.totalMoney ? [sessionUsage.totalMoney] : []);
 }
 
 function addMoneyToBucket(
@@ -486,8 +554,13 @@ export function buildProviderConsumptionSummary(input: {
 
   const unknownSource = { key: 'p:unknown', label: t('quotaCard.unknownProvider') };
   const directory = { providers, pluginEngines };
-  const providerFor = (source: { providerId?: string | null; providerName?: string | null }) => {
-    const provider = resolveQuotaProvider(source, directory);
+  const providerFor = (source: {
+    providerId?: string | null;
+    providerName?: string | null;
+    billingSource?: UsageBillingSource['billingSource'];
+  }) => {
+    const providerId = source.providerId ?? (source.billingSource === 'cindy-ai' ? 'xd' : null);
+    const provider = resolveQuotaProvider({ providerId, providerName: source.providerName }, directory);
     return provider ? { key: provider.key, label: provider.label ?? unknownSource.label } : null;
   };
 
@@ -508,58 +581,16 @@ export function buildProviderConsumptionSummary(input: {
   const currentModelKey = modelBucketKey(currentModelId ?? lastRouteChange?.to.model ?? currentModelName);
   const prevFromChangeModelKey = modelBucketKey(lastRouteChange?.from.model);
 
-  // Build provider-level buckets from persisted costDetails (covers full session DB history)
-  // and enrich with chronological token counts + order from in-memory messages.
-  const providerBuckets = new Map<string, RawBucket>();
-  const modelBuckets = new Map<string, RawBucket>();
-  let order = 0;
-
-  const ensureBucket = (map: Map<string, RawBucket>, key: string, label: string): RawBucket => {
-    let existing = map.get(key);
-    if (!existing) {
-      existing = {
-        key,
-        label,
-        models: new Set(),
-        tokens: 0,
-        amountsByCurrency: new Map(),
-        lastSeenOrder: ++order,
-      };
-      map.set(key, existing);
-    } else {
-      existing.lastSeenOrder = ++order;
-    }
-    return existing;
-  };
-
-  const addUsage = (
-    source: { key: string; label: string },
-    model: string | null,
-    tokens: number,
-    money?: RegionalMoney,
-  ) => {
-    const provider = ensureBucket(providerBuckets, source.key, source.label);
-    provider.tokens += tokens;
-    if (money) addMoneyToBucket(provider, money);
-
-    const modelKey = modelBucketKey(model);
-    if (model && modelKey) {
-      const modelLabel = formatItemizedUsageModelLabel(model);
-      provider.models.add(modelLabel);
-      const modelBucket = ensureBucket(modelBuckets, modelKey, modelLabel);
-      modelBucket.tokens += tokens;
-      if (money) addMoneyToBucket(modelBucket, money);
-    }
-  };
-
-  // The ledger covers the entire task. A partial transcript cannot replace it.
+  const facts: UsageFact[] = [];
+  // A partial transcript cannot replace the task ledger.
   const hasPersistedCostDetails = Array.isArray(costDetails) && costDetails.length > 0;
   if (!historyComplete && !hasPersistedCostDetails) return null;
-  if (hasPersistedCostDetails) {
-    for (const row of costDetails) {
-      if (row.category !== 'conversation') continue;
-      addUsage(providerFor(row) ?? billingProviderFor(row) ?? unknownSource, row.model, 0, row.money);
-    }
+  for (const row of costDetails ?? []) {
+    if (row.money.amount > 0) facts.push({
+      ...row,
+      source: providerFor(row) ?? billingProviderFor(row) ?? unknownSource,
+      tokens: 0,
+    });
   }
 
   // Only an explicit endpoint can attribute legacy receipts in its segment.
@@ -590,27 +621,26 @@ export function buildProviderConsumptionSummary(input: {
     if (details.perModelTokens?.length) {
       for (const receipt of details.perModelTokens) {
         const tokens = receipt.inputTokens + receipt.outputTokens + receipt.cacheReadTokens + receipt.cacheCreateTokens;
-        if (tokens > 0) addUsage(receiptProvider(receipt), receipt.model, tokens);
+        if (tokens > 0) facts.push({
+          source: receiptProvider(receipt), model: receipt.model, category: 'conversation', tokens,
+        });
       }
     } else {
       const tokens = Number.isFinite(details.totalTokens) ? Math.max(0, details.totalTokens) : 0;
-      addUsage(msgProvider, msgModel, tokens);
+      if (tokens > 0) facts.push({
+        source: msgProvider, model: msgModel, category: 'conversation', tokens,
+      });
     }
 
     if (hasPersistedCostDetails) continue;
-    if (details.perModelCost?.length) {
-      for (const receipt of details.perModelCost) {
-        addUsage(receiptProvider(receipt), receipt.model, 0, receipt.money);
-      }
-    } else if (msg.turnMoney?.amount) {
-      addUsage(msgProvider, msgModel, 0, msg.turnMoney);
-    } else if (typeof msg.turnCostUsd === 'number' && msg.turnCostUsd > 0) {
-      addUsage(msgProvider, msgModel, 0, {
-        amount: msg.turnCostUsd,
-        currency: 'USD',
-        approximate: msg.turnCostIsEstimate === true,
-        kind: msg.turnCostIsEstimate === true ? 'value-estimate' : 'actual-cost',
-      });
+    const rows = messageUsageCostRows({
+      turnCost: msg.turnMoney,
+      turnCostUsd: msg.turnCostUsd,
+      turnCostIsEstimate: msg.turnCostIsEstimate,
+      turnUsageDetails: details,
+    }, msg.role);
+    for (const row of rows) {
+      if (row.money.amount > 0) facts.push({ ...row, source: receiptProvider(row), tokens: 0 });
     }
   }
 
@@ -625,31 +655,25 @@ export function buildProviderConsumptionSummary(input: {
     !providerSwitchHappened && effectivePrevModelKey && currentModelKey && effectivePrevModelKey !== currentModelKey,
   );
 
+  const providerBuckets = projectUsageBuckets(facts, 'provider', t);
   const useProviderScope = providerBuckets.size >= 2 || providerSwitchHappened;
-  const useModelScope = !useProviderScope && (modelBuckets.size >= 2 || modelSwitchHappened);
-  if (!useProviderScope && !useModelScope) {
+  const scope = useProviderScope ? 'provider' : 'model';
+  const sourceMap = useProviderScope ? providerBuckets : projectUsageBuckets(facts, 'model', t);
+  if (!useProviderScope && !modelSwitchHappened &&
+      [...sourceMap.keys()].filter((key) => key !== 'additional-costs' && key !== 'unrecorded-model').length < 2) {
     return null;
   }
 
-  const scope: 'provider' | 'model' = useProviderScope ? 'provider' : 'model';
-  const sourceMap = useProviderScope ? providerBuckets : modelBuckets;
   const currentLabel = useProviderScope ? currentProvider?.label : currentResolvedModel;
   const currentKey = useProviderScope ? currentProvider?.key : currentModelKey;
+  if (!currentKey) return null;
   const previousHintKey = useProviderScope ? effectivePrevProvider?.key : effectivePrevModelKey;
 
-  // Ensure current bucket exists even when we JUST switched and 0 turns have completed on it yet.
-  let currentBucket: RawBucket | null = currentKey ? (sourceMap.get(currentKey) ?? null) : null;
-  const currentIsPending = Boolean(currentLabel && !currentBucket);
-  if (currentIsPending && currentLabel && currentKey) {
-    currentBucket = {
-      key: currentKey,
-      label: currentLabel,
-      models: currentResolvedModel && useProviderScope ? new Set([currentResolvedModel]) : new Set(),
-      tokens: 0,
-      amountsByCurrency: new Map(),
-      lastSeenOrder: ++order,
-    };
-  }
+  // A newly selected source can be current before its first receipt.
+  const recordedCurrent = sourceMap.get(currentKey);
+  const currentIsPending = !recordedCurrent;
+  const currentBucket = recordedCurrent ?? createBucket(currentKey, currentLabel ?? unknownSource.label);
+  if (currentIsPending && currentResolvedModel && useProviderScope) currentBucket.models.add(currentResolvedModel);
 
   const otherBuckets = [...sourceMap.values()]
     .filter((b) => b.key !== currentKey)
@@ -658,58 +682,44 @@ export function buildProviderConsumptionSummary(input: {
         if (a.key === previousHintKey) return -1;
         if (b.key === previousHintKey) return 1;
       }
-      return b.lastSeenOrder - a.lastSeenOrder;
+      return b.lastConversationOrder - a.lastConversationOrder;
     });
 
-  if (!currentBucket && otherBuckets.length < 2) {
-    return null;
-  }
-  if (currentIsPending && otherBuckets.length === 0) {
-    // Switched before ANY usage occurred anywhere in the session -> nothing to break down.
-    return null;
-  }
-
-  const activeCurrent = currentBucket ?? otherBuckets.shift()!;
-  const previousIndex = otherBuckets.findIndex((bucket) => bucket.key !== unknownSource.key);
+  if (currentIsPending && otherBuckets.length === 0) return null;
+  const previousIndex = otherBuckets.findIndex((bucket) =>
+    bucket.lastConversationOrder > 0 && bucket.key !== unknownSource.key && bucket.key !== 'unrecorded-model',
+  );
   const previousBucket = previousIndex >= 0 ? otherBuckets.splice(previousIndex, 1)[0] : null;
   const earlierBuckets = otherBuckets;
 
   const displayBuckets: Array<{ bucket: RawBucket; role: 'current' | 'previous' | 'earlier'; foldedCount?: number }> = [
-    { bucket: activeCurrent, role: 'current' },
+    { bucket: currentBucket, role: 'current' },
   ];
-  if (previousBucket) {
-    displayBuckets.push({ bucket: previousBucket, role: 'previous' });
-  }
+  if (previousBucket) displayBuckets.push({ bucket: previousBucket, role: 'previous' });
   if (earlierBuckets.length === 1) {
     displayBuckets.push({ bucket: earlierBuckets[0], role: 'earlier' });
   } else if (earlierBuckets.length > 1) {
-    const folded: RawBucket = {
-      key: 'earlier-folded',
-      label: t('quotaCard.earlierProvidersFolded', { count: earlierBuckets.length }),
-      models: new Set(),
-      tokens: earlierBuckets.reduce((sum, b) => sum + b.tokens, 0),
-      amountsByCurrency: new Map(),
-      lastSeenOrder: 0,
-    };
-    for (const b of earlierBuckets) {
-      for (const [currency, money] of b.amountsByCurrency.entries()) {
-        addMoneyToBucket(folded, {
-          amount: money.amount,
-          currency,
-          approximate: money.approximate,
-          kind: money.isEstimate ? 'value-estimate' : 'actual-cost',
-        });
-      }
-    }
+    const folded = mergeBuckets(createBucket('earlier-folded',
+      t('quotaCard.earlierProvidersFolded', { count: earlierBuckets.length })), earlierBuckets);
     displayBuckets.push({ bucket: folded, role: 'earlier', foldedCount: earlierBuckets.length });
   }
 
-  const summedTokens = displayBuckets.reduce((sum, d) => sum + d.bucket.tokens, 0);
-  const providerTokens = [...providerBuckets.values()].reduce((sum, bucket) => sum + bucket.tokens, 0);
-  const tokensComplete = historyComplete && summedTokens === providerTokens &&
-    !(typeof sessionTokens === 'number' && sessionTokens > summedTokens);
+  const totals = mergeBuckets(createBucket('total', ''), displayBuckets.map(({ bucket }) => bucket));
+  // The task overview stands on its own when the available rows omit known costs.
+  if (knownSessionCosts(sessionUsage).some(
+    (money) => money.amount - singleCurrencyTotal(totals, money.currency) > 1e-8,
+  )) return null;
+
+  const recordedSessionTokens = typeof sessionTokens === 'number' && Number.isFinite(sessionTokens)
+    ? sessionTokens
+    : 0;
+  const tokensComplete = historyComplete && recordedSessionTokens <= totals.tokens;
+  // A token-based bar cannot represent charges with no attributable tokens, such as media.
+  const allChargedBucketsHaveTokens = [...sourceMap.values()].every(
+    (bucket) => bucket.amountsByCurrency.size === 0 || bucket.tokens > 0,
+  );
   const shares = historyComplete
-    ? computeSharePercents(displayBuckets.map((d) => d.bucket), tokensComplete)
+    ? computeSharePercents(displayBuckets.map((d) => d.bucket), tokensComplete && allChargedBucketsHaveTokens)
     : null;
 
   const segments: QuotaHoverCardProviderUsageSegment[] = displayBuckets.map(({ bucket, role, foldedCount }) => {
@@ -733,80 +743,20 @@ export function buildProviderConsumptionSummary(input: {
     };
   });
 
-  // Compute authoritative total line from sessionUsage / sessionTokens, falling back to summed buckets.
-  let totalCostText: string | null = null;
-  let totalCostIsEstimate = false;
-  let actualCostText: string | null = null;
-  let estimatedValueText: string | null = null;
-
-  if (sessionUsage) {
-    const { actualMoney, estimatedValueMoney, totalMoney, actualAmounts, estimatedAmounts } = sessionUsage;
-    if (totalMoney?.amount) {
-      totalCostText = formatTurnCostMoney(totalMoney);
-      totalCostIsEstimate = totalMoney.kind === 'value-estimate';
-    } else if (actualMoney?.amount || estimatedValueMoney?.amount) {
-      const parts: string[] = [];
-      if (actualAmounts?.length) {
-        parts.push(...actualAmounts.map((m) => formatTurnCostMoney(m)));
-      } else if (actualMoney?.amount) {
-        parts.push(formatTurnCostMoney(actualMoney));
-      }
-      if (estimatedAmounts?.length) {
-        parts.push(...estimatedAmounts.map((m) => formatTurnCostMoney(m)));
-      } else if (estimatedValueMoney?.amount) {
-        parts.push(formatTurnCostMoney(estimatedValueMoney));
-      }
-      if (parts.length) totalCostText = parts.join(' + ');
-      totalCostIsEstimate = Boolean(!actualMoney?.amount && estimatedValueMoney?.amount);
-    }
-    if (actualMoney?.amount) {
-      actualCostText = (actualAmounts?.length ? actualAmounts : [actualMoney])
-        .map((m) => formatTurnCostMoney(m))
-        .join(' + ');
-    }
-    if (estimatedValueMoney?.amount) {
-      estimatedValueText = (estimatedAmounts?.length ? estimatedAmounts : [estimatedValueMoney])
-        .map((m) => formatTurnCostMoney(m))
-        .join(' + ');
-    }
-  }
-
-  if (!totalCostText) {
-    const totalBucket: RawBucket = {
-      key: 'total',
-      label: '',
-      models: new Set(),
-      tokens: 0,
-      amountsByCurrency: new Map(),
-      lastSeenOrder: 0,
-    };
-    for (const { bucket } of displayBuckets) {
-      for (const [currency, money] of bucket.amountsByCurrency.entries()) {
-        addMoneyToBucket(totalBucket, {
-          amount: money.amount,
-          currency,
-          approximate: money.approximate,
-          kind: money.isEstimate ? 'value-estimate' : 'actual-cost',
-        });
-      }
-    }
-    const summed = formatBucketCost(totalBucket);
-    totalCostText = summed.text;
-    totalCostIsEstimate = summed.isEstimate;
-  }
-
+  const { text: totalCostText, isEstimate: totalCostIsEstimate } = formatBucketCost(totals);
+  const projectedAmounts = facts.flatMap((fact) => fact.money ? [fact.money] : []);
+  const formatCostsOfKind = (kind: RegionalMoney['kind']) =>
+    sumUsageAmounts(projectedAmounts.filter((money) => money.kind === kind))
+      .map((money) => formatTurnCostMoney(money)).join(' + ') || null;
   // Some harnesses persist receipts without contributing to the lifetime session counter.
-  const recordedSessionTokens = typeof sessionTokens === 'number' && Number.isFinite(sessionTokens)
-    ? sessionTokens
-    : 0;
-  const effectiveTokens = Math.max(recordedSessionTokens, historyComplete ? providerTokens : 0);
+  const effectiveTokens = Math.max(recordedSessionTokens, historyComplete ? totals.tokens : 0);
 
   return {
     totalCostText,
     totalCostIsEstimate,
     totalTokensText: effectiveTokens > 0 ? formatCompactTokens(Math.floor(effectiveTokens)) : null,
-    actualCostText,
-    estimatedValueText,
+    actualCostText: formatCostsOfKind('actual-cost'),
+    estimatedValueText: formatCostsOfKind('value-estimate'),
     segments,
   };
 }

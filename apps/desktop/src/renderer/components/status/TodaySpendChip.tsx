@@ -1371,14 +1371,14 @@ export function TodaySpendChip({
   const costDetails = useUsageCostDetails(sessionId, quotaPopoverOpen);
   const resolvedCurrentProviderId =
     providerId ??
-    (usesCodexQuotaForm
-      ? 'openai'
-      : usesXaiQuotaForm
-        ? 'xai'
-        : isClaudeSubscription
-          ? 'anthropic'
-          : isDefaultRouteClaudeSession && observedClaudeRoute === 'gateway'
-            ? 'xd'
+    (usesGatewayQuota || isDeviceLinkRemoteGateway
+      ? 'xd'
+      : usesCodexQuotaForm
+        ? 'openai'
+        : usesXaiQuotaForm
+          ? 'xai'
+          : isClaudeSubscription
+            ? 'anthropic'
             : null);
   const effectiveRoutingContext = React.useMemo<SessionQuotaRoutingContext | null>(() => {
     if (!routingContext && quotaProviders.length === 0) return null;
