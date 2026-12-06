@@ -2945,7 +2945,8 @@
           "zoomOut": "Perkecil",
           "exportFailed": "Tidak dapat mengekspor avatar yang disesuaikan"
         }
-      }
+      },
+      "myQrCode": "Kode QR saya"
     },
     "contactChange": {
       "phone": {

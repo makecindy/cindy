@@ -2910,7 +2910,8 @@
           "zoomOut": "缩小",
           "exportFailed": "未能导出调整后的头像"
         }
-      }
+      },
+      "myQrCode": "我的二维码"
     },
     "contactChange": {
       "phone": {

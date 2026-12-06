@@ -70,6 +70,17 @@ vi.mock('@/components/settings/ContactChangeAction', () => ({
   ContactChangeAction: () => <span data-testid="contact-change-action" />,
 }));
 
+// 扫码登录弹窗本身由 mobileDownloadDialog.test.tsx 覆盖；这里只看设置页入口把它打开到哪种状态。
+vi.mock('@/components/sidebar/MobileDownloadDialog', () => ({
+  MobileDownloadDialog: ({ open, remoteAvailable }: { open: boolean; remoteAvailable: boolean }) => (
+    <div
+      data-testid="my-qr-code-dialog"
+      data-open={String(open)}
+      data-remote-available={String(remoteAvailable)}
+    />
+  ),
+}));
+
 import { UserProfileCard } from '@/components/settings/UserProfileCard';
 
 function renderCard() {
@@ -211,6 +222,24 @@ describe('UserProfileCard copy user ID', () => {
     expect(addAccountButton.parentElement?.className).toContain('flex-col');
   });
 
+  // 2026-12-03 起侧栏的手机按钮在登录后换成设备状态指示，扫码登录码只剩设备弹窗深处一个入口；
+  // 设置页账号卡片的「我的二维码」要能直接打开带登录码的同一个弹窗。
+  it('opens the scan-to-sign-in dialog from My QR code without loading it on page open', () => {
+    renderCard();
+
+    // 只是打开设置页不挂载弹窗：它一挂载就会预读设备状态。
+    expect(screen.queryByTestId('my-qr-code-dialog')).toBeNull();
+
+    const qrButton = screen.getByRole('button', { name: 'settings.userProfile.myQrCode' });
+    expect(qrButton.id).toBe('settings-search-target-general-my-qr-code');
+    fireEvent.click(qrButton);
+
+    const dialog = screen.getByTestId('my-qr-code-dialog');
+    expect(dialog.getAttribute('data-open')).toBe('true');
+    // 只有 remoteAvailable 时弹窗才出登录码，否则只是下载码。
+    expect(dialog.getAttribute('data-remote-available')).toBe('true');
+  });
+
   it('does not show cloud account actions in the not-signed-in card', () => {
     mocks.authState.user = null;
     mocks.authState.mode = 'local';
@@ -218,6 +247,7 @@ describe('UserProfileCard copy user ID', () => {
 
     expect(screen.queryByRole('button', { name: 'settings.logout.aria' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'sidebar.user.menuAddAccount' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.userProfile.myQrCode' })).toBeNull();
   });
 
   it('shows an error toast when clipboard access fails', async () => {

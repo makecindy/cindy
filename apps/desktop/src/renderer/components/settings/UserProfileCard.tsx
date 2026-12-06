@@ -1,16 +1,20 @@
 import { Button } from '@/components/ui/button';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Building2, Copy, LogOut, Pencil, UserPlus, UserRound } from 'lucide-react';
+import { Building2, Copy, LogOut, Pencil, QrCode, UserPlus, UserRound } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { Tip } from '@/components/ui/tooltip';
+import { MobileDownloadDialog } from '@/components/sidebar/MobileDownloadDialog';
 import { useLogout } from '@/hooks/useLogout';
 import { ContactChangeAction } from './ContactChangeAction';
+import { generalSettings } from './GeneralSettings.settings-search';
 import { ProfileEditDialog } from './ProfileEditDialog';
+import { useSettingDefinition } from './useSettingDefinition';
 
 const ORGANIZATION_ROLE_I18N_KEYS = {
   owner: 'settings.userProfile.organization.roles.owner',
@@ -42,6 +46,12 @@ export function UserProfileCard() {
   const [avatarError, setAvatarError] = useState(false);
   const [orgLogoError, setOrgLogoError] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  // 「我的二维码」复用侧栏的「远程控制 Cindy」弹窗。弹窗一挂载就会预读设备状态，
+  // 所以等指针移到按钮上或聚焦时再挂载，只是打开设置页不多读一次。
+  const [qrDialogMounted, setQrDialogMounted] = useState(false);
+  const [qrDialogOpen, setQrDialogOpen] = useState(false);
+  const qrButtonRef = useRef<HTMLButtonElement>(null);
+  const myQrCodeSetting = useSettingDefinition(generalSettings.myQrCode);
   const { t } = useTranslation();
   // aria-label(动作)会覆盖子文本作为可访问名称;可见的 ID 文本经 aria-describedby
   // 暴露给辅助技术,让读屏用户复制前也能核对 ID。
@@ -275,6 +285,30 @@ export function UserProfileCard() {
       </div>
 
       {mode === 'cloud' && (
+        // 「我的二维码」是账号操作列左侧的圆形图标按钮（悬停显示名称），卡片保持两行按钮的高度。
+        <Tip text={myQrCodeSetting.title} side="bottom">
+          <Button
+            ref={qrButtonRef}
+            variant="secondary"
+            size="md"
+            className="w-8 shrink-0 px-0"
+            type="button"
+            aria-label={myQrCodeSetting.title}
+            {...myQrCodeSetting.anchorProps}
+            {...myQrCodeSetting.controlProps}
+            onPointerEnter={() => setQrDialogMounted(true)}
+            onFocus={() => setQrDialogMounted(true)}
+            onClick={() => {
+              setQrDialogMounted(true);
+              setQrDialogOpen(true);
+            }}
+          >
+            <QrCode size={16} aria-hidden="true" />
+          </Button>
+        </Tip>
+      )}
+
+      {mode === 'cloud' && (
         <div className="flex shrink-0 flex-col items-stretch gap-2">
           <Button
             variant="secondary"
@@ -299,6 +333,23 @@ export function UserProfileCard() {
             {t('sidebar.user.menuAddAccount')}
           </Button>
         </div>
+      )}
+
+      {mode === 'cloud' && qrDialogMounted && (
+        <MobileDownloadDialog
+          open={qrDialogOpen}
+          onOpenChange={setQrDialogOpen}
+          remoteAvailable
+          onOpenRemoteSettings={() => {
+            setQrDialogOpen(false);
+            navigate('/settings?tab=remote-control');
+          }}
+          onOpenDevices={() => {
+            setQrDialogOpen(false);
+            navigate('/settings?tab=remote-control&section=devices');
+          }}
+          triggerRef={qrButtonRef}
+        />
       )}
 
       <ProfileEditDialog open={editOpen} onOpenChange={setEditOpen} />
