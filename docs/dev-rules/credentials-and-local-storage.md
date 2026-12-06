@@ -4,6 +4,7 @@
 > **适用路径**：`apps/desktop/src/main/secrets/**`、`apps/desktop/src/main/**/*{C,c}redential*.ts`、`apps/desktop/src/main/{devKeychain,safeStorage,authManager}.ts`、`apps/mobile/src/auth/secureStorage.ts`
 
 - 凭证/令牌/私钥不得入仓、入日志、入 Renderer store；持久化秘密必须经 `safeStorage` / 系统钥匙串，加密不可用（含 Linux `basic_text`）时 fail-closed 不降级明文。
+- Linux 独立 Host 在无 Secret Service 环境下可通过 `options.credentialKeyFile` / `CINDY_HOST_CREDENTIAL_KEY_FILE` 显式指定密钥文件路径，文件须为普通文件且仅属主可访问（`(mode & 0o077) === 0`），加密格式沿用 `v11`。文件缺失、非普通文件、权限过宽或去空白后为空时，必须返回 `CREDENTIAL_STORE_UNAVAILABLE` 并说明原因，禁止回退到密钥环或明文。
 - Claude 订阅只经未修改官方 CLI 登录与直连 Anthropic，不设 `ANTHROPIC_BASE_URL` / `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`，不剥除 workspace settings guard，始终剥离继承的 `CLAUDE_SECURESTORAGE_CONFIG_DIR`。
 + Codex 共享登录仅用软链接（禁硬链接），Windows 无软链权限时回退独立 OAuth。
 + 测试仅用明显无效的假凭证，不读真实 `HOME`/userData。只验证不外泄时用普通文本；仅测试脱敏或识别逻辑时才用完整令牌格式。
