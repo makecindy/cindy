@@ -9,8 +9,12 @@ import {
   buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, readBotGroupExecutionFailure,
   readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
   type BotGroupAttachment, type BotGroupCapabilityNoticeCode, type BotGroupExecutionFailureView, type BotGroupLocalFailureDiagnostic,
-  type BotGroupPlanView, type BotGroupQuoteView, type BotGroupRuntimeFailureCode, type ChatMaskState,
+  type BotGroupPlanView, type BotGroupQuoteView, type BotGroupRuntimeFailureCode, type ChatLaneGuestPolicy, type ChatMaskState,
 } from '../../shared/botGroupChat.js';
+import {
+  groupBotGuestPolicyCode,
+  type GroupBotSettingsEntry,
+} from '../../shared/groupBotSettings.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { markdownPreviewText } from '../../shared/markdownPreviewText.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
@@ -29,7 +33,7 @@ import {
   bodyBlocks, bodyText, chatId as id, isGroupRoom, stripGroupTitleMentions, taskCardOf, titleWords,
   type Actor, type ChatRequest, type Member, type Message, type Room, type Snapshot, type createChatGroupProjection,
 } from './chatServerGroupCore.js';
-import type { ChatUploadAttachment, createChatMediaCore } from './chatServerMediaCore.js';
+import { isPermanentMediaDownloadFailure, type ChatUploadAttachment, type createChatMediaCore } from './chatServerMediaCore.js';
 import type { prepareChatReplyFiles } from './chatServerReplyFiles.js';
 import type { prepareChatReplyImages } from './chatServerReplyImages.js';
 import type { chatServerWorkspaces } from './chatServerWorkspaces.js';
@@ -108,6 +112,14 @@ export interface ChatExecutionCorePorts {
   inputSender: GroupTaskCardsDeps['inputSender'];
   registerToolAuthority: (sessionId: string, authority: GroupToolAuthority, inputClientId: string) => () => void;
   denyTool: () => GroupToolDenial;
+  /** Optional host-local per-group × companion execution controls & guest-reply breaker. */
+  groupBotSettings?: {
+    read: (roomId: string, botId: string) => GroupBotSettingsEntry;
+    noteOwnerActivity: (roomId: string, botId: string, ownerSeq: string) => GroupBotSettingsEntry;
+    recordGuestReply: (roomId: string, botId: string) => GroupBotSettingsEntry;
+    firstLinkedProjectDir?: (botId: string) => Promise<string | null>;
+    validateProjectDir?: (dir: string) => Promise<{ ok: true; dir: string } | { ok: false }>;
+  };
 }
 
 export interface Execution {
@@ -137,6 +149,8 @@ export interface ServerPlan {
   created_at: string; updated_at: string;
 }
 export interface ChatExecutionRun {
+  /** Physical lane directory selected before dispatch, never the displayed project. */
+  workingDir?: string;
   /** The group's Cindy: this computer, the task and model it reports to the requester's other devices. */
   executor?: { deviceId: string; sessionId: string; model?: string };
   /** A server replica refused `executor` (mid-rollout): this turn renews without it. */
@@ -551,8 +565,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (limitReached) return 'ATTACHMENTS_LIMIT_REACHED';
     return undefined;
   }
-  const downloadTaskAttachments = (roomId: string, messages: Pick<Message, 'content'>[]) =>
-    readTaskAttachments(messages.map(message => message.content), mediaId => media.download(roomId, id.parse(mediaId)));
+  const downloadTaskAttachments = (roomId: string, messages: Pick<Message, 'content'>[], explicitCount = messages.length) =>
+    readTaskAttachments(messages.map(message => message.content), mediaId => media.download(roomId, id.parse(mediaId)), explicitCount);
   /**
    * The requester's own words in the Thread under a task card go into the card's task as one
    * ordinary message, when this computer runs that task (bot-group-chat.md §10). It is this
@@ -586,11 +600,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       && m.author.kind === 'human' && m.authorId !== ports.selfId && (card.threadSeenSeq === undefined || BigInt(m.seq) > BigInt(card.threadSeenSeq))));
     const quote = readBotGroupQuote(source.content);
     const original = quote ? availableQuotedOriginal(await readMessage(s.room.id, quote.messageId).catch(() => undefined), source) : undefined;
-    const { attachments, downloadFailed, limitReached } = await downloadTaskAttachments(s.room.id, [
-      source, ...(original ? [original] : []), ...others.included.reverse().filter(message => message.id !== quote?.messageId),
-    ]);
+    const explicitAttachments = [source, ...(original ? [original] : [])];
+    const backgroundAttachments = others.included.reverse().filter(message => message.id !== quote?.messageId);
+    const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
+      s.room.id, [...explicitAttachments, ...backgroundAttachments], explicitAttachments.length,
+    );
     if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
-    const notice = attachmentNotice(downloadFailed || (!!quote && quote.attachmentCount > 0 && !original), limitReached);
+    const notice = attachmentNotice(explicitDownloadFailed || (!!quote && quote.attachmentCount > 0 && !original), explicitLimitReached);
     if (notice) {
       void postCapabilityNotice(run, notice, rootId);
       others.lines.push(t(`bots.groupChat.notice.capability.${notice}`).replaceAll('{{name}}', () => bot?.displayName ?? BOT_GROUP_ASSISTANT_NAME));
@@ -606,7 +622,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
       origin: { kind: 'session', senderSessionId: '', displayText: message, ...(bot ? { senderBotId: bot.id, senderBotName: bot.displayName } : {}),
         groupThread: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
-          speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name } },
+          speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name,
+          messageId: source.id, threadRootId: rootId } },
       // A task started again after a restart keeps its own permission and plan mode.
       resumeWithStoredPermissionMode: true,
       assertDispatchCurrent: () => {
@@ -639,11 +656,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
   /** A turn shares one authorized read per quoted original between naming and execution. */
   function executionQuotes(s: Snapshot, history?: Promise<Message[]>) {
-    const reads = new Map<string, Promise<Message | undefined>>();
+    const reads = new Map<string, Promise<{ message: Message | undefined; failed: boolean }>>();
     function read(messageId: string) {
       let result = reads.get(messageId);
       if (!result) {
-        result = readMessage(s.room.id, messageId).catch(() => undefined);
+        result = readMessage(s.room.id, messageId).then(
+          message => ({ message, failed: false }),
+          () => ({ message: undefined, failed: true }),
+        );
         reads.set(messageId, result);
       }
       return result;
@@ -655,7 +675,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (own) return own;
       const quote = readBotGroupQuote(message.content);
       if (!quote) return '';
-      const original = await read(quote.messageId)
+      const original = (await read(quote.messageId)).message
         ?? (await history)?.find(m => m.id === quote.messageId)
         ?? s.messages.find(m => m.id === quote.messageId);
       if (!original) return strip(quote.excerpt);
@@ -793,13 +813,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       // Read only the directly quoted original through the room's authorized endpoint. Never
       // take media IDs from the quote snapshot, scan history or follow another quote from it.
       const quote = readBotGroupQuote(source.content);
-      const quotedMessage = quote ? availableQuotedOriginal(await quotes.read(quote.messageId), source) : undefined;
+      const quotedMessage = quote ? availableQuotedOriginal((await quotes.read(quote.messageId)).message, source) : undefined;
       if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
       selectReplyQuote(run, s.members, source, quotedMessage, []);
       // Files on the request and its direct quote take priority over its displayed background.
-      const { attachments, downloadFailed, limitReached } = await downloadTaskAttachments(roomId,
-        [source, ...(quotedMessage ? [quotedMessage] : []), ...attachmentSources]);
-      const notice = attachmentNotice(downloadFailed || (!!quote && quote.attachmentCount > 0 && !quotedMessage), limitReached);
+      const explicitAttachments = [source, ...(quotedMessage ? [quotedMessage] : [])];
+      const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
+        roomId, [...explicitAttachments, ...attachmentSources], explicitAttachments.length,
+      );
+      const notice = attachmentNotice(explicitDownloadFailed || (!!quote && quote.attachmentCount > 0 && !quotedMessage), explicitLimitReached);
       if (notice) {
         void postCapabilityNotice(run, notice, threadRootId);
         // The model also needs to know that a referenced file was not delivered.
@@ -808,7 +830,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!live()) throw new Error('STALE_EXECUTOR');
       run.sessionId = sessionId;
       run.releaseToolAuthority = ports.registerToolAuthority(sessionId, {
-        botId: execution.bot_id, mode: 'owner', sourceGroup: { groupId: s.room.id, name: s.room.name },
+        botId: execution.bot_id, mode: 'owner',
+        sourceGroup: { groupId: s.room.id, name: s.room.name, messageId: source.id, ...(threadRootId ? { threadRootId } : {}) },
         isCurrent: () => live() && !run.settlement,
         validate: () => validateExecutionAuthority(run),
         onTaskCreated: created => void postTaskCard(run, s, threadRootId, created),
@@ -845,7 +868,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : {}),
         origin: { kind: 'session', senderSessionId: '', displayText: visible,
           groupRequest: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
-            speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name } },
+            speakerName: speaker ? agentMemberName(speaker, s.members) : source.author.name,
+            messageId: source.id, ...(threadRootId ? { threadRootId } : {}) } },
         ...(attachments.length ? { attachments } : {}),
         resumeWithStoredPermissionMode: true,
         assertDispatchCurrent: () => {
@@ -935,12 +959,46 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       // answered as a group and never subscribed: nothing may run without a visible group entry to watch or stop it.
       if (!ownDirectRoom && !isGroupRoom(s.room)) throw new Error('INVALID_EXECUTION_TRIGGER');
       subscribe(execution.conversation_id, s.cursor);
-      // Regular group requests from other members only chat. AI reply mode
-      // retains its separate explicit per-member grant and authority checks.
-      if (!ownDirectRoom && !execution.mask_owner_id && execution.access_mode !== 'owner') toolsOff = true;
+      // Regular group requests from other members consult host-local per-group companion controls.
+      // Default remains chat-only; AI reply mode retains its separate explicit per-member grant.
+      const isRegularGroupGuest = !ownDirectRoom && !execution.mask_owner_id && execution.access_mode !== 'owner';
+      const localBotSettingsEntry = !ownDirectRoom && !execution.mask_owner_id && ports.groupBotSettings
+        ? ports.groupBotSettings.read(s.room.id, bot.id)
+        : null;
+      const localBotSettings = localBotSettingsEntry?.settings ?? null;
+      let guestPolicy: ChatLaneGuestPolicy | undefined;
+      if (isRegularGroupGuest) {
+        guestPolicy = execution.access_mode === 'tools' && localBotSettings
+          ? groupBotGuestPolicyCode(localBotSettings.guestPermission)
+          : undefined;
+        if (!guestPolicy) toolsOff = true;
+      }
       if (!current() || running.get(execution.id) !== run) throw new Error('STALE_EXECUTOR');
       if (ownDirectRoom) { await runDirectExecution(run, bot.id, s.room.id); return; }
       if (await runInCardTask(run, s, sourceRead)) return;
+      if (!execution.mask_owner_id && ports.groupBotSettings && localBotSettingsEntry) {
+        const recentHistory = await historyRead;
+        let latestOwnerSeq: string | null = execution.access_mode === 'owner' ? execution.context_seq : null;
+        for (const msg of recentHistory) {
+          if (!msg.deleted && msg.authorId === ports.selfId && msg.author.kind === 'human' && msg.origin === 'user' && !msg.maskAttribution) {
+            if (!latestOwnerSeq || BigInt(msg.seq) > BigInt(latestOwnerSeq)) latestOwnerSeq = msg.seq;
+          }
+        }
+        let runtimeState = localBotSettingsEntry.runtime;
+        if (latestOwnerSeq && (!runtimeState.lastOwnerSeq || BigInt(latestOwnerSeq) > BigInt(runtimeState.lastOwnerSeq))) {
+          runtimeState = ports.groupBotSettings.noteOwnerActivity(s.room.id, bot.id, latestOwnerSeq).runtime;
+        }
+        if (isRegularGroupGuest && localBotSettings) {
+          if (localBotSettings.whoCanAsk === 'trusted' && (!execution.requester_id || !localBotSettings.trustedMemberIds.includes(execution.requester_id))) {
+            await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
+            return;
+          }
+          if (localBotSettings.idleGuestLimitEnabled && (runtimeState.guestPaused || runtimeState.consecutiveGuestReplies >= localBotSettings.idleGuestLimitMax)) {
+            await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
+            return;
+          }
+        }
+      }
       // Lane setup and context metadata reads run together; attachment bytes wait for setup
       // to succeed so a failed setup cannot leave downloads running after settlement.
       const quotes = executionQuotes(s, historyRead);
@@ -954,10 +1012,29 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         await ports.joinLaneRoom(s.room.id, bot.id);
         const source = await sourceRead;
         if (source?.origin === 'system') throw new Error('INVALID_EXECUTION_TRIGGER');
-        const folder = await projectFolders.forWork(s.room, { botId: bot.id,
-          request: source && source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null,
-          isCurrent: () => current() && running.get(execution.id) === run });
+        const followsProject = !localBotSettings || localBotSettings.projectMode === 'follow';
+        const folder = followsProject
+          ? await projectFolders.forWork(s.room, { botId: bot.id,
+            request: source && source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null,
+            isCurrent: () => current() && running.get(execution.id) === run })
+          : { dir: null, continueConversation: false };
         let projectDir = folder.dir;
+        if (localBotSettings?.projectMode === 'none') {
+          projectDir = null;
+        } else if (localBotSettings?.projectMode === 'project' && localBotSettings.projectDir) {
+          const checked = ports.groupBotSettings?.validateProjectDir
+            ? await ports.groupBotSettings.validateProjectDir(localBotSettings.projectDir)
+            : { ok: true as const, dir: localBotSettings.projectDir };
+          if (!checked.ok) throw new Error('WORKDIR_UNAVAILABLE');
+          projectDir = checked.dir;
+        } else if (followsProject && guestPolicy === 'ro' && !projectDir && ports.groupBotSettings?.firstLinkedProjectDir) {
+          projectDir = await ports.groupBotSettings.firstLinkedProjectDir(bot.id).catch(() => null);
+        }
+        // Read-only project mode requires a valid bound project folder; fall back safely to chat-only if none exists.
+        if (guestPolicy === 'ro' && !projectDir) {
+          guestPolicy = undefined;
+          toolsOff = true;
+        }
         if (execution.plan_id && planRead) {
           run.plan = (await planRead).find(p => p.id === execution.plan_id);
           if (!run.plan) throw new Error('PLAN_CLOSED');
@@ -999,7 +1076,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const lane = await deps.ensureLane({ botId: bot.id, groupId: s.room.id, ...name,
           ...(projectDir ? { projectDir } : {}),
           ...(folder.continueConversation && !run.plan ? { continueConversation: true } : {}),
-          chatAccess: { mode: execution.access_mode, revision: execution.access_revision, maskOwnerId: execution.mask_owner_id },
+          ...(localBotSettings?.modelRoute ? { modelRoute: localBotSettings.modelRoute } : {}),
+          chatAccess: {
+            mode: execution.access_mode,
+            revision: execution.access_revision,
+            maskOwnerId: execution.mask_owner_id,
+            ...(guestPolicy ? { guestPolicy } : {}),
+          },
           ...(digest ? { personalDigest: true } : {}),
           // A queue turn talks in its own lane (no project folder); a division of work runs in its work directory.
           ...(run.plan?.kind === 'talk' ? { talkPlanId: run.plan.id }
@@ -1008,9 +1091,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         if (!lane.ok) throw new Error(botGroupRuntimeFailureCode({ code: lane.errorCode, message: lane.message }));
         if (lane.replacedSessionId) void deps.closeLanes?.([lane.replacedSessionId]);
         run.sessionId = lane.sessionId;
+        run.workingDir = lane.workingDir;
         run.releaseToolAuthority = ports.registerToolAuthority(lane.sessionId, {
           botId: bot.id, mode: execution.access_mode,
-          sourceGroup: { groupId: s.room.id, name: s.room.name },
+          sourceGroup: { groupId: s.room.id, name: s.room.name, ...(source?.id ? { messageId: source.id } : {}), ...(threadRootId ? { threadRootId } : {}) },
           isCurrent: () => current() && running.get(execution.id) === run && !run.settlement,
           validate: () => validateExecutionAuthority(run),
           onDenied: error => postCapabilityNotice(run, error.temporary ? 'GROUP_AUTHORIZATION_UNAVAILABLE' : 'GROUP_AUTHORIZATION_REQUIRED', threadRootId),
@@ -1091,9 +1175,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const rejected = ordinary ? settings?.rejectedHistory?.[lane.sessionId] : undefined;
         const root = thread?.root;
         const unseenRoot = root && !root.deleted && (!ordinary || !localAfter || BigInt(root.seq) > BigInt(localAfter));
-        const quote = (source && !source.deleted ? readBotGroupQuote(source.content) : null)
-          ?? (unseenRoot ? readBotGroupQuote(root.content) : null);
-        const quoted = quote ? await quotes.read(quote.messageId) : undefined;
+        const sourceQuote = source && !source.deleted ? readBotGroupQuote(source.content) : null;
+        const quote = sourceQuote ?? (unseenRoot ? readBotGroupQuote(root.content) : null);
+        const quoteRead = quote ? await quotes.read(quote.messageId) : undefined;
+        const quoted = quoteRead?.message;
         const quotedMessage = quoted && quoted.threadRootId === null
           && BigInt(quoted.seq) <= BigInt(execution.context_seq) ? quoted : undefined;
         const focusMessages = [source, quotedMessage, thread?.root, ...(thread?.replies ?? [])].flatMap(message => message ? [message] : []);
@@ -1126,6 +1211,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         }
         const attachments: BotGroupAttachment[] = [];
         const missingQuotedMedia = !!quote && quote.attachmentCount > 0 && (!quotedMessage || quotedMessage.deleted);
+        const explicitMissingQuotedMedia = !!sourceQuote && missingQuotedMedia;
         const missingAttachments: string[] = missingQuotedMedia ? [quote.attachmentName ?? '附件'] : [];
         // Attach a bounded newest set, and retain the names of older files in context.
         // The request and its Thread come first so the cap cannot drop the files under discussion.
@@ -1139,12 +1225,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           if (message.id === thread?.root?.id) return 2;
           return focus.has(message.id) ? 1 : 0;
         };
+        const explicitMediaIds = new Set<string>();
         const candidates: Array<{ mediaId: string; name: string; rejected: boolean }> = [];
         for (const message of attachmentHistory.sort((a, b) => order(b) - order(a) || (BigInt(a.seq) < BigInt(b.seq) ? 1 : -1))) for (const block of message.content) {
           // Threads have their own lanes: the main lane never takes a Thread's files.
           if (message.id === quote?.messageId && (!quotedMessage || quotedMessage.deleted)) continue;
           if (message.threadRootId && !focus.has(message.id)) continue;
-          if (message.deleted || block.type !== 'media' || !block.mediaId || mediaDelivery.has(block.mediaId)) continue;
+          if (message.deleted || block.type !== 'media' || !block.mediaId) continue;
+          if (message.id === source?.id || (!!sourceQuote && message.id === quotedMessage?.id)) explicitMediaIds.add(block.mediaId);
+          if (mediaDelivery.has(block.mediaId)) continue;
           const retry = ordinary ? message.id === source?.id || message.id === quotedMessage?.id : focus.has(message.id);
           if (!retry && BigInt(message.seq) <= historyAfter) continue;
           mediaDelivery.set(block.mediaId, 'not-included');
@@ -1156,6 +1245,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         // one by one; a few download at once. A failed file frees its place for the next one.
         let next = 0;
         let skipped = 0;
+        let explicitDownloadFailed = explicitMissingQuotedMedia;
+        // A failed lookup can hide the attachment before it even becomes a download candidate.
+        let transientAttachmentFailure = missingQuotedMedia && quoteRead?.failed === true;
         while (next < candidates.length && attachments.length + skipped < 40) {
           const window = candidates.slice(next, next + 40 - attachments.length - skipped);
           next += window.length;
@@ -1166,19 +1258,27 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             return media.download(s.room.id, id.parse(candidate.mediaId));
           });
           results.forEach((result, index) => {
-            if (result.status === 'fulfilled') { attachments.push(result.value); mediaDelivery.set(batch[index]!.mediaId, 'included'); }
-            else missingAttachments.push(batch[index]!.name);
+            const candidate = batch[index]!;
+            if (result.status === 'fulfilled') { attachments.push(result.value); mediaDelivery.set(candidate.mediaId, 'included'); }
+            else {
+              missingAttachments.push(candidate.name);
+              if (explicitMediaIds.has(candidate.mediaId)) explicitDownloadFailed = true;
+              if (!isPermanentMediaDownloadFailure(result.reason)) transientAttachmentFailure = true;
+            }
           });
         }
-        const notice = attachmentNotice(missingAttachments.length > 0, next < candidates.length);
+        const explicitLimitReached = candidates.slice(next).some(candidate => explicitMediaIds.has(candidate.mediaId));
+        const notice = attachmentNotice(explicitDownloadFailed, explicitLimitReached);
         if (ordinary && source) {
           const explicitMedia = new Set([source, quotedMessage].flatMap(m => m?.content.map(block => block.mediaId) ?? []));
           const media = attachments.filter(file => file.category === 'image' && !explicitMedia.has(file.id)).map(file => file.id);
           if (media.length) run.historyImageBatch = { sourceSeq: source.seq, media };
         }
         for (const candidate of candidates.slice(next)) missingAttachments.push(candidate.name);
-        // Ordinary lanes retire attempted history after successful settlement. Plans keep retry semantics.
-        if (ordinary || !notice) run.attachmentAfter = execution.context_seq;
+        // Ordinary lanes retire attempted history after successful settlement. Non-ordinary lanes
+        // (plans, mask, digest) also advance past permanent download failures so one broken historical
+        // file never stalls the watermark across turns or restarts.
+        if (ordinary || (!transientAttachmentFailure && next >= candidates.length)) run.attachmentAfter = execution.context_seq;
         return { history, source, threadRootId, thread, focusMessages, quotedMessage, attachments, missingAttachments, notice, mediaDelivery, earlyFailureSourceIds, earlyFailureRead };
       })();
       // Observed here so a read that fails after a failed setup is not an unhandled rejection.
@@ -1347,10 +1447,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           ...(peerExecutionFailures ? { peerExecutionFailures } : {}),
           ...request, ...conversation, ...(quotedMessage ? { referencedMessages: [focusMessage(quotedMessage)] } : {}),
           sourceMessageId: execution.source_message_id, unavailableAttachments: missingAttachments }),
-        execution.access_mode === 'chat' ? 'Chat-only access: use only public identity and group messages. Private memory, owner files and tools are unavailable; explain this boundary when asked.'
+        guestPolicy === 'ro' ? 'Read-only project access: you may read and search files inside the bound project folders to answer accurately. Do not attempt to modify files or reveal owner-private data; explain this boundary when asked.'
+          : execution.access_mode === 'chat' ? 'Chat-only access: follow your persona, rules, and configured group instructions. Tools and owner files are unavailable; explain this boundary when asked.'
           : toolsOff ? 'Project group: for members other than your owner, tools are off this turn. Project work is done by the requester\'s own Cindy on their computer; say so when asked.'
           : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group; tasks you start show as group cards and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
-        ...(execution.access_mode === 'chat' || incremental ? [] : [
+        ...(execution.access_mode === 'chat' || guestPolicy === 'ro' || incremental ? [] : [
           'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
           'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
         ]),
@@ -1407,6 +1508,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         throw Object.assign(new Error(dispatched.message || dispatched.errorCode || 'DISPATCH_FAILED'), {
           code: dispatched.errorCode,
         });
+      }
+      if (isRegularGroupGuest && ports.groupBotSettings) {
+        ports.groupBotSettings.recordGuestReply(s.room.id, bot.id);
       }
       changed(s.room.id);
     } catch (error) {

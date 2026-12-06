@@ -7565,6 +7565,125 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         vi.useRealTimers();
       }
     });
+
+    it.each([
+      { path: 'prepared', prepareUnhealthySession: vi.fn(async () => undefined) },
+      { path: 'pre-wire', prepareUnhealthySession: undefined },
+    ])('checks cold IM authorization after the $path route switch and before wiring', async ({ prepareUnhealthySession }) => {
+      const deadRow: ImSessionRow = {
+        id: SESSION_ID,
+        workingDir: '/tmp/workspace',
+        workspaceKind: 'dialogue',
+        agentKind: 'pi',
+        model: 'grok-4.7',
+        effort: 'high',
+        permissionMode: 'bypassPermissions',
+        fastMode: false,
+        sdkSessionId: null,
+        remoteHostId: null,
+        providerId: 'custom-dead',
+        agentDeviceId: null,
+      };
+      const healthyRow: ImSessionRow = {
+        ...deadRow,
+        providerId: 'custom-healthy',
+        model: 'grok-4.7',
+      };
+      let currentRow = deadRow;
+      let switchSucceeds = true;
+      const sentMessages: unknown[] = [];
+      const createdOpts: Array<{ providerId?: string | null }> = [];
+      const harness = createSessionHarness(async (msg) => {
+        sentMessages.push(msg);
+        return { accepted: true };
+      }, SESSION_ID);
+
+      mocks.findActiveSession.mockImplementation(async () => currentRow);
+      mocks.peekSessionById.mockImplementation(async () => currentRow);
+      mocks.listProviders.mockResolvedValue([
+        {
+          id: 'custom-dead',
+          name: 'Dead',
+          type: 'openai-compatible',
+          connected: false,
+          agents: ['pi'],
+          routing: { pi: { authStrategy: 'api-key-header' } },
+          models: { pi: [{ id: 'grok-4.7', name: 'Grok 4.7', mode: 'chat' }] },
+        },
+        {
+          id: 'custom-healthy',
+          name: 'Healthy',
+          type: 'openai-compatible',
+          connected: true,
+          agents: ['pi'],
+          routing: { pi: { authStrategy: 'api-key-header' } },
+          models: { pi: [{ id: 'grok-4.7', name: 'Grok 4.7', mode: 'chat' }] },
+        },
+      ]);
+      mocks.hasCustomProviderKey.mockImplementation((id: string) => id === 'custom-healthy');
+      mocks.getMaker.mockReturnValue({
+        getSession: vi.fn(() => undefined),
+        createSession: vi.fn(async (opts: { providerId?: string | null }) => {
+          createdOpts.push(opts);
+          return harness.session;
+        }),
+        recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        on: vi.fn(() => () => {}),
+      });
+
+      const releaseSwitch = vi.fn();
+      const acquirePendingAgentSwitch = vi.fn(async () => {
+        if (switchSucceeds) currentRow = healthyRow;
+        return releaseSwitch;
+      });
+      const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        acquirePendingAgentSwitch,
+        prepareUnhealthySession,
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+      });
+
+      // Case 1: 锁内智能路由切到健康来源 -> 不提前报 missing_auth，直接按新健康源建会话并派发
+      const okDispatch = await localRunner.dispatchAgentTurn({
+        botContextId: BOT_ID,
+        userId: USER_ID,
+        text: '测试智能路由发前切源',
+        attachments: [],
+        userMessageId: 'msg-smart-auth-1',
+        queueMode: 'external',
+        beforeProviderStart: async () => {},
+      });
+      expect(okDispatch.kind).toBe('accepted');
+      expect(acquirePendingAgentSwitch).toHaveBeenCalled();
+      expect(createdOpts[0]?.providerId).toBe('custom-healthy');
+      expect(sentMessages).toHaveLength(1);
+      harness.emit({ type: 'text', data: { text: '切源回复成功', isFinal: true } });
+      harness.emit({ type: 'done', data: {} });
+      if (okDispatch.kind === 'accepted') await okDispatch.terminal;
+      await localRunner.disposeAllSessions();
+
+      // Case 2: 锁内智能路由未能切离断开来源 -> 复核后仍以 missing_auth 拒绝且不建会话
+      currentRow = deadRow;
+      switchSucceeds = false;
+      acquirePendingAgentSwitch.mockClear();
+      releaseSwitch.mockClear();
+      createdOpts.length = 0;
+      sentMessages.length = 0;
+      const rejectedDispatch = await localRunner.dispatchAgentTurn({
+        botContextId: BOT_ID,
+        userId: USER_ID,
+        text: '全员不可用时仍应报缺授权',
+        attachments: [],
+        userMessageId: 'msg-smart-auth-2',
+        queueMode: 'external',
+        beforeProviderStart: async () => {},
+      });
+      expect(rejectedDispatch).toEqual({ kind: 'rejected', reason: 'missing_auth' });
+      expect(acquirePendingAgentSwitch).toHaveBeenCalledOnce();
+      expect(releaseSwitch).toHaveBeenCalledOnce();
+      expect(createdOpts).toHaveLength(0);
+      expect(sentMessages).toHaveLength(0);
+      await localRunner.disposeAllSessions();
+    });
   });
 
   describe('permission prompts and stream preservation', () => {
@@ -7573,6 +7692,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       append: vi.fn(),
       replace: vi.fn(),
       finalize: vi.fn(async (_text: string, _opts?: unknown) => undefined),
+      addExtraImageAbsPath: vi.fn(),
       close: vi.fn(),
     });
 
@@ -7838,9 +7958,13 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
 
       // (3) Feishu group with dmRoutedNotice still finalizes before posting the in-group notice.
       const feishuGroupStream = makeStreamHandle('fs-group-stream');
+      const feishuFinalStream = makeStreamHandle('fs-final-stream');
+      const generatedImage = '/media/generated.png';
+      mocks.resolveXdtImageUrl.mockReturnValue({ absPath: generatedImage });
       const feishuGroupIm = {
         ...mocks.feishuIm,
-        startStreamingText: vi.fn(async () => feishuGroupStream),
+        startStreamingText: vi.fn(async () => feishuFinalStream)
+          .mockResolvedValueOnce(feishuGroupStream),
         sendInteractiveCard: vi.fn(async () => ({ messageId: 'fs-dm-card' })),
         updateInteractiveCard: vi.fn(async () => undefined),
         sendText: vi.fn(async () => ({ messageId: 'fs-notice-1' })),
@@ -7862,13 +7986,18 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           attachments: [],
         });
         h2.emit({ type: 'tool_use', data: { toolName: 'Bash', toolUseId: 'fs-tu-1', input: { command: 'ls' } } });
+        h2.emit({ type: 'tool_result_full', data: { fullText: '{"xdt_image_url":"xdt-image://generated.png"}' } });
         await waitForAssertion(() => expect(feishuGroupIm.startStreamingText).toHaveBeenCalledTimes(1));
         const perm = h2.dispatchInteraction({ kind: 'permission', requestId: 'fs-perm-1', toolName: 'Bash', input: { command: 'ls' } });
         await waitForAssertion(() => expect(feishuGroupIm.sendText).toHaveBeenCalledTimes(1));
         expect(feishuGroupStream.finalize).toHaveBeenCalledWith('');
+        expect(feishuGroupStream.addExtraImageAbsPath).not.toHaveBeenCalled();
         decideByRequestId.get('fs-perm-1')!({ kind: 'permission', behavior: 'allow' });
         await expect(perm).resolves.toMatchObject({ behavior: 'allow' });
         h2.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect(feishuFinalStream.finalize).toHaveBeenCalledWith(''));
+        expect(feishuFinalStream.addExtraImageAbsPath).toHaveBeenCalledExactlyOnceWith(generatedImage);
+        expect(feishuFinalStream.addExtraImageAbsPath).toHaveBeenCalledBefore(feishuFinalStream.finalize);
       } finally {
         await feishuRunner.disposeAllSessions();
       }

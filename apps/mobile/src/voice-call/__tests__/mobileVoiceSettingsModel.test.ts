@@ -3,15 +3,19 @@ import {
   REMOTE_CINDY_REALTIME_MODEL_ID,
   REMOTE_CINDY_REALTIME_PRO_MODEL_ID,
   type RemoteVoiceCallModelOption,
+  parseRemoteVoiceCallRequest,
+  voiceModelKey,
 } from '@cindy/device-link';
 import {
   buildSelectionForModel,
   buildSpeechSelectionForModel,
   classifyRemoteVoiceSettingsError,
+  findRecommendedRemoteTierModel,
   findRemoteSpeechModel,
   findRemoteVoiceModel,
   isCindyGatewayAlias,
   isRemoteVoiceSettingsV2,
+  isRemoteVoiceSettingsV3,
   parseRemoteVoiceSettingsResult,
   parseRemoteVoiceVoicesResult,
   resolveCompanionOverrideVoice,
@@ -323,4 +327,94 @@ it('parses append-only openingGreeting and playInteractionSound flags cleanly an
   expect(olderHost?.openingGreeting).toBeUndefined();
   expect(olderHost?.openingGreetingCustomized).toBeUndefined();
   expect(olderHost?.playInteractionSound).toBeUndefined();
+});
+
+// Unit: the same full ID must survive a mobile settings response and both
+// global/companion writes; an adjacent variant must not become selected.
+it('matches colon-qualified models in mobile settings and sends their complete Device Link identities', () => {
+  const first = { ...cindyStandard, id: 'example/realtime:one', name: 'Voice One' };
+  const second = { ...cindyStandard, id: 'example/realtime:two', name: 'Voice Two' };
+  const selection = { ...buildSelectionForModel(second, null), speed: 1.4 };
+  const override = { realtimeVoice: selection.voice, realtimeProtocol: selection.protocol, realtimeModelKey: voiceModelKey(selection) };
+  const settings = parseRemoteVoiceSettingsResult(JSON.parse(JSON.stringify({
+    models: [first, second], resolvedDefault: buildSelectionForModel(first, null),
+    globalRealtimeSelection: selection, companionOverride: override,
+  })));
+  expect(visibleRemoteVoiceModels(settings?.models ?? [], selection, null)).toEqual([first, second]);
+  expect(findRemoteVoiceModel(settings?.models ?? [], settings?.globalRealtimeSelection ?? null)).toEqual(second);
+  expect(settings?.resolvedDefault?.modelId).toBe(first.id);
+  const global = { op: 'set-settings', scope: 'global', realtimeSelection: settings?.globalRealtimeSelection };
+  const companion = { op: 'set-settings', botId: 'buddy', override: settings?.companionOverride };
+  expect(parseRemoteVoiceCallRequest(global)).toEqual({ ...global, realtimeSelection: selection });
+  expect(parseRemoteVoiceCallRequest(companion)).toEqual({ ...companion, override });
+  expect(JSON.parse(override.realtimeModelKey)).toEqual(['xd', '', second.id]);
+});
+
+it('parses v3 recommendedTier and globalRealtimeTier fields while degrading cleanly on v2 hosts', () => {
+  const flash: RemoteVoiceCallModelOption = {
+    ...cindyStandard,
+    id: 'qwen-audio-3.1-realtime-flash',
+    name: 'Qwen 3.1 Flash',
+    recommendedTier: 'standard',
+  };
+  const plus: RemoteVoiceCallModelOption = {
+    ...cindyPro,
+    id: 'qwen-audio-3.1-realtime-plus',
+    name: 'Qwen 3.1 Plus',
+    recommendedTier: 'pro',
+  };
+  const v3 = parseRemoteVoiceSettingsResult({
+    models: [flash, plus, { ...cindyStandard, id: 'bad-tier', recommendedTier: 'ultra' as any }],
+    selection: null,
+    previousSelection: null,
+    resolvedDefault: buildSelectionForModel(plus, null),
+    globalMode: 'realtime',
+    globalRealtimeTier: 'pro',
+    globalRealtimeTierCustomized: true,
+    globalRealtimeTierVoicePreferences: { pro: { voice: 'Cherry', speed: 1.1 } },
+    globalRealtimeSelection: null,
+  });
+  expect(v3 && isRemoteVoiceSettingsV3(v3)).toBe(true);
+  expect(v3?.models[0]?.recommendedTier).toBe('standard');
+  expect(v3?.models[1]?.recommendedTier).toBe('pro');
+  expect(v3?.models[2]?.recommendedTier).toBeUndefined();
+  expect(findRecommendedRemoteTierModel(v3?.models ?? [], 'standard')?.id).toBe(
+    'qwen-audio-3.1-realtime-flash',
+  );
+  expect(findRecommendedRemoteTierModel(v3?.models ?? [], 'pro')?.id).toBe(
+    'qwen-audio-3.1-realtime-plus',
+  );
+  expect(v3?.globalRealtimeTierVoicePreferences).toEqual({
+    pro: { voice: 'Cherry', speed: 1.1 },
+  });
+
+  const v2 = parseRemoteVoiceSettingsResult({
+    models: [cindyStandard],
+    selection: null,
+    previousSelection: null,
+    resolvedDefault: null,
+    globalMode: 'realtime',
+  });
+  expect(v2 && isRemoteVoiceSettingsV2(v2)).toBe(true);
+  expect(v2 && isRemoteVoiceSettingsV3(v2)).toBe(false);
+  expect(
+    parseRemoteVoiceCallRequest({
+      op: 'set-settings',
+      scope: 'global',
+      realtimeTier: 'pro',
+      realtimeTierVoice: { voice: 'Cherry' },
+    }),
+  ).toEqual({
+    op: 'set-settings',
+    scope: 'global',
+    realtimeTier: 'pro',
+    realtimeTierVoice: { voice: 'Cherry' },
+  });
+  expect(
+    parseRemoteVoiceCallRequest({
+      op: 'set-settings',
+      scope: 'global',
+      realtimeTier: 'invalid',
+    }),
+  ).toBeNull();
 });

@@ -204,14 +204,18 @@ export class EmbeddedLiveScreens {
     embedId: unknown,
     generation: number,
     attempt: unknown,
+    direct?: unknown,
   ): Promise<DesktopVideoIceConfig> {
     const { connection } = this.entry(sender, embedId);
+    if (direct !== undefined && typeof direct !== 'boolean')
+      throwIpcError('INVALID_PARAMS', 'Invalid direct flag');
     let peerDeviceId: string;
     try {
       peerDeviceId = connection.beginMedia(generation, attempt);
     } catch {
       throwIpcError('PRECONDITION_FAILED', 'DESKTOP_VIDEO_STOPPED');
     }
+    if (direct === true) return { kind: 'stun' };
     const result = await this.deps.ice(peerDeviceId);
     try {
       connection.checkMedia(generation, attempt);

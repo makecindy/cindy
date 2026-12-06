@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { BotGroupSummary } from '../../../../shared/botGroupChat';
 import { BotGroupSettingsDrawer } from '../BotGroupSettingsDrawer';
+import { BotsFeatureLayout } from '../BotsFeatureLayout';
+import { registerBotGroupMemberMention } from '../botGroupTextInput';
 
 const nativeAbortController = transferableAbortController();
 
@@ -19,7 +21,8 @@ const mocks = vi.hoisted(() => ({
   showOpenDirectory: vi.fn(),
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) =>
       options && 'name' in options ? `${key}:${String(options.name)}` : key,
@@ -36,6 +39,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 vi.mock('../botStore', () => ({ useBotProfiles: () => [] }));
 vi.mock('../botGroupStore', () => ({
   useBotGroupList: () => ({ groups: mocks.groups, loaded: true }),
+  useBotGroupSummary: (id: string) => mocks.groups.find(group => group.id === id) ?? null,
   botGroupApi: () => ({
     updateBotGroup: mocks.updateBotGroup,
     setBotGroupMembers: mocks.setBotGroupMembers,
@@ -77,6 +81,27 @@ function renderDrawer() {
     </MemoryRouter>,
   );
 }
+
+it('returns focus to the group composer after mentioning a member from route settings', async () => {
+  const router = createMemoryRouter([{
+    path: '/bots',
+    element: <BotsFeatureLayout />,
+    children: [{ path: 'groups/:groupId', element: <textarea aria-label="group composer" /> }],
+  }], { initialEntries: ['/bots/groups/g1?groupSettings=1'] });
+  render(<RouterProvider router={router} />);
+  const composer = screen.getByRole('textbox', { name: 'group composer' });
+  const mentionMember = vi.fn(() => true);
+  const unregister = registerBotGroupMemberMention('g1', { mentionMember, focus: () => composer.focus() });
+  try {
+    const [mention] = await screen.findAllByRole('button', { name: 'bots.groupChat.mention.memberAction:小满' });
+    fireEvent.click(mention!);
+    expect(mentionMember).toHaveBeenCalledWith('xiaoman');
+    expect(router.state.location.search).toBe('');
+    await waitFor(() => expect(document.activeElement).toBe(composer));
+  } finally {
+    unregister();
+  }
+});
 
 function memberRow(name: string): HTMLElement {
   const avatar = screen.getAllByText(name).find((node) => node.closest('.min-h-11'));

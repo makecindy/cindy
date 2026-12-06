@@ -1,6 +1,6 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
+import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
-import { chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
@@ -26,12 +26,13 @@ import { useAttachments } from '@/hooks/useAttachments';
 import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
-import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMessageView, ChatServerApi } from '../../../shared/botGroupChat';
+import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMemberView, BotGroupMessageView, ChatServerApi } from '../../../shared/botGroupChat';
 import { patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { botGroupAttachmentPreview, botGroupThreadDraftKey, refreshPendingBotGroupAttachments } from './botGroupAttachments';
 import { refreshBotGroups } from './botGroupStore';
 import { canMentionAllInBotGroup, mergeBotGroupMessages, projectBotGroupExecutionFailures } from './botGroupPresentation';
-import { BotGroupComposer, type BotGroupOutgoingMessage, type BotGroupSendOutcome } from './BotGroupComposer';
+import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupOutgoingMessage, type BotGroupSendOutcome } from './BotGroupComposer';
+import { BotGroupMemberContextMenu, type BotGroupMemberContextMenuState } from './BotGroupMemberContextMenu';
 import { focusBotGroupComposer } from './botGroupTextInput';
 import { BotGroupTimelineItem, BotGroupUnreadDivider } from './BotGroupTimelineItem';
 import { BOT_GROUP_BOT_BROADCAST_LABELS } from './BotGroupMentionCard';
@@ -193,7 +194,7 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
  * `quoteSources` are the main timeline's verified messages (older pages included), so a
  * 话题 root's quote reads the same as it does in the timeline; without them, the latest page.
  */
-export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onViewSession, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
@@ -206,6 +207,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   /** Scroll the main chat to a share; false when it is not loaded there. */
   onRevealShare?: (messageId: string) => boolean;
   onViewSession?: (sessionId: string, deviceId?: string) => void;
+  /** Optional navigation to an owned teammate's direct chat (main window only). */
+  onOpenBotChat?: (member: BotGroupMemberView) => void;
+  canOpenBotChat?: (member: BotGroupMemberView | null | undefined) => boolean;
   /** Return to the in-group 话题 index inside the same right-side panel. */
   onBack?: () => void;
   onClose: () => void;
@@ -228,6 +232,15 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const processScroll = useProcessDisclosureScroll(scrollRef, contentRef, stickToBottomRef, STICK_TO_BOTTOM_PX);
   const { resumeFollow } = processScroll;
   const panelRef = useRef<HTMLElement>(null);
+  const composerRef = useRef<BotGroupComposerHandle>(null);
+  const [memberContextMenu, setMemberContextMenu] = useState<BotGroupMemberContextMenuState | null>(null);
+  const closeMemberContextMenu = useCallback(() => setMemberContextMenu(null), []);
+  const onMentionMember = useCallback((memberId: string) => {
+    composerRef.current?.mentionMember(memberId);
+  }, []);
+  const onMemberContextMenu = useCallback((member: BotGroupMemberView, x: number, y: number, origin: HTMLElement) => {
+    setMemberContextMenu({ member, x, y, origin });
+  }, []);
   useEffect(() => focusBotGroupComposer(panelRef.current), []);
   useEffect(() => {
     shareSelectionStore.exitIfNotSession(shareScope);
@@ -804,6 +817,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         // A 话题 root may itself be a 引用回复; its original lives in the main timeline.
         quoteDisplay={message.quote ? resolveBotGroupQuote(message.quote, quoteSources) : undefined}
         onChanged={onChanged}
+        assistantEnabled={group.assistantEnabled}
+        onMentionMember={!sharing ? onMentionMember : undefined}
+        onMemberContextMenu={!sharing ? onMemberContextMenu : undefined}
         menuActions={postAction ? [postAction] : undefined}
         footer={shared ? <button type="button" onClick={onReveal} disabled={!onReveal}
           className="-ml-1.5 inline-flex min-h-6 select-none items-center gap-1 self-start rounded-full px-1.5 text-12 text-[var(--text-tertiary)] outline-none transition-colors duration-[var(--motion-fast)] enabled:hover:bg-[var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
@@ -889,6 +905,10 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                     onViewSession={onViewSession}
                     autoExpand={speaker === autoOpenSpeaker}
                     canStop={canStopMine} showStop={speaker === stopSpeaker}
+                    assistantEnabled={group.assistantEnabled}
+                    readOnly={readOnly}
+                    onMentionMember={!sharing ? onMentionMember : undefined}
+                    onMemberContextMenu={!sharing ? onMemberContextMenu : undefined}
                     stopPending={stopping || executionSpeakers.filter(item => canStopBotGroupSpeaker(group, { ...item, botId: item.member.botId })).every(item => item.stopping || item.executionStatus === 'stopping')} />
                   <BotGroupSpeakerInteraction speaker={speaker} />
                 </Fragment>;
@@ -926,7 +946,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             <Button variant="secondary" size="sm" compact disabled={readOnly} loading={[...unposted].some(id => posting.has(id))} onClick={() => void retryUnposted()}>
               {t(key('thread.retryPost'))}</Button>
           </div>}
-            <BotGroupComposer assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+            <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
               mode="thread"
               groupId={group.id}
               draftKey={attachmentScope}
@@ -949,5 +969,17 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               onSent={onSent}
             />
         </>}
+        <BotGroupMemberContextMenu
+          state={memberContextMenu}
+          canMention={canMentionBotGroupMember(memberContextMenu?.member, {
+            assistantEnabled: group.assistantEnabled,
+            readOnly,
+          })}
+          canOpenDirectChat={Boolean(onOpenBotChat && canOpenBotChat?.(memberContextMenu?.member))}
+          onClose={closeMemberContextMenu}
+          onMention={member => onMentionMember(member.botId)}
+          onFocusComposer={() => composerRef.current?.focus()}
+          onOpenDirectChat={onOpenBotChat}
+        />
   </ThreadPanel>;
 }

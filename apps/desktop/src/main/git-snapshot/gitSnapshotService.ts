@@ -15,7 +15,7 @@ import path from 'node:path';
 import { createLogger } from '../logger';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { ensureTeammateProjectIgnored } from '../maker-ipc/botProjectGitignore';
-import { gitExec, GitExecError } from '../worktree/gitExec';
+import { gitExec, GitExecError, type GitExecOpts } from '../worktree/gitExec';
 import { isolatedGitExec, snapshotGitIsolationArgs } from './isolatedGitExec';
 import { gitPathOutput } from '../worktree/gitPathOutput';
 import {
@@ -103,6 +103,8 @@ export interface CreateSnapshotInput {
   unsafeFilePolicy?: SnapshotUnsafeFilePolicy;
   /** Optional safety filter limit overrides, mainly for tests and future settings. */
   fileFilter?: Partial<SnapshotFileFilterOptions>;
+  /** Reconfirm write admission at command launch, after snapshot preparation. */
+  assertCurrent?: () => void;
 }
 
 /** Input for metadata-only snapshot marker commits that never stage worktree files. */
@@ -230,12 +232,15 @@ export async function createSnapshotDetailed(
   repoPath: string,
   input: CreateSnapshotInput,
 ): Promise<CreateSnapshotDetailedResult> {
-  const blockedState = await detectBlockedGitState(repoPath);
+  const writeOptions: SnapshotWriteOptions | undefined = input.assertCurrent
+    ? { assertBeforeSpawn: input.assertCurrent, repairSafeDirectory: false }
+    : undefined;
+  const blockedState = await detectBlockedGitState(repoPath, undefined, writeOptions?.repairSafeDirectory);
   if (blockedState) {
     throw new SnapshotBlockedByGitStateError(blockedState);
   }
 
-  const plan = await buildSnapshotFilePlan(repoPath, input.fileFilter);
+  const plan = await buildSnapshotFilePlan(repoPath, input.fileFilter, writeOptions?.repairSafeDirectory);
   const skippedFiles = plan.skippedFiles;
   const conflictedFiles = skippedFiles.filter((file) => file.reason === 'conflict');
   if (conflictedFiles.length > 0) {
@@ -268,11 +273,11 @@ export async function createSnapshotDetailed(
         isolatedGitExec(
           ['add', '-A', '--pathspec-from-file', pathspecFile, '--pathspec-file-nul'],
           repoPath,
-          { extraEnv },
+          { ...writeOptions, extraEnv },
         ),
       );
     }
-    await removeRenameOldPaths(repoPath, renameOldPaths, extraEnv);
+    await removeRenameOldPaths(repoPath, renameOldPaths, extraEnv, undefined, writeOptions);
 
     const hasIncludedChanges = await hasStagedChanges(repoPath, extraEnv);
     if (!hasIncludedChanges && !input.allowEmpty) {
@@ -315,12 +320,12 @@ export async function createSnapshotDetailed(
           message,
         ],
         repoPath,
-        { extraEnv },
+        { ...writeOptions, extraEnv },
       ),
     );
 
     const commit = await getHead(repoPath);
-    await resetCommittedPaths(repoPath, commitPathspecs);
+    await resetCommittedPaths(repoPath, commitPathspecs, writeOptions);
     if (skippedFiles.length > 0) {
       log.info('[createSnapshot] snapshot created with skipped files', {
         commit: commit.slice(0, 8),
@@ -334,7 +339,7 @@ export async function createSnapshotDetailed(
       includedFiles: filesToCommit.map((file) => file.path),
       skippedFiles,
     };
-  });
+  }, undefined, writeOptions);
   return result;
 }
 
@@ -1088,12 +1093,14 @@ function renameOldPathsToRemove(files: readonly SnapshotCommitFile[]): string[] 
   );
 }
 
-async function detectBlockedGitState(repoPath: string, deadlineAtMs?: number): Promise<SnapshotBlockedGitState | null> {
+async function detectBlockedGitState(
+  repoPath: string, deadlineAtMs?: number, repairSafeDirectory?: boolean,
+): Promise<SnapshotBlockedGitState | null> {
   // Git resolves linked-worktree paths; one invocation avoids five serial
   // process starts on the normal, unblocked path. Never cache across captures.
   const { stdout } = await gitExec([
     'rev-parse', ...BLOCKED_GIT_STATE_MARKERS.flatMap(({ marker }) => ['--git-path', marker]),
-  ], repoPath, { deadlineAtMs });
+  ], repoPath, { deadlineAtMs, repairSafeDirectory });
   operationCheckpoint();
   checkSnapshotCaptureDeadline(deadlineAtMs);
   const paths = gitPathOutput(stdout).split(process.platform === 'win32' ? /\r?\n/ : /\n/);
@@ -1108,7 +1115,7 @@ async function detectBlockedGitState(repoPath: string, deadlineAtMs?: number): P
     checkSnapshotCaptureDeadline(deadlineAtMs);
     const markerPath = usable
       ? path.resolve(repoPath, paths[index])
-      : await resolveGitInternalPath(repoPath, marker, deadlineAtMs);
+      : await resolveGitInternalPath(repoPath, marker, deadlineAtMs, repairSafeDirectory);
     const exists = markerPath && await pathExists(markerPath);
     operationCheckpoint();
     checkSnapshotCaptureDeadline(deadlineAtMs);
@@ -1119,8 +1126,10 @@ async function detectBlockedGitState(repoPath: string, deadlineAtMs?: number): P
   return null;
 }
 
-async function resolveGitInternalPath(repoPath: string, marker: string, deadlineAtMs?: number): Promise<string | null> {
-  const { stdout } = await gitExec(['rev-parse', '--git-path', marker], repoPath, { deadlineAtMs });
+async function resolveGitInternalPath(
+  repoPath: string, marker: string, deadlineAtMs?: number, repairSafeDirectory?: boolean,
+): Promise<string | null> {
+  const { stdout } = await gitExec(['rev-parse', '--git-path', marker], repoPath, { deadlineAtMs, repairSafeDirectory });
   const gitPath = gitPathOutput(stdout);
   if (!gitPath) return null;
   return path.isAbsolute(gitPath) ? gitPath : path.resolve(repoPath, gitPath);
@@ -1133,16 +1142,19 @@ async function pathExists(filePath: string): Promise<boolean> {
   );
 }
 
+type SnapshotWriteOptions = Pick<GitExecOpts, 'assertBeforeSpawn' | 'repairSafeDirectory'>;
+
 async function withTemporaryIndex<T>(
   repoPath: string,
   fn: (extraEnv: Record<string, string>) => Promise<T>,
   deadlineAtMs?: number,
+  writeOptions?: SnapshotWriteOptions,
 ): Promise<T> {
   checkSnapshotCaptureDeadline(deadlineAtMs);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-snapshot-index-'));
   const extraEnv = { GIT_INDEX_FILE: path.join(dir, 'index') };
   try {
-    await seedTemporaryIndex(repoPath, extraEnv, deadlineAtMs);
+    await seedTemporaryIndex(repoPath, extraEnv, deadlineAtMs, writeOptions);
     return await fn(extraEnv);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
@@ -1153,9 +1165,10 @@ async function seedTemporaryIndex(
   repoPath: string,
   extraEnv: Record<string, string>,
   deadlineAtMs?: number,
+  writeOptions?: SnapshotWriteOptions,
 ): Promise<void> {
   try {
-    await gitExec(['read-tree', 'HEAD'], repoPath, { extraEnv, deadlineAtMs });
+    await gitExec(['read-tree', 'HEAD'], repoPath, { ...writeOptions, extraEnv, deadlineAtMs });
   } catch (err) {
     if (err instanceof GitExecError && isUnbornHeadError(err)) return;
     throw err;
@@ -1183,15 +1196,18 @@ async function removeRenameOldPaths(
   oldPaths: readonly string[],
   extraEnv: Record<string, string>,
   deadlineAtMs?: number,
+  writeOptions?: SnapshotWriteOptions,
 ): Promise<void> {
   for (const chunk of chunkRawPaths(oldPaths)) {
-    await gitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { extraEnv, deadlineAtMs });
+    await gitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { ...writeOptions, extraEnv, deadlineAtMs });
   }
 }
 
-async function resetCommittedPaths(repoPath: string, pathspecs: readonly string[]): Promise<void> {
+async function resetCommittedPaths(
+  repoPath: string, pathspecs: readonly string[], writeOptions?: SnapshotWriteOptions,
+): Promise<void> {
   for (const chunk of chunkPathspecArgs(pathspecs)) {
-    await isolatedGitExec(['reset', '-q', '--', ...chunk], repoPath);
+    await isolatedGitExec(['reset', '-q', '--', ...chunk], repoPath, writeOptions);
   }
 }
 

@@ -66,6 +66,7 @@ import { AcpUpdateTranslator } from './translator.js';
 import {
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
+  LOCAL_AGENT_CLIENT,
   TurnPermissionPolicyUnsupportedError,
   type AgentSessionHandle,
   type SendOptions,
@@ -197,6 +198,41 @@ function createFakeAgent(options: FakeAgentOptions = {}) {
 }
 
 type FakeAgent = ReturnType<typeof createFakeAgent>;
+
+const applicationTools: Partial<OpenAcpSessionOptions> = {
+  hostToolsOnly: { mcpName: 'hhh', storageDirectory: '/app-state' },
+  mcpServers: [{ type: 'http', name: 'hhh', url: 'http://127.0.0.1:4711/mcp/hhh', headers: [] }],
+};
+
+describe('ACP application tool restrictions', () => {
+  it('closes an endpoint that did not acknowledge the restricted session', async () => {
+    const endpoint = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    await expect(open(endpoint, applicationTools)).rejects.toThrow('ACP_HOST_TOOLS_ONLY_UNCONFIRMED');
+    expect(endpoint.closedByClient).toBe(true);
+  });
+
+  it('denies non-application permissions and stops on a reported native tool', async () => {
+    const endpoint = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }) },
+    });
+    const { session, events, ended } = await open(endpoint, applicationTools);
+    await session.send({ type: 'user', content: 'App task' });
+    await vi.waitFor(() => expect(endpoint.prompts).toHaveLength(1));
+    const permission = await endpoint.requestPermission({
+      toolCall: { toolCallId: 'native', name: 'Bash', title: 'mcp:hhh:look_up' },
+      options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
+    });
+    expect(permission).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } });
+    endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'app', name: 'mcp:hhh:look_up', status: 'in_progress' });
+    endpoint.update({ sessionUpdate: 'tool_call_update', toolCallId: 'app', status: 'completed' });
+    expect(endpoint.closedByClient).toBe(false);
+    endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'native', name: 'Bash', status: 'in_progress' });
+    await ended;
+    expect(endpoint.closedByClient).toBe(true);
+    expect(events.some(event => JSON.stringify(event).includes('ACP_HOST_TOOLS_ONLY_VIOLATION'))).toBe(true);
+  });
+});
 
 async function open(agent: FakeAgent, extra: Partial<OpenAcpSessionOptions> = {}): Promise<{ session: AcpSession; events: AgentEvent[]; ended: Promise<void> }> {
   const session = await openAcpSession({
@@ -950,6 +986,29 @@ describe('AcpSession turns', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // #15870: a sparse update can change only the kind or locations. Each change must
+  // refresh exactly one existing step even when no raw input ever arrives.
+  it('refreshes a running tool when only its ACP kind or locations arrive', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'read the fixture' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const title = 'File ../../fixtures/example.js';
+    const locations = [{ path: '../../fixtures/example.js' }];
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'read', title });
+    for (const update of [{ kind: 'read' }, { locations }, { locations }, { locations: [] }, { locations: [] }, { status: 'completed' }]) {
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', ...update });
+    }
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    expect(events.filter(event => event.type === 'tool_use').map(event => event.data)).toMatchObject([
+      { toolUseId: 'read', toolName: title },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read' },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: locations },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: [] },
+    ]);
   });
 
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
@@ -2992,6 +3051,36 @@ describe('AcpAgent (the acp engine)', () => {
     workingDir: '/shadow/p', extraDirs: [], writableDirs: [], platform: 'win32' as const, shell: 'bash', isGitRepo: true,
     tunnelUrl: 'http://127.0.0.1:4711/', tunnelToken: 'tunnel-token', mcpServers: ['cindy', 'cindy_memory'],
   };
+
+  // Restricted application starts use the regular endpoint, with the app MCP as the only tool source.
+  it.each(['session/new', 'session/resume', 'session/load'])('binds only the application server on %s', async method => {
+    const connected = vi.fn();
+    const endpoint = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true }, loadSession: true,
+        ...(method === 'session/resume' ? { sessionCapabilities: { resume: {} } } : {}) },
+      handlers: { [method]: () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }) },
+    });
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger, clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect: async (_key, options) => { connected(options); return endpoint.transport; } },
+    });
+    const mcp = { type: 'http', name: 'hhh', url: 'http://127.0.0.1:4711/mcp/hhh', headers: [{ name: 'Authorization', value: 'Bearer tunnel-token' }] };
+    const handle = await engine.startSession({
+      workingDir: '/shadow/p', model: '', providerId: 'acp-plugin:dsh-acp:dsh',
+      deviceHosted: { ...hosted, mcpServers: ['hhh'] },
+      [LOCAL_AGENT_CLIENT]: { mcpName: 'hhh', hostToolsOnly: true, storageDirectory: '/app-state', url: mcp.url, token: 'tunnel-token' },
+      ...(method === 'session/new' ? {} : { resumeSessionId: 'sess-1' }),
+    });
+    try {
+      expect(connected).toHaveBeenCalledWith({ remoteWorkspace: true, hostToolsOnly: true });
+      expect(endpoint.sent.find(message => message.method === method)?.params).toMatchObject({
+        mcpServers: [mcp], _meta: { cindy: { hostToolsOnly: true, storageDirectory: '/app-state' } },
+      });
+    } finally {
+      await handle.close();
+    }
+  });
 
   it('runs a task of another computer with its own tools off and every tool coming through the task tunnel', async () => {
     const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });

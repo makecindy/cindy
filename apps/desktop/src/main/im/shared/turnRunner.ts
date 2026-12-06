@@ -188,13 +188,13 @@ import {
 import {
   isQuotaExhaustionFailure,
   openAiSubscriptionReconnectNotice,
-  overloadRetryNotice,
+  countsAsInTurnOverloadRetry,
   terminalErrorText,
   turnRetryNotice,
 } from './turnRetryNotice';
 import {
   decideChannelFallbackRecovery,
-  formatChannelOverloadRetryNotice,
+  formatChannelRecoveryNotice,
   formatChannelSourceSwitchNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
@@ -380,6 +380,11 @@ interface TurnState {
    * 而不是给出缺授权提示(PR #5155 review P2)。
    */
   followAuthRoute: ImDefaultRoute | null;
+  /**
+   * 入口授权预检失败但会话绑定了开启自动换源的智能路由：延后到发送锁内完成
+   * `runModelGroupBeforeSend` 切源后再按落定路由复核授权，避免旧源断连直接拒发。
+   */
+  deferAuthToModelGroup?: boolean;
   terminalPromise: Promise<ImTurnTerminal>;
   resolveTerminal: ((terminal: ImTurnTerminal) => void) | null;
 }
@@ -755,6 +760,8 @@ export interface ImTurnRunner {
   disposeAllSessions(): Promise<void>;
   detachIdleCompanionGroup(botContextId: string, chatId: string): void;
   disposeOneSession(sessionId: string): Promise<void>;
+  /** 当前转发器回传该任务定时结果的对话标识。 */
+  scheduledOutputTarget?(sessionId: string): string | undefined;
   /** Get the live Maker Session for a given DB session id, or null. */
   getMakerSessionById(sessionId: string): MakerSession | null;
   /**
@@ -1458,6 +1465,7 @@ export function createTurnRunner(
       && !wiringInFlight.has(row.id) && !getMaker().getSession(row.id)));
     const allowedFileRoots = resolveTurnFileRoots(row.workingDir, row.remoteHostId);
     let followTarget: ImDefaultRoute | null | undefined = null;
+    let deferAuthToModelGroup = false;
     // 伙伴任务(主任务 / channel 专线)用伙伴自己的模型链, 不跟随渠道默认。
     const sharedSession =
       target.attached || target.notificationReply === true || target.botOwned?.lane === 'canonical';
@@ -1483,18 +1491,29 @@ export function createTurnRunner(
         : routeRow;
       const auth = await checkImRouteAuthDetailed(authRow, undefined, authCheckDeps());
       if (!auth.ok) {
-        if (args.queueMode === 'internal') {
-          const authStatus = { ...auth, agentKind: authRow.agentKind as AgentKind, model: authRow.model };
-          const text =
-            ui.agent.authMissing?.({ ...authStatus, attached: authNoticeAttached }) ??
-            ui.agent.apiKeyMissing;
-          const consumed = (await args.onEarlyReject?.('missing_auth', text)) ?? false;
-          if (!consumed) {
-            await replyMissingAuth(userId, authStatus, scopeKey, authNoticeAttached);
+        // 冷会话持有租约时，发前切源已经跑过；落定来源仍缺授权就直接拒绝。
+        // 其余智能路由任务可等发送锁内尝试切源后，再按实际来源复核授权。
+        const canDeferToModelGroup =
+          !cold &&
+          !followTarget &&
+          Boolean(deps.acquirePendingAgentSwitch) &&
+          (await deps.canUseModelGroupOverloadFallback?.(row.id).catch(() => false)) === true;
+        if (canDeferToModelGroup) {
+          deferAuthToModelGroup = true;
+        } else {
+          if (args.queueMode === 'internal') {
+            const authStatus = { ...auth, agentKind: authRow.agentKind as AgentKind, model: authRow.model };
+            const text =
+              ui.agent.authMissing?.({ ...authStatus, attached: authNoticeAttached }) ??
+              ui.agent.apiKeyMissing;
+            const consumed = (await args.onEarlyReject?.('missing_auth', text)) ?? false;
+            if (!consumed) {
+              await replyMissingAuth(userId, authStatus, scopeKey, authNoticeAttached);
+            }
           }
+          await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
+          return { kind: 'rejected', reason: 'missing_auth' };
         }
-        await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
-        return { kind: 'rejected', reason: 'missing_auth' };
       }
     }
     // ── thread 名片卡(threadScoped 新 thread 会话)─────────────────────────
@@ -1594,45 +1613,58 @@ export function createTurnRunner(
         : undefined,
       queueMode: args.queueMode,
       followAuthRoute: followTarget ?? null,
+      ...(deferAuthToModelGroup ? { deferAuthToModelGroup: true } : {}),
       terminalPromise,
       resolveTerminal,
     };
-    // 未接线的任务(如重启后)要跟随新默认: 接线前先对齐, 不先用可能已坏的旧路由
-    // 起一次进程。只换接线用的路由; `row` 保持入口读到的值(标题等逻辑按它判断,
-    // 跨引擎切换清掉的原生会话 id 不应被当成「新对话」)。
+    // 未接线的任务(如重启后)要跟随新默认或经智能路由从断开来源切走: 接线前先对齐,
+    // 不先用可能已坏的旧路由起一次进程。只换接线用的路由; `row` 保持入口读到的值
+    // (标题等逻辑按它判断, 跨引擎切换清掉的原生会话 id 不应被当成「新对话」)。
     let wireTarget = cold ? { ...target, row: cold.row } : target;
+    const needsPreWireSync =
+      (Boolean(followTarget) && Boolean(deps.channelDefaultRoute)) ||
+      (deferAuthToModelGroup && Boolean(deps.acquirePendingAgentSwitch));
     if (
-      !cold && followTarget &&
-      deps.channelDefaultRoute &&
+      !cold &&
+      needsPreWireSync &&
       !sessionStates.has(row.id) &&
       !wiringInFlight.has(row.id) &&
       !getMaker().getSession(row.id)
     ) {
       coldWiringVendorOptions.set(row.id, adapter.buildVendorOptions(userId, target.scopeKey));
       try {
-        await deps.channelDefaultRoute.syncBeforeWiring(row.id);
+        if (followTarget && deps.channelDefaultRoute) {
+          await deps.channelDefaultRoute.syncBeforeWiring(row.id);
+        } else if (deferAuthToModelGroup && deps.acquirePendingAgentSwitch) {
+          const releasePreWire = await deps.acquirePendingAgentSwitch(row.id, {
+            channelOwned: !sharedSession,
+            ...(attachments.some((att) => att.kind === 'image') ? { hasImages: true } : {}),
+            skipPrepareUnhealthySession: true,
+          });
+          releasePreWire();
+        }
       } finally {
         coldWiringVendorOptions.delete(row.id);
       }
       const refreshed = await repo.peekSessionById(row.id);
       if (refreshed) {
-        // 跟随切换没生效(失败被吞、保持原路由)时这条消息会按旧路由发送, 而此前的
-        // 授权检查只验过新默认路由 —— 按实际路由补一次, 旧供应商断开时在这里给出
-        // 缺授权提示, 而不是进旧路由的发送流程运行时失败(PR #5155 review P2)。
-        if (!sameImDefaultRoute(routeOfRow(refreshed), followTarget)) {
+        // 跟随切换或智能路由发前切源没生效时这条消息会按旧路由发送 —— 按实际路由补一次
+        // 授权检查, 旧供应商断开时在这里给出缺授权提示, 而不是进旧路由的发送流程运行时失败。
+        if (deferAuthToModelGroup || (followTarget && !sameImDefaultRoute(routeOfRow(refreshed), followTarget))) {
           const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(refreshed), undefined, authCheckDeps());
           if (!auth.ok) {
             const authStatus = { ...auth, agentKind: refreshed.agentKind as AgentKind, model: refreshed.model };
             if (args.queueMode === 'internal') {
               const text =
-                ui.agent.authMissing?.({ ...authStatus, attached: target.attached }) ??
+                ui.agent.authMissing?.({ ...authStatus, attached: authNoticeAttached }) ??
                 ui.agent.apiKeyMissing;
               const consumed = (await args.onEarlyReject?.('missing_auth', text)) ?? false;
-              if (!consumed) await replyMissingAuth(userId, authStatus, scopeKey, target.attached);
+              if (!consumed) await replyMissingAuth(userId, authStatus, scopeKey, authNoticeAttached);
             }
             await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
             return { kind: 'rejected', reason: 'missing_auth' };
           }
+          if (deferAuthToModelGroup) turn.deferAuthToModelGroup = false;
         }
         wireTarget = {
           ...target,
@@ -2182,12 +2214,17 @@ export function createTurnRunner(
       // 冷路径在接线前已查过一次, 这里兜的是接线后切换才失败 / 热任务的切换失败。
       // 伙伴任务始终在守卫与锁内切换完成后检查实际路由, 不复用入队时的旧选择。
       const followAuthRoute = item.turn.followAuthRoute;
-      if (followAuthRoute || state.botLane) {
+      if (followAuthRoute || state.botLane || item.turn.deferAuthToModelGroup) {
         const landed = await repo.peekSessionById(rowId);
         if (state.botLane && !landed) {
           throw new Error(`companion session ${rowId} missing before route authentication`);
         }
-        if (landed && (state.botLane || (followAuthRoute && !sameImDefaultRoute(routeOfRow(landed), followAuthRoute)))) {
+        if (
+          landed &&
+          (state.botLane ||
+            item.turn.deferAuthToModelGroup ||
+            (followAuthRoute && !sameImDefaultRoute(routeOfRow(landed), followAuthRoute)))
+        ) {
           const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(landed), undefined, authCheckDeps());
           if (!auth.ok) {
             const attached = state.attached || !!state.botLane;
@@ -2550,6 +2587,7 @@ export function createTurnRunner(
           fromStartupFailure: true,
         });
         if (decision.action !== 'switch-model-group') return false;
+        showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, startupErrData));
         // 必须先释放当前持有的 send 锁，再调用 maybeApplySessionRuntimeFallback（内部需获取同一把锁）。
         releaseAgentSwitchLock();
         releaseAgentSwitchLock = (): void => {};
@@ -2594,10 +2632,7 @@ export function createTurnRunner(
         releaseTurnInteractionRoute(item.turn, 'overload_retry');
         item.turn.releaseHeadlessSetupTurn?.();
         item.turn.releaseHeadlessSetupTurn = null;
-        if (setActivityNotice(item.turn.presenter.activity, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause))) {
-          ensureActivityTicker(item.turn);
-          void ensureStreamingHandle(item.turn).then((h) => h?.replace(composeStreamingView(item.turn)));
-        }
+        showRecoveryNotice(item.turn, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause));
         const idx = state.queue.indexOf(item.turn);
         if (idx >= 0) state.queue.splice(idx, 1);
         await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
@@ -2735,6 +2770,7 @@ export function createTurnRunner(
           fromStartupFailure: true,
         });
         if (decision.action === 'switch-model-group') {
+          showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
           releaseAgentSwitchLock();
           releaseAgentSwitchLock = (): void => {};
           const hasImages =
@@ -2775,10 +2811,7 @@ export function createTurnRunner(
             releaseTurnInteractionRoute(item.turn, 'overload_retry');
             item.turn.releaseHeadlessSetupTurn?.();
             item.turn.releaseHeadlessSetupTurn = null;
-            if (setActivityNotice(item.turn.presenter.activity, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause))) {
-              ensureActivityTicker(item.turn);
-              void ensureStreamingHandle(item.turn).then((h) => h?.replace(composeStreamingView(item.turn)));
-            }
+            showRecoveryNotice(item.turn, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause));
             const idx = state.queue.indexOf(item.turn);
             if (idx >= 0) state.queue.splice(idx, 1);
             await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
@@ -3199,6 +3232,9 @@ export function createTurnRunner(
     const handle = turn.streamingHandle;
     if (!handle) return;
     try {
+      if (output.kind === 'rich-card') {
+        for (const absPath of turn.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
+      }
       if (process) await handle.finalize(finalView, { process });
       else await handle.finalize(finalView);
     } catch (err) {
@@ -3797,7 +3833,6 @@ export function createTurnRunner(
         // 失败轮次已进入外层过载重试判定/退避：忽略该轮的尾帧（例如 Codex
         // turn/completed(failed) 在终态 error 之后补发的同代次 done），防止误把半截回答
         // 按成功收口并取消重试。
-        if (event.type === 'session_id') return persistSdkSessionId(localSessionId, event.data);
         return;
       }
       switch (event.type) {
@@ -3866,7 +3901,8 @@ export function createTurnRunner(
           }
           return handleTurnErrorAsync(state, userId, event.data);
         case 'session_id':
-          return persistSdkSessionId(localSessionId, event.data);
+          // Maker owns native ID persistence for every transport.
+          return;
         case 'status':
           // 只记头部 tok/s; 由 activity ticker 带出, 不为速度读数单独刷卡片。
           turn.presenter.applyStatus(event);
@@ -3950,8 +3986,7 @@ export function createTurnRunner(
   /**
    * tool_result_full 事件: 工具调用的完整文本结果. 我们只关心带托管图片的:
    * 抽出 URL(双协议:老 xdt-image / 新 cindy-media)→ 按协议解出 absPath →
-   * 投递给 streaming handle, 让 finalize 时跟文本里的 markdown 图一起
-   * upload + 拼到卡片上。
+   * 保存在轮次的媒体账本，终稿才交给渠道；交互前收口的旧载体不消费这些图片。
    *
    * 这是媒体工具结果的可靠兜底。Agent 最终回复若也用 markdown 引用了同一张图，
    * materializeTurnLocalImages 会按真实路径去重并清理正文引用，渠道最终只发一份。
@@ -3961,9 +3996,7 @@ export function createTurnRunner(
     if (turn.allowedFileRoots.length === 0) return;
     const extraAbsPaths = collectToolResultImages(turn.mediaAbsPaths, event);
     if (extraAbsPaths.length === 0) return;
-    void ensureStreamingHandle(turn).then((handle) => {
-      for (const absPath of extraAbsPaths) handle?.addExtraImageAbsPath?.(absPath);
-    });
+    void ensureStreamingHandle(turn);
   }
 
   /** Both inbound and background turns resolve and deduplicate the same media ledger. */
@@ -4023,20 +4056,14 @@ export function createTurnRunner(
     void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
   }
 
-  /**
-   * 非终止 error → 过程区状态行 + 卡片刷新。turn 不收口。
-   *
-   * 只对已有本地化契约的自动重试出提示(见 turnRetryNotice.ts): 其它非终止
-   * error 的 message 是内部英文串, 没有对应中文表达, 保持既有静默。
-   *
-   * **要惰性建卡**(与 ensureActivityTicker「ticker 不该是创建卡片的理由」相反):
-   * 过载重投只在本 turn 零产出时发生(maker-core 的 currentTurnProducedOutput
-   * 守卫), 那时卡片一定还没建 —— 只刷已有 handle 等于什么都不显示, 用户发完消息
-   * 后除了一个 👀 表情什么反馈都没有。这张卡不会变成垃圾: 重试成功后正文继续落在
-   * 同一张卡上, 重试耗尽时 handleTurnErrorAsync 会把它 finalize 成失败说明。
-   */
+  function showRecoveryNotice(turn: TurnState, notice: string): void {
+    if (!setActivityNotice(turn.presenter.activity, notice)) return;
+    ensureActivityTicker(turn);
+    void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
+  }
+
   function handleRetryNoticeEvent(turn: TurnState, event: AgentEvent): void {
-    if (overloadRetryNotice(event.data) !== null) turn.hadInTurnOverloadRetry = true;
+    if (countsAsInTurnOverloadRetry(event.data)) turn.hadInTurnOverloadRetry = true;
     if (!turn.presenter.applyRetryNotice(event)) return;
     ensureActivityTicker(turn);
     void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
@@ -4954,6 +4981,7 @@ export function createTurnRunner(
     turn.releaseHeadlessSetupTurn?.();
     turn.releaseHeadlessSetupTurn = null;
     turn.overloadRetryCount += 1;
+    showRecoveryNotice(turn, formatChannelRecoveryNotice(decision, errData));
     if (decision.action === 'switch-model-group') {
       log.warn(
         `[${channel}/turn] switching Smart Routing/companion source (session=...${rowId.slice(-8)}, cause=${decision.cause}, totalAttempt=${turn.overloadRetryCount}/${decision.maxTotalAttempts}, hasOutput=${turn.hadOutput})`,
@@ -4973,10 +5001,6 @@ export function createTurnRunner(
     log.warn(
       `[${channel}/turn] hit upstream-overload; scheduling retry (session=...${rowId.slice(-8)}, attempt=${decision.attempt}/${decision.maxAttempts}, hasOutput=${turn.hadOutput}, canSwitchAccount=${canSwitchAccount}, delayMs=${delayMs})`,
     );
-    if (setActivityNotice(turn.presenter.activity, formatChannelOverloadRetryNotice(decision.attempt, decision.maxAttempts))) {
-      ensureActivityTicker(turn);
-      void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
-    }
     turn.overloadRetryTimer = setTimeout(() => {
       turn.overloadRetryTimer = null;
       void executeOverloadRetryAsync(state, userId, turn, errData, generation, {
@@ -5062,13 +5086,7 @@ export function createTurnRunner(
         }
         turn.sameSourceOverloadRetryCount = 0;
         sourceSwitch = fallbackResult.sourceSwitch;
-        if (
-          sourceSwitch &&
-          setActivityNotice(turn.presenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, plan.cause ?? 'overload'))
-        ) {
-          ensureActivityTicker(turn);
-          void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
-        }
+        showRecoveryNotice(turn, formatChannelSourceSwitchNotice(sourceSwitch, plan.cause));
         if (deps.acquirePendingAgentSwitch) {
           const suppression = { expectedSession: state.makerSession };
           expectedSessionCloses.set(rowId, suppression);
@@ -5622,27 +5640,6 @@ export function createTurnRunner(
     }
   }
 
-  async function persistSdkSessionId(localSessionId: string, data: unknown): Promise<void> {
-    const sdkSessionId =
-      data && typeof data === 'object' && 'sdkSessionId' in data
-        ? String((data as { sdkSessionId: unknown }).sdkSessionId)
-        : data && typeof data === 'string'
-          ? data
-          : '';
-    if (!sdkSessionId) return;
-    try {
-      const db = getDbClient().drizzle;
-      await db
-        .update(sessionsTable)
-        .set({ sdkSessionId, updatedAt: Date.now() })
-        .where(eq(sessionsTable.id, localSessionId));
-    } catch (err) {
-      log.warn(
-        `persistSdkSessionId failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-
   // ── interaction handling ────────────────────────────────────────────────────
 
   function handleInteractionFor(
@@ -5930,7 +5927,6 @@ export function createTurnRunner(
     const cleanBody = composeOutboundBody(rawBody, true);
     const hasCleanBody = cleanBody.trim().length > 0;
     const explicitOutputCard = turn.outputCardMessageId !== null;
-    const hasPendingMedia = turn.mediaAbsPaths.length > 0;
     // Detach synchronously before awaiting finalize so concurrent interactions
     // cannot finalize the same handle twice.
     turn.streamingHandle = null;
@@ -5946,7 +5942,7 @@ export function createTurnRunner(
           `finalizeActiveStream: finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
         );
       }
-    } else if (!explicitOutputCard && !hasPendingMedia) {
+    } else if (!explicitOutputCard) {
       try {
         await handle.finalize('');
       } catch (err) {
@@ -5955,8 +5951,6 @@ export function createTurnRunner(
         );
       }
     } else {
-      // Explicit output card or image-carrying handle with no body yet — close
-      // without overwriting it with an empty patch.
       handle.close();
     }
   }
@@ -6390,6 +6384,11 @@ export function createTurnRunner(
       for (const [id, state] of states) detachSessionStateNow(id, state);
     },
     disposeOneSession,
+    scheduledOutputTarget(sessionId) {
+      const state = sessionStates.get(sessionId);
+      if (state && !state.queue.length && !state.disposalIntent && (ownsChannelOutput(state) || state.attached) &&
+          state.makerSession === getMaker().getSession(sessionId)) return state.userId;
+    },
     getMakerSessionById,
     vendorOptionsForSession: (sessionId) => {
       const cold = coldWiringVendorOptions.get(sessionId);

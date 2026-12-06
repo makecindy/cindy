@@ -124,7 +124,7 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
       <section className="sources" data-dense={measured.length > 6}>{measured.map((source, index) =>
         <button key={source.id} className="source" style={{ animationDelay: (index * 60) + 'ms' }} aria-label={source.accessibilityLabel} onClick={() => go('detail:' + source.id)}>
           <SourceValue source={source} locale={view.locale} visible={!hidden} delay={index * 0.06}/>
-          <Tube fill={source.fill ?? 0} index={index} active={source.active} visible={!hidden} height={tubeHeight} emphasized={source.emphasized} level={source.level}/>
+          <Tube fill={source.fill ?? 0} cycleFill={source.cycleFill ?? null} index={index} active={source.active} visible={!hidden} height={tubeHeight} emphasized={source.emphasized} level={source.level}/>
           <Logo svg={source.logoSvg}/><span>{source.name}</span><small data-level={source.whenLevel}>{source.when}</small>
         </button>)}</section>
       {view.sources.filter(source => source.fill === null).map(source => <button className="unmeasured" key={source.id} onClick={() => go('detail:' + source.id)}>
@@ -161,7 +161,7 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
     </>}
   </>;
   const body = (which: string) => which === 'manage' ? <Manage view={view}/> : which === 'usage' ? <Usage view={view} onOpenDetail={sourceId => go(`detail:${sourceId}`)}/> :
-    which === 'devices' ? <Devices view={view} now={now} onOpenSettings={window.quotaTray.openRemoteControlSettings}/> :
+    which === 'devices' ? <Devices view={view} now={now} onOpenDeviceManagement={window.quotaTray.openDeviceManagement}/> :
     which.startsWith('detail:') ? <Detail view={view} id={which.slice(7)}/> : mainPage;
   // The header's device button: other devices online, and the menu-bar dot while this computer is controlled.
   const othersOnline = devices.filter(device => device.online && !device.isSelf).length;

@@ -96,6 +96,8 @@ import {
   type ErrorDiagnosisSource,
 } from '@/lib/errorDiagnosisPrompt';
 import {
+  formatModelRecoveryAction,
+  formatModelSourceSwitch,
   isCodexResumeNotReadyProjectionError,
   type AgentInputReference,
 } from '@cindy/maker-shared/agent-input-projection';
@@ -148,6 +150,7 @@ import {
   useModelGroups,
   useModelGroupSwitchOffer,
 } from '@/features/model-groups/modelGroupsClient';
+import { modelGroupSwitchFailedText, modelGroupSwitchUnavailableText } from '@/features/model-groups/modelGroupSwitchFailure';
 import { TaskMixedBalanceScope } from '@/features/model-groups/TaskMixedBalance';
 import {
   bindDeviceModelGroupSession,
@@ -221,6 +224,7 @@ import {
   useShareSelectionActive,
 } from '@/components/chat/shareSelectionStore';
 import { ErrorBanner } from '@/components/chat/ErrorBanner';
+import { registerForegroundSession } from '@/lib/providerUpstreamErrorToast';
 import { useSharedTaskRecovery } from '@/hooks/useSharedTaskRecovery';
 import {
   ErrorTailErrorBanner,
@@ -318,6 +322,7 @@ import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
 import {
   commandsForHelpCard,
+  findSelectedWindowCollision,
   loadAllCommands,
   dispatchCommand,
   leadingSlashInvocation,
@@ -421,7 +426,7 @@ import {
 } from './lib/runningTokenUsage';
 import { RunningTokenRatePopover, useRunningTokenRateHistory } from './RunningTokenRatePopover';
 import type { TokenSpeedSnapshot } from './lib/runningTokenRateHistory';
-import { matchNavigationCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
+import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { listActiveRunsForSession } from '@/features/learn/useLearnRun';
 import { subscribeLearnEvents } from '@/features/learn/learnTransport';
@@ -680,6 +685,7 @@ interface CCAgentSessionViewProps {
   disableAutofocus?: boolean;
   /** 打开就是为了输入的紧凑视图（伙伴私聊话题面板）：照常把焦点放进输入框。 */
   focusComposerOnOpen?: boolean;
+  shortcutFocusKey?: string;
   /** 历史回查只读视图：保留消息流与上下文，但不允许发送或修改 Session。 */
   readOnly?: boolean;
   /** Bot 路由提供的其它持久 Bot，交给标准输入框作为结构化委派目标。 */
@@ -1105,6 +1111,7 @@ function CCAgentSessionContent({
   sidebarTargetSessionId,
   disableAutofocus = false,
   focusComposerOnOpen = false,
+  shortcutFocusKey,
   readOnly = false,
   botMentions,
   botIdentity,
@@ -1121,7 +1128,8 @@ function CCAgentSessionContent({
   const inheritedSessionNavigate = useSessionNavigationIntent();
   const navigationMode = navigationModeProp ?? inheritedNavigationMode;
   const onSessionNavigate = onSessionNavigateProp ?? inheritedSessionNavigate ?? undefined;
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const uiLocale = i18n.resolvedLanguage ?? i18n.language;
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
   const hasPluginStatusbar = usePluginUiHas('statusbar');
   const hasComposerHeader = usePluginUiHas('composer.header');
@@ -1306,6 +1314,11 @@ function CCAgentSessionContent({
   } = useProportionalWidth(STANDARD_CHAT_MESSAGE_WIDTH, {
     compact: isCompactRail,
   });
+  useLayoutEffect(() => {
+    const element = containerRef.current;
+    if (!viewVisible || !sessionId || !element) return;
+    return registerForegroundSession(sessionId, element);
+  }, [containerRef, sessionId, viewVisible]);
   const localSessionFromList = useCCSessionById(sessionId);
   const { refreshSessions, patchLocal: patchLocalSession } = useCCSessionActions();
   // /ctr 接管态: attached=true 时把 ChatInput 替换为 TakeoverMask, 防止 desktop
@@ -1380,10 +1393,18 @@ function CCAgentSessionContent({
     navigate(`${location.pathname}?${search.toString()}`);
   }, [botChatIdentity, location.pathname, location.search, navigate]);
   // assistant 气泡左侧的伙伴头像。节点在整场对话里是同一个,memo 住让 MessageItem
-  // 的 memo 比较仍然成立(否则每帧新节点 = 全流重渲染)。
+  // 的 memo 比较仍然成立(否则每帧新节点 = 全流重渲染)。仅依赖头像渲染字段，避免
+  // BotSessionView 验证完成切换 canonicalChat 时打穿整条消息流的 memo。
+  const hasBotAvatar = Boolean(botChatIdentity);
+  const botAvatarId = botChatIdentity?.id;
+  const botAvatarName = botChatIdentity?.name;
+  const botAvatarValue = botChatIdentity?.avatar;
+  const botAvatarColor = botChatIdentity?.avatarColor;
+  const botAvatarDeviceId = botChatIdentity?.deviceId;
   const botAssistantAvatar = useMemo(
     () => (botChatIdentity ? <BotAvatar bot={botChatIdentity} size="sm" /> : null),
-    [botChatIdentity],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- BotAvatar only reads avatar identity fields
+    [hasBotAvatar, botAvatarId, botAvatarName, botAvatarValue, botAvatarColor, botAvatarDeviceId],
   );
 
   // worktree-parallel-sessions:订阅当前 session 的 worktree 创建态(creating/failed)。
@@ -3036,9 +3057,16 @@ function CCAgentSessionContent({
     }),
     [messages, agentStatus.isRunning, isStreaming, continuationTurnClientId, continuationInFlightProjectionCapability],
   );
+  const routeRecoveryStatus = activeReconnect?.recoveryAction
+    ? activeReconnect.agentSwitch
+      ? formatModelSourceSwitch(activeReconnect.agentSwitch, t)
+      : formatModelRecoveryAction(activeReconnect, true, t)
+    : null;
   const reconnectStatus = activeReconnect
     ? activeReconnect.groupSwitchPending
       ? t('chat.systemCard.autoResumePending.groupSwitch')
+      : routeRecoveryStatus !== null
+      ? routeRecoveryStatus
       : activeReconnect.attempt !== undefined && activeReconnect.maxAttempts !== undefined
       ? t(
           activeReconnect.providerRestarting
@@ -3349,32 +3377,45 @@ function CCAgentSessionContent({
       const sshHostId = session?.remoteHostId || undefined;
       // 非 SSH 任务不锁位置，允许按路由规则跨本机 / 分享 / 其他电脑交接；SSH 任务按远端主机能力过滤并保持本机发起。
       const fallbackName = (modelGroupsConfig ? findModelGroupRoute(modelGroupsConfig, selection)?.name : undefined) || '';
-      const result = modelGroupsTaskDeviceId
-        ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, { existingSession: true, ...(sshHostId ? { sshHostId } : {}) })
-        : await resolveModelGroup(selection, context, undefined, { existingSession: true, ...(sshHostId ? { sshHostId } : {}) });
+      const resolveOptions = { existingSession: true as const, throwOnError: true as const, ...(sshHostId ? { sshHostId } : {}) };
+      let result: Awaited<ReturnType<typeof resolveModelGroup>>;
+      try {
+        result = modelGroupsTaskDeviceId
+          ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, resolveOptions)
+          : await resolveModelGroup(selection, context, undefined, resolveOptions);
+      } catch (err) {
+        if (sessionNavigationVersionRef.current === navigationVersion) {
+          toast.warning(modelGroupSwitchFailedText(err, fallbackName, t, 'resolve'));
+        }
+        return false;
+      }
       if (sessionNavigationVersionRef.current !== navigationVersion) return false;
       if (!result || result.outcome !== 'routed') {
-        toast.warning(t('modelGroups.picker.switchUnavailable', { name: result?.groupName || fallbackName }));
+        toast.warning(modelGroupSwitchUnavailableText(result, fallbackName, t, uiLocale, modelGroupSwitchLocationName));
         return false;
       }
       if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute({
         agentKind: session?.agentKind, providerId: session?.providerId, agentDeviceId: session?.agentDeviceId,
       }, result.route)) {
-        const saved = modelGroupsTaskDeviceId
+        const stage = modelGroupsTaskDeviceId
           ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
           : await stageSessionModelGroup(sessionId, selection, context ?? {});
-        if (!saved) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
-        else {
+        if (!stage.staged) {
+          // 登记被拒绝时说出原因(如任务已删除)；没被拒绝却也没登记上，才是路由此刻用不了。
+          toast.warning(stage.error !== undefined
+            ? modelGroupSwitchFailedText(stage.error, result.groupName || fallbackName, t, 'stage')
+            : t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
+        } else {
           setDetachedBindingKey(null);
           toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
         }
-        return saved;
+        return stage.staged;
       }
       let applied: boolean;
       if (result.route.agentKind === 'acp') {
         const switchPlugin = pluginEngineSwitchSelectRef.current;
         if (!switchPlugin) {
-          toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
+          toast.warning(t('newChat.chatInput.switchFailed'));
           return false;
         }
         applied = await switchPlugin({
@@ -3386,7 +3427,7 @@ function CCAgentSessionContent({
       } else {
         const pick = sessionModelPickRef.current;
         if (!pick) {
-          toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
+          toast.warning(t('newChat.chatInput.switchFailed'));
           return false;
         }
         applied = await pick({
@@ -3412,15 +3453,17 @@ function CCAgentSessionContent({
     } finally {
       finishSwitch();
     }
-  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, modelGroupsConfig, t, modelGroupsTaskDeviceId]);
+  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, modelGroupsConfig, t, uiLocale,
+    modelGroupSwitchLocationName, modelGroupsTaskDeviceId]);
   const resetDeferredModelGroupEffort = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !effectiveManagedBinding?.pendingSwitch || effectiveManagedBinding.isSourceRoute) return false;
     if (hasPendingAgentSendDispatch(sessionId) || hasPendingAgentSwitchOperation(sessionId)) return false;
     const finishSwitch = beginAgentSwitchOperation(sessionId);
     try {
-      return modelGroupsTaskDeviceId
+      const stage = modelGroupsTaskDeviceId
         ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, effectiveManagedBinding.selection, {})
         : await stageSessionModelGroup(sessionId, effectiveManagedBinding.selection, {});
+      return stage.staged;
     } finally {
       finishSwitch();
     }
@@ -3743,9 +3786,9 @@ function CCAgentSessionContent({
   // 命令"主权"在 main(决定 /help /clear 是不是 desktop 命令), renderer 只负责
   // 落实 UI 副作用; 这是 palette refactor 的核心约束: desktop commands 走 main 派发。
   // 必须放在 useCCAgentChat 解构之后, 才能拿到 insertSystemCard / clearSession。
-  const getHelpCommandsSnapshot = useCallback(async (): Promise<UnifiedCommand[]> => {
+  const getHelpCommandsSnapshot = useCallback(async (forceReload = false): Promise<UnifiedCommand[]> => {
     const cached = allCommandsRef.current;
-    if (cached.length > 0) return cached;
+    if (!forceReload && cached.length > 0) return cached;
     const agentKind = dbToMakerAgentKind(session?.agentKind);
     const pluginEngineCommands = isPluginEngineKind(session?.agentKind);
     try {
@@ -3757,6 +3800,7 @@ function CCAgentSessionContent({
           skipAgentSkills: isRemoteSession || (pluginEngineCommands && !!session?.agentDeviceId),
           ...(pluginEngineCommands ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
           sessionId: session?.id,
+          ...(forceReload ? { forceReload } : {}),
         },
         remoteDeviceId,
       );
@@ -3766,7 +3810,9 @@ function CCAgentSessionContent({
   }, [session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);
 
   const insertHelpCard = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     const commands = await getHelpCommandsSnapshot();
+    if (!isDataOwnerGenerationCurrent(owner)) return;
     insertSystemCard('help', {
       commands: commandsForHelpCard(commands),
     });
@@ -3782,7 +3828,7 @@ function CCAgentSessionContent({
   useEffect(() => {
     if (!window.electronAPI?.maker?.onDesktopCommandTriggered) return;
     const unsub = window.electronAPI.maker.onDesktopCommandTriggered((payload) => {
-      if (readOnly) return;
+      if (readOnly || !isDataOwnerPushCurrent(payload.ownerStamp)) return;
       if (payload.sessionId && payload.sessionId !== sessionId) return;
       if (payload.command === 'help') {
         void insertHelpCard();
@@ -4628,6 +4674,7 @@ function CCAgentSessionContent({
       options?: {
         allowDesktopDispatch?: boolean;
         builtInSkillIntent?: BuiltInSkillDraftIntent;
+        selectedSlashCommand?: UnifiedCommand;
         piRuntimeRetryDelaysMs?: readonly number[];
         workingDirOverride?: string;
         preparePiRuntime?: () => Promise<void>;
@@ -4653,6 +4700,16 @@ function CCAgentSessionContent({
           return { handled: true, accepted: false, message };
         }
         return { handled: false, accepted: false, message: rewritten };
+      }
+      if (window.electronAPI?.hostClientMode && options?.selectedSlashCommand) {
+        const name = matchWindowSlashCommandName(message);
+        const owner = getDataOwnerGeneration();
+        const commands = name ? await getHelpCommandsSnapshot(true) : [];
+        const selected = name && findSelectedWindowCollision(name, options.selectedSlashCommand, commands);
+        if (!selected || !isDataOwnerGenerationCurrent(owner)) {
+          return { handled: true, accepted: false, message };
+        }
+        return { handled: false, accepted: false, message: rewriteAgentSkillInvocationForDispatch(message, selected) };
       }
       const slashMatch = message.match(/^\/(\S+)(?:\s+(.*))?$/s);
       const leading =
@@ -5219,6 +5276,7 @@ function CCAgentSessionContent({
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         onDeferredAccepted?: () => void;
         annotationBurnFailure?: 'abort';
+        selectedSlashCommand?: UnifiedCommand;
         firstMessageIdentity?: { clientId: string; createdAt: string };
       },
     ) => {
@@ -5273,13 +5331,32 @@ function CCAgentSessionContent({
       invalidateHistoryRecoveryNavigation();
       const deliveryMode = opts?.deliveryMode ?? 'queue';
       const originalMessage = message;
+      const clientCommand = window.electronAPI?.hostClientMode && !opts?.literalText
+        ? matchWindowSlashCommandName(message) : null;
+      let selectedAgentCommand: UnifiedCommand | undefined;
+      const selection = opts?.selectedSlashCommand;
+      const selectedCollision = selection && selection.kind !== 'desktop' &&
+        selection.name.toLowerCase() === clientCommand ? selection : undefined;
+      if (clientCommand && (clientCommand === 'help' || selectedCollision)) {
+        const owner = getDataOwnerGeneration();
+        // A cached palette entry can outlive the Skill it would dispatch.
+        const commands = await getHelpCommandsSnapshot(!!selectedCollision);
+        if (!isDataOwnerGenerationCurrent(owner)) return false;
+        selectedAgentCommand = findSelectedWindowCollision(clientCommand, selectedCollision, commands);
+        if (clientCommand === 'help' && !selectedAgentCommand) {
+          insertSystemCard('help', { commands: commandsForHelpCard(commands) });
+          const ready = commands.some((command) => command.kind === 'desktop' && command.name === 'help');
+          if (ready) opts?.onDeferredAccepted?.();
+          return ready;
+        }
+      }
       // Local navigation is a UI action, independent of model-input delivery.
       const navigationRequestVersion =
-        !opts?.literalText && matchNavigationCommandName(message)
+        !opts?.literalText && !selectedAgentCommand && matchNavigationCommandName(message)
           ? ++sessionNavigationVersionRef.current
           : null;
       if (
-        !opts?.literalText &&
+        !opts?.literalText && !selectedAgentCommand &&
         (await tryHandleNavigationCommand(message, {
           navigate,
           t,
@@ -5375,7 +5452,9 @@ function CCAgentSessionContent({
       const needsActiveSession = Symbol('archived Pi skill preparation');
       const pendingRoute = deliveryMode === 'steer' ? undefined : agentSwitchIntent ?? undefined;
       const dispatchSlash = async (deferPreparation: boolean) => {
-        const slashDispatch = opts?.literalText || opts?.builtInSkillIntent
+        const slashDispatch = selectedAgentCommand
+          ? { handled: false, accepted: false, message: rewriteAgentSkillInvocationForDispatch(message, selectedAgentCommand) }
+          : opts?.literalText || opts?.builtInSkillIntent
           ? { handled: false, accepted: false, message }
           : await maybeDispatchDesktopSlashCommand(message, files, {
               // Command ownership is resolved here after loading the catalog;
@@ -5696,6 +5775,8 @@ function CCAgentSessionContent({
     },
     [
       maybeDispatchDesktopSlashCommand,
+      getHelpCommandsSnapshot,
+      insertSystemCard,
       preparePiRuntimeForDispatch,
       maybeShowContextUsage,
       invalidateHistoryRecoveryNavigation,
@@ -6392,6 +6473,7 @@ function CCAgentSessionContent({
         let pendingText = pending.text;
         const slashDispatch = await maybeDispatchDesktopSlashCommand(pending.text, pending.files, {
           builtInSkillIntent: pending.builtInSkillIntent,
+          selectedSlashCommand: pending.selectedSlashCommand,
           piRuntimeRetryDelaysMs: PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
         });
         if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
@@ -6876,8 +6958,9 @@ function CCAgentSessionContent({
       }}
     /> : null;
   };
+  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
   const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
-    && !syntheticContinuationPending && !error && !credentialSwitchWait
+    && !recoveryPending && !error && !credentialSwitchWait
     && !isStreaming && !agentStatus.isRunning && !!sessionId;
   const showLiveErrorBanner = !readOnly && !!error && !hasInlineOverloadRetry({
     error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
@@ -6889,7 +6972,7 @@ function CCAgentSessionContent({
   const retryErrorClientId = !readOnly && !!sessionId && !!dismissedErrorTailMsg
     && dismissedErrorTailMsg.errorReason !== APP_EXIT_INTERRUPTED_REASON
     && errorTailBannerHiddenFor !== dismissedErrorTailMsg.clientId
-    && !syntheticContinuationPending && !error && !credentialSwitchWait
+    && !recoveryPending && !error && !credentialSwitchWait
     && !isStreaming && !agentStatus.isRunning
     ? dismissedErrorTailMsg.clientId
     : null;
@@ -6974,7 +7057,7 @@ function CCAgentSessionContent({
             {!readOnly &&
               !errorTailMsg &&
               interruptedFromSession &&
-              !syntheticContinuationPending &&
+              !recoveryPending &&
               !error &&
               !credentialSwitchWait &&
               !isStreaming &&
@@ -6997,7 +7080,7 @@ function CCAgentSessionContent({
               activeTurnStartedAt: session?.id === sessionId ? session?.activeTurnStartedAt : undefined,
               lastTurnEndedAt: session?.id === sessionId ? session?.lastTurnEndedAt : undefined,
               readOnly, tailError: !!errorTailMsg, interrupted: !!interruptedFromSession,
-              continuationPending: !!syntheticContinuationPending, error: !!error,
+              continuationPending: recoveryPending, error: !!error,
               credentialWait: !!credentialSwitchWait, streaming: isStreaming, running: agentStatus.isRunning,
             }) && (
                 <UnreadFailedScheduleBanner
@@ -7825,6 +7908,7 @@ function CCAgentSessionContent({
                       getMessage={getQuoteMessage} names={botQuoteNames} />
                   ) : remoteMakeCards.handlesSession ? <SessionResourceCards state={remoteMakeCards} /> : undefined}
                   // Picking 「回复」 brings the caret here, ready to type the reply.
+                  shortcutFocusKey={viewVisible && paneFocused ? shortcutFocusKey : undefined}
                   focusRequest={pendingReplyQuote}
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
                   buddy={botChatIdentity ?? undefined}
@@ -7883,6 +7967,7 @@ function CCAgentSessionContent({
                   manualCompacting={agentStatus.isRunning && agentStatus.manualCompact === true}
                   onStop={handleStopSession}
                   pendingQueue={pendingQueue}
+                  queuePaused={queuePaused}
                   sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
                   disabled={readOnly || remoteHandoffPreparing || session?.source === 'review'}
                   settingsLocked={

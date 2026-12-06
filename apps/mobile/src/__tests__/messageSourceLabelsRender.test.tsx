@@ -10,6 +10,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 // This suite renders zh-CN only. Keep the real i18n initializer, Chinese catalog
 // and English fallback without collecting the ten unused locale catalogs.
 // Window geometry is a native boundary; preview placement has its own production-hook suite.
+vi.mock('react-native-reanimated', async () => ({
+  default: { View: (await import('react-native')).View },
+}));
+
 vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({
   top: 0, bottom: 0, left: 12, right: 12, contentTop: 48,
   documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false,
@@ -1902,5 +1906,111 @@ it('renders clickable send_to_session footer in ordinary tasks and SessionOrigin
   } finally {
     act(() => root.unmount());
     host.remove();
+  }
+});
+
+// Unit regression (message-source.md「来源对话段定位」2026-12-05):
+// - Production entry: MessageRenderer (SessionOriginLabel + CompanionTaskLetterOpen) & SessionOriginBanner.
+// - Observable: anchored session sources forward senderMessageClientId / messageClientId as focusClientId
+//   to onOpenOriginSession so Mobile jumps directly to that conversation segment.
+it('forwards conversation anchor focusClientId from SessionOriginLabel, CompanionTaskLetterOpen, and SessionOriginBanner', () => {
+  const onOpenOriginSession = vi.fn();
+  const anchoredMsg = msg('m-1', '请看这段对话', {
+    origin: {
+      kind: 'session',
+      senderSessionId: 'dev-A::origin-task',
+      senderMessageClientId: 'origin-turn-19',
+      senderSessionTitle: '来源任务',
+    },
+  });
+  const mounted = mount([anchoredMsg], { onOpenOriginSession });
+  try {
+    const label = mounted.host.querySelector<HTMLElement>('[data-testid="message.sessionOrigin"]');
+    expect(label).not.toBeNull();
+    act(() => label!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-A::origin-task', 'origin-turn-19');
+  } finally {
+    mounted.unmount();
+  }
+
+  onOpenOriginSession.mockClear();
+  const companionMounted = mount([anchoredMsg], { companion: true, onOpenOriginSession });
+  try {
+    const pill = companionMounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterPill"]');
+    expect(pill).not.toBeNull();
+    act(() => pill!.click());
+    const openBtn = companionMounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterOpen"]');
+    expect(openBtn).not.toBeNull();
+    act(() => openBtn!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-A::origin-task', 'origin-turn-19');
+  } finally {
+    companionMounted.unmount();
+  }
+
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const onOpenBanner = vi.fn();
+  try {
+    act(() => root.render(createElement(SessionOriginBanner, {
+      origin: { sessionId: 'dev-A::origin-task', title: '来源任务', messageClientId: 'origin-turn-20' },
+      hostDeviceId: 'dev-1',
+      onOpenSession: onOpenBanner,
+    })));
+    const banner = host.querySelector<HTMLElement>('[data-testid="session.originBanner"]');
+    expect(banner).not.toBeNull();
+    act(() => banner!.click());
+    expect(onOpenBanner).toHaveBeenCalledExactlyOnceWith('dev-A::origin-task', 'origin-turn-20');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+// Unit regression (message-source.md「界面」&「来源对话段定位」2026-12-05):
+// Mobile group source labels (sourceGroup / groupRequest / groupThread) open the originating group
+// and forward messageId / threadRootId to jump straight to that message or topic thread.
+it('forwards groupId, messageId, and threadRootId from Mobile sourceGroup, groupRequest, and groupThread labels', () => {
+  const onOpenSourceGroup = vi.fn();
+  const messageId = '11111111-1111-4111-8111-111111111111';
+  const threadRootId = '22222222-2222-4222-8222-222222222222';
+  const mounted = mount([
+    {
+      ...msg('g-reply', '私聊结论', {
+        sourceGroup: { groupId: 'g-1', name: '设计群', messageId, threadRootId },
+      }),
+      role: 'assistant',
+    },
+    msg('g-req', '请帮我看下', {
+      origin: {
+        kind: 'session',
+        senderSessionId: '',
+        groupRequest: { groupId: 'g-1', groupName: '设计群', speakerId: 'm-1', speakerName: 'Dash', messageId },
+      },
+    }),
+    msg('g-thread', '话题里补充一句', {
+      origin: {
+        kind: 'session',
+        senderSessionId: '',
+        groupThread: { groupId: 'g-2', groupName: '发布群', speakerId: 'm-2', speakerName: 'Ann', messageId, threadRootId },
+      },
+    }),
+  ], { onOpenSourceGroup });
+  try {
+    const groupReplyLabel = mounted.host.querySelector<HTMLElement>('[data-testid="message.groupSource"]');
+    expect(groupReplyLabel?.textContent).toContain('从群聊「设计群」发送');
+    act(() => groupReplyLabel!.click());
+    expect(onOpenSourceGroup).toHaveBeenNthCalledWith(1, { groupId: 'g-1', messageId, threadRootId });
+
+    const sessionOrigins = [...mounted.host.querySelectorAll<HTMLElement>('[data-testid="message.sessionOrigin"]')];
+    expect(sessionOrigins).toHaveLength(2);
+    expect(sessionOrigins[0]!.textContent).toContain('来自群「设计群」· Dash');
+    expect(sessionOrigins[1]!.textContent).toContain('由「Ann」在群聊「发布群」的话题里发送');
+    act(() => sessionOrigins[0]!.click());
+    act(() => sessionOrigins[1]!.click());
+    expect(onOpenSourceGroup).toHaveBeenNthCalledWith(2, { groupId: 'g-1', messageId });
+    expect(onOpenSourceGroup).toHaveBeenNthCalledWith(3, { groupId: 'g-2', messageId, threadRootId });
+  } finally {
+    mounted.unmount();
   }
 });

@@ -130,7 +130,7 @@ import {
 } from './guestIsolation';
 import {
   isRemoteExecMcpUnreadyError,
-  REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  startupMcpErrorMessage,
   skippedStartupMcpServerCount,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
@@ -277,13 +277,14 @@ export interface RemoteAgentHostDeps {
   /**
    * 本机替同账号的另一台电脑运行插件提供的引擎(`open` 的引擎种类为插件引擎；来源即引擎标识
    * `acp-plugin:<插件>:<引擎>`)。它们不是供应商：不经 providerAccess 解析来源、不计用量、不进供应商组，
-   * 受邀者与本机应用也不提供。缺省 = 这台不支持。
+   * 普通任务可用直连分享。本机应用仅限同账号及声明了工具隔离的引擎。缺省 = 这台不支持。
    *  - isOffered：这个引擎此刻对这台控制端开放(插件声明支持、未报告不可用、用户打开了「允许被远程调用」)，
    *    打开任务、每轮发送前与换模型时都问一次；
    *  - start：用引擎自己的入口启动，影子目录与工具隧道同内置引擎。
    */
   pluginEngines?: {
     canUse?(controller: string): boolean;
+    supportsHostToolsOnly?(providerId: string): boolean;
     isOffered(providerId: string, controller: string, model?: string): boolean;
     start(input: PluginEngineHostedStartInput): Promise<AgentSessionHandle>;
   };
@@ -706,8 +707,7 @@ function fail(code: string, message: string): never {
 }
 
 /**
- * 受邀者、供应商组与用量账本只认内置引擎。插件引擎的任务在 open 时已限定为同账号电脑直接发来的普通任务，
- * 不会进入这些分支；万一进入就按「不支持」拒绝，绝不把它当成某个内置引擎去分配或记账。
+ * 内置引擎专用的供应商组与用量分支不接受插件引擎，避免把插件引擎当成某个内置引擎分配或记账。
  */
 function builtinKindOf(kind: RemoteAgentEngineKind): RemoteAgentKind {
   if (kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
@@ -2161,6 +2161,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   async function startRun(run: Run, payload: RemoteAgentOpenPayload): Promise<void> {
+    const applicationMcp = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? payload.options.localApplication?.mcpName : undefined;
     run.imageDeliveryEpoch = payload.imageDeliveryEpoch;
     const timing = remoteAgentStartupTiming(deps.log, {
       side: 'host',
@@ -2214,13 +2215,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               await finishRun(other, 'superseded', 'navigation');
             }
           }
-          return prepareShadow(run.controller, payload, hostSessionId, run.trust, run.kind);
+          const workspacePayload = applicationMcp
+            ? { ...payload, projectFiles: [], ancestorFiles: [], importFiles: [], personal: { files: [] } }
+            : payload;
+          return prepareShadow(run.controller, workspacePayload, hostSessionId, run.trust, run.kind);
         }),
       );
       run.workspaceDir = sessionRoot;
       run.virtualRoot = payload.virtualWorkspace ? mirrorRoot : undefined;
       // 虚拟工作区里注定不存在的路径查询由本机直接回答，不再逐条跨设备往返(见 execServerShortcut)。
-      const shortcut = payload.virtualWorkspace ? createExecServerShortcut(shortcutLayout) : null;
+      const shortcut = payload.virtualWorkspace && !applicationMcp ? createExecServerShortcut(shortcutLayout) : null;
       execServerStats.shortcutEnabled = shortcut !== null;
       const claudeConfigDirs = new Set<string>();
       if (guestHome) claudeConfigDirs.add(guestHome);
@@ -2238,7 +2242,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const tunnel = await timing.measure('tunnel-prepare', () =>
         createRunTunnel({
           trackStartupMcp: run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND,
+          ...(applicationMcp ? { allowWebSockets: false } : {}),
           http: async (request, signal) => {
+            if (applicationMcp && request.path.split('?')[0] !== `/mcp/${applicationMcp}`) {
+              return { status: 403, headers: [] };
+            }
             // Pi API-key providers keep their native transports. Their adapter
             // checks this authenticated, run-local endpoint before opening a stream.
             if (request.path === '/cindy/model-access') {
@@ -2395,10 +2403,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!provider || provider !== run.providerId || run.closing ||
           !deps.isOwnerCurrent(run.owner) || !deps.isControllerAuthorized(run.controller)) failProviderNotAllowed();
       }
-      if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
+      if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && !applicationMcp) {
         mcpReplay = await timing.measure('mcp-prewarm', () => prewarmRunMcp(run));
         if (run.closing) return;
       }
+      const localApplicationStorage = payload.options.localApplication
+        ? path.join(guestHomeFor(guestScopeOf(run.controller, run.relayKey)),
+          'local-applications', payload.options.localApplication.storageKey, run.kind,
+          ...(applicationMcp ? [createHash('sha256').update(run.providerId!).digest('hex')] : []))
+        : undefined;
       const handle = await timing.measure('agent-session', () =>
         startHostedRun(run, {
           ...(runtimeAxes ? { confirmRuntimeSelection: true } : {}),
@@ -2411,7 +2424,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           extraDirs,
           writableDirs,
           virtualWorkspace: payload.virtualWorkspace === true,
-          ...(payload.personal.instructions ? { personalInstructions: projectText(payload.personal.instructions) } : {}),
+          ...(!applicationMcp && payload.personal.instructions ? { personalInstructions: projectText(payload.personal.instructions) } : {}),
           // 恢复标识属于提供方；Pi 的标识即使是文件路径，也不能按控制端路径投影。
           options: Object.fromEntries(Object.entries(payload.options).map(([key, value]) => [
             key,
@@ -2428,8 +2441,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 },
               }
             : {}),
-          ...(payload.options.localApplication ? { localApplicationStorage: path.join(guestHomeFor(guestScopeOf(run.controller, run.relayKey)),
-            'local-applications', payload.options.localApplication.storageKey, run.kind) } : {}),
+          ...(localApplicationStorage ? { localApplicationStorage } : {}),
           ...(run.trust === 'guest' ? { guest: true, ...(guestHome ? { guestHome } : {}), ...(guestProvider ? { guestProvider } : {}) } : {}),
           ...(payload.options.invalidResumeCallback
             ? {
@@ -2448,17 +2460,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
         // 引擎静默丢掉 MCP 时仍会报启动成功：以隧道上真实的握手结果为准，没连上就不放行（#13143）。
         const handshakes = tunnel.mcpHandshakes();
-        const unready = unreadyStartupMcpServers(handshakes);
+        const unready = unreadyStartupMcpServers(handshakes, applicationMcp);
         if (unready.length) {
           // 只记个数：自定义 MCP 的名字由用户起，不进日志。
           deps.log?.warn('remote agent: plugin engine started without its MCP tools connected; rejecting run', {
             runId: run.id,
-            execReady: !unready.includes('cindy_exec'),
+            ...(applicationMcp ? {} : { execReady: !unready.includes('cindy_exec') }),
             unreadyServers: unready.length,
             attemptedServers: Object.keys(handshakes).length,
           });
           await handle.close({ reason: 'navigation' }).catch(() => undefined);
-          throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
+          throw new Error(startupMcpErrorMessage(unready, applicationMcp));
         }
         const skippedServers = skippedStartupMcpServerCount(handshakes);
         if (skippedServers) {
@@ -4631,6 +4643,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(deps.imageArtifacts ? { imageRecovery: true, imageRecoveryRelay: true } : {}),
           ...(deps.generateSharedImage ? { sharedImageGeneration: true, sharedBuiltinOpenAiImage: true as const } : {}),
           ...(deps.pluginEngines && (!guest || deps.pluginEngines.canUse?.(controller) === true) ? { pluginEngines: true as const } : {}),
+          ...(!guest && deps.pluginEngines?.supportsHostToolsOnly ? { pluginEngineLocalApplication: true as const } : {}),
           // 能按受邀者隔离运行(供应商级授权与出站边界都已接上)，才接受组所在电脑中转过来的受邀者任务。
           ...(deps.providerAccess && deps.bindGuestProviderRoute ? { guestRelay: true } : {}),
           ...(deps.directGuestExecution && deps.providerAccess && deps.bindGuestProviderRoute
@@ -4784,10 +4797,19 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           fail('REMOTE_AGENT_UNSUPPORTED', `${request.agentKind} is not available to shared users on this computer`);
         }
         // 插件引擎只接同账号电脑或直连分享受邀者发来的普通任务：没有虚拟工作区(旧控制端)时它会拿到那台的真实路径，
-        // 供应商组分配与本机应用各有自己的隔离约定，都不提供。
-        if (pluginEngine && (payload.virtualWorkspace !== true || payload.groupAssigned || payload.options.localApplication
-          || !payload.options.providerId)) {
+        // 供应商组分配仍不提供。本机应用只接受同账号与显式声明工具隔离的引擎。
+        if (pluginEngine && (payload.virtualWorkspace !== true || payload.groupAssigned || !payload.options.providerId)) {
           fail('REMOTE_AGENT_UNSUPPORTED', 'plugin engines only run ordinary tasks of your own computers or direct shares');
+        }
+        if (pluginEngine && payload.options.localApplication) {
+          const { mcpName, hostToolsOnly } = payload.options.localApplication;
+          if (trust !== 'owner' || hostToolsOnly !== true
+            || deps.pluginEngines?.supportsHostToolsOnly?.(payload.options.providerId!) !== true) {
+            fail('REMOTE_AGENT_UNSUPPORTED', 'this plugin engine does not support application tools only for this controller');
+          }
+          if (payload.mcpServers.length !== 1 || payload.mcpServers[0] !== mcpName) {
+            fail('REMOTE_AGENT_INVALID', 'the application must provide exactly its own MCP server');
+          }
         }
         // 转分享(provider-sharing.md §4.3)：受邀者的组替它分享的人转来的任务，只在本机主人同意过那个人时运行。
         // 新错误码只回给带了 reshareKey 的组所在电脑；旧版本按「没开放这个供应商」处理，照常换组里下一台。

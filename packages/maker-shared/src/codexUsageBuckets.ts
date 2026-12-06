@@ -34,6 +34,11 @@ export const GENERIC_BUCKET_KEYS_BY_PRIORITY: readonly string[] = [
 /** 集合形式(成员判定用);优先级查找请用 GENERIC_BUCKET_KEYS_BY_PRIORITY。 */
 export const GENERIC_BUCKET_KEYS: ReadonlySet<string> = new Set(GENERIC_BUCKET_KEYS_BY_PRIORITY);
 
+export function codexScopedQuotaGroupKey(bucketKeys: readonly string[]): string | null {
+  const scoped = bucketKeys.filter((key) => !GENERIC_BUCKET_KEYS.has(key)).sort();
+  return scoped.length ? 'pool:codex:' + JSON.stringify(scoped) : null;
+}
+
 /**
  * 陈旧桶宽限: 窗口全部过点超过它, 视为服务端已停推该 limitId(促销结束等)。
  * main(记录时剪枝)与 renderer(选桶时跳过)必须用同一个值, 否则会出现
@@ -117,6 +122,14 @@ export function matchCodexBucketForModel<T extends BucketSnapshotLike>(
   modelId: string | null | undefined,
   nowMs: number = Date.now(),
 ): T | null {
+  return matchCodexBucketEntryForModel(buckets, modelId, nowMs)?.[1] ?? null;
+}
+
+export function matchCodexBucketEntryForModel<T extends BucketSnapshotLike>(
+  buckets: Record<string, T> | null | undefined,
+  modelId: string | null | undefined,
+  nowMs: number = Date.now(),
+): [string, T] | null {
   const entries = Object.entries(buckets ?? {}).filter(
     ([, bucket]) => !isCodexBucketStale(bucket, nowMs),
   );
@@ -126,21 +139,21 @@ export function matchCodexBucketForModel<T extends BucketSnapshotLike>(
     // 精确匹配优先; 否则取**最长**的 substring 匹配 —— 桶顺序反映更新 / 持久化
     // 顺序, 按首个匹配返回会让 'GPT-5.3-Codex' 抢走本属于 'GPT-5.3-Codex-Spark'
     // 的会话, 通用名 'Codex' 更会命中所有 codex/* 模型(review 反馈)。
-    let longest: { bucket: T; length: number } | null = null;
-    for (const [, bucket] of entries) {
-      const name = normalizeModelToken(bucket.limitName);
+    let longest: { entry: [string, T]; length: number } | null = null;
+    for (const entry of entries) {
+      const name = normalizeModelToken(entry[1].limitName);
       if (!name) continue;
-      if (name === model) return bucket;
+      if (name === model) return entry;
       if (model.includes(name) && (longest === null || name.length > longest.length)) {
-        longest = { bucket, length: name.length };
+        longest = { entry, length: name.length };
       }
     }
-    if (longest) return longest.bucket;
+    if (longest) return longest.entry;
   }
   // 按优先级取通用桶(不能靠 entries 的插入序, 见 GENERIC_BUCKET_KEYS_BY_PRIORITY)。
   for (const key of GENERIC_BUCKET_KEYS_BY_PRIORITY) {
     const hit = entries.find(([entryKey]) => entryKey === key);
-    if (hit) return hit[1];
+    if (hit) return hit;
   }
   return null;
 }

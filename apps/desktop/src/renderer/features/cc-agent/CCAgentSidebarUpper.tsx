@@ -1,4 +1,5 @@
 import { projectKeyForDeepLink } from '../../../shared/projectKeys';
+import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/state/headerProjectMenu';
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
@@ -90,6 +91,7 @@ import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { useEnvironmentHealthAlerts } from './sidebar/useEnvironmentHealthAlerts';
 import { SharedTasksSection } from '@/features/device-link/SharedTasksSection';
 import { TeammatesSection } from '@/features/bots/TeammatesSection';
+import { preloadBotChatRoute } from '@/features/bots/botRoutePreload';
 import { TeammateSearchResults, useTeammateSearchMatches } from '@/features/bots/TeammateSearchResults';
 import { useNavigationAttention } from '@/lib/navigationAttentionStore';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
@@ -1324,9 +1326,15 @@ function ExpandedView({
           cleanup();
         } catch (e) {
           cleanup();
-          toast.error(
-            t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
-          );
+          // The Host may have accepted the run before the call was cut off; the
+          // run record is the source of truth, so this is not a failure.
+          if (isUnknownRunNowOutcome(e)) {
+            toast.info(t('scheduler.toast.runOutcomeUnknown'));
+          } else {
+            toast.error(
+              t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
+            );
+          }
         }
         return;
       }
@@ -1760,12 +1768,12 @@ function ExpandedView({
   const activityFilteredSessions = useMemo(() => {
     const tasks = filterSidebarTasks(
       sidebarSessions,
-      { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
+      { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, remoteScheduleIndex },
       taskCreatorIndex,
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
+  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, remoteScheduleIndex, filter.pluginSources]);
   const statusIndependentSidebarSessions = useMemo(() => {
     const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selectedMachineId)
       .filter(session => !isOrcaWorkerSession(session)
@@ -1775,9 +1783,9 @@ function ExpandedView({
   }, [allSessionsForAttention, remoteProjectSessions, selectedMachineId, hiddenProjectKeys, localPlatform]);
   const inboxFilter = filter.inbox;
   const inboxSourceSessions = useMemo(
-    () => filterSidebarTasks(statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex)
+    () => filterSidebarTasks(statusIndependentSidebarSessions, { ...inboxFilter, remoteScheduleIndex }, taskCreatorIndex)
       .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
-    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources],
+    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, remoteScheduleIndex, filter.pluginSources],
   );
   // A teammate's own conversations and its project's tasks stay out of the inbox until they need the
   // owner; a task it opened elsewhere is ordinary work (shared with the phone).
@@ -4562,6 +4570,16 @@ function CollapsedView({
         badge={teammateUnread > 0 ? (
           <CountBadge count={teammateUnread} label={t('sidebar.teammateUnreadCount', { count: teammateUnread })} />
         ) : undefined}
+        onMouseEnter={() => {
+          preloadBotChatRoute('home');
+          preloadBotChatRoute('local');
+          preloadBotChatRoute('group');
+        }}
+        onFocus={() => {
+          preloadBotChatRoute('home');
+          preloadBotChatRoute('local');
+          preloadBotChatRoute('group');
+        }}
         onClick={() => navigateToView('bots')}
       />
 

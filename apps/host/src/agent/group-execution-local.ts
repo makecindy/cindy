@@ -9,13 +9,14 @@ import type { ChatExecutionCorePorts } from '../../../desktop/src/main/maker-ipc
 import { createChatReplyImagePreparer } from '../../../desktop/src/main/maker-ipc/chatServerReplyImagesCore.js';
 import { prepareChatReplyFiles } from '../../../desktop/src/main/maker-ipc/chatServerReplyFiles.js';
 import { chatServerAssistantSessions, chatServerAutoContinueRooms, chatServerTaskCards, chatServerWorkspaces } from '../../../desktop/src/main/maker-ipc/chatServerWorkspaces.js';
+import { createGroupBotSettingsPort } from '../../../desktop/src/main/maker-ipc/groupBotSettingsStore.js';
 import { readPersistedInputSenderTask, readPersistedReplyText } from '../../../desktop/src/main/maker-ipc/groupTaskPersistence.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { createHostCompanionMedia } from './companion-media.js';
 
 type LocalExecutionPorts = Pick<ChatExecutionCorePorts, 'deviceName' | 'ensureLaneRoom' | 'joinLaneRoom'
   | 'prepareReplyFiles' | 'prepareReplyImages' | 'statFile' | 'translate' | 'taskCardStore' | 'assistantSessionStore'
-  | 'storedReply' | 'inputSender' | 'registerToolAuthority' | 'denyTool' | 'workspaces' | 'media'>;
+  | 'storedReply' | 'inputSender' | 'registerToolAuthority' | 'denyTool' | 'workspaces' | 'media' | 'groupBotSettings'>;
 
 /** Shared by Host lanes and the tools that consult their live group grant. */
 export function createHostGroupToolAuthority(translate: ChatExecutionCorePorts['translate']) {
@@ -97,5 +98,6 @@ export function createHostGroupExecutionLocal(ports: {
     inputSender: (sessionId, clientId) => readPersistedInputSenderTask(db(), sessionId, clientId),
     registerToolAuthority: (...args) => { assertCurrent(); return ports.authority.registerGroupToolAuthority(...args); },
     denyTool: () => ports.authority.deny(),
+    groupBotSettings: createGroupBotSettingsPort(() => { assertCurrent(); return ports.userDataDir; }),
   };
 }

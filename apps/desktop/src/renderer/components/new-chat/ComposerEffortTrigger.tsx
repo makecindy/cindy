@@ -36,6 +36,7 @@ export interface ComposerEffortShortcut {
   recommended: Effort | null;
   recommendedLabel?: string;
   unselectedLabel?: string | null;
+  canCommitCurrent?: boolean;
   labelOf: (effort: Effort) => string;
   /** 按钮上展示的短档名(如「中」「高」);缺省回落 labelOf。 */
   compactLabelOf?: (effort: Effort) => string;
@@ -256,7 +257,9 @@ export function ComposerEffortTrigger({
         endGesture();
 
         if (moved) {
-          if (targetEffort && targetEffort !== shownEffort) commitEffort(targetEffort);
+          if (targetEffort && (targetEffort !== shownEffort || shortcutRef.current.canCommitCurrent)) {
+            commitEffort(targetEffort);
+          }
           setPopoverOpen(false);
         }
       };
@@ -387,6 +390,7 @@ export function ComposerEffortTrigger({
           recommended={shortcut.recommended}
           recommendedLabel={shortcut.recommendedLabel}
           unselectedLabel={shortcut.unselectedLabel ?? null}
+          canCommitCurrent={shortcut.canCommitCurrent}
           labelOf={shortcut.labelOf}
           onEffortChange={shortcut.onEffortChange}
           speed={shortcut.speed}

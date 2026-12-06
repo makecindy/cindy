@@ -853,6 +853,7 @@ function DeviceDetailSessionRow({
       asBlock={asBlock}
       expandedAutomationGroups={expandedAutomationGroups}
       hideDivider={hideDivider}
+      hideRemoteIcon
       item={item}
       onOpenAutomationGroup={onOpenAutomationGroup}
       onOpenSession={onOpenSession}

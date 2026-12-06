@@ -46,6 +46,7 @@ import {
   MessageSquarePlus,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react-native';
 import {
   ActivityIndicator,
@@ -152,6 +153,9 @@ export interface SessionMenuSheetProps {
   messageOnly?: boolean;
   onOpenSearch?: () => void;
   onOpenSideChats?: () => void;
+  /** 关闭当前未提升的侧边追问（含本地未落库草稿）；确认弹窗在面板仍展开时弹出，确认后由 onConfirmed 收起面板。 */
+  onCloseSideChat?: (onConfirmed: () => void) => void;
+  sideChatClosing?: boolean;
   accountProvider?: OpenAiAccountProvider;
   usageReader: SessionMenuUsageReader & Pick<MobileMakerTransport, 'getContextUsage'>;
   /**
@@ -214,6 +218,8 @@ export function SessionMenuSheet({
   messageOnly = false,
   onOpenSearch,
   onOpenSideChats,
+  onCloseSideChat,
+  sideChatClosing = false,
   usageReader,
   accountUsageReader = usageReader,
   accountProvider,
@@ -666,9 +672,16 @@ export function SessionMenuSheet({
   // 协同 Worker 的生命周期只能经所属 Lead 的协同面板(归档 Worker / 结束协同)走 Orca 服务;
   // 通用归档 / 删除会绕过团队状态与焦点收尾。桌面同样不给 Worker 这两个入口。
   const lifecycleHidden = sharedGuest || session.orcaRole === 'worker';
+  // 未提升的侧边追问提供专门的「关闭侧边追问」入口（与桌面关闭标签同协议）；
+  // 通用「归档」不会将其从主任务追问列表移除，仅对历史已归档追问保留「取消归档」。
+  const sideChatCloseMode = !messageOnly
+    && !lifecycleHidden
+    && session.source === 'side-chat'
+    && !session.sideChatPromoted
+    && !!onCloseSideChat;
   const mainActions = messageOnly ? [] : actions.filter((action) => sharedGuest ? action.id === 'copyLink' : action.id !== 'delete' && action.id !== 'archive');
   const listedActions = workerMode ? [] : mainActions;
-  const deleteAction = messageOnly ? undefined : lifecycleHidden ? undefined : actions.find((action) => action.id === 'delete');
+  const deleteAction = messageOnly ? undefined : lifecycleHidden || sideChatCloseMode ? undefined : actions.find((action) => action.id === 'delete');
 
   const confirmCodexReset = useCallback(() => {
     if (!resetSummary?.canReset || codexResetBusy) return;
@@ -887,6 +900,7 @@ export function SessionMenuSheet({
             />
           )}
           {!messageOnly && session.orcaRole !== 'worker' &&
+            !(sideChatCloseMode && session.status !== 'archived') &&
             actions
               .filter((action) => action.id === 'archive')
               .map((action) =>
@@ -914,7 +928,28 @@ export function SessionMenuSheet({
                   </View>
                 ),
               )}
-          {deleteAction ? Platform.OS === 'ios' ? (
+          {sideChatCloseMode && onCloseSideChat ? Platform.OS === 'ios' ? (
+            <SessionDetailsNativeActions
+              actions={[{
+                label: t('session.sideChat.close'),
+                testID: 'session.sideChat.close',
+                disabled: busy || sideChatClosing,
+                danger: true,
+                onPress: () => onCloseSideChat(onClose),
+              }]}
+            />
+          ) : (
+            <View style={styles.actionGroup}>
+              <MenuActionRow
+                danger
+                disabled={busy || sideChatClosing}
+                icon={X}
+                label={t('session.sideChat.close')}
+                onPress={() => onCloseSideChat(onClose)}
+                testID="session.sideChat.close"
+              />
+            </View>
+          ) : deleteAction ? Platform.OS === 'ios' ? (
               <SessionDetailsNativeActions
                 actions={[{ label: deleteAction.label, testID: deleteAction.testID, disabled: deleteAction.disabled, danger: true, onPress: () => handleAction(deleteAction) }]} />
           ) : (

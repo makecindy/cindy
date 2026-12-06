@@ -48,6 +48,9 @@ export default {
     'health-worktree': {
       about: 'Paused worktree cleanup conflict surfaces in Inbox health strip with Storage settings action',
     },
+    'health-worktree-missing': {
+      about: 'Paused worktree cleanup whose Git data was lost names the cause instead of asking to retry',
+    },
     'health-automation-quota': {
       about: 'Blocked automations surface shared subscription quota cause, earliest reset time, and one-click Resolve with AI action',
     },
@@ -106,6 +109,13 @@ export default {
         await page.locator('[data-inbox-scroller]').getAttribute('data-last-health-action'),
         'github:connect',
       );
+      return;
+    }
+    if (ui.case === 'health-worktree-missing') {
+      const strip = page.getByTestId('inbox-environment-health');
+      await strip.waitFor();
+      await strip.getByText(await ui.t('ccAgent.sidebar.inbox.health.worktreeRecycleMissingDesc')).waitFor();
+      await ui.capture('health-worktree-missing');
       return;
     }
     if (ui.case === 'health-worktree') {

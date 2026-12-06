@@ -26,9 +26,9 @@ export default {
     assert.equal(await scenario('current-low').getByTestId('task-usage-mixed').locator('[class*="quota-bar"]').count(), 0);
     // Only the whole route running out colours the number.
     assert.equal(await scenario('route-low').getByTestId('task-usage-mixed').locator('[class*="quota-bar-crit"]').count(), 1);
-    // Quota about to reset unused: the same single mark whether it is one share or six. The mark is a small pie whose
-    // amber slice is the part still unused (the average of the shares), so a glance tells how much there is to lose;
-    // nothing outside the hover content is red: this asks to use the quota up, it is not an alarm.
+    // Quota that will still be left when it refills: the same single mark whether it is one share or six. The mark is a
+    // small pie whose teal slice is the part still unused (its share of the pool), so a glance tells how much there is to
+    // use freely; nothing is yellow or red anywhere: this invites the user to go ahead, it is not an alarm (2026-12-05).
     for (const [id, left] of [['one-expiring', 65], ['little-expiring', 22], ['many-expiring', 70], ['pool', 61]]) {
       const mark = scenario(id).getByTestId('task-usage-expiring');
       assert.equal(await mark.count(), 1);
@@ -46,7 +46,8 @@ export default {
       assert.equal(await header.getAttribute('data-quota-left-pie'), String(left));
       assert.equal((await header.boundingBox()).width, 8);
       assert.equal((await mark.locator('[data-quota-left-pie]').boundingBox()).width, 8);
-      assert.equal(await scenario(id).locator('[class*="quota-bar-crit"]').count(), 0, `nothing red outside the hover content of ${id}`);
+      assert.equal(await scenario(id).locator('[class*="quota-bar-crit"], [class*="quota-bar-warn"]').count(), 0, `nothing yellow or red on ${id}`);
+      assert.equal(await mark.locator('[class*="quota-bar-spare"]').count(), 1, `the pie of ${id} is the use-freely teal`);
       assert.equal(await scenario(id).locator('svg.lucide-hourglass').count(), 0);
     }
     // The corner mark never changes the cell: it is laid over the corner, on a route's cell (which carries the route
@@ -83,11 +84,12 @@ export default {
     const block = card.getByTestId('quota-expiring');
     assert.ok(((await block.textContent()) ?? '').includes(await ui.t('modelGroups.balance.expiringTitle', { count: 6 })));
     assert.equal(await block.locator('[data-expiring-time]').count(), 3);
-    // Each listed share has its own pie; how soon it resets is words, coloured by urgency only here in the hover content.
+    // Each listed share has its own pie; how soon it refills is words in the same teal, never stepped up to yellow or red.
     assert.deepEqual(await block.locator('[data-quota-left-pie]').evaluateAll((items) => items.map((item) => item.getAttribute('data-quota-left-pie'))), ['80', '71', '77']);
-    assert.equal(await block.locator('[data-expiring-time][class*="quota-bar-crit"]').count(), 2);
+    assert.equal(await block.locator('[data-expiring-time][class*="quota-bar-spare"]').count(), 3);
+    assert.equal(await block.locator('[class*="quota-bar-crit"], [class*="quota-bar-warn"]').count(), 0);
     assert.equal((await block.locator('[data-quota-left-pie]').first().boundingBox()).width, 8);
-    // No rim: just the track disc and the amber slice over it, both drawn to the outer edge.
+    // No rim: just the track disc and the teal slice over it, both drawn to the outer edge.
     assert.deepEqual(await block.locator('[data-quota-left-pie]').first().locator('circle').evaluateAll((items) => items.map((item) => Number(item.getAttribute('r')) + Number(item.getAttribute('stroke-width') ?? 0) / 2)), [5, 5]);
     assert.ok(((await block.textContent()) ?? '').includes(await ui.t('modelGroups.balance.expiringMore', { count: 3 })));
     assert.match((await block.textContent()) ?? '', /kai@example\.com[\s\S]*ada@example\.com[\s\S]*Studio/, 'the most urgent come first');

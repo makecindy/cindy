@@ -123,6 +123,8 @@ interface StatusSnapshot {
   status: GhostHarnessAccountStatus | null;
   /** The plugin could not answer (busy, timed out, not running): not proof of a sign-out. */
   failed: boolean;
+  /** Display only. Never use a previous plan as evidence of a current login. */
+  confirmedPlan?: { email: string; plan: string };
   quotaLogin?: QuotaLogin;
   at: number;
   /** When the plugin was asked: a status asked before a quota read ended cannot reflect that read. */
@@ -638,6 +640,12 @@ async function readStatus(
     const current = state.statusFlights.get(key);
     if (current !== read) return current ?? state.status.get(key) ?? snapshot;
     const previous = state.status.get(key);
+    const status = snapshot.status;
+    if (snapshot.failed) {
+      if (!hasActiveLogin(state, ref.engineKey, accountId)) snapshot.confirmedPlan = previous?.confirmedPlan;
+    } else if (status?.state === 'signed-in' && !status.verification && status.plan && status.identity?.email?.trim()) {
+      snapshot.confirmedPlan = { email: status.identity.email, plan: status.plan };
+    }
     // Keep the last confirmed login through failed probes, but do not render its evidence
     // until it is confirmed again. Success after a real sign-out starts a new login.
     const priorLogin = previous?.quotaLogin;
@@ -1731,6 +1739,9 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
   // Signed in as someone else: the row keeps naming the account it stands for, beside the current one.
   const mismatch = !!account.reloginIdentity && snapshot?.status?.state === 'signed-in' && !signedInFor(snapshot, account);
   const identity = mismatch ? account.reloginIdentity : live ?? account.lastConfirmedIdentity;
+  const remembered = snapshot?.failed && !account.reloginIdentity ? snapshot.confirmedPlan : undefined;
+  const plan = mismatch ? undefined : snapshot?.status?.plan
+    ?? (remembered && remembered.email.toLowerCase() === identity?.toLowerCase() ? remembered.plan : undefined);
   const viewAccountKey = !mismatch && signedInFor(snapshot, account) && snapshot?.status?.fingerprint
     ? pluginAccountKey(ref, snapshot.status.fingerprint)
     : undefined;
@@ -1748,7 +1759,7 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
     ...(viewAccountKey ? { accountKey: viewAccountKey } : {}),
     ...(account.label ? { label: account.label } : {}),
     ...(identity ? { identity } : {}),
-    ...(snapshot?.status?.plan ? { plan: snapshot.status.plan } : {}),
+    ...(plan ? { plan } : {}),
     directory,
     status: accountStatus(state, ref.engineKey, account),
     ...(mismatch ? { authIssue: 'account-mismatch' as const, ...(live ? { signedInIdentity: live } : {}) }
@@ -1758,7 +1769,7 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
     ...(usage ? { usage: { plugin: usage } } : {}),
     ...(usage
       ? (() => {
-          const capacity = readPluginEngineCapacityEstimates(ref.engineKey, account.id, usage);
+          const capacity = readPluginEngineCapacityEstimates(ref.engineKey, account.id, usage, undefined, undefined, { includeShort: true });
           return capacity.length > 0 ? { capacity } : {};
         })()
       : {}),
