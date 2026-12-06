@@ -169,7 +169,7 @@ async function fixture(context, controls = {}) {
     }
     return reply({slug:name,version:controls.hubVersion ?? '1.1.0',pendingVersion:controls.pendingVersion,
       moderationStatus:controls.moderationStatus,visibility:Object.hasOwn(controls, 'publishedVisibility') ? controls.publishedVisibility : 'public',
-      visibilityReview:controls.visibilityReview,owner:{slug:'fixture-author',name:'Fixture'},isMine:true});
+      visibilityReview:controls.visibilityReview,owner:{slug:controls.hubAuthor ?? 'fixture-author',name:'Fixture'},isMine:true});
   });
   const hubUrl = await listen(t, hub);
   const logs = [];
@@ -504,6 +504,31 @@ for (const state of ['rejected', 'rejected after scope moved', 'rejected without
   });
 }
 
+test('visibility recovery recognizes Hub and receipt authors without touching other installs', { timeout: 5000 }, async t => {
+  const controls = { dropVisibility: true, publishedVisibility: 'shared', hubAuthor: 'hub-team' };
+  const f = await fixture(t, controls);
+  const installs = [
+    [f.absolutePath, 'fixture-author', undefined],
+    [f.absolutePath + '-canonical', 'hub-team', undefined],
+    [f.absolutePath + '-unrelated', 'other-author', undefined],
+    [f.absolutePath + '-moved', 'fixture-author', 'market'],
+  ];
+  for (const [installPath, author, catalogScope] of installs) {
+    await registry.addInstall(f.name, installPath, { ...row(author, '1.0.0'), catalogScope });
+  }
+  assert.notEqual((await capture(f.invoke('set-published-visibility', [{ name: f.name, visibility: 'shared' }], null))).success, true);
+  assert.equal(f.stages().length, 1);
+
+  assert.equal((await f.resetRoute()).success, true);
+  assert.deepEqual(f.stages(), []);
+  for (const [installPath, author, scope] of installs) {
+    const installed = await registry.getInstall(f.name, installPath);
+    assert.equal(installed?.authorId, author);
+    assert.equal(installed?.catalogScope, author !== 'other-author' && scope === undefined ? 'team' : scope);
+  }
+  assert.equal(f.requestsOf('POST', '/set-visibility'), 1);
+});
+
 test('pre-commit writes run before the receipt exists and the publication still succeeds',async t=>{
   const controls={bInit:Promise.withResolvers(),bRelease:Promise.withResolvers()};
   const f=await fixture(t,controls);
@@ -827,6 +852,24 @@ for (const result of ['rejected pending', 'rejected latest', 'different pending 
       assert.deepEqual(f.commits.map(commit => commit.version), ['1.1.0', '1.2.0']);
       assert.deepEqual(f.stages(), []);
     }
+  });
+}
+
+for (const [hubVersion, recorded] of [['1.1.0', true], ['1.0.0', false]]) {
+  test('a newer pending review does not supersede a receipt when the released version is ' + hubVersion, { timeout: 5000 }, async t => {
+    const controls = { holdCommit: true, hubVersion, pendingVersion: { version: '1.2.0', status: 'pending' } };
+    const f = await fixture(t, controls);
+    assert.equal((await f.publish()).success, true);
+    const stages = f.stages();
+    assert.equal(stages.length, 1);
+    assert.equal((await f.resetRoute()).success, true);
+
+    const snapshot = getSnapshotPath(f.name, f.owner.dataOwnerId);
+    assert.deepEqual(f.stages(), recorded ? [] : stages);
+    assert.equal((await registry.getInstall(f.name, f.absolutePath))?.version, recorded ? '1.1.0' : undefined);
+    assert.equal(fs.existsSync(snapshot), recorded);
+    if (recorded) assert.match(fs.readFileSync(path.join(f.absolutePath, 'SKILL.md'), 'utf8'), /^version: 1\.1\.0$/m);
+    assert.equal(f.commits.length, 1);
   });
 }
 

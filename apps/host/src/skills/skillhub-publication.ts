@@ -333,10 +333,12 @@ export function createSkillhubPublication(
     const input = { name: receipt.name, catalogScope: receipt.catalogScope ?? undefined };
     const info = await market.info(input.name, input.catalogScope);
     if (!('info' in info) || !(info.info?.isMine || info.info?.canManage) || !info.info.authorId) return null;
-    const currentVersion = activePublishedReviewVersion(info.info) ?? info.info.latestVersion;
+    const activeReview = activePublishedReviewVersion(info.info);
     const rejectedVersion = effectivePublishedStatus(info.info) === 'rejected' ? effectivePublishedStatusVersion(info.info) : null;
-    const mode = rejectedVersion === receipt.version || isLaterRelease(currentVersion, receipt.version) ? 'repair-only'
-      : currentVersion === receipt.version ? 'apply' : null;
+    const latestVersion = info.info.latestVersion;
+    const releasedVersion = latestVersion !== activeReview && latestVersion !== rejectedVersion ? latestVersion : null;
+    const mode = rejectedVersion === receipt.version || isLaterRelease(releasedVersion, receipt.version) ? 'repair-only'
+      : releasedVersion === receipt.version || activeReview === receipt.version ? 'apply' : null;
     if (!mode) return null;
     const response = await market.getPublishedFiles({ ...input, version: receipt.version, includeHashes: true });
     return response.version === receipt.version
@@ -347,7 +349,7 @@ export function createSkillhubPublication(
   async function finalizeVisibility(dir: string, receipt: PendingVisibility, proof: VisibilityProof, check: () => void) {
     if (proof.scope !== receipt.previousScope) {
       await registryService.updateCatalogScopeForSkill(receipt.name, proof.scope, receipt.previousScope,
-        { strict: true, authorId: proof.authorId, check });
+        { strict: true, authorIds: [receipt.authorId, proof.authorId], check });
     }
     retireReceipt(dir, check);
   }

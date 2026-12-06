@@ -384,7 +384,7 @@ export async function updateCatalogScopeForSkill(
   skillName: string,
   catalogScope: StoredInstall['catalogScope'],
   previousCatalogScope: StoredInstall['catalogScope'],
-  options: RegistryReadOptions & { authorId?: string } = {},
+  options: RegistryReadOptions & { authorIds?: readonly string[] } = {},
 ): Promise<void> {
   await withLock(skillName, async () => {
     const existing = await readManifestWithBackup(skillName, !!options.strict, options);
@@ -392,7 +392,7 @@ export async function updateCatalogScopeForSkill(
     const updatedAt = Math.floor(Date.now() / 1000);
     let changed = false;
     const installs = Object.fromEntries(Object.entries(existing.installs).map(([installPath, entry]) => {
-      if (entry.catalogScope !== previousCatalogScope || (options.authorId && entry.authorId !== options.authorId)) return [installPath, entry];
+      if (entry.catalogScope !== previousCatalogScope || (options.authorIds && !options.authorIds.includes(entry.authorId))) return [installPath, entry];
       changed = true;
       return [installPath, { ...entry, catalogScope, updatedAt }];
     }));
