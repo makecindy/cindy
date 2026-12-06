@@ -11,13 +11,15 @@ const CACHE_RETRY_DELAYS_MS = [1_000, 3_000, 5_000];
 
 export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKind, revision, running, maker,
   composerSource, hasAttachments = false, hasTerminalError = false, voiceIsBusy = false, queueEditing = false,
-  available = true, connectionEpoch = 0 }: {
+  completedReply, available = true, connectionEpoch = 0 }: {
   ownerId?: string;
   deviceId: string;
   sessionId: string;
   agentKind: MobileAgentKind | 'acp' | null;
   revision?: number | null;
   running: boolean;
+  /** Hydrated timeline ends in a completed assistant reply. Unknown keeps the legacy cache lookup. */
+  completedReply?: boolean;
   available?: boolean;
   connectionEpoch?: number;
   composerSource?: ComposerDraftSource;
@@ -37,7 +39,7 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
   });
   // Retention is separate from eligibility. All non-draft blockers hide cached
   // results too; only ordinary draft visibility belongs to the composer UI.
-  const displayBlocked = hasAttachments || hasTerminalError || voiceIsBusy || queueEditing;
+  const displayBlocked = completedReply === false || hasAttachments || hasTerminalError || voiceIsBusy || queueEditing;
   const blocked = hasComposerContent || displayBlocked;
   const [result, setResult] = useState<{ scope: string; revision: number; prompt: string } | null>(null);
   // The transport is recreated when the device-link context refreshes. Keep the
@@ -111,7 +113,7 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
       return;
     }
     run.running = false;
-    // Only an observed run can authorize a paid prediction. Keep waiting if
+    // Preserve the live completion path for older hosts. Keep waiting if
     // stopped arrives before its revision. The completion timestamp can settle
     // more than once during debounce; consume the live run only on dispatch.
     // Later metadata refreshes cannot authorize a second paid request.
@@ -128,8 +130,8 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
       return;
     }
     if (!enabled || !available || blocked || (result?.scope === scope && result.revision === revision)) return;
-    // Historical navigation only reuses a host result; it never starts a paid prediction.
-    const cacheOnly = run.liveRevision !== revision;
+    // The host joins concurrent opens by revision, including the first open after every client slept.
+    const cacheOnly = !completedReply && run.liveRevision !== revision;
     const previous = request.current;
     const recovering = previous?.scope === scope && previous.revision === revision
       && previous.cacheOnly === cacheOnly;
@@ -161,13 +163,11 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
         paidRequest.current = { scope, revision };
       }
       void makerRef.current.predictNextPrompt({ sessionId, agentKind, turnGen: 0, completionRevision: revision, cacheOnly: requestCacheOnly })
-        .then(({ prompt }) => {
+        .then(({ prompt, retryable }) => {
           if (!isCurrent()) return;
           if (prompt) setResult({ scope, revision, prompt });
-          else if (requestCacheOnly && retry < CACHE_RETRY_DELAYS_MS.length) {
-            // A peer may create the cache just after our first lookup. Never
-            // promote history to a paid request. Link errors wait for recovery
-            // instead of entering this timed retry loop.
+          else if ((requestCacheOnly || retryable) && retry < CACHE_RETRY_DELAYS_MS.length) {
+            // A peer may create the cache after our lookup, or the host may still be sealing the turn.
             timer = setTimeout(predict, CACHE_RETRY_DELAYS_MS[retry++]);
           }
         }).catch(() => {
@@ -191,7 +191,7 @@ export function usePromptRecommendation({ ownerId, deviceId, sessionId, agentKin
       if (!started && request.current === attempt) request.current = null;
     };
   }, [scope, deviceId, sessionId, agentKind, revision, running, blocked, hasTerminalError, result,
-    available, connectionEpoch, settledAttempt, enabled, preference.ready]);
+    available, connectionEpoch, settledAttempt, enabled, preference.ready, completedReply]);
 
   return {
     prompt: enabled && !running && !displayBlocked && result?.scope === scope && result.revision === revision

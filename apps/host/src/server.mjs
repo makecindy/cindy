@@ -407,11 +407,28 @@ export function createHostServer(input) {
           ...(versioned ? { 'x-cindy-event-protocol': '2' } : {}),
         });
         const native = isTrustedNativeClient();
-        const writeEvent = event => {
+        const requestedOwner = request.headers['x-cindy-host-owner'];
+        const requestedGeneration = Number(request.headers['x-cindy-host-owner-generation']);
+        const writeEvent = (event, live = false) => {
           // Preserve the shared cursor sequence without disclosing a private channel or payload.
           // SkillHub local-state pushes stay visible to web clients but never carry the owner stamp.
-          const visible = !native && event.type === 'plugin_push'
-            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed')
+          const owner = event.ownerStamp;
+          const privateEvent = deps.requiresNativeOwnerEvent?.(event) === true;
+          const current = privateEvent && native ? deps.readSessionOwnerStamp?.() : undefined;
+          const matchesCurrent = !!current?.dataOwnerId && owner?.dataOwnerId === current.dataOwnerId
+            && owner.ownerGeneration === current.ownerGeneration;
+          const matchesSubscription = typeof requestedOwner === 'string' && current?.dataOwnerId === requestedOwner
+            && current?.ownerGeneration === requestedGeneration;
+          if (live && versioned && matchesCurrent && !matchesSubscription && typeof requestedOwner === 'string'
+            && Number.isSafeInteger(requestedGeneration)) {
+            response.end();
+            return;
+          }
+          const hideOwnerEvent = privateEvent && (
+            !matchesCurrent || !matchesSubscription
+          );
+          const visible = hideOwnerEvent || (!native && event.type === 'plugin_push'
+            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'))
             ? { type: 'host_event_hidden', seq: event.seq }
             : !native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED
               ? { ...event, ownerStamp: undefined } : event;
@@ -442,7 +459,7 @@ export function createHostServer(input) {
         const unsubscribe = deps.events.subscribe((event) => {
           if (response.writableEnded) return;
           if (!isWebAuthorized(request, deps)) { response.end(); return; }
-          writeEvent(event);
+          writeEvent(event, true);
           response.flush?.();
         });
         // Confirmations go to one authenticated controller and never enter the

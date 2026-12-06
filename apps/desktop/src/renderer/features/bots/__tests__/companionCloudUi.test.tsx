@@ -8,7 +8,7 @@ const h = vi.hoisted(() => ({
   navigate: vi.fn(),
   toast: vi.fn(),
   ensureLoaded: vi.fn(async (): Promise<Array<{ id: string; status: string }>> => []),
-  profiles: [] as Array<{ id: string; status: string }>,
+  profiles: [] as Array<{ id: string; status: string; sessions?: Array<{ id: string; role: string }> }>,
   devices: [{ deviceId: 'tablet', name: 'Tablet', isSelf: false }],
 }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
@@ -614,6 +614,16 @@ describe('BotHomeComputerSetting', () => {
 });
 
 describe('companionCloudStore', () => {
+  it('keeps a persisted demotion when a cached roster still shows the previous home', async () => {
+    const { renderHook } = await import('@testing-library/react');
+    resetCompanionCloudStoreForTests(snapshot('desk'));
+    maker.getCompanionCloudState.mockResolvedValue({ enabled: false, selfDeviceId: null, humanActorId: null,
+      actors: [], demotedBotIds: ['mia'] });
+    const { result } = renderHook(() => useCompanionCloud());
+    await waitFor(() => expect(result.current.demotedBotIds).toEqual(['mia']));
+    expect(result.current.actors[0]?.externalId).toBe('mia');
+  });
+
   it('keeps a newer push when an older refresh answers later', async () => {
     const { renderHook } = await import('@testing-library/react');
     resetCompanionCloudStoreForTests(snapshot('desk'));
@@ -631,6 +641,27 @@ describe('companionCloudStore', () => {
 });
 
 describe('CompanionShadowBanner', () => {
+  it.each(['canonical', 'routine'])('offers recovery for the rejected local %s task without taking over or forwarding its input', async role => {
+    const { RejectedCompanionSessionBanner } = await import('../CompanionShadowBanner');
+    const cloud = snapshot('laptop');
+    resetCompanionCloudStoreForTests(cloud);
+    maker.getCompanionCloudState.mockResolvedValue(cloud);
+    h.profiles = [{ id: 'mia', status: 'active', sessions: [{ id: 'old-chat', role }, { id: 'delegated', role: 'delegation' }] }];
+    try {
+      const view = render(<RejectedCompanionSessionBanner sessionId="unrelated" />);
+      expect(view.queryByTestId('companion-shadow-banner')).toBeNull();
+      view.rerender(<RejectedCompanionSessionBanner sessionId="delegated" />);
+      expect(view.queryByTestId('companion-shadow-banner')).toBeNull();
+      view.rerender(<RejectedCompanionSessionBanner sessionId="old-chat" />);
+      expect(view.getByText('bots.cloud.continueHere')).toBeTruthy();
+      fireEvent.click(view.getByText(/bots.cloud.openOnHome/));
+      expect(h.navigate).toHaveBeenCalledExactlyOnceWith('/bots/remote/laptop/mia');
+      expect(maker.takeOverCompanion).not.toHaveBeenCalled();
+    } finally {
+      h.profiles = [];
+    }
+  });
+
   // #13642, unit: a background model diagnosis arrives after an unsuccessful manual take-over.
   it('replaces the previous take-over error when the local home needs a model', async () => {
     const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
