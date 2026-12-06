@@ -246,6 +246,7 @@ export function ModelAdvancedDrawer({
   const saveProviderConfig = async (
     mutate: (config: ReturnType<typeof providerViewToCustomProviderConfig>) => boolean,
     ownerAtStart = getDataOwnerGeneration(),
+    afterPersisted?: () => Promise<boolean>,
   ) => {
     if (drawerSavingRef.current || !isDataOwnerGenerationCurrent(ownerAtStart)) return false;
     const pending = pendingConfigRef.current;
@@ -277,7 +278,8 @@ export function ModelAdvancedDrawer({
       } else {
         pendingConfigRef.current = null;
       }
-      return Boolean(persisted);
+      if (!persisted) return false;
+      return afterPersisted ? await afterPersisted() : true;
     } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); return false; }
     finally { drawerSavingRef.current = false; setDrawerSaving(false); }
   };
@@ -520,18 +522,18 @@ export function ModelAdvancedDrawer({
         }
       }
       return touched;
-    }, ownerAtStart);
-    if (!saved) return;
-    const overrideSaved = await imageInputOverride.setValue(value === 'undeclared' ? null : value === 'supported', ownerAtStart);
-    if (!overrideSaved && isDataOwnerGenerationCurrent(ownerAtStart)) {
-      // The runtime override is authoritative; if its second-stage write failed,
-      // restore the declaration so UI and effective catalogue cannot disagree.
+    }, ownerAtStart, async () => {
+      // Keep the drawer save lock through the override write and compensation so
+      // another control cannot persist a newer config that this rollback overwrites.
+      const overrideSaved = await imageInputOverride.setValue(value === 'undeclared' ? null : value === 'supported', ownerAtStart);
+      if (overrideSaved || !isDataOwnerGenerationCurrent(ownerAtStart)) return overrideSaved;
       const rollback = await updateCustomProvider(baseline, {}, { source: 'manual-settings' });
       if (rollback.ok && isDataOwnerGenerationCurrent(ownerAtStart)) {
         pendingConfigRef.current = { base: provider, config: structuredClone(baseline) };
       }
       toast.error(t('settings.providers.custom.toast.saveFailed'));
-    }
+      return false;
+    });
   };
   const vision = imageModel?.modalities
     ? imageModel.modalities.input.includes('image') ? 'vision' : 'no-vision'
