@@ -139,6 +139,33 @@ test('Host terminal retains a running PTY through disconnect and replays bounded
   await invoke('/api/terminal/dispose', { id: 'tab' });
 });
 
+test('a fresh window can attach to retained running and exited PTYs at capacity without the original cwd', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-window-terminal-reattach-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cwd = fs.mkdtempSync(path.join(root, 'workspace-'));
+  const fake = fakeSpawn();
+  const terminal = createHostWindowTerminal({ currentOwner: () => 'owner', currentRevision: () => '1', held: () => false,
+    defaultCwd: () => root, prefsFile: path.join(root, 'prefs.json'), publish() {}, spawn: fake.spawn });
+  t.after(() => terminal.service.disposeScoped());
+  const invoke = (route: string, body: FixtureBody = {}) => terminal.invoke(route, { owner: stamp('owner'), ...body });
+  const create = (id: string) => invoke('/api/terminal/create', { id, cwd }) as Promise<PtySnapshot>;
+  const exited = await create('exited');
+  const pty = [...fake.sessions.values()][0];
+  pty.emit('final output');
+  pty.exit(13);
+  const running = await create('running');
+  for (const index of Array.from({ length: 9 }, (_, index) => index)) await create('running-' + index);
+  await assert.rejects(create('new'), /TERMINAL_JOB_LIMIT/);
+  fs.rmdirSync(cwd);
+  assert.deepEqual(await create('running'), running);
+  const reattached = await create('exited');
+  assert.equal(reattached.generation, exited.generation);
+  assert.equal(reattached.status, 'exited');
+  const replay = await invoke('/api/terminal/read', { id: exited.id, cursor: 0, generation: exited.generation }) as PtyOutput;
+  assert.deepEqual(replay.chunks, [{ sequence: 1, data: 'final output' }]);
+  assert.deepEqual(replay.exit, { code: 13, signal: '0' });
+});
+
 test('Host terminal replay is capped and reports a reset for an expired cursor', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-window-terminal-ring-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -189,7 +216,7 @@ test('Host terminal owner boundary disposes all active PTYs', async t => {
   assert.deepEqual(await invoke('/api/terminal/list'), []);
 });
 
-test('window terminal HTTP rejects missing owner stamps and stale generations', async t => {
+test('window terminal HTTP distinguishes a missing session from invalid or stale owner stamps', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-terminal-http-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const fake = fakeSpawn();
@@ -201,8 +228,8 @@ test('window terminal HTTP rejects missing owner stamps and stale generations', 
   const server = createHostServer({ token: 'fixture-token', instanceId: 'fixture-host', windowTerminal });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
-  const create = async (owner?: OwnerStamp) => {
-    const response = await fetch('http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/terminal/create', {
+  const request = async (route: string, owner?: OwnerStamp) => {
+    const response = await fetch('http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/terminal/' + route, {
       method: 'POST',
       headers: { authorization: 'Bearer fixture-token', 'x-cindy-host-instance': 'fixture-host', 'content-type': 'application/json' },
       body: JSON.stringify({ id: 'same-tab', cwd: root, owner }),
@@ -210,15 +237,16 @@ test('window terminal HTTP rejects missing owner stamps and stale generations', 
     return [response.status, await response.json()];
   };
   for (const owner of [undefined, stamp('owner', -1), stamp('', 2)]) {
-    const [status, body] = await create(owner);
+    const [status, body] = await request('create', owner);
     assert.equal(status, 400);
     assert.equal(body.error, 'INVALID_PARAMS');
   }
-  const [status, body] = await create(stamp('owner', 1));
+  const [status, body] = await request('create', stamp('owner', 1));
   assert.equal(status, 409);
   assert.equal(body.error, 'OWNER_CHANGED');
   assert.equal(fake.sessions.size, 0);
-  assert.equal((await create(stamp('owner', 2)))[0], 200);
+  assert.deepEqual(await request('restart', stamp('owner', 2)), [404, { error: 'TERMINAL_NOT_FOUND' }]);
+  assert.equal((await request('create', stamp('owner', 2)))[0], 200);
 });
 
 // Delay only the old request's realpath. Complete a second owner's start for

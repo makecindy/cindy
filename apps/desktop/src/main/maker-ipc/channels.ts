@@ -1171,4 +1171,5 @@ export const TERMINAL_PUSH = {
   DATA: 'terminal:data',
   /** payload: { id: string; exit: { code: number | null; signal: string | null } }。 */
   EXIT: 'terminal:exit',
+  RECOVER: 'terminal:recover',
 } as const;

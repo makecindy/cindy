@@ -19,6 +19,7 @@ export interface HostTerminalScope {
   onData?(payload: DataPayload): void;
   onExit?(payload: ExitPayload): void;
   allowHeld?: boolean;
+  reattachExisting?: boolean;
 }
 
 export type HostTerminalStart = Pick<CreateOptions, 'cwd' | 'program' | 'cols' | 'rows' | 'shellPref'> & { id?: string };
@@ -48,6 +49,10 @@ const MAX_SETTLED_JOBS_PER_OWNER = 100;
 class TerminalJobLimitError extends Error {
   readonly limit = MAX_CONCURRENT_JOBS_PER_OWNER;
   constructor(readonly current: number) { super('TERMINAL_JOB_LIMIT'); }
+}
+
+export class TerminalNotFoundError extends Error {
+  constructor() { super('TERMINAL_NOT_FOUND'); }
 }
 
 const isWindow = (owner: PtyOwner): owner is WebContents => 'send' in owner && typeof owner.send === 'function';
@@ -136,6 +141,13 @@ export class HostTerminalService {
 
   async start(scope: HostTerminalScope, input: Partial<HostTerminalStart>, signal?: AbortSignal, admit?: () => void): Promise<PtySnapshot> {
     scope.assertCurrent(); signal?.throwIfAborted();
+    const id = input.id ?? randomUUID();
+    const existingEntry = scope.reattachExisting && this.manager.has(id) ? this.resolve(scope) : undefined;
+    const retained = existingEntry && this.manager.list(existingEntry.owner).find(item => item.id === id);
+    if (retained) {
+      admit?.();
+      return retained;
+    }
     if (!dimensions(input.cols) || !dimensions(input.rows)) throw new Error('INVALID_TERMINAL_SIZE');
     const requested = input.cwd ?? scope.defaultCwd;
     if (!path.isAbsolute(requested) || requested.includes('\0')) throw new Error('INVALID_TERMINAL_CWD');
@@ -145,7 +157,6 @@ export class HostTerminalService {
     // Reserve synchronously before filesystem work so parallel starts cannot
     // oversubscribe. Disposal invalidates this exact entry rather than recreating it.
     entry.pendingStarts++;
-    const id = input.id ?? randomUUID();
     let createdGeneration: string | undefined;
     try {
       if (input.cwd === undefined && scope.createDefaultCwd) await fs.mkdir(requested, { recursive: true });
@@ -156,6 +167,7 @@ export class HostTerminalService {
       admit?.();
       const existing = this.manager.has(id);
       if (existing && !this.manager.isOwned(id, entry.owner)) throw new Error('TERMINAL_SCOPE_CHANGED');
+      if (existing && scope.reattachExisting) return this.manager.list(entry.owner).find(item => item.id === id)!;
       this.manager.create({ ...input, id, cwd, owner: entry.owner, inheritEnv: false, env: scope.environment, retainOutput: true });
       const snapshot = this.manager.list(entry.owner).find(item => item.id === id)!;
       if (!existing) createdGeneration = snapshot?.generation;
@@ -177,7 +189,7 @@ export class HostTerminalService {
 
   private require(scope: HostTerminalScope, id: string): ScopeEntry {
     const entry = this.resolve(scope);
-    if (!entry || !this.manager.isOwned(id, entry.owner)) throw new Error('TERMINAL_NOT_FOUND');
+    if (!entry || !this.manager.isOwned(id, entry.owner)) throw new TerminalNotFoundError();
     return entry;
   }
 

@@ -23,8 +23,9 @@ import { RotateCw, AlertTriangle, ServerOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Spinner } from '@/components/ui/spinner';
+import { extractIpcError } from '@/utils/ipcError';
 import type { TabKindHostContext } from '../../types';
-import { getOrCreateXterm, detachXterm, getXtermExit, setXtermExit, onXtermExit, attachXterm, restartXterm, receiveXtermData, receiveXtermExit, restoreHostXterm, type XtermEntry } from './lib/xtermPool';
+import { getOrCreateXterm, detachXterm, getXtermExit, setXtermExit, onXtermExit, attachXterm, restartXterm, receiveXtermData, receiveXtermExit, recoverHostXterm, restoreHostXterm, type XtermEntry } from './lib/xtermPool';
 import { TERMINAL_CANVAS } from './lib/terminalCanvasColors';
 import { createTerminalFontController } from './lib/terminalFont';
 import { useTerminalFontSettings } from './lib/useTerminalFontSettings';
@@ -146,6 +147,18 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
       setRuntimeExit(ex.exit);
       patchState({ exited: ex.exit });
     });
+    const offRecover = window.electronAPI.terminal.onRecover?.(({ id }) => {
+      if (!aliveRef.current || id !== tabId) return;
+      const revision = entry.ptyAttachmentRevision;
+      const isCurrent = () => entryRef.current === entry && entry.ptyAttachmentRevision === revision;
+      const previousExit = getXtermExit(tabId);
+      void recoverHostXterm(tabId, entry).then(() => {
+        const exit = getXtermExit(tabId);
+        if (isCurrent() && exit && exit !== previousExit) patchState({ exited: exit });
+      }).catch(error => {
+        if (isCurrent() && extractIpcError(error)?.code === 'TERMINAL_NOT_FOUND') setRuntimeError(parseError(error));
+      });
+    });
 
     fontControllerRef.current = createTerminalFontController(
       entry.terminal,
@@ -169,6 +182,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
       onDataDisposerRef.current = null;
       offData();
       offExit();
+      offRecover?.();
       entryRef.current = null;
       detachXterm(tabId);
       // A running PTY retains its view; an exited one keeps a compact ANSI snapshot.
@@ -235,8 +249,9 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
             .catch(() => undefined);
         }
         // re-attach 路径不重复 patchState —— 持久化字段没变,写一遍只是无谓 IPC。
-        if (!isReattach || restoring && (currentExit?.code !== state.exited?.code
-          || currentExit?.signal !== state.exited?.signal || result.shellDisplayName && result.shellDisplayName !== state.shellDisplayName)) {
+        if (!isReattach || result.generation && (Boolean(currentExit) !== Boolean(state.exited)
+          || currentExit?.code !== state.exited?.code || currentExit?.signal !== state.exited?.signal
+          || result.shellDisplayName && result.shellDisplayName !== state.shellDisplayName)) {
           patchState({
             created: true,
             ...(result.shellId ? { shellId: result.shellId, shellDisplayName: result.shellDisplayName } : {}),
@@ -291,9 +306,12 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     return () => cancelAnimationFrame(frame);
   }, [active, shellVisible, tabId]);
 
+  const awaitingExitConfirmation = attachmentPending
+    && (entryRef.current?.needsHostRestore || !getXtermExit(tabId));
+
   // ─── 5. Restart 按钮 handler ───
   const onRestart = useCallback(async () => {
-    if (restarting || attachmentPending && entryRef.current?.needsHostRestore) return;
+    if (restarting || awaitingExitConfirmation) return;
     const entry = entryRef.current;
     setRestarting(true);
     setRuntimeError(null);
@@ -328,14 +346,14 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     } finally {
       if (aliveRef.current) setRestarting(false);
     }
-  }, [restarting, attachmentPending, tabId, workdir, patchState]);
+  }, [restarting, awaitingExitConfirmation, tabId, workdir, patchState]);
 
   // 渲染:slot 撑满,exited / runtimeError 在上面叠一层 overlay。
   // 底色与 xterm 主题同源,固定深色、不跟随主题(exceptions/color.md「Terminal canvas」)。
   return (
     <div className="relative h-full w-full" style={{ backgroundColor: TERMINAL_CANVAS.background }}>
       <div ref={slotRef} className="absolute top-2 bottom-0 left-2 right-2" />
-      {exited != null && !runtimeError && !(attachmentPending && entryRef.current?.needsHostRestore) && (
+      {exited != null && !runtimeError && !awaitingExitConfirmation && (
         <ExitedOverlay
           exit={exited}
           restarting={restarting}

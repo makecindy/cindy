@@ -63,7 +63,7 @@ function createClientFixture(request) {
   const owner = { dataOwnerId: 'owner-a', ownerGeneration: 7 };
   const bridge = registerHostTerminalClient({
     client: { request: async (...args) => { calls.push(args); return request?.(...args) ?? { ok: true }; } },
-    owner: () => owner,
+    owner: () => ({ ...owner }),
     assertTrusted: event => {
       if (!event.sender?.trusted) throw new Error('PERMISSION_DENIED');
     },
@@ -126,6 +126,23 @@ test('Host terminal client forwards data and exit only to the trusted current ta
   bridge.forward('terminal:exit', exit, owner);
   assert.deepEqual(main.messages, []);
   assert.deepEqual(sidebar.messages, [['terminal:data', data], ['terminal:exit', exit]]);
+});
+
+test('Host terminal recovery targets only the current attached window and owner', async () => {
+  const { handlers, bridge, owner, makeSender } = createClientFixture();
+  const original = makeSender();
+  const sidebar = makeSender();
+  const attach = handlers.get(TERMINAL_INVOKE.CREATE);
+  await attach({ sender: original }, { id: 'tab' });
+  await attach({ sender: sidebar }, { id: 'tab' });
+  bridge.recover();
+  sidebar.trusted = false;
+  bridge.recover();
+  sidebar.trusted = true;
+  owner.ownerGeneration++;
+  bridge.recover();
+  assert.deepEqual(original.messages, []);
+  assert.deepEqual(sidebar.messages, [['terminal:recover', { id: 'tab' }]]);
 });
 
 test('snapshot restore reattaches the trusted tab on its first read and close invalidates a pending restore', async () => {

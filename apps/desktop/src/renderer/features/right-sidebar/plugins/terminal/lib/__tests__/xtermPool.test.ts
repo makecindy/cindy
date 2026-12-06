@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { TerminalBridge } from '@/../shared/terminal-bridge';
+import type { TerminalBridge, TerminalReplayPage } from '@/../shared/terminal-bridge';
 
-import { openTerminalExternalLink, getXtermExit, setXtermExit, onXtermExit, restartXterm, attachXterm, receiveXtermData, isCurrentXtermExit, detachXterm, getOrCreateXterm, suspendExitedXterm, disposeXterm, __resetPoolForTesting } from '../xtermPool';
+import { openTerminalExternalLink, getXtermExit, setXtermExit, onXtermExit, restartXterm, attachXterm, receiveXtermData, receiveXtermExit, isCurrentXtermExit, recoverHostXterm, detachXterm, getOrCreateXterm, suspendExitedXterm, disposeXterm, __resetPoolForTesting } from '../xtermPool';
 
 import { markPtyDetached } from '../xtermEntries';
 
@@ -95,8 +95,26 @@ describe('openTerminalExternalLink', () => {
     expect(create).toHaveBeenCalledOnce();
   });
 
-  it('replays paginated output once when concurrent attaches share a tab', async () => {
+  it('does not call replay or suppress untagged exits for embedded attach and restart', async () => {
+    const id = 'embedded';
     const result = { shellId: 'zsh' as const, shellDisplayName: 'zsh', pid: 42 };
+    const read = vi.fn();
+    const create = vi.fn().mockResolvedValue(result);
+    const restart = vi.fn().mockResolvedValue(result);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { terminal: { create, restart, read } } });
+    const entry = getOrCreateXterm(id);
+    const exit = { code: 7, signal: null };
+    await attachXterm({ id, cwd: '/workspace' });
+    expect(receiveXtermExit(entry, { id, exit })).toBe(true);
+    expect(getXtermExit(id)).toEqual(exit);
+    await restartXterm({ id, cwd: '/workspace' });
+    expect(getXtermExit(id)).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    expect(receiveXtermExit(entry, { id, exit })).toBe(true);
+  });
+
+  it('replays paginated output once when concurrent attaches share a tab', async () => {
+    const result = { shellId: 'zsh' as const, shellDisplayName: 'zsh', pid: 42, generation: 'g1' };
     const releases: Array<() => void> = [];
     const create = vi.fn(() => new Promise<typeof result>(resolve => { releases.push(() => resolve(result)); }));
     const read = vi.fn(async (_id: string, cursor: number) => cursor === 0
@@ -112,6 +130,30 @@ describe('openTerminalExternalLink', () => {
     await new Promise<void>(done => entry.terminal.write('', done));
     const lines = [0, 1].map(index => entry.terminal.buffer.active.getLine(index)?.translateToString(true));
     expect(lines).toEqual(['page-A', 'page-B']);
+  });
+
+  it('reads beyond an in-flight attach page on recovery, even without any new events', async () => {
+    const id = 'lost-history';
+    const result = { shellId: 'zsh' as const, shellDisplayName: 'zsh', pid: 42, generation: 'g1' };
+    const firstRead = Promise.withResolvers<TerminalReplayPage>();
+    const readStarted = Promise.withResolvers<void>();
+    const exit = { code: 7, signal: null };
+    const read = vi.fn()
+      .mockImplementationOnce(() => { readStarted.resolve(); return firstRead.promise; })
+      .mockResolvedValue({ generation: 'g1', chunks: [{ sequence: 2, data: 'last' }], cursor: 2, hasMore: false, resetRequired: false, exit });
+    const create = vi.fn().mockResolvedValue(result);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { terminal: { create, read } } });
+    const entry = getOrCreateXterm(id);
+    const write = vi.spyOn(entry.terminal, 'write').mockImplementation(() => {});
+    const attach = attachXterm({ id, cwd: '/workspace' });
+    await readStarted.promise;
+    const recovery = recoverHostXterm(id, entry);
+    firstRead.resolve({ generation: 'g1', chunks: [{ sequence: 1, data: 'first' }], cursor: 1, hasMore: false, resetRequired: false, exit: null });
+    await Promise.all([attach, recovery]);
+    expect(read.mock.calls).toEqual([[id, 0, 'g1'], [id, 1, 'g1']]);
+    expect(write.mock.calls).toEqual([['first'], ['last']]);
+    expect(getXtermExit(id)).toEqual(exit);
+    expect(create).toHaveBeenCalledOnce();
   });
 
   // Unit: a Host ring reset can evict the prefix while a tab is detached.

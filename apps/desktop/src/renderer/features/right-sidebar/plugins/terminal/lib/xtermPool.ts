@@ -219,8 +219,10 @@ async function transitionXterm(tabId: string, invoke: () => Promise<TerminalCrea
       // A Host-owned PTY retains a bounded non-consuming output ring. Replay it
       // after an attach so a window handoff cannot lose output between streams.
       const generation = result.generation || undefined;
-      if (generation) setOutputGeneration(tabId, entry, generation);
-      await startReplay(tabId, entry, generation).done;
+      if (generation) {
+        setOutputGeneration(tabId, entry, generation);
+        await startReplay(tabId, entry, generation).done;
+      }
     }
     return result;
   } catch (error) {
@@ -236,6 +238,16 @@ async function transitionXterm(tabId: string, invoke: () => Promise<TerminalCrea
 
 export function restoreHostXterm(tabId: string, entry: XtermEntry): Promise<TerminalReplayPage | undefined> {
   return startReplay(tabId, entry, undefined, true).done;
+}
+
+export async function recoverHostXterm(tabId: string, entry: XtermEntry): Promise<void> {
+  const revision = entry.ptyAttachmentRevision;
+  const replay = replayInFlight.get(tabId);
+  if (replay?.entry === entry && replay.revision === revision) await replay.done.catch(() => undefined);
+  const generation = entry.output?.generation;
+  if (pool.get(tabId) !== entry || entry.ptyAttachmentRevision !== revision
+    || !entry.ptyAttached || entry.needsHostRestore || !generation) return;
+  await startReplay(tabId, entry, generation).done;
 }
 
 function startReplay(tabId: string, entry: XtermEntry, generation?: string, reattach = false) {

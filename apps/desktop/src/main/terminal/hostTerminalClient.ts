@@ -1,6 +1,6 @@
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import type { HostClient } from '../host-delegation.js';
-import { TERMINAL_INVOKE } from '../maker-ipc/channels.js';
+import { TERMINAL_INVOKE, TERMINAL_PUSH } from '../maker-ipc/channels.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -106,6 +106,16 @@ export function registerHostTerminalClient(input: {
     (value) => ({ value }),
   );
   return {
+    recover() {
+      const owner = input.owner();
+      for (const id of new Set([...attached.keys(), ...pending.keys()])) {
+        const requested = pending.get(id);
+        const attachment = requested?.reattach ? requested : attached.get(id);
+        if (attachment && sameOwner(attachment.owner, owner) && input.isTrustedWindow(attachment.sender)) {
+          attachment.sender.send(TERMINAL_PUSH.RECOVER, { id });
+        }
+      }
+    },
     forward(channel: 'terminal:data' | 'terminal:exit', payload: unknown, owner: unknown) {
       if (!payload || typeof payload !== 'object') return;
       const id = Reflect.get(payload, 'id');

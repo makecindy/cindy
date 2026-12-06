@@ -2008,8 +2008,12 @@ function installHostClientMode(): boolean {
     },
     onConnectionState: (state) => {
       const wasConnected = hostConnectionState?.status === 'connected';
+      const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
       hostConnectionState = state;
       sendToAllWindows('host-client:connection', state);
+      if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
+        hostTerminalClient.recover();
+      }
       if (state.status !== 'connected') {
         dismissAllPluginConfirmations();
       } else if (!wasConnected) {

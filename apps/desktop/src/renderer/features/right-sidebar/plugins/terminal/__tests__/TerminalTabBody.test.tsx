@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { TabKindHostContext } from '../../../types';
-import type { TerminalExitEvent } from '@/../shared/terminal-bridge';
+import type { TerminalCreateResult, TerminalExitEvent } from '@/../shared/terminal-bridge';
 
 const fit = vi.fn();
 let onExitHandler: ((event: unknown) => void) | undefined;
@@ -25,6 +25,7 @@ const entry = {
   fitAddon: { fit },
   lastSize: { cols: 80, rows: 24 },
   ptyAttached: true,
+  output: undefined as XtermEntry['output'],
 };
 
 vi.mock('react-i18next', () => ({
@@ -80,6 +81,7 @@ beforeEach(() => {
   vi.mocked(onXtermExit).mockReset();
   vi.mocked(onXtermExit).mockReturnValue(() => undefined);
   entry.ptyAttached = true;
+  entry.output = undefined;
   fit.mockClear();
   resize.mockClear();
   entry.terminal.open.mockClear();
@@ -191,6 +193,22 @@ describe('TerminalTabBody sidebar visibility', () => {
     expect(screen.getByText('rightSidebar.terminal.restart')).toBeTruthy();
     expect(window.electronAPI.terminal.create).toHaveBeenCalledOnce();
     expect(screen.queryByText('rightSidebar.terminal.spawnFailed')).toBeNull();
+  });
+
+  it('hides an old restart action during fresh-window Host attach and clears the persisted exit', async () => {
+    const response = Promise.withResolvers<TerminalCreateResult>();
+    const ctx = makeContext();
+    entry.ptyAttached = false;
+    vi.mocked(window.electronAPI.terminal.create).mockReturnValue(response.promise);
+    render(<TerminalTabBody state={{ created: true, exited: { code: null, signal: null }, title: '', shellId: 'zsh', shellDisplayName: 'zsh' }} ctx={ctx} active />);
+    expect(window.electronAPI.terminal.create).toHaveBeenCalledOnce();
+    expect(screen.queryByText('rightSidebar.terminal.restart')).toBeNull();
+    await act(async () => {
+      entry.output = { generation: 'live', cursor: 0 };
+      response.resolve({ generation: 'live', shellId: 'zsh', shellDisplayName: 'zsh', pid: 42 });
+    });
+    expect(ctx.patchState).toHaveBeenCalledExactlyOnceWith({ created: true, shellId: 'zsh', shellDisplayName: 'zsh', exited: null });
+    expect(window.electronAPI.terminal.restart).not.toHaveBeenCalled();
   });
 
   it('does not fit or resize the PTY while the sidebar is collapsed, then refits when visible', () => {

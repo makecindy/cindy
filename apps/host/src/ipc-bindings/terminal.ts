@@ -1,3 +1,5 @@
+import { TerminalNotFoundError } from '../../../desktop/src/main/terminal/hostTerminalService.js';
+
 /** Host terminal IPC family assembly. The PTY implementation stays in the
  * platform-neutral window terminal core so the binding remains Electron-free. */
 export { createHostWindowTerminal } from '../window-terminal.js';
@@ -23,5 +25,10 @@ export async function routeHostTerminal(input: {
   if (input.held && !TERMINAL_HOLD_PATHS.has(pathname)) return { status: 409, body: { error: 'HOST_PROFILE_IN_USE_BY_DESKTOP' } };
   if (!TERMINAL_PUBLIC_READ_PATHS.has(pathname) && !input.trustedNativeClient) return { status: 403, body: { error: 'PERMISSION_DENIED' } };
   if (!input.service) return { status: 412, body: { error: 'HOST_TERMINAL_UNAVAILABLE' } };
-  return { status: 200, body: await input.service.invoke(pathname, input.body) };
+  try {
+    return { status: 200, body: await input.service.invoke(pathname, input.body) };
+  } catch (error) {
+    if (error instanceof TerminalNotFoundError) return { status: 404, body: { error: 'TERMINAL_NOT_FOUND' } };
+    throw error;
+  }
 }

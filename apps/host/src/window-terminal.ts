@@ -78,6 +78,7 @@ export function createHostWindowTerminal(deps: HostWindowTerminalDeps) {
       key: "window-terminal",
       revision,
       allowHeld,
+      reattachExisting: true,
       defaultCwd: deps.defaultCwd(),
       environment: deps.environment ?? process.env,
       assertCurrent() {

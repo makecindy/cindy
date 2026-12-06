@@ -87,4 +87,5 @@ export interface TerminalBridge {
   onData(callback: (event: TerminalDataEvent) => void): () => void;
   /** 订阅 PTY 退出。 */
   onExit(callback: (event: TerminalExitEvent) => void): () => void;
+  onRecover?(callback: (event: { id: string }) => void): () => void;
 }
