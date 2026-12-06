@@ -1,6 +1,11 @@
 import { DeviceLinkError } from '@cindy/device-link';
 import { describe, expect, it, vi } from "vitest";
-import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
+import {
+  classifyOutboxCreationFailure,
+  formatRemoteError,
+  isAutoRecoveringRemoteError,
+  OutboxCreationError,
+} from '@/device-link/remoteStatus';
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { accountVaultKey } from '@cindy/auth-client';
@@ -11,11 +16,14 @@ import {
   createDurableOutbox,
   hasUncreatedHostSession,
   isDurableOutboxUnsent,
+  isPendingHostCreation,
+  nextMonotonicOutboxCreatedAt,
   observeDurableOutboxSending,
   type DurableHistoryAnchor,
   type DurableOutboxRecord,
   type OutboxStorage,
 } from "../session/durableOutbox";
+import { canConnectOutboxPeer } from '../session/mobileOutboxSessionAdapter';
 import {
   bindOutboxProjection,
   createDurableOutboxDelivery,
@@ -2198,4 +2206,237 @@ it('frees each delivery slot as soon as that delivery settles, not when its whol
     expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toContain('third'));
   slow.resolve(projection('slow'));
   await batch;
+});
+
+describe('offline durable creation, monotonic ordering, and peer wake gating', () => {
+  it('assigns monotonic createdAt and sendAtMs even under clock skew or same-ms bursts', async () => {
+    const { store, runner } = await setup();
+    const firstAt = nextMonotonicOutboxCreatedAt(store.getSnapshot(), 5_000);
+    await store.add({ ...message('m1', 'session-order'), createdAt: firstAt });
+    // Backward clock jump (4_000 < 5_000) must still advance strictly past firstAt.
+    const secondAt = nextMonotonicOutboxCreatedAt(store.getSnapshot(), 4_000);
+    await store.add({ ...message('m2', 'session-order'), createdAt: secondAt });
+    expect(secondAt).toBeGreaterThan(firstAt);
+    expect(store.getSnapshot().map((r) => r.item.clientId)).toEqual(['m1', 'm2']);
+
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    try {
+      await runner.run();
+      await runner.run();
+      const [r1, r2] = store.getSnapshot();
+      expect(typeof r1?.sendAtMs).toBe('number');
+      expect(typeof r2?.sendAtMs).toBe('number');
+      expect(r2!.sendAtMs!).toBeGreaterThan(r1!.sendAtMs!);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('creates missing project+worktree sessions via createMissingSession, runs afterHostSessionReady, and flushes FIFO follow-ups', async () => {
+    const { store, deps } = await setup();
+    const steps: string[] = [];
+    let sessionCreated = false;
+    const first: DurableOutboxRecord = {
+      ...message('first', 'session-wt'),
+      createdAt: 100,
+      creation: {
+        deviceName: 'Mac Studio',
+        needsHostCreation: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'project',
+          workingDir: '/repo',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'high',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: 'first',
+        },
+        worktree: {
+          workingDir: '/repo',
+          recoveryKey: 'rk-1',
+          worktreeAccountId: 'acct-1',
+        },
+      },
+    };
+    const followUp: DurableOutboxRecord = { ...message('second', 'session-wt'), createdAt: 101 };
+    await store.add(first);
+    await store.add(followUp);
+    expect(isPendingHostCreation(first)).toBe(true);
+
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      session: async () => (sessionCreated ? ({ id: 'session-wt', workingDir: '/repo/.worktrees/wt-1', status: 'active' } as RemoteSession) : null),
+      createMissingSession: async (record, updateRecord) => {
+        steps.push(`create:${record.item.clientId}`);
+        sessionCreated = true;
+        await updateRecord({
+          creation: {
+            ...record.creation!,
+            worktree: { ...record.creation!.worktree!, createdPath: '/repo/.worktrees/wt-1' },
+          },
+        });
+        return true;
+      },
+      afterHostSessionReady: async (record) => {
+        steps.push(`ready:${record.item.clientId}`);
+      },
+      enqueue: vi.fn(async (record) => {
+        steps.push(`enqueue:${record.item.clientId}`);
+        return projection(record.item.clientId);
+      }),
+    });
+
+    await delivery.run();
+    await delivery.run();
+    expect(steps).toEqual([
+      'create:first',
+      'ready:first',
+      'enqueue:first',
+      'enqueue:second',
+    ]);
+    expect(store.getSnapshot().every((r) => r.state === 'host-owned')).toBe(true);
+  });
+
+  it('persists failureKind on terminal worktree/model creation failure and recovers in place when updated', async () => {
+    const { store, deps } = await setup();
+    let sessionCreated = false;
+    const record: DurableOutboxRecord = {
+      ...message('first', 'session-recover'),
+      createdAt: 200,
+      creation: {
+        deviceName: 'Mac Studio',
+        needsHostCreation: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'project',
+          workingDir: '/repo',
+          model: 'bad-model',
+          providerId: 'openai',
+          effort: 'high',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: 'hello',
+        },
+        worktree: {
+          workingDir: '/repo',
+          recoveryKey: 'rk-2',
+          worktreeAccountId: 'acct-1',
+        },
+      },
+    };
+    await store.add(record);
+
+    const createdDirs: string[] = [];
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      retryable: isAutoRecoveringRemoteError,
+      session: async () => (sessionCreated ? ({ id: 'session-recover', workingDir: '/repo', status: 'active' } as RemoteSession) : null),
+      classifyCreationFailure: classifyOutboxCreationFailure,
+      createMissingSession: async (current) => {
+        if (!current.creation?.worktree?.fallbackToBaseDir) {
+          throw new OutboxCreationError('worktree', 'Branch conflict');
+        }
+        sessionCreated = true;
+        createdDirs.push(current.creation.draft.workingDir);
+        return true;
+      },
+    });
+
+    await delivery.run();
+    const failed = store.getSnapshot()[0]!;
+    expect(failed.state).toBe('failed');
+    expect(failed.creation?.failureKind).toBe('worktree');
+    expect(hasUncreatedHostSession(failed)).toBe(true);
+
+    // Recover in place by falling back to the base project folder and re-queuing.
+    await store.update(failed, {
+      state: 'queued',
+      suspended: false,
+      error: undefined,
+      creation: {
+        ...failed.creation!,
+        needsHostCreation: true,
+        failureKind: undefined,
+        draft: { ...failed.creation!.draft, workingDir: '/repo' },
+        worktree: { ...failed.creation!.worktree!, fallbackToBaseDir: true },
+      },
+    });
+    await delivery.run();
+    expect(createdDirs).toEqual(['/repo']);
+    expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+  });
+
+  it('keeps retryable upload failures queued without marking failedUploadSlot', async () => {
+    const { store, deps } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('img-msg', 'session-upload'),
+      item: {
+        ...message('img-msg', 'session-upload').item,
+        attachmentSlots: [null],
+        slotMeta: [{ kind: 'image', previewUri: 'file:///photo.jpg', name: 'photo.jpg' }],
+        slotByLocalId: { local1: 0 },
+        waitingIds: ['local1'],
+      },
+      uploads: [{
+        slot: 0,
+        fileName: 'slot-0.jpg',
+        name: 'photo.jpg',
+        size: 100,
+        mimeType: 'image/jpeg',
+        kind: 'image',
+      }],
+    };
+    await store.add(record);
+    const retryableErr = Object.assign(new Error('附件上传超时'), { retryable: true });
+    let attempts = 0;
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      retryable: isAutoRecoveringRemoteError,
+      upload: async () => {
+        attempts += 1;
+        if (attempts === 1) throw retryableErr;
+        return {
+          id: 'att-1',
+          name: 'photo.jpg',
+          path: 'cindy-oss-attach://key-1',
+          url: 'cindy-oss-attach://key-1',
+          category: 'image',
+          mimeType: 'image/jpeg',
+          ext: '.jpg',
+          size: 100,
+        };
+      },
+    });
+
+    await delivery.run();
+    const afterFirst = store.getSnapshot()[0]!;
+    expect(afterFirst.state).toBe('queued');
+    expect(afterFirst.failedUploadSlot).toBeUndefined();
+
+    delivery.wake();
+    await delivery.run();
+    expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+  });
+
+  it('pauses canConnectOutboxPeer when local network is unavailable or peer circuit is open', () => {
+    const link = { status: 'online', getPresenceAvailability: () => true };
+    expect(canConnectOutboxPeer(link, 'mac-1', {
+      localNetworkStatus: 'available',
+      isDeviceUnresponsive: () => false,
+    })).toBe(true);
+    expect(canConnectOutboxPeer(link, 'mac-1', {
+      localNetworkStatus: 'unavailable',
+      isDeviceUnresponsive: () => false,
+    })).toBe(false);
+    expect(canConnectOutboxPeer(link, 'mac-1', {
+      localNetworkStatus: 'available',
+      isDeviceUnresponsive: (id) => id === 'mac-1',
+    })).toBe(false);
+  });
 });

@@ -69,6 +69,7 @@ function makeGitUnavailableResp(): DetectCwdResp {
     isInsideWorktree: false,
     gitInstalled: false,
     supportsRecoveryKeyDiscard: true,
+    supportsIdempotentCreate: true,
     supportsCheckout: true,
   };
 }
@@ -566,6 +567,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
     isInsideWorktree: false,
     gitInstalled: true,
     supportsRecoveryKeyDiscard: true,
+    supportsIdempotentCreate: true,
     supportsCheckout: true,
   };
   let gitInstalledConfirmed = false;
@@ -602,6 +604,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
           isInsideWorktree: resolvedGitDir !== path.resolve(cwd, commonDir),
           gitInstalled: true,
           supportsRecoveryKeyDiscard: true,
+          supportsIdempotentCreate: true,
           supportsCheckout: true,
           repoRoot,
           ...(branch !== 'HEAD' ? { currentBranch: branch.trim() } : {}),
@@ -677,6 +680,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
                 isInsideWorktree: path.resolve(cwd, gitDir) !== path.resolve(cwd, commonDir),
                 gitInstalled: true,
                 supportsRecoveryKeyDiscard: true,
+                supportsIdempotentCreate: true,
                 supportsCheckout: true,
                 repoRoot: path.resolve(root),
               };

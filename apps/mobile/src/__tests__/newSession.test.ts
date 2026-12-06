@@ -2675,14 +2675,12 @@ describe('submit guard catalog wiring (source locks)', () => {
   });
 
   it('every catalog rebuild in the guards passes the keepSelected exemption pair', () => {
-    // 两处守卫内的 buildRows(2 处)带 effectiveDraft 豁免对 + 渲染期(1 处)带 draft
-    // + 轮次 35 create 管线 revalidate(1 处)带 effectiveDraft 豁免对 = 4 处
-    // (轮次 36 删除了 Goal 路径的旧 authResult fresh 校验——时间序错误,guard
-    // 已用 fetchDeviceProvidersFresh 强制刷新,不再二次校验)。
+    // 三处提交守卫(快速持久直写 + 兼容 create + Goal)带 effectiveDraft 豁免对 + 渲染期(1 处)带 draft
+    // + 轮次 35 create 管线 revalidate(1 处)带 effectiveDraft 豁免对 = 5 处。
     const selectedModel = newSource.match(/selectedModelId: (effectiveDraft|draft|selected)\.model,/g) ?? [];
     const selectedProvider = newSource.match(/selectedProviderId: (effectiveDraft|draft|selected)\.providerId,/g) ?? [];
-    expect(selectedModel.length).toBe(4);
-    expect(selectedProvider.length).toBe(4);
+    expect(selectedModel.length).toBe(5);
+    expect(selectedProvider.length).toBe(5);
   });
 
   it('both guards are device-guarded through to the handoff, with ACK-gated ledger compensation after precreate', () => {

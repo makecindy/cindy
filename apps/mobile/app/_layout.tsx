@@ -115,6 +115,8 @@ import type { UpdateChannel } from '@cindy/maker-shared/update-channel';
 import { useStartupEndpointGate } from '@/config/useStartupEndpointGate';
 import { IS_OTA_SELFHOST } from '@/config/env';
 import { hasLiveNewSessionCreation } from '@/session/newSessionCreation';
+import { isPendingHostCreation } from '@/session/durableOutbox';
+import { getCurrentMobileOutboxRecords, mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { isExactRemoteSessionClaimed } from '@/session/newSessionWorktree';
 import {
   isPrecreatedWorktreeRegistrationInFlight,
@@ -452,6 +454,7 @@ function PrecreatedWorktreeRecoveryBridge() {
         inFlightRef.current = null;
       }
     }
+    await mobileDurableOutbox.ready().catch(() => undefined);
     const run = recoverPendingPrecreatedWorktrees(accountId, {
       openLink,
       discardPrecreated: (deviceId, input) => invoke(
@@ -468,6 +471,12 @@ function PrecreatedWorktreeRecoveryBridge() {
       shouldDefer: (record) => (
         hasLiveNewSessionCreation(record.sessionId)
         || isPrecreatedWorktreeRegistrationInFlight(record.sessionId)
+        || getCurrentMobileOutboxRecords().some((entry) =>
+          entry.item.sessionId === record.sessionId
+          && isPendingHostCreation(entry)
+          && !entry.creation?.cancelled
+          && !entry.creation?.worktree?.fallbackToBaseDir,
+        )
       ),
       // Account selection updates user/token while the AuthProvider stays mounted.
       // Fence this run against that owner generation so stable Device Link callbacks

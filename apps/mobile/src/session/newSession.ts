@@ -264,6 +264,10 @@ export interface NewSessionStoredPreferences {
    * 选回内置模型或模型组时清掉。按账号保存，与 remoteAgentByDevice 同口径。
    */
   pluginEngineByDevice?: Record<string, import('./pluginEngines').MobilePluginEngineSelection>;
+  /**
+   * 每台被控电脑上次成功提交/选择的内置运行配置（用于长时间离线时兜底，不取代在线目录校验）。
+   */
+  runtimeByDevice?: Record<string, NewSessionRuntime & { fastMode?: boolean | 'ultrafast' }>;
 }
 
 export interface NewSessionDraftSummary {

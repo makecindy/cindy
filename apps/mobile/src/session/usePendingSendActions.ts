@@ -13,8 +13,8 @@ import type { QueuedRemoteMessage } from './types';
 
 /** Keep outbox callbacks stable without capturing records from an earlier task. */
 export function usePendingOutboxActions({
-  deviceId, deviceName, sessionId, router, outboxSessionAliveRef,
-  setError, setQueueSelectedClientId, t,
+  deviceId, deviceName: _deviceName, sessionId, router: _router, outboxSessionAliveRef,
+  setError, setQueueSelectedClientId, t, onDeletedUncreatedSession,
 }: {
   deviceId: string;
   deviceName: string;
@@ -24,6 +24,7 @@ export function usePendingOutboxActions({
   setError(error: string): void;
   setQueueSelectedClientId(clientId: string | null): void;
   t: TFunction;
+  onDeletedUncreatedSession?(): void;
 }) {
   const findDurableOutboxRecord = useCallback((clientId: string) => getCurrentMobileOutboxRecords().find((r) =>
     r.deviceId === deviceId && r.item.sessionId === sessionId && r.item.clientId === clientId), [deviceId, sessionId]);
@@ -38,11 +39,17 @@ export function usePendingOutboxActions({
     }
     if (record.state !== 'failed') return;
     if (hasUncreatedHostSession(record)) {
-      const owner = getMobileAuthOwner();
-      void mobileDurableOutbox.update(record, { suspended: true }).then(() => {
-        if (isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId) {
-          router.push({ pathname: '/sessions/new', params: { recoverySessionId: sessionId, deviceId, deviceName } });
-        }
+      setQueueSelectedClientId(null);
+      void mobileDurableOutbox.update(record, {
+        state: 'queued',
+        suspended: false,
+        error: undefined,
+        creation: {
+          ...record.creation!,
+          needsHostCreation: true,
+          failureKind: undefined,
+          editReady: undefined,
+        },
       }).catch((err) => setError(formatRemoteError(err)));
       return;
     }
@@ -54,24 +61,41 @@ export function usePendingOutboxActions({
       // prove absence on the original task before retrying the original ID.
       ...(isDurableOutboxUnsent(record) ? {} : { retryAfterConfirmedMiss: true }),
     }).catch((err) => setError(formatRemoteError(err)));
-  }, [deviceId, deviceName, findDurableOutboxRecord, outboxSessionAliveRef, router, sessionId, setError, setQueueSelectedClientId]);
+  }, [findDurableOutboxRecord, setError, setQueueSelectedClientId]);
   const removeOutboxItem = useCallback((clientId: string) => {
     const record = findDurableOutboxRecord(clientId);
     if (!record || record.historyConfirmation === 'requested') return;
     const unconfirmed = record.historyConfirmation === 'unconfirmed';
+    const uncreatedSession = hasUncreatedHostSession(record);
     const owner = getMobileAuthOwner();
-    // Until creation succeeds, this row also owns the recovery form for every later message.
-    if (hasUncreatedHostSession(record)) {
-      setError(t('session.outbox.creationRecoveryRequired'));
-      return;
-    }
     // 删除发送失败的消息不可撤销:先确认(破坏性按钮),确认后才真正移除。
     const confirmRemove = () => {
       if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId
           || findDurableOutboxRecord(clientId) !== record) return;
       setQueueSelectedClientId(null);
       const remove = async () => {
-        if (unconfirmed) {
+        if (uncreatedSession) {
+          const sameSessionRecords = getCurrentMobileOutboxRecords().filter(
+            (entry) => entry.deviceId === deviceId && entry.item.sessionId === sessionId && !entry.cleanupOutcome,
+          );
+          for (const entry of sameSessionRecords) {
+            endOutboxBackgroundSend(entry);
+            await mobileDurableOutbox.update(entry, {
+              state: 'host-owned',
+              suspended: true,
+              cleanupOutcome: 'cancelled',
+              cancelRequested: true,
+              error: undefined,
+              ...(entry.creation
+                ? { creation: { ...entry.creation, needsHostCreation: undefined, cancelled: true } }
+                : {}),
+            });
+          }
+          remoteSessionStore.applySessionPatch(deviceId, sessionId, { status: 'deleted' });
+          remoteSessionStore.setInputProjectionOptimistically(sessionId, null);
+          remoteSessionStore.clearPendingTitlePreview(sessionId);
+          onDeletedUncreatedSession?.();
+        } else if (unconfirmed) {
           await mobileDurableOutbox.discardUnconfirmed(record);
           endOutboxBackgroundSend(record);
         } else if (isDurableOutboxUnsent(record)) {
@@ -87,14 +111,20 @@ export function usePendingOutboxActions({
       });
     };
     Alert.alert(
-      t('session.outbox.deleteConfirmTitle'),
-      t(unconfirmed ? 'session.outbox.deleteUnconfirmedBody' : 'session.outbox.deleteConfirmBody'),
+      t(uncreatedSession ? 'session.menu.deleteConfirmTitle' : 'session.outbox.deleteConfirmTitle'),
+      t(
+        uncreatedSession
+          ? 'session.menu.deleteConfirmBody'
+          : unconfirmed
+            ? 'session.outbox.deleteUnconfirmedBody'
+            : 'session.outbox.deleteConfirmBody',
+      ),
       [
         { text: t('session.common.cancel'), style: 'cancel' },
         { text: t('session.common.delete'), style: 'destructive', onPress: confirmRemove },
       ],
     );
-  }, [findDurableOutboxRecord, outboxSessionAliveRef, sessionId, setError, setQueueSelectedClientId, t]);
+  }, [deviceId, findDurableOutboxRecord, onDeletedUncreatedSession, outboxSessionAliveRef, sessionId, setError, setQueueSelectedClientId, t]);
   return { findDurableOutboxRecord, retryOutboxItem, removeOutboxItem };
 }
 

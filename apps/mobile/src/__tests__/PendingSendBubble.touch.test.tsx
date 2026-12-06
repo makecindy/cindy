@@ -726,3 +726,115 @@ it('keeps the row action object across callback rebuilds and calls the latest ca
   expect(seen.at(-1)).not.toBe(seen[0]);
   expect(seen.at(-1)!.selectedClientId).toBe('a');
 });
+
+it('humanizes raw wire error strings on failed bubbles and hides duplicate inline failure UI when hideFailureNotice is set', async () => {
+  const previousLanguage = i18n.language;
+  await i18n.changeLanguage('en');
+  try {
+    const rawError = '[DEVICE_UNRESPONSIVE] target device 11f475869c086c258c678a30a57c2a4c75c7e2d3a8c3e264e03e37fdc817c8dc is unresponsive (circuit open)';
+    show({ actions: null, phase: 'failed', queueIndex: null, errorText: rawError });
+    const shownError = host.querySelector('[data-testid="pendingSend.error.a"]')?.textContent ?? '';
+    expect(shownError).toBe(i18n.t('deviceLink.deviceUnresponsiveHint'));
+    expect(shownError).not.toContain('DEVICE_UNRESPONSIVE');
+    expect(host.querySelector('[data-testid="pendingSend.outboxRetry.a"]')).not.toBeNull();
+
+    show({ actions: null, phase: 'failed', queueIndex: null, errorText: rawError, hideFailureNotice: true });
+    expect(host.querySelector('[data-testid="pendingSend.badge.failed"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="pendingSend.outboxRetry.a"]')).toBeNull();
+    expect(host.querySelector('[data-testid="pendingSend.error.a"]')).toBeNull();
+  } finally {
+    await i18n.changeLanguage(previousLanguage);
+  }
+});
+
+it('retries failed uncreated-session outbox records in place without navigating back to new.tsx', async () => {
+  const push = vi.fn();
+  const deleted = vi.fn();
+  const uncreated: DurableOutboxRecord = {
+    version: 1,
+    accountId: 'test',
+    deviceId: 'pc',
+    createdAt: 1,
+    state: 'failed',
+    error: 'model unavailable',
+    uploads: [],
+    creation: {
+      deviceName: 'Mac Studio',
+      needsHostCreation: true,
+      failureKind: 'model',
+      planModeArm: false,
+      restorePermissionMode: null,
+      draft: {
+        agentKind: 'codex',
+        workspaceKind: 'project',
+        workingDir: '/repo',
+        model: 'gpt-5',
+        providerId: null,
+        effort: '',
+        permissionMode: 'ask',
+        fastMode: false,
+        firstMessage: 'hi',
+      },
+    },
+    item: buildOutboxItem({
+      sessionId: 'task-uncreated',
+      clientId: 'a',
+      text: 'hi',
+      permissionModeAtSend: 'ask',
+      readyAttachments: [],
+      claimedUploads: [],
+    }),
+  };
+  outbox.records = [uncreated];
+  let hooks!: ReturnType<typeof usePendingOutboxActions>;
+  function Harness() {
+    hooks = usePendingOutboxActions({
+      deviceId: 'pc',
+      deviceName: 'Mac Studio',
+      sessionId: 'task-uncreated',
+      router: { push },
+      outboxSessionAliveRef: { current: 'task-uncreated' },
+      setError: vi.fn(),
+      setQueueSelectedClientId: select,
+      t: ((key: string) => key) as TFunction,
+      onDeletedUncreatedSession: deleted,
+    });
+    return null;
+  }
+  try {
+    act(() => root.render(<Harness />));
+    await act(async () => hooks.retryOutboxItem('a'));
+    expect(push).not.toHaveBeenCalled();
+    expect(outbox.update).toHaveBeenCalledWith(
+      uncreated,
+      expect.objectContaining({
+        state: 'queued',
+        suspended: false,
+        error: undefined,
+        creation: expect.objectContaining({
+          needsHostCreation: true,
+          failureKind: undefined,
+        }),
+      }),
+    );
+
+    act(() => hooks.removeOutboxItem('a'));
+    expect(outbox.alert).toHaveBeenCalledOnce();
+    const [, , buttons] = outbox.alert.mock.calls[0]!;
+    await act(async () => buttons[1].onPress());
+    expect(outbox.update).toHaveBeenLastCalledWith(
+      uncreated,
+      expect.objectContaining({
+        state: 'host-owned',
+        suspended: true,
+        cleanupOutcome: 'cancelled',
+        cancelRequested: true,
+        creation: expect.objectContaining({ cancelled: true }),
+      }),
+    );
+    expect(deleted).toHaveBeenCalledOnce();
+  } finally {
+    outbox.records = [];
+    remoteSessionStore.clear();
+  }
+});

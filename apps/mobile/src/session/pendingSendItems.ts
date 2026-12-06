@@ -109,6 +109,8 @@ export interface MobilePendingSendItem {
   attachmentCount: number;
   uploadedCount: number;
   errorText: string | null;
+  /** Suppress duplicate inline failure status/actions when an outer ErrorNotice owns recovery. */
+  hideFailureNotice?: boolean;
   /** Local outbox may defer cancellation while the first-message creation task owns recovery. */
   canCancel?: boolean;
   /** 可否轻点展开操作行:只有还在队列里的条目能取消 / 编辑 / 插队。 */
@@ -153,9 +155,10 @@ export function isPendingSendItemSelected(
 
 /** Local outbox rows can be cancelled before desktop accepts them; settled rows cannot. */
 export function isPendingSendItemInteractive(
-  item: Pick<MobilePendingSendItem, 'actions' | 'canCancel' | 'phase' | 'queueIndex'>,
+  item: Pick<MobilePendingSendItem, 'actions' | 'canCancel' | 'hideFailureNotice' | 'phase' | 'queueIndex'>,
 ): boolean {
   if (item.phase === 'accepted') return false;
+  if (item.phase === 'failed' && item.hideFailureNotice) return false;
   return item.actions !== null
     || (item.canCancel !== false && (item.phase === 'uploading'
       || item.phase === 'failed'
@@ -473,28 +476,13 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     });
   };
 
-  for (const entry of input.unsent ?? []) pushQueued(entry.item, 'failed', null, entry);
-  // 落定中在前:它们已经离开队列、最先被派发。
-  for (const item of input.settling) {
-    if (input.queue.some((queued) => queued.clientId === item.clientId)) continue;
-    pushQueued(item, 'settling', null);
-  }
-  let visibleQueueIndex = 0;
-  input.queue.forEach((item) => {
-    if (isHiddenPendingQueueClientId(item.clientId)) return;
-    visibleQueueIndex += 1;
-    const phase: MobilePendingSendPhase = input.editingClientId === item.clientId
-      ? 'editing'
-      : input.steeringClientIds.has(item.clientId)
-        || input.sendingClientIds.has(item.clientId)
-        ? 'sending'
-        : 'queued';
-    pushQueued(item, phase, visibleQueueIndex);
-  });
-  // 本地 outbox 恒在最后:它们是最晚发出的消息。
-  for (const item of input.outbox) {
+  const queueClientIds = new Set(input.queue.map((item) => item.clientId));
+  const settlingClientIds = new Set(input.settling.map((item) => item.clientId));
+  const unsentClientIds = new Set((input.unsent ?? []).map(({ item }) => item.clientId));
+
+  const pushOutbox = (item: MobileOutboxDisplayItem) => {
     if (isHiddenPendingQueueClientId(item.clientId) || seen.has(item.clientId)
-      || (input.hiddenClientIds.has(item.clientId) && !item.historyConfirmation)) continue;
+      || (input.hiddenClientIds.has(item.clientId) && !item.historyConfirmation)) return;
     seen.add(item.clientId);
     const uploadsPending = item.attachmentCount > 0 && item.uploadedCount < item.attachmentCount;
     // 断开时整条投递(含附件上传)都停着:附件没传完也写「等连上」,图片不再转圈。
@@ -520,6 +508,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       attachmentCount: item.attachmentCount,
       uploadedCount: item.uploadedCount,
       errorText: item.errorText,
+      ...(item.hideFailureNotice ? { hideFailureNotice: true } : {}),
       canCancel: item.historyConfirmation ? false : item.canCancel,
       pendingDelivery: item.pendingDelivery,
       actions: null,
@@ -527,7 +516,43 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       source: null,
       ...(item.replyQuote ? { replyQuote: item.replyQuote } : {}),
     });
+  };
+
+  for (const entry of input.unsent ?? []) pushQueued(entry.item, 'failed', null, entry);
+  // Already host-accepted sends that have drained from pendingQueue (awaiting history echo)
+  // were sent BEFORE messages still waiting in pendingQueue; emit them first so laggy history
+  // never reverses an earlier send behind a later queued message.
+  for (const item of input.outbox) {
+    if (
+      item.deliveryAccepted
+      && !item.failed
+      && !item.historyConfirmation
+      && !queueClientIds.has(item.clientId)
+      && !settlingClientIds.has(item.clientId)
+      && !unsentClientIds.has(item.clientId)
+    ) {
+      pushOutbox(item);
+    }
   }
+  // 落定中在前:它们已经离开队列、最先被派发。
+  for (const item of input.settling) {
+    if (input.queue.some((queued) => queued.clientId === item.clientId)) continue;
+    pushQueued(item, 'settling', null);
+  }
+  let visibleQueueIndex = 0;
+  input.queue.forEach((item) => {
+    if (isHiddenPendingQueueClientId(item.clientId)) return;
+    visibleQueueIndex += 1;
+    const phase: MobilePendingSendPhase = input.editingClientId === item.clientId
+      ? 'editing'
+      : input.steeringClientIds.has(item.clientId)
+        || input.sendingClientIds.has(item.clientId)
+        ? 'sending'
+        : 'queued';
+    pushQueued(item, phase, visibleQueueIndex);
+  });
+  // 本地尚未交给主机的 outbox 条目恒在最后:它们是最晚发出的消息。
+  for (const item of input.outbox) pushOutbox(item);
   return items;
 }
 

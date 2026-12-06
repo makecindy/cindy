@@ -848,3 +848,30 @@ describe('formatWorktreeCreateFailure', () => {
     expect(formatWorktreeCreateFailure({ message: '失败', hint: '' })).toBe('失败');
   });
 });
+
+describe('deferred offline worktree queuing', () => {
+  it('unblocks probing and recovering when allowDeferred is true while still blocking unsupported, detect-failed, and preferenceSaving', () => {
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'probing' }, preferenceSaving: false, allowDeferred: true,
+    })).toBe(false);
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'recovering' }, preferenceSaving: false, allowDeferred: true,
+    })).toBe(false);
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'unsupported' }, preferenceSaving: false, allowDeferred: true,
+    })).toBe(true);
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'detect-failed' }, preferenceSaving: false, allowDeferred: true,
+    })).toBe(true);
+    expect(shouldBlockNewSessionCreateForWorktree({
+      applicable: true, enabled: true, eligibility: { status: 'recovering' }, preferenceSaving: true, allowDeferred: true,
+    })).toBe(true);
+  });
+
+  it('classifies BACKPRESSURE and FILE_PEER_TIMEOUT errors as recovering', () => {
+    expect(worktreeEligibilityFromError(new Error('[BACKPRESSURE] request expired before socket write within 10000ms')))
+      .toEqual({ status: 'recovering' });
+    expect(worktreeEligibilityFromError(Object.assign(new Error('peer timed out'), { code: 'FILE_PEER_TIMEOUT' })))
+      .toEqual({ status: 'recovering' });
+  });
+});

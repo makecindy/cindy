@@ -459,6 +459,8 @@ export interface MobileWorktreeDetectCwdResult {
    * 字段却不把它写入元数据，因此省略必须在副作用前视为不支持。
    */
   supportsRecoveryKeyDiscard?: boolean;
+  /** 新版被控端支持按 (sessionId, recoveryKey) 幂等重放 worktree:create；旧端省略。 */
+  supportsIdempotentCreate?: boolean;
   /** Explicit opt-in for switching the main checkout; old hosts omit this. */
   supportsCheckout?: boolean;
 }

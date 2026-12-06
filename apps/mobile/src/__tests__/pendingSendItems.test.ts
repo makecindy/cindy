@@ -818,3 +818,29 @@ it('decodes only attributed forwarded pending bubbles', () => {
   expect(item.persistedContent).toBe(content);
   expect(pendingSendBubbleText(queued('human', content))).toBe(content);
 });
+
+describe('lag-resilient ordering and creation failure deduplication', () => {
+  it('places an already host-accepted outbox message before newer queued and unsent messages while history lags', () => {
+    const items = build({
+      queue: [queued('msg-b', 'second message')],
+      outbox: [
+        outboxItem('msg-a', { text: 'first message', deliveryAccepted: true, dispatching: true }),
+        outboxItem('msg-c', { text: 'third message' }),
+      ],
+    });
+    expect(items.map((entry) => [entry.clientId, entry.phase])).toEqual([
+      ['msg-a', 'accepted'],
+      ['msg-b', 'queued'],
+      ['msg-c', 'sending'],
+    ]);
+  });
+
+  it('forwards hideFailureNotice and marks creation-notice-owned failed rows non-interactive', () => {
+    const [item] = build({
+      outbox: [outboxItem('first', { failed: true, errorText: 'worktree conflict', hideFailureNotice: true })],
+    });
+    expect(item.phase).toBe('failed');
+    expect(item.hideFailureNotice).toBe(true);
+    expect(isPendingSendItemSelected(item, 'first')).toBe(false);
+  });
+});

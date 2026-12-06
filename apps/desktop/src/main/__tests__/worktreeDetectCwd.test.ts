@@ -236,6 +236,7 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
       isInsideWorktree: false,
       gitInstalled,
       supportsRecoveryKeyDiscard: true,
+      supportsIdempotentCreate: true,
       supportsCheckout: true,
     });
     expect(gitExecMock.mock.calls.map(([args, cwd]) => [args, cwd])).toEqual([[['--version'], undefined]]);
@@ -315,6 +316,7 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
         isInsideWorktree: linked,
         gitInstalled: true,
         supportsRecoveryKeyDiscard: true,
+        supportsIdempotentCreate: true,
         supportsCheckout: true,
         repoRoot: path.resolve('/repo'),
         ...(branch !== 'HEAD' ? { currentBranch: branch } : {}),
@@ -428,6 +430,7 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
       isInsideWorktree: false,
       gitInstalled: false,
       supportsRecoveryKeyDiscard: true,
+      supportsIdempotentCreate: true,
       supportsCheckout: true,
     });
     expect(gitExecMock).toHaveBeenCalledTimes(1);
@@ -471,6 +474,7 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
         isInsideWorktree: false,
         gitInstalled: true,
         supportsRecoveryKeyDiscard: true,
+        supportsIdempotentCreate: true,
         supportsCheckout: true,
       });
       expect(gitExecMock.mock.calls.some(([args, dir]) => args[0] === '--version' && dir === undefined)).toBe(true);
@@ -717,6 +721,7 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
       isInsideWorktree: false,
       gitInstalled: true,
       supportsRecoveryKeyDiscard: true,
+      supportsIdempotentCreate: true,
       supportsCheckout: true,
     });
     expect(gitExecMock).toHaveBeenCalledTimes(1);
@@ -744,6 +749,7 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
       isInsideWorktree: false,
       gitInstalled: true,
       supportsRecoveryKeyDiscard: true,
+      supportsIdempotentCreate: true,
       supportsCheckout: true,
       repoRoot: cwd,
     });

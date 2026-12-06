@@ -375,6 +375,8 @@
     "createFailedNotice": "任务创建失败：{{message}}",
     "backToEdit": "返回编辑",
     "retry": "重试",
+    "changeModel": "切换模型",
+    "useProjectFolder": "改用项目目录",
     "firstMessageNotSent": "首条消息没有发出，内容已还原到输入框。",
     "attachmentsNotCarriedBack": "有 {{count}} 个附件没能一起带回，需要重新添加。",
     "pendingAttachmentsNotCarriedBack": "尚未完成选择或上传的附件没能一起带回，请重新添加。",

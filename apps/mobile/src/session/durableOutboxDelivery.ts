@@ -12,6 +12,7 @@ import {
   type DurableHistoryAnchor,
   type DurableOutboxRecord,
   type DurableUpload,
+  type OutboxCreationFailureKind,
 } from "./durableOutbox";
 import type {
   InputProjection,
@@ -32,7 +33,17 @@ export interface DurableOutboxDeliveryDeps {
   isCurrent(): boolean;
   canRun(record: DurableOutboxRecord): boolean;
   observeCreationStatus?(record: DurableOutboxRecord): () => boolean;
+  createMissingSession?(
+    record: DurableOutboxRecord,
+    updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>,
+  ): Promise<boolean>;
+  /** @deprecated Alias kept for existing callers/tests; prefer createMissingSession. */
   createMissingDialogue?(record: DurableOutboxRecord): Promise<boolean>;
+  afterHostSessionReady?(
+    record: DurableOutboxRecord,
+    updateRecord: (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>,
+  ): Promise<void>;
+  classifyCreationFailure?(error: unknown): OutboxCreationFailureKind;
   onHostSessionReady?(record: DurableOutboxRecord, session: { id: string; status: string }): void;
   sessionPolicy?(record: DurableOutboxRecord): Promise<OutboxSessionPolicy>;
   connectionEpoch?(deviceId: string): number;
@@ -282,7 +293,13 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             await update({ suspended: true, state: 'failed', error: undefined, creation: { ...record.creation!, editReady: true } });
             return;
           }
-          if (!await deps.createMissingDialogue?.(record)) return;
+          const created = deps.createMissingSession
+            ? await deps.createMissingSession(record, async (patch) => {
+                await update(patch);
+                return record;
+              })
+            : await deps.createMissingDialogue?.(record);
+          if (!created) return;
         } else if (found?.id !== record.item.sessionId) {
           return;
         } else if (found.status === 'deleted') {
@@ -292,10 +309,25 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         }
         if (!current(record)) return;
         const archived = found?.status === 'archived';
-        await update({ creation: { ...record.creation!, needsHostCreation: undefined, hostCreated: true },
-          ...(archived ? { state: 'failed', error: undefined } : {}) });
+        await update({
+          creation: {
+            ...record.creation!,
+            needsHostCreation: undefined,
+            hostCreated: true,
+            failureKind: undefined,
+          },
+          error: undefined,
+          ...(archived ? { state: 'failed' } : {}),
+        });
         // Preserve the unsent input for explicit retry in its archived task.
         if (archived) return;
+        if (deps.afterHostSessionReady && current(record)) {
+          await deps.afterHostSessionReady(record, async (patch) => {
+            await update(patch);
+            return record;
+          }).catch(() => undefined);
+          if (!current(record)) return;
+        }
       }
       if (deps.sessionPolicy && !isDurableOutboxSettled(record)) {
         const policy = await deps.sessionPolicy(record);
@@ -567,6 +599,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (!current(record)) return;
         const prepared = await deps.prepare(record, session);
         if (!current(record)) return;
+        const maxPriorSendAtMs = deps.store.getSnapshot()
+          .filter(
+            (r) =>
+              r !== record
+              && r.deviceId === record.deviceId
+              && r.item.sessionId === record.item.sessionId
+              && typeof r.sendAtMs === 'number'
+              && Number.isFinite(r.sendAtMs),
+          )
+          .reduce((max, r) => Math.max(max, r.sendAtMs!), 0);
         preparation = {
           prepared: {
             ...prepared,
@@ -582,7 +624,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           enqueueStarted: record.enqueueStarted ?? (record.sendAtMs === undefined ? false : undefined),
           clearBoundaryMs: projection.clearBoundaryMs !== undefined
             ? projection.clearBoundaryMs : record.clearBoundaryMs,
-          sendAtMs: record.sendAtMs ?? Date.now(),
+          sendAtMs: record.sendAtMs ?? Math.max(Date.now(), maxPriorSendAtMs + 1),
         };
         // A resource check can fail independently; keep its prepared input cancellable.
         if (record.resourceRef) {
@@ -705,23 +747,36 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         elapsedMs: Date.now() - startedAt,
         ...stagesMs,
       });
-      due.set(
-        id(record),
-        Date.now() + Math.min(30_000, 1_000 * 2 ** Math.min(count, 5)),
-      );
+      const isRetryable = deps.retryable(error);
+      const nextState = isDurableOutboxSettled(record) || hasDurableOwnership(record)
+        ? record.state
+        : record.state === "sending"
+          ? "confirming"
+          : isRetryable
+            ? record.state
+            : "failed";
+      if (nextState === "failed" && isDurableOutboxUnsent(record)) {
+        due.delete(id(record));
+        attempts.delete(id(record));
+      } else {
+        due.set(
+          id(record),
+          Date.now() + Math.min(30_000, 1_000 * 2 ** Math.min(count, 5)),
+        );
+      }
+      const nextCreation = nextState === "failed" && record.creation && !record.creation.hostCreated
+        ? {
+            ...record.creation,
+            failureKind: deps.classifyCreationFailure?.(error) ?? 'other',
+          }
+        : undefined;
       // If the pre-enqueue write failed, its preparation is still explicitly unsent.
       await update({
         ...preparation,
-        state:
-          isDurableOutboxSettled(record) || hasDurableOwnership(record)
-            ? record.state
-            : record.state === "sending"
-              ? "confirming"
-              : deps.retryable(error)
-                ? record.state
-                : "failed",
+        ...(nextCreation ? { creation: nextCreation } : {}),
+        state: nextState,
         error: deps.describe(error),
-        failedUploadSlot: uploadingSlot,
+        failedUploadSlot: !isRetryable ? uploadingSlot : undefined,
         ...(!isDurableOutboxSettled(record) && deps.mediaFailed?.(error) && record.uploads.length
           ? { refreshUploads: true }
           : {}),

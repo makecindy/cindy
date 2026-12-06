@@ -14,6 +14,7 @@ import {
   type NewSessionAgentKind,
   type NewSessionDeviceOption,
   type NewSessionRemoteAgentPick,
+  type NewSessionRuntime,
   type NewSessionStoredPreferences,
   type NewSessionWorkspaceKind,
 } from '@/session/newSession';
@@ -41,6 +42,8 @@ export interface NewSessionPreferencePatch {
   remoteAgentForDevice?: { deviceId: string; agentKind: NewSessionAgentKind; pick: NewSessionRemoteAgentPick | null };
   /** 记住(selection)或清掉(null)某台被控电脑上次选中的插件引擎。 */
   pluginEngineForDevice?: { deviceId: string; selection: MobilePluginEngineSelection | null };
+  /** 记住某台被控电脑上次使用的内置模型/来源/档位（供长时间离线新建会话兜底）。 */
+  runtimeForDevice?: { deviceId: string; runtime: NewSessionRuntime & { fastMode?: boolean | 'ultrafast' } };
 }
 
 export async function readNewSessionPreferences(): Promise<NewSessionStoredPreferences> {
@@ -51,7 +54,7 @@ export async function readNewSessionPreferences(): Promise<NewSessionStoredPrefe
   const preferences = await loadNewSessionPreferences(owner.accountKey);
   return isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()
     ? preferences
-    : { ...preferences, workingDirByDevice: {}, workspaceKindByDevice: {}, remoteAgentByDevice: {}, pluginEngineByDevice: {} };
+    : { ...preferences, workingDirByDevice: {}, workspaceKindByDevice: {}, remoteAgentByDevice: {}, pluginEngineByDevice: {}, runtimeByDevice: {} };
 }
 
 function workingDirStorageKey(accountId: string): string {
@@ -70,14 +73,19 @@ function pluginEngineStorageKey(accountId: string): string {
   return `${STORAGE_KEY}.plugin-engines.${encodeURIComponent(accountId)}`;
 }
 
+function runtimeStorageKey(accountId: string): string {
+  return `${STORAGE_KEY}.runtimes.${encodeURIComponent(accountId)}`;
+}
+
 async function loadNewSessionPreferences(accountId: string): Promise<NewSessionStoredPreferences> {
   const scope = getColdStartScope();
-  const [raw, directories, workspaceKinds, remoteAgents, pluginEngines] = await Promise.all([
+  const [raw, directories, workspaceKinds, remoteAgents, pluginEngines, runtimes] = await Promise.all([
     AsyncStorage.getItem(STORAGE_KEY).catch(() => null),
     accountId ? AsyncStorage.getItem(workingDirStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(workspaceKindStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(remoteAgentStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(pluginEngineStorageKey(accountId)).catch(() => null) : null,
+    accountId ? AsyncStorage.getItem(runtimeStorageKey(accountId)).catch(() => null) : null,
   ]);
   let preferences = emptyPreferences();
   try {
@@ -118,6 +126,11 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
   } catch {
     // Same as directories: a malformed map only loses this memory.
   }
+  try {
+    if (runtimes) preferences.runtimeByDevice = normalizeRuntimeByDevice(JSON.parse(runtimes));
+  } catch {
+    // Malformed runtime cache only loses offline fallback memory.
+  }
   return preferences;
 }
 
@@ -130,21 +143,39 @@ let writeChain: Promise<void> = Promise.resolve();
  */
 export function applyNewSessionModelPreferencePatch(
   current: NewSessionStoredPreferences,
-  patch: Pick<NewSessionPreferencePatch, 'remoteAgentForDevice' | 'pluginEngineForDevice'>,
+  patch: Pick<NewSessionPreferencePatch, 'remoteAgentForDevice' | 'pluginEngineForDevice' | 'runtimeForDevice'>,
 ): NewSessionStoredPreferences {
   const remoteAgentPatch = patch.remoteAgentForDevice;
   const remoteAgentDeviceId = remoteAgentPatch?.deviceId.trim() ?? '';
   const pluginEnginePatch = patch.pluginEngineForDevice;
   const pluginEngineDeviceId = pluginEnginePatch?.deviceId.trim() ?? '';
+  const runtimePatch = patch.runtimeForDevice;
+  const runtimeDeviceId = runtimePatch?.deviceId.trim() ?? '';
+  const runtimeModel = runtimePatch?.runtime.model.trim() ?? '';
   const nextRemoteAgentByDevice = remoteAgentPatch && remoteAgentDeviceId
     ? withRemoteAgentPick(current.remoteAgentByDevice, remoteAgentDeviceId, remoteAgentPatch.agentKind, remoteAgentPatch.pick)
     : current.remoteAgentByDevice;
   const nextPluginEngineByDevice = pluginEnginePatch && pluginEngineDeviceId
     ? withPluginEngineSelection(current.pluginEngineByDevice ?? {}, pluginEngineDeviceId, pluginEnginePatch.selection)
     : (current.pluginEngineByDevice ?? {});
+  const nextRuntimeByDevice = runtimePatch && runtimeDeviceId && runtimeModel
+    ? {
+        ...(current.runtimeByDevice ?? {}),
+        [runtimeDeviceId]: {
+          agentKind: runtimePatch.runtime.agentKind,
+          model: runtimeModel,
+          effort: typeof runtimePatch.runtime.effort === 'string' ? runtimePatch.runtime.effort : '',
+          providerId: runtimePatch.runtime.providerId?.trim() || null,
+          fastMode: runtimePatch.runtime.fastMode === 'ultrafast'
+            ? 'ultrafast' as const
+            : runtimePatch.runtime.fastMode === true,
+        },
+      }
+    : (current.runtimeByDevice ?? {});
   if (
     nextRemoteAgentByDevice === current.remoteAgentByDevice
     && nextPluginEngineByDevice === current.pluginEngineByDevice
+    && nextRuntimeByDevice === current.runtimeByDevice
   ) {
     return current;
   }
@@ -152,6 +183,7 @@ export function applyNewSessionModelPreferencePatch(
     ...current,
     remoteAgentByDevice: nextRemoteAgentByDevice,
     pluginEngineByDevice: nextPluginEngineByDevice,
+    runtimeByDevice: nextRuntimeByDevice,
   };
 }
 
@@ -191,6 +223,9 @@ async function writeNewSessionPreferences(
   const remoteAgentDeviceId = remoteAgentPatch?.deviceId.trim() ?? '';
   const pluginEnginePatch = patch.pluginEngineForDevice;
   const pluginEngineDeviceId = pluginEnginePatch?.deviceId.trim() ?? '';
+  const runtimePatch = patch.runtimeForDevice;
+  const runtimeDeviceId = runtimePatch?.deviceId.trim() ?? '';
+  const runtimeModel = runtimePatch?.runtime.model.trim() ?? '';
   const nextPermissionModeByAgent: Partial<Record<NewSessionAgentKind, string>> =
     permissionPatch && isRememberablePermissionMode(permissionPatch.mode)
       ? { ...current.permissionModeByAgent, [permissionPatch.agentKind]: permissionPatch.mode }
@@ -235,6 +270,20 @@ async function writeNewSessionPreferences(
     pluginEngineByDevice: pluginEnginePatch && pluginEngineDeviceId
       ? withPluginEngineSelection(current.pluginEngineByDevice ?? {}, pluginEngineDeviceId, pluginEnginePatch.selection)
       : (current.pluginEngineByDevice ?? {}),
+    runtimeByDevice: runtimePatch && runtimeDeviceId && runtimeModel
+      ? {
+          ...(current.runtimeByDevice ?? {}),
+          [runtimeDeviceId]: {
+            agentKind: runtimePatch.runtime.agentKind,
+            model: runtimeModel,
+            effort: typeof runtimePatch.runtime.effort === 'string' ? runtimePatch.runtime.effort : '',
+            providerId: runtimePatch.runtime.providerId?.trim() || null,
+            fastMode: runtimePatch.runtime.fastMode === 'ultrafast'
+              ? 'ultrafast'
+              : runtimePatch.runtime.fastMode === true,
+          },
+        }
+      : (current.runtimeByDevice ?? {}),
   };
   await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(serializePreferences(next))).catch(() => undefined);
   if (workingDirDeviceId && workingDirValue && owner.accountKey && isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
@@ -248,6 +297,9 @@ async function writeNewSessionPreferences(
   }
   if (pluginEngineDeviceId && owner.accountKey && isMobileAuthOwnerCurrent(owner)) {
     await AsyncStorage.setItem(pluginEngineStorageKey(owner.accountKey), JSON.stringify(next.pluginEngineByDevice ?? {})).catch(() => undefined);
+  }
+  if (runtimeDeviceId && runtimeModel && owner.accountKey && isMobileAuthOwnerCurrent(owner)) {
+    await AsyncStorage.setItem(runtimeStorageKey(owner.accountKey), JSON.stringify(next.runtimeByDevice ?? {})).catch(() => undefined);
   }
 }
 
@@ -292,6 +344,7 @@ export function clearNewSessionPreferences(): Promise<void> {
       await AsyncStorage.removeItem(workspaceKindStorageKey(owner.accountKey));
       await AsyncStorage.removeItem(remoteAgentStorageKey(owner.accountKey));
       await AsyncStorage.removeItem(pluginEngineStorageKey(owner.accountKey));
+      await AsyncStorage.removeItem(runtimeStorageKey(owner.accountKey));
     }
   });
   writeChain = next.catch(() => undefined);
@@ -308,7 +361,32 @@ function emptyPreferences(): NewSessionStoredPreferences {
     workspaceKindByDevice: {},
     remoteAgentByDevice: {},
     pluginEngineByDevice: {},
+    runtimeByDevice: {},
   };
+}
+
+function normalizeRuntimeByDevice(
+  value: unknown,
+): Record<string, NewSessionRuntime & { fastMode?: boolean | 'ultrafast' }> {
+  const record = readRecord(value);
+  if (!record) return {};
+  const out: Record<string, NewSessionRuntime & { fastMode?: boolean | 'ultrafast' }> = {};
+  for (const [deviceId, rawRuntime] of Object.entries(record)) {
+    const id = deviceId.trim();
+    const item = readRecord(rawRuntime);
+    if (!id || !item) continue;
+    const agentKind = normalizeNewSessionAgentKind(item.agentKind);
+    const model = readString(item.model);
+    if (!agentKind || !model) continue;
+    out[id] = {
+      agentKind,
+      model,
+      effort: typeof item.effort === 'string' ? item.effort : '',
+      providerId: readString(item.providerId),
+      fastMode: item.fastMode === 'ultrafast' ? 'ultrafast' : item.fastMode === true,
+    };
+  }
+  return out;
 }
 
 function normalizePluginEngineByDevice(value: unknown): Record<string, MobilePluginEngineSelection> {
@@ -428,6 +506,7 @@ function normalizeStoredPreferences(value: unknown): NewSessionStoredPreferences
     workspaceKindByDevice: {},
     remoteAgentByDevice: {},
     pluginEngineByDevice: {},
+    runtimeByDevice: {},
   };
 }
 
@@ -480,4 +559,5 @@ export const __testing = {
   workspaceKindStorageKey,
   remoteAgentStorageKey,
   pluginEngineStorageKey,
+  runtimeStorageKey,
 };
