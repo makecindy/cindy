@@ -1260,6 +1260,33 @@ describe('update_plan tool_use persistence', () => {
     );
   });
 
+  it('updates the existing sleep row in place when duration arrives on a later event', async () => {
+    const firstPersistId = onToolUseEvent(
+      SESSION,
+      { toolUseId: 'sleep-1', toolName: 'sleep', input: {} },
+      null,
+    );
+    const secondPersistId = onToolUseEvent(
+      SESSION,
+      { toolUseId: 'sleep-1', toolName: 'sleep', input: { durationMs: 30_000 } },
+      null,
+    );
+
+    expect(secondPersistId).toBe(firstPersistId);
+
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(updateMessageContent).toHaveBeenCalledWith(
+      SESSION,
+      firstPersistId,
+      {
+        toolUseId: 'sleep-1',
+        toolName: 'sleep',
+        input: { durationMs: 30_000 },
+      },
+    );
+  });
+
   it('keeps a successful turn with open plan steps available for reconciliation', async () => {
     const persistId = onToolUseEvent(
       SESSION,

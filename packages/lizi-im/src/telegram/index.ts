@@ -997,6 +997,10 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     return { messageId: firstMessageId };
   }
 
+  routesOwnerDmCard(userId: string): boolean {
+    return Boolean(this.ownerUserId && decodeLaneUserId(userId));
+  }
+
   async sendInteractiveCard(
     userId: string,
     spec: InteractiveCardSpec,
@@ -1018,9 +1022,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       opts?.deliverToOwnerDm === true && this.ownerUserId ? decodeLaneUserId(userId) : null;
     if (groupLane) {
       // 来源深链只认调用方给的那条触发消息 id —— 只有它知道这张卡属于哪一轮业务 turn。
-      // 传输层能看到的两个信号都不等于业务轮次: 回挂目标在 'first' 档发出首条回复即被
-      // consumeReplyParams 消耗, 而调用方在发卡前会主动收口流式 handle(turnRunner 的
-      // finalizeActiveStream), 所以"有活动流式回合"同样为假。宁可不渲染深链, 不猜。
+      // 传输层能看到的回挂状态不等于业务轮次: 'first' 档在发出首条回复后即消耗回挂目标,
+      // 而在无流式句柄或已收口流式句柄的场景下也拿不到稳定锚点。宁可不渲染深链, 不猜。
       const link = groupMessageLink(
         groupLane.chatId,
         sourceMessageIdIn(groupLane.chatId, opts?.ownerDmSourceMessageId),

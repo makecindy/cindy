@@ -650,6 +650,7 @@ function beatLevelForDescriptor(descriptor: ToolUseDescriptor, intentOverride?: 
       return 4;
     case 'search':
     case 'web':
+    case 'wait':
       return 2;
     case 'command': {
       const action = (intentOverride ?? descriptor.intent)?.action;
