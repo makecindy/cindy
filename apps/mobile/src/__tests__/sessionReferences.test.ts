@@ -68,6 +68,24 @@ function hasIsolatedSurrogate(text: string): boolean {
 }
 
 describe('mobile session-reference links', () => {
+  it.each([prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer])(
+    'reconciles stored device hints with edited text before preparing queue input (%#)',
+    async (prepare) => {
+      const text = [
+        'cindy://session/offline', 'cindy://session/local', 'cindy://session/unknown',
+        'cindy://session/explicit?device=dev-current',
+      ].join(' ');
+      const item = {
+        text,
+        sessionRefDevices: { offline: 'dev-source', local: 'dev-stale', explicit: 'dev-stale', removed: 'dev-old' },
+      };
+      const invoke = vi.fn();
+      await expect(prepare(item, invoke, (id) => id === 'local' ? 'dev-target' : undefined, 'dev-target'))
+        .resolves.toEqual({ text, sessionRefDevices: { offline: 'dev-source', explicit: 'dev-current' } });
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
+
   it('replays plain outbox links after losing the live mirror without requesting history', async () => {
     const text = 'cindy://session/local cindy://session/remote cindy://session/unknown';
     const devices: Record<string, string> = { local: 'dev-target', remote: 'dev-source' };

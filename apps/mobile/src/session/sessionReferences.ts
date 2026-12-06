@@ -162,6 +162,7 @@ export function extractMobileSessionReferences(
   text: string,
   deviceIdForSession: (sessionId: string) => string | undefined,
   previous?: readonly MobileSessionReference[],
+  previousDevices?: Readonly<Record<string, string>>,
 ): MobileSessionReference[] {
   const refs: MobileSessionReference[] = [];
   const seen = new Set<string>();
@@ -194,6 +195,7 @@ export function extractMobileSessionReferences(
       linkedDeviceId: target.deviceId,
     })
       ?? previousDeviceIds.get(key)
+      ?? (previousDevices && Object.hasOwn(previousDevices, target.sessionId) ? previousDevices[target.sessionId] : undefined)
       ?? previousDeviceIdsBySession.get(target.sessionId);
     refs.push({
       sessionId: target.sessionId,
@@ -593,6 +595,7 @@ function stripMobileSessionReferenceSideChannels<T extends MobileQueuedReference
 ): T {
   const prepared = { ...item };
   delete prepared.sessionRefs;
+  delete prepared.sessionRefDevices;
   delete prepared.trustedSessionReferenceContexts;
   delete prepared.sessionReferencesRequireTrustedSnapshot;
   return prepared;
@@ -668,24 +671,30 @@ async function assertMobileTargetSessionReferenceCapability(
  * or an unavailable device, omit all trusted-reference side channels and let
  * the Agent handle the link itself.
  */
-export async function prepareMobileQueuedSessionReferences<T extends MobileQueuedReferenceCarrier>(
+export function prepareMobileQueuedSessionReferences<T extends MobileQueuedReferenceCarrier>(
   item: T,
   invoke: RemoteInvoke,
   deviceIdForSession: (sessionId: string) => string | undefined,
   targetDeviceId: string,
 ): Promise<T> {
+  return prepareMobileQueuedReferences(item, invoke, deviceIdForSession, targetDeviceId, false);
+}
+
+async function prepareMobileQueuedReferences<T extends MobileQueuedReferenceCarrier>(
+  item: T,
+  invoke: RemoteInvoke,
+  deviceIdForSession: (sessionId: string) => string | undefined,
+  targetDeviceId: string,
+  allowStoredSnapshot: boolean,
+): Promise<T> {
   const inlineMessageKeys = collectInlineMessageReferenceKeys(item.agentReferences);
-  const allRefs = extractMobileSessionReferences(item.text, deviceIdForSession, item.sessionRefs);
+  const allRefs = extractMobileSessionReferences(item.text, deviceIdForSession, item.sessionRefs, item.sessionRefDevices);
   const refs = selectMobileSessionRefsForHydration(allRefs, inlineMessageKeys);
   const sessionRefDevices = buildMobileSessionRefDevices(allRefs, targetDeviceId);
   const stripped = stripMobileSessionReferenceSideChannels(item);
   const prepared: T = sessionRefDevices
     ? { ...stripped, sessionRefDevices }
-    : (() => {
-        const next = { ...stripped };
-        delete next.sessionRefDevices;
-        return next;
-      })();
+    : stripped;
   if (refs.length === 0) return prepared;
   try {
     await assertMobileTargetSessionReferenceCapability(invoke, targetDeviceId);
@@ -708,6 +717,10 @@ export async function prepareMobileQueuedSessionReferences<T extends MobileQueue
       trustedSessionReferenceContexts: contexts,
     };
   } catch (error) {
+    if (allowStoredSnapshot && canFallbackToStoredMobileSessionReferenceSnapshot(error)) {
+      warnMobileSessionReferenceFallback('stored-snapshot', error);
+      return item;
+    }
     warnMobileSessionReferenceFallback('source-resolution', error);
     return prepared;
   }
@@ -722,51 +735,11 @@ export function canFallbackToStoredMobileSessionReferenceSnapshot(error: unknown
 }
 
 /** Prepare a queued steer, retaining the projection only when the target can restore its snapshot. */
-export async function prepareMobileQueuedSessionReferencesForSteer<T extends MobileQueuedReferenceCarrier>(
+export function prepareMobileQueuedSessionReferencesForSteer<T extends MobileQueuedReferenceCarrier>(
   item: T,
   invoke: RemoteInvoke,
   deviceIdForSession: (sessionId: string) => string | undefined,
   targetDeviceId: string,
 ): Promise<T> {
-  const inlineMessageKeys = collectInlineMessageReferenceKeys(item.agentReferences);
-  const allRefs = extractMobileSessionReferences(item.text, deviceIdForSession, item.sessionRefs);
-  const refs = selectMobileSessionRefsForHydration(allRefs, inlineMessageKeys);
-  const sessionRefDevices = buildMobileSessionRefDevices(allRefs, targetDeviceId);
-  const stripped = stripMobileSessionReferenceSideChannels(item);
-  const prepared: T = sessionRefDevices
-    ? { ...stripped, sessionRefDevices }
-    : (() => {
-        const next = { ...stripped };
-        delete next.sessionRefDevices;
-        return next;
-      })();
-  if (refs.length === 0) return prepared;
-  try {
-    await assertMobileTargetSessionReferenceCapability(invoke, targetDeviceId);
-  } catch (error) {
-    if (!(error instanceof MobileSessionReferenceError) ||
-        error.code !== 'SESSION_REFERENCE_UNSUPPORTED') {
-      throw error;
-    }
-    warnMobileSessionReferenceFallback('target-capability', error);
-    return prepared;
-  }
-  try {
-    const contexts = await resolveMobileSessionReferences(refs, invoke, {
-      inlineMessageKeys,
-    });
-    if (contexts.length !== refs.length) return prepared;
-    return {
-      ...prepared,
-      sessionRefs: refs,
-      trustedSessionReferenceContexts: contexts,
-    };
-  } catch (error) {
-    if (canFallbackToStoredMobileSessionReferenceSnapshot(error)) {
-      warnMobileSessionReferenceFallback('stored-snapshot', error);
-      return item;
-    }
-    warnMobileSessionReferenceFallback('source-resolution', error);
-    return prepared;
-  }
+  return prepareMobileQueuedReferences(item, invoke, deviceIdForSession, targetDeviceId, true);
 }

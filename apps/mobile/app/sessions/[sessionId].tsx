@@ -8031,6 +8031,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ...(original.sessionRefs && original.sessionRefs.length > 0
               ? { sessionRefs: [...original.sessionRefs] }
               : {}),
+            sessionRefDevices: original.sessionRefDevices,
           };
           updated = await prepareMobileQueuedSessionReferences(
             updatedDraft,
@@ -8095,6 +8096,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     updated.sessionRefs,
                     updated.trustedSessionReferenceContexts,
                     updated.workingDir,
+                    updated.sessionRefDevices ?? (original.sessionRefDevices ? {} : undefined),
                   );
                   applyProjectionIfCurrent(projection, projectionEpochAtRequestStart);
                 } catch (fallbackErr) {

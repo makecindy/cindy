@@ -767,4 +767,16 @@ describe('agent-facing Composer projection', () => {
     expect(buildLateSessionReferenceReadNote(embedded + incomplete + 'cindy://session/visible', hint))
       .toContain(PROJECTED_SESSION_LINKS_NOTE_MARKER);
   });
+
+  it.each([
+    ['SESSION_REFERENCE_DATA_V1', 'END_SESSION_REFERENCE_DATA_V1'],
+    ['[Referenced conversation]', '[/Referenced conversation]'],
+    ['[Referenced message]', '[/Referenced message]'],
+  ])('keeps visible links after an abandoned %s marker and skips the next complete block', (open, close) => {
+    const hint = { agentKind: 'claude-code' as const, supportsRemote: true };
+    const complete = [open, 'Action: already projected', 'cindy://session/embedded?device=hidden', close].join('\n');
+    expect(buildLateSessionReferenceReadNote([open, complete].join('\n'), hint)).toBeNull();
+    const text = [open, 'cindy://session/visible?device=remote', complete].join('\n');
+    expect(buildLateSessionReferenceReadNote(text, hint)).toContain('<deviceId>::<id>');
+  });
 });

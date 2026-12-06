@@ -942,35 +942,32 @@ export function buildLateSessionReferenceReadNote(
     if (deviceId && deviceId !== readHint.selfDeviceId) hasRemoteLink = true;
     else hasLocalLink = true;
   };
-  const linkPattern = createPlainSessionDeepLinkRegex();
   const scanLiteral = (literal: string) => {
-    for (const match of literal.matchAll(linkPattern)) {
-      try {
-        decodeURIComponent(match[1]);
-      } catch {
-        continue;
-      }
-      const { deviceId, messageClientId } = parsePlainSessionQuery(match[2] ?? '');
-      if (!messageClientId) markAccountReference(deviceId);
-    }
+    const links = projectPlainSessionLinksInLiteral(literal, undefined, readHint.selfDeviceId);
+    hasLocalLink ||= links.hasLocalLink;
+    hasRemoteLink ||= links.hasRemoteLink;
   };
-  const starts = /END_SESSION_REFERENCE_DATA_V1|SESSION_REFERENCE_DATA_V1|\[Referenced (?:conversation|message)\]/g;
-  const missingEnds = new Set<string>();
-  let cursor = 0;
-  for (let match = starts.exec(wireText); match; match = starts.exec(wireText)) {
-    const start = match[0];
-    if (start.startsWith('END_') || missingEnds.has(start)) continue;
-    const end = start.startsWith('[') ? start.replace('[', '[/') : 'END_' + start;
-    const endIndex = wireText.indexOf(end, starts.lastIndex);
-    if (endIndex === -1) {
-      missingEnds.add(start);
+  const markers = [...wireText.matchAll(/(END_)?(SESSION_REFERENCE_DATA_V1)|\[(\/)?(Referenced (?:conversation|message))\]/g)];
+  const lastOpen = new Map<string, number>();
+  const closes = new Map<number, RegExpExecArray>();
+  for (const marker of markers) {
+    const kind = marker[2] ?? marker[4];
+    if (!marker[1] && !marker[3]) {
+      lastOpen.set(kind, marker.index);
       continue;
     }
-    scanLiteral(wireText.slice(cursor, match.index));
-    const blockStart = starts.lastIndex;
-    cursor = starts.lastIndex = endIndex + end.length;
-    if (start !== '[Referenced conversation]') continue;
-    const block = wireText.slice(blockStart, endIndex);
+    const open = lastOpen.get(kind);
+    if (open !== undefined) closes.set(open, marker);
+    lastOpen.delete(kind);
+  }
+  let cursor = 0;
+  for (const marker of markers) {
+    const close = closes.get(marker.index);
+    if (!close || marker.index < cursor) continue;
+    scanLiteral(wireText.slice(cursor, marker.index));
+    cursor = close.index + close[0].length;
+    if (marker[4] !== 'Referenced conversation') continue;
+    const block = wireText.slice(marker.index + marker[0].length, close.index);
     if (block.includes('\nAction: ')) continue;
     const link = block.split('\n').find((line) => line.startsWith('Task link: '));
     if (!link) {
