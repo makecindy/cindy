@@ -28,7 +28,12 @@ export async function loadSessionScheduleIndex(
   const schedules = normalizeScheduleList(await maker.schedule.list(undefined, { summaryOnly: true }));
   if (maker.schedule.listSidebarIndexRuns) {
     try {
-      return buildLightweightSessionScheduleIndex(await maker.schedule.listSidebarIndexRuns(), schedules);
+      // Request the opt-in compact projection (active sessions + bounded recent archived,
+      // trimmed fields/errorMsg); older Desktop/Host ignores the extra arg and returns full rows.
+      return buildLightweightSessionScheduleIndex(
+        await maker.schedule.listSidebarIndexRuns({ compact: true }),
+        schedules,
+      );
     } catch (error) {
       if (!hasRemoteErrorMarker(error, 'CHANNEL_NOT_ALLOWED')
         && !hasRemoteErrorMarker(error, 'UNSUPPORTED_CAPABILITY')
@@ -233,17 +238,43 @@ export function loadSessionScheduleIndexThrottled(
 }
 
 /**
+ * 连续链路恢复的冷却窗口:弱网下频繁的 transport-timeout / peer-recovery 重试会在短时间内
+ * 多次进入恢复路径。首次恢复(或超过冷却窗的真实重连)照常失效成功缓存以补齐断档推送;
+ * 窗口内的重复恢复跳过对成功/在途缓存的反复作废(瞬时断线负缓存仍始终立即清除)。
+ */
+export const SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS = 15_000;
+const lastRecoveryInvalidationAt = new Map<string, number>();
+
+/**
  * Relay 重连或回前台可能漏过 completed/read 推送,成功缓存也必须重新对账。
  * 由共享恢复入口统一失效,在途扫描仍先结束再合并重拉。普通本机断线负缓存
  * 同时清除;设备离线、熔断和请求超时的负缓存继续走各自的恢复旁路。
  */
-export function invalidateScheduleIndexesAfterLinkRecovery(deviceId?: string): void {
-  const keys = deviceId === undefined ? scheduleIndexThrottleEntries.keys() : [deviceId];
+export function invalidateScheduleIndexesAfterLinkRecovery(
+  deviceId?: string,
+  now: () => number = Date.now,
+): void {
+  const keys = deviceId === undefined ? [...scheduleIndexThrottleEntries.keys()] : [deviceId];
+  const currentTime = now();
   for (const key of keys) {
     const entry = scheduleIndexThrottleEntries.get(key);
-    if (entry && (entry.failedAt === null || entry.failedTransient)) {
-      invalidateScheduleIndexForDevice(key);
+    if (!entry) continue;
+    if (entry.failedAt !== null) {
+      if (entry.failedTransient) {
+        invalidateScheduleIndexForDevice(key);
+      }
+      continue;
     }
+    const lastRecoveryAt = lastRecoveryInvalidationAt.get(key);
+    if (
+      lastRecoveryAt !== undefined
+      && currentTime >= lastRecoveryAt
+      && currentTime - lastRecoveryAt < SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS
+    ) {
+      continue;
+    }
+    lastRecoveryInvalidationAt.set(key, currentTime);
+    invalidateScheduleIndexForDevice(key);
   }
 }
 
@@ -260,7 +291,7 @@ export function invalidateOfflineScheduleIndexFailureFor(deviceId: string): void
   }
 }
 
-export const SCHEDULE_INDEX_EVENT_COALESCE_MS = 1_500;
+export const SCHEDULE_INDEX_EVENT_COALESCE_MS = 15_000;
 const eventInvalidatedScheduleDevices = new Set<string>();
 const lastDeviceScheduleIndexLoadAt = new Map<string, number>();
 const pendingDeviceScheduleIndexCoalesce = new Map<string, {
@@ -357,6 +388,7 @@ export function clearSessionScheduleIndexCache(): void {
   scheduleBoundSessionsByDevice.clear();
   eventInvalidatedScheduleDevices.clear();
   lastDeviceScheduleIndexLoadAt.clear();
+  lastRecoveryInvalidationAt.clear();
   cancelPendingDeviceScheduleCoalesce();
 }
 
@@ -579,7 +611,7 @@ export const resetScheduleIndexThrottleForTesting = clearSessionScheduleIndexCac
 
 /** Existing lightweight host query; never starts the schedule list + per-run scan. */
 export async function loadLightweightSessionScheduleIndex(deviceId: string, invoke: RemoteInvoke): Promise<Map<string, RemoteSessionScheduleInfo>> {
-  const raw = await invoke<LightweightScheduleSnapshot>(deviceId, 'maker:schedule:list-sidebar-index-runs', []);
+  const raw = await invoke<LightweightScheduleSnapshot>(deviceId, 'maker:schedule:list-sidebar-index-runs', [{ compact: true }]);
   return buildLightweightSessionScheduleIndex(raw);
 }
 

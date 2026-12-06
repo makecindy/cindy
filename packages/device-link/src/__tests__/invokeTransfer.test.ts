@@ -383,4 +383,98 @@ describe('invoke result delta', () => {
     tracker.acknowledge('desktop', ['old-2', 'old-3']);
     expect(tracker.peek('desktop')).toEqual(['old-4', 'old-5', 'old-6', 'old-7', 'old-8', 'old-9']);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：InvokeResultCache.prepare/decode + InboundInvokeTransferOptions + encodeInvokeResultTransfer + InvokeDeltaBases。
+  //   `maker:schedule:list-sidebar-index-runs` 在数百条运行中仅 1 条变更时返回小增量补丁并逐字还原；
+  //   同一控制端同时持有 `local-db:sessions:list` 与 `maker:schedule:list-sidebar-index-runs`（含 `[]` 与 `[{ compact: true }]`）时互不淘汰且参数键严格隔离。
+  // - Bug／规则依据：航班弱网实测 `maker:schedule:list-sidebar-index-runs` 占手机流量 75.7%（未入 INVOKE_DELTA_CHANNELS 导致单条触发即重下整份快照）；protocol-compatibility.md。
+  // - 现有覆盖缺口：此前仅测试 `local-db:sessions:list` 的顶层数组补丁，未覆盖顶层对象 `{ runs, inflightRunIds, inflightPolicies }` 与多通道同对端基准备存。
+  // - 最小失败输入：300 条 sidebar runs 中更新 1 条并变更 `inflightPolicies`，同时交错读取 `sessions:list` 与非 compact 索引。
+  // - tier：unit（真实 zlib/sha256 编解码，<30ms）。
+  it('patches maker:schedule:list-sidebar-index-runs deltas accurately and coexists with sessions:list without mutual eviction', () => {
+    const bases = new InvokeDeltaBases();
+    const inbound = new InboundInvokeTransferOptions();
+    const cache = new InvokeResultCache(codec);
+    const compactReq = { channel: 'maker:schedule:list-sidebar-index-runs', args: [{ compact: true }] };
+    const fullReq = { channel: 'maker:schedule:list-sidebar-index-runs', args: [] };
+    const sessionsReq = { channel: 'local-db:sessions:list', args: [200, 'active', { includePinned: true }] };
+    let seq = 0;
+    const roundTrip = (request: { channel: string; args: unknown[] }, result: unknown) => {
+      const prepared = cache.prepare('desktop', request);
+      const id = `sched-${++seq}`;
+      inbound.record('phone', id, prepared.payload);
+      const sent = encodeInvokeResultTransfer(
+        inbound.get('phone', id)!,
+        { ok: true, result },
+        codec,
+        { src: 'phone', bases },
+      );
+      return { prepared, sent, decoded: prepared.decode(sent) };
+    };
+
+    const makeRuns = (mutatedIdx: number, revision: number) =>
+      Array.from({ length: 300 }, (_, i) => ({
+        runId: `run-${i}${i === mutatedIdx ? `-r${revision}` : ''}`,
+        scheduleId: `sched-${i % 25}`,
+        scheduleName: `Automation #${i % 25}`,
+        scheduleStatus: 'active',
+        nextFireAt: 1_700_000_000_000 + i * 60_000,
+        sessionId: `sess-${i}`,
+        status: i === mutatedIdx ? 'running' : 'success',
+        ...(i === mutatedIdx ? {} : { readAt: 1_700_000_000_000 + i }),
+        firedAt: 1_700_000_000_000 + i + (i === mutatedIdx ? revision : 0),
+      }));
+
+    const baseSnapshot = {
+      runs: makeRuns(-1, 0),
+      inflightRunIds: [] as string[],
+      inflightPolicies: [] as Array<{ runId: string; sessionId: string; silenced: boolean }>,
+    };
+    const first = roundTrip(compactReq, baseSnapshot);
+    expect(first.prepared.payload.transfer).toEqual({ gzip: 1, delta: 1 });
+    expect(first.decoded).toEqual({ ok: true, result: baseSnapshot });
+    const fullWireBytes = Buffer.byteLength(JSON.stringify(first.sent));
+
+    // Populate other per-peer delta slots (sessions:list + non-compact schedule index) to verify
+    // the shared per-peer budget holds all of them without evicting compact schedule index.
+    const bigSessions = Array.from({ length: 200 }, (_, i) => ({
+      id: `s-${i}`,
+      title: `Task ${i}`,
+      preview: 'preview-text-'.repeat(20),
+    }));
+    expect(roundTrip(sessionsReq, bigSessions).decoded).toEqual({ ok: true, result: bigSessions });
+    const fullSnapshot = {
+      ...baseSnapshot,
+      runs: baseSnapshot.runs.map((row) => ({ ...row, workingDir: '/Users/dev/project/long-path' })),
+    };
+    expect(roundTrip(fullReq, fullSnapshot).decoded).toEqual({ ok: true, result: fullSnapshot });
+
+    // Mutate 1 of 300 runs + inflightPolicies: must emit a tiny delta instead of a full response.
+    const updatedSnapshot = {
+      runs: makeRuns(42, 1),
+      inflightRunIds: [],
+      inflightPolicies: [{ runId: 'run-42-r1', sessionId: 'sess-42', silenced: false }],
+    };
+    const second = roundTrip(compactReq, updatedSnapshot);
+    expect(second.sent.ok && second.sent.transfer?.delta).toBeDefined();
+    expect(second.sent.ok && second.sent.transfer?.gzipBase64).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(second.sent))).toBeLessThan(fullWireBytes * 0.4);
+    expect(second.decoded).toEqual({ ok: true, result: updatedSnapshot });
+
+    // Identical third read short-circuits with notModified.
+    const third = roundTrip(compactReq, updatedSnapshot);
+    expect(third.sent).toMatchObject({ ok: true, result: null, transfer: { notModified: true } });
+    expect(third.decoded).toEqual({ ok: true, result: updatedSnapshot });
+
+    // sessions:list base is still intact (not evicted by schedule index reads).
+    const updatedSessions = bigSessions.map((row, i) => (i === 5 ? { ...row, title: 'Updated Task 5' } : row));
+    const sessionsDelta = roundTrip(sessionsReq, updatedSessions);
+    expect(sessionsDelta.sent.ok && sessionsDelta.sent.transfer?.delta).toBeDefined();
+    expect(sessionsDelta.decoded).toEqual({ ok: true, result: updatedSessions });
+
+    // Non-compact key stays isolated from compact key.
+    const nonCompactSecond = roundTrip({ channel: 'maker:schedule:list-sidebar-index-runs', args: [{ compact: false }] }, fullSnapshot);
+    expect(nonCompactSecond.sent).toMatchObject({ ok: true, result: null, transfer: { notModified: true } });
+  });
 });

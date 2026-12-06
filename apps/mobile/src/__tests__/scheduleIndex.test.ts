@@ -14,9 +14,12 @@ import {
   loadSessionScheduleIndex,
   loadSharedSessionScheduleIndex,
   loadSessionScheduleIndexThrottled,
+  noteScheduleEventInIndexCache,
   replaceSessionScheduleIndexEntries,
   resetScheduleIndexThrottleForTesting,
+  SCHEDULE_INDEX_EVENT_COALESCE_MS,
   SCHEDULE_INDEX_FAILURE_TTL_MS,
+  SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS,
   SCHEDULE_INDEX_THROTTLE_TTL_MS,
 } from '@/session/scheduleIndex';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
@@ -910,8 +913,9 @@ it('detects latestFailedRun.scheduleStatus changes when updating session schedul
 });
 
 // Unit regression: loadSessionScheduleIndex previously called maker.schedule.list() without
-// summaryOnly, pulling multi-KB prompts/scripts on every index refresh.
-it('requests summaryOnly schedule payloads when building the sidebar schedule index', async () => {
+// summaryOnly and list-sidebar-index-runs without compact, pulling multi-KB prompts and thousands
+// of archived runs on every index refresh.
+it('requests summaryOnly schedules and compact sidebar index runs when building the schedule index', async () => {
   resetScheduleIndexThrottleForTesting();
   const invoke = vi.fn(async (_device: string, channel: string) => {
     if (channel === 'maker:schedule:list') return [{ id: 's1', name: 'Heartbeat', status: 'active', targetSessionId: 'task-1' }];
@@ -920,13 +924,25 @@ it('requests summaryOnly schedule payloads when building the sidebar schedule in
   });
   await loadDeviceSessionScheduleIndex('dev-summary', invoke as unknown as RemoteInvoke);
   expect(invoke).toHaveBeenCalledWith('dev-summary', 'maker:schedule:list', [null, { summaryOnly: true }]);
+  expect(invoke).toHaveBeenCalledWith('dev-summary', 'maker:schedule:list-sidebar-index-runs', [{ compact: true }]);
+
+  const lightInvoke = vi.fn(async () => ({ runs: [] }));
+  await loadLightweightSessionScheduleIndex('dev-light', lightInvoke as unknown as RemoteInvoke);
+  expect(lightInvoke).toHaveBeenCalledWith('dev-light', 'maker:schedule:list-sidebar-index-runs', [{ compact: true }]);
 });
 
-it('coalesces rapid event-invalidated schedule index refreshes per device', async () => {
+// 测试价值
+// - 生产入口与可观察结果：loadDeviceSessionScheduleIndex + noteScheduleEventInIndexCache + loadSessionScheduleIndexThrottled({ force: true })。
+//   事件合并窗口提升至 15s（合并短时间内连续调度推送为单次尾刷新），同时首次加载与显式 force 仍立即执行。
+// - Bug／规则依据：航班弱网实测事件频繁触发 1.5s 冷却外全量重拉；engineering-conventions.md §8 通知合并。
+// - 现有覆盖缺口：原测试仅用动态常量推进，未锁定 15s 合并窗口下 10s 内不重发以及 force 立即穿透的行为。
+// - 最小失败输入：首次加载后 15s 内连续触发 3 次调度事件；在 10s 时应保持 0 次额外请求，满 15s 后仅补发 1 次。
+// - tier：unit（vi.useFakeTimers，<10ms）。
+it('coalesces rapid event-invalidated schedule index refreshes over the 15s window while keeping force immediate', async () => {
   vi.useFakeTimers();
   try {
     resetScheduleIndexThrottleForTesting();
-    const { noteScheduleEventInIndexCache, SCHEDULE_INDEX_EVENT_COALESCE_MS } = await import('@/session/scheduleIndex');
+    expect(SCHEDULE_INDEX_EVENT_COALESCE_MS).toBe(15_000);
     const invoke = vi.fn(async (_device: string, channel: string) => {
       if (channel === 'maker:schedule:list') return [{ id: 's1', name: 'Heartbeat', status: 'active', targetSessionId: 'task-1' }];
       if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
@@ -935,19 +951,158 @@ it('coalesces rapid event-invalidated schedule index refreshes per device', asyn
     // First refresh fires immediately.
     await loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
     expect(invoke).toHaveBeenCalledTimes(2);
-    // Rapid burst of 3 schedule events within the coalesce window merges into one trailing refresh.
+    // Rapid burst of 3 schedule events within the 15s coalesce window merges into one trailing refresh.
     noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
     const p1 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    await vi.advanceTimersByTimeAsync(5_000);
     noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
     const p2 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    await vi.advanceTimersByTimeAsync(5_000);
     noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
     const p3 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    // Still inside the 15s window at t = 10s: no redundant network fetch yet.
     expect(invoke).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS - 10_000);
     await Promise.all([p1, p2, p3]);
     expect(invoke).toHaveBeenCalledTimes(4);
+
+    // Explicit force: true always bypasses the TTL immediately.
+    const forcedLoad = vi.fn(async () => new Map<string, RemoteSessionScheduleInfo>());
+    await loadSessionScheduleIndexThrottled('dev-burst', forcedLoad, { force: true });
+    expect(forcedLoad).toHaveBeenCalledTimes(1);
   } finally {
     resetScheduleIndexThrottleForTesting();
     vi.useRealTimers();
   }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：invalidateScheduleIndexesAfterLinkRecovery + loadSessionScheduleIndexThrottled。
+//   真实首次重连立即失效旧成功缓存以对账；冷却窗（15s）内的连续抖动恢复不反复作废刚拉回的成功缓存；
+//   冷却窗过后再次真实重连照常失效；瞬态断线负缓存（NOT_CONNECTED / BACKPRESSURE）不受冷却限制始终立即清除。
+// - Bug／规则依据：弱网下反复 peer-recovery / transport-timeout 导致连续失效并重拉调度索引；remote-and-mobile-adaptation.md。
+// - 现有覆盖缺口：既有测试仅验证单次 recovery 失效，未覆盖 15s 内连续恢复抖动节流与冷却过期后再恢复。
+// - 最小失败输入：t=1000 首次恢复重拉成功后，t=5000 再次触发 recovery 不应重拉；t=16000（满 15s）触发 recovery 必须重拉。
+// - tier：unit（注入单调时钟 now，<5ms）。
+it('throttles repeated link-recovery invalidations within the cooldown while preserving real reconnects and transient-failure recovery', async () => {
+  resetScheduleIndexThrottleForTesting();
+  expect(SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS).toBe(15_000);
+  let clock = 1_000;
+  const now = () => clock;
+  const load = vi.fn()
+    .mockResolvedValueOnce(new Map<string, RemoteSessionScheduleInfo>([['s1', {
+      scheduleId: 'a', scheduleName: 'A', unreadRunIds: [], unreadCount: 0, running: false, latestRunAt: 1,
+    }]]))
+    .mockResolvedValueOnce(new Map<string, RemoteSessionScheduleInfo>([['s1', {
+      scheduleId: 'a', scheduleName: 'A', unreadRunIds: ['r1'], unreadCount: 1, running: false, latestRunAt: 2,
+    }]]))
+    .mockResolvedValueOnce(new Map<string, RemoteSessionScheduleInfo>([['s1', {
+      scheduleId: 'a', scheduleName: 'A', unreadRunIds: ['r2'], unreadCount: 1, running: false, latestRunAt: 3,
+    }]]));
+
+  await loadSessionScheduleIndexThrottled('dev-flap', load, { now });
+  expect(load).toHaveBeenCalledTimes(1);
+
+  // First real reconnect invalidates immediately and reconciles missed runs.
+  invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
+  const afterFirstRecovery = await loadSessionScheduleIndexThrottled('dev-flap', load, { now });
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(afterFirstRecovery.get('s1')?.unreadRunIds).toEqual(['r1']);
+
+  // Consecutive recovery churn within SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS keeps the fresh cache.
+  clock += 4_000;
+  invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
+  invalidateScheduleIndexesAfterLinkRecovery(undefined, now);
+  const duringChurn = await loadSessionScheduleIndexThrottled('dev-flap', load, { now });
+  expect(duringChurn).toBe(afterFirstRecovery);
+  expect(load).toHaveBeenCalledTimes(2);
+
+  // Once cooldown elapses, a subsequent real reconnect invalidates and refreshes cleanly.
+  clock += SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS - 4_000;
+  invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
+  const afterCooldown = await loadSessionScheduleIndexThrottled('dev-flap', load, { now });
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(afterCooldown.get('s1')?.unreadRunIds).toEqual(['r2']);
+
+  // Transient link-down negative caches always clear immediately even inside the recovery cooldown.
+  const transientLoad = vi.fn()
+    .mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'NOT_CONNECTED' }))
+    .mockResolvedValueOnce(new Map<string, RemoteSessionScheduleInfo>());
+  await expect(loadSessionScheduleIndexThrottled('dev-flap', transientLoad, { force: true, now })).rejects.toMatchObject({
+    code: 'NOT_CONNECTED',
+  });
+  await Promise.resolve();
+  clock += 1_000;
+  invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
+  await expect(loadSessionScheduleIndexThrottled('dev-flap', transientLoad, { now })).resolves.toBeInstanceOf(Map);
+  expect(transientLoad).toHaveBeenCalledTimes(2);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：loadSessionScheduleIndex 消费服务端 `{ compact: true }` 快照（无 workingDir/costAttribution/failureRecovered:false、空 inflightRunIds、保留 inflightPolicies 与未恢复诊断）。
+// - Bug／规则依据：compact 裁剪不能破坏移动端运行态、未读红点与失败横幅语义。
+// - 现有覆盖缺口：既有测试均传入未裁剪行或空行，未对 compact 线格式做端到端投影核对。
+// - 最小失败输入：含 running（借 inflightPolicies 恢复归属）、未读成功、未恢复失败（含 diagnosis/missingPlugin）与已恢复失败的 compact 快照。
+// - tier：unit（纯内存，<5ms）。
+it('preserves running, unread, and failure-notice semantics from compact sidebar index snapshots', async () => {
+  const schedules = [{ id: 's1', name: 'PR Check', status: 'active', nextFireAt: 5_000 }];
+  const compactSnapshot = {
+    runs: [
+      { runId: 'r-unread', scheduleId: 's1', scheduleName: 'PR Check', scheduleStatus: 'active', nextFireAt: 5_000, sessionId: 'sess-a', status: 'success', firedAt: 10 },
+      { runId: 'r-running-older', scheduleId: 's1', scheduleName: 'PR Check', scheduleStatus: 'active', nextFireAt: 5_000, status: 'running', firedAt: 15 },
+      {
+        runId: 'r-failed',
+        scheduleId: 's1',
+        scheduleName: 'PR Check',
+        scheduleStatus: 'active',
+        nextFireAt: 5_000,
+        sessionId: 'sess-b',
+        status: 'failed',
+        firedAt: 20,
+        finishedAt: 25,
+        failureKind: 'precheck',
+        preRunBlocked: true,
+        errorMsg: 'pre-run hook failed',
+        prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 9_000 },
+        missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
+      },
+      { runId: 'r-recovered', scheduleId: 's1', scheduleName: 'PR Check', scheduleStatus: 'active', nextFireAt: 5_000, sessionId: 'sess-c', status: 'failed', firedAt: 5, failureRecovered: true },
+    ],
+    inflightRunIds: [],
+    inflightPolicies: [{ runId: 'r-running-older', sessionId: 'sess-a', silenced: false }],
+  };
+  const listSidebarIndexRuns = vi.fn(async () => compactSnapshot);
+  const maker = {
+    schedule: {
+      list: async () => schedules,
+      listSidebarIndexRuns,
+      listRuns: vi.fn(),
+    },
+  } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+
+  const index = await loadSessionScheduleIndex(maker);
+  expect(listSidebarIndexRuns).toHaveBeenCalledWith({ compact: true });
+  expect(index.get('sess-a')).toMatchObject({
+    running: true,
+    unreadCount: 1,
+    unreadRunIds: ['r-unread'],
+    nextFireAt: 5_000,
+  });
+  expect(index.get('sess-b')).toMatchObject({
+    running: false,
+    unreadCount: 1,
+    hasUnreadFailedRun: true,
+    latestFailedRun: {
+      runId: 'r-failed',
+      failureKind: 'precheck',
+      errorMsg: 'pre-run hook failed',
+      prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 2, retryAt: 9_000 },
+      missingPlugin: { ghostId: 'cindy-github', name: 'GitHub' },
+    },
+  });
+  expect(index.get('sess-c')).toMatchObject({
+    unreadCount: 0,
+    hasUnreadFailedRun: false,
+    latestFailedRun: undefined,
+  });
 });

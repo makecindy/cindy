@@ -560,7 +560,10 @@ export class InvokeResultCache {
 }
 
 function invokeRequestKey(payload: InvokePayload): string | null {
-  if (payload.channel === 'local-db:sessions:list') {
+  if (
+    payload.channel === 'local-db:sessions:list'
+    || payload.channel === 'maker:schedule:list-sidebar-index-runs'
+  ) {
     const normalized = normalizeRemoteListingArgsKey(payload.channel, payload.args, {
       preserveWireEncodingFlags: true,
     });
