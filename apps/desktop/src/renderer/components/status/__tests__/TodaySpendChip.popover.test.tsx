@@ -493,6 +493,42 @@ it('收起且没有告警时只留最近的一段短摘要', () => {
   expect(trigger.textContent).not.toContain('周限');
 });
 
+// #14774 Codex follow-up / unit: a just-expired short window may retain a stale
+// crit/warn level during reset-pending, but its percentage is hidden as “resetting”.
+// The collapsed summary must rank only live windows so it cannot hide the longer alarm.
+// Smallest failing input: 5h at 0% reset 30s ago + weekly at 15% remaining.
+it('收起态告警排序忽略重置中的旧短周期水位', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  vi.useFakeTimers();
+  const now = new Date('2026-12-06T00:00:00.000Z').getTime();
+  vi.setSystemTime(now);
+  mocks.codexAuthInjection = 'oauth-bearer';
+  mocks.codexSnapshot = {
+    primary: { usedPercent: 100, windowMinutes: 300, resetsAt: now / 1000 - 30 },
+    secondary: { usedPercent: 85, windowMinutes: 10_080, resetsAt: now / 1000 + 5 * 24 * 3600 },
+  };
+  render(<TodaySpendChip vendorKey="codex" providerId="openai" />);
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('5天 剩余 15%');
+  expect(trigger.textContent).not.toContain('重置中');
+});
+
+// #14774 Codex follow-up / unit: collapsed Claude status must retain the compact
+// 20px row contract; only the expanded wrapping label is allowed to grow to 28px.
+it('Claude 收起态保持紧凑行高', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 20 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  const rowClasses = trigger.parentElement?.className.split(/\s+/) ?? [];
+  expect(rowClasses).toContain('h-5');
+  expect(rowClasses).not.toContain('min-h-7');
+});
+
 // Unit regression #15000: a collapsed chip must stay keyboard-reachable. Moving
 // focus into the card on focus leaves Enter/Space with no way to persist the
 // expansion, because the collapsed trigger is the only control that expands it.

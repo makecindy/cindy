@@ -545,8 +545,8 @@ export function PluginEngineUsageChip({
   // 收起态摘要与任务额度 chip 同一把尺子：告警窗口优先(crit 优先于 warn)，没有告警
   // 才留最近的一段。收起只压缩信息量，不把额度预警藏到悬停之后(#15000)。
   const alertingWindowIndex = (() => {
-    const crit = chipWindows.findIndex((window) => window.level === 'crit');
-    return crit >= 0 ? crit : chipWindows.findIndex((window) => window.level === 'warn');
+    const crit = chipWindows.findIndex((window) => !window.resetPending && window.level === 'crit');
+    return crit >= 0 ? crit : chipWindows.findIndex((window) => !window.resetPending && window.level === 'warn');
   })();
   const collapsedSummary = mixed
     // 混合余额的「快过期」提示同样要留在收起态里，不能只剩一个百分比。
