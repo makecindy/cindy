@@ -78,6 +78,7 @@ async function fixture(context: TestContext) {
       async setAgentMemory(agent, enabled) { calls.push([agent, enabled]); return { effective: 'next-session' }; },
     },
     codex: {
+      async setMemory(enabled) { calls.push(['codex', enabled]); return { effective: 'next-session' }; },
       schedule: (_reason, apply) => { codexApply = apply; },
       isPending: () => !!codexApply,
       async flushBeforeLocalCodexSessionStart() {
@@ -362,6 +363,45 @@ test('Codex hold recovery fences dispatch after initialization and deduplicates 
   assert.equal(sent.length, 3);
 });
 
+test('a committed Codex toggle cannot dispatch after a profile hold cycle during app-server initialization', async t => {
+  const f = await fixture(t);
+  await f.invoke(MIGRATE, false, OWNER);
+  const graph = memoryGraph(t, f);
+  const initializing = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<Awaited<ReturnType<AppServerHost['ensureStarted']>>>();
+  const host = new AppServerHost({
+    logger: createMakerLogger('memory-toggle-fixture'),
+    clientInfo: { name: 'fixture', version: '0.0.0' },
+    createTransport: () => { throw new Error('Unexpected native process'); },
+  });
+  t.mock.method(host, 'ensureStarted', () => { initializing.resolve(); return ready.promise; });
+  const sent: boolean[] = [];
+  Object.assign(host, { client: { async request(method: string, params: { enablement: { memories: boolean } }) {
+    assert.equal(method, 'experimentalFeature/enablement/set');
+    sent.push(params.enablement.memories);
+    if (sent.length === 1) throw new Error('Transient memory RPC failure');
+    return {};
+  } } });
+  const codex = graph.codex!;
+  (codex as unknown as { hosts: Map<string, AppServerHost> }).hosts.set('local', host);
+  f.runtime.codex.setMemory = codex.setMemory.bind(codex);
+
+  const toggle = f.invoke(SET, 'codex', false);
+  await initializing.promise;
+  f.setHeld(true);
+  f.setHeld(false);
+  ready.resolve({} as Awaited<typeof ready.promise>);
+  const committed = await toggle;
+  assert.equal(committed.status, 200);
+  assert.equal(committed.body.result.effective, 'next-session');
+  assert.equal((await f.invoke(GET)).body.result.codex, false);
+  assert.deepEqual(sent, []);
+
+  await graph.refreshNativeMemoryAfterHold();
+  await graph.refreshNativeMemoryAfterHold();
+  assert.deepEqual(sent, [false, false]);
+});
+
 // A persistent AppServerHost can replace its transport while a memory RPC is in flight.
 function memoryWriterReplacement(t: TestContext, graph: ReturnType<typeof memoryGraph>) {
   const host = new AppServerHost({
@@ -404,6 +444,7 @@ test('a window memory write across a writer replacement is reapplied once on rel
   const graph = memoryGraph(t, f);
   const { host, dispatched, acknowledge, writes, replaceWriter } = memoryWriterReplacement(t, graph);
   f.runtime.maker = graph.maker;
+  f.runtime.codex.setMemory = graph.codex!.setMemory.bind(graph.codex);
 
   const commit = f.invoke(SET, 'codex', true);
   await Promise.race([dispatched.promise, commit]);

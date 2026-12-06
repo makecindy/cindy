@@ -64,10 +64,15 @@ export function makerMemorySettingsIpcBindings({ memorySettings: deps }: MakerMe
       if (!admission.stillCurrent()) return false;
       try { deps.assertWritable(); return true; } catch { return false; }
     };
+    const captureCodexRuntimeAdmission = () => {
+      const generation = deps.profileHoldGeneration();
+      return () => deps.profileHoldGeneration() === generation && canApplyRuntime();
+    };
     assertWritable();
     const result = previous.then(() => {
       assertWritable();
-      return commitHostMemorySettings({ ...admission, change, assertWritable, canApplyRuntime, getRuntime: deps.getRuntime })
+      return commitHostMemorySettings({ ...admission, change, assertWritable, canApplyRuntime,
+        captureCodexRuntimeAdmission, getRuntime: deps.getRuntime })
         .then(result => {
           if (admission.stillCurrent() && result.changed) deps.onChanged?.();
           return result;

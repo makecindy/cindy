@@ -84,8 +84,12 @@ interface MemoryTidyControl {
 }
 
 export function MemorySection() {
-  const settingsRevision = useAppSettingsRevision('memory');
   const ownerGeneration = useOptionalDataOwnerGeneration();
+  return <MemorySectionForOwner key={ownerGeneration} />;
+}
+
+function MemorySectionForOwner() {
+  const settingsRevision = useAppSettingsRevision('memory');
   const { confirm } = useConfirmDialog();
   const { t } = useTranslation();
   // Maker Memory 启用时，下方 Claude Code / Codex 运行时的原生 toggle 强制 disable + 视觉变灰。
@@ -156,7 +160,6 @@ export function MemorySection() {
 
   useEffect(() => {
     let cancelled = false;
-    setSettingsRead('loading');
     void window.electronAPI.maker.memoryGetSettingsState().then(settings => {
       if (cancelled) return;
       setSettingsCustomized(settings.isCustomized);
@@ -165,7 +168,7 @@ export function MemorySection() {
       if (!cancelled) setSettingsRead('failed');
     });
     return () => { cancelled = true; };
-  }, [ownerGeneration, settingsRevision, settingsRetry]);
+  }, [settingsRevision, settingsRetry]);
 
   // If a background tidy was already running when Settings opened, poll status until it finishes
   // (or the component unmounts) so the cadence selector and button re-enable promptly.
@@ -382,7 +385,8 @@ export function MemorySection() {
           <SettingsRow
             title={settingsRead === 'failed' ? t('cloudSettings.readFailed')
               : settingsRead === 'pending' ? t('settings.memory.migrationPending') : t('cloudSettings.loading')}
-            trailing={settingsRead !== 'loading' && <Button size="sm" onClick={() => {
+            trailing={settingsRead !== 'loading' && <Button size="sm" data-settings-search-action="retry loading memory settings" onClick={() => {
+              setSettingsRead('loading');
               void bootstrapMemorySettingsFromMain().then(() => setSettingsRetry(value => value + 1));
             }}>{t('commonUi.retry')}</Button>}
           />

@@ -224,13 +224,12 @@ export async function bootstrapMemorySettingsFromMain(): Promise<void> {
         // localStorage is not evidence that the user never opted out.
         const scopedDone = localStorage.getItem(legacyMigrationKey()) === '1';
         const scoped = localStorage.getItem(storageKey());
-        const legacy = scoped ?? (
+        const legacy = (scoped === 'true' || scoped === 'false') ? scoped : (
           !scopedDone && localStorage.getItem(LEGACY_MIGRATION_GLOBAL_KEY) !== '1'
             ? localStorage.getItem(LEGACY_STORAGE_KEY) : null
         );
-        if (legacy !== null && legacy !== 'true' && legacy !== 'false') return;
         settings = await window.electronAPI.maker.memoryPreserveLegacyMakerDisabled(
-          legacy === null ? null : legacy === 'true', ownerAtStart,
+          legacy === 'true' ? true : legacy === 'false' ? false : null, ownerAtStart,
         );
         if (!current()) return;
         markLegacyMigrationCompleted();

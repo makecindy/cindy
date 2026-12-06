@@ -185,7 +185,8 @@ try {
   // Maker Memory as main.ts builds it: the flag before the agents, native memory off after.
   await commitHostMemorySettings({
     ownerRoot: ownerScopedPath(profile, ownerId), ownerId, change: { kind: 'migrate', legacyValue: null },
-    assertWritable() {}, stillCurrent: () => true, canApplyRuntime: () => true, getRuntime: () => null,
+    assertWritable() {}, stillCurrent: () => true, canApplyRuntime: () => true,
+    captureCodexRuntimeAdmission: () => () => true, getRuntime: () => null,
   });
   memory = createHostMemoryManager({ userDataDir: profile, ownerId });
   if (memory.isEnabled()) await memory.enable({ skipAgentSync: true });

@@ -2851,8 +2851,18 @@ const ipcRoute = createSkillhubHostIpcRoute({
       ...taskWriteAdmission,
       profileDir,
       onChanged: publishMemorySettingsChanged,
-      getRuntime: () => agentGraph && makerMemory
-        ? { maker: agentGraph.maker, manager: makerMemory, codex: agentGraph.deferredCodexRestart } : null,
+      getRuntime: () => {
+        const graph = agentGraph;
+        if (!graph || !makerMemory) return null;
+        const restart = graph.deferredCodexRestart;
+        return { maker: graph.maker, manager: makerMemory, codex: {
+          setMemory: (enabled, options) => graph.codex?.setMemory(enabled, options)
+            ?? Promise.resolve({ effective: 'next-session' }),
+          schedule: (reason, apply) => restart.schedule(reason, apply),
+          isPending: () => restart.isPending(),
+          flushBeforeLocalCodexSessionStart: () => restart.flushBeforeLocalCodexSessionStart(),
+        } };
+      },
     },
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],

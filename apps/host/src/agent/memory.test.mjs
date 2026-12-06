@@ -99,7 +99,8 @@ async function hostMemoryFixture(t, ownerId, makeReview, queue = { profileHoldRe
 
   await commitHostMemorySettings({
     ownerRoot: ownerScopedUserDataPath(), ownerId, change: { kind: 'migrate', legacyValue: null },
-    assertWritable() {}, stillCurrent: () => true, canApplyRuntime: () => true, getRuntime: () => null,
+    assertWritable() {}, stillCurrent: () => true, canApplyRuntime: () => true,
+    captureCodexRuntimeAdmission: () => () => true, getRuntime: () => null,
   });
   const memory = bindHostProfileServices(queue).memory({ userDataDir: root, ownerId, review: makeReview?.(root) });
   const { manager } = memory;

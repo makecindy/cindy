@@ -1,5 +1,6 @@
 import path from 'node:path';
 import type { Maker, MakerMemoryManager } from '@cindy/maker-core';
+import type { CodexAgent } from '@cindy/maker-core/agents/codex';
 import {
   getMemorySettingsStore, inspectMemorySettingsForHost, LEGACY_MAKER_MIGRATION_KEY,
   MEMORY_SETTINGS_KEYS, memorySettingsPublicState, type MemorySettings,
@@ -19,6 +20,7 @@ export interface MemorySettingsRuntime {
   maker: Pick<Maker, 'listAvailableAgents' | 'setAgentMemory'>;
   manager: Pick<MakerMemoryManager, 'enable' | 'disable'>;
   codex: {
+    setMemory: CodexAgent['setMemory'];
     schedule(reason: string, applyRuntime: () => Promise<void>): void;
     flushBeforeLocalCodexSessionStart(): Promise<boolean>;
     isPending(): boolean;
@@ -61,9 +63,11 @@ export async function commitHostMemorySettings(input: {
   assertWritable(): void;
   stillCurrent(): boolean;
   canApplyRuntime(): boolean;
+  captureCodexRuntimeAdmission(): () => boolean;
   getRuntime(): MemorySettingsRuntime | null;
 }) {
-  const { ownerRoot, ownerId, change, assertWritable, stillCurrent, canApplyRuntime, getRuntime } = input;
+  const { ownerRoot, ownerId, change, assertWritable, stillCurrent, canApplyRuntime, captureCodexRuntimeAdmission, getRuntime } = input;
+  const canApplyAdmittedCodex = captureCodexRuntimeAdmission();
   assertWritable();
   if (!getRuntime() && change.kind !== 'migrate') {
     throwIpcError('PRECONDITION_FAILED', 'Memory runtime is not ready');
@@ -118,8 +122,25 @@ export async function commitHostMemorySettings(input: {
       if (!canApplyRuntime() || !runtime.maker.listAvailableAgents().includes(agent)) return;
       effective = (await runtime.maker.setAgentMemory(agent, enabled)).effective;
     };
+    const setCodex = async (enabled: boolean, admitted: () => boolean) => {
+      if (!admitted()) return;
+      const skipped = new Error('Codex memory settings runtime admission expired');
+      try {
+        return await runtime.codex.setMemory(enabled, { beforeDispatch: () => {
+          if (!admitted()) throw skipped;
+        } });
+      } catch (error) {
+        if (error !== skipped) throw error;
+      }
+    };
     if (change.kind === 'native') {
-      await setAgent(change.agent, change.enabled && (change.agent === 'pi' || !maker));
+      if (change.agent === 'codex') {
+        if (runtime.maker.listAvailableAgents().includes('codex')) {
+          effective = (await setCodex(change.enabled && !maker, canApplyAdmittedCodex))?.effective ?? 'next-session';
+        }
+      } else {
+        await setAgent(change.agent, change.enabled && (change.agent === 'pi' || !maker));
+      }
     } else if (change.kind === 'reset' || priorMaker !== maker) {
       // The manager flag is memory-only. Teach new starts the committed choice
       // even when a hold began while the settings lock was being released.
@@ -129,9 +150,10 @@ export async function commitHostMemorySettings(input: {
       if (change.kind === 'reset') await setAgent('pi', pi);
       if (stillCurrent() && runtime.maker.listAvailableAgents().includes('codex')) {
         runtime.codex.schedule('memory settings changed', async () => {
-          if (!canApplyRuntime()) return;
+          const admitted = captureCodexRuntimeAdmission();
+          if (!admitted()) return;
           const current = readHostMemorySettings(ownerRoot, ownerId);
-          if (current) await runtime.maker.setAgentMemory('codex', !current.maker && current.codex);
+          if (current) await setCodex(!current.maker && current.codex, admitted);
         });
         if (canApplyRuntime()) await runtime.codex.flushBeforeLocalCodexSessionStart();
         codexRestartDeferred = runtime.codex.isPending();

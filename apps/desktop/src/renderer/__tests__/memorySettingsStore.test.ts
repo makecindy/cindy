@@ -304,4 +304,23 @@ describe('memorySettingsStore', () => {
     await bootstrap;
     expect(preserveLegacy).not.toHaveBeenCalled();
   });
+
+  it.each([[false, false], [undefined, null]] as const)(
+    'finishes Host migration with a malformed scoped marker and global choice %s', async (globalChoice, expected) => {
+      const storage = createStorage(globalChoice);
+      storage.setItem('memorySettings.makerEnabled.fixture-a', 'invalid');
+      vi.stubGlobal('localStorage', storage);
+      const preserveLegacy = vi.fn().mockResolvedValue({ maker: expected ?? true });
+      vi.stubGlobal('window', { electronAPI: { maker: {
+        memoryGetSettings: vi.fn().mockResolvedValue({ maker: false, legacyMigrationPending: true }),
+        memoryPreserveLegacyMakerDisabled: preserveLegacy,
+      } } });
+      const { bootstrapMemorySettingsFromMain, getMakerMemoryEnabled, setMemorySettingsOwner } =
+        await import('@/lib/memorySettingsStore');
+      setMemorySettingsOwner('fixture-a');
+      await bootstrapMemorySettingsFromMain();
+      expect(preserveLegacy).toHaveBeenCalledExactlyOnceWith(expected, 'fixture-a');
+      expect(getMakerMemoryEnabled()).toBe(expected ?? true);
+    },
+  );
 });

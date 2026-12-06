@@ -322,7 +322,8 @@ test('every engine the Host assembles gets the desktop runtime config: product p
   await commitHostMemorySettings({
     ownerRoot: ownerScopedPath(profile, 'agent-graph-runtime-config'), ownerId: 'agent-graph-runtime-config',
     change: { kind: 'migrate', legacyValue: true }, assertWritable() {},
-    stillCurrent: () => true, canApplyRuntime: () => true, getRuntime: () => null,
+    stillCurrent: () => true, canApplyRuntime: () => true,
+    captureCodexRuntimeAdmission: () => () => true, getRuntime: () => null,
   });
   assert.equal(claude.makerMemoryEnabled, true);
   assert.equal(codex.makerMemoryEnabled, true);

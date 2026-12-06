@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -1296,10 +1297,19 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         throwIpcError('PRECONDITION_FAILED', 'Codex memory settings changed before application');
       }
     };
-    beforeDispatch();
     // Claude and Pi read the policy when building the next session. Existing
     // Codex app-servers also need the updated enablement before they are reused.
-    await codex.setMemory(enabled, { changedHostsOnly: true, beforeDispatch });
+    for (const retryDelay of [250, 1_000, null]) {
+      beforeDispatch();
+      try {
+        await codex.setMemory(enabled, { changedHostsOnly: true, beforeDispatch });
+        return;
+      } catch (error) {
+        if (retryDelay === null) throw error;
+        beforeDispatch();
+        await delay(retryDelay);
+      }
+    }
   };
   return { maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
     applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
