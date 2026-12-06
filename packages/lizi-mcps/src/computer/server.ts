@@ -2402,8 +2402,16 @@ function withoutDuplicateElements(name: string, data: unknown): unknown {
   const markdown = (data as { tree_markdown?: unknown }).tree_markdown;
   if (typeof markdown !== 'string' || markdown.trim().length === 0) return data;
   if (!('elements' in data)) return data;
-  const { elements: _elements, ...rest } = data as Record<string, unknown>;
-  return rest;
+  const { elements, ...rest } = data as Record<string, unknown>;
+  if (!Array.isArray(elements)) return rest;
+  // Markdown names each row, but the destination of a link is structured-only.
+  const links: Array<{ element_index: number; url: string }> = [];
+  for (const element of elements) {
+    if (Number.isInteger(element?.element_index) && typeof element.url === 'string' && element.url.length > 0) {
+      links.push({ element_index: element.element_index, url: element.url });
+    }
+  }
+  return links.length ? { ...rest, links } : rest;
 }
 
 /**

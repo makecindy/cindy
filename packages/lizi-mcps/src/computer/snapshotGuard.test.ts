@@ -403,16 +403,17 @@ describe('computer snapshot guard', () => {
     await h.cleanup();
   });
 
-  it('registers tokens from a Markdown-plus-elements read and keeps only Markdown for the model', async () => {
+  it('registers tokens from a Markdown-plus-elements read and preserves the revision and link targets for the model', async () => {
     const callTool = vi.fn(async (name: string) => {
       if (name === 'get_window_state') {
         return {
           ok: true,
           snapshot_id: 's0000002d',
-          tree_markdown: '- [0] AXWindow "Calc"\n  - [1] AXButton (7)',
+          ui_tree_revision: 17,
+          tree_markdown: '- [0] AXWindow "Calc"\n  - [1] AXLink "Docs"',
           elements: [
             { element_index: 0, element_token: 's0000002d:0' },
-            { element_index: 1, element_token: 's0000002d:1' },
+            { element_index: 1, element_token: 's0000002d:1', url: 'https://example.test/docs' },
           ],
         };
       }
@@ -422,9 +423,11 @@ describe('computer snapshot guard', () => {
 
     const observed = await h.call('get_window_state', { pid: 100, window_id: 1 });
     expect(observed.data).toEqual({
+      ui_tree_revision: 17,
+      links: [{ element_index: 1, url: 'https://example.test/docs' }],
       ok: true,
       snapshot_id: 's0000002d',
-      tree_markdown: '- [0] AXWindow "Calc"\n  - [1] AXButton (7)',
+      tree_markdown: '- [0] AXWindow "Calc"\n  - [1] AXLink "Docs"',
     });
 
     expect((await h.call('click', { pid: 100, window_id: 1, element_token: 's0000002d:1' })).ok).toBe(true);
@@ -790,7 +793,7 @@ describe('password fields', () => {
       const state = observe
         ? (await h.call('click', { pid: 1, window_id: 2, x: 1, y: 1, observe: {} })).observation as Record<string, unknown>
         : await h.call('get_window_state', { pid: 1, window_id: 2 });
-      for (const [tool, extra] of [['type_text', { text: 'synthetic' }], ['set_value', { value: 'synthetic' }]] as const) {
+      for (const [tool, extra] of [['type_text', { text: 'synthetic', literal: true }], ['set_value', { value: 'synthetic' }]] as const) {
         expect(await h.call(tool, { pid: 1, window_id: 2, element_token: 'w:1', ...extra })).toMatchObject({
           ok: false,
           errorCode: 'SECURE_FIELD',
@@ -801,8 +804,9 @@ describe('password fields', () => {
       }
       expect(isSecureTarget).toHaveBeenCalledWith({ pid: 1, point: { x: 60, y: 70 } });
       expect(dispatch).toHaveBeenCalledTimes(observe ? 2 : 1);
-      expect(await h.call('type_text', { pid: 1, window_id: 2, element_token: 'w:0', text: 'someone@example.test' }))
+      expect(await h.call('type_text', { pid: 1, window_id: 2, element_token: 'w:0', text: 'sample</text>', literal: true }))
         .toMatchObject({ ok: true });
+      expect(dispatch).toHaveBeenLastCalledWith('type_text', expect.objectContaining({ text: 'sample</text>', literal: true }), expect.anything());
       // Plain typing lands in the focused element.
       focusedSecure = true;
       expect(await h.call('type_text', { pid: 1, text: 'synthetic' })).toMatchObject({ errorCode: 'SECURE_FIELD' });
