@@ -423,6 +423,28 @@ describe('sanitizeGhostCardHtml · 图标位(data-ghost-icon)', () => {
   });
 });
 
+// 协议 plugin-card-structured(2026-12-05):通用结构提示是手机原生绘制的依据。不合格的值、挂错的标签
+// 必须只丢属性(元素和文字保留),否则手机会把任意插件写的值当状态/进度画出来。
+describe('sanitizeGhostCardHtml · 通用结构提示(data-ghost-status / progress / row …)', () => {
+  it.each([
+    ['<span data-ghost-status="running">a</span>', '<span data-ghost-status="running">a</span>'],
+    ['<span data-ghost-status="exploded">a</span><b data-ghost-status="success">b</b>', '<span>a</span><b>b</b>'],
+    ['<div data-ghost-progress=" success, failure ,queued">p</div>', '<div data-ghost-progress="success,failure,queued">p</div>'],
+    ['<div data-ghost-progress="success,done">p</div><span data-ghost-progress="success">s</span>', '<div>p</div><span>s</span>'],
+    [`<div data-ghost-progress="${Array(61).fill('success').join(',')}">p</div>`, '<div>p</div>'],
+    ['<div data-ghost-callout="x"><div data-ghost-details>d</div></div>', '<div data-ghost-callout=""><div data-ghost-details="">d</div></div>'],
+    ['<div data-ghost-row><span data-ghost-row-end>2 分</span></div><div data-ghost-row="2">s</div><div data-ghost-row="3">t</div>',
+      '<div data-ghost-row=""><span data-ghost-row-end="">2 分</span></div><div data-ghost-row="2">s</div><div>t</div>'],
+    ['<button data-ghost-action="a:more" data-ghost-disclosure="open">d</button><button data-ghost-disclosure="wide">e</button>',
+      '<button data-ghost-disclosure="open" aria-expanded="true" data-ghost-action="a:more" type="button">d</button><button type="button">e</button>'],
+    // The expanded state readers hear comes from the validated marker, never from the plugin's own ARIA.
+    ['<button aria-expanded="true" data-ghost-disclosure="closed">c</button><button aria-expanded="true">f</button>',
+      '<button data-ghost-disclosure="closed" aria-expanded="false" type="button">c</button><button type="button">f</button>'],
+  ])('%s', (input, output) => {
+    expect(ok(input)).toBe(output);
+  });
+});
+
 // 模型下拉框:宿主据此在按钮下方弹模型列表,并凭紧跟动作的这段字面量核对动作确实声明了下拉框。
 describe('sanitizeGhostCardHtml · 模型下拉框(data-ghost-model-select)', () => {
   it('只挂在有动作的 button 上,值只留合格的模型选择', () => {

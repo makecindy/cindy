@@ -2879,9 +2879,10 @@ it.each([
         beginAgentSwitchOperation: () => () => {}, sessionNavigationVersionRef: { current: 1 },
         resolveModelGroup: async () => result, setDetachedBindingKey: () => {},
         toast: { success: () => {}, warning: () => {} }, pluginEngineSwitchSelectRef: { current: writeModel },
-        isPluginEngineEffort: () => true,
+        isPluginEngineEffort: () => true, uiLocale: 'en', modelGroupSwitchLocationName: (id: string) => id,
+        modelGroupSwitchFailedText: () => 'failed', modelGroupSwitchUnavailableText: () => 'unavailable',
         stageSessionModelGroup: async (id: string, selection: unknown, deferSelection: unknown) =>
-          (await handlers.bindSession({ sessionId: id, selection, deferSelection }))?.deferred === true,
+          ({ staged: (await handlers.bindSession({ sessionId: id, selection, deferSelection }))?.deferred === true }),
         bindModelGroupSession: async (id: string, selection: unknown, picked: typeof result, opts: object) =>
           handlers.bindSession({ sessionId: id, selection, route: picked.route, ...opts }),
       });

@@ -30,6 +30,8 @@ import {
   buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
   formatHostModelGroupSwitchOfferModel,
+  hostModelGroupUnavailableText,
+  isHostModelGroupTaskMissing,
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
   hostModelGroupHint,
@@ -288,11 +290,47 @@ describe('the host computer\'s model groups over device-link', () => {
     const maker = { bindModelGroupSession: vi.fn(async () => ({ deferred: true })) };
     await expect(stageHostSessionModelGroup(maker, 'task', 'daily', {
       effort: 'high', fastMode: false, location: { agentDeviceId: null },
-    })).resolves.toBe(true);
+    })).resolves.toEqual({ staged: true });
     expect(maker.bindModelGroupSession).toHaveBeenCalledExactlyOnceWith({
       sessionId: 'task', selection: { type: 'route', id: 'daily' },
       deferSelection: { effort: 'high', fastMode: false, location: { agentDeviceId: null } },
     });
+  });
+
+  // unit (#15910): a refused stage keeps the host's reason so the app can say what stopped it,
+  // and a task the host no longer has is told apart from an older host lacking the channel.
+  it('returns the host refusal when staging a route fails', async () => {
+    const refusal = Object.assign(new Error('[NOT_FOUND] Task not found'), { code: 'NOT_FOUND' });
+    const maker = { bindModelGroupSession: vi.fn(async () => { throw refusal; }) };
+    const stage = await stageHostSessionModelGroup(maker, 'task', 'daily');
+    expect(stage).toEqual({ staged: false, error: refusal });
+    expect(isHostModelGroupTaskMissing(refusal)).toBe(true);
+    expect(isHostModelGroupTaskMissing(new Error("[NOT_FOUND] no local IPC handler for channel 'model-groups:bind-session'"))).toBe(false);
+    expect(isHostModelGroupTaskMissing(new Error('[HARNESS_SWITCH_NOT_READY] Model selection changed'))).toBe(false);
+  });
+
+  // unit (#15910): with no usable source the notice says why each source was skipped.
+  it('explains why each source of an unavailable route was skipped', () => {
+    const unavailable = parseHostModelGroupResult({
+      outcome: 'unavailable', groupName: 'Expert', trace: [
+        { state: 'skipped', why: 'limited', modelName: 'Opus', sourceName: 'Anthropic', model: 'opus', providerId: 'anthropic' },
+        { state: 'skipped', why: 'unavailable', modelName: 'GPT', sourceName: 'OpenAI', agentDeviceId: 'studio' },
+        { state: 'skipped', why: 'somethingNew', modelName: 'Future', sourceName: 'Lab' },
+        { state: 'standby', why: 'standby', modelName: 'Kept', sourceName: 'Lab' },
+      ],
+    });
+    const t = ((key: string, values?: Record<string, unknown>) =>
+      (values ? `${key}${JSON.stringify(values)}` : key)) as unknown as Parameters<typeof hostModelGroupUnavailableText>[2];
+    const text = hostModelGroupUnavailableText(unavailable, 'Fallback', t, (id) => `Device(${id})`);
+    expect(text.startsWith('models.modelGroups.picker.switchUnavailableWhy')).toBe(true);
+    expect(text).toContain('Opus · Anthropic');
+    expect(text).toContain('models.modelGroups.why.limited');
+    expect(text).toContain('Device(studio)');
+    expect(text).toContain('models.modelGroups.why.unavailable');
+    expect(text).not.toContain('Future');
+    expect(text).not.toContain('Kept');
+    expect(hostModelGroupUnavailableText(parseHostModelGroupResult({ outcome: 'unavailable', groupName: '', trace: [] }), 'Fallback', t, String))
+      .toBe('models.modelGroups.picker.switchUnavailable{"name":"Fallback"}');
   });
 
   it('records which source the task uses when the host picked one', () => {
@@ -932,6 +970,27 @@ describe('host model group strategies', () => {
       modelId: 'claude-opus',
       agentDeviceId: null,
     });
+
+    // Synthetic sroute: entries must strip member subscriptionPool alongside subscriptionAccountPool.
+    const createdSub = {
+      id: 'openai-sub-a1b2c3d4', name: 'OpenAI · two', source: 'builtin', agents: ['codex'], connected: true,
+      auth: { method: 'oauth' }, subscriptionPool: 'openai', subscriptionAccountPool: 'openai', routing: {},
+      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const subPayload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: createdSub.id }] }],
+      expandedRoutes: [{
+        id: 'auto:openai:gpt-6', name: 'GPT-6', strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [{ agentKind: 'codex', providerId: createdSub.id, model: 'gpt-6' }],
+      }],
+    });
+    const mergedSub = withMobileSourceRouteProviders([createdSub], subPayload);
+    const virtualSub = mergedSub.providers.find((item) => item.id === 'sroute:auto:openai');
+    expect(virtualSub).toBeDefined();
+    expect(virtualSub?.subscriptionPool).toBeUndefined();
+    expect(virtualSub?.subscriptionAccountPool).toBeUndefined();
   });
 });
 
@@ -970,7 +1029,8 @@ it.each([
     maker, nextAgentDeviceId: null, agentLocationMovable: true, selectComposerPluginEngine,
     selectUnifiedComposerModel: vi.fn(), sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
     deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
-    stageHostSessionModelGroup, applyHostModelGroupResult,
+    stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [],
+    hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String,
   };
   const pick = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
   expect(await pick('r')).toBe(true);

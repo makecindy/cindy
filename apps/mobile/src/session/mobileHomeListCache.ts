@@ -1,5 +1,6 @@
 import { utf8ByteLength } from './utf8ByteLength';
 export { utf8ByteLength } from './utf8ByteLength';
+import { registerBackgroundCacheFlusher } from './backgroundCacheFlushRegistry';
 import { projectAliasesForCache } from './remoteProjectAliases';
 import { cachedProjectAliases, projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 import { normalizeHomeDisplayOrder, type HomeDisplayOrder } from './homeProjectOrder';
@@ -209,27 +210,38 @@ export function rememberHomeDisplayOrder(userId: string, order: HomeDisplayOrder
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 // 写入代际:clear(登出)自增以作废 in-flight 写入。
 let writeEpoch = 0;
-let pendingCollect: (() => readonly RemoteSession[]) | null = null;
+let pendingPersist: { userId: string; collect: () => readonly RemoteSession[] } | null = null;
+
+/** Flush any pending debounced home-list snapshot immediately (e.g. when entering inactive/background). */
+export function flushHomeListSnapshotPersist(): Promise<void> {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  const pending = pendingPersist;
+  pendingPersist = null;
+  if (!pending) return pendingWrite;
+  try {
+    return cacheHomeListSnapshot(pending.userId, pending.collect()).catch(() => undefined);
+  } catch {
+    // collect 本身抛错也静默:回写失败最多损失一次快照更新,不能影响首页交互。
+    return Promise.resolve();
+  }
+}
 
 export function scheduleHomeListSnapshotPersist(
   userId: string,
   collect: () => readonly RemoteSession[],
   debounceMs: number = HOME_LIST_PERSIST_DEBOUNCE_MS,
 ): void {
-  pendingCollect = collect;
+  pendingPersist = { userId, collect };
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
-    persistTimer = null;
-    const fn = pendingCollect;
-    pendingCollect = null;
-    if (!fn) return;
-    try {
-      void cacheHomeListSnapshot(userId, fn()).catch(() => undefined);
-    } catch {
-      // collect 本身抛错也静默:回写失败最多损失一次快照更新,不能影响首页交互。
-    }
+    void flushHomeListSnapshotPersist();
   }, debounceMs);
 }
+
+registerBackgroundCacheFlusher('home-list', flushHomeListSnapshotPersist);
 
 // 登出清空:必须先取消 pending 回写定时器——否则登出清掉缓存后,残留定时器会把上一账号的
 // 快照重新写回(跨账号数据泄漏)。隐私口径:显式登出后设备上不留任何账号的列表快照,
@@ -245,7 +257,7 @@ export async function clearCachedHomeListSnapshot(): Promise<void> {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  pendingCollect = null;
+  pendingPersist = null;
   await enqueueHomeCacheWrite(async () => {
     const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
     const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));

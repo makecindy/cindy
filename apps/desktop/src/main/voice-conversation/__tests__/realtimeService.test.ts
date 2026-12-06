@@ -8,7 +8,7 @@ import { SpeechError } from '../speechError.js';
 import { nativeVoiceCallInstructions, type NativeVoiceCallReference } from '@cindy/maker-core';
 import type { CompanionCallDialogue } from '../dialogue.js';
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
-import { CINDY_REALTIME_MODEL_ID } from '../../../shared/realtimeVoice.js';
+import { CINDY_REALTIME_MODEL_ID, type RealtimeVoiceGuide } from '../../../shared/realtimeVoice.js';
 import { resolveRealtimeConnection, type RealtimeConnection } from '../realtimeModels.js';
 
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
@@ -22,8 +22,15 @@ afterEach(async () => {
 async function fixture(
   protocol: 'qwen-audio-realtime' | 'openai-realtime' | 'glm-realtime' = 'qwen-audio-realtime',
   rejectStatus?: number,
-  extraDeps?: { realtimeDialRetryDelaysMs?: readonly number[] },
+  onSessionUpdateOrExtraDeps?:
+    | ((socket: WebSocket, update: { event_id?: string; session: object }) => void)
+    | { realtimeDialRetryDelaysMs?: readonly number[] },
+  extraDepsArg?: { realtimeDialRetryDelaysMs?: readonly number[] },
 ) {
+  const onSessionUpdate =
+    typeof onSessionUpdateOrExtraDeps === 'function' ? onSessionUpdateOrExtraDeps : undefined;
+  const extraDeps =
+    typeof onSessionUpdateOrExtraDeps === 'object' ? onSessionUpdateOrExtraDeps : extraDepsArg;
   const handshakeLocales: (string | undefined)[] = [];
   const server = new WebSocketServer({
     host: '127.0.0.1',
@@ -53,7 +60,10 @@ async function fixture(
     socket.on('message', (bytes) => {
       const e = JSON.parse(bytes.toString());
       received.push(e);
-      if (e.type === 'session.update') socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      if (e.type === 'session.update') {
+        if (onSessionUpdate) onSessionUpdate(socket, e);
+        else socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      }
     });
   });
   const deps = {
@@ -133,6 +143,53 @@ it('uses the native production call entrance with exact ownership, mute generati
   await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
 });
 
+// Main integration: close the original loopback socket after the retry frame
+// but before ACK. The new socket needs its own initial setup, not a new refresh.
+it.each(['accepted', 'rejected'] as const)('uses the refreshed guide on a new connection without granting another refresh (%s)', async outcome => {
+  const guide = (voice: string, max: number): RealtimeVoiceGuide => ({
+    voices: [{ id: voice, name: voice }], defaultVoiceId: voice,
+    speed: { min: 0.5, max, default: 1 }, tools: { supported: true },
+    inputTranscription: { supported: false },
+  });
+  let current = guide('old', 2);
+  const sockets: WebSocket[] = [];
+  const f = await fixture('openai-realtime', undefined, (socket, update) => {
+    sockets.push(socket);
+    if (sockets.length === 2) return socket.close(1011);
+    if (sockets.length === 1 || outcome === 'rejected') {
+      socket.send(JSON.stringify({
+        type: 'error', error: { code: 'realtime_guide_outdated', type: 'invalid_request_error',
+          param: 'session.audio.output.speed', event_id: update.event_id },
+      }));
+    } else socket.send(JSON.stringify({ type: 'session.updated', session: update.session }));
+  });
+  const readGuide = vi.fn(async (_id: string, force: boolean) => {
+    if (force) current = guide('new', 1.25);
+    return current;
+  });
+  const service = new VoiceConversationService({ ...f.deps, realtimeGuide: readGuide });
+  cleanups.unshift(async () => { await service.end(1); });
+  const selection = {
+    ...f.selection, providerId: 'xd', agent: undefined, modelId: 'cindy/example-voice', voice: 'old', speed: 2,
+  };
+  const start = service.start(1, selection);
+  if (outcome === 'accepted') await expect(start).resolves.toMatchObject({ callId: selection.callId });
+  else await expect(start).rejects.toThrow('realtime_guide_outdated');
+
+  expect(sockets).toHaveLength(3);
+  expect(sockets[0]).toBe(sockets[1]);
+  expect(sockets[2]).not.toBe(sockets[1]);
+  // A guide that no longer lists the saved voice means the model changed, so the
+  // refreshed connection takes the new guide's default voice and default speed.
+  expect(f.received.filter(e => e.type === 'session.update').map(e => e.session.audio.output)).toEqual([
+    expect.objectContaining({ voice: 'old', speed: 2 }),
+    expect.objectContaining({ voice: 'new', speed: 1 }),
+    expect.objectContaining({ voice: 'new', speed: 1 }),
+  ]);
+  expect(readGuide.mock.calls.map(([, force]) => force)).toEqual([false, true, false]);
+  expect(f.deps.emit.mock.calls.filter(([, event]) => event.event.type === 'error')).toHaveLength(outcome === 'rejected' ? 1 : 0);
+});
+
 it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket refusal', async (status) => {
   const f = await fixture('openai-realtime', status, { realtimeDialRetryDelaysMs: [] });
   const baseUrl = f.deps.realtimeConnection().url.replace('ws:', 'http:') + '/fixture-path';
@@ -163,6 +220,10 @@ it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket ref
       providers: gateway ? BUNDLED_CATALOG.providers : [privateProvider],
     },
     gatewayAllowed: gateway,
+    gatewayModels: gateway ? [{
+      id: selection.modelId, mode: 'realtime', availability: 'available',
+      modalities: { input: ['audio'], output: ['audio'] },
+    }] : [],
     disabled: () => false,
     readKey: () => 'fixture-byok-key',
     gatewayConnection: () => ({ baseUrl, apiKey: 'fixture-gateway-key' }),
@@ -174,7 +235,7 @@ it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket ref
   expect(f.deps.log.warn).toHaveBeenCalledExactlyOnceWith('realtime session disconnected', {
     callId: selection.callId,
     provider: gateway ? 'xd' : 'custom',
-    requestedModel: gateway ? CINDY_REALTIME_MODEL_ID : 'custom',
+    requestedModel: 'custom',
     credentialSource: gateway ? 'gateway' : 'byok',
     protocol: 'openai-realtime',
     stage: 'websocket_handshake',
@@ -1487,4 +1548,114 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     ),
   );
   await service.end(1, 'dictation-reconnecting');
+});
+
+// 测试价值：生产入口 VoiceConversationService nativeChatSync 回执与重连补推；
+// 保护实时连接在重连窗口中返回 false 阻止 dialogue 提前推进游标，并在重连就绪后触发 requestChatSync；
+// 最小失败输入为断线重连期间触发 nativeChatSync；现有服务测试未覆盖聊天同步投递回执；tier unit。
+it('returns false from nativeChatSync while reconnecting and invokes requestChatSync after reconnect', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  const sockets: WebSocket[] = [];
+  let releaseSecondHandshake!: () => void;
+  const secondHandshakeGate = new Promise<void>((resolve) => {
+    releaseSecondHandshake = resolve;
+  });
+  let secondHandshakeArrived!: () => void;
+  const waitForSecondHandshake = new Promise<void>((resolve) => {
+    secondHandshakeArrived = resolve;
+  });
+  server.on('connection', (socket) => {
+    const connIdx = sockets.length;
+    sockets.push(socket);
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      if (e.type === 'session.update') {
+        if (connIdx === 1) {
+          secondHandshakeArrived();
+          void secondHandshakeGate.then(() => {
+            if (socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+            }
+          });
+        } else {
+          socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+        }
+      }
+    });
+  });
+
+  let capturedChatSync: ((update: { messages: Array<{ role: 'user'; text: string }>; state: null }) => unknown) | undefined;
+  const requestChatSync = vi.fn();
+  const dialogue = {
+    start: vi.fn(async () => {}),
+    end: vi.fn(async () => {}),
+    nativeContext: () => 'Cindy',
+    nativeReconnectContext: () => 'Cindy',
+    beginNativeTurn: vi.fn(),
+    nativeTurn: vi.fn(() => true),
+    nativeHandoff: vi.fn(async () => true),
+    nativeInterrupt: vi.fn(),
+    requestChatSync,
+  };
+  const emit = vi.fn();
+  const service = new VoiceConversationService({
+    owner: () => 'owner-a',
+    hasDictation: () => false,
+    assertCompanion: async () => {},
+    models: () => [],
+    createDialogue: (_sel, _emit, _res, _prog, _loc, nativeChatSync) => {
+      capturedChatSync = nativeChatSync as typeof capturedChatSync;
+      return dialogue as unknown as CompanionCallDialogue;
+    },
+    realtimeConnection: () => ({
+      protocol: 'openai-realtime',
+      url: `ws://127.0.0.1:${port}`,
+      headers: {},
+    }),
+    realtimeReconnectDelaysMs: [20],
+    createProvider: vi.fn(async () => {
+      throw new Error('no sidecar');
+    }),
+    connection: vi.fn((): never => {
+      throw new Error('TTS must not start');
+    }),
+    fetch: vi.fn(),
+    emit,
+  });
+  cleanups.push(async () => {
+    await service.end(1);
+    for (const s of server.clients) s.terminate();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  await service.start(1, {
+    mode: 'realtime',
+    providerId: 'xd',
+    modelId: 'cindy/realtime',
+    protocol: 'openai-realtime',
+    voice: 'marin',
+    botId: 'buddy',
+    sessionId: 'canonical',
+    callId: 'sync-receipt-call',
+  });
+  expect(capturedChatSync?.({ messages: [{ role: 'user', text: 'online' }], state: null })).toBe(true);
+
+  // Drop active socket -> while reconnecting (held before session.updated), nativeChatSync returns false;
+  // once reconnected, requestChatSync fires.
+  sockets[0]!.close(1001);
+  await waitForSecondHandshake;
+  expect(capturedChatSync?.({ messages: [{ role: 'user', text: 'mid-reconnect' }], state: null })).toBe(false);
+  releaseSecondHandshake();
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        callId: 'sync-receipt-call',
+        event: { type: 'realtime-reconnected' },
+      }),
+    ),
+  );
+  expect(requestChatSync).toHaveBeenCalledTimes(2);
 });

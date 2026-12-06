@@ -1564,6 +1564,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       input?: unknown;
       mcpToolName?: unknown;
       acpInputPatch?: unknown;
+      acpKind?: unknown;
+      acpLocations?: unknown;
       runtimeActivity?: unknown;
     },
     agentMeta: AgentMeta | null,
@@ -1578,7 +1580,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const isSnapshot = data.runtimeActivity === 'snapshot';
     const mcpToolName = acpTool && typeof data.mcpToolName === 'string' ? data.mcpToolName : undefined;
     const persistedInput = redactToolInputForUntrustedBoundary(toolName, data.input);
-    const content = { toolUseId, toolName, input: persistedInput, ...(mcpToolName ? { mcpToolName } : {}) };
+    const content = {
+      toolUseId, toolName, input: persistedInput,
+      ...(mcpToolName ? { mcpToolName } : {}),
+      ...(acpTool && typeof data.acpKind === 'string' ? { acpKind: data.acpKind } : {}),
+      ...(acpTool && Array.isArray(data.acpLocations) ? { acpLocations: data.acpLocations } : {}),
+    };
 
     if (acpTool && data.acpInputPatch === true) {
       const persistId = updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId);

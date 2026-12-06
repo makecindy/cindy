@@ -16,16 +16,32 @@ function sleepSync(ms: number): void {
 }
 
 /** rename 遇瞬时锁短退避重试;EPERM/EEXIST 与其余错误立即上抛。 */
-function renameSyncWithRetry(from: string, to: string): void {
+export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false): void {
   for (let attempt = 0; ; attempt += 1) {
     try {
       fs.renameSync(from, to);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (attempt >= 3 || !code || !TRANSIENT_RENAME_CODES.has(code)) throw error;
+      const windowsPermission = retryWindowsPermission && process.platform === 'win32' && code === 'EPERM';
+      if (attempt >= 3 || !code || (!windowsPermission && !TRANSIENT_RENAME_CODES.has(code))) throw error;
       sleepSync(20 * (attempt + 1));
     }
+  }
+}
+
+/** The caller owns the returned staging path, which was exclusively created beside the destination. */
+export function stageExclusiveFileSync(file: string, content: string, mode: number, suffix = '.tmp'): string {
+  const temporary = path.join(path.dirname(file), '.cindy-' + crypto.randomUUID() + suffix);
+  const fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+    | (fs.constants.O_NOFOLLOW ?? 0), mode);
+  try {
+    try { fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); }
+    finally { fs.closeSync(fd); }
+    return temporary;
+  } catch (error) {
+    rmSyncQuiet(temporary);
+    throw error;
   }
 }
 

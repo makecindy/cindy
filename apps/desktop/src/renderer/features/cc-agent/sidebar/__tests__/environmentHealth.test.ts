@@ -577,6 +577,16 @@ describe('buildEnvironmentHealthAlerts', () => {
       descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc',
     });
 
+    const singleMissing = buildEnvironmentHealthAlerts({
+      worktreeRecycles: [
+        { id: 'a3', generation: 'g1', name: 'inspiring-cohen', path: '/wt/a3', state: 'paused', failures: 3, reason: 'missing' },
+      ],
+    });
+    expect(singleMissing[0]).toMatchObject({
+      kind: 'worktree-recycle',
+      descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleMissingDesc',
+    });
+
     const multi = buildEnvironmentHealthAlerts({
       worktreeRecycles: [
         { id: 'b2', generation: 'g2', name: 'brave-curie', path: '/wt/b2', state: 'paused', failures: 1, reason: 'identity' },

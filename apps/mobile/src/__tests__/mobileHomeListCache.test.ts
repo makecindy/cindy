@@ -652,4 +652,19 @@ describe('cached Home display order', () => {
     expect(byId.get('confirmed-desktop')?.source).toBe('desktop');
     expect(byId.get('unknown-source')?.source).toBeUndefined();
   });
+
+  it('flushes a pending debounced snapshot immediately when flushHomeListSnapshotPersist is called', async () => {
+    const {
+      clearCachedHomeListSnapshot,
+      flushHomeListSnapshotPersist,
+      getCachedHomeListSnapshot,
+      scheduleHomeListSnapshotPersist,
+    } = await import('@/session/mobileHomeListCache');
+    await clearCachedHomeListSnapshot();
+    scheduleHomeListSnapshotPersist(USER_ID, () => [makeSession('s-flush', 'dev-a', { title: 'Flushed' })], 60_000);
+    expect(await getCachedHomeListSnapshot(USER_ID)).toEqual([]);
+    await flushHomeListSnapshotPersist();
+    const restored = await getCachedHomeListSnapshot(USER_ID);
+    expect(restored[0]?.sessions[0]?.title).toBe('Flushed');
+  });
 });

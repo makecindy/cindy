@@ -1,3 +1,4 @@
+import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
@@ -219,6 +220,7 @@ export function createHostToolService(options: Options) {
       return runFeishuCard(input, session);
     },
     ...(options.scheduler ? { scheduler: {
+      captureFeishuDeliveryOwner: context => captureFeishuPlanOwner(context, () => current() && !options.profileHold?.()),
       ...options.scheduler,
       ...(options.getPluginPendingCallLookup ? {
         getPluginPendingCallSessionIds: (pluginId: string) => {

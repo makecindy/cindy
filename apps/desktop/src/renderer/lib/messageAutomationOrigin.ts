@@ -3,7 +3,11 @@ import type {
   MessageSchedulerOrigin,
   StoredMessageOrigin,
 } from '@/lib/ccAgent.types';
-import { readMessageSourceGroupRequest, readMessageSourceGroupThread } from '@cindy/maker-shared/message-source';
+import {
+  readMessageSourceGroupRequest,
+  readMessageSourceGroupThread,
+  sanitizeSourceMessageClientId,
+} from '@cindy/maker-shared/message-source';
 import { isOrcaMessageSender, readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 
 /**
@@ -32,6 +36,9 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
   }
   if (value.kind !== 'session' && value.kind !== 'orca') return undefined;
   const senderSessionId = readNonEmptyString(value.senderSessionId);
+  const senderMessageClientId = senderSessionId
+    ? sanitizeSourceMessageClientId(value.senderMessageClientId)
+    : undefined;
   if (value.kind === 'orca') {
     const orcaSenderLabel = readNonEmptyString(value.senderLabel);
     const orcaAutoBridge = value.autoBridge === true;
@@ -40,6 +47,7 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
       kind: 'session',
       orca: true,
       ...(senderSessionId ? { senderSessionId } : {}),
+      ...(senderMessageClientId ? { senderMessageClientId } : {}),
       ...(orcaSenderLabel ? { orcaSenderLabel } : {}),
       ...(orcaAutoBridge ? { orcaAutoBridge: true } : {}),
     };
@@ -60,6 +68,7 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
   return {
     kind: 'session',
     senderSessionId,
+    ...(senderMessageClientId ? { senderMessageClientId } : {}),
     ...(senderSessionTitle ? { senderSessionTitle } : {}),
     ...(senderBotId ? { senderBotId, ...(senderBotName ? { senderBotName } : {}) } : {}),
   };
@@ -110,6 +119,7 @@ export function orcaMessageSender(
         kind: 'orca',
         ...(origin.orcaSenderLabel ? { senderLabel: origin.orcaSenderLabel } : {}),
         ...(origin.senderSessionId ? { senderSessionId: origin.senderSessionId } : {}),
+        ...(origin.senderMessageClientId ? { senderMessageClientId: origin.senderMessageClientId } : {}),
         ...(origin.orcaAutoBridge || origin.orcaAutoBridgeBatchCount ? { autoBridge: true } : {}),
         ...(origin.orcaAutoBridgeBatchCount ? { autoBridgeBatchCount: origin.orcaAutoBridgeBatchCount } : {}),
       },

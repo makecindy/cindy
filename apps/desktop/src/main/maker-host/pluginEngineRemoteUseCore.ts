@@ -73,6 +73,12 @@ export function createPluginEngineRemoteUse(ports: PluginEngineRemoteUseStorePor
     return !!harness && isPluginEngineUsable(harness) && pluginEngineRemoteUse(harness).enabled;
   }
 
+  function supportsPluginEngineHostToolsOnly(providerId: string): boolean {
+    if (pluginEngineHostProviderIdFromProviderId(providerId)) return false;
+    const key = pluginEngineKeyFromProviderId(providerId);
+    return !!key && getPluginHarnessRegistry().list().some(harness => harness.key === key && harness.hostToolsOnly === true);
+  }
+
   /**
    * The engine named by a task `providerId` can serve a cross-account shared friend right now:
    * listed, not unavailable, remote use enabled, and `guestWorkspace` published by the plugin.
@@ -117,6 +123,7 @@ export function createPluginEngineRemoteUse(ports: PluginEngineRemoteUseStorePor
     isPluginEngineOfferedRemotely,
     isPluginEngineOfferedToGuests,
     isPluginEngineModelTurnedOff,
+    supportsPluginEngineHostToolsOnly,
     hasPluginEngineOfferedRemotely,
     setPluginEngineRemoteUse,
   };

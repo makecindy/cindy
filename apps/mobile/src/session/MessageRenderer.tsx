@@ -54,9 +54,11 @@ import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import {
   messageReadingPosition,
   shouldRestoreMobileReadingPosition,
+  subscribeMessageReadingPositionHydration,
   type MessageReadingPosition,
 } from './messageReadingPosition';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
+import { PlanStepLight } from './PlanStepLight';
 import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvocations';
 import { useAuth } from '@/auth/AuthContext';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
@@ -82,7 +84,7 @@ import { LOCAL_SEND_FRESH_MS, localSendStartedAt } from '@/session/localSendMoti
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
 import { createScrollDebugSampler } from '@/debug/scrollDebugSampler';
 import { errorText, resolvedUrlKind } from '@/debug/fileDiagnostics';
-import { createContext, Fragment, lazy, memo, Suspense, useId, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
+import { createContext, Fragment, lazy, memo, Suspense, useId, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageLoadingImage, MessageImagePlaceholder } from './MessageLoadingImage';
 import { ChatMediaTintColor } from './ChatMediaTint';
@@ -418,6 +420,7 @@ import type {
 } from '@/session/mediaPlayerWebViewHtml';
 import { formatAgentSwitchLocationLabel, formatMobileSystemCard, handoffCoverageKey } from '@/session/systemCard';
 import { MobileBoundaryNotice } from '@/session/MobileBoundaryNotice';
+import { formatModelRecoveryAction, formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import {
   getMobileAutoResumePresentation,
   isMobileAutoResumeRowInFlight,
@@ -499,6 +502,7 @@ import { i18n } from '@/i18n';
 import { formatLocalizedDuration } from '@/session/sessionDurationFormat';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
+import { useMinuteNow } from '@/utils/useMinuteNow';
 import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
 import type { HistoryReadingTail, HistoryWorkLine } from '@cindy/maker-shared/message-window';
@@ -544,6 +548,8 @@ const STICKY_SHARE_CHECK_THROTTLE_MS = 150;
 // LegendList 变高 item 的初始估高(仅影响首帧布局定位,LegendList 挂载后按实测尺寸修正)。
 /** Bound the hidden initial correction so live measurement churn cannot blank the list for seconds. */
 const MOBILE_INITIAL_REVEAL_MAX_MS = 300;
+const WAITING_FOR_ENTRY_BOOKMARK = Symbol('waiting for reading bookmark');
+const noReadingPositionHydration = () => false;
 /** Maximum time a native imperative scroll may be reported as in-flight. */
 const MOBILE_PROGRAMMATIC_SCROLL_SETTLE_MS = 1000;
 /** Animated jump-to-latest commands get a little more time to settle. */
@@ -700,8 +706,10 @@ interface MessageActions {
   onDeleteMessage?: (clientId: string) => void;
   onLoadEarlier?: () => void | Promise<void>;
   onOpenForkOrigin?: () => void;
-  /** 「由任务「X」发送」来源标签点击:跳到同一设备上的来源任务。 */
-  onOpenOriginSession?: (sessionId: string) => void;
+  /** 「由任务「X」发送」来源标签点击:跳到同一设备或指定设备上的来源任务与来源对话段。 */
+  onOpenOriginSession?: (sessionId: string, focusClientId?: string) => void;
+  /** 群聊来源（sourceGroup / groupRequest / groupThread）点击:跳到原群聊及对应消息或话题。 */
+  onOpenSourceGroup?: (group: { groupId: string; messageId?: string; threadRootId?: string }) => void;
   /**
    * 本机(这台手机)的 device-link 设备 id:设备来源标签只标「别的设备」发来的消息,
    * 本机发出的不标(shouldShowSourceDevice)。
@@ -804,6 +812,7 @@ export function MessageRenderer({
   onRetryImageDelivery,
   onOpenForkOrigin,
   onOpenOriginSession,
+  onOpenSourceGroup,
   viewerDeviceId,
   onOpenSourceDevice,
   onOpenSessionLink,
@@ -923,6 +932,9 @@ export function MessageRenderer({
   const styles = useThemedStyles(makeStyles);
   const historyActive = useMessageHistoryActive();
   const { accountGeneration } = useAuth();
+  const bookmarkDeviceId = scrollResetKey ? remoteDeviceId : undefined;
+  const historyViewportKey = useMemo(() => JSON.stringify([accountGeneration, bookmarkDeviceId, scrollResetKey]),
+    [accountGeneration, bookmarkDeviceId, scrollResetKey]);
   const richContent = useMemo(() => (Platform.OS === 'android' ? new RichContentRuntime() : null),
     [scrollResetKey, remoteDeviceId, accountGeneration]);
   useEffect(() => () => richContent?.clear(), [richContent]);
@@ -930,16 +942,19 @@ export function MessageRenderer({
   const listRef = useRef<LegendListRef>(null);
   const messageListVisibility = useMemo(() => new MessageListVisibility(
     () => listRef.current?.getNativeScrollRef()?.getBoundingClientRect?.(),
-  ), [scrollResetKey]);
+  ), [historyViewportKey]);
   const tableDocuments = useTableDocumentList(richContent);
   const historyPositioning = useMessageHistoryPositioning();
   const historyPositioningRef = useRef(historyPositioning);
   historyPositioningRef.current = historyPositioning;
   const historyActiveRef = useRef(historyActive);
   historyActiveRef.current = historyActive;
-  const readingPosition = useMemo(() => scrollResetKey && remoteDeviceId
-    ? messageReadingPosition(remoteDeviceId, scrollResetKey) : null, [remoteDeviceId, scrollResetKey]);
-  const reopeningPosition = useMemo(() => readingPosition?.read(), [readingPosition]);
+  const readingPosition = useMemo(() => scrollResetKey && bookmarkDeviceId
+    ? messageReadingPosition(bookmarkDeviceId, scrollResetKey) : null, [bookmarkDeviceId, scrollResetKey, accountGeneration]);
+  const bookmarkHydrating = useSyncExternalStore(
+    subscribeMessageReadingPositionHydration, readingPosition?.isHydrating ?? noReadingPositionHydration,
+    noReadingPositionHydration,
+  );
   const readingPositionActiveRef = useRef(isReadingPositionActive);
   readingPositionActiveRef.current = isReadingPositionActive;
   const itemStructureIdentity = itemsStructureKey ?? items;
@@ -951,25 +966,10 @@ export function MessageRenderer({
     () => typeof readingTailFresh === 'function' ? readingTailFresh() : readingTailFresh, [readingTailFresh],
   );
   const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(
-    reopeningPosition, canUseReadingTail() ? readingTailRef.current : undefined,
+    readingPosition?.read(), canUseReadingTail() ? readingTailRef.current : undefined,
   );
   // undefined = new activation; null = consumed or yielded to a user action.
-  const entryBookmarkRef = useRef<MessageReadingPosition | null | undefined>(undefined);
-  const lastActiveTailRef = useRef<HistoryReadingTail>(undefined);
-  useLayoutEffect(() => {
-    if (historyActive && historyPositioning && canUseReadingTail() && readingTail) {
-      lastActiveTailRef.current = readingTail;
-    }
-  }, [historyActive, historyPositioning, readingPosition, readingTail, canUseReadingTail]);
-  useLayoutEffect(() => {
-    if (!historyActive || !readingPosition) return;
-    return () => {
-      const saved = readingPosition.read();
-      const tail = lastActiveTailRef.current;
-      lastActiveTailRef.current = undefined;
-      if (saved && !saved.atEnd && tail) readingPosition.write({ ...saved, readingTail: tail });
-    };
-  }, [historyActive, readingPosition]);
+  const entryBookmarkRef = useRef<MessageReadingPosition | typeof WAITING_FOR_ENTRY_BOOKMARK | null | undefined>(undefined);
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(itemsForStructureRef.current),
     [itemStructureIdentity],
@@ -1095,7 +1095,7 @@ export function MessageRenderer({
   const initialRevealAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
   const initialRevealProgress = useMemo(
     () => new Animated.Value(0),
-    [scrollResetKey],
+    [historyViewportKey],
   );
   const [listRevealed, setListRevealed] = useState(false);
   // Animate a disposable cover, never the retained list. Fabric can restore an
@@ -1121,15 +1121,15 @@ export function MessageRenderer({
   // Main immediately requests another page when a prepend only expands the first collapsed
   // `Worked for` row. The app-owned anchor transaction settles first, then consumes this one-shot.
   const regroupedHistoryContinuationRef = useRef(false);
-  // 会话切换(scrollResetKey)的 ref 复位必须在渲染期同步完成,不能只靠下方的 reset effect:
-  // effect 在 paint 后异步执行,而重挂的新列表(key={scrollResetKey})的首批 scroll /
+  // 视口切换的 ref 复位必须在渲染期同步完成,不能只靠下方的 reset effect:
+  // effect 在 paint 后异步执行,而重挂的新列表的首批 scroll /
   // onStartReached 回调、以及先于 reset effect 定义的 eligibility effect,都可能带着上个会话的
   // 「上翻意图」与去重记录先跑——冷开短窗口会在无用户操作时误触发自动拉历史(review P2)。
   // setState 类复位(浮标/红点等)不参与该竞态,仍留在下方 effect。
   const visibleCompanionReplyKeysRef = useRef(new Set<string>());
-  const prevScrollResetKeyRef = useRef(scrollResetKey);
-  if (prevScrollResetKeyRef.current !== scrollResetKey) {
-    prevScrollResetKeyRef.current = scrollResetKey;
+  const prevHistoryViewportKeyRef = useRef(historyViewportKey);
+  if (prevHistoryViewportKeyRef.current !== historyViewportKey) {
+    prevHistoryViewportKeyRef.current = historyViewportKey;
     processViewport.resume();
     visibleCompanionReplyKeysRef.current.clear();
     listMetricsRef.current = { footerSize: 0, headerSize: 0 };
@@ -2038,6 +2038,7 @@ export function MessageRenderer({
   const stableDeleteMessage = useLatestHandler(onDeleteMessage);
   const stableOpenForkOrigin = useLatestHandler(onOpenForkOrigin);
   const stableOpenOriginSession = useLatestHandler(onOpenOriginSession);
+  const stableOpenSourceGroup = useLatestHandler(onOpenSourceGroup);
   const stableOpenSourceDevice = useLatestHandler(onOpenSourceDevice);
   const stableOpenSessionLink = useLatestHandler(onOpenSessionLink);
   const stablePreviewRewind = useLatestHandler(onPreviewRewind);
@@ -2070,6 +2071,7 @@ export function MessageRenderer({
     onDeleteMessage: stableDeleteMessage,
     onOpenForkOrigin: stableOpenForkOrigin,
     onOpenOriginSession: stableOpenOriginSession,
+    onOpenSourceGroup: stableOpenSourceGroup,
     viewerDeviceId,
     onOpenSourceDevice: stableOpenSourceDevice,
     onOpenSessionLink: stableOpenSessionLink,
@@ -2133,6 +2135,7 @@ export function MessageRenderer({
     stableForkMessage,
     stableOpenForkOrigin,
     stableOpenOriginSession,
+    stableOpenSourceGroup,
     viewerDeviceId,
     stableOpenSourceDevice,
     stableLoadToolInput,
@@ -2571,6 +2574,7 @@ export function MessageRenderer({
   // 上移超过死区立即解除(nearBottomRef 翻 false 即关掉 handleContentSize 的贴底补滚)。
   const saveCurrentReadingPosition = useCallback(() => {
     if (!readingPosition || !historyActiveRef.current || !initialAnchorDoneRef.current
+      || entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK
       || programmaticScrollInFlightRef.current || readingOlderRef.current || reopeningAnchorRef.current
       || !(readingPositionActiveRef.current?.() ?? true)) return;
     const metrics = scrollMetricsRef.current;
@@ -3068,6 +3072,24 @@ export function MessageRenderer({
     scheduleHistoryAnchorRestore,
   ]);
 
+  const seekReadingBookmark = useCallback((saved: MessageReadingPosition | undefined) => {
+    if (!saved?.anchor || !shouldRestoreMobileReadingPosition(
+      saved, canUseReadingTail() ? readingTailRef.current : undefined,
+    )) return 'ineligible';
+    const anchor = saved.anchor;
+    const rows = listDataRef.current;
+    const key = anchor.identityKey ? (mobileMessageHistoryRowKeyByIdentity(rows, anchor.identityKey) ?? anchor.key) : anchor.key;
+    const index = rows.findIndex((item) => item.key === key);
+    if (index < 0) return 'waiting-for-row';
+    reopeningAnchorRef.current = { anchor, expires: Date.now() + 1500, corrections: 0 };
+    nearBottomRef.current = false;
+    setIsAwayFromBottom(true);
+    markProgrammaticScroll(false);
+    void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0, viewOffset: anchor.viewportOffset });
+    reconcileReopeningAnchor();
+    return 'applied';
+  }, [canUseReadingTail, markProgrammaticScroll, reconcileReopeningAnchor]);
+
   // 首次落底：完整历史已经在列表里。校验到位即显示，native Animated 只作上限兜底。
   // 没有淡入阶段；持续 resize 或复杂 cell 占满 JS 也不能无限延长隐藏。
   useLayoutEffect(() => {
@@ -3107,42 +3129,30 @@ export function MessageRenderer({
       finish();
     });
 
-    // Seek once, then reconcile the bookmark as estimated row heights become measured.
-    const saved = !focusedItemKeyRef.current ? reopeningPosition : undefined;
-    const savedKey = saved?.anchor?.identityKey
-      ? (mobileMessageHistoryRowKeyByIdentity(listData, saved.anchor.identityKey) ?? saved.anchor.key)
-      : saved?.anchor?.key;
-    const savedIndex = savedKey ? listData.findIndex((item) => item.key === savedKey) : -1;
-    const restoreSaved = shouldRestoreMobileReadingPosition(saved, canUseReadingTail() ? readingTailRef.current : undefined);
     if (focusedItemKeyRef.current) {
       // Explicit message navigation owns the first position, even if its row is
       // still being fetched. Do not seek the tail and then jump back to history.
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
-    } else if (saved?.anchor && restoreSaved && savedIndex >= 0) {
-      reopeningAnchorRef.current = { anchor: saved.anchor, expires: Date.now() + 1500, corrections: 0 };
-      nearBottomRef.current = false;
-      setIsAwayFromBottom(true);
-      markProgrammaticScroll(false);
-      // One positioning command, using the same list-owned measurement path as message links.
-      // Do not enable initialScrollIndex: it conflicts with this list's dynamic measurement.
-      void listRef.current?.scrollToIndex({ animated: false, index: savedIndex,
-        viewPosition: 0, viewOffset: saved.anchor.viewportOffset });
-      reconcileReopeningAnchor();
     } else {
+      const saved = readingPosition?.read();
+      const result = seekReadingBookmark(saved);
+      if (result === 'applied') return;
+      if (entryBookmarkRef.current === undefined
+        && (result === 'waiting-for-row' || (!saved && readingPosition?.isHydrating()))) {
+        entryBookmarkRef.current = WAITING_FOR_ENTRY_BOOKMARK;
+      }
       nearBottomRef.current = true;
       setIsAwayFromBottom(false);
       scrollToEndProgrammatically(false);
     }
   }, [
     historyPositioning,
-    reopeningPosition,
-    canUseReadingTail,
-    reconcileReopeningAnchor,
-    markProgrammaticScroll,
+    readingPosition,
+    seekReadingBookmark,
     initialRevealProgress,
     listData.length,
-    scrollResetKey,
+    historyViewportKey,
     scrollToEndProgrammatically,
   ]);
 
@@ -3151,24 +3161,62 @@ export function MessageRenderer({
   // next live update. User gestures and explicit navigation take precedence.
   useLayoutEffect(() => {
     if (!historyActive) {
-      entryBookmarkRef.current = undefined;
+      if (entryBookmarkRef.current !== WAITING_FOR_ENTRY_BOOKMARK) entryBookmarkRef.current = undefined;
       return;
     }
     if (!historyPositioning || !initialAnchorDoneRef.current) return;
+    if (focusedItemKeyRef.current) {
+      entryBookmarkRef.current = null;
+      return;
+    }
+    if (entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK) {
+      if (bookmarkHydrating) return;
+      if (readingPositionActiveRef.current?.() === false) {
+        entryBookmarkRef.current = null;
+        return;
+      }
+      const saved = readingPosition?.read();
+      if (seekReadingBookmark(saved) === 'waiting-for-row') return;
+      entryBookmarkRef.current = saved ?? null;
+    }
     if (entryBookmarkRef.current === undefined) entryBookmarkRef.current = readingPosition?.read() ?? null;
-    if (!canUseReadingTail() && !focusedItemKeyRef.current) return;
+    if (!canUseReadingTail()) return;
     const saved = entryBookmarkRef.current;
     entryBookmarkRef.current = null;
-    if (!saved || focusedItemKeyRef.current || shouldRestoreMobileReadingPosition(saved, readingTailRef.current)) return;
+    if (!saved || shouldRestoreMobileReadingPosition(saved, readingTailRef.current)) return;
     if (!nearBottomRef.current) scrollToBottom(false);
     else if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
-  }, [historyActive, historyPositioning, canUseReadingTail, readingPosition, listData.length, focusedItemKey, scrollToBottom]);
+  }, [historyActive, historyPositioning, bookmarkHydrating, seekReadingBookmark, canUseReadingTail, readingPosition, listData, readingTail, focusedItemKey, scrollToBottom]);
 
-  // 会话切换(scrollResetKey):清掉上一条对话的定位与新消息提示。
+  const readingVisitRef = useRef<{ bookmark?: MessageReadingPosition; tail?: HistoryReadingTail } | null>(null);
+  useLayoutEffect(() => {
+    if (!historyActive || !readingPosition) return;
+    const visit: NonNullable<typeof readingVisitRef.current> = {};
+    readingVisitRef.current = visit;
+    return () => {
+      readingVisitRef.current = null;
+      const saved = readingPosition.read();
+      if (saved && saved === visit.bookmark && visit.tail) {
+        readingPosition.write({ ...saved, readingTail: visit.tail });
+      }
+    };
+  }, [historyActive, readingPosition]);
+  useLayoutEffect(() => {
+    const visit = readingVisitRef.current;
+    if (!visit || !historyPositioning || !initialAnchorDoneRef.current || listData.length === 0
+      || entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK || focusedItemKeyRef.current
+      || !canUseReadingTail() || !readingTail) return;
+    const bookmark = readingPosition?.read();
+    if (!bookmark || bookmark.atEnd) return;
+    visit.bookmark = bookmark;
+    visit.tail = readingTail;
+  });
+
+  // 视口切换：清掉上一条对话的定位与新消息提示。
   useEffect(() => {
     lastAppliedFocusKeyRef.current = null;
     setHasNewMessages(false);
-  }, [scrollResetKey]);
+  }, [historyViewportKey]);
   // 卸载时清掉在飞的定时器/rAF(闭包引用 listRef,卸载后触发是无害 no-op,
   // 但不留悬挂句柄)。
   useEffect(() => () => {
@@ -3387,7 +3435,7 @@ export function MessageRenderer({
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={inlineEditorCount > 0 ? 'none' : Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         // 与 main 一致：每个任务用完整历史重挂；首次命令式落底在 opacity 遮罩下完成。
-        key={scrollResetKey}
+        key={historyViewportKey}
         data={listData}
         extraData={messageListExtraData}
         getItemType={mobileMessageListItemType}
@@ -3864,22 +3912,55 @@ function SourceLabelWithId({
   );
 }
 
+function isNavigableSourceGroupId(groupId: string | undefined): boolean {
+  const id = groupId?.trim();
+  return Boolean(id && id !== '.' && id !== '..' && !id.includes('/') && !id.includes('\\'));
+}
+
 /** 另一个任务经工具发来的消息:气泡上方的来源标签,点按跳来源任务(对齐桌面 AutomationOriginBadge)。 */
 function SessionOriginLabel({
   align,
   origin,
   onOpen,
+  onOpenGroup,
   sourceMeta,
 }: {
   align: 'user' | 'agent';
   origin: NonNullable<NormalizedRemoteMessage['sessionOrigin']>;
-  onOpen?: (sessionId: string) => void;
+  onOpen?: (sessionId: string, focusClientId?: string) => void;
+  onOpenGroup?: (group: { groupId: string; messageId?: string; threadRootId?: string }) => void;
   /** 原始 agentMeta:长按 ID 与桌面悬停、排队行同源(伙伴给伙伴 ID + 任务 ID)。 */
   sourceMeta?: unknown;
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const groupOrigin = origin.groupRequest ?? origin.groupThread;
+  if (groupOrigin) {
+    const canOpenGroup = Boolean(onOpenGroup && isNavigableSourceGroupId(groupOrigin.groupId));
+    const groupIdLines = [
+      t('message.renderer.sourceGroupId', { id: groupOrigin.groupId }),
+      t('message.renderer.sourceMemberId', { id: groupOrigin.speakerId }),
+    ].join('\n');
+    return (
+      <SourceLabelWithId
+        align={align}
+        icon={<MessageSquare color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.thin} />}
+        idText={groupIdLines}
+        label={sessionOriginLabel(origin)}
+        onPress={canOpenGroup
+          ? () => onOpenGroup!({
+              groupId: groupOrigin.groupId,
+              ...(groupOrigin.messageId ? { messageId: groupOrigin.messageId } : {}),
+              ...(groupOrigin.threadRootId ? { threadRootId: groupOrigin.threadRootId } : {}),
+            })
+          : undefined}
+        openHint={t('message.renderer.groupViewChat')}
+        testID="message.sessionOrigin"
+      />
+    );
+  }
   const senderSessionId = origin.senderSessionId;
+  const senderMessageClientId = origin.senderMessageClientId;
   return (
     <SourceLabelWithId
       align={align}
@@ -3888,7 +3969,10 @@ function SessionOriginLabel({
         ?? (senderSessionId ? t('message.renderer.sourceSessionId', { id: senderSessionId }) : undefined)}
       label={sessionOriginLabel(origin)}
       onPress={onOpen && senderSessionId && parseSourceSessionTarget(senderSessionId)
-        ? () => onOpen(senderSessionId)
+        ? () => {
+            if (senderMessageClientId) onOpen(senderSessionId, senderMessageClientId);
+            else onOpen(senderSessionId);
+          }
         : undefined}
       openHint={t('message.renderer.openSessionOrigin')}
       testID="message.sessionOrigin"
@@ -4154,9 +4238,9 @@ function MessageBubble({
   });
   const canCopy = showCompletedActionBar && copyText.trim().length > 0;
   const canSelectVisibleText = canUseCompletedActions && copyText.trim().length > 0;
-  const relativeTime = showCompletedActionBar ? formatMessageRelativeTime(item.message.createdAt) : '';
   // Locale-independent (fixed yyyy-MM-dd HH:mm:ss), so the timestamp alone is the key.
   const absoluteTime = useMemo(() => formatMessageAbsoluteTime(item.message.createdAt), [item.message.createdAt]);
+  const hasRelativeTime = showCompletedActionBar && !!absoluteTime;
   const costParts = showCompletedActionBar && item.message.kind === 'assistant' && item.message.turnMoney
     ? messageCostParts(item.message.turnMoney, item.message.source.agentMeta?.turnUsageDetails)
     : null;
@@ -4289,11 +4373,11 @@ function MessageBubble({
     canEdit,
     canFork,
     hasMoreActions: messageMenu.length > 0,
-    hasTime: !!relativeTime,
+    hasTime: hasRelativeTime,
     // 金额与 token 回退占同一格,任一有值就保留该位置。
     hasTurnCost: !!turnCost || !!turnTokens,
     isStreaming: isStreamingAssistant,
-  }), [canCopy, canEdit, canFork, isStreamingAssistant, isUser, messageMenu.length, relativeTime, turnCost, turnTokens]);
+  }), [canCopy, canEdit, canFork, hasRelativeTime, isStreamingAssistant, isUser, messageMenu.length, turnCost, turnTokens]);
   const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
   const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
   const threadEligible = !actions.intermediateProcess && actions.companion && actions.companionThreads && clientId && !isStreamingAssistant
@@ -4425,15 +4509,13 @@ function MessageBubble({
     setActionSheetOpen(true);
   }, [actionBusy, messageMenu, mode, selectMenuAction, t]);
   // 时间只展示发送时间；消息锚点复制移入语义明确的 More 菜单。
-  const timeText = relativeTime ? (
-    <Text
+  const timeText = hasRelativeTime ? (
+    <MessageRelativeTimeText
       accessibilityLabel={absoluteTime ? t('message.renderer.sentTime', { time: absoluteTime }) : undefined}
+      createdAt={item.message.createdAt}
       key="time"
       style={styles.messageActionMeta}
-      testID="message.timeText"
-    >
-      {relativeTime}
-    </Text>
+    />
   ) : null;
   const costText = turnCost ? (
     <MessageUsageCost key="cost" label={turnCost} style={styles.messageActionMeta}
@@ -4735,6 +4817,7 @@ function MessageBubble({
           ) : null}
           <CompanionTaskLetterOpen
             senderSessionId={item.message.sessionOrigin?.senderSessionId}
+            senderMessageClientId={item.message.sessionOrigin?.senderMessageClientId}
             onOpenSession={actions.onOpenOriginSession}
           />
         </View>
@@ -4777,6 +4860,14 @@ function MessageBubble({
             ? t('message.renderer.groupSentNamed', { name: item.message.sourceGroup.name })
             : t('message.renderer.groupSent')}
           idText={t('message.renderer.sourceGroupId', { id: item.message.sourceGroup.groupId })}
+          onPress={actions.onOpenSourceGroup && isNavigableSourceGroupId(item.message.sourceGroup.groupId)
+            ? () => actions.onOpenSourceGroup!({
+                groupId: item.message.sourceGroup!.groupId,
+                ...(item.message.sourceGroup!.messageId ? { messageId: item.message.sourceGroup!.messageId } : {}),
+                ...(item.message.sourceGroup!.threadRootId ? { threadRootId: item.message.sourceGroup!.threadRootId } : {}),
+              })
+            : undefined}
+          openHint={t('message.renderer.groupViewChat')}
           testID="message.groupSource"
         />
       ) : null}
@@ -4791,6 +4882,7 @@ function MessageBubble({
           align={isUser ? 'user' : 'agent'}
           origin={item.message.sessionOrigin}
           onOpen={actions.onOpenOriginSession}
+          onOpenGroup={actions.onOpenSourceGroup}
           sourceMeta={item.message.source.agentMeta}
         />
       ) : null}
@@ -5335,6 +5427,19 @@ function ProjectedToolInputButton({
   );
 }
 
+function MessageRelativeTimeText({ accessibilityLabel, createdAt, style }: {
+  accessibilityLabel?: string;
+  createdAt: string;
+  style: StyleProp<TextStyle>;
+}) {
+  useMinuteNow();
+  return (
+    <Text accessibilityLabel={accessibilityLabel} style={style} testID="message.timeText">
+      {formatMessageRelativeTime(createdAt)}
+    </Text>
+  );
+}
+
 function TodoCard({
   animated,
   item,
@@ -5434,15 +5539,8 @@ function TodoStatusIcon({
       <CircleCheck color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
     );
   }
-  if (status === 'in_progress' && animated) {
-    return (
-      <CompactActivityIndicator color={colors.textPrimary} size={iconSize.lg} />
-    );
-  }
   if (status === 'in_progress') {
-    return (
-      <CircleDashed color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
-    );
+    return <PlanStepLight animated={animated} color={colors.textPrimary} />;
   }
   return (
     <Circle color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
@@ -6593,8 +6691,10 @@ function MobileAutoResumeActionRow({
   const [expanded, setExpanded] = useRecyclingState(false);
   const presentation = getMobileAutoResumePresentation(data, inFlight);
   const { canExpand, hasProgress, info, state } = presentation;
+  const routeRecovery = formatModelRecoveryAction(info, state === 'live', t);
   const reconnectStalled = data?.reason === 'codex_reconnect_stalled' && !info.groupSwitchPending;
-  const summary = reconnectStalled ? t('session.tail.codexReconnectStalled') : presentation.summary;
+  const summary = state === 'live' && routeRecovery && !info.agentSwitch ? undefined
+    : reconnectStalled ? t('session.tail.codexReconnectStalled') : presentation.summary;
 
   if (state === 'separator') {
     const label = t('message.systemCard.autoResume.separator');
@@ -6613,10 +6713,7 @@ function MobileAutoResumeActionRow({
   const label = info.groupSwitchPending
     ? t('message.systemCard.autoResume.groupSwitchPending')
     : info.agentSwitch
-    ? t(`message.systemCard.autoResume.agentSwitch.${info.agentSwitch.cause}`, {
-        from: info.agentSwitch.from,
-        to: info.agentSwitch.to,
-      })
+    ? formatModelSourceSwitch(info.agentSwitch, t, 'message.systemCard.autoResume.agentSwitch')
     : info.agentReconnect
     ? info.agentReconnect.computer
       ? t('message.systemCard.autoResume.agentReconnect.named', { computer: info.agentReconnect.computer })
@@ -6629,6 +6726,8 @@ function MobileAutoResumeActionRow({
     ? t('message.systemCard.autoResume.usageReset')
     : info.networkRecovery
     ? t('message.systemCard.autoResume.networkRecovered')
+    : routeRecovery !== null
+    ? routeRecovery
     : state === 'live'
     ? hasProgress
       ? t(reconnectStalled ? 'message.systemCard.autoResume.continuingWithProgress' : 'message.systemCard.autoResume.pendingWithProgress', {
@@ -6671,7 +6770,7 @@ function MobileAutoResumeActionRow({
             <RefreshCw color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
           )}
         </View>
-        <Text style={styles.autoResumeTitle} numberOfLines={1}>{label}</Text>
+        <Text style={styles.autoResumeTitle} numberOfLines={routeRecovery ? 2 : 1}>{label}</Text>
         {summary ? (
           <Text style={styles.autoResumeSummary} numberOfLines={1}>{summary}</Text>
         ) : (
@@ -6824,9 +6923,15 @@ function OrcaAgentMessage({ message, messageKey, actions }: {
   const layout = useMemo(() => buildMessageContentLayout({ screenWidth: actions.screenWidth }), [actions.screenWidth]);
   const bodyLineHeight = StyleSheet.flatten(styles.messageText)?.lineHeight ?? lineHeight.body;
   const senderSessionId = message.sessionOrigin?.senderSessionId;
+  const senderMessageClientId =
+    message.sessionOrigin?.senderMessageClientId
+    ?? (sender.kind !== 'workers' ? sender.messageClientId : undefined);
   const openOrigin = actions.onOpenOriginSession;
   const onOpen = openOrigin && senderSessionId && parseSourceSessionTarget(senderSessionId)
-    ? () => openOrigin(senderSessionId)
+    ? () => {
+        if (senderMessageClientId) openOrigin(senderSessionId, senderMessageClientId);
+        else openOrigin(senderSessionId);
+      }
     : undefined;
   return (
     <AgentMessageView
@@ -10049,6 +10154,8 @@ function isCompanionTaskLetterOrigin(message: NormalizedRemoteMessage): boolean 
   if (
     message.kind !== 'user'
     || !message.sessionOrigin
+    || message.sessionOrigin.groupRequest
+    || message.sessionOrigin.groupThread
     || message.sourcePlugin
     || message.hookSource
     || message.orcaCard

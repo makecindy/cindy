@@ -43,11 +43,6 @@ vi.mock('@/components/ui/tooltip', async (importOriginal) => {
   };
 });
 
-vi.mock('@/hooks/useRelativeTime', () => ({
-  useRelativeTime: () => 'just now',
-  formatAbsolute: () => '2026-07-22 10:00',
-}));
-
 vi.mock('@/lib/toast', () => ({
   toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
@@ -396,6 +391,23 @@ describe('MessageActionBar', () => {
     render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} copyText="body" align={align} hovered />);
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.edit' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.moreActions' })).toBeNull();
+  });
+
+  it('refreshes the visible teammate timestamp on window focus without hover', () => {
+    vi.useFakeTimers();
+    const createdAt = '2026-07-22T10:00:00Z';
+    vi.setSystemTime(new Date(createdAt));
+    const view = render(<MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+      copyText="message body" align="left" hovered={false} simplifiedBotConversation createdAt={createdAt} />);
+    try {
+      expect(view.container.querySelector('time')?.textContent).toBe('just now');
+      vi.setSystemTime(new Date('2026-07-22T10:23:00Z'));
+      act(() => window.dispatchEvent(new Event('focus')));
+      expect(view.container.querySelector('time')?.textContent).toBe('23 minutes ago');
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('keeps teammate actions visible, exposes Reply, and hides fork and usage', async () => {

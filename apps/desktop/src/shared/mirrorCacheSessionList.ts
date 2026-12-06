@@ -206,6 +206,7 @@ export function coerceCachedSession(
       const deviceName = rawCreatedBy.deviceName;
       const botId = rawCreatedBy.botId;
       const botName = rawCreatedBy.botName;
+      const messageClientId = rawCreatedBy.messageClientId;
       if (
         sessionId.length <= MAX_COERCED_JSON_STRING_CHARS
         && isBoundedOptionalString(title)
@@ -213,11 +214,13 @@ export function coerceCachedSession(
         && isBoundedOptionalString(deviceName)
         && isBoundedOptionalString(botId)
         && isBoundedOptionalString(botName)
+        && isBoundedOptionalString(messageClientId)
       ) {
         const idChars =
           sessionId.length
           + (typeof deviceId === 'string' ? deviceId.length : 0)
-          + (typeof botId === 'string' ? botId.length : 0);
+          + (typeof botId === 'string' ? botId.length : 0)
+          + (typeof messageClientId === 'string' ? messageClientId.length : 0);
         const nameChars =
           (typeof title === 'string' ? title.length : 0)
           + (typeof deviceName === 'string' ? deviceName.length : 0)
@@ -232,6 +235,7 @@ export function coerceCachedSession(
           deviceName,
           botId,
           botName,
+          messageClientId,
         });
         if (createdBySession) out.createdBySession = createdBySession;
       }

@@ -2342,6 +2342,28 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
         ],
       ]),
     },
+    {
+      desc: 'carry the host launch guard across profile writes and every managed Chrome spawn',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            'import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";',
+            'import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";' + '\nimport { assertManagedLaunchAllowed } from "../../../../shim/managed-launch-guard.js";',
+          ],
+          [
+            '  fs.mkdirSync(userDataDir, { recursive: true });\n  await ensureOutputDirectory(DEFAULT_DOWNLOAD_DIR);',
+            '  // A host write/owner guard revoked during reconciliation or CDP/port\n  // probing must refuse before the managed profile is written.\n  assertManagedLaunchAllowed();\n  fs.mkdirSync(userDataDir, { recursive: true });\n  await ensureOutputDirectory(DEFAULT_DOWNLOAD_DIR);',
+          ],
+          [
+            '  if (needsDecorate) {',
+            '  assertManagedLaunchAllowed();\n  if (needsDecorate) {',
+          ],
+          [
+            '      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, { env });',
+            '      // Bootstrap, the launch, and the one ENOENT rediscovery retry all\n      // pass here: refuse every new process when the host guard was revoked.\n      assertManagedLaunchAllowed();\n      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, { env });',
+          ],
+        ]),
+    },
   ],
   'extension/src/browser/chrome.executables.ts': [
     {
