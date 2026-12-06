@@ -10,7 +10,7 @@ import { toDeviceListItems } from '@/device-link/devices';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
 import { REMOTE_RESOURCE_STARTUP_TIMEOUT_MS, readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
-import { discoverRemoteHomeCollections, remoteResourceDiscoveryTargets,
+import { discoverRemoteHomeCollections, isRemoteResourcesUnsupported, remoteResourceDiscoveryTargets,
   type RemoteHomeCollection, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { hasBotGroupCollection } from './botGroupRemote';
@@ -150,7 +150,7 @@ export function useTeammateRoster(enabled = true) {
             return invoke<T>(deviceId, channel, args);
           });
         } catch (cause) {
-          if (current()) {
+          if (current() && !isRemoteResourcesUnsupported(cause)) {
             mobileDebugLog('warn', 'recovery', 'companion-roster-refresh', { source: 'computer-manifest' });
             validatedHosts.current.at.delete(deviceId);
             failures.push(cause);
@@ -162,6 +162,7 @@ export function useTeammateRoster(enabled = true) {
         return response;
       }, selected, i18n.language, collections, (home, reply) => {
         if (!current()) return;
+        collections = home;
         if (!reply) { publish(home); return; }
         const { target: { deviceId }, manifest } = reply;
         answered.add(deviceId);
@@ -171,12 +172,13 @@ export function useTeammateRoster(enabled = true) {
           && collection.resourceKind === 'bot' && collection.actions?.some(action => action.id === 'open-create'))) {
           creating.add(deviceId);
         } else creating.delete(deviceId);
+        groupTargets = targets.filter(host => advertisingGroups.has(host.deviceId));
         publish(home, {
           createTargets: targets.filter(host => creating.has(host.deviceId)
             || (!answered.has(host.deviceId) && previousCreateIds.has(host.deviceId))),
-          groupTargets: targets.filter(host => advertisingGroups.has(host.deviceId)),
+          groupTargets,
         });
-        if (manifest && validatedHosts.current.key === discoveryKey) validatedHosts.current.at.set(deviceId, Date.now());
+        if (validatedHosts.current.key === discoveryKey) validatedHosts.current.at.set(deviceId, Date.now());
       });
       if (!current()) return;
       createTargets = targets.filter(host => creating.has(host.deviceId));

@@ -350,3 +350,36 @@ it('reuses validated healthy hosts on Home focus return when one sibling manifes
   await act(async () => vi.advanceTimersByTimeAsync(7750));
   expect(h.link.invoke.mock.calls.filter(([device]) => device === 'old')).toHaveLength(oldCallsAfterFirst + 1);
 });
+
+it.each(['unsupported', 'unusable'] as const)('reuses a completed %s manifest without restoring removed capabilities', async outcome => {
+  const empty = { protocolVersion: 1, collections: [] };
+  h.link.invoke.mockImplementation(async device => device === 'new' ? empty : { protocolVersion: 1, collections: [
+    { id: 'teammates', title: 'Buddies', resourceKind: 'bot', placement: 'home-scope', actions: [{ id: 'open-create', label: 'Create' }] },
+    { id: 'bot-groups', title: 'Groups', resourceKind: 'bot-group' },
+  ] });
+  await render();
+  expect(result.createTargets.map(host => host.deviceId)).toEqual(['old']);
+  expect(result.groupTargets.map(host => host.deviceId)).toEqual(['old']);
+
+  await render(false);
+  h.link.availabilityVersion++;
+  h.link.invoke.mockImplementation(async device => {
+    if (device === 'new') throw new Error('manifest read failed');
+    if (outcome === 'unsupported') throw Object.assign(new Error('old desktop'), { code: 'CHANNEL_NOT_ALLOWED' });
+    return null;
+  });
+  await render();
+  await render(false);
+  h.link.invoke.mockClear();
+  await render();
+
+  expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['new']);
+  expect(result.targets).toEqual([]);
+  expect(result.createTargets).toEqual([]);
+  expect(result.groupTargets).toEqual([]);
+  expect(result.error).toContain('manifest read failed');
+
+  h.link.invoke.mockClear();
+  await act(async () => result.refresh());
+  expect(h.link.invoke.mock.calls.map(([device]) => device)).toEqual(['old', 'new']);
+});
