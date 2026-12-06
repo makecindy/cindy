@@ -306,6 +306,7 @@ import {
   indexActiveOrcaWorkersByLead,
   orcaLeadSessionKey,
 } from '@cindy/maker-shared/orca-team';
+import { collectOrcaLeadsWithRunningWorkers } from '@/session/orcaLeadRunning';
 import {
   createProjectOrderFetchFence,
   isHostProjectOrderReachable,
@@ -560,6 +561,7 @@ export interface MobileHomeProps {
   sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
 }
 const ActiveHomeSession = createContext<string | undefined>(undefined);
+const OrcaLeadRunningSessions = createContext<ReadonlySet<string>>(new Set());
 export const HomeListViewportContext = createContext<{
   scrollY: SharedValue<number>;
   viewportHeight: number;
@@ -2816,15 +2818,30 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
     return ids;
   }, [visibleDevices, network, status, getPresenceAvailability, availabilityPresenceVersion, connectionEpoch, revokedDevices]);
+  // Worker 不在首页列表里，须用完整 sessions 判断；按 Worker 所在设备读运行态。
+  const orcaLeadRunningIdsRaw = useMemo(
+    () => collectOrcaLeadsWithRunningWorkers(sessions, ({ sessionId, deviceId }) => {
+      const device = deviceId ?? undefined;
+      return remoteSessionStore.isSessionRunning(sessionId, device)
+        || remoteSessionStore.getSessionLiveActivity(sessionId, device)?.phase === 'running'
+        || scheduleIndex.get(sessionId)?.running === true;
+    }),
+    [sessions, homeStatusVersion, scheduleIndex],
+  );
+  const orcaLeadRunningIds = useStableValue(
+    orcaLeadRunningIdsRaw,
+    (a, b) => a.size === b.size && [...a].every((id) => b.has(id)),
+  );
   const runningSessionIdsRaw = useMemo(() => {
     const ids = new Set<string>();
     for (const session of homeSessions) {
       if (remoteSessionStore.isSessionRunning(session.id)) ids.add(session.id);
       if (liveActivityIndex.get(session.id)?.phase === 'running') ids.add(session.id);
       if (scheduleIndex.get(session.id)?.running) ids.add(session.id);
+      if (orcaLeadRunningIds.has(session.id)) ids.add(session.id);
     }
     return ids;
-  }, [homeSessions, homeStatusVersion, liveActivityIndex, scheduleIndex]);
+  }, [homeSessions, homeStatusVersion, liveActivityIndex, orcaLeadRunningIds, scheduleIndex]);
   const runningSessionIds = useStableValue(
     runningSessionIdsRaw,
     (a, b) => a.size === b.size && [...a].every((id) => b.has(id)),
@@ -4547,7 +4564,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   );
   const homeListNode = (
     <WallpaperContext.Provider value={listWallpaper}>
-      <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>
+      <OrcaLeadRunningSessions.Provider value={orcaLeadRunningIds}>
+        <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>
+      </OrcaLeadRunningSessions.Provider>
     </WallpaperContext.Provider>
   );
   const homeListOverlays = (<>
@@ -5527,12 +5546,14 @@ function ProjectRow({
       isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
     },
   );
+  const orcaLeadRunningIds = useContext(OrcaLeadRunningSessions);
   const collapsedStatus = useMemo(() => {
     const raw = collapsed
-      ? resolveMobileCollapsedGroupStatus(project.sessions, (sessionId) => remoteSessionStore.isSessionRunning(sessionId))
+      ? resolveMobileCollapsedGroupStatus(project.sessions, (sessionId) =>
+          remoteSessionStore.isSessionRunning(sessionId) || orcaLeadRunningIds.has(sessionId))
       : null;
     return raw && projectMuted && raw.dot === 'done' ? { ...raw, dot: null } : raw;
-  }, [collapsed, homeStatusVersion, project.sessions, projectMuted]);
+  }, [collapsed, homeStatusVersion, orcaLeadRunningIds, project.sessions, projectMuted]);
   const groupIconColor = collapsedStatus?.running ? colors.statusAccent : colors.textSecondary;
   const collapsedStatusA11y = [
     collapsedStatus?.running ? t('devices.list.a11y.running') : null,
@@ -6203,7 +6224,8 @@ function HomeSessionRowInner({
   const sourceLabel = [pluginName, extraLabel ?? (rowIdentity.showInlineProjectName ? projectLabel : undefined)]
     .filter(Boolean)
     .join(' · ');
-  const sessionIsRunning = useSessionRunning(latestItem.session.id);
+  const orcaWorkerRunning = useContext(OrcaLeadRunningSessions).has(latestItem.session.id);
+  const sessionIsRunning = useSessionRunning(latestItem.session.id) || orcaWorkerRunning;
   const loadedMessagePreview = useRemoteSessionMessagePreview(item.session.id);
   const running = sessionIsRunning || !!latestItem.scheduleInfo?.running
     || (latestItem.session.source === 'plugin-page' && latestItem.liveActivity?.phase === 'running');
