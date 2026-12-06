@@ -59,8 +59,9 @@ function markdownLinkLabels(source) {
     // independent literals like '[' + '#fff' + '](help)' can hide real colors.
     if (quote) {
       if (ch === '\\') { i++; continue; }
-      if (ch === quote) { quote = ''; opens.length = 0; }
-      continue;
+      if (ch === quote) { quote = ''; opens.length = 0; continue; }
+      // Keep scanning Markdown inside this literal; only the pairing boundary is
+      // scoped to the current string.
     }
     if (ch === '"' || ch === "'" || ch === '`') {
       quote = ch;
