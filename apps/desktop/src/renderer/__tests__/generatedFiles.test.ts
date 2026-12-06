@@ -1,3 +1,5 @@
+import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -29,6 +31,22 @@ describe('isExplicitFailedToolResult', () => {
 });
 
 describe('collectGeneratedFiles', () => {
+  it.each(['Write', 'write'])('retains the generated ACP %s target across repeated compaction', toolName => {
+    const path = '/work/report.txt ';
+    const input = { file_path: '/work/other.txt', content: 'x'.repeat(10000) };
+    const acp = { kind: 'edit', path };
+    const compact = compactAcpToolInput(toolName, input, acp);
+    for (const args of [input, compact, compactAcpToolInput(toolName, compact, acp)]) {
+      const row = { ...toolUse(toolName, args), acp };
+      expect(collectGeneratedFiles([row], WORKDIR).map(file => file.path)).toEqual([path]);
+      expect(collectGeneratedFiles([{ ...row, toolName: 'Edit' }], WORKDIR)).toEqual([]);
+      expect(collectGeneratedFiles([{ ...row, mcpToolName: 'mcp:server:lookup' }], WORKDIR)).toEqual([]);
+    }
+    const absent = { kind: 'edit' };
+    const over = compactAcpToolInput(toolName, { file_path: 'x'.repeat(4097), path: 'other.txt' }, absent);
+    expect(collectGeneratedFiles([{ ...toolUse(toolName, over), acp: absent }], WORKDIR)).toEqual([]);
+  });
+
   // Tier 1: the paired successful pack is the evidence for a generated plugin package;
   // an identically named tool from another server or a publish hint is not.
   it('carries the local Forge package into the turn and ignores publish tickets', () => {
@@ -859,5 +877,77 @@ describe('extractCommandOutputPathCandidates', () => {
       // 反例:pandoc 只读输入,没有 -o 就没有候选。
       expect(extractCommandOutputPathCandidates('pandoc docs/plan.md --to=html')).toEqual([]);
     });
+  });
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：extractCommandOutputPathCandidates（经 generatedFiles 再导出，生成文件卡的
+ *   命令产物候选）；用户在「本轮产出」里看到的文件——复制／移动的目标、重定向与 tee 写出的文件。
+ * - Bug／规则依据：2026-08-11 一批修复 1ecb5271a9e、1c5e5c93a86、d3b5336d02f、a8f7bd8ac7c、d54c11738b5、
+ *   ac65730f76c、3347af6b2f7、70603e810dc、cf9e346ad6c、1d8b0acbcb1（复制／移动目标、PowerShell 写出、
+ *   引号与目录目标）。
+ * - 现有覆盖缺口：样例逐个钉住命令形态；没有「形态 × 引号 × 目录／文件目标 × 参数顺序」的组合。
+ * - 最小失败输入（revert 实测）：`Copy-Item -Destination aa/ -Path aa.txt` 报 `aa/` 而非 `aa/aa.txt`；
+ *   `mv a_.txt 'a0/a_.txt'` 报 []；`cp aa.txt aa.txt` 报 []；`… | tee 'a0/aa.txt'` 报 []。
+ * - tier：unit（纯函数）；实测耗时：两条性质合计约 55 ms，整文件约 3 s（含收集）。
+ */
+describe('extractCommandOutputPathCandidates properties from fix history', () => {
+  const segmentArb = fc.stringMatching(/^[a-z][a-z0-9_]{1,5}$/).filter((s) => !/^(tmp|temp)$/i.test(s));
+  const fileArb = fc.tuple(segmentArb, fc.constantFrom('.txt', '.pdf', '.xlsx', '.png', '.csv')).map(([stem, ext]) => stem + ext);
+  const dirArb = fc.array(segmentArb, { minLength: 1, maxLength: 2 }).map((parts) => parts.join('/'));
+  const quoteArb = fc.constantFrom('', "'", '"');
+  const quoted = (path: string, quote: string) => `${quote}${path}${quote}`;
+  const transferArb = fc.record({
+    verb: fc.constantFrom('cp', 'mv', 'copy', 'move', 'Copy-Item', 'Move-Item'),
+    source: fc.tuple(fc.option(dirArb, { nil: undefined }), fileArb).map(([dir, file]) => (dir ? `${dir}/${file}` : file)),
+    target: fc.oneof(
+      fc.tuple(dirArb, fileArb).map(([dir, file]) => ({ path: `${dir}/${file}`, isDir: false })),
+      fileArb.map((file) => ({ path: file, isDir: false })),
+      dirArb.map((dir) => ({ path: `${dir}/`, isDir: true })),
+    ),
+    sourceQuote: quoteArb,
+    targetQuote: quoteArb,
+    named: fc.boolean(),
+    destinationFirst: fc.boolean(),
+  });
+
+  it('a copy or move reports exactly its destination file, never its source', () => {
+    fc.assert(
+      fc.property(transferArb, ({ verb, source, target, sourceQuote, targetQuote: rawTargetQuote, named, destinationFirst }) => {
+        // A bare relative file inside a directory (`cp a.txt out/b.txt`) is not collected: bare
+        // relative tokens are only taken when directory-shaped or a plain filename (documented
+        // false-positive trade-off in commandOutputPaths), so such targets are quoted here.
+        const targetQuote = !target.isDir && target.path.includes('/') && !rawTargetQuote ? "'" : rawTargetQuote;
+        const src = quoted(source, sourceQuote);
+        const dst = quoted(target.path, targetQuote);
+        const powershell = verb.endsWith('-Item');
+        const command = powershell && named
+          ? destinationFirst
+            ? `${verb} -Destination ${dst} -Path ${src}`
+            : `${verb} -Path ${src} -Destination ${dst}`
+          : `${verb} ${src} ${dst}`;
+        const expected = target.isDir ? `${target.path}${source.split('/').at(-1)}` : target.path;
+        expect(extractCommandOutputPathCandidates(command)).toEqual([expected]);
+      }),
+      { seed: 0x9d01, numRuns: 400 },
+    );
+  });
+
+  it('redirects, tee and PowerShell writers report their output file', () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom('>', '>>', '| tee', '| tee -a', '| Out-File -FilePath', '| Set-Content -Path', '| Add-Content -Path'),
+        fc.tuple(dirArb, fileArb).map(([dir, file]) => `${dir}/${file}`),
+        quoteArb,
+        (writer, output, rawQuote) => {
+          // Bare relative files are only taken after -o / --output and shell redirects (documented
+          // false-positive trade-off in commandOutputPaths); other writers need a quoted path.
+          const quote = writer.startsWith('>') || rawQuote ? rawQuote : "'";
+          expect(extractCommandOutputPathCandidates(`node gen.js ${writer} ${quoted(output, quote)}`)).toEqual([output]);
+        },
+      ),
+      { seed: 0x9d02, numRuns: 300 },
+    );
   });
 });

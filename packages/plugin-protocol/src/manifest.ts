@@ -304,7 +304,7 @@ export interface GhostAgentNeeds {
   schedule?: boolean;
   /** 只读查看项目任务的列表与状态并打开任务;不含任务内容,需独立批准。 */
   observe?: boolean;
-  /** 只读查看伙伴(含主人其他电脑上的)名单、实时状态、待处理请求摘要与最新回复,并在主窗口打开;需独立批准。 */
+  /** 只读查看伙伴(含用户其他电脑上的)名单、实时状态、待处理请求摘要与最新回复,并在主窗口打开;需独立批准。 */
   companions?: boolean;
   /** 读取并修改本机模型收藏、只读最近使用的模型;不依赖 tasks,安装/更新确认中单列。 */
   modelPreferences?: boolean;
@@ -525,7 +525,7 @@ export const GHOST_RUNTIME_DEFAULT_ON_HOOKS: readonly GhostSubscribeHook[] = ['w
 /** network 槽:域名白名单条数上限(声明面越小越好,超了说明设计有问题)。 */
 export const GHOST_NETWORK_MAX_HOSTS = 8;
 /** network 槽:凭证声明条数上限。 */
-export const GHOST_NETWORK_MAX_SECRETS = 4;
+export const GHOST_NETWORK_MAX_SECRETS = 6;
 /** network 槽:多连接(connections)声明条数上限(一段意识通常只对接一种自建服务)。 */
 export const GHOST_NETWORK_MAX_CONNECTION_DECLS = 2;
 /** network 槽:每条连接声明下用户可添加的连接数上限(同时是 maxConnections 缺省值)。 */

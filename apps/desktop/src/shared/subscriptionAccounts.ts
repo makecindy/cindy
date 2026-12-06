@@ -1,4 +1,5 @@
 import type { GhostHarnessAccountMethod, GhostHarnessUsage } from '@cindy/plugin-protocol';
+import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 import type { RouteStrategy } from './routeStrategy.js';
 import type { ClaudeSubscriptionUsageSnapshot } from './claudeSubscriptionUsage.js';
 import type { OpenAiGroupAccount } from './openAiAccountGroup.js';
@@ -201,6 +202,8 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   signedInIdentity?: string;
   running: number;
   usage?: SubscriptionAccountUsage;
+  /** Local API-equivalent weekly/pool capacity estimates for this account. Older hosts omit it. */
+  capacity?: SubscriptionCapacityEstimate[];
   /** Active failure/limit cooldowns by normalized cooling scope (`''` = account-wide, else `claude:<family>` / `model:<id>`) → expiry ms. Older hosts omit it. */
   coolingScopes?: Record<string, number>;
 }
@@ -235,6 +238,7 @@ export interface PluginEnginePoolInfo {
   methods: GhostHarnessAccountMethod[];
   /** A provider the user took an account out into. */
   separate?: true;
+  statusReadOnly?: true;
 }
 export type SubscriptionAccountCommand =
   | { action: 'read'; providerId: string; taskId?: string; retryStatus?: true | string }

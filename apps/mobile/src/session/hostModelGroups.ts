@@ -8,17 +8,18 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { TFunction } from 'i18next';
+import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport as MakerTransport } from '@/device-link/mobileMakerTransport';
-import type { CompanionModelGroup } from './companionProfileData';
+import { MODEL_GROUP_EFFORTS, type CompanionModelGroup } from './companionProfileData';
 import type { NewSessionDraft } from './newSession';
 import {
   parseHostModelGroupsPayload,
   type HostModelGroupsPayload,
 } from './sourceRouteProviders';
 import type { RemoteSessionModelGroupBinding } from './types';
-import type { UnifiedMobileModelGroupOptions } from './UnifiedModelPickerSheet';
+import type { UnifiedMobileModelGroupOptions, UnifiedMobileModelGroupQuickEffort } from './UnifiedModelPickerSheet';
 
 export type HostModelGroup = CompanionModelGroup;
 export type { HostModelGroupsPayload } from './sourceRouteProviders';
@@ -204,23 +205,46 @@ export function cachedHostModelGroups(deviceId: string): HostModelGroup[] | null
   return cachedHostModelGroupsPayload(deviceId)?.groups ?? null;
 }
 
-/** 来源数 · 选法 · 推理强度，与电脑上选择器里模型组那一行同一写法。 */
+/** 旧主机省略路由默认时，与电脑一致：沿用所有启用来源共有的档位，否则用中档。 */
+function hostModelGroupDefaultEffort(group: HostModelGroup): string {
+  return group.routeEffort ?? group.effort ?? 'medium';
+}
+
+export function buildDraftModelGroupQuickEffort(
+  group: HostModelGroup,
+  taskEffort: string | null,
+  t: TFunction,
+  setTaskEffort: (effort: string | undefined) => void,
+): UnifiedMobileModelGroupQuickEffort {
+  const routeDefault = hostModelGroupDefaultEffort(group);
+  const override = MODEL_GROUP_EFFORTS.find(level => level === taskEffort);
+  const effort = override ?? routeDefault;
+  const hasSourceOverrides = group.candidateEfforts?.some(candidate => candidate.effort !== routeDefault);
+  return {
+    efforts: MODEL_GROUP_EFFORTS,
+    effort: hasSourceOverrides ? override ?? '' : effort,
+    effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
+    recommendedEffort: routeDefault,
+    ...(hasSourceOverrides ? {
+      customOption: { label: t('models.modelGroups.picker.followRoute'), onSelect: () => setTaskEffort(undefined) },
+    } : {}),
+    hint: t('models.modelGroups.picker.draftEffortHint'),
+    onChange: next => setTaskEffort(next === routeDefault && !hasSourceOverrides ? undefined : next),
+  };
+}
+
+/** 来源数 · 选法 · 路由默认推理强度，与电脑上选择器里模型组那一行同一写法。 */
 export function hostModelGroupHint(
   group: HostModelGroup,
   t: TFunction,
   options?: { omitEffort?: boolean },
 ): string {
-  const effortLabel = options?.omitEffort
-    ? ''
-    : group.effort
-      ? t(`models.options.effortLevels.${group.effort}`, { defaultValue: group.effort })
-      : group.mixedEffort
-        ? t('models.modelGroups.picker.customEffort')
-        : '';
+  const effort = hostModelGroupDefaultEffort(group);
   return [
     t('models.modelGroups.sourceCount', { count: group.sources }),
     group.strategy ? t(`models.modelGroups.strategy.${group.strategy}`) : '',
-    effortLabel,
+    options?.omitEffort ? '' : t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
+    group.note ? group.note.replace(/\s+/g, ' ').trim() : '',
   ].filter(Boolean).join(' · ');
 }
 
@@ -286,7 +310,21 @@ export type HostModelGroupResult = {
       limitedUntilMs: number | null;
       exceptions: Array<{ type: 'image' | 'imageFallback' | 'hours'; viaRouteName?: string }>;
     }
-  | { outcome: 'missing' | 'unavailable' });
+  | {
+      outcome: 'missing' | 'unavailable';
+      /** Sources the route skipped and why, so the app can say why nothing could be used. */
+      skipped?: HostModelGroupSkippedSource[];
+    });
+
+export interface HostModelGroupSkippedSource {
+  modelName: string;
+  sourceName: string;
+  agentDeviceId?: string;
+  why: 'off' | 'unavailable' | 'limited' | 'tight' | 'noVision';
+}
+
+const SKIPPED_WHY = new Set<HostModelGroupSkippedSource['why']>(['off', 'unavailable', 'limited', 'tight', 'noVision']);
+const MAX_SKIPPED_SOURCES = 32;
 
 export interface HostModelGroupSwitchOffer {
   selection: { type: 'route'; id: string };
@@ -311,6 +349,24 @@ const num = (value: unknown): number | null => (typeof value === 'number' && Num
 const fastModeOf = (value: unknown): true | 'ultrafast' | undefined =>
   value === true || value === 'ultrafast' ? value : undefined;
 
+function parseSkippedSources(trace: unknown): HostModelGroupSkippedSource[] {
+  if (!Array.isArray(trace)) return [];
+  return trace.slice(0, MAX_SKIPPED_SOURCES).flatMap((item) => {
+    const entry = record(item);
+    const why = entry?.why;
+    if (entry?.state !== 'skipped' || typeof why !== 'string' || !SKIPPED_WHY.has(why as HostModelGroupSkippedSource['why'])) return [];
+    const model = str(entry.model, 256);
+    const providerId = str(entry.providerId, 256);
+    const agentDeviceId = str(entry.agentDeviceId, 256);
+    return [{
+      modelName: str(entry.modelName, 256) || model,
+      sourceName: str(entry.sourceName, 256) || providerId,
+      ...(agentDeviceId ? { agentDeviceId } : {}),
+      why: why as HostModelGroupSkippedSource['why'],
+    }];
+  });
+}
+
 export function parseHostModelGroupResult(raw: unknown): HostModelGroupResult | null {
   const value = record(raw);
   if (!value) return null;
@@ -320,7 +376,10 @@ export function parseHostModelGroupResult(raw: unknown): HostModelGroupResult | 
     groupName, ...(decisionId ? { decisionId } : {}),
     ...(value.supportsDeferredSessionSelection === true ? { supportsDeferredSessionSelection: true as const } : {}),
   };
-  if (value.outcome === 'missing' || value.outcome === 'unavailable') return { ...base, outcome: value.outcome };
+  if (value.outcome === 'missing' || value.outcome === 'unavailable') {
+    const skipped = parseSkippedSources(value.trace);
+    return { ...base, outcome: value.outcome, ...(skipped.length ? { skipped } : {}) };
+  }
   if (value.outcome !== 'routed') return null;
   const route = record(value.route);
   const agentKind = route?.agentKind;
@@ -377,12 +436,13 @@ export function parseHostModelGroupSessionBinding(raw: unknown): RemoteSessionMo
   const id = str(selection?.id, 128);
   const routeName = str(value.routeName, 80);
   if (selection?.type !== 'route' || !id || !routeName) return null;
+  const deviceId = str(selection.deviceId, 256);
   const parentId = str(value.parentId, 64);
   const parentName = str(value.parentName, 40);
   const taskEffortLevel = str(value.taskEffortLevel, 32);
   const deferredEffort = str(value.deferredEffort, 32);
   return {
-    selection: { type: 'route', id },
+    selection: { type: 'route', id, ...(deviceId ? { deviceId } : {}) },
     routeName,
     ...(parentId ? { parentId } : {}),
     ...(parentName ? { parentName } : {}),
@@ -508,6 +568,8 @@ export async function resolveHostModelGroup(
   context?: { hasImages?: boolean; effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast' },
   location?: { agentDeviceId: string | null; sshHostId?: string },
   existingSession?: true,
+  /** throwOnError: the caller tells the user why routing failed instead of treating it as "no source". */
+  options?: { throwOnError?: true },
 ): Promise<HostModelGroupResult | null> {
   try {
     const sshHostId = location?.sshHostId?.trim();
@@ -519,9 +581,37 @@ export async function resolveHostModelGroup(
       ...(wireLocation ? { location: wireLocation } : {}),
       ...(sshHostId ? { sshHostId } : {}),
     }));
-  } catch {
+  } catch (error) {
+    if (options?.throwOnError) throw error;
     return null;
   }
+}
+
+/**
+ * 路由里没有能用的来源时的提示：逐个说出被跳过的来源为什么用不了(与电脑上同口径)；
+ * 读不到原因(旧电脑没带)时只说路由不可用。
+ */
+export function hostModelGroupUnavailableText(
+  result: HostModelGroupResult | null,
+  fallbackName: string,
+  t: TFunction,
+  deviceName: (agentDeviceId: string) => string,
+): string {
+  const name = result?.groupName || fallbackName;
+  const skipped = result && result.outcome !== 'routed' ? result.skipped ?? [] : [];
+  const reasons = skipped.map((entry) => t('models.modelGroups.picker.skippedSource', {
+    source: formatHostModelGroupSwitchOfferModel(entry, t, deviceName),
+    reason: t(`models.modelGroups.why.${entry.why}`),
+  })).join(t('models.modelGroups.why.separator'));
+  return reasons
+    ? t('models.modelGroups.picker.switchUnavailableWhy', { name, reasons })
+    : t('models.modelGroups.picker.switchUnavailable', { name });
+}
+
+/** 登记被拒绝且原因是任务不在了(旧电脑对已归档任务也这样回)；对端缺少这个接口的回执不算。 */
+export function isHostModelGroupTaskMissing(error: unknown): boolean {
+  const text = formatRemoteError(error);
+  return /\[NOT_FOUND\]/.test(text) && !/no local IPC handler for channel/.test(text);
 }
 
 function formatReset(ms: number, locale: string): string {
@@ -611,7 +701,7 @@ export async function stageHostSessionModelGroup(
   sessionId: string,
   groupId: string,
   options?: { effort?: string; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } },
-): Promise<boolean> {
+): Promise<{ staged: true } | { staged: false; error?: unknown }> {
   try {
     const response = await maker.bindModelGroupSession({
       sessionId,
@@ -622,9 +712,9 @@ export async function stageHostSessionModelGroup(
         ...(options?.location ? { location: { agentDeviceId: options.location.agentDeviceId } } : {}),
       },
     });
-    return record(response)?.deferred === true;
-  } catch {
-    return false;
+    return record(response)?.deferred === true ? { staged: true } : { staged: false };
+  } catch (error) {
+    return { staged: false, error };
   }
 }
 

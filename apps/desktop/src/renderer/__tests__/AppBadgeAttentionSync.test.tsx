@@ -67,9 +67,9 @@ vi.mock('@/features/cc-agent/hooks/useOrcaLeadWorkerMap', () => ({
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: (options: { includeArchived: string }) => ({
     sessions:
-      options.includeArchived === 'all' ? (state.history ?? state.sessions) : state.sessions,
-    isLoading: options.includeArchived === 'all' ? state.historyLoading : state.isLoading,
-    error: options.includeArchived === 'all' ? state.historyError : null,
+      options.includeArchived === 'archived' ? (state.history ?? state.sessions) : state.sessions,
+    isLoading: options.includeArchived === 'archived' ? state.historyLoading : state.isLoading,
+    error: options.includeArchived === 'archived' ? state.historyError : null,
   }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
@@ -176,7 +176,7 @@ describe('app badge projection lifecycle', () => {
   // - Bug 依据：`lastMessageRole !== 'assistant'` 时直接给 `''`，远程行直接透传 `bot.preview`，
   //   与侧栏伙伴行是同一处空白（2026-11 用户反馈）。
   // - 现有覆盖缺口：相邻用例只断言 sessionId/visible/unread，没有断言第二行内容。
-  // - 最小失败输入：最后一条还是主人发言且无描述的伙伴；远程 preview 为 `' \u200B '`。
+  // - 最小失败输入：最后一条还是用户发言且无描述的伙伴；远程 preview 为 `' \u200B '`。
   // - tier：unit（jsdom，真实组件入口）；单文件实测约 2.4s。
   it('never sends a blank second line to the island card', () => {
     // A first-turn chat (last message from the user) and a whitespace-only remote preview used to

@@ -6,12 +6,14 @@ import type { BotProfile } from '../botStore';
 import {
   botEntryTarget,
   botOpenRoute,
+  companionShortcutRoute,
   BotCanonicalSessionCreateTimeoutError,
   createBotCanonicalSessionWithRetry,
   isRetryableBotCanonicalSessionCreateError,
   shouldDeferCanonicalBotSessionNavigation,
   withBotCanonicalSessionReadTimeout,
 } from '../botNavigation';
+import { createCachedModuleLoader } from '../botRoutePreload';
 
 describe('botEntryTarget', () => {
   const profile = (id: string, extra: Partial<BotProfile> = {}) => ({ id, name: id, status: 'active', createdAt: 1, ...extra }) as BotProfile;
@@ -42,6 +44,20 @@ describe('botOpenRoute', () => {
   const main = (status: 'active' | 'archived' | 'deleted') => ({ id: 'main', kind: 'chat', role: 'canonical', status, title: '', updatedAt: 1 });
   const bot = (extra: Partial<BotProfile> = {}) =>
     ({ id: 'bot-1', name: 'B', status: 'active', canonicalSessionId: 'main', sessions: [main('active')], ...extra }) as BotProfile;
+  // #15768, unit. A task-slot index or display-name lookup picks the wrong
+  // conversation after reordering or renaming two independently bound Buddies.
+  it('uses the bound profile’s existing main chat after a rename and reorder', () => {
+    const first = bot({ id: 'alpha', name: 'Before' });
+    const second = bot({ id: 'beta', name: 'After',
+      sessions: [{ ...first.sessions[0]!, id: 'main-b' }] });
+    const roster = [second, { ...first, name: 'After', sessions: [
+      { ...first.sessions[0]!, id: 'newer-task', role: 'history' }, ...first.sessions,
+    ] } satisfies BotProfile];
+    expect(companionShortcutRoute(roster, 'alpha')?.to).toBe('/bots/alpha/session/main');
+    expect(companionShortcutRoute(roster, 'beta')?.to).toBe('/bots/beta/session/main-b');
+    expect(companionShortcutRoute(roster, 'deleted')).toBeNull();
+    expect(companionShortcutRoute([bot({ sessions: [] })], 'bot-1')).toBeNull();
+  });
   it('opens a healthy main chat directly, marked as a direct entry', () => {
     expect(botOpenRoute(bot())).toEqual({ to: '/bots/bot-1/session/main', state: { botDirectEntry: true } });
   });
@@ -199,5 +215,28 @@ describe('Bot task route recovery', () => {
     expect(source).not.toContain('deliverPendingBotWelcome');
     expect(source).not.toContain('messageService.create');
     expect(source).toContain("if (gate.kind !== 'ready'");
+  });
+});
+
+describe('createCachedModuleLoader', () => {
+  it('deduplicates concurrent loads and clears the cache after failure so retries succeed', async () => {
+    let attempt = 0;
+    const importer = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error('transient chunk error');
+      return { loaded: attempt };
+    });
+    const loader = createCachedModuleLoader(importer);
+
+    await expect(loader.load()).rejects.toThrow('transient chunk error');
+    expect(importer).toHaveBeenCalledTimes(1);
+
+    const [first, second] = await Promise.all([loader.load(), loader.load()]);
+    expect(first).toBe(second);
+    expect(first).toEqual({ loaded: 2 });
+    expect(importer).toHaveBeenCalledTimes(2);
+
+    loader.preload();
+    expect(importer).toHaveBeenCalledTimes(2);
   });
 });

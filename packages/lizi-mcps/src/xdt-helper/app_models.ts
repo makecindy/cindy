@@ -74,8 +74,10 @@ export const appProviderChange = z.discriminatedUnion('action', [
   // computer that has the plugin, in its own window.
   z.strictObject({ action: z.literal('subscriptionAccounts'), providerId: accountProviderId,
     command: z.strictObject({
-      action: z.enum(['read', 'add', 'create', 'login', 'cancel', 'remove', 'configure', 'place', 'merge', 'remove-provider']),
-      accountId: id.optional(), loginKey: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).optional(),
+      action: z.enum(['read', 'add', 'create', 'login', 'cancel', 'remove', 'configure', 'place', 'merge', 'remove-provider', 'reorder']),
+      accountId: id.optional(),
+      // reorder: every account id read returned for this provider, in the new order (Settings drag handle).
+      accountIds: z.array(id).min(2).max(512).refine(values => new Set(values).size === values.length).optional(), loginKey: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).optional(),
       methodId: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional(),
       target: accountProviderId.nullable().optional(),
       // Same strategies as smart routes; the four former names are still accepted and converted on the computer.
@@ -84,13 +86,98 @@ export const appProviderChange = z.discriminatedUnion('action', [
       label: z.string().trim().min(1).max(64).nullable().optional(),
     }) }),
 ]);
+// Same limits and choices as Settings → Smart routing (apps/desktop/src/shared/modelGroups.ts MODEL_GROUP_LIMITS).
+const routeId = z.string().trim().min(1).max(64);
+const routeName = z.string().trim().min(1).max(40).describe('路由名称，最多 40 字。');
+const routeNote = z.string().max(300).describe('用途说明（最多 300 字）。');
+const routeStrategy = z.enum(['expiring', 'order', 'rotate', 'cheapest', 'drain', 'headroom', 'weighted'])
+  .describe('选法：expiring=自动（默认），order=按顺序，cheapest=最省钱，rotate=轮流，drain=用完再换，headroom=余量最多，weighted=按权重。');
+const routeEffort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
+const sourceTier = z.enum(['primary', 'secondary', 'fallback']).describe('「自动」选法下的档位：primary 主力（默认）、secondary 备用、fallback 兜底。');
+const sourceWeight = z.number().int().min(1).max(1000).describe('「按权重」选法下的权重，1–1000，默认 1。');
+const sourceLocation = z.string().trim().min(1).max(256)
+  .describe('另一台电脑或分享来的来源：取 list_available_models 的 provider_device_id；本机省略。');
+const sourceAccount = z.string().regex(/^[a-zA-Z0-9:._-]{1,128}$/).describe('账号槽位；只能原样保留 get 返回的值。');
+const candidateKnobs = {
+  off: z.boolean().optional().describe('true = 暂时不用这个来源，保留在列表里。'),
+  weight: sourceWeight.optional(), tier: sourceTier.optional(),
+  effort: routeEffort.optional().describe('这个来源单独的推理强度；省略 = 跟随路由。'),
+};
+const routeCandidate = z.union([
+  z.strictObject({
+    agent: z.enum(['claude-code', 'codex', 'pi', 'acp']).describe('acp = 插件引擎（providerId 为 list_available_models.plugin_engines[].provider_id）。'),
+    providerId: z.string().trim().min(1).max(256), model: z.string().trim().min(1).max(256).describe('型号 id；插件引擎可传 default 由引擎选择。'),
+    agentDeviceId: sourceLocation.optional(), accountId: sourceAccount.optional(), ...candidateKnobs,
+  }),
+  z.strictObject({
+    mergedRouteId: routeId.describe('整个合并供应商在某个模型上的那一条：取 list_available_models.merged_provider_routes[].id 或 get 返回的 models[].mergedRouteId。'),
+    ...candidateKnobs,
+  }),
+  z.strictObject({
+    mergedSource: z.strictObject({ routeId, model: z.string().trim().min(1).max(256) }).describe('原样回传 get 返回的 mergedSource。'),
+    ...candidateKnobs,
+  }),
+]);
+const routeException = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('image').describe('消息带图片时只用能看图的来源；每条路由最多一条。') }),
+  z.strictObject({
+    type: z.literal('hours'), from: z.number().int().min(0).max(23), to: z.number().int().min(0).max(23).describe('本机整点 [from, to)，可跨午夜，不能与 from 相同。'),
+    days: z.array(z.number().int().min(0).max(6)).max(7).optional().describe('生效的星期（0=周日…6=周六）；省略 = 每天。'),
+    routeId: routeId.describe('这个时段改走的另一条自定义路由 id（不能是自己，也不能是合并供应商路由）。'),
+  }),
+]);
+const routeExceptions = z.array(routeException).max(8).describe('例外的完整列表（整体替换，最多 8 条）；传 [] 清空。');
+const routeCandidates = z.array(routeCandidate).max(16).describe('来源的完整有序列表（整体替换，最多 16 个，不能重复）；改动前先用 get 读取现有来源再整体回传。');
+const mergedMember = z.strictObject({
+  providerId: z.string().trim().min(1).max(256), agentDeviceId: sourceLocation.optional(), accountId: sourceAccount.optional(),
+  off: z.boolean().optional(), weight: sourceWeight.optional(), tier: sourceTier.optional(),
+});
+const mergedMembers = z.array(mergedMember).max(16)
+  .describe('成员的完整有序列表（整体替换，最多 16 个）；先用 get 读取。自动合成的路由只能调整顺序、off、weight、tier，不能增删成员。');
+export const customRouteChange = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('list') }),
+  z.strictObject({
+    action: z.literal('get'),
+    routeId: routeId.describe('自定义路由或合并供应商路由的 id，取 action="list"。'),
+  }),
+  z.strictObject({
+    action: z.literal('setNote'),
+    routeId: z.string().trim().min(1).max(64).describe('自定义路由 ID，取 action="list" 或 list_available_models.custom_routes[].id'),
+    note: z.string().max(300).nullable().describe('用途说明（最多 300 字）；传 null 或空字符串清空备注。'),
+  }),
+  z.strictObject({
+    action: z.literal('create'), name: routeName, note: routeNote.optional(),
+    strategy: routeStrategy.optional(), effort: routeEffort.optional().describe('路由默认推理强度，默认 medium。'),
+    autoSwitch: z.boolean().optional().describe('出问题时自动换来源，默认 true。'),
+    candidates: routeCandidates.optional(), exceptions: routeExceptions.optional(),
+  }),
+  z.strictObject({
+    action: z.literal('update'), routeId: routeId.describe('自定义路由 id。'), name: routeName.optional(),
+    note: routeNote.nullable().optional().describe('用途说明；null 或空字符串清空，省略不改。'),
+    strategy: routeStrategy.optional(), effort: routeEffort.optional(), autoSwitch: z.boolean().optional(),
+    candidates: routeCandidates.optional(), exceptions: routeExceptions.optional(),
+  }),
+  z.strictObject({ action: z.literal('delete'), routeId: routeId.describe('要删除的自定义路由 id。') }),
+  z.strictObject({
+    action: z.literal('createMerged'), name: routeName, strategy: routeStrategy.optional(), autoSwitch: z.boolean().optional(),
+    sources: mergedMembers.optional(), exceptions: routeExceptions.optional(),
+  }),
+  z.strictObject({
+    action: z.literal('updateMerged'), routeId: routeId.describe('合并供应商路由 id（自动合成的以 auto: 开头）。'),
+    name: routeName.optional().describe('只能改用户自建的合并路由。'), strategy: routeStrategy.optional(), autoSwitch: z.boolean().optional(),
+    hidden: z.boolean().optional().describe('只用于自动合成的路由：true 在选择器里隐藏，false 重新显示。'),
+    sources: mergedMembers.optional(), exceptions: routeExceptions.optional(),
+  }),
+  z.strictObject({ action: z.literal('deleteMerged'), routeId: routeId.describe('用户自建的合并供应商路由 id；自动合成的只能隐藏。') }),
+]);
 export type AppModelsRequest =
   | { operation: 'mediaGuide'; target: z.infer<typeof target>; change: z.infer<typeof mediaGuideChange> }
   | { operation: 'connection'; change: z.infer<typeof providerConnectionChange> }
   | { operation: 'list'; providerId?: string; agent?: z.infer<typeof agent>; query?: string; offset?: number; limit?: number; catalog?: 'full' }
   | { operation: 'get'; target: z.infer<typeof target> }
   | { operation: 'set'; target: z.infer<typeof target>; change: z.infer<typeof appModelConfiguration> }
-  | { operation: 'provider'; change: z.infer<typeof appProviderChange>; catalog?: 'full' };
+  | { operation: 'provider'; change: z.infer<typeof appProviderChange>; catalog?: 'full' }
+  | { operation: 'customRoutes'; change: z.infer<typeof customRouteChange> };
 export interface AppModelsCallbacks {
   call(input: AppModelsRequest & { callerSessionId: string }, signal?: AbortSignal): Promise<Record<string, unknown>>;
 }
@@ -129,9 +216,16 @@ export function registerAppModelsTools(registry: XdtHelperToolRegistry, callback
     description: '修改用户指定模型的一项高级配置；visible 控制是否在选择器显示，不等于停用；value=null 删除该项覆盖并跟随默认，不影响其它配置。价格只影响本地用量估算，不改供应商实际账单。复用设置页校验与生效逻辑。',
     inputShape: { target, change: appModelConfiguration }, handler: input => invoke({ operation: 'set', ...input }) });
   registry.register({ name: 'configure_model_provider', category: 'settings',
-    description: '管理这台电脑的供应商名称（rename 重命名、resetName 恢复内置或新建订阅供应商默认名称）、顺序、开关与模型发现；改动后返回受影响供应商的摘要与型号首页（顺序调整返回全部供应商摘要），其余型号用 list_model_providers 继续读取。subscriptionAccounts 管 Anthropic/OpenAI 订阅账号，providerId 可以是 anthropic/openai 或 list_model_providers 里带 subscriptionAccountPool 的同类供应商（每个供应商只分配自己的账号）：command.action=read 查看该供应商的账号；create（providerId 只能是 anthropic/openai）登录另一个账号并作为单独的新供应商，add 登录另一个账号并加入 providerId 指定的供应商，login 重新登录已有账号，这三者都用官方 CLI 浏览器登录（需唯一 loginKey），cancel 用同一 loginKey；place 把 accountId 移到 target 指定的同类供应商，target=null 为拿出来作为单独供应商；merge 把该供应商的全部账号并入 target；remove-provider 删除 Cindy 新建的订阅供应商，不再使用其账号、保留 CLI 文件。所有订阅账号均可移动和移出；内部账号 ID default 仅标识官方 CLI 目录，不代表优先账号。移动、并入与拿出不改任务与账号的绑定：已有任务继续用原账号；拿出生成的新供应商默认不开远程调用、分享和供应商组。configure 设置策略或账号显示名称（label，传 null 恢复默认）、暂停、并发上限（limit=null 为不限制，未设置过即不限制；达到上限不再分配新任务）、权重；remove 移出指定账号，保留 CLI 文件。read 的 planTier（Claude）与 planType（Codex）保留上游套餐档位，缺失时不推测。账号 id 来自 read，不收凭证或自定义路径。插件引擎（providerId=acp-plugin:…，来自 list_available_models 的 plugin_engines）在插件声明支持时同样管理账号：add/create/login 用 methodId 选插件的登录方式，只能用浏览器登录类方式（create 需传基础引擎 providerId，登录后直接生成单独供应商）；需要填 Key 的方式请用户在这台电脑的设置页填写。供应商 remove/restore 只管理已断开内置来源的显示。',
+    description: '管理这台电脑的供应商名称（rename 重命名、resetName 恢复内置或新建订阅供应商默认名称）、顺序、开关与模型发现；改动后返回受影响供应商的摘要与型号首页（顺序调整返回全部供应商摘要），其余型号用 list_model_providers 继续读取。subscriptionAccounts 管 Anthropic/OpenAI 订阅账号，providerId 可以是 anthropic/openai 或 list_model_providers 里带 subscriptionAccountPool 的同类供应商（每个供应商只分配自己的账号）：command.action=read 查看该供应商的账号；create（providerId 只能是 anthropic/openai）登录另一个账号并作为单独的新供应商，add 登录另一个账号并加入 providerId 指定的供应商，login 重新登录已有账号，这三者都用官方 CLI 浏览器登录（需唯一 loginKey），cancel 用同一 loginKey；place 把 accountId 移到 target 指定的同类供应商，target=null 为拿出来作为单独供应商；merge 把该供应商的全部账号并入 target；remove-provider 删除 Cindy 新建的订阅供应商，不再使用其账号、保留 CLI 文件。所有订阅账号均可移动和移出；内部账号 ID default 仅标识官方 CLI 目录，不代表优先账号。移动、并入与拿出不改任务与账号的绑定：已有任务继续用原账号；拿出生成的新供应商默认不开远程调用、分享和供应商组。configure 设置策略或账号显示名称（label，传 null 恢复默认）、暂停、并发上限（limit=null 为不限制，未设置过即不限制；达到上限不再分配新任务）、权重；remove 移出指定账号，保留 CLI 文件。reorder 按 accountIds 调整账号先后（须恰好列出 read 返回的该供应商全部账号 id；先后即「按顺序」时先用谁、「自动」同等条件时的先后）。read 的 planTier（Claude）与 planType（Codex）保留上游套餐档位，缺失时不推测。账号 id 来自 read，不收凭证或自定义路径。插件引擎（providerId=acp-plugin:…，来自 list_available_models 的 plugin_engines）在插件声明支持时同样管理账号：add/create/login 用 methodId 选插件的登录方式，只能用浏览器登录类方式（create 需传基础引擎 providerId，登录后直接生成单独供应商）；需要填 Key 的方式请用户在这台电脑的设置页填写。供应商 remove/restore 只管理已断开内置来源的显示。',
     inputShape: { change: appProviderChange }, handler: input => invoke({ operation: 'provider', ...input }) });
   registry.register({ name: 'configure_model_connection', category: 'settings',
-    description: '直接配置这台电脑的 API 模型连接，无需 Computer Use。presets 查看模板；create 使用 presetId 或显式 runtimes（模型可先为空），返回新连接 ID；read 查看连接。API key 只由主人通过 Cindy 安全输入卡交给宿主，禁止在参数、对话或文件中传密钥；不同端点分别填写。none 仅用于免密本机服务。setKey 更换指定引擎密钥；setRuntime 设置一个引擎的端点、协议与型号，变更端点时重新安全输入密钥，保留其它引擎；remove 删除该连接及专属凭证，不删历史。refreshModels 获取并合并型号、保留用户覆盖；setModels 设置型号名单；test 经保存路线发最小推理请求，可能计费。保存、目录发现、推理验证分别报告。需要重载且 Codex 正忙时返回 confirmationRequired，不写入；主人同意中断后可从 Claude Code/Pi 使用 interruptCodex=true，不能中断调用工具的 Codex 自己。不支持 SSH；手机可经原有加密代输入卡填写密钥。',
+    description: '直接配置这台电脑的 API 模型连接，无需 Computer Use。presets 查看模板；create 使用 presetId 或显式 runtimes（模型可先为空），返回新连接 ID；read 查看连接。API key 只由用户通过 Cindy 安全输入卡交给宿主，禁止在参数、对话或文件中传密钥；不同端点分别填写。none 仅用于免密本机服务。setKey 更换指定引擎密钥；setRuntime 设置一个引擎的端点、协议与型号，变更端点时重新安全输入密钥，保留其它引擎；remove 删除该连接及专属凭证，不删历史。refreshModels 获取并合并型号、保留用户覆盖；setModels 设置型号名单；test 经保存路线发最小推理请求，可能计费。保存、目录发现、推理验证分别报告。需要重载且 Codex 正忙时返回 confirmationRequired，不写入；用户同意中断后可从 Claude Code/Pi 使用 interruptCodex=true，不能中断调用工具的 Codex 自己。不支持 SSH；手机可经原有加密代输入卡填写密钥。',
     inputShape: { change: providerConnectionChange }, handler: (input, signal) => invoke({ operation: 'connection', ...input }, signal) });
+  registry.register({ name: 'manage_custom_routes', category: 'settings',
+    description: '管理这台电脑上的智能路由定义（与设置页「智能路由」同一份配置、同一套校验）。改的是全局路由本身：所有选了这条路由的新任务、新任务默认、自动化和伙伴都会受影响，不是只改当前任务；只想给当前任务换模型或换路由请用 set_session_runtime（Worker 用 create_worker / set_worker_runtime，默认模型用 set_app_default_model，伙伴用 update_teammate_profile）。' +
+      'list 列出自定义路由（id、名称、用途说明 note、选法、推理强度、模型）和合并供应商路由 mergedRoutes；get 读取一条路由的完整来源、例外与设置，修改来源前先 get。setNote 修改/清空用途说明。' +
+      'create 新建自定义路由（默认选法 expiring、推理强度 medium、自动换来源开）；update 修改名称、note、选法、推理强度、autoSwitch，candidates 与 exceptions 为整体替换；delete 删除路由，别的路由里改走它的时段例外一并删除，已经开始的任务不受影响。' +
+      '新加入的本机来源必须是本机模型目录里当前可选的型号（取 list_available_models），其他电脑或分享来的来源按 provider_device_id 原样保存；也可用 mergedRouteId 把整个合并供应商的某个模型作为一个来源。' +
+      '合并供应商路由：createMerged / deleteMerged 只用于用户自建的；updateMerged 改选法、autoSwitch、例外与成员顺序/开关/权重/档位，自建的还可改名和增删成员（多账号供应商请在设置页按账号添加），自动合成的（auto:）不能改名、增删成员或删除，只能用 hidden 隐藏或重新显示。只在本机任务中可用。',
+    inputShape: { change: customRouteChange }, handler: input => invoke({ operation: 'customRoutes', ...input }) });
 }

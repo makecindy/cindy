@@ -104,8 +104,17 @@ function liftReplies(group: MobileWorkGroupItem, isReply: (item: MobileMessageRe
 }
 
 /** Presentation only. The host's persisted messages and lazy history remain intact. */
+/** Companion chats keep their own teammate journal for an unanswered turn, so the running
+ * process fold of normal tasks (a summary carrying `openTail`) is opened back into the
+ * inner groups and narration it wraps, in their original order (same as desktop). */
+function withoutProcessFolds(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[] {
+  if (!items.some(item => item.type === 'work_group' && item.openTail !== undefined)) return items;
+  return items.flatMap((item): MobileMessageRenderItem[] =>
+    item.type === 'work_group' && item.openTail !== undefined ? item.children : [item]);
+}
+
 export function companionConversationItems(items: readonly MobileMessageRenderItem[]): MobileMessageRenderItem[] {
-  items = withoutPrivateProse(items);
+  items = withoutPrivateProse(withoutProcessFolds(items));
   // The main timeline folds earlier background-wake seals into work groups; teammate chats
   // still show every sealed reply, so find sealed runs with tools/thinking as boundaries.
   const sealed = new Set<string>();

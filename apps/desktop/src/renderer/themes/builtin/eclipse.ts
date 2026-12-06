@@ -90,7 +90,7 @@ const GENERATED_OVERRIDES = {
   "muted-foreground": "220 9% 65%",
   "perm-allow-btn-bg": "#0CD2A5",
   "perm-allow-btn-text": "#0d1117",
-  "perm-allow-kbd-bg": "rgba(0, 0, 0, 0.08)", // kbd bg：叠黑 8%，随按钮深字叠一层黑（同 cindy-dark 写法）（主人 2026-11-27 裁决：原页面级 chip 色在彩色允许按钮上字底几乎同亮）
+  "perm-allow-kbd-bg": "rgba(0, 0, 0, 0.08)", // kbd bg：叠黑 8%，随按钮深字叠一层黑（同 cindy-dark 写法）（产品 2026-11-27 裁决：原页面级 chip 色在彩色允许按钮上字底几乎同亮）
   "perm-allow-kbd-border": "rgba(0, 0, 0, 0.20)", // 边框：叠黑 20%，同上
   "perm-code-bg": "#0d1117",
   "perm-item-selected-bg": "#262c36",

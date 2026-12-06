@@ -212,6 +212,47 @@ describe('applyPluginTaskModelRoute', () => {
       patch: expect.objectContaining({ harness: 'codex', model: 'gpt-5.4', effort: 'high' }),
     }));
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：applyPluginTaskModelRoute 在同引擎或跨引擎 ACP 路径上提交权限模式遇到 NotSupportedError 时，返回 UNSUPPORTED_CAPABILITY 而不是误报为 ROUTE_UNAVAILABLE。
+  // - 规则依据：2026-12-04 故障复盘（权限不支持被吞成 ROUTE_UNAVAILABLE 导致微信插件向群与用户误报「当前模型暂不可用」）。
+  // - 最小失败输入与 tier：unit，commitPermissionMode 抛 name='NotSupportedError' 错误。
+  it.each(['same-acp', 'cross-acp'] as const)(
+    'maps NotSupportedError from commitPermissionMode to UNSUPPORTED_CAPABILITY instead of ROUTE_UNAVAILABLE (%s)',
+    async (mode) => {
+      const notSupported = Object.assign(new Error("Capability 'permissionMode='auto'' not supported (reason: sdk-missing)"), {
+        name: 'NotSupportedError',
+      });
+      const deps = makeWriterDeps({
+        readTaskRow: vi.fn(async () => ({
+          agentKind: mode === 'same-acp' ? 'acp' : 'claude-code',
+          providerId: mode === 'same-acp' ? ACP_ENGINE_A : 'anthropic',
+          agentDeviceId: null,
+        })),
+        commitPermissionMode: vi.fn(async () => { throw notSupported; }),
+      });
+
+      await expect(
+        applyPluginTaskModelRoute(
+          deps,
+          'task-1',
+          {
+            agentKind: 'acp',
+            providerId: ACP_ENGINE_A,
+            model: 'gemini-4-neon',
+            effort: 'high',
+            fastMode: false,
+          },
+          async () => {},
+          'auto',
+        ),
+      ).rejects.toMatchObject({
+        name: 'PluginTaskError',
+        code: 'UNSUPPORTED_CAPABILITY',
+        message: notSupported.message,
+      });
+    },
+  );
 });
 
 describe('resolvePluginTaskReadRoute', () => {
@@ -594,6 +635,69 @@ describe('resolveSharedImProjectPluginRoute', () => {
     await expect(
       resolveSharedImProjectPluginRoute({ ...builtin, permissionMode: 'unknown' }, deps),
     ).rejects.toMatchObject({ name: 'PluginTaskError', code: 'ROUTE_UNAVAILABLE' });
+  });
+
+  it('preserves modelGroup for built-in, local ACP, and remote ACP shared IM project routes', async () => {
+    const remoteEngine = makePluginEngineView({
+      providerId: ACP_ENGINE_A,
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+    });
+    const deps = makeImProjectDeps([remoteEngine], {
+      admitLocalPluginEngine: (selection) => ({
+        agentKind: 'acp',
+        providerId: selection.providerId,
+        model: selection.model,
+        effort: selection.effort,
+        fastMode: false,
+      }),
+    });
+    await expect(
+      resolveSharedImProjectPluginRoute(
+        {
+          agentKind: 'claude-code',
+          providerId: 'anthropic',
+          model: 'claude-opus-5-5',
+          effort: 'high',
+          permissionMode: 'bypassPermissions',
+          agentDeviceId: 'share:s1',
+          modelGroup: 'src:opus',
+        },
+        deps,
+      ),
+    ).resolves.toMatchObject({
+      route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: 'share:s1', modelGroup: 'src:opus' },
+    });
+    await expect(
+      resolveSharedImProjectPluginRoute(
+        {
+          agentKind: 'acp',
+          providerId: ACP_ENGINE_A,
+          model: 'gemini-4-neon',
+          effort: 'high',
+          permissionMode: 'bypassPermissions',
+          modelGroup: 'route:custom',
+        },
+        deps,
+      ),
+    ).resolves.toMatchObject({
+      route: { agentKind: 'acp', providerId: ACP_ENGINE_A, model: 'gemini-4-neon', modelGroup: 'route:custom' },
+    });
+    await expect(
+      resolveSharedImProjectPluginRoute(
+        {
+          agentKind: 'acp',
+          providerId: ACP_ENGINE_A,
+          model: 'gemini-4-neon',
+          effort: 'high',
+          permissionMode: 'bypassPermissions',
+          agentDeviceId: 'mac-mini',
+          modelGroup: 'src:gemini',
+        },
+        deps,
+      ),
+    ).resolves.toMatchObject({
+      route: { agentKind: 'acp', providerId: ACP_ENGINE_A, model: 'gemini-4-neon', agentDeviceId: 'mac-mini', modelGroup: 'src:gemini' },
+    });
   });
 });
 

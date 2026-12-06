@@ -5,6 +5,12 @@ import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { createHostIpcBindings } from '../ipc-bindings/index.ts';
+import { makerTaskProjectionsIpcBindings } from '../ipc-bindings/maker-task-projections.ts';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostServer } from '../server.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +24,7 @@ import { createMediaRefCompensationJournal } from '../../../desktop/src/main/cin
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.ts';
 import { createHostAttachments } from '../attachments.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, listInterruptedPendingRows,
   _setBootAtMsForTests } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { getSessionInterruptionBootAt } from '../../../desktop/src/main/localDb/sessionInterruptionBoot.ts';
@@ -56,7 +62,7 @@ import { buildPlanReconcileNote } from '../../../desktop/src/main/maker-ipc/plan
 import { buildGoalInactiveNote } from '../../../desktop/src/main/goal-host/inactiveNote.ts';
 import { createSessionStderrOptions } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.ts';
+import { getActiveAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
@@ -200,6 +206,133 @@ function createHarness(overrides = {}) {
   const onHubEvent = listener => { hubListeners.add(listener); return () => hubListeners.delete(listener); };
   return { maker, events, persisted, queue, onHubEvent };
 }
+
+// #14970: control_session(pause) is a pause the user asked for and it survives
+// ordinary queue writes. A write guards dispatch with the same execution lock and
+// used to lift it unconditionally, so one send resumed the queue and the next turn
+// ended by dispatching it.
+//
+// 测试价值
+// - 生产入口与可观察结果：`createInputQueue().enqueue / updateText`（Host 的跨电脑输入
+//   与队列编辑入口）后，`coordinator.isExecutionPaused` 仍为 true，回合结束后队列项不会
+//   被自动派发，显式 Resume 才各执行一次。
+// - Bug／规则依据：#14970；`control_session(pause)` 的持久暂停不能由写盘守卫解除。
+// - 现有覆盖缺口：相邻用例只覆盖写盘失败时保留暂停（persistenceError）与 profile hold，
+//   没有覆盖“写盘前已被用户暂停”这一状态。
+// - 最小失败输入：先 `setExecutionPaused(id, true)` 再 `enqueue` / `updateText` 一条输入。
+// - tier：unit（真实 Host 输入队列 + fake maker，无网络与外部进程）。
+// - 实测耗时：两条用例合计 30 ms（单文件 39 s，含既有 449 条）。
+test('an input written while the task is paused keeps the user pause', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'paused-enqueue';
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  const coordinator = h.queue.orcaCoordinator();
+  // What the Host's control_session(pause) does (sessionExecutionActions).
+  coordinator.setExecutionPaused(id, true);
+  const session = h.maker.getSession(id);
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'stays queued' });
+  assert.equal(coordinator.isExecutionPaused(id), true, 'the write guard must not lift the user pause');
+  assert.ok(h.queue.projection(id).queueInteractionLocks.includes('execution-pause'),
+    JSON.stringify(h.queue.projection(id)));
+  session.emit({ type: 'done', data: {} });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the paused turn settled');
+  assert.deepEqual(session.sent, ['long job'], 'the paused queue is not auto-dispatched when the turn ends');
+  // The explicit Resume still delivers the retained input, exactly once. Wait for
+  // the send event rather than a poll budget: a send checks the working directory on disk.
+  const delivered = new Promise((resolve, reject) => {
+    // A hanging guard, never the expected wait: the send event clears it.
+    // real-wait: only fires when the resumed input never reaches the engine.
+    const limit = setRealTimeout(() => {
+      off();
+      reject(new Error(`the resumed input did not reach the engine: ${JSON.stringify(h.queue.projection(id))}`));
+    }, ENQUEUE_EVENT_LIMIT_MS);
+    const off = h.maker.onSent(sessionId => {
+      if (sessionId !== id || session.sent.length < 2) return;
+      clearRealTimeout(limit);
+      off();
+      resolve();
+    });
+  });
+  delivered.catch(() => {});
+  await h.queue.resume(id);
+  await delivered;
+  assert.deepEqual(session.sent, ['long job', 'stays queued']);
+});
+
+// Editing, removing or moving a queued input writes the queue under the same guard.
+test('a queue write while paused keeps the user pause', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'paused-mutate';
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'next job' });
+  const coordinator = h.queue.orcaCoordinator();
+  coordinator.setExecutionPaused(id, true);
+  await h.queue.updateText(id, 'queued', 'next job, edited');
+  assert.equal(coordinator.isExecutionPaused(id), true, 'editing a queued message must not resume the task');
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(row => row.text), ['next job, edited']);
+});
+
+// #15052: scheduler 的写入不走每任务 command() 队列，所以 control_session(pause) 能在
+// 写盘守卫仍持有的时候落地。守卫的持有权必须独立于用户暂停：写完只释放自己那份。
+// 这里直接在队列协调器上复现这个交错（真实写盘窗口在单测里不可控），断言暂停仍在、
+// 且回合结束后队首不会被提前派发。
+//
+// 测试价值
+// - 生产入口与可观察结果：`sessionControlCommand`（Host 的 control_session(pause)）与
+//   队列守卫共用的 `execution-pause` 交互锁；观察写盘结束后 `isExecutionPaused` 与
+//   队列是否被自动派发。
+// - Bug／规则依据：#15052（#14970 的同一类残留竞态）；用户显式暂停不能被写盘释放解除。
+// - 现有覆盖缺口：相邻用例只覆盖「写盘前就已经暂停」，没有覆盖「写盘期间用户才按暂停」。
+// - 最小失败输入：写盘守卫持有时执行 control_session(pause)，随后释放守卫。
+// - tier：unit（真实 Host 输入队列 + fake maker，无网络与外部进程）。
+test('a control pause landing during a queue write survives the write', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'pause-during-write';
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  const coordinator = h.queue.orcaCoordinator();
+  const session = h.maker.getSession(id);
+  // A durable queue write is in flight: the guard the queue takes around its snapshot.
+  coordinator.setInputWritePause(id, true);
+  // control_session(pause) lands while that write is still pending.
+  await h.queue.sessionControlCommand(id, () => {
+    coordinator.setExecutionPaused(id, true);
+    return { ok: true };
+  }, { resumeInteractions: true });
+  // The write finishes and gives back only its own holder.
+  coordinator.setInputWritePause(id, false);
+  assert.equal(coordinator.isExecutionPaused(id), true,
+    'the finished write must not lift the pause the user asked for');
+  assert.ok(h.queue.projection(id).queueInteractionLocks.includes('execution-pause'),
+    JSON.stringify(h.queue.projection(id)));
+  session.emit({ type: 'done', data: {} });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the paused turn settled');
+  assert.deepEqual(session.sent, ['long job'], 'the paused queue is not auto-dispatched when the turn ends');
+  // An explicit Resume releases the owner's holder and delivers exactly once.
+  await h.queue.enqueue(id, { clientId: 'after-resume', text: 'stays queued' });
+  assert.equal(coordinator.isExecutionPaused(id), true, 'a later write still keeps the owner pause');
+  // Wait for the send event rather than a poll budget: a send probes the working directory
+  // on disk, which can take seconds on a loaded worker.
+  const delivered = new Promise((resolve, reject) => {
+    // real-wait: only fires when the resumed input never reaches the engine.
+    const limit = setRealTimeout(() => {
+      off();
+      reject(new Error(`the resumed input did not reach the engine: ${JSON.stringify(h.queue.projection(id))}`));
+    }, ENQUEUE_EVENT_LIMIT_MS);
+    const off = h.maker.onSent(sessionId => {
+      if (sessionId !== id || session.sent.length < 2) return;
+      clearRealTimeout(limit);
+      off();
+      resolve();
+    });
+  });
+  delivered.catch(() => {});
+  await h.queue.resume(id);
+  await delivered;
+  assert.deepEqual(session.sent, ['long job', 'stays queued']);
+});
 
 // v1 control must invoke the engine's actual compaction capability. The relay
 // test covers the wire; this test covers the Host runtime boundary it delegates to.
@@ -1956,11 +2089,13 @@ test('the next input is not dispatched before the reply rows settle, even past t
   assert.deepEqual(h.queue.projection('held-write').pendingQueue.map(item => item.clientId), ['b'],
     'the coordinator keeps the next input queued');
   assert.equal(h.queue.projection('held-write').turnInProgress, true);
+  assert.equal(h.queue.isTurnSettling('held-write'), true);
   assert.deepEqual(session.sent, ['first'], 'the next input waits for the reply row');
   assert.equal(h.maker.sessions.size, 1, 'no other runtime is started');
   releaseWrite();
   for (let i = 0; i < 20 && session.sent.length < 2; i += 1) { await settle(); t.mock.timers.tick(250); }
   await settleUntil(() => session.sent.length >= 2, 'the next input reached the engine');
+  assert.equal(h.queue.isTurnSettling('held-write'), false);
   assert.deepEqual(session.sent, ['first', 'second']);
   t.mock.timers.reset();
   await h.queue.dispose();
@@ -2368,6 +2503,67 @@ test('restart restores a paused durable queue and deduplicates accepted input', 
   } finally { await restarted.queue.dispose(); }
 });
 
+// Unit, over SQLite snapshot persistence: Host graceful shutdown (service-shutdown) must not
+// turn a normally queued message into an explicit user pause, whereas an explicit user Stop
+// persists across restart and blocks startup auto-resume until explicit resume().
+test('startup auto-resume unlocks unpaused pre-restart queue on Host while preserving explicit Stop pause', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-startup-queue-'));
+  let sqlite;
+  const reopen = () => {
+    sqlite = new Database(path.join(root, 'queue.sqlite'));
+    sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
+      PRIMARY KEY(session_id, client_id));
+      CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
+      provider_id TEXT);
+      INSERT OR IGNORE INTO sessions(id) VALUES ('unpaused'), ('user-stopped')`);
+    setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
+  };
+  t.after(() => { clearCurrentDbClient(); sqlite?.close(); rmSync(root, { recursive: true, force: true }); });
+  reopen();
+  const persistence = {
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    getPersistedClientIds: getPersistedInputClientIds,
+    persistMessage: async (id, row) => {
+      if (row.role === 'user') {
+        sqlite.prepare('INSERT OR IGNORE INTO messages(session_id,client_id) VALUES (?,?)').run(id, row.clientId);
+      }
+    },
+  };
+  const first = createHarness(persistence);
+  await first.queue.enqueue('unpaused', { clientId: 'u-1', text: 'running-u' });
+  await waitFor(() => first.maker.getSession('unpaused')?.sent.length === 1);
+  await first.queue.enqueue('unpaused', { clientId: 'u-2', text: 'queued-u' });
+
+  await first.queue.enqueue('user-stopped', { clientId: 's-1', text: 'running-s' });
+  await waitFor(() => first.maker.getSession('user-stopped')?.sent.length === 1);
+  await first.queue.enqueue('user-stopped', { clientId: 's-2', text: 'queued-s' });
+  await first.queue.stop('user-stopped', { keepQueue: true, pauseQueue: true });
+  await first.queue.dispose();
+  clearCurrentDbClient();
+  sqlite.close();
+  reopen();
+
+  const restarted = createHarness(persistence);
+  try {
+    await restarted.queue.ensureQueueRestored('unpaused');
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup('unpaused'), true);
+    await waitFor(() => restarted.maker.getSession('unpaused')?.sent.length === 1);
+    assert.deepEqual(restarted.maker.getSession('unpaused').sent, ['queued-u']);
+
+    await restarted.queue.ensureQueueRestored('user-stopped');
+    assert.equal(restarted.queue.resumeRestoredQueueForStartup('user-stopped'), false);
+    assert.equal(restarted.maker.getSession('user-stopped'), null);
+    await restarted.queue.resume('user-stopped');
+    await waitFor(() => restarted.maker.getSession('user-stopped')?.sent.length === 1);
+    assert.deepEqual(restarted.maker.getSession('user-stopped').sent, ['queued-s']);
+  } finally {
+    await restarted.queue.dispose();
+  }
+});
+
 // Unit, deterministic IO gates: acceptance may precede model startup, but
 // never the durable queue write. A retry must not turn a failed save into ACK.
 test('failed snapshot rejects acceptance and blocks dispatch until persistence recovers', async () => {
@@ -2401,6 +2597,37 @@ test('a rejected queue mutation does not strand the queue', async () => {
   await waitFor(() => session.sent.length === 2);
   assert.deepEqual(session.sent, ['first', 'second']);
   await h.queue.dispose();
+});
+
+// #15052: editing a queued input takes the same write guard, and a rejected snapshot write
+// used to leave that guard's holder behind. `persistenceFailed` keeps its own pause, so the
+// owner resume after storage recovers only clears that one; the leaked holder then keeps
+// `execution-pause` and the edited queue never dispatches again.
+//
+// 测试价值
+// - 生产入口与可观察结果：`updateContent`（队列编辑入口）的写盘失败 + `resume`；观察
+//   `queueInteractionLocks` 不再含 `execution-pause`，且回合结束后编辑过的输入被派发。
+// - Bug／规则依据：#15052；写盘守卫只持有写盘期间那份暂停，失败路径也必须归还。
+// - 现有覆盖缺口：既有用例只覆盖写盘成功时保留用户暂停，没有覆盖写盘失败后的持有权。
+// - 最小失败输入：`persistQueueSnapshot` 在 `updateContent` 时抛错一次后放行。
+// - tier：unit（真实 Host 输入队列 + fake maker，无网络与外部进程）。
+test('a rejected queue write hands its dispatch holder back', async t => {
+  let fail = false;
+  const h = createHarness({ persistQueueSnapshot: async () => { if (fail) throw new Error('disk full'); } });
+  t.after(() => h.queue.dispose());
+  const id = 'write-failure-holder';
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  await enqueue(h, id, { clientId: 'queued', text: 'queued job' });
+  fail = true;
+  await assert.rejects(h.queue.updateContent(id, 'queued', { text: 'queued job, edited' }), /disk full/);
+  fail = false;
+  await h.queue.resume(id);
+  assert.ok(!h.queue.projection(id).queueInteractionLocks.includes('execution-pause'),
+    JSON.stringify(h.queue.projection(id)));
+  const session = h.maker.getSession(id);
+  session.emit({ type: 'done', data: {} });
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['long job', 'queued job, edited']);
 });
 
 // Unit, deterministic authorization fence: while setHold waits behind another queue
@@ -6288,23 +6515,54 @@ test('/api/chat: an error after dispatch ends the stream on its terminal event, 
   assert.ok(stream.streamed().some(event => event.type === 'error' && event.inputClientId === 'chat-runs'));
 });
 
-// Unit, over the assembled recovery: a reconnect to /api/chat while context recovery is rebuilding
-// (the claimed turn has ended, its replay is not yet accepted). Rule: the input is still being
-// answered, so the reconnect's stream stays open and ends after the replay's done with its answer.
-// Gap: inputStatus took the recovery point for an interrupted input and the stream ended at once.
+// Integration: after an overflow, /api/chat stays open for the replay's answer.
+// The Desktop IPC proxy must also report the input as active between SDK
+// sessions, when neither the executor nor the old SDK reports a running turn.
 test('/api/chat: a reconnect while context recovery rebuilds stays open and ends after the replay', { timeout: 30_000 }, async t => {
+  t = lifoCleanup(t);
   const hub = createEventHub();
   const r = await assembledRecovery(t, { hub });
-  let releaseRebuild;
-  const rebuildHeld = new Promise(resolve => { releaseRebuild = resolve; });
+  const { maker, queue } = r.h;
+  const instanceId = 'fixture-recovery-host';
+  const token = 'fixture-only';
+  const auth = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
+  const bindings = createHostIpcBindings({
+    skillhub: { getMaker: () => maker, getManagedSkillRoots: () => [] },
+    taskProjections: {
+      isTurnRunning: queue.isTurnRunning,
+      isTurnContinuationPending: queue.isTurnContinuationPending,
+      isLiveTurnRunning: queue.isLiveTurnRunning,
+    },
+  });
+  const ipcRoute = createHostIpcRoute({
+    bindings, instanceId, readOwnerStamp: getActiveDataOwnerPushStamp,
+    assertWritable: () => assert.fail('turn-active must use the read-only route'),
+  });
+  const server = createHostServer({ ipcRoute, instanceId, token, getAuthState: auth, isOwnerReady: () => true });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const proxy = createHostIpcProxy({
+    instanceId, token, baseUrl: `http://127.0.0.1:${server.address().port}`,
+    readOwner: auth, applyAuthState() {},
+  });
+  const entry = findHostIpcEntry('maker:session:turn-active');
+  const readTurn = () => proxy.invoke(entry, ['reconnect-recovery']);
+
+  const rebuild = Promise.withResolvers();
+  t.after(() => rebuild.resolve());
   // Hold the rebuild where it closes the overflowed runtime, before the replay starts.
-  const close = r.h.maker.closeSession.bind(r.h.maker);
-  let closing = 0;
-  r.h.maker.closeSession = async id => { closing += 1; await rebuildHeld; return close(id); };
+  const close = maker.closeSession.bind(maker);
+  const closing = Promise.withResolvers();
+  maker.closeSession = async id => { closing.resolve(); await rebuild.promise; return close(id); };
   const first = await r.overflow('reconnect-recovery');
-  await waitFor(() => closing > 0);
-  await waitFor(() => !first.running && r.h.queue.projection('reconnect-recovery').recovery);
-  for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+  await closing.promise;
+  await waitFor(() => !queue.isTurnRunning('reconnect-recovery'));
+  assert.equal(first.isTurnRunning(), false);
+  assert.equal(queue.isTurnRecovering('reconnect-recovery'), true);
+  assert.equal(await queue.inputStatus('reconnect-recovery', 'reconnect-recovery-input'), 'running');
   const writes = [];
   const response = Object.assign(new EventEmitter(), {
     writableEnded: false, headersSent: false,
@@ -6317,9 +6575,11 @@ test('/api/chat: a reconnect while context recovery rebuilds stays open and ends
     enqueue: (id, input) => r.h.queue.enqueue(id, input), inputStatus: (id, clientId) => r.h.queue.inputStatus(id, clientId) });
   await chat(Readable.from([Buffer.from(JSON.stringify({ sessionId: 'reconnect-recovery', clientId: 'reconnect-recovery-input', prompt: 'long task' }))]), response);
   assert.equal(response.writableEnded, false, 'the reconnect stays open while the recovery rebuilds');
-  releaseRebuild();
+  assert.deepEqual(await readTurn(), { inTurn: true }, 'active while the SDK session rebuilds');
+  rebuild.resolve();
   await waitFor(() => { const next = r.h.maker.sessions.get('reconnect-recovery'); return next && next !== first && next.sent.length === 1; });
   const replayed = r.h.maker.sessions.get('reconnect-recovery');
+  assert.deepEqual(await readTurn(), { inTurn: true }, 'active while replaying the same input');
   const stamp = { sessionTurnGeneration: replayed.generation, sessionInstanceId: replayed.instanceId };
   replayed.emit({ type: 'text', data: { text: 'replayed answer' }, ...stamp });
   replayed.emit({ type: 'done', data: {}, ...stamp });
@@ -6327,8 +6587,9 @@ test('/api/chat: a reconnect while context recovery rebuilds stays open and ends
   const streamed = writes.join('').split('\n\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
   assert.ok(streamed.some(event => event.type === 'text' && event.inputClientId === 'reconnect-recovery-input'), 'the replay\'s answer reaches the reconnect');
   assert.equal(streamed.filter(event => event.type === 'input_receipt' && event.status === 'interrupted').length, 0);
-  // As above: the turn's last writes settle after the stream ends; the fixture closes the database first.
+  // The turn's final writes settle after the stream ends.
   await waitFor(() => !r.h.queue.projection('reconnect-recovery').turnInProgress);
+  assert.deepEqual(await readTurn(), { inTurn: false }, 'idle after the final writes settle');
 });
 
 
@@ -6378,10 +6639,17 @@ async function resumeHarness(t, overrides = {}) {
 
 test('auto-resume exit 1: the resumed turn answers the input and ends its stream, with no error row', async t => {
   const r = await resumeHarness(t);
+  const { queue } = r.h;
+  t.after(async () => { t.mock.timers.reset(); await queue.dispose(); });
+  const readTurn = makerTaskProjectionsIpcBindings({ taskProjections: queue })['maker:session:turn-active'];
   await r.interrupt();
   assert.equal(r.response.writableEnded, false, 'the stream follows the resume');
   assert.ok(r.streamed().some(e => e.type === 'error' && e.autoResumePending?.attempt === 1));
   assert.equal(await r.h.queue.inputStatus('r', 'a'), 'running');
+  assert.equal(queue.isTurnRunning('r'), false);
+  assert.equal(queue.isTurnRecovering('r'), false);
+  assert.equal(r.session.isTurnRunning(), false);
+  assert.deepEqual(readTurn(['r']), { inTurn: true });
   await r.backoff(2);
   r.session.emit({ type: 'text', data: { text: 'resumed and finished', isFinal: true } });
   r.session.emit({ type: 'done', data: {} });
@@ -6389,8 +6657,7 @@ test('auto-resume exit 1: the resumed turn answers the input and ends its stream
   assert.equal(r.response.writableEnded, true);
   assert.ok(r.streamed().some(e => e.type === 'text' && e.autoResumeOf === 'a'));
   assert.deepEqual(r.errorRows(), []);
-  t.mock.timers.reset();
-  await r.h.queue.dispose();
+  assert.deepEqual(readTurn(['r']), { inTurn: false });
 });
 
 test('auto-resume exit 2: interruptions until the budget is spent end the stream on the last error, written once', async t => {

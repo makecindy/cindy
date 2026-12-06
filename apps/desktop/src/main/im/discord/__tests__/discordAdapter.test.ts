@@ -337,7 +337,7 @@ describe('discord server channel lanes', () => {
 
   it('labels the speaker for lane turns and leaves DM text untouched', async () => {
     const turn = await adapter.prepareAgentTurnText?.(event(LANE));
-    expect(turn?.agentText).toContain('[发言人] Owner · id:1 · 主人\nhi');
+    expect(turn?.agentText).toContain('[发言人] Owner · id:1 · 绑定用户\nhi');
     expect(await adapter.prepareAgentTurnText?.({ ...event('9876543210'), speaker: undefined })).toBeNull();
   });
 
@@ -356,7 +356,7 @@ describe('discord server channel lanes', () => {
     expect(teammate.turnPermissionPolicyFor?.(event(LANE))).toBeUndefined();
     const member = teammate.turnPermissionPolicyFor!(event(LANE, false))!;
     expect(member.autoReviewContext).toMatchObject({ requesterAuthority: 'guest' });
-    // 完全访问是主人对伙伴的明确授权: 成员轮次同样取缔策略而不是拒跑。
+    // 完全访问是用户对伙伴的明确授权: 成员轮次同样取缔策略而不是拒跑。
     expect(teammate.turnPolicyOptionalForMode?.('bypassPermissions', member)).toBe(true);
     expect(teammate.turnPolicyOptionalForMode?.('auto', member)).toBe(false);
   });

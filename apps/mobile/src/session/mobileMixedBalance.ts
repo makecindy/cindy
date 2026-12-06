@@ -20,6 +20,13 @@ import {
   type BalanceAccountUsage,
   type ExpiringQuota,
 } from '@cindy/maker-shared/mixed-balance';
+import {
+  computeWeightedQuotaPool,
+  quotaUsageBucketKey,
+  type QuotaPoolMemberInput,
+  type WeightedQuotaPoolResult,
+} from '@cindy/maker-shared/quota-pool-math';
+import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 import { nextCodexBucketStaleAtMs } from '@cindy/maker-shared/codex-usage-buckets';
 import type { PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 import {
@@ -38,8 +45,12 @@ export interface BalancePoolAccount {
   status?: string;
   running?: number;
   identity?: string;
-  /** 被控电脑核实过的账号指纹：同一个登录在几处出现时只算一次「快过期」。 */
+  /** 被控电脑核实过的账号指纹：同一个登录在几处出现时只算一次「尽情用」和加权汇总。 */
   accountKey?: string;
+  /** 套餐档位（如 Pro / Max 5x / Plus），供容量加权 fallback。 */
+  plan?: string | null;
+  /** 本地实测容量估计（来自 `maker:subscription-accounts`）。 */
+  capacity?: readonly SubscriptionCapacityEstimate[] | null;
   usage?: BalanceAccountUsage;
   left?: number | null;
 }
@@ -59,11 +70,13 @@ export interface MixedBalanceMember {
 
 export interface MobileMixedBalance {
   name: string;
-  /** 成员的平均剩余(%)；一个都读不到时为 null(调用方照旧按单个账号显示)。 */
+  /** 成员按真实容量加权后的立即可用剩余(%)；一个都读不到时为 null(调用方照旧按单个账号显示)。 */
   left: number | null;
   members: MixedBalanceMember[];
   /** 在用的账号里快重置了、照现在的速度还用不完的那几份：混合余额的界面只为这件事提醒用户。 */
   expiring: ExpiringQuota[];
+  /** 统一容量加权、双层 5h/周期余量与恢复预报明细。 */
+  pool?: WeightedQuotaPoolResult | null;
 }
 
 export interface MixedBalanceInput {
@@ -79,7 +92,7 @@ export interface MixedBalanceInput {
   /** 被控电脑选路时读到的这个来源的余额(%)；`accountId` 给了只看那个账号。读不到为 null。 */
   routeLeftOf(deviceId: string | null, providerId: string, accountId?: string, modelId?: string): number | null;
   expandedRouteId?: string;
-  /** 一个来源是不是别人分享来的(账号读不到，也不算「快过期」：不是用户自己的)。 */
+  /** 一个来源是不是别人分享来的(账号读不到，也不算「尽情用」：不是用户自己的)。 */
   isShare(deviceId: string): boolean;
   /** 成员怎么称呼：供应商的名字，不在被控电脑上时带上它在哪。 */
   memberName(deviceId: string | null, providerId: string): string;
@@ -104,6 +117,8 @@ interface Cell {
   expiring: ExpiringQuota[];
   /** 这一格下面逐个账号(单独列着的多账号供应商拿它当成员)。 */
   accounts: MixedBalanceMember[];
+  /** 供 `computeWeightedQuotaPool` 扁平去重与容量加权的底层成员列表。 */
+  poolMembers: QuotaPoolMemberInput[];
 }
 
 function sameSource(source: HostSourceRouteMember, candidate: HostExpandedRoute['candidates'][number]): boolean {
@@ -144,7 +159,42 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
       // 每个账号的试算读数已取最紧窗口；合并不同账号时与账号池路径一样取平均。
       return averageRemainingPercent(values);
     };
-    if (deviceId && input.isShare(deviceId)) return { left: fallback(), expiring: [], accounts: [] };
+    const fallbackMembers = (): QuotaPoolMemberInput[] => {
+      const modelId = model?.id ?? undefined;
+      if (!picked) {
+        const val = input.routeLeftOf(deviceId, providerId, undefined, modelId);
+        const key = `${deviceId ?? ''}\u0000${providerId}${modelId ? `\u0000${modelId}` : ''}`;
+        return [{
+          id: key,
+          dedupeKey: key,
+          name: input.memberName(deviceId, providerId),
+          family: providerId,
+          remainingPercent: val,
+          model,
+        }];
+      }
+      return [...picked].map(([id, isOff]) => {
+        const key = `${deviceId ?? ''}\u0000${providerId}\u0000${id}${modelId ? `\u0000${modelId}` : ''}`;
+        return {
+          id: key,
+          dedupeKey: key,
+          name: input.memberName(deviceId, providerId),
+          family: providerId,
+          remainingPercent: input.routeLeftOf(deviceId, providerId, id, modelId),
+          off: isOff,
+          model,
+        };
+      });
+    };
+    if (deviceId && input.isShare(deviceId)) {
+      const fb = fallback();
+      return {
+        left: fb,
+        expiring: [],
+        accounts: [],
+        poolMembers: fallbackMembers(),
+      };
+    }
     const pool = input.poolOf(deviceId, providerId);
     const listed = (pool?.accounts ?? [])
       .map((account, index) => ({ account, index }))
@@ -156,12 +206,29 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
       const off = !single && (!!account.paused || picked?.get(account.id ?? '') === true);
       const key = account.accountKey ?? `${deviceId ?? ''}\u0000${providerId}\u0000${account.id ?? index}`;
       const soon = off ? null : accountResetSoon(account.usage, nowMs, model, onRefreshAt);
-      return { key, name, off, left: leftOfAccount(account, model), soon };
+      const bucketKey = quotaUsageBucketKey(account.usage, model, nowMs);
+      const memberInput: QuotaPoolMemberInput = {
+        id: `${deviceId ?? ''}\u0000${providerId}\u0000${account.id ?? index}`,
+        dedupeKey: bucketKey ? JSON.stringify([key, bucketKey]) : key,
+        name,
+        family: providerId,
+        plan: account.plan ?? null,
+        usage: account.usage ?? null,
+        remainingPercent: account.left !== undefined ? account.left : undefined,
+        capacity: account.capacity ?? null,
+        model,
+        off,
+      };
+      return { key, name, off, left: leftOfAccount(account, model), soon, memberInput };
     });
+    const rowMembers = rows.map((row) => row.memberInput);
+    const weighted = computeWeightedQuotaPool(rowMembers, nowMs);
+    const useFallback = weighted.usableNowPercent === null;
     return {
-      left: averageRemainingPercent(rows.filter((row) => !row.off).map((row) => row.left)) ?? fallback(),
-      expiring: rows.flatMap((row) => (row.soon ? [{ key: row.key, name: row.name, ...row.soon }] : [])),
+      left: useFallback ? fallback() : weighted.usableNowPercent,
+      expiring: rows.flatMap((row) => (row.soon ? [{ key: row.key, poolKey: row.memberInput.dedupeKey ?? row.key, name: row.name, ...row.soon }] : [])),
       accounts: rows.map(({ key, name, off, left }) => ({ key, name, off, left })),
+      poolMembers: useFallback ? fallbackMembers() : rowMembers,
     };
   };
 
@@ -170,7 +237,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
     model: PluginQuotaModelRef | null,
     expanded?: HostExpandedRoute,
     children: readonly HostExpandedRoute[] = [],
-  ): { members: MixedBalanceMember[]; expiring: ExpiringQuota[] } => {
+  ): { members: MixedBalanceMember[]; expiring: ExpiringQuota[]; poolMembers: QuotaPoolMemberInput[] } => {
     const cells = new Map<string, { deviceId: string | null; providerId: string; sources: HostSourceRoute['sources']; picked: Map<string, boolean> }>();
     for (const source of sources) {
       const deviceId = source.agentDeviceId ?? null;
@@ -182,6 +249,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
       cells.set(key, cell);
     }
     const expiring: ExpiringQuota[] = [];
+    const poolMembers: QuotaPoolMemberInput[] = [];
     const members = [...cells].map(([key, cell]): MixedBalanceMember => {
       const off = cell.sources.every((source) => source.off === true);
       const inCell = (candidate: HostExpandedRoute['candidates'][number]) => !candidate.off
@@ -200,24 +268,48 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
           }
         }
         let left: number | null = null;
+        let tightestMembers: QuotaPoolMemberInput[] = [];
         for (const ref of models.values()) {
           const read = readModel(ref);
-          if (read.left !== null) left = left === null ? read.left : Math.min(left, read.left);
+          if (read.left !== null && (left === null || read.left < left)) {
+            left = read.left;
+            tightestMembers = read.poolMembers;
+          }
           if (!off) expiring.push(...read.expiring);
+        }
+        if (!off) {
+          if (tightestMembers.length > 0) poolMembers.push(...tightestMembers);
+          else if (left !== null) poolMembers.push({ id: key, dedupeKey: key, name, family: cell.providerId, remainingPercent: left });
         }
         return { key, name, left, off };
       }
       const member = expanded?.candidates.find(inCell);
       const read = readModel(member ? { id: member.model, displayName: expanded?.name } : model);
-      if (!off) expiring.push(...read.expiring);
+      if (!off) {
+        expiring.push(...read.expiring);
+        poolMembers.push(...read.poolMembers);
+      }
       return { key, name, left: read.left, off };
     });
-    return { members, expiring };
+    return { members, expiring, poolMembers };
   };
-  const settle = (key: string, name: string, members: MixedBalanceMember[], expiring: readonly ExpiringQuota[]): MobileMixedBalance | null => {
-    const left = averageRemainingPercent(members.filter((member) => !member.off).map((member) => member.left));
+  const settle = (
+    key: string,
+    name: string,
+    members: MixedBalanceMember[],
+    expiring: readonly ExpiringQuota[],
+    poolMembers: readonly QuotaPoolMemberInput[],
+  ): MobileMixedBalance | null => {
+    const weighted = computeWeightedQuotaPool(poolMembers, nowMs);
+    const left = weighted.usableNowPercent ?? averageRemainingPercent(members.filter((member) => !member.off).map((member) => member.left));
     if (left === null) return null;
-    const balance = { name, left, members, expiring: earliestExpiringPerAccount(expiring) };
+    const balance: MobileMixedBalance = {
+      name,
+      left,
+      members,
+      expiring: earliestExpiringPerAccount(expiring),
+      pool: weighted.usableNowPercent !== null ? weighted : null,
+    };
     out.set(key, balance);
     return balance;
   };
@@ -225,18 +317,19 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
   // 合并整个供应商的路由：一个成员(供应商，在哪台电脑上)一格；被控电脑上按账号拆开的几个来源仍是同一格。
   const sourceRoutes = (payload?.sourceRoutes ?? []).filter((route) => !route.hidden);
   const sourceRouteById = new Map(sourceRoutes.map((route) => [route.id, route]));
-  const bySourceRoute = new Map<string, MobileMixedBalance>();
+  const bySourceRoute = new Map<string, { balance: MobileMixedBalance; poolMembers: QuotaPoolMemberInput[] }>();
   for (const route of sourceRoutes) {
     const children = (payload?.expandedRoutes ?? []).filter((item) => item.parent.id === route.id);
     const expanded = children.find((item) => item.id === input.expandedRouteId);
-    const { members, expiring } = computeMembers(route.sources, defaultModel, expanded, children.filter((item) => !item.hidden));
-    const balance = settle(mixedBalanceKeyOfSourceRoute(route.id), route.name, members, expiring);
-    if (balance) bySourceRoute.set(route.id, balance);
+    const { members, expiring, poolMembers } = computeMembers(route.sources, defaultModel, expanded, children.filter((item) => !item.hidden));
+    const balance = settle(mixedBalanceKeyOfSourceRoute(route.id), route.name, members, expiring, poolMembers);
+    if (balance) bySourceRoute.set(route.id, { balance, poolMembers });
   }
 
   // 用户自己按模型排的路由：一个来源一格。引用合并的供应商的那一行按该模型对应的展开路由算(只算支持该模型的成员与配额窗口)。
   for (const route of payload?.userRoutes ?? []) {
     const expiring: ExpiringQuota[] = [];
+    const routePoolMembers: QuotaPoolMemberInput[] = [];
     const members = route.candidates.map((candidate, index): MixedBalanceMember => {
       const off = candidate.off === true;
       const key = `${index}\u0000${candidate.providerId}\u0000${candidate.model}`;
@@ -251,19 +344,26 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
             id: expanded.candidates[0]?.model ?? candidate.model,
             displayName: expanded.name,
           };
-          const { members: scopedMembers, expiring: scopedExpiring } = computeMembers(
+          const { members: scopedMembers, expiring: scopedExpiring, poolMembers: scopedPoolMembers } = computeMembers(
             filtered.length > 0 ? filtered : owner.sources,
             scopedModel,
             expanded,
           );
-          const left = averageRemainingPercent(scopedMembers.filter((member) => !member.off).map((member) => member.left));
-          if (!off) expiring.push(...scopedExpiring);
+          const scopedWeighted = computeWeightedQuotaPool(scopedPoolMembers, nowMs);
+          const left = scopedWeighted.usableNowPercent ?? averageRemainingPercent(scopedMembers.filter((member) => !member.off).map((member) => member.left));
+          if (!off) {
+            expiring.push(...scopedExpiring);
+            routePoolMembers.push(...scopedPoolMembers);
+          }
           return { key, name: `${input.candidateName(candidate)} · ${owner.name}`, left, off };
         }
         const merged = bySourceRoute.get(candidate.mergedRouteId);
         if (merged) {
-          if (!off) expiring.push(...merged.expiring);
-          return { key, name: `${input.candidateName(candidate)} · ${merged.name}`, left: merged.left, off };
+          if (!off) {
+            expiring.push(...merged.balance.expiring);
+            routePoolMembers.push(...merged.poolMembers);
+          }
+          return { key, name: `${input.candidateName(candidate)} · ${merged.balance.name}`, left: merged.balance.left, off };
         }
       }
       const deviceId = candidate.agentDeviceId ?? null;
@@ -274,10 +374,13 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
         candidate.accountId && !deviceId ? new Map([[candidate.accountId, false]]) : undefined,
         candidateModel,
       );
-      if (!off) expiring.push(...read.expiring);
+      if (!off) {
+        expiring.push(...read.expiring);
+        routePoolMembers.push(...read.poolMembers);
+      }
       return { key, name: input.candidateName(candidate), left: read.left, off };
     });
-    settle(mixedBalanceKeyOfUserRoute(route.id), route.name, members, expiring);
+    settle(mixedBalanceKeyOfUserRoute(route.id), route.name, members, expiring, routePoolMembers);
   }
 
   // 被控电脑上自己有几个账号的供应商：成员是它的账号。并进了合并路由的也算(2026-11-30 起成员照常单独列出，它那一项
@@ -290,7 +393,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
       : accounts.length;
     if (matchedCount < 2) continue;
     const read = providerCell(null, providerId, picked, defaultModel);
-    settle(mixedBalanceKeyOfProvider(providerId), input.memberName(null, providerId), read.accounts, read.expiring);
+    settle(mixedBalanceKeyOfProvider(providerId), input.memberName(null, providerId), read.accounts, read.expiring, read.poolMembers);
   }
   return out;
 }

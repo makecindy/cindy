@@ -38,12 +38,15 @@ import {
   resolvePromptRecommendationPrediction,
 } from '@/lib/promptRecommendationStore';
 
-const h = vi.hoisted(() => ({ t: (key: string, _options?: { shortcut?: string }) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, stop: vi.fn().mockResolvedValue(undefined),
+type ModelSelectorProps = ComponentProps<typeof import('../ModelSelector').ModelSelector>;
+
+const h = vi.hoisted(() => ({ t: (key: string, _options?: { shortcut?: string }) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, voiceDraftText: '', stop: vi.fn().mockResolvedValue(undefined),
   cancel: vi.fn().mockResolvedValue(undefined),
-  setModel: vi.fn(), selectModel: undefined as undefined | ((id: string) => Promise<void | boolean>), selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as undefined | ((effort: string) => Promise<boolean> | void), selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
+  setModel: vi.fn(), selectModel: undefined as ModelSelectorProps['onModelChange'] | undefined, selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as ModelSelectorProps['onEffortChange'] | undefined, selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
   switchSessionAgent: vi.fn(),
   localProviders: [] as ProviderView[],
+  renderRealModelSelector: false,
   remoteStatus: 'ready' as 'ready' | 'loading' | 'error',
   sshCatalogHosts: [] as (string | null)[],
   sshCodex: undefined as undefined | { status: string; refresh: () => void },
@@ -67,7 +70,7 @@ vi.mock('@/lib/slashCommands', async (original) => {
     return roster.commands ? Promise.resolve([...roster.commands] as Awaited<ReturnType<typeof actual.loadAllCommands>>) : actual.loadAllCommands(...args);
   } };
 });
-vi.mock('react-i18next', async (original) => ({ ...await original<typeof import('react-i18next')>(), useTranslation: () => ({ t: h.t }) }));
+vi.mock('react-i18next', async (original) => ({ ...await original<typeof import('react-i18next')>(), useTranslation: () => ({ t: h.t, i18n: { language: 'en', resolvedLanguage: 'en' } }) }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: h.confirm }) }));
 vi.mock('@/components/sidebar/SortableList', () => ({
@@ -91,15 +94,20 @@ vi.mock('@/components/sidebar/SortableList', () => ({
     </div>
   ),
 }));
-vi.mock('../ModelSelector', async (original) => ({ ...await original<typeof import('../ModelSelector')>(), ModelSelector: ({ modelId, onModelChange, onEffortChange, disabled, effort, sshCodex, onThinkingChange, thinkingEnabled }: { modelId: string; onModelChange: typeof h.selectModel; onEffortChange?: typeof h.selectEffortChange; disabled?: boolean; effort?: string | null; sshCodex?: typeof h.sshCodex; onThinkingChange?: typeof h.selectThinking; thinkingEnabled?: boolean }) => {
-  h.sshCodex = sshCodex;
-  h.selectModel = onModelChange;
-  h.selectEffort = effort;
-  h.selectEffortChange = onEffortChange;
-  h.selectThinking = onThinkingChange;
-  h.thinkingValue = thinkingEnabled;
-  return <button data-testid="model-selector" disabled={disabled}>{modelId}</button>;
-} }));
+vi.mock('../ModelSelector', async (original) => {
+  const actual = await original<typeof import('../ModelSelector')>();
+  return { ...actual, ModelSelector: (props: ModelSelectorProps) => {
+    if (h.renderRealModelSelector) return <actual.ModelSelector {...props} />;
+    const { modelId, onModelChange, onEffortChange, disabled, effort, sshCodex, onThinkingChange, thinkingEnabled } = props;
+    h.sshCodex = sshCodex;
+    h.selectModel = onModelChange;
+    h.selectEffort = effort;
+    h.selectEffortChange = onEffortChange;
+    h.selectThinking = onThinkingChange;
+    h.thinkingValue = thinkingEnabled;
+    return <button data-testid="model-selector" disabled={disabled}>{modelId}</button>;
+  } };
+});
 vi.mock('@/hooks/useSshCodexProviders', () => ({ useSshCodexProviders: (hostId?: string | null) => {
   h.sshCatalogHosts.push(hostId ?? null);
   return { providers: hostId ? h.remoteProviders : [], status: hostId ? h.remoteStatus : 'loading', refresh: () => {} };
@@ -130,10 +138,11 @@ vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHi
 vi.mock('@/voice-input/VoiceInputStatusNotice', () => ({ VoiceInputStatusNotice: () => null }));
 vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor | null) => {
   h.editor = editor;
-  return { state: h.processing ?? (h.listening ? 'listening' : 'idle'), isListening: h.listening, isBusy: h.listening || h.processing !== null, draftText: '', start: vi.fn(), stop: h.stop, cancel: h.cancel };
+  return { state: h.processing ?? (h.listening ? 'listening' : 'idle'), isListening: h.listening, isBusy: h.listening || h.processing !== null, draftText: h.voiceDraftText, start: vi.fn(), stop: h.stop, cancel: h.cancel };
 } }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, loading: false }) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({ useDeviceProviders: () => ({ providers: [], loading: false, unsupported: false }) }));
+vi.mock('@/hooks/useModelAccessStatus', () => ({ useModelAccessStatus: () => ({ accountTier: null }) }));
 vi.mock('@/hooks/useConnectedSource', () => ({ useConnectedSource: () => ({ hasConnectedSource: true, loading: false }) }));
 vi.mock('@/hooks/useAvailableAgents', () => ({ useAvailableAgents: () => ({ agents: [], loading: false }) }));
 vi.mock('@/hooks/useAgentCapabilities', async (original) => ({ ...await original<typeof import('@/hooks/useAgentCapabilities')>(), useAgentCapabilities: () => ({ capabilities: null, loading: false }) }));
@@ -169,7 +178,7 @@ const attachments: ComponentProps<typeof ChatInput>['attachmentState'] = {
   pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
   removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: (files) => [...files],
 };
-beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
+beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => { cleanup(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const props = {
@@ -240,6 +249,50 @@ it('confirms a thinking preference only after the real session write succeeds', 
   await act(async () => { setProviderModelThinking('pi', 'mimo-thinking-test', 'mimo-v2.6-pro', true); });
 });
 
+// Greptile #15838, unit/jsdom: the draft selector covers the model label but
+// not the existing composer's host projection. Mirror one pending switch with
+// an @provider suffix and the same engine on another computer; render both
+// production components and check the pending button's model and engine name.
+it('shows the chosen host model while an existing task is waiting to switch to a plugin engine', async () => {
+  const sessionId = 'pending-host-model';
+  const key = 'grok-plugin:grok';
+  const engine = {
+    key, providerId: `acp-plugin:${key}`, ghostId: 'grok-plugin', harnessId: 'grok', name: 'Grok',
+    availability: { state: 'available' as const }, models: [], permissionModes: [],
+    defaultPermissionMode: 'ask' as const,
+    hostModelRouting: { protocols: ['openai-responses' as const] },
+  };
+  h.localProviders = [sshNativeCodexProvider([sshModel('old')]), {
+    id: 'xai', name: 'xAI', source: 'builtin', agents: ['codex'], auth: { method: 'oauth' }, connected: true,
+    routing: { codex: { wireProtocol: 'openai-responses', upstream: 'https://fixture.invalid', authStrategy: 'oauth-passthrough' } },
+    models: { codex: [{ ...sshModel('grok-4.7'), name: 'Grok 4.7' }] },
+  }];
+  h.renderRealModelSelector = true;
+  h.t = (label, options?: { shortcut?: string; agent?: string; model?: string }) =>
+    label === 'newChat.modelSelector.trigger.pendingAria'
+      ? `Next message: ${options?.agent} · ${options?.model}`
+      : label;
+  try {
+    render(<ChatInput {...props} sessionId={sessionId} initialModel="old" initialProviderId="openai"
+      deviceLinkDeviceId={null} hideRuntimeControls={false} onSend={vi.fn()}
+      pluginEngines={{
+        engines: [{ ...engine, deviceId: 'other-computer', name: 'Other Grok' }, engine],
+        active: null, onSelect: vi.fn(),
+      }} />);
+    await act(async () => {
+      makerChatStore.mirrorAgentSwitchIntent(sessionId, {
+        targetAgentKind: 'acp', providerId: `acp-plugin:${key}@xai`, model: 'grok-4.7', agentDeviceId: null,
+      });
+    });
+    const button = screen.getByRole('button', { name: 'Next message: Grok · Grok 4.7' });
+    expect(button.textContent).toContain('Grok 4.7');
+  } finally {
+    cleanup();
+    h.renderRealModelSelector = false;
+    makerChatStore.clearAgentSwitchIntent(sessionId);
+  }
+});
+
 // Unit: exercise eligibility at the actual ChatInput entry. The contribution
 // lifecycle tests alone cannot detect a new/remote task leaving a toolbar lane.
 it('shows opt-in composer actions only for established local drafts', async () => {
@@ -265,6 +318,10 @@ it('shows opt-in composer actions only for established local drafts', async () =
   const view = render(scene({}));
   expect(screen.getByRole('button', { name: 'AI Polish' }).closest('[data-composer-left-controls]')).not.toBeNull();
   await screen.findByRole('button', { name: 'Quick action' });
+  // A local task whose Agent executes on a remote computer still owns its local draft editor.
+  await act(async () => { view.rerender(scene({ agentDeviceId: 'another-agent-computer' })); });
+  expect(screen.getByRole('button', { name: 'AI Polish' }).closest('[data-composer-left-controls]')).not.toBeNull();
+  await screen.findByRole('button', { name: 'Quick action' });
   for (const excluded of [
     { sessionId: undefined, draftKey: 'transient-draft' },
     { draftKey: 'queued-edit' },
@@ -272,7 +329,6 @@ it('shows opt-in composer actions only for established local drafts', async () =
     { deviceLinkDeviceId: 'another-computer' },
     { deviceLinkDeviceId: sharedTaskHostPeer('shared', 'host') },
     { remoteHostId: 'ssh' },
-    { agentDeviceId: 'another-agent-computer' },
   ]) {
     await act(async () => { view.rerender(scene(excluded)); });
     expect(screen.queryByRole('button', { name: 'AI Polish' })).toBeNull();
@@ -399,6 +455,68 @@ it('hands a disconnected automatic route to the host and gates a subsequent manu
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
   expect(onSend.mock.calls[0][6]).toMatchObject({ providerId: 'stale-fallback', managedSourceRecovery: true });
   expect(h.confirm).not.toHaveBeenCalled();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 <ChatInput> 发送按钮；受智能路由自动换源托管的本地任务落在另一台电脑
+//   （agentDevice / catalogDeviceId 非空）时，queue 发送必须携带 managedSourceRecovery: true，
+//   以跳过过期的远程鉴权探测直达宿主发前换源；非托管任务和 steer 不得携带该标记。
+// - Bug／规则依据：2026-12-06 任务「个人版」线上复现——有 catalogDeviceId 时本地断连标记恒为 false，
+//   导致 canRecoverManagedSource 为 false，点发送撞「模型读取失败」弹窗。
+// - 现有覆盖缺口：现有 allowManagedSourceSwitch 用例仅测了本机断连（无 agentDevice），未覆盖远程电脑落点。
+// - 最小失败输入：sessionId 非空、agentDevice={deviceId:'offline-mac'}、allowManagedSourceSwitch=true。
+// - tier：unit。
+it('passes managedSourceRecovery for remote smart-routed tasks on queue send, but not for unmanaged or steer sends', async () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  const route = {
+    agentKind: 'claude-code' as const,
+    agentDeviceId: 'offline-mac',
+    model: 'claude-opus-5-5',
+    providerId: 'anthropic',
+    effort: 'high' as const,
+    fastMode: false,
+  };
+  const remoteProps = {
+    ...props,
+    deviceLinkDeviceId: null,
+    agentKind: 'claude-code' as const,
+    agentDeviceId: 'offline-mac',
+    initialModel: route.model,
+    initialProviderId: route.providerId,
+    runtimeEffective: route,
+    onSend,
+  };
+  const view = render(<ChatInput {...remoteProps} allowManagedSourceSwitch />);
+  await act(async () => { h.editor!.commands.setContent('<p>Fail over from offline Mac mini</p>'); });
+  const sendBtn = () => screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
+  expect(sendBtn().disabled).toBe(false);
+  await act(async () => { fireEvent.click(sendBtn()); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(onSend.mock.calls[0][6]).toMatchObject({ providerId: route.providerId, managedSourceRecovery: true });
+
+  // Unmanaged task pinned to an offline remote device must NOT bypass vendorAuthGate.
+  onSend.mockClear();
+  view.rerender(<ChatInput {...remoteProps} allowManagedSourceSwitch={false} />);
+  await act(async () => { h.editor!.commands.setContent('<p>Pinned remote task</p>'); });
+  await act(async () => { fireEvent.click(sendBtn()); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(onSend.mock.calls[0][6]?.managedSourceRecovery).toBeUndefined();
+
+  // Steer joins the currently running remote turn and must NOT carry managedSourceRecovery.
+  onSend.mockClear();
+  view.unmount();
+  localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, 'steer');
+  _resetComposerFollowUpPreferenceForTests();
+  try {
+    render(<ChatInput {...remoteProps} allowManagedSourceSwitch isStreaming onQueueSteer={vi.fn()} />);
+    await act(async () => { h.editor!.commands.setContent('<p>Steer running turn</p>'); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.steer' })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][6]?.managedSourceRecovery).toBeUndefined();
+  } finally {
+    localStorage.removeItem(COMPOSER_FOLLOW_UP_STORAGE_KEY);
+    _resetComposerFollowUpPreferenceForTests();
+  }
 });
 
 // #14546 review, unit: the default steer action cannot recover a disconnected
@@ -743,7 +861,7 @@ it('keeps the next remote picker choice when an earlier task patch arrives befor
     hideRuntimeControls={false} onModelDidChange={onModelDidChange} onSend={vi.fn()} />;
   const view = render(controller('old'));
   let choice: Promise<void | boolean> | undefined;
-  act(() => { choice = h.selectModel!('next'); });
+  act(() => { choice = Promise.resolve(h.selectModel!('next')); });
   await waitFor(() => expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:set-model')).toBe(true));
   expect(screen.getByTestId('model-selector').textContent).toBe('next');
   // The mirror receives an authoritative patch for the previous selection
@@ -1469,6 +1587,8 @@ it('keeps save/cancel when editing a queued companion message', async () => {
 describe.each([
   { followUp: 'queue', sendShortcut: 'enter', plain: 'queue', modifier: 'steer' },
   { followUp: 'steer', sendShortcut: 'enter', plain: 'steer', modifier: 'queue' },
+  { followUp: 'queue', sendShortcut: 'smart', plain: 'queue', modifier: 'queue' },
+  { followUp: 'steer', sendShortcut: 'smart', plain: 'steer', modifier: 'steer' },
   { followUp: 'queue', sendShortcut: 'modifier-enter', plain: null, modifier: 'queue' },
   { followUp: 'steer', sendShortcut: 'modifier-enter', plain: null, modifier: 'steer' },
 ] as const)('running follow-up delivery: $followUp default, $sendShortcut send key', ({ followUp, sendShortcut, plain, modifier }) => {
@@ -1477,7 +1597,7 @@ describe.each([
     _resetComposerFollowUpPreferenceForTests();
     _resetComposerSendShortcutPreferenceForTests();
     if (followUp === 'steer') localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, 'steer');
-    if (sendShortcut === 'modifier-enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'modifier-enter');
+    if (sendShortcut !== 'enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, sendShortcut);
     const onSend = vi.fn().mockResolvedValue(true);
     render(<ChatInput {...companionProps()} sessionId="follow-up-delivery" isStreaming onSend={onSend} onQueueSteer={vi.fn()} />);
     await act(async () => { h.editor!.commands.setContent('<p>Next step</p>'); });
@@ -1555,17 +1675,18 @@ it.each([
 // - 生产入口与可观察结果：真实 ChatInput 的发送按钮 tooltip 显示当前发送键和换行键。
 // - Bug／规则依据：issue #14105；DESIGN.md §11.4 要求快捷键提示准确说明实际行为。
 // - 现有覆盖缺口：设置页测试只验证设置说明，ChatInput 测试此前没有检查主发送按钮提示。
-// - 最小失败输入：Windows idle composer 有可发送草稿，分别使用两种发送键偏好并悬停发送按钮。
+// - 最小失败输入：Windows idle composer 有可发送草稿，分别使用三种发送键偏好并悬停发送按钮。
 // - tier：unit/jsdom。
 it.each([
   { preference: 'enter', hint: 'settings.composer.sendShortcut.hint' },
+  { preference: 'smart', hint: 'settings.composer.sendShortcut.hintSmart Ctrl+Enter' },
   { preference: 'modifier-enter', hint: 'settings.composer.sendShortcut.hintModifierEnter Ctrl+Enter' },
 ] as const)('shows the current send and newline shortcuts for $preference mode', async ({ preference, hint }) => {
   localStorage.clear();
   _resetComposerSendShortcutPreferenceForTests();
   h.platform = 'win32';
   h.t = (key, options) => options?.shortcut ? `${key} ${options.shortcut}` : key;
-  if (preference === 'modifier-enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, preference);
+  if (preference !== 'enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, preference);
   vi.useFakeTimers();
   render(<ChatInput {...companionProps()} sessionId={`send-shortcut-hint-${preference}`} onSend={vi.fn()} />);
   await act(async () => { h.editor!.commands.setContent('<p>Draft</p>'); });
@@ -1576,6 +1697,133 @@ it.each([
   });
   expect(screen.getByRole('tooltip').textContent).toContain(hint);
 });
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 在 smart 模式下单行 Enter 直接发送，多行草稿 Enter 不发送而 Cmd+Enter 发送。
+// - Bug／规则依据：智能发送模式必须在真实编辑器文档与键盘事件路径上按单行/多行切换发送键。
+// - 现有覆盖缺口：单测仅覆盖纯函数 resolver，此前未通过真实 ChatInput 验证多行草稿在 smart 模式下阻止 plain Enter 发送。
+// - 最小失败输入：smart 模式下分别置入单段与双段内容后派发 Enter / Cmd+Enter。
+// - tier：unit/jsdom。
+it('smart send mode sends single-line drafts on Enter and requires modifier+Enter for multiline drafts', async () => {
+  localStorage.clear();
+  _resetComposerSendShortcutPreferenceForTests();
+  localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+  const onSend = vi.fn().mockResolvedValue(true);
+  render(<ChatInput {...companionProps()} sessionId="smart-send-multiline" onSend={onSend} />);
+
+  await act(async () => { h.editor!.commands.setContent('<p>Single line</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter' }); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+
+  await act(async () => { h.editor!.commands.setContent('<p>Line 1</p><p>Line 2</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter' }); });
+  expect(onSend).toHaveBeenCalledTimes(1);
+
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', metaKey: true }); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 在任务运行中且为 smart 模式时，单行草稿悬停提示显示 Enter，切为多行后只显示平台组合键（Ctrl+Enter / ⌘+Enter）。
+// - Bug／规则依据：PR #15190 review（zqchris）指出此前运行中发送提示未按草稿多行状态切换，多行时仍显示 `Enter / 组合键` 与实际按键不一致。
+// - 现有覆盖缺口：此前仅测试 idle tooltip 与键盘发送，未覆盖运行中单行→多行切换时发送按钮提示的实时更新。
+// - 最小失败输入：smart 模式下分别在 win32 / darwin 渲染运行中 ChatInput，依次置入单段与双段草稿并悬停发送按钮。
+// - tier：unit/jsdom。
+it.each([
+  { platform: 'win32', modifierLabel: 'Ctrl+Enter' },
+  { platform: 'darwin', modifierLabel: '⌘+Enter' },
+] as const)(
+  'updates the running send tooltip from Enter to $modifierLabel when switching from single-line to multiline in smart mode ($platform)',
+  async ({ platform, modifierLabel }) => {
+    localStorage.clear();
+    _resetComposerFollowUpPreferenceForTests();
+    _resetComposerSendShortcutPreferenceForTests();
+    h.platform = platform;
+    localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+    vi.useFakeTimers();
+    render(
+      <ChatInput
+        {...companionProps()}
+        sessionId={`smart-running-tip-${platform}`}
+        isStreaming
+        onSend={vi.fn()}
+      />,
+    );
+
+    await act(async () => { h.editor!.commands.setContent('<p>Single line</p>'); });
+    const send = screen.getByRole('button', { name: 'newChat.sendButton.queue' });
+    await act(async () => {
+      fireEvent.pointerMove(send, { pointerType: 'mouse' });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(screen.getByRole('tooltip').textContent).toBe('newChat.sendButton.queue · Enter');
+
+    await act(async () => { h.editor!.commands.setContent('<p>Line 1</p><p>Line 2</p>'); });
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      `newChat.sendButton.queue · ${modifierLabel}`,
+    );
+  },
+);
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 在 smart 模式 + 语音 listening + 多行 partial 语音草稿下，
+//   编辑器内普通 Enter 不应结束录音并发送，平台组合键（⌘+Enter / Ctrl+Enter）才触发结束并发送，且发送按钮悬停提示与按键一致。
+// - Bug／规则依据：PR #15190 review（MagicLizi P1）指出编辑器 handleKeyDown 漏计语音草稿导致普通 Enter 直接发送多行语音，
+//   与窗口捕获监听和悬停提示口径分裂（DESIGN.md §11.4 / issue #14105）。
+// - 现有覆盖缺口：此前仅测试纯编辑器文档多行，未覆盖语音 partial 多行草稿场景。
+// - 最小失败输入：smart 模式 + listening + `voiceDraftText = 'Line 1\nLine 2'` + 空编辑器文档，分别在编辑器派发 Enter 与 ⌘/Ctrl+Enter。
+// - tier：unit/jsdom。
+it.each([
+  { platform: 'darwin', modifierKey: { metaKey: true }, modifierLabel: '⌘+Enter' },
+  { platform: 'win32', modifierKey: { ctrlKey: true }, modifierLabel: 'Ctrl+Enter' },
+] as const)(
+  'keeps plain Enter from sending multiline voice drafts in smart mode and requires $modifierLabel ($platform)',
+  async ({ platform, modifierKey, modifierLabel }) => {
+    localStorage.clear();
+    _resetComposerFollowUpPreferenceForTests();
+    _resetComposerSendShortcutPreferenceForTests();
+    h.platform = platform;
+    h.listening = true;
+    h.voiceDraftText = 'Voice line 1\nVoice line 2';
+    localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+    vi.useFakeTimers();
+    const onSend = vi.fn().mockResolvedValue(true);
+    const view = render(
+      <ChatInput
+        {...companionProps()}
+        sessionId={`smart-voice-multiline-${platform}`}
+        onSend={onSend}
+      />,
+    );
+
+    const editable = view.container.querySelector('[contenteditable]') as HTMLElement;
+    expect(editable).toBeTruthy();
+
+    const send = screen.getByRole('button', { name: 'newChat.sendButton.send' });
+    await act(async () => {
+      fireEvent.pointerMove(send, { pointerType: 'mouse' });
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      `newChat.chatInput.voiceInput.finishAndSend · ${modifierLabel}`,
+    );
+
+    await act(async () => {
+      fireEvent.keyDown(editable, { key: 'Enter', code: 'Enter' });
+      // 同时覆盖 Tiptap 编辑器 handleKeyDown 路径（例如语音锁定切换瞬间或编辑器仍接收按键时）
+      const editorPlainEnter = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
+      Object.defineProperty(editorPlainEnter, 'target', { value: editable });
+      h.editor!.view.props.handleKeyDown?.(h.editor!.view, editorPlainEnter);
+    });
+    expect(h.stop).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.keyDown(editable, { key: 'Enter', code: 'Enter', ...modifierKey });
+    });
+    expect(h.stop).toHaveBeenCalledTimes(1);
+  },
+);
 
 it('sends idle messages normally under the steer default', async () => {
   localStorage.clear();
@@ -1671,4 +1919,91 @@ it('skips local plugin-engine skill scanning when a remote plugin engine catalog
     roster.onLoad = null;
     roster.commands = null;
   }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 在任务空闲且队列暂停（Stop 暂停或队首停点 held）时，按 Cmd+Enter 以 deliveryMode='steer' 发出插队消息，普通 Enter 仍以 'queue' 排队。
+// - Bug／规则依据：此前 ChatInput 仅在 showStopButton(任务运行中) 时启用 steer 快捷键与发送模式提示，空闲暂停队列下按 Mac ⌘+Enter 只会排进暂停队列而不发出。
+// - 现有覆盖缺口：相邻测试仅覆盖 isStreaming=true 时的跟进快捷键，未覆盖 isStreaming=false + queuePaused/held 队列。
+// - 最小失败输入：isStreaming=false + queuePaused=true（或队首 held=true）+ 待发队列非空，在输入框按 Cmd+Enter。
+// - tier：unit/jsdom。
+it('routes Cmd+Enter through steer when idle with a paused or held queue while keeping Enter queued', async () => {
+  localStorage.clear();
+  _resetComposerFollowUpPreferenceForTests();
+  _resetComposerSendShortcutPreferenceForTests();
+  h.platform = 'darwin';
+  const makeQueued = (clientId: string, held?: true) => ({
+    clientId,
+    text: 'Queued item',
+    persistedContent: 'Queued item',
+    model: 'claude-sonnet-4-6',
+    effort: 'medium',
+    permissionMode: 'default',
+    workingDir: '/tmp/project',
+    createOpts: { agentKind: 'claude-code' as const, workingDir: '/tmp/project', model: 'claude-sonnet-4-6', effort: 'medium', permissionMode: 'default' },
+    chatMessage: { clientId, role: 'user' as const, content: 'Queued item', createdAt: '2026-12-05T00:00:00.000Z' },
+    ...(held ? { held } : {}),
+  });
+  const modeOf = (onSend: ReturnType<typeof vi.fn>) => onSend.mock.calls.at(-1)?.[6]?.deliveryMode;
+
+  // 1) Whole-queue pause (e.g. after Stop), even on engines without same-turn steer (`onQueueSteer={undefined}`).
+  const onSendPaused = vi.fn().mockResolvedValue(true);
+  render(
+    <ChatInput
+      {...companionProps()}
+      sessionId="paused-queue-steer"
+      isStreaming={false}
+      queuePaused
+      pendingQueue={[makeQueued('q-1')]}
+      onQueueSteer={undefined}
+      onSend={onSendPaused}
+    />,
+  );
+  await act(async () => { h.editor!.commands.setContent('<p>Stay queued</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter' }); });
+  await waitFor(() => expect(onSendPaused).toHaveBeenCalledTimes(1));
+  expect(modeOf(onSendPaused)).toBe('queue');
+
+  await act(async () => { h.editor!.commands.setContent('<p>Jump paused queue</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter', metaKey: true }); });
+  await waitFor(() => expect(onSendPaused).toHaveBeenCalledTimes(2));
+  expect(modeOf(onSendPaused)).toBe('steer');
+
+  // 2) Stop-point pause (queuePaused=false, queue head has held=true).
+  cleanup();
+  const onSendHeld = vi.fn().mockResolvedValue(true);
+  render(
+    <ChatInput
+      {...companionProps()}
+      sessionId="held-queue-steer"
+      isStreaming={false}
+      queuePaused={false}
+      pendingQueue={[makeQueued('remote-exec-bg:wakeup'), makeQueued('q-held', true)]}
+      onQueueSteer={vi.fn()}
+      onSend={onSendHeld}
+    />,
+  );
+  await act(async () => { h.editor!.commands.setContent('<p>Jump held queue</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter', metaKey: true }); });
+  await waitFor(() => expect(onSendHeld).toHaveBeenCalledTimes(1));
+  expect(modeOf(onSendHeld)).toBe('steer');
+
+  // 3) Empty queue stays ordinary send even if queuePaused is stale-true.
+  cleanup();
+  const onSendEmpty = vi.fn().mockResolvedValue(true);
+  render(
+    <ChatInput
+      {...companionProps()}
+      sessionId="empty-paused-queue"
+      isStreaming={false}
+      queuePaused
+      pendingQueue={[]}
+      onQueueSteer={vi.fn()}
+      onSend={onSendEmpty}
+    />,
+  );
+  await act(async () => { h.editor!.commands.setContent('<p>Ordinary send</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter', metaKey: true }); });
+  await waitFor(() => expect(onSendEmpty).toHaveBeenCalledTimes(1));
+  expect(modeOf(onSendEmpty)).toBe('queue');
 });

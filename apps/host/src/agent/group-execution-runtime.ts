@@ -15,6 +15,7 @@ import { createBotGroupWorkDir } from '../../../desktop/src/main/maker-ipc/botGr
 import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import { createBotPermissionSync } from '../../../desktop/src/main/maker-ipc/botPermissionSyncCore.js';
 import { markGroupCindyTask } from '../../../desktop/src/main/maker-ipc/groupCollaborationSkill.js';
+import { refineGroupTopic } from '../../../desktop/src/main/maker-ipc/groupTaskNaming.js';
 import { findRepositoryFolders } from '../../../desktop/src/main/maker-ipc/groupProjectFolder.js';
 import { prepareHandoffWorktree, type HandoffWorktreeDeps } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { SessionModelUnavailableError } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
@@ -99,6 +100,7 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
   };
   const runtime: Runtime = {
     log: ports.log, workDir,
+    refineTopicTitle: refineGroupTopic,
     ensureLane: async input => {
       try { return await local.ensureLane(input); }
       catch (error) { return { ok: false, errorCode: 'LANE_UNAVAILABLE', message: error instanceof Error ? error.message : String(error) }; }

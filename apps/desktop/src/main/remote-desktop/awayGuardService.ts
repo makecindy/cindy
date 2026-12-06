@@ -122,8 +122,10 @@ let hostPolicy: { enabled(): boolean; awayAfterMs(): number; needsDisplay(): boo
   null;
 
 /**
- * 「用隐私屏代替锁屏」 is on and usable here. It alone decides whether a protected remote
- * exit covers or really locks (docs/product-rules/privacy-screen.md).
+ * 「用隐私屏代替锁屏」 is on and usable here: the privacy screen replaces the system's own
+ * sleep and lock, so covers keep the display awake. With it off, a protected remote exit
+ * still covers, but the system sleeps and locks by its own settings behind the cover
+ * (docs/product-rules/privacy-screen.md).
  */
 export function privacyScreenEnabled(): boolean {
   return privacyScreenAvailable() && hostPolicy?.enabled() === true;
@@ -145,11 +147,13 @@ export function isAwayCoverUp(): boolean {
   return controller?.inputShielded === true;
 }
 
-/** Reuse the persistent local cover; remote lease cleanup must not remove it. */
+/**
+ * Reuse the persistent local cover; remote lease cleanup must not remove it. Used whatever
+ * the 「用隐私屏代替锁屏」 setting: a remote session ending is not someone here asking to
+ * leave the privacy screen, so it never forces the lock by itself.
+ */
 export async function coverRemoteDesktopExit(): Promise<void> {
   if (!controller) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-  // With the privacy screen off, a protected exit is a real lock.
-  if (!privacyScreenEnabled()) throw new Error('DESKTOP_PRIVACY_DISABLED');
   await controller.coverRemoteExit();
 }
 
@@ -333,7 +337,9 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   const masks = new PrivacyScreen(
     // Persistent covers must also be excluded when a viewer reconnects.
     deps.excludedWindows,
-    // The helper or a mask ended on its own: never leave the desktop without a lock.
+    // The helper locked (or tried to) because someone touched this Mac, or the cover could
+    // not be kept whole even after restarting its helper or replacing a mask: never leave
+    // the desktop without a lock.
     async (): Promise<false | void> => {
       const transition = coverLockTransition;
       const locked = helperLocked || transition !== lockTransition || (await lockNow());
@@ -356,7 +362,8 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
           helperLocked = locked;
           if (failure) log.warn('away guard helper lock not confirmed', { reason: failure });
           if (monitor === watched) monitor = null;
-          failed();
+          // Gone without locking or trying to (crashed, killed): the masks restart it first.
+          failed(!locked && !failure);
         },
         (reason) => log.info('away guard locking', { reason }),
         undefined,
@@ -426,6 +433,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         throw error;
       }
     },
+    coverNewDisplays: () => masks.extend(),
     lockAndHideMasks: async () => {
       generation++;
       const transition = coverLockTransition;
@@ -521,7 +529,8 @@ export function registerAwayGuardIpc(settings: {
     const permission = next && supportsAwayGuard() ? await prepareAwayGuardPermission() : undefined;
     settings.writeEnabled(next);
     keepAwakeController.setPrivacyScreen(privacyScreenEnabled());
-    // Apply now: turning it off while covered locks before the masks go.
+    // Apply now: turning it off while covered releases the display to the system's own
+    // sleep and lock; the cover stays until that lock or someone touches it.
     void controller?.tick();
     return readAwayGuardState(settings.read(), permission);
   });

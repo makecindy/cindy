@@ -2,6 +2,27 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 import { PluginMarketApi, PluginMarketEndpointUnsupportedError } from '../api';
+import { createDesktopPluginMarketApi } from '../api.desktop';
+
+const reviewFixture = JSON.parse(readFileSync(new URL('../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-review-contract-v1.json', import.meta.url), 'utf8'));
+
+describe('Plugin review HTTP contract', () => {
+  it('uses explicit identity, parses overwrite responses and never falls back on 404', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(reviewFixture.unrated).mockResolvedValueOnce(reviewFixture.created)
+      .mockResolvedValueOnce(reviewFixture.replaced).mockResolvedValueOnce(undefined);
+    const context = { token: 'test-token', assertCurrent: vi.fn() };
+    const api = new PluginMarketApi(fetcher);
+    expect((await api.myReview(PLUGIN_A, context)).review).toBeNull();
+    expect((await api.putMyReview(PLUGIN_A, { anonymous: true, stars: 5, text: '', installedVersion: '1.0.0' }, context)).summary.count).toBe(5);
+    expect((await api.putMyReview(PLUGIN_A, { anonymous: false, stars: 4, text: 'Useful', installedVersion: '1.1.0' }, context)).summary.count).toBe(5);
+    await api.deleteMyReview(PLUGIN_A, context);
+    expect(fetcher.mock.calls.map(call => call[1].method)).toEqual(['GET', 'PUT', 'PUT', 'DELETE']);
+    for (const [, options] of fetcher.mock.calls) expect(options).toMatchObject({ token: 'test-token', skipAutoRefresh: true, skipSessionInvalidation: true });
+    fetcher.mockRejectedValueOnce({ statusCode: 404 });
+    await expect(api.myReview(PLUGIN_A, context)).rejects.toEqual({ statusCode: 404 });
+    expect(fetcher).toHaveBeenCalledTimes(5);
+  });
+});
 
 const logger = vi.hoisted(() => ({
   warn: vi.fn(),
@@ -151,7 +172,7 @@ describe('PluginMarketApi 默认 fetcher 的日志隐私', () => {
     // 2026-08-06 review：plugin 的 path 带用户装的插件 ID,4xx/5xx 日志不得外泄它。
     serverApi.serverApiFetch.mockReset();
     serverApi.serverApiFetch.mockRejectedValueOnce(new Error('nope'));
-    await expect(new PluginMarketApi().detail('cindy-github')).rejects.toBeTruthy();
+    await expect(createDesktopPluginMarketApi().detail('cindy-github')).rejects.toBeTruthy();
     const opts = serverApi.serverApiFetch.mock.calls[0]?.[1] ?? {};
     expect(opts.redactErrorDetails).toBe(true);
     expect(opts.logLabel).toBe('/api/plugins');

@@ -7,6 +7,7 @@ import { parseMediaInvocationGuide } from '../../shared/mediaInvocation.js';
 import { getMediaGuide, fetchMediaInvocationGuide, localMediaGuides, resetExecutableMediaModelCache, supportsMediaCapability } from '../model-access/mediaModels.js';
 import { providerMediaGuideScope, providerMediaGuideTarget } from '../cindy-media/providerMediaRuntime.js';
 import { mediaGuideModel } from '../cindy-brain/customMediaConnection.js';
+import { manageCustomRoutes, type CustomRouteSources } from './customRoutes.js';
 import { fullModelCatalog, projectModelCatalog } from './modelCatalogProjection.js';
 
 type Actions = ReturnType<typeof registerProviderHandlers>;
@@ -34,7 +35,8 @@ export function configureModelSettingsActions(value: Actions): void { actions = 
 
 /** These are shared domain operations. IPC still performs its sender checks separately. */
 export async function manageAppModels(input: AppModelsRequest, assertCurrent: () => Promise<void>,
-  requestSecret: RequestProviderSecret = async () => { throw new Error('SECRET_INPUT_UNAVAILABLE'); }, signal?: AbortSignal) {
+  requestSecret: RequestProviderSecret = async () => { throw new Error('SECRET_INPUT_UNAVAILABLE'); }, signal?: AbortSignal,
+  routeSources?: CustomRouteSources) {
   // One budget for every input card and queued mutation, below Codex's 10-minute tool limit.
   const deadline = Date.now() + 9 * 60_000;
   const assertWaiting = () => {
@@ -56,6 +58,25 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
   };
   if (input.operation === 'connection') return { scope: 'local', ...await manageProviderConnection(input.change, api.connections, guard,
     (name, endpoints) => requestSecret(name, endpoints, { signal, deadline })) };
+  if (input.operation === 'customRoutes') {
+    // Refresh the automatic merged routes from the live catalog, as the settings page does when it opens.
+    try {
+      await routeSources?.refresh?.();
+    } catch {
+      if (input.change.action !== 'list' && input.change.action !== 'get') {
+        await guard();
+        return { ok: false, errorCode: 'ROUTE_CATALOG_UNAVAILABLE', message: '未能刷新路由目录，未保存任何改动。' };
+      }
+    }
+    const catalog = await api.list(false);
+    await guard();
+    // No await from here on: the read, validation and write cannot interleave with another settings save.
+    return manageCustomRoutes(input.change, {
+      providers: catalog.providers,
+      pluginEngines: routeSources?.pluginEngines ? routeSources.pluginEngines() : null,
+      broadcastChanged: () => api.broadcastChanged?.(),
+    });
+  }
   if (input.operation === 'mediaGuide') {
     const { change } = input;
     if (input.target.providerId === 'xd') {

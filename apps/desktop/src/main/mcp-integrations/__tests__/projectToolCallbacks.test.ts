@@ -187,6 +187,49 @@ it('returns main directory, ordered access and capabilities from the target comp
   });
 });
 
+it('reads and updates project notification muting through the guarded settings path on either computer', async () => {
+  for (const device of ['this-host', 'remote-host']) {
+    const f = fixture(9);
+    const target = { callerSessionId: 'task', device, projectKey: 'local:/repo' };
+    const tools = f.tools.projectManagement!;
+    const saveNotifications = (muted: boolean) => {
+      f.snapshot.mutedProjects = muted ? [target.projectKey] : [];
+    };
+    for (const muted of [true, false]) {
+      f.onWrite(() => saveNotifications(muted));
+      f.updateProjectInfo.mockImplementationOnce(async () => {
+        saveNotifications(muted);
+        return f.snapshot;
+      });
+      expect(await tools.updateInfo!({ ...target, field: 'notificationsMuted', value: muted }))
+        .toMatchObject({ ok: true, saved: true });
+      const request = { ...f.snapshot.ownerStamp, projectKey: target.projectKey, field: 'notificationsMuted', value: muted };
+      if (device === 'remote-host') {
+        expect(f.invokeRemote).toHaveBeenLastCalledWith(device, 'sidebar-settings:set-project-info', [request], { preSend: expect.any(Function) });
+        expect(f.updateProjectInfo).not.toHaveBeenCalled();
+      } else {
+        expect(f.updateProjectInfo).toHaveBeenLastCalledWith(request, { kind: 'host', assertCurrent: undefined });
+        expect(f.invokeRemote).not.toHaveBeenCalled();
+      }
+      expect(await tools.readInfo!(target)).toMatchObject({ ok: true, project: { notifications_muted: muted } });
+    }
+  }
+});
+
+it('does not send a notification-mute write or report a value on a host older than v9', async () => {
+  const f = fixture(8);
+  const target = { callerSessionId: 'task', device: 'remote-host', projectKey: 'local:/repo' };
+  const tools = f.tools.projectManagement!;
+  expect(await tools.updateInfo!({ ...target, field: 'notificationsMuted', value: false }))
+    .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+  expect(f.invokeRemote).toHaveBeenCalledTimes(1);
+  expect(f.sendWrite).not.toHaveBeenCalled();
+  expect(f.updateProjectInfo).not.toHaveBeenCalled();
+  const result = await tools.readInfo!(target);
+  expect(result).toMatchObject({ ok: true, project: { settings_version: 8 } });
+  if (result.ok) expect(result.project).not.toHaveProperty('notifications_muted');
+});
+
 // Unit, shared project callbacks: owner-scoped plugins do not have a caller task.
 // Exercise the existing pre-send revocation case with and without a caller ID.
 it.each(['task', undefined])('rechecks authority between target lookup and mutation for caller %s', async (callerSessionId) => {

@@ -122,6 +122,7 @@ export function readSubagentModelSettingsState(): OverrideSettingsState<Subagent
 }
 
 export function writeSubagentModelSettingsPatch(patch: SubagentModelSettingsPatch): void {
+  store.invalidateIfChanged();
   store.writePatch(patch);
   log.info('subagent model settings written', {
     customizedKeys: store.readState().customizedKeys,
@@ -129,6 +130,7 @@ export function writeSubagentModelSettingsPatch(patch: SubagentModelSettingsPatc
 }
 
 export function resetSubagentModelSettings(): SubagentModelSettings {
+  store.invalidateIfChanged();
   return store.reset();
 }
 

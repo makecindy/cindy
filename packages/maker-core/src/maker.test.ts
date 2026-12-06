@@ -403,6 +403,24 @@ describe('application-owned session lifecycle', () => {
     } finally { await maker.shutdown(); }
     expect(handle.close).toHaveBeenCalledOnce();
   });
+  it('does not start an agent on another computer when preparation sets hard read-only access', async () => {
+    const startDeviceAgentSession = vi.fn(async () => createHandle({ id: 'must-not-launch' }));
+    const maker = new Maker({
+      agents: {},
+      storage: createStorage(),
+      logger: createLogger(),
+      startDeviceAgentSession,
+      lifecycleHooks: { prepareStartOptions: (_, opts) => { opts.readOnlyTools = true; } },
+    });
+    try {
+      await expect(maker.createSession({
+        id: 'group-readonly', agentKind: 'codex', model: 'm', workingDir: '/repo', agentDeviceId: 'device-one',
+      })).rejects.toThrow('Read-only project access requires a supported local engine');
+      expect(startDeviceAgentSession).not.toHaveBeenCalled();
+    } finally {
+      await maker.shutdown();
+    }
+  });
   it('routes an application session to its selected device without requiring a local engine', async () => {
     const storage = createStorage(), handle = createHandle({ id: 'remote-native' });
     const startDeviceAgentSession = vi.fn(async () => handle);
@@ -1763,7 +1781,11 @@ describe('Maker before-start lifecycle hook', () => {
       agents: { codex: createAgent(startSession) },
       storage: createStorage(),
       logger: createLogger(),
-      lifecycleHooks: { onBeforeStart },
+      lifecycleHooks: {
+        // #15457: project Bots may resolve a different cwd during preparation.
+        prepareStartOptions: (_id, options) => { options.workingDir = '/prepared'; },
+        onBeforeStart,
+      },
     });
 
     await maker.createSession({
@@ -1776,7 +1798,7 @@ describe('Maker before-start lifecycle hook', () => {
     expect(order).toEqual(['prepare', 'start']);
     expect(onBeforeStart).toHaveBeenCalledWith({
       agentKind: 'codex',
-      workingDir: '/repo',
+      workingDir: '/prepared',
     });
   });
 
@@ -4644,6 +4666,25 @@ describe('Maker invalid-resume persistence bridge', () => {
       resumeSessionId: 'sdk-old',
     });
     expect((await storage.get('session-1'))?.sdkSessionId).toBeUndefined();
+  });
+
+  // #13218: profile selection can commit while the previous engine is still starting.
+  it('closes a late startup without replacing the newly selected plugin checkpoint', async () => {
+    const storage = createStorage();
+    const id = 'switching';
+    await storage.create({ id, agentKind: 'claude-code', workDir: '/repo', title: 'Test', model: 'old' });
+    const handle = createHandle({ id: 'late-id', agentKind: 'claude-code' });
+    const maker = new Maker({
+      agents: { 'claude-code': createAgent(async () => {
+        await storage.update(id, { agentKind: 'acp', providerId: 'acp-plugin:example:engine', sdkSessionId: 'plugin-id' });
+        return handle;
+      }, 'claude-code') },
+      storage, logger: createLogger(),
+    });
+    await expect(maker.createSession({ id, agentKind: 'claude-code', workingDir: '/repo', model: 'old' }))
+      .rejects.toThrow('ownership changed');
+    expect((await storage.get(id))?.sdkSessionId).toBe('plugin-id');
+    expect(maker.getSession(id)).toBeUndefined();
   });
 
   // Unit regression for PR #11549. The actual Maker error path keeps the native

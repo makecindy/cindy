@@ -213,6 +213,25 @@ it('filters the overlay from capture before its first visible frame', async () =
   expect(window.getBounds()).toEqual({ x: 640, y: 37, width: 160, height: 36 });
 });
 
+it('shows a daemon-controlled desktop without exposing local actions to injected clicks (#15119)', async () => {
+  const { overlay, disconnect, revoke } = fixture();
+  overlay.update({ displayId: '1', controlling: true, peer: 'phone', noticeOnly: true });
+  await settle();
+  const [notice] = state.windows;
+  expect(notice.html).toContain('remoteDesktop.beingControlled');
+  expect(notice.html).not.toContain('<a href');
+  expect(notice.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
+  navigate(notice, 'https://cindy-overlay.invalid/disconnect?peer=phone');
+  expect(state.windows).toHaveLength(1);
+  expect(disconnect).not.toHaveBeenCalled();
+  expect(revoke).not.toHaveBeenCalled();
+
+  overlay.update({ displayId: '1', controlling: false, peer: 'phone' });
+  await settle();
+  expect(notice.destroyed).toBe(true);
+  expect(state.windows.at(-1)?.html).toContain('remoteDesktop.disconnect');
+});
+
 it('reloads the label in place when control is granted', async () => {
   const { overlay, excluded } = fixture();
   overlay.update({ displayId: '1', controlling: false, peer: 'phone' });

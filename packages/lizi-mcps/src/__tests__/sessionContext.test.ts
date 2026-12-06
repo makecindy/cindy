@@ -2037,7 +2037,14 @@ describe('dynamic lizi MCP session context', () => {
     });
   });
 
-  it('routes cindy_orca diagnostic tools through the current lead session context', async () => {
+  // #12038: the MCP adapter previously selected only legacy status fields.
+  // Unit tier: real registered tools must preserve host activity, including
+  // unknown old-host results. Existing routing coverage did not include waits.
+  it.each([
+    { activity_phase: 'needs-interaction', waiting_for_user: true, interaction_kind: 'permission' },
+    { activity_phase: 'running', waiting_for_user: false, interaction_kind: null },
+    {},
+  ])('routes cindy_orca diagnostic tools and preserves activity %j through the current lead context', async (activity) => {
     const deps = createOrcaDeps({
       getWorkspaceInfo: vi.fn(async () => ({
         ok: true as const,
@@ -2076,6 +2083,7 @@ describe('dynamic lizi MCP session context', () => {
         session_status: 'not_running',
         idle_ms: 123,
         restored_from_storage: true,
+        ...activity,
       })),
       readWorker: vi.fn(async () => ({
         ok: true as const,
@@ -2087,6 +2095,7 @@ describe('dynamic lizi MCP session context', () => {
         restored_from_storage: true,
         result: 'done output',
         turnError: null,
+        ...activity,
       })),
     });
     const server = createOrcaMcpServer(deps, {
@@ -2100,6 +2109,15 @@ describe('dynamic lizi MCP session context', () => {
       ok: false,
       errorCode: 'LEAD_NOT_SUPPORTED',
     });
+
+    for (const name of ['worker_status', 'read_worker']) {
+      expect(parse(await tools(server)[name]!.handler({ worker_id: 'worker-1' }) as never)).toMatchObject({
+        ok: false,
+        errorCode: 'LEAD_NOT_SUPPORTED',
+      });
+    }
+    expect(deps.getWorkerStatus).not.toHaveBeenCalled();
+    expect(deps.readWorker).not.toHaveBeenCalled();
 
     await runWithLiziMcpSessionContext(
       {
@@ -2142,6 +2160,9 @@ describe('dynamic lizi MCP session context', () => {
           session_status: 'not_running',
           idle_ms: 123,
           restored_from_storage: true,
+          activity_phase: activity.activity_phase ?? null,
+          waiting_for_user: activity.waiting_for_user ?? null,
+          interaction_kind: activity.interaction_kind ?? null,
         });
 
         const output = parse(await tools(server).read_worker.handler({ worker_id: 'worker-1' }) as never);
@@ -2152,6 +2173,9 @@ describe('dynamic lizi MCP session context', () => {
           status: 'done',
           session_status: 'not_running',
           result: 'done output',
+          activity_phase: activity.activity_phase ?? null,
+          waiting_for_user: activity.waiting_for_user ?? null,
+          interaction_kind: activity.interaction_kind ?? null,
         });
       },
     );

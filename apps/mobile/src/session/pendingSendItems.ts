@@ -38,6 +38,7 @@ import {
   type SentInlineToken,
 } from '@/session/sentMessageAtoms';
 import type { QueuedRemoteMessage } from '@/session/types';
+import type { RemoteSessionRunStatus } from '@/session/remoteSessionStore';
 import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { queuedMessageReplyQuote } from '@/session/inputProjection';
 import { sentImageGalleryKey, type GetSentMessageImagePreview } from '@/session/sentMessageImagePreviews';
@@ -59,6 +60,8 @@ export type MobilePendingSendPhase =
   | 'sending'
   /** 已被派发出队,消息还没回流。 */
   | 'settling'
+  /** 电脑已持久接收；保留原位气泡等历史，不再显示发送进度。 */
+  | 'accepted'
   /** 本地 outbox:附件还在上传 / 等轮到队首。 */
   | 'uploading'
   /** 本地 outbox:电脑离线,消息留在手机上,连上后自动发出(不算失败)。 */
@@ -152,6 +155,7 @@ export function isPendingSendItemSelected(
 export function isPendingSendItemInteractive(
   item: Pick<MobilePendingSendItem, 'actions' | 'canCancel' | 'phase' | 'queueIndex'>,
 ): boolean {
+  if (item.phase === 'accepted') return false;
   return item.actions !== null
     || (item.canCancel !== false && (item.phase === 'uploading'
       || item.phase === 'failed'
@@ -422,6 +426,10 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
   const items: MobilePendingSendItem[] = [];
   const seen = new Set<string>();
   const checkingHistory = new Set(input.outbox.filter((item) => item.historyConfirmation).map((item) => item.clientId));
+  // A durable ACK and queue/history pushes can arrive in either order. Carry
+  // ownership into whichever row currently reserves this message's position.
+  const acceptedIds = new Set(input.outbox.filter((item) => item.deliveryAccepted
+    && !item.failed && !item.historyConfirmation).map((item) => item.clientId));
 
   const pushQueued = (item: QueuedRemoteMessage, phase: MobilePendingSendPhase, queueIndex: number | null,
     unsent?: UnsentInput<QueuedRemoteMessage>) => {
@@ -447,7 +455,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
         pastedTextRanges: item.chatMessage.pastedTextRanges,
         slashCommandRanges: item.chatMessage.slashCommandRanges,
       }),
-      phase,
+      phase: acceptedIds.has(item.clientId) && !input.steeringClientIds.has(item.clientId) && (phase === 'sending' || phase === 'settling') ? 'accepted' : phase,
       ...(unsent ? { unsentGeneration: unsent.generation, sentAt: unsent.receivedAt } : {}),
       ...(phase === 'queued' && item.waitingForRemoteAccount === true ? { waitingForRemoteAccount: true as const } : {}),
       queueIndex,
@@ -491,7 +499,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     const uploadsPending = item.attachmentCount > 0 && item.uploadedCount < item.attachmentCount;
     // 断开时整条投递(含附件上传)都停着:附件没传完也写「等连上」,图片不再转圈。
     // 已交给电脑的条目不是在等着发,保持原有的交接 / 对账状态。
-    const waitingFor = !item.failed && !item.dispatching
+    const waitingFor = !item.failed && !item.dispatching && !item.deliveryAccepted
       ? item.waitingForPrevious ? 'previous' : input.outboxWaitingFor ?? null
       : null;
     items.push({
@@ -500,7 +508,8 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       clientId: item.clientId,
       text: item.quotesEncoded ? stripChatQuoteMarkerLines(item.text) : item.text,
       sentInlineTokens: buildPendingSentInlineTokens(item),
-      phase: item.historyConfirmation || item.failed ? 'failed' : waitingFor ? 'waiting' : uploadsPending ? 'uploading' : 'sending',
+      phase: item.historyConfirmation || item.failed ? 'failed'
+        : item.deliveryAccepted ? 'accepted' : waitingFor ? 'waiting' : uploadsPending ? 'uploading' : 'sending',
       ...(item.historyConfirmation ? { historyConfirmation: item.historyConfirmation } : {}),
       ...(waitingFor ? { waitingFor } : {}),
       ...(item.sentAt !== undefined ? { sentAt: item.sentAt } : {}),
@@ -525,4 +534,23 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
 /** 气泡徽标该不该转圈(未确认发出 / 已出队待回流 / 上传中)。 */
 export function pendingSendSpins(phase: MobilePendingSendPhase): boolean {
   return phase === 'sending' || phase === 'settling' || phase === 'uploading';
+}
+
+/** A durable receipt proves delivery, not that the Agent has started. Old
+ * hosts without that receipt keep the existing caption. History replacement
+ * also clears this hint when a host does not provide a separate running event. */
+export function pendingSendPreparationKey(
+  items: readonly Pick<MobilePendingSendItem, 'phase'>[],
+  status: {
+    turnRunning: boolean;
+    runStatus: Pick<RemoteSessionRunStatus, 'runtimeTurnRunning' | 'sideTaskRunning'>;
+    activityPhase?: string | null;
+    replyStreaming: boolean;
+    blocked: boolean;
+  },
+): 'session.screen.preparing' | null {
+  if (status.turnRunning || status.runStatus.runtimeTurnRunning
+    || status.replyStreaming || status.runStatus.sideTaskRunning || status.blocked
+    || status.activityPhase === 'needs-interaction') return null;
+  return items.some(item => item.phase === 'accepted') ? 'session.screen.preparing' : null;
 }

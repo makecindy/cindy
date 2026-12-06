@@ -25,7 +25,12 @@ export function usageHistoryModelColor(rank: number, colorCount: number): string
 }
 
 /** Claude/Codex use engine colors; pi uses the owner-chosen teal. Never follow rank. */
-export function usageHistoryAgentColor(agentKind: UsageAgentKind): string {
+export function usageHistoryAgentColor(agentKind: UsageAgentKind, providerId?: string): string {
+  if (agentKind === 'acp' && providerId) {
+    let hash = 0;
+    for (const char of providerId) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
+    return usageHistoryModelColor(hash % 360, 360);
+  }
   const colors: Record<UsageAgentKind, string> = {
     'claude-code': 'var(--engine-badge-cc)',
     codex: 'var(--engine-badge-codex)',

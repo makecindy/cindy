@@ -23,9 +23,13 @@ import { createLogger } from '../logger.js';
 import { acquireOverlayEscape } from '../overlayEscape.js';
 import { scheduleMainAppPresenceRestore } from '../appPresence.js';
 import { openMainWindowVoiceSettings } from '../deepLink.js';
+import { createSecureWebPreferences } from '../security/secureWebPreferences.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { onQuit } from '../lifecycle.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+} from '../security/trustedAppRenderer.js';
 import {
   canGlobalVoiceInputOverlayStartDictation,
   onVoiceInputReady,
@@ -1507,11 +1511,7 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
   ipcMain.on(
     'voice-input:foreground-lightbox-state',
     (event, payload: { layerId?: unknown; open?: unknown } | undefined) => {
-      try {
-        assertTrustedAppRendererEvent(event);
-      } catch {
-        return;
-      }
+      if (!guardTrustedAppRendererIpcOnEvent(event, 'voice-input:foreground-lightbox-state')) return;
       if (typeof payload?.open !== 'boolean' || typeof payload.layerId !== 'number' ||
           !Number.isSafeInteger(payload.layerId) || payload.layerId <= 0) return;
       setForegroundLightboxOpenForWebContents(event.sender, payload.layerId, payload.open);
@@ -2463,7 +2463,7 @@ function createOverlayWindow(shortcutInvokedAt: number): BrowserWindow {
     // creates a visible stray outline below the actual card on macOS.
     hasShadow: false,
     backgroundColor: '#00000000',
-    webPreferences: {
+    webPreferences: createSecureWebPreferences({
       preload: path.join(__dirname, 'preload.js'),
       additionalArguments: [
         createVoiceGlobalShortcutSupportedArgument(
@@ -2473,7 +2473,7 @@ function createOverlayWindow(shortcutInvokedAt: number): BrowserWindow {
       // The overlay is intentionally non-activating. Keep its renderer on the
       // foreground scheduling path so microphone callbacks are not delayed.
       backgroundThrottling: false,
-    },
+    }),
   });
 
   markAppearanceSettingsReaderWindow(window);
@@ -2606,11 +2606,11 @@ function createDictionaryToastWindow(payload: DictionaryToastPayload): BrowserWi
     alwaysOnTop: true,
     hasShadow: false,
     backgroundColor: '#00000000',
-    webPreferences: {
+    webPreferences: createSecureWebPreferences({
       preload: path.join(__dirname, 'preload.js'),
       backgroundThrottling: false,
       spellcheck: false,
-    },
+    }),
   });
 
   markAppearanceSettingsReaderWindow(window);

@@ -159,7 +159,7 @@ function getRuntime(deps: BrowserMcpDeps, onDispatch?: () => void, scopeIsCurren
   if (!restricted && !onDispatch && !scopeIsCurrent) return runtime;
   // Every path (tool actions, extract, recipes, hints) goes through this check.
   return {
-    call: async (request) => {
+    call: async (request, options) => {
       if (restricted && readsPageState(request)
         && await restricted({
           ...(request.profile ? { profile: request.profile } : {}),
@@ -180,7 +180,7 @@ function getRuntime(deps: BrowserMcpDeps, onDispatch?: () => void, scopeIsCurren
         message: '浏览器后端已切换；请重新观察当前页面后再操作，不要重放写操作。',
       };
       onDispatch?.();
-      return runtime.call(request);
+      return runtime.call(request, options);
     },
   };
 }
@@ -734,7 +734,8 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
   const learningHints = new Set<string>();
   // Suggestions and discovery follow the same gate `recipe` applies before running one.
   const runnable = (recipe: Recipe) => !recipeUnsupportedByBackend(recipe, deps);
-  const textResult = (value: Record<string, unknown>, source?: { profile?: string; targetId?: string }) => resultText(results.digest(value, source));
+  const textResult = (value: Record<string, unknown>, source?: { profile?: string; targetId?: string }, previewSmallSnapshots = true) =>
+    resultText(results.digest(value, source, previewSmallSnapshots));
   // Session-local evidence and repair budget: never share successful trials
   // between agents, and never retain caller inputs or page contents here.
   const verifiedDrafts = new Map<string, { site: string; content: string; profile: string }>();
@@ -945,7 +946,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
     // `checkOnly` stops right before anything is dispatched: a batch uses it to ask every step the very
     // question the real call would ask, so the two can never disagree about what is a bad step.
     // `readFollows` is set by a batch for a step that has more steps after it.
-    handler: async function handle(args, onTarget?: (targetId: string) => void, checkOnly = false, readFollows = false): Promise<BrowserToolResult> {
+    handler: async function handle(args, onTarget?: (targetId: string) => void, checkOnly = false, batchStep?: { readFollows: boolean }): Promise<BrowserToolResult> {
       try {
         if (args.target === 'user-browser' || args.target === 'external' || args.target === 'rsb-webview') {
           const { target: _browserName, ...rest } = args;
@@ -1006,7 +1007,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             }
             const inherits = current !== undefined && step.targetId === undefined && step.request?.targetId === undefined
               && stepUsesCurrentTab(step);
-            const ran = await handle(inherits ? { ...step, targetId: current } : step, (targetId) => { current = targetId; }, false, index < steps.length - 1);
+            const ran = await handle(inherits ? { ...step, targetId: current } : step, (targetId) => { current = targetId; }, false, { readFollows: index < steps.length - 1 });
             const text = ran.content.find((block): block is { type: 'text'; text: string } => block.type === 'text')?.text;
             let parsed: unknown = text ?? null;
             try { if (text !== undefined) parsed = JSON.parse(text); } catch { /* Keep the raw text. */ }
@@ -1615,6 +1616,13 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             }
           }
           for (const page of out) if (page.requested === page.url) delete page.requested;
+          const first = out[0];
+          if (!addresses.length && args.targetId && !args.selector && args.offset === undefined && args.maxChars === undefined &&
+              first?.ok && typeof first.text === 'string' && first.text.length > 4096) {
+            const source = { profile: args.profile, targetId: args.targetId };
+            const restricted = await deps.pageReadsRestricted?.(source).catch(() => true);
+            if (!restricted && scopeIsCurrent() && !batchStep) out[0] = { ...first, ...results.previewRead(first, source) };
+          }
           const failed = out.filter((page) => !page.ok).length;
           const ok = failed < out.length;
           return {
@@ -1681,7 +1689,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         }
         // Every backend: whatever reads the page next in this same call (the snapshot asked for below, or the
         // next step of a batch) must not find a page that has not shown anything yet.
-        if ((args.action === 'open' || args.action === 'navigate') && result.ok && (args.afterSnapshot || readFollows)) {
+        if ((args.action === 'open' || args.action === 'navigate') && result.ok && (args.afterSnapshot || batchStep?.readFollows)) {
           await waitForPageContent(runtime, args.profile, readTargetId(result) ?? args.targetId, args.action === 'open');
         }
         if (args.action === 'snapshot' && result.ok) {
@@ -1782,7 +1790,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         const advisory = lintBrowserOutput((result.data as { result?: unknown } | undefined)?.result);
         if (advisory.length) result = { ...result, advisory } as typeof result;
         return {
-          content: [{ type: 'text', text: retainResult && scopeIsCurrent() ? textResult(result as unknown as Record<string, unknown>, { profile: args.profile, targetId }) : resultText(result) }],
+          content: [{ type: 'text', text: retainResult && scopeIsCurrent() ? textResult(result as unknown as Record<string, unknown>, { profile: args.profile, targetId }, !batchStep) : resultText(result) }],
           isError: !result.ok || extractFailed,
         };
       } catch (err) {

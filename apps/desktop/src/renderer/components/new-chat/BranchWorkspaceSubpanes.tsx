@@ -635,7 +635,7 @@ export function BranchSyncStatusSection({
             <span className="shrink-0 text-[var(--text-tertiary)]">
               {t('newChat.workspaceCapsule.techCommitsLabel')}
             </span>
-            <span className="font-mono text-10 text-[var(--text-primary)]">
+            <span className="text-10 tabular-nums text-[var(--text-primary)]">
               +{ahead} / -{behind}
             </span>
           </div>
@@ -644,7 +644,7 @@ export function BranchSyncStatusSection({
               <span className="shrink-0 text-[var(--text-tertiary)]">
                 {t('newChat.workspaceCapsule.techWorkingTreeLabel')}
               </span>
-              <span className="font-mono text-10 text-[var(--text-primary)]">
+              <span className="text-10 tabular-nums text-[var(--text-primary)]">
                 {t('newChat.branchSync.dirty', { count: dirtyFiles })}
               </span>
             </div>
@@ -1104,7 +1104,7 @@ export function WorkspaceCleanupPane({
                       <div className="text-10 text-[var(--text-tertiary)]">
                         {t('newChat.workspaceCleanup.reclaimableLabel')}
                       </div>
-                      <div className="font-mono text-16 font-medium text-[var(--text-primary)]">
+                      <div className="text-16 font-medium tabular-nums text-[var(--text-primary)]">
                         {formatBytes(selectedBytes)}
                       </div>
                     </div>
@@ -1174,7 +1174,7 @@ export function WorkspaceCleanupPane({
                                 <span className="truncate text-12 font-medium text-[var(--text-primary)]" title={item.name}>
                                   {item.name}
                                 </span>
-                                <span className="shrink-0 font-mono text-11 text-[var(--text-primary)]">
+                                <span className="shrink-0 text-11 tabular-nums text-[var(--text-primary)]">
                                   {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : '—'}
                                 </span>
                               </div>
@@ -1229,7 +1229,7 @@ export function WorkspaceCleanupPane({
                                 <span className="truncate text-12 font-medium text-[var(--text-primary)]" title={item.name}>
                                   {item.name}
                                 </span>
-                                <span className="shrink-0 font-mono text-11 text-[var(--text-primary)]">
+                                <span className="shrink-0 text-11 tabular-nums text-[var(--text-primary)]">
                                   {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : '—'}
                                 </span>
                               </div>
@@ -1287,7 +1287,7 @@ export function WorkspaceCleanupPane({
                                 <Lock size={11} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
                                 <span className="truncate text-11 text-[var(--text-primary)]">{item.name}</span>
                               </div>
-                              <span className="shrink-0 font-mono text-10 text-[var(--text-secondary)]">
+                              <span className="shrink-0 text-10 tabular-nums text-[var(--text-secondary)]">
                                 {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : '—'}
                               </span>
                             </div>
@@ -1381,12 +1381,21 @@ export function WorkspaceCleanupPane({
                     data-testid="run-direct-cleanup-btn"
                     variant="primary"
                     size="sm"
-                    className="w-full justify-center rounded-full"
+                    compact
+                    title={
+                      selectedItems.length > 0
+                        ? t('newChat.workspaceCleanup.directCleanAction', {
+                            count: selectedItems.length,
+                            size: formatBytes(selectedBytes),
+                          })
+                        : t('newChat.workspaceCleanup.selectFirstHint')
+                    }
+                    className="w-full min-w-0 justify-center rounded-full"
                     disabled={selectedItems.length === 0 || cleaning}
                     onClick={() => void handleRunDirectCleanup(false)}
                   >
                     {cleaning ? <Spinner size={12} aria-hidden /> : <Trash2 size={13} aria-hidden />}
-                    <span>
+                    <span className="min-w-0 truncate">
                       {selectedItems.length > 0
                         ? t('newChat.workspaceCleanup.directCleanAction', {
                             count: selectedItems.length,
@@ -1401,8 +1410,9 @@ export function WorkspaceCleanupPane({
                   <button
                     type="button"
                     data-testid="snooze-cleanup-red-dot-btn"
+                    title={t('newChat.workspaceCleanup.snooze7Days')}
                     onClick={onSnoozeRedDot}
-                    className="h-7 w-full cursor-pointer rounded-full text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                    className="h-7 w-full cursor-pointer truncate whitespace-nowrap rounded-full px-3 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                   >
                     {t('newChat.workspaceCleanup.snooze7Days')}
                   </button>
@@ -1509,18 +1519,21 @@ export function WorkspaceCleanupPane({
                 data-testid="start-ai-cleanup-btn"
                 variant="primary"
                 size="sm"
-                className="w-full justify-center rounded-full"
+                compact
+                title={t('newChat.workspaceCleanup.startAuditAction')}
+                className="w-full min-w-0 justify-center rounded-full"
                 onClick={() => onStartCleanup(scopes)}
               >
                 <Sparkles size={13} aria-hidden />
-                <span>{t('newChat.workspaceCleanup.startAuditAction')}</span>
+                <span className="min-w-0 truncate">{t('newChat.workspaceCleanup.startAuditAction')}</span>
               </Button>
               {showRedDot && (
                 <button
                   type="button"
                   data-testid="snooze-cleanup-red-dot-btn"
+                  title={t('newChat.workspaceCleanup.snooze7Days')}
                   onClick={onSnoozeRedDot}
-                  className="h-7 w-full cursor-pointer rounded-full text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  className="h-7 w-full cursor-pointer truncate whitespace-nowrap rounded-full px-3 text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 >
                   {t('newChat.workspaceCleanup.snooze7Days')}
                 </button>

@@ -13,7 +13,9 @@
  *  3. 未来要加 get_shortcuts / get_changelog 这类同源工具时直接 register 即可
  */
 
+import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from './shared/zodLocale.js';
 
 /**
  * Category 分两类:
@@ -94,8 +96,16 @@ export interface XdtHelperToolSummary {
 }
 
 export class XdtHelperToolRegistry {
+  constructor(private readonly invalidArgs = new InvalidArgsFeedback()) {}
+
+  /** A shared non-MCP handler has no conversation in which an earlier schema was visible. */
+  static forUnattributedRequests(): XdtHelperToolRegistry {
+    return new XdtHelperToolRegistry(new InvalidArgsFeedback(() => undefined));
+  }
+
   private readonly tools = new Map<string, XdtHelperToolDef>();
   private readonly aliases = new Map<string, string>();
+  private readonly compiledSchemas = new Map<string, z.ZodObject<z.ZodRawShape>>();
 
   /** Accept saved legacy calls without advertising a second set of names to the model. */
   registerAlias(alias: string, name: string): void {
@@ -116,6 +126,7 @@ export class XdtHelperToolRegistry {
     if (this.tools.has(def.name) || this.aliases.has(def.name)) {
       throw new Error(`[cindyHelperToolRegistry] duplicate tool name: ${def.name}`);
     }
+    this.compiledSchemas.delete(def.name);
     this.tools.set(def.name, def as unknown as XdtHelperToolDef);
   }
 
@@ -172,15 +183,14 @@ export class XdtHelperToolRegistry {
     // strict:未知字段直接判失败(而非默默剥掉)。否则 agent 传了拼错 / 不支持的字段会
     // "返回成功、实际忽略",误导其以为生效(典型:camelCase 写成 sessionIds 而非 session_ids)。
     // 失败分支已带 schema + hint,agent 可据此自纠重试。
-    const objSchema = z.strictObject(def.inputShape);
+    ensureZodDefaultLocale();
+    let objSchema = this.compiledSchemas.get(def.name);
+    if (!objSchema) {
+      objSchema = z.strictObject(def.inputShape);
+      this.compiledSchemas.set(def.name, objSchema);
+    }
     const parsed = objSchema.safeParse(rawArgs ?? {});
     if (!parsed.success) {
-      let jsonSchema: unknown;
-      try {
-        jsonSchema = z.toJSONSchema(objSchema);
-      } catch {
-        jsonSchema = '<schema serialization failed>';
-      }
       return {
         content: [
           {
@@ -188,17 +198,7 @@ export class XdtHelperToolRegistry {
             text: JSON.stringify({
               ok: false,
               errorCode: 'INVALID_ARGS',
-              data: {
-                tool: name,
-                // received: 回显收到的顶层 keys — 只回 schema 时模型看不出自己是多包了一层信封
-                // (keys=["args"]) 还是拍平了 (keys=参数字段), 实测 2026-10-31 三个会话因此连续盲试。
-                received: rawArgs && typeof rawArgs === 'object'
-                  ? Object.keys(rawArgs as Record<string, unknown>)
-                  : [],
-                validation_errors: parsed.error.issues,
-                schema: jsonSchema,
-                hint: '请按 schema 修正参数后重试',
-              },
+              data: this.invalidArgs.describe(name, rawArgs, parsed.error.issues, objSchema),
             }),
           },
         ],

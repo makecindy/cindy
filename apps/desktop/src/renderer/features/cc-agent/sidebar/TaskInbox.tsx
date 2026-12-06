@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { cn } from '@/lib/utils';
 import {
   INDEFINITE_SNOOZE_UNTIL,
   taskInboxSection,
@@ -8,9 +9,12 @@ import {
   taskSnoozeUntil,
   type TaskInboxSection,
 } from '@cindy/maker-shared/live-task-priority';
+import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
+import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
 import {
   getRemoteSessionActivity,
+  getRemoteTurnInboxPolicy,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
 import {
@@ -18,6 +22,7 @@ import {
   useOfflineInboxIntentsRevision,
 } from '@/features/device-link/offlineInboxIntentsStore';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { useLocalTurnInboxPolicies } from '@/state/agentIslandActivity';
 import {
   getInflightSilencedSessionIdsSnapshot,
   subscribeInflightSilencedSessionIds,
@@ -92,7 +97,9 @@ export function TaskInbox({
   ...rows
 }: TaskInboxProps) {
   const { t, i18n } = useTranslation();
+  const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
   const followingSessions = useActiveFollowUpSessions(sessions);
+  const localInboxPolicies = useLocalTurnInboxPolicies();
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
@@ -171,9 +178,15 @@ export function TaskInbox({
               : sessionPriorityRank(session, inboxContext),
             sessionNaturalPriorityRank(session, inboxContext),
           ),
-          following: followingSessions.has(session)
-            || (!session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id)),
+          following: followingSessions.has(session),
+          quietRun: !session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id),
           teammate: isTeammateTask?.(session) === true,
+          turnInboxPolicy: session.deviceLinkDeviceId
+            ? getRemoteTurnInboxPolicy(session.id, session.deviceLinkDeviceId)
+            : localInboxPolicies.get(session.id),
+          projectMuted: isSessionProjectNotificationsMuted(session, remoteProjectInfo, {
+            localSnapshot: localProjectInfo,
+          }),
         },
         now,
       );
@@ -188,7 +201,7 @@ export function TaskInbox({
     // The open task moves like any other (a reply sends it to Working at once); its row does not
     // scroll the sidebar after it (useScrollActiveRowIntoView).
     return { groups: result, workingByRow };
-  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen]);
+  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
   const pendingCount = groups.get('inbox')!.length;
   const lastPendingCount = useRef(pendingCount);
   const workingRegistryOwnerRef = useRef<object>({});
@@ -250,7 +263,7 @@ export function TaskInbox({
   const content = (
     <div
       ref={rootRef}
-      className="flex flex-col gap-2 pt-1 pl-3"
+      className="flex flex-col gap-1.5 pt-1 pl-3"
       onMouseOver={(event) => {
         const button = event.target instanceof Element && event.target.closest('button[data-inbox-complete]');
         if (button && button !== hoveredDone.current) {
@@ -287,7 +300,10 @@ export function TaskInbox({
             <button
               type="button"
               aria-expanded={!closed}
-              className="flex h-8 w-full items-center gap-1.5 rounded-full px-2 text-xs text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
+              className={cn(
+                'flex h-6 w-full items-center gap-1 rounded-full pl-3 text-11 font-medium tracking-[0.01em] text-[var(--cmd-palette-item-meta)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)]',
+                rows.sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
+              )}
               onClick={() =>
                 setCollapsed((previous) => {
                   const next = new Set(previous);
@@ -297,9 +313,13 @@ export function TaskInbox({
                 })
               }
             >
-              {closed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
               <span>{t(`ccAgent.sidebar.inbox.${section}`)}</span>
-              <span className="ml-auto tabular-nums">{count}</span>
+              {closed ? (
+                <ChevronRight size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
+              ) : (
+                <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
+              )}
+              <span className="ml-auto font-medium tabular-nums">{count}</span>
             </button>
             <SectionCollapse collapsed={closed}>
               {section === 'inbox' && items.length === 0 && (
@@ -309,39 +329,43 @@ export function TaskInbox({
                   <TaskInboxClearedState key={clearedMood} moodId={clearedMood} entryPlayed={entryPlayed} />
                 )
               )}
-              {visible.map((session) => (
-                <div key={sessionRowKey(session)} className="w-full">
-                  <div className="min-w-0 flex-1">
-                    <InboxSessionRow {...rows} session={session}
-                      hideInboxActions={rows.hideInboxActions || section === 'working'}
-                      remoteRank={inboxContext.remotePriorityByRow?.get(sessionRowKey(session))}
-                      onSessionAction={handleAction} />
-                    {section === 'snoozed' && (
-                      <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
-                        {session.snoozedUntil === INDEFINITE_SNOOZE_UNTIL
-                          ? t('ccAgent.sidebar.inbox.indefinite')
-                          : new Date(taskSnoozeUntil(session)).toLocaleString(i18n.language)}
-                        {sessionOfflineIntent(session)?.kind === 'snooze' && (
-                          <span>{` · ${t('ccAgent.sidebar.inbox.pendingSync')}`}</span>
+              {visible.length > 0 && (
+                <div className="flex flex-col gap-0.5 pt-0.5">
+                  {visible.map((session) => (
+                    <div key={sessionRowKey(session)} className="w-full">
+                      <div className="min-w-0 flex-1">
+                        <InboxSessionRow {...rows} session={session}
+                          hideInboxActions={rows.hideInboxActions || section === 'working'}
+                          remoteRank={inboxContext.remotePriorityByRow?.get(sessionRowKey(session))}
+                          onSessionAction={handleAction} />
+                        {section === 'snoozed' && (
+                          <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
+                            {session.snoozedUntil === INDEFINITE_SNOOZE_UNTIL
+                              ? t('ccAgent.sidebar.inbox.indefinite')
+                              : new Date(taskSnoozeUntil(session)).toLocaleString(i18n.language)}
+                            {sessionOfflineIntent(session)?.kind === 'snooze' && (
+                              <span>{` · ${t('ccAgent.sidebar.inbox.pendingSync')}`}</span>
+                            )}
+                          </div>
+                        )}
+                        {section === 'archived' && sessionOfflineIntent(session)?.kind === 'complete' && (
+                          <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
+                            {t('ccAgent.sidebar.inbox.pendingArchiveSync')}
+                          </div>
                         )}
                       </div>
-                    )}
-                    {section === 'archived' && sessionOfflineIntent(session)?.kind === 'complete' && (
-                      <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
-                        {t('ccAgent.sidebar.inbox.pendingArchiveSync')}
-                      </div>
-                    )}
-                  </div>
+                    </div>
+                  ))}
+                  {visible.length < items.length && (
+                    <button
+                      type="button"
+                      className="h-7 w-full rounded-full text-xs text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
+                      onClick={() => setExpanded((previous) => new Set(previous).add(section))}
+                    >
+                      {t('ccAgent.sidebar.showAllSessions', { count: items.length })}
+                    </button>
+                  )}
                 </div>
-              ))}
-              {visible.length < items.length && (
-                <button
-                  type="button"
-                  className="h-7 w-full rounded-full text-xs text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
-                  onClick={() => setExpanded((previous) => new Set(previous).add(section))}
-                >
-                  {t('ccAgent.sidebar.showAllSessions', { count: items.length })}
-                </button>
               )}
             </SectionCollapse>
           </section>

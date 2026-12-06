@@ -686,6 +686,27 @@ describe("cindy_helper MCP server", () => {
     } finally { await client.close(); await server.close(); }
   });
 
+  // Unit: direct discovery advertises precisely the user-facing purpose, never
+  // a model-selected phone ID. Existing input-handoff coverage uses another tool.
+  it('requests phone diagnostics through the current task callback without waiting for the phone', async () => {
+    const phoneDiagnostics = vi.fn(() => ({ ok: true as const, message: 'Request sent.' }));
+    const server = createXdtHelperMcpServer({ phoneDiagnostics }, {
+      agentKind: 'codex', workingDir: '/repo', sessionId: 'current-task',
+    });
+    const client = new Client({ name: 'phone-diagnostics-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const definition = (await client.listTools()).tools.find(tool => tool.name === 'request_phone_diagnostic_logs')!;
+      expect(definition.inputSchema.required).toEqual(['purpose']);
+      expect(Object.keys(definition.inputSchema.properties ?? {})).toEqual(['purpose']);
+      expect(definition.description).toContain('reproduce the issue');
+      const result = parsePayload(await client.callTool({ name: definition.name, arguments: { purpose: 'Diagnose audio' } }));
+      expect(result).toMatchObject({ ok: true, message: 'Request sent.' });
+      expect(phoneDiagnostics).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'current-task' }), 'Diagnose audio');
+    } finally { await client.close(); await server.close(); }
+  });
+
   // The agent never found input handoff behind list_tools(auth) (2026-10-30).
   // Unit: a fresh client sees it in tools/list, with the window/title arguments,
   // before its first call. Removing ask_owner must preserve screenshot QR input,
@@ -768,6 +789,47 @@ describe("cindy_helper MCP server", () => {
         { purpose: 'Sign in', target: { app: 'Cindy' } });
       expect(start).toHaveBeenCalledTimes(3);
       expect(startImage).toHaveBeenCalledTimes(1);
+    } finally { await client.close(); await server.close(); }
+  });
+
+  // Unit, real MCP tools/list and list_tools(name/category) through InMemoryTransport.
+  // Regression: Pi's SDK list exposed a host-local handoff in SSH/restricted
+  // tasks, and all harnesses could discover it through auth on SSH. Existing
+  // handoff tests checked admission and the local schema, not remote discovery.
+  // Minimal failure: remoteHostId or a restricted surface with inputHandoff registered.
+  it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind => [
+    { agentKind, state: 'local', remoteHostId: undefined, surface: 'default' as const, available: true },
+    { agentKind, state: 'remote', remoteHostId: 'ssh-host', surface: 'default' as const, available: false },
+    { agentKind, state: 'restricted', remoteHostId: undefined, surface: 'restricted' as const, available: false },
+  ]))('lists input handoff only when available ($agentKind, $state)', async ({ agentKind, remoteHostId, surface, available }) => {
+    const start = vi.fn(async () => ({ ok: true as const, requestId: 'handoff' }));
+    const context: LiziMcpSessionContext = {
+      agentKind, workingDir: '/repo', sessionId: 'task', sessionInstanceId: 'instance', remoteHostId,
+    };
+    const server = createXdtHelperMcpServer({
+      inputHandoff: { start }, resolveSurface: async () => surface,
+    }, { agentKind, workingDir: '/repo', getSessionContext: () => context });
+    const client = new Client({ name: 'handoff-surface-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const listing = await client.listTools();
+      expect(listing.tools.some(tool => tool.name === 'request_input_handoff')).toBe(available);
+      expect(listing.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['list_tools', 'call_tool']));
+      const byName = parsePayload(await client.callTool({ name: 'list_tools', arguments: { name: 'request_input_handoff' } }));
+      expect(byName).toMatchObject(available
+        ? { ok: true, tool: { name: 'request_input_handoff' } }
+        : { ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+      const byCategory = parsePayload(await client.callTool({ name: 'list_tools', arguments: { category: 'auth' } }));
+      expect((byCategory.tools as Array<{ name: string }> | undefined)?.some(tool => tool.name === 'request_input_handoff') ?? false).toBe(available);
+      if (!available) {
+        const args = { purpose: 'Sign in', target: {} };
+        expect(parsePayload(await client.callTool({ name: 'request_input_handoff', arguments: args })))
+          .toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+        expect(parsePayload(await client.callTool({ name: 'call_tool', arguments: { name: 'request_input_handoff', args } })))
+          .toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+        expect(start).not.toHaveBeenCalled();
+      }
     } finally { await client.close(); await server.close(); }
   });
 
@@ -2391,6 +2453,128 @@ it('wires sessionUrl from top-level or history deps into send_to_session', async
   } finally {
     await viaHistory.close();
     await viaTopLevel.close();
+  }
+});
+
+// 2026-12-02 回归：manage_custom_routes 在本机 settings 分类与控制索引中可被自然语言发现并读写自定义路由 note，
+// 远端任务（remoteHostId）中不可用且不暴露给控制索引。
+it('discovers and calls manage_custom_routes locally and hides it from remote tasks', async () => {
+  const manageAppModels = vi.fn(async (req: unknown) => ({ ok: true as const, received: req }));
+  let remoteHostId: string | undefined;
+  const server = createXdtHelperMcpServer(
+    { modelSettings: { call: manageAppModels }, resolveSurface: async () => 'default' },
+    {
+      agentKind: 'codex',
+      workingDir: '/repo',
+      sessionId: 'local-task',
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '/repo', sessionId: 'local-task', remoteHostId }),
+    },
+  );
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'custom-routes-tool-test', version: '0.0.0' });
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const queryResult = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '自定义路由 备注' } }));
+    expect(queryResult.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'models.custom-routes', availability: 'available' }),
+    ]));
+
+    const listed = parsePayload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'manage_custom_routes', args: { change: { action: 'list' } } },
+    }));
+    expect(listed).toMatchObject({ ok: true, received: { operation: 'customRoutes', change: { action: 'list' } } });
+
+    const setRes = parsePayload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'manage_custom_routes', args: { change: { action: 'setNote', routeId: 'expert', note: '复杂架构设计' } } },
+    }));
+    expect(setRes).toMatchObject({
+      ok: true,
+      received: { operation: 'customRoutes', change: { action: 'setNote', routeId: 'expert', note: '复杂架构设计' } },
+    });
+
+    const missingId = parsePayload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'manage_custom_routes', args: { change: { action: 'setNote', note: '缺 ID' } } },
+    }));
+    expect(missingId).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+    remoteHostId = 'ssh-box';
+    const remoteQuery = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '自定义路由 备注' } }));
+    expect(remoteQuery.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'models.custom-routes', availability: 'requires_local_task' }),
+    ]));
+    const remoteCall = parsePayload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'manage_custom_routes', args: { change: { action: 'list' } } },
+    }));
+    expect(remoteCall).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+    expect(manageAppModels).toHaveBeenCalledTimes(2);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+// manage_custom_routes 的增删改动作按设置页同一组上限在工具层先校验，再原样转给本机宿主；宿主的结构化错误带回给 AI。
+it('forwards custom route create, update, delete and merged route edits with the settings limits', async () => {
+  const manageAppModels = vi.fn(async (req: { change: { action: string } }) => (req.change.action === 'delete'
+    ? { ok: false as const, errorCode: 'ROUTE_NOT_FOUND', message: '找不到路由' }
+    : { ok: true as const, received: req }));
+  const server = createXdtHelperMcpServer(
+    { modelSettings: { call: manageAppModels as never }, resolveSurface: async () => 'default' },
+    { agentKind: 'codex', workingDir: '/repo', sessionId: 'local-task' },
+  );
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'custom-routes-edit-test', version: '0.0.0' });
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  const call = async (change: Record<string, unknown>) => parsePayload(await client.callTool({
+    name: 'call_tool', arguments: { name: 'manage_custom_routes', args: { change } },
+  }));
+  try {
+    const create = {
+      action: 'create', name: '专家', note: '架构设计', strategy: 'weighted', effort: 'high', autoSwitch: false,
+      candidates: [
+        { agent: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4', weight: 3, tier: 'secondary', effort: 'max' },
+        { agent: 'codex', providerId: 'openai', model: 'gpt-5.5', agentDeviceId: 'mac-2', off: true },
+        { mergedRouteId: 'src:abc' },
+        { mergedSource: { routeId: 'auto:openai', model: 'gpt-5.5' } },
+      ],
+      exceptions: [{ type: 'image' }, { type: 'hours', from: 23, to: 8, days: [1, 2], routeId: 'night' }],
+    };
+    expect(await call(create)).toMatchObject({ ok: true, received: { operation: 'customRoutes', change: create } });
+    expect(await call({ action: 'get', routeId: 'expert' })).toMatchObject({ ok: true });
+    expect(await call({ action: 'update', routeId: 'expert', note: null, candidates: [] })).toMatchObject({ ok: true });
+    expect(await call({ action: 'updateMerged', routeId: 'auto:openai', hidden: true,
+      sources: [{ providerId: 'openai', weight: 2 }, { providerId: 'relay', agentDeviceId: 'mac-2', off: true }] })).toMatchObject({ ok: true });
+    expect(await call({ action: 'createMerged', name: '我的合并', sources: [{ providerId: 'openai' }] })).toMatchObject({ ok: true });
+    expect(await call({ action: 'deleteMerged', routeId: 'mine' })).toMatchObject({ ok: true });
+    expect(await call({ action: 'delete', routeId: 'gone' })).toMatchObject({ ok: false, errorCode: 'ROUTE_NOT_FOUND', data: { message: '找不到路由' } });
+    const callsBeforeInvalid = manageAppModels.mock.calls.length;
+
+    const invalid = [
+      { action: 'create', name: 'x'.repeat(41) },
+      { action: 'create', name: '  ' },
+      { action: 'create', name: 'x', strategy: 'fastest' },
+      { action: 'create', name: 'x', effort: 'ultra' },
+      { action: 'create', name: 'x', candidates: Array.from({ length: 17 }, (_, i) => ({ agent: 'codex', providerId: 'openai', model: `m${i}` })) },
+      { action: 'create', name: 'x', candidates: [{ agent: 'codex', providerId: 'openai', model: 'm', weight: 0 }] },
+      { action: 'create', name: 'x', candidates: [{ agent: 'codex', providerId: 'openai', model: 'm', tier: 'backup' }] },
+      { action: 'create', name: 'x', candidates: [{ agent: 'codex', providerId: 'openai', model: 'm', mergedRouteId: 'src:abc' }] },
+      { action: 'create', name: 'x', exceptions: [{ type: 'hours', from: 24, to: 8, routeId: 'night' }] },
+      { action: 'create', name: 'x', exceptions: Array.from({ length: 9 }, () => ({ type: 'image' })) },
+      { action: 'update', name: 'x' },
+      { action: 'update', routeId: 'expert', note: 'x'.repeat(301) },
+      { action: 'updateMerged', routeId: 'auto:openai', sources: [{ providerId: 'openai', weight: 1001 }] },
+      { action: 'delete' },
+      { action: 'rename', routeId: 'expert' },
+    ];
+    for (const change of invalid) expect(await call(change)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(manageAppModels).toHaveBeenCalledTimes(callsBeforeInvalid);
+  } finally {
+    await client.close();
+    await server.close();
   }
 });
 

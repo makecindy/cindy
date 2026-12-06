@@ -59,8 +59,8 @@ function surfacePath(width: number, height: number, phase: number, amplitude: nu
   return `${d}L${n(right)} ${n(y(right))}Q${edge} ${n(y(width))} ${edge} ${n(y(width) + corner)}L${edge} ${bottom}Z`;
 }
 
-export function Tube({ fill, index, active, visible, height, emphasized, level }: {
-  fill: number; index: number; active: boolean; visible: boolean; height: number; emphasized: boolean; level: string;
+export function Tube({ fill, cycleFill = null, index, active, visible, height, emphasized, level }: {
+  fill: number; cycleFill?: number | null; index: number; active: boolean; visible: boolean; height: number; emphasized: boolean; level: string;
 }) {
   const path = useRef<SVGPathElement>(null);
   const well = useRef<HTMLSpanElement>(null);
@@ -69,7 +69,10 @@ export function Tube({ fill, index, active, visible, height, emphasized, level }
   const [wellWidth, setWellWidth] = useState(WELL_WIDTH);
   const motion = useRef({ opened: -Infinity, slosh: randomSlosh(), nudged: -Infinity, nudgeDirection: 1, rippleFrom: 0, rippleGoal: 0, rippleAt: -Infinity });
   const fraction = Math.max(0, Math.min(1, fill));
-  const liquid = fraction > 0 ? Math.max(3, fraction * (height - WELL_INSET * 2)) : 0;
+  const innerHeight = height - WELL_INSET * 2;
+  const liquid = fraction > 0 ? Math.max(3, fraction * innerHeight) : 0;
+  const cycleFraction = typeof cycleFill === 'number' && Number.isFinite(cycleFill) ? Math.max(0, Math.min(1, cycleFill)) : 0;
+  const cycleLiquid = cycleFraction > fraction + 0.01 ? Math.max(liquid + 2, cycleFraction * innerHeight) : 0;
 
   useLayoutEffect(() => {
     const node = well.current;
@@ -164,7 +167,10 @@ export function Tube({ fill, index, active, visible, height, emphasized, level }
   }, [visible, liquid, fraction, active, index, wellWidth]);
 
   return <div className="tube" data-best={emphasized} data-level={level}>
-    <span className="well" ref={well}><i style={{ height: liquid }}><svg aria-hidden="true"><path ref={path}/></svg></i></span>
+    <span className="well" ref={well}>
+      {cycleLiquid > 0 && <em className="cycle-fill" data-full={cycleFraction >= 0.985} aria-hidden="true" style={{ height: cycleLiquid }} />}
+      <i style={{ height: liquid }}><svg aria-hidden="true"><path ref={path}/></svg></i>
+    </span>
   </div>;
 }
 

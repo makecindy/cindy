@@ -38,6 +38,7 @@ import { getDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import type { ContextRebuildArgs } from '../client/tx/types';
 import { latestVisiblePreviewRow } from '../latestMessageText';
+import { readLastUserTurnFromAutomation } from '../sessionQueries.js';
 import { isEmptyAssistantContent } from '../sessionListProjection.sql';
 import { messages, sessions } from '../schema';
 import { messageRowid, supersedeRetriedUserTurnWithPorts } from '../retriedUserTurnSupersede.js';
@@ -75,6 +76,11 @@ import { capReferenceMessageRows, clampAroundRadius, requireReferenceContentChar
 import type { Message, MessageRole, AgentMeta } from '../../../renderer/lib/ccAgent.types';
 import { scheduleBotRemoteResourceChangedForSession } from '../../maker-ipc/botRemoteResourceInvalidation';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
+import { selectMakerBroadcastTargets } from '../../maker-ipc/broadcastTargets';
+import {
+  discardLocalDeltaBroadcastForMessages,
+  flushLocalDeltaBroadcastForSession,
+} from '../../maker-ipc/localDeltaBroadcast';
 import { MAX_HISTORY_SCAN_ROWS, type HistoryPageShape } from './historyViewReader';
 import {
   createLocalHistoryViewReader,
@@ -184,8 +190,14 @@ function broadcastOwnedPayload(
       broadcastTap.tapWindowBroadcast(channel, payload);
     }
   }
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    typeof (payload as { sessionId?: unknown }).sessionId === 'string'
+  ) {
+    flushLocalDeltaBroadcastForSession((payload as { sessionId: string }).sessionId);
+  }
+  for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
     try {
       if (includeOwnerStamp) {
         win.webContents.send(channel, payload, ownerStamp);
@@ -215,11 +227,12 @@ async function maybeBroadcastSessionListPreview(
   row: MessageRow,
   ownerScope?: DataOwnerBroadcastScope | null,
   isCurrent?: () => boolean,
+  newUserMessageClient?: DbClient,
 ): Promise<void> {
   if (isCurrent?.() === false || !isVisibleSessionListPreviewRow(row)) return;
   let latest: Awaited<ReturnType<typeof latestVisiblePreviewRow>>;
   try {
-    latest = await latestVisiblePreviewRow(sessionId);
+    latest = await latestVisiblePreviewRow(sessionId, newUserMessageClient, newUserMessageClient !== undefined);
   } catch (err) {
     log.warn('session list preview latest-row check failed (swallowed)', {
       sessionId,
@@ -229,15 +242,24 @@ async function maybeBroadcastSessionListPreview(
     return;
   }
   const emptyRow = row.role === 'assistant' && isEmptyAssistantContent(row.content);
-  if (isCurrent?.() === false || (!emptyRow && latest?.clientId !== row.clientId)) return;
+  const isLatest = emptyRow || latest?.clientId === row.clientId;
+  if (isCurrent?.() === false) return;
   if (!isOwnerBroadcastScopeCurrent(ownerScope)) return;
-  const preview = emptyRow
-    ? extractMessagePreview(latest?.content, latest?.role)
-    : extractMessagePreview(row.content, row.role);
+  const patch: Record<string, unknown> = {};
+  // A delayed insert can be older than the current turn. Publish the same
+  // persisted origin as sessions:list, even when an assistant owns the preview.
+  if (latest?.lastUserTurnFromAutomation !== undefined) {
+    patch.lastUserTurnFromAutomation = Boolean(latest.lastUserTurnFromAutomation);
+  } else if (!isLatest) return;
+  if (isLatest) {
+    patch.preview = emptyRow
+      ? extractMessagePreview(latest?.content, latest?.role)
+      : extractMessagePreview(row.content, row.role);
+  }
   // 不在这里落库。insert/update 事务已经把 list_preview 置空；事后 persist 无法
   // 校验同一 clientId 的内容版本，交错改写会把旧正文写回非 NULL 缓存。
   // 侧栏即时刷新靠广播；下次 list/回填从 messages 现算。
-  broadcastOwnedPayload('local-db:sessions:patched', { sessionId, patch: { preview } }, ownerScope);
+  broadcastOwnedPayload('local-db:sessions:patched', { sessionId, patch }, ownerScope);
 }
 
 function isAutoResumeUserRow(agentMetaJson: string | null): boolean {
@@ -995,12 +1017,14 @@ export async function commitMessageDeletion(
   subagentRunIds: string[];
   updatedAt: number;
   preview: string | null;
+  lastUserTurnFromAutomation?: boolean;
 }> {
+  const dbClient = getDbClient();
   const now = Date.now();
   const result = await (async () => {
     invalidateSessionGetFlight(sessionId);
     try {
-      return await getDbClient().tx('message.delete', {
+      return await dbClient.tx('message.delete', {
         sessionId,
         clientIds,
         ...(subagentTurnWindow ? { subagentTurnWindow } : {}),
@@ -1059,9 +1083,13 @@ export async function commitMessageDeletion(
   // 「删除后那一刻」的值）。要真的同步就得广播不过滤的 count(*)，见 issue #1282 的讨论。
   // 口径要动得连 maker-shared/sessionList 的 messageCountLabel 一起改。
   let preview: string | null = null;
+  let lastUserTurnFromAutomation: boolean | undefined;
   try {
-    const latest = await latestVisiblePreviewRow(sessionId);
+    const latest = await latestVisiblePreviewRow(sessionId, dbClient, true);
     preview = extractMessagePreview(latest?.content, latest?.role);
+    lastUserTurnFromAutomation = latest
+      ? Boolean(latest.lastUserTurnFromAutomation)
+      : await readLastUserTurnFromAutomation(dbClient, sessionId);
     // Keep the transaction's invalidation. Only SQL backfill may populate the
     // raw Markdown cache; persisting this display text would parse code literals
     // a second time on the next list read (and could overwrite a newer edit).
@@ -1080,6 +1108,7 @@ export async function commitMessageDeletion(
     subagentRunIds: result.subagentRunIds,
     updatedAt: now,
     preview,
+    ...(lastUserTurnFromAutomation !== undefined ? { lastUserTurnFromAutomation } : {}),
   };
 }
 
@@ -1126,8 +1155,11 @@ export function broadcastMessageDeleted(
     broadcastTap.tapWindowBroadcast('local-db:messages:deleted', payload, ownerStamp);
   }
   const hasCapturedScope = ownerScope !== undefined && ownerScope !== null;
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
+  discardLocalDeltaBroadcastForMessages(
+    payload.sessionId,
+    payload.clientIds ?? [payload.clientId],
+  );
+  for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
     try {
       if (hasCapturedScope) win.webContents.send('local-db:messages:deleted', payload, ownerStamp);
       else if (ownerStamp === undefined) win.webContents.send('local-db:messages:deleted', payload);
@@ -1423,6 +1455,7 @@ export async function createMessage(
     broadcastOwnerScope?: DataOwnerBroadcastScope | null;
   },
 ): Promise<Message> {
+  const ownerScope = opts?.broadcastOwnerScope ?? captureOwnerBroadcastScope();
   const dbClient = getDbClient();
   invalidateSessionGetFlight(sessionId);
   let writeResult: Awaited<ReturnType<typeof writeMessageRow>>;
@@ -1473,8 +1506,9 @@ export async function createMessage(
   // Renderer 自己调 createMessage IPC 时也会触发这个 broadcast, 但因为它已经
   // 主动 push 过, 监听端按 (sessionId, clientId) dedupe 就不会重复显示。
   if (opts?.shouldBroadcast?.() !== false) {
-    broadcastMessageRow(sessionId, msg, opts?.broadcastOwnerScope);
-    await maybeBroadcastSessionListPreview(sessionId, restoredRow, opts?.broadcastOwnerScope);
+    broadcastMessageRow(sessionId, msg, ownerScope);
+    await maybeBroadcastSessionListPreview(sessionId, restoredRow, ownerScope, opts?.shouldBroadcast,
+      row.role === 'user' ? dbClient : undefined);
   }
   // chat-history-embedder hook (Phase 1.2) —— fire-and-forget, 不 await。
   // 内部已有 enabled / cutoff / role / size 守卫; 关闭状态下零成本直接 return。
