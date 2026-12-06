@@ -37,6 +37,7 @@ import { RemoteResourceRegistryError } from '../device-link/remoteResourceRegist
 import type { RemotePluginPreferences } from './remotePluginPreferences.js';
 import type { RemotePluginProject } from './remotePluginProjects.js';
 import { agentPluginOperationSchema, isAgentWrite, type AgentPluginOperation } from './agentPluginManagement.js';
+import { compactIconDataUrlForRemote } from './ghostIconCompaction.js';
 
 interface Operation {
   peer: string;
@@ -454,13 +455,25 @@ export class RemotePluginManagement {
       const scopeProjects = browsed && projects
         ? [browsed, ...projects.filter((project) => project.id !== browsed.id)]
         : projects;
+      const projectedGhosts = await Promise.all(
+        ghosts.map(async (ghost) => {
+          const iconDataUrl = await compactIconDataUrlForRemote(ghost.iconDataUrl);
+          const projected = projectManagedGhost(
+            iconDataUrl === ghost.iconDataUrl ? ghost : { ...ghost, iconDataUrl },
+            this.deps.exposeLocation,
+          );
+          return {
+            ...projected,
+            ...(this.deps.publication && ghost.publishingSource?.kind === 'local' ? { publishingSource: ghost.publishingSource } : {}),
+            ...(this.deps.ui?.suppressed(ghost) ? { uiPromptSuppressed: true } : {}),
+          };
+        }),
+      );
+      if (!current()) return unavailable();
       return result({
         version: 1,
         // 与上面归属复核时是同一份实例列表（契约 V2.10：带 'self' 的条目与这里的对应实例出自同一次安装）。
-        ghosts: ghosts.map(ghost => ({ ...projectManagedGhost(ghost, this.deps.exposeLocation),
-          ...(this.deps.publication && ghost.publishingSource?.kind === 'local' ? { publishingSource: ghost.publishingSource } : {}),
-          ...(this.deps.ui?.suppressed(ghost) ? { uiPromptSuppressed: true } : {}),
-        })),
+        ghosts: projectedGhosts,
         ...(this.deps.ui ? { uiCapabilityApproval: true } : {}),
         market,
         ...(this.deps.preferences ? { hostPreferences: true } : {}),

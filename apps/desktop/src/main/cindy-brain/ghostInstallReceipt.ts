@@ -19,6 +19,7 @@ import {
   pluginStoragePart,
 } from '../../shared/pluginIdentity.js';
 import {
+  GHOST_ICON_MAX_DATA_URL_BYTES,
   GHOST_LOCALE_MAX_BYTES,
   GHOST_SKILL_MD_MAX_BYTES,
   declaredAutoApproveTools,
@@ -56,7 +57,7 @@ import {
 const RECEIPT_SCHEMA_VERSION = 2;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 const MAX_PENDING_MUTATION_BYTES = 64 * 1024;
-const MAX_ICON_DATA_URL_BYTES = 768 * 1024;
+const MAX_ICON_DATA_URL_BYTES = GHOST_ICON_MAX_DATA_URL_BYTES;
 const MAX_MIGRATION_LEDGER_BYTES = 64 * 1024;
 
 export interface ApprovedPluginSkillSnapshot {

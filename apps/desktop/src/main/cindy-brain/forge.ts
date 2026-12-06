@@ -35,7 +35,7 @@ import {
 } from '@cindy/plugin-protocol';
 
 import {
-  GHOST_ICON_MAX_BYTES,
+  GHOST_ICON_PORTABLE_MAX_BYTES,
   GHOST_INSTALL_MANIFEST_MAX_BYTES,
   GHOST_MANUAL_ENTRY_FILE,
   GHOST_MANUAL_MD_MAX_BYTES,
@@ -908,11 +908,11 @@ async function buildGhostPackage(
     }
     const iconPng = options?.iconPng;
     if (iconPng !== undefined) {
-      if (iconPng.byteLength === 0 || iconPng.byteLength > GHOST_ICON_MAX_BYTES) {
+      if (iconPng.byteLength === 0 || iconPng.byteLength > GHOST_ICON_PORTABLE_MAX_BYTES) {
         return {
           ok: false,
           errorCode: 'TOO_LARGE',
-          message: `AI 图标体积必须在 1–${GHOST_ICON_MAX_BYTES} 字节之间`,
+          message: `AI 图标体积必须在 1–${GHOST_ICON_PORTABLE_MAX_BYTES} 字节之间`,
         };
       }
       // 无效清单先交给正式 validator，避免 overlay 把 null/数组等输入改造成
@@ -988,6 +988,22 @@ async function buildGhostPackage(
         if (!st.isFile()) throw new Error('not a file');
         if (uiFiles.has(rel) && st.size > MCP_APPS_MAX_BYTES) {
           return { ok: false, errorCode: 'MANIFEST_INVALID', message: `交互页面 ${rel} 超过 ${MCP_APPS_MAX_BYTES} 字节上限` };
+        }
+        if (iconPng === undefined && manifest.icon === rel) {
+          if (st.size <= 0) {
+            return {
+              ok: false,
+              errorCode: 'MANIFEST_INVALID',
+              message: `图标 ${rel} 不能为空文件`,
+            };
+          }
+          if (st.size > GHOST_ICON_PORTABLE_MAX_BYTES) {
+            return {
+              ok: false,
+              errorCode: 'TOO_LARGE',
+              message: `图标 ${rel} 体积 ${st.size} 字节超过跨端上限(${GHOST_ICON_PORTABLE_MAX_BYTES} 字节 / 180 KiB，超限图标在旧版手机端会回退为默认图标)，请压缩或缩放至 256×256–512×512 PNG/WebP 后重试`,
+            };
+          }
         }
       } catch {
         return { ok: false, errorCode: 'ENTRY_MISSING', message: `清单声明的文件不存在:${rel}` };
@@ -1359,6 +1375,22 @@ async function buildGhostPackage(
         }
         content = read.bytes;
         unixPermissions = unixRegularFilePermissionsForArchive(read.stat.mode);
+        if (iconPng === undefined && f.rel === manifest.icon) {
+          if (content.byteLength === 0) {
+            return {
+              ok: false,
+              errorCode: 'MANIFEST_INVALID',
+              message: `图标 ${f.rel} 不能为空文件`,
+            };
+          }
+          if (content.byteLength > GHOST_ICON_PORTABLE_MAX_BYTES) {
+            return {
+              ok: false,
+              errorCode: 'TOO_LARGE',
+              message: `图标 ${f.rel} 体积 ${content.byteLength} 字节超过跨端上限(${GHOST_ICON_PORTABLE_MAX_BYTES} 字节 / 180 KiB，超限图标在旧版手机端会回退为默认图标)，请压缩或缩放至 256×256–512×512 PNG/WebP 后重试`,
+            };
+          }
+        }
       }
       packedBytes += content.byteLength;
       if (packedBytes > maxTotalBytes) {

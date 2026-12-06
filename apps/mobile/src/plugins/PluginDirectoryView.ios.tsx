@@ -103,7 +103,7 @@ export function PluginDirectoryView(p: PluginDirectoryViewProps) {
           }
           leading={
             uri &&
-            /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,/.test(uri) ? (
+            /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/.test(uri) ? (
               <RNHostView matchContents>
                 <RNImage source={{ uri }} style={styles.icon} />
               </RNHostView>

@@ -187,7 +187,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
           <View style={styles.identity}>
             <View style={styles.hero}>
               {uri &&
-              /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,/.test(uri) ? (
+              /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/.test(uri) ? (
                 <Image source={{ uri }} style={styles.icon} />
               ) : (
                 <View style={[styles.icon, styles.fallback]}>
