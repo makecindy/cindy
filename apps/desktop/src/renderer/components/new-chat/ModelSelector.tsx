@@ -1477,13 +1477,19 @@ function ModelSelectorContentView({
       const current = ++epoch;
       setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'pending' });
       try {
-        const pool = await api.command({ action: 'read-config', providerId: 'anthropic' });
+        const pool = await api.command({ action: 'read', providerId: 'anthropic' });
         if (!active || current !== epoch) return;
-        const activeAccounts = pool.accounts.filter((account) => !account.paused);
+        const activeAccounts = pool.accounts.filter(
+          (account) => !account.paused && account.status === 'ready',
+        );
         if (pool.disconnected) {
           setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'unavailable' });
         } else if (!pool.configured || (activeAccounts.length === 1 && activeAccounts[0]?.id === 'default')) {
-          setAnthropicPoolAttributionState({ scope: poolAttributionScope, value: 'legacy' });
+          setAnthropicPoolAttributionState((current) =>
+          current.scope === poolAttributionScope && current.value === 'legacy'
+            ? current
+            : { scope: poolAttributionScope, value: 'legacy' },
+        );
         } else if (activeAccounts.length === 0) {
           setAnthropicPoolAttributionState({
             scope: poolAttributionScope,

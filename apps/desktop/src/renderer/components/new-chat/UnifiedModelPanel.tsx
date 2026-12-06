@@ -1568,6 +1568,7 @@ export function UnifiedModelPanel({
                   // 最近行本身不持有收藏态:命中的收藏就是它的星标与**选中锚点**
                   // (点击=按这份副本配置应用,同收藏副本语义 —— 带上 uid,锚点/星标才一致)。
                   const starredFavorite = row.favorite ?? matchingFavorite;
+                  const rowGroupUsage = providerGroupUsage?.(deviceId ?? null, row.entry.providerId) ?? null;
                   return (
                     <UnifiedModelRow
                       key={key}
@@ -1604,8 +1605,12 @@ export function UnifiedModelPanel({
                       {...(onPaymentRequired ? { onPaymentRequired } : {})}
                       effortLabelOf={effortLabelOf}
                       providers={providers}
-                      hideProviderAccountIdentity={suppressProviderAccountAttribution?.(row.entry.providerId) ?? false}
-                      providerAccountStatusLabel={providerAccountStatusLabel?.(row.entry.providerId)}
+                      hideProviderAccountIdentity={
+                        !!rowGroupUsage || (suppressProviderAccountAttribution?.(row.entry.providerId) ?? false)
+                      }
+                      providerAccountStatusLabel={
+                        rowGroupUsage ? undefined : providerAccountStatusLabel?.(row.entry.providerId)
+                      }
                       onReveal={recentRow ? noop : revealFlyout}
                       onRevealForKeyboard={recentRow ? noop : revealFlyoutForKeyboard}
                       onSelect={() =>

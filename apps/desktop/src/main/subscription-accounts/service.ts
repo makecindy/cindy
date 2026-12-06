@@ -13,7 +13,7 @@ export async function executeSubscriptionAccountCommand(command: SubscriptionAcc
         .refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer' })
         .catch(() => {});
   }
-  if (command.action !== 'read' && command.action !== 'preview' && command.action !== 'cancel')
+  if (command.action !== 'read' && command.action !== 'read-config' && command.action !== 'preview' && command.action !== 'cancel')
     refreshSelectableModelsAndBroadcast({ providerId: command.providerId });
   return result;
 }

@@ -124,12 +124,16 @@ export function UnifiedModelRail({
                 item.providerId,
               ) ?? null)
             : null;
+        const isLocalProvider = item.kind === 'provider';
         const suppressAttribution =
+          isLocalProvider &&
           !!provider &&
           (suppressProviderAccountAttribution?.(provider.id) ?? false) &&
           !groupUsage;
         const accountStatusNote =
-          provider && !groupUsage ? providerAccountStatusLabel?.(provider.id) : undefined;
+          isLocalProvider && provider && !groupUsage
+            ? providerAccountStatusLabel?.(provider.id)
+            : undefined;
         const usageProvider = groupUsage
           ? groupUsage.kind === 'running'
             ? groupUsage.usage?.provider
