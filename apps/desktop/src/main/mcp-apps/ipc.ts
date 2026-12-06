@@ -119,7 +119,7 @@ export function registerMcpAppsIpc(
         saving = false;
       }
     },
-    localPluginEnvironment,
+    localPluginEnvironment: caller => localPluginEnvironment(caller),
     composerDrag: supportsComposerDrag(process.platform, process.versions.electron),
     composerCaller: (caller) => {
       const match = /^renderer:(\d+)$/.exec(caller);

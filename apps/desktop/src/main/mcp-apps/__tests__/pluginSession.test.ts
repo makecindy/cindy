@@ -181,6 +181,7 @@ it('runs plugin.assertCurrent once per assertViewAuthorized for bindPluginSessio
     close: async () => {},
   } as unknown as AppConnection;
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: () => testConfig,
     readCard: async () => { throw new Error('unused'); },

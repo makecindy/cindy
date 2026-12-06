@@ -207,7 +207,7 @@ describe('MCP App persistence and IPC wiring', () => {
     const contents = { id: 42, isDestroyed: () => false };
     vi.mocked(webContents.fromId).mockReturnValue(contents as never);
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(window as never);
-    const source = state.deps!.localPluginEnvironment!('renderer:42')!;
+    const source = state.deps!.localPluginEnvironment('renderer:42')!;
     expect(webContents.fromId).toHaveBeenCalledWith(42);
     expect(BrowserWindow.fromWebContents).toHaveBeenCalledWith(contents);
     const first = vi.fn(), remaining = vi.fn(() => source.read().window);
@@ -426,7 +426,9 @@ describe('MCP App persistence and IPC wiring', () => {
         plugin: { instance: 'local__parse', revision: 'one', assertCurrent() {} } as AppServerConfig['plugin'] };
       state.plugin = { host: { contributions: [{ id: 'parse', title: 'Parse', position: 'composer.attachment', tool: 'parse',
         accept: { extensions: ['.txt', '.png'] } }] }, config };
-      const host = new NativeHost({ owner: () => state.owner ?? undefined, config: () => config,
+      const host = new NativeHost({
+        localPluginEnvironment: () => undefined,
+        owner: () => state.owner ?? undefined, config: () => config,
         connection: () => ({ tools: async () => (await client.listTools()).tools, getClient: async () => client }) as never,
         authorizeTool, readCard: vi.fn(), writeCard: vi.fn(), sendMessage: vi.fn() });
       state.action.mockImplementation(host.callPluginAction.bind(host));
@@ -788,7 +790,9 @@ it('preserves the local-files limitation across Desktop and phone remote entry p
     createTransport: () => createPluginAppTransport({ instance: 'remote-files', revision: 'approved', tools: [single, multi], ui,
       assertCurrent() {}, readHtml: () => '<p>Standard page</p>', call: async () => ({ content: [] }) }),
   } };
-  const actual = new RealHost({ owner: () => state.owner!, config: () => config,
+  const actual = new RealHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => state.owner!, config: () => config,
     readCard: async (_task, card) => ({ version: 1, serverId: config.id, serverRevision: revision(config),
       resourceUri: card === 'assets' ? assets.uri : 'ui://page', tool: pluginAppTool('remote-files', card === 'assets' ? multi : single, ui), arguments: {},
       result: { content: card === 'files' ? [{ type: 'resource_link', uri: 'library:report.png', name: 'report' }] : [] } }),

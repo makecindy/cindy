@@ -34,7 +34,9 @@ it.each([true, false])('enforces plugin CSP subset and revokes opened Views (dec
   }] } });
   const owner = {};
   const disposeDocument = vi.fn();
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection, disposeDocument,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection, disposeDocument,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form', tool, arguments: {}, result: { content: [] } }),
     writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
   });
@@ -88,7 +90,9 @@ it('reuses prepared resources for a version and owner, then invalidates both bou
   const resource = vi.fn(async () => ({ result: { contents: [{ uri: 'ui://form', mimeType: 'text/html;profile=mcp-app', text: '<p>cached</p>' }] } }));
   const connection = { config, getClient: async () => ({ getServerCapabilities: () => ({}) }), tools: async () => [tool], resource,
     listen: () => () => {}, close: async () => {} } as unknown as AppConnection;
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => record(), writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {} });
   hosts.push(host);
   await host.open('renderer:cache', 'task', 'card-one', {});
@@ -252,7 +256,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     } : {}),
     composerDrag: options.composerDrag ? () => true : undefined,
     composerCaller: options.composerCaller,
-    localPluginEnvironment: options.localPluginEnvironment,
+    localPluginEnvironment: caller => options.localPluginEnvironment?.(caller),
     hasComposerAttachment: options.hasComposerAttachment,
     ...(options.sendComposerAttachment ? { sendComposerAttachment: options.sendComposerAttachment } : {}),
     connection: () => connection,
@@ -1172,7 +1176,9 @@ it('approves a plugin page call before binding its card and task in Main', async
   } };
   const owner = {}, connection = new AppConnection(config), target = pluginAppTool('plugin', tools[0], ui);
   const authorize = vi.fn(async () => {});
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form', tool: target, arguments: {} }),
     writeCard: async () => {}, sendMessage: async () => {}, authorizeTool: authorize,
   }); hosts.push(host);
@@ -1211,7 +1217,9 @@ it.each(['initial', 'tool-result', 'standard', 'handoff'] as const)('degrades on
     createTransport: () => createPluginAppTransport({ instance: 'plugin', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<p>Page</p>', call: async () => ({ content }) }),
   } };
   const owner = {}, connection = new AppConnection(config), target = pluginAppTool('plugin', tools[0], ui);
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form',
       tool: stage === 'handoff' ? { ...target, _meta: { ...target._meta, 'cindy/attachments': [handoff] } } : target,
       arguments: {}, ...(stage === 'initial' ? { result: { content } } : {}) }),
@@ -1269,7 +1277,9 @@ it.each(['complete', 'unmount'] as const)('keeps plugin page calls alive past 60
       } }),
   } };
   const owner = {}, connection = new AppConnection(config);
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form', tool: pluginAppTool('pick-lifetime', tools[0], ui), arguments: {} }),
     writeCard: async () => {}, sendMessage: async () => {}, authorizeTool: async () => {},
   }); hosts.push(host);
