@@ -50,8 +50,12 @@ function markdownLinkLabels(source) {
   const ranges = [];
   const opens = [];
   let destinationCursor = 0;
+  let destinationStart = -1;
   let destinationEnd = -1;
   for (let i = 0; i < source.length; i++) {
+    // Brackets inside a confirmed destination are URL data, not Markdown
+    // labels. Ignore them so they cannot pair with a later unrelated close.
+    if (destinationStart >= 0 && i >= destinationStart && i <= destinationEnd) continue;
     const ch = source[i];
     if (ch === '\n') {
       opens.length = 0;
@@ -67,13 +71,16 @@ function markdownLinkLabels(source) {
     // A closing destination boundary distinguishes a Markdown link from
     // `palette[resolveColor('#fff')]()`. Empty destinations remain valid
     // Markdown, while empty labels need no scan and cannot contain a color.
-    if (i < destinationEnd) continue;
-    destinationCursor = Math.max(destinationCursor, i + 2);
-    while (destinationCursor < source.length && source[destinationCursor] !== ')') destinationCursor++;
-    if (destinationCursor >= source.length) continue;
-    destinationEnd = destinationCursor;
     const previous = source[open - 1] ?? '';
-    if (/[\w$.\]]/.test(previous)) continue;
+    // Reject computed-property calls before they advance the destination cursor
+    // and hide a real Markdown link nested in the call argument.
+    if (/[\w$.\]]/.test(previous) || i < destinationEnd) continue;
+    let end = Math.max(destinationCursor, i + 2);
+    while (end < source.length && source[end] !== ')') end++;
+    if (end >= source.length) continue;
+    destinationCursor = end;
+    destinationStart = i + 2;
+    destinationEnd = end;
     ranges.push([open + 1, i]);
   }
   ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
