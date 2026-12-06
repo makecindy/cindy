@@ -39,7 +39,7 @@ beforeEach(() => {
   host = document.createElement('div'); root = createRoot(host);
 });
 afterEach(() => act(() => root.unmount()));
-const projection = { error: 'Usage limit', errorRetryText: 'Try again', queuePaused: true } as InputProjection;
+const projection = { error: 'Usage limit', errorRetryText: 'Try again', queuePaused: true, pendingQueue: [], steeringQueueClientIds: [], queueEditLocks: [], queueInteractionLocks: [] } as InputProjection;
 async function show(props: Partial<InlineQueueSectionProps> = {}) {
   await act(async () => root.render(<InlineQueueSection
     projection={projection}
