@@ -3,9 +3,11 @@
  * - 生产入口：Desktop Host IPC proxy → 回环 HTTP → 通用 route → git-worktree 生产绑定、真实 git 仓库、
  *   真实 worktree 注册表/资料目录与临时 SQLite。
  * - 依据／缺口：6A 首轮复审发现 hold 下 Git 读会写仓库、资料读会恢复 .bak 并建目录、路径只做语法校验、
- *   注册表跨账号共享、取消后仍派发 Git。这里逐项给出可复现的反例。
+ *   注册表跨账号共享、取消后仍派发 Git；复审又发现 status 比较内容、递归子模块以及 merge-tree（自定义
+ *   merge driver、renormalize）会运行可写仓库的外部程序。这里逐项给出可复现的反例。
  * - 最小失败输入：ahead/behind 各 1 的合成仓库、只有 worktrees.json.bak 的资料根、项目外的目录与
- *   symlink、另一位账号绑定的注册项、取消中的 check-ref-format。
+ *   symlink、另一位账号绑定的注册项、取消中的 check-ref-format、同长度改动的 filter 文件、只在子模块
+ *   配置 filter 的已检出子模块、开启 merge.renormalize 或配置自定义 merge driver 且双方都改了同一文件的分叉。
  * - tier：进程内联调，临时目录/临时 SQLite/真实回环，无窗口、无真实资料。
  */
 import assert from 'node:assert/strict';
@@ -170,6 +172,8 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  // Finish setup maintenance before taking object snapshots.
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   git('config', 'core.fsmonitor', 'true');
@@ -295,6 +299,162 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
   harness.setDbOwner('synthetic-b');
   await assert.rejects(harness.invoke('worktree:list-all', []), { code: 'OWNER_CHANGED' });
   assert.deepEqual(harness.logs.filter(event => event.outcome === 'result_mismatch'), []);
+});
+
+// An empty driver name (`[filter ""]` selected by `filter=`) is valid Git config and runs too.
+for (const driver of ['probe', '']) test(`the dirty-state read never runs a clean filter that writes into the repository (driver ${JSON.stringify(driver)})`, { timeout: 30_000 }, async context => {
+  const harness = await hostHarness(context, 'cindy-git-filter-');
+  const repo = path.join(harness.root, 'repo');
+  fs.mkdirSync(repo);
+  const git = gitIn(repo);
+  git('init', '-b', 'main');
+  // A detached maintenance process can leave maintenance.lock in the object snapshot.
+  git('config', 'maintenance.autoDetach', 'false');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('config', 'user.name', 'Fixture');
+  // Like Git LFS, the clean filter stores the content in the repository and outputs a pointer.
+  git('config', `filter.${driver}.clean`, 'git hash-object -w --stdin');
+  git('config', `filter.${driver}.required`, 'true');
+  fs.writeFileSync(path.join(repo, '.gitattributes'), `*.bin filter=${driver}\n`);
+  const tracked = path.join(repo, 'data.bin');
+  fs.writeFileSync(tracked, 'one\n');
+  git('add', '.gitattributes', 'data.bin');
+  git('commit', '-m', 'initial');
+  harness.insertSession('session-a', repo);
+  // Same size, older mtime: Git must compare content, which is where it would run the filter.
+  fs.writeFileSync(tracked, 'two\n');
+  fs.utimesSync(tracked, new Date(2_000_000_000), new Date(2_000_000_000));
+
+  const indexFile = path.join(repo, '.git', 'index');
+  const before = { objects: objectFingerprint(repo), index: sha256(indexFile) };
+  harness.setHeld(true);
+  try {
+    const status = await harness.invoke('worktree:branch-sync-status', [{ baseRepo: repo, branch: 'main' }]);
+    assert.equal(status.dirtyFiles, 1);
+  } finally { harness.setHeld(false); }
+  assert.deepEqual(objectFingerprint(repo), before.objects, 'the clean filter must not run during a read');
+  assert.equal(sha256(indexFile), before.index);
+});
+
+/** A filter or merge-driver command that leaves `marker` behind when Git runs it; no shell syntax. */
+function recordingFilter(marker) {
+  return 'git config --file "' + marker.split(path.sep).join('/') + '" probe.ran true';
+}
+
+test('a populated submodule with its own filter makes the dirty state unknown', { timeout: 30_000 }, async context => {
+  const harness = await hostHarness(context, 'cindy-git-submodule-');
+  const repo = path.join(harness.root, 'repo');
+  fs.mkdirSync(repo);
+  const git = gitIn(repo);
+  git('init', '-b', 'main');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('config', 'user.name', 'Fixture');
+  fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');
+  git('add', 'README.md');
+  git('commit', '-m', 'initial');
+  const sub = path.join(repo, 'sub');
+  fs.mkdirSync(sub);
+  const subGit = gitIn(sub);
+  subGit('init', '-b', 'main');
+  subGit('config', 'user.email', 'fixture@example.invalid');
+  subGit('config', 'user.name', 'Fixture');
+  fs.writeFileSync(path.join(sub, '.gitattributes'), '*.bin filter=subonly\n');
+  const tracked = path.join(sub, 'data.bin');
+  fs.writeFileSync(tracked, 'one\n');
+  subGit('add', '.gitattributes', 'data.bin');
+  subGit('commit', '-m', 'sub');
+  git('-c', 'advice.addEmbeddedRepo=false', 'add', 'sub');
+  git('commit', '-m', 'add submodule');
+  // Only the submodule knows this driver, so the parent cannot list or override it.
+  const marker = path.join(sub, '.git', 'filter-ran');
+  subGit('config', 'filter.subonly.clean', recordingFilter(marker));
+  harness.insertSession('session-a', repo);
+  fs.writeFileSync(tracked, 'two\n');
+  fs.utimesSync(tracked, new Date(2_000_000_000), new Date(2_000_000_000));
+
+  harness.setHeld(true);
+  let status;
+  try {
+    status = await harness.invoke('worktree:branch-sync-status', [{ baseRepo: repo, branch: 'main' }]);
+  } finally { harness.setHeld(false); }
+  assert.equal(fs.existsSync(marker), false, 'the submodule filter must not run during a read');
+  assert.equal(status.divergedConflict, true, 'a skipped submodule is unknown, not clean');
+});
+
+test('a renormalizing diverged preflight never runs filter programs', { timeout: 30_000 }, async context => {
+  const harness = await hostHarness(context, 'cindy-git-renormalize-');
+  const repo = path.join(harness.root, 'repo');
+  fs.mkdirSync(repo);
+  const git = gitIn(repo);
+  git('init', '-b', 'main');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('config', 'user.name', 'Fixture');
+  fs.writeFileSync(path.join(repo, '.gitattributes'), '*.bin filter=probe\n');
+  const tracked = path.join(repo, 'data.bin');
+  fs.writeFileSync(tracked, 'a\nb\nc\nd\ne\n');
+  git('add', '.gitattributes', 'data.bin');
+  git('commit', '-m', 'initial');
+  // Both sides edit the filtered file, so a renormalizing merge filters every version of it.
+  git('checkout', '-b', 'remote');
+  fs.writeFileSync(tracked, 'A\nb\nc\nd\ne\n');
+  git('commit', '-am', 'remote');
+  git('checkout', 'main');
+  fs.writeFileSync(tracked, 'a\nb\nc\nd\nE\n');
+  git('commit', '-am', 'local');
+  git('remote', 'add', 'origin', path.join(harness.root, 'unused-remote'));
+  git('update-ref', 'refs/remotes/origin/main', 'remote');
+  git('branch', '-D', 'remote');
+  // The filter runs with the temporary object store's environment, so it records to a file.
+  const marker = path.join(repo, '.git', 'filter-ran');
+  git('config', 'filter.probe.clean', recordingFilter(marker));
+  git('config', 'merge.renormalize', 'true');
+  harness.insertSession('session-a', repo);
+
+  harness.setHeld(true);
+  let status;
+  try {
+    status = await harness.invoke('worktree:branch-sync-status', [{ baseRepo: repo, branch: 'main' }]);
+  } finally { harness.setHeld(false); }
+  assert.equal(fs.existsSync(marker), false, 'merge-tree must not run the clean filter during a read');
+  assert.equal(status.blocked, 'diverged');
+  assert.equal(status.divergedConflict, true, 'an unsafe preflight fails closed');
+});
+
+test('a diverged preflight never runs a custom merge driver', { timeout: 30_000 }, async context => {
+  const harness = await hostHarness(context, 'cindy-git-merge-driver-');
+  const repo = path.join(harness.root, 'repo');
+  fs.mkdirSync(repo);
+  const git = gitIn(repo);
+  git('init', '-b', 'main');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('config', 'user.name', 'Fixture');
+  fs.writeFileSync(path.join(repo, '.gitattributes'), '*.txt merge=probe\n');
+  const tracked = path.join(repo, 'data.txt');
+  fs.writeFileSync(tracked, 'a\nb\nc\nd\ne\n');
+  git('add', '.gitattributes', 'data.txt');
+  git('commit', '-m', 'initial');
+  // Both sides edit the file, so merge-tree hands all three versions to the configured driver.
+  git('checkout', '-b', 'remote');
+  fs.writeFileSync(tracked, 'A\nb\nc\nd\ne\n');
+  git('commit', '-am', 'remote');
+  git('checkout', 'main');
+  fs.writeFileSync(tracked, 'a\nb\nc\nd\nE\n');
+  git('commit', '-am', 'local');
+  git('remote', 'add', 'origin', path.join(harness.root, 'unused-remote'));
+  git('update-ref', 'refs/remotes/origin/main', 'remote');
+  git('branch', '-D', 'remote');
+  const marker = path.join(repo, '.git', 'merge-driver-ran');
+  git('config', 'merge.probe.driver', recordingFilter(marker));
+  harness.insertSession('session-a', repo);
+
+  harness.setHeld(true);
+  let status;
+  try {
+    status = await harness.invoke('worktree:branch-sync-status', [{ baseRepo: repo, branch: 'main' }]);
+  } finally { harness.setHeld(false); }
+  assert.equal(fs.existsSync(marker), false, 'merge-tree must not run the merge driver during a read');
+  assert.equal(status.blocked, 'diverged');
+  assert.equal(status.divergedConflict, true, 'an unsafe preflight fails closed');
 });
 
 test('cancelling a browse request stops dispatching Git children', { timeout: 20_000, skip: process.platform === 'win32' && 'a .cmd Git fixture cannot be started by execFile without a shell' }, async context => {
@@ -431,7 +591,8 @@ test('old Git treats a promisor-only clone as partial and never fetches objects'
   assert.equal(cloneGit('config', '--get', 'remote.origin.promisor').trim(), 'true');
   harness.insertSession('session-a', clone);
 
-  const shim = installGitShim(root, { version: '2.41.0', stripNoLazyFetch: true });
+  // 2.44.x is the last release line that silently ignores GIT_NO_LAZY_FETCH (added in 2.45.0).
+  const shim = installGitShim(root, { version: '2.44.4', stripNoLazyFetch: true });
   try {
     const packDir = path.join(clone, '.git', 'objects', 'pack');
     const packs = () => fs.readdirSync(packDir).sort().map(name => name + ':' + sha256(path.join(packDir, name)));

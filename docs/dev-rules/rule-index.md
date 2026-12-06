@@ -14,7 +14,7 @@
 | 规则 | 读取时机 | 判定 |
 | --- | --- | --- |
 | [Cindy Design System（不可约简视觉裁决）](../design-rules/DESIGN.md) | 新增或修改任何 Desktop/Mobile UI 组件、样式、布局、动效或文案之前 | 路径 |
-| [菜单栏与托盘的设备页及用量页](../design-rules/macos-menu-bar-quota.md) | 修改 macOS 菜单栏或 Windows 托盘额度面板的设备入口、设备列表、远程控制状态或用量页之前 | 路径 |
+| [菜单栏与托盘的设备页及用量页](../design-rules/macos-menu-bar-quota.md) | 修改 macOS 菜单栏或 Windows 托盘额度面板的额度页签、设备入口、设备列表、远程控制状态或用量页之前 | 路径 |
 | [ACP 插件执行引擎与插件模型不可约简契约](acp-plugin-harness.md) | 修改 `EngineKind` 分发、ACP 引擎、插件引擎准入/切换/收藏/账号池或插件路由模型之前 | 路径 |
 | [架构原则与不变量](architecture-invariants.md) | 修改主界面布局树、双启动器端口装配、Orca 注意力状态或回报派发、跨端 Inbox 分组或自定义 `React.memo` 比较器之前 | 路径 |
 | [cindy-updater 高风险模块（红线）](cindy-updater.md) | 修改自动更新服务或统一下载器传输/重试/超时逻辑之前 | 路径 |

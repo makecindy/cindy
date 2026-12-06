@@ -174,9 +174,10 @@ void mountPage({
         ],
       };
     let retryCount = 0;
-    if (ctx.case === 'plugin-engine-retry') {
+    if (ctx.case === 'plugin-engine-retry' || ctx.case === 'plugin-engine-read-only') {
       view.accounts = [{ ...view.accounts[0], status: 'unavailable', running: 0, usage: undefined }];
       view.pluginEngine!.methods = [];
+      if (ctx.case === 'plugin-engine-read-only') view.pluginEngine!.statusReadOnly = true;
     }
     // 2026-11-29: the second account signed in, but its provider wants it verified in a browser first.
     if (ctx.case.startsWith('plugin-engine-verification'))

@@ -17,6 +17,7 @@ vi.mock('@/config/env', () => config);
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
   setDeviceIdentity: vi.fn(), setDeviceSessions: vi.fn(), setMessages: vi.fn(),
   setInputProjection: vi.fn(), setPendingInteractions: vi.fn(), setActiveSessionSnapshots: vi.fn(),
+  applySessionPatch: vi.fn(),
 } }));
 beforeEach(() => { vi.resetModules(); config.MOBILE_VISUAL_MOCK_REALDATA_URL = ''; });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks(); });
@@ -778,4 +779,92 @@ it('advertises current desktop capabilities and protocol versions across mock ch
     [{ path: '/Users/demo/Projects' }],
   );
   expect(projectsDir.entries.some((entry) => entry.name === 'new-project')).toBe(true);
+});
+
+it('switches a task onto a smart route the way the Host does: resolve, stage for the next send, then read it back', async () => {
+  const mock = await import('@/debug/visualMock');
+  const { remoteSessionStore } = await import('@/session/remoteSessionStore');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const invoke = <T>(channel: string, args: unknown[] = []) => link.invoke<T>(mock.VISUAL_MOCK_DEVICE_ID, channel, args);
+  const sessionId = 'ui-mock-rich-answer';
+  const selection = { type: 'route', id: 'auto:anthropic::claude-opus-5-5' };
+
+  // The quota trial stays a read-only reading; a real pick lands on a member and echoes the requested effort.
+  expect(await invoke('model-groups:resolve', [{ selection, dryRun: true }])).not.toHaveProperty('outcome');
+  expect(await invoke('model-groups:resolve', [{ selection, existingSession: true, context: { effort: 'xhigh' } }])).toMatchObject({
+    outcome: 'routed',
+    groupName: 'Anthropic',
+    route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'xhigh' },
+    modelName: 'Opus 5.5',
+    supportsDeferredSessionSelection: true,
+  });
+  expect(await invoke('model-groups:resolve', [{ selection: { type: 'route', id: 'gone' } }])).toMatchObject({ outcome: 'missing' });
+
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toBeNull();
+  expect(await invoke('model-groups:bind-session', [{ sessionId, selection, deferSelection: { effort: 'high', taskEffort: true } }]))
+    .toEqual({ deferred: true });
+  const staged = {
+    selection, routeName: 'Anthropic', parentId: 'auto:anthropic', parentName: 'Anthropic',
+    isSourceRoute: true, autoSwitch: true, pendingSwitch: true, deferredEffort: 'high',
+  };
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toEqual(staged);
+  expect(remoteSessionStore.applySessionPatch).toHaveBeenLastCalledWith(
+    mock.VISUAL_MOCK_DEVICE_ID, sessionId, { modelGroupBinding: staged, agentSwitchIntent: null, pluginEngineSwitchIntent: null });
+  expect(await invoke<RemoteSession>('local-db:sessions:get', [sessionId])).toMatchObject({ modelGroupBinding: staged });
+
+  // Changing only this task's effort while the switch is pending is kept on the staged route.
+  await invoke('maker:set-effort', [sessionId, 'low', { taskChoice: true }]);
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toMatchObject({ pendingSwitch: true, deferredEffort: 'low' });
+  await invoke('maker:set-effort', [sessionId, '', { taskChoice: true }]);
+  const { deferredEffort: _effort, ...route } = staged;
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toEqual(route);
+
+  // Picking a concrete model by hand leaves the route; so does an explicit unbind (also for the bundled binding).
+  await invoke('maker:set-model', [sessionId, 'claude-haiku-5-5', 'anthropic']);
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toBeNull();
+  expect(remoteSessionStore.applySessionPatch).toHaveBeenLastCalledWith(
+    mock.VISUAL_MOCK_DEVICE_ID, sessionId, { modelGroupBinding: null, agentSwitchIntent: null, pluginEngineSwitchIntent: null });
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId: 'visual-pending' }])).toMatchObject({ isSourceRoute: true });
+  expect(await invoke('model-groups:unbind-session', [{ sessionId: 'visual-pending' }])).toEqual({ ok: true, unbound: true });
+  expect(await invoke('model-groups:unbind-session', [{ sessionId: 'visual-pending' }])).toEqual({ ok: true, unbound: false });
+  expect(await invoke<RemoteSession>('local-db:sessions:get', ['visual-pending'])).toMatchObject({ modelGroupBinding: null });
+});
+
+it('keeps a model picked for the next message, as the Host does when it advertises window rebuilds', async () => {
+  const mock = await import('@/debug/visualMock');
+  const { remoteSessionStore } = await import('@/session/remoteSessionStore');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const invoke = <T>(channel: string, args: unknown[] = []) => link.invoke<T>(mock.VISUAL_MOCK_DEVICE_ID, channel, args);
+  const sessionId = 'ui-mock-rich-answer';
+  const running = await invoke<RemoteSession>('local-db:sessions:get', [sessionId]);
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toBeNull();
+
+  const intent = { targetAgentKind: 'codex', model: 'gpt-5.5', providerId: 'aggregator', effort: 'high' };
+  expect(await invoke('maker:switch-session-agent', [sessionId, 'codex', 'gpt-5.5', 'aggregator', 'high', false])).toEqual({ deferred: true });
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toEqual(intent);
+  expect(await invoke<RemoteSession>('local-db:sessions:get', [sessionId])).toMatchObject({ agentSwitchIntent: intent, model: running.model });
+  expect(remoteSessionStore.applySessionPatch).toHaveBeenLastCalledWith(
+    mock.VISUAL_MOCK_DEVICE_ID, sessionId, { modelGroupBinding: null, agentSwitchIntent: intent, pluginEngineSwitchIntent: null });
+
+  // A plugin engine is the same pending switch on the wire; the task carries it in its own field.
+  const engineId = 'acp-plugin:visual-antigravity:agy';
+  expect(await invoke('maker:switch-session-agent', [sessionId, 'acp', 'gemini-4-neon', engineId, 'high', null])).toEqual({ deferred: true });
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId]))
+    .toEqual({ targetAgentKind: 'acp', model: 'gemini-4-neon', providerId: engineId, effort: 'high' });
+  expect(await invoke<RemoteSession>('local-db:sessions:get', [sessionId])).toMatchObject({
+    agentSwitchIntent: null,
+    pluginEngineSwitchIntent: { providerId: engineId, model: 'gemini-4-neon', effort: 'high' },
+  });
+
+  // A smart route taking over replaces the pending model; a pending model replaces a staged route.
+  const selection = { type: 'route', id: 'auto:openai::gpt-6-sol' };
+  await invoke('model-groups:bind-session', [{ sessionId, selection, deferSelection: {} }]);
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toBeNull();
+  await invoke('maker:switch-session-agent', [sessionId, 'codex', 'gpt-5.5', 'aggregator', 'high', false]);
+  expect(await invoke('model-groups:get-session-binding', [{ sessionId }])).toBeNull();
+
+  // Picking the model the task is already running on withdraws the pending switch.
+  const runningAgent = running.agentKind === 'cc' ? 'claude-code' : running.agentKind;
+  expect(await invoke('maker:switch-session-agent', [sessionId, runningAgent, running.model, running.providerId ?? null, null, false])).toEqual({});
+  expect(await invoke('maker:get-session-agent-switch-intent', [sessionId])).toBeNull();
 });

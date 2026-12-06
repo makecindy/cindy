@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "Confirmar associação da conta",
+    "bailianCodingNote": "Confirme que esta ligação usa o Coding Plan da conta Bailian em que iniciou sessão. A quota vem da conta associada nesta sessão.",
     "stepFunPlan": {
       "allowance": "Quota do plano",
       "resetsAt": "Repõe em {{at}}",
@@ -110,6 +112,9 @@
       "invalid-response": "O fornecedor devolveu dados de saldo ilegíveis. Tente mais tarde.",
       "throttled": "O saldo acabou de ser atualizado. Tente daqui a pouco.",
       "unknown": "O Cindy não consegue carregar o saldo do fornecedor. Tente mais tarde."
+    },
+    "commandCode": {
+      "creditsLine": "{{remaining}} / {{total}} créditos restantes"
     },
     "mimo": {
       "usage": "Ver utilização do MiMo Token Plan",
@@ -865,6 +870,10 @@
         "clear": "Mostrar tudo",
         "only": "Mostrar apenas {{name}}"
       },
+      "col": {
+        "unitPrice": "Preço médio/MTok",
+        "unitPriceTooltip": "Apenas a utilização com valor estimado: valor estimado ÷ tokens (incluindo leituras e escritas de cache), por milhão de tokens. Uma taxa de acerto de cache maior costuma reduzi-lo."
+      },
       "byParty": {
         "title": "Por pessoa",
         "col": {
@@ -1458,7 +1467,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarefa SSH não pode mudar de Harness. Escolha um modelo no Harness atual ou crie uma nova tarefa SSH com o Harness de que precisa.",
     "MODEL_SELECTION_UNAVAILABLE": "O modelo selecionado já não está disponível no respetivo fornecedor. Verifique a ligação nas Definições ou escolha outro modelo disponível.",
     "MODEL_CATALOG_UNCONFIRMED": "Não foi possível confirmar a lista de modelos. O modelo selecionado foi mantido. Atualiza a lista de modelos e tenta novamente.",
-    "HARNESS_SWITCH_NOT_READY": "A mudança de Harness não está pronta. Verifique os detalhes do erro e tente novamente quando o Harness estiver pronto.",
+    "HARNESS_SWITCH_NOT_READY": "A mudança de Harness ainda não está pronta. Tente novamente dentro de momentos.",
     "DEVICE_LINK_BUSY": "O computador remoto está ocupado. Tente novamente dentro de instantes.",
     "INVALID_PARAMS": "Entrada inválida. Verifique e tente novamente.",
     "PRECONDITION_FAILED": "Esta ação está indisponível no estado atual. Tente novamente.",
@@ -1703,6 +1712,7 @@
     "routing": {
       "scopeMerged": "Fornecedores",
       "scopeRoutes": "Roteamento inteligente",
+      "scopeAll": "Todos os modelos",
       "left": "{{name}} ainda tem {{n}}%.",
       "unread": "{{name}} ainda sem dados.",
       "expiring_one": "{{count}} quota será reposta em breve: utilize à vontade",
@@ -1724,6 +1734,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "Sem dados",
       "a11y": "{{name}}, {{n}}% restante, {{detail}}"
+    },
+    "verdict": {
+      "none": "Tudo esgotado",
+      "unread": "Quota ainda não consultada",
+      "empty": "Ainda não há fontes com quota",
+      "low": "{{n}} contas estão a esgotar-se",
+      "usedOne": "{{name}} esgotou-se",
+      "usedMany": "{{n}} contas esgotaram-se",
+      "fineOne": "{{name}} tem margem",
+      "fineBoth": "As duas contas têm margem",
+      "fineAll": "As {{n}} contas têm margem",
+      "count": "{{n}} contas"
+    },
+    "pool": {
+      "lowAll": "Todas a esgotar-se",
+      "low": "{{n}} a esgotar-se",
+      "usedAll": "Todas esgotadas",
+      "used": "{{n}} esgotadas",
+      "nextReset": "primeira reposição"
     },
     "alert": {
       "none": "Tudo esgotado",
@@ -13689,7 +13718,7 @@
       },
       "migrationPending": "Parte do histórico anterior ainda está a ser carregada. Será efetuada uma nova tentativa automaticamente; esta conversa continua disponível.",
       "memberSeparator": ", ",
-      "ownerOf": "Proprietário de {{name}}",
+      "ownerOf": "Com {{name}}",
       "elapsed": {
         "seconds": "{{count}} s",
         "minutes": "{{count}} min",
@@ -17049,6 +17078,7 @@
       "regionAria": "Fila de mensagens pendentes",
       "listAria": "Mensagens em fila",
       "pausedFooter": "Tarefa parada, fila em pausa",
+      "executionPausedFooter": "Tarefa em pausa, fila em pausa",
       "steerUnsupportedNotice": "Este motor não permite orientar. As mensagens em fila serão enviadas quando o turno atual terminar.",
       "resumeAction": "Continuar a enviar",
       "resumeAria": "Continuar a enviar mensagens em fila",
@@ -18453,6 +18483,7 @@
         "searched": "Pesquisa efetuada",
         "fetched": "Obtido",
         "used": "Utilizado",
+        "waited": "Aguardado",
         "listed": "Listado",
         "inspect": "Inspecionar conteúdo",
         "inspectRepository": "Inspecionar repositório",
@@ -20631,6 +20662,16 @@
         "unresolvedLabel": "Discussões de revisão por resolver",
         "checks": "Verificações",
         "following": "A acompanhar",
+        "comments": "Comentários",
+        "unresolvedCount": "{{count}} por resolver",
+        "approvals": "Aprovações",
+        "running": "Em execução",
+        "queued": "Em fila",
+        "review": {
+          "approved": "Aprovado",
+          "changesRequested": "Alterações pedidas",
+          "reviewRequired": "Revisão necessária"
+        },
         "checksTotal": "{{count}} no total",
         "failed": "Falhas",
         "passed": "Aprovadas",
@@ -25304,6 +25345,10 @@
     "autoMessage": "Permitir que «{{name}}» use a aprovação automática?",
     "autoDetail": "O Cindy irá rever automaticamente as ações do coordenador e dos Workers. As ações que exigem confirmação ou são recusadas continuam a ficar em pausa. Isto não é Acesso total. A escolha é guardada nas definições de IA do plugin sem alterar as permissões globais de outras tarefas.",
     "autoTaskDetail": "O Cindy irá rever automaticamente as ações do coordenador e dos Workers. As ações que exigem confirmação ou são recusadas continuam a ficar em pausa. Isto não é Acesso total. Apenas a permissão desta sessão é alterada; as predefinições do plugin mantêm-se.",
+    "fullTitle": "Ativar o acesso total",
+    "fullMessage": "Permitir que «{{name}}» seja executado com Acesso total?",
+    "fullDetail": "Os comandos, as alterações de ficheiros fora da área de trabalho e o acesso à rede do coordenador e dos Workers deixam de pedir aprovação. As operações integradas de alto risco continuam a exigir confirmação. Ative apenas se confiar neste plugin. A escolha é guardada nas definições de IA do plugin sem alterar as permissões globais de outras tarefas.",
+    "fullTaskDetail": "Os comandos, as alterações de ficheiros fora da área de trabalho e o acesso à rede do coordenador e dos Workers deixam de pedir aprovação. As operações integradas de alto risco continuam a exigir confirmação. Ative apenas se confiar neste plugin. Apenas a permissão desta sessão muda; as predefinições do plugin mantêm-se.",
     "title": "Permitir que a IA deste plugin edite ficheiros?",
     "message": "Permitir que a IA em «{{name}}» edite ficheiros e continue?",
     "detail": "Isto define a permissão de IA do plugin como Permitir edições também para tarefas futuras. Um diretório de trabalho separado não é uma sandbox do sistema; os comandos continuam sujeitos às verificações de permissões do Cindy. Pode voltar ao modo só de leitura nas definições de IA do plugin.",
@@ -26179,6 +26224,7 @@
     "refresh": "Atualizar quota"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "Não é possível gerir contas de subscrição nesta janela.",
     "pluginLoginTimeout": "O tempo para iniciar sessão expirou. Tente novamente.",
     "pluginLoginBusy": "Já está a iniciar sessão. Aguarde a conclusão.",
     "pluginLoginUnsupported": "O plugin não suporta este método de início de sessão.",
@@ -26279,6 +26325,7 @@
     "ready": "Ligada",
     "signedOut": "É necessário iniciar sessão",
     "unavailable": "Estado indisponível",
+    "statusUnconfirmed": "Estado por confirmar",
     "limited": "Quota esgotada",
     "remove": "Remover conta",
     "removeTitle": "Remover {{name}}?",
@@ -26404,6 +26451,10 @@
       "deviceTitle": "Roteamento inteligente · {{device}}",
       "switched": "«{{name}}» mudou esta tarefa para {{model}}",
       "switchUnavailable": "«{{name}}» não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.",
+      "switchUnavailableWhy": "«{{name}}» não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Não foi possível mudar para «{{name}}»: {{reason}}",
+      "taskGone": "Não foi possível encontrar esta tarefa. Pode ter sido eliminada ou arquivada.",
       "selectedRouteUnavailable": "De momento, a rota selecionada não tem fontes disponíveis. A mensagem não foi enviada.",
       "chooseUnavailable": "«{{name}}» não tem agora nenhuma fonte utilizável, por isso não foi selecionada.",
       "mergedLabel_many": "{{name}} · rota ({{count}} fontes)",

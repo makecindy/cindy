@@ -10,6 +10,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 // This suite renders zh-CN only. Keep the real i18n initializer, Chinese catalog
 // and English fallback without collecting the ten unused locale catalogs.
 // Window geometry is a native boundary; preview placement has its own production-hook suite.
+vi.mock('react-native-reanimated', async () => ({
+  default: { View: (await import('react-native')).View },
+}));
+
 vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({
   top: 0, bottom: 0, left: 12, right: 12, contentTop: 48,
   documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false,
@@ -1285,7 +1289,7 @@ vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: m
 //   的原生文本根。
 // - Bug／规则依据：手机端正文直接长按选字是优先能力
 //   (docs/product-rules/cindy-bots-runtime.md §「私聊引用回复」2026-10-25 修订)。
-//   待答 ask 卡锁住输入框时，主人排队中的消息一直是 pending_send 气泡，正文
+//   待答 ask 卡锁住输入框时，用户排队中的消息一直是 pending_send 气泡，正文
 //   原先被显式设为不可选，复制/粘贴整条路径都不可达。
 // - 现有覆盖缺口：相邻用例只覆盖完成态消息或自定义引用菜单，没有 pending_send
 //   正文的可选性；pendingSend 触摸用例只验证分享态轻点，不验证原生长按选字。

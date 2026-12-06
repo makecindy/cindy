@@ -17,6 +17,7 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'stop_session_turn',
   'control_session',
   'set_session_runtime',
+  'set_session_context_window',
   'set_session_tool_catalog',
   'set_app_default_model',
   'update_app_settings',
@@ -25,6 +26,9 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'configure_model_provider',
   'set_provider_share_member_status',
   'set_provider_share_model_access',
+  'configure_provider_group',
+  'configure_provider_policy',
+  'manage_custom_routes',
   'configure_model_connection',
   'manage_media_guide',
   'reset_app_settings',
@@ -189,6 +193,11 @@ export function createTaskActionAuthorizer(deps: {
           String(
             ((call.args as Record<string, unknown>)?.change as Record<string, unknown>)?.action,
           ),
+        )) ||
+      // Provider group / provider switch / smart route reads; every other action writes global settings.
+      ((call.tool === 'configure_provider_group' || call.tool === 'configure_provider_policy' || call.tool === 'manage_custom_routes') &&
+        (call.tool === 'configure_provider_group' ? ['get', 'candidates'] : call.tool === 'manage_custom_routes' ? ['list', 'get'] : ['get']).includes(
+          String(((call.args as Record<string, unknown>)?.change as Record<string, unknown>)?.action),
         ))
     )
       return { ok: true };

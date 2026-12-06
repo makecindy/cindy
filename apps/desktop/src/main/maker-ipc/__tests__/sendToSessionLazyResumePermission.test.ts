@@ -1404,22 +1404,32 @@ describe('idle forwarded request authorization', () => {
     expect(tagEnd).toBeGreaterThan(tagStart);
     let autoSwitch = true;
     let binding: { selection: { id: string } } | null = { selection: { id: 'auto:openai' } };
+    const readModeStart = registerSource.indexOf('  async function isModelGroupAutoSwitchEnabledForSelection(');
+    const readModeEnd = registerSource.indexOf('  async function activeModelGroupBinding(', readModeStart);
+    expect(readModeStart).toBeGreaterThanOrEqual(0);
+    expect(readModeEnd).toBeGreaterThan(readModeStart);
+    let routeLoaded = false;
+    const refresh = vi.fn(async () => { routeLoaded = true; });
     const compiledTag = ts.transpileModule(
-      `${registerSource.slice(tagStart, tagEnd)}\nreturn tagDirectSessionModelGroupInput;`,
+      `${registerSource.slice(readModeStart, readModeEnd)}
+       ${registerSource.slice(tagStart, tagEnd)}
+       return tagDirectSessionModelGroupInput;`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
     ).outputText;
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const tagDirectSessionModelGroupInput = new Function(
       'getSessionRowSnapshot', 'isModelGroupRecoverySource', 'activeModelGroupBinding',
       'modelGroupInputs', 'modelGroupAutoSwitchFor', 'readModelGroupsConfigForSelected',
-      compiledTag,
+      'findModelGroupRoute', 'refreshAutoModelGroupRoutes', compiledTag,
     )(
       async () => row,
       (source: string | null | undefined) => source !== 'review',
       async () => binding,
       modelGroupInputs,
-      () => autoSwitch,
-      () => ({}),
+      (config: { routeLoaded: boolean }) => config.routeLoaded && autoSwitch,
+      () => ({ routeLoaded }),
+      (config: { routeLoaded: boolean }) => config.routeLoaded,
+      refresh,
     ) as (sessionId: string, createOpts: object) => Promise<void>;
 
     const captured: Array<{ createOpts: object }> = [];
@@ -1444,6 +1454,7 @@ describe('idle forwarded request authorization', () => {
     });
     expect(captured).toHaveLength(1);
     expect(modelGroupInputs.get(captured[0].createOpts)).toBe('enabled');
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ waitRemote: true });
 
     // 测试价值：验证脚本/定时能力无 dispatcherSessionId 直投新建任务（queuedOrigin=undefined + agent-request）
     // 同样注册 directSessionRecovery 并打上智能路由标记，过载时能自动切换且横幅带重试；
