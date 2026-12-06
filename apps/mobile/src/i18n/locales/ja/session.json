@@ -1,4 +1,18 @@
 {
+  "questions": {
+    "title": "質問ナビゲーション",
+    "current": "閲覧中",
+    "loadEarlier": "以前の質問を読み込む",
+    "loading": "読み込み中…",
+    "count_one": "{{count}} 件",
+    "count_other": "{{count}} 件",
+    "attachments_one": "添付 {{count}} 件",
+    "attachments_other": "添付 {{count}} 件",
+    "all": "すべて",
+    "mine": "自分",
+    "showAll": "すべての質問を表示",
+    "onlyMine": "自分の質問だけ表示"
+  },
   "githubPrs": {
     "status": {
       "open": "オープン",
