@@ -19917,6 +19917,12 @@
         "collapse": "Contraer este dispositivo",
         "expand": "Expandir este dispositivo"
       },
+      "deviceView": {
+        "label": "Vista de la lista",
+        "list": "Una sola lista",
+        "devices": "Por dispositivo",
+        "moreDevices": "Más dispositivos"
+      },
       "foldAll": {
         "collapseGroups": "Contraer todos los grupos",
         "collapseProjects": "Contraer grupos de proyectos",

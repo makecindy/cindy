@@ -19609,6 +19609,12 @@
         "collapse": "このデバイスを折りたたむ",
         "expand": "このデバイスを展開"
       },
+      "deviceView": {
+        "label": "リストの表示方法",
+        "list": "1 つのリスト",
+        "devices": "デバイスごとに表示",
+        "moreDevices": "その他のデバイス"
+      },
       "foldAll": {
         "collapseGroups": "すべてのグループを折りたたむ",
         "collapseProjects": "プロジェクトグループを折りたたむ",

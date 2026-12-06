@@ -19609,6 +19609,12 @@
         "collapse": "收起該裝置",
         "expand": "展開該裝置"
       },
+      "deviceView": {
+        "label": "列表顯示方式",
+        "list": "單一列表",
+        "devices": "依裝置檢視",
+        "moreDevices": "更多裝置"
+      },
       "foldAll": {
         "collapseGroups": "收起所有分組",
         "collapseProjects": "收起專案分組",

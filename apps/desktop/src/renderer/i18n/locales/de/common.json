@@ -19712,6 +19712,12 @@
         "collapse": "Dieses Gerät einklappen",
         "expand": "Dieses Gerät ausklappen"
       },
+      "deviceView": {
+        "label": "Listenansicht",
+        "list": "Eine Liste",
+        "devices": "Nach Gerät",
+        "moreDevices": "Weitere Geräte"
+      },
       "foldAll": {
         "collapseGroups": "Alle Gruppen einklappen",
         "collapseProjects": "Projektgruppen einklappen",
