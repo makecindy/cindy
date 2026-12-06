@@ -58,7 +58,7 @@ function markdownLinkLabels(source) {
     // Markdown delimiters pair only within one source string. Otherwise
     // independent literals like '[' + '#fff' + '](help)' can hide real colors.
     if (quote) {
-      if (ch === '\\\\') { i++; continue; }
+      if (ch === '\\') { i++; continue; }
       if (ch === quote) { quote = ''; opens.length = 0; }
       continue;
     }
@@ -70,7 +70,6 @@ function markdownLinkLabels(source) {
     // Brackets inside a confirmed destination are URL data, not Markdown
     // labels. Ignore them so they cannot pair with a later unrelated close.
     if (destinationStart >= 0 && i >= destinationStart && i <= destinationEnd) continue;
-    const ch = source[i];
     if (ch === '\n') {
       opens.length = 0;
       continue;
