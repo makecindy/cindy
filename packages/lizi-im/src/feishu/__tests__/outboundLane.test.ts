@@ -463,6 +463,7 @@ describe('feishu outbound lane routing', () => {
     const spaced = ' / a (note,@Alex)@example.test / b\t(first) (also,@Alex) @example.test / c@\r\n (via,@Alex)example.test'
       + ' / a @example.test(note,@Alex) / b\t@mailguard.test(cc,@Alex) / c\r\n @host.test(via,@Alex)';
     const dotted = ' / a(note,@Alex).b@example.test / "a".(note,@Alex)b.c(team) @host.(via,@Alex)example.test'
+      + ' / a(note,@Alex). b@example.test / "a,@Alex"\t.\r\n b . c@example.test'
       + ' / a@host .example.test(note,@Alex) / b@host.\r\n example\t. test(cc,@Alex)';
     const quoted = ' / "a,@Alex" @example.test / "b,@Alex"\t@\r\n example.test / "c,@Alex"\r\n\t@host.test';
     const angle = ' / Alex (note,@Alex) <team@example.test> (via (ops,@Alex)) / (from @Alex)\r\n\t< "a b"@example.test >';
@@ -473,7 +474,8 @@ describe('feishu outbound lane routing', () => {
       + ' / a@भारत.example.test(note,@Alex) / b@host.cafe\u0301(note,@Alex)';
     const protectedMail = mail + spaced + dotted + quoted + angle + display + groups + international + ' / "a,\r\n @Alex\r\n\t@Alex"@example.test';
     const prose = ' / "ping @Alex" @Alex / "ping @Alex"\r\n@example.test / a(note,@Alex)..b@example.test / @Alex / "open\r\n(ping @Alex)"@example.test / "open\n (ping @Alex)"@example.test';
-    const incomplete = ' / a@\u0301example.test(note,@Alex) / 李(note,@Alex) 继续，@Alex / (ping @Alex) 李 <team> / Task (ping @Alex): say hi; / (ping @Alex) <team> / (ping @Alex) <team@example.test';
+    const incomplete = ' / a@\u0301example.test(note,@Alex) / 李(note,@Alex) 继续，@Alex / (ping @Alex) 李 <team> / Task (ping @Alex): say hi; / (ping @Alex) <team> / (ping @Alex) <team@example.test'
+      + ' / a(note,@Alex).\r\nb@example.test / a(note,@Alex). . b@example.test';
     const quotedMailbox = '"@Alex"@mailguard.test';
     const quotedNames = '"Hello" "@Alex!" / "@Alex" / “@Alex” / ‘@Alex’ / 「@Alex」 / "@Alex"';
     const input = '(ping @Alex), ' + protectedMail + prose + incomplete + '\n' + quotedNames + ' / ' + quotedMailbox + ' / ping @mailguard.test';

@@ -183,10 +183,13 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     }
     return offset;
   }
+  function beforeMailboxPadding(offset: number): number {
+    return before.get(offset) ?? precedingSpace(offset);
+  }
   function displayNameStart(open: number): number {
     let cursor = open;
     for (;;) {
-      const end = before.get(cursor) ?? precedingSpace(cursor);
+      const end = beforeMailboxPadding(cursor);
       const word = wordStarts.get(end);
       if (word !== undefined) cursor = word;
       else if (text[end - 1] === '.') cursor = end - 1;
@@ -201,9 +204,10 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     if (!host) return;
     // A dot can connect complete words across comments on either side.
     let first = before.get(start) ?? start;
-    while (text[first - 1] === '.') {
-      const dot = first - 1;
-      const previous = wordStarts.get(before.get(dot) ?? dot);
+    for (;;) {
+      const dot = beforeMailboxPadding(first) - 1;
+      if (text[dot] !== '.') break;
+      const previous = wordStarts.get(beforeMailboxPadding(dot));
       if (previous === undefined) break;
       first = before.get(previous) ?? previous;
     }
