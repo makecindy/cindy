@@ -332,6 +332,40 @@ it.each([
   expect(breakdown.querySelector('[data-segment-role="previous"]')?.textContent).toContain('DeepSeek');
 });
 
+it.each([
+  { opaqueModelId: true },
+  { discoveredSource: { kind: 'magpie', providerId: 'gateway-catalog' } },
+] as const)('keeps the task total when a gateway route delegates the serving model (%j)', (metadata) => {
+  const providerId = 'custom-magpie';
+  const modelId = 'magpie-mix';
+  mocks.providers = [{
+    id: providerId,
+    name: 'Magpie',
+    models: { 'claude-code': [{ id: modelId, name: 'Magpie Mix', ...metadata }] },
+  } as unknown as ProviderView];
+  mocks.displaySnapshot.historyLoaded = true;
+  mocks.displaySnapshot.messages = [
+    { model: 'claude-sonnet-4-6', tokens: 1_000, cost: 1 },
+    { model: 'claude-opus-4-6', tokens: 9_000, cost: 2 },
+  ].map(({ model, tokens, cost }) => ({
+    clientId: model,
+    role: 'assistant',
+    turnMoney: usdMoney(cost),
+    turnUsageDetails: {
+      providerId, model, inputTokens: tokens, totalTokens: tokens,
+      outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, cacheHitRate: null,
+    },
+  }));
+  mocks.sessionUsage = { actualMoney: usdMoney(3), totalMoney: usdMoney(3), estimatedValueMoney: null };
+
+  render(<TodaySpendChip vendorKey="cc" providerId={providerId} modelId={modelId} sessionId="session-1" />);
+  const { card } = openCardFromHover();
+  expect(within(card).queryByTestId('quota-provider-breakdown')).toBeNull();
+  const total = within(card).getByTestId('quota-session-usage');
+  expect(total.textContent).toContain('10.0k');
+  expect(total.textContent).toContain('$3.00');
+});
+
 // PR #7031: replace the brittle three-route source regex with actual navigation.
 // Unit/jsdom: each selected provider has its own observable URL; gateway stays local.
 it.each<{

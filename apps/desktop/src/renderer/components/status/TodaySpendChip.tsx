@@ -10,7 +10,7 @@ import {
   formatCompactTimeUntilReset,
   WEEKLY_WINDOW_MINUTES,
 } from '@/lib/compactQuotaCountdown';
-import { isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider, type AgentKind } from '@cindy/model-providers';
+import { getModel, isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider, type AgentKind } from '@cindy/model-providers';
 import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useProviders } from '@/hooks/useProviders';
@@ -1396,6 +1396,10 @@ export function TodaySpendChip({
         : isClaudeSubscription
           ? 'Anthropic'
           : null);
+  const selectedQuotaModel =
+    quotaPopoverOpen && selectedQuotaProvider?.models && modelId && providerAccountAgent
+      ? getModel(selectedQuotaProvider, modelId, providerAccountAgent)
+      : undefined;
   const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal } = useSessionQuotaInsights({
     sessionId,
     enabled: quotaPopoverOpen,
@@ -1404,6 +1408,8 @@ export function TodaySpendChip({
     currentProviderName: currentProviderLabel,
     currentModelId: modelId,
     currentModelName: modelName,
+    currentModelIsDelegated:
+      selectedQuotaModel?.opaqueModelId === true || selectedQuotaModel?.discoveredSource?.kind === 'magpie',
     costDetails,
     sessionUsage,
     sessionTokens,

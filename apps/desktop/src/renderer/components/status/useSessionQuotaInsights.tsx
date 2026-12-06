@@ -63,6 +63,7 @@ export function useSessionQuotaInsights(input: {
   currentProviderName?: string | null;
   currentModelId?: string | null;
   currentModelName?: string | null;
+  currentModelIsDelegated?: boolean;
   costDetails?: readonly UsageCostRow[] | null;
   sessionUsage?: SessionUsageMoney | null;
   sessionTokens?: number | null;
@@ -82,6 +83,7 @@ export function useSessionQuotaInsights(input: {
     currentProviderName,
     currentModelId,
     currentModelName,
+    currentModelIsDelegated,
     costDetails,
     sessionUsage,
     sessionTokens,
@@ -158,6 +160,7 @@ export function useSessionQuotaInsights(input: {
             currentProviderName: resolvedProviderName,
             currentModelId,
             currentModelName,
+            currentModelIsDelegated,
             providers: routingContext?.providers,
             pluginEngines: routingContext?.pluginEngines,
             sessionUsage: sessionUsage ?? null,
@@ -178,6 +181,7 @@ export function useSessionQuotaInsights(input: {
       resolvedProviderName,
       currentModelId,
       currentModelName,
+      currentModelIsDelegated,
       sessionUsage,
       sessionTokens,
       t,

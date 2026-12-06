@@ -593,7 +593,12 @@ function modelBucketKey(identity: string): string | null {
 
 function selectUsageGroups(
   facts: readonly UsageFact[],
-  selected: { provider: UsageFact['source'] | null; modelId?: string | null; modelName?: string | null },
+  selected: {
+    provider: UsageFact['source'] | null;
+    modelId?: string | null;
+    modelName?: string | null;
+    modelIsDelegated?: boolean;
+  },
   transition: QuotaRouteChange | null,
   resolveProvider: (source: QuotaSwitchEndpoint) => UsageFact['source'] | null,
   t: TFunction,
@@ -606,7 +611,8 @@ function selectUsageGroups(
     : undefined;
   const modelProviderMatches = !transitionProviderKey || providerDestinationMatches;
   const model = usageModelSelection(selected.modelId ?? selected.modelName ?? (modelProviderMatches ? transition?.to.model : null));
-  const modelKey = modelBucketKey(model.usageId);
+  // An opaque gateway route can yield any serving model in the receipts.
+  const modelKey = selected.modelIsDelegated ? null : modelBucketKey(model.usageId);
   const selectedLabel = model.routeId === model.usageId ? selected.modelName?.trim() : null;
   const modelLabel = modelKey ? quotaModelLabel(selectedLabel || model.usageLabel, model.discounted, t) : null;
   const providerGroups = projectUsageBuckets(facts, 'provider', t);
@@ -655,6 +661,7 @@ export function projectSessionQuotaUsage(input: {
   currentProviderName?: string | null;
   currentModelId?: string | null;
   currentModelName?: string | null;
+  currentModelIsDelegated?: boolean;
   providers?: readonly Pick<ProviderView, 'id' | 'name'>[];
   pluginEngines?: readonly NamedPluginEngineRef[];
   sessionUsage: SessionUsageMoney | null;
@@ -671,6 +678,7 @@ export function projectSessionQuotaUsage(input: {
     currentProviderName,
     currentModelId,
     currentModelName,
+    currentModelIsDelegated,
     providers,
     pluginEngines,
     sessionUsage,
@@ -789,7 +797,10 @@ export function projectSessionQuotaUsage(input: {
       !equalAmountsByCurrency(projectedCosts.estimated, overviewCosts.estimated)) return overview;
 
   const selection = selectUsageGroups(
-    facts, { provider: currentProvider, modelId: currentModelId, modelName: currentModelName },
+    facts, {
+      provider: currentProvider, modelId: currentModelId, modelName: currentModelName,
+      modelIsDelegated: currentModelIsDelegated,
+    },
     latestQuotaRouteChange(lastRouteChange, messages), providerFor, t,
   );
   if (!selection) return overview;
