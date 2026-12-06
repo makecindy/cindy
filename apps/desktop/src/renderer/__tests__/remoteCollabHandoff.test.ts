@@ -93,6 +93,7 @@ describe('enableRemoteCollabForSession', () => {
   it.each([undefined, false, 'true', 'failure'])('refuses remote project fields without current host capability: %s', async capability => {
     if (capability === 'failure') getCapabilities.mockRejectedValue(new Error('offline'));
     else getCapabilities.mockResolvedValue({ supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerProject: capability });
+    enableOrca.mockResolvedValue({ workerSessionId: 'worker-1' });
     const options = { ...params.options, workingDir: '/project', projectPath: '/project', worktree: { sourceBranch: 'main' } };
     await expect(enableRemoteCollabForSession({ ...params, options })).rejects.toThrow('Could not confirm Worker project capability');
     expect(getCapabilities).toHaveBeenCalledExactlyOnceWith('dev-1', 'claude-code');
