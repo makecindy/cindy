@@ -1,4 +1,5 @@
-import type { AgentKind, Effort } from '@cindy/maker-core';
+import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
+import type { SessionRuntimeProfile as ToolRuntimeProfile } from '@cindy/mcps';
 import type { SessionRuntimeSetResult } from './sessionControlService.js';
 import { isUserPendingAgentSwitchIntent, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 import type {
@@ -83,7 +84,7 @@ export interface HarnessRuntimeSelectionDeps {
   ownerEpoch(): string;
   generation(sessionId: string): number;
   pendingRevision(sessionId: string): number;
-  read(sessionId: string): Promise<SessionRuntimeProfile | null>;
+  read(sessionId: string): Promise<ToolRuntimeProfile<EngineKind> | null>;
   resolve(
     profile: SessionRuntimeProfile,
     explicit: { effort: boolean; fast: boolean },
@@ -119,7 +120,7 @@ export async function setSessionRuntimeHarness(
       fastMode?: boolean | 'ultrafast';
     };
   },
-): Promise<SessionRuntimeSetResult> {
+): Promise<SessionRuntimeSetResult<EngineKind>> {
   const { targetSessionId: id, expectedGeneration, patch } = params;
   const explicitHarness = patch.harness !== undefined;
   const changingDevice = patch.agentDeviceId !== undefined;
@@ -159,6 +160,14 @@ export async function setSessionRuntimeHarness(
       if (params.beforeMutation) await params.beforeMutation();
       if (!effective)
         return { ok: false, errorCode: 'NOT_FOUND', message: `session ${id} not found` };
+      const effectiveIsPluginEngine = effective.agentKind === 'acp';
+      if (effectiveIsPluginEngine && !explicitHarness) {
+        return {
+          ok: false,
+          errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: 'This task runs on a plugin engine; set_session_runtime cannot change it without switching to a built-in harness.',
+        };
+      }
       const previous = deps.pending(id);
       const staged = !explicitHarness ? stagedSelectionProfile(previous, effective.agentDeviceId) : null;
       // Revising a picker choice must retain its provenance until send records the
@@ -174,20 +183,21 @@ export async function setSessionRuntimeHarness(
       const base = staged ?? effective;
       const targetAgentDeviceId = patch.agentDeviceId === undefined ? base.agentDeviceId : patch.agentDeviceId;
       const deviceChanged = changingDevice && (targetAgentDeviceId ?? null) !== (base.agentDeviceId ?? null);
+      const targetHarness: AgentKind = patch.harness ?? (base.agentKind as AgentKind);
       const profile = await deps.resolve(
         {
           ...(patch.agentDeviceId !== undefined || base.agentDeviceId !== undefined
             ? { agentDeviceId: targetAgentDeviceId }
             : {}),
-          agentKind: patch.harness ?? base.agentKind,
+          agentKind: targetHarness,
           model: patch.model?.trim() || base.model,
           // Never inherit an old harness's or old computer's provider when selecting a new target;
           // a same-harness, same-location revision keeps the base source unless it names another one.
           providerId: explicitHarness || deviceChanged
             ? (patch.providerId ?? null)
             : (patch.providerId !== undefined ? patch.providerId : base.providerId),
-          effort: patch.effort !== undefined ? patch.effort : base.effort,
-          fastMode: patch.fastMode ?? base.fastMode,
+          effort: patch.effort !== undefined ? patch.effort : (effectiveIsPluginEngine ? null : base.effort),
+          fastMode: patch.fastMode ?? (effectiveIsPluginEngine ? false : base.fastMode),
         },
         { effort: patch.effort !== undefined, fast: patch.fastMode !== undefined },
       );

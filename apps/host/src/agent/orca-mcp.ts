@@ -227,7 +227,20 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
               ? { taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}) }
               : {},
           );
-          return { ...result, workerId: found.workerId, sessionId: found.sessionId, modelGroup: requestedModelGroup };
+          if (result.effectiveProfile.agentKind === 'acp') {
+            return {
+              ok: false as const,
+              errorCode: 'UNSUPPORTED_CAPABILITY' as const,
+              message: 'Plugin engine Workers cannot be controlled via set_worker_runtime.',
+            };
+          }
+          return {
+            ...result,
+            effectiveProfile: { ...result.effectiveProfile, agentKind: result.effectiveProfile.agentKind },
+            workerId: found.workerId,
+            sessionId: found.sessionId,
+            modelGroup: requestedModelGroup,
+          };
         }
         check();
         const result = await ports.selection.setOrcaWorkerRuntime({
@@ -236,7 +249,20 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
           beforeMutation: async () => { check(); },
           patch: { ...patch, ...(patch.agentDeviceId !== undefined ? { agentDeviceId: null } : {}) },
         }, check);
-        return result.ok ? { ...result, workerId: found.workerId, sessionId: found.sessionId } : result;
+        if (!result.ok) return result;
+        if (result.effectiveProfile.agentKind === 'acp') {
+          return {
+            ok: false as const,
+            errorCode: 'UNSUPPORTED_CAPABILITY' as const,
+            message: 'Plugin engine Workers cannot be controlled via set_worker_runtime.',
+          };
+        }
+        return {
+          ...result,
+          effectiveProfile: { ...result.effectiveProfile, agentKind: result.effectiveProfile.agentKind },
+          workerId: found.workerId,
+          sessionId: found.sessionId,
+        };
       }),
     listAvailableModels: ({ callerSessionId, agent, executionDeviceId, agentDeviceId }) =>
       fromLead(callerSessionId!, async () => {

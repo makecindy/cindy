@@ -171,6 +171,10 @@ export async function runModelGroupBeforeSend(
     autoResume?: boolean;
     bootstrapAfterSwitch?: boolean;
     scheduled?: boolean;
+    /** 会话本身无绑定且未被主动解除托管时，用作兜底的路由选择（如绑定自动化的 modelGroup）。 */
+    fallbackSelection?: ModelGroupSelection;
+    /** 调用方已确认当前路线准入失败（如远端设备离线），强制按不可用触发选源恢复。 */
+    forceCurrentUnavailable?: boolean;
     signal?: AbortSignal;
   } = {},
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
@@ -211,11 +215,12 @@ export async function runModelGroupBeforeSend(
     }
     const recoveringScheduledBaseline = savedScheduledBaseline !== null;
 
+    const detached = await isModelGroupSessionDetachedForDispatch(sessionId);
     const overrideSelection = row.source === 'bot'
       && ports.readBotProfileModelGroup
-      && !(await isModelGroupSessionDetachedForDispatch(sessionId))
+      && !detached
       ? await ports.readBotProfileModelGroup(sessionId).catch(() => null)
-      : null;
+      : (!detached ? (options.fallbackSelection ?? null) : null);
 
     const current: ModelGroupTurnCurrentRoute = {
       source: row.source,
@@ -326,6 +331,7 @@ export async function runModelGroupBeforeSend(
         autoResume: options.autoResume === true,
         scheduled: options.scheduled === true,
         overrideSelection,
+        ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
       });
     }
 
@@ -532,6 +538,7 @@ export async function runModelGroupBeforeSend(
             scheduled: options.scheduled === true,
             overrideSelection,
             excludedCandidateKeys,
+            ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
           });
       if (currentDecision.action !== 'switch' || options.signal?.aborted) {
         return { switched: false };

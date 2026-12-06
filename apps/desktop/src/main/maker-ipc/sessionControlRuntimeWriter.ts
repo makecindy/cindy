@@ -1,4 +1,5 @@
-import type { AgentKind, Effort } from '@cindy/maker-core';
+import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
+import type { SessionRuntimeProfile as ToolRuntimeProfile } from '@cindy/mcps';
 import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
@@ -60,6 +61,8 @@ type RuntimeRoutePorts = Pick<SessionRuntimeSelectionPorts,
   'agentSwitchPending' | 'agentSwitchDeps' | 'assertModelRouteUsable' | 'getDesktopProviderService'> & {
   keepSessionTaskChoice: ReturnType<typeof createKeepSessionTaskChoice>;
   readSessionRuntimeProfiles: ReturnType<typeof createReadSessionRuntimeProfiles>;
+  /** Optional fallback profile reader for plugin-engine (acp) tasks switching off onto a built-in harness. */
+  readAcpSessionRuntimeProfiles?: (sessionId: string) => Promise<{ effective: ToolRuntimeProfile<EngineKind> } | null>;
   readUsableAgentDeviceProviders: ReadUsableAgentDeviceProviders;
   shouldApplyExclusiveProviderRerouteLive: typeof import('../maker-host/model-route-guard-live.js').shouldApplyExclusiveProviderRerouteLive;
   applySessionRuntimeSelection: ApplySessionRuntimeSelection;
@@ -93,15 +96,15 @@ type RuntimeRoutePorts = Pick<SessionRuntimeSelectionPorts,
         effort?: Effort | null;
         fastMode?: boolean | 'ultrafast';
       };
-    }) => Promise<SessionRuntimeSetResult>;
-  }) => Promise<SessionRuntimeSetResult>;
+    }) => Promise<SessionRuntimeSetResult<EngineKind>>;
+  }) => Promise<SessionRuntimeSetResult<EngineKind>>;
 };
 
 /** The runtime writer of the session control service. The selection function is bound lazily
  * because register.ts replaces its startup implementation after assembling this service. */
 export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): SessionControlServiceDeps['setSessionRuntime'] {
   const { agentSwitchPending, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService,
-    keepSessionTaskChoice, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
+    keepSessionTaskChoice, readSessionRuntimeProfiles, readAcpSessionRuntimeProfiles, readUsableAgentDeviceProviders,
     shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection, runtimeSelectionRequiresModelWindowConfirmation,
     isSelfDeviceId, settlePendingRuntimeControlIfIdle, applyModelGroup } = ports;
   const writeConcrete: SessionControlServiceDeps['setSessionRuntime'] = async ({
@@ -143,7 +146,9 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
         generation: (id) => getSessionRuntimeControlSnapshot(id).generation,
         pendingRevision: (id) => agentSwitchPending.revision!(id),
         pending: (id) => agentSwitchPending.get(id),
-        read: async (id) => (await readSessionRuntimeProfiles(id))?.effective ?? null,
+        read: async (id) => (await readSessionRuntimeProfiles(id))?.effective
+          ?? (await readAcpSessionRuntimeProfiles?.(id))?.effective
+          ?? null,
         resolve: async (profile, explicit) => {
           const reroute = profile.agentDeviceId ? undefined
             : await assertModelRouteUsable(profile.agentKind, profile.model, profile.providerId);
