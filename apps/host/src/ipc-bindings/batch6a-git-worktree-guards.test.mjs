@@ -172,6 +172,8 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  // Finish setup maintenance before taking object snapshots.
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   git('config', 'core.fsmonitor', 'true');
@@ -306,6 +308,8 @@ for (const driver of ['probe', '']) test(`the dirty-state read never runs a clea
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  // A detached maintenance process can leave maintenance.lock in the object snapshot.
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   // Like Git LFS, the clean filter stores the content in the repository and outputs a pointer.
