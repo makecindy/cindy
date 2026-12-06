@@ -868,6 +868,10 @@
         "clear": "Mostrar tudo",
         "only": "Mostrar apenas {{name}}"
       },
+      "col": {
+        "unitPrice": "Preço médio/MTok",
+        "unitPriceTooltip": "Apenas o uso com valor estimado: valor estimado ÷ tokens (incluindo leituras e gravações de cache), por milhão de tokens. Uma taxa de acerto de cache maior costuma reduzi-lo."
+      },
       "byParty": {
         "title": "Por pessoa",
         "col": {
@@ -20654,6 +20658,16 @@
         "unresolvedLabel": "Discussões de revisão não resolvidas",
         "checks": "Verificações",
         "following": "Em acompanhamento",
+        "comments": "Comentários",
+        "unresolvedCount": "{{count}} sem resolução",
+        "approvals": "Aprovações",
+        "running": "Em execução",
+        "queued": "Na fila",
+        "review": {
+          "approved": "Aprovado",
+          "changesRequested": "Alterações solicitadas",
+          "reviewRequired": "Revisão necessária"
+        },
         "checksTotal": "{{count}} no total",
         "failed": "Falhas",
         "passed": "Aprovadas",

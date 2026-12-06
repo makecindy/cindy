@@ -859,6 +859,10 @@
         "clear": "Show all",
         "only": "Show only {{name}}"
       },
+      "col": {
+        "unitPrice": "Blended price/MTok",
+        "unitPriceTooltip": "Only usage with an estimated amount: estimated amount ÷ tokens (including cache reads and writes), per million tokens. A higher cache hit rate usually lowers it."
+      },
       "byParty": {
         "title": "By person",
         "col": {
@@ -20413,6 +20417,16 @@
         "unresolvedLabel": "Unresolved Review Threads",
         "checks": "Checks",
         "following": "Following",
+        "comments": "Comments",
+        "unresolvedCount": "{{count}} unresolved",
+        "approvals": "Approvals",
+        "running": "Running",
+        "queued": "Queued",
+        "review": {
+          "approved": "Approved",
+          "changesRequested": "Changes requested",
+          "reviewRequired": "Review required"
+        },
         "checksTotal": "{{count}} total",
         "failed": "Failed",
         "passed": "Passed",

@@ -854,6 +854,10 @@
         "clear": "看全部",
         "only": "只看 {{name}}"
       },
+      "col": {
+        "unitPrice": "综合单价/MTok",
+        "unitPriceTooltip": "只算有估算金额的用量：估算金额 ÷ token（含缓存读取和写入），按每百万 token 计。缓存命中率越高，通常越低。"
+      },
       "byParty": {
         "title": "按人",
         "col": {
@@ -20287,6 +20291,16 @@
         "unresolvedLabel": "未解决的 review 评论",
         "checks": "检查",
         "following": "跟进中",
+        "comments": "评论",
+        "unresolvedCount": "{{count}} 未解决",
+        "approvals": "审批",
+        "running": "运行中",
+        "queued": "排队中",
+        "review": {
+          "approved": "已批准",
+          "changesRequested": "要求修改",
+          "reviewRequired": "等待审核"
+        },
         "checksTotal": "共 {{count}} 项",
         "failed": "失败",
         "passed": "通过",

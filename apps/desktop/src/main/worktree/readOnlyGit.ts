@@ -3,10 +3,10 @@
  *
  * A Host read must never change the repository it is asked about: no index refresh, no
  * auto-maintenance, no global trust repair, no lazy fetch of missing objects in a partial clone,
- * and no loose objects from a merge-tree preflight. Desktop keeps its historical behaviour; only
- * callers that opt into this budget get the stricter contract.
+ * no filter programs, and no loose objects from a merge-tree preflight. Desktop keeps its
+ * historical behaviour; only callers that opt into this budget get the stricter contract.
  */
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -69,7 +69,7 @@ export function readOnlyGitOptions(budget: ReadOnlyGitBudget = {}): GitExecOpts 
 
 /** First Git version that honours GIT_NO_LAZY_FETCH. */
 const NO_LAZY_FETCH_MAJOR = 2;
-const NO_LAZY_FETCH_MINOR = 42;
+const NO_LAZY_FETCH_MINOR = 45;
 
 let gitVersion: { key: string; value: [number, number] } | null = null;
 
@@ -161,6 +161,87 @@ export function readOnlyGitExec(
     ...overrides,
     extraEnv: { ...READ_ONLY_GIT_ENV, ...overrides.extraEnv },
   });
+}
+
+/** Names of configured filter drivers that define one of `kinds` (e.g. `clean|process`). */
+async function configuredFilterDrivers(cwd: string, budget: ReadOnlyGitBudget, kinds: string): Promise<Set<string>> {
+  const names = await configOrAbsent(
+    ['config', '--name-only', '-z', '--get-regexp', `^filter\\..*\\.(${kinds})$`],
+    cwd,
+    readOnlyGitOptions(budget),
+  );
+  return new Set(
+    (names ?? '').split('\0').filter(Boolean).map((name) => name.slice('filter.'.length, name.lastIndexOf('.'))),
+  );
+}
+
+/**
+ * Git inspects a submodule's worktree only when `<path>/.git` exists. That child `git status`
+ * reads the submodule's own config, whose filter drivers the parent cannot list or override.
+ */
+async function assertNoPopulatedSubmodule(cwd: string, budget: ReadOnlyGitBudget): Promise<void> {
+  let stdout: string;
+  try {
+    ({ stdout } = await readOnlyGitExec(['ls-files', '-z', '--stage'], cwd, budget));
+  } catch (error) {
+    if (error instanceof GitExecError && error.cause?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      throw new ReadOnlyGitUnavailableError('index is too large to check for submodules');
+    }
+    throw error;
+  }
+  for (const entry of stdout.split('\0')) {
+    if (!entry.startsWith('160000 ')) continue;
+    const gitlink = entry.slice(entry.indexOf('\t') + 1);
+    const populated = await lstat(path.join(cwd, gitlink, '.git')).then(() => true, () => false);
+    if (populated) throw new ReadOnlyGitUnavailableError('a populated submodule may run its own filters');
+  }
+}
+
+/**
+ * Leading options and subcommand for a dirty-state read (`git status`) that runs no filter
+ * program. A clean or process filter is external, and Git LFS stores objects under .git/lfs while
+ * it cleans, so every configured driver is blanked. Without the filter Git hashes the raw bytes: a
+ * filtered file whose stat changed may be reported as modified, an over-count rather than a write.
+ * Submodules are not recursed into; a populated one makes the dirty state unknown.
+ */
+export async function readOnlyStatusArgs(cwd: string, budget: ReadOnlyGitBudget): Promise<string[]> {
+  const drivers = await configuredFilterDrivers(cwd, budget, 'clean|process');
+  await assertNoPopulatedSubmodule(cwd, budget);
+  const args: string[] = [];
+  for (const driver of drivers) {
+    // `-c` splits at the first "=", so such a driver cannot be overridden.
+    if (driver.includes('=')) throw new ReadOnlyGitUnavailableError('filter driver name contains "="');
+    // A required driver with no command makes Git fail instead of comparing raw bytes.
+    args.push('-c', `filter.${driver}.clean=`, '-c', `filter.${driver}.process=`, '-c', `filter.${driver}.required=false`);
+  }
+  // Without recursion a populated submodule could appear between the check and the status.
+  return [...args, 'status', '--ignore-submodules=dirty'];
+}
+
+/**
+ * merge-tree runs a configured `merge.<name>.driver` on files both sides changed, and with
+ * `merge.renormalize` also their smudge and clean filters. A temporary object store redirects
+ * Git's own writes, not an external program's, so refuse the read. Built-in drivers such as
+ * `union` or `binary` run inside Git and need no configuration.
+ */
+export async function assertMergeTreeRunsNoProgram(cwd: string, budget: ReadOnlyGitBudget): Promise<void> {
+  const drivers = await configOrAbsent(
+    ['config', '--name-only', '-z', '--get-regexp', '^merge\\..*\\.driver$'],
+    cwd,
+    readOnlyGitOptions(budget),
+  );
+  if (drivers?.split('\0').some(Boolean)) {
+    throw new ReadOnlyGitUnavailableError('a custom merge driver would run');
+  }
+  const renormalize = await configOrAbsent(
+    ['config', '--type=bool', '--get', 'merge.renormalize'],
+    cwd,
+    readOnlyGitOptions(budget),
+  );
+  if (renormalize?.trim() !== 'true') return;
+  if ((await configuredFilterDrivers(cwd, budget, 'clean|smudge|process')).size > 0) {
+    throw new ReadOnlyGitUnavailableError('merge.renormalize would run filter drivers');
+  }
 }
 
 /** Missing objects mean the answer cannot be proven without fetching; callers report unknown. */
