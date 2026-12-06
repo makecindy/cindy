@@ -392,7 +392,7 @@ export interface ProviderHandlerDeps {
   /** 测试连接（生产 = testProviderConnection；单测注入 stub 不联网）。 */
   testConnection(input: ProviderTestInput, signal?: AbortSignal): Promise<ProviderTestResult>;
   /** 账户余额查询（生产 = readProviderAccountUsage；单测注入 stub 不联网）。 */
-  bailianQuotaConnection?(providerId: string, action: 'connect' | 'disconnect'): Promise<ProviderAccountUsageResult>;
+  bailianQuotaConnection?(providerId: string, action: 'connect' | 'confirm' | 'disconnect', confirmationId?: string): Promise<ProviderAccountUsageResult>;
   accountUsage(input: ProviderAccountUsageRequest, allowLocalBailian?: boolean): Promise<ProviderAccountUsageResult>;
   qianfanQuotaConnection?(providerId: string, action: 'connect' | 'disconnect'): Promise<ProviderAccountUsageResult>;
   /** 获取模型列表（生产 = fetchProviderModels；单测注入 stub 不联网）。 */
@@ -3150,11 +3150,14 @@ export function registerProviderHandlers(
   if (deps.bailianQuotaConnection) registry.handle(MAKER_INVOKE.PROVIDER_BAILIAN_QUOTA_CONNECTION, async (event, input: unknown) => {
     if (deps.isTrustedSender?.(event) !== true) throwIpcError('PERMISSION_DENIED', 'local renderer required');
     assertTrustedProviderMutationSender(event);
-    const data = input as { providerId?: unknown; action?: unknown } | null;
-    if (typeof data?.providerId !== 'string' || !data.providerId || data.providerId.length > 256 || (data.action !== 'connect' && data.action !== 'disconnect')) {
+    const data = input as { providerId?: unknown; action?: unknown; confirmationId?: unknown } | null;
+    if (typeof data?.providerId !== 'string' || !data.providerId || data.providerId.length > 256 || (data.action !== 'connect' && data.action !== 'confirm' && data.action !== 'disconnect')) {
       throwIpcError('INVALID_PARAMS', 'invalid Bailian quota connection input');
     }
-    return deps.bailianQuotaConnection!(data.providerId, data.action);
+    if (data.action === 'confirm' && (typeof data.confirmationId !== 'string' || !/^[0-9a-f-]{36}$/.test(data.confirmationId))) {
+      throwIpcError('INVALID_PARAMS', 'invalid Bailian quota confirmation');
+    }
+    return deps.bailianQuotaConnection!(data.providerId, data.action, data.action === 'confirm' ? data.confirmationId as string : undefined);
   });
 
   if (deps.qianfanQuotaConnection) registry.handle(MAKER_INVOKE.PROVIDER_QIANFAN_QUOTA_CONNECTION, async (event, input: unknown) => {

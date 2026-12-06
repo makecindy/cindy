@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// 2026-11-13 主人试用反馈：关系图里的来源只在被选中过之后才显示余量，同一个订阅账号的其它来源一片空白。
+// 2026-11-13 产品试用反馈：关系图里的来源只在被选中过之后才显示余量，同一个订阅账号的其它来源一片空白。
 // 余量现在来自打开总览时只看不选的解析(与「试一下」同一份)，从没被选中过的来源也要显示。
 // 真实入口：ModelGroupsOverview 渲染 + window.electronAPI.modelGroups 的 resolve / decisions。Tier: unit。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';

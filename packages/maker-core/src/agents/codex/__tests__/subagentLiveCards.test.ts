@@ -1195,6 +1195,17 @@ describe('createSubagentLiveCardTracker', () => {
       expect(tracker.handleDescendantNotification('t-child', 'item/started', toolItem(`n-${type}`, type)))
         .toBeNull();
     }
+
+    // sleep item surfaces formatted duration in recentActivities.
+    expect(
+      tracker.handleDescendantNotification('t-child', 'item/started', {
+        item: { id: 'sleep-dur', type: 'sleep', durationMs: 45_000 },
+      }),
+    ).toMatchObject({
+      recentActivities: expect.arrayContaining([
+        { id: 'sleep-dur', toolName: 'sleep', detail: '45s', status: 'running' },
+      ]),
+    });
   });
 
 

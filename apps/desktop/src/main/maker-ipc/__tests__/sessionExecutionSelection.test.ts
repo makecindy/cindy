@@ -221,7 +221,9 @@ describe('plugin runner execution location admission (#9489)', () => {
     const { resolve } = setup({ readCaller: async () => source });
     const deps: GhostAgentTurnRunnerDeps = {
       readSessionMeta: vi.fn(async () => source),
-      admitLocalSession: vi.fn(id => resolve({}, id)),
+      admitLocalSession: vi.fn(async id => {
+        await resolve({}, id);
+      }),
       readPluginName: () => 'GitHub',
       send: vi.fn<GhostAgentTurnRunnerDeps['send']>(async params => ({ ok: true, targetSessionId: params.targetSessionId ?? 'new-task',
         wakeKind: busy ? 'queued' : params.targetSessionId ? 'resumed' : 'created' })),
@@ -289,10 +291,24 @@ describe('plugin runner execution location admission (#9489)', () => {
       dispatcherSessionId: 'original-task', message: f.request.prompt, persistedContent: f.request.persistedContent,
       inheritSourcePermissionMode: true, title: 'Draft PR' });
     expect(await f.runner({ ...f.request, mode: 'fork' })).toEqual({ ok: true, sessionId: 'forked-task', disposition: 'forked' });
-    expect(f.deps.forkSessionAtMessage).toHaveBeenCalledExactlyOnceWith('original-task', 'last-assistant');
+    expect(f.deps.forkSessionAtMessage).toHaveBeenCalledExactlyOnceWith('original-task', 'last-assistant', undefined);
     expect(f.deps.send).toHaveBeenLastCalledWith({ sourcePlugin: { pluginId: 'github', name: 'GitHub' },
       targetSessionId: 'forked-task', message: f.request.prompt, persistedContent: f.request.persistedContent,
       resumeWithStoredPermissionMode: true });
+  });
+
+  it('passes the fallback binding into a plugin fork before dispatching the child', async () => {
+    const f = runnerFixture('local');
+    const binding = { selection: { type: 'route' as const, id: 'route' }, pickedKey: 'old-source', at: 1 };
+    vi.mocked(f.deps.admitLocalSession).mockResolvedValueOnce(binding);
+    vi.mocked(f.deps.forkSessionAtMessage).mockImplementationOnce(async (_source, _anchor, acceptedBinding) => {
+      expect(acceptedBinding).toEqual(binding);
+      expect(f.deps.send).not.toHaveBeenCalled();
+      return { id: 'forked-task' };
+    });
+
+    expect(await f.runner({ ...f.request, mode: 'fork' })).toMatchObject({ ok: true, sessionId: 'forked-task' });
+    expect(f.deps.send).toHaveBeenCalledWith(expect.objectContaining({ targetSessionId: 'forked-task' }));
   });
 });
 
@@ -444,5 +460,31 @@ describe('plugin runner local plugin-engine (ACP) admission', () => {
     });
     expect(f.admitBuiltinSession).toHaveBeenCalledExactlyOnceWith('acp-task');
     expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it('defers failed local admission when the task has an available smart route fallback', async () => {
+    const binding = { selection: { type: 'route' as const, id: 'route' }, pickedKey: 'old-source', at: 1 };
+    let canFallback = true;
+    const admit = createLocalGhostSessionAdmission({
+      captureOwner: () => () => {},
+      readSessionMeta: async () => ({
+        agentKind: 'codex',
+        model: 'gpt-6-astra',
+        providerId: 'openai',
+        effort: 'high',
+      }),
+      hasPendingAgentSwitch: () => false,
+      admitBuiltinSession: async () => {
+        throw new Error('当前本地来源已断开');
+      },
+      admitPluginEngineSession: () => {
+        throw new Error('ACP 不可用');
+      },
+      readSmartRouteFallback: async () => canFallback ? binding : null,
+    });
+    await expect(admit('routed-task')).resolves.toEqual(binding);
+
+    canFallback = false;
+    await expect(admit('routed-task')).rejects.toThrow('当前本地来源已断开');
   });
 });

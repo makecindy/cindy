@@ -2,7 +2,8 @@ import { EventEmitter } from 'node:events';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FileHostKeyStore, hostKeyFingerprint, RemoteHost } from '@cindy/maker-remote-ssh';
+import { hostKeyFingerprint, RemoteHost } from '@cindy/maker-remote-ssh';
+import { createProfileHostKeyStore } from '../profileHostKeyStore.js';
 import { disposeAllTunnels, ensureTunnelUp } from '../agent-proxy-tunnel';
 /**
  * agent-proxy 策略层单测 (固定端口 + 双模式版)。
@@ -52,18 +53,25 @@ vi.mock('electron', () => ({
 // fs sync API 被 prefs store 直接用; 用内存实现替身。
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
+  const isPrefs = (file: unknown) => String(file).endsWith('ssh-host-prefs.json');
   return {
     ...actual,
     default: {
       ...actual,
-      existsSync: () => prefsFileContent != null,
-      readFileSync: () => prefsFileContent ?? '',
-      writeFileSync: (_p: string, content: string) => {
-        prefsFileContent = content;
+      existsSync: (file: Parameters<typeof actual.existsSync>[0]) =>
+        isPrefs(file) ? prefsFileContent != null : actual.existsSync(file),
+      readFileSync: (...args: Parameters<typeof actual.readFileSync>) =>
+        isPrefs(args[0]) ? prefsFileContent ?? '' : actual.readFileSync(...args),
+      writeFileSync: (...args: Parameters<typeof actual.writeFileSync>) => {
+        if (String(args[0]).endsWith('ssh-host-prefs.json.tmp')) prefsFileContent = String(args[1]);
+        else actual.writeFileSync(...args);
       },
-      renameSync: () => {},
-      unlinkSync: () => {
-        prefsFileContent = null;
+      renameSync: (...args: Parameters<typeof actual.renameSync>) => {
+        if (!isPrefs(args[1])) actual.renameSync(...args);
+      },
+      unlinkSync: (...args: Parameters<typeof actual.unlinkSync>) => {
+        if (isPrefs(args[0])) prefsFileContent = null;
+        else actual.unlinkSync(...args);
       },
     },
   };
@@ -801,8 +809,8 @@ describe('automatic ready-hook proxy trust', () => {
   it.each(['known', 'deleted', 'changed'] as const)('never first-trusts the auxiliary connection: %s', async mode => {
     await disposeAllTunnels();
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-8403-proxy-'));
-    const file = path.join(root, 'known-hosts.json');
-    const store = new FileHostKeyStore(file);
+    const file = path.join(root, 'remote-ssh', 'known-hosts.json');
+    const store = createProfileHostKeyStore(root);
     const { host, state } = makeFakeHost({ marker: buildAgentProxyMarkerContent('http://127.0.0.1:17893').trim() });
     const key = `${host.config.hostname}:${host.config.port}`;
     const matching = hostKeyFingerprint(Buffer.from('proxy-synthetic-key'));

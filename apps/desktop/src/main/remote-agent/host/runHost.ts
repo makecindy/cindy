@@ -26,7 +26,7 @@ import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits, type RemoteAgentLi
  *  - 其他账号的控制端(供应商分享的受邀者，deps.controllerTrust 判定)不可信：载荷按白名单复核
  *    (guestIsolation.ts)，只开放已隔离的 Agent，只能恢复自己建立的会话；
  *  - 本机从不主动向控制端发起请求，一切经控制端拉取的事件流交付；控制端长时间不拉取视为离开；
- *  - 任务不忙且闲置满主人设置的时长(远程任务数量里的「闲置收回」)就结束它的 Agent 进程，事件流以带
+ *  - 任务不忙且闲置满用户设置的时长(远程任务数量里的「闲置收回」)就结束它的 Agent 进程，事件流以带
  *    idleReclaimed 的 `closed` 收尾，控制端再要它干活时带原来的会话 id 重新打开；
  *  - 本机的地址、凭证与供应商配置不进事件流：事件只含 Agent 输出与反向请求；
  *  - open / call / reply / push / close 都按各自的 id 去重，poll 按游标幂等；
@@ -391,8 +391,8 @@ export interface RemoteAgentHostDeps {
   };
   /**
    * 转分享(本机是分享者，docs/product-rules/provider-sharing.md §4.3)：受邀者把这里分享的供应商放进了它自己的
-   * 供应商组又分享给了别人。组所在电脑(受邀者)经 op `reshare` 报上它分享的人，本机记下等主人逐人同意；组转来的
-   * 受邀者任务(带 relay)只在主人同意过的人上运行。不提供 = 不接受 op `reshare`、也不核对(测试 / 旧接线)。
+   * 供应商组又分享给了别人。组所在电脑(受邀者)经 op `reshare` 报上它分享的人，本机记下等用户逐人同意；组转来的
+   * 受邀者任务(带 relay)只在用户同意过的人上运行。不提供 = 不接受 op `reshare`、也不核对(测试 / 旧接线)。
    */
   reshare?: {
     /** Delegated G→M access never owns the original share's consent list. */
@@ -486,12 +486,12 @@ export interface RemoteAgentGroupRelayDeps {
     /** Direct G→M admission has its own authenticated controller quota. */
     direct?: true;
     /**
-     * 这个受邀者的转分享键(provider-sharing.md §4.3)：分享来的组内电脑只在它的主人同意过这个人时才选；
+     * 这个受邀者的转分享键(provider-sharing.md §4.3)：分享来的组内电脑只在其拥有者同意过这个人时才选；
      * 没有时一律不选分享来的电脑。
      */
     reshareKey?: string;
   }): Promise<GroupRelayPlan | null>;
-  /** 分享来的那台拒绝了这个受邀者(主人没同意或已撤回)：组所在电脑据此重新核对同意情况。 */
+  /** 分享来的那台拒绝了这个受邀者(用户没同意或已撤回)：组所在电脑据此重新核对同意情况。 */
   noteReshareDenied?(agentDeviceId: string, reshareKey: string): void;
   /** 经设备互联连某台组内电脑的远程 Agent 通道(与本机作为控制端共用拉取器)。 */
   connect(agentDeviceId: string): { invoke: RemoteAgentInvoke; poller: RemoteAgentPoller };
@@ -623,7 +623,7 @@ interface Run {
    */
   relayKey?: string;
   /**
-   * 受邀者(本机的分享成员)的组转来的、它分享的那个人的任务：那个人的转分享键。主人撤回对这个人的同意时
+   * 受邀者(本机的分享成员)的组转来的、它分享的那个人的任务：那个人的转分享键。用户撤回对这个人的同意时
    * 按它结束任务(abortReshare)。
    */
   reshareKey?: string;
@@ -1509,7 +1509,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  /** 主人设置的闲置收回时长(分钟，0 = 不收回)；caps 声明的与巡检用的是同一个值。 */
+  /** 用户设置的闲置收回时长(分钟，0 = 不收回)；caps 声明的与巡检用的是同一个值。 */
   function idleReclaimMinutes(): number {
     return (deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS).idleMinutes ?? 0;
   }
@@ -2879,7 +2879,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     // 「需要换一台」只在受邀者与本机之间：组内电脑不认识也不需要。受邀者自己填的转分享键不转发。
     const { acceptsGroupSwitch: _accepts, groupSwitchToken: _token, requireGroupSwitchToken: _required,
       reshareKey: _reshare, relayModelAccess: _modelAccess, ...rest } = payload;
-    // 分享来的组内电脑按这个人的转分享键核对它的主人是否同意过(provider-sharing.md §4.3)。
+    // 分享来的组内电脑按这个人的转分享键核对其拥有者是否同意过(provider-sharing.md §4.3)。
     const reshareKey = member.sameAccount ? undefined : reshareKeyForGuest(run.controller);
     return {
       ...rest,
@@ -3414,7 +3414,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         // 这次尝试里受邀者那边已经打开的连接全部关掉，下一次尝试的连接编号不同。
         for (const connId of wsOpened) append(run, { t: 'ws', connId, kind: 'close' });
         if (run.closing) break;
-        // 分享来的那台拒绝了这个人(主人没同意或刚撤回)：组所在电脑重新核对同意情况，之后不再选它。
+        // 分享来的那台拒绝了这个人(用户没同意或刚撤回)：组所在电脑重新核对同意情况，之后不再选它。
         const reshareKey = reshareKeyForGuest(run.controller);
         if (!current.sameAccount && reshareKey && /\[REMOTE_AGENT_RESHARE_NOT_ALLOWED\]/.test(String(error))) {
           relayDeps.noteReshareDenied?.(current.agentDeviceId, reshareKey);
@@ -4439,7 +4439,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               reshareKey: reshareKeyForGuest(controller),
             }]));
           } catch (error) {
-            // 受邀者只看到中性错误；原始原因只记在本机，组主人排查时才有据可查。
+            // 受邀者只看到中性错误；原始原因只记在本机，组拥有者排查时才有据可查。
             deps.log?.warn('remote agent: a computer in the provider group could not fork the shared task', {
               to: member.agentDeviceId,
               error: remoteAgentErrorInfo(error),
@@ -4703,7 +4703,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         return {};
       case 'reshare':
-        // 转分享：受邀者的组所在电脑报上它分享的人(整体替换它上一份)，主人逐人同意。同账号电脑经组使用不需要同意。
+        // 转分享：受邀者的组所在电脑报上它分享的人(整体替换它上一份)，用户逐人同意。同账号电脑经组使用不需要同意。
         if (!deps.reshare || trustOf(controller) !== 'guest' || deps.reshare.canUse?.(controller) === false) {
           fail('REMOTE_AGENT_INVALID', 'reshare is only for shared users');
         }
@@ -4811,7 +4811,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             fail('REMOTE_AGENT_INVALID', 'the application must provide exactly its own MCP server');
           }
         }
-        // 转分享(provider-sharing.md §4.3)：受邀者的组替它分享的人转来的任务，只在本机主人同意过那个人时运行。
+        // 转分享(provider-sharing.md §4.3)：受邀者的组替它分享的人转来的任务，只在本机用户同意过那个人时运行。
         // 新错误码只回给带了 reshareKey 的组所在电脑；旧版本按「没开放这个供应商」处理，照常换组里下一台。
         const reshareKey = controllerTrust === 'guest' && relayKey ? payload.reshareKey : undefined;
         if (controllerTrust === 'guest' && relayKey && deps.reshare && !deps.reshare.allows(controller, reshareKey)) {
@@ -5239,7 +5239,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     },
     /**
      * 转分享的同意被撤回(provider-sharing.md §4.3)：立即结束匹配控制端(受邀者的组所在电脑)替那个人转来的任务。
-     * 那个人的会话记录与目录留着，主人再同意后还能续接；受邀者删除时随它一起清理。
+     * 那个人的会话记录与目录留着，用户再同意后还能续接；受邀者删除时随它一起清理。
      */
     async abortReshare(match: (controller: string) => boolean, reshareKey: string): Promise<void> {
       await Promise.all([...runs.values()]

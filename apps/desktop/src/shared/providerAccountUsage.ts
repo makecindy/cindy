@@ -1,5 +1,6 @@
 import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
 import type { QianfanPersonalUsageSnapshot } from './qianfanPersonalUsage';
+import type { BailianCodingUsageSnapshot } from './bailianCodingUsage';
 /**
  * providerAccountUsage —— API Key 计费供应商的账户余额 / 用量快照（renderer ↔ main 共享形状）。
  *
@@ -75,6 +76,7 @@ export type ProviderAccountUsageSnapshot =
   | CommandCodeUsageSnapshot
   | BailianPersonalUsageSnapshot
   | QianfanPersonalUsageSnapshot
+  | BailianCodingUsageSnapshot
   | MimoTokenPlanUsageSnapshot;
 
 /** 智谱 GLM Coding Plan 一个计费窗口的已用比例与重置时间。 */
@@ -101,6 +103,7 @@ export interface ZhipuCodingPlanQuotaSnapshot {
 }
 
 export type ProviderAccountUsageError =
+  | 'bailian-confirmation-required'
   | 'official-cli-missing'
   | 'no-credentials'
   | 'updating'
@@ -126,6 +129,8 @@ export type ProviderAccountUsageResult = (
       agent?: AgentKind;
     }
 ) & {
+  /** Local Coding Plan OAuth session state. The confirmation id is single-use. */
+  bailianCodingBinding?: { state: 'confirmed' | 'disconnect-required' } | { state: 'pending'; confirmationId: string };
   /** 本次实际查询端点对应的官方看板；同样随鉴权等失败结果返回。 */
   dashboardUrl?: string;
 };

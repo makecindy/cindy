@@ -51,7 +51,7 @@ export interface OrcaWorkerFormValue {
   role: string;
   /** 手动选择或恢复的完整路线；仅供控制端表单使用，不进入创建协议。 */
   modelSelectionExplicit?: boolean;
-  modelGroup?: { id: string; name: string };
+  modelGroup?: { id: string; name: string; effort?: string };
   agent: OrcaWorkerFormAgentKind;
   /** null = 跟随被控端默认(该 Agent 上次新建任务的选择,回落 Lead 模型)。 */
   model: { id: string; providerId: string | null; effort: string | null; fast: boolean | 'ultrafast' } | null;
@@ -70,8 +70,13 @@ export interface OrcaWorkerFormValue {
 }
 
 /** Worker 的 Agent 在另一台电脑或分享上运行：模型与来源属于那台的目录，不按被控电脑的目录收敛 / 收窄。 */
-export function orcaWorkerAgentElsewhere(form: Pick<OrcaWorkerFormValue, 'agentDeviceId'>): boolean {
-  return typeof form.agentDeviceId === 'string';
+export function orcaWorkerAgentElsewhere(
+  form: Pick<OrcaWorkerFormValue, 'agentDeviceId' | 'executionDeviceId'>,
+  leadAgentDeviceId?: string | null,
+): boolean {
+  const deviceId = form.agentDeviceId === undefined && !form.executionDeviceId
+    ? leadAgentDeviceId : form.agentDeviceId;
+  return typeof deviceId === 'string';
 }
 
 export function parseOrcaExecutionDevices(value: unknown): OrcaExecutionDeviceView[] {
@@ -153,10 +158,11 @@ export function convergeOrcaWorkerModel(
 export function narrowOrcaWorkerProvider(
   form: OrcaWorkerFormValue,
   providers: readonly ProviderView[] | null,
+  leadAgentDeviceId?: string | null,
 ): OrcaWorkerFormValue {
   const model = form.model;
   // 插件引擎 Worker 不走内置供应商目录收窄；另一台电脑(远程供应商)的选择来自那台的目录，已在选择器里收窄过。
-  if (!model || !providers || form.agent === 'acp' || orcaWorkerAgentElsewhere(form)) return form;
+  if (!model || !providers || form.agent === 'acp' || orcaWorkerAgentElsewhere(form, leadAgentDeviceId)) return form;
   const views = [...providers];
   const providerId = model.providerId
     && chatEligibleSourcesForModel(views, model.id, form.agent).some((candidate) => candidate.id === model.providerId)
@@ -212,11 +218,11 @@ function formWireFields(form: OrcaWorkerFormValue) {
   if (form.executionDeviceId && form.remoteDirMode === 'path' && !isAbsoluteOrcaWorkerDir(form.remoteDir ?? '')) {
     throw new Error('[INVALID_PARAMS] execution device working directory must be absolute');
   }
-  const model = form.model;
+  const model = form.modelGroup?.effort && !form.executionDeviceId ? null : form.model;
   return {
     ...(model ? { model: model.id } : {}),
     ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),
-    ...(model?.effort ? { effort: model.effort } : {}),
+    ...(form.modelGroup?.effort ? { effort: form.modelGroup.effort } : model?.effort ? { effort: model.effort } : {}),
     // 选了具体模型就显式发送 Fast(含 false):省略会让被控端沿用 Lead / 默认的 Fast,与表单相反。
     // 「默认」模型(null)才省略,交给被控端一并解析。模型不支持 Fast 时被控端按 false 落。
     ...(model ? { fast: model.fast } : {}),

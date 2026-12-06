@@ -1,4 +1,8 @@
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
+import {
+  captureCindyGroupPlanOwner,
+  resolveActiveCompanionBotIdForSession,
+} from '../scheduler-host/cindyGroupDelivery.js';
 import { runFeishuCard } from '../im/feishu/personalCards.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { createProjectToolCallbacks, type ProjectToolPorts } from './projectToolCallbacks.js';
@@ -9,7 +13,7 @@ import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../shared/subscriptionAccounts
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { dbToMakerAgentKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
 import { getSessionRuntimeControlSnapshot } from '../maker-ipc/sessionRuntimeControl.js';
-import { pluginEngineDescriptors } from '../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, pluginEngineDescriptors } from '../maker-ipc/pluginEnginesIpc.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import { readDeviceProviderCatalog } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -39,6 +43,9 @@ import { importThemePackageFromTask } from '../local-themes/agent.js';
 import { manageAppModels } from '../app-settings/models.js';
 import { runProviderReadRequest } from './providerReadTools.js';
 import { runProviderSharingRequest } from './providerSharingTools.js';
+import { runProviderSettingsRequest } from './providerSettingsTools.js';
+import { handleProviderManagementRequest } from '../provider-group/management.js';
+import { providerGroupReshare } from '../provider-group/reshareRuntime.js';
 import { executeProviderShareManagementCommand, readReceivedProviderShareQuota } from '../device-link/providerShareRuntime.js';
 import { findReceivedShare, providerShareAccessEpoch } from '../device-link/providerShareGuest.js';
 import { createProviderGroupCommandDeps, executeProviderGroupCommand } from '../provider-group/ipc.js';
@@ -89,6 +96,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 
 import {
   createLiziMcpProviders,
+  isProviderSettingsWrite,
   resolveLiziMcpSessionContext,
   setSessionPathAuthorizer,
   type LiziMcpProvider,
@@ -227,6 +235,7 @@ import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { createSkillhubAgentTools } from '../skillhub/agentTools.js';
 import { startGrokDeviceLogin, grokDeviceLoginStatus, cancelGrokDeviceLogin } from '../maker-host/grok-device-login-service.js';
 import { resolveSessionTeammate } from '../maker-ipc/sessionTeammate.js';
+import { refreshAutoModelGroupRoutes } from '../model-groups/desktopResolver.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 
 export interface DesktopMcpProvidersDeps {
@@ -313,8 +322,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     return { ok: true as const, service, sessionId: context.sessionId, requester: row?.title?.trim().slice(0, 120) };
   };
   let redactSshText: ((snapshot: SshHostSnapshotLike, text: string) => string) | undefined;
+  let remoteSshModule: Promise<typeof import('../remote-ssh/index.js')> | null = null;
   const loadRemoteSsh = async () => {
-    const remoteSsh = await import('../remote-ssh/index.js');
+    remoteSshModule ??= import('../remote-ssh/index.js').catch((error) => {
+      remoteSshModule = null;
+      throw error;
+    });
+    const remoteSsh = await remoteSshModule;
     redactSshText = (snapshot, text) =>
       remoteSsh.redactSshSensitiveText(snapshot.config, text);
     return remoteSsh;
@@ -806,6 +820,14 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       }),
       withAccountDataAccess,
       captureFeishuDeliveryOwner: captureFeishuPlanOwner,
+      captureCindyGroupDeliveryOwner: context =>
+        captureCindyGroupPlanOwner(context, {
+          getService: () => tryGetBotGroupChatService()?.agentTools,
+          readLiveGroupSource: sessionId => readGroupToolSource(sessionId),
+          getInputState: sessionId => getTaskActionInputState(sessionId),
+          getSessionInstanceId: sessionId => getTaskActionSession(sessionId)?.instanceId,
+        }),
+      resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
       getLocalDeviceId: deps.getLocalDeviceId,
@@ -1499,6 +1521,28 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           }
           return wrap((service, p: { targetSessionId: string }) => service.getLocalSessionRuntime(p))({ targetSessionId: target.sessionId });
         },
+        getSessionContextWindow: async (params) => {
+          const target = splitControlTarget(params.targetSessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(params.callerSessionId, (remote) =>
+              remote.getSessionContextWindow(target.deviceId, target.sessionId)) as ReturnType<NonNullable<NonNullable<XdtHelperMcpDeps['sessionControl']>['getSessionContextWindow']>>;
+          }
+          return wrap((service, p: { targetSessionId: string }) => service.getSessionContextWindow(p))({ targetSessionId: target.sessionId });
+        },
+        setSessionContextWindow: async (params) => {
+          const target = splitControlTarget(params.targetSessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(params.callerSessionId, (remote) =>
+              remote.setSessionContextWindow({ deviceId: target.deviceId, sessionId: target.sessionId, window: params.window }),
+              'REMOTE_RESULT_UNKNOWN') as ReturnType<NonNullable<NonNullable<XdtHelperMcpDeps['sessionControl']>['setSessionContextWindow']>>;
+          }
+          return wrap((service, p: { targetSessionId: string; window: typeof params.window }) => service.setSessionContextWindow(p))({
+            targetSessionId: target.sessionId,
+            window: params.window,
+          });
+        },
         setSessionRuntime: async (params) => {
           const target = splitControlTarget(params.targetSessionId);
           if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
@@ -1979,10 +2023,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               sshConfigProblem = remoteSsh.remoteSshConfigProblem();
               return pool.list().map(({ config, status }) => ({
                 kind: 'ssh' as const, id: config.id, hostname: config.hostname, port: config.port, user: config.user, connection: status,
+                ...(config.hostKeyAlias ? { hostKeyAlias: config.hostKeyAlias } : {}),
               }));
             },
             sshConfigProblem: () => sshConfigProblem,
-            isSshKeyKnown: async (hostname, port) => (await loadRemoteSsh()).isRemoteHostKeyKnown(hostname, port),
+            isSshKeyKnown: async (hostname, port, hostKeyAlias) => (await loadRemoteSsh()).isRemoteHostKeyKnown(hostname, port, hostKeyAlias),
             readSsh: async (id, options) => {
               const remoteSsh = await loadRemoteSsh();
               await remoteSsh.ensureRemoteHostReady(id, options);
@@ -2101,7 +2146,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             await assertCurrent();
             if (input.operation === 'set' || input.operation === 'provider' || input.operation === 'connection' ||
                 (input.operation === 'mediaGuide' && input.change.action === 'save') ||
-                (input.operation === 'customRoutes' && input.change.action === 'setNote')) await assertTaskActionCurrent();
+                // Every smart-route change except reading writes the global route definitions.
+                (input.operation === 'customRoutes' && input.change.action !== 'list' && input.change.action !== 'get')) await assertTaskActionCurrent();
           };
           return manageAppModels(input, guard, async (name, endpoints, lifetime) => {
             await guard();
@@ -2122,7 +2168,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               });
               if (!started.ok) reject(new Error(started.errorCode));
             });
-          }, signal);
+          }, signal, { refresh: () => refreshAutoModelGroupRoutes({ requireLocalCatalog: true }), pluginEngines: listPluginEngineViews });
         }),
       },
       providerReads: {
@@ -2171,6 +2217,35 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                 preSend: () => { guard(); options?.preSend?.(); } }),
               device, { action: 'manage-share', command }),
           }, assertCurrent);
+        }),
+      },
+      // Provider group and provider-level switches: the settings page's management commands, the
+      // same handler a same-account computer reaches through provider-group:remote.
+      providerSettings: {
+        call: ({ callerSessionId, ...input }) => withAccountDataAccess(callerSessionId, async assertAccess => {
+          const write = isProviderSettingsWrite(input);
+          await assertAccess();
+          if (write) await assertTaskActionCurrent();
+          const actionGuard = write ? captureTaskActionSyncGuard() : undefined;
+          const plugin = !callerSessionId ? getPluginHostToolCaller() : undefined;
+          const owner = activeOwnerScopeKey();
+          const assertCurrent = () => {
+            plugin?.assertCurrent();
+            actionGuard?.();
+            if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_SCOPE_CHANGED');
+          };
+          return runProviderSettingsRequest({ ...input, device: input.device === getDeviceId() ? 'local' : input.device }, {
+            local: async (request, guard) => {
+              return (await handleProviderManagementRequest(request, {
+                assertCaller: guard,
+                onGroupChanged: () => providerGroupReshare.kick('group'),
+              })).result;
+            },
+            remote: (device, request, guard) => invokeProviderManagement(
+              (target, channel, args, options) => remoteInvoke(target, channel, args, { ...options,
+                preSend: () => { guard(); options?.preSend?.(); } }),
+              device, request),
+          }, assertCurrent, Boolean(plugin));
         }),
       },
       piRuntime: {
@@ -2311,7 +2386,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         sessionUrl: (sessionId) => buildHistorySessionDeepLink(sessionId, getDeviceId()),
         remote: deps.historyRemote,
         searchCompanionRooms: async ({ callerSessionId, query, teammateId, roles, fromMs, toMs }) => {
-          // 共享任务里的访客不是账号本人，不能经 Agent 读主人和伙伴的对话。
+          // 共享任务里的访客不是账号本人，不能经 Agent 读用户和伙伴的对话。
           const runtime = isSessionSharedTaskActive(callerSessionId) ? null : activeCompanionCloud();
           return runtime ? runtime.searchOtherRooms(query, { filter: { roles, fromMs, toMs }, ...(teammateId ? { teammateId } : {}) }) : null;
         },

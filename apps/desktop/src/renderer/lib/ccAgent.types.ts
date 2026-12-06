@@ -82,7 +82,7 @@ export interface MessageSessionOrigin {
   senderBotName?: string;
   /** 群成员在伙伴任务卡的话题里说的话，由伙伴转进这件任务：标签写出是谁、在哪个群聊。 */
   groupThread?: MessageSourceGroupThread;
-  /** 本机主人在群里交给「群里的 Cindy」的请求：标签写出来自哪个群、是谁。 */
+  /** 本机用户在群里交给「群里的 Cindy」的请求：标签写出来自哪个群、是谁。 */
   groupRequest?: MessageSourceGroupRequest;
   /**
    * Orca Lead / Worker 互发的消息：发送方角色名（Worker 为其 role）。卡片标题据此写
@@ -496,8 +496,6 @@ export interface Session {
   source?: SessionSource;
   /** 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。 */
   imChannel?: string | null;
-  /** 最近一条有效 user 消息是否由自动化任务发出（不含官方 IM hook）。 */
-  lastUserTurnFromAutomation?: boolean;
   /** This follow-up is also visible as an independent task. */
   sideChatPromoted?: true;
   /** Host-owned teammate link, also used by the existing history API. Display only. */

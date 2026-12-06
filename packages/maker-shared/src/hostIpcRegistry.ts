@@ -28,21 +28,29 @@
  * automatically replayed by the desktop proxy after a lost connection.
  */
 
+import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
+import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
+import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
 import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
 import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
+import { MAKER_GOAL_IPC } from './hostIpcEntries/makerGoal.js';
 import { MAKER_MCP_IPC } from './hostIpcEntries/makerMcp.js';
+import { MAKER_MEMORY_IPC } from './hostIpcEntries/makerMemory.js';
 import { MAKER_MODEL_FAVORITES_IPC } from './hostIpcEntries/makerModelFavorites.js';
 import { MAKER_MODEL_SETTINGS_IPC } from './hostIpcEntries/makerModelSettings.js';
 import { MAKER_PI_PACKAGES_IPC } from './hostIpcEntries/makerPiPackages.js';
 import { MAKER_PLUGINS_IPC } from './hostIpcEntries/makerPlugins.js';
 import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js';
+import { MAKER_SCHEDULE_IPC } from './hostIpcEntries/makerSchedule.js';
 import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
+import { MAKER_TASK_PROJECTIONS_IPC } from './hostIpcEntries/makerTaskProjections.js';
+import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscriptionAccounts.js';
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { PLUGIN_MARKET_IPC } from './hostIpcEntries/pluginMarket.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
@@ -86,7 +94,7 @@ export type HostIpcSchema = (
   | { readonly type: 'number'; readonly integer?: boolean }
   | { readonly type: 'boolean'; readonly literal?: boolean }
   | { readonly type: 'void' }
-  /** Open JSON from upstream responses or Skill frontmatter. */
+  /** Open JSON: upstream responses, Skill frontmatter, nested scheduler config and snapshots. */
   | { readonly type: 'json' }
   | {
     readonly type: 'array';
@@ -112,9 +120,16 @@ export type HostIpcSchema = (
     readonly type: 'oneOf';
     readonly variants: readonly HostIpcSchema[];
   }
+
 ) & {
   /** Object property or trailing positional param: may be absent (JSON drops `undefined`; proxy trims trailing `undefined`). */
   readonly optional?: boolean;
+  /**
+   * Opt-in for patch inputs whose explicit own undefined means "clear this
+   * field": the desktop proxy encodes those keys as null so JSON does not drop
+   * them. Create inputs and unrelated channels keep their own semantics.
+   */
+  readonly encodeUndefinedAsNull?: true;
   /** When true, `null` is accepted in addition to the declared type. */
   readonly nullable?: boolean;
 };
@@ -130,8 +145,18 @@ export interface HostIpcEntry {
   readonly params: readonly HostIpcSchema[];
   /** Exact result shape; behaviour tests check real handler output against it. */
   readonly result: HostIpcSchema;
-  /** Proxy timeout. Embedded IPC has none, so the default is generous. */
+  /**
+   * Proxy timeout. Embedded IPC has none, so the default is generous; a channel
+   * whose handler keeps working after it accepts the request declares a longer,
+   * finite bound here.
+   */
   readonly timeoutMs?: number;
+  /**
+   * The handler starts work before it answers (run-now waits for the run). A
+   * missing reply after sending then means the work may have started, so the
+   * proxy answers RESULT_UNKNOWN instead of a transport failure.
+   */
+  readonly awaitsAcceptedWork?: true;
 }
 
 export const HOST_IPC_PROTOCOL = 1;
@@ -175,22 +200,32 @@ export interface HostIpcManifest {
 }
 
 /** One file per family in `hostIpcEntries/`; keys sorted (registry test). */
+export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
+
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
+  'bot-directory': BOT_DIRECTORY_IPC,
   'bot-im-settings': BOT_IM_SETTINGS_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
+  'git-worktree': GIT_WORKTREE_IPC,
+  'maker-binary-version': MAKER_BINARY_VERSION_IPC,
   'maker-browser': MAKER_BROWSER_IPC,
   'maker-compaction': MAKER_COMPACTION_IPC,
   'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
   'maker-core-settings': MAKER_CORE_SETTINGS_IPC,
+  'maker-goal': MAKER_GOAL_IPC,
   'maker-mcp': MAKER_MCP_IPC,
+  'maker-memory': MAKER_MEMORY_IPC,
   'maker-model-favorites': MAKER_MODEL_FAVORITES_IPC,
   'maker-model-settings': MAKER_MODEL_SETTINGS_IPC,
   'maker-pi-packages': MAKER_PI_PACKAGES_IPC,
   'maker-plugins': MAKER_PLUGINS_IPC,
   'maker-runtime-routes': MAKER_RUNTIME_ROUTES_IPC,
+  'maker-schedule': MAKER_SCHEDULE_IPC,
   'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
+  'maker-subscription-accounts': MAKER_SUBSCRIPTION_ACCOUNTS_IPC,
+  'maker-task-projections': MAKER_TASK_PROJECTIONS_IPC,
   'maker-usage': MAKER_USAGE_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
   skillhub: SKILLHUB_IPC,
@@ -259,6 +294,7 @@ function isJsonValue(value: unknown, depth = 0): boolean {
  * position names object keys but never values; the Host logs it as is, so a
  * schema with user data as object keys needs a keyless position first.
  */
+
 export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'value'): string | null {
   if (schema.nullable && value === null) return null;
   switch (schema.type) {

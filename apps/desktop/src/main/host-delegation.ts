@@ -15,11 +15,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { IpcMainInvokeEvent } from 'electron';
+import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
-import { createIpcError } from '../shared/ipc-errors.js';
+import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
+import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
-import { startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 
 export interface HostDelegationConfig {
   readonly baseUrl: string;
@@ -85,6 +87,25 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
+        if (path === '/api/auth/state' && response.status === 401) {
+          throw new HostEventAuthorizationError('Host authorization is required');
+        }
+        if (path.startsWith('/control/im-client/')) {
+          let code: unknown;
+          try { code = (JSON.parse(text) as { error?: unknown } | null)?.error; } catch { /* No typed response. */ }
+          if (code === 'owner_scope_changed') throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+          if (response.status === 404 && !isIpcErrorCode(code))
+            throw createIpcError('UNSUPPORTED_CAPABILITY', 'This Host cannot manage IM transport from the client');
+          if (code === 'owner_runtime_unavailable' || code === 'host_instance_required')
+            throw createIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
+          if (response.status === 401 || response.status === 403)
+            throw createIpcError('PERMISSION_DENIED', 'The Host refused the IM settings request');
+          throw createIpcError(isIpcErrorCode(code) ? code : 'CONNECTION_FAILED', 'The Host rejected the IM settings request');
+        }
+        if (path === '/api/sessions/get' && response.status === 409 &&
+          text && JSON.parse(text)?.error === 'owner_scope_changed') {
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        }
         // Account-switch & in-Host login routes return sanitized `{ error: CODE }` (S5).
         // Preserve fixed uppercase error codes in `[CODE]` format so renderer handlers
         // (e.g. RUNNING_TURNS_CONFIRMATION_REQUIRED §8.5) can react deterministically.
@@ -291,6 +312,7 @@ export function createHostRelaunchActivityClientDelegate(
 export interface HostDelegatedIpcDeps {
   readonly forwardProjectWrite?: (client: HostClient, event: IpcMainInvokeEvent, input: unknown) => Promise<unknown>;
   readonly assertTrusted?: (event: IpcMainInvokeEvent) => void;
+  readonly readOwnerStamp?: () => DataOwnerPushStamp | null;
   readonly client: HostClient;
   /** Newly delegated approval paths require the real registered top-level window. */
   readonly authorizePluginApproval?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => boolean;
@@ -393,6 +415,28 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
         } catch {
           return { busy: true, categories: [], companionNames: [] };
         }
+      }
+      if (entry.channel === 'local-db:sessions:get' && args[1] !== undefined &&
+          args[1] !== DEVICE_LINK_RECONCILIATION_PROBE_MARKER) {
+        if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
+        deps.assertTrusted(event);
+        const expected = args[1];
+        const matchesExpected = (stamp: unknown) =>
+          isDataOwnerPushStamp(stamp) && isDataOwnerPushStamp(expected) &&
+          stamp.dataOwnerId === expected.dataOwnerId &&
+          stamp.ownerGeneration === expected.ownerGeneration;
+        if (!matchesExpected(deps.readOwnerStamp?.()))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        const response = await deps.client.request(entry.path, {
+          sessionId: args[0],
+          owner: expected,
+        }) as { owner?: unknown; session?: unknown } | null;
+        if (!matchesExpected(deps.readOwnerStamp?.()))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        // A Host predating scoped reads can answer with an ordinary session row.
+        if (!response || !Object.hasOwn(response, 'session') || !matchesExpected(response.owner))
+          throw createIpcError('UNSUPPORTED_CAPABILITY', 'Host did not verify the account for this read');
+        return response.session;
       }
       const response = await deps.client.request(entry.path, entry.body(args));
       return entry.map ? entry.map(response) : response;
@@ -538,6 +582,40 @@ export function registerHostDelegatedSync(input: {
 }
 
 /**
+ * Whether a Host-stamped push belongs to the account the windows currently show.
+ * Anything missing or malformed is rejected: an unstamped event cannot prove its owner.
+ */
+export function pushBelongsToOwner(
+  ownerStamp: unknown,
+  current: { readonly dataOwnerId: string | null; readonly ownerGeneration: number },
+): boolean {
+  if (!ownerStamp || typeof ownerStamp !== 'object') return false;
+  const stamp = ownerStamp as { dataOwnerId?: unknown; ownerGeneration?: unknown };
+  if (typeof stamp.dataOwnerId !== 'string' || typeof stamp.ownerGeneration !== 'number') return false;
+  return stamp.dataOwnerId === current.dataOwnerId
+    && stamp.ownerGeneration === current.ownerGeneration;
+}
+
+/**
+ * Whether the windows may show this Host scheduler event: no account switch in
+ * progress, and the Host stamp matches the account the Host last reported (the
+ * delegated auth state in client mode). A different local process generation is
+ * not a mismatch by itself.
+ */
+export function forwardScheduleEvent(input: {
+  readonly event: unknown;
+  readonly ownerStamp: unknown;
+  readonly boundaryPending: boolean;
+  readonly currentOwner: { readonly dataOwnerId: string | null; readonly ownerGeneration: number };
+  readonly send: (event: unknown) => void;
+}): boolean {
+  if (input.boundaryPending) return false;
+  if (!pushBelongsToOwner(input.ownerStamp, input.currentOwner)) return false;
+  input.send(input.event);
+  return true;
+}
+
+/**
  * Relay the host's runtime event stream into every window on the same push
  * channel the embedded runtime uses.
  */
@@ -545,6 +623,7 @@ export interface HostEventBridgeInput {
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
+  readonly owner?: () => { dataOwnerId: string | null; ownerGeneration: number };
   readonly broadcast: (payload: unknown) => void;
   readonly onSettingsChanged?: (domain: string, value: unknown) => void;
   readonly onSessionChanged?: (event: unknown) => void;
@@ -559,6 +638,7 @@ export interface HostEventBridgeInput {
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
   readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
+  readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
   readonly beforeEvents?: (signal: AbortSignal) => Promise<void>;
@@ -568,15 +648,39 @@ export interface HostEventBridgeInput {
  * Relay the host's runtime event stream into every window on the same push
  * channel the embedded runtime uses.
  */
-export function startHostEventBridge(input: HostEventBridgeInput): (() => void) & { reconnect(): void } {
+export function startHostEventBridge(input: HostEventBridgeInput) {
+  let subscribedOwner: ReturnType<NonNullable<HostEventBridgeInput['owner']>> | undefined;
+  const refreshOwner = () => {
+    const owner = input.owner?.();
+    if (subscribedOwner && owner && (owner.dataOwnerId !== subscribedOwner.dataOwnerId
+      || owner.ownerGeneration !== subscribedOwner.ownerGeneration)) {
+      subscribedOwner = undefined;
+      connection.reconnect();
+    }
+  };
   const connection = startHostEventStream({
     confirmations: true,
-    open: (query, signal) => fetch(`${input.baseUrl}/events${query}`, {
-      headers: { authorization: `Bearer ${input.token}`,
-        ...(input.instanceId ? { 'x-cindy-host-instance': input.instanceId } : {}) }, signal, redirect: 'error',
-    }),
+    open: async (query, signal) => {
+      subscribedOwner = undefined;
+      if (input.owner) await input.beforeEvents?.(signal);
+      signal.throwIfAborted();
+      const owner = input.owner?.();
+      subscribedOwner = owner;
+      return fetch(`${input.baseUrl}/events${query}`, {
+        headers: { authorization: 'Bearer ' + input.token,
+          ...(input.instanceId ? { 'x-cindy-host-instance': input.instanceId } : {}),
+          ...(owner ? {
+            'x-cindy-host-owner': owner.dataOwnerId ?? '',
+            'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+          } : {}),
+        }, signal, redirect: 'error',
+      });
+    },
+    beforeEvents: async (signal) => {
+      await input.beforeEvents?.(signal);
+      if (!signal.aborted) refreshOwner();
+    },
     onState: state => input.onConnectionState?.(state),
-    beforeEvents: input.beforeEvents,
     onError: input.onError,
     onEvent: payload => {
       if (payload?.type === 'input_projection') {
@@ -586,9 +690,15 @@ export function startHostEventBridge(input: HostEventBridgeInput): (() => void) 
       } else if (payload?.type === 'interaction_dismissed') {
         input.onInteractionDismissed?.({ sessionId: payload.sessionId, requestId: payload.requestId, reason: payload.reason });
       } else if (payload?.type === 'auth_changed') {
-        input.onAuthChanged?.(payload);
+        // A replay may contain an owner event older than the preflight snapshot.
+        if (!subscribedOwner || typeof payload.ownerGeneration !== 'number'
+          || payload.ownerGeneration >= subscribedOwner.ownerGeneration) input.onAuthChanged?.(payload);
+      } else if (payload?.type === 'schedule_event') {
+        input.onScheduleEvent?.(payload.event, payload.ownerStamp);
       } else if (payload?.type === 'plugin_push') {
         input.onPluginPush?.(payload.channel, payload.payload, payload.ownerStamp);
+      } else if (payload?.type === 'group_resource_changed' && typeof payload.groupId === 'string') {
+        input.onPluginPush?.('maker:bot-group:changed', { groupId: payload.groupId, change: 'updated' }, payload.ownerStamp);
       } else if (payload?.type === 'settings_changed') {
         input.onSettingsChanged?.(payload.domain, payload.value);
       } else if (payload?.type === 'appearance_changed') {
@@ -612,5 +722,8 @@ export function startHostEventBridge(input: HostEventBridgeInput): (() => void) 
       }
     },
   });
-  return Object.assign(() => connection.stop(), { reconnect: () => connection.reconnect() });
+  return Object.assign(() => connection.stop(), {
+    reconnect: () => connection.reconnect(),
+    refreshOwner,
+  });
 }

@@ -242,7 +242,7 @@ for (const state of ['failed', 'disabled']) {
       request: async () => respond(),
       // As main.ts: the status the Host publishes also goes to the catalog.
       publish: status => listProviders.noteCredentialStatus(status),
-      onKeyChanged: () => {},
+      onKeyChanged: () => {}, isProfileHeld: () => false, profileHoldGeneration: () => 0,
     });
     t.after(() => access.close());
     assert.equal((await access.start()).state, 'ok');

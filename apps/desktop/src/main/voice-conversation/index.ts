@@ -872,6 +872,8 @@ export function registerVoiceConversationIpc(deps: {
       const scenarioIds = Array.isArray(value.scenarioIds)
         ? value.scenarioIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
         : undefined;
+      const split =
+        value.split === 'core' || value.split === 'held-out' ? value.split : 'all';
       const runs =
         typeof value.runs === 'number' && Number.isFinite(value.runs)
           ? Math.max(1, Math.min(10, Math.floor(value.runs)))
@@ -945,6 +947,7 @@ export function registerVoiceConversationIpc(deps: {
         mode: 'cdp',
         targetKind,
         scenarioIds,
+        split,
         runs,
         probeProtocol,
         audioVad,
