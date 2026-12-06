@@ -93,6 +93,7 @@ function refreshPluginApps(
           const page = getPluginToolUi(ghost.manifest)?.resources.find(resource => resource.uri === uri);
           return page?.assetRoot ? { file: page.file, assetRoot: page.assetRoot } : undefined;
         },
+        browserFeatures: () => undefined,
         domains: pluginUiDomains(ghost.manifest),
         assertCurrent,
         createTransport: () =>

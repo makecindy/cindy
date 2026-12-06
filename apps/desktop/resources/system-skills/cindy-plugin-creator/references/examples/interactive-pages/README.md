@@ -123,4 +123,4 @@ upload_files。工具检查它确实来自本次插件运行期间的选择，�
 
 ### 将单文件示例拆成本机页面
 
-例如保留 `static/ui/page.html`，把入口样式和脚本拆成同目录下的 `style.css` 和 `page.js`，在该资源的 `file: "ui/page.html"` 旁加 `assetRoot: "ui"`。HTML 使用 `<link rel="stylesheet" href="./style.css">` 和 `<script type="module" src="./page.js"></script>`。模块可以继续相对导入其它模块。需要在远程电脑或手机展示时，沿用这里的单文件构建。
+例如保留 `static/ui/page.html`，把入口样式和脚本拆成同目录下的 `style.css` 和 `page.js`，在该资源的 `file: "ui/page.html"` 旁加 `assetRoot: "ui"`。HTML 使用 `<link rel="stylesheet" href="./style.css">` 和 `<script type="module" src="./page.js"></script>`。模块可以继续相对导入其它模块。需要在远程电脑或手机展示时，沿用这里的单文件构建，并省略该资源的 `assetRoot`。

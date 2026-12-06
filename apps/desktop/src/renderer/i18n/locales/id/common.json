@@ -25682,6 +25682,7 @@
     "pluginRevoked": "Plugin dinonaktifkan atau berubah. Halaman ini sudah tidak berlaku.",
     "invalidCspDomain": "Aplikasi mendeklarasikan domain yang tidak valid dalam kebijakan keamanan kontennya. Pratinjau diblokir.",
     "pluginCspRejected": "Halaman meminta domain yang tidak dideklarasikan dan diblokir.",
+    "openOnPluginComputer": "Buka halaman ini di komputer yang menjalankan plugin ini.",
     "filesOnExecutionComputer": "Lihat isi berkas di komputer eksekutor",
     "awaitingApproval": "Menunggu persetujuanmu",
     "pendingApprovals": "{{count}} menunggu persetujuan",

@@ -25577,6 +25577,7 @@
     "pluginRevoked": "플러그인이 비활성화되거나 변경되어 이 페이지를 사용할 수 없습니다.",
     "invalidCspDomain": "앱의 콘텐츠 보안 정책에 잘못된 도메인이 포함되어 있어 미리보기가 차단되었습니다.",
     "pluginCspRejected": "페이지에서 선언되지 않은 도메인을 요청하여 로드를 차단했습니다.",
+    "openOnPluginComputer": "이 플러그인이 실행 중인 컴퓨터에서 이 페이지를 여세요.",
     "filesOnExecutionComputer": "파일 내용은 실행 컴퓨터에서 확인하세요",
     "awaitingApproval": "승인을 기다리고 있어요",
     "pendingApprovals": "승인 대기 {{count}}개",

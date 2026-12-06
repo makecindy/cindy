@@ -25998,6 +25998,7 @@
     "pluginRevoked": "El complemento se desactivó o cambió. Esta página ya no está disponible.",
     "invalidCspDomain": "La vista previa se bloqueó porque la política de seguridad de contenido de la aplicación incluye un dominio no válido.",
     "pluginCspRejected": "La página solicitó un dominio no declarado y se bloqueó.",
+    "openOnPluginComputer": "Abre esta página en la computadora donde se ejecuta este complemento.",
     "filesOnExecutionComputer": "Ver el contenido del archivo en la computadora de ejecución",
     "awaitingApproval": "Esperando tu aprobación",
     "pendingApprovals": "{{count}} aprobaciones pendientes",

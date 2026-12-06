@@ -372,6 +372,80 @@ it('revokes old Views and transports when the approved package moves directories
   }
 });
 
+// 存量兼容，unit：eeb35b2637 的真实安装目录和批准 receipt（无 assetRoot）。
+// 现有测试用当前安装器写 receipt，会掩盖新宿主拒绝旧快照或意外授予新能力的问题。
+// 最小输入是一个已启用的单文件页面。只启动新版宿主，不运行安装或批准流程。
+it('opens an already approved pre-assetRoot installation without changing its grants', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-app-upgrade-'));
+  state.realFiles = true;
+  const manager = new GhostManager({ getRootDir: () => path.join(tmp, 'brain') });
+  let host: McpAppsHost | undefined;
+  try {
+    await fs.cp(new URL('./fixtures/pre-asset-root/', import.meta.url), tmp, { recursive: true });
+    const receiptPath = path.join(tmp, 'brain-install-state', '_ns', '_root', 'perf-app.json');
+    const before = await fs.readFile(receiptPath, 'utf8');
+    const receipt = JSON.parse(before);
+    const ghosts = manager.list();
+    expect(ghosts).toHaveLength(1);
+    const ghost = ghosts[0]!;
+    expect(ghost).toMatchObject({ enabled: true, approval: { state: 'approved', revision: receipt.revision } });
+
+    let configs = new Map<string, () => AppServerConfig>();
+    const registry = createPluginAppRegistry(next => { configs = next; });
+    registry.refreshPluginApps(ghosts, {
+      available: () => true,
+      find: id => manager.findInstalledInstance(id) ?? null,
+      evidence: id => manager.approvedInstallEvidence(id),
+      verify: id => manager.readInstalledInstanceAppAuth(id),
+    });
+    const config = configs.get(pluginAppServerId(ghost))!();
+    const uri = 'ui://page';
+    expect(config.plugin!.assetPage(uri)).toBeUndefined();
+    expect(config.plugin!.browserFeatures(uri)).toBeUndefined();
+    const owner = {};
+    host = new McpAppsHost({
+      owner: () => owner, config: id => configs.get(id)?.(),
+      readCard: async () => { throw new Error('unexpected card read'); },
+      writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
+      pluginFiles: { describe: async () => null, read: async () => new Response(null, { status: 404 }) },
+    });
+    const doc = await host.openResource('renderer:1', 'task', {
+      config, id: 'main', title: 'Main', serverId: config.id, serverRevision: host.serverRevision(config),
+      resourceUri: uri, assertCurrent: () => config.plugin!.assertCurrent(),
+    }, {});
+    expect(doc.html).toContain('<body>Page</body>');
+    await host.dispatch('renderer:1', 'task', doc.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'Perf App', version: '1' }, appCapabilities: {} } });
+    const events = await host.poll('renderer:1', 'task', doc.viewId, 0);
+    const initialized = events.map(event => event.message).find(message => message && 'id' in message && message.id === 1);
+    const capabilities = initialized && 'result' in initialized ? initialized.result.hostCapabilities : undefined;
+    expect(capabilities).toBeDefined();
+    expect(capabilities).not.toHaveProperty(['experimental', 'cindy/package-assets']);
+    expect(await fs.readFile(receiptPath, 'utf8')).toBe(before);
+  } finally {
+    await host?.reset();
+    manager.disposeNotificationIndex();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+/*
+ * 测试价值（线上性能报告 GLOBAL-54SD-M26R：消除 assertCurrent 双重读盘与 assertCurrentView 3–4× 放大）
+ * - 生产入口与可观察结果：真实 GhostManager.readInstalledInstanceAppAuth + createPluginAppRegistry +
+ *   McpAppsHost(assertViewAuthorized / poll) + 真实 PluginMarketLedger 与 migration-ledger.json；
+ *   断言单次 assertCurrent() 与 assertViewAuthorized() 仅打开一次 receipt、零市场账本读取、零 migration
+ *   ledger 读取，单次 poll() 仅在 await 前后各校验一次（2 次 receipt 读取，不再放大至 14 次）；
+ *   同时对照旧 findInstalledInstance + approvedInstallEvidence 路径验证其确实触发 2× receipt + 市场账本 +
+ *   migration ledger 读取。
+ * - Bug／规则依据：GLOBAL-54SD-M26R 主进程 profile（assertCurrentView/view/assertCurrent 占 3,565.9ms / 17.3%）；
+ *   docs/dev-rules/plugin-security-and-authoring.md 权限安全不变量与存量兼容红线。
+ * - 现有覆盖缺口：上方测试全部使用内存 mock 的 find/evidence，无法观测真实 GhostManager 同步读盘次数、
+ *   市场账本／migration ledger 读取与 McpAppsHost.assertCurrentView 的同步重复放大。
+ * - 最小失败输入：安装 1 个真实带 UI/Host View 的 .cindy 插件并落盘 migration-ledger.json，执行一次
+ *   assertCurrent()、assertViewAuthorized() 与 poll()。
+ * - tier：unit（临时目录、真实 zip 与 receipt 文件，无子进程／网络）。
+ * - 实测耗时：见单测运行输出（< 1s，pnpm --dir apps/desktop exec vitest run src/main/mcp-integrations/__tests__/pluginAppRegistry.test.ts）。
+ */
 async function installRealUiPlugin(tmp: string, id = 'perf-app') {
   const rootDir = path.join(tmp, 'brain');
   const ledgerDir = path.join(tmp, 'plugin-market');

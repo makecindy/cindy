@@ -562,7 +562,10 @@ export class McpAppsHost {
     if (!config || this.serverRevision(config) !== serverRevision)
       throw new Error('MCP_APP_SERVER_CHANGED');
     config.plugin?.assertCurrent(sessionId ?? undefined);
-    if (caller.startsWith('device:') && config.plugin && hasExecutionComputerFile(record))
+    const remote = caller.startsWith('device:');
+    const page = config.plugin?.assetPage(resourceUri);
+    if (remote && page) throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+    if (remote && config.plugin && hasExecutionComputerFile(record))
       throw new Error('MCP_APP_FILES_LOCAL_ONLY');
     const connectionId = record?.connectionId;
     const registered = connectionId ? this.connections.get(connectionId) : undefined;
@@ -617,7 +620,6 @@ export class McpAppsHost {
       )
         throw new Error('MCP_APP_VIEW_LIMIT');
       const viewId = randomUUID();
-      const remote = caller.startsWith('device:');
       const document: McpAppDocument = {
         sdk: { source: hostAppSdkAsset.source, addons: remote ? {
           'cindy/view-state': hostAppSdkAsset.addons['cindy/view-state'],
@@ -746,8 +748,7 @@ export class McpAppsHost {
         this.sweepTimer.unref();
       }
       const assertView = () => this.assertCurrentView(viewId, view);
-      const page = caller.startsWith('renderer:') && this.deps.pluginFiles ? config.plugin?.assetPage?.(resourceUri) : undefined;
-      if (page && config.plugin) {
+      if (page && config.plugin && caller.startsWith('renderer:') && this.deps.pluginFiles) {
         const plugin = config.plugin;
         view.assets = createPluginAssets(plugin.directory, page.assetRoot, page.file, Buffer.byteLength(resource.html), async () => {
           if (view.closing || view.suspended || this.views.get(viewId) !== view) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
