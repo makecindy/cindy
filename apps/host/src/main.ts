@@ -223,6 +223,8 @@ import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-c
 import { createHostIpcRoute } from './ipc-route.mjs';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
+import { resolveModelCompactionPct } from '../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
 import { readImProjectionProviders as readImProviders } from './ipc-bindings/im-projection-providers.js';
 import { createHostImDefaultSettingsPrepare } from './ipc-bindings/bot-im-settings.js';
@@ -2621,6 +2623,20 @@ const hostSessionControl = createHostSessionControl({
   isSelfDeviceId: id => id === currentDeviceId,
   getKnownDeviceName: id => deviceLink?.getKnownDeviceName(id) ?? null,
   readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
+  readSessionContextWindow: async id => {
+    if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Host agent runtime is not ready');
+    const graph = agentGraph;
+    const route = await readHostSessionContextWindowRoute(id, null, input => graph.modelWindow.resolveSessionContextWindowBounds(input));
+    if (!route) return null;
+    return { ...route, compactionPercent: resolveModelCompactionPct(getActiveCatalog(), route.agent, route.providerId, route.modelId) };
+  },
+  commitSessionContextWindowBudget: async ({ sessionId, budget, beforeMutation }) => {
+    await runtimeSelection.assertReviewSettingsUnlocked(sessionId);
+    await beforeMutation();
+    await serverDeps.updateSession(sessionId, { contextWindowBudget: budget });
+  },
+  detachSessionModelGroup: async (id, beforeMutation) =>
+    (await hostModelGroups.handlers.unbindSession({ sessionId: id }, undefined, beforeMutation)).unbound,
   assertLocalOrcaExecution: async (id, row) => {
     if (!orca) throw new Error('Collaboration runtime is unavailable');
     await orca.assertLocalExecution(id, row);

@@ -37,13 +37,17 @@ export function parseProviderManagementRequest(raw: unknown): ProviderManagement
 
 export async function handleProviderManagementRequest(
   raw: unknown,
-  options: { onGroupChanged?: (providerId: string) => void } = {},
+  options: { onGroupChanged?: (providerId: string) => void; assertCaller?: () => void } = {},
 ): Promise<ProviderManagementReply> {
-  const assertCurrent = captureProviderManagementScope();
+  const assertOwner = captureProviderManagementScope();
+  const assertCurrent = () => { assertOwner(); options.assertCaller?.(); };
   const request = parseProviderManagementRequest(raw);
-  const execute = async (): Promise<unknown> => request.action === 'manage-group'
-    ? executeProviderGroupCommand(createProviderGroupCommandDeps(options), request.command)
-    : executeProviderShareManagementCommand(request.command);
+  const execute = async (): Promise<unknown> => {
+    assertCurrent();
+    return request.action === 'manage-group'
+      ? executeProviderGroupCommand(createProviderGroupCommandDeps(options), request.command)
+      : executeProviderShareManagementCommand(request.command, assertCurrent);
+  };
   const reads = request.action === 'manage-group'
     ? GROUP_READS.has(request.command.action)
     : SHARE_READS.has(request.command.action);
