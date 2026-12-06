@@ -26602,6 +26602,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "操作结果暂未确认。请先查看云电脑状态，再决定是否重试。",
     "badge": "云主机",
     "defaultNameWithPlace": "云主机 · {{place}}",
     "specs": {

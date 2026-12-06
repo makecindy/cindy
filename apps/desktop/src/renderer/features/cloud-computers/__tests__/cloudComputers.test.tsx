@@ -115,6 +115,27 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     expect(result.current.machines[0]?.power?.failed).toBe(true);
   });
 
+  it.each(['power', 'reconnect'] as const)('reconciles an unknown %s receipt with a fresh read and no replay', async (action) => {
+    const machine = makeMachine();
+    const cloudComputerList = vi.fn().mockResolvedValue({ supported: true, maxComputers: 2, machines: [machine] });
+    const cloudComputerPower = vi.fn().mockRejectedValue(new Error('[RESULT_UNKNOWN] Receipt lost'));
+    const cloudComputerReconnect = vi.fn().mockRejectedValue(new Error('[RESULT_UNKNOWN] Receipt lost'));
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      deviceLink: { cloudComputerList, cloudComputerPower, cloudComputerReconnect },
+    };
+    const { result } = renderHook(() => useCloudComputers({ enabled: true }));
+    await waitFor(() => expect(result.current.machines).toHaveLength(1));
+    await act(async () => {
+      const outcome = action === 'power'
+        ? await result.current.runPower(machine, 'reboot')
+        : await result.current.requestReconnect(machine);
+      expect(outcome).toEqual({ ok: false, code: 'RESULT_UNKNOWN' });
+    });
+    expect(cloudComputerList).toHaveBeenCalledTimes(2);
+    expect(cloudComputerPower).toHaveBeenCalledTimes(action === 'power' ? 1 : 0);
+    expect(cloudComputerReconnect).toHaveBeenCalledTimes(action === 'reconnect' ? 1 : 0);
+  });
+
   it('offers a retry when the first cloud host list read fails with no cached machines', async () => {
     const cloudComputerList = vi.fn()
       .mockRejectedValueOnce(new Error('Network disconnected'))

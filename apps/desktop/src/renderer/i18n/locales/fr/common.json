@@ -27071,6 +27071,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Le résultat n’a pas pu être confirmé. Vérifiez l’état de l’ordinateur cloud avant de réessayer.",
     "badge": "Hôte Cloud",
     "defaultNameWithPlace": "Hôte Cloud · {{place}}",
     "specs": {

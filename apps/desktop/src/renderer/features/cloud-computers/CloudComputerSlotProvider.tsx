@@ -291,6 +291,8 @@ export function CloudComputerSlotProvider({
         toast.success(t(`cloudComputer.power.requested.${action}`));
       } else if (result.code === 'STATE_CHANGED') {
         toast.error(t('cloudComputer.power.stateChanged'));
+      } else if (result.code === 'RESULT_UNKNOWN') {
+        toast.error(t('cloudComputer.operationResultUnknown'));
       } else if (result.code === 'PERMISSION_DENIED') {
         toast.error(t('cloudComputer.power.permissionDenied'));
       } else {

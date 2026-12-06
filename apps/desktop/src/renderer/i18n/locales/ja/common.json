@@ -26607,6 +26607,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "結果を確認できませんでした。再試行する前にクラウドコンピューターの状態を確認してください。",
     "badge": "クラウドホスト",
     "defaultNameWithPlace": "クラウドホスト · {{place}}",
     "specs": {

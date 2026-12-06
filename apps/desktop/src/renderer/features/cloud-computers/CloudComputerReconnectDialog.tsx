@@ -47,7 +47,7 @@ export function CloudComputerReconnectDialog({
   const { t } = useTranslation();
   const [submitting, setSubmitting] = useState(false);
   const [startedInSession, setStartedInSession] = useState(false);
-  const [errorCode, setErrorCode] = useState<'UNAVAILABLE' | 'PERMISSION_DENIED' | 'FAILED' | null>(null);
+  const [errorCode, setErrorCode] = useState<Extract<CloudComputerReconnectOutcome, { ok: false }>['code'] | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const activeWindow = machine ? hasActiveReconnectWindow(machine, nowMs) : false;
@@ -191,7 +191,7 @@ export function CloudComputerReconnectDialog({
                 ))}
               </ol>
 
-              {errorCode && (
+              {errorCode && !(errorCode === 'RESULT_UNKNOWN' && activeWindow) && (
                 <div className="flex items-start gap-2 rounded-lg border border-[var(--error-border)] bg-[var(--surface)] px-3 py-2 text-12 text-[var(--error-fg)]">
                   <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden />
                   <span>
@@ -199,7 +199,9 @@ export function CloudComputerReconnectDialog({
                       ? t('cloudComputer.reconnect.errorUnavailable')
                       : errorCode === 'PERMISSION_DENIED'
                         ? t('cloudComputer.reconnect.errorPermission')
-                        : t('cloudComputer.reconnect.errorFailed')}
+                        : errorCode === 'RESULT_UNKNOWN'
+                          ? t('cloudComputer.operationResultUnknown')
+                          : t('cloudComputer.reconnect.errorFailed')}
                   </span>
                 </div>
               )}
