@@ -348,8 +348,8 @@ test("client CI keeps the complete sharded and targeted unit gates on Windows", 
 	// conditional real-upgrade job on a supported runner behind the required check,
 	// using shallow base-SHA fetch instead of full-history clone.
 	assert.match(runnerChecks, /^          lfs: true$/m);
-	assert.doesNotMatch(runnerChecks, /^          fetch-depth: 0$/m);
-	assert.match(runnerChecks, /^      - name: Fetch comparison base commit$/m);
+	assert.match(runnerChecks, /^          fetch-depth: 1\r?\n          lfs: true$/m);
+	assert.doesNotMatch(runnerChecks, /--unshallow/);
 	assert.match(runnerChecks, /^        id: database-changes\r?\n        run: node scripts\/ci-database-tests\.mjs detect$/m);
 	assert.match(runnerChecks, /^        if: needs\.changes\.outputs\.database_maybe == 'true' && steps\.database-changes\.outputs\.required == 'true'\r?\n        run: node scripts\/ci-database-tests\.mjs run$/m);
 	assert.doesNotMatch(runnerChecks, /continue-on-error:/);

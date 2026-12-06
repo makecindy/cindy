@@ -1245,19 +1245,8 @@ jobs:
       - name: Checkout client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 1
           lfs: true
-
-      - name: Fetch comparison base commit
-        if: needs.changes.outputs.database_maybe == 'true'
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || '' }}
-        run: |
-          if echo "$BASE_SHA" | grep -Eq '^[0-9a-fA-F]{40}$' && ! echo "$BASE_SHA" | grep -Eq '^0+$'; then
-            if ! git rev-parse --verify --quiet "${BASE_SHA}^{commit}" >/dev/null; then
-              git fetch --no-tags --depth=1 origin "$BASE_SHA" || git fetch --no-tags --unshallow origin
-            fi
-          fi
 
       - name: Keep temp files on the workspace drive
         shell: pwsh
