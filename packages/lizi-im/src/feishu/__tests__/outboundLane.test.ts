@@ -464,10 +464,11 @@ describe('feishu outbound lane routing', () => {
     const angle = ' / Alex (note,@Alex) <team@example.test> (via (ops,@Alex)) / (from @Alex)\r\n\t< "a b"@example.test >';
     const display = ' / Alex (note,@Alex) Smith <team@example.test> / (ops,@Alex) A. "Sales Team"\r\n\tSmith <sales@example.test>';
     const groups = ' / Team (note,@Alex): team@example.test; / List (cc,@Alex): "Sales" <sales@example.test>, other@example.test; (end,@Alex)';
-    const international = ' / Alex (note,@Alex) 李 <team@example.test> / (cc,@Alex) Jose\u0301 李𠮷: ops@example.test;';
+    const international = ' / Alex (note,@Alex) 李 <team@example.test> / (cc,@Alex) Jose\u0301 李𠮷: ops@example.test;'
+      + ' / 李(note,@Alex)@example.test / Cafe\u0301(note,@Alex).𠮷@例子.test';
     const protectedMail = mail + spaced + dotted + quoted + angle + display + groups + international + ' / "a,\r\n @Alex\r\n\t@Alex"@example.test';
     const prose = ' / "ping @Alex" @Alex / "ping @Alex"\r\n@example.test / a(note,@Alex)..b@example.test / @Alex / "open\r\n(ping @Alex)"@example.test / "open\n (ping @Alex)"@example.test';
-    const incomplete = ' / (ping @Alex) 李 <team> / Task (ping @Alex): say hi; / (ping @Alex) <team> / (ping @Alex) <team@example.test';
+    const incomplete = ' / 李(note,@Alex) 继续，@Alex / (ping @Alex) 李 <team> / Task (ping @Alex): say hi; / (ping @Alex) <team> / (ping @Alex) <team@example.test';
     const input = '(ping @Alex), ' + protectedMail + prose + incomplete;
     if (route === 'send') await outbound.sendText('g/oc_here', input);
     else if (route === 'text reply') await outbound.replyText('om_here', input, 'g/oc_here');

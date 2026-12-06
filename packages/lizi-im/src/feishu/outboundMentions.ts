@@ -166,7 +166,8 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
   // Group syntax only applies to a complete, semicolon-terminated mailbox list.
   const groupMembers = text.includes(':') && text.includes(';') ? new Map<number, number>() : undefined;
   const wordStarts = new Map<number, number>();
-  for (const atom of text.matchAll(/[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*/gi)) {
+  // Index international atoms once for both the local part and the display name.
+  for (const atom of text.matchAll(/[\p{L}\p{M}\p{N}!#$%&'*+/=?^_`{|}~-]+(?:\.[\p{L}\p{M}\p{N}!#$%&'*+/=?^_`{|}~-]+)*/gu)) {
     wordStarts.set(atom.index + atom[0].length, atom.index);
   }
   const foldingSpace = /(?:[ \t]|\r\n(?=[ \t]))*/y;
@@ -183,20 +184,13 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     return offset;
   }
   function displayNameStart(open: number): number {
-    // Display-name words may be international even when the addr-spec is ASCII.
-    const atom = /(?<=([\p{L}\p{M}\p{N}!#$%&'*+/=?^_`{|}~.-]+))/uy;
     let cursor = open;
     for (;;) {
       const end = before.get(cursor) ?? precedingSpace(cursor);
-      const quoted = text[end - 1] === '"' ? wordStarts.get(end) : undefined;
-      if (quoted !== undefined) {
-        cursor = quoted;
-        continue;
-      }
-      atom.lastIndex = end;
-      const word = atom.exec(text);
-      if (!word) return end;
-      cursor = end - word[1].length;
+      const word = wordStarts.get(end);
+      if (word !== undefined) cursor = word;
+      else if (text[end - 1] === '.') cursor = end - 1;
+      else return end;
     }
   }
   function recordLocal(start: number, end: number, quoted: boolean): boolean {
