@@ -707,15 +707,35 @@ it('releases consumed receipts without allowing replay for quoted owner requests
 //   set-runtime 的 agentDeviceId:'local' 归一为 null；queue-cancel/move 绑定 controllerDeviceId::callerSessionId。
 // - tier：unit（内存 IPC handler，无网络与数据库）。
 describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', () => {
-  it('points actions on a task that moved away to where it continues, but still reads the copy', async () => {
+  it.each([
+    { ok: false as const, errorCode: 'TASK_MOVING' as const, message: 'TASK_MOVING: try again' },
+    {
+      ok: false as const, errorCode: 'TASK_MOVED' as const, message: 'TASK_MOVED: continues on "Studio"',
+      movedTo: { deviceId: 'studio', sessionId: 'continued', deviceName: 'Studio' },
+    },
+  ])('returns $errorCode for writes but still reads the copy', async (moved) => {
     const steerSession = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q' }));
     const listSessionQueue = vi.fn(async () => ({ ok: true as const, messages: [] }));
-    const moving = { ok: false as const, errorCode: 'TASK_MOVING' as const, message: 'TASK_MOVING: try again' };
+    const contextWindow = {
+      harness: 'codex' as const, model: 'gpt-5', providerId: 'openai', available: true,
+      currentWindow: 100_000, defaultWindow: 100_000, maxWindow: 200_000, customized: false,
+      budget: null, modelLimit: null, options: [{ tokens: 100_000, kind: 'default' as const, percent: 50 }],
+      compactionPercent: null,
+    };
+    const getSessionContextWindow = vi.fn(async () => ({ ok: true as const, contextWindow }));
+    const setSessionContextWindow = vi.fn<NonNullable<SessionHandoffControlDeps['setSessionContextWindow']>>();
+    const captureAccess = vi.fn(() => () => {});
     registerSessionHandoffIpc({
       send: vi.fn(),
       validate: async () => true,
-      movedTask: (id) => (id === 's1' ? moving : null),
-      sessionControl: { steerSession, listSessionQueue } as unknown as SessionHandoffControlDeps,
+      captureAccess,
+      movedTask: (id) => (id === 's1' ? moved : null),
+      sessionControl: {
+        steerSession, listSessionQueue, getSessionContextWindow, setSessionContextWindow,
+        getSessionRuntime: vi.fn(), setSessionRuntime: vi.fn(), stopSessionTurn: vi.fn(), controlSession: vi.fn(),
+        updateQueuedMessage: vi.fn(), cancelQueuedMessage: vi.fn(), steerQueuedMessage: vi.fn(),
+        moveQueuedMessage: vi.fn(), holdQueuedMessage: vi.fn(),
+      },
     });
     const handler = handlers.get(DL_SESSION_HANDOFF_CHANNEL)!;
     const within = (value: unknown) =>
@@ -723,9 +743,15 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
     setRemoteBotSessionLookup(async () => 'ordinary');
     try {
       expect(await within({ action: 'steer', sessionId: 's1', message: 'hi', taskActionReceipt: 'r', sender: { sessionId: 'x' } }))
-        .toEqual(moving);
+        .toEqual(moved);
       expect(steerSession).not.toHaveBeenCalled();
       expect(await within({ action: 'list-queue', sessionId: 's1' })).toEqual({ ok: true, messages: [] });
+      expect(await within({ action: 'get-context-window', sessionId: 's1' })).toEqual({ ok: true, contextWindow });
+      expect(getSessionContextWindow).toHaveBeenCalledWith({ targetSessionId: 's1' });
+      expect(captureAccess).toHaveBeenLastCalledWith('macbook-1', false);
+      expect(await within({ action: 'set-context-window', sessionId: 's1', window: 'max' })).toEqual(moved);
+      expect(captureAccess).toHaveBeenLastCalledWith('macbook-1', true);
+      expect(setSessionContextWindow).not.toHaveBeenCalled();
     } finally {
       setRemoteBotSessionLookup(null);
     }

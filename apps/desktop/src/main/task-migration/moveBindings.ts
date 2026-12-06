@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { TaskMoveBinding, TaskMoveBindingReason } from '@cindy/device-link';
 import {
   isManagedWebhookSource,
@@ -24,6 +25,7 @@ import { getSelfDeviceId } from '../device-link';
 import { createLogger } from '../logger';
 
 const log = createLogger('task-migration');
+const movedGoalPauseReason = 'paused: task moved to this computer';
 
 /** Why an automation cannot go along; null when it can. */
 function stayReason(schedule: Schedule): TaskMoveBindingReason | null {
@@ -294,8 +296,8 @@ async function engineKindOf(sessionId: string) {
 
 /**
  * Target, when the moved task arrives: creates its automations and goal here, bound to the task
- * here. Idempotent: an automation this task already has (same name and prompt) is not made twice,
- * and an existing goal is kept. Never throws; what failed stays paused on the source.
+ * here. Idempotent by source automation identity and target task; an existing goal is kept.
+ * Never throws; what failed stays paused on the source.
  */
 export async function restoreTaskMoveBindings(
   bundle: TaskMoveBindingsBundle,
@@ -310,24 +312,13 @@ export async function restoreTaskMoveBindings(
       return null;
     }
   })();
-  let existing: Schedule[] | null = null;
   for (const moved of bundle.schedules) {
     const targetSessionId = members.get(moved.sessionId);
     if (!targetSessionId) continue;
     try {
-      existing ??= await scheduleHostAccess.list();
       const input = targetInput(moved.input as Record<string, unknown>, targetSessionId, folders, self);
-      const already = existing.find(
-        (schedule) =>
-          schedule.targetSessionId === targetSessionId &&
-          schedule.name === input.name &&
-          (schedule.prompt ?? '') === (input.prompt ?? ''),
-      );
-      if (!already) {
-        const created = await scheduleHostAccess.create(input);
-        existing.push(created);
-        if (moved.paused) await pauseScheduleClearingUnread(created.id);
-      }
+      const digest = createHash('sha256').update(JSON.stringify([targetSessionId, moved.id])).digest('hex');
+      await scheduleHostAccess.restoreMoved(input, { id: 'task-move-' + digest, paused: moved.paused });
       restored.schedules.push(moved.id);
     } catch (error) {
       log.warn('moved task could not set up an automation here', {
@@ -341,7 +332,7 @@ export async function restoreTaskMoveBindings(
     if (!sessionId || !goals) continue;
     try {
       const now = Date.now();
-      await goals.importMovedGoal({
+      const imported = await goals.importMovedGoal({
         sessionId,
         objective: moved.objective,
         status: 'paused',
@@ -354,12 +345,16 @@ export async function restoreTaskMoveBindings(
         usageResetAt: null,
         networkFirstFailedAt: null,
         networkOnlineAttempts: 0,
-        lastReason: 'paused: task moved to this computer',
+        lastReason: movedGoalPauseReason,
         agentKind: await engineKindOf(sessionId),
         startedAt: moved.startedAt,
         updatedAt: now,
       });
-      restored.goals.push(moved.sessionId);
+      const existing = imported ? null : await goals.getStatus(sessionId);
+      if (imported || (
+        existing?.status === 'paused' && existing.lastReason === movedGoalPauseReason &&
+        existing.startedAt === moved.startedAt && existing.objective === moved.objective
+      )) restored.goals.push(moved.sessionId);
     } catch (error) {
       log.warn('moved task could not set up its goal here', {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
@@ -371,9 +366,14 @@ export async function restoreTaskMoveBindings(
 
 /** Target, once the moved task continues by itself: its goals that were running run on. */
 export async function resumeMovedGoals(sessionIds: string[]): Promise<void> {
+  const goals = getGoalController();
+  if (!goals) return;
   for (const sessionId of sessionIds) {
     try {
-      await getGoalController()?.resumeGoal(sessionId);
+      const goal = await goals.getStatus(sessionId);
+      if (goal?.status === 'paused' && goal.lastReason === movedGoalPauseReason) {
+        await goals.resumeGoal(sessionId, { auto: true });
+      }
     } catch (error) {
       log.warn('moved task could not resume its goal', {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),

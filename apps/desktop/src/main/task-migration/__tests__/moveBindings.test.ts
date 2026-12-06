@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   schedules: [] as Array<Record<string, unknown>>,
   pauseSchedule: vi.fn(),
-  createSchedule: vi.fn(),
+  restoreSchedule: vi.fn(),
   deleteSchedule: vi.fn(),
   goals: new Map<string, Record<string, unknown>>(),
   pauseGoal: vi.fn(),
@@ -19,8 +19,8 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('../../maker-ipc/schedule', () => ({
   scheduleHostAccess: {
-    list: async () => h.schedules,
-    create: h.createSchedule,
+    list: async () => [...h.schedules],
+    restoreMoved: h.restoreSchedule,
     delete: h.deleteSchedule,
   },
   pauseScheduleClearingUnread: h.pauseSchedule,
@@ -92,6 +92,7 @@ const goal = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.pauseSchedule.mockReset();
   h.schedules = [
     schedule({ id: 's1', name: 'Nightly', targetSessionId: 'lead' }),
     schedule({ id: 's2', name: 'Paused', targetSessionId: 'lead', status: 'paused' }),
@@ -120,10 +121,14 @@ beforeEach(() => {
   h.botRoutes = new Set(['worker']);
   h.detach.mockResolvedValue({ wasAttached: true, targetSessionId: 'worker' });
   h.sendText.mockResolvedValue(undefined);
-  h.createSchedule.mockImplementation(async (input: Record<string, unknown>) => ({
-    ...input,
-    id: `new-${String(input.name)}`,
-  }));
+  h.restoreSchedule.mockImplementation(async (input: Record<string, unknown>, move: { id: string; paused: boolean }) => {
+    const existing = h.schedules.find(({ id }) => id === move.id);
+    if (existing) return existing;
+    if (input.name === 'Broken') throw new Error('invalid cron');
+    const created = { ...input, id: move.id, status: move.paused ? 'paused' : 'active' };
+    h.schedules.push(created);
+    return created;
+  });
   h.importGoal.mockResolvedValue(true);
 });
 
@@ -186,7 +191,7 @@ it('sets them up again for the tasks on the new computer, mapped to its folders 
     members,
     { from: '/src/proj', to: '/dst/proj' },
   );
-  const first = h.createSchedule.mock.calls[0][0];
+  const first = h.restoreSchedule.mock.calls[0][0];
   expect(first).toMatchObject({
     name: 'Nightly',
     targetSessionId: 'lead-new',
@@ -196,7 +201,7 @@ it('sets them up again for the tasks on the new computer, mapped to its folders 
   });
   expect(first).not.toHaveProperty('inheritedProjectDir');
   expect(first).not.toHaveProperty('status');
-  expect(h.pauseSchedule).toHaveBeenCalledExactlyOnceWith('new-Paused');
+  expect(h.pauseSchedule).not.toHaveBeenCalled();
   expect(h.importGoal).toHaveBeenCalledWith(
     expect.objectContaining({
       sessionId: 'lead-new',
@@ -206,26 +211,58 @@ it('sets them up again for the tasks on the new computer, mapped to its folders 
       agentKind: 'codex',
     }),
   );
-  expect(restored).toEqual({ schedules: ['s1', 's2', 's9'], goals: ['lead'] });
+  expect(restored).toEqual({ schedules: ['s1', 's2'], goals: ['lead'] });
+});
 
-  // A second arrival (a lost reply) never makes the same automation twice.
-  h.schedules = h.createSchedule.mock.results.map((result) => result.value);
-  h.schedules = await Promise.all(h.schedules);
-  h.createSchedule.mockClear();
-  h.createSchedule.mockRejectedValueOnce(new Error('invalid cron'));
-  const again = await restoreTaskMoveBindings(
-    {
-      schedules: [
-        { id: 's1', sessionId: 'lead', paused: false, input: schedule({ name: 'Nightly' }) as never },
-        { id: 's8', sessionId: 'lead', paused: false, input: schedule({ name: 'New' }) as never },
-      ],
-      goals: [],
-    },
-    members,
-    { from: '/src/proj', to: '/dst/proj' },
-  );
-  expect(h.createSchedule).toHaveBeenCalledOnce();
-  expect(again).toEqual({ schedules: ['s1'], goals: [] });
+it('restores each source automation separately even when its visible settings match', async () => {
+  const members = new Map([['lead', 'lead-new']]);
+  const folders = { from: '/src/proj', to: '/dst/proj' };
+  const input = schedule({ name: 'Nightly' }) as never;
+  const bundle = {
+    schedules: ['s1', 's2'].map((id) => ({ id, sessionId: 'lead', paused: false, input })),
+    goals: [],
+  };
+  h.schedules = [schedule({ id: 'unrelated', name: 'Nightly', targetSessionId: 'lead-new' })];
+
+  expect(await restoreTaskMoveBindings(bundle, members, folders)).toEqual({
+    schedules: ['s1', 's2'],
+    goals: [],
+  });
+  expect(h.schedules).toHaveLength(3);
+  expect(new Set(h.schedules.map(({ id }) => id)).size).toBe(3);
+  const beforeRetry = [...h.schedules];
+
+  expect(await restoreTaskMoveBindings(bundle, members, folders)).toEqual({
+    schedules: ['s1', 's2'],
+    goals: [],
+  });
+  expect(h.schedules).toEqual(beforeRetry);
+});
+
+it('keeps a moved automation paused if restoring it succeeds but the reply is lost', async () => {
+  const members = new Map([['lead', 'lead-new']]);
+  const folders = { from: '/src/proj', to: '/dst/proj' };
+  const bundle = {
+    schedules: [
+      { id: 's2', sessionId: 'lead', paused: true, input: schedule({ name: 'Paused' }) as never },
+    ],
+    goals: [],
+  };
+  h.schedules = [];
+  const restoreSchedule = h.restoreSchedule.getMockImplementation()!;
+  h.restoreSchedule.mockImplementationOnce(async (...args) => {
+    await restoreSchedule(...args);
+    throw new Error('reply lost');
+  });
+
+  expect(await restoreTaskMoveBindings(bundle, members, folders)).toEqual({ schedules: [], goals: [] });
+  expect(h.schedules).toEqual([
+    expect.objectContaining({ name: 'Paused', targetSessionId: 'lead-new', status: 'paused' }),
+  ]);
+  const [saved] = h.schedules;
+  expect(await restoreTaskMoveBindings(bundle, members, folders)).toEqual({ schedules: ['s2'], goals: [] });
+  expect(h.schedules).toEqual([saved]);
+  expect(h.pauseSchedule).not.toHaveBeenCalled();
 });
 
 it('removes what the new computer took over and pauses what stays, with why', async () => {
@@ -273,7 +310,10 @@ it('keeps going past a failure', async () => {
 });
 
 it('resumes the goals of a moved task that continues by itself', async () => {
+  const moved = { ...goal, status: 'paused', lastReason: 'paused: task moved to this computer' };
+  h.goals.set('a', moved);
+  h.goals.set('b', moved);
   h.resumeGoal.mockRejectedValueOnce(new Error('busy'));
   await resumeMovedGoals(['a', 'b']);
-  expect(h.resumeGoal.mock.calls.map(([id]) => id)).toEqual(['a', 'b']);
+  expect(h.resumeGoal.mock.calls).toEqual([['a', { auto: true }], ['b', { auto: true }]]);
 });

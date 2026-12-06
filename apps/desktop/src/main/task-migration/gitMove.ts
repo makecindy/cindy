@@ -10,15 +10,13 @@ import path from 'node:path';
 import {
   captureWorktreeContent,
   readWorktreeHeadRef,
+  snapshotTreePaths,
   worktreeStagedContentMatches,
   WorktreeChangedDuringSnapshotError,
 } from '../worktree/contentSnapshot';
 import { gitExec, type GitExecOpts } from '../worktree/gitExec';
 import { GIT_LISTING_MAX_BUFFER } from '../worktree/gitOutputLimits';
-import {
-  applyWorktreeIncludeFile,
-  copyWorktreeIncludeFiles,
-} from '../worktree/includePatternsEngine';
+import { applyWorktreeIncludeFile } from '../worktree/includePatternsEngine';
 import { validateWorktreeName } from '../worktree/nameGenerator';
 import { MANAGED_WORKTREE_BRANCH_PREFIXES } from '../../shared/managedWorktreeBranches';
 import type { SkippedEntry } from './portableEntries';
@@ -275,11 +273,7 @@ export async function snapshotGitMove(
   await fs.mkdir(staging, { mode: 0o700 });
   const skipped: SkippedEntry[] = [];
   try {
-    const inTree = new Set(
-      (
-        await gitExec(['ls-tree', '-r', '-z', '--name-only', baseline.tree], root, listing)
-      ).stdout.split('\0'),
-    );
+    const inTree = await snapshotTreePaths(root, baseline.tree);
     for (const result of await applyWorktreeIncludeFile(root, staging)) {
       if (result.status === 'failed')
         skipped.push({ path: result.relpath, code: 'MIGRATION_UNSUPPORTED_ENTRY' });
@@ -437,6 +431,58 @@ async function fetchBundle(repo: string, directory: string, ref: string) {
   );
 }
 
+async function includeParent(checkout: string, parts: readonly string[]): Promise<string | null> {
+  let directory = checkout;
+  for (const part of parts) {
+    directory = path.join(directory, part);
+    await fs.mkdir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+    if (!(await fs.lstat(directory)).isDirectory()) return null;
+  }
+  return directory;
+}
+
+async function restoreIncludedFiles(snapshot: ChangesOnlySnapshot, staging: string, checkout: string) {
+  const entries = Object.entries(snapshot.archive.files).filter(([, entry]) => entry.kind !== 'directory');
+  if (!entries.length) return;
+  const trees = await Promise.all([
+    snapshotTreePaths(checkout, snapshot.git.indexTree),
+    snapshotTreePaths(checkout, snapshot.gitMove.tree),
+  ]);
+  const fold = (name: string) => name.normalize('NFC').toLowerCase();
+  const protectedFiles = new Set<string>();
+  const protectedDirs = new Set<string>();
+  for (const tree of trees) {
+    for (const name of tree) {
+      const file = fold(name);
+      protectedFiles.add(file);
+      for (let end = file.lastIndexOf('/'); end > 0; end = file.lastIndexOf('/', end - 1))
+        protectedDirs.add(file.slice(0, end));
+    }
+  }
+
+  for (const [name, entry] of entries) {
+    const file = fold(name);
+    if (protectedDirs.has(file)) continue;
+    let end = file.length;
+    while (end > 0 && !protectedFiles.has(file.slice(0, end)))
+      end = file.lastIndexOf('/', end - 1);
+    if (end > 0) continue;
+
+    const parts = name.split('/');
+    const parent = await includeParent(checkout, parts.slice(0, -1));
+    if (parent === null) continue;
+    const destination = path.join(parent, parts[parts.length - 1]);
+    try {
+      if (entry.kind === 'link') await fs.symlink(entry.hash, destination);
+      else await fs.copyFile(path.join(staging, ...parts), destination, fs.constants.COPYFILE_EXCL);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
+}
+
 /**
  * Lays the moved files over a checkout of the source HEAD: the working files, then the staged
  * state, then the ignored files that came along. Untracked files stay untracked.
@@ -459,8 +505,7 @@ async function overlay(
       // The archive holds only the ignored files; the tree accounts for the rest.
       snapshot.unpackedBytes,
     );
-    // Same copy (and the same guards against links and tracked paths) as a new worktree's.
-    await copyWorktreeIncludeFiles(staging, checkout, ['**']);
+    await restoreIncludedFiles(snapshot, staging, checkout);
   } finally {
     await fs.rm(staging, { recursive: true, force: true });
   }

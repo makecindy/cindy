@@ -795,6 +795,44 @@ describe('Scheduler', () => {
     h = makeHarness();
   });
 
+  it('persists a moved automation paused without arming it, and reuses it after restart', async () => {
+    const input = { ...baseInput, targetSessionId: 'moved-task', intervalMs: 1_000 };
+    const move = { id: 'task-move-paused', paused: true };
+    await h.scheduler.start();
+    const insert = vi.spyOn(h.storage, 'insert');
+    let saved: Schedule;
+    try {
+      saved = await h.scheduler.restoreMovedSchedule(input, move);
+      expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        id: move.id, status: 'paused', nextFireAt: undefined,
+      }));
+      h.clock.advance(2_000);
+      await h.scheduler.tick();
+      expect(h.runner.fire).not.toHaveBeenCalled();
+    } finally {
+      await h.scheduler.stop();
+    }
+
+    const reopened = makeHarness({ storage: h.storage, clock: h.clock });
+    await reopened.scheduler.start();
+    try {
+      expect(await reopened.scheduler.restoreMovedSchedule(input, move)).toEqual(saved);
+      expect(insert).toHaveBeenCalledOnce();
+      h.clock.advance(2_000);
+      await reopened.scheduler.tick();
+      expect(reopened.runner.fire).not.toHaveBeenCalled();
+    } finally {
+      await reopened.scheduler.stop();
+    }
+  });
+
+  it('does not accept a moved schedule ID or status from ordinary create input', async () => {
+    const input = { ...baseInput, id: 'task-move-attempt', status: 'paused' };
+    const created = await h.scheduler.create(input);
+    expect(created).toMatchObject({ id: 'id-1', status: 'active' });
+    expect(await h.scheduler.get(input.id)).toBeNull();
+  });
+
   // #11490: 预闸门 storage await 永不 settle 时,tick 必须放弃该阶段并继续
   // due-fire —— 事故里 DB 同步/清扫/补排卡死让并发闸门数小时不放行,六个空槽
   // 却无任何「调度器不能触发」的信号。race 1s 哨兵让旧代码干净地红在断言上,

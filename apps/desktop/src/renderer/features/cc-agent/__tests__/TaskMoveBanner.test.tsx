@@ -262,6 +262,29 @@ it('polls quickly while a move is under way and reads again when the pushed stat
   expect(taskMigration).toHaveBeenCalledTimes(3);
 });
 
+it.each(['movedBindings', 'pausedBindings'] as const)(
+  'polls through recovered finalization and stops when %s marks it complete, even if empty',
+  async (bindingField) => {
+    const finalizing = move({ stage: 'complete', running: false });
+    const finished = { ...finalizing, [bindingField]: [] };
+    taskMigration.mockResolvedValueOnce(finalizing).mockResolvedValue(finished);
+    const { result } = renderHook(() => useTaskMigrationStatus(session));
+    await advance(0);
+    expect(result.current.status).toEqual(finalizing);
+    await advance(2_000);
+    expect(taskMigration).toHaveBeenCalledTimes(1);
+    await advance(8_000);
+    expect(result.current.status).toEqual(finished);
+    expect(taskMigration).toHaveBeenCalledTimes(2);
+
+    await advance(30_000);
+    expect(taskMigration).toHaveBeenCalledTimes(2);
+    await push('connecting');
+    await push('online');
+    expect(taskMigration).toHaveBeenCalledTimes(3);
+  },
+);
+
 it.each<[string, Partial<Session>, TaskMigrationView | null, ReturnType<typeof taskMoveBannerKind>]>([
   ['a plain copy record', {}, complete, null],
   ['nothing', {}, null, null],

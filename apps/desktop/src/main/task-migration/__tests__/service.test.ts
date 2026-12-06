@@ -151,6 +151,8 @@ vi.mock('../../localDb/orcaTeamStore', () => ({
   getActiveTeamByLead: async () => ({ id: 'team' }),
 }));
 vi.mock('../../device-link/invoke-context', () => ({
+  runOutsideDeviceLinkInvokeContext: (fn: () => unknown) =>
+    state.context.run({ device: device() }, fn),
   getDeviceLinkInvokeContext: () => {
     const peer = state.context.getStore()?.peer;
     return peer ? { controllerDeviceId: peer } : null;
@@ -498,6 +500,7 @@ vi.mock('../../worktree/WorktreeManager', () => ({
   },
 }));
 import {
+  recoverTaskMoveArrivals,
   requestTaskMigration,
   registerTaskMigrationIpc,
   setTaskMoveHost,
@@ -1751,7 +1754,7 @@ describe('resumable cross-computer copy', () => {
         ],
         pausedBindings: [{ kind: 'schedule', name: 'Hourly', reason: 'failed' }],
       });
-      expect(host.bindings.pack).toHaveBeenCalledWith(['fork']);
+      expect(host.bindings.pack).toHaveBeenCalledWith(['fork'], target);
       // Set up there for the task there, before the target confirms it has the task.
       expect(host.bindings.restore).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ goals: [goal] }),
@@ -1805,7 +1808,9 @@ describe('resumable cross-computer copy', () => {
 
     it('leaves the moved task waiting for the next message when asked to', async () => {
       await startMove({ autoContinue: false });
-      const target = (await moved()).targetSessionId!;
+      const done = await moved();
+      expect(done.pausedBindings).toEqual([]);
+      const target = done.targetSessionId!;
       await vi.waitFor(() =>
         expect(host.writeDivider).toHaveBeenCalledWith(
           target,
@@ -1815,6 +1820,34 @@ describe('resumable cross-computer copy', () => {
       );
       await new Promise((resolve) => setImmediate(resolve));
       expect(host.continueTask).not.toHaveBeenCalled();
+    });
+
+    it('recovers an unfinished arrival at startup without replaying completed steps', async () => {
+      host.bindings.pack.mockResolvedValue({
+        schedules: [],
+        goals: [{
+          sessionId: 'fork', objective: 'Run checks', status: 'paused',
+          budgetTokens: null, maxTurns: 20, noProgressLimit: null,
+          turnsUsed: 2, tokensUsed: 10, startedAt: 1,
+        }],
+      });
+      host.bindings.restore.mockResolvedValue({ schedules: [], goals: ['fork'] });
+      host.continueTask.mockRejectedValue(new Error('temporarily unavailable'));
+      await startMove({ autoContinue: true });
+      const target = (await moved()).targetSessionId!;
+      await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalled());
+      await state.context.run({ device: 'B' }, async () => {
+        expect(migrationScope().readIncoming(target)?.move).toMatchObject({ divided: true });
+        expect(migrationScope().readIncoming(target)?.move?.continued).toBeUndefined();
+        host.continueTask.mockResolvedValue(undefined);
+        await recoverTaskMoveArrivals();
+        expect(migrationScope().readIncoming(target)?.move?.continued).toBe(true);
+        await recoverTaskMoveArrivals();
+      });
+      expect(host.continueTask).toHaveBeenCalledTimes(2);
+      expect(host.continueTask.mock.calls[0]).toEqual(host.continueTask.mock.calls[1]);
+      expect(host.writeDivider.mock.calls.filter(([id]) => id === target)).toHaveLength(1);
+      expect(host.bindings.resumeGoals).not.toHaveBeenCalled();
     });
 
     it('lets the running turn finish first and moves once the task is idle', async () => {
@@ -1850,11 +1883,29 @@ describe('resumable cross-computer copy', () => {
       expect(state.imports).not.toHaveBeenCalled();
     });
 
+    it('keeps the task here when new input arrives during the idle check', async () => {
+      state.boundaryBusy = true;
+      await startMove({ autoContinue: true });
+      state.drain.mockImplementationOnce(async () => {
+        host.hasInputSince.mockResolvedValue(true);
+      });
+      state.boundaryBusy = false;
+      idle('fork');
+      await vi.waitFor(async () =>
+        expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject(
+          { stage: 'cancelled', error: 'MIGRATION_KEPT_HERE' },
+        ),
+      );
+      expect(state.drain).toHaveBeenCalled();
+      expect(state.snapshot).not.toHaveBeenCalled();
+    });
+
     it('stops the running turn when asked to and then moves', async () => {
       state.boundaryBusy = true;
-      await startMove({ autoContinue: true, whenRunning: 'stop' });
-      expect(host.stopTurn).toHaveBeenCalledWith('fork');
+      const started = await startMove({ autoContinue: true, whenRunning: 'stop' });
+      expect(host.stopTurn).toHaveBeenCalledWith('fork', started.targetSessionId);
       await moved();
+      expect(host.bindings.pack).toHaveBeenCalledWith(['fork'], started.targetSessionId);
       expect(state.imports).toHaveBeenCalledTimes(1);
     });
 
@@ -1877,6 +1928,8 @@ describe('resumable cross-computer copy', () => {
 
     it('stays locked after a lost reply until the target confirms it has the task', async () => {
       state.loseReply = 'receive';
+      const restored = { schedules: ['nightly'], goals: [] };
+      host.bindings.restore.mockResolvedValue(restored);
       await startMove({ autoContinue: true });
       expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
       expect(readTaskMoveState('fork')?.state).toBe('moving');
@@ -1886,7 +1939,7 @@ describe('resumable cross-computer copy', () => {
       expect(kept.stage).toBe('complete');
       expect(readTaskMoveState('fork')?.state).toBe('moved');
       expect(state.imports).toHaveBeenCalledTimes(1);
-      expect(host.bindings.settle).toHaveBeenCalledTimes(1);
+      expect(host.bindings.settle).toHaveBeenCalledExactlyOnceWith(['fork'], restored);
     });
 
     it('refuses targets that would keep a second live copy, and Feishu tasks', async () => {

@@ -2978,6 +2978,28 @@ export class Scheduler extends EventEmitter {
   }
 
   async create(input: CreateScheduleInput): Promise<Schedule> {
+    return this.createSchedule(input);
+  }
+
+  async restoreMovedSchedule(
+    input: CreateScheduleInput,
+    move: { id: string; paused: boolean },
+  ): Promise<Schedule> {
+    if (!input.targetSessionId) throw new Error('Invalid moved schedule target');
+    return this.serializeScheduleMutation(move.id, async () => {
+      const existing = await this.storage.get(move.id);
+      if (!existing) return this.createSchedule(input, move);
+      if (existing.targetSessionId !== input.targetSessionId || existing.source === 'bot') {
+        throw new Error('Invalid moved schedule identity');
+      }
+      return existing;
+    });
+  }
+
+  private async createSchedule(
+    input: CreateScheduleInput,
+    move?: Parameters<Scheduler['restoreMovedSchedule']>[1],
+  ): Promise<Schedule> {
     if ((input as Partial<Schedule>).source === 'bot') throw new Error('invalid schedule source');
     if (input.primaryHostKey !== undefined && (typeof input.primaryHostKey !== 'string' ||
         !/^(?:public|local|org\.[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?)\/[a-z0-9][a-z0-9-]{0,31}$/.test(input.primaryHostKey))) {
@@ -2997,7 +3019,7 @@ export class Scheduler extends EventEmitter {
     }
     input = this.normalizeManagedWorkingDir(input);
     const now = this.clock.now();
-    const id = this.generateId();
+    const id = move?.id ?? this.generateId();
     const manual = input.manual ?? false;
     // intervalMs 只决定下一次何时触发，不会让 cronExpr / timezone 变成可跳过的
     // 元数据。否则用户能先持久化一个坏表达式，等未来清掉 intervalMs 时才在调度
@@ -3023,9 +3045,10 @@ export class Scheduler extends EventEmitter {
       (!input.targetSessionId && !input.useWorktree && !(input.workingDir ?? '').trim()
         ? 'dialogue'
         : 'project');
+    const status = move?.paused ? 'paused' : hasExpired(input, now) ? 'expired' : 'active';
     const schedule: Schedule = {
-      id,
       ...input,
+      id,
       // Script callers may omit prompt. Agent-mode validation below still requires text.
       prompt: prompt ?? '',
       prTrigger: input.prTrigger ? normalizePrTrigger(input.prTrigger) : input.prTrigger,
@@ -3044,10 +3067,10 @@ export class Scheduler extends EventEmitter {
       // Only a caller that knows this is a check may opt into quiet reporting.
       silentWhenIdle: input.silentWhenIdle ?? false,
       expireAt: normalizeExpireAt(input.expireAt),
-      status: hasExpired(input, now) ? 'expired' : 'active',
+      status,
       createdAt: now,
       updatedAt: now,
-      nextFireAt: hasExpired(input, now) ? undefined : beforeDeadline(input, firstFireAt),
+      nextFireAt: status === 'active' ? beforeDeadline(input, firstFireAt) : undefined,
     };
     validateScheduleExecutionShape(schedule);
     if (schedule.targetSessionId) {

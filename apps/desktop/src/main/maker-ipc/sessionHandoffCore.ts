@@ -471,15 +471,16 @@ async function handleRemoteSessionControlAction(
   if (targetSessionId.includes('::')) {
     throwIpcError('INVALID_PARAMS', 'Session control cannot forward to another device');
   }
+  const isReadOnly = action === 'get-runtime' || action === 'list-queue' || action === 'get-context-window';
   let assertAccess: (() => void) | undefined;
   try {
-    assertAccess = deps.captureAccess?.(controllerDeviceId, action !== 'get-runtime' && action !== 'list-queue' && action !== 'get-context-window');
+    assertAccess = deps.captureAccess?.(controllerDeviceId, !isReadOnly);
   } catch {
     return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
   }
   // Reads still describe the copy left here; anything that would act on the task goes to where it
   // continues now (the sender follows `movedTo` for a steer).
-  if (action !== 'get-runtime' && action !== 'list-queue') {
+  if (!isReadOnly) {
     const moved = deps.movedTask?.(targetSessionId);
     if (moved) return moved;
   }

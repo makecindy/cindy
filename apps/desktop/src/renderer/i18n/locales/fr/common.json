@@ -267,14 +267,14 @@
       "autoContinue": "Continuer automatiquement à l’arrivée",
       "autoContinueOn": "La tâche reprend là où elle s’était arrêtée dès son arrivée.",
       "autoContinueOff": "La tâche attend votre prochain message sur cet ordinateur.",
-      "running": "La tâche est en cours",
+      "running": "La tâche est en cours d'exécution",
       "whenRunning": {
         "wait": "Déplacer à la fin de ce tour (un nouveau message la garde ici)",
         "stop": "Arrêter maintenant et déplacer"
       },
       "bindings": "Ces éléments restent sur cet ordinateur et sont mis en pause une fois la tâche déplacée. Reconfigurez-les là-bas si nécessaire :",
       "bindingsMove": "Ces éléments suivent la tâche et continuent de fonctionner là-bas :",
-      "leavesBehind": "Non inclus : tout ce qui est hors du dossier du projet, les processus et serveurs en cours, ainsi que les connexions et réglages de cet ordinateur.",
+      "leavesBehind": "Non inclus : tout ce qui est hors du dossier du projet, les processus et serveurs en cours d'exécution, ainsi que les connexions et réglages de cet ordinateur.",
       "start": "Déplacer vers {{name}}"
     },
     "bindings": {
@@ -336,7 +336,7 @@
     "errorPath": "Fichier : {{path}}",
     "errorSize": "Nécessite environ {{needed}} ; la limite est d'environ {{limit}}.",
     "errors": {
-      "MIGRATION_TASK_RUNNING": "La tâche a recommencé à s’exécuter. Déplacez-la à la fin de ce tour.",
+      "MIGRATION_TASK_RUNNING": "La tâche est de nouveau en cours d'exécution. Réessayez de la déplacer à la fin de ce tour.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Une autre tâche utilise ce répertoire. Arrêtez-la avant de réessayer.",
       "MIGRATION_TASK_UNSUPPORTED": "Le type ou l’état actuel de cette tâche ne permet pas de la déplacer vers un autre ordinateur.",
       "MIGRATION_NO_MEMORY": "L’historique de la tâche est trop volumineux pour être déplacé.",

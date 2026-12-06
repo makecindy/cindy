@@ -208,6 +208,49 @@ describe('moving only the changes of a repository', () => {
     expect(await git(target, 'for-each-ref', 'refs/cindy')).toBe('');
   });
 
+  it('restores an ignored include removed from the index without undoing its staged deletion', async () => {
+    const config = '.env';
+    await write(path.join(source, config), 'committed config\n');
+    await git(source, 'add', '--force', '--', config);
+    await git(source, 'commit', '-m', 'track config');
+    await git(source, 'rm', '--cached', '--', config);
+    await write(path.join(source, config), 'local config\n');
+
+    const snapshot = await snapshotGitMove(source, artifacts, randomUUID());
+    expect(Object.keys(snapshot!.archive.files)).toEqual([config]);
+    const target = path.join(state.root, 'new-project');
+    await fs.mkdir(target);
+    await restoreByCloning(snapshot!, artifacts, target);
+
+    expect(await fs.readFile(path.join(target, config), 'utf8')).toBe('local config\n');
+    expect(await git(target, 'diff', '--cached', '--name-status', '--', config)).toBe('D\t.env\n');
+  });
+
+  it('does not overwrite existing files or write through linked directories when restoring includes', async () => {
+    await write(path.join(source, '.gitignore'), '.env\nlocal/\n');
+    await write(path.join(source, '.worktreeinclude'), '.env\nlocal/settings.txt\n');
+    await write(path.join(source, '.env'), 'source config\n');
+    await write(path.join(source, 'local', 'settings.txt'), 'source settings\n');
+    const snapshot = await snapshotGitMove(source, artifacts, randomUUID());
+    expect(Object.keys(snapshot!.archive.files)).toContain('local/settings.txt');
+
+    const existing = path.join(state.root, 'target-clone');
+    const checkout = path.join(state.root, 'target-worktree');
+    const outside = path.join(state.root, 'outside');
+    await fs.mkdir(outside);
+    await git(state.root, 'clone', URL, existing);
+    await restoreIntoRepository(snapshot!, artifacts, { root: existing, remote: 'origin' }, async (base, _name, head) => {
+      const branch = 'cindy/moved-task';
+      await git(base, 'worktree', 'add', '-b', branch, checkout, head);
+      await write(path.join(checkout, '.env'), 'target config\n');
+      await fs.symlink(outside, path.join(checkout, 'local'), process.platform === 'win32' ? 'junction' : 'dir');
+      return { path: checkout, branch };
+    });
+
+    expect(await fs.readFile(path.join(checkout, '.env'), 'utf8')).toBe('target config\n');
+    expect(await fs.readdir(outside)).toEqual([]);
+  });
+
   it('says the repository is unavailable, leaving the folder empty, when the clone fails', async () => {
     await workInProgress();
     const snapshot = await snapshotGitMove(source, artifacts, randomUUID());

@@ -216,7 +216,7 @@ import {
 import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
 import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
-import { createRemoteSessionHandoff, type RemoteSessionHandoffResult, type TaskMovedTo } from './sessionHandoffRemote.js';
+import { createRemoteSessionHandoff, type TaskMovedTo } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
 import { createRemoteHostDiagnostics } from './hostDiagnosticsRemote.js';
 import { runSubscriptionUsageRequest } from './subscriptionUsageRemote.js';
@@ -376,54 +376,59 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       ...(messageClientId ? { messageClientId } : {}),
     };
   };
-  /**
-   * A message for a task that moved to another computer goes where the task continues now. Each
-   * computer on the way answers with the next address; a few hops cover a task moved more than
-   * once, and stop a loop. `local` = it continues on this computer again, under that id.
-   */
-  const MAX_TASK_MOVE_HOPS = 3;
-  const deliverToMovedTask = async (
-    first: TaskMovedTo,
-    request: { message: string; dispatcherSessionId?: string; silent?: boolean },
-  ): Promise<{ movedTo: TaskMovedTo; result: RemoteSessionHandoffResult } | { movedTo: TaskMovedTo; local: true }> => {
-    let target = first;
-    for (let hop = 1; ; hop++) {
-      if (target.deviceId === getDeviceId()) return { movedTo: target, local: true };
-      if (!remoteSessionHandoff)
-        return { movedTo: target, result: { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'This host cannot send to a task on another computer.' } };
-      const result = await remoteSessionHandoff({ deviceId: target.deviceId, sessionId: target.sessionId }, {
-        message: request.message,
-        sender: () => remoteHandoffSender(request.dispatcherSessionId),
-        ...(request.silent === true ? { silent: true } : {}),
-      });
-      if (result.ok || result.errorCode !== 'TASK_MOVED' || !result.movedTo || hop >= MAX_TASK_MOVE_HOPS)
-        return { movedTo: target, result };
-      target = result.movedTo;
-    }
-  };
   /** What a sender is told when its message followed a moved task (or could not). */
   const movedReceipt = (movedTo: TaskMovedTo) => ({
     targetSessionId: movedTo.deviceId === getDeviceId() ? movedTo.sessionId : `${movedTo.deviceId}::${movedTo.sessionId}`,
     ...(movedTo.deviceName ? { deviceName: movedTo.deviceName } : {}),
   });
+  type MovedDeliveryRequest = { message: string; dispatcherSessionId?: string; silent?: boolean };
   /** The moved task continues on this computer again (under a new id): deliver it here. */
   const deliverLocallyAfterMove = async (
-    movedTo: TaskMovedTo,
-    request: { message: string; dispatcherSessionId?: string; silent?: boolean },
+    targetSessionId: string,
+    request: MovedDeliveryRequest,
   ) => {
-    const receipt = movedReceipt(movedTo);
     const svc = tryGetOrcaCollabService();
-    if (!svc) return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: 'orca collab service not initialized', movedTo: receipt };
+    if (!svc) return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: 'orca collab service not initialized' };
     try {
-      const local = await svc.sendToSession({ targetSessionId: movedTo.sessionId, message: request.message,
+      const local = await svc.sendToSession({ targetSessionId, message: request.message,
         dispatcherSessionId: request.dispatcherSessionId, ...(request.silent === true ? { silent: true } : {}) }, true);
-      if (!local.ok) return { ...local, movedTo: receipt };
+      if (!local.ok) return local;
       if (local.wakeKind === 'created' || local.wakeKind === 'provisioning')
-        return { ok: false as const, errorCode: 'DELIVERY_UNKNOWN' as const, message: 'Unexpected creation receipt for an existing task.', movedTo: receipt };
+        return { ok: false as const, errorCode: 'DELIVERY_UNKNOWN' as const, message: 'Unexpected creation receipt for an existing task.' };
       return { ok: true as const, agentKind: local.agentKind, wakeKind: local.wakeKind, targetTitle: local.targetTitle,
-        targetLastUserSendAt: local.targetLastUserSendAt, movedTo: receipt };
+        targetLastUserSendAt: local.targetLastUserSendAt };
     } catch (err) {
-      return { ok: false as const, errorCode: 'INTERNAL' as const, message: err instanceof Error ? err.message : String(err), movedTo: receipt };
+      const message = err instanceof Error ? err.message : String(err);
+      if (isIpcError(err) && err.code === 'PRECONDITION_FAILED') {
+        if (message.startsWith('[PRECONDITION_FAILED] TASK_MOVED:'))
+          return movedTaskRejection(targetSessionId) ?? { ok: false as const, errorCode: 'TASK_MOVED' as const, message };
+        if (message.startsWith('[PRECONDITION_FAILED] TASK_MOVING:'))
+          return { ok: false as const, errorCode: 'TASK_MOVING' as const, message };
+      }
+      return { ok: false as const, errorCode: 'INTERNAL' as const, message };
+    }
+  };
+  /** Every address, including this computer, uses the same bounded move chain. */
+  const MAX_TASK_MOVE_HOPS = 3;
+  const deliverToMovedTask = async (first: TaskMovedTo, request: MovedDeliveryRequest) => {
+    let target = first;
+    for (let hop = 1; ; hop++) {
+      const result = target.deviceId === getDeviceId()
+        ? movedTaskRejection(target.sessionId) ?? await deliverLocallyAfterMove(target.sessionId, request)
+        : remoteSessionHandoff
+          ? await remoteSessionHandoff({ deviceId: target.deviceId, sessionId: target.sessionId }, {
+              message: request.message,
+              sender: () => remoteHandoffSender(request.dispatcherSessionId),
+              ...(request.silent === true ? { silent: true } : {}),
+            })
+          : { ok: false as const, errorCode: 'REMOTE_UNSUPPORTED' as const, message: 'This host cannot send to a task on another computer.' };
+      if (!result.ok && result.errorCode === 'TASK_MOVED') {
+        const next = 'movedTo' in result ? result.movedTo : undefined;
+        if (!next || hop >= MAX_TASK_MOVE_HOPS) return { ...result, movedTo: next };
+        target = next;
+      } else {
+        return { ...result, movedTo: target };
+      }
     }
   };
   const remoteSessionControl = deps.historyRemote
@@ -1881,19 +1886,14 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                 message, sender: () => remoteHandoffSender(dispatcherSessionId),
                 ...(silent === true ? { silent: true } : {}),
               });
-              let result = first;
-              let movedTo: TaskMovedTo | undefined;
-              if (!first.ok && first.errorCode === 'TASK_MOVED' && first.movedTo) {
-                const followed = await deliverToMovedTask(first.movedTo, { message, dispatcherSessionId, silent });
-                movedTo = followed.movedTo;
-                // It continues on this computer now: deliver here, as to any local task.
-                if ('local' in followed) return deliverLocallyAfterMove(followed.movedTo, { message, dispatcherSessionId, silent });
-                result = followed.result;
-              }
+              const result = !first.ok && first.errorCode === 'TASK_MOVED' && first.movedTo
+                ? await deliverToMovedTask(first.movedTo, { message, dispatcherSessionId, silent })
+                : first;
+              const { movedTo, ...outcome } = 'movedTo' in result ? result : { ...result, movedTo: undefined };
               const moved = movedTo ? { movedTo: movedReceipt(movedTo) } : {};
-              if (!result.ok) return { ok: false, errorCode: result.errorCode, message: result.message, ...moved };
-              if (result.wakeKind === 'created') return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Unexpected creation receipt for an existing task.', ...moved };
-              return { ...result, wakeKind: result.wakeKind, ...moved };
+              if (!outcome.ok) return { ...outcome, ...moved };
+              if (outcome.wakeKind === 'created') return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Unexpected creation receipt for an existing task.', ...moved };
+              return { ...outcome, wakeKind: outcome.wakeKind, ...moved };
             },
           }
         : {}),
@@ -2007,20 +2007,16 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (expiresAtMs !== undefined)
             return { ok: false, errorCode: moved.errorCode, message: `${moved.message} expires_at only applies to tasks on this computer.`,
               movedTo: movedReceipt(moved.movedTo) };
-          const followed = await deliverToMovedTask(moved.movedTo, { message, dispatcherSessionId, silent });
-          if ('local' in followed) {
-            const local = await deliverLocallyAfterMove(followed.movedTo, { message, dispatcherSessionId, silent });
-            return local.ok ? { ...local, targetSessionId: followed.movedTo.sessionId } : local;
-          }
-          const { result } = followed;
-          const receipt = movedReceipt(followed.movedTo);
-          if (!result.ok) return { ok: false, errorCode: result.errorCode, message: result.message, movedTo: receipt };
+          const result = await deliverToMovedTask(moved.movedTo, { message, dispatcherSessionId, silent });
+          if (!result.ok) return { ok: false, errorCode: result.errorCode, message: result.message,
+            ...(result.movedTo ? { movedTo: movedReceipt(result.movedTo) } : {}) };
+          const receipt = movedReceipt(result.movedTo);
           if (result.wakeKind === 'created')
             return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Unexpected creation receipt for an existing task.', movedTo: receipt };
           return {
             ok: true,
             targetSessionId: receipt.targetSessionId,
-            targetDeviceId: followed.movedTo.deviceId,
+            ...(result.movedTo.deviceId !== getDeviceId() ? { targetDeviceId: result.movedTo.deviceId } : {}),
             agentKind: result.agentKind,
             wakeKind: result.wakeKind,
             targetTitle: result.targetTitle,

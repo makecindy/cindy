@@ -64,16 +64,15 @@ export function useTaskMigrationStatus(session: Session) {
       } catch {
         /* Old or disconnected hosts keep their existing connection UI. */
       }
-      const active =
-        !!next?.moving &&
-        (!!next.running ||
-          !!next.waitingForTurn ||
-          (next.stage === 'complete' &&
-            !next.pausedBindings &&
-            !next.movedBindings &&
-            !next.error));
-      if (canPoll(generation))
-        timer = setTimeout(() => void refresh(generation), active ? ACTIVE_POLL_MS : IDLE_POLL_MS);
+      if (!canPoll(generation)) return;
+      if (
+        next?.moving &&
+        next.stage === 'complete' &&
+        (next.movedBindings !== undefined || next.pausedBindings !== undefined)
+      )
+        return;
+      const active = next?.moving && (next.running || next.waitingForTurn);
+      timer = setTimeout(() => void refresh(generation), active ? ACTIVE_POLL_MS : IDLE_POLL_MS);
     };
     const updateConnection = (nextOnline: boolean) => {
       if (!current() || online === nextOnline) return;
