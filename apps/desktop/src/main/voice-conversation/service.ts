@@ -75,6 +75,7 @@ type Call = {
   pendingRealtime?: RealtimeVoiceSession;
   guideRefreshUsed?: boolean;
   realtimeProtocol?: RealtimeProtocol;
+  connectionIsGatewayNative?: true;
   realtimeMuted?: boolean;
   realtimeQuestion?: boolean;
   realtimeReconnecting?: boolean;
@@ -113,6 +114,7 @@ type Preview = {
 /** One local call or message playback owns the voice lease. Cancellation invalidates pending work. */
 export class VoiceConversationService {
   private call: Call | null = null;
+  private endingCall = false;
   private preview: Preview | null = null;
   private lastRealtimeOwner: string | null = null;
 
@@ -155,7 +157,7 @@ export class VoiceConversationService {
   ) {}
 
   isBusy(): boolean {
-    return Boolean(this.call || this.preview || this.deps.hasDictation());
+    return Boolean(this.call || this.endingCall || this.preview || this.deps.hasDictation());
   }
 
   models(): VoiceConversationModel[] {
@@ -326,6 +328,7 @@ export class VoiceConversationService {
       exitUtterance: null,
       exitJudgment: null,
       realtimeProtocol: initialConnection.protocol,
+      connectionIsGatewayNative: initialConnection.gatewayNative,
       realtimeMuted: false,
       realtimeQuestion: false,
       realtimeReconnecting: false,
@@ -565,7 +568,7 @@ export class VoiceConversationService {
       ...(typeof call.dialogue!.manageQueue === 'function'
         ? { manageQueue: (input) => call.dialogue!.manageQueue(input) }
         : {}),
-      interrupted: (itemId) => call.dialogue!.nativeInterrupt(itemId),
+      interrupted: (itemId, omitFromResume) => call.dialogue!.nativeInterrupt(itemId, omitFromResume),
       createAudioGate: call.skipLocalAudioGate
         ? undefined
         : () =>
@@ -580,6 +583,8 @@ export class VoiceConversationService {
       emit: (event) => {
         if (this.call !== call || this.deps.owner() !== call.owner || call.realtime !== session) return;
         this.deps.emit(call.sender, { callId: call.id, inputGeneration: call.inputGeneration, event });
+        if (call.connectionIsGatewayNative && (event.type === 'realtime-idle-ended' || event.type === 'error'))
+          void this.end(call.sender, call.id);
       },
       onDisconnect: (info) => {
         if (
@@ -1015,7 +1020,7 @@ export class VoiceConversationService {
     if (
       this.call !== call ||
       !call.realtime ||
-      call.realtimeProtocol !== 'openai-realtime' ||
+      (call.realtimeProtocol !== 'openai-realtime' && !call.connectionIsGatewayNative) ||
       call.realtimeMuted ||
       call.suspendedForDictation ||
       call.realtimeReconnecting ||
@@ -1700,6 +1705,7 @@ export class VoiceConversationService {
     if (!id) this.stopPreview(sender);
     const call = this.call;
     if (!call || call.sender !== sender || (id && call.id !== id)) return;
+    this.endingCall = true;
     this.call = null;
     call.replyObservation?.release();
     call.cancelRealtimeReconnect?.();
@@ -1712,17 +1718,19 @@ export class VoiceConversationService {
     this.deps.emit(call.sender, { callId: call.id, event: { type: 'ended' } });
     call.speech?.cancel();
     call.pendingRealtime?.stop();
-    call.realtime?.stop();
+    const realtimeClosed = call.realtime?.hangUp();
     const dialogueClosed = call.dialogue?.end();
     try {
       await Promise.allSettled([
         this.stopInput(call),
         this.stopRealtimeSubtitleSidecar(call),
+        realtimeClosed,
         dialogueClosed,
       ]);
     } catch {
       /* Ownership release must survive provider teardown. */
     } finally {
+      this.endingCall = false;
       releaseVoiceConversationLease(call.id);
     }
   }

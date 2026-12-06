@@ -88,7 +88,7 @@ export function realtimeHeaders(
 export function withRealtimeGatewayLocale(binding: RealtimeConnection, locale?: string): RealtimeConnection {
   const tag = locale?.trim().replaceAll('_', '-');
   if (
-    binding.protocol !== 'openai-realtime' ||
+    (binding.protocol !== 'openai-realtime' && !binding.gatewayNative) ||
     binding.diagnostics?.credentialSource !== 'gateway' ||
     !tag || !/^[a-z]{1,8}(?:-[a-z0-9]{1,8})*$/i.test(tag)
   ) {
@@ -334,7 +334,7 @@ function normalizeTranscriptionLanguage(raw: string | undefined): string | undef
   return match?.[1];
 }
 
-function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
+function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions, gatewayNative: boolean) {
   const { model, voice } = options;
   const call = options.kind === 'call';
   const instructions = call ? { instructions: options.instructions } : {};
@@ -382,6 +382,22 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
       break;
     }
     case 'qwen-audio-realtime':
+      if (gatewayNative) {
+        const speed = options.speed;
+        const range = options.speedRange;
+        session = {
+          ...instructions, modalities: ['text', 'audio'], output_audio_format: 'pcm',
+          ...(voice ? { voice } : {}),
+          ...(speed !== undefined && range && Number.isFinite(speed) &&
+            speed >= range.min && speed <= range.max ? { speech_rate: speed } : {}),
+          ...(call && {
+            input_audio_format: 'pcm',
+            tools: options.toolsSupported === false ? [] : fullCallTools.map((tool) => ({ type: 'function', function: tool })),
+          }),
+          turn_detection: call ? { ...vad, threshold: 0.5 } : null,
+        };
+        break;
+      }
       session = {
         ...instructions, modalities: ['text', 'audio'], voice, output_audio_format: 'pcm',
         ...(call && {
@@ -471,17 +487,27 @@ export class RealtimeProtocolAdapter {
   private geminiExpectingExplicitTurn = false;
   private geminiPendingUsage: Record<string, unknown> | null = null;
 
-  constructor(readonly protocol: RealtimeProtocol) {
+  constructor(readonly protocol: RealtimeProtocol, readonly gatewayNative = false) {
     if (protocol === 'openai-realtime') this.resampler = new RealtimePcmResampler();
   }
 
   get isGeminiLive() { return this.protocol === 'gemini-live'; }
   get untaggedToolResults() { return this.protocol === 'glm-realtime'; }
   get requestsUserResponses() { return this.protocol === 'glm-realtime'; }
-  get supportsItemDeletion() { return this.protocol === 'openai-realtime'; }
+  get supportsItemDeletion() { return this.protocol === 'openai-realtime' || this.gatewayNative; }
 
   deleteItem(id: string) {
     return { type: 'conversation.item.delete', item_id: id };
+  }
+
+  dashScopeMessage(role: 'system' | 'user' | 'assistant', text: string) {
+    return {
+      type: 'conversation.item.create',
+      item: {
+        type: 'message', role,
+        content: [{ type: role === 'assistant' ? 'output_text' : 'input_text', text }],
+      },
+    };
   }
 
   checkCallAcknowledgement(event: WireEvent) {
@@ -513,7 +539,7 @@ export class RealtimeProtocolAdapter {
     if (this.protocol === 'gemini-live') {
       this.geminiModel = options.model.replace(/^models\//, '');
     }
-    return sessionUpdate(this.protocol, options);
+    return sessionUpdate(this.protocol, options, this.gatewayNative);
   }
 
   encode(event: WireEvent): string | null {
@@ -803,6 +829,9 @@ export class RealtimeProtocolAdapter {
     }
     const event = JSON.parse(raw);
     if (!event || typeof event.type !== 'string') throw new Error('invalid_event');
+    if (this.gatewayNative && event.type === 'session.updated' && typeof event.session?.speech_rate === 'number') {
+      event.session = { ...event.session, audio: { output: { speed: event.session.speech_rate } } };
+    }
     switch (event.type) {
       case 'response.output_audio.delta': event.type = 'response.audio.delta'; break;
       case 'response.output_audio_transcript.delta': event.type = 'response.audio_transcript.delta'; break;

@@ -356,7 +356,7 @@ it.each([
   expect(hasVoiceConversationLease()).toBe(false);
 });
 
-it('auto-reconnects a dropped realtime call in place with call context, muted state, and pending task results', async () => {
+it.each([false, true])('auto-reconnects with context, muted state and pending task results (DashScope: %s)', async (gatewayNative) => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   const address = server.address();
@@ -425,7 +425,8 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
       return dialogue as unknown as CompanionCallDialogue;
     },
     realtimeConnection: () => ({
-      protocol: 'openai-realtime',
+      protocol: gatewayNative ? 'qwen-audio-realtime' : 'openai-realtime',
+      ...(gatewayNative ? { gatewayNative: true } : {}),
       url: `ws://127.0.0.1:${address.port}`,
       headers: {},
       diagnostics: { provider: 'xd', requestedModel: CINDY_REALTIME_MODEL_ID, credentialSource: 'gateway' },
@@ -464,7 +465,8 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
   const attempt2Dialed = new Promise<void>((resolve) => {
     holdNextSessionUpdate = resolve;
   });
-  peers[0].terminate();
+  if (gatewayNative) peers[0].close(1011);
+  else peers[0].terminate();
   await attempt2Dialed;
   await service.setInputMuted(1, 'reconnect-call', true);
   expect(emit).toHaveBeenCalledWith(
@@ -510,8 +512,17 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
   expect(sessionUpdates).toHaveLength(2);
   expect(handshakeLocales).toEqual([controllerLocale, controllerLocale, controllerLocale]);
   expect(sessionUpdates[0].session.instructions).toBe(nativeVoiceCallInstructions(dialogue.nativeContext()));
-  expect(sessionUpdates[1].session.instructions).toBe(nativeVoiceCallInstructions(dialogue.nativeReconnectContext()));
-  expect(sessionUpdates[1].session.instructions).toContain('查一下这周的 PR');
+  if (gatewayNative) {
+    expect(sessionUpdates[1].session.instructions).not.toContain('查一下这周的 PR');
+    const secondSetup = received.indexOf(sessionUpdates[1]);
+    expect(received.slice(secondSetup + 1, secondSetup + 3).map(e => e.item)).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '查一下这周的 PR' }] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '好，我让后台去查一下。' }] },
+    ]);
+  } else {
+    expect(sessionUpdates[1].session.instructions).toBe(nativeVoiceCallInstructions(dialogue.nativeReconnectContext()));
+    expect(sessionUpdates[1].session.instructions).toContain('查一下这周的 PR');
+  }
   // Buffered task result delivered immediately after reconnect.
   const deliveredResult = received.find((e) => e.item?.content?.[0]?.text?.includes('本周合并了 3 个 PR'));
   expect(deliveredResult).toBeTruthy();
