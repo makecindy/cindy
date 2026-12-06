@@ -2,10 +2,18 @@ import path from 'node:path';
 import { existsSync, promises as fsp } from 'node:fs';
 import type { AuthState } from '@cindy/maker-core';
 import { shouldSuppressLocalCodexAuth } from './codex-auth-invalidation.js';
-import { parseCodexAccountIdentity } from './codex-auth-identity.js';
+import { codexAccountDisplayKey, codexWorkspaceIdFromTokens, parseCodexAccountIdentity } from './codex-auth-identity.js';
 
 /** Read only the explicitly selected Cindy home, including durable logout markers. */
-export async function readCodexLocalAuthState(codexHome: string, detached = false): Promise<AuthState> {
+export function readCodexLocalAuthState(codexHome: string, detached = false): Promise<AuthState> {
+  return readLocalAuth(codexHome, detached, false);
+}
+
+export function readCodexLocalAuthPreview(codexHome: string): Promise<AuthState & { accountKey?: string }> {
+  return readLocalAuth(codexHome, false, true);
+}
+
+async function readLocalAuth(codexHome: string, detached: boolean, includeAccountKey: boolean): Promise<AuthState & { accountKey?: string }> {
     if (detached) return { authenticated: false };
     const authPath = path.join(codexHome, 'auth.json');
     if (!existsSync(authPath)) return { authenticated: false };
@@ -19,7 +27,7 @@ export async function readCodexLocalAuthState(codexHome: string, detached = fals
       const obj = JSON.parse(raw) as {
         account?: { email?: unknown };
         expires_at?: unknown;
-        tokens?: { access_token?: unknown };
+        tokens?: { access_token?: unknown; account_id?: unknown; id_token?: unknown };
       };
       // Display metadata only: use the same token claims as independently added accounts.
       // Parsing a label must not change the authentication decision below.
@@ -36,8 +44,10 @@ export async function readCodexLocalAuthState(codexHome: string, detached = fals
       // 即回退保守的"重建"语义,登录门禁(authenticated)不受影响。
       const hasOAuthToken =
         typeof obj.tokens?.access_token === 'string' && obj.tokens.access_token.length > 0;
+      const workspace = includeAccountKey && hasOAuthToken ? codexWorkspaceIdFromTokens(obj.tokens) : null;
+      const accountKey = identity && workspace ? codexAccountDisplayKey(identity, workspace) : undefined;
       return hasOAuthToken
-        ? { authenticated: true, identity, expiresAt, authSource: 'oauth' }
+        ? { authenticated: true, identity, expiresAt, authSource: 'oauth', ...(accountKey ? { accountKey } : {}) }
         : { authenticated: true, identity, expiresAt };
     } catch {
       // JSON.parse 失败 / IO 错 → 降级为未登录 + errorReason, 不抛

@@ -29,7 +29,7 @@ import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
 import { isTransientGetTransportReset, performChatHttpRequest } from './chatServerTransport.js';
 import { migrateLocalGroups, type ChatContentBlock } from './chatServerMigration.js';
-import { CHAT_AUTH_RETRY_MS, CHAT_REFRESHABLE_ERROR_CODES, ChatResponseError, LOCAL_FILE_REFUSALS, chatErrorDiagnostic, chatGroupFailure, chatRequestCaller, chatRetryDeadline, chatRouteNonIds, detailsDiagnostic, missingGroupCode, retryableResponse } from './chatServerErrors.js';
+import { CHAT_AUTH_RETRY_MS, CHAT_REFRESHABLE_ERROR_CODES, ChatResponseError, LOCAL_FILE_REFUSALS, chatErrorDiagnostic, chatGroupFailure, chatRequestCaller, chatRetryDeadline, chatRouteNonIds, detailsDiagnostic, missingGroupCode, rateLimitDeadline, retryableResponse } from './chatServerErrors.js';
 import { chatInviteShareBase, createChatInviteShare, notifyChatInviteRevoked, resolveChatInviteShare } from './chatInviteShares.js';
 import { createChatMedia } from './chatServerMedia.js';
 import { chatServerWorkspaces } from './chatServerWorkspaces.js';
@@ -91,12 +91,6 @@ import { ordinaryExecution } from './chatExecutionRequests.js';
 export { ChatResponseError } from './chatServerErrors.js';
 
 class SnapshotReadDeferred extends WorkRequestDeferred {}
-
-function rateLimitDeadline(error: unknown, fallbackMs: number): number | undefined {
-  if (!(error instanceof ChatResponseError) || error.status !== 429) return undefined;
-  const now = Date.now();
-  return Math.max(now + 1_000, error.retryAt ?? now + fallbackMs);
-}
 
 interface MetadataRead<T> {
   key?: string;

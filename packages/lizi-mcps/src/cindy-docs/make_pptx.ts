@@ -12,9 +12,9 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import * as pptxgenModule from 'pptxgenjs';
 import type pptxgen from 'pptxgenjs';
-import sharp from 'sharp';
 import { z } from 'zod';
 
+import { getSharp } from '../lazySharp.js';
 import type { DocsToolRegistry } from '../cindy_docsToolRegistry.js';
 import {
   assertOutputExtension,
@@ -251,7 +251,7 @@ export function detectPptxImageMime(bytes: Buffer): PptxImageMime | null {
  */
 export async function validateDecodablePptxImage(bytes: Buffer): Promise<boolean> {
   try {
-    const decoded = await sharp(bytes, { limitInputPixels: PPTX_MAX_IMAGE_PIXELS })
+    const decoded = await getSharp()(bytes, { limitInputPixels: PPTX_MAX_IMAGE_PIXELS })
       .ensureAlpha()
       .png()
       .toBuffer({ resolveWithObject: true });

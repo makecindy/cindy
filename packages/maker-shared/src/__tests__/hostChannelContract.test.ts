@@ -65,6 +65,17 @@ it('forwards the remote control options for set-hold, like remove', () => {
   expect(entry.body?.(['s', null])).toEqual({ sessionId: 's', clientId: null });
 });
 
+it('forwards queue-only resume intent without changing the legacy request', async () => {
+  const requests: unknown[] = [];
+  const handlers = createHostChannelHandlers(async (path, body) => { requests.push([path, body]); return {}; });
+  await handlers['maker.input.resume'](['s']);
+  await handlers['maker.input.resume'](['s', { resumeExecution: false }]);
+  expect(requests).toEqual([
+    ['/api/input/resume', { sessionId: 's' }],
+    ['/api/input/resume', { sessionId: 's', options: { resumeExecution: false } }],
+  ]);
+});
+
 // Trusted Desktop settings must not silently become privileged Web shim calls.
 // Exercise dispatch, not only channel declarations; no network or timers.
 it('keeps privileged browser settings out of the web adapter', async () => {

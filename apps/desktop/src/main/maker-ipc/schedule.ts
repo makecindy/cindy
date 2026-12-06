@@ -37,6 +37,7 @@
  */
 
 import path from 'node:path';
+import { isIpcError } from '../../shared/ipc-errors.js';
 
 import { ipcMain, BrowserWindow, app } from 'electron';
 
@@ -432,6 +433,18 @@ export function registerScheduleHandlers(
           await authorizeSavedCindyGroupSchedule(saved, 'desktop', getGroupService);
         }
         return saved;
+      }
+      if (channel === MAKER_INVOKE.SCHEDULE_UPDATE && !isDeviceLinkInvoke()) {
+        const started = performance.now();
+        try {
+          const saved = await run();
+          log.info(channel, { outcome: 'resolved', durationMs: Math.round(performance.now() - started) });
+          return saved;
+        } catch (error) {
+          log.warn(channel, { outcome: 'rejected', durationMs: Math.round(performance.now() - started),
+            code: isIpcError(error) ? error.code : 'UNKNOWN' });
+          throw error;
+        }
       }
       return run();
     });

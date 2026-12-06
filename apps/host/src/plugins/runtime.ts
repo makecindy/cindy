@@ -727,6 +727,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return response.ok && current() ? response.result : null;
     },
     accountRoot: (ghostId, harnessId) => (current() ? pluginEngineAccountRoot(ghostId, harnessId) : null),
+    ownerScopeKey: activeOwnerScopeKey,
     log,
   });
   function startResident(ghost: InstalledGhost) {
