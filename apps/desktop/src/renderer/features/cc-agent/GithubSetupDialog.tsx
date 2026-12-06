@@ -17,10 +17,12 @@ export function GithubSetupDialog({
   onClose,
   onConnected,
   initialAction = 'login',
+  organization,
 }: {
   onClose(): void;
   onConnected?(): void;
-  initialAction?: 'install' | 'login';
+  initialAction?: 'install' | 'login' | 'refresh';
+  organization?: string;
 }) {
   const { t } = useTranslation();
   // The badge changes during setup; keep the original entry reason.
@@ -33,12 +35,15 @@ export function GithubSetupDialog({
   const [opening, setOpening] = useState(false);
   const tracking = useRef(false);
   const notified = useRef(false);
+  const completed = state.phase === 'connected' && (entryAction !== 'refresh' || (
+    state.mode === 'refresh' && (!organization || state.organization?.toLowerCase() === organization.toLowerCase())
+  ));
   useEffect(() => {
-    if (state.phase === 'connected' && !notified.current) {
+    if (completed && !notified.current) {
       notified.current = true;
       onConnected?.();
     }
-  }, [state.phase, onConnected]);
+  }, [completed, onConnected]);
   const key = 'ccAgent.gitContext.pr.setup';
   const copy = (name: string) => t(key + '.' + name);
 
@@ -74,9 +79,20 @@ export function GithubSetupDialog({
     setFailed(false);
     setFeedback(undefined);
     setCopiedCode(undefined);
-    setState({ phase: 'checking' });
+    setState({ phase: 'checking', ...(entryAction === 'refresh' ? { mode: 'refresh' } : {}), organization });
     try {
-      setState(await window.electronAPI.gitContext.startGithubSetup());
+      const options =
+        entryAction === 'refresh' || organization
+          ? {
+              ...(entryAction === 'refresh' ? { mode: 'refresh' as const } : {}),
+              ...(organization ? { organization } : {}),
+            }
+          : undefined;
+      setState(
+        options
+          ? await window.electronAPI.gitContext.startGithubSetup(options)
+          : await window.electronAPI.gitContext.startGithubSetup(),
+      );
     } catch {
       setFailed(true);
     } finally {
@@ -112,6 +128,14 @@ export function GithubSetupDialog({
   };
   const openBrowser = async () => {
     setOpening(true);
+    if (state.userCode) {
+      try {
+        await navigator.clipboard?.writeText?.(state.userCode);
+        setCopiedCode(state.userCode);
+      } catch {
+        /* best-effort auto-copy; keep manual copy button available */
+      }
+    }
     try {
       const result = await window.electronAPI.openExternal('https://github.com/login/device');
       setFeedback(result.success ? undefined : 'openFailed');
@@ -122,19 +146,23 @@ export function GithubSetupDialog({
     }
   };
 
+  const awaitingStart = state.phase === 'idle' || (state.phase === 'connected' && !completed);
   const stage = failed
     ? 'unavailable'
-    : state.phase === 'idle'
+    : awaitingStart
       ? entryAction
       : state.phase === 'authorizing' && !state.userCode
         ? 'preparing'
         : state.phase;
+  const effectiveOrg = awaitingStart ? organization : state.organization;
+  const isRefreshFlow = awaitingStart ? entryAction === 'refresh' : state.mode === 'refresh';
   const description =
     stage === 'error'
       ? copy(state.error === 'network' ? 'account.network' : 'errors.' + (state.error ?? 'login'))
-      : copy('stages.' + stage + '.description');
+      : stage === 'refresh' && effectiveOrg
+        ? t(key + '.stages.refresh.descriptionOrg', { org: effectiveOrg })
+        : copy('stages.' + stage + '.description');
   const readyToAuthorize = stage === 'authorizing' && Boolean(state.userCode);
-  const completed = stage === 'connected';
   const retry = ['error', 'cancelled', 'unavailable'].includes(stage);
   const unsupported = stage === 'error' && state.error === 'unsupported';
   const copyLabel = copy(copiedCode === state.userCode ? 'copied' : 'copyCode');
@@ -161,7 +189,11 @@ export function GithubSetupDialog({
               !failed && <Spinner size={16} className="text-[var(--confirm-desc)]" />
             )}
             <Dialog.Title className="text-16 font-medium text-[var(--confirm-title)]">
-              {copy('stages.' + stage + '.title')}
+              {copy(
+                stage === 'authorizing' && isRefreshFlow
+                  ? 'stages.refresh.title'
+                  : 'stages.' + stage + '.title',
+              )}
             </Dialog.Title>
           </div>
           <Dialog.Description className="text-13 leading-relaxed text-[var(--confirm-desc)]">
@@ -198,6 +230,9 @@ export function GithubSetupDialog({
               <span className="select-text text-12 text-[var(--text-tertiary)]">
                 github.com/login/device
               </span>
+              <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
+                {effectiveOrg ? t(key + '.ssoHintOrg', { org: effectiveOrg }) : copy('ssoHint')}
+              </p>
             </div>
           )}
           {feedback && (
@@ -229,7 +264,15 @@ export function GithubSetupDialog({
                 ) : (
                   (!active || failed) && (
                     <Button palette="confirmation" disabled={pending} onClick={() => void start()}>
-                      {copy(retry ? 'retry' : entryAction === 'install' ? 'install' : 'connect')}
+                      {copy(
+                        retry
+                          ? 'retry'
+                          : entryAction === 'install'
+                            ? 'install'
+                            : entryAction === 'refresh'
+                              ? 'refresh'
+                              : 'connect',
+                      )}
                     </Button>
                   )
                 )}

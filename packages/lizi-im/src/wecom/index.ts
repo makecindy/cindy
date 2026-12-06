@@ -626,6 +626,10 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     return this.sendChunks(userId, chunkWecomMarkdown(markdown));
   }
 
+  routesOwnerDmCard(userId: string): boolean {
+    return Boolean(this.ownerUserId && decodeWecomLane(userId).kind === "group");
+  }
+
   async sendInteractiveCard(
     userId: string,
     spec: InteractiveCardSpec,
