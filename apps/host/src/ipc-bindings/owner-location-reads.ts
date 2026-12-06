@@ -152,7 +152,7 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
     if (data.directory != null && active === null) return invalid();
     if (!active && !(await checkDirectory(fallback, scope))) return invalid();
     const directory = active ?? fallback;
-    const candidates = [fallback, directory, path.join(scope.ownerRoot, fallbackPart)];
+    const candidates = [fallback, directory];
     if (cwd && Array.isArray(data.previousDirectories)) {
       for (const candidate of data.previousDirectories) {
         if (typeof candidate !== 'string' || !path.isAbsolute(candidate) || candidate.includes('\0')

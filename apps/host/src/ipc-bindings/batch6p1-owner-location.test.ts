@@ -18,6 +18,7 @@ import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createProjectFromTask } from '../../../desktop/src/main/createProjectFromTask.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { isManagedDialogueWorkspacePath } from '../../../desktop/src/main/localDb/dialogueWorkdirSelfHeal.js';
+import { isManagedDialogueWorkspace } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { dialogueConversationFallbackDir } from '../../../desktop/src/main/maker-ipc/workingDirectoryRecovery.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -225,20 +226,24 @@ test('project roots keep the configured home spelling across default, inferred a
   }
 });
 
-test('the configured profile alias preserves default workspaces and managed-file previews', async t => {
+test('under a configured profile alias, the preview and creator classify the stored path the same way', async t => {
   const f = await fixture(t, { linkedHome: true, linkedProfile: true });
   const directory = path.join(f.ownerRoot, 'dialogues');
   const taskDir = f.mkdir(path.join(directory, '2026-12-06', 'task'));
   const insert = f.sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)');
-  insert.run('logical', 'Fixture', taskDir, 'dialogue', null);
-  insert.run('physical', 'Fixture', fs.realpathSync(taskDir), 'dialogue', null);
+  const cases = [
+    { id: 'logical', workingDir: taskDir, movesFiles: true },
+    { id: 'physical', workingDir: fs.realpathSync(taskDir), movesFiles: false },
+  ];
+  for (const { id, workingDir } of cases) insert.run(id, 'Fixture', workingDir, 'dialogue', null);
   const before = f.fingerprint();
   const changes = f.changes();
   assert.deepEqual((await f.invoke(DIALOGUE)).body.result, { directory, isCustomized: false });
   assert.deepEqual((await f.invoke(BUDDY)).body.result, { directory: path.join(f.ownerRoot, 'bots'), isCustomized: false });
   const root = { path: path.join(f.homeDir, 'Projects'), source: 'default', exists: false };
-  for (const id of ['logical', 'physical']) {
-    assert.deepEqual((await f.invoke(PREPARE, id)).body.result, { suggestedName: 'Fixture', root, movesFiles: true });
+  for (const { id, workingDir, movesFiles } of cases) {
+    assert.equal(isManagedDialogueWorkspace(workingDir), movesFiles, id);
+    assert.deepEqual((await f.invoke(PREPARE, id)).body.result, { suggestedName: 'Fixture', root, movesFiles }, id);
   }
   assert.deepEqual(f.fingerprint(), before);
   assert.equal(f.changes(), changes);
