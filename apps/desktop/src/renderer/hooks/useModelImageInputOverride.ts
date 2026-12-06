@@ -71,7 +71,10 @@ export function useModelImageInputOverride(target: ModelImageInputTarget | null)
           view = await read();
         }
         if (current()) setState({ ...view, key, loading: false, error: false });
-        if (write) return current();
+        // Once IPC resolves, the override is committed. A closed drawer or a
+        // different target may make this view stale, but must not report the
+        // successful write as failed and trigger a compensating config rollback.
+        if (write) return true;
       } catch (error) {
         log.warn('model image input request failed', error);
         // A failed runtime refresh is rolled back by main. Read the committed
