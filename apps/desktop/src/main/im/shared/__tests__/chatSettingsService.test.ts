@@ -31,7 +31,7 @@ vi.mock('../controlProjects', () => ({
   listProjectsForControl: vi.fn(async () => h.projects),
 }));
 // 项目路由解析只在拿不到推理强度时问模型目录; 渠道设置只取群聊权限档。
-vi.mock('../../defaultSessionSettings', () => ({ getImDefaultEffortFor: vi.fn(() => 'high') }));
+vi.mock('../../defaultSessionSettings', () => ({ getImDefaultEffortFor: vi.fn(() => 'high'), isImEffortAcceptedByModel: () => true }));
 vi.mock('../../defaultSettingsStore', () => ({ readImDefaultSettings: () => ({ groupPermissionMode: 'auto' }) }));
 vi.mock('../../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
