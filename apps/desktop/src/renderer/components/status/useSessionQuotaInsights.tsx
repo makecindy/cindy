@@ -34,6 +34,8 @@ export interface SessionQuotaRoutingContext {
   modelGroupsConfig?: ModelGroupsConfig | null;
   lastRouteChange?: Session['runtimeLastRouteChange'] | null;
   clearedAt?: Session['clearedAt'];
+  deviceNameFor?: (deviceId: string) => string | null;
+  taskHostDeviceName?: string | null;
   providers?: readonly Pick<ProviderView, 'id' | 'name'>[];
   pluginEngines?: readonly NamedPluginEngineRef[];
 }
@@ -124,6 +126,8 @@ export function useSessionQuotaInsights(input: {
             providers: routingContext?.providers,
             pluginEngines: routingContext?.pluginEngines,
             currentModelName,
+            deviceNameFor: routingContext?.deviceNameFor,
+            taskHostDeviceName: routingContext?.taskHostDeviceName,
             t,
           })
         : null,
@@ -134,6 +138,8 @@ export function useSessionQuotaInsights(input: {
       routingContext?.pluginEngines,
       messages,
       currentModelName,
+      routingContext?.deviceNameFor,
+      routingContext?.taskHostDeviceName,
       t,
     ],
   );

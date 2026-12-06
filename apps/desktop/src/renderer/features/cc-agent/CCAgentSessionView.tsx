@@ -3355,9 +3355,12 @@ function CCAgentSessionContent({
     modelGroupsConfig,
     lastRouteChange: session?.runtimeLastRouteChange ?? null,
     clearedAt: session?.clearedAt,
+    deviceNameFor: modelGroupSwitchLocationName,
+    taskHostDeviceName: controlledDeviceName ?? (remoteDeviceId ? t('bots.cloud.unknownDevice') : null),
     providers,
     pluginEngines: usageCatalogue ?? pluginEngines,
-  }), [usageSwitchPending, effectiveManagedBinding, modelGroupsConfig, session?.runtimeLastRouteChange, session?.clearedAt, providers, usageCatalogue, pluginEngines]);
+  }), [usageSwitchPending, effectiveManagedBinding, modelGroupsConfig, session?.runtimeLastRouteChange,
+    session?.clearedAt, modelGroupSwitchLocationName, controlledDeviceName, remoteDeviceId, providers, usageCatalogue, pluginEngines, t]);
   const taskModelGroupSwitchBusy = useSyncExternalStore(
     subscribeAgentSwitchPending,
     () => !!sessionId && hasPendingAgentSwitchOperation(sessionId),

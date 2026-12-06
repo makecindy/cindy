@@ -173,6 +173,102 @@ describe('sessionQuotaRouting projections', () => {
     });
   });
 
+  it('uses the latest real model switch and preserves its provider when replaying old receipts', () => {
+    const runtime = {
+      at: '2026-12-06T03:00:00.000Z',
+      by: 'fallback' as const,
+      reason: 'quota',
+      from: { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4-6', agentDeviceId: null },
+      to: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', agentDeviceId: null },
+    };
+    const switchedModelAt = '2026-12-06T03:01:00.000Z';
+    const counts = { inputTokens: 2_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, totalTokens: 2_000, cacheHitRate: null };
+    const messages: ChatMessage[] = [
+      {
+        clientId: 'provider-switch', role: 'assistant', content: '', systemCardType: 'agent-switch',
+        systemCardData: {
+          fromProviderId: 'anthropic', toProviderId: 'openai',
+          fromModel: 'claude-opus-4-6', toModel: 'gpt-5.4',
+        },
+        createdAt: runtime.at,
+      },
+      {
+        clientId: 'first-receipt', role: 'assistant', content: '',
+        turnUsageDetails: { ...counts, model: 'gpt-5.4' },
+      },
+      {
+        clientId: 'model-only-switch', role: 'assistant', content: '', systemCardType: 'agent-switch',
+        systemCardData: { fromModel: 'gpt-5.4', toModel: 'gpt-5.5', modelOnly: true },
+        createdAt: switchedModelAt,
+      },
+      {
+        clientId: 'second-receipt', role: 'assistant', content: '',
+        turnUsageDetails: { ...counts, model: 'gpt-5.5' },
+      },
+    ];
+    expect(buildQuotaSwitchNotice({ lastRouteChange: runtime, messages, t: mockT })).toMatchObject({
+      kind: 'manual',
+      summary: '已从 GPT-5.4 切换至 GPT-5.5',
+    });
+    expect(buildQuotaSwitchNotice({ lastRouteChange: { ...runtime, at: '2026-12-06T03:02:00.000Z' }, messages, t: mockT }))
+      .toMatchObject({ kind: 'fallback', summary: '配额受限，已从 Anthropic 回退至 OpenAI' });
+    expect(buildQuotaSwitchNotice({ lastRouteChange: { ...runtime, at: switchedModelAt }, messages, t: mockT }))
+      .toMatchObject({ kind: 'manual', summary: '已从 GPT-5.4 切换至 GPT-5.5' });
+
+    const usage = buildProviderConsumptionSummary({
+      lastRouteChange: runtime,
+      messages,
+      currentProviderId: 'openai',
+      sessionUsage: null,
+      t: mockT,
+    });
+    expect(usage?.segments).toMatchObject([
+      { role: 'current', scope: 'model', label: 'GPT-5.5', tokensText: '2.0k' },
+      { role: 'previous', scope: 'model', label: 'GPT-5.4', tokensText: '2.0k' },
+    ]);
+  });
+
+  it('names a runtime-only device switch with exact device evidence', () => {
+    const from = { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4-6', agentDeviceId: null };
+    const to = { ...from, agentDeviceId: 'destination' };
+    const lastRouteChange = {
+      at: '2026-12-06T03:02:00.000Z', by: 'provider-group' as const, reason: 'quota-rebalance', from, to,
+    };
+    const namedSwitch = (deviceId: string, name: string, createdAt: string): ChatMessage => ({
+      clientId: deviceId,
+      role: 'assistant',
+      content: '',
+      createdAt,
+      systemCardType: 'agent-switch',
+      systemCardData: {
+        fromProviderId: from.providerId, toProviderId: to.providerId,
+        fromModel: from.model, toModel: to.model,
+        fromAgentDeviceId: null, toAgentDeviceId: deviceId, toAgentDeviceName: name,
+      },
+    });
+    const messages = [
+      namedSwitch('destination', '工作室 Mac', '2026-12-06T03:00:00.000Z'),
+      namedSwitch('other', '其他电脑', '2026-12-06T03:01:00.000Z'),
+    ];
+    expect(buildQuotaSwitchNotice({ lastRouteChange, messages, t: mockT })).toMatchObject({
+      summary: '配额受限，已从 Anthropic · 本机 回退至 Anthropic · 工作室 Mac',
+    });
+    expect(buildQuotaSwitchNotice({
+      lastRouteChange, deviceNameFor: (id) => id === 'destination' ? '另一台测试电脑' : null,
+      taskHostDeviceName: '任务所在电脑', t: mockT,
+    })).toMatchObject({
+      summary: '配额受限，已从 Anthropic · 任务所在电脑 回退至 Anthropic · 另一台测试电脑',
+    });
+    expect(buildQuotaSwitchNotice({ lastRouteChange, t: mockT })).toMatchObject({
+      summary: '配额受限，已从 Anthropic · 本机 回退至 Anthropic · 另一台电脑',
+    });
+    const oldBoundary = namedSwitch('destination', '工作室 Mac', lastRouteChange.at);
+    oldBoundary.systemCardData = {
+      ...oldBoundary.systemCardData, fromAgentDeviceId: 'destination', toAgentDeviceId: undefined,
+    };
+    expect(buildQuotaSwitchNotice({ messages: [oldBoundary], t: mockT })).toBeNull();
+  });
+
   it('computes current, previous, and total consumption with shares after a provider fallback', () => {
     const costDetails: UsageCostRow[] = [
       {

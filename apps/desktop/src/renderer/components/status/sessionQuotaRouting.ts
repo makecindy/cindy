@@ -247,10 +247,17 @@ interface QuotaSwitchEndpoint {
 }
 
 interface QuotaRouteChange {
+  atMs: number | null;
+  modelOnly?: boolean;
   from: QuotaSwitchEndpoint;
   to: QuotaSwitchEndpoint;
   by?: string | null;
   reason?: string | null;
+}
+
+function switchTime(value: unknown): number | null {
+  const time = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(time) ? time : null;
 }
 
 function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
@@ -265,19 +272,43 @@ function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
     // Switch rows store a provider-facing name only for ACP plugin endpoints.
     providerName: text(`${side}AgentKind`) === 'acp' ? text(`${side}EngineName`) : undefined,
     model: text(`${side}Model`),
-    agentDeviceId: text(`${side}AgentDeviceId`),
+    agentDeviceId: side === 'to' && data.toAgentDeviceId === undefined
+      ? text('fromAgentDeviceId')
+      : text(`${side}AgentDeviceId`),
     deviceName: text(`${side}AgentDeviceName`),
   });
-  const attribution = data.attribution as { by?: unknown; reason?: unknown } | null | undefined;
+  const attribution = data.attribution as { at?: unknown; by?: unknown; reason?: unknown } | null | undefined;
   const by = typeof attribution?.by === 'string' ? attribution.by.trim() : '';
   const reason = typeof attribution?.reason === 'string' ? attribution.reason.trim() : null;
   const legacyRebalance = !by && data.switchReason === 'quota-rebalance';
   return {
+    atMs: switchTime(attribution?.at) ?? switchTime(message.createdAt),
+    modelOnly: data.modelOnly === true,
     from: endpoint('from'),
     to: endpoint('to'),
     by: by || (legacyRebalance ? 'provider-group' : 'user'),
     reason: legacyRebalance ? 'quota-rebalance' : reason,
   };
+}
+
+function latestQuotaRouteChange(
+  runtime: Session['runtimeLastRouteChange'] | null | undefined,
+  messages: readonly ChatMessage[],
+): QuotaRouteChange | null {
+  const lastSwitch = messages.findLast(
+    (message) => message.systemCardType === 'agent-switch' && message.systemCardData,
+  );
+  const saved = lastSwitch ? readQuotaRouteChange(lastSwitch) : null;
+  if (!runtime) return saved;
+
+  const runtimeTime = switchTime(runtime.at);
+  if (saved && saved.atMs !== null) {
+    const continuesRuntimeModel = saved.modelOnly && saved.from.model && runtime.to.model &&
+      usageModelIdentity(saved.from.model) === usageModelIdentity(runtime.to.model);
+    if (runtimeTime === null || saved.atMs > runtimeTime ||
+        (saved.atMs === runtimeTime && continuesRuntimeModel)) return saved;
+  }
+  return { ...runtime, atMs: runtimeTime };
 }
 
 function resolveQuotaProvider(
@@ -303,14 +334,12 @@ export function buildQuotaSwitchNotice(input: QuotaProviderDirectory & {
   lastRouteChange?: Session['runtimeLastRouteChange'] | null;
   messages?: readonly ChatMessage[];
   currentModelName?: string | null;
+  deviceNameFor?: (deviceId: string) => string | null;
+  taskHostDeviceName?: string | null;
   t: TFunction;
 }): QuotaHoverCardSwitchNotice | null {
-  const { lastRouteChange, messages = [], currentModelName, t } = input;
-  const lastSwitch = lastRouteChange ? undefined : messages.findLast(
-    (message) => message.systemCardType === 'agent-switch' && message.systemCardData,
-  );
-  const change: QuotaRouteChange | null | undefined = lastRouteChange ??
-    (lastSwitch ? readQuotaRouteChange(lastSwitch) : null);
+  const { lastRouteChange, messages = [], currentModelName, deviceNameFor, taskHostDeviceName, t } = input;
+  const change = latestQuotaRouteChange(lastRouteChange, messages);
   if (!change) return null;
   const { from, to, by, reason } = change;
   const fromProvider = resolveQuotaProvider(from, input);
@@ -330,13 +359,27 @@ export function buildQuotaSwitchNotice(input: QuotaProviderDirectory & {
   const fromTarget = (providerChanged ? fromName : modelChanged ? fromModel : fromName ?? fromModel) ?? unknownProvider;
   const toTarget = (providerChanged ? toName : modelChanged ? toModel : toName ?? toModel) ?? unknownProvider;
 
-  const destination = deviceChanged && to.deviceName ? `${toTarget} · ${to.deviceName}` : toTarget;
+  const deviceLabel = (endpoint: QuotaSwitchEndpoint): string => {
+    const id = endpoint.agentDeviceId;
+    if (!id) return taskHostDeviceName ?? t('settings.devices.thisDevice');
+
+    const boundary = messages.findLast(
+      ({ systemCardType, systemCardData }) => systemCardType === 'agent-switch' &&
+        systemCardData?.toAgentDeviceId === id && typeof systemCardData.toAgentDeviceName === 'string' &&
+        systemCardData.toAgentDeviceName.trim(),
+    );
+    const persistedName = boundary?.systemCardData?.toAgentDeviceName;
+    return endpoint.deviceName ?? (typeof persistedName === 'string' ? persistedName.trim() : null) ??
+      deviceNameFor?.(id) ?? t('bots.cloud.unknownDevice');
+  };
+  const origin = deviceChanged ? `${fromTarget} · ${deviceLabel(from)}` : fromTarget;
+  const destination = deviceChanged ? `${toTarget} · ${deviceLabel(to)}` : toTarget;
   const baseMessage =
     kind === 'fallback'
-      ? t('quotaCard.switchSummaryFallback', { from: fromTarget, to: destination })
+      ? t('quotaCard.switchSummaryFallback', { from: origin, to: destination })
       : kind === 'route'
-        ? t('quotaCard.switchSummaryRoute', { from: fromTarget, to: destination })
-        : t('quotaCard.switchSummaryManual', { from: fromTarget, to: destination });
+        ? t('quotaCard.switchSummaryRoute', { from: origin, to: destination })
+        : t('quotaCard.switchSummaryManual', { from: origin, to: destination });
 
   const summary = reasonPrefix
     ? t('quotaCard.switchSummaryWithReason', { reason: reasonPrefix, summary: baseMessage })
@@ -586,13 +629,13 @@ export function buildProviderConsumptionSummary(input: {
     providerId: currentProviderId ?? undefined,
     providerName: currentProviderName ?? undefined,
   });
+  const latestChange = latestQuotaRouteChange(lastRouteChange, messages);
+  const currentModel = currentModelId ?? latestChange?.to.model;
   const currentResolvedModel =
-    currentModelName?.trim() || (currentModelId ? formatItemizedUsageModelLabel(currentModelId) : null);
-  const prevFromChangeProvider = lastRouteChange
-    ? providerFor(lastRouteChange.from)
-    : null;
-  const currentModelKey = modelBucketKey(currentModelId ?? lastRouteChange?.to.model ?? currentModelName);
-  const prevFromChangeModelKey = modelBucketKey(lastRouteChange?.from.model);
+    currentModelName?.trim() || (currentModel ? formatItemizedUsageModelLabel(currentModel) : null);
+  const effectivePrevProvider = latestChange && !latestChange.modelOnly ? providerFor(latestChange.from) : null;
+  const currentModelKey = modelBucketKey(currentModel ?? currentModelName);
+  const effectivePrevModelKey = modelBucketKey(latestChange?.from.model);
 
   const facts: UsageFact[] = [];
   // A partial transcript cannot replace the task ledger.
@@ -607,18 +650,16 @@ export function buildProviderConsumptionSummary(input: {
   }
 
   // Only an explicit endpoint can attribute legacy receipts in its segment.
-  const firstSwitch = messages.find((msg) => msg.systemCardType === 'agent-switch' && msg.systemCardData);
+  const firstSwitch = messages.find((msg) =>
+    msg.systemCardType === 'agent-switch' && msg.systemCardData && msg.systemCardData.modelOnly !== true,
+  );
   const initialRouteChange = firstSwitch ? readQuotaRouteChange(firstSwitch) : null;
   let activeSegmentProvider = initialRouteChange ? providerFor(initialRouteChange.from) : null;
-  let lastSwitchFromProvider: typeof activeSegmentProvider = null;
-  let lastSwitchFromModelKey: string | null = null;
 
   for (const msg of messages) {
     const change = readQuotaRouteChange(msg);
     if (change) {
-      lastSwitchFromProvider = providerFor(change.from);
-      lastSwitchFromModelKey = modelBucketKey(change.from.model);
-      activeSegmentProvider = providerFor(change.to);
+      if (!change.modelOnly) activeSegmentProvider = providerFor(change.to);
       continue;
     }
     if (msg.role !== 'assistant' || !msg.turnUsageDetails) continue;
@@ -663,9 +704,6 @@ export function buildProviderConsumptionSummary(input: {
   const overviewCosts = costsByKind(knownSessionCosts(sessionUsage));
   if (!equalAmountsByCurrency(projectedCosts.actual, overviewCosts.actual) ||
       !equalAmountsByCurrency(projectedCosts.estimated, overviewCosts.estimated)) return null;
-
-  const effectivePrevProvider = prevFromChangeProvider ?? lastSwitchFromProvider;
-  const effectivePrevModelKey = prevFromChangeModelKey ?? lastSwitchFromModelKey;
 
   // Decide whether to slice by provider (multi-provider / provider switch) or by model (same-provider model switch).
   const providerSwitchHappened = Boolean(
