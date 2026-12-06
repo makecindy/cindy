@@ -60,6 +60,7 @@ vi.mock('../../modules/cindy-agent-net/src', () => ({ agentNetNative: null }));
 vi.mock('@/notifications/nativeNotifications', () => ({ default: {} }));
 vi.mock('@/notifications/nativePushEnvironment', () => ({ readIosPushEnvironment: async () => undefined }));
 import { useMobileMakerTransport } from '../device-link/useMobileMakerTransport';
+import { MobileAgentNetEngine } from '../device-link/agentNetNative';
 import { createMobileMakerTransport, type MobileMakerTransport } from '../device-link/mobileMakerTransport';
 import { acquireDeviceSendSlot, resetDeviceResponsivenessTracking, settleDeviceSend, unresponsiveDevicesStore } from '../device-link/unresponsiveDevicesStore';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
@@ -2525,6 +2526,66 @@ describe('Provider network recovery priority', () => {
     if (status === 'online') expect(client.notifyNetworkChanged).toHaveBeenCalledWith({ urgent: true });
     else expect(client.notifyNetworkChanged).not.toHaveBeenCalled();
     expect(client.stop).not.toHaveBeenCalled();
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：真实 `DeviceLinkProvider` 在 iOS 开启 VPN/TUN 导致 `expo-network` 持续报 `type: 'UNKNOWN'`
+   *   且 `isConnected: true` 时，通过本地网卡 IP 指纹区分“同网抖动”与“真实 Wi-Fi ↔ 5G 切网”：
+   *   IP 未变时不误重启；IP 变化时（即便落在 60s 相同通知冷却窗内）立刻触发 `restartConnections('network-path-changed')`
+   *   与 `notifyMobileAgentNetNetworkChanged({ routeChanged: true })`，后台切网则延迟到回前台执行。
+   * - Bug／规则依据：2026-12-06 iOS Wi-Fi 切 5G 真机日志，179/184 次路径通知均为 `UNKNOWN`，原逻辑直接 return
+   *   导致 WebRTC 拖满 11s `ping-timeout`、旧直连缓存未清、Agent-Net relay 未换链。
+   * - 现有覆盖缺口：上方 `UNKNOWN` 用例仅测 `isConnected: false` 或 `isInternetReachable: false`；未覆盖已连通 `UNKNOWN` 下网卡 IP 变化。
+   * - 最小失败输入：连续 `UNKNOWN (connected=true, reachable=true)` 通知，`localIpAddresses()` 由 Wi-Fi IP 变为 5G IP。
+   * - tier：unit（真实 Provider + 假定时器/内存桩）。
+   */
+  it('detects Wi-Fi to cellular route changes under connected UNKNOWN via local interface IPs', async () => {
+    vi.useFakeTimers();
+    const supportsSpy = vi.spyOn(MobileAgentNetEngine, 'supportsLocalIpAddresses').mockReturnValue(true);
+    let currentIps: string[] = ['192.168.1.50', '198.18.0.1'];
+    const ipsSpy = vi.spyOn(MobileAgentNetEngine, 'localIpAddresses').mockImplementation(async () => currentIps);
+    try {
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: true }); });
+      const client = transport.clients.at(-1)!;
+      agentNetNetworkChanged.mockClear();
+      client.restartConnection.mockClear();
+      const unknownConnected: NetworkState = { type: 'UNKNOWN', isConnected: true, isInternetReachable: true };
+
+      // 1) Baseline established on first connected UNKNOWN; identical passive jitter does not restart.
+      await act(async () => { networkEvents.network(unknownConnected); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      await act(async () => { networkEvents.network(unknownConnected); });
+      expect(client.restartConnection).not.toHaveBeenCalled();
+      expect(agentNetNetworkChanged).not.toHaveBeenCalled();
+
+      // 2) Within the 60s identical-passive cooldown, switching Wi-Fi -> 5G changes local IPs and triggers full route recovery.
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      currentIps = ['10.22.33.44', '198.18.0.1'];
+      await act(async () => { networkEvents.network(unknownConnected); });
+      expect(client.restartConnection).toHaveBeenCalledExactlyOnceWith('network-path-changed');
+      expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: true });
+
+      // 3) Background route change under UNKNOWN is deferred until foreground return.
+      client.restartConnection.mockClear();
+      agentNetNetworkChanged.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      currentIps = ['192.168.1.50', '198.18.0.1'];
+      await act(async () => {
+        networkEvents.state = 'background'; networkEvents.app('background');
+        networkEvents.network(unknownConnected);
+      });
+      expect(client.restartConnection).not.toHaveBeenCalled();
+      await act(async () => {
+        networkEvents.state = 'active'; networkEvents.app('active');
+      });
+      expect(client.restartConnection).toHaveBeenCalledExactlyOnceWith('network-path-changed');
+      expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: true });
+    } finally {
+      supportsSpy.mockRestore();
+      ipsSpy.mockRestore();
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: false }); });
+      vi.useRealTimers();
+    }
   });
 });
 
