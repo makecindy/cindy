@@ -1,6 +1,7 @@
 // Public items published by both app-server (camelCase) and native rollouts (PascalCase).
 // Reasoning, session metadata and inherited response items are outside the child conversation.
 import type { SubagentTranscriptEntry } from './subagentWorkspace.js';
+import { formatWaitDuration } from './toolUseDescriptor.js';
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): RecordValue {
@@ -83,6 +84,16 @@ export function codexSubagentItem(
       input = item.prompt;
       output = item.agentsStates ?? item.agents_states;
       break;
+    case 'sleep': {
+      const rawDuration = item.durationMs ?? item.duration_ms;
+      const durationMs = typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration >= 0
+        ? rawDuration
+        : undefined;
+      name = 'sleep';
+      input = durationMs !== undefined ? { durationMs } : {};
+      output = durationMs !== undefined ? formatWaitDuration(durationMs) : 'done';
+      break;
+    }
     default:
       return;
   }

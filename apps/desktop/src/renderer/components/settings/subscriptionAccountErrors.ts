@@ -11,6 +11,7 @@ export function subscriptionAccountErrorKey(error: unknown): string | null {
     case 'SUBSCRIPTION_ACCOUNT_FAILED':
       return pluginLoginErrorKeys.get(ipc.message.replace(/^\[SUBSCRIPTION_ACCOUNT_FAILED\] /, '')) ?? 'subscriptionAccounts.failed';
     case 'SUBSCRIPTION_LOGIN_CANCELLED': return null;
+    case 'UNSUPPORTED_CAPABILITY': return 'subscriptionAccounts.managementUnavailable';
     case 'NOT_FOUND': return 'subscriptionAccounts.boundUnavailable';
     // A connection problem, not a lost login: say so instead of sending the user to sign in again.
     case 'SUBSCRIPTION_ACCOUNT_UNREACHABLE': return 'subscriptionAccounts.unreachable';

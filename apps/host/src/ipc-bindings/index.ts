@@ -44,11 +44,17 @@ import {
   makerCoreSettingsIpcBindings,
   type MakerCoreSettingsDeps,
 } from './maker-core-settings.js';
+import { MAKER_GOAL_RESULT_FIELDS, makerGoalIpcBindings, type MakerGoalDeps } from './maker-goal.js';
 import {
   MAKER_MCP_RESULT_FIELDS,
   makerMcpIpcBindings,
   type MakerMcpDeps,
 } from './maker-mcp.js';
+import {
+  MAKER_MEMORY_RESULT_FIELDS,
+  makerMemoryIpcBindings,
+  type MakerMemoryDeps,
+} from './maker-memory.js';
 import {
   MAKER_MODEL_FAVORITES_RESULT_FIELDS,
   makerModelFavoritesIpcBindings,
@@ -95,6 +101,11 @@ import {
   type MakerTaskProjectionsDeps,
 } from './maker-task-projections.js';
 import {
+  MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS,
+  makerSubscriptionAccountsIpcBindings,
+  type MakerSubscriptionAccountsDeps,
+} from './maker-subscription-accounts.js';
+import {
   PLUGIN_MARKET_RESULT_FIELDS,
   pluginMarketIpcBindings,
   type PluginMarketIpcDeps,
@@ -135,7 +146,9 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_COMPACTION_RESULT_FIELDS,
   ...MAKER_CONTEXT_WINDOW_RESULT_FIELDS,
   ...MAKER_CORE_SETTINGS_RESULT_FIELDS,
+  ...MAKER_GOAL_RESULT_FIELDS,
   ...MAKER_MCP_RESULT_FIELDS,
+  ...MAKER_MEMORY_RESULT_FIELDS,
   ...MAKER_MODEL_FAVORITES_RESULT_FIELDS,
   ...MAKER_MODEL_SETTINGS_RESULT_FIELDS,
   ...MAKER_PI_PACKAGES_RESULT_FIELDS,
@@ -146,6 +159,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_SESSION_BACKGROUND_TASKS_RESULT_FIELDS,
   ...MAKER_SIDE_CHAT_RESULT_FIELDS,
   ...MAKER_TASK_PROJECTIONS_RESULT_FIELDS,
+  ...MAKER_SUBSCRIPTION_ACCOUNTS_RESULT_FIELDS,
   ...MAKER_USAGE_RESULT_FIELDS,
   ...PLUGIN_MARKET_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
@@ -160,7 +174,9 @@ export type HostIpcBindingsDeps =
   & MakerCompactionDeps
   & MakerContextWindowDeps
   & MakerCoreSettingsDeps
+  & MakerGoalDeps
   & MakerMcpDeps
+  & MakerMemoryDeps
   & MakerModelFavoritesDeps
   & MakerModelSettingsDeps
   & MakerPiPackagesDeps
@@ -169,6 +185,7 @@ export type HostIpcBindingsDeps =
   & MakerScheduleDeps
   & MakerSessionBackgroundTasksDeps
   & MakerTaskProjectionsDeps
+  & MakerSubscriptionAccountsDeps
   & MakerUsageDeps
   & PluginMarketIpcDeps
   & SkillhubIpcDeps;
@@ -184,7 +201,9 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-compaction': makerCompactionIpcBindings(deps),
     'maker-context-window': makerContextWindowIpcBindings(deps),
     'maker-core-settings': makerCoreSettingsIpcBindings(deps),
+    'maker-goal': makerGoalIpcBindings(deps),
     'maker-mcp': makerMcpIpcBindings(deps),
+    'maker-memory': makerMemoryIpcBindings(deps),
     'maker-model-favorites': makerModelFavoritesIpcBindings(deps),
     'maker-model-settings': makerModelSettingsIpcBindings(deps),
     'maker-pi-packages': makerPiPackagesIpcBindings(deps),
@@ -194,6 +213,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-session-background-activity': makerSessionBackgroundActivityIpcBindings(),
     'maker-session-background-tasks': makerSessionBackgroundTasksIpcBindings(deps),
     'maker-side-chat': makerSideChatIpcBindings(),
+    'maker-subscription-accounts': makerSubscriptionAccountsIpcBindings(deps),
     'maker-task-projections': makerTaskProjectionsIpcBindings(deps),
     'maker-usage': makerUsageIpcBindings(deps),
     'plugin-market': pluginMarketIpcBindings(deps),

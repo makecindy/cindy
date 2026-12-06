@@ -262,12 +262,19 @@ export function createInputQueue(deps) {
       // The rebuilt queue has not served a send yet. Bind its history writer to
       // the current owner before delivering a cancellation from the old hold.
       assertCurrent();
+      const goalTurn = executor.pendingGoalSettlement(id);
       let settled = false;
       try {
         settled = (await deps.onSessionSettled?.(id)) !== false;
+        if (settled && !closing && !profileHold && isCurrent()) {
+          if (goalTurn) executor.confirmGoalSettlement(id, goalTurn);
+          else if (terminal) deps.goalInputIdle?.(id);
+        }
       } finally {
         if ((terminal || settled) && !closing && !profileHold && isCurrent()) {
-          try { deps.afterTurnSettled?.(id); }
+          try {
+            deps.afterTurnSettled?.(id);
+          }
           finally { coordinator.onExternalTurnSettled(id); }
         }
       }
@@ -468,6 +475,7 @@ export function createInputQueue(deps) {
       isProjectKeyMuted: isProjectKeyMutedSync,
     });
     setTurnSilenceProbe(sessionId => turnNotificationRegistry.isSilenced(sessionId));
+    const isAutoResumeHeld = id => coordinator.isAutoResumePending(id) || coordinator.isAutoResumeDeferred(id);
     const executor = createTurnExecutor({ ...deps, storedSessionOptions,
       turnNotificationRegistry,
       // The owner this runtime's turns started under (assertCurrent): usage is written to that account only.
@@ -475,7 +483,7 @@ export function createInputQueue(deps) {
       getAutoResume: () => autoResume,
       productTurn,
       // A terminal ends its activity held while the coordinator's automatic resume owns it (sessionEventTerminal.ts).
-      isAutoResumeHeld: id => coordinator.isAutoResumePending(id) || coordinator.isAutoResumeDeferred(id),
+      isAutoResumeHeld,
       // The desktop's silent-stop continuation (silent-stop.ts) reads the queue and rebinds the coordinator's
       // turn to the continuation's generation (silentStopTurnEnd.ts); while the profile is held it sends none.
       silentStopCoordinator: {
@@ -675,8 +683,9 @@ export function createInputQueue(deps) {
     function inputRouteSignal(id, generation = coordinator.getGeneration(id)) {
       return AbortSignal.any([routeStartup.signal, coordinator.getInputAbortSignal(id, generation)]);
     }
-    function commandWithRouteLock(id, fn) {
-      const signal = inputRouteSignal(id);
+    function commandWithRouteLock(id, fn, callerSignal) {
+      const route = inputRouteSignal(id);
+      const signal = callerSignal ? AbortSignal.any([route, callerSignal]) : route;
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal));
     }
@@ -703,6 +712,14 @@ export function createInputQueue(deps) {
       if (lifecycle !== 'service-shutdown' && isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
       const state = stateFor(id);
       state.admission += 1;
+      const goalPause = lifecycle !== 'service-shutdown' && !profileHold
+        ? deps.beforeGoalStop?.(id)
+        : undefined;
+      // Detach synchronously above, but let provider cancellation start even
+      // while the Goal's paused row is waiting on its persistence barrier.
+      if (goalPause) {
+        goalPause.catch(() => {});
+      }
       await coordinator.ensureQueueRestored(id);
       assertAuthority?.();
       holdIfHeld(id);
@@ -710,6 +727,7 @@ export function createInputQueue(deps) {
       // cancellation to settle, so never serialize Stop behind that promise.
       coordinator.stop(id, options, lifecycle);
       await state.aborting;
+      await goalPause;
       await state.commands.catch(() => {});
       await flushed(id);
       if (!coordinator.hasPendingQueuedWork(id) && isCurrent()) {
@@ -747,7 +765,84 @@ export function createInputQueue(deps) {
         },
       });
     }
+    function goalInputBlocked(id) {
+      return coordinator.shouldQueueNewTurn(id) || executor.isRunning(id)
+        || deps.getMaker().getSession(id)?.isTurnRunning?.() === true
+        || (deps.interactions?.pending(id)?.length ?? 0) > 0;
+    }
+    function setInteractionLock(id, lock, locked, options) {
+      const projection = coordinator.setInteractionLock(id, lock, locked, options);
+      if (!locked && isCurrent() && mayStartQueuedDispatch(id)
+          && !executor.pendingGoalSettlement(id) && !goalInputBlocked(id)) {
+        deps.goalInputIdle?.(id);
+      }
+      return projection;
+    }
     const api = {
+      goalInputBlocked,
+      withGoalTurn: (id, signal, assertAuthority, dispatch) =>
+        commandWithRouteLock(id, async (state, admission, routeSignal) => {
+          const check = () => {
+            routeSignal.throwIfAborted();
+            refuseWhileHeld();
+            assertCurrent();
+            assertAuthority();
+            assertTaskNotBeingRemoved(id);
+            if (closing || state.closed || state.admission !== admission) {
+              throwIpcError('PRECONDITION_FAILED', 'Goal input was cancelled');
+            }
+          };
+          check();
+          if (goalInputBlocked(id)) return;
+          const row = await deps.readSession(id);
+          check();
+          if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId || row.groupLane
+              || !mayStartQueuedDispatch(id)) {
+            throwIpcError('PRECONDITION_FAILED', 'Goal requires an active local task');
+          }
+          await deps.applyPendingAgentSwitch?.(id, {
+            routeLockHeld: true, signal: routeSignal, assertRouteCurrent: check,
+          });
+          check();
+          const next = await deps.readSession(id);
+          check();
+          const session = await executor.restoreSession(id, storedSessionOptions(next), check);
+          check();
+          if (goalInputBlocked(id)) return;
+          const assertMarkerCurrent = () => {
+            if (ownerStopping || closing || state.closed) {
+              throwIpcError('PRECONDITION_FAILED', 'Goal input runtime is stopping');
+            }
+            assertCurrent();
+            assertAuthority();
+          };
+          const abandon = await executor.beginHostTurn(id, check, assertMarkerCurrent);
+          let accepted = false;
+          let reservation;
+          try {
+            check();
+            await executor.startGitBaseline(id, routeSignal);
+            check();
+            return await dispatch(
+              session, routeSignal, check, () => { accepted = true; },
+              (generation, observe) => {
+                check();
+                reservation = executor.reserveGoalTurn(id, session, generation, observe);
+                return reservation;
+              },
+            );
+          } catch (error) {
+            if (accepted && reservation) {
+              try { await executor.abort(id, reservation); }
+              catch (abortError) {
+                log.warn('Failed to stop Goal turn after persistence error', { sessionId: id, error: errorText(abortError) });
+              }
+            }
+            throw error;
+          } finally {
+            if (!accepted) await abandon?.();
+          }
+        }, signal),
       wireHostSession: session => { assertCurrent(); executor.wireHostSession(session); },
       beginHostTurn: id => command(id, () => executor.beginHostTurn(id)),
       cancelUndispatchedHostTurn: id => executor.cancelUndispatchedHostTurn(id),
@@ -795,6 +890,7 @@ export function createInputQueue(deps) {
       isLiveTurnRunning: coordinatorDeps.isLiveTurnRunning,
       drainHistories: () => executor.drainHistories(),
       isTurnRecovering: executor.isRecovering,
+      isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
       /** Closes a task's idle runtime with the executor letting go of it first (turn-executor.mjs). */
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
       /** No input can enter while companion removal stops the task and commits its final status. */
@@ -1382,18 +1478,24 @@ export function createInputQueue(deps) {
       },
       stop,
       stopCompanion: (id, assertAuthority) => stop(id, { keepQueue: false }, undefined, assertAuthority),
-      async resume(id) {
+      async resume(id, options) {
         if (stateFor(id).closed) return api.projection(id);
         return command(id, async (state, admission) => {
           refuseWhileHeld();
           await state.aborting?.catch(error => { if (executor.isRunning(id)) throw error; });
           await executor.retryPersistence(id);
+          if (executor.pendingGoalSettlement(id)) {
+            await settleAndWake(id);
+            if (executor.pendingGoalSettlement(id)) {
+              throwIpcError('PRECONDITION_FAILED', 'The previous Goal turn has not settled');
+            }
+          }
           if (state.persistenceError) await persist(id, state.snapshot, state.orcaReportsStopped);
           await flushed(id);
           if (state.admission !== admission) throw new Error('input cancelled before acceptance');
           state.persistenceError = null;
           coordinator.resume(id);
-          unpause(id);
+          if (options?.resumeExecution !== false) unpause(id);
           return api.projection(id);
         });
       },
@@ -1572,10 +1674,10 @@ export function createInputQueue(deps) {
         if (lock === WORKTREE_PROVISIONING_LOCK_ID) {
           throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning lock is managed by the host');
         }
-        return coordinator.setInteractionLock(id, lock, locked);
+        return setInteractionLock(id, lock, locked);
       }),
       setWorktreeProvisioningLock: (id, locked) => {
-        coordinator.setInteractionLock(
+        setInteractionLock(
           id,
           WORKTREE_PROVISIONING_LOCK_ID,
           locked,
@@ -1760,7 +1862,11 @@ export function createInputQueue(deps) {
   }
   const api = Object.fromEntries(Object.keys(runtime).map(name => [name, (...args) => runtime[name](...args)]));
   // The owner's runtime ends: a hold belonged to it (the next owner's start scans the profile again).
-  api.beginStop = () => { ownerStopping = true; runtime.beginStop(); };
+  api.beginStop = () => {
+    ownerStopping = true;
+    deps.retireGoals?.();
+    runtime.beginStop();
+  };
   api.dispose = async () => {
     api.beginStop();
     try {
@@ -1785,6 +1891,7 @@ export function createInputQueue(deps) {
     profileHold = { reason: message };
     if (first) {
       profileHoldGeneration++;
+      deps.retireGoals?.();
       runtime.holdKnownTasks();
     }
   };

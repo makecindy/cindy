@@ -500,6 +500,8 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
     input.fastMode = draft.agentKind === 'acp' ? false : draft.fastMode;
   }
 
+  if (draft.modelGroup !== undefined) input.modelGroup = draft.modelGroup;
+
   if (targetSessionId) {
     input.useWorktree = false;
     input.model = draft.modelAgentKind ? draft.model.trim() : draft.model.trim() || undefined;
@@ -521,7 +523,6 @@ export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteSche
   // Fast 对 Codex 与 Pi 都生效(runner 对 claude-code 忽略此字段,并按模型 supportsFastMode
   // 收口);只序列化 codex 会让 Pi 任务里开的 Fast 被静默丢弃。
   if (draft.agentKind === 'codex' || draft.agentKind === 'pi') input.fastMode = draft.fastMode;
-  if (draft.modelGroup !== undefined) input.modelGroup = draft.modelGroup;
   return input;
 }
 
