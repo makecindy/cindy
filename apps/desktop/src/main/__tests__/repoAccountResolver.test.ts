@@ -353,6 +353,67 @@ describe('repoAccountResolver', () => {
     expect(await remembered).toEqual({ ok: true, token: 'active-token' });
   });
 
+  it('同仓库的选择被另一次 recover 换掉后不返回旧账号', async () => {
+    // Codex P2 on #12767:同一代次里另一个 PR 的 recover 把 chosen 换成别的账号时，
+    // 在途的旧读回包不能再交给调用方（也不能删掉新选择）。
+    let release!: (token: string | null) => void;
+    const gated = new Promise<string | null>((resolve) => {
+      release = resolve;
+    });
+    let workReads = 0;
+    const readTokenForLogin = vi.fn(async (login: string) => {
+      if (login === 'other') return 'other-token';
+      workReads += 1;
+      if (workReads === 1) return 'work-token';
+      if (workReads === 2) return gated;
+      // 第三次：work 登出了，saved() 忘掉这次选择，recover 换到 other。
+      return null;
+    });
+    const resolver = createRepoAccountResolver(
+      deps({
+        listLogins: async () => ({ logins: ['work', 'other'], complete: true }),
+        readTokenForLogin,
+        repoAccess: async (token: string) => token === 'work-token' || token === 'other-token',
+      }),
+    );
+
+    expect(await resolver.recover(PR, 'stale-token')).toEqual({ ok: true, token: 'work-token' });
+
+    // 这次读被挂住，期间同仓库的另一次 recover 把选择换成 other。
+    const remembered = resolver.tokenFor(PR);
+    await vi.waitFor(() => expect(workReads).toBe(2));
+    expect(await resolver.recover({ ...PR, prNumber: 2 }, 'stale-token')).toEqual({
+      ok: true,
+      token: 'other-token',
+    });
+
+    release('work-token');
+    // 旧读属于被替换掉的那次选择：回到调用方的活跃凭证，而不是 work。
+    expect(await remembered).toEqual({ ok: true, token: 'active-token' });
+  });
+
+  it('活跃凭证读到一半遇到 reset 时重读', async () => {
+    // Codex P2 on #12767:没有记住账号时 `tokenFor` 直接返回 `deps.readToken()`，
+    // 读的过程中换了 GitHub 设置/插件 PAT 时，交出去的还是上一轮的凭证。
+    let release!: (value: { ok: true; token: string }) => void;
+    const gated = new Promise<{ ok: true; token: string }>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    const readToken = vi.fn(async () => {
+      reads += 1;
+      return reads === 1 ? gated : { ok: true as const, token: 'fresh-token' };
+    });
+    const resolver = createRepoAccountResolver(deps({ readToken }));
+
+    const serving = resolver.tokenFor(PR);
+    await vi.waitFor(() => expect(reads).toBe(1));
+    resolver.reset();
+    release({ ok: true, token: 'stale-token' });
+    expect(await serving).toEqual({ ok: true, token: 'fresh-token' });
+    expect(reads).toBe(2);
+  });
+
   it('活跃凭证没读成时不写失败记忆', async () => {
     // Codex P2 on #12767:钥匙串/子进程失败或 App 刷新失败时 `active.ok` 为 false，
     // 默认凭证链其实没有结论。此时「列表里也没有能读的账号」若写成 10 分钟失败记忆，

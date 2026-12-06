@@ -91,13 +91,11 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
     }
     const gen = generation;
     const token = await deps.readTokenForLogin(hit.login).catch(() => null);
-    if (token) {
-      // 登录态在读 token 期间变过(换 GitHub 设置、断开插件 PAT):这份 token 已经过期,
-      // 不能交给调用方去发下一次 PR 读取(审查 P2)。回到调用方的活跃凭证。
-      return gen === generation ? { ok: true, token } : null;
-    }
-    // 登录态在读 token 期间变过:这次结果属于上一轮,不能删掉新选择。
-    if (gen !== generation) return null;
+    // 读完要确认「这次选择仍然有效」:登录态变过(换 GitHub 设置、断开插件 PAT)时,
+    // 这份 token 已经过期;同一代次里同仓库另一次 recover 把它换成了别的账号时,
+    // 这份结果也不再是调用方该用的那个账号(审查 P2)。
+    if (gen !== generation || chosen.get(k) !== hit) return null;
+    if (token) return { ok: true, token };
     // 那个账号登出了:忘掉它,回到活跃账号。
     chosen.delete(k);
     return null;
@@ -182,7 +180,12 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
 
   return {
     async tokenFor(pr: PrIdentity): Promise<GhCliTokenReadResult> {
-      return (await saved(pr)) ?? deps.readToken();
+      const gen = generation;
+      const known = await saved(pr);
+      if (known) return known;
+      const active = await deps.readToken();
+      // 读活跃凭证期间登录态变过:这份结果来自上一轮设置,重读一次再交出去(审查 P2)。
+      return gen === generation ? active : deps.readToken();
     },
     async recover(pr: PrIdentity, failedToken?: string): Promise<RepoAccountRecovery> {
       const k = key(pr);
