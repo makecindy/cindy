@@ -73,6 +73,7 @@ vi.doMock('../outbound.js', () => ({
   getBoundClient: mocks.getBoundClient,
   getAccountEpoch: () => 1,
   sendText: mocks.sendText,
+  sendDirectText: mocks.sendText,
 }));
 
 vi.doMock('../ownerGuard.js', () => ({
@@ -398,20 +399,23 @@ describe('Feishu owner binding updates', () => {
     expect(wsClient.getCurrentStatus()).toBe('connected');
   });
 
-  it('commits guarded teardown without sending a lifecycle notice or yielding before close', async () => {
+  it('commits guarded teardown without waiting for the lifecycle notice', async () => {
     mocks.firstAllowed.mockReturnValue('ou_previous_owner');
     const connecting = wsClient.start(credentials, { announceLifecycle: false });
     latestClient().options.onReady?.();
     await expect(connecting).resolves.toBe('connected');
     const afterTeardown = vi.fn(() => expect(mocks.close).toHaveBeenCalledOnce());
+    const notice = Promise.withResolvers<{ messageId: string }>();
+    mocks.sendText.mockReturnValueOnce(notice.promise);
     const stop = wsClient.stop({
       beforeTeardown: () => expect(mocks.close).not.toHaveBeenCalled(),
       afterTeardown,
     });
     expect(afterTeardown).toHaveBeenCalledOnce();
     await stop;
-    expect(mocks.sendText).not.toHaveBeenCalled();
+    expect(mocks.sendText).toHaveBeenCalledWith('ou_previous_owner', transportMessages.lifecycle.offline);
     expect(wsClient.getCurrentStatus()).toBe('idle');
+    notice.resolve({ messageId: 'om_offline' });
   });
 
   it('clears the owner before broadcasting the credentials-cleared idle state', async () => {
