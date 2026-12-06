@@ -967,6 +967,7 @@ const fanOutMakerAuthStateChanged = createIpcFanOut('maker:auth:state-changed');
 const fanOutPluginEnginesChanged = createIpcFanOut('maker:plugin-engines-changed');
 const fanOutMakerAuthLoginProgress = createIpcFanOut('maker:auth:login-progress');
 // 自定义供应商增删改广播 → 各 useProviders 实例 refetch（设置页列表 + 对话模型选择器 live 刷新）。
+const fanOutQianfanQuotaChanged = createIpcFanOut('maker:provider:qianfan-quota-changed');
 const fanOutBailianQuotaChanged = createIpcFanOut('maker:provider:bailian-quota-changed');
 const fanOutMakerProvidersChanged = createIpcFanOut('maker:provider:changed');
 const fanOutMakerChatEmbeddingChanged = createIpcFanOut('maker:chat-embedding:changed');
@@ -7914,6 +7915,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
      * 供应商账户余额查询（API Key 计费连接的余额卡）。查询型结构化结果：
      * ready 带 snapshot；unsupported / unavailable(error) 不拖拽 UI，快照不含密钥材料。
      */
+    setQianfanQuotaConnection: (input: { providerId: string; action: 'connect' | 'disconnect' }): Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult> =>
+      ipcRenderer.invoke('maker:provider:qianfan-quota-connection', input),
     setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'confirm' | 'disconnect'; confirmationId?: string }): Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult> =>
       ipcRenderer.invoke('maker:provider:bailian-quota-connection', input),
     fetchProviderAccountUsage: (input: {
@@ -7981,6 +7984,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       failure?: import('@cindy/model-providers').ProviderModelDiscoveryFailureView;
     }> => ipcRenderer.invoke('maker:provider:models-rediscover', providerId),
     /** 自定义供应商变更广播订阅（返回 off）。 */
+    onQianfanQuotaChanged: fanOutQianfanQuotaChanged,
     onBailianQuotaChanged: fanOutBailianQuotaChanged,
     onProvidersChanged: fanOutMakerProvidersChanged,
     localModelStatus: (): Promise<import('../shared/localModelRuntime').LocalRuntimeStatus> =>
@@ -8630,6 +8634,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
         projectPath?: string;
         /** 首个 Worker 的 Agent 所在电脑(远程供应商)；null = 任务所在电脑，缺省 = 跟 Lead。 */
         agentDeviceId?: string | null;
+        /** 可选：首个 Worker 绑定的已有伙伴 id。 */
+        botId?: string;
+        /** 可选：将 Lead 会话绑定到已有伙伴 id（从伙伴聊天拉起独立协同任务时传入）。 */
+        leadBotId?: string;
+        /** 可选：发起协同的源伙伴会话 id，用于记录任务归属与携带上下文。 */
+        sourceSessionId?: string;
+        /** 可选：从伙伴主对话发起协同时是否携带最近对话上下文（默认 true）。 */
+        carrySourceContext?: boolean;
       },
       // main handler 实际返回 teamId(见 enableOrcaInternal);此前类型写成 workflowId 是漂移。
     ): Promise<{
@@ -9034,8 +9046,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       claudeCode: boolean;
       codex: boolean;
       pi: boolean;
+      legacyMigrationPending?: boolean;
     }> => ipcRenderer.invoke('maker:memory:get-settings'),
     memoryGetSettingsState: (): Promise<{
+      legacyMigrationPending?: boolean;
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
@@ -9047,12 +9061,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** 启动期迁移旧版 renderer/native memory opt-out；null 表示 renderer marker 缺失。 */
     memoryPreserveLegacyMakerDisabled: (
       legacyRendererValue: boolean | null,
+      expectedOwnerId?: string,
     ): Promise<{
       maker: boolean;
       claudeCode: boolean;
       codex: boolean;
       pi: boolean;
-    }> => ipcRenderer.invoke('maker:memory:preserve-legacy-maker-disabled', legacyRendererValue),
+    }> => ipcRenderer.invoke('maker:memory:preserve-legacy-maker-disabled', legacyRendererValue,
+      ...(expectedOwnerId === undefined ? [] : [expectedOwnerId])),
     memoryResetSettings: (): Promise<{
       maker: boolean;
       claudeCode: boolean;

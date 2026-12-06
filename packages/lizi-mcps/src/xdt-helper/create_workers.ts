@@ -185,6 +185,7 @@ export function registerCreateWorkersTool(
         const result = await deps.createWorker({
           leadSessionId: ctx.sessionId,
           role: worker.role,
+          ...(worker.bot_id !== undefined ? { botId: worker.bot_id } : {}),
           agent: worker.agent,
           model: worker.model,
           providerId: worker.provider_id,

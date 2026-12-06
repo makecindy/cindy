@@ -11,12 +11,18 @@
  *     useModelPricing「无价不显示」口径);
  *   - key presence 失败 → 'unknown',折扣版不置灰(宁可放行到被控端请求期报错,也不误伤)。
  */
+import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+
 import type { MobileModelPricingMap } from './mobileMakerTransport';
+import { subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 
 export type DeviceApiKeyStatus = 'present' | 'absent' | 'unknown';
+export type DeviceModelMetaChangeReason = 'update' | 'evict' | 'clear';
 
 interface DeviceCache<T> {
   get(deviceId: string): T | undefined;
+  getGen(deviceId: string): number;
+  subscribe(deviceId: string, listener: (reason: DeviceModelMetaChangeReason) => void): () => void;
   fetch(deviceId: string, fetcher: () => Promise<T>): Promise<T | undefined>;
   evict(deviceId: string): void;
   clearAll(): void;
@@ -26,9 +32,24 @@ function createDeviceCache<T>(): DeviceCache<T> {
   const cache = new Map<string, T>();
   const inflight = new Map<string, Promise<T | undefined>>();
   const deviceGen = new Map<string, number>();
+  const listeners = new Map<string, Set<(reason: DeviceModelMetaChangeReason) => void>>();
+
+  const notify = (deviceId: string, reason: DeviceModelMetaChangeReason): void => {
+    for (const listener of [...(listeners.get(deviceId) ?? [])]) listener(reason);
+  };
 
   return {
     get: (deviceId) => cache.get(deviceId),
+    getGen: (deviceId) => deviceGen.get(deviceId) ?? 0,
+    subscribe(deviceId, listener) {
+      const bucket = listeners.get(deviceId) ?? new Set<(reason: DeviceModelMetaChangeReason) => void>();
+      bucket.add(listener);
+      listeners.set(deviceId, bucket);
+      return () => {
+        bucket.delete(listener);
+        if (bucket.size === 0) listeners.delete(deviceId);
+      };
+    },
     fetch(deviceId, fetcher) {
       const cached = cache.get(deviceId);
       if (cached !== undefined) return Promise.resolve(cached);
@@ -40,10 +61,10 @@ function createDeviceCache<T>(): DeviceCache<T> {
 
       const p = fetcher()
         .then((res) => {
-          if (isCurrent()) {
-            cache.set(deviceId, res);
-            inflight.delete(deviceId);
-          }
+          if (!isCurrent()) return undefined;
+          cache.set(deviceId, res);
+          inflight.delete(deviceId);
+          notify(deviceId, 'update');
           return res;
         })
         .catch(() => {
@@ -58,14 +79,18 @@ function createDeviceCache<T>(): DeviceCache<T> {
       cache.delete(deviceId);
       inflight.delete(deviceId);
       deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);
+      notify(deviceId, 'evict');
     },
     clearAll() {
-      const ids = new Set<string>([...cache.keys(), ...inflight.keys(), ...deviceGen.keys()]);
+      const ids = new Set<string>([...cache.keys(), ...inflight.keys(), ...deviceGen.keys(), ...listeners.keys()]);
+      cache.clear();
+      inflight.clear();
       for (const id of ids) {
         deviceGen.set(id, (deviceGen.get(id) ?? 0) + 1);
       }
-      cache.clear();
-      inflight.clear();
+      for (const id of ids) {
+        notify(id, 'clear');
+      }
     },
   };
 }
@@ -78,6 +103,17 @@ export function getCachedDeviceModelPricing(
   deviceId: string,
 ): MobileModelPricingMap | null | undefined {
   return pricingCache.get(deviceId);
+}
+
+export function getDeviceModelPricingGen(deviceId: string): number {
+  return pricingCache.getGen(deviceId);
+}
+
+export function subscribeDeviceModelPricing(
+  deviceId: string,
+  listener: (reason: DeviceModelMetaChangeReason) => void,
+): () => void {
+  return pricingCache.subscribe(deviceId, listener);
 }
 
 /** 取某被控设备的单价表;失败 → undefined(调用方按 null 隐藏价格,不缓存失败)。 */
@@ -100,6 +136,17 @@ export function getCachedDeviceApiKeyStatus(deviceId: string): DeviceApiKeyStatu
   return keyStatusCache.get(deviceId);
 }
 
+export function getDeviceApiKeyStatusGen(deviceId: string): number {
+  return keyStatusCache.getGen(deviceId);
+}
+
+export function subscribeDeviceApiKeyStatus(
+  deviceId: string,
+  listener: (reason: DeviceModelMetaChangeReason) => void,
+): () => void {
+  return keyStatusCache.subscribe(deviceId, listener);
+}
+
 /** 取某被控设备的网关 key presence;失败 → undefined(调用方按 'unknown' 不置灰)。 */
 export function fetchDeviceApiKeyStatus(
   deviceId: string,
@@ -117,8 +164,11 @@ export function evictDeviceModelMeta(deviceId: string): void {
   keyStatusCache.evict(deviceId);
 }
 
-/** 账号登出 / 切号时清空全部(与 clearAllDeviceProviders 同时机,防跨账号串数据)。 */
+/** 账号登出 / 切号 / 切中转时清空全部(与 clearAllDeviceProviders 同时机,防跨账号串数据)。 */
 export function clearAllDeviceModelMeta(): void {
   pricingCache.clearAll();
   keyStatusCache.clearAll();
 }
+
+subscribeMobileAuthOwner(() => clearAllDeviceModelMeta());
+subscribeSelfHostedRelayRoute(() => clearAllDeviceModelMeta());

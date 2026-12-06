@@ -66,6 +66,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupTraceQuota,
 } from '../../../shared/modelGroups';
+import { useProvidersPageApi } from './providersPageApi';
 
 const log = createLogger('ModelGroupsOverview');
 const NO_DECISIONS: readonly ModelGroupDecision[] = [];
@@ -614,6 +615,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
   onOpenRoute(id: string): void;
   onOpenSourceRoute?(id: string): void;
 }) {
+  const pageApi = useProvidersPageApi();
   const providerOpener = useContext(ProviderOpenerContext);
   const { t } = useTranslation();
   const [decisions, setDecisions] = useState<ModelGroupDecision[] | null>(null);
@@ -640,7 +642,7 @@ export function ModelGroupsOverview({ config, sharedLive, availability, onOpenRo
 
   useEffect(() => {
     let cancelled = false;
-    window.electronAPI.modelGroups.decisions()
+    pageApi.modelGroups.decisions()
       .then((list) => { if (!cancelled) setDecisions(Array.isArray(list) ? list : []); })
       .catch((error: unknown) => {
         log.warn('recent model group choices unavailable', error);
