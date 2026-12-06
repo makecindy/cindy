@@ -1,5 +1,7 @@
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
+export const HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS = 210_000;
+
 const text = { type: 'string' } as const;
 const number = { type: 'number' } as const;
 const boolean = { type: 'boolean' } as const;
@@ -53,6 +55,9 @@ const marketSkill = object({
   publishedAt: text, downloads: number, latestPublishedFromDeviceId: nullable(text), catalogScope: optional(catalogScope),
 });
 const contents = result({ content: optional(text) });
+const installResult = result({ name: optional(text), version: optional(text), absolutePath: optional(text),
+  replacedBackupPath: optional(text), errorCode: optional(text), message: optional(text), description: optional(text) });
+const installDestination = { installPath: optional(absolutePath), force: optional(boolean), destinationGrantToken: optional(bounded(64)) };
 const usage = object({ name, mdPath: optional(absolutePath) });
 // Desktop sends the raw renderer shape: a slug may be a string or an object with catalogScope.
 // Its market service normalizes the list and chunks upstream calls (100 each), so the wire has no
@@ -65,6 +70,7 @@ const read = { contractVersion: 1, audience: ['local'], access: 'read', sender: 
 
 /** Native windows use the generic route. The browser shim does not expose these channels. */
 export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
+  { ...read, channel: 'skillhub:cancel-install', access: 'write', params: [object({ name })], result: result({}) },
   { ...read, channel: 'skillhub:compare-published', params: [object({ ...entity, includeDiff: optional(boolean) })],
     result: object({ status: choice('same', 'different', 'not-owner', 'unavailable'), reason: optional(choice('service')),
       version: optional(text), pending: optional(boolean), localChanges: optional(text), changes: optional(array(fileChange)) }) },
@@ -84,8 +90,17 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'skillhub:get-usage-diagnosis-context', params: [usage], result: result({ context: optional(json) }) },
   { ...read, channel: 'skillhub:get-usage-summary', params: [usage], result: result({ summary: optional(json), refreshing: optional(boolean) }) },
   { ...read, channel: 'skillhub:has-snapshot', params: [object({ name })], result: result({ exists: optional(boolean) }) },
+  { ...read, channel: 'skillhub:import-local', access: 'write', awaitsAcceptedWork: true, params: [object({
+    ...installDestination, grantToken: bounded(64),
+  })], result: installResult },
   { ...read, channel: 'skillhub:info', params: [object({ name: text, catalogScope: browsePublished.catalogScope })],
     result: marketResult({ info: optional(marketSkill), deleted: optional(boolean) }) },
+  { ...read, channel: 'skillhub:install', access: 'write',
+    // The download budget covers queueing and all three attempts. Leave a
+    // further minute for Hub metadata, staging and the local transaction.
+    timeoutMs: HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS + 60_000, awaitsAcceptedWork: true, params: [object({
+    ...installDestination, ...browsePublished, name, skipBackup: optional(boolean),
+  })], result: installResult },
   { ...read, channel: 'skillhub:list-categories', params: [optional(object({ scope: optional(catalogScope), includeEmpty: optional(boolean) }))],
     result: result({ categories: array(object({ ...taggedName, count: number, myCount: number })), totalCount: number, myTotalCount: number }) },
   { ...read, channel: 'skillhub:list-children', params: [object({ dirPath: absolutePath })], result: result({ entries: optional(array(fileEntry)) }) },
@@ -97,6 +112,11 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'skillhub:list-published-versions', params: [object(published)], result: marketResult({ versions: optional(array(json)) }) },
   { ...read, channel: 'skillhub:list-user-teams', params: [], result: result({ teams: array(object({ slug: text, name: text, type: text,
     source: optional(nullable(text)), isPersonal: optional(boolean), myRole: optional(choice('admin', 'publisher', 'viewer')) })) }) },
+  { ...read, channel: 'skillhub:pick-destination', params: [object({ directory: absolutePath, root: absolutePath, identity: bounded(256), name })],
+    result: result({ installPath: absolutePath, destinationGrantToken: bounded(64) }) },
+  { ...read, channel: 'skillhub:pick-local', params: [object({ filePath: absolutePath })],
+    result: result({ canceled: optional(boolean), grantToken: optional(text), name: optional(text),
+      description: optional(text), version: optional(text), errorCode: optional(text), message: optional(text) }) },
   { ...read, channel: 'skillhub:read-published-file', params: [object({ ...browsePublished, path: absolutePath })],
     result: marketResult({ file: optional(object({ ...packageFile, content: text })) }) },
   { ...read, channel: 'skillhub:read-raw', params: [object({ filePath: absolutePath })], result: contents },

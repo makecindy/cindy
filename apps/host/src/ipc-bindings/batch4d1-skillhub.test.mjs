@@ -786,9 +786,10 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   assert.equal((await invoke('write-file', [{ filePath: mdPath, content: '' }])).body.error.code, 'PRECONDITION_FAILED');
   assert.equal((await invoke('rename-local', [{ ...selection, newName: 'other' }])).body.error.code, 'PRECONDITION_FAILED');
   assert.equal((await call('sync', { slugs: ['fixture'] })).availableUninstalledCount, 1);
-  // The native uninstall handshake and retry run through real HTTP in batch4d3-uninstall.test.mjs.
-  const uninstallChannels = new Set(['skillhub:uninstall', 'skillhub:retry-uninstall-cleanup']);
-  assert.deepEqual([...exercised].sort(), SKILLHUB_IPC.map(entry => entry.channel).filter(channel => !uninstallChannels.has(channel)));
+  // The native lifecycle suites exercise their own contracts through real HTTP.
+  const lifecycle = new Set(['skillhub:uninstall', 'skillhub:retry-uninstall-cleanup',
+    'skillhub:install', 'skillhub:cancel-install', 'skillhub:pick-destination', 'skillhub:pick-local', 'skillhub:import-local']);
+  assert.deepEqual([...exercised].sort(), SKILLHUB_IPC.map(entry => entry.channel).filter(channel => !lifecycle.has(channel)));
   assert.deepEqual(logs.filter(event => event.outcome === 'result_mismatch'), []);
 });
 
