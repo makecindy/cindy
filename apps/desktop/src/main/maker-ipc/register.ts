@@ -4,7 +4,7 @@ import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
 import { mutateBailianPersonalUsage, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
-import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
+import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -27996,11 +27996,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   const updateDeferredRouteAxes = async (
     sessionId: string,
-    patch: { effort: string } | { fastMode: boolean | 'ultrafast' },
+    update: (choice: Extract<SessionModelChoice, { kind: 'route' }>) =>
+      { effort: string } | Promise<{ fastMode: boolean | 'ultrafast' }>,
     assertCurrent: () => void,
   ): Promise<boolean> => {
     const saved = await modelChoiceStore.read(sessionId);
     if (saved?.choice.kind !== 'route') return false;
+    const patch = await update(saved.choice);
     assertCurrent();
     const options = { ...saved.choice.options };
     if ('effort' in patch) {
@@ -28020,13 +28022,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     );
     return true;
   };
+  const updateDeferredRouteFastMode: NonNullable<Parameters<typeof createSetSessionFastMode>[0]['updateDeferredRouteFastMode']> =
+    (sessionId, fastMode, assertCurrent, isFastAllowed, sshHostId) =>
+      updateDeferredRouteAxes(sessionId, async ({ selection, options }) => {
+        if (!fastMode) return { fastMode: false };
+        const result = await desktopModelGroupRuntime.resolver.resolve({
+          selection, dryRun: true, cachedQuota: true, passiveQuota: true,
+          ...(sshHostId ? { sshHostId } : {}),
+          location: options.location,
+          context: { effort: options.effort, taskEffort: options.taskEffort, fastMode },
+        });
+        if (result.outcome !== 'routed') {
+          throwIpcError('PRECONDITION_FAILED', 'The selected route has no available source');
+        }
+        if (!isFastAllowed(result.route)) return { fastMode: false };
+        if (fastMode === 'ultrafast' && result.route.fastMode !== fastMode) {
+          throwIpcError('PRECONDITION_FAILED', 'Ultrafast is unavailable for the selected account and model');
+        }
+        return { fastMode: result.route.fastMode ?? false };
+      }, assertCurrent);
   const handleSetSessionEffort = createSetSessionEffort({
     maker, updateScheduledPreference, agentSwitchPending, stagePendingUserRuntimeAxis, updateSavedScheduledAxis,
     resolvePendingRuntimeAxisPatch, readSessionRuntimeProfiles, recoverRemoteRuntimeAxisPersistence,
     assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection, captureSharedTaskSettingGuard,
     markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder,
-    updateDeferredRouteEffort: (sessionId, effort, assertCurrent) => updateDeferredRouteAxes(sessionId, { effort }, assertCurrent),
+    updateDeferredRouteEffort: (sessionId, effort, assertCurrent) => updateDeferredRouteAxes(sessionId, () => ({ effort }), assertCurrent),
     rememberTaskEffort: markModelGroupSessionTaskEffort,
     log,
   });
@@ -28036,7 +28057,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     recoverRemoteRuntimeAxisPersistence, assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection,
     captureSharedTaskSettingGuard, markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getDesktopProviderService, createSubscriptionFastPolicy,
-    updateDeferredRouteFastMode: (sessionId, fastMode, assertCurrent) => updateDeferredRouteAxes(sessionId, { fastMode }, assertCurrent),
+    updateDeferredRouteFastMode,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder, log,
   });
   const handleSetSessionThinkingEnabled = createSetSessionThinkingEnabled({

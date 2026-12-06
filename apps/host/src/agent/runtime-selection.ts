@@ -912,9 +912,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchService,
     log: deps.log,
   };
-  const setSessionEffort = createSetSessionEffort(axisPorts);
+  const setSessionEffort = createSetSessionEffort(explicitPorts<Parameters<typeof createSetSessionEffort>[0]>({
+    ...axisPorts, updateDeferredRouteEffort: undefined, rememberTaskEffort: undefined,
+  }));
   const setSessionFastMode = createSetSessionFastMode(explicitPorts<Parameters<typeof createSetSessionFastMode>[0]>({
     ...axisPorts, readUsableAgentDeviceProviders, getDesktopProviderService: providerService, createSubscriptionFastPolicy,
+    updateDeferredRouteFastMode: undefined,
   }));
   const setSessionThinkingEnabled = createSetSessionThinkingEnabled(explicitPorts<Parameters<typeof createSetSessionThinkingEnabled>[0]>({
     maker: axisMaker, assertReviewSettingsUnlocked, captureSharedTaskSettingGuard,

@@ -1826,7 +1826,7 @@ export function UnifiedModelPickerSheet(
     ? remoteDirectories.find(directory => directory.catalog.deviceId === row.remoteDevice!.deviceId)?.entries ?? []
     : storedRowIdentity?.agentDeviceId
       ? remoteDirectories.find(directory => directory.catalog.deviceId === storedRowIdentity.agentDeviceId)?.entries ?? []
-      : entries;
+      : resolvableEntries;
   const storedFavoriteMatches = (item: MobileModelFavorite): boolean => {
     if (!row || favoriteSource === null || item.providerId !== favoriteSource) return false;
     if (storedRowIdentity) {

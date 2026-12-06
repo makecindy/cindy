@@ -2284,6 +2284,33 @@ it('folds individually hidden models into otherModels and auto-expands when sele
   expect(test.view.otherModels?.groups.flatMap((g: any) => g.rows.map((r: any) => r.entry.modelId))).toContain('hidden-model');
 });
 
+it('recognizes and removes a favorite from an unselected hidden model’s details', async () => {
+  const visible = test.entries[0];
+  const hidden = {
+    ...visible,
+    modelId: 'hidden-model',
+    displayName: 'Hidden Model',
+    capabilities: { codex: { ...visible.capabilities.codex, wireModelId: 'codex/hidden-model' } },
+  };
+  test.entriesFor = (_providers, _agents, overrides) =>
+    overrides && Object.keys(overrides).length > 0 ? [visible] : [visible, hidden];
+  const saved = { uid: 'hidden-favorite', providerId: hidden.providerId, modelId: 'codex/hidden-model', agent: 'codex', effort: 'medium', fast: false };
+  const other = { ...saved, uid: 'other-effort', effort: 'high' };
+  test.prefs.favorites = [saved, other];
+  await mount(undefined, { modelVisibilityOverrides: { 'account:hidden-model': false } });
+  await act(async () => test.view.otherModels.onToggle());
+  const row = test.view.otherModels.groups.flatMap((group: any) => group.rows)
+    .find((candidate: any) => candidate.entry.modelId === hidden.modelId);
+  expect(row.selected).toBe(false);
+  expect(test.view.groups.find((group: any) => group.key === 'favorites').rows)
+    .toEqual(expect.arrayContaining([expect.objectContaining({ favorite: saved })]));
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.isFavorite).toBe(true);
+  await act(async () => test.view.options.onFavorite());
+  expect(test.prefs.favorites).toEqual([other]);
+  expect(test.view.options.isFavorite).toBe(false);
+});
+
 it('syncs custom smart route favorites via model-group-favorite: and builds smart route sub-tabs', async () => {
   const providers = [
     { id: 'account', name: 'OpenAI · a@example.com', connected: true, auth: { method: 'oauth' }, models: { codex: [{ id: 'codex/model', displayName: 'Model' }] } } as any,

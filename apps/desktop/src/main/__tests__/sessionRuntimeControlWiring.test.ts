@@ -177,7 +177,8 @@ const isUserPendingAgentSwitchIntent = new Function(ts.transpileModule(
 ).outputText)();
 function collectAxisHandlers(node: ts.Node, ast: ts.SourceFile = registerAst): void {
   if (ts.isVariableDeclaration(node) && node.initializer &&
-      ['applyEffort', 'applyFastMode', 'persistEffort', 'persistFastMode', 'stagePendingUserRuntimeAxis'].includes(node.name.getText(ast))) {
+      ['applyEffort', 'applyFastMode', 'persistEffort', 'persistFastMode', 'stagePendingUserRuntimeAxis',
+        'updateDeferredRouteAxes', 'updateDeferredRouteFastMode'].includes(node.name.getText(ast))) {
     axisHandlers.set(node.name.getText(ast), ts.transpileModule(
       `return ${node.initializer.getText(ast)};`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
@@ -190,6 +191,44 @@ collectAxisHandlers(registerAst);
 // calls their factories); walking it after register.ts takes those declarations, with the same names.
 const runtimeAxisSettingsAst = ts.createSourceFile('sessionRuntimeAxisSettings.ts', runtimeAxisSettingsSource, ts.ScriptTarget.Latest, true);
 collectAxisHandlers(runtimeAxisSettingsAst, runtimeAxisSettingsAst);
+
+it.each([
+  { requested: 'ultrafast', supported: 'ultrafast', allowed: true, expected: 'ultrafast' },
+  { requested: 'ultrafast', supported: undefined, allowed: true, expected: undefined },
+  { requested: 'ultrafast', supported: 'ultrafast', allowed: false, expected: false },
+  { requested: true, supported: true, allowed: true, expected: true },
+  { requested: true, supported: undefined, allowed: true, expected: false },
+  { requested: false, supported: undefined, allowed: true, expected: false },
+] as const)('validates $requested against the deferred route before saving $expected', async ({ requested, supported, allowed, expected }) => {
+  const selection = { type: 'route', id: 'next-route' };
+  const options = { effort: 'high', taskEffort: true, fastMode: true, location: { agentDeviceId: null } };
+  const choice = { kind: 'route', selection, options };
+  const target = { providerId: 'next-source', fastMode: supported };
+  const store = { read: vi.fn(async () => ({ choice, raw: 'revision' })), write: vi.fn(async () => {}) };
+  const resolveRoute = vi.fn(async () => ({ outcome: 'routed', route: target }));
+  const isFastAllowed = vi.fn(() => allowed);
+  const assertCurrent = vi.fn();
+  const updateAxes = new Function('modelChoiceStore', axisHandlers.get('updateDeferredRouteAxes')!)(store);
+  const updateFast = new Function('updateDeferredRouteAxes', 'desktopModelGroupRuntime', 'throwIpcError',
+    axisHandlers.get('updateDeferredRouteFastMode')!)(updateAxes, { resolver: { resolve: resolveRoute } },
+    (code: string) => { throw new Error(code); });
+  const result = updateFast('session', requested, assertCurrent, isFastAllowed, 'ssh-host');
+  if (expected === undefined) {
+    await expect(result).rejects.toThrow('PRECONDITION_FAILED');
+    expect(store.write).not.toHaveBeenCalled();
+  } else {
+    await expect(result).resolves.toBe(true);
+    expect(assertCurrent).toHaveBeenCalledBefore(store.write);
+    expect(store.write).toHaveBeenCalledWith('session', { ...choice, options: { ...options, fastMode: expected } }, 'revision');
+  }
+  if (requested) {
+    expect(resolveRoute).toHaveBeenCalledWith({ selection, dryRun: true, cachedQuota: true, passiveQuota: true,
+      sshHostId: 'ssh-host', location: options.location, context: { effort: 'high', taskEffort: true, fastMode: requested } });
+    expect(isFastAllowed).toHaveBeenCalledWith(target);
+  } else {
+    expect(resolveRoute).not.toHaveBeenCalled();
+  }
+});
 // Cross-file persistence contract: the real Renderer adapter must leave the
 // decision to Main even before its pending-intent projection reaches this UI.
 const rendererStoreAst = ts.createSourceFile('store.ts', readFileSync(
@@ -273,7 +312,7 @@ describe.each([
   it.runIf(handler === 'applyFastMode')('leaves the running model unchanged when the deferred route takes the requested speed', async () => {
     const h = setup('archived', true, true);
     await expect(h.run()).resolves.toBe(h.response);
-    expect(h.updateDeferredRouteFastMode).toHaveBeenCalledWith('archived-task', true, expect.any(Function));
+    expect(h.updateDeferredRouteFastMode).toHaveBeenCalledWith('archived-task', true, expect.any(Function), expect.any(Function), undefined);
     expect(h.persist).not.toHaveBeenCalled();
     expect(h.getSession).not.toHaveBeenCalled();
   });
