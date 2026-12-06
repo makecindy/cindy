@@ -528,6 +528,15 @@ export const RUN_HEARTBEAT_INTERVAL_MS = 15_000;
 export const RUN_HEARTBEAT_STALE_MS = 60_000;
 
 /**
+ * 冷启动短重启宽限窗（5 分钟）：覆盖应用更新重启或后台服务短暂重启。
+ * start() 加载 active 定时任务时，若非 interval 的 cron / one-shot 持久化 nextFireAt
+ * 刚好落在 `[now - STARTUP_MISFIRE_GRACE_MS, now]` 且该槽位未触发、仍匹配当前 cron 表达式，
+ * 则保留原 nextFireAt 交由首次 tick 经 claimDueFire 原子 CAS 补发一次，避免跨重启窗漏跑。
+ * 超出宽限窗（如长时离线/休眠）及 intervalMs 任务仍按既有语义向前推进。
+ */
+export const STARTUP_MISFIRE_GRACE_MS = 5 * 60_000;
+
+/**
  * tick 间隔缺口超过它视为进程刚从系统挂起（睡眠）恢复。同机双实例一起睡一起醒，
  * 醒来瞬间所有实例的心跳都停留在睡前——必须先给 owner 一个完整过期窗口续心跳，
  * 再恢复僵尸清扫，否则会把对方仍然活着的 run 误判成僵尸。
@@ -1105,7 +1114,7 @@ export class Scheduler extends EventEmitter {
         continue;
       }
       try {
-        next = unfinishedOnce ? undefined : computeNextFireAt(current, now);
+        next = unfinishedOnce ? undefined : computeNextFireAt(current, now, { preserveRecentMisfire: true });
         this.invalidScheduleIds.delete(current.id);
       } catch (err) {
         // 旧版本曾接受 parseInt 可部分解析的畸形 cron（例如 `5abc * * * *`）。
@@ -5430,7 +5439,7 @@ function replanWriteIdentity(row: Schedule): string {
 function computeNextFireAt(
   schedule: Schedule,
   fromMs: number,
-  options?: { ignorePersistedNextFireAt?: boolean },
+  options?: { ignorePersistedNextFireAt?: boolean; preserveRecentMisfire?: boolean },
 ): number | undefined {
   if (hasExpired(schedule, fromMs)) return undefined;
   // manual schedule 永远不参与自动触发，跳过 cron 计算（runNow 是单独路径）
@@ -5472,6 +5481,19 @@ function computeNextFireAt(
         ? schedule.createdAt
         : (schedule.lastFinishedAt ?? schedule.createdAt);
     return beforeDeadline(schedule, nextIntervalFire(phaseAnchor, intervalMs, fromMs));
+  }
+  if (
+    options?.preserveRecentMisfire &&
+    !options?.ignorePersistedNextFireAt &&
+    schedule.nextFireAt !== undefined &&
+    Number.isFinite(schedule.nextFireAt) &&
+    schedule.nextFireAt > 0 &&
+    schedule.nextFireAt <= fromMs &&
+    fromMs - schedule.nextFireAt <= STARTUP_MISFIRE_GRACE_MS &&
+    (schedule.lastFiredAt === undefined || schedule.lastFiredAt < schedule.nextFireAt) &&
+    nextCronOrMonthlyFire(schedule.cronExpr, schedule.nextFireAt - 1, schedule.timezone) === schedule.nextFireAt
+  ) {
+    return beforeDeadline(schedule, schedule.nextFireAt);
   }
   return beforeDeadline(schedule, nextCronOrMonthlyFire(schedule.cronExpr, fromMs, schedule.timezone));
 }

@@ -368,6 +368,7 @@ import * as authManager from './authManager';
 import { createAuthCredentialRecovery } from './authCredentialRecovery';
 import {
   evaluateRelaunchBusyActivity,
+  evaluateUnattendedRelaunchBusyActivity,
   type RelaunchBusyActivitySources,
 } from './relaunchBusyActivity';
 import { hasPersistedSessionHint } from './authSessionHint';
@@ -8264,13 +8265,22 @@ const registerIpcHandlers = () => {
         // A remote operator may be viewing a live session or file tree without an agent turn.
         // Keep those paths alive, but do not let the lightweight `sessions` list subscription
         // held by every eligible device block updates forever.
-        return hasUpdateRelaunchBusyActivity({
-          readSynchronousBusy: () =>
-            getUpdateRelaunchControllers().length > 0 ||
-            hasInFlightRemoteInvokes() ||
-            anySessionInTurn(getMakerIfReady()),
-          readScheduleBusy: () => readUpdateRelaunchScheduleBusy(getScheduleStorageIfInitialized()),
-        });
+        // Reuse the unified relaunch activity sources so unattended idle updates never silently
+        // force-quit background Bash, Claude/Ghost background work, Cindy slot jobs, or Pi subagents.
+        return (
+          await evaluateUnattendedRelaunchBusyActivity({
+            ...readRelaunchActivitySources(),
+            anyUnattendedSessionBlocker: () =>
+              isAppSessionBoundaryPending() ||
+              authManager.isAuthFlowBusy() ||
+              getUpdateRelaunchControllers().length > 0 ||
+              hasInFlightRemoteInvokes(),
+            anyPiSubagentRunningAsync: () =>
+              hasActivePiSubagentRuns(path.join(app.getPath('userData'), 'pi-agent-home'), {
+                hostPid: process.pid,
+              }),
+          })
+        ).busy;
       });
       // 手动更新重启(侧栏 UpdateBanner)的阻断判定。与上面那个**无人值守**探针刻意分开:
       // 无人值守要连「有远程设备在看会话」都让路,手动重启是用户主动发起的,只该关心
