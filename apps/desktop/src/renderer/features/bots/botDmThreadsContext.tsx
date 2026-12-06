@@ -20,6 +20,7 @@ export interface BotDmThreadsValue {
   threads: ReadonlyMap<string, BotDmThreadSummary>;
   /** The root whose topic panel is open, if any. */
   openRootClientId: string | null;
+  toggleIndex?: () => void;
   isUnread: (thread: BotDmThreadSummary) => boolean;
   openThread: (rootClientId: string) => void;
 }

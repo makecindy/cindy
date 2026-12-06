@@ -9,6 +9,7 @@ import { useHostManagedSession } from '@/session/hostManagedSession';
 import type { RemoteResource } from '@cindy/device-link';
 
 const h = vi.hoisted(() => ({
+  sheetClosed: undefined as (() => void) | undefined,
   glance: {} as any, profile: {} as any, push: vi.fn(), dismiss: vi.fn(), returnHome: vi.fn(), screenOptions: [] as Array<Record<string, unknown>>,
   auth: { accountGeneration: 1, user: null },
   cloud: { supported: false, actors: [] as Array<{ kind: string; externalId: string; homeDeviceId: string | null }> },
@@ -33,12 +34,24 @@ vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (fn: any) => fn(tokens.lightColors) };
 });
-vi.mock('lucide-react-native', () => ({ ChevronLeft: () => null, Settings2: () => null, LayoutGrid: () => null }));
+vi.mock('lucide-react-native', () => ({ ChevronLeft: () => null, Settings2: () => null, LayoutGrid: () => null, MessagesSquare: () => null }));
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, children, disabled }: any) =>
   createElement('button', { onClick: onPress, disabled, 'data-testid': testID }, children) }));
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: ({ active }: any) => active ? createElement('i', { 'data-testid': 'ring' }) : null }));
+vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string) => ({
+  value: channel === 'local-db:bots:get' ? { dmThreadsSupported: true, canonicalSessionId: 's1' }
+    : channel === 'local-db:bots:dm-thread:list' ? [
+      { sessionId: 'topic', rootSessionId: 's1', rootClientId: 'old-message', replyCount: 3 },
+      { sessionId: 'elsewhere', rootSessionId: 'another-chat', rootClientId: 'wrong', replyCount: 1 },
+    ] : { id: 'topic', source: 'bot', status: 'active', title: 'Trip budget' }, online: true,
+}) }));
+vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { upsertDeviceSession: vi.fn() } }));
+vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children, visible, onClosed }: any) => {
+  h.sheetClosed = onClosed;
+  return visible ? children : null;
+} }));
 vi.mock('@/session/CompanionGlanceSheet', () => ({ CompanionGlanceSheet: (props: unknown) => { h.glance = props; return null; } }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }), Stack: {
+vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ push: h.push }), Stack: {
   Screen: ({ options }: any) => { h.screenOptions.push(options); return typeof options.headerTitle === 'function'
     ? createElement('div', { 'data-testid': 'native-title' }, options.headerTitle()) : null; },
   Toolbar: Object.assign(({ children, placement }: any) => createElement('div', { 'data-toolbar': placement }, children), {
@@ -80,6 +93,22 @@ it('hosts the companion identity and actions in the system bar while keeping the
   expect(h.profile.visible).toBe(true);
   await act(async () => button('companion.back').click());
   expect(onBack).toHaveBeenCalledOnce();
+});
+
+// #15991: enter through the chat header with no old root message on screen.
+it('resumes only the selected companion topic after its index sheet closes', async () => {
+  await act(async () => root.render(<CompanionHeader topicsEnabled sessionId="s1" resource={resource}
+    deviceId="pc" deviceName="PC" online onBack={() => {}} onSearch={() => {}} />));
+  await act(async () => button('companion.threadsButton').click());
+  const rows = [...host.querySelectorAll('button')].filter(row => row.textContent?.includes('Trip budget'));
+  expect(rows).toHaveLength(1);
+  await act(async () => rows[0]!.click());
+  expect(h.push).not.toHaveBeenCalled();
+  await act(async () => h.sheetClosed!());
+  expect(h.push).toHaveBeenCalledWith({ pathname: '/sessions/[sessionId]', params: {
+    sessionId: 'topic', deviceId: 'pc', deviceName: 'PC', resourceId: 'bot', resourceKind: 'bot',
+    resourceCollectionId: 'teammates', resourceThreadRootSessionId: 's1', resourceThreadRootClientId: 'old-message',
+  } });
 });
 
 it('goes back from the chat instead of opening a drawer, opens 近况 from the avatar and the profile from settings', async () => {
@@ -161,6 +190,7 @@ const moduleConstant = (name: string) => source.statements.find(n => ts.isVariab
 const compiled = ts.transpileModule(`${moduleConstant('COMPANION_NATIVE_HEADER_OPTIONS')}
 function PageHost({ bindings }) {
   const { auth, deviceId, sessionId, companionResource, companionEntry, shareSelectionActive, setSearchOpen, deferredGoBackToHome, companionWorkingLabel } = bindings;
+  const companionThreadOptions = { enabled: true };
   const currentSession = null;
   const isSideChatSheet = false;
   const adaptiveWindow = { barEdge: bindings.barEdge ?? 'none' };
