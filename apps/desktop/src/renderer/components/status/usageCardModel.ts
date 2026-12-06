@@ -1,4 +1,5 @@
 import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
+import type { QianfanPersonalUsageSnapshot } from '../../../shared/qianfanPersonalUsage';
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
 import type { BailianCodingUsageSnapshot } from '../../../shared/bailianCodingUsage';
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
@@ -508,6 +509,28 @@ export function buildCommandCodeUsageCard(
     windows,
     updatedAt: snapshot?.fetchedAt,
     emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
+export function buildQianfanPersonalUsageCard(snapshot: QianfanPersonalUsageSnapshot | null, t: TFunction, locale?: string): UsageCardAccount {
+  const current = snapshot && snapshot.expiresAt > Date.now() ? snapshot : null;
+  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
+  const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  return {
+    title: t('providerAccountUsage.qianfan.title'),
+    windows: current ? [{
+      key: 'qianfan-personal',
+      title: t('providerAccountUsage.kimi.limit_month_total'),
+      showRemaining: true,
+      window: { utilization: 100 * (current.used / current.total), resetsAt: null },
+    }] : [],
+    updatedAt: current?.fetchedAt,
+    details: current
+      ? [t(current.unit === 'credits' ? 'providerAccountUsage.mimo.creditsLine' : 'providerAccountUsage.qianfan.tokensLine', {
+          remaining: number.format(current.total - current.used), total: number.format(current.total),
+        }), t('providerAccountUsage.mimo.expiresAt', { at: date.format(current.expiresAt) })]
+      : undefined,
+    emptyText: current ? undefined : t('quotaCard.waiting'),
   };
 }
 
