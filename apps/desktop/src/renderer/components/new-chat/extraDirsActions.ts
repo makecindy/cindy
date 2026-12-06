@@ -8,7 +8,6 @@
 
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { createLogger } from '@/lib/logger';
-import { stripTrailingPathSeparators } from '../../../shared/pathText';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir';
 
 const log = createLogger('ExtraDirsActions');
@@ -94,9 +93,10 @@ export const __extraDirsPathOverlapForTesting = {
 
 /** 取目录名做行内显示;空回 '/' 。 */
 export function extraDirBasename(p: string): string {
-  const stripped = stripTrailingPathSeparators(p);
-  const parts = stripped.split(/[\\/]/);
-  return parts[parts.length - 1] || stripped || '/';
+  const normalized = normalizeWorkingDirForStorage(p) ?? '';
+  // Storage normalization converts Windows separators and preserves literal POSIX backslashes.
+  const withoutTrailingSlash = normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
+  return withoutTrailingSlash.slice(withoutTrailingSlash.lastIndexOf('/') + 1) || '/';
 }
 
 export interface PickAndAddExtraDirOptions {

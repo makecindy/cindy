@@ -114,7 +114,7 @@ describe('统一 composer 建议入口', () => {
   it('excludes system library slots, summarizes overflow and updates names after removal', () => {
     const props = {
       extraDirsCount: 4,
-      extraDirs: ['cindy-library:system', '/refs/design', 'D:\\work\\research', '/refs/notes', '/refs/assets'],
+      extraDirs: ['cindy-library:system', '/refs/design', 'D:\\work\\research', String.raw`/refs/notes\archive` + '\\/', '/refs/assets'],
       hasReferenceDirs: true,
       open: false,
       onOpenChange: vi.fn(),
@@ -123,7 +123,7 @@ describe('统一 composer 建议入口', () => {
     const { rerender } = render(createElement(ExtraDirsButton, props));
     expect(screen.getByText('design').getAttribute('title')).toBe('/refs/design');
     expect(screen.getByText('research')).toBeTruthy();
-    expect(screen.getByText('notes')).toBeTruthy();
+    expect(screen.getByText(String.raw`notes\archive` + '\\')).toBeTruthy();
     expect(screen.getByText('+1')).toBeTruthy();
     expect(screen.queryByText('assets')).toBeNull();
     expect(screen.queryByText('system')).toBeNull();
