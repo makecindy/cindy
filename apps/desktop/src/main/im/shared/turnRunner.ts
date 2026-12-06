@@ -188,13 +188,13 @@ import {
 import {
   isQuotaExhaustionFailure,
   openAiSubscriptionReconnectNotice,
-  overloadRetryNotice,
+  countsAsInTurnOverloadRetry,
   terminalErrorText,
   turnRetryNotice,
 } from './turnRetryNotice';
 import {
   decideChannelFallbackRecovery,
-  formatChannelOverloadRetryNotice,
+  formatChannelRecoveryNotice,
   formatChannelSourceSwitchNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
@@ -753,6 +753,8 @@ export interface ImTurnRunner {
   disposeAllSessions(): Promise<void>;
   detachIdleCompanionGroup(botContextId: string, chatId: string): void;
   disposeOneSession(sessionId: string): Promise<void>;
+  /** 当前转发器回传该任务定时结果的对话标识。 */
+  scheduledOutputTarget?(sessionId: string): string | undefined;
   /** Get the live Maker Session for a given DB session id, or null. */
   getMakerSessionById(sessionId: string): MakerSession | null;
   /**
@@ -2547,6 +2549,7 @@ export function createTurnRunner(
           fromStartupFailure: true,
         });
         if (decision.action !== 'switch-model-group') return false;
+        showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, startupErrData));
         // 必须先释放当前持有的 send 锁，再调用 maybeApplySessionRuntimeFallback（内部需获取同一把锁）。
         releaseAgentSwitchLock();
         releaseAgentSwitchLock = (): void => {};
@@ -2591,10 +2594,7 @@ export function createTurnRunner(
         releaseTurnInteractionRoute(item.turn, 'overload_retry');
         item.turn.releaseHeadlessSetupTurn?.();
         item.turn.releaseHeadlessSetupTurn = null;
-        if (setActivityNotice(item.turn.presenter.activity, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause))) {
-          ensureActivityTicker(item.turn);
-          void ensureStreamingHandle(item.turn).then((h) => h?.replace(composeStreamingView(item.turn)));
-        }
+        showRecoveryNotice(item.turn, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause));
         const idx = state.queue.indexOf(item.turn);
         if (idx >= 0) state.queue.splice(idx, 1);
         await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
@@ -2732,6 +2732,7 @@ export function createTurnRunner(
           fromStartupFailure: true,
         });
         if (decision.action === 'switch-model-group') {
+          showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
           releaseAgentSwitchLock();
           releaseAgentSwitchLock = (): void => {};
           const hasImages =
@@ -2772,10 +2773,7 @@ export function createTurnRunner(
             releaseTurnInteractionRoute(item.turn, 'overload_retry');
             item.turn.releaseHeadlessSetupTurn?.();
             item.turn.releaseHeadlessSetupTurn = null;
-            if (setActivityNotice(item.turn.presenter.activity, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause))) {
-              ensureActivityTicker(item.turn);
-              void ensureStreamingHandle(item.turn).then((h) => h?.replace(composeStreamingView(item.turn)));
-            }
+            showRecoveryNotice(item.turn, formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause));
             const idx = state.queue.indexOf(item.turn);
             if (idx >= 0) state.queue.splice(idx, 1);
             await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
@@ -3794,7 +3792,6 @@ export function createTurnRunner(
         // 失败轮次已进入外层过载重试判定/退避：忽略该轮的尾帧（例如 Codex
         // turn/completed(failed) 在终态 error 之后补发的同代次 done），防止误把半截回答
         // 按成功收口并取消重试。
-        if (event.type === 'session_id') return persistSdkSessionId(localSessionId, event.data);
         return;
       }
       switch (event.type) {
@@ -3863,7 +3860,8 @@ export function createTurnRunner(
           }
           return handleTurnErrorAsync(state, userId, event.data);
         case 'session_id':
-          return persistSdkSessionId(localSessionId, event.data);
+          // Maker owns native ID persistence for every transport.
+          return;
         case 'status':
           // 只记头部 tok/s; 由 activity ticker 带出, 不为速度读数单独刷卡片。
           turn.presenter.applyStatus(event);
@@ -4020,20 +4018,14 @@ export function createTurnRunner(
     void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
   }
 
-  /**
-   * 非终止 error → 过程区状态行 + 卡片刷新。turn 不收口。
-   *
-   * 只对已有本地化契约的自动重试出提示(见 turnRetryNotice.ts): 其它非终止
-   * error 的 message 是内部英文串, 没有对应中文表达, 保持既有静默。
-   *
-   * **要惰性建卡**(与 ensureActivityTicker「ticker 不该是创建卡片的理由」相反):
-   * 过载重投只在本 turn 零产出时发生(maker-core 的 currentTurnProducedOutput
-   * 守卫), 那时卡片一定还没建 —— 只刷已有 handle 等于什么都不显示, 用户发完消息
-   * 后除了一个 👀 表情什么反馈都没有。这张卡不会变成垃圾: 重试成功后正文继续落在
-   * 同一张卡上, 重试耗尽时 handleTurnErrorAsync 会把它 finalize 成失败说明。
-   */
+  function showRecoveryNotice(turn: TurnState, notice: string): void {
+    if (!setActivityNotice(turn.presenter.activity, notice)) return;
+    ensureActivityTicker(turn);
+    void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
+  }
+
   function handleRetryNoticeEvent(turn: TurnState, event: AgentEvent): void {
-    if (overloadRetryNotice(event.data) !== null) turn.hadInTurnOverloadRetry = true;
+    if (countsAsInTurnOverloadRetry(event.data)) turn.hadInTurnOverloadRetry = true;
     if (!turn.presenter.applyRetryNotice(event)) return;
     ensureActivityTicker(turn);
     void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
@@ -4917,6 +4909,7 @@ export function createTurnRunner(
     turn.releaseHeadlessSetupTurn?.();
     turn.releaseHeadlessSetupTurn = null;
     turn.overloadRetryCount += 1;
+    showRecoveryNotice(turn, formatChannelRecoveryNotice(decision, errData));
     if (decision.action === 'switch-model-group') {
       log.warn(
         `[${channel}/turn] switching Smart Routing/companion source (session=...${rowId.slice(-8)}, cause=${decision.cause}, totalAttempt=${turn.overloadRetryCount}/${decision.maxTotalAttempts}, hasOutput=${turn.hadOutput})`,
@@ -4936,10 +4929,6 @@ export function createTurnRunner(
     log.warn(
       `[${channel}/turn] hit upstream-overload; scheduling retry (session=...${rowId.slice(-8)}, attempt=${decision.attempt}/${decision.maxAttempts}, hasOutput=${turn.hadOutput}, canSwitchAccount=${canSwitchAccount}, delayMs=${delayMs})`,
     );
-    if (setActivityNotice(turn.presenter.activity, formatChannelOverloadRetryNotice(decision.attempt, decision.maxAttempts))) {
-      ensureActivityTicker(turn);
-      void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
-    }
     turn.overloadRetryTimer = setTimeout(() => {
       turn.overloadRetryTimer = null;
       void executeOverloadRetryAsync(state, userId, turn, errData, generation, {
@@ -5025,13 +5014,7 @@ export function createTurnRunner(
         }
         turn.sameSourceOverloadRetryCount = 0;
         sourceSwitch = fallbackResult.sourceSwitch;
-        if (
-          sourceSwitch &&
-          setActivityNotice(turn.presenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, plan.cause ?? 'overload'))
-        ) {
-          ensureActivityTicker(turn);
-          void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
-        }
+        showRecoveryNotice(turn, formatChannelSourceSwitchNotice(sourceSwitch, plan.cause));
         if (deps.acquirePendingAgentSwitch) {
           const suppression = { expectedSession: state.makerSession };
           expectedSessionCloses.set(rowId, suppression);
@@ -5579,27 +5562,6 @@ export function createTurnRunner(
     } catch (err) {
       log.warn(
         `local markdown image materialization failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-
-  async function persistSdkSessionId(localSessionId: string, data: unknown): Promise<void> {
-    const sdkSessionId =
-      data && typeof data === 'object' && 'sdkSessionId' in data
-        ? String((data as { sdkSessionId: unknown }).sdkSessionId)
-        : data && typeof data === 'string'
-          ? data
-          : '';
-    if (!sdkSessionId) return;
-    try {
-      const db = getDbClient().drizzle;
-      await db
-        .update(sessionsTable)
-        .set({ sdkSessionId, updatedAt: Date.now() })
-        .where(eq(sessionsTable.id, localSessionId));
-    } catch (err) {
-      log.warn(
-        `persistSdkSessionId failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
@@ -6281,6 +6243,11 @@ export function createTurnRunner(
       for (const [id, state] of states) detachSessionStateNow(id, state);
     },
     disposeOneSession,
+    scheduledOutputTarget(sessionId) {
+      const state = sessionStates.get(sessionId);
+      if (state && !state.queue.length && !state.disposalIntent && (ownsChannelOutput(state) || state.attached) &&
+          state.makerSession === getMaker().getSession(sessionId)) return state.userId;
+    },
     getMakerSessionById,
     vendorOptionsForSession: (sessionId) => {
       const cold = coldWiringVendorOptions.get(sessionId);

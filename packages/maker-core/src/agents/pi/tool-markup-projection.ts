@@ -4,7 +4,7 @@
 import { SerializedToolCallEcho, reconcileToolCallMarkup, scanToolCallMarkup,
   UNEXECUTED_TOOL_MARKUP_MESSAGE, UNEXECUTED_TOOL_MARKUP_REASON,
   type StructuredToolCall } from '../shared/tool-call-markup.js';
-import type { AgentEvent } from '../../types/events.js';
+import { isTerminalAgentErrorEvent, type AgentEvent } from '../../types/events.js';
 import type { AsyncQueue } from '../shared/async-queue.js';
 
 type Sink = Pick<AsyncQueue<AgentEvent>, 'push'>;
@@ -78,14 +78,14 @@ export class PiToolMarkupProjection {
   }
   queue(sink: Sink): Sink {
     return { push: event => this.push(event, { push: projected => {
-      if (projected.type === 'error' || projected.type === 'done') this.projectedTerminals.add(projected);
+      if (isTerminalAgentErrorEvent(projected) || projected.type === 'done') this.projectedTerminals.add(projected);
       return sink.push(projected);
     } }) };
   }
   attachTerminalQueue(queue: AsyncQueue<AgentEvent>): void {
     const sink = { push: queue.push.bind(queue) };
     queue.push = event => {
-      if ((event.type === 'error' || event.type === 'done') && !this.projectedTerminals.has(event)
+      if ((isTerminalAgentErrorEvent(event) || event.type === 'done') && !this.projectedTerminals.has(event)
         && event.turnScope !== 'background' && !event.agentMeta?.parentUuid) this.finish(sink, true);
       return sink.push(event);
     };
@@ -96,7 +96,7 @@ export class PiToolMarkupProjection {
     if (event.turnScope === 'background' || event.agentMeta?.parentUuid) return sink.push(event);
     const data = record(event.data);
     if (event.type === 'error') {
-      this.finish(sink, true);
+      if (isTerminalAgentErrorEvent(event)) this.finish(sink, true);
       return sink.push(event);
     }
     if (event.type === 'done') {

@@ -73,7 +73,7 @@ import {
 import { Text } from '@/components/AppText';
 import { DeviceLinkError, isSharedTaskPeer, SHARED_TASK_HOST_CHANNEL, type DeviceView, type PresenceSnapshot, type SharedTaskHostState } from '@cindy/device-link';
 import { useSharedTasks } from '@/device-link/useSharedTasks';
-import { splitSharedHomeGroup, type SharedHomeRole } from '@/session/sharedHomeGroup';
+import { indexOwnedSharedHomeSessions, splitSharedHomeGroup, type SharedHomeRole } from '@/session/sharedHomeGroup';
 import {
   Archive,
   ArchiveRestore,
@@ -176,6 +176,7 @@ import {
   type HomeTeammateFilter,
 } from '@/session/homeDisplaySettings';
 import { applyHomeContentFilters, filterSharedHomeRows } from '@/session/homeContentFilters';
+import { publishHomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
 import {
   HomeRowDisplayContext,
   HomeSessionInfoMeta,
@@ -1058,6 +1059,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [rawDeviceConnectionStates, unresponsiveDevices]);
   const [scheduleIndex, setScheduleIndex] = useState<Map<string, RemoteSessionScheduleInfo>>(() => new Map());
   scheduleIndexRef.current = scheduleIndex;
+  const filterOwner = useMemo(() => getMobileAuthOwner(), [accountGeneration]);
+  const ownedSharedSessions = useMemo(() => indexOwnedSharedHomeSessions(ownedSharedTasks), [ownedSharedTasks]);
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'ios' || filterOwner.accountId !== user?.id) return;
+    publishHomeTaskFilterMetadata(filterOwner, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused && active, {
+      scheduleIndex,
+      ownedSharedSessions,
+    });
+  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, scheduleIndex, ownedSharedSessions]);
   const scheduleMirrorInvalidations = useRemoteScheduleMirrorInvalidations();
 
   // Clear the entire account-owned Home projection before paint. The generation ref is already

@@ -123,7 +123,7 @@ import { createTurnPresenter } from '../im/shared/turnPresenter.js';
 import { setActivityNotice } from '../im/shared/turnActivity.js';
 import {
   decideChannelFallbackRecovery,
-  formatChannelOverloadRetryNotice,
+  formatChannelRecoveryNotice,
   formatChannelSourceSwitchNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
@@ -2360,6 +2360,10 @@ export function createMakerHookSessionRunner(
           let sourceSwitch: { from: string; to: string } | undefined;
           let switchCause: ModelGroupSwitchCause = 'overload';
           let recoveryMaxAttempts: number;
+          if (setActivityNotice(sharedPresenter.activity, formatChannelRecoveryNotice(recovery, errData))) {
+            sharedPresenter.ensureProgressTicker();
+            sharedPresenter.scheduleProgress();
+          }
           if (recovery.action === 'switch-model-group') {
             totalOverloadAttempts += 1;
             recoveryMaxAttempts = recovery.maxTotalAttempts;
@@ -2398,7 +2402,7 @@ export function createMakerHookSessionRunner(
             }
             sameSourceRetryAttempt = 0;
             sourceSwitch = fallbackResult.sourceSwitch;
-            if (sourceSwitch && setActivityNotice(sharedPresenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, recovery.cause))) {
+            if (setActivityNotice(sharedPresenter.activity, formatChannelSourceSwitchNotice(sourceSwitch, recovery.cause))) {
               sharedPresenter.ensureProgressTicker();
               sharedPresenter.scheduleProgress();
             }
@@ -2410,10 +2414,6 @@ export function createMakerHookSessionRunner(
             log.warn(
               `hook turn hit retryable upstream error; retrying (session=${session.id.slice(-8)}, attempt=${recovery.attempt}/${recovery.maxAttempts}, hasOutput=${hadAnyOutput}, canSwitchAccount=${canSwitch}, delayMs=${delayMs})`,
             );
-            if (setActivityNotice(sharedPresenter.activity, formatChannelOverloadRetryNotice(recovery.attempt, recovery.maxAttempts))) {
-              sharedPresenter.ensureProgressTicker();
-              sharedPresenter.scheduleProgress();
-            }
             await new Promise<void>((resolve) => {
               const shouldStop = (): boolean =>
                 Boolean(req.isCancelRequested?.()) || !accountStillCurrent() || req.cancelSignal?.aborted === true;

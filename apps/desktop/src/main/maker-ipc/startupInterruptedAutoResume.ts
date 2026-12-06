@@ -10,6 +10,10 @@
  *   （24 小时上限，跨重启保留），网络恢复后自动错峰继续，并返回 `{ mode: 'waiting-network', count }`。
  * - 若用户显式关闭了 `interruptedTurnAutoResume` 总开关：不自动继续，返回 `{ mode: 'disabled', count: 0 }`，
  *   回退保留弹窗与单会话横幅。
+ *
+ * 总开关打开时，这里不接的中断任务（远程 Lead、无法续跑的 Orca Worker 等不符合条件的，以及错峰派发时
+ * 放弃或失败的）仍要回到批量「继续上次中断的任务」弹窗。`isCovering` 只对本 runner 已接管且
+ * 尚未放弃的会话返回 true，`whenDispatchesSettled` 等错峰派发全部有结果，供弹窗候选排除。
  */
 
 import {
@@ -50,6 +54,9 @@ export interface StartupInterruptedAutoResumeDeps {
 
 export class StartupInterruptedAutoResumeRunner {
   private readonly timers = new Set<unknown>();
+  private readonly covering = new Set<string>();
+  private pendingDispatches = 0;
+  private settledWaiters: Array<() => void> = [];
   private cancelled = false;
 
   constructor(private readonly deps: StartupInterruptedAutoResumeDeps) {}
@@ -60,6 +67,27 @@ export class StartupInterruptedAutoResumeRunner {
       this.deps.clearTimer(handle);
     }
     this.timers.clear();
+    this.pendingDispatches = 0;
+    this.flushSettledWaiters();
+  }
+
+  /** Whether this runner has taken over the session (scheduled or parked) and not given it up. */
+  isCovering(sessionId: string): boolean {
+    return this.covering.has(sessionId);
+  }
+
+  /** Resolves once every scheduled staggered dispatch has finished, or the runner is cancelled. */
+  whenDispatchesSettled(): Promise<void> {
+    if (this.cancelled || this.pendingDispatches === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.settledWaiters.push(resolve);
+    });
+  }
+
+  private flushSettledWaiters(): void {
+    const waiters = this.settledWaiters;
+    this.settledWaiters = [];
+    for (const resolve of waiters) resolve();
   }
 
   async run(): Promise<StartupInterruptedAutoResumeSummary> {
@@ -90,8 +118,10 @@ export class StartupInterruptedAutoResumeRunner {
     if (this.cancelled) return { mode: 'none', count: 0 };
 
     if (online) {
+      this.pendingDispatches = eligible.length;
       this.deps.onBatchScheduled?.(eligible);
       eligible.forEach((sessionId, index) => {
+        this.covering.add(sessionId);
         const delayMs = Math.min(
           index * NETWORK_RECOVERY_STAGGER_STEP_MS,
           NETWORK_RECOVERY_STAGGER_MAX_MS,
@@ -118,7 +148,10 @@ export class StartupInterruptedAutoResumeRunner {
         });
         return false;
       });
-      if (ok) parked += 1;
+      if (ok) {
+        parked += 1;
+        this.covering.add(sessionId);
+      }
     }
     this.deps.log('startup interrupted auto-resume parked for network recovery (offline)', {
       eligible: eligible.length,
@@ -128,9 +161,9 @@ export class StartupInterruptedAutoResumeRunner {
   }
 
   private async dispatchStaggeredResume(sessionId: string): Promise<void> {
-    if (this.cancelled) return;
     let continued = false;
     try {
+      if (this.cancelled) return;
       if (!(await this.deps.isStillEligible(sessionId))) return;
       if (this.cancelled) return;
       continued = await this.deps.resumeSessionNow(sessionId);
@@ -140,8 +173,16 @@ export class StartupInterruptedAutoResumeRunner {
         error: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      // Skipped (user took over), failed and queued dispatches all settle this batch item.
-      if (!this.cancelled) this.deps.onDispatchSettled?.(sessionId, continued);
+      // Given up or failed: hand the task back to the manual batch resume dialog.
+      if (!continued) this.covering.delete(sessionId);
+      if (!this.cancelled) {
+        // Skipped (user took over), failed and queued dispatches all settle this batch item.
+        this.deps.onDispatchSettled?.(sessionId, continued);
+        if (this.pendingDispatches > 0) {
+          this.pendingDispatches -= 1;
+          if (this.pendingDispatches === 0) this.flushSettledWaiters();
+        }
+      }
     }
   }
 }

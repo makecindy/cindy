@@ -2847,6 +2847,44 @@ describe('Bot canonical Session lifecycle', () => {
       working_dir: expect.stringContaining('chat-workspaces') });
   });
 
+  it('switches a group lane for per-group model override, resets on follow-buddy null, and clamps :policy:ro to ask', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ permissions: 'trusted', harness: 'codex', model: 'gpt-5-primary' }));
+    const read = (id: string) => h.sqlite!.prepare('SELECT model, agent_kind, permission_mode, status FROM sessions WHERE id = ?').get(id);
+
+    const base = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null,
+    });
+    if (!base.ok) throw new Error(base.message);
+    const baseRow = read(base.sessionId) as { model: string; agent_kind: string };
+
+    const overridden = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 },
+      modelRoute: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: null, effort: 'high' },
+    });
+    if (!overridden.ok) throw new Error(overridden.message);
+    expect(overridden.sessionId).not.toBe(base.sessionId);
+    expect(read(base.sessionId)).toMatchObject({ status: 'archived' });
+    expect(read(overridden.sessionId)).toMatchObject({ model: 'claude-opus-4-6', agent_kind: 'cc', status: 'active' });
+
+    const reset = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null,
+    });
+    if (!reset.ok) throw new Error(reset.message);
+    expect(reset.sessionId).not.toBe(overridden.sessionId);
+    expect(read(overridden.sessionId)).toMatchObject({ status: 'archived' });
+    expect(read(reset.sessionId)).toMatchObject({ model: baseRow.model, agent_kind: baseRow.agent_kind, status: 'active' });
+
+    const roLane = await ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group RO',
+      chatAccess: { mode: 'tools', revision: 2, guestPolicy: 'ro' },
+      projectDir: '/development',
+    });
+    if (!roLane.ok) throw new Error(roLane.message);
+    expect(read(roLane.sessionId)).toMatchObject({ permission_mode: 'ask', status: 'active' });
+  });
+
   it('resolves Bot history ids in main and never accepts a renderer-owned search scope', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1',

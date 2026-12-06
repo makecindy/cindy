@@ -18,12 +18,41 @@ export async function settleBounded<T, R>(items: readonly T[], limit: number, ru
 
 export const TURN_DOWNLOAD_CONCURRENCY = 4;
 
-export async function downloadTaskAttachments(contents: readonly ChatContentBlock[][], download: (mediaId: string) => Promise<BotGroupAttachment>) {
-  const mediaIds = [...new Set(contents.flatMap(content => content.flatMap(block =>
-    block.type === 'media' && block.mediaId ? [block.mediaId] : [])))];
-  const downloads = await settleBounded(mediaIds.slice(0, BOT_GROUP_ATTACHMENTS_MAX), TURN_DOWNLOAD_CONCURRENCY, download);
-  const attachments = downloads.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
-  return { attachments, downloadFailed: attachments.length < downloads.length, limitReached: downloads.length < mediaIds.length };
+export async function downloadTaskAttachments(
+  contents: readonly ChatContentBlock[][],
+  download: (mediaId: string) => Promise<BotGroupAttachment>,
+  explicitCount = contents.length,
+) {
+  const explicitIds = new Set<string>();
+  const mediaIds: string[] = [];
+  const seen = new Set<string>();
+  contents.forEach((content, index) => {
+    const explicit = index < explicitCount;
+    for (const block of content) {
+      if (block.type !== 'media' || !block.mediaId) continue;
+      if (explicit) explicitIds.add(block.mediaId);
+      if (!seen.has(block.mediaId)) {
+        seen.add(block.mediaId);
+        mediaIds.push(block.mediaId);
+      }
+    }
+  });
+  const batch = mediaIds.slice(0, BOT_GROUP_ATTACHMENTS_MAX);
+  const downloads = await settleBounded(batch, TURN_DOWNLOAD_CONCURRENCY, download);
+  const attachments: BotGroupAttachment[] = [];
+  let explicitDownloadFailed = false;
+  downloads.forEach((result, index) => {
+    if (result.status === 'fulfilled') attachments.push(result.value);
+    else if (explicitIds.has(batch[index]!)) explicitDownloadFailed = true;
+  });
+  const explicitLimitReached = mediaIds.slice(BOT_GROUP_ATTACHMENTS_MAX).some(mediaId => explicitIds.has(mediaId));
+  return {
+    attachments,
+    downloadFailed: attachments.length < downloads.length,
+    limitReached: downloads.length < mediaIds.length,
+    explicitDownloadFailed,
+    explicitLimitReached,
+  };
 }
 
 /** The values in order, or the first failure in input order (the former serial order). */

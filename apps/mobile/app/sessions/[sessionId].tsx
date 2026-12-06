@@ -504,7 +504,8 @@ import {
   type ComposerSlashRuntimeAlias,
   type ComposerVoiceDraftUpdate,
 } from '@/session/composerDocument';
-import { boundAgentReferenceText } from '@cindy/maker-shared/agent-input-projection';
+import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
+import { boundAgentReferenceText, formatModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
 import {
   appendQuote,
   clearQuotes,
@@ -1419,6 +1420,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ), [historyView.view]);
   const handoff = useMemo(() => historyHandoff.reconcile(historyView.snapshot, rawMessages),
     [historyHandoff, rawMessages, historyView.snapshot]);
+  const rawFallbackLoggedKeyRef = useRef('');
+  useEffect(() => {
+    if (!deviceId || !sessionId) return;
+    const taskKey = `${deviceId}:${sessionId}`;
+    if (
+      !historyView.cacheRestoring
+      && !historyView.snapshot.ready
+      && !isHistoryViewUnavailable(historyView.snapshot.error)
+      && rawMessages.length > 0
+      && rawFallbackLoggedKeyRef.current !== taskKey
+    ) {
+      rawFallbackLoggedKeyRef.current = taskKey;
+      const newestCreatedAtMs = Date.parse(rawMessages[rawMessages.length - 1]?.createdAt ?? '');
+      mobileDebugLog('info', 'recovery', 'history raw fallback shown', {
+        hostRef: deviceId.slice(0, 8),
+        sessionRef: sessionId.slice(0, 8),
+        rawCount: rawMessages.length,
+        newestAgeMs: Number.isFinite(newestCreatedAtMs) ? Math.max(0, Date.now() - newestCreatedAtMs) : null,
+      });
+    }
+  }, [deviceId, sessionId, historyView.cacheRestoring, historyView.snapshot.ready, historyView.snapshot.error, rawMessages]);
   const messages = handoff.messages;
   const messageStructureToken = remoteSessionStore.getSessionMessageStructureToken(sessionId);
   const filteredMessageIndexes = useMemo(() => new Set(sideChatBoundary === undefined ? [] : messages.keys()), [messages, sideChatBoundary]);
@@ -5114,6 +5136,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const pending = inputProjection.autoResumePending;
     if (!pending) return null;
     if (readRecord(pending.groupSwitchPending)) return { label: t('message.systemCard.autoResume.groupSwitchPending') };
+    const routeRecovery = formatModelRecoveryAction(pending, true, t);
+    if (routeRecovery) return { label: routeRecovery, recoveryAction: true };
     const attempt = typeof pending.attempt === 'number' ? pending.attempt : 0;
     const maxAttempts = typeof pending.maxAttempts === 'number' ? pending.maxAttempts : 0;
     return attempt > 0 && maxAttempts > 0
@@ -7035,7 +7059,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     openCompanionSettings('capabilities');
   }, [routeCompanionSettings, sessionId, openCompanionSettings]);
   const companionWorkingLabel = useCompanionWorkingLabel({ sessionId, deviceId, botId: companionDisplay?.ref.id ?? '',
-    active: companionChat && showComposerActivity, messages, reconnectAttempt: remoteSessionRunStatus.reconnectAttempt });
+    active: companionChat && (showComposerActivity || !!pendingRecoveryStatus), messages,
+    reconnectAttempt: remoteSessionRunStatus.reconnectAttempt, recoveryLabel: pendingRecoveryStatus?.label });
   const companionAvatarData = companionDisplay?.display.avatar;
   const companionName = companionDisplay ? resolveRemoteText(companionDisplay.display.title, i18nInstance.language) : '';
   const companionOnline = !remoteUnavailableReason;
@@ -8166,7 +8191,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           // 启动失败(LEARN_BUSY / CHANNEL_NOT_ALLOWED 等):恢复草稿供用户重试。
           restoreDraftAfterFailure();
         }
-        remoteSessionStore.appendLocalSystemCard(sessionId, 'learn', cardData);
+        remoteSessionStore.appendLocalSystemCard(sessionId, 'learn', cardData, undefined, deviceId);
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
         // 成功时草稿已在乐观第一拍清空;失败时上方已恢复——两路都跟到底部。
         requestMessageListFollowLatest();
@@ -8201,7 +8226,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             session: sessionAtSend,
           });
         }
-        remoteSessionStore.appendLocalSystemCard(sessionId, localSystemCommand, data);
+        remoteSessionStore.appendLocalSystemCard(sessionId, localSystemCommand, data, undefined, deviceId);
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
         // 草稿已在乐观第一拍清空,这里只需跟到底部。
         requestMessageListFollowLatest();
@@ -15847,8 +15872,7 @@ function ComposerActivityStatus({
   sessionKey: string;
   reconnectAttempt: RemoteSessionRunStatus['reconnectAttempt'];
   /** 自愈 / 供应商组换电脑进行中：只显示这一行状态(与消息流里的进行中行同一个说法)。 */
-  pendingRecovery?: { label: string; attempt?: number; maxAttempts?: number;
-  } | null;
+  pendingRecovery?: { label: string; attempt?: number; maxAttempts?: number; recoveryAction?: boolean } | null;
   /** A durable input was accepted but no execution signal has arrived yet. */
   preparationLabel?: string | null;
   sideTaskRunning: boolean;
@@ -15906,7 +15930,7 @@ function ComposerActivityStatus({
     streaming,
   });
 
-  if (pendingRecovery && !reconnectAttempt) {
+  if (pendingRecovery && (pendingRecovery.recoveryAction || !reconnectAttempt)) {
     // 自愈 / 换电脑进行中：只显示这一行状态，不带耗时与速率(这一轮还没有结局)。
     return (
       <View
@@ -15914,7 +15938,7 @@ function ComposerActivityStatus({
         style={pillStyles.composerActivityStatus}
         testID="session.composerActivityStatus"
       >
-        <ComposerActivityPill label={pendingRecovery.label}>
+        <ComposerActivityPill label={pendingRecovery.label} live={pendingRecovery.recoveryAction}>
           {pendingRecovery.attempt !== undefined && pendingRecovery.maxAttempts !== undefined ? (
             <Text style={[pillStyles.composerActivityStatusText, pillStyles.composerActivityProgressText]}>
               {pendingRecovery.attempt}/{pendingRecovery.maxAttempts}
@@ -15975,16 +15999,8 @@ function ComposerActivityStatus({
       ) : null}
     </View>
   );
-  // 三类进度共用这一个 attempt 字段, 但说法必须分开: 模型容量、请求限流与传输层重连
-  // 的用户含义不同，混用会把用户引向错误的排查方向。
   const activityText = reconnectAttempt
-    ? t(
-        reconnectAttempt.kind === 'overload'
-          ? 'session.screen.modelBusyRetrying'
-          : reconnectAttempt.kind === 'rate-limit'
-            ? 'session.screen.rateLimitRetrying'
-            : 'session.screen.networkReconnecting',
-      )
+    ? t(remoteRetryLabelKey(reconnectAttempt))
     : preparationLabel
       ? preparationLabel
     : // 发送等待超过阈值时,同一行先说明卡在哪一步;创建完成后回到「思考中」。
@@ -15998,8 +16014,8 @@ function ComposerActivityStatus({
       style={pillStyles.composerActivityStatus}
       testID="session.composerActivityStatus"
     >
-      <ComposerActivityPill label={activityText} live={Boolean(slowSendPhase) && !reconnectAttempt && !preparationLabel}>
-        {reconnectAttempt ? (
+      <ComposerActivityPill label={activityText} live={Boolean(reconnectAttempt) || (Boolean(slowSendPhase) && !preparationLabel)}>
+        {reconnectAttempt?.attempt !== undefined ? (
           <Text style={[pillStyles.composerActivityStatusText, pillStyles.composerActivityProgressText]}>
             {reconnectAttempt.attempt}/{reconnectAttempt.maxAttempts}
           </Text>

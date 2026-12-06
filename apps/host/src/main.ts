@@ -57,7 +57,7 @@ import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botG
 import { ChatResponseError, chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import { connectedProvidersForAgent, isModelSelectableForNewRoute } from '@cindy/model-providers';
+import { connectedProvidersForAgent, isModelSelectableForNewRoute, type AgentKind } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
@@ -219,8 +219,14 @@ import { createHostAgentAuth } from './agent/auth-service.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
+import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { createHostIpcRoute } from './ipc-route.mjs';
+import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
+import { readImProjectionProviders as readImProviders } from './ipc-bindings/im-projection-providers.js';
+import { createHostImDefaultSettingsPrepare } from './ipc-bindings/bot-im-settings.js';
+import { getImOrchestrator } from '../../desktop/src/main/im/shared/orchestrator.js';
 import { createHostMcpHarnessRefresher } from './ipc-bindings/maker-mcp.js';
 import { projectHostAuthState } from './auth-state.js';
 import { createHostModelAccess } from './agent/model-access.js';
@@ -261,6 +267,8 @@ import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
+import { createHostPluginMarketFetcher, createHostPluginMarketReads } from './plugins/plugin-market-reads.js';
+import { PluginMarketApi } from '../../desktop/src/main/plugin-market/api.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { isPluginEngineKind } from '../../desktop/src/shared/pluginEngines.js';
@@ -1149,7 +1157,7 @@ const listProviders = createProviderCatalog({
   readOwner: () => ({ ...getActiveAppSession(), pending: isAppSessionBoundaryPending() }),
   // The desktop's applyGatewayModels replaces the XD prices from the same /models response, and its
   // model sync registers each round so billing waits briefly for it (model-access/index.ts).
-  applyPricedModels: (models, ownerId) => { usagePricing.replaceGatewayModelPricing(models, ownerId); },
+  applyPricedModels: (models, ownerId, options) => { usagePricing.replaceGatewayModelPricing(models, ownerId, options); },
   trackModelsSync: sync => usagePricing.trackGatewayModelPricingSync(sync),
   // Coexistence plan A: no /models round while a desktop uses this profile (agent/providers.mjs).
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -1174,6 +1182,19 @@ let disposeHostUsageRuntime: (() => void) | null = null;
 let offClaudeSessionRouteChange: (() => void) | null = null;
 let modelAccess: ReturnType<typeof createHostModelAccess> | null = null;
 const currentGateway = () => modelAccess?.gateway.credential && modelAccess.gateway.endpoint ? modelAccess.gateway : null;
+
+/**
+ * Owner-scoped bot model chain settings. Windows read them before Device Link settles (signed out,
+ * offline, or while an account restarts), so this store belongs to the process rather than to
+ * `startDeviceLink()`; its ports resolve on use.
+ */
+const botModelChainStore = createBotModelChainStore({
+  legacyUserDataDir: () => profileDir,
+  readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+  availableAgents: () => new Set((agentGraph?.agents ?? []).map(kind => kind === 'claude-code' ? 'cc' : kind)),
+  modelVisibilityOverride: readHostModelVisibility,
+  log: hostLog,
+});
 /** Owner-scoped Maker Memory; null until the runtime owns an account. */
 let makerMemory: ReturnType<typeof createHostMemoryManager> | null = null;
 /** Non-secret projection of the adopted Desktop login; never tokens. */
@@ -1312,6 +1333,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   providerConfig = createHostProviderConfig({ profileDir: dataDir, ownerId, credentials,
     // Coexistence plan A: the xAI login is neither renewed nor signed out while held (agent/xai-held-login.ts).
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     gatewayConnected: () => Boolean(currentGateway()),
     getRemoteProviderInvocationEnabled: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,
     getCodexBinary: () => harnessBinaryPaths.codex,
@@ -1364,7 +1386,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     onChanged: ghosts => {
       if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
       if (inputQueue.isHeldForDesktop() || plugins?.pluginPauseFailure()) return;
-      eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts } });
+      eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts },
+        ownerStamp: getActiveDataOwnerPushStamp() });
       void plugins?.reconcile().then(() => pluginGateway?.refresh())
         .catch(error => console.warn('[host] plugin reconciliation failed:', error.message));
     },
@@ -1584,11 +1607,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     requestFileConfirmation: (id, payload) => fileConfirmation.request(id, payload),
     appContext: () => ({ ok: true, context: { region: resolveHostRegion(),
       locale: ghostAppContextLocale(Intl.DateTimeFormat().resolvedOptions().locale) } }),
-    publish: (channel, payload) => {
+    publish: (channel, payload, ownerStamp) => {
       if (channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED) {
         eventHub.publish({ ...(payload as Record<string, unknown>),
           type: channel === MAKER_PUSH.INTERACTION_REQUEST ? 'interaction_request' : 'interaction_dismissed' });
-      } else eventHub.publish({ type: 'plugin_push', channel, payload });
+      } else eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp });
     },
   });
   const held = inputQueue.profileHoldReason();
@@ -1653,7 +1676,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     pluginHost: taskPlugins, selection: runtimeSelection, log: hostLog,
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
     publish: event => {
-      if (plugins?.taskPlugins === taskPlugins && toolOwnerCurrent()) eventHub.publish(event);
+      if (plugins?.taskPlugins !== taskPlugins || !toolOwnerCurrent()) return;
+      // Ghost message notices reach the window like every other plugin push: stamped, so the
+      // delegated window can drop one that belongs to another owner generation.
+      eventHub.publish(event.type === 'plugin_push' ? { ...event, ownerStamp: getActiveDataOwnerPushStamp() } : event);
     },
   });
 
@@ -2485,7 +2511,14 @@ const hostScheduler = createHostScheduler({
   },
   onSessionCreated: sessionDraftPorts.emitSessionCreated,
   broadcastSessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
-  publish: event => eventHub.publish({ type: 'schedule_event', event }),
+  publish: event => {
+    // Stamped for the desktop client-mode bridge: a window that already moved to
+    // another account drops the event instead of showing the previous owner's runs.
+    if (isAppSessionBoundaryPending()) return;
+    const stamp = getActiveDataOwnerPushStamp();
+    if (!stamp.dataOwnerId) return;
+    eventHub.publish({ type: 'schedule_event', event, ownerStamp: stamp });
+  },
   logger: createLogger('scheduler-host'),
   createMessage: insertSessionMessage,
   rewindPersistedUserMessageAfterClear: messageRecovery.rewindPersistedUserMessageAfterClear,
@@ -2641,6 +2674,35 @@ function writeProfileAppearance(patch: unknown) {
 }
 
 const ipcLog = createLogger('host-ipc');
+/** `pluginApiBaseUrl` of the current endpoint manifest; empty when the manifest has none. */
+const pluginMarketBaseUrl = () => {
+  try {
+    const realm = account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion();
+    return readAuthEndpoints(realm).pluginApiBaseUrl ?? '';
+  } catch { return ''; }
+};
+/** The desktop's market client over the Host's authenticated fetch; same shaping, parsers and redacted log label. */
+const pluginMarketApi = new PluginMarketApi(
+  createHostPluginMarketFetcher(serverApi, pluginMarketBaseUrl),
+  () => layout.version,
+  pluginMarketBaseUrl,
+);
+const pluginMarketReads = createHostPluginMarketReads({
+  api: pluginMarketApi,
+  endpoint: pluginMarketBaseUrl,
+  token: () => currentSessionToken,
+  owner: () => {
+    const stamp = getActiveDataOwnerPushStamp();
+    return { mode: account.authenticated ? 'cloud' : 'local', dataOwnerId: stamp.dataOwnerId, generation: stamp.ownerGeneration };
+  },
+  assertCurrent: () => {
+    if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'The active account is changing');
+  },
+});
+const readImProjectionProviders = () => readImProviders({
+  listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+  warn: (message, meta) => ipcLog.warn(message, meta),
+});
 const assertHostIpcWritable = () => {
   const held = inputQueue.profileHoldReason();
   if (held) throw holdError(held);
@@ -2649,6 +2711,31 @@ const assertHostIpcWritable = () => {
 const ipcRoute = createHostIpcRoute({
   instanceId,
   bindings: createHostIpcBindings({
+    getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
+    skillhub: {
+      getMaker: () => {
+        if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
+        return agentGraph.maker;
+      },
+      getManagedSkillRoots: () => pluginManager?.managedRootDirs() ?? [],
+      verifySkillSnapshot: expected => plugins?.verifySkillSnapshot(expected) ?? Promise.resolve(false),
+      assertWritable: assertHostIpcWritable,
+      profileHoldGeneration: inputQueue.profileHoldGeneration,
+      onLocalStateChanged: ownerStamp => eventHub.publish({ type: 'plugin_push',
+        channel: SKILLHUB_LOCAL_STATE_CHANGED, payload: {}, ownerStamp }),
+      onUsageRefreshed: ownerStamp => eventHub.publish({ type: 'plugin_push',
+        channel: 'skillhub:usage-analytics-refreshed', payload: {}, ownerStamp }),
+      fetch: createSkillhubMarketFetcher(serverApi, () =>
+        readAuthEndpoints(account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion()).cindySkillHubApiBaseUrl),
+    },
+    pluginMarket: {
+      reads: pluginMarketReads,
+      owner: () => {
+        const stamp = getActiveDataOwnerPushStamp();
+        return { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
+      },
+      isBoundaryPending: isAppSessionBoundaryPending,
+    },
     getLiveSession: id => agentGraph?.maker.getSession(id),
     getContextLiveSession: id => agentGraph?.maker.getSession(id),
     getUserDataDir: () => profileDir,
@@ -2656,6 +2743,28 @@ const ipcRoute = createHostIpcRoute({
     getCurrentUserId: () => runtime.owner ?? null,
     resolveDbPathForUser: userId => ownerDatabasePath(profileDir, userId),
     onSettingsChanged: () => eventHub.publish({ type: 'plugin_push', channel: 'database-size-warning:changed', payload: undefined }),
+    getBotModelChain: () => botModelChainStore,
+    getImProjectionPorts: async () => ({
+      providers: await readImProjectionProviders(),
+      visibilityOverride: readHostModelVisibility,
+      capabilitySupported: agent => {
+        try { return agentGraph?.maker.getCapabilities(agent).turnPermissionPolicy?.supported.supported === true; }
+        catch { return false; }
+      },
+    }),
+    prepareImDefaultSettingsChange: createHostImDefaultSettingsPrepare({
+      readOrchestratorConfig: channel => getImOrchestrator(channel)?.adapter.config,
+      getDbClient,
+      log: hostLog,
+    }),
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+    capturePushStamp: () => captureDataOwnerBroadcastScope().ownerStamp,
+    broadcastBotReadStateChanged: (payload, ownerStamp) => eventHub.publish({
+      type: 'plugin_push',
+      channel: 'local-db:bots:read-state:changed',
+      payload,
+      ...(ownerStamp ? { ownerStamp } : {}),
+    }),
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
     isOwnerCurrent: ingress => {
       const now = getActiveDataOwnerPushStamp();
@@ -2749,6 +2858,9 @@ const ipcRoute = createHostIpcRoute({
       },
     }),
     getPiPackages: () => agentGraph?.piPackages ?? null,
+    getScheduleOperations: access => access === 'write'
+      ? hostScheduler.localWriteOperations
+      : hostScheduler.localOperations,
     isBotToolsetAvailable: input => isBotToolsetProviderAvailable(currentMcpProviders, input),
     invalidatePiEnvironment: () => mcpRuntime?.invalidatePiEnvironment(),
     refreshCodexMcpEnvironment: reason =>
@@ -4525,13 +4637,7 @@ function startDeviceLink(): void {
       return chatRequest(endpoint, route, signal);
     },
   });
-  const modelChain = createBotModelChainStore({
-    legacyUserDataDir: () => profileDir,
-    readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
-    availableAgents: () => new Set((agentGraph?.agents ?? []).map(kind => kind === 'claude-code' ? 'cc' : kind)),
-    modelVisibilityOverride: () => undefined, log: hostLog,
-  });
-  readBotModelSelectionForMcp = config => modelChain.readEffectiveBotModelSelection(config);
+  readBotModelSelectionForMcp = config => botModelChainStore.readEffectiveBotModelSelection(config);
   const onProjectAliasesChanged = () => eventHub.publish({ type: 'project_aliases_changed' });
   companionAssembly = createHostCompanionAssembly({
     facts: () => ({
@@ -4554,7 +4660,7 @@ function startDeviceLink(): void {
       agent: await createHostWebSocketAgent(url.href) }),
     local: ({ snapshot }, current) => ({
       profileDir,
-      readEffectiveBotModelChain: config => modelChain.readEffectiveBotModelChain(config),
+      readEffectiveBotModelChain: config => botModelChainStore.readEffectiveBotModelChain(config),
       validateTaskModel: async route => {
         if (route.harness === 'acp') return false;
         const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
@@ -4678,7 +4784,7 @@ function startDeviceLink(): void {
             stopGroupInput: inputQueue.stopGroupInput, closeRuntime: inputQueue.closeRuntime,
           }, maker: () => agentGraph?.maker ?? null, worktree, decidePlan,
           companionCanClaim: botId => companionAssembly?.runtime()?.canRun(botId) === true,
-          readPrimaryRoute: modelChain.readEffectiveBotPrimaryRoute,
+          readPrimaryRoute: botModelChainStore.readEffectiveBotPrimaryRoute,
           authority: hostGroupTools, translate: groupI18n.t, log: groupLog,
           sessionCreated: sessionDraftPorts.emitSessionCreated,
           sessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
@@ -4854,6 +4960,7 @@ function startDeviceLink(): void {
     disableShareAvailability,
     remoteAgentPluginEngines: {
       getMaker: () => agentGraph?.maker ?? null,
+      supportsHostToolsOnly: providerId => pluginEngines?.remoteUse.supportsPluginEngineHostToolsOnly(providerId) === true,
       isOffered: (providerId, model) => Boolean(
         pluginEngines
         && !pluginEngines.remoteUse.isPluginEngineModelTurnedOff(providerId, model)

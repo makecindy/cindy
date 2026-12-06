@@ -21,6 +21,7 @@ import { isProviderSharePeer, parseProviderSharePeer, providerShareGuestPeer, RE
 import {
   isPluginEngineModelTurnedOff,
   isPluginEngineOfferedRemotely,
+  supportsPluginEngineHostToolsOnly,
   isPluginEngineOfferedToGuests,
 } from '../../maker-host/pluginEngineRemoteUse.js';
 import type { Maker } from '@cindy/maker-core';
@@ -1095,6 +1096,7 @@ export function installRemoteAgentHost(options: {
     },
     // 插件提供的引擎：给同账号电脑和声明了 guestWorkspace 的直连分享受邀者使用，用引擎自己的登录直连厂商。
     pluginEngines: {
+      supportsHostToolsOnly: supportsPluginEngineHostToolsOnly,
       canUse: (controller) => {
         if (!isProviderSharePeer(controller)) return isControllerAuthorized(controller);
         const access = ownedProviderShareGuestAccess(controller);
