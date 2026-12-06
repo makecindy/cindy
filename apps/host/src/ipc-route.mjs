@@ -32,6 +32,7 @@ import {
   HOST_IPC_REJECTION,
   checkHostIpcArgs,
   checkHostIpcValue,
+  hostIpcAccessForArgs,
   hostIpcFingerprint,
   isHostIpcOwnerStamp,
 } from '@cindy/maker-shared/host-ipc-registry';
@@ -130,7 +131,7 @@ export function createHostIpcRoute(deps) {
     });
     let result;
     try {
-      if (entry.access !== 'read') deps.assertWritable();
+      if (hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       result = await deps.bindings[channel](body.args, ctx);
     } catch (error) {
       // A failure that straddled an account switch must not deliver the previous owner's

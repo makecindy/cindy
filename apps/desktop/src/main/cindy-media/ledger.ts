@@ -17,7 +17,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, exists, inArray, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, inArray, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import { getDbClient } from '../localDb/client/current';
@@ -381,6 +381,18 @@ export async function removeRefsExceptHash(
       ),
     )
     .run();
+  return result.changes;
+}
+
+/** Replace a reference owner's media set without exposing a zero-reference window. */
+export async function removeRefsExceptHashes(
+  params: { refKind: MediaRefKind; refId: string; keepHashes: readonly string[] },
+  db: LedgerDb = defaultDb(),
+): Promise<number> {
+  const keep = [...new Set(params.keepHashes)];
+  const where = [eq(mediaRefs.refKind, params.refKind), eq(mediaRefs.refId, params.refId)];
+  if (keep.length > 0) where.push(notInArray(mediaRefs.hash, keep));
+  const result = await db.delete(mediaRefs).where(and(...where)).run();
   return result.changes;
 }
 
