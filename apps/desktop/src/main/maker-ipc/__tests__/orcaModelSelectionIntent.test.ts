@@ -274,9 +274,27 @@ describe('complete selection commit boundaries', () => {
       apply: restoreBaseline,
     });
     let consumed: PendingAgentSwitchIntent | undefined;
+    let liveProfile: ScheduledModelSelection = {
+      agentKind: 'pi', model: 'scheduled-model', providerId: 'scheduled-provider', effort: null, fastMode: false,
+    };
     const applyPending = vi.fn(async (_deps: unknown, id: string) => {
       consumed = pending.get(id);
-      if (consumed) pending.clear(id);
+      if (!consumed) return;
+      await applyScheduledModelSelection({
+        agentKind: consumed.targetAgentKind, model: consumed.model!, providerId: consumed.providerId ?? null,
+        effort: consumed.effort ?? null, fastMode: consumed.fastMode ?? false,
+      }, {
+        getTarget: async () => ({ agentKind: liveProfile.agentKind, status: 'active' }),
+        isBusy: () => false,
+        resolveSelection: async value => value,
+        switchHarness: async target => {
+          liveProfile = { ...liveProfile, agentKind: target.agentKind };
+          pending.clear(id);
+          baseline = null; // landed Agent route clears the scheduled restore baseline
+          return { engineReady: true };
+        },
+        applyModel: async (_id, selection) => { liveProfile = selection; },
+      });
     });
     const adapter = compile(directSendAdapter, {
       takeOverLocalAgentVisibleSession, acquireSendToSessionLock, scheduledModelScope: scope,
@@ -292,7 +310,8 @@ describe('complete selection commit boundaries', () => {
       expect(restoreBaseline).not.toHaveBeenCalled();
       expect(consumed).toEqual(intent);
       expect(pending.get(sessionId)).toBeUndefined();
-      expect(baseline).not.toBeNull(); // The automation baseline remains available for the next ordinary send.
+      expect(liveProfile).toMatchObject({ agentKind: 'claude-code', model: 'agent-model', providerId: 'agent-provider' });
+      expect(baseline).toBeNull(); // Successful Agent selection retires the stale scheduled restore record.
     } finally {
       if (typeof lease === 'function') lease();
       else lease.release();
