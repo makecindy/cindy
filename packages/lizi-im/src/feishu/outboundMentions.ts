@@ -123,14 +123,27 @@ function mailboxComments(text: string) {
   const after = new Map<number, number>();
   const before = new Map<number, number>();
   if (!text.includes('(') || !text.includes(')')) return { after, before };
-  for (const marker of text.matchAll(/\\[^\r\n]|[()]/g)) {
-    if (marker[0] === '(') stack.push(marker.index);
-    else if (marker[0] === ')') {
+  // A fold is CRLF followed by horizontal whitespace. Include padding only
+  // around complete comments, so ordinary spaces still delimit mentions.
+  let spaceStart = -1;
+  let spaceEnd = -1;
+  for (const run of text.matchAll(/(?:[ \t]|\r\n(?=[ \t]))+|\\[^\r\n]|[()]/g)) {
+    if (run[0] === '(') stack.push(spaceEnd === run.index ? spaceStart : run.index);
+    else if (run[0] === ')') {
       const start = stack.pop();
       if (start === undefined) continue;
-      const end = marker.index + 1;
-      after.set(start, end);
-      before.set(end, before.get(start) ?? start);
+      const end = run.index + 1;
+      const first = before.get(start) ?? start;
+      after.set(first, end);
+      before.set(end, first);
+    } else if (run[0][0] !== '\\') {
+      spaceStart = run.index;
+      spaceEnd = run.index + run[0].length;
+      const first = before.get(spaceStart);
+      if (first !== undefined) {
+        after.set(first, spaceEnd);
+        before.set(spaceEnd, first);
+      }
     }
   }
   return { after, before };
@@ -143,7 +156,10 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     const at = skipAdjacentRanges(end, after);
     if (text[at] !== '@') return false;
     domain.lastIndex = skipAdjacentRanges(at + 1, after);
-    if (!domain.test(text)) return false;
+    const host = domain.exec(text);
+    if (!host) return false;
+    // After whitespace, an unqualified @name is also a standalone recipient.
+    if (at > end && /[ \t]/.test(text[at - 1]) && !host[0].includes('.') && !host[0].startsWith('[')) return false;
     const first = before.get(start) ?? start;
     const last = skipAdjacentRanges(domain.lastIndex, after);
     if (quoted || first < start || at > end || after.has(at + 1) || last > domain.lastIndex) {

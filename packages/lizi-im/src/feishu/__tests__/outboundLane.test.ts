@@ -458,15 +458,16 @@ describe('feishu outbound lane routing', () => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
     const mail = 'a(note,@Alex)@example.test / (from @Alex)"a b"@(via (team,@Alex))example.test(to @Alex) / b(close\\),@Alex)@example.test'
       + String.raw` / "sales\"desk,@Alex"(team)@example.test`;
-    const input = mail + ' / "open (note)\n(ping @Alex)';
+    const spaced = ' / a (note,@Alex)@example.test / b\t(first) (also,@Alex) @example.test / c@\r\n (via,@Alex)example.test';
+    const input = mail + spaced + ' / "open (note)\n(ping @Alex)';
     if (route === 'send') await outbound.sendText('g/oc_here', input);
     else if (route === 'text reply') await outbound.replyText('om_here', input, 'g/oc_here');
     else if (route === 'markdown reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
     else await (await start('g/oc_here')).finalize(input);
     const sdk = route === 'send' ? larkMocks.create : route === 'finalize' ? larkMocks.patch : larkMocks.reply;
     const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
-    if (route === 'send' || route === 'text reply') expect(body.text).toBe(mail + ' / "open (note)\n(ping <at user_id="ou_a">Alex</at>)');
-    else expect(body.body.elements[0].content).toBe(mail + ' / "open (note)\n(ping <at id="ou_a"></at>)');
+    if (route === 'send' || route === 'text reply') expect(body.text).toBe(mail + spaced + ' / "open (note)\n(ping <at user_id="ou_a">Alex</at>)');
+    else expect(body.body.elements[0].content).toBe(mail + spaced + ' / "open (note)\n(ping <at id="ou_a"></at>)');
   });
 
   // #14337: mailbox domains and member aliases may start with the same character reference.
