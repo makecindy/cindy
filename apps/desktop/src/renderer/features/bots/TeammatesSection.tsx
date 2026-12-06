@@ -137,6 +137,7 @@ const HEADER_ICON_BUTTON_CLASS =
 const AVATAR_SLOT_PX = 44;
 const CHAT_PREVIEW_LIMIT = 5;
 const groupOrganizationKey = (id: string) => JSON.stringify(['chat-group', id]);
+const HIDDEN_ORGANIZATION_TARGET = '[hidden], [inert], [data-sidebar-section-collapsed]';
 
 /**
  * 展开时的图标模式只占一行:按宽度计算头像容量(含末尾「+N」)。
@@ -294,6 +295,7 @@ export function TeammatesSection() {
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BotProfile | null>(null);
   const menuOriginRef = useRef<HTMLButtonElement | null>(null);
+  const menuOriginKeyRef = useRef<string | undefined>(undefined);
   const menuOwnerRef = useRef<ReturnType<typeof getDataOwnerGeneration> | null>(null);
   const menuPointerDownRef = useRef(false);
   const menuRestoreFocusRef = useRef(true);
@@ -304,6 +306,7 @@ export function TeammatesSection() {
 
   const openContextMenu = (kind: 'bot' | 'remote' | 'group', id: string, origin: HTMLButtonElement, x: number, y: number) => {
     menuOriginRef.current = origin;
+    menuOriginKeyRef.current = origin.closest<HTMLElement>('[data-teammate-organization-key]')?.dataset.teammateOrganizationKey;
     menuOwnerRef.current = getDataOwnerGeneration();
     menuPointerDownRef.current = false;
     menuRestoreFocusRef.current = true;
@@ -629,7 +632,14 @@ export function TeammatesSection() {
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           if (menuRestoreFocusRef.current && menuOwnerRef.current && isDataOwnerGenerationCurrent(menuOwnerRef.current)) {
-            menuOriginRef.current?.focus({ preventScroll: true });
+            const origin = menuOriginRef.current;
+            if (origin?.isConnected && !origin.closest(HIDDEN_ORGANIZATION_TARGET)) {
+              origin.focus({ preventScroll: true });
+            } else {
+              const originKey = menuOriginKeyRef.current;
+              const key = originKey ? resolveBuddyKey(originKey) : undefined;
+              focusOrganization(key, key ? organization.membership[key] : undefined);
+            }
           }
         }}
         onInteractOutside={() => { menuRestoreFocusRef.current = false; }}
@@ -662,10 +672,10 @@ export function TeammatesSection() {
   };
   const focusOrganization = (key?: string, folderId?: string) => {
     const rows = [...(sidebarRef.current?.querySelectorAll<HTMLElement>('[data-teammate-organization-key]') ?? [])];
-    const row = rows.find(element => element.dataset.teammateOrganizationKey === key && !element.closest('[inert], [data-sidebar-section-collapsed]'));
+    const row = rows.find(element => element.dataset.teammateOrganizationKey === key && !element.closest(HIDDEN_ORGANIZATION_TARGET));
     const toggles = [...(sidebarRef.current?.querySelectorAll<HTMLElement>('[data-teammate-folder-toggle]') ?? [])];
     const path = teammateFolderPath(organization.folders, folderId).reverse();
-    const header = path.map(folder => toggles.find(button => button.dataset.teammateFolderToggle === folder.id && !button.closest('[inert]'))).find(Boolean);
+    const header = path.map(folder => toggles.find(button => button.dataset.teammateFolderToggle === folder.id && !button.closest(HIDDEN_ORGANIZATION_TARGET))).find(Boolean);
     const rowButton = row instanceof HTMLButtonElement ? row : row?.querySelector<HTMLElement>('button');
     (rowButton ?? header ?? avatarOverflowRef.current ?? sidebarRef.current?.querySelector<HTMLElement>('button'))?.focus();
   };

@@ -270,6 +270,35 @@ describe('one Cindy entry across devices', () => {
     }
   });
 
+  it.each(['ordinary', 'migrated', 'hidden', 'new-owner'] as const)(
+    'restores context-menu focus after Escape (%s)', async outcome => {
+      mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+      const view = await renderSidebar();
+      const oldRow = screen.getByText('Writer').closest('button')!;
+      oldRow.focus();
+      fireEvent.keyDown(oldRow, { key: 'F10', shiftKey: true });
+      const pin = await screen.findByRole('menuitem', { name: 'bots.list.pin' });
+      if (outcome !== 'ordinary') {
+        mocks.cloud = { ...mocks.cloud, enabled: true, selfDeviceId: 'desk', actors: [
+          { id: 'actor-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'desk' },
+        ] };
+        if (outcome === 'hidden') {
+          mocks.profiles = [...mocks.profiles, ...Array.from({ length: 5 }, (_, index) =>
+            bot({ id: 'active-' + index, name: 'Active ' + index, lastMessageAt: 100 + index }))];
+        }
+        view.rerender(<TeammatesSection />);
+        expect(oldRow.isConnected).toBe(false);
+      }
+      if (outcome === 'new-owner') setDataOwnerGeneration('another-owner', 2);
+      fireEvent.keyDown(pin, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'bots.list.pin' })).toBeNull());
+      const expected = outcome === 'new-owner' ? document.body
+        : outcome === 'hidden' ? screen.getByRole('button', { name: 'bots.title' })
+          : screen.getByText('Writer').closest('button');
+      await waitFor(() => expect(document.activeElement).toBe(expected));
+    },
+  );
+
   it('keeps an existing folder and manual pin when the cloud identity arrives', async () => {
     mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
     localStorage.setItem('sidebar.teammateOrganization.v1.owner.fixture-owner', JSON.stringify({
