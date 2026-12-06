@@ -174,7 +174,7 @@ import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWat
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
-import { scrollIntoNearestView } from './lib/scrollIntoNearestView';
+import { scrollProjectGroupIntoView } from './lib/scrollIntoNearestView';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
@@ -1937,7 +1937,8 @@ function ExpandedView({
       // 这里 RAF 主要给"刚 mount"的场景一帧时间让 querySelector 拿到节点)。
       if (!opensSession) {
         requestAnimationFrame(() => {
-          scrollIntoNearestView(
+          scrollProjectGroupIntoView(
+            sidebarScrollRef.current,
             document.querySelector(`[data-project-workingdir="${CSS.escape(representativeKey)}"]`),
           );
           markProjectLocated(representativeKey);
@@ -4067,7 +4068,8 @@ function ExpandedView({
             {
               scrollbarGutter: 'stable',
               // 顶部溢出渐隐:滚动后首行不再紧贴「新建」被硬切(见 topFade 注释)。
-              // 24px 与右栏 TabBar 的横向 fade 同幅度,保持同一套视觉语言。
+              // 24px 与右栏 TabBar 的横向 fade 同幅度,保持同一套视觉语言;
+              // 改动时同步 SIDEBAR_TOP_FADE_PX(定位项目时为标题留出的顶部空白)。
               ...(topFade && !search.trimmed
                 ? {
                     WebkitMaskImage: 'linear-gradient(to bottom, transparent 0, black 24px)',
