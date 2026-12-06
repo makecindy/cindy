@@ -338,19 +338,22 @@ export function extractRouterFacts(routerSource) {
   return facts;
 }
 
-export const MAIN_ENTRY_REL_PATH = 'apps/desktop/src/renderer/main-entry.tsx';
+export const VIEW_ENTRY_REL_PATHS = [
+  'apps/desktop/src/renderer/main-entry.tsx',
+  'apps/desktop/src/renderer/voice-input-overlay-entry.tsx',
+];
 export const RENDERER_INDEX_REL_PATH = 'apps/desktop/src/renderer/index.tsx';
 
 /**
- * 从 main-entry.tsx 抽出 `?view=` 分支事实：每个 `view === '<name>'` 分支渲染一个
+ * 从 renderer 入口抽出 `?view=` 分支事实：每个 `view === '<name>'` 分支渲染一个
  * 非 router 生产入口。返回「view 名 → 渲染组件」映射——只比 view 名不够：view 名
  * 保留但分支改渲染别的组件（换浮窗实现）时，catalog 的 productionEntry /
  * reachableComponents / styleRoots 仍指向旧组件，--check 却照样通过。
  * 配对方式：`const isX = view === '<name>'` 声明后，`if (isX)` 块内第一个
  * `const { <Component> } = await import(...)` 就是该分支的入口组件。
  */
-export function extractViewEntries(mainEntrySource) {
-  const source = stripJsComments(mainEntrySource);
+export function extractViewEntries(entrySource) {
+  const source = stripJsComments(entrySource);
   const mappings = new Map();
   // view 名 → flag 变量名
   const flagFor = new Map();
@@ -977,9 +980,9 @@ export function catalogSurfaces() {
       id: 'desktop.window.voice-overlay',
       platform: 'desktop',
       title: '语音输入浮窗',
-      productionEntry: '`?view=voice-input-overlay` → main-entry.tsx → VoiceInputOverlay',
+      productionEntry: '`?view=voice-input-overlay` → voice-input-overlay-entry.tsx → VoiceInputOverlay',
       // VoiceInputOverlay 直接渲染 VoiceInputStatusNotice(状态提示条);
-      // main-entry.tsx 无条件加载 globals.css,其中 data-voice-input-overlay
+      // voice-input-overlay-entry.tsx 加载 globals.css,其中 data-voice-input-overlay
       // 透明根节点规则是该浮窗专用。
       reachableComponents: ['VoiceInputOverlay', 'VoiceInputStatusNotice'],
       styleRoots: [
@@ -991,13 +994,15 @@ export function catalogSurfaces() {
       ],
       routerPaths: [],
       viewEntryComponents: { 'voice-input-overlay': 'VoiceInputOverlay' },
+      // Overlay and dictionary toast share the same renderer entry.
+      rendererEntryModules: { view: './voice-input-overlay-entry' },
     },
     {
       id: 'desktop.window.voice-dictionary-toast',
       platform: 'desktop',
       title: '语音词典 Toast 窗',
       productionEntry:
-        '`?view=voice-input-dictionary-toast` → main-entry.tsx → VoiceInputDictionaryToast',
+        '`?view=voice-input-dictionary-toast` → voice-input-overlay-entry.tsx → VoiceInputDictionaryToast',
       reachableComponents: ['VoiceInputDictionaryToast'],
       styleRoots: ['apps/desktop/src/renderer/voice-input/VoiceInputDictionaryToast.tsx'],
       routerPaths: [],

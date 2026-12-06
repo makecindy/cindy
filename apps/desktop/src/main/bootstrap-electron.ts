@@ -364,6 +364,8 @@ import { buildBotImConnectionListPayload, configureTeammateIMessageGroup, listTe
 import { readWechatChannelSettings } from './im/wechat/channelSettings.js';
 import { readXCompanionAssignment } from './hook-control/ipc.js';
 import type { BotControlState } from '@cindy/mcps';
+import { configureClientImBindingReader, configureClientImControl, createClientImBindingReader, createClientImControl, createClientImStatusRelay } from './im/clientImControl.js';
+import { HOST_IM_STATUS_INVALIDATED } from '../shared/imClientControl.js';
 import { setTelegramRemoteSource } from './device-link/telegramRemoteControl';
 import * as authManager from './authManager';
 import { createAuthCredentialRecovery } from './authCredentialRecovery';
@@ -937,6 +939,7 @@ import {
 } from './remote-ssh';
 import {
   registerHookControlIpc,
+  registerClientHookControlIpc,
   startHookControlAccount,
   stopHookControlAccount,
   resetHookControlOwnerBoundary,
@@ -1615,6 +1618,17 @@ function installHostClientMode(): boolean {
   // a durable Ghost skill projection owner (docs/host/client-mode-account-switch.md §3.2).
   configureProjectionBoundaryOwnerCommit(() => false);
   const hostClient = createHostClient(delegation);
+  registerClientHookControlIpc();
+  const readImOwner = () => authManager.getAuthState().canEnterApp && !isAppSessionBoundaryPending()
+    ? projectWindowOwnerStamp() : null;
+  const imControl = createClientImControl(hostClient, readImOwner);
+  configureClientImControl(imControl);
+  configureClientImBindingReader(createClientImBindingReader(hostClient, readImOwner));
+  const notifyImStatus = createClientImStatusRelay(imControl, readImOwner, (channel, snapshot) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, snapshot);
+    }
+  });
   const pluginConfirmations = new Map<string, { window: BrowserWindow; channel: string }>();
   const confirmationWindows = new WeakSet<BrowserWindow>();
   const dismissAllPluginConfirmations = () => {
@@ -1809,13 +1823,24 @@ function installHostClientMode(): boolean {
       }
     },
     onConnectionState: (state) => {
+      const wasConnected = hostConnectionState?.status === 'connected';
       hostConnectionState = state;
       sendToAllWindows('host-client:connection', state);
       if (state.status !== 'connected') {
         dismissAllPluginConfirmations();
+      } else if (!wasConnected) {
+        const owner = readImOwner();
+        if (owner?.dataOwnerId) {
+          startImConnection();
+          for (const provider of ['telegram', 'feishu', 'discord']) notifyImStatus({ provider }, owner);
+        }
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
+      if (channel === HOST_IM_STATUS_INVALIDATED) {
+        notifyImStatus(payload, ownerStamp);
+        return;
+      }
       if (channel === 'local-db:bots:read-state:changed') {
         const decision = acceptBotReadStateHostPush({
           incoming: ownerStamp,
@@ -12178,7 +12203,7 @@ app.on('ready', async () => {
   // 静态 import: device-link 侧直接引 im/host 会把整个 IM 子系统拽进它的依赖链
   // (host.ts 模块顶层就调 app.getPath / ipcMain.handle),而 main 进程又禁止运行时
   // 动态 import(架构不变式 §2)——注入是唯一合规且不破坏单测收集的接法。
-  setTelegramRemoteSource(telegramIm);
+  if (!hostClientMode) setTelegramRemoteSource(telegramIm);
   // 挂业务 orchestrator: 订阅 feishuIm.onMessage / .onCardAction。orchestrator
   // 必须在 createWindow 前挂好,避免 renderer 起来后第一波 IPC / event 找不到
   // handler。FeishuBot 的 WS 长连接必须等当前用户 localDb ready 后再启动。
@@ -12189,8 +12214,10 @@ app.on('ready', async () => {
   // 与瞬时失败保留幂等重试。
   ipcMain.handle('app:ready-for-bot', async (event) => {
     assertTrustedAppRendererEvent(event);
-    await waitForCurrentAccountProviderModelsReady();
-    startHookControlAccount();
+    if (!hostClientMode) {
+      await waitForCurrentAccountProviderModelsReady();
+      startHookControlAccount();
+    }
     startImConnection();
     return { ok: true };
   });

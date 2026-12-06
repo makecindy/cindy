@@ -22,6 +22,7 @@ import {
   endLoginFirstLaunchLightGate,
   followLocalThemeChanges,
   getInitialThemeVariant,
+  needsSavedLocalThemes,
   ThemeProvider,
   useTheme,
 } from '../useTheme';
@@ -70,6 +71,33 @@ describe('useTheme 跨窗口主题同步(D2-3)', () => {
       theme: { applyVibrancy: applyVibrancyMock },
     };
     applyVibrancyMock.mockClear();
+  });
+
+  it('retains an explicit local family while the catalogue is loading and restores it when available', () => {
+    localStorage.setItem('theme', 'dark');
+    localStorage.setItem('theme.familyId', 'pending-local');
+    localStorage.setItem('theme.darkId', 'github-dark');
+    let push: (payload: LocalThemesResult) => void = () => {};
+    Object.assign(window.electronAPI, { localThemes: {
+      listSync: () => ({ success: true, themes: [], diagnostics: [] }),
+      onChanged: (callback: typeof push) => { push = callback; return () => {}; },
+    } });
+    bootstrapLocalThemesSync();
+    expect(needsSavedLocalThemes()).toBe(true);
+    expect(getInitialThemeVariant().theme.id).toBe('github-dark');
+    const { result } = renderHook(() => useTheme(), { wrapper: utilityWindowWrapper });
+    expect(localStorage.getItem('theme.familyId')).toBe('pending-local');
+
+    act(() => push({
+      success: true,
+      themes: [{ id: 'pending-local', type: 'dark', name: 'Pending', colors: {} }],
+      diagnostics: [],
+    }));
+    expect(result.current.familyId).toBe('pending-local');
+    expect(getInitialThemeVariant().theme.id).toBe('pending-local');
+    expect(localStorage.getItem('theme.familyId')).toBe('pending-local');
+    localStorage.setItem('theme.familyId', 'cindy');
+    expect(needsSavedLocalThemes()).toBe(false);
   });
 
   // Unit, real ThemeProvider/setters and browser storage: old users must not

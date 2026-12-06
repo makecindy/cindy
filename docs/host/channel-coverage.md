@@ -1,7 +1,7 @@
 # Host 通道覆盖清单（脚本生成）
 
 > 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改；行号只在 `--json` 输出里。
-> 生成时的源码提交：`ed952151e6`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
+> 生成时的源码提交：`e824ecde8e`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
 
 统计对象是桌面主进程（`apps/desktop/src/main`，不含测试）里所有 `ipcMain.handle/on`
 及其包装函数注册的通道；注册、调用次数和排行均按 `(kind, channel)` 区分。
@@ -18,7 +18,7 @@
 | contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 283（巡检调用 85） |
 | client | 客户端模式自己的通道（连接状态、重连） | 2（巡检调用 1） |
 | **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 872（巡检调用 75） |
-| **B** | 由 Desktop 承担：窗口能力及明确保留的过渡期通道 | 435（巡检调用 71） |
+| **B** | 由 Desktop 承担：窗口能力及明确保留的过渡期通道 | 438（巡检调用 71） |
 | **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host | 7（巡检调用 2） |
 | **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host | 14（巡检调用 10） |
 | 　S·本地 | 同步·本地（窗口读 profile：界面设置与首帧提示） | 8（巡检调用 7） |
@@ -29,12 +29,12 @@
 | 　C-两段式（窗口做界面动作，数据调 Host） | | 56（巡检调用 1） |
 | 　C-窗口本地 | | 11（巡检调用 2） |
 | 　C-专项设计（安全边界） | | 3（巡检调用 0） |
-| 合计 | | 1722 |
+| 合计 | | 1725 |
 
 **窗口类**（B + W + S·本地 + C-窗口本地）在客户端模式下：
-已注册 **400**（其中 12 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 61。
+已注册 **400**（其中 12 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 64。
 
-判定依据：A:default 183、A:rule 689、B:rule 435、C:dependency 31、C:rule 72、R:rule 6、S:dependency 14、W:rule 7（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
+判定依据：A:default 183、A:rule 689、B:rule 438、C:dependency 31、C:rule 72、R:rule 6、S:dependency 14、W:rule 7（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
 
 合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。
 
@@ -360,10 +360,10 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 |---|---:|
 | 窗口本地照常处理 | 388 |
 | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 12 |
-| 两次快照都未注册（按需注册或未走到） | 59 |
+| 两次快照都未注册（按需注册或未走到） | 62 |
 | 注册在插件页面的 webContents.ipc 上，主进程快照不覆盖 | 2 |
 
-快照无法判断的窗口类通道（61）：`agent-island:set-sidebar-visibility`（两次快照都未注册（按需注册或未走到））、`agent-island:task-activity`（两次快照都未注册（按需注册或未走到））、`companion-wallpapers:get-sync`（两次快照都未注册（按需注册或未走到））、`ghost-page:cancel-model-picker`（注册在插件页面的 webContents.ipc 上，主进程快照不覆盖）、`ghost-page:pick-model`（注册在插件页面的 webContents.ipc 上，主进程快照不覆盖）、`startup:consume-resume-interrupted-tasks`（两次快照都未注册（按需注册或未走到））、`device-link:offline-inbox-intents:clear-device`（两次快照都未注册（按需注册或未走到））、`device-link:offline-inbox-intents:list`（两次快照都未注册（按需注册或未走到））、`device-link:offline-inbox-intents:remove`（两次快照都未注册（按需注册或未走到））、`device-link:offline-inbox-intents:upsert`（两次快照都未注册（按需注册或未走到））、`device-link:rejoin`（两次快照都未注册（按需注册或未走到））、`device-link:replace-device-identity`（两次快照都未注册（按需注册或未走到））、`device-link:set-peer-path-preference`（两次快照都未注册（按需注册或未走到））、`device-link:set-remote-terminal-enabled`（两次快照都未注册（按需注册或未走到））、`device-link:wol:get-status`（两次快照都未注册（按需注册或未走到））、`device-link:wol:remote-power-device`（两次快照都未注册（按需注册或未走到））、`device-link:wol:set-remote-power-enabled`（两次快照都未注册（按需注册或未走到））、`device-link:wol:set-trusted-proxy`（两次快照都未注册（按需注册或未走到））、`device-link:wol:wake-device`（两次快照都未注册（按需注册或未走到））、`app-locale:preference`（两次快照都未注册（按需注册或未走到））、`local-network:request`（两次快照都未注册（按需注册或未走到））、`local-network:status`（两次快照都未注册（按需注册或未走到））、`log-upload:accept-manual-consent`（两次快照都未注册（按需注册或未走到））、`log-upload:preview-manual`（两次快照都未注册（按需注册或未走到））、`menubar:set-device-icon-prefs`（两次快照都未注册（按需注册或未走到））、`region-screenshot:compose-start`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:channel-reply`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:close`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:ice`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:open`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:request`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:frame`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:host`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:state`（两次快照都未注册（按需注册或未走到））、`rsb-browser-bridge:report-file-preview-opener`（两次快照都未注册（按需注册或未走到））、`sidebar-tab-window:navigate-group-topic`（两次快照都未注册（按需注册或未走到））、`sidebar-tab-window:teardown-done`（两次快照都未注册（按需注册或未走到））、`voice-conversation:benchmark-run`（两次快照都未注册（按需注册或未走到））、`voice-conversation:cancel-realtime-custom-voices`（两次快照都未注册（按需注册或未走到））、`voice-conversation:effective-config`（两次快照都未注册（按需注册或未走到））、`voice-conversation:global-preference`（两次快照都未注册（按需注册或未走到））、`voice-conversation:play-opening-greeting`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-custom-voices`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-models`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-question`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-companion-override`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-mode`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-opening-greeting`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-realtime`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-realtime-tier`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-speech`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-realtime-preference`（两次快照都未注册（按需注册或未走到））、`voice-input:dictionary:delete-candidate`（两次快照都未注册（按需注册或未走到））、`voice-input:dictionary:promote-candidate`（两次快照都未注册（按需注册或未走到））、`voice-input:discard-press-prewarm`（两次快照都未注册（按需注册或未走到））、`voice-input:foreground-lightbox-state`（两次快照都未注册（按需注册或未走到））、`voice-input:local-asr:cancel-download`（两次快照都未注册（按需注册或未走到））、`voice-input:local-asr:download-model`（两次快照都未注册（按需注册或未走到））、`voice-input:local-asr:get-status`（两次快照都未注册（按需注册或未走到））、`voice-input:press-prewarm`（两次快照都未注册（按需注册或未走到））、`get-window-maximized-state`（两次快照都未注册（按需注册或未走到））
+快照无法判断的窗口类通道（64）：`agent-island:set-sidebar-visibility`（两次快照都未注册（按需注册或未走到））、`agent-island:task-activity`（两次快照都未注册（按需注册或未走到））、`companion-wallpapers:get-sync`（两次快照都未注册（按需注册或未走到））、`ghost-page:cancel-model-picker`（注册在插件页面的 webContents.ipc 上，主进程快照不覆盖）、`ghost-page:pick-model`（注册在插件页面的 webContents.ipc 上，主进程快照不覆盖）、`startup:consume-resume-interrupted-tasks`（两次快照都未注册（按需注册或未走到））、`device-link:offline-inbox-intents:clear-device`（两次快照都未注册（按需注册或未走到））、`device-link:offline-inbox-intents:list`（两次快照都未注册（按需注册或未走到））、`device-link:offline-inbox-intents:remove`（两次快照都未注册（按需注册或未走到））、`device-link:offline-inbox-intents:upsert`（两次快照都未注册（按需注册或未走到））、`device-link:rejoin`（两次快照都未注册（按需注册或未走到））、`device-link:replace-device-identity`（两次快照都未注册（按需注册或未走到））、`device-link:set-peer-path-preference`（两次快照都未注册（按需注册或未走到））、`device-link:set-remote-terminal-enabled`（两次快照都未注册（按需注册或未走到））、`device-link:wol:get-status`（两次快照都未注册（按需注册或未走到））、`device-link:wol:remote-power-device`（两次快照都未注册（按需注册或未走到））、`device-link:wol:set-remote-power-enabled`（两次快照都未注册（按需注册或未走到））、`device-link:wol:set-trusted-proxy`（两次快照都未注册（按需注册或未走到））、`device-link:wol:wake-device`（两次快照都未注册（按需注册或未走到））、`app-locale:preference`（两次快照都未注册（按需注册或未走到））、`local-network:request`（两次快照都未注册（按需注册或未走到））、`local-network:status`（两次快照都未注册（按需注册或未走到））、`log-upload:accept-manual-consent`（两次快照都未注册（按需注册或未走到））、`log-upload:preview-manual`（两次快照都未注册（按需注册或未走到））、`menubar:set-device-icon-prefs`（两次快照都未注册（按需注册或未走到））、`region-screenshot:compose-start`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:channel-reply`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:close`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:ice`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:open`（两次快照都未注册（按需注册或未走到））、`live-screen-embed:request`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:frame`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:host`（两次快照都未注册（按需注册或未走到））、`live-screen-relay:state`（两次快照都未注册（按需注册或未走到））、`rsb-browser-bridge:report-file-preview-opener`（两次快照都未注册（按需注册或未走到））、`sidebar-tab-window:navigate-group-topic`（两次快照都未注册（按需注册或未走到））、`sidebar-tab-window:teardown-done`（两次快照都未注册（按需注册或未走到））、`voice-conversation:benchmark-run`（两次快照都未注册（按需注册或未走到））、`voice-conversation:cancel-realtime-custom-voices`（两次快照都未注册（按需注册或未走到））、`voice-conversation:effective-config`（两次快照都未注册（按需注册或未走到））、`voice-conversation:global-preference`（两次快照都未注册（按需注册或未走到））、`voice-conversation:play-opening-greeting`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-custom-voices`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-models`（两次快照都未注册（按需注册或未走到））、`voice-conversation:realtime-question`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-companion-override`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-mode`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-opening-greeting`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-realtime`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-realtime-tier`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-global-speech`（两次快照都未注册（按需注册或未走到））、`voice-conversation:set-realtime-preference`（两次快照都未注册（按需注册或未走到））、`voice-input:dictionary:delete-candidate`（两次快照都未注册（按需注册或未走到））、`voice-input:dictionary:promote-candidate`（两次快照都未注册（按需注册或未走到））、`voice-input:discard-press-prewarm`（两次快照都未注册（按需注册或未走到））、`voice-input:foreground-lightbox-state`（两次快照都未注册（按需注册或未走到））、`voice-input:get-overlay-start-checks`（两次快照都未注册（按需注册或未走到））、`voice-input:history:record-async`（两次快照都未注册（按需注册或未走到））、`voice-input:history:update-async`（两次快照都未注册（按需注册或未走到））、`voice-input:local-asr:cancel-download`（两次快照都未注册（按需注册或未走到））、`voice-input:local-asr:download-model`（两次快照都未注册（按需注册或未走到））、`voice-input:local-asr:get-status`（两次快照都未注册（按需注册或未走到））、`voice-input:press-prewarm`（两次快照都未注册（按需注册或未走到））、`get-window-maximized-state`（两次快照都未注册（按需注册或未走到））
 
 ## 按注册模块
 
@@ -449,7 +449,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | sidebarWindowExpansionIpc | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 1 |
 | updateService | 0 | 0 | 17 | 0 | 0 | 0 | 0 | 17 |
 | voice-conversation | 0 | 0 | 37 | 0 | 0 | 0 | 0 | 37 |
-| voice-input | 0 | 0 | 70 | 0 | 0 | 0 | 0 | 70 |
+| voice-input | 0 | 0 | 73 | 0 | 0 | 0 | 0 | 73 |
 | windowManualDragIpc | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 2 |
 | windowMaximizedStateIpc | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 1 |
 | worklouder-codex | 0 | 0 | 10 | 0 | 0 | 0 | 0 | 10 |
@@ -2479,6 +2479,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `voice-input:discard-press-prewarm` | invoke | B（本机输入设备与语音） | 0 | `voice-input/index.ts` |
 | `voice-input:foreground-lightbox-state` | event | B（本机输入设备与语音） | 0 | `voice-input/global.ts` |
 | `voice-input:get-microphone-permission-cached` | event | B（本机输入设备与语音） | 1 | `voice-input/microphonePermissionIpc.ts` |
+| `voice-input:get-overlay-start-checks` | invoke | B（本机输入设备与语音） | 0 | `voice-input/index.ts` |
 | `voice-input:get-readiness` | invoke | B（本机输入设备与语音） | 0 | `voice-input/index.ts` |
 | `voice-input:get-readiness-cached` | event | B（本机输入设备与语音） | 0 | `voice-input/index.ts` |
 | `voice-input:get-system-permissions` | invoke | B（本机输入设备与语音） | 1 | `voice-input/index.ts` |
@@ -2498,7 +2499,9 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `voice-input:history:get` | event | B（本机输入设备与语音） | 1 | `voice-input/VoiceInputDataStore.ts` |
 | `voice-input:history:get-for-refinement` | event | B（本机输入设备与语音） | 0 | `voice-input/VoiceInputDataStore.ts` |
 | `voice-input:history:record` | event | B（本机输入设备与语音） | 0 | `voice-input/VoiceInputDataStore.ts` |
+| `voice-input:history:record-async` | invoke | B（本机输入设备与语音） | 0 | `voice-input/VoiceInputDataStore.ts` |
 | `voice-input:history:update` | event | B（本机输入设备与语音） | 0 | `voice-input/VoiceInputDataStore.ts` |
+| `voice-input:history:update-async` | invoke | B（本机输入设备与语音） | 0 | `voice-input/VoiceInputDataStore.ts` |
 | `voice-input:local-asr:cancel-download` | invoke | B（本机输入设备与语音） | 0 | `voice-input/local-asr/index.ts` |
 | `voice-input:local-asr:download-model` | invoke | B（本机输入设备与语音） | 0 | `voice-input/local-asr/index.ts` |
 | `voice-input:local-asr:get-status` | invoke | B（本机输入设备与语音） | 0 | `voice-input/local-asr/index.ts` |
