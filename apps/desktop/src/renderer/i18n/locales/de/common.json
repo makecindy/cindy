@@ -6315,7 +6315,8 @@
         "options": {
           "sparkle": "Funkeln",
           "orb": "Kugel",
-          "cat": "Pixelkatze"
+          "cat": "Pixelkatze",
+          "matrix": "Punktmatrix"
         }
       },
       "sparkleColor": {
@@ -6337,6 +6338,17 @@
           "ocean": "Ozean",
           "sunset": "Sonnenuntergang",
           "mint": "Minze",
+          "silver": "Silber"
+        }
+      },
+      "matrixColor": {
+        "label": "Punktmatrix-Farbe",
+        "presets": {
+          "orange": "Warmes Orange",
+          "green": "Phosphorgrün",
+          "crimson": "Karmesin",
+          "ocean": "Ozean",
+          "violet": "Violett",
           "silver": "Silber"
         }
       },

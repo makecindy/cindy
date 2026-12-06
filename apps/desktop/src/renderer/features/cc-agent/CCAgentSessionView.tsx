@@ -499,7 +499,7 @@ import {
 import { getStartingInputClientId, hasStartingTerminal, useStartingSessionIds } from '@/lib/sessionStartingStore';
 import { resolveRunningIndicatorPhase } from './lib/runningIndicatorPhase';
 import { RunningIndicator } from './RunningIndicator';
-import { RunningText, runningTextClass, useSparkleAccent } from './RunningStatusText';
+import { RunningText, runningTextClass, useIndicatorAccent } from './RunningStatusText';
 import { findActiveReconnect } from '@/lib/autoResumePresentation';
 import { createSessionRefreshSequence } from './lib/sessionRefreshSequence';
 import { hasInlineOverloadRetry } from './lib/inlineRetryError';
@@ -8830,7 +8830,7 @@ export function RunningStatusBar({
   // 文字的 cadenced 呼吸只在闪光下保留;光球 / 像素猫自己的动画已足够醒目。
   const { style: indicatorStyle } = useRunningIndicatorPreference();
   const shimmerText = indicatorStyle === 'sparkle';
-  const sparkleAccent = useSparkleAccent(indicatorStyle);
+  const indicatorAccent = useIndicatorAccent(indicatorStyle);
   // `showContent` controls whether real content is rendered. During the short
   // linger/fade window we keep the row's height stable; once it is fully idle the
   // component returns null below so the composer does not retain an empty line.
@@ -9045,8 +9045,8 @@ export function RunningStatusBar({
           // 段落很宽,以中心缩放会让图标往左一跳。
           showDone && shimmerText && 'status-bar-done',
         )}
-        // 闪光颜色改写 --status-bar-accent:星星、呼吸与完成都取这个变量,一处生效。
-        style={textState && sparkleAccent ? { ...fadeStyle, ...sparkleAccent } : fadeStyle}
+        // 闪光 / 点阵颜色改写 --status-bar-accent:图标、文字、呼吸与完成都取这个变量,一处生效。
+        style={textState && indicatorAccent ? { ...fadeStyle, ...indicatorAccent } : fadeStyle}
         aria-hidden={isHidden}
         data-running-status-label
       >
