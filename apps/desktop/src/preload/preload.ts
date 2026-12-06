@@ -238,6 +238,7 @@ import {
   SESSION_ATTENTION_CLEARED_CHANNEL,
 } from '../shared/sessionAttention';
 import { VOICE_INPUT_POWER_STATE_CHANNEL } from '../shared/voiceInputPowerIpc';
+import { VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL } from '../shared/voiceInputDictionaryLearning';
 import {
   VOICE_INPUT_TEST_CONNECTION_CHANNEL,
   type VoiceInputConnectionTestResult,
@@ -841,7 +842,7 @@ const fanOutVoiceInputGlobalShortcutTrigger = createIpcFanOut(
 );
 const fanOutVoiceInputGlobalOverlayCommand = createIpcFanOut('voice-input:global-overlay-command');
 const fanOutVoiceInputDictionaryLearningEvidence = createIpcFanOut(
-  'voice-input:dictionary-learning-evidence',
+  VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL,
 );
 const fanOutVoiceInputDataChanged = createIpcFanOut('voice-input:data-changed');
 const fanOutVoiceSpeakerStatusChanged = createIpcFanOut(VOICE_SPEAKER_FILTER_CHANNELS.statusChanged);

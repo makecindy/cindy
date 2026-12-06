@@ -17,7 +17,7 @@ import {
   GENERATED_BEGIN,
   GENERATED_END,
   INVENTORY_REL_PATH,
-  MAIN_ENTRY_REL_PATH,
+  VIEW_ENTRY_REL_PATHS,
   RENDERER_INDEX_REL_PATH,
   ROUTER_REL_PATH,
   buildGeneratedSurfaces,
@@ -47,7 +47,6 @@ import {
 const ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const INVENTORY_PATH = path.join(ROOT, ...INVENTORY_REL_PATH.split('/'));
 const ROUTER_PATH = path.join(ROOT, ...ROUTER_REL_PATH.split('/'));
-const MAIN_ENTRY_PATH = path.join(ROOT, ...MAIN_ENTRY_REL_PATH.split('/'));
 const RENDERER_INDEX_PATH = path.join(ROOT, ...RENDERER_INDEX_REL_PATH.split('/'));
 const CLI_PATH = path.join(ROOT, 'scripts', 'design-inventory.mjs');
 
@@ -714,8 +713,10 @@ test('市场页直接渲染的子组件纳入样式统计', () => {
   assert.ok(generated.styleSources.length > 1, '不能只扫入口文件');
 });
 
-test('view 分支覆盖守卫: main-entry 的 view→组件映射必须与 catalog 一致', () => {
-  const actualViews = extractViewEntries(fs.readFileSync(MAIN_ENTRY_PATH, 'utf8'));
+test('view 分支覆盖守卫: renderer 入口的 view→组件映射必须与 catalog 一致', () => {
+  const actualViews = new Map(VIEW_ENTRY_REL_PATHS.flatMap((entryPath) => [
+    ...extractViewEntries(fs.readFileSync(path.join(ROOT, entryPath), 'utf8')),
+  ]));
   // 与源码实况钉死:当前 4 个 view 分支各自渲染的组件。
   assert.deepEqual(Object.fromEntries(actualViews), {
     'computer-permission-backdrop': 'ComputerPermissionBackdrop',
@@ -976,7 +977,7 @@ test('独立窗口 surface 纳入各自 entry 导入的 globals.css', () => {
 });
 
 test('语音浮窗纳入 globals.css 与直接渲染的 VoiceInputStatusNotice', () => {
-  // main-entry.tsx 无条件加载 globals.css（含 data-voice-input-overlay 透明根规则）；
+  // voice-input-overlay-entry.tsx 加载 globals.css（含 data-voice-input-overlay 透明根规则）；
   // VoiceInputOverlay.tsx:1521 直接渲染 VoiceInputStatusNotice。
   const catalog = catalogSurfaces();
   const overlay = catalog.find((surface) => surface.id === 'desktop.window.voice-overlay');
@@ -1018,6 +1019,7 @@ test('renderer 模块图入口双向核对: index.tsx 的参数→入口模块�
   const actualEntries = extractRendererEntries(fs.readFileSync(RENDERER_INDEX_PATH, 'utf8'));
   // 治理合同 §2.1：独立编辑／回放窗口也必须登记，避免入口扫描错位或遗漏样式。
   assert.deepEqual(Object.fromEntries(actualEntries), {
+    view: './voice-input-overlay-entry',
     cloudLoginWindow: './cloud-login-entry',
     recordingPreview: './recording-preview-entry',
     remoteDesktopViewer: './remote-desktop-viewer-entry',
