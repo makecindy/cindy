@@ -18,7 +18,7 @@ import { createWorkerLabel } from '../workerLabel';
 import * as draftStore from '@/state/newMakerDraft';
 import type { CollabDraft } from '@/state/newMakerDraft';
 import * as workdirModelMemory from '@/state/workdirModelMemory';
-import { isPluginEnginePermissionModeId } from '../../../../shared/pluginEngines';
+import { isPluginEngineEffort, isPluginEnginePermissionModeId } from '../../../../shared/pluginEngines';
 import { resolveSessionExecutionSelection } from '../../../../main/maker-ipc/sessionExecutionSelection';
 import * as draftEffort from '../newMakerDraftModelPrefs';
 import { resolveDeviceLinkSubmission } from '../deviceLinkCreateArgs';
@@ -37,7 +37,7 @@ import type { Effort } from '@/lib/userPreferences.types';
 import type { AgentSkillCommand } from '@cindy/maker-core';
 import { plainTextToTiptapDoc, type BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
 import { matchWindowSlashCommandName } from '@/lib/navigationCommands';
-import { findSelectedWindowCollision, loadAllCommands, commandsForHelpCard, type UnifiedCommand, leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend } from '@/lib/slashCommands';
+import { findSelectedWindowCollision, loadAllCommands, commandsForHelpCard, type UnifiedCommand, leadingSlashInvocation, rebaseInlineRangesAfterSlashCommandRewrite, rewriteBuiltInSkillDraftForSend, reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch } from '@/lib/slashCommands';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { isSharedTaskPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices } from '@/lib/controlledTaskAgentLocation';
@@ -171,6 +171,31 @@ function executable(name: string) {
   }).outputText;
   executableCache.set(name, code);
   return code;
+}
+
+// The first-send handoff is consumed by SessionView, after the draft has gone.
+// Execute its real effect and slash dispatcher so a stale draft marker cannot
+// hide behind assertions about the producer's pending payload alone.
+const sessionViewSource = ts.createSourceFile('CCAgentSessionView.tsx', readFileSync(
+  resolve(__dirname, '../CCAgentSessionView.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const sessionCallbacks: Record<string, ts.Expression> = {};
+function visitSession(node: ts.Node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(sessionViewSource) === 'maybeDispatchDesktopSlashCommand'
+    && node.initializer && ts.isCallExpression(node.initializer)) {
+    sessionCallbacks.dispatch = node.initializer.arguments[0];
+  }
+  if (ts.isCallExpression(node) && node.expression.getText(sessionViewSource) === 'useEffect'
+    && node.arguments[0]?.getText(sessionViewSource).includes('const pending = consumePending(sessionId)')) {
+    sessionCallbacks.pending = node.arguments[0];
+  }
+  ts.forEachChild(node, visitSession);
+}
+visitSession(sessionViewSource);
+function sessionExecutable(name: string) {
+  if (!sessionCallbacks[name]) throw new Error(`SessionView ${name} callback missing`);
+  return ts.transpileModule(`(${sessionCallbacks[name].getText(sessionViewSource)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
 }
 
 // §3.2 unit: a slash prefix must not trigger the draft's typing-first write.
@@ -549,6 +574,7 @@ async function submit(options: {
     setRemoteDraftPluginEngine: vi.fn(),
     pluginEngineSessionCreateFields,
     pluginEnginePermissionMode,
+    isPluginEngineEffort,
     NO_PROVIDERS: [],
     ensureActiveRemoteSessionSubscription: async () => true,
     setAlternateModel: vi.fn(),
@@ -2881,6 +2907,54 @@ const syntheticPluginEngine: ActivePluginEngine = {
 // local ACP engine with worktree ON. Exercise its real task-create adapter
 // and first-message handoff, holding the checkout reply at the IPC boundary.
 describe('plugin engine draft collaboration', () => {
+  it.each([null, '/cindy:cindy-plugin-creator hello'])('delivers remote plugin pending text without a stale built-in lookup (%s)', async rewritten => {
+    const message = '/cindy-plugin-creator hello';
+    const result = await submit({ activePluginEngine: syntheticPluginEngine,
+      deviceId: 'task-computer', workingDir: '/fixture/repo',
+      collab: { enabled: true, worker: 'codex' }, message,
+      builtInSkillIntent: { name: 'cindy-plugin-creator', commandName: 'cindy-plugin-creator' },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.setPending).toHaveBeenCalledOnce();
+    const [sessionId, pending] = result.setPending.mock.calls[0];
+    expect(pending.remoteCollab.deviceId).toBe('task-computer');
+    const finished = Promise.withResolvers<void>();
+    const send = vi.fn(async () => true);
+    const rewriteBuiltIn = vi.fn(async () => rewritten);
+    const enable = vi.fn(async () => ({ ok: true }));
+    const errors = vi.fn();
+    const env = {
+      sessionId, session: { id: sessionId, agentKind: 'acp', workingDir: '/fixture/repo',
+        model: syntheticPluginEngine.modelId, effort: syntheticPluginEngine.effort, permissionMode: 'default' },
+      awaitingCreation: false, creationPreview: null, historyLoaded: true,
+      pendingConsumedRef: { current: false }, consumePending: () => pending,
+      getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
+      setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
+      consumePendingRemoteCollab: enable, sessionsStore: { forceRefresh: vi.fn() },
+      revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
+      deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
+      sendMessage: send, dispatchDeferredUiAssignment: async () => undefined,
+      readSendFollowCancelGeneration: () => 0, requestFollowLatest: vi.fn(),
+      restoreRemoteOptimisticDraft: vi.fn(), plainTextToTiptapDoc, rebaseInlineRangesAfterSlashCommandRewrite,
+      PI_RUNTIME_SKILL_RETRY_DELAYS_MS: [], dbToMakerAgentKind, remoteDeviceId: 'task-computer',
+      window: { electronAPI: {} }, CINDY_MAKE_ENABLED: true,
+      rewriteBuiltInSkillDraftForSend: rewriteBuiltIn,
+      allCommandsRef: { current: [] }, getHelpCommandsSnapshot: async () => [],
+      reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch,
+      t: (key: string) => key, toast: { error: errors },
+    };
+    const context = { ...env,
+      maybeDispatchDesktopSlashCommand: runInNewContext(sessionExecutable('dispatch'), env),
+    };
+    runInNewContext(sessionExecutable('pending'), context)();
+    await finished.promise;
+    expect(errors).not.toHaveBeenCalled();
+    expect(rewriteBuiltIn).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0].slice(0, 5)).toEqual([message, syntheticPluginEngine.modelId,
+      syntheticPluginEngine.effort, 'default', '/fixture/repo']);
+    expect(enable.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]);
+  });
   it('exposes the existing collaboration control for an eligible plugin engine', () => {
     const patchCollab = vi.fn();
     const control = runInNewContext(executable('collaboration'), {

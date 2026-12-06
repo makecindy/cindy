@@ -7489,7 +7489,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             return true;
           };
-          const currentBuiltInSkillIntent = () => builtInSkillIntent
+          const currentBuiltInSkillIntent = () => !isRoutedPluginEngine && builtInSkillIntent
             ? {
                 ...builtInSkillIntent,
                 commandName: leadingSlashInvocation(message)?.name ?? builtInSkillIntent.commandName,
