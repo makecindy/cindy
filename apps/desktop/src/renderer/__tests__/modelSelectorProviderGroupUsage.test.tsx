@@ -568,4 +568,26 @@ describe('模型列表里供应商组那一项的用量', () => {
       };
     }
   });
+  it('新任务的本机 Anthropic 供应商组不读取不可展示的本机账号池', async () => {
+    catalogs.local.push(catalogs.createProvider('anthropic', 'Anthropic', 'pro@example.test'));
+    catalogs.localGroups['anthropic'] = {
+      strategy: 'least',
+      autoSwitch: true,
+      members: [member('local', 'local', null, 'anthropic')],
+    };
+    const api = setAnthropicPoolConfigRead({
+      configured: true,
+      accounts: [{ id: 'default', paused: false }, { id: 'secondary', paused: false }],
+    });
+    try {
+      renderLocalAnthropicTask(false);
+      await act(async () => {});
+      expect(api.command).not.toHaveBeenCalled();
+    } finally {
+      catalogs.local.pop();
+      delete catalogs.localGroups['anthropic'];
+      api.restore();
+    }
+  });
+
 });
