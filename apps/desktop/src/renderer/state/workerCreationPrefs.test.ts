@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { dataOwnerStorageKey } from '../../main/dataOwnerPath';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { resolveActivePluginEngine, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
   applyWorkerRolesMutation,
   fromRemoteWorkerDefaults,
   fromRemoteWorkerRoles,
+  leadDefaultFromDraft,
   readLocalWorkerCreationSelection,
   readWorkerCreationPrefs,
   readWorkerRolePrefs,
@@ -237,4 +239,42 @@ it('persists and syncs plugin engine, custom model group, and merged built-in ro
   expect(workerPermissionOverride(afterPermissionOnly, owner)).toBe('auto');
   expect(afterPermissionOnly.modelSelectionByHost?.[modelScope]).toEqual(customGroupRoute);
   expect(afterPermissionOnly.lastAgent).toBe('claude-code');
+});
+
+// Regression(unit): choosing a plugin engine on another computer or a received share clears the
+// draft's agentDeviceId and keeps the location only on the engine. The Worker that follows the
+// Lead must be anchored there; otherwise the popover looks the engine up on this computer.
+it('anchors the draft Lead default to the plugin engine device, not the cleared draft agent device', () => {
+  const localEngine: PluginEngineChoice = {
+    key: 'antigravity:agy', providerId: 'acp-plugin:antigravity:agy', ghostId: 'antigravity', harnessId: 'agy',
+    name: 'Antigravity', availability: { state: 'available' }, reportsUsage: true,
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['high'] }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  const engines: PluginEngineChoice[] = [
+    localEngine,
+    { ...localEngine, deviceId: 'device-studio', deviceName: 'Studio' },
+    { ...localEngine, deviceId: 'share:dash-agy', deviceName: 'dash' },
+  ];
+  const leadFor = (deviceId?: string) => leadDefaultFromDraft({
+    pluginEngine: resolveActivePluginEngine(engines, {
+      providerId: localEngine.providerId,
+      ...(deviceId ? { deviceId } : {}),
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    }),
+    agent: 'codex',
+    agentDeviceId: null,
+  });
+
+  for (const deviceId of ['device-studio', 'share:dash-agy']) {
+    expect(leadFor(deviceId)).toEqual({
+      model: { agent: 'acp', model: 'gemini-4-neon', providerId: localEngine.providerId, effort: 'high' },
+      agentDeviceId: deviceId,
+    });
+  }
+  expect(leadFor().agentDeviceId).toBeNull();
+  expect(leadDefaultFromDraft({
+    pluginEngine: null, agent: 'codex', model: 'test-model', agentDeviceId: 'device-studio',
+  }).agentDeviceId).toBe('device-studio');
 });
