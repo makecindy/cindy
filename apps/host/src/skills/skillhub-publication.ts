@@ -337,16 +337,12 @@ export function createSkillhubPublication(
       }
     }
 
-    try {
-      const now = Math.floor(Date.now() / 1000);
-      await registryService.commitPublishedInstall(receipt.name, receipt.source, {
-        authorId: proof?.authorId ?? receipt.authorId, version: receipt.version, folderHash: receipt.folderHash,
-        origin: 'published', updatedAt: now, installedAt: now,
-        ...(receipt.catalogScope !== undefined && { catalogScope: receipt.catalogScope ?? undefined }),
-      }, receipt.previousInstall, { checkScope, checkSource, repairOnly, receiptAuthorId: receipt.authorId }, prepareLocal);
-    } catch (error) {
-      if (!(error instanceof PublicationSourceUnavailable)) throw error;
-    }
+    const now = Math.floor(Date.now() / 1000);
+    await registryService.commitPublishedInstall(receipt.name, receipt.source, {
+      authorId: proof?.authorId ?? receipt.authorId, version: receipt.version, folderHash: receipt.folderHash,
+      origin: 'published', updatedAt: now, installedAt: now,
+      ...(receipt.catalogScope !== undefined && { catalogScope: receipt.catalogScope ?? undefined }),
+    }, receipt.previousInstall, { checkScope, checkSource, repairOnly, receiptAuthorId: receipt.authorId }, prepareLocal);
     retireReceipt(dir, checkScope);
   }
 

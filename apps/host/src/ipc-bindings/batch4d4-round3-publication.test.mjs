@@ -632,24 +632,29 @@ test('P1-3 initially absent row acquires a successor while held',async t=>{
   assert.equal(fs.existsSync(getSnapshotPath(f.name, f.owner.dataOwnerId)), false);
 });
 
-test('a confirmed publication retires its receipt if the original source disappeared', { timeout: 5000 }, async t => {
+test('a confirmed publication keeps its receipt until the original source returns', { timeout: 5000 }, async t => {
   const controls = { holdCommit: true };
   const f = await fixture(t, controls);
   assert.equal((await f.publish()).success, true);
   assert.equal(f.stages().length, 1);
+  const [stage] = f.stages();
   const moved = f.absolutePath + '-moved';
   fs.renameSync(f.absolutePath, moved);
   assert.equal((await f.resetRoute()).success, true);
-  assert.deepEqual(f.stages(), []);
+  assert.deepEqual(f.stages(), [stage]);
+  assert.equal(await registry.getInstall(f.name, f.absolutePath), null);
   assert.equal(f.commits.length, 1);
   assert.equal(fs.existsSync(getSnapshotPath(f.name, f.owner.dataOwnerId)), false);
   assert.doesNotMatch(fs.readFileSync(path.join(moved, 'SKILL.md'), 'utf8'), /^version:/m);
 
   fs.renameSync(moved, f.absolutePath);
-  controls.holdCommit = false;
-  await f.scan();
-  assert.equal((await f.publish()).success, true);
-  assert.equal(f.commits.length, 2);
+  const requestsBefore = f.requests.length;
+  assert.equal((await f.resetRoute()).success, true);
+  assert.deepEqual(f.stages(), []);
+  assert.equal((await registry.getInstall(f.name, f.absolutePath))?.version, '1.1.0');
+  assert.match(fs.readFileSync(path.join(getSnapshotPath(f.name, f.owner.dataOwnerId), 'SKILL.md'), 'utf8'), /^version: 1\.1\.0$/m);
+  assert.ok(f.requests.slice(requestsBefore).every(([method]) => method === 'GET'));
+  assert.equal(f.commits.length, 1);
 });
 
 test('successful publication records published origin for a previously installed Skill', { timeout: 5000 }, async t => {
