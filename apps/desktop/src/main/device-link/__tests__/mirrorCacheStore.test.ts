@@ -759,6 +759,29 @@ describe('deviceId / sessionId 归一化', () => {
 });
 
 describe('session list', () => {
+  // Unit: cold disk hydration needs the same filter inputs as the live list.
+  // An automated task, an explicit manual turn and a legacy row must stay distinct.
+  it('retains automation and plugin IM sources across a cold cache read', async () => {
+    const sessions = [
+      { id: 'automatic', status: 'active', source: 'desktop', lastUserTurnFromAutomation: true },
+      { id: 'manual', status: 'active', source: 'desktop', lastUserTurnFromAutomation: false },
+      { id: 'plugin-im', status: 'active', source: 'plugin', imChannel: 'wechat' },
+      { id: 'legacy', status: 'active', source: 'desktop' },
+    ];
+    await cache().writeSessionList([{
+      deviceId: 'mac', deviceName: 'Mac',
+      sessions: [...sessions, {
+        id: 'invalid', status: 'active', source: 'desktop',
+        lastUserTurnFromAutomation: 'false', imChannel: 'x'.repeat(MAX_CACHED_TEXT_CHARS + 1),
+      }],
+    }]);
+    const [device] = await rawCache().readSessionList();
+    expect(device.sessions).toEqual([
+      ...sessions,
+      { id: 'invalid', status: 'active', source: 'desktop' },
+    ]);
+  });
+
   // Unit regression: legacy rows have only workingDir to match a cached project alias.
   it('preserves a long legacy alias key across disk writes', async () => {
     const workingDir = '/repo/' + 'long-directory/'.repeat(20) + 'app';
@@ -802,6 +825,7 @@ describe('session list', () => {
             title: 'T',
             snoozedUntil: '2026-11-12T09:00:00.000Z',
             snoozedAt: '2026-11-12T08:00:00.000Z',
+            archivedAt: '2026-11-12T10:00:00.000Z',
             createdAt: '2026-01-01T00:00:00.000Z',
             lastActivityAt: '2026-01-02T00:00:00.000Z',
             deviceLinkConnectionStatus: 'connected',
@@ -812,7 +836,11 @@ describe('session list', () => {
     const devices = await c.readSessionList();
     expect(devices).toHaveLength(1);
     expect(devices[0].sessions[0].lastActivityAt).toBe('2026-01-02T00:00:00.000Z');
-    expect(devices[0].sessions[0]).toMatchObject({ snoozedUntil: '2026-11-12T09:00:00.000Z', snoozedAt: '2026-11-12T08:00:00.000Z' });
+    expect(devices[0].sessions[0]).toMatchObject({
+      snoozedUntil: '2026-11-12T09:00:00.000Z',
+      snoozedAt: '2026-11-12T08:00:00.000Z',
+      archivedAt: '2026-11-12T10:00:00.000Z',
+    });
     expect(devices[0].sessions[0]).not.toHaveProperty('deviceLinkConnectionStatus');
   });
 

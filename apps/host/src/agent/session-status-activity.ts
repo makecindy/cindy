@@ -1,7 +1,12 @@
 import type { AgentEvent } from '@cindy/maker-core';
+import type { SchedulerEvent } from '@cindy/maker-scheduler';
 import type { ForegroundHostTaskActivity, SessionActivityPayload } from '@cindy/device-link';
 import { DeferredSessionCompletions } from '../../../desktop/src/main/agent-island/deferredSessionCompletions.js';
 import { toSessionActivity } from '../../../desktop/src/main/agent-island/sessionActivitySnapshot.js';
+import {
+  SilencedRelayHoldRegistry,
+  createSilencedHoldRunningActivity,
+} from '../../../desktop/src/main/agent-island/silencedRelayHold.js';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import type { AgentIslandSessionActivity, AgentIslandSessionPhase } from '../../../desktop/src/shared/agentIsland.js';
 import { AGENT_ISLAND_DISPLAY_CONFIG } from '../../../desktop/src/main/agent-island/displayConfig.js';
@@ -14,12 +19,17 @@ import {
   buildAllSessionActivitySnapshots,
   buildLocalAgentIslandTaskOverview,
   closeAgentIslandSessionPreservingUnread,
+  completeAgentIslandSessionWithoutAttention,
   createAgentIslandState,
   getNextAgentIslandTimerAt,
+  hasAgentIslandSessionAttention,
   patchAgentIslandMetadata,
   pruneAgentIslandSessions,
+  readSessionActivityFlags,
   removeAgentIslandSession,
   resetAgentIslandState,
+  resumeAgentIslandBackgroundWork,
+  setAgentIslandSessionBackgroundWork,
   setAgentIslandSessionDisplaySuppressed,
   type AgentIslandInteractionRequest,
 } from '../../../desktop/src/main/agent-island/state.js';
@@ -30,11 +40,14 @@ import {
   noteSessionNotificationsMuted,
 } from '../../../desktop/src/main/localDb/sessionFlagRegistry.js';
 import { isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
+import { isSilencedSchedulerTurn } from '../../../desktop/src/main/scheduler-host/silent-output.js';
+import { isEventMarkedSilentCompletion } from '../../../desktop/src/main/maker-ipc/turnNotificationState.js';
 
 type AgentIslandSessionMeta = Parameters<typeof applyAgentIslandEvent>[1];
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const STREAM_PUBLISH_COALESCE_MS = 250;
+const SILENCED_COMPLETION_CLEAR_MS = 2_000;
 const MAX_META_CACHE = 512;
 const MAX_HYDRATED_SESSIONS = 512;
 const MAX_STOPPED_SESSIONS = 256;
@@ -142,10 +155,16 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const hydratingSessions = new Set<string>();
   const stoppingSessions = new Set<string>();
   const stoppedSessions = new Map<string, number>();
-  const silentStopPending = new Set<string>();
+  const archivedSessions = new Set<string>();
+  const silentStopPending = new Map<string, AgentEvent>();
   const deferredCompletions = new DeferredSessionCompletions(id => ports.hasPendingQueuedWork?.(id) === true, MAX_SILENT_STOP_PENDING);
   const standaloneInteractionSessions = new Set<string>();
   const pendingAutoResumeErrors = new Map<string, AgentEvent>();
+  const silencedRunSessionIds = new Map<string, string>();
+  const silencedSessionRunIds = new Map<string, string>();
+  const silencedRunHadAttention = new Map<string, boolean>();
+  const silencedRunClearTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const sessionHadAttentionAtRunStart = new Map<string, boolean>();
   let foregroundSummaryKey = '';
   let foregroundRevision = 0;
   let lastPublishedForegroundRevision = -1;
@@ -153,6 +172,13 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   let pruneTimer: ReturnType<typeof setTimeout> | null = null;
   let streamPublishTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
+
+  const silencedRelayHolds = new SilencedRelayHoldRegistry(
+    () => {
+      if (!disposed) publishNow();
+    },
+    { setTimer, clearTimer },
+  );
 
   const hydrateMeta = (sessionId: string): AgentIslandSessionMeta => {
     const cached = metaCache.get(sessionId);
@@ -220,8 +246,107 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const getSessionActivitySnapshots = () => buildAllSessionActivitySnapshots(state).map(toSessionActivity);
 
   const buildNotificationActivityList = (): AgentIslandSessionActivity[] =>
-    getSessionActivitySnapshots()
+    silencedRelayHolds
+      .apply(getSessionActivitySnapshots())
       .filter(item => shouldNotifyAgentIslandForSession(AGENT_ISLAND_DISPLAY_CONFIG, isOrcaWorker(item.sessionId)));
+
+  const clearSilencedRunTimer = (runId: string) => {
+    const timer = silencedRunClearTimers.get(runId);
+    if (!timer) return;
+    clearTimer(timer);
+    silencedRunClearTimers.delete(runId);
+  };
+
+  const clearSilencedScheduleRun = (runId: string) => {
+    clearSilencedRunTimer(runId);
+    const sessionId = silencedRunSessionIds.get(runId);
+    silencedRunSessionIds.delete(runId);
+    silencedRunHadAttention.delete(runId);
+    if (sessionId && silencedSessionRunIds.get(sessionId) === runId) {
+      silencedSessionRunIds.delete(sessionId);
+    }
+  };
+
+  const clearSilencedRunForSession = (sessionId: string) => {
+    const runId = silencedSessionRunIds.get(sessionId);
+    if (runId) clearSilencedScheduleRun(runId);
+  };
+
+  const clearCompletedSilencedRunForNewActivity = (sessionId: string) => {
+    const runId = silencedSessionRunIds.get(sessionId);
+    if (!runId || !silencedRunClearTimers.has(runId)) return;
+    clearSilencedScheduleRun(runId);
+  };
+
+  const scheduleSilencedRunClear = (runId: string, delayMs: number) => {
+    if (!silencedRunSessionIds.has(runId) || silencedRunClearTimers.has(runId)) return;
+    const timer = setTimer(() => {
+      silencedRunClearTimers.delete(runId);
+      clearSilencedScheduleRun(runId);
+    }, Math.max(0, delayMs));
+    timer.unref?.();
+    silencedRunClearTimers.set(runId, timer);
+  };
+
+  const markSilencedScheduleRun = (runId: string, sessionId: string, hadAttentionOverride?: boolean) => {
+    if (!runId || !sessionId) return;
+    const previousRunId = silencedSessionRunIds.get(sessionId);
+    if (previousRunId && previousRunId !== runId) {
+      clearSilencedScheduleRun(previousRunId);
+    }
+    clearSilencedRunTimer(runId);
+    silencedRunSessionIds.set(runId, sessionId);
+    silencedSessionRunIds.set(sessionId, runId);
+    silencedRunHadAttention.set(
+      runId,
+      hadAttentionOverride !== undefined ? hadAttentionOverride : hasAgentIslandSessionAttention(state, sessionId),
+    );
+  };
+
+  const hadAttentionBeforeSilencedCompletion = (sessionId: string): boolean => {
+    const runId = silencedSessionRunIds.get(sessionId);
+    if (runId) return silencedRunHadAttention.get(runId) === true;
+    return sessionHadAttentionAtRunStart.get(sessionId) === true;
+  };
+
+  const isCompletionEventSilenced = (sessionId: string, event: AgentEvent): boolean => {
+    if (event.type !== 'done' || isTurnContinuationBoundaryEvent(event)) return false;
+    return event.agentMeta?.botTaskCoordination === true
+      || event.agentMeta?.botPrivateReply === true
+      || event.agentMeta?.botGroupLane === true
+      || event.turnOrigin?.surface === 'im'
+      || silencedSessionRunIds.has(sessionId)
+      || isEventMarkedSilentCompletion(event);
+  };
+
+  const getInflightSilencedRunId = (sessionId: string, event?: AgentEvent): string | null => {
+    const tracked = silencedSessionRunIds.get(sessionId);
+    if (tracked && !silencedRunClearTimers.has(tracked)) return tracked;
+    if (event && isSilencedSchedulerTurn(event.turnOrigin) && event.turnOrigin?.kind === 'scheduler' && event.turnOrigin.runId) {
+      return event.turnOrigin.runId;
+    }
+    if (event?.agentMeta?.quietArchivePending === true) {
+      return `silent-turn:${sessionId}`;
+    }
+    return null;
+  };
+
+  const findRunningActivitySnapshot = (sessionId: string): AgentIslandSessionActivity | null => {
+    const snapshot = buildAllSessionActivitySnapshots(state).find((item) => item.sessionId === sessionId);
+    if (!snapshot || snapshot.phase !== 'running') return null;
+    return toSessionActivity(snapshot);
+  };
+
+  const clearAllSilencedRuns = () => {
+    for (const runId of [...silencedRunClearTimers.keys()]) {
+      clearSilencedRunTimer(runId);
+    }
+    silencedRunSessionIds.clear();
+    silencedSessionRunIds.clear();
+    silencedRunHadAttention.clear();
+    sessionHadAttentionAtRunStart.clear();
+    silencedRelayHolds.clear();
+  };
 
   const clearPruneTimer = () => {
     if (!pruneTimer) return;
@@ -261,13 +386,18 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     foregroundTimer.unref?.();
   };
 
-  const publishNow = () => {
-    if (disposed) return;
+  const publishStateNow = () => {
     clearStreamPublishTimer();
     syncDisplaySuppression();
     relay.publish(buildNotificationActivityList());
     scheduleForegroundPublish();
     schedulePruneTimer();
+  };
+
+  const publishNow = () => {
+    if (disposed) return;
+    publishStateNow();
+    if (resumeAgentIslandBackgroundWork(state, now())) publishStateNow();
   };
 
   const scheduleCoalescedPublish = () => {
@@ -291,20 +421,48 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     deferredCompletions.delete(sessionId);
     standaloneInteractionSessions.delete(sessionId);
     pendingAutoResumeErrors.delete(sessionId);
+    const hadHold = silencedRelayHolds.release(sessionId);
+    clearSilencedRunForSession(sessionId);
+    sessionHadAttentionAtRunStart.delete(sessionId);
     lruSet(stoppedSessions, sessionId, now(), MAX_STOPPED_SESSIONS);
-    if (state.sessions.has(sessionId)) {
+    if (state.sessions.has(sessionId) || hadHold) {
       closeAgentIslandSessionPreservingUnread(state, sessionId, now());
       publishNow();
     }
   };
 
-  const applySettledCompletion = (sessionId: string, doneEvent: AgentEvent) => {
-    if (deferredCompletions.deferIfPending(sessionId, doneEvent)) return;
-    deferredCompletions.delete(sessionId);
-    if (applyAgentIslandEvent(state, hydrateMeta(sessionId), doneEvent, now())) {
+  const applyCompletion = (sessionId: string, doneEvent: AgentEvent, forceSuppressAttention = false) => {
+    const suppressCompletionAttention = forceSuppressAttention || isCompletionEventSilenced(sessionId, doneEvent);
+    const preserveCompletionAttention = suppressCompletionAttention
+      && doneEvent.agentMeta?.botGroupLane !== true
+      && (
+        doneEvent.turnOrigin?.surface === 'im'
+          ? hasAgentIslandSessionAttention(state, sessionId)
+          : hadAttentionBeforeSilencedCompletion(sessionId)
+      );
+    const inflightSilencedRunId = suppressCompletionAttention && !preserveCompletionAttention
+      ? getInflightSilencedRunId(sessionId, doneEvent)
+      : null;
+    const preDoneRunningActivity = inflightSilencedRunId ? findRunningActivitySnapshot(sessionId) : null;
+    if (inflightSilencedRunId && preDoneRunningActivity) {
+      silencedRelayHolds.hold(sessionId, inflightSilencedRunId, preDoneRunningActivity);
+    }
+    const changed = applyAgentIslandEvent(state, hydrateMeta(sessionId), doneEvent, now(), {
+      suppressCompletionAttention,
+      preserveCompletionAttention,
+    });
+    if (changed) {
       ensureSessionMetaHydrated(sessionId);
       publishNow();
     }
+  };
+
+  const applySettledCompletion = (sessionId: string, doneEvent: AgentEvent) => {
+    if (!isCompletionEventSilenced(sessionId, doneEvent) && deferredCompletions.deferIfPending(sessionId, doneEvent)) {
+      return;
+    }
+    deferredCompletions.delete(sessionId);
+    applyCompletion(sessionId, doneEvent);
   };
 
   const buildActivityMap = (): Map<string, HostSessionActivitySummary> => {
@@ -320,8 +478,69 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   return {
     handleEvent(event: Record<string, unknown>): void {
       if (disposed) return;
+
+      if (event.type === 'schedule_event' && event.event && typeof event.event === 'object') {
+        const scheduleEvent = event.event as SchedulerEvent;
+        if (scheduleEvent.type === 'session-bound' && scheduleEvent.sessionId) {
+          if (!state.sessions.get(scheduleEvent.sessionId)?.running) {
+            lruSet(
+              sessionHadAttentionAtRunStart,
+              scheduleEvent.sessionId,
+              hasAgentIslandSessionAttention(state, scheduleEvent.sessionId),
+              MAX_META_CACHE,
+            );
+          }
+          return;
+        }
+        if (scheduleEvent.type === 'silenced' && scheduleEvent.sessionId) {
+          markSilencedScheduleRun(scheduleEvent.runId, scheduleEvent.sessionId);
+          return;
+        }
+        if (scheduleEvent.type === 'notified') {
+          const released = silencedRelayHolds.releaseByRun(scheduleEvent.runId, scheduleEvent.sessionId);
+          clearSilencedScheduleRun(scheduleEvent.runId);
+          if (released) publishNow();
+          return;
+        }
+        if (scheduleEvent.type === 'completed' && scheduleEvent.silenced) {
+          const sid = scheduleEvent.sessionId;
+          const released = silencedRelayHolds.releaseByRun(scheduleEvent.runId, sid);
+          const hadPreviousAttention = sid ? hadAttentionBeforeSilencedCompletion(sid) : false;
+          if (sid) markSilencedScheduleRun(scheduleEvent.runId, sid, hadPreviousAttention);
+          const changed = sid
+            ? completeAgentIslandSessionWithoutAttention(state, sid, now(), {
+              preserveAttention: hadPreviousAttention,
+            })
+            : false;
+          if (sid) {
+            sessionHadAttentionAtRunStart.delete(sid);
+            deferredCompletions.suppressAttention(sid);
+          }
+          scheduleSilencedRunClear(scheduleEvent.runId, SILENCED_COMPLETION_CLEAR_MS);
+          if (changed || released) publishNow();
+          return;
+        }
+        if (
+          scheduleEvent.type === 'completed'
+          || scheduleEvent.type === 'failed'
+          || scheduleEvent.type === 'deferred'
+          || scheduleEvent.type === 'skipped'
+        ) {
+          const sid = ('sessionId' in scheduleEvent ? scheduleEvent.sessionId : undefined)
+            ?? silencedRunSessionIds.get(scheduleEvent.runId);
+          const released = silencedRelayHolds.releaseByRun(scheduleEvent.runId, sid);
+          clearSilencedScheduleRun(scheduleEvent.runId);
+          if (sid) sessionHadAttentionAtRunStart.delete(sid);
+          if (released) publishNow();
+          return;
+        }
+        return;
+      }
+
       const id = typeof event.sessionId === 'string' && event.sessionId ? event.sessionId : null;
       if (!id) return;
+      const isSessionChange = event.type === 'session_created' || event.type === 'session_changed';
+      if (!isSessionChange && archivedSessions.has(id)) return;
 
       if (event.type === 'turn_stop_requested') {
         lruAdd(stoppingSessions, id, MAX_STOPPED_SESSIONS);
@@ -341,7 +560,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       if (event.type === 'queue_emptied') {
         const deferred = deferredCompletions.takeIfReady(id);
         if (deferred && !stoppedSessions.has(id) && !stoppingSessions.has(id)) {
-          if (applyAgentIslandEvent(state, hydrateMeta(id), deferred.event, now())) publishNow();
+          applyCompletion(id, deferred.event, deferred.suppressAttention);
         }
         return;
       }
@@ -354,6 +573,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         silentStopPending.delete(id);
         deferredCompletions.delete(id);
         standaloneInteractionSessions.delete(id);
+        const releasedHold = silencedRelayHolds.release(id);
         const detail = event.detail && typeof event.detail === 'object' ? event.detail as Record<string, unknown> : null;
         const errorEvent = held ?? ({
           type: 'error',
@@ -361,6 +581,8 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         } as AgentEvent);
         if (applyAgentIslandEvent(state, hydrateMeta(id), errorEvent, now())) {
           ensureSessionMetaHydrated(id);
+          publishNow();
+        } else if (releasedHold) {
           publishNow();
         }
         return;
@@ -375,6 +597,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         stoppedSessions.delete(id);
         silentStopPending.delete(id);
         deferredCompletions.delete(id);
+        silencedRelayHolds.release(id);
         applyAgentIslandInteractionRequest(state, hydrateMeta(id), event.request as AgentIslandInteractionRequest, now());
         ensureSessionMetaHydrated(id);
         publishNow();
@@ -404,21 +627,37 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
           handleStopped(id);
           return;
         }
-        if (event.status === 'recorded' && silentStopPending.delete(id)) {
-          if (!stoppedSessions.has(id) && !stoppingSessions.has(id)) {
-            applySettledCompletion(id, { type: 'done', data: {} } as AgentEvent);
+        if (event.status === 'recorded') {
+          const heldDone = silentStopPending.get(id);
+          if (heldDone) {
+            silentStopPending.delete(id);
+            if (!stoppedSessions.has(id) && !stoppingSessions.has(id)) {
+              applySettledCompletion(id, heldDone);
+            }
           }
           return;
         }
         return;
       }
 
-      if (event.type === 'session_created' || event.type === 'session_changed') {
+      if (event.type === 'session_background_work') {
+        const active = event.active === true;
+        const turnStarting = event.turnStarting === true;
+        if (setAgentIslandSessionBackgroundWork(state, hydrateMeta(id), active, now(), { turnStarting })) {
+          ensureSessionMetaHydrated(id);
+          publishNow();
+        }
+        return;
+      }
+
+      if (isSessionChange) {
         const session = event.session && typeof event.session === 'object' ? event.session as Record<string, unknown> : null;
         const patch = event.patch && typeof event.patch === 'object' ? event.patch as Record<string, unknown> : null;
         const status = typeof patch?.status === 'string' ? patch.status : typeof event.status === 'string' ? event.status : null;
+        const created = (event.type === 'session_created' || event.action === 'create') && event.includeArchived !== true;
         const removed = event.action === 'delete' || event.action === 'discard_provisional' || status === 'deleted' || status === 'archived';
         if (removed) {
+          lruAdd(archivedSessions, id, MAX_META_CACHE);
           stoppingSessions.delete(id);
           stoppedSessions.delete(id);
           silentStopPending.delete(id);
@@ -427,13 +666,19 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
           pendingAutoResumeErrors.delete(id);
           metaCache.delete(id);
           hydratedSessions.delete(id);
+          const hadHold = silencedRelayHolds.release(id);
+          clearSilencedRunForSession(id);
+          sessionHadAttentionAtRunStart.delete(id);
           const hadState = state.sessions.has(id) || state.remoteUnreadTerminals.has(id);
           removeAgentIslandSession(state, id);
-          if (hadState) {
+          if (hadState || hadHold) {
             relay.ensureSessionTerminalClear(id);
             publishNow();
           }
           return;
+        }
+        if (status === 'active' || created) {
+          archivedSessions.delete(id);
         }
         const source = session ?? patch;
         if (source) {
@@ -444,6 +689,17 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
           if (state.sessions.has(id)) {
             const metaChanged = updated ? patchAgentIslandMetadata(state, { sessionId: id, ...updated }) : false;
             if (metaChanged || typeof source.notificationsMuted === 'boolean') publishNow();
+          }
+        }
+        if (created) {
+          const inflightRunId = getInflightSilencedRunId(id);
+          if (inflightRunId && !state.sessions.get(id)?.running && !silencedRelayHolds.has(id)) {
+            silencedRelayHolds.hold(
+              id,
+              inflightRunId,
+              createSilencedHoldRunningActivity(id, now(), metaCache.get(id)?.title ?? ''),
+            );
+            publishNow();
           }
         }
         return;
@@ -485,7 +741,18 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         }
       }
 
+      let releasedHold = false;
       if (isRunningStatusEvent(agentEvent) || agentEvent.type === 'tool_use') {
+        clearCompletedSilencedRunForNewActivity(id);
+        if (!state.sessions.get(id)?.running) {
+          lruSet(
+            sessionHadAttentionAtRunStart,
+            id,
+            hasAgentIslandSessionAttention(state, id),
+            MAX_META_CACHE,
+          );
+        }
+        releasedHold = silencedRelayHolds.release(id);
         standaloneInteractionSessions.delete(id);
         silentStopPending.delete(id);
         deferredCompletions.delete(id);
@@ -493,11 +760,12 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       }
 
       if (event.silentStopPending === true && agentEvent.type === 'done') {
-        lruAdd(silentStopPending, id, MAX_SILENT_STOP_PENDING);
+        lruSet(silentStopPending, id, agentEvent, MAX_SILENT_STOP_PENDING);
         return;
       }
 
       if (isTerminalErrorEvent(agentEvent)) {
+        releasedHold = silencedRelayHolds.release(id) || releasedHold;
         silentStopPending.delete(id);
         deferredCompletions.delete(id);
         standaloneInteractionSessions.delete(id);
@@ -517,7 +785,10 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
       const prevPhase = state.sessions.get(id)?.phase;
       const prevAttention = state.sessions.get(id)?.unread ?? false;
-      if (!applyAgentIslandEvent(state, hydrateMeta(id), agentEvent, now())) return;
+      if (!applyAgentIslandEvent(state, hydrateMeta(id), agentEvent, now())) {
+        if (releasedHold) publishNow();
+        return;
+      }
       ensureSessionMetaHydrated(id);
 
       const nextSession = state.sessions.get(id);
@@ -541,6 +812,13 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         relay.ensureSessionTerminalClear(sessionId);
         return;
       }
+      if (sessionHadAttentionAtRunStart.has(sessionId)) {
+        sessionHadAttentionAtRunStart.set(sessionId, false);
+      }
+      const silencedRunId = silencedSessionRunIds.get(sessionId);
+      if (silencedRunId) {
+        silencedRunHadAttention.set(silencedRunId, false);
+      }
       relay.ensureSessionTerminalClear(sessionId);
       if (ack === 'cleared') publishNow();
     },
@@ -558,8 +836,15 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       return buildActivityMap().get(sessionId) ?? null;
     },
 
-    getSessionActivityMap(): Map<string, HostSessionActivitySummary> {
-      return buildActivityMap();
+    getSessionActivityMap(ids?: Iterable<string>): Map<string, HostSessionActivitySummary> {
+      return ids ? readSessionActivityFlags(state, ids) : buildActivityMap();
+    },
+
+    releaseSilentTurnHold(sessionId: string): void {
+      if (disposed || !sessionId) return;
+      if (silencedRelayHolds.release(sessionId)) {
+        publishNow();
+      }
     },
 
     getForegroundTaskActivity(onlyIfChanged = false): ForegroundHostTaskActivity | null {
@@ -586,8 +871,10 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       }
       clearPruneTimer();
       clearStreamPublishTimer();
+      clearAllSilencedRuns();
       stoppingSessions.clear();
       stoppedSessions.clear();
+      archivedSessions.clear();
       silentStopPending.clear();
       deferredCompletions.clear();
       standaloneInteractionSessions.clear();
@@ -608,8 +895,10 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       }
       clearPruneTimer();
       clearStreamPublishTimer();
+      clearAllSilencedRuns();
       stoppingSessions.clear();
       stoppedSessions.clear();
+      archivedSessions.clear();
       silentStopPending.clear();
       deferredCompletions.clear();
       standaloneInteractionSessions.clear();

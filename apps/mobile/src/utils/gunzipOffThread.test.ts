@@ -91,4 +91,89 @@ describe('createOffThreadGunzip', () => {
     await expect(gunzip(base64('a'.repeat(100_000)), 10)).rejects.toThrow(RangeError);
     expect(decodeOnThread).not.toHaveBeenCalled();
   });
+
+  it('prefers the optional native zlib decoder over worklets and on-thread pako', async () => {
+    const createSchedule = vi.fn(() => null);
+    const decodeOnThread = vi.fn(() => 'wrong');
+    const decodeNative = vi.fn(async () => 'native-decoded');
+    const gunzip = createOffThreadGunzip({
+      minBase64Chars: 1,
+      loadNative: () => decodeNative,
+      createSchedule,
+      decodeOnThread,
+    });
+    await expect(gunzip(LARGE, 10_000)).resolves.toBe('native-decoded');
+    expect(decodeNative).toHaveBeenCalledTimes(1);
+    expect(createSchedule).not.toHaveBeenCalled();
+    expect(decodeOnThread).not.toHaveBeenCalled();
+  });
+
+  it('propagates native DECOMPRESSED_LIMIT_EXCEEDED as RangeError without falling back', async () => {
+    const createSchedule = vi.fn(() => null);
+    const decodeOnThread = vi.fn(() => 'expanded');
+    const onFallback = vi.fn();
+    const gunzip = createOffThreadGunzip({
+      minBase64Chars: 1,
+      loadNative: () => async () => {
+        const error = new Error('decompressed text exceeds limit') as Error & { code: string };
+        error.code = 'DECOMPRESSED_LIMIT_EXCEEDED';
+        throw error;
+      },
+      createSchedule,
+      decodeOnThread,
+      onFallback,
+    });
+    await expect(gunzip(LARGE, 10)).rejects.toThrow(RangeError);
+    expect(createSchedule).not.toHaveBeenCalled();
+    expect(decodeOnThread).not.toHaveBeenCalled();
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it('falls back from native failure to worklet and logs each fallback reason once', async () => {
+    const onFallback = vi.fn();
+    const gunzip = createOffThreadGunzip({
+      minBase64Chars: 1,
+      loadNative: () => async () => { throw new Error('native boom'); },
+      createSchedule: () => (input, limit, done) => done(gunzipBase64Worklet(input, limit)),
+      onFallback,
+    });
+    await expect(gunzip(LARGE, 10_000)).resolves.toContain('回到前台');
+    await expect(gunzip(LARGE, 10_000)).resolves.toContain('回到前台');
+    expect(onFallback).toHaveBeenCalledTimes(1);
+    expect(onFallback).toHaveBeenCalledWith('native-failed');
+  });
+
+  // Unit regression: medium JSON responses (~20 KB inflated) previously stayed on-thread
+  // under the 64 KB / 256 KB worklet threshold even when native CindyCompression was available.
+  it('routes medium payloads to native zlib while keeping tiny payloads on-thread', async () => {
+    const medium = base64('{"id":"sess-1","title":"Medium payload row"}'.repeat(500));
+    const tiny = base64('{"ok":true}');
+    expect(gzipUncompressedSizeHint(medium)).toBeGreaterThanOrEqual(16 * 1024);
+    expect(gzipUncompressedSizeHint(medium)).toBeLessThan(64 * 1024);
+
+    const decodeNative = vi.fn(async () => 'native-ok');
+    const decodeOnThread = vi.fn(() => 'on-thread-ok');
+    const createSchedule = vi.fn(() => null);
+    const withNative = createOffThreadGunzip({
+      loadNative: () => decodeNative,
+      createSchedule,
+      decodeOnThread,
+    });
+
+    await expect(withNative(tiny, 100_000)).resolves.toBe('on-thread-ok');
+    expect(decodeNative).not.toHaveBeenCalled();
+
+    await expect(withNative(medium, 100_000)).resolves.toBe('native-ok');
+    expect(decodeNative).toHaveBeenCalledTimes(1);
+    expect(createSchedule).not.toHaveBeenCalled();
+
+    // Without native module, medium payload below worklet threshold stays on-thread without booting a worklet.
+    const withoutNative = createOffThreadGunzip({
+      loadNative: () => null,
+      createSchedule,
+      decodeOnThread,
+    });
+    await expect(withoutNative(medium, 100_000)).resolves.toBe('on-thread-ok');
+    expect(createSchedule).not.toHaveBeenCalled();
+  });
 });

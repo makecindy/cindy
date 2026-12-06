@@ -54,9 +54,10 @@ export function createRefinerHttpDispatcher(): Agent {
   return new Agent(refinerAgentOptions(resolveRefinerHttpDispatcherOptions()));
 }
 
-/** 上面两种池共用的 undici Agent 配置(直连池与代理池同调优)。 */
+/** 上面两种池共用的 undici Agent 配置(直连池与代理池同调优,显式固定 HTTP/1.1)。 */
 function refinerAgentOptions(options: RefinerHttpDispatcherOptions): Agent.Options {
   return {
+    allowH2: false,
     keepAliveTimeout: options.keepAliveMs,
     keepAliveMaxTimeout: 600_000,
     connections: 4,

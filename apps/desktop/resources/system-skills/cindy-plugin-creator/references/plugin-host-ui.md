@@ -1,10 +1,19 @@
 ## 插件界面扩展：具名页面、原生入口和宿主操作
 
 按 §0a 核验执行宿主源码包含 `mcpApps.host` 和 `open-resource`。
-本章新增入口用于 Desktop 本机。旧工具卡片的手机/远程查看和旧 panel/mainView/taskView 保持原契约。
+原生贡献入口用于 Desktop 本机。插件页面任务可在原提供电脑、同账号的另一台电脑和手机打开，并遵循既有共享任务授权。旧工具卡片和 panel/mainView/taskView 沿用原契约。
 
 复杂页面继续使用官方 MCP Apps `App`、资源、主题、CSP 和销毁协议。
 业务仍由原 `main.js` 执行，不另起 MCP 服务，不为打开页面伪造工具调用。
+
+### 打开任务和设置链接
+
+用原有 `app.openLink({ url })` 打开 `cindy://session/<任务 ID>` 或 `get_settings_link`
+返回的 `cindy://settings-link/…`。任务链接可保留 `device` 和 `message` 参数。
+Desktop 本机、同账号另一台电脑和手机都在当前查看端导航，远程 Desktop 和手机省略任务设备时
+使用页面的执行电脑。其余 `cindy://` 链接及共享任务访客请求会失败。调用仍沿用原有
+网页链接的触发规则，无额外点按要求。执行端或查看端版本不支持时，捕获这一次
+`openLink` 的失败并保留页面原位。HTTP(S) 继续按原有规则打开。
 
 ### 标题、全屏与可用尺寸
 
@@ -43,6 +52,8 @@
 页面只需引用 `mcpApps.ui.resources`，允许 `tools:{}`。`scope` 缺省为 `global`，不借台前任务；
 `task` 页面只能从真实本机任务打开。已安装并启用插件声明的页面和命令可从插件详情、任务标题栏菜单进入。
 同实例、视图和任务再次打开会聚焦已有页签；更新输入不重建页面。
+
+页面也可成为 [插件任务的主页面](plugin-agent-tasks.md#4112a-新建插件页面任务)。
 
 原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一 MCP App 资源；缺省仍打开侧栏页签。
 仅适用于 `composer.header/composer.toolbar/session.header/statusbar/workdir.menu/message.actions/turn.footer` 的页面按钮；
@@ -237,6 +248,8 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 插件可用全局 MCP App 和侧栏入口呈现自己的任务视图及分组，不向宿主列表逐行挂载组件。
 
 `sidebar.section` 必须引用具名 view，默认收起；用户展开且侧栏可见时才加载页面，收起、隐藏或撤权后释放。
+分区按钮默认显示「标题 · 插件名」。在该入口声明 `"showPluginName": false` 可只显示标题；
+通过 `cindy.ui.updateContribution` 更新的标题也遵循此声明。悬停提示仍显示插件名及适用的安装来源提示。
 任务 view 只绑定实际本机任务，全局 view 不借用当前任务。分区沿原页面的主题、CSP 和小状态显隐，
 不接管内置任务列表与布局树，也不支持 `presentation:"popover"`。
 
@@ -272,7 +285,7 @@ insertText 不超过 32768 字符，description 可选且不超过 2000 字符�
 仅用户本次选取、拖入或粘贴的附件进入此入口，不扫描已有草稿和消息。没有贡献时不订阅或请求。
 多个匹配提供者按声明目录顺序尝试，首个 `handled:true` 结束，`handled:false` 交给下一个。
 
-工具必须 app-visible。插件整体安装/更新批准有效且已启用时，Host 将主人本次主动添加、匹配声明的附件
+工具必须 app-visible。插件整体安装/更新批准有效且已启用时，Host 将用户本次主动添加、匹配声明的附件
 直接交给同一插件实例，不再询问文件权限、不写永久 grant，也不套用 Agent 的权限档位。
 本次输入来自浏览器 File 或粘贴 Blob 已有的字节，Host 校验真实大小；原生附件入口不接受绝对路径或缓存 URL 请求主机读盘。
 Host 填入 `attachment:{name,size,mimeType}` 元数据；媒体复用原媒体寄存并放入 `attachments` 哈希参数；
@@ -315,7 +328,7 @@ MCP App 页面可调用 `cindy.ui.settings({operation:"get"|"update"|"reset",pat
 值仍为原插件 `/kv` 的同名键，不做第二份配置；未登记私有键不进入统一设置，也不会被恢复默认删除。
 `/kv` 整体写入仍保留原语义，已登记字段须满足相同约束；插件读取缺失键时也应应用声明 default。
 
-### 标准 SDK 与宿主能力
+## 插件界面扩展：SDK 与宿主能力
 
 页面在 `connect()` 前注册 `onhostcontextchanged`，通过 `app.getHostContext()` 读取 `cindy`：
 

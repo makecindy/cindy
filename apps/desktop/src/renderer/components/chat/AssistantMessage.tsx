@@ -51,9 +51,11 @@ import { botTaskResultKey, type BotCollaborationMeta } from '@cindy/maker-shared
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
 import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loader2, TriangleAlert } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { formatModelShortLabel } from '@/lib/modelShortLabel';
+import { FailedSamplingNotice } from './FailedSamplingNotice';
+import { ModelMismatchNotice } from './ModelMismatchNotice';
+import type { ModelMismatchInfo } from '../../../shared/modelMismatch';
 import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { getGhostCardEntry, subscribeGhostCards } from '@/cindy-brain/ghostCardStore';
 import { GhostToolCard } from './GhostToolCard';
@@ -83,8 +85,8 @@ import {
 /**
  * Streaming 渲染策略开关 (代码级 / 编译期):
  *   - false (默认) = 原方案: 全程把累积 content 喂给 MarkdownRenderer,由它内部
- *                    的 useStreamingReveal 匀速放出并按渲染耗时退避(DESIGN.md §14.4
- *                    Stream pacing)。视觉零取舍, streaming 中所有 markdown
+ *                    的 useStreamingReveal 匀速放出并按渲染耗时退避(chat-surfaces.md
+ *                    「Stream pacing」)。视觉零取舍, streaming 中所有 markdown
  *                    即时格式化, 但主线程负载最高 (大答复 + 大 doc 共存时易卡)。
  *   - true         = 行级提交方案 (codex 风格): 切成 committedText + pendingLine,
  *                    committedText 走 MarkdownRenderer + memo 跳过, pendingLine
@@ -207,7 +209,7 @@ interface AssistantMessageProps {
   replyToClientId?: string;
   /** Owning agent kind — gates Fork icon visibility via capabilities,
    *  same scheme as UserMessage. */
-  agentKind?: RendererAgentKind;
+  agentKind?: RendererAgentKind | 'acp';
   /** Owning session's remote SSH host id (null for local). Remote cc daemon
    *  sessions don't support the query-rebuild that Fork needs yet (MVP). */
   remoteHostId?: string | null;
@@ -241,9 +243,9 @@ interface AssistantMessageProps {
   turnUsageDetails?: TurnUsageDetails;
   /** 同一用户轮跨多个 SDK segment 聚合后的 token/cache/model 明细。 */
   userTurnUsageDetails?: TurnUsageDetails;
-  /** 本轮模型降级标记(main turn 结束检测命中时挂到收尾 assistant 上),
-   *  正文下方渲染一条常显的降级提示行。 */
-  modelMismatch?: { selected: string; actual: string };
+  /** 本轮模型改派标记(main turn 结束检测命中时挂到收尾 assistant 上),
+   *  正文下方渲染一条常显提示行及成因说明入口。 */
+  modelMismatch?: ModelMismatchInfo;
   /** 出口钩子(will-assistant-message)后台处理中:回复已显示、意识还在跑那段
    *  (润色/自绘,最长 5 分钟)挂一条"意识处理中"轻指示;完成/超时由 main 清。 */
   ghostReplyPending?: boolean;
@@ -369,19 +371,20 @@ export const AssistantMessage = memo(function AssistantMessage({
   // 私聊话题：只有本机伙伴主对话里的消息能开话题（cindy-bots-runtime.md「私聊话题」）。
   const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
 
+  const copyText = !isStreaming && showActionBar ? richAnswerText(content) : '';
   const actionBar = !isStreaming && showActionBar ? (
     <MessageActionBar
       pluginUi={pluginUi}
       sessionId={currentSessionId}
       clientId={messageClientId}
       createdAt={createdAt}
-      copyText={richAnswerText(content)}
+      copyText={copyText}
       copyLinkText={messageDeepLink}
       align="left"
       hovered={hovered}
       simplifiedBotConversation={simplifiedBotConversation}
-      readAloudMessage={simplifiedBotConversation && !ghostReplyPending && currentSessionId && messageClientId
-        ? { sessionId: currentSessionId, messageId: messageClientId }
+      readAloudMessage={!sharedGuest && !ghostReplyPending && currentSessionId && messageClientId
+        ? { sessionId: currentSessionId, messageId: messageClientId, text: displayContent === content ? copyText : richAnswerText(displayContent) }
         : undefined}
       companionFooter={botBubble}
       replyAction={dmThread && botBubble ? {
@@ -422,11 +425,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         {botBubble && botQuote && messageClientId ? (
           <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} context={botQuote} />
         ) : null}
-        {failedSamplingAttempt && (
-          <div className="mb-1 text-13 font-normal leading-[1.384615]" style={{ color: 'var(--text-secondary)' }}>
-            {t('chat.failedSamplingAttempt')}
-          </div>
-        )}
+        {failedSamplingAttempt && <FailedSamplingNotice />}
         <div data-selection-quote-body="" className="contents">
           {renderPluginUiBody(pluginUi.messageBody ? { position: 'message.body', role: 'assistant', sessionId: currentSessionId, clientId: messageClientId,
             disabled: !!ghostRenderCard || !!remoteHostId,
@@ -495,22 +494,12 @@ export const AssistantMessage = memo(function AssistantMessage({
             {t('chat.ghostHook.processing')}
           </div>
         )}
-        {/* 模型降级提示:所选模型本轮被上游静默替换(main turn 结束检测,详见
-            shared/modelMismatch.ts)。常显不随 hover —— 用户需要在不悬停的情况
-            下知道这轮不是自己选的模型回答的;icon 用 warning 语义色(token 豁免
-            簇),文字保持 tertiary 灰阶,不喧宾夺主。 */}
-        {botBubble && botStartedTasks?.length ? (
+        {/* 模型改派提示:所选模型本轮被模型供应商改派(main turn 结束检测,详见
+            shared/modelMismatch.ts)。常显不随 hover,并附带「了解原因」浮层。 */}
+        {!sharedGuest && botStartedTasks?.length ? (
           <BotStartedTasksFooter tasks={botStartedTasks} hostSessionId={currentSessionId} />
         ) : null}
-        {modelMismatch && (
-          <div className="mt-1 flex items-center gap-1.5 text-11" style={{ color: 'var(--text-tertiary)' }}>
-            <TriangleAlert size={11} style={{ color: 'var(--warning-fg)' }} aria-hidden />
-            {t('chat.modelMismatch.notice', {
-              actual: formatModelShortLabel(modelMismatch.actual) || modelMismatch.actual,
-              selected: formatModelShortLabel(modelMismatch.selected) || modelMismatch.selected,
-            })}
-          </div>
-        )}
+        {modelMismatch && <ModelMismatchNotice mismatch={modelMismatch} />}
       </ChatBubble>
       {botBubble && actionBar}
       {dmThread?.thread && !isStreaming ? (

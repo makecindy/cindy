@@ -32,6 +32,10 @@ function makeExecutor(
     extractPdfText?: PdfTextExtractor;
     webFetch?: GuardedFetch;
     confirm?: RemoteExecutorOptions['confirm'];
+    beforeWorktreeAccess?: RemoteExecutorOptions['beforeWorktreeAccess'];
+    onBackgroundJobExit?: RemoteExecutorOptions['onBackgroundJobExit'];
+    allowVideoRead?: boolean;
+    videoMaxBytes?: number;
   } = {},
 ) {
   const workspace = new ExecutorWorkspace({ workingDir: project, aliases: extra.aliases });
@@ -44,6 +48,10 @@ function makeExecutor(
     ...(extra.extractPdfText ? { extractPdfText: extra.extractPdfText } : {}),
     ...(extra.webFetch ? { webFetch: extra.webFetch } : {}),
     ...(extra.confirm ? { confirm: extra.confirm } : {}),
+    ...(extra.beforeWorktreeAccess ? { beforeWorktreeAccess: extra.beforeWorktreeAccess } : {}),
+    ...(extra.onBackgroundJobExit ? { onBackgroundJobExit: extra.onBackgroundJobExit } : {}),
+    ...(extra.allowVideoRead !== undefined ? { allowVideoRead: extra.allowVideoRead } : {}),
+    ...(extra.videoMaxBytes !== undefined ? { videoMaxBytes: extra.videoMaxBytes } : {}),
     capture: {
       beforeWrite: async (p) => {
         captured.push(p);
@@ -262,6 +270,64 @@ describe('Claude Code style file tools', () => {
     fs.writeFileSync(path.join(project, 'dot.png'), png);
     const result = await executor.callTool('Read', { file_path: path.join(project, 'dot.png') });
     expect(result.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+  });
+
+  // 测试价值（#14745）：
+  // - 生产入口与可观察结果：RemoteExecutor.callTool('Read') 在视频扩展名上的分支行为（allowVideoRead
+  //   开启/关闭、空文件、超限、虚拟工作区 URI 不泄露真实宿主机路径）。
+  // - 覆盖缺口：既有 Read 用例只覆盖文本、图片、PDF 和 notebook，未覆盖 .mp4/.webm/.mov 视频分支。
+  // - 最小失败输入：16 字节合成 MP4 + 128 字节超限上限；unit tier，无真实 ffmpeg 或编码。
+  it('returns short videos as MCP resource blobs only when allowVideoRead is enabled, with size/empty guards and virtualized URI', async () => {
+    const bytes = Buffer.from('00000018667479706d70343200000000', 'hex');
+    const clip = path.join(project, 'preview clip.mp4');
+    const webm = path.join(project, 'clip.webm');
+    const empty = path.join(project, 'empty.mp4');
+    const big = path.join(project, 'big.mp4');
+    fs.writeFileSync(clip, bytes);
+    fs.writeFileSync(webm, bytes);
+    fs.writeFileSync(empty, Buffer.alloc(0));
+    fs.writeFileSync(big, Buffer.alloc(200, 1));
+
+    // 默认（Claude Code 等不支持原生视频的引擎）拒绝并提示抽帧，不再落入 256KB 纯文本报错。
+    const disabled = makeExecutor();
+    const denied = await disabled.executor.callTool('Read', { file_path: clip });
+    expect(denied.isError).toBe(true);
+    expect(text(denied)).toContain('cannot be sent directly');
+    expect(text(denied)).toContain('ffmpeg');
+
+    // 支持视频的引擎（Antigravity）返回标准 MCP resource blob，URI 仅用投影后的虚拟路径。
+    const { executor, workspace } = makeExecutor('normal', {
+      aliases: [{ from: '/virtual/proj', to: project }],
+      allowVideoRead: true,
+      videoMaxBytes: 128,
+    });
+    workspace.setVirtualRoot('/virtual/proj');
+
+    const mp4Result = await executor.callTool('Read', { file_path: '/virtual/proj/preview clip.mp4' });
+    expect(mp4Result.isError).toBeUndefined();
+    expect(mp4Result.content).toEqual([{
+      type: 'resource',
+      resource: {
+        uri: 'file:///virtual/proj/preview%20clip.mp4',
+        mimeType: 'video/mp4',
+        blob: bytes.toString('base64'),
+      },
+    }]);
+
+    const webmResult = await executor.callTool('Read', { file_path: '/virtual/proj/clip.webm' });
+    expect(webmResult.content[0]).toMatchObject({
+      type: 'resource',
+      resource: { mimeType: 'video/webm', blob: bytes.toString('base64') },
+    });
+
+    const emptyResult = await executor.callTool('Read', { file_path: '/virtual/proj/empty.mp4' });
+    expect(emptyResult.isError).toBe(true);
+    expect(text(emptyResult)).toContain('empty');
+
+    const bigResult = await executor.callTool('Read', { file_path: '/virtual/proj/big.mp4' });
+    expect(bigResult.isError).toBe(true);
+    expect(text(bigResult)).toContain('too large');
+    expect(text(bigResult)).toContain('ffmpeg');
   });
 
   it('returns PDF pages as text, 20 pages at a time, because tool results cannot carry documents', async () => {
@@ -545,6 +611,8 @@ describe('raw operations for Pi', () => {
   // #11497: existing shell tests use Git Bash/POSIX and miss cmd's disabled cwd search.
   // Unit smoke through production exec.run/Bash: real Windows cmd must execute the
   // wrapper with NoDefaultCurrentDirectoryInExePath set, preserving cwd and status.
+  // CI run 46694121244: also retain a real-process exit-notification smoke while
+  // backgroundJobWakeup.test.ts controls process events for the lifecycle matrix.
   it.runIf(process.platform === 'win32')('runs cmd wrappers when current-directory executable search is disabled', async () => {
     const exists = fs.existsSync.bind(fs);
     const probe = vi.spyOn(fs, 'existsSync').mockImplementation((file) =>
@@ -553,7 +621,10 @@ describe('raw operations for Pi', () => {
     const spaced = path.join(project, 'with spaces');
     fs.mkdirSync(spaced);
     fs.writeFileSync(path.join(spaced, 'marker.txt'), 'target-cwd');
-    const { executor } = makeExecutor('normal', { aliases: [{ from: '/agent/project', to: project }] });
+    const onBackgroundJobExit = vi.fn();
+    const { executor } = makeExecutor('normal', {
+      aliases: [{ from: '/agent/project', to: project }], onBackgroundJobExit,
+    });
     try {
       const hello = await executor.handle('exec.run', { command: 'echo hello', cwd: '/agent/project/with spaces' }) as { output: string; exitCode: number };
       expect(Buffer.from(hello.output, 'base64').toString().trim()).toBe('hello');
@@ -578,6 +649,7 @@ describe('raw operations for Pi', () => {
         expect(text(result)).toContain('<exit_code>7</exit_code>');
       });
       expect(output).toContain('background');
+      expect(onBackgroundJobExit).toHaveBeenCalledExactlyOnceWith({ id, exitCode: 7, errored: false }, 0);
     } finally {
       await executor.close();
       probe.mockRestore();
@@ -1539,5 +1611,51 @@ describe('shared provider credentials', () => {
     expect(grep.text).toContain('1 credential file(s) left out');
     const direct = (await executor.handle('pi.grep', { params: { pattern: 'API_KEY', path: '.env' } })) as { text: string };
     expect(direct.text).toContain('secret');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：RemoteExecutor.callTool / handle；验证访问工作树工具前先等
+  //   beforeWorktreeAccess 完成（文件落后时不会报 ENOENT），WebFetch 不被阻塞，checkout 失败时报错不读脏树。
+  // - 规则依据：远程 ACP 延迟 full checkout 到首次工作树工具前。
+  // - 现有覆盖缺口：此前 executor.test.ts 没有工作树延迟检出就绪闸门用例。
+  // - 最小失败输入：beforeWorktreeAccess 在目标文件落盘前挂起或 reject。
+  // - tier：unit（本地临时目录 + 进程内 RemoteExecutor）。
+  it('awaits beforeWorktreeAccess before worktree tools, skips it for WebFetch, and surfaces checkout failures', async () => {
+    let finishCheckout!: () => void;
+    const checkoutDone = new Promise<void>((resolve) => { finishCheckout = resolve; });
+    const webFetch: GuardedFetch = async () => ({
+      response: new Response('<html><body>ok</body></html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }),
+      release: async () => {},
+    });
+    const { executor } = makeExecutor('full', {
+      webFetch,
+      beforeWorktreeAccess: async () => { await checkoutDone; },
+    });
+    const lateFile = path.join(project, 'checked-out-later.txt');
+    let readDone = false;
+    const readPending = executor.callTool('Read', { file_path: lateFile }).then((res) => {
+      readDone = true;
+      return res;
+    });
+    // WebFetch does not touch the local worktree and must not wait for checkout.
+    const fetched = await executor.callTool('WebFetch', { url: 'https://example.com' });
+    expect(fetched.isError).toBeFalsy();
+    expect(readDone).toBe(false);
+
+    fs.writeFileSync(lateFile, 'ready-content\n');
+    finishCheckout();
+    const readResult = await readPending;
+    expect(readResult.isError).toBeFalsy();
+    expect(text(readResult)).toContain('ready-content');
+
+    const failing = makeExecutor('full', {
+      beforeWorktreeAccess: async () => { throw new Error('worktree checkout failed'); },
+    });
+    const failedTool = await failing.executor.callTool('Read', { file_path: lateFile });
+    expect(failedTool.isError).toBe(true);
+    expect(text(failedTool)).toContain('worktree checkout failed');
+    await expect(failing.executor.handle('fs.read', { path: lateFile })).rejects.toThrow('worktree checkout failed');
+    await executor.close();
+    await failing.executor.close();
   });
 });

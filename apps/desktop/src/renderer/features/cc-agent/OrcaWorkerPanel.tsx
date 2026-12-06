@@ -10,6 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore }
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
@@ -17,7 +18,7 @@ import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { toast } from '@/lib/toast';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from './CCAgentSessionView';
-import { CreateWorkerPopover } from './CreateWorkerPopover';
+import { CreateWorkerPopover, type WorkerLeadModelDefault } from './CreateWorkerPopover';
 import { EditWorkerPopover } from './EditWorkerPopover';
 import { RemoteWorkerSessionPane } from './RemoteWorkerSessionPane';
 import { WorkerListToolbar } from './RolePillDropdown';
@@ -37,6 +38,10 @@ export interface OrcaWorkerPanelProps {
   deviceId?: string | null;
   /** Lead 的 Agent 运行设备：null = 已确认本机，undefined = 任务信息尚未解析。 */
   agentDeviceId?: string | null;
+  /** Lead 当前权限档；完全访问时新建 Worker 弹窗默认完全访问。 */
+  leadPermissionMode?: string | null;
+  /** Lead 当前模型配置；尚无上次 Worker 模型记忆时默认跟随它。 */
+  leadModel?: WorkerLeadModelDefault | null;
   /** SSH 远程 Lead:worker 创建面板的模型清单按 SSH 口径过滤(见 CreateWorkerPopover.sshRemote)。 */
   sshRemote?: boolean;
   /** tab active && RSB 未折叠 && 窗口可见。挂载但不可见时不能清红点 / ack 消息。 */
@@ -106,6 +111,8 @@ export function OrcaWorkerPanel({
   leadSessionId,
   deviceId,
   agentDeviceId,
+  leadPermissionMode,
+  leadModel,
   sshRemote,
   viewVisible,
   chatRealtime = true,
@@ -301,6 +308,8 @@ export function OrcaWorkerPanel({
             device={remoteDevice}
             viewVisible={viewVisible}
             chatRealtime={chatRealtime}
+            searchJumpProp={searchJump}
+            onSearchJumpConsumed={onSearchJumpConsumed}
           />
         ) : workerSessionId && !workerOriginReady ? null : workerSessionId ? (
           <CCAgentSessionView
@@ -333,10 +342,13 @@ export function OrcaWorkerPanel({
         executionDevicesEnabled={deviceId === null && !sshRemote}
         // Worker 的模型目录默认跟 Lead 的 Agent 所在电脑；远控时由任务所在电脑代读。
         leadAgentDeviceId={workerAgentDevices.leadAgentDeviceId}
+        actualLeadAgentDeviceId={agentDeviceId === undefined ? 'unknown' : agentDeviceId}
         remoteAgentDevices={workerAgentDevices.devices}
         catalogHostDeviceId={workerAgentDevices.catalogHostDeviceId}
-        // 本机 Lead 可以把 Worker 放在插件引擎上(docs/plans/acp-plugin-bridge.md)。
-        pluginEnginesEnabled={deviceId === null && !sshRemote}
+        // 本机与 Device Link 远端 Lead 均可选插件引擎；未解析、SSH 与共享访客保持关闭。
+        pluginEnginesEnabled={deviceId !== undefined && !sshRemote && !isSharedTaskPeer(deviceId ?? '')}
+        leadPermissionMode={leadPermissionMode}
+        leadModel={leadModel}
       />
       <EditWorkerPopover
         open={!!editWorker}

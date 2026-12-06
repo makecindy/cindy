@@ -93,7 +93,7 @@ const mkTool = (id: string, toolName: string, toolInput: unknown): ChatMessage =
 // #12851 (unit): the latest-five projection tests replace the clickable tool row.
 // Open the oldest Write chip, then let an unrelated sixth action evict its row.
 it('keeps the opened Write snapshot when its chip leaves the running group', () => {
-  const calls = Array.from({ length: 6 }, (_, index) =>
+  const calls = Array.from({ length: 4 }, (_, index) =>
     mkTool(String(index), 'Write', { file_path: `/repo/file-${index}.ts`, content: `snapshot-${index}` }));
   const group = (count: number) => createElement(WorkGroupBlock, {
     pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
@@ -102,14 +102,14 @@ it('keeps the opened Write snapshot when its chip leaves the running group', () 
       resultMap: new Map(), settledIds: new Set<string>() }],
   });
   const stream = (count: number, key = 'task') => createElement(FilePreviewLightboxProvider, { key }, group(count));
-  const view = render(stream(5));
+  const view = render(stream(3));
   const chip = screen.getByText('file-0.ts');
   fireEvent.click(chip);
   expect(document.body.textContent).toContain('snapshot-0');
-  view.rerender(stream(6));
+  view.rerender(stream(4));
   expect(chip.isConnected).toBe(false);
   expect(document.body.textContent).toContain('snapshot-0');
-  view.rerender(stream(6, 'next-task'));
+  view.rerender(stream(4, 'next-task'));
   expect(document.body.textContent).not.toContain('snapshot-0');
 });
 
@@ -234,6 +234,23 @@ describe('AgentActionRow — 行主文案', () => {
     const desc = screen.getByText('查看工作区状态');
     expect(desc.getAttribute('title')).toBe('git status');
     expect(screen.queryByText('chat.agentActionRow.verb.ran')).toBeNull();
+  });
+
+  it('ACP 把整条命令当工具名时:标签单行截断但保留完整原文供悬停', () => {
+    // ACP 引擎会把整条多行命令直接当工具名上报（#13720 同源场景）。这类行没有
+    // description/command 可供 fullTitle，标签被 CSS 截断后用户读不到末行，
+    // 仓库 UI 审计也会记一条「truncated without title」。
+    const command = "python3 - <<'PY'\nprint('sample')\nPY";
+    render(
+      createElement(AgentActionRow, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        message: mkTool('t1', command, {}),
+      }),
+    );
+    // 多行文本用正则取（testing-library 的默认归一化会把换行折成空格，字符串匹配对不上）。
+    const label = screen.getByText(/python3 - <<'PY'/);
+    expect(label.textContent).toBe(command);
+    expect(label.className).toContain('truncate');
+    expect(label.getAttribute('title')).toBe(command);
   });
 
   it('工作动作模式:Bash 首行保留 description，命令原文收进点击详情', () => {

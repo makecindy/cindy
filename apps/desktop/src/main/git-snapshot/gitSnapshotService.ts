@@ -15,13 +15,14 @@ import path from 'node:path';
 import { createLogger } from '../logger';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { ensureTeammateProjectIgnored } from '../maker-ipc/botProjectGitignore';
-import { gitExec, GitExecError } from '../worktree/gitExec';
+import { gitExec, GitExecError, type GitExecOpts } from '../worktree/gitExec';
 import { isolatedGitExec, snapshotGitIsolationArgs } from './isolatedGitExec';
 import { gitPathOutput } from '../worktree/gitPathOutput';
 import {
   buildSnapshotFilePlan,
   checkSnapshotCaptureDeadline,
   resolveSnapshotGitPath,
+  SnapshotCaptureBudgetExceededError,
   type SnapshotIncludedFile,
   type SnapshotFileFilterOptions,
   type SnapshotSkippedFile,
@@ -102,6 +103,8 @@ export interface CreateSnapshotInput {
   unsafeFilePolicy?: SnapshotUnsafeFilePolicy;
   /** Optional safety filter limit overrides, mainly for tests and future settings. */
   fileFilter?: Partial<SnapshotFileFilterOptions>;
+  /** Reconfirm write admission at command launch, after snapshot preparation. */
+  assertCurrent?: () => void;
 }
 
 /** Input for metadata-only snapshot marker commits that never stage worktree files. */
@@ -229,12 +232,15 @@ export async function createSnapshotDetailed(
   repoPath: string,
   input: CreateSnapshotInput,
 ): Promise<CreateSnapshotDetailedResult> {
-  const blockedState = await detectBlockedGitState(repoPath);
+  const writeOptions: SnapshotWriteOptions | undefined = input.assertCurrent
+    ? { assertBeforeSpawn: input.assertCurrent, repairSafeDirectory: false }
+    : undefined;
+  const blockedState = await detectBlockedGitState(repoPath, undefined, writeOptions?.repairSafeDirectory);
   if (blockedState) {
     throw new SnapshotBlockedByGitStateError(blockedState);
   }
 
-  const plan = await buildSnapshotFilePlan(repoPath, input.fileFilter);
+  const plan = await buildSnapshotFilePlan(repoPath, input.fileFilter, writeOptions?.repairSafeDirectory);
   const skippedFiles = plan.skippedFiles;
   const conflictedFiles = skippedFiles.filter((file) => file.reason === 'conflict');
   if (conflictedFiles.length > 0) {
@@ -267,11 +273,11 @@ export async function createSnapshotDetailed(
         isolatedGitExec(
           ['add', '-A', '--pathspec-from-file', pathspecFile, '--pathspec-file-nul'],
           repoPath,
-          { extraEnv },
+          { ...writeOptions, extraEnv },
         ),
       );
     }
-    await removeRenameOldPaths(repoPath, renameOldPaths, extraEnv);
+    await removeRenameOldPaths(repoPath, renameOldPaths, extraEnv, undefined, writeOptions);
 
     const hasIncludedChanges = await hasStagedChanges(repoPath, extraEnv);
     if (!hasIncludedChanges && !input.allowEmpty) {
@@ -314,12 +320,12 @@ export async function createSnapshotDetailed(
           message,
         ],
         repoPath,
-        { extraEnv },
+        { ...writeOptions, extraEnv },
       ),
     );
 
     const commit = await getHead(repoPath);
-    await resetCommittedPaths(repoPath, commitPathspecs);
+    await resetCommittedPaths(repoPath, commitPathspecs, writeOptions);
     if (skippedFiles.length > 0) {
       log.info('[createSnapshot] snapshot created with skipped files', {
         commit: commit.slice(0, 8),
@@ -333,7 +339,7 @@ export async function createSnapshotDetailed(
       includedFiles: filesToCommit.map((file) => file.path),
       skippedFiles,
     };
-  });
+  }, undefined, writeOptions);
   return result;
 }
 
@@ -545,6 +551,67 @@ export async function createShadowSavepoint(
   const commitPathspecs = uniquePathspecs(plan.includedFiles.flatMap(commitPathspecsFor));
   const renameOldPaths = renameOldPathsToRemove(plan.includedFiles);
 
+  const readCommitMeta = () =>
+    Promise.all([
+      getCurrentBranch(repoPath).catch(() => undefined),
+      getHead(repoPath).catch(() => undefined),
+      readSavepointTip(repoPath, input.sessionId),
+    ]);
+
+  // Fast path for clean worktrees: when nothing needs to be staged or removed,
+  // a temporary index seeded from HEAD writes the exact same tree as HEAD^{tree}.
+  // Skipping mkdtemp + read-tree HEAD + write-tree saves 2 full-index git spawns
+  // on every clean turn-start (and unchanged after-edit).
+  if (stagePathspecs.length === 0 && missingPaths.length === 0 && renameOldPaths.length === 0) {
+    checkSnapshotCaptureDeadline(deadlineAtMs);
+    const [headTree, baselineTree] = await Promise.all([
+      resolveTreeOf(repoPath, 'HEAD', deadlineAtMs),
+      input.skipIfTreeEquals
+        ? resolveTreeOf(repoPath, input.skipIfTreeEquals, deadlineAtMs)
+        : Promise.resolve(null),
+    ]);
+    if (headTree) {
+      const unchanged = !!input.skipIfTreeEquals && !!baselineTree && baselineTree === headTree;
+      if (unchanged && !input.recordUnchanged) {
+        log.debug('[createShadowSavepoint] tree unchanged, skip', {
+          sessionId: input.sessionId,
+          baseline: input.skipIfTreeEquals!.slice(0, 8),
+        });
+        return {
+          commit: null,
+          tree: headTree,
+          includedFiles: plan.includedFiles.map((file) => file.path),
+          skippedFiles,
+          skippedFingerprints,
+        };
+      }
+      if (unchanged || typeof input.label !== 'function') {
+        operationCheckpoint();
+        const label = unchanged ? '保存改动' : (input.label as string);
+        const [branch, baseHead, parent] = await readCommitMeta();
+        const message = buildCindyCommitMessage(label, {
+          ...input.meta,
+          sessionId: input.sessionId,
+          ...(branch ? { branch } : {}),
+          ...(baseHead ? { baseHead } : {}),
+        });
+        const commit = await commitTreeToSavepointRef(repoPath, {
+          sessionId: input.sessionId,
+          tree: headTree,
+          parent,
+          message,
+        });
+        return {
+          commit,
+          tree: headTree,
+          includedFiles: plan.includedFiles.map((file) => file.path),
+          skippedFiles,
+          skippedFingerprints,
+        };
+      }
+    }
+  }
+
   return withTemporaryIndex(repoPath, async (extraEnv) => {
     if (stagePathspecs.length > 0) {
       await withPathspecFile(stagePathspecs, (pathspecFile) =>
@@ -564,7 +631,7 @@ export async function createShadowSavepoint(
 
     let unchanged = false;
     if (input.skipIfTreeEquals) {
-      const baselineTree = await resolveTreeOf(repoPath, input.skipIfTreeEquals);
+      const baselineTree = await resolveTreeOf(repoPath, input.skipIfTreeEquals, deadlineAtMs);
       unchanged = !!baselineTree && baselineTree === tree;
       if (unchanged && !input.recordUnchanged) {
         log.debug('[createShadowSavepoint] tree unchanged, skip', {
@@ -582,40 +649,43 @@ export async function createShadowSavepoint(
     }
 
     operationCheckpoint();
-    const label = unchanged ? '保存改动' :
-      typeof input.label === 'function'
-        ? await operationWait(input.label(
-            // Diff against the turn baseline, not HEAD: the worktree stays
-            // dirty across turns now, so a HEAD-based diff would describe the
-            // cumulative session delta instead of this turn's changes.
-            await collectStagedDiff(repoPath, commitPathspecs, extraEnv, input.skipIfTreeEquals, deadlineAtMs),
-          ))
-        : input.label;
-    const [branch, baseHead, parent] = await Promise.all([
-      getCurrentBranch(repoPath).catch(() => undefined),
-      getHead(repoPath).catch(() => undefined),
-      readSavepointTip(repoPath, input.sessionId),
-    ]);
-    const message = buildCindyCommitMessage(label, {
-      ...input.meta,
-      sessionId: input.sessionId,
-      ...(branch ? { branch } : {}),
-      ...(baseHead ? { baseHead } : {}),
-    });
+    // Only start read-only commit metadata after skip/checkpoint checks and settle in finally
+    // so early exits or throws never leave git subprocesses outliving the repo write lock.
+    const commitMetaPromise = readCommitMeta();
+    try {
+      const label = unchanged ? '保存改动' :
+        typeof input.label === 'function'
+          ? await operationWait(input.label(
+              // Diff against the turn baseline, not HEAD: the worktree stays
+              // dirty across turns now, so a HEAD-based diff would describe the
+              // cumulative session delta instead of this turn's changes.
+              await collectStagedDiff(repoPath, commitPathspecs, extraEnv, input.skipIfTreeEquals, deadlineAtMs),
+            ))
+          : input.label;
+      const [branch, baseHead, parent] = await commitMetaPromise;
+      const message = buildCindyCommitMessage(label, {
+        ...input.meta,
+        sessionId: input.sessionId,
+        ...(branch ? { branch } : {}),
+        ...(baseHead ? { baseHead } : {}),
+      });
 
-    const commit = await commitTreeToSavepointRef(repoPath, {
-      sessionId: input.sessionId,
-      tree,
-      parent,
-      message,
-    });
-    return {
-      commit,
-      tree,
-      includedFiles: plan.includedFiles.map((file) => file.path),
-      skippedFiles,
-      skippedFingerprints,
-    };
+      const commit = await commitTreeToSavepointRef(repoPath, {
+        sessionId: input.sessionId,
+        tree,
+        parent,
+        message,
+      });
+      return {
+        commit,
+        tree,
+        includedFiles: plan.includedFiles.map((file) => file.path),
+        skippedFiles,
+        skippedFingerprints,
+      };
+    } finally {
+      await commitMetaPromise.catch(() => {});
+    }
   }, deadlineAtMs);
 }
 
@@ -869,11 +939,18 @@ async function writeEmptyTree(repoPath: string): Promise<string | null> {
   }
 }
 
-async function resolveTreeOf(repoPath: string, commitish: string): Promise<string | null> {
+async function resolveTreeOf(
+  repoPath: string,
+  commitish: string,
+  deadlineAtMs?: number,
+): Promise<string | null> {
   try {
-    const { stdout } = await gitExec(['rev-parse', `${commitish}^{tree}`], repoPath);
+    const { stdout } = await gitExec(['rev-parse', `${commitish}^{tree}`], repoPath, {
+      deadlineAtMs,
+    });
     return stdout.trim() || null;
-  } catch {
+  } catch (err) {
+    if (err instanceof SnapshotCaptureBudgetExceededError) throw err;
     return null;
   }
 }
@@ -1016,12 +1093,14 @@ function renameOldPathsToRemove(files: readonly SnapshotCommitFile[]): string[] 
   );
 }
 
-async function detectBlockedGitState(repoPath: string, deadlineAtMs?: number): Promise<SnapshotBlockedGitState | null> {
+async function detectBlockedGitState(
+  repoPath: string, deadlineAtMs?: number, repairSafeDirectory?: boolean,
+): Promise<SnapshotBlockedGitState | null> {
   // Git resolves linked-worktree paths; one invocation avoids five serial
   // process starts on the normal, unblocked path. Never cache across captures.
   const { stdout } = await gitExec([
     'rev-parse', ...BLOCKED_GIT_STATE_MARKERS.flatMap(({ marker }) => ['--git-path', marker]),
-  ], repoPath, { deadlineAtMs });
+  ], repoPath, { deadlineAtMs, repairSafeDirectory });
   operationCheckpoint();
   checkSnapshotCaptureDeadline(deadlineAtMs);
   const paths = gitPathOutput(stdout).split(process.platform === 'win32' ? /\r?\n/ : /\n/);
@@ -1036,7 +1115,7 @@ async function detectBlockedGitState(repoPath: string, deadlineAtMs?: number): P
     checkSnapshotCaptureDeadline(deadlineAtMs);
     const markerPath = usable
       ? path.resolve(repoPath, paths[index])
-      : await resolveGitInternalPath(repoPath, marker, deadlineAtMs);
+      : await resolveGitInternalPath(repoPath, marker, deadlineAtMs, repairSafeDirectory);
     const exists = markerPath && await pathExists(markerPath);
     operationCheckpoint();
     checkSnapshotCaptureDeadline(deadlineAtMs);
@@ -1047,8 +1126,10 @@ async function detectBlockedGitState(repoPath: string, deadlineAtMs?: number): P
   return null;
 }
 
-async function resolveGitInternalPath(repoPath: string, marker: string, deadlineAtMs?: number): Promise<string | null> {
-  const { stdout } = await gitExec(['rev-parse', '--git-path', marker], repoPath, { deadlineAtMs });
+async function resolveGitInternalPath(
+  repoPath: string, marker: string, deadlineAtMs?: number, repairSafeDirectory?: boolean,
+): Promise<string | null> {
+  const { stdout } = await gitExec(['rev-parse', '--git-path', marker], repoPath, { deadlineAtMs, repairSafeDirectory });
   const gitPath = gitPathOutput(stdout);
   if (!gitPath) return null;
   return path.isAbsolute(gitPath) ? gitPath : path.resolve(repoPath, gitPath);
@@ -1061,16 +1142,19 @@ async function pathExists(filePath: string): Promise<boolean> {
   );
 }
 
+type SnapshotWriteOptions = Pick<GitExecOpts, 'assertBeforeSpawn' | 'repairSafeDirectory'>;
+
 async function withTemporaryIndex<T>(
   repoPath: string,
   fn: (extraEnv: Record<string, string>) => Promise<T>,
   deadlineAtMs?: number,
+  writeOptions?: SnapshotWriteOptions,
 ): Promise<T> {
   checkSnapshotCaptureDeadline(deadlineAtMs);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-snapshot-index-'));
   const extraEnv = { GIT_INDEX_FILE: path.join(dir, 'index') };
   try {
-    await seedTemporaryIndex(repoPath, extraEnv, deadlineAtMs);
+    await seedTemporaryIndex(repoPath, extraEnv, deadlineAtMs, writeOptions);
     return await fn(extraEnv);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
@@ -1081,9 +1165,10 @@ async function seedTemporaryIndex(
   repoPath: string,
   extraEnv: Record<string, string>,
   deadlineAtMs?: number,
+  writeOptions?: SnapshotWriteOptions,
 ): Promise<void> {
   try {
-    await gitExec(['read-tree', 'HEAD'], repoPath, { extraEnv, deadlineAtMs });
+    await gitExec(['read-tree', 'HEAD'], repoPath, { ...writeOptions, extraEnv, deadlineAtMs });
   } catch (err) {
     if (err instanceof GitExecError && isUnbornHeadError(err)) return;
     throw err;
@@ -1111,15 +1196,18 @@ async function removeRenameOldPaths(
   oldPaths: readonly string[],
   extraEnv: Record<string, string>,
   deadlineAtMs?: number,
+  writeOptions?: SnapshotWriteOptions,
 ): Promise<void> {
   for (const chunk of chunkRawPaths(oldPaths)) {
-    await gitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { extraEnv, deadlineAtMs });
+    await gitExec(['update-index', '--force-remove', '--', ...chunk], repoPath, { ...writeOptions, extraEnv, deadlineAtMs });
   }
 }
 
-async function resetCommittedPaths(repoPath: string, pathspecs: readonly string[]): Promise<void> {
+async function resetCommittedPaths(
+  repoPath: string, pathspecs: readonly string[], writeOptions?: SnapshotWriteOptions,
+): Promise<void> {
   for (const chunk of chunkPathspecArgs(pathspecs)) {
-    await isolatedGitExec(['reset', '-q', '--', ...chunk], repoPath);
+    await isolatedGitExec(['reset', '-q', '--', ...chunk], repoPath, writeOptions);
   }
 }
 

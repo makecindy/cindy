@@ -7,6 +7,7 @@
  * lifetime of a Session instance; turn producers only register an active route.
  */
 
+import { withAsyncQuestionChannelReply, type AsyncQuestionChannelReply } from '@cindy/maker-core';
 import type {
   InteractionDecision,
   InteractionRequest,
@@ -16,6 +17,7 @@ import type {
 import { createSharedPermission, type SharedPermission } from './sharedPermission';
 import {
   isUnattendedTurn,
+  noteUnattendedAsyncQuestionOpened,
   noteUnattendedPlanReviewDeclined,
 } from '../mcp-integrations/unattendedTurn.js';
 
@@ -25,7 +27,7 @@ export type InteractionSurface = 'desktop' | 'channel-card' | 'headless';
 export type InteractionRouteState = 'waiting' | 'resolved' | 'cancelled';
 
 export interface QuestionControls {
-  answer(decision: Extract<InteractionDecision, { kind: 'ask_user_question' }>): void;
+  answer(decision: Extract<InteractionDecision, { kind: 'ask_user_question' }>, channelReply?: AsyncQuestionChannelReply): void;
   settled: Promise<InteractionDecision>;
 }
 
@@ -226,11 +228,13 @@ class SessionInteractionRouter {
     if (this.pending.has(request.requestId)) {
       return safeDecision(request, 'duplicate_request_id');
     }
-    // Scheduled fires have no one to answer. Resolve as a system dismissal
-    // instead of opening a card nothing can resolve: ask/plan deliberately have
-    // no timeout, so the run would otherwise hang until the 60min stall guard.
-    if (isUnattendedTurn(this.session.id)) {
-      if (request.kind === 'ask_user_question') {
+    const unattended = isUnattendedTurn(this.session.id);
+    // Blocking ask/plan cards deliberately have no timeout, so an unattended
+    // scheduled fire would otherwise hang until the 60min stall guard. Async
+    // ask_user_question cards do not block the turn and have bounded idle
+    // retention + late supplement, so let them surface and unsilence the run.
+    if (unattended) {
+      if (request.kind === 'ask_user_question' && request.delivery !== 'async') {
         return { kind: 'ask_user_question', answers: {}, dismissed: true };
       }
       if (request.kind === 'plan_review') {
@@ -261,6 +265,14 @@ class SessionInteractionRouter {
         ? this.desktopHandler
         : active?.handle ?? this.desktopHandler;
     if (!handler) return safeDecision(request, 'no_interaction_route');
+    if (
+      unattended &&
+      request.kind === 'ask_user_question' &&
+      request.delivery === 'async' &&
+      (!Array.isArray(request.questions) || request.questions.length > 0)
+    ) {
+      noteUnattendedAsyncQuestionOpened(this.session.id);
+    }
     if (request.kind === 'permission' && active?.route.interactionSurface !== 'desktop' && active && 'permissionGuard' in active) {
       try {
         const blocked = active.permissionGuard?.(request);
@@ -353,8 +365,9 @@ class SessionInteractionRouter {
       if (questionPresentation && request.kind === 'ask_user_question') {
         try {
           void questionPresentation(request, {
-            answer: decision => {
-              if (this.pending.has(request.requestId)) this.desktopDecide?.(request.requestId, decision);
+            answer: (decision, channelReply) => {
+              if (this.pending.has(request.requestId)) this.desktopDecide?.(request.requestId,
+                channelReply ? withAsyncQuestionChannelReply(decision, channelReply) : decision);
             },
             settled: result,
           }).catch(() => undefined);

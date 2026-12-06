@@ -5,6 +5,8 @@ import type { ChatCacheTransaction, ChatCacheResult } from '../../worker/opHandl
 
 export type DbTxName =
   | 'mcpApps.viewState.save'
+  | 'pluginTasks.createPage'
+  | 'pluginTasks.updatePage'
   | 'usage.recordModelUsage'
   | 'usage.recordPiUsage'
   | 'chatCache.execute'
@@ -77,6 +79,7 @@ export type DbTxName =
   | 'im.rotateSession'
   | 'wechatActivateBindingEpoch'
   | 'wechatCommitPollBatch'
+  | 'wechatExpirePendingTasks'
   | 'wechatLeaseNextTask'
   | 'wechatReleaseDispatch'
   | 'wechatMarkAccepted'
@@ -149,6 +152,8 @@ export interface SessionTreeRehydrateArgs {
 }
 
 export interface ForkSessionArgs {
+  /** Optional v1 request fence: selected message must still be visible at commit. */
+  sourceAnchorClientId?: string;
   /** Reject edits to the ordered history selected before the native fork awaited. */
   sourceMessagesDigest?: string;
   sourceSessionId: string;
@@ -262,6 +267,7 @@ export interface OrcaRemoteWorkerProxySessionSeed {
   effort: string | null;
   permissionMode: string;
   fastMode: boolean | 'ultrafast';
+  providerId?: string | null;
   agentDeviceId?: string | null;
 }
 
@@ -383,6 +389,8 @@ export interface SessionsSetTerminalStatusArgs {
   sideChatCloseParentId?: string;
   /** Internal automatic housekeeping only; never accepted as renderer metadata. */
   idleArchiveCutoff?: number;
+  /** Internal automatic housekeeping only: null leaves archived_at unset; a finite unix-ms number restores a prior value. */
+  archivedAt?: number | null;
   unusedOnly?: boolean;
 }
 
@@ -517,6 +525,7 @@ export interface SessionsSetStatusResultItem {
   workspaceKind: string | null;
   remoteHostId: string | null;
   source: string | null;
+  archivedAt: number | null;
   status: 'active' | 'archived';
 }
 
@@ -821,7 +830,7 @@ export interface BotsCreateChannelLaneArgs {
 }
 
 /**
- * 主人私聊里的话题(`role = 'thread'`)。根消息必须是这位伙伴当前主任务里可见的
+ * 本人私聊里的话题(`role = 'thread'`)。根消息必须是这位伙伴当前主任务里可见的
  * user / assistant 消息;`routeKey` 由调用方按 `botDmThreadRouteKey` 生成。
  */
 export interface BotsCreateThreadLaneArgs {
@@ -1089,6 +1098,8 @@ export interface WechatPollFileAttachmentInput {
 }
 
 export interface WechatCommitPollBatchArgs {
+  /** Set for a nonempty poll, including batches containing only interaction replies. */
+  expiryNotice?: string;
   bindingEpoch: string;
   expectedCursor: string;
   nextCursor: string;
@@ -1106,6 +1117,7 @@ export type WechatCommitPollBatchResult =
       insertedTaskIds: string[];
       duplicateTaskIds: string[];
       rejectedTaskIds: string[];
+      history?: WechatExpiryHistoryRow[];
     }
   | {
       committed: false;
@@ -1226,6 +1238,7 @@ export interface WechatRecordOutboxFailureResult {
 }
 
 export interface WechatStopAllArgs {
+  expiryNotice: string;
   bindingEpoch: string;
   now: number;
   errorCode: string;
@@ -1233,7 +1246,21 @@ export interface WechatStopAllArgs {
   cancelPending?: boolean;
 }
 
+export interface WechatExpiryHistoryRow {
+  id: string;
+  sessionId: string;
+  text: string;
+  createdAt: number;
+  rowid: number;
+}
+
+export interface WechatExpiryScanResult {
+  nextExpiryAt: number | null;
+  history: WechatExpiryHistoryRow[];
+}
+
 export interface WechatStopAllResult {
+  history: WechatExpiryHistoryRow[];
   requeued: number;
   cancelled: number;
   interrupted: number;
@@ -1262,6 +1289,9 @@ export interface WechatPromoteTaskAttachmentsResult {
   promotedMediaRefs: number;
   promotedFiles: number;
 }
+
+export const WECHAT_CONTEXT_BATCH_SIZE = 100;
+export const WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL = "('pending', 'sending')";
 
 export interface WechatRefreshOutboxContextsArgs {
   bindingEpoch: string;
@@ -1339,6 +1369,8 @@ export interface MediaSpendArgs {
 }
 
 export type DbTxArgsByName = {
+  'pluginTasks.createPage': import('../../worker/opHandlers/pluginPageRegistration.js').PluginPageRegistration;
+  'pluginTasks.updatePage': import('../../worker/opHandlers/pluginPageRegistration.js').PluginPageUpdate;
   'mcpApps.viewState.save': { binding: import('../../worker/opHandlers/mcpAppViewState.js').ViewStateBinding; json: string | null; bytes: number };
   'usage.recordMediaSpend': MediaSpendArgs;
   'usage.recordModelUsage': import('../../worker/opHandlers/modelUsageTx.js').ModelUsageWrite;
@@ -1368,7 +1400,7 @@ export type DbTxArgsByName = {
   'pluginUsage.execute': PluginUsageTransaction;
   'sessionImport.execute': SessionImportTransactionArgs;
   'chatCache.execute': ChatCacheTransaction;
-  'taskTags.execute': TaskTagRequest & { newId?: string; callerSessionId?: string };
+  'taskTags.execute': TaskTagRequest & { newId?: string; toolCaller?: { sessionId?: string } };
   'projectAliases.replaceIdentity': ProjectAliasesReplaceIdentityArgs;
   'toolResults.compactSession': CompactSessionToolResultsArgs;
   'session.agentSwitchFallback': SessionAgentSwitchFallbackArgs;
@@ -1412,6 +1444,7 @@ export type DbTxArgsByName = {
   'im.rotateSession': ImRotateSessionArgs;
   wechatActivateBindingEpoch: WechatActivateBindingEpochArgs;
   wechatCommitPollBatch: WechatCommitPollBatchArgs;
+  wechatExpirePendingTasks: { bindingEpoch: string; now: number; expiryNotice: string };
   wechatLeaseNextTask: WechatLeaseNextTaskArgs;
   wechatReleaseDispatch: WechatReleaseDispatchArgs;
   wechatMarkAccepted: WechatMarkAcceptedArgs;
@@ -1432,6 +1465,8 @@ export type DbTxArgsByName = {
 };
 
 export type DbTxResultByName = {
+  'pluginTasks.createPage': void;
+  'pluginTasks.updatePage': ReturnType<typeof import('../../worker/opHandlers/pluginPageRegistration.js').updatePluginPage>;
   'mcpApps.viewState.save': void;
   'usage.recordModelUsage': void;
   'usage.recordPiUsage': { changed: boolean };
@@ -1515,6 +1550,7 @@ export type DbTxResultByName = {
   'im.rotateSession': ImRotateSessionResult;
   wechatActivateBindingEpoch: WechatActivateBindingEpochResult;
   wechatCommitPollBatch: WechatCommitPollBatchResult;
+  wechatExpirePendingTasks: WechatExpiryScanResult;
   wechatLeaseNextTask: WechatLeasedTask | null;
   wechatReleaseDispatch: boolean;
   wechatMarkAccepted: boolean;
@@ -1551,7 +1587,7 @@ export type SessionImportTransactionArgs =
         status: 'active' | 'archived';
         tokensUsed: number;
         userSendAt: number;
-        agentKind: 'cc' | 'codex' | 'pi';
+        agentKind: 'cc' | 'codex' | 'pi' | 'acp';
         createdAt: number;
         updatedAt: number;
       };

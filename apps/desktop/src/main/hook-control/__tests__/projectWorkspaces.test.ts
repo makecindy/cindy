@@ -135,7 +135,7 @@ describe('planProjectWorkspaces', () => {
   // 名称会被同名项目拿走、默认项目被清掉、按名称存的权限档对不上; 旧名称表按条数截断同理。
   // 现在清单是全部项目, 旧名称不按条数丢弃。最小失败输入: 65 个项目且最后一个与新来的同名;
   // 一个项目攒了 70 个旧名称。
-  it('项目再多也全部进清单, 名称不随使用顺序易主; 旧名称不按条数丢弃', () => {
+  it('项目再多也全部进清单, 名称不随使用顺序变更归属; 旧名称不按条数丢弃', () => {
     const filler = Array.from({ length: 64 }, (_, index) => ({ path: `/f/p${index}`, name: `p${index}` }));
     const old = { path: '/a/app', name: 'app' };
     const result = plan({ app: '/a/app' }, [{ path: '/b/app', name: 'app' }, ...filler, old]);

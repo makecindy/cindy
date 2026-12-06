@@ -1,5 +1,5 @@
 /**
- * 流式分片解析时的标题 id（DESIGN.md §14.4「Stream pacing」）。
+ * 流式分片解析时的标题 id（docs/design-rules/chat-surfaces.md「Stream pacing」）。
  *
  * 不变量：流式期间每个 Markdown 标题的 id，等于终版整篇解析时 rehype-slug 给它的 id
  * （包括重复标题的 -1/-2 后缀），文内锚点与目录链接在流式期间不指错。

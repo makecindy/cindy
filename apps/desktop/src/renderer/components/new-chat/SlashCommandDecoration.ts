@@ -19,16 +19,19 @@ import { slashCommandRuntimePrefixLength } from '@cindy/maker-shared/composer-pa
 import type { UnifiedCommand } from '@/lib/slashCommands';
 
 const PLUGIN_KEY = new PluginKey<SlashCommandPluginState>('slashCommandDecoration');
+const SELECTION_META_KEY = 'selectedWindowSlashCommand';
 const META_KEY = 'slashCommandDecoration';
 
 export type SlashCommandRosterItem = Pick<UnifiedCommand, 'name' | 'description'> & {
   runtimeCommandName?: string;
+  buddyLabel?: string;
 };
 export type SlashCommandRoster = ReadonlyArray<SlashCommandRosterItem>;
 
 interface SlashCommandPluginState {
   commands: SlashCommandRoster;
   decorations: DecorationSet;
+  selection?: { command: UnifiedCommand; to: number };
 }
 
 export interface SlashCommandMatch {
@@ -51,12 +54,13 @@ function nextInlineEndsSlashRun(parent: PMNode, childIndex: number): boolean {
   return /^\s/.test(next.text ?? '');
 }
 
-/** 找出所有边界合法且完整命中 roster 的 `/command` 纯文本区间。 */
-export function findSlashCommandMatches(
-  doc: PMNode,
-  commands: SlashCommandRoster,
-): SlashCommandMatch[] {
-  if (commands.length === 0) return [];
+const rosterLookupCache = new WeakMap<SlashCommandRoster, Map<string, SlashCommandRosterItem>>();
+const docMatchesCache = new WeakMap<PMNode, WeakMap<SlashCommandRoster, SlashCommandMatch[]>>();
+const checkedLegacyDocs = new WeakSet<PMNode>();
+
+function getRosterLookup(commands: SlashCommandRoster): Map<string, SlashCommandRosterItem> {
+  const cached = rosterLookupCache.get(commands);
+  if (cached) return cached;
   const byName = new Map<string, SlashCommandRosterItem>();
   for (const command of commands) {
     const name = command.name.trim();
@@ -65,7 +69,30 @@ export function findSlashCommandMatches(
     // Palette shows `git`; Pi wire form is `skill:git`. Both must light the pill.
     if (runtime) byName.set(runtime.toLowerCase(), command);
   }
-  if (byName.size === 0) return [];
+  rosterLookupCache.set(commands, byName);
+  return byName;
+}
+
+/** 找出所有边界合法且完整命中 roster 的 `/command` 纯文本区间。 */
+export function findSlashCommandMatches(
+  doc: PMNode,
+  commands: SlashCommandRoster,
+): SlashCommandMatch[] {
+  if (commands.length === 0) return [];
+  let byRoster = docMatchesCache.get(doc);
+  const cached = byRoster?.get(commands);
+  if (cached) return cached;
+
+  const byName = getRosterLookup(commands);
+  if (byName.size === 0) {
+    if (!byRoster) {
+      byRoster = new WeakMap();
+      docMatchesCache.set(doc, byRoster);
+    }
+    const empty: SlashCommandMatch[] = [];
+    byRoster.set(commands, empty);
+    return empty;
+  }
 
   const matches: SlashCommandMatch[] = [];
   doc.descendants((node, pos, parent, index) => {
@@ -88,6 +115,11 @@ export function findSlashCommandMatches(
     }
     return true;
   });
+  if (!byRoster) {
+    byRoster = new WeakMap();
+    docMatchesCache.set(doc, byRoster);
+  }
+  byRoster.set(commands, matches);
   return matches;
 }
 
@@ -105,7 +137,13 @@ function buildDecorations(doc: PMNode, commands: SlashCommandRoster): Decoration
   const decorations: Decoration[] = [];
   for (const match of matches) {
     const token = doc.textBetween(match.from, match.to);
-    const prefixLength = slashCommandRuntimePrefixLength(token, match.command);
+    const { command } = match;
+    // Keep the full invocation in the document for drafts, editing, and sending.
+    const buddyPrefixLength =
+      command.buddyLabel && token.toLowerCase().endsWith(command.name.toLowerCase())
+        ? token.length - command.name.length + command.name.indexOf(':')
+        : 0;
+    const prefixLength = buddyPrefixLength || slashCommandRuntimePrefixLength(token, command);
     if (prefixLength > 0) {
       decorations.push(
         Decoration.inline(match.from + 1, match.from + 1 + prefixLength, {
@@ -113,7 +151,21 @@ function buildDecorations(doc: PMNode, commands: SlashCommandRoster): Decoration
         }),
       );
     }
-    decorations.push(Decoration.inline(match.from, match.to, slashPillAttrs(match.command)));
+    if (buddyPrefixLength && command.buddyLabel) {
+      const skillName = command.name.slice(command.name.indexOf(':') + 1);
+      const labelPrefix = command.buddyLabel.slice(0, -skillName.length);
+      if (labelPrefix) {
+        decorations.push(
+          Decoration.widget(match.from + 1 + buddyPrefixLength, (view) => {
+            const label = view.dom.ownerDocument.createElement('span');
+            label.className = 'slash-cmd-pill slash-cmd-buddy-label';
+            label.textContent = labelPrefix;
+            return label;
+          }, { side: -1, ignoreSelection: true, key: labelPrefix }),
+        );
+      }
+    }
+    decorations.push(Decoration.inline(match.from, match.to, slashPillAttrs(command)));
   }
   return DecorationSet.create(doc, decorations);
 }
@@ -190,6 +242,7 @@ export function resolveSlashCommandRunEnd(
 }
 
 function migrateLegacySlashChips(state: EditorState): Transaction | null {
+  if (checkedLegacyDocs.has(state.doc)) return null;
   const legacy: Array<{ from: number; to: number; command: string }> = [];
   state.doc.descendants((node, pos) => {
     if (node.type.name !== 'mentionChip' || node.attrs.kind !== 'slash') return true;
@@ -197,7 +250,10 @@ function migrateLegacySlashChips(state: EditorState): Transaction | null {
     legacy.push({ from: pos, to: pos + node.nodeSize, command });
     return false;
   });
-  if (legacy.length === 0) return null;
+  if (legacy.length === 0) {
+    checkedLegacyDocs.add(state.doc);
+    return null;
+  }
 
   const tr = state.tr;
   for (let i = legacy.length - 1; i >= 0; i -= 1) {
@@ -231,6 +287,16 @@ export function getDecoratedSlashCommandMatches(editor: Editor): SlashCommandMat
   return findSlashCommandMatches(editor.state.doc, getSlashCommandRoster(editor.state));
 }
 
+// Only the leading token can choose an Agent over a window command. Editing
+// that token clears the choice, including replacing it with identical text.
+export function selectWindowSlashCommand(tr: Transaction, command: UnifiedCommand): void {
+  tr.setMeta(SELECTION_META_KEY, { command, to: command.name.length + 2 });
+}
+
+export function selectedWindowSlashCommand(state: EditorState): UnifiedCommand | undefined {
+  return PLUGIN_KEY.getState(state)?.selection?.command;
+}
+
 /** 导出供 ProseMirror state 层测试 roster、退格与 legacy 草稿迁移。 */
 export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
   return new Plugin<SlashCommandPluginState>({
@@ -241,9 +307,31 @@ export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
       },
       apply(tr, old): SlashCommandPluginState {
         const roster = tr.getMeta(META_KEY) as SlashCommandRoster | undefined;
-        if (roster) return { commands: roster, decorations: buildDecorations(tr.doc, roster) };
-        if (!tr.docChanged) return old;
-        return { commands: old.commands, decorations: buildDecorations(tr.doc, old.commands) };
+        const chosen = tr.getMeta(SELECTION_META_KEY) as SlashCommandPluginState['selection'];
+        if (!roster && !tr.docChanged && !chosen) return old;
+        let selection = old.selection;
+        if (selection && tr.docChanged) {
+          const { command, to } = selection;
+          for (const [index, map] of tr.mapping.maps.entries()) {
+            map.forEach((from) => {
+              if (from < to) selection = undefined;
+              if (selection && from === to) {
+                // The token ends just before the space inserted by the palette.
+                const firstBlock = (tr.docs[index + 1] ?? tr.doc).firstChild;
+                const prefix = firstBlock && firstBlock.content.size >= to
+                  ? firstBlock.textBetween(0, to, '', '\uFFFC')
+                  : '';
+                if (prefix.slice(0, -1) !== `/${command.name}` || !/\s$/.test(prefix)) {
+                  selection = undefined;
+                }
+              }
+            });
+            if (!selection) break;
+          }
+        }
+        selection = chosen ?? selection;
+        const commands = roster ?? old.commands;
+        return { commands, decorations: buildDecorations(tr.doc, commands), selection };
       },
     },
     appendTransaction(_transactions, _oldState, newState) {

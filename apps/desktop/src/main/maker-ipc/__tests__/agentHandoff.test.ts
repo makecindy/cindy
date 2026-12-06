@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  ACP_HANDOFF_MAX_UTF8_BYTES,
   buildForkOriginHandoff,
   composeForkOriginHandoff,
   buildHandoff,
@@ -108,6 +109,18 @@ describe('extractAgentIslandPromptText', () => {
       extractAgentIslandPromptText(JSON.stringify({ text: 'hello', images: [], files: [] })),
     ).toBe('hello');
     expect(extractAgentIslandPromptText({ text: 'hello', images: [], files: [] })).toBe('hello');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：extractAgentIslandPromptText 的灵动岛预览正文；合成触发指令不得透出到岛上。
+  // - Bug 依据：群聊唤醒伙伴的 [UI_ACTION_TRIGGER] 英文提示直接进入灵动岛并被截断展示。
+  // - 缺口：既有测试只测普通文本与 JSON 信封，未覆盖合成触发前缀过滤。
+  // - 最小失败输入：带 [UI_ACTION_TRIGGER] 前缀的纯文本和 stringifyUserContent 信封；tier=unit。
+  it('suppresses synthetic trigger prompts in plain strings and user content envelopes', () => {
+    const trigger = '[UI_ACTION_TRIGGER]You are participating as yourself in a Cindy group chat.';
+    expect(extractAgentIslandPromptText(trigger)).toBeNull();
+    expect(extractAgentIslandPromptText(JSON.stringify({ text: trigger, images: [], files: [] }))).toBeNull();
+    expect(extractAgentIslandPromptText({ text: trigger, images: [], files: [] })).toBeNull();
   });
 });
 
@@ -259,6 +272,25 @@ describe('buildHandoffText', () => {
     })], opts);
     expect(text).toContain('[User]\n[Attachment references:');
     expect(text).not.toContain('[User]\n\n[Attachment references:');
+  });
+
+  // #15404: Claude Code expands historical image mentions again on the first rebuilt turn.
+  it('keeps replayed image paths and managed references readable without attaching them again', () => {
+    const replay = buildHandoffText([msg('user', {
+      text: 'Inspect @"prior image.png" and @second.jpg',
+      images: [{ originalName: 'prior image.png', url: 'cindy-media://blobs/history' }],
+    })], { ...opts, reason: 'model-window-switch', toLabel: 'Claude Code' });
+    const original = (handoff: string) =>
+      JSON.parse(handoff.split('Original text (JSON string): ')[1].split('\n')[0]);
+    expect(original(replay)).toBe('Inspect @"prior image.png" and @second.jpg');
+    const command = 'curl --data-binary @screenshot.png https://example.invalid';
+    const toolReplay = buildHandoffText([msg('tool_result', { fullText: command })],
+      { ...opts, reason: 'model-window-switch', toLabel: 'Claude Code' });
+    expect(toolReplay).not.toContain('@screenshot.png');
+    expect(original(toolReplay)).toBe(command);
+    expect(replay).toContain('image prior image.png · cindy-media://blobs/history');
+    expect(prependHandoffToUserMessage('Reopen @"prior image.png"', replay))
+      .toMatch(/Reopen @"prior image.png"$/);
   });
 
   it('caps attachment references and keeps the original text with a tight budget', () => {
@@ -1493,5 +1525,47 @@ describe('idle-gap rebuild framing', () => {
     expect(text).toContain("do not continue, revisit, or follow up on earlier threads unless the user refers to them");
     expect(text).toContain('Booked 7pm.');
     expect(text.trimEnd().endsWith("== End of rebuild note; the user's new message follows ==")).toBe(true);
+  });
+});
+
+describe('maxUtf8Bytes handoff ceiling', () => {
+  it('caps CJK-heavy handoffs within maxUtf8Bytes even for a 1M token target window', () => {
+    const messages: HandoffSourceMessage[] = [];
+    for (let i = 0; i < 60; i += 1) {
+      messages.push(msg('user', `第${i}轮：${'测试中文长文本内容'.repeat(200)}`, i * 2));
+      messages.push(msg('assistant', `第${i}轮回复：${'详细排查日志与结论'.repeat(200)}`, i * 2 + 1));
+    }
+    const maxUtf8Bytes = 24_000;
+    const { handoff, handoffCoverage } = buildHandoff(messages, {
+      fromLabel: 'Codex',
+      toLabel: 'Antigravity',
+      sessionId: 'session-acp-1',
+      reason: 'agent-switch',
+      targetContextWindow: 1_000_000,
+      maxUtf8Bytes,
+    });
+    expect(Buffer.byteLength(handoff, 'utf8')).toBeLessThanOrEqual(maxUtf8Bytes);
+    expect(handoffCoverage).toBe('condensed');
+    expect(handoff.trimEnd().endsWith("== End of handoff note; the user's new message follows ==")).toBe(true);
+    expect(handoff).toContain('第59轮');
+    expect(ACP_HANDOFF_MAX_UTF8_BYTES).toBeLessThan(192_000);
+  });
+
+  it('also enforces maxUtf8Bytes when targetContextWindow is unknown', () => {
+    const messages: HandoffSourceMessage[] = [];
+    for (let i = 0; i < 25; i += 1) {
+      messages.push(msg('user', `消息${i}：${'中文内容'.repeat(150)}`, i * 2));
+      messages.push(msg('assistant', `回复${i}：${'响应内容'.repeat(150)}`, i * 2 + 1));
+    }
+    const maxUtf8Bytes = 10_000;
+    const { handoff } = buildHandoff(messages, {
+      fromLabel: 'Codex',
+      toLabel: 'Antigravity',
+      reason: 'agent-switch',
+      targetContextWindow: null,
+      maxUtf8Bytes,
+    });
+    expect(Buffer.byteLength(handoff, 'utf8')).toBeLessThanOrEqual(maxUtf8Bytes);
+    expect(handoff.trimEnd().endsWith("== End of handoff note; the user's new message follows ==")).toBe(true);
   });
 });

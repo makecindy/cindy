@@ -36,6 +36,7 @@ import {
   Dispatcher,
   ProxyAgent,
   buildConnector,
+  errors,
   fetch as undiciFetch,
 } from 'undici';
 
@@ -111,9 +112,10 @@ const warnedOrigins = new Set<string>();
 const proxyDecisionCache = new Map<string, { raw: string | null; expiresAt: number }>();
 let directAgent: UndiciAgent | null = null;
 
-/** 重定向落到 loopback / 已知直连 origin 时用的直连池(与代理池同握手调优)。 */
+/** 重定向落到 loopback / 已知直连 origin 时用的直连池(与代理池同握手调优,禁用 H2 防 node:http2 OOM)。 */
 function getDirectAgent(): UndiciAgent {
   directAgent ??= new UndiciAgent({
+    allowH2: false,
     connect: { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS },
   });
   return directAgent;
@@ -428,22 +430,30 @@ function createProxyDispatcher(
     // 自带 connector 无法复用 —— 那时 TLS 段退回默认握手参数。
     const tlsOptions =
       typeof connect === 'function'
-        ? { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS }
+        ? { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS, allowH2: false }
         : {
             ...((connect ?? {}) as Record<string, unknown>),
             ...(targetServername ? { servername: targetServername } : {}),
+            allowH2: false,
           };
     return new UndiciAgent({
       ...agentOptions,
+      allowH2: false,
       connect: createSocks5Connector(proxy, tlsOptions),
     });
   }
+  // 注意：不要在没有 targetServername 时传 `requestTls: { allowH2: false }`。
+  // undici ProxyAgent 在 `this[kRequestTls]` 为真时会直接取 `this[kRequestTls].servername`，
+  // 不再回退到 `opts.servername`，会导致常规代理 HTTPS 请求丢失 TLS SNI。
+  // 顶层 `allowH2: false` 已让 ProxyAgent 走内建的 `kConnectEndpointHTTP1`（固定 HTTP/1.1）。
   return new ProxyAgent({
     ...agentOptions,
+    allowH2: false,
     uri: proxy.url,
     ...(proxy.authHeader ? { token: proxy.authHeader } : {}),
     connect,
-    ...(targetServername ? { requestTls: { servername: targetServername } } : {}),
+    proxyTls: { allowH2: false },
+    ...(targetServername ? { requestTls: { servername: targetServername, allowH2: false } } : {}),
   });
 }
 
@@ -799,6 +809,7 @@ const outboundFetch = (async (
   input: Parameters<typeof globalThis.fetch>[0],
   init?: Parameters<typeof globalThis.fetch>[1],
   beforeDispatch?: () => void,
+  onProxyConnectRefused?: (status: number) => void,
 ) => {
   const target =
     typeof input === 'string'
@@ -819,13 +830,26 @@ const outboundFetch = (async (
   if (request.init.redirect !== 'follow') {
     // 调用方要 manual / error 语义(插件 network 槽靠 manual 逐跳守门),原样交给 undici。
     beforeDispatch?.();
-    return undiciFetch(request.url as never, { ...request.init, dispatcher } as never);
+    const requestDispatcher = onProxyConnectRefused
+      ? dispatcher.compose(dispatch => (options, handler) => dispatch(options, {
+        ...handler,
+        onResponseError(controller, error) {
+          if (!signal?.aborted && error instanceof errors.RequestAbortedError) {
+            const refusal = /^Proxy response \(([1-5]\d{2})\) !== 200 when HTTP Tunneling$/.exec(error.message);
+            if (refusal) onProxyConnectRefused(Number(refusal[1]));
+          }
+          handler.onResponseError?.call(this, controller, error);
+        },
+      }))
+      : dispatcher;
+    return undiciFetch(request.url as never, { ...request.init, dispatcher: requestDispatcher } as never);
   }
   return followRedirectsThroughProxy(request, dispatcher, signal);
 }) as unknown as (
   input: Parameters<typeof globalThis.fetch>[0],
   init?: Parameters<typeof globalThis.fetch>[1],
   beforeDispatch?: () => void,
+  onProxyConnectRefused?: (status: number) => void,
 ) => Promise<Response>;
 
 function signalOf(
@@ -884,7 +908,7 @@ async function followRedirectsThroughProxy(
   let method = String(request.init.method ?? 'GET');
   let body = request.init.body as Buffer | undefined;
   const headers = new Headers(request.init.headers as Array<[string, string]>);
-  let dispatcher: Dispatcher | undefined = initialDispatcher;
+  let dispatcher = initialDispatcher;
 
   for (let hop = 0; ; hop += 1) {
     const res = (await undiciFetch(url as never, {
@@ -893,7 +917,7 @@ async function followRedirectsThroughProxy(
       ...(body ? { body } : {}),
       redirect: 'manual',
       ...(signal ? { signal } : {}),
-      ...(dispatcher ? { dispatcher } : {}),
+      dispatcher,
     } as never)) as unknown as {
       status: number;
       headers: { get(name: string): string | null };
@@ -937,7 +961,8 @@ async function followRedirectsThroughProxy(
     // 3xx 的 body 不会被消费,显式取消以归还连接。
     await res.body?.cancel().catch(() => undefined);
     url = next.href;
-    dispatcher = await resolveOutboundDispatcher(url, { signal });
+    // Node Host does not install Desktop's global HTTP/1.1 dispatcher.
+    dispatcher = (await resolveOutboundDispatcher(url, { signal })) ?? getDirectAgent();
   }
 }
 
@@ -990,7 +1015,9 @@ const outboundUndiciFetch: typeof undiciFetch = async (input, init) => {
     init as Parameters<typeof globalThis.fetch>[1],
   );
   const dispatcher = await resolveOutboundDispatcher(target, { signal });
-  if (!dispatcher) return undiciFetch(input, init);
+  if (!dispatcher) {
+    return undiciFetch(input, init?.dispatcher ? init : { ...init, dispatcher: getDirectAgent() });
+  }
   const request = await normalizeForUndici(
     input as Parameters<typeof globalThis.fetch>[0],
     init as Parameters<typeof globalThis.fetch>[1],

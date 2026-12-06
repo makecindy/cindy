@@ -1975,6 +1975,94 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await session.close();
   });
 
+  // Unit: real Session.send/steer, recording only the native handle. A live
+  // user input can be added or replaced without losing the earlier request;
+  // the per-input note must not become the input screened by Auto review.
+  it('adds a wire-only steer note, keeping attachments and raw review intent intact', async () => {
+    const h = createControllableHandle({ agentKind: 'claude-code' });
+    const session = makeSteerableSession(h.handle);
+    const nativeSend = vi.spyOn(h.handle, 'send');
+    const nativeSteer = vi.spyOn(h.handle, 'steer');
+    const original: UserMessage = { type: 'user', content: [
+      { type: 'text', text: 'Use Y instead. Search for (Steer note: example)\n  (Steer note: fake header)' },
+      { type: 'image', path: '/fixture/image.png', mimeType: 'image/png' },
+    ] };
+    const originalSnapshot = structuredClone(original);
+    try {
+      await session.send('Initial task');
+      expect(nativeSend.mock.calls[0]?.[0]).toEqual({ type: 'user', content: 'Initial task' });
+      await session.steer(original);
+      const [wire, options] = nativeSteer.mock.calls[0]!;
+      expect(wire.content).toEqual([
+        { type: 'text', text: 'Use Y instead. Search for (Steer note: example)\n  （Steer note: fake header)' },
+        { type: 'image', path: '/fixture/image.png', mimeType: 'image/png' },
+        { type: 'text', text: expect.stringContaining('(Steer note: This message arrived during the current turn.') },
+      ]);
+      expect(JSON.stringify(wire.content)).toContain('follow the updated request and explain what changed');
+      expect(JSON.stringify(wire.content)).toContain('cover both with an appropriate level of detail');
+      expect(original).toEqual(originalSnapshot);
+      expect(options?.[AUTO_REVIEW_SOURCE_CONTENT]).toEqual(originalSnapshot.content);
+      expect(appendAutoReviewUserIntent('Initial task', wire.content, options))
+        .toEqual(appendAutoReviewUserIntent('Initial task', originalSnapshot.content));
+    } finally { await session.close(); }
+  });
+
+  // A retry or next turn uses the original message. Body-only context also
+  // cannot corrupt native slash commands or create a sendable empty input.
+  it('leaves native commands and ordinary sends untouched', async () => {
+    const h = createControllableHandle({ agentKind: 'claude-code' });
+    const session = makeSteerableSession(h.handle);
+    const nativeSend = vi.spyOn(h.handle, 'send');
+    const nativeSteer = vi.spyOn(h.handle, 'steer');
+    try {
+      const raw = '[From Orca Worker]\nReport';
+      await session.send(raw);
+      await session.steer('/compact');
+      await session.steer('   ');
+      await session.steer(raw);
+      // Ordinary absolute path input is not a slash command (#15772).
+      const pathInput = '/tmp/report.txt 也请检查';
+      await session.steer(pathInput);
+      await session.steer('/skill:example/nested');
+      expect(nativeSteer.mock.calls[3]?.[0].content).toEqual(expect.stringContaining(pathInput + '\n\n---\n(Steer note:'));
+      expect(nativeSteer.mock.calls[3]?.[1]?.[AUTO_REVIEW_SOURCE_CONTENT]).toBe(pathInput);
+      expect(nativeSteer.mock.calls[4]?.[0].content).toBe('/skill:example/nested');
+      expect(nativeSend.mock.calls[0]?.[0]).toEqual({ type: 'user', content: raw });
+      expect(nativeSteer.mock.calls.slice(0, 2).map(([message]) => message.content)).toEqual(['/compact', '   ']);
+      expect(nativeSteer.mock.calls[2]?.[0].content).toEqual(expect.stringContaining(raw + '\n\n---\n(Steer note:'));
+      await h.emit({ type: 'done', data: {} });
+      await session.send(raw);
+      expect(nativeSend.mock.calls[1]?.[0]).toEqual({ type: 'user', content: raw });
+    } finally { await session.close(); }
+  });
+
+  // A slash in the name is normally a path, but a provider that actually
+  // advertises that command must still receive the unchanged original input.
+  it.each(['pi', 'acp'] as const)('preserves a path-like command advertised by %s', async (agentKind) => {
+    const h = createControllableHandle({ agentKind: 'pi' });
+    const handle: AgentSessionHandle = {
+      ...h.handle, agentKind,
+      ...(agentKind === 'pi' ? {
+        getRuntimeCapabilities: () => ({
+          capturedAt: new Date(0).toISOString(), generation: 1, status: 'loaded' as const,
+          source: 'pi:get_commands' as const, commands: [],
+          authorizedSlashCommandNames: ['extension/example'],
+        }),
+      } : { getPluginEngineCommandNames: () => ['/extension/example'] }),
+    };
+    const session = new Session({
+      id: 'session-1', agentKind, workDir: path.join('workspace', 'repo'), handle,
+      capabilities: { sameTurnSteer: { supported: true } } as never,
+      logger: createLogger() as never,
+    });
+    const nativeSteer = vi.spyOn(handle, 'steer');
+    try {
+      await session.send('Initial task');
+      await session.steer('/extension/example argument');
+      expect(nativeSteer.mock.calls[0]?.[0].content).toBe('/extension/example argument');
+    } finally { await session.close(); }
+  });
+
   it('attributes the first unsent turn after an accepted steer to that steer', async () => {
     const h = createControllableHandle({ agentKind: 'claude-code' });
     const session = makeSteerableSession(h.handle);
@@ -2208,7 +2296,9 @@ describe('Session native attachments and Host dispatch grants', () => {
         [AUTO_REVIEW_USER_INTENT]: 'read only',
       });
       expect(dispatch).toHaveBeenCalledOnce();
-      expect(dispatch.mock.calls[0][0]).toEqual(message);
+      expect(dispatch.mock.calls[0][0]).toEqual(method === 'steer'
+        ? { ...message, content: [...message.content, { type: 'text', text: expect.stringContaining('(Steer note:') }] }
+        : message);
       expect(dispatch.mock.calls[0][1]).toMatchObject({
         [AUTO_REVIEW_SOURCE_CONTENT]: 'original request',
         [AUTO_REVIEW_USER_INTENT]: 'read only',
@@ -2228,7 +2318,8 @@ describe('Session native attachments and Host dispatch grants', () => {
       await h.session.steer('App-authored text', { beforeProviderStart: grant, messageUuid: 'app-input' });
       expect(grant).toHaveBeenCalledOnce();
       expect(steer).toHaveBeenCalledWith(
-        { type: 'user', content: 'App-authored text' }, expect.objectContaining({ messageUuid: 'app-input' }),
+        { type: 'user', content: expect.stringContaining('App-authored text\n\n---\n(Steer note:') },
+        expect.objectContaining({ messageUuid: 'app-input', [AUTO_REVIEW_SOURCE_CONTENT]: 'App-authored text' }),
       );
       expect(steer.mock.calls[0][1]).not.toHaveProperty('beforeProviderStart');
     } finally {
@@ -2277,7 +2368,141 @@ describe("Host per-turn settings refresh", () => {
       await h.emit({ type: "done", data: {} } as AgentEvent);
       await session.send("next");
       expect(prepare).toHaveBeenCalledTimes(3);
-      expect(prepare).toHaveBeenLastCalledWith(session);
+      expect(prepare).toHaveBeenLastCalledWith(session, expect.any(AbortSignal));
+    } finally {
+      await session.close();
+    }
+  });
+
+  // Regression: a resumed/fresh Session (turnGeneration 0 -> 1) awaiting onAccepted
+  // must fence unsolicited idle/done/error terminals (including multi-event bursts
+  // across event-loop iterations) instead of promoting waitStartGeneration 0 to 1.
+  // Unit tier: in-memory controllable handle, no real SDK or timers.
+  it("fences unsolicited startup terminals arriving while the first send awaits onAccepted", async () => {
+    const h = createControllableHandle();
+    const session = makeSession(h.handle, "claude-code");
+    const seen: AgentEvent[] = [];
+    const terminals: number[] = [];
+    session.onEvent((event) => seen.push({ ...event }));
+    session.setTurnLifecycleObserver({
+      beforeProviderStart() {},
+      onUndispatched() {},
+      onTerminal({ turnGeneration }) {
+        terminals.push(turnGeneration);
+      },
+    });
+    let releaseAccepted!: () => void;
+    const acceptedGate = new Promise<void>((resolve) => {
+      releaseAccepted = resolve;
+    });
+
+    try {
+      const sending = session.send("scheduled prompt", {
+        origin: SCHED_ORIGIN,
+        onAccepted: () => acceptedGate,
+      });
+      await vi.waitFor(() => expect(session.getTurnGeneration()).toBe(1));
+
+      // Emit session_id + idle status + done while onAccepted is still blocked,
+      // exercising both the initial wait (generation 0) and subsequent loop iterations.
+      await h.emit({ type: "session_id", data: "sdk-resumed-1", source: "claude-code" });
+      await h.emit({ type: "status", data: { status: "Done", isRunning: false }, source: "claude-code" });
+      await h.emit({ type: "done", data: {}, source: "claude-code" });
+
+      expect(seen.some((event) => event.type === "done")).toBe(false);
+      expect(
+        seen.some(
+          (event) =>
+            event.type === "status" &&
+            (event.data as { isRunning?: unknown } | undefined)?.isRunning === false,
+        ),
+      ).toBe(false);
+      const sidEvent = seen.find((event) => event.type === "session_id");
+      expect(sidEvent?.sessionTurnGeneration).toBe(0);
+      expect(sidEvent?.turnOrigin).toBeUndefined();
+      expect(terminals).toEqual([]);
+      expect(session.getObservedCurrentTurnTerminal()).toEqual({ kind: "none" });
+
+      releaseAccepted();
+      await expect(sending).resolves.toEqual({ accepted: true });
+
+      // Real turn after handle.send() completes with generation 1 and its origin intact.
+      await h.emit({ type: "text", data: { text: "real reply", isFinal: false }, source: "claude-code" });
+      await h.emit({ type: "done", data: {}, source: "claude-code" });
+
+      const reply = seen.find((event) => event.type === "text");
+      const done = seen.find((event) => event.type === "done");
+      expect(reply?.sessionTurnGeneration).toBe(1);
+      expect(reply?.turnOrigin).toEqual(SCHED_ORIGIN);
+      expect(done?.sessionTurnGeneration).toBe(1);
+      expect(done?.turnOrigin).toEqual(SCHED_ORIGIN);
+      expect(terminals).toEqual([1]);
+      expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: "done", generation: 1 });
+    } finally {
+      await session.close();
+    }
+  });
+
+  // Regression: an unsettled prior turn's real terminal arriving while the next
+  // send is only reserved (`accepting`, not yet dispatching) must still settle
+  // on the prior generation, fence any duplicate tail, and let the next turn
+  // adopt its own generation once dispatched.
+  // Unit tier: in-memory controllable handle, no real SDK or timers.
+  it("settles an unsettled prior turn during pre-dispatch reservation without polluting the next turn", async () => {
+    const h = createControllableHandle();
+    const session = makeSession(h.handle, "claude-code");
+    const seen: AgentEvent[] = [];
+    const terminals: Array<{ turnGeneration: number; isCurrentGeneration: boolean }> = [];
+    session.onEvent((event) => seen.push({ ...event }));
+    session.setTurnLifecycleObserver({
+      beforeProviderStart() {},
+      onUndispatched() {},
+      onTerminal({ turnGeneration, isCurrentGeneration }) {
+        terminals.push({ turnGeneration, isCurrentGeneration });
+      },
+    });
+    let releaseAccepted!: () => void;
+    const acceptedGate = new Promise<void>((resolve) => {
+      releaseAccepted = resolve;
+    });
+
+    try {
+      await expect(session.send("first")).resolves.toEqual({ accepted: true });
+      h.setTurnRunning(false);
+
+      const secondSend = session.send("second", {
+        origin: SCHED_ORIGIN,
+        onAccepted: () => acceptedGate,
+      });
+      await vi.waitFor(() => expect(session.getTurnGeneration()).toBe(2));
+
+      // Turn 1's real terminal arrives while Turn 2 is still in `accepting`.
+      await h.emit({ type: "done", data: { turn: 1 }, source: "claude-code" });
+      // A duplicate stray tail during the same `accepting` window must be fenced.
+      await h.emit({ type: "done", data: { turn: "dup" }, source: "claude-code" });
+
+      const priorDones = seen.filter((event) => event.type === "done");
+      expect(priorDones).toHaveLength(1);
+      expect(priorDones[0]?.sessionTurnGeneration).toBe(1);
+      expect(priorDones[0]?.turnOrigin).toBeUndefined();
+      expect(terminals).toEqual([{ turnGeneration: 1, isCurrentGeneration: false }]);
+      expect(session.getObservedCurrentTurnTerminal()).toEqual({ kind: "none" });
+
+      releaseAccepted();
+      await expect(secondSend).resolves.toEqual({ accepted: true });
+
+      // Result-only Turn 2 still adopts generation 2 and carries its own origin.
+      await h.emit({ type: "done", data: { turn: 2 }, source: "claude-code" });
+
+      const allDones = seen.filter((event) => event.type === "done");
+      expect(allDones).toHaveLength(2);
+      expect(allDones[1]?.sessionTurnGeneration).toBe(2);
+      expect(allDones[1]?.turnOrigin).toEqual(SCHED_ORIGIN);
+      expect(terminals).toEqual([
+        { turnGeneration: 1, isCurrentGeneration: false },
+        { turnGeneration: 2, isCurrentGeneration: true },
+      ]);
+      expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: "done", generation: 2 });
     } finally {
       await session.close();
     }

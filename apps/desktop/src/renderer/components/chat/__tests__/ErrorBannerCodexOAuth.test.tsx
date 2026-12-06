@@ -2,13 +2,15 @@
 
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import { ErrorBanner } from '../ErrorBanner';
 import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
+import { ErrorMessageCard } from '../ErrorMessageCard';
 import { useCodexAuth } from '@/hooks/useCodexAuth';
 import { useCodexSessionExpiredPrompt } from '@/hooks/useCodexSessionExpiredPrompt';
 import {
@@ -73,6 +75,12 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+vi.mock('@/lib/makerChatStore', () => ({
+  decodeRemoteErrorMessage: (message: string) => message,
+  remoteErrorI18nKey: () => undefined,
+  remoteErrorMessageForBanner: (message: string) => message,
+}));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: { seconds?: number }) => options?.seconds === undefined ? key : key + ' ' + options.seconds,
@@ -100,6 +108,22 @@ vi.mock('@/lib/toast', () => ({
 }));
 
 describe('ErrorBanner OpenAI connection recovery', () => {
+  // #15423, unit/jsdom: empty companion admission never reaches switch
+  // preparation. The ordinary precondition fallback used to show raw codes and
+  // offer only an ineffective retry; exercise the actual banner recovery action.
+  it('offers model selection for an empty companion chain without leaking the refusal code', () => {
+    const select = vi.fn();
+    const retry = vi.fn();
+    render(<ErrorBanner error="[PRECONDITION_FAILED] 请先选择已开启的伙伴模型"
+      retryText="original queued input" onRetry={retry} onReselectFailedModel={select} />);
+    expect(screen.getByText('chat.errorBanner.companionModelRequired')).toBeTruthy();
+    expect(screen.queryByText(/PRECONDITION_FAILED/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.forkRecovery.selectModel' }));
+    expect(select).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
   // #10187: both live and restored tail errors keep the existing recovery action
   // and hide unchanged retry, even when the failed input has a retryText (unit).
   it.each(['live', 'tail'] as const)('offers a route change for %s rejected shared history', surface => {
@@ -399,16 +423,62 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(dismiss).toHaveBeenCalledOnce();
   });
 
+  // #14989 · unit: live summary (not collapsed diagnostics) must explain the Host-confirmed update.
+  it.each([
+    { update: true, reason: 'acp-agent-exited', prefix: '' },
+    { update: false, reason: 'acp-agent-exited', prefix: '' },
+    { update: true, reason: undefined, prefix: 'LAZY_CREATE_FAILED: ' },
+    { update: true, reason: undefined, prefix: 'REHYDRATE_FAILED: ' },
+  ])('shows only confirmed update cause in the live summary ($prefix$reason)', ({ update, reason, prefix }) => {
+    render(<ErrorBanner agentKind="acp" errorReason={reason} error={prefix + (update
+      ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.')} onRetry={vi.fn()} />);
+    expect(screen.getByText(update
+      ? 'chat.errorBanner.acpPluginUpdateInterrupted' : 'chat.errorBanner.replyFailed')).toBeTruthy();
+    expect(screen.queryByText(update
+      ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
+  });
+
   // Unit regression: startup account errors need actionable copy, not replyFailed.
   it.each([
     ['[SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic', 'limited'],
     ['[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', 'loginRequired'],
     ['The task subscription account requires login or quota reset', 'legacy'],
+    // #14170 review: a plugin engine refusing session/new until it signs in carries only this text.
+    ['The agent needs you to sign in before it can start a session', 'loginRequired'],
   ])('localizes subscription startup failure %s', (message, key) => {
     const error = `LAZY_CREATE_FAILED: ${message}`;
     render(<ErrorBanner error={error} retryText="original" onRetry={vi.fn()} agentKind="cc" />);
     expect(screen.getByText(`chat.subscriptionAccountError.${key}`)).toBeTruthy();
     expect(screen.queryByText(error)).toBeNull();
+  });
+
+  // Unit (jsdom), 2026-11-30 user report: an Antigravity task that fails because its account is
+  // signed out only said "sign in again on the computer running the task" with no way to get there.
+  // Local plugin-engine sign-in failures open that engine's accounts in Model Providers; verification,
+  // remote/shared tasks and built-in providers keep their own guidance and get no sign-in button.
+  const engineProvider = 'acp-plugin:ghost-1:agy~ab12cd34';
+  it.each([
+    ['runtime auth-required', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, undefined, true],
+    ['startup login-required', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, engineProvider, undefined, true],
+    ['session open auth-required', 'LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session', undefined, engineProvider, undefined, true],
+    ['verification', 'Google account verification is required.', 'acp-auth-required', engineProvider, undefined, false],
+    ['remote task', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, 'other-computer', false],
+    ['built-in provider', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, 'anthropic', undefined, false],
+  ] as const)('plugin engine sign-in action for %s', (_case, error, reason, providerId, agentDeviceId, offered) => {
+    function Where() {
+      const location = useLocation();
+      return <span data-testid="where">{location.pathname + location.search}</span>;
+    }
+    render(<MemoryRouter><ErrorBanner error={error} errorReason={reason} providerId={providerId}
+      agentDeviceId={agentDeviceId} onRetry={vi.fn()} retryText="original" /><Where /></MemoryRouter>);
+    const action = screen.queryByRole('button', { name: 'chat.errorBanner.pluginEngineSignIn' });
+    if (!offered) {
+      expect(action).toBeNull();
+      return;
+    }
+    fireEvent.click(action!);
+    expect(screen.getByTestId('where').textContent)
+      .toBe('/settings?tab=providers&pluginEngine=ghost-1%3Aagy%7Eab12cd34');
   });
 
   it('localizes the Codex resume preflight marker without exposing the host envelope', () => {
@@ -424,30 +494,31 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   // #10301, unit: 系统里的 Codex 已登录,但 Windows 普通权限下建不出指向那份凭证的共享
   // 链接 —— 主侧把这个结论留成稳定 reason,界面必须把它翻成能执行的引导。落到兜底文案
   // 时用户只看到「回复未完成」,而重登解决不了链接权限。
-  it('explains an unreachable shared Codex login instead of the generic reply failure', async () => {
-    const error =
-      'LAZY_CREATE_FAILED: codex not authenticated: codex_shared_auth_link_unavailable';
+  // #14012, unit: the same reconnect action must be reachable after a durable logout.
+  it.each([
+    ['codex_shared_auth_link_unavailable', 'chat.errorBanner.codexSharedAuthLinkUnavailable', 'local'],
+    ['user_disconnected', 'chat.errorBanner.codexTaskLoginDisconnected', 'browser'],
+  ])('opens the expected Codex login for %s', async (reason, message, mode) => {
+    const error = `LAZY_CREATE_FAILED: codex not authenticated: ${reason}`;
     render(
       <MemoryRouter>
         <ErrorBanner error={error} retryText="retry this turn" onRetry={vi.fn()} agentKind="codex" />
       </MemoryRouter>,
     );
 
-    expect(screen.getByText('chat.errorBanner.codexSharedAuthLinkUnavailable')).toBeTruthy();
+    expect(screen.getByText(message)).toBeTruthy();
     expect(screen.queryByText('chat.errorBanner.replyFailed')).toBeNull();
     expect(screen.queryByText(error)).toBeNull();
     // 权限补齐后下一次 reconcile 就能建出链接,所以 Retry 必须留着。
     expect(screen.getByRole('button', { name: 'chat.errorBanner.retry' })).toBeTruthy();
-    // #10301 行动项 2:独立登录这条既有流程早就走得通,断的只是入口 —— 失败表面上必须
-    // 有一条路把用户带到那个入口,否则用户只能自己在设置里翻。入口是横幅里直接发起
-    // mode:'local' 独立登录的按钮(账号池下设置里那张卡走的是 mode:'browser',修不了
-    // 读 Cindy 自己 codex-home 的这个任务)。
     fireEvent.click(screen.getByRole('button', { name: 'chatgptAuthRecovery.relogin' }));
-    // 点的必须真的是独立登录:mode 'local' 才会把凭证写进 Cindy 自己的 codex-home。
+    // The login IPC defaults to browser OAuth when the mode is omitted.
     await waitFor(() =>
       expect(mocks.triggerLogin).toHaveBeenCalledWith(
         'codex',
-        expect.objectContaining({ mode: 'local' }),
+        mode === 'browser'
+          ? { ownerId: expect.any(String) }
+          : { ownerId: expect.any(String), mode },
       ),
     );
   });
@@ -1165,10 +1236,12 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     });
     const onInlineRecoveryRequired = vi.fn();
     const onPromptClosed = vi.fn();
-    const prompt = renderHook(() => useCodexSessionExpiredPrompt({
-      onInlineRecoveryRequired,
-      onPromptClosed,
-    }));
+    const prompt = renderHook(() =>
+      useCodexSessionExpiredPrompt({
+        onInlineRecoveryRequired,
+        onPromptClosed,
+      }),
+    );
 
     act(() => {
       expect(prompt.result.current('token_revoked')).toBe(true);
@@ -1235,6 +1308,18 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(mocks.triggerLogin).not.toHaveBeenCalled();
   });
 
+  it('localizes malformed tool markup in live and historical errors', () => {
+    const message = '模型输出了格式错误的工具调用块';
+    render(
+      <>
+        <ErrorBanner error={message} errorReason="malformed-tool-markup" onRetry={vi.fn()} />
+        <ErrorMessageCard message={message} reason="malformed-tool-markup" />
+      </>,
+    );
+    expect(screen.getAllByText('logic.errors.malformedToolMarkup')).toHaveLength(2);
+    expect(screen.queryByText(message)).toBeNull();
+  });
+
   it('localizes event-loop terminal errors from the stable reason key', () => {
     render(
       <ErrorBanner
@@ -1245,7 +1330,7 @@ describe('ErrorBanner OpenAI connection recovery', () => {
       />,
     );
 
-    expect(screen.getByText('logic.errors.turnFailed')).toBeTruthy();
+    expect(screen.getByText('logic.errors.sessionInterrupted')).toBeTruthy();
     expect(
       screen.queryByText('Session event loop stopped unexpectedly without a terminal event'),
     ).toBeNull();
@@ -1337,6 +1422,39 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     ).toBeNull();
   });
 
+  it('shows network-recovery auto-continue copy for network and remote-device waits while keeping manual Retry and Cancel', () => {
+    const onCancel = vi.fn();
+    const { rerender } = render(
+      <ErrorBanner
+        error="Configured outbound proxy http://127.0.0.1:54620 is unreachable (ECONNREFUSED)."
+        retryText="retry this turn"
+        onRetry={vi.fn()}
+        agentKind="codex"
+        networkRecoveryWait={{ expiresAt: Date.now() + 3_600_000, reason: 'network' }}
+        onCancelUsageLimitWait={onCancel}
+      />,
+    );
+
+    expect(screen.getByText('chat.errorBanner.networkRecoveryAutoContinue')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'chat.errorBanner.retry' })).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'chat.errorBanner.usageLimitAutoContinueCancel' }),
+    );
+    expect(onCancel).toHaveBeenCalledOnce();
+
+    rerender(
+      <ErrorBanner
+        error="[REMOTE_AGENT_DEVICE_UNREACHABLE] Computer is offline"
+        retryText="retry this turn"
+        onRetry={vi.fn()}
+        agentKind="codex"
+        networkRecoveryWait={{ expiresAt: Date.now() + 3_600_000, reason: 'remote-device' }}
+        onCancelUsageLimitWait={onCancel}
+      />,
+    );
+    expect(screen.getByText('chat.errorBanner.networkRecoveryRemoteDeviceAutoContinue')).toBeTruthy();
+  });
+
   // model-groups.md §6.1：换来源继续只在用户点了、且真的换成了之后才走原有的重试；取消确认则什么都不动。
   it.each([[true, 1], [false, 0]] as const)('retries through the existing path only after a model group switch applied=%s', async (applied, retries) => {
     const retry = vi.fn();
@@ -1351,6 +1469,38 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     if (retries) expect(retry).toHaveBeenCalledWith('retry this turn');
     expect(screen.getByText('chat.errorBanner.usageLimitAutoContinueAt')).toBeTruthy();
   });
+
+  // PR #14854 / r4773000074, unit: model-group switch-and-retry must capture the live
+  // recovery clientId synchronously at click time, before awaiting onSwitch, so a newer
+  // unattended failure arriving mid-switch cannot inherit the owner's click confirmation.
+  // Entry: ErrorBanner. Minimal failing input: getRecoveryClientId changes during onSwitch.
+  it.each([['failed-before-switch'], [null]] as const)(
+    'captures recovery clientId (%s) before awaiting model group switch',
+    async (initialRecoveryId) => {
+      let liveRecoveryId: string | null = initialRecoveryId;
+      const retry = vi.fn();
+      const onSwitch = vi.fn(async () => {
+        liveRecoveryId = 'unattended-during-switch';
+        return true;
+      });
+      render(
+        <ErrorBanner
+          error="usageLimitExceeded"
+          retryText="retry this turn"
+          onRetry={retry}
+          getRecoveryClientId={() => liveRecoveryId}
+          agentKind="cc"
+          usageLimitWait={{ resumeAt: Date.now() + 60 * 60 * 1000 }}
+          onCancelUsageLimitWait={vi.fn()}
+          usageLimitRecovery={{ resetAtMs: null, isAccountUsageLimit: true }}
+          modelGroupSwitch={{ label: 'modelGroups.switchOffer.action', onSwitch }}
+        />,
+      );
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'modelGroups.switchOffer.action' })));
+      expect(onSwitch).toHaveBeenCalledOnce();
+      expect(retry).toHaveBeenCalledExactlyOnceWith('retry this turn', initialRecoveryId);
+    },
+  );
 
   it('offers a confirmed reset at a local ChatGPT limit without retrying the turn', async () => {
     const key = '00000000-0000-4000-8000-000000000001';
@@ -1422,6 +1572,70 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.getByText('chat.errorBanner.usageLimitAutoContinueAt')).toBeTruthy();
     expect(mocks.getCodexRateLimits).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'codexResets.limitAction' })).toBeNull();
+  });
+
+  // Regression (unit): reset credit queries must follow errorSourceProviderId (not a later
+  // switched composer providerId like 'xd') and must never query created subscription pool
+  // providers (`openai-sub-*`) that the per-provider codex-rate-limits handler rejects.
+  it('queries reset credits for errorSourceProviderId after switching away and skips created subscription pool providers', async () => {
+    const key = '00000000-0000-4000-8000-000000000002';
+    mocks.getCodexRateLimits.mockResolvedValue({
+      account: { email: 'te***@example.test', accountId: '…123456', planType: 'plus' },
+      rateLimits: { primary: { usedPercent: 100 } }, rateLimitsByLimitId: null,
+      rateLimitResetCredits: { availableCount: 1, credits: null },
+      resetOffer: { idempotencyKey: key, expiresAt: null, validUntil: Date.now() + 60_000 },
+    });
+    const listProviders = vi.fn(async () => ({
+      providers: [
+        {
+          id: 'openai-sub-a1b2c3d4',
+          name: 'OpenAI · two',
+          source: 'builtin',
+          connected: true,
+          agents: ['codex'],
+          auth: { method: 'oauth' },
+          subscriptionPool: 'openai',
+          routing: {},
+          models: {},
+        },
+      ],
+    }));
+    Object.assign(window.electronAPI.maker, {
+      listProviders,
+      onProvidersChanged: () => () => {},
+    });
+
+    const first = render(
+      <ErrorBanner
+        error="usageLimitExceeded"
+        retryText="retry"
+        onRetry={vi.fn()}
+        agentKind="codex"
+        providerId="xd"
+        errorSourceProviderId="openai"
+        usageLimitRecovery={{ resetAtMs: null, isAccountUsageLimit: true }}
+      />,
+    );
+    const action = await screen.findByRole('button', { name: 'codexResets.limitAction' });
+    expect(mocks.getCodexRateLimits).toHaveBeenCalledWith();
+    expect(mocks.getCodexRateLimits).not.toHaveBeenCalledWith('xd');
+    await act(async () => fireEvent.click(action));
+    expect(mocks.consumeReset).toHaveBeenCalledExactlyOnceWith(key, 'openai');
+    first.unmount();
+
+    mocks.getCodexRateLimits.mockClear();
+    render(
+      <ErrorBanner
+        error="usageLimitExceeded"
+        retryText="retry"
+        onRetry={vi.fn()}
+        agentKind="codex"
+        providerId="openai-sub-a1b2c3d4"
+        usageLimitRecovery={{ resetAtMs: null, isAccountUsageLimit: true }}
+      />,
+    );
+    await act(async () => {});
+    expect(mocks.getCodexRateLimits).not.toHaveBeenCalled();
   });
 
   it('explains an organization Codex limit and keeps the raw 429 response available', () => {
@@ -1635,15 +1849,17 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   });
 
   it('shows model access guidance instead of authentication advice for a custom provider', () => {
-    render(<ErrorBanner
-      error="Failed to authenticate. API Error: 403 user not allowed to access model"
-      errorReason="user_model_access_denied"
-      agentKind="cc"
-      providerId="custom-provider"
-      modelId="claude-opus-5"
-      retryText="retry after changing access"
-      onRetry={vi.fn()}
-    />);
+    render(
+      <ErrorBanner
+        error="Failed to authenticate. API Error: 403 user not allowed to access model"
+        errorReason="user_model_access_denied"
+        agentKind="cc"
+        providerId="custom-provider"
+        modelId="claude-opus-5"
+        retryText="retry after changing access"
+        onRetry={vi.fn()}
+      />,
+    );
     expect(screen.getByText('chat.errorBanner.modelAccessDenied')).toBeTruthy();
     expect(screen.queryByText(/Failed to authenticate/)).toBeNull();
   });

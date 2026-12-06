@@ -22,7 +22,7 @@ import {
   HOOK_WORKSPACE_ALIAS_RE,
   type HookWorkspaceProviderSourceEntry,
 } from '../../shared/hookControlIpc.js';
-import { ownerScopedImUserDataPath } from '../im/ownerScopedStorage.js';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile, type OverrideSettingsCommitOptions } from '../maker-host/override-settings-file.js';
 
 export type HookProviderChannel = HookWorkspaceProviderSourceEntry['channel'];

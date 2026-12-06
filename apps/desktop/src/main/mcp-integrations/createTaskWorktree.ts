@@ -3,7 +3,8 @@ import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { sessions } from '../localDb/schema.js';
 import { broadcastWorktreeChanged, recycleSessionWorktreeForStatusChange } from '../localDb/ipc/sessions.js';
 import { prepareTaskWorktree } from '../maker-ipc/handoffWorktree.js';
-import { resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { resolveExplicitSourceRef, resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { isInSystemTemporaryDirectory } from '../worktree/temporaryLocation.js';
 import { withLocalProjectContext } from './createProject.js';
 
 type CreateTaskWorktree = NonNullable<XdtHelperMcpDeps['createTaskWorktree']>;
@@ -22,6 +23,7 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
     // The agent that asked is already running: hand it the directory only once the tree is fully there.
     createWorktree: (req: Parameters<typeof WorktreeManager.createWorktree>[0]) => WorktreeManager.createWorktree(req, { awaitFullCheckout: true }),
     resolveFreshSource: resolveFreshSourceBranch,
+    resolveExplicitSource: resolveExplicitSourceRef,
   };
   return ({ callerSessionId, repoDir, baseRef }) => {
     const pending = inFlight.get(callerSessionId);
@@ -77,6 +79,8 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
           sourceBranch: result.meta.sourceBranch,
           created: result.created,
           ...(result.staleBaseReason ? { staleBaseReason: result.staleBaseReason } : {}),
+          ...(await isInSystemTemporaryDirectory(result.meta.baseRepo) ? { temporaryLocation: true as const } : {}),
+          ...(result.meta.multiboxWarnings?.length ? { multiboxWarnings: result.meta.multiboxWarnings } : {}),
         };
       },
     ).finally(() => inFlight.delete(callerSessionId));

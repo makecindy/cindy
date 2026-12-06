@@ -9,7 +9,7 @@ export interface ProviderReadPorts {
 
 // subscription-accounts/runtime names signed-in providers as brand · identity.
 // Keep the UI's original object; only the plugin projection loses that identity.
-function withoutAccountName<T extends { providerName?: string }>(member: T): T {
+export function withoutAccountName<T extends { providerName?: string }>(member: T): T {
   return typeof member.providerName === 'string'
     ? { ...member, providerName: member.providerName.replace(/^(Claude|OpenAI) · .+$/s, '$1') }
     : member;

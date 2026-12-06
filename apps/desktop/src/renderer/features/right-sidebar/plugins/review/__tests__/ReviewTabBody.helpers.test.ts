@@ -574,7 +574,7 @@ describe('ReviewTabBody refresh control', () => {
 
     const button = screen.getByRole('button', { name: 'rightSidebar.review.refreshGitData' });
     expect(button.querySelector('.animate-spinner')).toBeTruthy();
-    button.click();
+    fireEvent.click(button);
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 });

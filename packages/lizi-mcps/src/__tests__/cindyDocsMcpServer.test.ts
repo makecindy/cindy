@@ -6,6 +6,8 @@
  *  - render_pdf / inspect_pdf 的注册门(host 没注入对应回调时工具不出现)
  *  - office_to_pdf 已彻底下线(裁决:不保留任何依赖系统级 LibreOffice 的路径)
  *  - make_docx / make_pptx / make_xlsx 的真文件产出(解包断言 XML / exceljs 读回)
+ *  - make_docx / make_pptx 的包结构符合 OOXML schema(w:shd 带 w:val、Override 不悬空、
+ *    presentation.xml 子元素顺序)
  *  - make_xlsx 的公式纪律:公式文本 + 缓存值一起落盘,回读拿到算好的值而不是 null
  *  - read_sheet 的 xlsx / csv / tsv 与截断标注
  *  - inspect_pdf 的判读结论(纸张名 / 空白页 / verdict)与失败归类
@@ -18,7 +20,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -46,6 +48,8 @@ import {
 import { DocsPathError, readInputFileWithinLimit, resolveSessionRoot, prepareOutputPath } from '../cindy-docs/_paths.js';
 import { RENDER_PDF_MAX_HTML_BYTES } from '../cindy-docs/render_pdf.js';
 import { MAX_XLSX_ZIP_ENTRIES, _testHooks } from '../cindy-docs/read_sheet.js';
+import * as sheetRuntime from '../cindy-docs/readSheetRuntimeDeps.js';
+import { DOCS_THEMES } from '../cindy-docs/themes.js';
 import type {
   DocsMcpDeps,
   DocsMcpSessionCtx,
@@ -373,6 +377,29 @@ describe('make_docx', () => {
     });
     expect(result.ok).toBe(true);
     await expect(fs.stat(path.join(workdir, 'a/b/c/deep.docx'))).resolves.toBeTruthy();
+  });
+
+  // CT_Shd 的 w:val 是必填属性。表头、斑马纹和代码底纹曾只写 w:fill,OOXML 校验逐个报错,
+  // 严格的阅读器可能提示修复或丢掉底纹。val 必须是 clear:只铺 fill,不叠图案色。
+  it('表头、斑马纹与代码底纹都写出 schema 必填的 w:val="clear"', async () => {
+    const client = await connect();
+    const result = await callTool(client, 'make_docx', {
+      markdown: ['行内 `code`。', '', '| A | B |', '|---|---|', '| 1 | 2 |', '| 3 | 4 |', '', '```', 'x', '```'].join(
+        '\n',
+      ),
+      outPath: 'shading.docx',
+    });
+    expect(result.ok).toBe(true);
+    const xml = await unzip(result.path as string, 'word/document.xml');
+    const shadings = xml.match(/<w:shd\b[^>]*>/g) ?? [];
+    expect(shadings.filter((shd) => !shd.includes(' w:val="'))).toEqual([]);
+    const theme = DOCS_THEMES.light;
+    for (const fill of [theme.accent, theme.background, theme.zebra, theme.surface]) {
+      expect(
+        shadings.some((shd) => shd.includes(`w:fill="${fill}"`) && shd.includes('w:val="clear"')),
+        `w:shd fill ${fill}`,
+      ).toBe(true);
+    }
   });
 });
 
@@ -892,9 +919,58 @@ describe('make_pptx', () => {
     expect(detectPptxImageMime(invalidPng)).toBe('image/png');
     await expect(validateDecodablePptxImage(invalidPng)).resolves.toBe(false);
   });
+
+  // pptxgenjs 4.0.1 每页登记一条 slideMaster Override(包里只有 slideMaster1),并把
+  // notesMasterIdLst 写在 sldIdLst 之后(gitbrent/PptxGenJS#1449)。两页就足以触发,
+  // OOXML 校验失败,PowerPoint 打开时提示修复。
+  it('多页 deck 的 Override 都指向真实部件,presentation.xml 子元素按 schema 顺序', async () => {
+    const client = await connect();
+    const result = await callTool(client, 'make_pptx', {
+      slides: [{ title: '一', layout: 'cover' }, { title: '二', notes: '备注' }, { title: '三' }],
+      outPath: 'package.pptx',
+    });
+    expect(result.ok).toBe(true);
+    const zip = await JSZip.loadAsync(await fs.readFile(result.path as string));
+
+    const contentTypes = await zip.file('[Content_Types].xml')!.async('string');
+    const overrides = [...contentTypes.matchAll(/<Override\b[^>]*\bPartName="([^"]+)"/g)].map((m) => m[1]!);
+    expect(overrides).toContain('/ppt/slides/slide3.xml');
+    expect(overrides.filter((part) => zip.file(part.replace(/^\//, '')) === null)).toEqual([]);
+
+    // CT_Presentation 是 xsd:sequence;这里列出 pptxgenjs 实际写出的子元素,按 schema 顺序。
+    const presentation = await zip.file('ppt/presentation.xml')!.async('string');
+    const positions = ['sldMasterIdLst', 'notesMasterIdLst', 'sldIdLst', 'sldSz', 'notesSz', 'defaultTextStyle'].map(
+      (name) => presentation.search(new RegExp(`<p:${name}[\\s/>]`)),
+    );
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+  });
 });
 
 describe('read_sheet', () => {
+  // #15782（unit）：普通读值用例无法发现校验范围被逐格展开。用一个带
+  // 下拉校验的单元格，经 MCP 读取真实文件，在 worker 内检测校验解析器是否被调用。
+  it('读取带下拉校验的单元格时跳过校验解析器', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Sheet');
+    sheet.getCell('B2').value = 'yes';
+    sheet.getCell('B2').dataValidation = { type: 'list', formulae: ['"yes,no"'] };
+    await workbook.xlsx.writeFile(path.join(workdir, 'validation.xlsx'));
+
+    const runtime: { readonly READ_SHEET_RUNTIME_PACKAGES: readonly string[] } = sheetRuntime;
+    const parser = fileURLToPath(new URL('./fixtures/exceljsWithoutValidationParser.cjs', import.meta.url));
+    _testHooks.terminateActiveWorker();
+    vi.spyOn(runtime, 'READ_SHEET_RUNTIME_PACKAGES', 'get').mockReturnValue(['jszip', parser]);
+    try {
+      const result = await callTool(await connect(), 'read_sheet', {
+        path: 'validation.xlsx', startRow: 2, startColumn: 2, maxRows: 1, maxColumns: 1,
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, rows: [['yes']] });
+    } finally {
+      _testHooks.terminateActiveWorker();
+    }
+  });
+
   it('读回自己刚生成的 xlsx,支持按名与按序号选表', async () => {
     const client = await connect();
     await callTool(client, 'make_xlsx', {

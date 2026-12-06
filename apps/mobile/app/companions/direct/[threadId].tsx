@@ -1,4 +1,7 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
+import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
+import { companionWallpaperKey } from '@/theme/wallpaper';
+import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -30,12 +33,27 @@ const AVATAR_SIZE = 28;
 /** The shared query has no settled flag; stop the pull spinner if a read never reports back. */
 const PULL_REFRESH_FALLBACK_MS = 8000;
 
+function isCachedDirectMessageThread(value: unknown): value is BotDirectMessageThreadResult {
+  if (!value || typeof value !== 'object') return false;
+  const result = value as { ok?: unknown; thread?: Record<string, unknown> };
+  if (result.ok !== true || !result.thread || typeof result.thread !== 'object') return false;
+  return typeof result.thread.id === 'string'
+    && typeof result.thread.botAId === 'string'
+    && typeof result.thread.botBId === 'string'
+    && Array.isArray(result.thread.messages);
+}
+
 /** Desktop BotDirectMessageView: a read-only two-sided thread, the viewing teammate on the right. */
 export default function CompanionDirectMessages() {
   const params = useLocalSearchParams<{ deviceId: string; botId: string; threadId: string }>();
   const deviceId = typeof params.deviceId === 'string' ? params.deviceId : '';
   const botId = typeof params.botId === 'string' ? params.botId : '';
   const threadId = typeof params.threadId === 'string' ? params.threadId : '';
+  const cloudHome = useCloudCompanionHome(Boolean(botId));
+  const isCloudBuddy = Boolean(
+    cloudHome.supported && cloudHome.actors.some((actor) => actor.kind === 'bot' && actor.externalId === botId),
+  );
+  useFocusedCompanionWallpaper(companionWallpaperKey(botId, deviceId, isCloudBuddy));
   const { t, i18n } = useTranslation();
   const router = useRouter();
   const { colors } = useTheme();
@@ -43,7 +61,17 @@ export default function CompanionDirectMessages() {
   const { user } = useAuth();
   const userId = user?.id ?? '';
   const { subscribe, unsubscribe } = useDeviceLink();
-  const { value, error, online, refresh } = useRemoteCompanionQuery<BotDirectMessageThreadResult>(deviceId, 'maker:bot-direct-message-thread:get', [threadId, botId]);
+  const { value, error, online, refresh } = useRemoteCompanionQuery<BotDirectMessageThreadResult>(
+    deviceId,
+    'maker:bot-direct-message-thread:get',
+    [threadId, botId],
+    {
+      persist: threadId && botId ? {
+        key: `direct-thread:${threadId}:${botId}`,
+        validate: isCachedDirectMessageThread,
+      } : undefined,
+    },
+  );
   // Pull to refresh re-reads the thread. The spinner ends when the read reports a new value or
   // failure (or after a fallback), and offline pulls do not spin because no read can start.
   const [pulling, setPulling] = useState(false);

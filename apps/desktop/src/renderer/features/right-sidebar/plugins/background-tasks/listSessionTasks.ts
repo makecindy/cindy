@@ -42,7 +42,7 @@ export interface SessionTaskItem {
   /** 标题链取不到任何来源时为 ''(UI 层负责 i18n 兜底)。 */
   title: string;
   status: AgentTaskStatus;
-  provider: 'claude-code' | 'codex' | 'pi';
+  provider: AgentTaskUpdate['provider'];
   update?: AgentTaskUpdate;
   toolCallClientId?: string;
   toolUseId?: string;
@@ -380,7 +380,7 @@ export function listSessionTasks(input: {
               })
             : (persistedStatus ?? (isSessionStreaming ? 'running' : 'stopped')));
     const provider: SessionTaskItem['provider'] =
-      update?.provider ?? (toolName.startsWith('collab:') ? 'codex' : 'claude-code');
+      update?.provider ?? (toolName.startsWith('collab:') ? 'codex' : toolName === 'acp:subagent' ? 'acp' : 'claude-code');
 
     const taskId = update?.taskId ?? derivedTaskId;
     const resultPreview = kind === 'workflow' ? clipResultText(resultContent) : undefined;

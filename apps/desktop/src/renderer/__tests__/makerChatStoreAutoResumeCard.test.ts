@@ -14,6 +14,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
@@ -56,6 +57,8 @@ vi.mock('@/lib/composerDraftStore', () => ({
   }),
 }));
 
+import { hasUnpausedQueuedInput, resolveComposerRuntimeStatus } from '@/features/cc-agent/lib/queuedInputStatus';
+import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from '@/features/cc-agent/sidebar/sidebarRightStatus';
 import { EMPTY_SESSION_STATE, handleStreamEvent, makerChatStore } from '@/lib/makerChatStore';
 import { findActiveReconnect } from '@/lib/autoResumePresentation';
 import * as messageService from '@/lib/messageService';
@@ -398,6 +401,66 @@ describe('applyInputProjection 自愈进行中提示', () => {
     });
   });
 
+  // Unit, model-groups §4.6: use the production subscriptions for an engine's retry,
+  // host takeover and late delivery. Cover unknown diagnostics and counters independently.
+  it.each([
+    ['pi', 'LiteLLM Response API in-stream error', { retryAttempt: 2, maxRetries: 4 }, { attempt: 2, maxAttempts: 4 }],
+    ['claude-code', 'Rate limited by the gateway', { errorStatus: 429, retryAttempt: 1, maxRetries: 3 }, { attempt: 1, maxAttempts: 3 }],
+    ['codex', 'Temporary upstream error', {}, {}],
+    ['acp', 'Provider is backing off', { retryAttempt: 4, maxRetries: 2 }, {}],
+  ] as const)('shows a single retry then hands ownership to the host (%s)', (source, message, meta, counts) => {
+    const emitRetry = () => makerEventCb!({ sessionId: SID, event: {
+      type: 'error', source, data: { message, ...meta, isTerminal: false, willRetry: true },
+    } });
+    emitRetry();
+    emitRetry();
+    const native = makerChatStore.getSnapshot(SID);
+    expect(native.recoverableError).toBeNull();
+    expect(native.messages.filter(row => row.systemCardType === 'auto-resume-pending').map(row => row.systemCardData))
+      .toEqual([{ recoveryAction: 'retry', ...counts }]);
+    inputProjectionCb!(projection({ autoResumePending: { ...PENDING_INFO, error: message, recoveryAction: 'switch-source' } }));
+    emitRetry();
+    expect(makerChatStore.getSnapshot(SID).messages.filter(row => row.systemCardType === 'auto-resume-pending').map(row => row.systemCardData?.recoveryAction))
+      .toEqual(['switch-source']);
+    inputProjectionCb!(projection({ error: message, errorRetryText: 'original input' }));
+    emitRetry();
+    const failed = makerChatStore.getSnapshot(SID);
+    expect(failed).toMatchObject({ error: message, recoverableError: null, errorRetryText: 'original input' });
+    expect(failed.messages.some(row => row.systemCardType === 'auto-resume-pending')).toBe(false);
+  });
+
+  // Unit: model-groups §4.6. A native retry, the routed takeover and a delayed
+  // terminal broadcast refer to one failure. Only exhausted routing is actionable.
+  it('hands a capacity error from the engine to the route and back to the user on exhaustion', () => {
+    const message = 'Selected model is at capacity. Please try a different model.';
+    const emitError = (terminal: boolean) => makerEventCb!({
+      sessionId: SID,
+      event: {
+        source: 'pi', type: 'error',
+        data: { message, reason: 'upstream-overload', errorStatus: 529, isTerminal: terminal, willRetry: !terminal, retryAttempt: 1, maxRetries: 3 },
+      },
+    });
+    emitError(false);
+    expect(makerChatStore.getSnapshot(SID).recoverableError).toContain('(auto-retry 1/3)');
+    inputProjectionCb!(projection({ autoResumePending: { ...PENDING_INFO, error: message } }));
+    expect(makerChatStore.getSnapshot(SID).recoverableError).toBeNull();
+    for (const action of ['retry-source', 'switch-source']) {
+      inputProjectionCb!(projection({ autoResumePending: { ...PENDING_INFO, error: message, recoveryAction: action } }));
+      emitError(false);
+      emitError(true);
+      const state = makerChatStore.getSnapshot(SID);
+      expect(state).toMatchObject({ error: null, recoverableError: null });
+      const progress = state.messages.filter(row => row.systemCardType === 'auto-resume-pending');
+      expect(progress).toHaveLength(1);
+      expect(progress[0]?.systemCardData?.recoveryAction).toBe(action);
+    }
+    inputProjectionCb!(projection({ error: message, errorRetryText: 'original input' }));
+    emitError(false);
+    const failed = makerChatStore.getSnapshot(SID);
+    expect(failed).toMatchObject({ error: message, recoverableError: null, errorRetryText: 'original input' });
+    expect(failed.messages.some(row => row.systemCardType === 'auto-resume-pending')).toBe(false);
+  });
+
   it('供应商组换电脑期间任务仍算运行中，没换成时以错误结束(侧栏红点与失败通知照常)', () => {
     inputProjectionCb!(projection({
       autoResumePending: {
@@ -441,6 +504,59 @@ describe('applyInputProjection 自愈进行中提示', () => {
     // Pausing the remaining queue does not cancel an already-drained retry.
     inputProjectionCb!(projection({ queuePaused: true, autoResumePending: PENDING_INFO }));
     expect(makerChatStore.getRunningSnapshot().get(SID)?.isRunning).toBe(true);
+  });
+
+  // #11299, unit: feed real store projections to the two Desktop status
+  // presenters. The former store-only assertion missed visibility and priority.
+  it('keeps the sidebar and composer consistent with the projected queue', () => {
+    const pendingQueue = [{ clientId: 'queued-1' }];
+    const present = (attentionKind?: 'error' | 'done' | 'awaiting') => {
+      const state = makerChatStore.getSnapshot(SID);
+      const isRunning = state.agentStatus.isRunning;
+      return {
+        sidebar: resolveSessionRowRightStatus(projectSidebarSessionActivity({
+          sessionId: SID,
+          isRunning,
+          attentionKind,
+          hasAttentionNotification: Boolean(attentionKind),
+          isUrgentFromContext: false,
+        }), makerChatStore.hasQueuedInput(SID)),
+        composer: resolveComposerRuntimeStatus({
+          pendingPlanReview: Boolean(state.pendingPlanReview),
+          isRunning,
+          reconnecting: false,
+          waitingRemoteStart: false,
+          backgroundTasksActive: false,
+          hasRunningWorkflow: false,
+          hasQueuedInput: hasUnpausedQueuedInput({
+            queuedCount: state.pendingQueue.length,
+            queuePaused: state.queuePaused,
+            queueInteractionLocks: state.queueInteractionLocks,
+          }),
+        }),
+      };
+    };
+    const idle = { sidebar: 'time', composer: { visible: false, queuedWaiting: false } };
+    inputProjectionCb!(projection());
+    expect(present()).toEqual(idle);
+
+    inputProjectionCb!(projection({ pendingQueue }));
+    expect(present()).toEqual({
+      sidebar: 'queued', composer: { visible: true, queuedWaiting: true },
+    });
+    expect(present('error').sidebar).toBe('error');
+    expect(present('done').sidebar).toBe('done');
+    expect(present('awaiting').sidebar).toBe('awaiting');
+
+    inputProjectionCb!(projection({ pendingQueue, queuePaused: true }));
+    expect(present()).toEqual(idle);
+    inputProjectionCb!(projection({ pendingQueue, queueInteractionLocks: ['execution-pause'] }));
+    expect(present()).toEqual(idle);
+    inputProjectionCb!(projection({ pendingQueue }));
+    makerEventCb!({ sessionId: SID, event: { type: 'status', data: { isRunning: true } } });
+    expect(present()).toEqual({
+      sidebar: 'running', composer: { visible: true, queuedWaiting: false },
+    });
   });
 
   it('进度更新时同一张卡的 systemCardData 必须跟着变(1/5 → 2/5)', () => {
@@ -685,6 +801,40 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
       messages: [pendingCard],
     };
   };
+
+  // Unit: Stop owns the turn even if an engine reports a retry after the abort.
+  it('keeps an explicitly stopped turn idle after a late engine retry', () => {
+    const stopped = { ...EMPTY_SESSION_STATE, turnStoppedByUser: true };
+    const next = handleStreamEvent(stopped, reconnectEvent('Temporary upstream failure', false));
+    expect(next.agentStatus.isRunning).toBe(false);
+    expect(next.messages).toHaveLength(0);
+  });
+
+  // Unit, #15777: a retry from a child task must neither reopen a failed root
+  // turn nor replace a retry that the foreground turn already owns.
+  it('leaves root retry state intact when a background retry arrives', () => {
+    const event = reconnectEvent('Temporary upstream failure', false);
+    const background = { ...event, turnScope: 'background' as const };
+    const pending = handleStreamEvent(EMPTY_SESSION_STATE, event);
+    const failed = { ...EMPTY_SESSION_STATE, error: 'Root failure' };
+    for (const state of [EMPTY_SESSION_STATE, failed, pending]) {
+      expect(handleStreamEvent(state, background)).toBe(state);
+    }
+  });
+
+  it.each([
+    ['Too many requests', 1, 3],
+    ['Too many requests (rate-limit-retry 2/3)', undefined, undefined],
+  ])('keeps the dedicated rate-limit banner for %s', (message, retryAttempt, maxRetries) => {
+    const event = reconnectEvent(message, false);
+    const next = handleStreamEvent(EMPTY_SESSION_STATE, {
+      ...event,
+      data: { ...event.data, reason: 'terminal-rate-limit-retry', errorStatus: 429, retryAttempt, maxRetries },
+    });
+    expect(parseTerminalRateLimitRetryProgress(next.recoverableError ?? '', next.errorReason))
+      .toEqual({ attempt: retryAttempt ?? 2, maxAttempts: 3 });
+    expect(next.messages.some(row => row.systemCardType === 'auto-resume-pending')).toBe(false);
+  });
 
   it('Reconnecting N/M 原地更新到灰色活动行,正常事件到达后撤掉', () => {
     const first = handleStreamEvent(

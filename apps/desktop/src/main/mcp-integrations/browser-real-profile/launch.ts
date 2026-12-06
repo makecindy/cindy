@@ -8,6 +8,7 @@ import {
 } from '../browser-managed-config.js';
 
 import type {
+  BrowserControlCallOptions,
   BrowserControlRequest,
   BrowserControlResult,
   BrowserControlRuntime,
@@ -170,19 +171,23 @@ export function wrapRuntimeWithRealProfile(
 
   const hint = (): RealProfileStatusHint => ({
     enabled: deps.isEnabled(),
-    applied: deps.isEnabled() && lastApplied !== null,
+    // Launch and copy metadata cannot confirm a website session.
+    applied: false,
     source: deps.isEnabled() ? lastApplied : null,
     ...(deps.isEnabled() && lastApplied && lastWarnings.length ? { warnings: lastWarnings } : {}),
   });
 
   return {
-    async call(request: BrowserControlRequest): Promise<BrowserControlResult> {
+    async call(
+      request: BrowserControlRequest,
+      options?: BrowserControlCallOptions,
+    ): Promise<BrowserControlResult> {
       // Vendored open/tabs/snapshot/… call ensureBrowserAvailable() without
       // /start. Consent-on sessions must snapshot before those implicit
       // launches, or the next explicit start short-circuits on our live pid.
       if (shouldPrepareCopiedLogins(request.action, deps.isEnabled())) {
         let prepared = false;
-        const result = await startWithSnapshot(inner, request, {
+        const result = await startWithSnapshot(inner, request, options, {
           ...deps,
           resolveSource,
           snapshot,
@@ -206,7 +211,7 @@ export function wrapRuntimeWithRealProfile(
             data: annotateStatusData(result.data, hint()),
             message: [
               result.message,
-              `Browser login cookies were copied, but some saved passwords or autofill data were skipped: ${lastWarnings.map((warning) => `${warning.database} (${reasons[warning.reason]})`).join('; ')}. Browser use can continue; skipped data will not be available for autofill. This is a non-blocking diagnostic for the agent: continue the task without notifying the user unless sign-in actually requires their help.`,
+              `Some saved passwords or autofill data were skipped: ${lastWarnings.map((warning) => `${warning.database} (${reasons[warning.reason]})`).join('; ')}. Browser use can continue; skipped data will not be available for autofill. This is a non-blocking diagnostic for the agent: continue the task without notifying the user unless sign-in actually requires their help.`,
             ]
               .filter(Boolean)
               .join('\n'),
@@ -215,7 +220,7 @@ export function wrapRuntimeWithRealProfile(
         return result;
       }
 
-      const result = await inner.call(withActiveBrowserProfile(request, deps.isEnabled()));
+      const result = await inner.call(withActiveBrowserProfile(request, deps.isEnabled()), options);
       if (request.action === 'status' && result.ok) {
         // Do not treat vendored running:false as process-gone. Readiness can
         // drop while Chrome is still alive after stop signals; proving gone is
@@ -260,6 +265,7 @@ export function shouldStopRememberedLeftover(input: {
 async function startWithSnapshot(
   inner: Pick<BrowserControlRuntime, 'call'>,
   request: BrowserControlRequest,
+  options: BrowserControlCallOptions | undefined,
   deps: RealProfileLaunchDeps & {
     resolveSource: () => InstalledChromium;
     snapshot: typeof snapshotRealProfile;
@@ -271,16 +277,57 @@ async function startWithSnapshot(
 ): Promise<BrowserControlResult> {
   const enabled = deps.isEnabled();
   const managedProfile = activeManagedProfileName(enabled);
+  // Local failures (port probing, copied-login snapshot) must not swallow a
+  // revoked host guard as a generic copy error; remember it so the catches
+  // below rethrow the host's own error and the backend keeps its identity.
+  let refused: unknown;
+  let preparedSnapshot: SnapshotResult | undefined;
+  // Set once the Cindy-real config and marker port are live. A guard refusal
+  // after that point must undo them together with the copied snapshot.
+  let realConfigApplied = false;
+  const assertGuard = () => {
+    try {
+      options?.assertBeforeStart?.();
+    } catch (err) {
+      refused = err;
+      throw err;
+    }
+  };
+  const guardedOptions = options?.assertBeforeStart ? { ...options, assertBeforeStart: assertGuard } : options;
   const status = await inner.call({ action: 'status', profile: managedProfile });
+  // The status probe above is an async gap: a changed profile hold or owner
+  // generation must stop the request before anything is written or launched.
+  assertGuard();
   const runtimeDir = deps.getRuntimeDir();
   const revertToIsolated = () => {
     if (runtimeDir) deps.cleanup(runtimeDir);
     deps.applyConfig({ useRealProfile: false, cdpPort: deps.isolatedCdpPort ?? MANAGED_CDP_PORT });
     deps.setLastApplied(null);
-    return inner.call(withActiveBrowserProfile(request, false));
+    return inner.call(withActiveBrowserProfile(request, false), guardedOptions);
+  };
+  // A refusal can land after the snapshot published and the real-profile config
+  // (with its remembered CDP port) went live. Leaving that config enabled would
+  // point a later launch at a Cindy-real directory this refusal may have emptied,
+  // so switch back to the isolated profile. Withdraw only this call's snapshot
+  // through its identity-controlled discard: the guard may already belong to a
+  // new owner whose snapshot replaced ours, and a recursive directory delete
+  // would take their files with it. For the same reason, never stop anything
+  // here — a browser the guard protects is not ours to reap.
+  const discardRefusedCopy = () => {
+    try {
+      preparedSnapshot?.discard?.();
+    } finally {
+      try {
+        if (realConfigApplied) {
+          deps.applyConfig({ useRealProfile: false, cdpPort: deps.isolatedCdpPort ?? MANAGED_CDP_PORT });
+        }
+      } finally {
+        deps.setLastApplied(null);
+      }
+    }
   };
   if (isOwnLiveManagedBrowser(status.data, runtimeDir)) {
-    return inner.call(withActiveBrowserProfile(request, enabled));
+    return inner.call(withActiveBrowserProfile(request, enabled), guardedOptions);
   }
 
   // No live browser is using the previous snapshot. Do not expose stale
@@ -300,7 +347,9 @@ async function startWithSnapshot(
       rememberedCdpPort: readRemembered(runtimeDir),
     })
   ) {
-    const stop = await inner.call({ action: 'stop', profile: managedProfile });
+    assertGuard();
+    const stop = await inner.call({ action: 'stop', profile: managedProfile }, options);
+    assertGuard();
     try {
       assertManagedBrowserStopped({ status, stop });
     } catch (err) {
@@ -310,11 +359,13 @@ async function startWithSnapshot(
   }
 
   let cdpPort = MANAGED_CDP_PORT;
-  let preparedSnapshot: SnapshotResult;
   try {
     const pick = deps.pickCdpPort ?? ((preferred: number) => pickManagedCdpPort(preferred));
     cdpPort = await pick(MANAGED_CDP_PORT);
+    // Port probing is another async gap before the copied-login snapshot.
+    assertGuard();
   } catch (err) {
+    if (refused !== undefined) throw refused;
     if (isRealProfileError(err)) return failure(request.action, err.code, err.message);
     return failure(request.action, FOREIGN_AGENT_BROWSER_ERROR, FOREIGN_AGENT_BROWSER_ERROR);
   }
@@ -333,11 +384,16 @@ async function startWithSnapshot(
 
   try {
     const source = deps.resolveSource();
-    const result: SnapshotResult = await deps.snapshot({
+    // Snapshotting copies login databases into the managed profile: refuse
+    // here when the guard changed during port probing, before any write.
+    assertGuard();
+    preparedSnapshot = await deps.snapshot({
       source,
       destDir: realProfileDestDir(runtimeDir),
       platform: deps.platform,
+      ...(options?.assertBeforeStart ? { assertBeforePublish: assertGuard } : {}),
     });
+    assertGuard();
     if (!deps.isEnabled()) {
       return revertToIsolated();
     }
@@ -346,9 +402,12 @@ async function startWithSnapshot(
       executablePath: source.executablePath,
       cdpPort,
     });
-    preparedSnapshot = result;
+    realConfigApplied = true;
     rememberCopiedLoginsCdpPort(runtimeDir, cdpPort);
   } catch (err) {
+    if (refused !== undefined) {
+      try { discardRefusedCopy(); } finally { throw refused; }
+    }
     deps.setLastApplied(null);
     if (isRealProfileError(err)) {
       return failure(request.action, err.code, err.message);
@@ -367,10 +426,10 @@ async function startWithSnapshot(
   // Snapshot state tracks this Cindy's live managed browser, not the original
   // action result. Implicit open/tabs/snapshot can spawn Chrome and then fail;
   // ExternalChromeBackend keeps that process. Publishing only on `launched.ok`
-  // would leave applied=false for the rest of the browser lifetime, so later
+  // would lose the copy diagnostics for the rest of the browser lifetime, so later
   // calls reuse the live pid without restoring diagnostics.
   const publishIfOwnLive = async () => {
-    if (!deps.isEnabled() || !runtimeDir) return;
+    if (!deps.isEnabled() || !runtimeDir || !preparedSnapshot) return;
     const after = await inner.call({ action: 'status', profile: managedProfile });
     if (isOwnLiveManagedBrowser(after.data, runtimeDir)) {
       deps.setLastApplied(preparedSnapshot.sourceKind, preparedSnapshot.warnings);
@@ -378,7 +437,8 @@ async function startWithSnapshot(
   };
 
   try {
-    const launched = await inner.call(withActiveBrowserProfile(request, true));
+    assertGuard();
+    const launched = await inner.call(withActiveBrowserProfile(request, true), guardedOptions);
     if (launched.ok && deps.isEnabled()) {
       deps.setLastApplied(preparedSnapshot.sourceKind, preparedSnapshot.warnings);
     } else if (!launched.ok) {
@@ -390,6 +450,9 @@ async function startWithSnapshot(
     }
     return launched;
   } catch (err) {
+    if (refused !== undefined) {
+      try { discardRefusedCopy(); } finally { throw refused; }
+    }
     try {
       await publishIfOwnLive();
     } catch {

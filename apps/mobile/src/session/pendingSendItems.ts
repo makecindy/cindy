@@ -1,4 +1,5 @@
-import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { insertUnsentInputs } from '@cindy/maker-shared/agent-input-projection';
+import type { UnsentInput } from '@cindy/device-link';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
 /**
  * 待发送消息 → 消息流渲染项。
@@ -17,7 +18,7 @@ import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source'
  * 未派发条目保持队列 / outbox 顺序。已派发气泡在分组前占据本地用户消息的位置，
  * 正式回流以同一个 clientId 原位替换，不比较控制端与主机的时钟。
  */
-import { queueItemVisibleText, type QueueRowPresentation } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, queueItemVisibleText, type QueueRowPresentation } from '@cindy/maker-shared/queue';
 import { syntheticTriggerKind } from '@cindy/maker-shared/synthetic-trigger';
 import {
   isHookSchedulerOrigin,
@@ -37,6 +38,7 @@ import {
   type SentInlineToken,
 } from '@/session/sentMessageAtoms';
 import type { QueuedRemoteMessage } from '@/session/types';
+import type { RemoteSessionRunStatus } from '@/session/remoteSessionStore';
 import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { queuedMessageReplyQuote } from '@/session/inputProjection';
 import { sentImageGalleryKey, type GetSentMessageImagePreview } from '@/session/sentMessageImagePreviews';
@@ -58,6 +60,8 @@ export type MobilePendingSendPhase =
   | 'sending'
   /** 已被派发出队,消息还没回流。 */
   | 'settling'
+  /** 电脑已持久接收；保留原位气泡等历史，不再显示发送进度。 */
+  | 'accepted'
   /** 本地 outbox:附件还在上传 / 等轮到队首。 */
   | 'uploading'
   /** 本地 outbox:电脑离线,消息留在手机上,连上后自动发出(不算失败)。 */
@@ -90,7 +94,10 @@ export interface MobilePendingSendItem {
   /** Structured quote / pasted-text / Slash atoms used by the optimistic renderer. */
   sentInlineTokens: SentInlineToken[];
   phase: MobilePendingSendPhase;
+  /** The task host owns this row. Its buttons act on exactly this retained generation. */
+  unsentGeneration?: string;
   pendingDelivery?: boolean;
+  historyConfirmation?: MobileOutboxDisplayItem['historyConfirmation'];
   waitingForRemoteAccount?: true;
   /** 队列序号(从 1 起,用于无障碍播报);不在队列里的条目为 null。 */
   queueIndex: number | null;
@@ -148,6 +155,7 @@ export function isPendingSendItemSelected(
 export function isPendingSendItemInteractive(
   item: Pick<MobilePendingSendItem, 'actions' | 'canCancel' | 'phase' | 'queueIndex'>,
 ): boolean {
+  if (item.phase === 'accepted') return false;
   return item.actions !== null
     || (item.canCancel !== false && (item.phase === 'uploading'
       || item.phase === 'failed'
@@ -173,17 +181,32 @@ export function appendPendingSendItems<T extends { key: string }>(
   return remaining.length === 0 ? rendered : [...rendered, ...remaining];
 }
 
-/** Replace only local placeholders; durable echoes win even with stale queue state. */
+/** Keep durable echoes in place, with any still-unconfirmed delivery action below them. */
 export function mergePendingSendItems(
   rendered: readonly MobileMessageRenderItem[],
   pending: readonly MobilePendingSendItem[],
   optimisticClientIds: ReadonlySet<string>,
 ): readonly MobileMessageRenderItem[] {
-  const byId = new Map(pending.map((item) => [item.clientId, item]));
-  const replaced = optimisticClientIds.size === 0 ? rendered : rendered.map((item) =>
-    item.type === 'message' && optimisticClientIds.has(item.message.source.clientId)
-      ? byId.get(item.message.source.clientId) ?? item : item);
-  return appendPendingSendItems(replaced, pending);
+  if (pending.length === 0) return rendered;
+  const byKey = new Map(pending.map((item) => [item.key, item]));
+  const replaced = optimisticClientIds.size === 0 && !pending.some((item) => item.historyConfirmation)
+    ? rendered
+    : rendered.map((item) => {
+      if (item.type !== 'message' || item.message.kind !== 'user') return item;
+      const entry = byKey.get(item.key);
+      if (!entry) return item;
+      if (optimisticClientIds.has(item.message.source.clientId)) return entry;
+      return entry.historyConfirmation ? { ...item, historyConfirmation: entry.historyConfirmation } : item;
+    });
+  const retained = pending.filter(item => item.unsentGeneration);
+  if (retained.length === 0) return appendPendingSendItems(replaced, pending);
+  const seen = new Set(replaced.map(item => item.key));
+  const unsent = retained.filter(item => !seen.has(item.key));
+  const timeline = insertUnsentInputs<MobileMessageRenderItem>(replaced, unsent,
+    item => item.type === 'message' && item.message.kind === 'user'
+      ? Date.parse(item.message.source.createdAt ?? '') : NaN,
+    item => item.type === 'pending_send' ? item.sentAt ?? NaN : NaN);
+  return appendPendingSendItems(timeline, pending);
 }
 
 type PendingSendTextSource = Pick<QueuedRemoteMessage, 'text' | 'chatMessage'>
@@ -365,6 +388,7 @@ export interface BuildPendingSendItemsInput {
   queue: readonly QueuedRemoteMessage[];
   /** 已出队、等回流的落定条目。 */
   settling: readonly QueuedRemoteMessage[];
+  unsent?: readonly UnsentInput<QueuedRemoteMessage>[];
   /** 本地待发条目(附件上传中 / enqueue 在途或失败)。 */
   outbox: readonly MobileOutboxDisplayItem[];
   /** 已回流进消息流的 clientId:正式消息已在流里,气泡不再渲染(避免双显)。 */
@@ -387,10 +411,10 @@ export interface BuildPendingSendItemsInput {
    * 本地待发条目为什么暂时发不出去:手机没网,或电脑离线 / 无响应。只在真正断开时给,
    * 同步中、自动恢复中这类几秒内就过去的状态不算,避免一闪而过的「等待」。
    */
-  outboxWaitingFor?: MobilePendingSendWaitingFor | null;
+  outboxWaitingFor?: Exclude<MobilePendingSendWaitingFor, 'previous'> | null;
 }
 
-export type MobilePendingSendWaitingFor = 'network' | 'computer';
+export type MobilePendingSendWaitingFor = 'network' | 'computer' | 'previous';
 
 /**
  * 组装消息流末尾的待发送气泡项。
@@ -401,9 +425,16 @@ export type MobilePendingSendWaitingFor = 'network' | 'computer';
 export function buildPendingSendItems(input: BuildPendingSendItemsInput): MobilePendingSendItem[] {
   const items: MobilePendingSendItem[] = [];
   const seen = new Set<string>();
+  const checkingHistory = new Set(input.outbox.filter((item) => item.historyConfirmation).map((item) => item.clientId));
+  // A durable ACK and queue/history pushes can arrive in either order. Carry
+  // ownership into whichever row currently reserves this message's position.
+  const acceptedIds = new Set(input.outbox.filter((item) => item.deliveryAccepted
+    && !item.failed && !item.historyConfirmation).map((item) => item.clientId));
 
-  const pushQueued = (item: QueuedRemoteMessage, phase: MobilePendingSendPhase, queueIndex: number | null) => {
-    if (isAnsweredAsyncQuestionClientId(item.clientId) || seen.has(item.clientId) || input.hiddenClientIds.has(item.clientId)) return;
+  const pushQueued = (item: QueuedRemoteMessage, phase: MobilePendingSendPhase, queueIndex: number | null,
+    unsent?: UnsentInput<QueuedRemoteMessage>) => {
+    if ((!unsent && checkingHistory.has(item.clientId)) || isHiddenPendingQueueClientId(item.clientId)
+      || seen.has(item.clientId) || input.hiddenClientIds.has(item.clientId)) return;
     seen.add(item.clientId);
     const attachments = queuedAttachmentThumbs(item, input.previewByOssRef, input.getImagePreview);
     const presentation = queueIndex === null
@@ -424,7 +455,8 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
         pastedTextRanges: item.chatMessage.pastedTextRanges,
         slashCommandRanges: item.chatMessage.slashCommandRanges,
       }),
-      phase,
+      phase: acceptedIds.has(item.clientId) && !input.steeringClientIds.has(item.clientId) && (phase === 'sending' || phase === 'settling') ? 'accepted' : phase,
+      ...(unsent ? { unsentGeneration: unsent.generation, sentAt: unsent.receivedAt } : {}),
       ...(phase === 'queued' && item.waitingForRemoteAccount === true ? { waitingForRemoteAccount: true as const } : {}),
       queueIndex,
       thumbs: attachments.thumbs,
@@ -441,35 +473,44 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     });
   };
 
+  for (const entry of input.unsent ?? []) pushQueued(entry.item, 'failed', null, entry);
   // 落定中在前:它们已经离开队列、最先被派发。
   for (const item of input.settling) {
     if (input.queue.some((queued) => queued.clientId === item.clientId)) continue;
     pushQueued(item, 'settling', null);
   }
-  input.queue.forEach((item, index) => {
+  let visibleQueueIndex = 0;
+  input.queue.forEach((item) => {
+    if (isHiddenPendingQueueClientId(item.clientId)) return;
+    visibleQueueIndex += 1;
     const phase: MobilePendingSendPhase = input.editingClientId === item.clientId
       ? 'editing'
       : input.steeringClientIds.has(item.clientId)
         || input.sendingClientIds.has(item.clientId)
         ? 'sending'
         : 'queued';
-    pushQueued(item, phase, index + 1);
+    pushQueued(item, phase, visibleQueueIndex);
   });
   // 本地 outbox 恒在最后:它们是最晚发出的消息。
   for (const item of input.outbox) {
-    if (isAnsweredAsyncQuestionClientId(item.clientId) || seen.has(item.clientId) || input.hiddenClientIds.has(item.clientId)) continue;
+    if (isHiddenPendingQueueClientId(item.clientId) || seen.has(item.clientId)
+      || (input.hiddenClientIds.has(item.clientId) && !item.historyConfirmation)) continue;
     seen.add(item.clientId);
     const uploadsPending = item.attachmentCount > 0 && item.uploadedCount < item.attachmentCount;
     // 断开时整条投递(含附件上传)都停着:附件没传完也写「等连上」,图片不再转圈。
     // 已交给电脑的条目不是在等着发,保持原有的交接 / 对账状态。
-    const waitingFor = !item.failed && !item.dispatching ? input.outboxWaitingFor ?? null : null;
+    const waitingFor = !item.failed && !item.dispatching && !item.deliveryAccepted
+      ? item.waitingForPrevious ? 'previous' : input.outboxWaitingFor ?? null
+      : null;
     items.push({
       type: 'pending_send',
       key: pendingSendItemKey(item.clientId),
       clientId: item.clientId,
       text: item.quotesEncoded ? stripChatQuoteMarkerLines(item.text) : item.text,
       sentInlineTokens: buildPendingSentInlineTokens(item),
-      phase: item.failed ? 'failed' : waitingFor ? 'waiting' : uploadsPending ? 'uploading' : 'sending',
+      phase: item.historyConfirmation || item.failed ? 'failed'
+        : item.deliveryAccepted ? 'accepted' : waitingFor ? 'waiting' : uploadsPending ? 'uploading' : 'sending',
+      ...(item.historyConfirmation ? { historyConfirmation: item.historyConfirmation } : {}),
       ...(waitingFor ? { waitingFor } : {}),
       ...(item.sentAt !== undefined ? { sentAt: item.sentAt } : {}),
       queueIndex: null,
@@ -479,7 +520,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       attachmentCount: item.attachmentCount,
       uploadedCount: item.uploadedCount,
       errorText: item.errorText,
-      canCancel: item.canCancel,
+      canCancel: item.historyConfirmation ? false : item.canCancel,
       pendingDelivery: item.pendingDelivery,
       actions: null,
       hint: null,
@@ -493,4 +534,23 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
 /** 气泡徽标该不该转圈(未确认发出 / 已出队待回流 / 上传中)。 */
 export function pendingSendSpins(phase: MobilePendingSendPhase): boolean {
   return phase === 'sending' || phase === 'settling' || phase === 'uploading';
+}
+
+/** A durable receipt proves delivery, not that the Agent has started. Old
+ * hosts without that receipt keep the existing caption. History replacement
+ * also clears this hint when a host does not provide a separate running event. */
+export function pendingSendPreparationKey(
+  items: readonly Pick<MobilePendingSendItem, 'phase'>[],
+  status: {
+    turnRunning: boolean;
+    runStatus: Pick<RemoteSessionRunStatus, 'runtimeTurnRunning' | 'sideTaskRunning'>;
+    activityPhase?: string | null;
+    replyStreaming: boolean;
+    blocked: boolean;
+  },
+): 'session.screen.preparing' | null {
+  if (status.turnRunning || status.runStatus.runtimeTurnRunning
+    || status.replyStreaming || status.runStatus.sideTaskRunning || status.blocked
+    || status.activityPhase === 'needs-interaction') return null;
+  return items.some(item => item.phase === 'accepted') ? 'session.screen.preparing' : null;
 }

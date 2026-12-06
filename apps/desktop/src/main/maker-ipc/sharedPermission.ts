@@ -32,6 +32,23 @@ export function createSharedPermission(): SharedPermission {
   };
 }
 
+/** Hold the first answer while execution is paused. Cancellation still uses settle. */
+export function guardSharedPermissionAnswer(
+  shared: SharedPermission,
+  pending: { deferredDecision?: InteractionDecision },
+  isCurrent: () => boolean,
+  isPaused: () => boolean,
+): void {
+  shared.decide = (decision) => {
+    if (decision.kind !== 'permission' || shared.decision || pending.deferredDecision || !isCurrent()) return false;
+    if (isPaused()) {
+      pending.deferredDecision = decision;
+      return true;
+    }
+    return shared.settle(decision);
+  };
+}
+
 export function isExpiredPermissionDecision(decision: InteractionDecision): boolean {
   return (
     decision.kind === 'permission' &&

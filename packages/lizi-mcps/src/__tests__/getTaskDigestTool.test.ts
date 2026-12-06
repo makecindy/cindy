@@ -23,7 +23,7 @@ function parse(result: { content: Array<{ type: string; text?: string }> }) {
   return { text: block.text, json: JSON.parse(block.text) as Record<string, unknown> };
 }
 
-const longText = '这件任务在等主人确认是否删除旧的数据表并迁移索引'.repeat(30);
+const longText = '这件任务在等用户确认是否删除旧的数据表并迁移索引'.repeat(30);
 const digest: TaskDigestWire = {
   session_id: 'laptop::s-9',
   device: 'MacBook',
@@ -75,6 +75,35 @@ describe('get_task_digest', () => {
   it('leaves a short digest untouched', () => {
     const short = { ...digest, title: '修登录', last_user_ask: '先修登录', last_assistant_line: '好', pending_question: null, error: null, pr_status: null };
     expect(boundTaskDigest(short)).toEqual(short);
+  });
+
+  // 2026-12-02 回归：get_task_digest 保留 current_route.model_group，并在超过 2KB 预算时优先剥离 model_group 而不是裁光正文。
+  it('preserves current_route.model_group when within budget and trims it under extreme pressure', () => {
+    const withGroup: TaskDigestWire = {
+      ...digest,
+      title: '修登录',
+      last_user_ask: '把模型换成专家',
+      last_assistant_line: '已切换',
+      pending_question: null,
+      error: null,
+      pr_status: null,
+      current_route: {
+        ...digest.current_route!,
+        model_group: { id: 'expert', name: '专家' },
+      },
+    };
+    expect(boundTaskDigest(withGroup).current_route?.model_group).toEqual({ id: 'expert', name: '专家' });
+
+    const oversized: TaskDigestWire = {
+      ...withGroup,
+      current_route: {
+        ...digest.current_route!,
+        model_group: { id: 'expert', name: '专'.repeat(600) },
+      },
+    };
+    const bounded = boundTaskDigest(oversized);
+    expect(new TextEncoder().encode(JSON.stringify(bounded)).length).toBeLessThanOrEqual(TASK_DIGEST_MAX_BYTES);
+    expect(bounded.current_route?.model_group).toBeUndefined();
   });
 
   it.each([false, true])('retains the opening and final blocker of a long reply (budget pressure=%s)', async (pressure) => {
@@ -152,5 +181,59 @@ describe('get_task_digest', () => {
 
   it('is not offered by hosts that cannot build a digest', () => {
     expect(setup({}).has('get_task_digest')).toBe(false);
+  });
+
+  // Value: boundTaskDigest preserves provider_device_id and last_route_change normally,
+  // and sheds optional attribution / device name under extreme byte pressure without mutating raw input.
+  // Gap: prior budget tests had no route-source or last_route_change fields.
+  // Minimal input: normal digest with route attribution, plus oversized model ID forcing graceful shedding.
+  // Tier: unit.
+  it('preserves route source and last_route_change normally, and sheds them cleanly under 2KB pressure', async () => {
+    const withAttribution: TaskDigestWire = {
+      ...digest,
+      title: '跨机任务',
+      last_user_ask: '继续跑',
+      last_assistant_line: '已切换',
+      pending_question: null,
+      error: null,
+      pr_status: null,
+      current_route: {
+        ...digest.current_route!,
+        provider_device_id: 'mac-studio',
+        source_kind: 'device',
+        provider_device_name: 'Mac Studio',
+      },
+      last_route_change: {
+        at: '2026-11-28T10:00:00.000Z',
+        by: 'model-group',
+        reason: 'provider_safety_refusal',
+        from: { harness: 'claude-code', model: 'claude-opus-4-6', provider_id: 'anthropic', provider_device_id: 'local' },
+        to: { harness: 'codex', model: 'gpt-5.5', provider_id: 'openai', provider_device_id: 'mac-studio' },
+      },
+    };
+    const reg = setup({ taskDigest: async () => ({ ok: true as const, digest: withAttribution }) });
+    const normal = parse(await reg.call('get_task_digest', { session_id: withAttribution.session_id }));
+    expect(new TextEncoder().encode(normal.text).length).toBeLessThanOrEqual(TASK_DIGEST_MAX_BYTES);
+    expect(normal.json).toMatchObject({
+      ok: true,
+      current_route: { provider_device_id: 'mac-studio', source_kind: 'device', provider_device_name: 'Mac Studio' },
+      last_route_change: { by: 'model-group', reason: 'provider_safety_refusal' },
+    });
+
+    const tight: TaskDigestWire = {
+      ...withAttribution,
+      current_route: { ...withAttribution.current_route!, model: 'm'.repeat(1450) },
+    };
+    const tightReg = setup({ taskDigest: async () => ({ ok: true as const, digest: tight }) });
+    const squeezed = parse(await tightReg.call('get_task_digest', { session_id: tight.session_id }));
+    expect(new TextEncoder().encode(squeezed.text).length).toBeLessThanOrEqual(TASK_DIGEST_MAX_BYTES);
+    expect(squeezed.json).toMatchObject({
+      ok: true,
+      current_route: { provider_device_id: 'mac-studio', source_kind: 'device' },
+    });
+    expect(squeezed.json).not.toHaveProperty('last_route_change');
+    expect(squeezed.json.current_route).not.toHaveProperty('provider_device_name');
+    // Caller's nested object must remain unmutated.
+    expect(tight.current_route?.provider_device_name).toBe('Mac Studio');
   });
 });

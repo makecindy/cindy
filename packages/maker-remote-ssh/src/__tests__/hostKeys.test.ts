@@ -46,6 +46,12 @@ describe('hostKeyId', () => {
     expect(hostKeyId('example.com', 22)).toBe('example.com:22');
     expect(hostKeyId('example.com', 2222)).toBe('example.com:2222');
   });
+
+  it('uses hostKeyAlias when provided, and falls back to hostname:port when absent or empty', () => {
+    expect(hostKeyId('example.com', 22, 'cindy-device-abc')).toBe('cindy-device-abc');
+    expect(hostKeyId('example.com', 2222, undefined)).toBe('example.com:2222');
+    expect(hostKeyId('example.com', 2222, '')).toBe('example.com:2222');
+  });
 });
 
 describe('decideHostKey', () => {
@@ -91,6 +97,23 @@ describe('FileHostKeyStore', () => {
     expect(await reopened.get('one:22')).toBe('SHA256:new');
     expect(await reopened.get('two:22')).toBe('SHA256:other');
     await expect(store.set('one:22', 'SHA256:unreviewed')).rejects.toThrow();
+  });
+
+  // SSH access to the person's own devices (decision 8): a host key received from the device itself is pinned
+  // under its HostKeyAlias, replacing an older value for that alias only and rereading the file first.
+  it('pins a verified key under its alias without touching other entries', async () => {
+    const store = new FileHostKeyStore(filePath);
+    await store.set('one:22', 'SHA256:tofu');
+    expect(await store.pin('cindy-device-abc', 'SHA256:first')).toBe(true);
+    // Another process (or an earlier version) wrote the file meanwhile: the pin rereads it.
+    const onDisk = JSON.parse(await fs.readFile(filePath, 'utf8')) as Record<string, string>;
+    await fs.writeFile(filePath, JSON.stringify({ ...onDisk, 'two:22': 'SHA256:external' }));
+    expect(await store.pin('cindy-device-abc', 'SHA256:rekeyed')).toBe(true);
+    expect(await store.pin('cindy-device-abc', 'SHA256:rekeyed')).toBe(false);
+    expect(JSON.parse(await fs.readFile(filePath, 'utf8'))).toEqual({
+      'one:22': 'SHA256:tofu', 'two:22': 'SHA256:external', 'cindy-device-abc': 'SHA256:rekeyed',
+    });
+    if (process.platform !== 'win32') expect((await fs.stat(filePath)).mode & 0o777).toBe(0o600);
   });
 
   it('preserves trust when confirmation expires while the temporary file is written', async () => {

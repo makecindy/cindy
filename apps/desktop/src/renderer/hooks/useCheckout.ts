@@ -49,8 +49,11 @@ export function useCheckout(
   supported: boolean,
   onBusyChange?: (busy: boolean) => void,
   observeSessionActivity = false,
+  onAutoWorktree?: (branch: string) => boolean,
 ) {
   const { t } = useTranslation();
+  const onAutoWorktreeRef = useRef(onAutoWorktree);
+  onAutoWorktreeRef.current = onAutoWorktree;
   const key = JSON.stringify([repo, deviceId]);
   const currentKey = useRef(key);
   currentKey.current = key;
@@ -394,6 +397,14 @@ export function useCheckout(
         const status = await refresh(branch);
         if (!status || !isCurrent()) return;
         if (status.blocked) {
+          if (
+            (status.blocked === 'busy' ||
+              status.blocked === 'operation' ||
+              status.blocked === 'occupied') &&
+            onAutoWorktreeRef.current?.(branch)
+          ) {
+            return;
+          }
           reportError(status.blocked, status, branch);
           return;
         }
@@ -505,6 +516,11 @@ export function useCheckout(
       toast.update(notice.id, notice.message, { action: notice.action });
     }
   }, [state.busy, state.status, state.receipt]);
+  const closeDialog = useCallback(() => update({ dialog: undefined }), [update]);
+  const usedWorktree = useCallback(() => {
+    dismissError();
+    update({ dialog: undefined, error: undefined });
+  }, [dismissError, update]);
   return {
     ...(state.key === key ? state : { key }),
     refresh,
@@ -512,9 +528,7 @@ export function useCheckout(
     performSwitch,
     undo,
     restore,
-    closeDialog: () => update({ dialog: undefined }),
-    usedWorktree: () => {
-      update({ dialog: undefined, error: undefined });
-    },
+    closeDialog,
+    usedWorktree,
   };
 }

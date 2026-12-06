@@ -36,8 +36,35 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
 | `protocol` | 目前只有 `acp` 生效;其它值保留但不生效,也不出现在安装确认里 |
 | `entry` | `node.entries` 里的一项 |
 | `locales` | 可选,按语言给 `name` / `description`;找不到时用同语言其它地区,再回到默认文案 |
+| `hostModelRouting` | 可选,声明该 Harness 支持接入 Cindy 宿主侧模型路由与账号池(`{ protocols: ("openai-responses" \| "openai-chat" \| "anthropic-messages")[], providers?: string[] }`) |
 
 最多 4 项。旧版 Cindy 把整个字段当未知字段保留,不拒装也不生效。
+
+### 宿主模型路由（账号无关 Harness）
+
+外部 CLI 本身支持自定义推理端点、希望复用 Cindy 自己的模型供应商与账号池（如 xAI／SuperGrok 订阅账号池、用户自定义的 BYOM 供应商），而**不需要插件自己做一套独立登录**时，在 `harnesses[]` 条目里声明 `hostModelRouting`：
+
+```json
+{
+  "id": "grok",
+  "name": "Grok Harness",
+  "protocol": "acp",
+  "entry": "grok-acp.js",
+  "hostModelRouting": {
+    "protocols": ["openai-responses"]
+  }
+}
+```
+
+- `protocols`（必填，非空数组）：该 Harness 能说哪些上游模型协议，取值为 `openai-responses`、`openai-chat`、`anthropic-messages`。
+- `providers`（可选）：只允许配对特定宿主供应商前缀（例如 `["xai"]`）；省略时按协议自动匹配 Cindy 宿主代理支持的供应商（xAI 订阅账号池及用户自定义供应商）。
+- **UI 呈现**：不单独上报 `models` 的纯宿主路由 Harness 不会在模型选择器左栏多占一个重复标签，而是直接出现在匹配模型行的「执行引擎（Harness）」选择器里。
+- **单会话环回代理与注入环境变量**：当任务选择 `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` 时，Cindy 在主进程按会话启动一个仅监听 `127.0.0.1:0`、带一次性随机 Bearer token 的模型代理，并把 4 个环境变量注入入口进程：
+  - `CINDY_HOST_MODEL_PROXY_URL`：代理 base URL（带 `/v1` 前缀，如 `http://127.0.0.1:54321/v1`）
+  - `CINDY_HOST_MODEL_PROXY_TOKEN`：本次会话专用的一次性 Bearer token
+  - `CINDY_HOST_MODEL_PROTOCOL`：协商好的协议（如 `openai-responses`）
+  - `CINDY_HOST_MODEL_ID`：上游 wire 模型 ID
+- **安全边界**：真实 OAuth token 与 API Key 永不离开 Cindy 主进程；代理严格把请求体 `model` 钉死到本会话授权的单个模型，并仅放行对应协议的推理路径；会话结束、取消、切换模型或切换 Cindy 账号时立即吊销 token 并关闭代理。入口只需把外部 CLI 指向 `CINDY_HOST_MODEL_PROXY_URL` 并使用 `CINDY_HOST_MODEL_PROXY_TOKEN` 作为 API Key 即可。
 
 ### 安装确认
 
@@ -94,9 +121,12 @@ Cindy 存下最新状态,显示引擎列表时只读这份记录,**不调用插�
 探测会话里逐个切换模型读取(不发提示,不会调用模型)。不认识的档位 id 会被跳过;不发 `efforts` 的模型
 没有可选档位。
 
-**工作模式**:发布了 `modes` 时,输入框的权限菜单列出这些模式,末尾固定是 Cindy 的「全部允许」;没发布时是
-「逐项确认 / 全部允许」。用户切换模式时 Cindy 让 Agent 切到对应模式(ACP 的 `mode` 配置项),Agent 请求权限时
-仍由用户逐个确认,选「全部允许」才自动同意。
+**工作模式**:发布了 `modes` 时,输入框的权限菜单列出这些模式,可用时由 Cindy 补入「自动审批」,末尾固定是 Cindy 的「全部允许」;没发布时是
+「逐项确认 / 自动审批 / 全部允许」。用户切换模式时 Cindy 让 Agent 切到对应模式(ACP 的 `mode` 配置项;Agent 未声明 `auto` 时切回其 `default`/`ask` 模式)。在 `auto` 档
+（非计划模式）,Agent 的 `session/request_permission` 与 Cindy 宿主侧权限复核会走 Cindy 统一自动审批:可放行的操作
+自动同意,需要用户决定或自动审批不可用时再请用户确认。其他非「全部允许」档位的普通权限请求由用户逐个确认;
+普通会话中已挂载的第一方 MCP 工具在这些档位仍遵循 Cindy 的工具审批策略,其中允许自动批准的调用可直接同意。
+若 Agent 声明 `plan` 或 `acceptEdits`，它还须提供 `auto`、`default` 或 `ask`，Cindy 才能切到自动审批。远程任务以执行端公布的权限档位为准。旧执行端未公布 `auto` 时，更新执行端 Cindy 后才能使用该档。
 
 **插话**:ACP v1 每个会话同一时间只跑一个 prompt,没有「往正在跑的这一轮里补一句」的方法。Agent 支持生态里通行的
 `_session/steering` 扩展(claude-agent-acp、codex-acp 等已实现)时,在 `initialize` 结果的**顶层** `_meta` 里声明
@@ -130,7 +160,7 @@ Agent(或入口)能做到时,在 `initialize` 结果的**顶层** `_meta` 里声
 渠道规则允许时会直接同意读取和搜索，其余请求走审批。只允许文字回复的轮次拒绝全部工具请求。
 
 `toolCall.kind` 照 ACP 填写(`read`、`edit`、`delete`、`execute` 等),执行命令时把命令放在 `rawInput.command`:聊天的安全
-规则按它们判断,例如群聊里不能删除文件。没有声明的 Agent 收不到这类轮次,聊天里提示当前引擎不支持,主人私聊的普通消息
+规则按它们判断,例如群聊里不能删除文件。没有声明的 Agent 收不到这类轮次,聊天里提示当前引擎不支持,本人私聊的普通消息
 照常运行;任务处在「全部允许」时这类轮次同样不运行,与内置引擎一致。声明了就必须做到,做不到时不要声明。
 
 ### 入口进程
@@ -165,6 +195,20 @@ npm 的 `.cmd` 启动器，从可信的安装目录定位该包声明的 JavaScr
 
 引擎在安装插件的电脑上运行。手机可以选择被控电脑提供的引擎来新建普通任务。每次新建本机任务的自动化也可以选择插件引擎。
 
+### 接收用户的自定义提示词
+
+Cindy 不把自己的系统提示词交给插件引擎，但会按 ACP 标准字段 `systemPrompt` 交出用户在「个性化 → 自定义提示词」
+里写的指令。入口在 `initialize` 回包里声明 `agentCapabilities.sessionCapabilities.systemPrompt: {}` 后，Cindy 在
+`session/new`、`session/load`、`session/resume` 里带上 `systemPrompt: { mode: "append", content: [{ type: "text", text }] }`；
+没有声明就不发。
+
+- **只在真能放进系统级指令时声明**。收到却用不上(模式不支持、内容过长等)时，按 ACP 要求返回错误(推荐
+  `-32602`)、不建会话，不要悄悄丢掉。Agent 自己不支持时，入口可以替它实现，例如写进这次启动私有的 Agent 定义或规则，
+  同样只对这一次启动生效、不改用户的全局配置。
+- 隔离的伙伴任务与只读审查任务不带。同账号远程任务(`--cindy-remote-workspace`)带的是任务所在电脑上那位用户的指令；
+  分享受邀者任务(`--cindy-guest-workspace`)带的是**受邀者**的指令，不是分享者的。把它当作对方写的文字处理：
+  不要让其中的内容触发读取这台电脑的文件，例如 Agent 规则里的文件引用语法要先转义。
+
 ### 让用户的其他电脑与分享好友免装使用
 
 用户可以在自己账号的另一台电脑上新建任务，也可以把引擎分享给好友——对方无需安装插件或 CLI，就能让
@@ -180,6 +224,8 @@ Agent 自带的读写文件、执行命令的工具只能碰到 Agent 所在的�
 
 - 同账号远程任务启动时，入口进程的 `process.argv` 会收到固定参数 `--cindy-remote-workspace`；
 - 跨账号分享受邀者任务启动时，入口进程的 `process.argv` 会收到 `--cindy-remote-workspace` 和 `--cindy-guest-workspace`。
+
+同账号本机应用可使用[工具限制模式（§4.6.4.1）](#4641-同账号本机应用的工具限制模式)。
 
 看到 `--cindy-remote-workspace` 时入口必须做到：
 
@@ -199,12 +245,13 @@ Agent 自带的读写文件、执行命令的工具只能碰到 Agent 所在的�
 - **关掉 Agent 在分享者本机直接发起网页抓取的工具**（如 `WebFetch` / `tool-web`），防止受邀者借分享者网络访问内网地址；
   Cindy 会在受邀者自己的电脑上通过 `cindy_exec` 提供 `WebFetch`。
 
-Cindy 在 `session/new` 的 `mcpServers` 里交给 Agent 的全部是任务所在电脑的工具(HTTP 传输，
+普通远程工作区中，Cindy 在 `session/new` 的 `mcpServers` 里交给 Agent 的全部是任务所在电脑的工具(HTTP 传输，
 带 `Authorization` 头)。其中 `cindy_exec` 提供 `Bash`、`BashOutput`、`KillShell`、`Read`、`Write`、`Edit`、
 `NotebookEdit`(受邀者任务还包含在受邀者本机执行的 `WebFetch`)，在任务所在电脑上执行。Agent 握手时没有声明 `mcpCapabilities.http` 的，这类任务会被拒绝；
 Agent 实际能连 HTTP 的 MCP 服务却没有声明时，由入口在转发 `initialize` 的回包时补上。
 `session/new` 的 `cwd` 是一个只含项目说明文件的目录，路径仅用于对话，不代表项目在这台电脑上。
-Agent 收不到 Cindy 的系统提示，Cindy 会在新会话的第一条消息前附一段说明，告诉它项目在哪、该用哪些工具。
+Agent 收不到 Cindy 自己的系统提示词，Cindy 会在新会话的第一条消息前附一段说明，告诉它项目在哪、该用哪些工具；
+声明了 `systemPrompt` 的入口另外会收到用户的自定义提示词，见[接收用户的自定义提示词](#接收用户的自定义提示词)。
 
 Cindy 按工具调用里的名称和参数显示卡片，并在用户同意后核对随后执行的操作。Agent 把这些工具报告成别的样子时
 (例如套一层通用的 MCP 调用器，真正的参数嵌在里面)，入口在转发 `session/request_permission` 与
@@ -232,6 +279,25 @@ worker 只返回账号可显示的快照，例如：
 时间使用 Unix 毫秒，额度填剩余百分比（0–100），余额填币种及十进制字符串。只返回有依据的字段：
 可单独提供窗口或余额，也可两者都提供。标签应能区分套餐、模型组和周期。账号用量按需读取，
 请把凭据留在 worker，避免把快照写入引擎列表。任务本身的上下文占用继续由 ACP `usage_update` 上报。
+
+### 上报单次模型请求输出（生成速度更准确，可选）
+
+Cindy 默认会根据 `agent_message_chunk`、`agent_thought_chunk`、工具暂停区间与 `session/prompt` 返回的 `usage`（含可选 `thoughtTokens`）计算插件引擎的实时 `tok/s` 与轮次速度曲线，普通插件无需额外改动。
+
+如果你的入口能在多步工具回合中途拿到单次模型请求的真实输出 token，可以在每次请求结束时的 `usage_update` 通知里附带 `_meta.cindy.requestUsage`（也可省略 `used`/`size` 单独发送一条 `usage_update`）：
+
+```json
+{
+  "sessionUpdate": "usage_update",
+  "_meta": {
+    "cindy": {
+      "requestUsage": { "outputTokens": 420, "thoughtTokens": 180, "durationMs": 3200 }
+    }
+  }
+}
+```
+
+`outputTokens` 为该次模型请求的输出 token（正整数，含思考），`thoughtTokens` 与 `durationMs` 可选。该扩展仅用于展示生成速度与请求刻度，不参与费用或账本统计；旧版 Cindy 会忽略 `_meta`。
 
 ### 多个账号
 
@@ -261,11 +327,35 @@ worker 只返回账号可显示的快照，例如：
    - `accountLoginCancel({ harnessId, accountDir? })` → `{ ok: true }`，结束正在等待的登录。
    - `usage` 多一个可选参数 `accountDir`，返回那个账号的用量。窗口可以加 `windowMinutes`(窗口长度，例如 5 小时为 300)和 `models`(这个窗口只限这些模型)，
      Cindy 据此优先用快要作废的额度。
-4. 让 Cindy 能换号：Agent 在 `session/new`、`session/load`、`session/resume`、`session/prompt` 因账号原因失败时，入口在 JSON-RPC 错误里加
-   `error.data._meta.cindy = { kind: "usage-limit" | "auth-required" | "overloaded", resetsAt?: <毫秒>, model? }`：额度用完(有周期重置的给 `resetsAt`，
-   余额不足这类没有重置时刻的不给)、需要重新登录、服务繁忙或限流。其余消息原样转发。没有分类时 Cindy 只能识别启动失败和 `-32000` 登录失效。
+4. 让 Cindy 能换号与识别连接故障：Agent 在 `session/new`、`session/load`、`session/resume`、`session/prompt` 因账号或网络/代理原因失败时，入口在 JSON-RPC 错误里加
+   `error.data._meta.cindy = { kind: "usage-limit" | "auth-required" | "overloaded" | "network-error", resetsAt?: <毫秒>, model?, proxy? }`：额度用完(有周期重置的给 `resetsAt`，
+   余额不足这类没有重置时刻的不给)、需要重新登录、服务繁忙或限流、上游或出站代理不可达(`proxy` 可选，只放脱敏后的 `host:port` 或不含凭证的代理地址，避免把断网/代理拒连误判为账号故障或无法恢复历史会话；注意旧版 Cindy 会把 `session/load`/`session/resume` 的非账号错误视作无法恢复历史会话，需兼容旧端时优先在 `session/new` 和 `session/prompt` 上报 `network-error`)。若引擎向 `PUT /harnesses` 发布了具体模型列表，`session/new` 须返回对应 `model` 配置项，否则新建会话在缺少可用模型时会快速失败而不是继续发送 `session/prompt`（仅默认模型的引擎保持不发 `models` 列表即可）。其余消息原样转发。没有分类时 Cindy 只能识别启动失败和 `-32000` 登录失效。
 
 旧版 Cindy 不会传这个参数，也不会调用这些方法，插件照旧按原有登录运行。
+
+### 让用户到模型供应商里管理引擎
+
+引擎的账号、用量、模型开关和显示名都在 Cindy 的「设置 → 模型供应商」里管理，设置页不必自己再做一套。
+放一个按钮，在点击时请 Cindy 打开那一页并选中这个引擎：
+
+```js
+button.addEventListener('click', async () => {
+  const response = await fetch('/harnesses/open-settings', {
+    method: 'POST',
+    body: JSON.stringify({ id: 'dsh' }),
+  });
+  if (!response.ok) hint.hidden = false; // 例如「请到 设置 → 模型供应商 → DeepSeek Harness 管理账号」
+});
+```
+
+- `id` 只能是本插件 `harnesses` 里声明的引擎。Cindy 在主窗口打开「设置 → 模型供应商」并选中它，成功时回
+  `{ "ok": true }`。这只是导航：不改任何设置，也不返回引擎或账号的任何信息。
+- 必须紧跟用户在这个页面里的一次点击或按键：Cindy 只认它自己看到的那一次操作，约 3 秒内有效，用过即失效。
+  页面加载时、定时器里或没有用户操作时调用得到 403；同一次操作不能既打开设置页、又用于派活或打开任务页。
+- 始终保留一句文字引导。不支持这个接口的 Cindy、手机和远程查看的设置页返回 404，没有可显示设置的窗口时
+  返回 503；请求不成功时让用户按文字自己过去。
+- 想只在能用的地方显示按钮，页面加载时 `GET` 同一路径：支持的 Cindy 回 405（它只收 POST），其余回 404。
+  这次探测不需要用户操作，也不会打开任何界面。
 
 ### 联调与生产实践常见坑
 
@@ -277,3 +367,18 @@ worker 只返回账号可显示的快照，例如：
 4. **配置／模型探测必须响应取消并回收子进程**：用临时会话探测模型列表与 `efforts` 时，必须给探测加硬超时与并发上限，桥接取消或插件停用时立即中止探测子进程，并在升级 CLI 后回收旧安装目录。
 5. **外部 CLI 的工具数量上限**：部分外部 CLI 对所有 MCP 暴露的总工具数有共享上限，超限时可能丢弃后续工具；确保你的入口不额外膨胀冗余工具，并让 Cindy 的插件网关与 Orca 发现入口保持可用。
 6. **环境变量**：插件入口默认沿用基础环境和已有代理兼容；需要完整的 Proxy、证书或 CLI 环境时，声明 `node.inheritEnv: true`，按 [§4.12](plugin-node-worker.md#继承宿主环境) 全量继承执行宿主已有的环境。它不额外加载用户终端 shell 配置。CLI 专有路径或配置仍可通过插件设置提供，不假定宿主已持有所需变量。
+
+### 子代理对话
+
+Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引擎可在父会话发
+`subagent_update`（`update.sessionId` 是子会话 ID），随后在子会话的
+`session/update` 中上报公开消息、工具调用和结果。Cindy 按父任务保存这些记录。
+同一个子会话可以继续工作；发布新的 `state` 即可。仅当客户端声明该能力时发送这些通知。
+
+## 4.6.4.1 同账号本机应用的工具限制模式
+
+引擎能完全关闭自带工具时，可在 `PUT /harnesses` 的可用条目里同时发布 `remoteWorkspace: true` 和 `hostToolsOnly: true`。Cindy 对这类应用任务同时传入 `--cindy-remote-workspace` 与 `--cindy-host-tools-only`。
+
+- 在该进程中禁用自带读写、命令、联网、子代理、用户配置中声明的 MCP 及其他工具。只注册 ACP 会话请求 `mcpServers` 提供的唯一 HTTP MCP。使用本次进程自己的配置，保留模型登录。若无法满足，请拒绝启动或拒绝会话请求。
+- 在 `session/new`、`session/resume` 或 `session/load`，接收 `_meta.cindy.hostToolsOnly: true` 及 `_meta.cindy.storageDirectory`。把应用会话历史放在这个宿主分配的目录，拒绝恢复目录之外的会话。只有应用限制生效、MCP 初始化完成后，才在会话结果返回 `_meta.cindy.hostToolsOnly: true`。未确认时 Cindy 会结束进程。
+- 在工具调用通知及权限请求中，用 `name: "mcp:<server>:<tool>"` 标识应用工具。后续 `tool_call_update` 可以用已报告的 `toolCallId` 关联。Cindy 拒绝其他工具的权限请求，收到越界调用报告时结束会话。插件入口本身负责在工具执行前禁用这些能力。

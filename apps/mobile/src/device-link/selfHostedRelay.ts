@@ -5,14 +5,14 @@
  * - 非秘密设置在 AsyncStorage `cindy.mobile.self-hosted-relay.v2.<账号 key>`:没有这条 = 官方中转;
  *   有 = `{ mode: 'self-hosted', relayId, name, baseUrl, role, deviceId, ownerPublicKey }`。
  * - 中转设备凭证与本机签名密钥种子(§16)作为一个 JSON `{ credential, seed }` 存在安全存储
- *   `cindy.selfHostedRelay.credential.v2.<账号 key 的 SHA-256 前 32 位>`,`WHEN_UNLOCKED_THIS_DEVICE_ONLY`:
+ *   `cindy.selfHostedRelay.credential.v2.<账号 key 的 SHA-256 前 32 位>`,`WHEN_UNLOCKED_THIS_DEVICE_ONLY`（CarPlay 构建由 secureStorage 限定为 `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`）:
  *   不随备份迁到别的手机,也不进日志与诊断。
  * - v1(设备签名之前)的条目没有签名密钥,电脑不再接受这台手机发出的未签名消息:读到时按官方中转处理,
  *   并尽力删除,用户需要重新加入。
  *
  * 账号切换时(authOwnerGeneration 同步发布)先清空内存路由,再读新账号的设置;读完之前
  * device-link 不建连(selfHostedRelayRouting.waitForSelfHostedRelayRoute)。退出登录只清内存路由,
- * 本机设置留给同一账号下次登录:中转成员资格属于「这台手机 + 这个账号」,重新加入要主人再同意一次。
+ * 本机设置留给同一账号下次登录:中转成员资格属于「这台手机 + 这个账号」,重新加入要用户再同意一次。
  */
 import { useSyncExternalStore } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -53,11 +53,11 @@ interface StoredRelayConfig {
   relayId: string;
   name: string;
   baseUrl: string;
-  /** 手机只能作为成员加入;主人设备只在电脑上。 */
+  /** 手机只能作为成员加入;所有者设备只在电脑上。 */
   role: 'member';
   /** 加入时上报、证书里的设备 ID(= 官方登录的设备 ID),签名与退出中转时用。 */
   deviceId: string;
-  /** 加入链接里的主人公钥。 */
+  /** 加入链接里的所有者公钥。 */
   ownerPublicKey: string;
   /** 别人分享给本账号的中转(§5.5);`ownerName` 是分享者的名字。 */
   shared?: { ownerName: string | null };
@@ -352,7 +352,7 @@ async function leaveRelayBestEffort(config: StoredRelayConfig, credential: strin
       signal: controller.signal,
     });
   } catch {
-    // 中转已停用或连不上:主人在电脑上仍能移除这台手机。
+    // 中转已停用或连不上:用户在电脑上仍能移除这台手机。
   } finally {
     clearTimeout(timer);
   }

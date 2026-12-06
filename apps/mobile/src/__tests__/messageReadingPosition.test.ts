@@ -1,10 +1,25 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { clearMessageReadingPositions, messageReadingPosition } from '../session/messageReadingPosition';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { invalidateMobileAuthOwnerForSwitch, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  clearMessageReadingPositions,
+  clearPersistedMessageReadingPositions,
+  flushMessageReadingPositions,
+  hydrateMessageReadingPositions,
+  installMessageReadingPositionStorage,
+  messageReadingPosition,
+  shouldRestoreMobileReadingPosition,
+} from '../session/messageReadingPosition';
 
 const position = { anchor: { key: 'message-4', viewportOffset: -32 }, atEnd: false };
 describe('recent message reading positions', () => {
-  beforeEach(() => { setMobileAuthOwner('reader'); clearMessageReadingPositions(); });
+  beforeEach(() => {
+    installMessageReadingPositionStorage(undefined);
+    setMobileAuthOwner('reader');
+    clearMessageReadingPositions();
+  });
+  afterEach(() => {
+    installMessageReadingPositionStorage(undefined);
+  });
   it('restores synchronously without sharing between devices or tasks', () => {
     messageReadingPosition('a', 'task').write(position);
     expect(messageReadingPosition('a', 'task').read()).toEqual(position);
@@ -28,5 +43,197 @@ describe('recent message reading positions', () => {
     expect(old.read()).toBeUndefined();
     messageReadingPosition('a', '7').write({ anchor: null, atEnd: true });
     expect(messageReadingPosition('a', '7').read()).toEqual({ anchor: null, atEnd: true });
+  });
+  it('invalidates saved reading bookmarks when newer tail messages arrived', () => {
+    const withTail = { ...position, readingTail: { clientId: 'message-9' } };
+    const bookmark = messageReadingPosition('a', 'task');
+    bookmark.write({ ...withTail, readingTail: { ...withTail.readingTail, hasEarlier: () => true } });
+    expect(bookmark.read()).toEqual(withTail);
+    expect(shouldRestoreMobileReadingPosition(withTail, { clientId: 'message-9' })).toBe(true);
+    expect(shouldRestoreMobileReadingPosition(withTail, undefined)).toBe(true);
+    expect(shouldRestoreMobileReadingPosition(withTail, { clientId: 'message-10' })).toBe(false);
+    expect(shouldRestoreMobileReadingPosition({ anchor: null, atEnd: true }, { clientId: 'message-9' })).toBe(false);
+    expect(shouldRestoreMobileReadingPosition(position, { clientId: 'message-10' })).toBe(true);
+  });
+  it('persists bookmarks across restarts, preserves reading tail metadata, and clears on logout/switch', async () => {
+    const store = new Map<string, string>();
+    const port = {
+      getItem: async (k: string) => store.get(k) ?? null,
+      setItem: async (k: string, v: string) => { store.set(k, v); },
+      removeItem: async (k: string) => { store.delete(k); },
+      getAllKeys: async () => [...store.keys()],
+    };
+    installMessageReadingPositionStorage(port);
+    setMobileAuthOwner('account-a');
+    const saved = {
+      anchor: {
+        key: 'message-12',
+        identityKey: 'msg:c-12',
+        viewportOffset: -48,
+        fallbacks: [
+          { key: 'work-11', identityKey: 'work:11', viewportOffset: -120 },
+          { key: 'message-10', viewportOffset: -200 },
+        ],
+      },
+      atEnd: false,
+      readingTail: {
+        clientId: 'c-20',
+        storedId: 's-20',
+        precedingClientId: 'c-19',
+        range: { key: 'work-1', firstId: 'm-1', count: 4 },
+      },
+    };
+    messageReadingPosition('dev-1', 'task-1').write(saved);
+    await flushMessageReadingPositions();
+    expect(store.size).toBe(1);
+
+    // Simulate cold restart for the same account, including a pre-hydration handle lookup.
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('account-a');
+    const preHydratedHandle = messageReadingPosition('dev-1', 'task-1');
+    expect(preHydratedHandle.read()).toBeUndefined();
+    // Simulate a live write to a different task before hydration settles.
+    const live = { anchor: { key: 'live-1', viewportOffset: 0 }, atEnd: false };
+    messageReadingPosition('dev-1', 'task-live').write(live);
+    await hydrateMessageReadingPositions();
+    expect(preHydratedHandle.read()).toEqual(saved);
+    expect(messageReadingPosition('dev-1', 'task-1').read()).toEqual(saved);
+    expect(messageReadingPosition('dev-1', 'task-live').read()).toEqual(live);
+
+    // Same account ID in another realm cannot read global's persisted bookmarks.
+    setMobileAuthOwner('account-a', 'cn');
+    await hydrateMessageReadingPositions();
+    expect(messageReadingPosition('dev-1', 'task-1').read()).toBeUndefined();
+
+    // Account B cannot read account A's persisted bookmarks.
+    setMobileAuthOwner('account-b');
+    await hydrateMessageReadingPositions();
+    expect(messageReadingPosition('dev-1', 'task-1').read()).toBeUndefined();
+
+    // Logout purges all persisted reading bookmark keys.
+    await clearPersistedMessageReadingPositions();
+    expect(store.size).toBe(0);
+  });
+
+  it.each([false, true])('persists untouched bookmarks and honors live changes when a flush overlaps hydration (with writes=%s)', async (withWrites) => {
+    let persisted: string | null = null;
+    let finishRead!: (value: string | null) => void;
+    const pendingRead = new Promise<string | null>((resolve) => { finishRead = resolve; });
+    const storage = {
+      getItem: async () => persisted,
+      setItem: async (_key: string, value: string) => { persisted = value; },
+      removeItem: async () => { persisted = null; },
+      getAllKeys: async () => [],
+    };
+    installMessageReadingPositionStorage(storage);
+    for (const task of ['untouched', 'updated', 'cleared']) messageReadingPosition('dev', task).write(position);
+    await flushMessageReadingPositions();
+
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('reader');
+    installMessageReadingPositionStorage({ ...storage, getItem: () => pendingRead });
+    const hydration = hydrateMessageReadingPositions();
+    const latest = { anchor: null, atEnd: true };
+    if (withWrites) {
+      messageReadingPosition('dev', 'updated').write(latest);
+      messageReadingPosition('dev', 'new').write(latest);
+    }
+    clearMessageReadingPositions('dev', 'cleared');
+    const flush = flushMessageReadingPositions();
+    finishRead(persisted);
+    await Promise.all([hydration, flush]);
+
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('reader');
+    installMessageReadingPositionStorage(storage);
+    await hydrateMessageReadingPositions();
+    expect(messageReadingPosition('dev', 'untouched').read()).toEqual(position);
+    expect(messageReadingPosition('dev', 'updated').read()).toEqual(withWrites ? latest : position);
+    expect(messageReadingPosition('dev', 'new').read()).toEqual(withWrites ? latest : undefined);
+    expect(messageReadingPosition('dev', 'cleared').read()).toBeUndefined();
+  });
+
+  it.each(['device', 'session', 'all'] as const)('keeps a wildcard clear across delayed hydration and restart (%s)', async (scope) => {
+    let persisted: string | null = null;
+    let finishRead!: (value: string | null) => void;
+    const pendingRead = new Promise<string | null>((resolve) => { finishRead = resolve; });
+    const storage = {
+      getItem: async () => persisted,
+      setItem: async (_key: string, value: string) => { persisted = value; },
+      removeItem: async () => { persisted = null; },
+      getAllKeys: async () => [],
+    };
+    installMessageReadingPositionStorage(storage);
+    for (const device of ['dev', 'other-dev']) {
+      for (const session of ['task', 'other-task']) messageReadingPosition(device, session).write(position);
+    }
+    await flushMessageReadingPositions();
+
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('reader');
+    installMessageReadingPositionStorage({ ...storage, getItem: () => pendingRead });
+    const hydration = hydrateMessageReadingPositions();
+    clearMessageReadingPositions(scope === 'device' ? 'dev' : undefined, scope === 'session' ? 'task' : undefined);
+    const flush = flushMessageReadingPositions();
+    finishRead(persisted);
+    await Promise.all([hydration, flush]);
+
+    const verify = () => {
+      for (const device of ['dev', 'other-dev']) {
+        for (const session of ['task', 'other-task']) {
+          const cleared = scope === 'all' || (scope === 'device' ? device === 'dev' : session === 'task');
+          expect(messageReadingPosition(device, session).read()).toEqual(cleared ? undefined : position);
+        }
+      }
+    };
+    verify();
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('reader');
+    installMessageReadingPositionStorage(storage);
+    await hydrateMessageReadingPositions();
+    verify();
+  });
+
+  it.each(['queued', 'writing'] as const)('does not keep an old account bookmark after a switch during flush (%s)', async (stage) => {
+    const files = new Map<string, string>();
+    let releaseStorage!: () => void;
+    let storageStarted!: () => void;
+    const paused = new Promise<void>((resolve) => { releaseStorage = resolve; });
+    const started = new Promise<void>((resolve) => { storageStarted = resolve; });
+    let writeCount = 0;
+    installMessageReadingPositionStorage({
+      getItem: async (key) => {
+        if (stage === 'queued') {
+          storageStarted();
+          await paused;
+        }
+        return files.get(key) ?? null;
+      },
+      setItem: async (key, value) => {
+        writeCount += 1;
+        if (stage === 'writing') {
+          storageStarted();
+          await paused;
+        }
+        files.set(key, value);
+      },
+      removeItem: async (key) => { files.delete(key); },
+      getAllKeys: async () => [...files.keys()],
+    });
+    const hydration = stage === 'queued' ? hydrateMessageReadingPositions() : Promise.resolve();
+    const old = messageReadingPosition('dev', 'task');
+    old.write(position);
+    const flush = flushMessageReadingPositions();
+    await started;
+    invalidateMobileAuthOwnerForSwitch();
+    const purge = clearPersistedMessageReadingPositions();
+    setMobileAuthOwner('next-reader');
+    const current = messageReadingPosition('dev', 'task');
+    releaseStorage();
+    await Promise.all([hydration, flush, purge]);
+    expect(writeCount).toBe(stage === 'queued' ? 0 : 1);
+    expect(files.size).toBe(0);
+    expect(old.read()).toBeUndefined();
+    expect(current.read()).toBeUndefined();
   });
 });

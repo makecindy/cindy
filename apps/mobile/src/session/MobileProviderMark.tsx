@@ -20,7 +20,7 @@ import {
   XD_VIEW_BOX,
 } from '@/components/vendorIconPaths';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { fontWeight as fontWeightToken, iconStroke, lineHeight, radius, typeScale } from '@/theme/tokens';
+import { fontWeight as fontWeightToken, lineHeight, radius, typeScale } from '@/theme/tokens';
 import {
   MODEL_SPECTRUM_COLORS,
   PROVIDER_LOGO_PATHS,
@@ -47,14 +47,19 @@ const GLYPH_INSET = { x: (MARK_SIZE - GLYPH_SIZE) / 2, y: (MARK_SIZE - GLYPH_SIZ
 const XD_INSET = { x: (MARK_SIZE - XD_WIDTH) / 2, y: (MARK_SIZE - XD_WIDTH * XD_ASPECT) / 2 };
 const MONOGRAM_INSET = { x: 0, y: 0 };
 
-/** 智能路由角标(Waypoints 几何，纯 react-native-svg Path，不引入 lucide-react-native)。 */
+/**
+ * 智能路由角标：一颗细线空心四角星(Lucide Sparkle 的主星)，不带两颗小星。几何移植自桌面
+ * RouteSourceMark 在 13px 图标上的角标，两端同值。不画实心星：Google Gemini 的品牌图形本身是
+ * 一颗实心四角星，实心角标叠在旁边像第二个 Gemini。
+ */
 const ROUTED_BADGE_SIZE = 9;
+/** 24 单位画布里 1pt 的长度：线宽按屏幕 pt 定，再换算进画布。 */
+const ROUTED_BADGE_UNIT = 24 / ROUTED_BADGE_SIZE;
 const ROUTED_BADGE_PATH =
-  'M9.5 4.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0'
-  + 'M2 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0'
-  + 'M17 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0'
-  + 'M9.5 19.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0'
-  + 'M10.2 6.3 6.3 10.2M7 12h10M13.8 17.7 17.7 13.8';
+  'M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962'
+  + 'L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0'
+  + 'L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964'
+  + 'L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z';
 
 /** routed → 叠智能路由角标；remote → 叠远程标记(右上角波纹 + 点)；两者互斥，图形本身大小与位置不变。 */
 function withRemote(
@@ -77,17 +82,18 @@ function withRemote(
           style={{
             position: 'absolute',
             right: Math.max(-4, inset.x - 5),
-            top: Math.max(-3, inset.y - 4),
+            top: Math.max(-4, inset.y - 5),
           }}
         >
           <Svg height={ROUTED_BADGE_SIZE} viewBox="0 0 24 24" width={ROUTED_BADGE_SIZE}>
+            {/* 线宽是角标自己的图形几何(0.6pt，与桌面同值)，不是阶梯图标描边。 */}
             <Path
               d={ROUTED_BADGE_PATH}
               fill="none"
               stroke={color}
               strokeLinecap="round"
               strokeLinejoin="round"
-              strokeWidth={iconStroke.bold}
+              strokeWidth={0.6 * ROUTED_BADGE_UNIT}
             />
           </Svg>
         </View>

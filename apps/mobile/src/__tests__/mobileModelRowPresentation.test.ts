@@ -1,5 +1,5 @@
 import { describe,expect,it } from 'vitest';
-import { mobileCostMarks,mobileQuotaSource,mobileWeeklyQuota,quotaCountdown } from '@/session/mobileModelRowPresentation';
+import { mobileCostMarks,mobileCycleQuota,mobileQuotaSource,mobileWeeklyQuota,quotaCountdown } from '@/session/mobileModelRowPresentation';
 import type { ProviderView } from '@cindy/model-providers/registry';
 const provider=(extra:object={})=>({id:'xd',connected:true,auth:{method:'api-key'},...extra}) as unknown as ProviderView;
 describe('model row cost tiers',()=>{
@@ -13,9 +13,18 @@ describe('model row cost tiers',()=>{
   });
 });
 describe('account weekly quota',()=>{
-  it('selects account quota instead of model promotion and converts used into remaining',()=>{
-    const generic={limitId:'codex',primary:{windowMinutes:300,usedPercent:95,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
-    expect(mobileWeeklyQuota('codex',{rateLimits:generic,rateLimitsByLimitId:{codex:generic}},100000)).toEqual({remaining:80,resetsAt:1000,windowMinutes:10080});
+  it('selects account quota instead of model promotion, exposes dual-layer 5h throttle, and converts used into remaining',()=>{
+    const throttled={limitId:'codex',primary:{windowMinutes:300,usedPercent:95,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
+    expect(mobileWeeklyQuota('codex',{rateLimits:throttled,rateLimitsByLimitId:{codex:throttled}},100000)).toEqual({
+      remaining:5,resetsAt:200,windowMinutes:300,cycleRemaining:80,cycleResetsAt:1000,shortThrottled:true,
+    });
+    // Review 2026-12-05: "use freely" reads the weekly window and its own reset, never the 5h countdown shown while throttled.
+    expect(mobileCycleQuota(mobileWeeklyQuota('codex',{rateLimits:throttled,rateLimitsByLimitId:{codex:throttled}},100000)!)).toEqual({remaining:80,resetsAt:1000});
+    const normal={limitId:'codex',primary:{windowMinutes:300,usedPercent:10,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
+    expect(mobileWeeklyQuota('codex',{rateLimits:normal,rateLimitsByLimitId:{codex:normal}},100000)).toEqual({
+      remaining:80,resetsAt:1000,windowMinutes:10080,
+    });
+    expect(mobileCycleQuota(mobileWeeklyQuota('codex',{rateLimits:normal,rateLimitsByLimitId:{codex:normal}},100000)!)).toEqual({remaining:80,resetsAt:1000});
   });
   it('hides expired windows, missing percentages and stale xAI snapshots',()=>{
     expect(mobileWeeklyQuota('claude',{sevenDay:{utilization:20,resetsAt:10}},10000)).toBeNull();
@@ -27,6 +36,10 @@ describe('account weekly quota',()=>{
     expect(mobileQuotaSource(provider({id:'openai'}))).toBeNull();
     expect(mobileQuotaSource(provider({id:'bound',auth:{method:'oauth',native:'codex'}}))).toBe('codex');
     expect(mobileQuotaSource(provider({id:'bound',auth:{method:'oauth',native:'codex'},suspended:true}))).toBeNull();
+    // Created subscription pool providers have oauth without auth.native; synthetic sroute: entries never own a quota source.
+    expect(mobileQuotaSource(provider({id:'openai-sub-1',auth:{method:'oauth'},subscriptionPool:'openai'}))).toBe('codex');
+    expect(mobileQuotaSource(provider({id:'anthropic-sub-1',auth:{method:'oauth'},subscriptionPool:'anthropic'}))).toBe('claude');
+    expect(mobileQuotaSource(provider({id:'sroute:auto:openai',auth:{method:'oauth',native:'codex'},subscriptionPool:'openai'}))).toBeNull();
   });
   it('keeps reset countdown compact',()=>{
     expect(quotaCountdown(90060,0)).toBe('2d');

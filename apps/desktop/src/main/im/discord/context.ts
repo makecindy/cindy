@@ -14,7 +14,7 @@ const empty = '[正文/附件为空或不可读；历史内容需要应用 MESSA
 const line = (m: DiscordHistoryMessage) => `[${displayName(m.author.name)}${m.author.bot ? ' (bot)' : ''}] ${channelHistoryTime(m.timestamp)} id:${m.id} ${neutralize(truncateChannelHistory(m.text || (m.contentUnavailable ? empty : '')))}${m.attachments.map(a => ` [附件: ${displayName(a.name)}]`).join('')}`;
 
 /** Reuse the owner-scoped history window and acceptance cursor. */
-export function createDiscordContext(im: DiscordIM, connectionKey = 'personal') {
+export function createDiscordContext(im: DiscordIM, connectionKey = 'personal', historyMediaToolsAvailable = true) {
   const cursors = new Map<string, number>();
   let cacheOwner = '';
   return async (event: IMMessageEvent) => {
@@ -51,7 +51,8 @@ export function createDiscordContext(im: DiscordIM, connectionKey = 'personal') 
         fileNames: event.attachments.map(a => displayName(a.originalName)), sentAt: Date.now() }, DEFAULT_GROUP_WINDOW_RETENTION);
       tools.assertCurrent();
       window = await assembleGroupWindowContext({ provider, chatId: event.senderId, threadId: '', cursors,
-        cursorKey: `${provider}:${event.senderId}`, triggerMessageId: nativeId, neutralize, log });
+        cursorKey: `${provider}:${event.senderId}`, triggerMessageId: nativeId, neutralize, log,
+        historyMediaToolsAvailable });
       tools.assertCurrent();
       const unread = new Set(window.messageIds);
       messages.splice(0, messages.length, ...messages.filter(m => unread.has(m.id)));
@@ -106,7 +107,7 @@ export function createDiscordContext(im: DiscordIM, connectionKey = 'personal') 
     const prefix = groupPrefix + replyPrefix + dataNote + '附件标记不代表已提供原件，以实际附件及提供情况为准。\n\n';
     const speaker = event.speaker;
     return {
-      agentText: `${prefix}${speaker ? `[发言人] ${displayName(speaker.name)} · id:${speaker.id}${speaker.isOwner ? ' · 主人' : ''}\n` : ''}${event.text}`,
+      agentText: `${prefix}${speaker ? `[发言人] ${displayName(speaker.name)} · id:${speaker.id}${speaker.isOwner ? ' · 绑定用户' : ''}\n` : ''}${event.text}`,
       contextSnapshot: captureImContext({ groupPrefix, replyPrefix, groupMessageCount: selected.entries.length - (quote ? 1 : 0), replyMessageCount: quote ? 1 : 0 }),
       ...(quote ? { replyContext: { text: quote, author: messages.find(m => m.id === quoteId)!.author.name, isBot: messages.find(m => m.id === quoteId)!.author.bot } } : {}),
       contextAttachments: attachments,

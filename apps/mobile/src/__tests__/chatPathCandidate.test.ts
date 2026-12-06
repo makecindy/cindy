@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { MarkdownLinkActivationContext } from '@/session/chatFilePathContext';
+import { remotePathVerdictKey } from '@/session/remotePathVerdict';
 
 const rendererTree = ts.createSourceFile('renderer.tsx', readFileSync(join(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const pathFunctions = new Set(['useChatPathInteraction', 'ChatPathChipSpan', 'LinkPathChipSpan', 'clickableInlineStyle', 'underlineDecoration']);
@@ -25,7 +26,7 @@ const pathBindings = {
   resolveChatAbsPath, toWorkdirRel, canOpenChatPathChip, classifyChatPathLinkTarget, chatPathLabelReadsAsFileReference, isUncPathOutsideWorkdir,
   StyleSheet: { flatten: flattenStyle },
   peekRemotePathVerdictForRender: () => 'unknown', peekRemotePathVerdict: () => undefined,
-  remotePathVerdictKey: (device: string, workdir: string, path: string) => [device, workdir, path].join('|'),
+  remotePathVerdictKey,
   subscribeRemotePathVerdictChange: (listener: (key: string) => void) => { verdictListeners.add(listener); return () => verdictListeners.delete(listener); },
   verifyRemotePathCached: verifyPath,
 };
@@ -71,7 +72,9 @@ describe('production path spans', () => {
     const container = document.createElement('div');
     const root = createRoot(container);
     const open = vi.fn();
-    const context = { deviceId: 'd1', workdir: '/repo', statPath: vi.fn(), onOpenPath: open };
+    const context = { deviceId: 'd1', sessionId: 'session-a', remoteHostId: 'ssh-a', workdir: '/repo', statPath: vi.fn(), onOpenPath: open };
+    const mine = remotePathVerdictKey(context, context.workdir, '/repo/src/a.ts');
+    const other = remotePathVerdictKey({ ...context, remoteHostId: 'ssh-b' }, context.workdir, '/repo/src/a.ts');
     const SpanText = ({ children, style, onPress }: any) => React.createElement('span', { onClick: onPress, 'data-style': JSON.stringify(flattenStyle(style)) }, children);
     const render = (bare: boolean, display: string, streaming = false) => React.createElement(pathContext.Provider, { value: context },
       React.createElement(productionPath.LinkPathChipSpan, { url: 'src/a.ts', display, bare, styles: pathStyles, SpanText, baseStyle: {}, streaming }));
@@ -81,9 +84,9 @@ describe('production path spans', () => {
       expect(container.firstElementChild?.getAttribute('data-style')).not.toContain('monospace');
       await act(async () => container.querySelector('span')!.click());
       expect(open).toHaveBeenCalledWith({ kind: 'file', absPath: '/repo/src/a.ts', relPath: 'src/a.ts' });
-      await act(async () => { for (const listener of verdictListeners) listener('other-key'); });
+      await act(async () => { for (const listener of verdictListeners) listener(other); });
       expect(verifyPath).toHaveBeenCalledTimes(1);
-      await act(async () => { for (const listener of verdictListeners) listener('d1|/repo|/repo/src/a.ts'); });
+      await act(async () => { for (const listener of verdictListeners) listener(mine); });
       expect(verifyPath).toHaveBeenCalledTimes(2);
       await act(async () => root.render(render(false, 'a.ts')));
       expect(container.firstElementChild?.getAttribute('data-style')).toContain('monospace');
@@ -91,7 +94,7 @@ describe('production path spans', () => {
       expect(container.firstElementChild?.getAttribute('data-style')).not.toContain('monospace');
       await act(async () => root.render(render(true, 'src/a.ts', true)));
       const calls = verifyPath.mock.calls.length;
-      await act(async () => { for (const listener of verdictListeners) listener('d1|/repo|/repo/src/a.ts'); });
+      await act(async () => { for (const listener of verdictListeners) listener(mine); });
       expect(verifyPath).toHaveBeenCalledTimes(calls);
     } finally { await act(async () => root.unmount()); }
     expect(verdictListeners.size).toBe(0);
@@ -153,6 +156,7 @@ describe('remote xdt-file links', () => {
   it.each([
     ['xdt-file:///tmp/site/index.html', '/tmp/site/index.html'],
     ['xdt-file:///tmp/%E4%B8%AD%E6%96%87%20a%23b.html', '/tmp/中文 a#b.html'],
+    ['xdt-file:///tmp/a.dart%23L117', '/tmp/a.dart#L117'],
     ['xdt-file:///C:/site/index.html', 'C:/site/index.html'],
     ['xdt-file://open?path=C%3A%5Csite%5Cindex.html', 'C:\\site\\index.html'],
     ['xdt-file://open?path=%2Ftmp%2Fpage.html', '/tmp/page.html'],
@@ -181,6 +185,22 @@ describe('splitChatPathLineSuffix', () => {
 
   it('http URL 不拆(端口冒号不是行号)', () => {
     expect(splitChatPathLineSuffix('http://x.com:8080')).toEqual({ href: 'http://x.com:8080' });
+  });
+
+  // 与桌面端 markdownTarget.splitLocalLineSuffix 同形:覆盖列号(`#L2699C5`/`#L2699:5`)、
+  // 省略第二个 L 的区间(`#L90-150`)及带列号区间(`#L90C5-L150C20`),拒绝反向区间。
+  // 生产入口：splitChatPathLineSuffix / classifyChatPathLinkTarget。最小失败输入：'file:///C:/repo/server.ts#L2699C5'。tier：unit。
+  it.each([
+    ['file:///C:/repo/server.ts#L90-150', { href: 'file:///C:/repo/server.ts', line: 90 }],
+    ['file:///C:/repo/server.ts#L2699C5', { href: 'file:///C:/repo/server.ts', line: 2699, column: 5 }],
+    ['file:///C:/repo/server.ts#L2699:5', { href: 'file:///C:/repo/server.ts', line: 2699, column: 5 }],
+    ['file:///C:/repo/server.ts#L90C5-L150C20', { href: 'file:///C:/repo/server.ts', line: 90, column: 5 }],
+    ['file:///C:/repo/server.ts#L90C5-90C20', { href: 'file:///C:/repo/server.ts', line: 90, column: 5 }],
+    ['file:///C:/repo/server.ts#L36-25', { href: 'file:///C:/repo/server.ts#L36-25' }],
+    ['file:///C:/repo/server.ts#L12C10-L12C5', { href: 'file:///C:/repo/server.ts#L12C10-L12C5' }],
+    ['file:///C:/repo/server.ts#L12:5-L10:1', { href: 'file:///C:/repo/server.ts#L12:5-L10:1' }],
+  ])('拆 #L 列号与区间变体 %s', (input, expected) => {
+    expect(splitChatPathLineSuffix(input)).toEqual(expected);
   });
 });
 
@@ -258,6 +278,18 @@ describe('classifyInlineCodePathCandidate', () => {
 });
 
 describe('classifyChatPathLinkTarget', () => {
+  // #13617: the preview reads href as a filename and receives its initial line separately.
+  it.each([
+    ['#L117', 117],
+    ['#L117-L124', 117],
+    ['', undefined],
+  ] as const)('opens a local Dart link with suffix "%s"', (suffix, line) => {
+    const href = 'navigator_history_provider.dart';
+    const target = classifyChatPathLinkTarget(href + suffix);
+    expect(target?.href).toBe(href);
+    expect(target?.line).toBe(line);
+  });
+
   it('绝对路径 + 行号后缀 → 候选(截图实例形态)', () => {
     expect(classifyChatPathLinkTarget('/Users/me/proj/README.md:17')).toEqual({
       href: '/Users/me/proj/README.md',
@@ -357,6 +389,14 @@ describe('resolveChatAbsPath', () => {
     ['file://localhost//nas/share/x.pdf', 'C:\\proj', '/nas/share/x.pdf'],
     ['file://localhost/\\nas\\share\\x.pdf', 'C:\\proj', '/nas\\share\\x.pdf'],
     ['file://C:/x/a.ts', 'C:\\proj', 'C:/x/a.ts'],
+    // 与桌面端 localPathResolver 同形:Windows 盘符带多余前导斜杠绝非 UNC 主机名,
+    // 需还原为本机盘符路径以免被 isUncPathOutsideWorkdir 误拦。
+    ['file:////C:/x/a.ts', 'C:\\proj', 'C:/x/a.ts'],
+    ['file://///d:/x/a.ts', 'C:\\proj', 'd:/x/a.ts'],
+    ['file:////C:', 'C:\\proj', 'C:/'],
+    // POSIX 宿主下保留 `//C:/...` 绝对路径身份,不退化成相对路径。
+    ['file:////C:/x/a.ts', '/w', '//C:/x/a.ts'],
+    ['file:////C:', '/w', '//C:'],
     ['file://./docs/a.md', 'C:\\proj', './docs/a.md'],
     ['file://%2E%2E/a.md', '/w', '../a.md'],
     ['file://?/C:/x', 'C:\\proj', '?/C:/x'],

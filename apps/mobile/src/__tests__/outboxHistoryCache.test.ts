@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { cacheOutboxHistory } from '@/session/outboxHistoryCache';
-import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import { cacheOutboxHistory, hasObservedOutboxHistory } from '@/session/outboxHistoryCache';
+import { clearHistoryDisk, historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheSessionMessagesIfCurrent, captureSessionMessageCacheWriteAuthority, getCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { remoteSessionStore, useSessionMessages } from '@/session/remoteSessionStore';
 import { clearRemoteHistoryViews, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
@@ -109,6 +109,14 @@ afterEach(async () => {
 });
 
 describe('outbox to offline history handoff', () => {
+  it('recognizes only the original user ID in the matching device and task history', async () => {
+    state.rows = [];
+    await opened([row('sent', 2)]);
+    expect(hasObservedOutboxHistory('d', 's', 'sent')).toBe(true);
+    expect(hasObservedOutboxHistory('another-device', 's', 'sent')).toBe(false);
+    expect(hasObservedOutboxHistory('d', 'another-task', 'sent')).toBe(false);
+    expect(hasObservedOutboxHistory('d', 's', 'another-id')).toBe(false);
+  });
   // Regression: reopened old tasks retain host-owned bubbles even though history
   // already cached their user rows. Existing cases always populated the raw store.
   // Unit: a cached user row, empty raw window, and no network response must suffice.
@@ -285,5 +293,55 @@ describe('outbox to offline history handoff', () => {
     await vi.waitFor(async () => {
       expect((await getCachedSessionMessages('d', 's')).map(message => message.id)).toEqual(['sent', 'reply']);
     });
+  });
+  it('waits for an active Phase-2 gap bridge before overwriting a fuller disk snapshot during outbox handoff', async () => {
+    const priorRows = Array.from({ length: 10 }, (_, idx) => row(`p-${idx + 1}`, idx + 1));
+    const auth = historyDiskAuthority('d', 's');
+    await writeHistoryDisk(auth, {
+      items: projectHistoryView(priorRows, false),
+      details: new Map(), expanded: new Set(), hasMore: false, nextCursor: null,
+      ready: true, loading: false, error: null,
+    });
+    const latestRows = [row('m-20', 20), row('sent', 21)];
+    let releaseGap!: (page: HistoryViewPage<RemoteMessage>) => void;
+    const source = {
+      readHistoryView: vi.fn((_sid: string, before?: string) => {
+        if (!before) {
+          return Promise.resolve({
+            version: 1 as const,
+            items: projectHistoryView(latestRows, false),
+            hasMore: true,
+            nextCursor: 'm-20',
+          });
+        }
+        return new Promise<HistoryViewPage<RemoteMessage>>(resolve => { releaseGap = resolve; });
+      }),
+      readWorkDetails: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }),
+      setHistoryExpanded: async () => {},
+    };
+    const entry = getRemoteHistoryView('d', 's', source);
+    let settled = false;
+    releases.push(mountRemoteHistoryView(entry, source, true, () => { settled = true; }));
+    await vi.waitFor(() => expect(settled).toBe(true));
+    await entry.view.refresh();
+    expect(entry.view.isBridgingGap()).toBe(true);
+
+    // Outbox handoff must NOT overwrite the 10-item disk cache with the 2-item Phase-1 snapshot.
+    expect(await save()).toBe(false);
+    expect((await readHistoryDisk(auth))?.items).toHaveLength(10);
+
+    // Once Phase 2 stitches prior rows, outbox handoff commits the complete history and succeeds.
+    releaseGap({
+      version: 1,
+      items: projectHistoryView([priorRows[9], row('m-15', 15)], false),
+      hasMore: true,
+      nextCursor: priorRows[9].id,
+    });
+    await vi.waitFor(() => expect(entry.view.isBridgingGap()).toBe(false));
+    expect(await save()).toBe(true);
+    const persisted = await readHistoryDisk(auth);
+    expect(persisted?.items).toHaveLength(13);
+    expect(persisted?.items[0]?.key).toBe('p-1');
+    expect(persisted?.items.at(-1)?.key).toBe('sent');
   });
 });

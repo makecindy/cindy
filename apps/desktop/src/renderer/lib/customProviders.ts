@@ -12,6 +12,8 @@ import { catalogModelMetadata, mergeDiscoveredRuntimeModels, isOpenRouterModelsU
  */
 
 import { customProviderSecretStorageKey } from '@/../shared/providerSecrets';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { prepareAppDefaultProviderDeletion } from '@/state/newMakerDraft';
 import type {
   CustomProviderUpdateOptions,
   CustomProviderUpdateResult,
@@ -138,6 +140,7 @@ export function providerViewToCustomProviderConfig(p: ProviderView): CustomProvi
       ...(catalogPresetId ? { catalogPresetId } : {}),
       ...(routing?.requestPath ? { requestPath: routing.requestPath } : {}),
       ...(routing?.wireProtocol ? { wireProtocol: routing.wireProtocol } : {}),
+      ...(agent === 'claude-code' && routing?.supportsDeferredTools === true ? { supportsDeferredTools: true } : {}),
       ...(agent === 'codex' && routing?.supportsImageGeneration === true
         ? { supportsImageGeneration: true }
         : {}),
@@ -300,7 +303,14 @@ export async function updateCustomProvider(
 
 /** 删除：main 在同一 provider mutation queue 内清配置与所有凭证。 */
 export async function deleteCustomProvider(providerId: string, ownerScope?: { dataOwnerId: string | null; ownerGeneration: number }, options?: CustomProviderUpdateOptions): Promise<CustomProviderUpdateResult> {
-  if (options !== undefined) return window.electronAPI.maker.deleteCustomProvider(storedCustomProviderId(providerId), ownerScope, options);
-  if (ownerScope === undefined) return window.electronAPI.maker.deleteCustomProvider(storedCustomProviderId(providerId));
-  return window.electronAPI.maker.deleteCustomProvider(storedCustomProviderId(providerId), ownerScope);
+  const owner = getDataOwnerGeneration();
+  const invalidateDefault = prepareAppDefaultProviderDeletion(providerId,
+    ownerScope ?? { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation });
+  const result = options !== undefined
+    ? await window.electronAPI.maker.deleteCustomProvider(storedCustomProviderId(providerId), ownerScope, options)
+    : ownerScope === undefined
+      ? await window.electronAPI.maker.deleteCustomProvider(storedCustomProviderId(providerId))
+      : await window.electronAPI.maker.deleteCustomProvider(storedCustomProviderId(providerId), ownerScope);
+  if (result.ok) invalidateDefault();
+  return result;
 }

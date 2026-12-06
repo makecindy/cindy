@@ -5,6 +5,17 @@ import { findRemoteHistoryView } from './remoteHistoryViews';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { RemoteMessage } from './types';
 
+/** Positive, device-scoped user history only; a missing page or queue item proves nothing. */
+export function hasObservedOutboxHistory(deviceId: string, sessionId: string, clientId: string): boolean {
+  const matches = (row: RemoteMessage) => row.role === 'user'
+    && row.sessionId === sessionId && row.clientId === clientId;
+  if (remoteSessionStore.getSessionDeviceId(sessionId) === deviceId
+      && remoteSessionStore.getMessages(sessionId).some(matches)) return true;
+  const snapshot = findRemoteHistoryView(deviceId, sessionId)?.getSnapshot();
+  return snapshot?.ready === true && historyViewLeaves(snapshot.items).some(item =>
+    item.type === 'messages' && item.messages.some(matches));
+}
+
 /** A sent row can age out of the latest window; it must not become a pending bubble forever. */
 function coversMessage(snapshot: HistoryViewSnapshot<RemoteMessage>, clientId: string, message?: RemoteMessage): boolean {
   if (!snapshot.ready) return false;
@@ -43,6 +54,9 @@ export async function cacheOutboxHistory(
   }
   const authority = historyDiskAuthority(deviceId, sessionId);
   if (snapshot && coversMessage(snapshot, clientId, message)) {
+    // Wait for a pending bounded Phase-2 gap bridge to finish before persisting so outbox
+    // handoff never overwrites a fuller multi-page disk cache with a Phase-1-only window.
+    if (view?.isBridgingGap()) return false;
     // Only status flags change during a refresh; these items already contain the confirmed row.
     const saved = await writeHistoryDisk(authority, { ...snapshot, loading: false, error: null });
     return saved && authority.current() && isCurrent();

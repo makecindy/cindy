@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   markRead: vi.fn(), forget: vi.fn(), reportRead: vi.fn(),
   store: { getSessionDeviceId: vi.fn(), upsertDeviceSession: vi.fn() },
   router: { replace: vi.fn(), setParams: vi.fn() },
+  onCanonicalRedirect: vi.fn(),
   auth: { user: { id: 'owner' }, accountGeneration: 1 },
   link: { openLink: vi.fn(), invoke: vi.fn(), connectionEpoch: 1, status: 'online', onRemoteResourceChanged: vi.fn(() => () => {}), subscribe: vi.fn(), unsubscribe: vi.fn() },
 }));
@@ -68,7 +69,7 @@ let result: ReturnType<typeof useRemoteResourceSession>;
 let root: Root | undefined;
 let container: HTMLDivElement;
 function Probe({ canMarkRead }: { canMarkRead: boolean }) {
-  result = useRemoteResourceSession('mac', 'My Mac', h.sessionId, canMarkRead, h.metadataVerified);
+  result = useRemoteResourceSession('mac', 'My Mac', h.sessionId, canMarkRead, h.metadataVerified, h.onCanonicalRedirect);
   const { resource } = result;
   return typeof resource?.display.title === 'string' ? resource.display.title : null;
 }
@@ -122,11 +123,16 @@ describe('companion task visibility refresh', () => {
     h.link.invoke.mockRejectedValue(new Error(stage === 'disconnect' ? 'NOT_CONNECTED' : '[NOT_FOUND] missing task'));
     await render(true);
     expect(h.markRead).not.toHaveBeenCalled();
+    expect(h.onCanonicalRedirect).not.toHaveBeenCalled();
   });
+  // Unit #15369: the real resolver must signal the stable resource before changing
+  // the route key. The old unread check alone missed this ordering.
   it('waits for the replacement task to enter instead of clearing unread on navigation', async () => {
     h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-2' } }], display: { lastReplyAt: 200 } });
     h.link.invoke.mockResolvedValue({ id: 'task-2', source: 'bot' });
     await render(true);
+    expect(h.onCanonicalRedirect).toHaveBeenCalledExactlyOnceWith({ collectionId: 'teammates', kind: 'bot', id: 'bot-1' });
+    expect(h.onCanonicalRedirect).toHaveBeenCalledBefore(h.router.setParams);
     expect(h.router.setParams).toHaveBeenCalledWith({ sessionId: 'task-2' });
     expect(h.markRead).not.toHaveBeenCalled();
   });
@@ -139,6 +145,21 @@ describe('companion task visibility refresh', () => {
       collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
     } });
     expect(h.forget).toHaveBeenCalledWith('owner', 'bot-1');
+  });
+  // Unit: an actor change can return NOT_FOUND while the phone is still awaiting its own delete.
+  it('keeps the deletion settings mounted until the Host responds', async () => {
+    h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Test buddy' } });
+    await render();
+    const finish = result.beginDeletion?.();
+    h.get.mockRejectedValue(Object.assign(new Error('[NOT_FOUND] resource missing'), { code: 'IPC_ERROR' }));
+    await act(async () => result.retry());
+    expect(h.router.replace).not.toHaveBeenCalled();
+    expect(result.resource?.display.title).toBe('Test buddy');
+    expect(result.ready).toBe(false);
+    expect(result.canCompose).toBe(false);
+    expect(result.error).toBeNull();
+    await act(async () => finish?.());
+    expect(h.router.replace).toHaveBeenCalledOnce();
   });
   it('retains recovery for a transient connection failure', async () => {
     h.get.mockRejectedValue(new Error('NOT_CONNECTED'));

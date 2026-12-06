@@ -15,6 +15,10 @@ export async function readCodexThreadStorageForArchiveAsync(threadId: string): P
   return desktopCodexLocalSessions.readCodexThreadStorageForArchiveAsync(threadId);
 }
 
+export function locateChildRollout(storage: { sqliteHome: string; historyHome: string }, childId: string) {
+  return desktopCodexLocalSessions.locateChildRollout(storage, childId);
+}
+
 export async function prepareExternalCodexSessionForResume(threadId: string): Promise<string | undefined> {
   return desktopCodexLocalSessions.prepareExternalCodexSessionForResume(threadId);
 }

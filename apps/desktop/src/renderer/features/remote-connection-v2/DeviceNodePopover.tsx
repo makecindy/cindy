@@ -42,13 +42,14 @@ import {
   type PeerUpdateConfirmTarget,
   type PeerUpdateEntry,
 } from './peerAppUpdate';
-import { PlatformGlyph } from './PlatformGlyph';
 import { RouteChoicePanel } from './RouteChoicePanel';
-import type { TopologyModel, TopologyNode } from './topologyModel';
+import { DeviceCardHeading } from './DeviceCardHeading';
+import type { LinkTransport, TopologyModel, TopologyNode } from './topologyModel';
 import { ProtocolMark } from './ProtocolMark';
 import {
   flowLabel,
   formatRtt,
+  linkTransportLabel,
   pathLabel,
   peerTransportLabel,
   platformLabel,
@@ -87,13 +88,23 @@ function Row({
   );
 }
 
-/** 连接方式:「协议 · 底层传输协议」(如 Agent-Net · UDP),与路径拆开避免长中转名把信息截断。 */
-function ConnectionRow({ node }: { node: TopologyNode }) {
+/**
+ * 连接方式:「协议 · 底层传输协议」(如 Agent-Net · UDP),与路径拆开避免长中转名把信息截断。经中转的 Agent-Net 两段
+ * 各走各的，写成「本机 WS · 对方 UDP」(2026-11-27,和拓扑图上两段线一致);对方是旧版没说时只写本机那段。
+ */
+function ConnectionRow({ node, selfRelayTransport }: { node: TopologyNode; selfRelayTransport: LinkTransport | null }) {
   const { t } = useTranslation();
   const kind = protocolKind(node);
   const protocol = protocolLabel(node, t);
-  const transport = peerTransportLabel(node, t);
   if (!kind || !protocol) return null;
+  const selfLeg = linkTransportLabel(selfRelayTransport, t);
+  const peerLeg = peerTransportLabel(node, t);
+  const transport = node.path === 'relay' && node.encrypted === true && node.transport !== 'webrtc'
+    ? [
+        selfLeg ? t('settings.remoteControl.v2.popover.relayLegSelf', { transport: selfLeg }) : null,
+        peerLeg ? t('settings.remoteControl.v2.popover.relayLegPeer', { transport: peerLeg }) : null,
+      ].filter(Boolean).join(' · ') || null
+    : peerLeg;
   const text = [protocol, transport].filter(Boolean).join(' · ');
   return (
     <Row label={t('settings.remoteControl.v2.popover.protocol')} value={text}>
@@ -105,50 +116,6 @@ function ConnectionRow({ node }: { node: TopologyNode }) {
   );
 }
 
-function Heading({
-  name,
-  sub,
-  subAccessory,
-  platform,
-  isMobile,
-}: {
-  name: string;
-  sub: string;
-  subAccessory?: ReactNode;
-  platform: string | null;
-  isMobile: boolean;
-}) {
-  return (
-    <div className="flex min-w-0 items-start gap-2.5">
-      {/* 与拓扑同一套外形:电脑方块,手机带「灵动岛」的竖条 */}
-      <span className="flex size-8 shrink-0 items-center justify-center" aria-hidden>
-        <span
-          className={cn(
-            'rcv2-tile relative flex items-center justify-center rounded-lg border',
-            isMobile ? 'h-8 w-5' : 'size-8',
-          )}
-          data-form={isMobile ? 'phone' : undefined}
-        >
-          {isMobile ? <span className="rcv2-island" /> : null}
-          <PlatformGlyph platform={platform} isMobile={isMobile} size={isMobile ? 12 : 15} />
-        </span>
-      </span>
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="break-words text-13 font-medium leading-[1.35] text-[var(--text-primary)]" title={name}>
-          {name}
-        </span>
-        {sub ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-1">
-            <span className="break-words text-12 leading-[1.35] text-[var(--text-secondary)]" title={sub}>
-              {sub}
-            </span>
-            {subAccessory}
-          </div>
-        ) : null}
-      </div>
-    </div>
-  );
-}
 
 const selectPeerUpdates = () => peerUpdateStore.getSnapshot().entries;
 
@@ -172,7 +139,7 @@ function VersionUpdateAction({
   onUpdate?: (target: PeerUpdateConfirmTarget) => void;
 }) {
   const { t } = useTranslation();
-  const updateEntries = useSyncExternalStore(peerUpdateStore.subscribe, selectPeerUpdates);
+  const updateEntries = useSyncExternalStore(peerUpdateStore.subscribe, selectPeerUpdates, selectPeerUpdates);
 
   useEffect(() => {
     syncPeerUpdateVersion(targetId, observedVersion);
@@ -299,7 +266,7 @@ function useSwitchArea(
   onSwitch: ((node: TopologyNode, target: RemoteSwitchTarget) => void) | undefined,
 ): { body: ReactNode; action: ReactNode } {
   const { t } = useTranslation();
-  const probes = useSyncExternalStore(remoteSwitchStore.subscribe, selectProbes);
+  const probes = useSyncExternalStore(remoteSwitchStore.subscribe, selectProbes, selectProbes);
   const availability = remoteSwitchAvailability(node);
   const shouldAsk = !!onSwitch && availability.visible && availability.block === null && entry?.kind !== 'running';
   useEffect(() => {
@@ -371,6 +338,7 @@ function useSwitchArea(
 export function DeviceNodePopover({
   node,
   relayName,
+  selfRelayTransport = null,
   onDelete,
   onRemoteDesktop,
   switchEntry = null,
@@ -380,6 +348,8 @@ export function DeviceNodePopover({
 }: {
   node: TopologyNode;
   relayName: string;
+  /** 这台电脑到中转那一段走 UDP 还是 WS(拓扑中转点那一段),经中转的 Agent-Net 设备在「连接方式」里和对方那段一起写。 */
+  selfRelayTransport?: LinkTransport | null;
   onDelete?: () => void;
   onRemoteDesktop: (node: TopologyNode) => void;
   switchEntry?: RemoteSwitchEntry | null;
@@ -407,7 +377,8 @@ export function DeviceNodePopover({
     !reconnecting &&
     node.path !== null;
   const directRttMs = node.directRttMs ?? (node.path === 'direct' ? node.rttMs : null);
-  const relayRttMs = node.relayRttMs ?? (node.path === 'relay' ? node.rttMs : null);
+  const relayRttMs = node.relayRttMs ?? (node.path === 'relay' && node.transport !== 'webrtc' ? node.rttMs : null);
+  const routePanelActivePath = node.path === 'relay' && node.transport === 'webrtc' ? null : node.path;
   const sub = [
     node.modelLabel,
     platformLabel(node.platform),
@@ -439,7 +410,7 @@ export function DeviceNodePopover({
   const canUpdate = canProbePeerUpdate(node) && !running;
   return (
     <div className="flex flex-col gap-3">
-      <Heading
+      <DeviceCardHeading
         name={displayName}
         sub={sub}
         subAccessory={
@@ -460,7 +431,7 @@ export function DeviceNodePopover({
       <div className="flex flex-col gap-1.5">
         {/* 与拓扑同一套颜色:要处理是红、忙碌是心动橙(卡片在 Popover 里,拿不到拓扑容器上的变量,直接用全局 token) */}
         <Row label={t('settings.remoteControl.v2.popover.status')} value={statusText} valueClassName={statusClass} />
-        {node.status !== 'offline' && !reconnecting ? <ConnectionRow node={node} /> : null}
+        {node.status !== 'offline' && !reconnecting ? <ConnectionRow node={node} selfRelayTransport={selfRelayTransport} /> : null}
         {node.status !== 'offline' && !showRoutePanel ? (
           <Row
             label={t('settings.remoteControl.v2.popover.path')}
@@ -495,7 +466,7 @@ export function DeviceNodePopover({
       </div>
       {showRoutePanel ? (
         <RouteChoicePanel
-          activePath={node.path}
+          activePath={routePanelActivePath}
           directRttMs={directRttMs}
           relayRttMs={relayRttMs}
           relayName={relayName}
@@ -577,7 +548,7 @@ export function HubNodePopover({
   ].filter(Boolean).join(' · ');
   return (
     <div className="flex flex-col gap-3">
-      <Heading
+      <DeviceCardHeading
         name={selfName}
         sub={selfSub}
         subAccessory={

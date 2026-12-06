@@ -1,5 +1,5 @@
 import { projectKeyComparisonKey } from '../shared/projectKeys.js';
-import sharp from 'sharp';
+import { getSharp } from './utils/lazySharp.js';
 import { createBlobStore } from './cindy-media/blobStore.js';
 import { createMediaIngest } from './cindy-media/ingestCore.js';
 import { createMediaRefCompensationJournal } from './cindy-media/refCompensationJournal.js';
@@ -11,6 +11,7 @@ import {
   isAppSessionBoundaryPending,
 } from './appSessionState.js';
 import { getDbClient } from './localDb/client/current.js';
+import { drizzleForWrite } from './localDb/client/drizzleProxy.js';
 import { isProjectImageDraft, isProjectImage } from '@cindy/maker-shared/project-alias-sync';
 import { throwIpcError } from './utils/ipcValidate.js';
 function mediaProjectKey(key: string): string {
@@ -33,14 +34,16 @@ export async function importProjectIcon(
   value: string,
   projectKey: string,
   assertCurrent: () => void,
+  preSend?: () => void,
 ): Promise<string> {
   if (!isProjectImageDraft(value)) throwIpcError('INVALID_PARAMS', 'Invalid project image');
-  const db = getDbClient().drizzle;
+  const client = getDbClient();
+  const db = drizzleForWrite(client, preSend);
   const scope = journal.captureMediaRefCompensationScope();
   const input = Buffer.from(value.slice(value.indexOf(',') + 1), 'base64');
   let buffer: Buffer;
   try {
-    const decoder = sharp(input, { limitInputPixels: 16_000_000, animated: false });
+    const decoder = getSharp()(input, { limitInputPixels: 16_000_000, animated: false });
     const info = await decoder.metadata();
     if (!['png', 'jpeg', 'webp'].includes(info.format ?? '')) throw new Error('Unsupported image');
     buffer = await decoder.rotate().resize(256, 256, { fit: 'cover' }).png().toBuffer();
@@ -61,6 +64,7 @@ export async function importProjectIcon(
       refCompensationScope: scope,
     },
     db,
+    preSend ? client.drizzle : db,
   );
   return result.url;
 }
@@ -69,9 +73,10 @@ export async function releasePreviousProjectImages(
   projectKey: string,
   icon: string | null,
   assertCurrent: () => void,
+  preSend?: () => void,
 ) {
   assertCurrent();
-  const db = getDbClient().drizzle;
+  const db = drizzleForWrite(getDbClient(), preSend);
   const params = {
     refKind: 'integration-cache' as const,
     refId: `project-icon:${mediaProjectKey(projectKey)}`,

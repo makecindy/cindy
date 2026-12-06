@@ -22,7 +22,10 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   captureDataOwnerBroadcastScope: () => ({ ownerScopeKey: 'original-owner' }),
   isDataOwnerBroadcastScopeCurrent: mocks.ownerCurrent,
 }));
-vi.mock('../pre-run-hook', () => ({ executePreRunHook: mocks.executePreRunHook }));
+vi.mock('../pre-run-hook', () => ({
+  executePreRunHook: mocks.executePreRunHook,
+  formatPreRunHookFailure: (hook: { stderr?: string }) => `pre-run hook failed: ${hook.stderr ?? ''}`,
+}));
 
 vi.mock('../../localDb/ipc/messages.js', () => ({
   createMessage: mocks.createMessage,
@@ -56,6 +59,7 @@ vi.mock('../runners/_shared', () => ({
 
 import { MakerScheduleRunner } from '../runner.desktop';
 import { projectQuietScheduledOutput, revealScheduledOutput, hasVisibleScheduledOutput } from '../silent-output.js';
+import { isUnattendedTurn, noteUnattendedAsyncQuestionOpened } from '../../mcp-integrations/unattendedTurn';
 
 type SessionSendOptions = Parameters<Session['send']>[1];
 type SendImpl = (
@@ -1076,6 +1080,47 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
       expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     }
   });
+
+  it.each([
+    { name: 'quiet transient precheck failure skips notify and session activity touch', quietFailure: true },
+    { name: 'escalated or actionable precheck failure notifies and touches session activity', quietFailure: false },
+  ])('pre-run hook block: $name', async ({ quietFailure }) => {
+    mocks.executePreRunHook.mockResolvedValue({
+      status: 'failed',
+      decision: 'block',
+      exitCode: 1,
+      durationMs: 10,
+      stdout: '',
+      stderr: 'GitHub API rate limit reached',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      timedOut: false,
+      aborted: false,
+      prCheckDiagnosis: { kind: 'rate-limit', device: 'Mac', failures: 1, retryAt: 50_000 },
+    });
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session, { silenced: true });
+    const ctx = {
+      ...createFireContext(),
+      onPreRunHookCompleted: vi.fn(async () => ({ quietFailure })),
+    };
+
+    await expect(
+      runner.fire(
+        baseSchedule({ targetSessionId: 'scheduler-session', preRunHook: { command: 'node gate.mjs' } }),
+        ctx,
+      ),
+    ).rejects.toThrow('pre-run hook failed: GitHub API rate limit reached');
+
+    expect(ctx.onPreRunHookCompleted).toHaveBeenCalledTimes(1);
+    if (quietFailure) {
+      expect(notifier.notify).not.toHaveBeenCalled();
+      expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
+    } else {
+      expect(notifier.notify).toHaveBeenCalledTimes(1);
+      expect(mocks.touchUserSendInDb).toHaveBeenCalledWith('scheduler-session', expect.any(Number));
+    }
+  });
 });
 
 // 回归: 派发前模型/路由准入失败（如 acquirePendingAgentSwitch / checkModelRoute /
@@ -1319,5 +1364,44 @@ describe('MakerScheduleRunner pre-dispatch model/route refusal notification', ()
       ownerRunner.fire(baseSchedule({ targetSessionId: 'bound-sess', silentWhenIdle: true }), ownerChangedCtx),
     ).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE/);
     expect(ownerNotifier.notify).not.toHaveBeenCalled();
+  });
+
+  it('direct-send silent run unsilences and notifies when an async question opens mid-turn', async () => {
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session, { silenced: true });
+    let silenced = true;
+    const notifyRun = vi.fn((runId: string) => {
+      if (runId !== 'run-async-direct') return false;
+      silenced = false;
+      return true;
+    });
+    runner.attachScheduler({
+      isRunSilenced: () => silenced,
+      notifyRun,
+      isRunAbandoned: () => false,
+    } as unknown as Scheduler);
+
+    const firePromise = runner.fire(
+      baseSchedule({ silentWhenIdle: true }),
+      createFireContext('run-async-direct'),
+    );
+    await vi.waitFor(() => {
+      expect(mocks.createMessage).toHaveBeenCalled();
+      expect(isUnattendedTurn(h.session.id)).toBe(true);
+    });
+
+    noteUnattendedAsyncQuestionOpened(h.session.id);
+    expect(notifyRun).toHaveBeenCalledTimes(1);
+    expect(notifyRun).toHaveBeenCalledWith('run-async-direct');
+
+    h.emit({ type: 'text', data: 'Need confirmation on packaging.' });
+    h.emit({ type: 'done', data: {} });
+    await firePromise;
+
+    expect(notifier.notify).toHaveBeenCalledTimes(1);
+    expect(notifier.notify.mock.calls[0][1]).toMatchObject({
+      id: 'run-async-direct',
+      status: 'success',
+    });
   });
 });

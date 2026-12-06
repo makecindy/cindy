@@ -1,0 +1,5 @@
+{
+  "desktop-notifications": "[INVALID_PARAMS] [SCHEDULE_UNSUPPORTED:desktop-notifications] Scheduled tasks on this device cannot use desktop notifications.",
+  "agent-location": "[INVALID_PARAMS] [SCHEDULE_UNSUPPORTED:agent-location] Scheduled tasks on this device cannot run an Agent on another device.",
+  "bound-model-selection": "[INVALID_PARAMS] [SCHEDULE_UNSUPPORTED:bound-model-selection] This device cannot override the model, provider, or reasoning settings of a scheduled task linked to an existing task."
+}

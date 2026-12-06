@@ -355,16 +355,35 @@ export function indexedSettingsTextKeys(source) {
   const registered = registeredDefinitionExports(source);
   const collect = (rootNode) =>
     walk(rootNode, (node) => {
+      if (!ts.isPropertyAssignment(node)) return;
+      const property = node.name.getText();
       if (
-        !ts.isPropertyAssignment(node) ||
-        !/^(titleKey|sectionKey|descriptionKey|labelKey|keywordKeys)$/.test(
-          node.name.getText(),
+        /^(titleKey|sectionKey|descriptionKey|labelKey|keywordKeys)$/.test(
+          property,
         )
-      )
+      ) {
+        walk(node.initializer, (value) => {
+          if (ts.isStringLiteral(value)) keys.add(value.text);
+        });
         return;
-      walk(node.initializer, (value) => {
-        if (ts.isStringLiteral(value)) keys.add(value.text);
-      });
+      }
+      // Context-dependent copy renders in only one mode, but it is still a
+      // registered search definition. Index every display key it can return so
+      // a mode-specific hint does not have to be globally searchable.
+      if (
+        property === "descriptionKeyForContext" &&
+        (ts.isArrowFunction(node.initializer) ||
+          ts.isFunctionExpression(node.initializer))
+      ) {
+        walk(node.initializer.body, (value) => {
+          if (
+            ts.isStringLiteral(value) &&
+            /^settings\./.test(value.text) &&
+            /(?:title|label|description|hint)$/i.test(value.text)
+          )
+            keys.add(value.text);
+        });
+      }
     });
   walk(parse(source), (node) => {
     if (ts.isExportAssignment(node) && !node.isExportEquals)

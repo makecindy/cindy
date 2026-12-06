@@ -55,9 +55,12 @@ export function hostKeyFingerprint(hostKey: Buffer): string {
   return `SHA256:${b64}`;
 }
 
-/** Stable store key for a host — identity is (hostname, port), not the alias. */
-export function hostKeyId(hostname: string, port: number): string {
-  return `${hostname}:${port}`;
+/**
+ * Stable store key for a host — `hostKeyAlias` when pinned in Cindy's managed
+ * SSH config (so identity survives address changes), otherwise `hostname:port`.
+ */
+export function hostKeyId(hostname: string, port: number, hostKeyAlias?: string): string {
+  return hostKeyAlias || `${hostname}:${port}`;
 }
 
 export type HostKeyDecision = 'trust-new' | 'match' | 'mismatch';
@@ -145,6 +148,27 @@ export class FileHostKeyStore implements HostKeyStore {
     });
     this.writeChain = mySlot;
     await mySlot;
+  }
+
+  /**
+   * Trust exactly `fingerprint` for `key`, replacing an earlier value. Only for keys Cindy learned from a verified
+   * source before connecting (one of the person's own devices reporting its host key over the signed device link),
+   * stored under a name no TOFU entry uses (a HostKeyAlias). Returns whether the file changed.
+   */
+  async pin(key: string, fingerprint: string): Promise<boolean> {
+    const slot = this.writeChain.catch(() => {}).then(async () => {
+      this.reload();
+      const map = await this.load();
+      if (map[key] === fingerprint) return false;
+      const next = { ...map, [key]: fingerprint };
+      await this.persist(next);
+      // Publish only after persistence succeeds, leaving the old value on failure.
+      this.cache = next;
+      this.loadPromise = null;
+      return true;
+    });
+    this.writeChain = slot.then(() => undefined, () => undefined);
+    return slot;
   }
 
   /** Replace only the fingerprint the user reviewed; never reset trust to first-use. */

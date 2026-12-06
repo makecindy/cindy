@@ -572,7 +572,7 @@ export function MemorySectionView({
                   disabled={tidyControl.running || tidyControl.cadencePending}
                   onClick={() => void tidyControl.onRunNow()}
                 >
-                  {tidyControl.running ? <Spinner size="xs" /> : null}
+                  {tidyControl.running ? <Spinner size={14} /> : null}
                   {t(tidyControl.running ? 'settings.memory.tidy.running' : 'settings.memory.tidy.runNow')}
                 </Button>
               </div>

@@ -1,15 +1,52 @@
-import { promises as fs } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { promises as fs, watch, type FSWatcher } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cachedBotSkillRuntime, invalidateBotSkillRuntime } from '../botSkillRuntimeCache';
+import { cachedBotSkillRuntime, disposeBotSkillRuntimeCache, invalidateBotSkillRuntime } from '../botSkillRuntimeCache';
 import { projectBotSkillMounts } from '../botSkillRuntimeProjection';
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn }) }));
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, watch: vi.fn(fs.watch) };
+});
 
 let root: string;
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-skill-cache-')); });
-afterEach(async () => { vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await disposeBotSkillRuntimeCache();
+  await fs.rm(root, { recursive: true, force: true });
+});
 const projection = (name: string) => ({ pluginRoot: root,
   skills: [{ name, description: name, path: root, filePath: path.join(root, 'SKILL.md') }] });
+
+// B2 post-merge review, unit. An already-closed native watcher can miss the
+// close notification. Exercise owner disposal with one such handle and a virtual clock.
+it('finishes owner disposal and detaches its listener when a watcher never emits close', async () => {
+  const watcher = Object.assign(new EventEmitter(), { close: vi.fn() });
+  vi.mocked(watch).mockReturnValueOnce(watcher as unknown as FSWatcher);
+  await cachedBotSkillRuntime(root, async () => projection('fixture'));
+
+  vi.useFakeTimers();
+  try {
+    const finished = vi.fn();
+    const disposal = disposeBotSkillRuntimeCache().then(finished);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(finished).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(finished).toHaveBeenCalledWith(1);
+    expect(watcher.close).toHaveBeenCalledOnce();
+    expect(watcher.listenerCount('close')).toBe(0);
+    expect(warn.mock.calls).toEqual([['Timed out waiting for companion Skill watchers to close']]);
+    await disposal;
+  } finally {
+    watcher.emit('close');
+    vi.useRealTimers();
+  }
+});
 
 it('keeps query artifacts separate from runtime mounts and invalidates both on a Skill write', async () => {
   const catalog = path.join(root, 'query-catalog.jsonl');

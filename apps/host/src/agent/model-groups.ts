@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq } from 'drizzle-orm';
 import type { ProviderView } from '@cindy/model-providers';
-import { dbToMakerAgentKind, makerToDbAgentKind } from '../../../desktop/src/shared/agentKindConversion.js';
+import { dbToMakerEngineKind, makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import {
   modelGroupCandidateKey,
   type ModelGroupSessionBindingView,
@@ -25,11 +25,15 @@ import {
 import type { ModelGroupRecovery } from '../../../desktop/src/main/maker-ipc/sessionRuntimeFallback.js';
 import type { RunModelGroupBeforeSendSessionRow } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
 import {
+  createAutoUsageProfileStore,
+  readLocalAutoUsageSamples,
+} from '../../../desktop/src/main/model-groups/autoUsageProfile.js';
+import {
   createModelGroupHandlers,
-  type ModelGroupHandlersSessionTarget,
+  type ModelGroupHandlersPorts,
 } from '../../../desktop/src/main/model-groups/handlersCore.js';
 import type { ModelGroupRouteNotePorts } from '../../../desktop/src/main/model-groups/routeNote.js';
-import { createModelGroupRuntime } from '../../../desktop/src/main/model-groups/runtimeCore.js';
+import { createModelGroupRuntime, type ModelGroupRuntimePorts } from '../../../desktop/src/main/model-groups/runtimeCore.js';
 import {
   bindModelGroupSession,
   peekModelGroupSessionBinding,
@@ -52,9 +56,11 @@ const log = createLogger('host-model-groups');
 export interface HostModelGroupsPorts {
   listProviderViews(): Promise<ProviderView[]>;
   listLocalAgents(): readonly string[];
+  runningSessions: ModelGroupRuntimePorts['runningSessions'];
   readPricing(): Promise<{ gateway: ModelPricingCatalog | null; reference: ModelPricingCatalog | null }>;
   createDbMessage(sessionId: string, body: Record<string, unknown>): Promise<unknown>;
-  readPendingSessionTarget?(sessionId: string): ModelGroupHandlersSessionTarget | null;
+  readPendingSessionTarget?: ModelGroupHandlersPorts['readPendingSessionTarget'];
+  markPendingModelGroupPick?: ModelGroupHandlersPorts['markPendingModelGroupPick'];
   onBindingChanged?(sessionId: string): void;
 }
 
@@ -115,6 +121,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       fastMode: sessions.fastMode,
       agentDeviceId: sessions.agentDeviceId,
       remoteHostId: sessions.remoteHostId,
+      sdkSessionId: sessions.sdkSessionId,
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       contextTokens: sessions.contextTokens,
       scheduledModelBaseline: sessions.scheduledModelBaseline,
@@ -129,21 +136,33 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       fastMode: row.fastMode === 'ultrafast' ? 'ultrafast' : row.fastMode === true,
       agentDeviceId: row.agentDeviceId,
       remoteHostId: row.remoteHostId,
+      sdkSessionId: row.sdkSessionId,
       lastTurnEndedAt: row.lastTurnEndedAt,
       contextTokens: row.contextTokens,
     };
   }
 
+  const autoUsageProfileStore = createAutoUsageProfileStore({
+    scope: () => activeOwnerScopeKey(),
+    readSamples: (sinceMs, nowMs) => readLocalAutoUsageSamples(sinceMs, nowMs),
+  });
+
   const runtime = createModelGroupRuntime({
     scope: () => activeOwnerScopeKey(),
     localViews: () => ports.listProviderViews(),
     localAgents: () => ports.listLocalAgents(),
+    // Node Host 不承载本机 ACP 插件引擎任务(plugin-engines-and-models §4)。
+    localPluginEngineAvailable: () => false,
     harnessInstalled: async (agent, agentDeviceId) => {
       if (agentDeviceId) return false;
       const makerAgent = agent === 'cc' ? 'claude-code' : agent;
       return ports.listLocalAgents().includes(makerAgent);
     },
     quotaWindows: async () => new Map(),
+    usageProfile: (options) => (options?.dryRun ? autoUsageProfileStore.readForPreview(200) : autoUsageProfileStore.peek()),
+    runningSessions: () => ports.runningSessions(),
+    onCommitPick: (candidate) => autoUsageProfileStore.recordPick(candidate),
+    onDispose: () => autoUsageProfileStore.dispose(),
     pricing: () => ports.readPricing(),
     readSession: readSwitchOfferSessionRow,
     isShared: () => false,
@@ -178,6 +197,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
+    markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
     routeNotePorts,
   });
 
@@ -190,7 +210,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         log.warn('model group start commit failed', { error: String(error) });
       }
     },
-    bind: (sessionId, selection, pickedKey) => bindModelGroupSession(sessionId, selection, pickedKey),
+    bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
     writeNote: (sessionId, note, { clientId, anchorClientId }) => {
       void (async () => {
         const userAt = await readUserMessageAt(sessionId, anchorClientId).catch(() => null);
@@ -216,6 +236,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   registerModelGroupStartBridge({
     resolve: (request) => runtime.resolver.resolve(request),
+    commit: (decisionId) => runtime.resolver.commit(decisionId),
     refresh: () => runtime.refreshAutoModelGroupRoutes({ waitRemote: false }),
     prepare: sessionStart.prepare,
     attach: sessionStart.attach,
@@ -253,7 +274,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       if (!row || !isModelGroupRecoverySource(row.source)) return null;
       const binding = await readModelGroupBindingForDispatch(sessionId);
       if (!binding) return null;
-      const projected = projectModelGroupSessionBinding({
+      const project = () => projectModelGroupSessionBinding({
         binding,
         config: readModelGroupsConfigForSelected(),
         current: {
@@ -264,6 +285,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         },
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
+      let projected = project();
+      if (!projected) {
+        await runtime.refreshAutoModelGroupRoutes({ waitRemote: true }).catch(() => undefined);
+        projected = project();
+      }
       if (!projected) return null;
       return projected.autoSwitch ? 'enabled' : 'disabled';
     } catch {
@@ -288,15 +314,18 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     const offer = await runOutsideDeviceLinkInvokeContext(() => runtime.readModelGroupRecoveryOffer(sessionId, {
       visited: excluded,
       ...recovery,
-      recordUnavailable: (candidate) => recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
-        ...current,
-        agentKind: dbToMakerAgentKind(candidate.agentKind),
-        providerId: candidate.providerId,
-        model: candidate.model,
-        agentDeviceId: candidate.agentDeviceId ?? null,
-      }),
+      recordUnavailable: (candidate) => {
+        if (candidate.agentKind === 'acp') return;
+        recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
+          ...current,
+          agentKind: dbToMakerEngineKind(candidate.agentKind),
+          providerId: candidate.providerId,
+          model: candidate.model,
+          agentDeviceId: candidate.agentDeviceId ?? null,
+        });
+      },
       current: {
-        agentKind: makerToDbAgentKind(current.agentKind),
+        agentKind: makerToDbEngineKind(current.agentKind),
         providerId: currentProviderId,
         model: current.model,
         agentDeviceId: current.agentDeviceId ?? null,
@@ -308,8 +337,9 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     if (
       !offer
       || offer.agentDeviceId
+      || offer.agentKind === 'acp'
       || (
-        dbToMakerAgentKind(offer.agentKind) === current.agentKind
+        dbToMakerEngineKind(offer.agentKind) === current.agentKind
         && offer.providerId === current.providerId
         && offer.model === current.model
         && (offer.agentDeviceId ?? null) === (current.agentDeviceId ?? null)
@@ -320,7 +350,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
     return {
       candidate: {
-        agentKind: dbToMakerAgentKind(offer.agentKind),
+        agentKind: dbToMakerEngineKind(offer.agentKind),
         model: offer.model,
         providerId: offer.providerId,
         agentDeviceId: null,
@@ -331,7 +361,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       bindCommittedRoute: (profile: SessionRuntimeProfile) => {
         if (profile.providerId) {
           bindModelGroupSession(sessionId, binding.selection, modelGroupCandidateKey({
-            agentKind: makerToDbAgentKind(profile.agentKind),
+            agentKind: makerToDbEngineKind(profile.agentKind),
             model: profile.model,
             providerId: profile.providerId,
             agentDeviceId: profile.agentDeviceId || undefined,
@@ -356,6 +386,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     readFallbackCandidate,
     readBeforeSendSessionRow,
     evaluateTurnRouting: runtime.evaluateTurnRouting,
+    pickModelGroupRoute: runtime.pickModelGroupRoute,
     describeTurnSwitchCause,
     expandAuxiliaryRouteRef: auxRefs.expandAuxiliaryRouteRef,
     subagentRouteMembers: (routeId: string) =>

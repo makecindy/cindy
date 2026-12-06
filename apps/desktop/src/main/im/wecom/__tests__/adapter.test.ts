@@ -1,5 +1,5 @@
 /**
- * 企业微信 adapter 的伙伴连接契约: TOFU 主人私聊进主任务, 群按 chat 一条专线, 其它私聊按访客;
+ * 企业微信 adapter 的伙伴连接契约: TOFU 本人私聊进主任务, 群按 chat 一条专线, 其它私聊按访客;
  * 群消息与机器人终稿入 Telegram 同一张本地群窗口表, 并在下次群里 @ 时拼成背景前缀。
  */
 import fs from 'node:fs';
@@ -49,6 +49,17 @@ describe('wecom teammate-owned connection', () => {
       companionBotId: 'bot-mia',
     });
     expect(unbound.companionLane?.('zhangsan')).toEqual({ kind: 'guest-dm', userId: 'zhangsan' });
+  });
+
+  it('keeps guest group approval policy intact under bypassPermissions while owner turns stay unrestricted', () => {
+    const im = { getOwnerUserId: () => 'zhangsan' } as unknown as WecomIM;
+    const adapter = buildWecomAdapter(im, interactions, CONFIG, { companionBotId: 'bot-mia' });
+    const ownerEvent = { messageId: 'm1', speaker: { id: 'zhangsan', name: 'Owner', isOwner: true } } as unknown as IMMessageEvent;
+    const guestEvent = { messageId: 'm2', speaker: { id: 'lisi', name: 'Guest', isOwner: false } } as unknown as IMMessageEvent;
+    expect(adapter.turnPermissionPolicyFor?.(ownerEvent)).toBeUndefined();
+    const guestPolicy = adapter.turnPermissionPolicyFor?.(guestEvent);
+    expect(guestPolicy).toBeDefined();
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!) ?? false).toBe(false);
   });
 });
 
@@ -112,12 +123,23 @@ describe('wecom group window', () => {
       commitFinal,
     } as unknown as WecomIM;
     const adapter = buildWecomAdapter(im, interactions, CONFIG);
-    if (adapter.output.kind !== 'chunked-text') throw new Error('expected chunked-text output');
+    if (adapter.output.kind !== 'rich-card' || !adapter.output.commitFinal) {
+      throw new Error('expected rich-card output with commitFinal');
+    }
+    expect(adapter.projectSwitching).toBe(true);
+    expect(adapter.groupHistoryAccessFor?.(groupEvent('m-0', 'hi'))).toEqual(
+      receivedHistoryScope('wecom', 'aibot-1', 'wrk-chat-1', ''),
+    );
 
     const first = await adapter.prepareAgentTurnText?.(groupEvent('m-1', '昨天的部署怎么样'));
     expect(first?.agentText).toBe('昨天的部署怎么样');
     await first?.commit?.();
-    await adapter.output.commitFinal({ userId: lane, text: '部署已回滚', terminal: 'done' });
+    await adapter.output.commitFinal({
+      userId: lane,
+      text: '部署已回滚',
+      terminal: 'done',
+      inputMessageId: 'm-1',
+    });
     expect(commitFinal).toHaveBeenCalledTimes(1);
 
     const rows = sqlite

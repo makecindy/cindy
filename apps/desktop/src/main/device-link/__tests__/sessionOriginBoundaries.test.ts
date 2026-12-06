@@ -17,16 +17,75 @@ import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../shared/se
 import { sessionCreateToRow, sessionToCamel } from '../../localDb/mapper';
 import { coerceCachedSession } from '../mirrorCacheStore';
 import { projectRemoteSessionResult, setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
-import { redactSessionRowForSharedGuest, redactSharedGuestPush } from '../sharedTaskMessageOrigin';
+import { redactMessageRowForSharedGuest, redactSessionRowForSharedGuest, redactSharedGuestPush } from '../sharedTaskMessageOrigin';
 
 afterEach(() => {
   setRemoteBotSessionLookup(null);
 });
 
 describe('session-level origin persistence and privacy boundaries', () => {
+  // Value: shared-task message history and live pushes retain the handoff while
+  // hiding host-only route attribution. Before this fix, both paths disclosed it.
+  // Minimal input: one agent_switch JSON boundary with attribution; tier: unit.
+  it('removes route attribution from shared guest history and message pushes', () => {
+    const content = JSON.stringify({ handoff: 'Continue task', attribution: {
+      by: 'provider-group', reason: 'quota_rebalance',
+      from: { agentDeviceId: 'private-device' }, to: { agentDeviceId: 'studio' },
+    } });
+    const message = { id: 'switch-1', role: 'agent_switch', content, agentMeta: null };
+    const history = redactMessageRowForSharedGuest(message);
+    expect(JSON.parse(history.content)).toEqual({ handoff: 'Continue task' });
+    expect(message.content).toBe(content);
+    expect(redactSharedGuestPush('local-db:messages:created', { sessionId: 'shared-1', message }))
+      .toEqual({ sessionId: 'shared-1', message: history });
+    expect(redactMessageRowForSharedGuest({ ...message, content: JSON.parse(content) }).content)
+      .toEqual({ handoff: 'Continue task' });
+  });
+  it('strips senderMessageClientId from both session and orca origins for shared-task guests', () => {
+    const sessionMsg = {
+      id: 'm-session',
+      role: 'user',
+      content: 'handoff',
+      agentMeta: {
+        origin: {
+          kind: 'session',
+          senderSessionId: 'private-task',
+          senderMessageClientId: 'private-turn-1',
+          senderSessionTitle: 'Private',
+        },
+      },
+    };
+    const orcaMsg = {
+      id: 'm-orca',
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: 'done' }),
+      agentMeta: {
+        origin: {
+          kind: 'orca',
+          senderLabel: 'QA',
+          senderSessionId: 'worker-secret',
+          senderMessageClientId: 'worker-turn-9',
+        },
+      },
+    };
+    const redactedSession = redactMessageRowForSharedGuest(sessionMsg);
+    const redactedOrca = redactMessageRowForSharedGuest(orcaMsg);
+    expect((redactedSession.agentMeta as { origin: unknown }).origin).toEqual({ kind: 'session' });
+    expect((redactedOrca.agentMeta as { origin: unknown }).origin).toEqual({ kind: 'orca', senderLabel: 'QA' });
+    // Redacting an Orca origin that carries only senderMessageClientId (no senderSessionId) must still strip it.
+    const orcaAnchorOnly = redactMessageRowForSharedGuest({
+      id: 'm-orca-anchor',
+      role: 'user',
+      content: 'done',
+      agentMeta: { origin: { kind: 'orca', senderLabel: 'QA', senderMessageClientId: 'worker-turn-9' } },
+    });
+    expect((orcaAnchorOnly.agentMeta as { origin: unknown }).origin).toEqual({ kind: 'orca', senderLabel: 'QA' });
+  });
+
   it('round-trips createdBySession through mapper without touching parentSessionId and tolerates corrupted JSON', () => {
     const origin = buildSessionCreatedBy({
       sessionId: 'origin-task-1',
+      messageClientId: ' origin-turn-7 ',
       title: 'Fix sidebar\n\rbugs',
       botId: 'bot-1',
       botName: 'Alex',
@@ -34,6 +93,7 @@ describe('session-level origin persistence and privacy boundaries', () => {
     expect(origin).toEqual({
       kind: 'session',
       sessionId: 'origin-task-1',
+      messageClientId: 'origin-turn-7',
       title: 'Fix sidebar bugs',
       botId: 'bot-1',
       botName: 'Alex',
@@ -113,6 +173,13 @@ describe('session-level origin persistence and privacy boundaries', () => {
         routeName: 'Private Pool',
         autoSwitch: true,
       },
+      runtimeLastRouteChange: {
+        at: '2026-11-28T10:00:00.000Z',
+        by: 'model-group',
+        reason: 'provider_safety_refusal',
+        from: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic', agentDeviceId: null },
+        to: { agentKind: 'codex', model: 'gpt-5.6', providerId: 'openai', agentDeviceId: 'mac-studio' },
+      },
     };
     const redactedRow = redactSessionRowForSharedGuest(row);
     expect(redactedRow).toMatchObject({
@@ -121,12 +188,13 @@ describe('session-level origin persistence and privacy boundaries', () => {
       orcaRemoteLead: null,
     });
     expect(redactedRow).not.toHaveProperty('modelGroupBinding');
+    expect(redactedRow).not.toHaveProperty('runtimeLastRouteChange');
     expect(redactSharedGuestPush('local-db:sessions:created', { session: row })).toEqual({
       session: { id: 'shared-1', title: 'Shared task', createdBySession: null, orcaRemoteLead: null },
     });
     expect(redactSharedGuestPush('local-db:sessions:patched', {
       sessionId: 'shared-1',
-      patch: { createdBySession: row.createdBySession, modelGroupBinding: row.modelGroupBinding },
+      patch: { createdBySession: row.createdBySession, modelGroupBinding: row.modelGroupBinding, runtimeLastRouteChange: row.runtimeLastRouteChange },
     })).toEqual({ sessionId: 'shared-1', patch: { createdBySession: null } });
   });
 
@@ -145,13 +213,19 @@ describe('session-level origin persistence and privacy boundaries', () => {
       createdBySession: {
         kind: 'session',
         sessionId: 'dev-a::parent-1',
+        messageClientId: 'parent-turn-3',
         title: 'Triage',
         deviceId: 'dev-a',
         deviceName: 'Studio',
       },
     });
     expect(valid?.orcaRemoteLead).toMatchObject({ leadDeviceId: 'dev-a', workerLabel: 'w1' });
-    expect(valid?.createdBySession).toMatchObject({ kind: 'session', sessionId: 'dev-a::parent-1', deviceName: 'Studio' });
+    expect(valid?.createdBySession).toMatchObject({
+      kind: 'session',
+      sessionId: 'dev-a::parent-1',
+      messageClientId: 'parent-turn-3',
+      deviceName: 'Studio',
+    });
 
     const invalid = coerceCachedSession({
       id: 's2',
