@@ -16,6 +16,7 @@ function fact(overrides: Partial<LeadDispatchFact> = {}): LeadDispatchFact {
     workerLabel: 'research',
     dispatchId: 'mq-1',
     turnGeneration: 0,
+    turnSeq: 0,
     delivery: 'queued',
     at: Date.now(),
     ...overrides,

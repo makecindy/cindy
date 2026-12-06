@@ -2371,6 +2371,7 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       steerStoredQueuedMessage: async () => ({ kind: 'gone' as const }),
       moveQueuedMessage: () => null,
       mergeQueuedMessages: () => false,
+      setWorkerLatestReport: async () => {},
       log: mocks.logger,
     } satisfies OrcaTeamServiceDeps;
     const service = createOrcaTeamService(serviceDeps);

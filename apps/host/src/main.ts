@@ -1427,6 +1427,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       return deviceLink.listAccountDevices();
     },
     hasConfirmationChannel: id => deviceLink?.hasOrcaConfirmationChannel(id) === true,
+    requestUtilityText: (prompt, opts) => {
+      const graph = agentGraph;
+      if (!graph) throw new Error('HOST_NOT_READY');
+      return graph.autoReview.oneShot.requestUtilityText(graph.maker, prompt, { ...opts, source: 'orca-turn-gate' });
+    },
     t: i18n.t, publish: event => eventHub.publish(event),
   });
   await ownerOrca.initialize();
