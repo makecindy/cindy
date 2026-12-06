@@ -208,7 +208,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
 
     expect(prompt).toContain('2a. A follow-up on a worker');
-    expect(prompt).toContain('[Orca Worker report: <state>]');
+    expect(prompt).toContain('the report of the order the follow-up refers to decides');
     expect(prompt).toContain("is the worker's to handle, not yours");
     // 状态驱动：任务仍开着才转发；终态任务的后续归 Lead 自己处理。
     expect(prompt).toContain('waiting, blocked, or no settling report yet');
@@ -249,14 +249,15 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt.indexOf("2a. A follow-up on a worker's task")).toBeLessThan(
       prompt.indexOf('3. State the task and expected outcome'),
     );
-    // 2026-12-07 codex 4816327042：多 FIFO 订单时最近报告可能属于别的订单，
-    // 归属对账必须先于 open/closed 分支，且不许转发给正忙别的订单的 worker。
+    // 2026-12-07 codex 4816327042：多 FIFO 订单时最近报告可能属于别的订单。
+    // 2026-12-07 greptile 4817026061（P1）：裁决对象是跟进所指订单自己的报告，
+    // 新排队订单尚无报告仍算未结束、照常转发；跨订单禁止只针对已收口的所指订单。
+    expect(prompt).toContain('counts as still open even when');
+    expect(prompt).toContain("do not forward on another order's report");
     const crossOrderGuard = prompt.indexOf('A report proves nothing about a different order');
     expect(crossOrderGuard).toBeGreaterThan(-1);
     expect(crossOrderGuard).toBeGreaterThan(prompt.indexOf("2a. A follow-up on a worker's task"));
-    expect(crossOrderGuard).toBeLessThan(prompt.indexOf('- waiting, blocked, or no settling report yet'));
-    expect(crossOrderGuard).toBeLessThan(prompt.indexOf('- ready, failed, or dropped'));
-    expect(prompt).toContain('do not forward this follow-up to that worker');
+    expect(crossOrderGuard).toBeGreaterThan(prompt.indexOf('- ready, failed, or dropped'));
   });
 
   it('addresses a known initial Worker with its session ID while preserving channel boundaries', () => {
