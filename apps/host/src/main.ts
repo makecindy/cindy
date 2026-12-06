@@ -236,6 +236,8 @@ import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { resolveModelCompactionPct } from '../../desktop/src/main/maker-host/model-context-limit-store.js';
+import { createHostBotGroupOutboxRuntime } from './ipc-bindings/maker-bot-group-outbox-runtime.js';
+import { hostBlobStore } from './media-store.js';
 import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
 import { readImProjectionProviders as readImProviders } from './ipc-bindings/im-projection-providers.js';
 import { createHostImDefaultSettingsPrepare } from './ipc-bindings/bot-im-settings.js';
@@ -2902,6 +2904,26 @@ const botDirectory = createHostBotProfiles({
   },
 });
 
+const hostBotGroupOutbox = createHostBotGroupOutboxRuntime({
+  currentOwner: () => {
+    const owner = getActiveAppSession();
+    return { dataOwnerId: owner.dataOwnerId, generation: owner.generation };
+  },
+  boundaryPending: isAppSessionBoundaryPending,
+  holdGeneration: inputQueue.profileHoldGeneration,
+  isProfileHeld: () => isHostProfileHeldSync(),
+  assertWritable: () => {
+    assertHostIpcWritable();
+    if (isHostProfileHeldSync()) throw holdError('HOST_PROFILE_IN_USE_BY_DESKTOP: Profile is held');
+  },
+  ownerRoot: () => ownerScopedUserDataPath('bot-group-outbox'),
+  db: () => getDbClient(),
+  parseBlobUrl: hostBlobStore.parseBlobUrl,
+  groupEntry: () => groupEntry,
+  publish: event => eventHub.publish({ type: 'plugin_push', channel: 'maker:bot-group:outbox-changed', payload: event,
+    ownerStamp: getActiveDataOwnerPushStamp() }),
+});
+
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -2950,6 +2972,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     goal: hostGoal,
     botDirectory,
+    botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
     skillhub: {
       readCloudUserId: () => account.authenticated ? accountUser?.id ?? null : null,
       registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },
@@ -4273,7 +4296,10 @@ const accountSwitcher = createHostAccountSwitcher({
   },
   clearUnavailable: () => { runtime.unavailable = null; },
   clearEvents: () => eventHub.clear(),
-  publishAuthChanged: () => eventHub.publish({ type: 'auth_changed', ...projectAuthState() }),
+  publishAuthChanged: () => {
+    eventHub.publish({ type: 'auth_changed', ...projectAuthState() });
+    void hostBotGroupOutbox.recoverReceipts();
+  },
   log: (level, message, fields) => hostLog[level](message, fields),
 });
 
@@ -5043,6 +5069,7 @@ function startDeviceLink(): void {
   refreshCompanionRuntime = authChanged => {
     refreshCompanionAndDirectory(authChanged);
     groupEntry?.refreshExecution();
+    void hostBotGroupOutbox.recoverReceipts();
   };
   const decidePlan = createBotGroupPlanDecider((prompt, opts) => {
     const graph = agentGraph;
@@ -5090,10 +5117,10 @@ function startDeviceLink(): void {
       subscribeAuth: listener => eventHub.subscribe((event: { type?: string }) => {
         if (event.type === 'auth_changed') listener();
       }),
-      request(route, signal, method, body, actorId, beforeHop, readOnly, prepareHop) {
+      request(route, signal, method, body, actorId, beforeHop, readOnly, prepareHop, beforeDispatch) {
         const endpoint = chatEndpoint();
         if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
-        return chatRequest(endpoint, route, signal, method, body, actorId, beforeHop, readOnly, prepareHop);
+        return chatRequest(endpoint, route, signal, method, body, actorId, beforeHop, readOnly, prepareHop, beforeDispatch);
       },
       changed: groupId => eventHub.publish({
         type: 'group_resource_changed', groupId, ownerStamp: captureDataOwnerBroadcastScope().ownerStamp,
