@@ -526,7 +526,7 @@ describe('systemd 动作契约（真目录 + 假 systemctl）', () => {
   });
 
   it('timer 指名的 service 与自己不同名：没别的单元在用也不连带删', async () => {
-    // 不同名的 service 是另一份定义，这个 timer 只是借用它；删 timer 不等于替它的主人做主。
+    // 不同名的 service 是另一份定义，这个 timer 只是借用它；删 timer 不等于替它指向的 service 做主。
     const { adapter, dir, cleanup } = await withUnits({
       'cron-a.timer': '[Timer]\nUnit=shared.service\nOnCalendar=hourly\n',
       'shared.service': '[Service]\nExecStart=/bin/true\n',
