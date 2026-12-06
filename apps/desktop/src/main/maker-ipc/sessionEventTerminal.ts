@@ -366,7 +366,9 @@ export function finishSessionTerminalEvent(
     if (autoResumeSuppressesPersist) {
       deps.autoResumeBookkeeping.stashSuppressedError(
         session.id,
-        attributedEvent.data,
+        event.turnScope === 'background'
+          ? { ...(attributedEvent.data as Record<string, unknown> | null | undefined), turnScope: 'background' }
+          : attributedEvent.data,
         deps.agentInputCoordinatorHolder?.getAutoResumeAttemptToken(session.id) ?? null,
         deps.agentInputCoordinatorHolder?.getAutoResumeDeferredOwner(session.id) ?? null,
       );

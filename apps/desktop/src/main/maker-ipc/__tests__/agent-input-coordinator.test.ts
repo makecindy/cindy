@@ -20224,6 +20224,25 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(mocks.touchUserSendInDb).toHaveBeenCalledTimes(1);
   });
 
+  it('records the completion wake retry source as a coordinator delivery', async () => {
+    const h = createHarness();
+    const sid = 'completion-wake-retry-source';
+    h.setResumableTurnErrorTakeover(TAKEOVER_INFO);
+    h.setHasAssistantProgressAfter(async () => false);
+    await failAfterDispatch(h, sid, makeItem('bot-delegation-completion:delegation-9', 'task finished'));
+
+    await expect(
+      h.coordinator.autoRetryLastError(sid, TAKEOVER_INFO.sessionTotal),
+    ).resolves.toBe('resumed');
+    await flush();
+
+    const deliveries = mocks.logger.info.mock.calls
+      .map(([line]) => (typeof line === 'string' && line.startsWith('bot completion wake ') ? line.slice('bot completion wake '.length) : null))
+      .filter((json): json is string => json !== null)
+      .map(json => JSON.parse(json) as { kind: string; delivery: string });
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries.every(entry => entry.kind === 'delivery' && entry.delivery === 'coordinator')).toBe(true);
+  });
   it('continues a reconnect-stalled turn manually after automatic recovery is declined', async () => {
     const h = createHarness();
     const sid = 'reconnect-manual-continuation';

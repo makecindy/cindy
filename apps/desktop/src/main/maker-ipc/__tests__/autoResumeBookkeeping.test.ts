@@ -122,6 +122,20 @@ describe('被压住的错误详情:必有人补落', () => {
     expect(h.persisted[0]?.detail).toEqual({ message: 'boom' });
   });
 
+  it('后台轮次的归属跟着详情走,补落时仍是后台', () => {
+    const h = createHarness();
+    h.book.stashSuppressedError('s1', { message: '后台任务失败', turnScope: 'background' });
+    h.book.flushSuppressedError('s1');
+    expect(h.persisted[0]?.detail).toMatchObject({ message: '后台任务失败', turnScope: 'background' });
+  });
+
+  it('前台轮次不写归属字段', () => {
+    const h = createHarness();
+    h.book.stashSuppressedError('s1', { message: 'boom' });
+    h.book.flushSuppressedError('s1');
+    expect(h.persisted[0]?.detail).not.toHaveProperty('turnScope');
+  });
+
   it('自愈成功 → discard 丢弃详情,历史里只留活动行', () => {
     const h = createHarness();
     h.book.stashSuppressedError('s1', { message: 'boom' });

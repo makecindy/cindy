@@ -3775,7 +3775,7 @@ const {
   },
   bookkeeping: {
     persistSuppressedError: (sessionId, detail) => {
-      const persistId = onTurnErrorEvent(sessionId, detail, null);
+      const persistId = onTurnErrorEvent(sessionId, detail, null, undefined, detail.turnScope ?? 'turn');
       if (persistId && typeof detail.message === 'string' && detail.message) {
         agentInputCoordinatorHolder?.bindErrorPersistId(sessionId, persistId, detail.message, { emit: true });
       }

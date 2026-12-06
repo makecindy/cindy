@@ -6625,12 +6625,14 @@ export class AgentInputCoordinator {
       for (const item of items) this.orcaBatchDispatch.delete(item);
       this.markActiveTurnDispatched(sessionId, active);
       if (journalBatch) this.maybePersistQueueSnapshot(sessionId);
-      if (isBotCompletionWakeClientId(head.clientId)) {
-        recordBotCompletionWakeDelivery({
-          sessionId,
-          clientId: head.clientId,
-          delivery: 'coordinator',
-        });
+      const wakeIds = new Set<string>();
+      for (const item of items) {
+        for (const id of [item.clientId, item.retrySourceClientId, item.supersedesUserClientId]) {
+          if (id && isBotCompletionWakeClientId(id)) wakeIds.add(id);
+        }
+      }
+      for (const id of wakeIds) {
+        recordBotCompletionWakeDelivery({ sessionId, clientId: id, delivery: 'coordinator' });
       }
       const dispatchedState = this.getState(sessionId);
       this.clearCredentialSwitchWait(dispatchedState);
