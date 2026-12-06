@@ -770,6 +770,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
   };
   const connection = startHostEventStream({
     confirmations: true,
+    nativeSkillProgress: true,
     open: async (query, signal) => {
       subscribedOwner = undefined;
       if (input.owner) await input.beforeEvents?.(signal);
