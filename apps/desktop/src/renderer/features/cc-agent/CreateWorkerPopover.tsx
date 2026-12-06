@@ -268,6 +268,8 @@ export interface CreateWorkerPopoverProps {
   leadModel?: WorkerLeadModelDefault | null;
   /** 当前 Lead 本身是某个伙伴时传入其 botId，从 Worker 伙伴候选中排除自己。 */
   excludeBotId?: string | null;
+  /** 可选：需要一并排除的伙伴 id 列表（如已在当前团队里的活跃伙伴）。 */
+  excludeBotIds?: readonly string[] | null;
   /** 从伙伴主对话发起独立协同时传入来源对话信息，用于带入上下文与草稿。 */
   companionLaunchContext?: {
     companionName: string;
@@ -298,6 +300,7 @@ export function CreateWorkerPopover({
   leadPermissionMode,
   leadModel,
   excludeBotId,
+  excludeBotIds,
   companionLaunchContext,
 }: CreateWorkerPopoverProps) {
   const { t } = useTranslation();
@@ -401,6 +404,14 @@ export function CreateWorkerPopover({
       setSelectedBotId(null);
     }
   }, [companionPickerEnabled, open]);
+  const excludedBotIdSet = useMemo(() => {
+    const set = new Set<string>();
+    if (excludeBotId) set.add(excludeBotId);
+    for (const id of excludeBotIds ?? []) {
+      if (id) set.add(id);
+    }
+    return set;
+  }, [excludeBotId, excludeBotIds]);
   const eligibleBots = useMemo(
     () =>
       companionPickerEnabled
@@ -408,10 +419,10 @@ export function CreateWorkerPopover({
             (bot) =>
               (bot.status === undefined || bot.status === 'active')
               && !bot.hiddenAt
-              && bot.id !== excludeBotId,
+              && !excludedBotIdSet.has(bot.id),
           )
         : [],
-    [allBotProfiles, companionPickerEnabled, excludeBotId],
+    [allBotProfiles, companionPickerEnabled, excludedBotIdSet],
   );
   const selectedBot = useMemo(
     () => (selectedBotId ? eligibleBots.find((bot) => bot.id === selectedBotId) ?? null : null),

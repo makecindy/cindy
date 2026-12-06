@@ -23203,7 +23203,7 @@
       "companionGoalLabel": "What should we work on together?",
       "carrySourceContext": "Include recent chat with {{name}} ({{count}} msgs)",
       "companionGoalPlaceholderWithContext": "Describe the goal or assignment (leave blank to continue from recent chat with {{name}})",
-      "companionGoalPlaceholderNoContext": "Describe what you want to work on together or assign...",
+      "companionGoalPlaceholderNoContext": "Describe what you want to work on together or assign…",
       "companionDefaultContinueTask": "Review the recent conversation context with {{name}} above, share your recommendations or next steps, and report back to {{name}}."
     },
     "rolePill": {

@@ -23075,7 +23075,7 @@
       "companionGoalLabel": "此番協同所謀何事",
       "carrySourceContext": "攜與{{name}}近語脈絡（{{count}}則）",
       "companionGoalPlaceholderWithContext": "述此番所謀或所託（留白則承與{{name}}近語續之）",
-      "companionGoalPlaceholderNoContext": "述欲共成之事或所託之務...",
+      "companionGoalPlaceholderNoContext": "述欲共成之事或所託之務…",
       "companionDefaultContinueTask": "請據上文與{{name}}近語脈絡，陳所見與後策，復命於{{name}}。"
     },
     "rolePill": {

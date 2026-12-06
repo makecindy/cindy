@@ -23205,7 +23205,7 @@
       "companionGoalLabel": "Woran wollt ihr gemeinsam arbeiten?",
       "carrySourceContext": "Letzten Chat mit {{name}} mitnehmen ({{count}} Nachr.)",
       "companionGoalPlaceholderWithContext": "Ziel oder Aufgabe beschreiben (leer lassen, um den letzten Chat mit {{name}} fortzuführen)",
-      "companionGoalPlaceholderNoContext": "Beschreibe das gemeinsame Ziel oder die Aufgabe...",
+      "companionGoalPlaceholderNoContext": "Beschreibe das gemeinsame Ziel oder die Aufgabe…",
       "companionDefaultContinueTask": "Prüfe den obigen Gesprächskontext mit {{name}}, teile deine Empfehlungen oder nächsten Schritte und melde an {{name}} zurück."
     },
     "rolePill": {

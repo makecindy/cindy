@@ -240,6 +240,17 @@ export function OrcaWorkerPanel({
     navigate('/settings?section=collaboration');
   }, [navigate]);
 
+  const activeTeamBotIds = useMemo(() => {
+    const ids: string[] = [];
+    if (leadBotId) ids.push(leadBotId);
+    for (const worker of workers) {
+      if (isActiveWorkerStatus(worker.status) && worker.bot?.id) {
+        ids.push(worker.bot.id);
+      }
+    }
+    return ids;
+  }, [leadBotId, workers]);
+
   useEffect(() => {
     if (!viewVisible) return;
     let active = true;
@@ -476,6 +487,7 @@ export function OrcaWorkerPanel({
         leadPermissionMode={leadPermissionMode}
         leadModel={leadModel}
         excludeBotId={leadBotId}
+        excludeBotIds={activeTeamBotIds}
       />
       <EditWorkerPopover
         open={!!editWorker}

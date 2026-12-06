@@ -23465,7 +23465,7 @@
       "companionGoalLabel": "Sur quoi travailler ensemble ?",
       "carrySourceContext": "Inclure les derniers échanges avec {{name}} ({{count}})",
       "companionGoalPlaceholderWithContext": "Décrivez l'objectif ou la tâche (laissez vide pour poursuivre la discussion avec {{name}})",
-      "companionGoalPlaceholderNoContext": "Décrivez ce que vous souhaitez accomplir ensemble...",
+      "companionGoalPlaceholderNoContext": "Décrivez ce que vous souhaitez accomplir ensemble…",
       "companionDefaultContinueTask": "Appuyez-vous sur le contexte récent avec {{name}} ci-dessus, proposez vos recommandations ou prochaines étapes et faites un retour à {{name}}."
     },
     "rolePill": {
