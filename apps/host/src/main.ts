@@ -58,11 +58,11 @@ import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botG
 import { chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import { connectedProvidersForAgent, isModelSelectableForNewRoute, type AgentKind } from '@cindy/model-providers';
+import { connectedProvidersForAgent, isModelSelectableForNewRoute, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
-import { createHostCompanionProjectNamer } from './agent/companion-local.js';
+import { createHostCompanionProjectNamer, type HostCompanionProfilePorts } from './agent/companion-local.js';
 import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.js';
 import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/botProjectMode.js';
 import { createBotModelChainStore } from '../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
@@ -228,6 +228,7 @@ import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-c
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
@@ -2849,6 +2850,39 @@ function publishMemorySettingsChanged() {
   }
 }
 
+const companionProfilePorts: Omit<HostCompanionProfilePorts, 'onChanged'> & {
+  readProviderViews: () => Promise<ProviderView[]>;
+} = {
+  profileDir,
+  readEffectiveBotModelChain: botModelChainStore.readEffectiveBotModelChain,
+  readProviderViews: () => providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? Promise.resolve([]),
+  async validateTaskModel(route) {
+    if (route.harness === 'acp') return false;
+    const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
+    return providers.some(provider => provider.id === route.providerId && provider.connected
+      && (provider.models[route.harness === 'claude' ? 'claude-code' : route.harness] ?? []).some(model => model.id === route.model));
+  },
+  closeSession: inputQueue.closeRuntime,
+  onProjectAliasesChanged: () => eventHub.publish({ type: 'project_aliases_changed' }),
+  log: companionLog,
+};
+const publishCompanionProfileChanged = (botId: string, change: 'created' | 'updated' = 'updated') =>
+  eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.BOT_PROFILE_CHANGED,
+    payload: { botId, change }, ownerStamp: getActiveDataOwnerPushStamp() });
+const botDirectory = createHostBotProfiles({
+  ...companionProfilePorts,
+  canProvision: () => runtime.state === 'ready' && account.authenticated && !authClosed && !shuttingDown && !isHostProfileHeldSync(),
+  holdGeneration: inputQueue.profileHoldGeneration,
+  isTurnRunning: inputQueue.isTurnRunning,
+  onChanged(id) {
+    publishCompanionProfileChanged(id, 'created');
+    companionAssembly?.refresh();
+  },
+  warnProviderProjection(error) {
+    ipcLog.warn('provider projection unavailable while reading companion directory', { error: String(error) });
+  },
+});
+
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -2896,6 +2930,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
     },
     goal: hostGoal,
+    botDirectory,
     skillhub: {
       readCloudUserId: () => account.authenticated ? accountUser?.id ?? null : null,
       registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },
@@ -4884,7 +4919,7 @@ function startDeviceLink(): void {
     },
   });
   readBotModelSelectionForMcp = config => botModelChainStore.readEffectiveBotModelSelection(config);
-  const onProjectAliasesChanged = () => eventHub.publish({ type: 'project_aliases_changed' });
+  const { onProjectAliasesChanged } = companionProfilePorts;
   companionAssembly = createHostCompanionAssembly({
     facts: () => ({
       owner: activeOwnerScopeKey(), realm: chatRealm(), endpoint: chatEndpoint(), device: currentDeviceId,
@@ -4905,14 +4940,7 @@ function startDeviceLink(): void {
     openSocket: async url => new WebSocket(url, { handshakeTimeout: 10_000, maxPayload: 1024 * 1024,
       agent: await createHostWebSocketAgent(url.href) }),
     local: ({ snapshot }, current) => ({
-      profileDir,
-      readEffectiveBotModelChain: config => botModelChainStore.readEffectiveBotModelChain(config),
-      validateTaskModel: async route => {
-        if (route.harness === 'acp') return false;
-        const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
-        return providers.some(provider => provider.id === route.providerId && provider.connected
-          && (provider.models[route.harness === 'claude' ? 'claude-code' : route.harness] ?? []).some(model => model.id === route.model));
-      },
+      ...companionProfilePorts,
       listMcpServers: async () => await pluginGateway?.customMcp.listRegistrableCustomMcpServers() ?? [],
       projectIo: createCompanionProjectIo({
         async prepareProject(botId, assertCurrent) {
@@ -4932,7 +4960,6 @@ function startDeviceLink(): void {
       }),
       memory: () => makerMemory,
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
-      onProjectAliasesChanged,
       deleteProjectSchedules: hostScheduler.deleteCompanionProjectSchedules,
       onRetiredTasksChanged: (ids, status) => {
         for (const sessionId of ids) eventHub.publish({ type: 'session_changed', action: 'update',
@@ -4960,14 +4987,19 @@ function startDeviceLink(): void {
       },
     },
     supportsProjectAutomation: hostScheduler.supportsProjectAutomation,
+    onProfileChanged: publishCompanionProfileChanged,
     changed() {
       eventHub.publish({ type: 'companion_roster_changed' });
       groupEntry?.refreshExecution();
     },
     log: companionLog,
   });
-  refreshCompanionRuntime = authChanged => {
+  const refreshCompanionAndDirectory = (authChanged?: boolean) => {
     companionAssembly?.refresh(authChanged);
+    void botDirectory.prepareDefault();
+  };
+  refreshCompanionRuntime = authChanged => {
+    refreshCompanionAndDirectory(authChanged);
     groupEntry?.refreshExecution();
   };
   const decidePlan = createBotGroupPlanDecider((prompt, opts) => {
@@ -5223,7 +5255,7 @@ function startDeviceLink(): void {
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     },
   });
-  unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, companionAssembly.refresh);
+  unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();
 }
 

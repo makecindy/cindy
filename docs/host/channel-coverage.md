@@ -612,7 +612,7 @@
 | `local-db:bots:generate-draft` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:get` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:history` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:list` | invoke | A（伙伴与 IM） | — | 5 | `localDb/ipc/bots.ts` |
+| `local-db:bots:list` | invoke | contract | — | 5 | `localDb/ipc/bots.ts` |
 | `local-db:bots:memory:delete` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:memory:list` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:memory:read` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
@@ -634,7 +634,7 @@
 | `local-db:bots:skills:save` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
 | `local-db:bots:skills:set-enabled` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
 | `local-db:bots:update` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:workbench:follow-scopes` | invoke | A（伙伴与 IM） | — | 1 | `localDb/ipc/bots.ts` |
+| `local-db:bots:workbench:follow-scopes` | invoke | contract | — | 1 | `localDb/ipc/bots.ts` |
 | `local-db:bots:workspace-migration:cancel` | invoke | A（伙伴与 IM） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:bots:workspace-migration:choose-target` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:bots:workspace-migration:restart` | invoke | A（伙伴与 IM） | — | 0 | `bootstrap-electron.ts` |
