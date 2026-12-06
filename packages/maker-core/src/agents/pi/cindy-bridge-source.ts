@@ -5178,6 +5178,270 @@ export default async function cindyBridge(piApi: any) {
     },
   });
   if (!currentPermissionState().reviewOnly) registerCindyQuestionTool(pi);
+
+  // pi#12150：Pi 本地校验失败后仍把畸形调用留在历史里，下一次请求按原生 tool-use
+  // 块重放，provider 回 400 且之后每次请求都失败（会话被锁死）。只丢弃 Pi 亲口
+  // 拒绝过的那几个调用对，正常历史不动；不重写会话文件，改的是出站 payload。
+  // 判据见 dropRejectedToolCalls 注释：ID 只是候选过滤，真正的判据是配对结果
+  // 带校验失败证据文本——同 ID 的后续合法轮次保留(greptile P1)。
+  const REJECTED_TOOL_CALL_TEXT = 'Validation failed for tool "';
+  const rejectedToolCallIds = new Set<string>();
+  const rejectedToolCallText = (content: any): string => (Array.isArray(content) ? content : [])
+    .filter((block: any) => block && block.type === 'text' && typeof block.text === 'string')
+    .map((block: any) => block.text)
+    .join('\n')
+    .trim();
+  // 记账前的来源判定：pi 的 schema 拒收文本是一处固定模板(pi-ai validation.js)——
+  // 「Validation failed for tool <toolName>: + errors + Received arguments + args JSON」。
+  // 只看前缀会把「工具自己返回 isError 且文案恰好引用该前缀」的自定义/MCP 工具错误
+  // 当成拒收(codex review)，误记后下一请求整对被删，模型看不到工具的真实失败。
+  // 判据取完整结构：自己的工具名锚 + Received arguments 尾锚 + 尾随可解析 JSON。
+  // 执行来源信号不存在：pi 对每个调用(含拒收)都先发 tool_execution_start
+  // (agent-loop 顺序/并行两路都在 prepareToolCall 之前)，历史消息也无合成标记
+  // (实测 details:{} 与真实工具错误相同)。残余风险只剩故意整格式伪装自身错误的
+  // 工具，属模仿 pi 内部文案，不是意外引用。
+  const isValidatorRejectionText = (text: string, toolName: unknown): boolean => {
+    if (typeof text !== 'string' || !text || typeof toolName !== 'string') return false;
+    if (!text.startsWith('Validation failed for tool "' + toolName + '":')) return false;
+    const tailAt = text.indexOf('\n\nReceived arguments:\n');
+    if (tailAt < 0) return false;
+    try {
+      JSON.parse(text.slice(tailAt + '\n\nReceived arguments:\n'.length));
+    } catch {
+      return false;
+    }
+    return true;
+  };
+  const rememberRejectedToolCall = (id: unknown): void => {
+    if (typeof id !== 'string' || rejectedToolCallIds.has(id)) return;
+    // 不设上限(codex review P2)：淘汰任何一条证据，它对应的调用对就会重新上线，
+    // pi#12150 的 400 锁死原样复发——bridge 只改出站 payload、历史原样在盘，
+    // 证据必须覆盖分支里每一个被拒调用对。内存上界=分支内畸形调用数（异常
+    // 路径，每条只是 ID 短字符串），resume 重放路径本来也无上限，无界是安全的。
+    rejectedToolCallIds.add(id);
+  };
+  // 记账挂在 tool_execution_end：无效参数的调用被 pi 跳过 tool_call 与 tool_result
+  // （extensions.md：invalid arguments skip tool_call；blocked or aborted call skips
+  // execution and tool_result），只有 tool_execution_end 连拒收也会带错误结果发出。
+  // 实测 1.5.2 拒收载荷：isError=true、toolCallId、toolName、result.content 为
+  // 校验失败文本的 text 块；result 形状未知时从顶层或 content 兼容提取。真实执行
+  // 错误同样走本事件，同一套校验条件守门，不会把工具自报错误记成拒收。
+  pi.on('tool_execution_end', (evt: any) => {
+    if (!evt || evt.isError !== true) return;
+    const result = evt.result;
+    const content = Array.isArray(result) ? result
+      : result && Array.isArray(result.content) ? result.content : [];
+    if (isValidatorRejectionText(rejectedToolCallText(content), evt.toolName)) {
+      rememberRejectedToolCall(evt.toolCallId);
+    }
+  });
+  // A restarted Pi process loads a fresh bridge: replay the rejection evidence
+  // persisted in the native branch so the first request after resume is clean too.
+  // getBranch is best-effort; a missing/older session manager must not break start.
+  pi.on('session_start', (_event: any, ctx: any) => {
+    let entries: any;
+    try { entries = ctx?.sessionManager?.getBranch?.(); } catch { return; }
+    if (!Array.isArray(entries)) return;
+    for (const entry of entries) {
+      const message = entry?.message;
+      if (entry?.type !== 'message' || message?.role !== 'toolResult' || message.isError !== true) continue;
+      if (isValidatorRejectionText(rejectedToolCallText(message.content), message.toolName)) {
+        rememberRejectedToolCall(message.toolCallId);
+      }
+    }
+  });
+
+  function dropRejectedToolCalls(
+    payload: any,
+    rejectedIds: Set<string>,
+    joinTextBlocks: (content: any) => string,
+  ): any {
+    if (!rejectedIds || !rejectedIds.size || !payload || typeof payload !== 'object') return payload;
+    // Google 生成式 API 的载荷用 contents；漏掉它等于拒收过滤对 google-generative-ai
+    // 会话不生效，重复 400 与会话锁死原样留下(codex review)。
+    const key = Array.isArray(payload.messages) ? 'messages'
+      : Array.isArray(payload.input) ? 'input'
+      : Array.isArray(payload.contents) ? 'contents' : null;
+    if (!key) return payload;
+    // 拒收证据 = 配对结果自带的校验失败文本。工具调用 ID 会跨轮甚至批内复用
+    // (glm/deepseek 重复发 ID，completeChatToolHistory 因此按出现次序配对)，
+    // 按裸 ID 永久拉黑会误删同 ID 后续合法轮次(greptile P1)。只有「ID 命中
+    // 拒收集 + 结果带校验失败证据」的那一对才删；调用块按出现次序 FIFO 与
+    // 结果配对(pi 按调用次序记录结果)，保证删的是被拒的那一次。
+    // 证据判据与记账侧同源(isValidatorRejectionText)：完整校验器结构——自己的
+    // 工具名锚 + Received arguments 尾锚 + 尾随可解析 JSON。只看前缀会把「复用
+    // ID 的后续合法结果恰好以校验文案开头(引用日志/文档首行)」当成证据整对误删
+    // (codex review)；尾锚+JSON 要求引用者复刻整段结构才可能误判，意外引用被
+    // 排除。调用名缺失时按不构成证据处理(completeChatToolHistory 本就会把无名
+    // 调用剔出 wire，留着无害)。
+    const resultText = (entry: any): { text: string; evidenceField?: boolean } | undefined => {
+      if (typeof entry?.content === 'string') return { text: entry.content };
+      if (typeof entry?.output === 'string') return { text: entry.output };
+      if (Array.isArray(entry?.output)) {
+        // openai-responses 的 output 数组形态(convertToolResultOutput 的带图分支
+        // 产出 input_text/input_image parts)只可能来自真实工具结果：校验器错误
+        // 是纯文本、恒走上面的 string 分支。按成功字段处理(永不构成证据)，避免
+        // 复用 ID 的带图成功结果因形态未分类被按锁死侧整对误删(codex review)。
+        const text = entry.output
+          .filter((part: any) => typeof part?.text === 'string')
+          .map((part: any) => part.text)
+          .join('\n');
+        return { text, evidenceField: false };
+      }
+      const response = entry?.functionResponse?.response;
+      if (typeof response === 'string') return { text: response };
+      if (response && typeof response === 'object') {
+        // google-shared 转换器只产两种形态：成功放 output、错误放 error("Use
+        // \"output\" key for success, \"error\" key for errors")。证据只在 error
+        // 字段里找——成功结果即使逐字引用校验文案也不构成证据，整段 JSON 子串
+        // 搜索会把这类合法结果连同调用一起误删(greptile P1)。
+        if (typeof response.error === 'string') return { text: response.error, evidenceField: true };
+        if (typeof response.output === 'string') return { text: response.output, evidenceField: false };
+        return undefined;
+      }
+      return Array.isArray(entry?.content) ? { text: joinTextBlocks(entry.content) } : undefined;
+    };
+    // 待配对调用只登记被拒 ID 的；每个结果按出现次序消费同 ID 队首，
+    // 未被任何结果消费的调用按旧行为整块删除(孤立调用同样会被 provider 拒收)。
+    const pendingCalls = new Map<string, Array<{ array: any[]; index: number; drop: boolean; name?: unknown }>>();
+    const removals = new Map<any[], Set<number>>();
+    const markRemoval = (array: any[], index: number): void => {
+      let set = removals.get(array);
+      if (!set) removals.set(array, set = new Set());
+      set.add(index);
+    };
+    const pushCall = (id: string, array: any[], index: number, name?: unknown): void => {
+      if (!rejectedIds.has(id)) return;
+      let queue = pendingCalls.get(id);
+      if (!queue) pendingCalls.set(id, queue = []);
+      queue.push({ array, index, drop: false, name });
+    };
+    const consumeResult = (id: string, entry: any): boolean => {
+      if (!rejectedIds.has(id)) return false;
+      const queue = pendingCalls.get(id);
+      const front = queue && queue.length ? queue.shift() : undefined;
+      if (!front) return true; // 孤立结果：沿用旧行为按拒收 ID 删除。
+      const info = resultText(entry);
+      // 文本形态未知(未知编码)时沿用旧行为按拒收删(锁死安全侧)；明确标记为
+      // 成功字段(output)的结果永不构成证据，直接保留。
+      front.drop = info === undefined
+        || (info.evidenceField === false ? false : isValidatorRejectionText(info.text, front.name));
+      if (front.drop) markRemoval(front.array, front.index);
+      return front.drop;
+    };
+    for (let j = 0; j < payload[key].length; j++) {
+      const message = payload[key][j];
+      if (!message || typeof message !== 'object') continue;
+      // Google contents：调用与结果分别在 model/user 轮的 parts 里；只有需要工具调用
+      // ID 的模型(claude-*/gpt-oss-*/Gemini 3+)才把原生 id 带上线，有 id 才能按原 ID
+      // 配对剔除，两边成对删除避免孤立引用。无 id 的 parts 无法识别，原样保留。
+      if (Array.isArray(message.parts)) {
+        for (let i = 0; i < message.parts.length; i++) {
+          const part = message.parts[i];
+          if (!part || typeof part !== 'object') continue;
+          if (part.functionCall && typeof part.functionCall.id === 'string') {
+            pushCall(part.functionCall.id, message.parts, i, part.functionCall.name);
+          } else if (part.functionResponse && typeof part.functionResponse.id === 'string'
+            && consumeResult(part.functionResponse.id, part)) {
+            markRemoval(message.parts, i);
+          }
+        }
+        continue;
+      }
+      // 配对的调用被删后，孤立的工具结果同样会让 provider 拒绝。
+      if (typeof message.tool_call_id === 'string' && consumeResult(message.tool_call_id, message)) {
+        markRemoval(payload[key], j);
+        continue;
+      }
+      if (message.type === 'function_call_output' && typeof message.call_id === 'string'
+        && consumeResult(message.call_id, message)) {
+        markRemoval(payload[key], j);
+        continue;
+      }
+      // Responses 的调用是 input 里的顶层 function_call，不删它等于只删了结果。
+      if (message.type === 'function_call' && typeof message.call_id === 'string') {
+        pushCall(message.call_id, payload[key], j, message.name);
+        continue;
+      }
+      if (Array.isArray(message.content)) {
+        for (let i = 0; i < message.content.length; i++) {
+          const block = message.content[i];
+          if (!block || typeof block !== 'object') continue;
+          if (block.type === 'tool_use' || block.type === 'function_call') {
+            const id = block.id ?? block.call_id;
+            if (typeof id === 'string') pushCall(id, message.content, i, block.name);
+          } else if (block.type === 'tool_result' && typeof block.tool_use_id === 'string'
+            && consumeResult(block.tool_use_id, block)) {
+            markRemoval(message.content, i);
+          }
+        }
+      }
+      if (Array.isArray(message.tool_calls)) {
+        for (let i = 0; i < message.tool_calls.length; i++) {
+          const call = message.tool_calls[i];
+          if (call && typeof call === 'object' && typeof call.id === 'string') {
+            pushCall(call.id, message.tool_calls, i, call.function?.name ?? call.name);
+          }
+        }
+      }
+    }
+    for (const queue of pendingCalls.values()) {
+      for (const call of queue) markRemoval(call.array, call.index);
+    }
+    if (!removals.size) return payload;
+    const rebuild = (array: any[]): any[] => {
+      const set = removals.get(array);
+      return set ? array.filter((_, i) => !set.has(i)) : array;
+    };
+    const topLevel = removals.get(payload[key]);
+    const messages: any[] = [];
+    for (let j = 0; j < payload[key].length; j++) {
+      if (topLevel?.has(j)) continue;
+      let message: any = payload[key][j];
+      if (!message || typeof message !== 'object') { messages.push(message); continue; }
+      const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : undefined;
+      if (toolCalls && removals.get(toolCalls)) {
+        const keptCalls = rebuild(toolCalls);
+        const hasContent = typeof message.content === 'string'
+          ? message.content.trim().length > 0
+          : Array.isArray(message.content) && message.content.length > 0;
+        if (!keptCalls.length) {
+          // OpenAI 拒绝空 tool_calls 数组；与 completeChatToolHistory 同口径：
+          // 调用全被剔除时移除该键，消息只剩文本（无文本则整条剔除）。
+          if (!hasContent) continue;
+          message = { ...message };
+          delete message.tool_calls;
+        } else {
+          message = { ...message, tool_calls: keptCalls };
+        }
+      }
+      for (const field of ['parts', 'content'] as const) {
+        const array = message?.[field];
+        if (Array.isArray(array) && removals.get(array)) {
+          const kept = rebuild(array);
+          if (!kept.length) { message = null; break; }
+          message = { ...message, [field]: kept };
+        }
+      }
+      if (!message) continue;
+      messages.push(message);
+    }
+    if (key === 'contents') {
+      // Gemini 多轮要求 user/model 严格交替；整轮剔除后可能留下连续同角色轮
+      // （如携带被拒 functionResponse 的 user 轮被删，前后两个 model 轮相邻）。
+      // 沿用 google-shared 转换器自己的手法：合并相邻同角色轮，parts 顺序拼接。
+      const merged: any[] = [];
+      for (const entry of messages) {
+        const last = merged[merged.length - 1];
+        if (last && last?.role === entry?.role && Array.isArray(last.parts) && Array.isArray(entry.parts)) {
+          merged[merged.length - 1] = { ...last, parts: [...last.parts, ...entry.parts] };
+        } else merged.push(entry);
+      }
+      return { ...payload, [key]: merged };
+    }
+    return { ...payload, [key]: messages };
+  }
+
   pi.on('before_provider_request', async (event, ctx) => {
     const preparationStarted = performance.now();
     const runtimeRequest = runtimeRequestModel();
@@ -5191,6 +5455,9 @@ export default async function cindyBridge(piApi: any) {
       next = response.request ?? next;
     }
     next = completeChatToolHistory(next, model);
+    // 按原生 ID 剔除被拒调用对（证据判据见函数注释），再交给只看线上形态的哈希：
+    // boundedChatToolIds 缩短 Chat 线的长 ID 后，原 ID 就认不出了。
+    next = dropRejectedToolCalls(next, rejectedToolCallIds, rejectedToolCallText);
     next = boundedChatToolIds(next, model);
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.
