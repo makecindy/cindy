@@ -59,6 +59,7 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
       const { catalogScope, ...params } = input as Parameters<typeof service.installation.market>[1];
       return service.installation.market(ctx, { ...params, ...(isSkillhubCatalogScope(catalogScope) ? { catalogScope } : {}) }, skillhub.fetch(ctx));
     },
+    'skillhub:pick-destination': ([input], ctx) => service.installation.pickDestination(ctx, input as Parameters<typeof service.installation.pickDestination>[1]),
     'skillhub:pick-local': ([input], ctx) => service.installation.pick(ctx, (input as { filePath: string }).filePath),
     'skillhub:uninstall': ([input], ctx) => service.uninstall(ctx, input as NativeUninstallInput),
     'skillhub:retry-uninstall-cleanup': ([token], ctx) => service.retryUninstall(ctx, token as string),
@@ -255,6 +256,7 @@ export const SKILLHUB_RESULT_FIELDS: import('./index.js').HostIpcResultFields = 
     absolutePath: 'optional', replacedBackupPath: 'optional', errorCode: 'optional', message: 'optional', description: 'optional' } },
   'skillhub:import-local': { result: { success: 'required', error: 'optional', name: 'optional', version: 'optional',
     absolutePath: 'optional', replacedBackupPath: 'optional', errorCode: 'optional', message: 'optional', description: 'optional' } },
+  'skillhub:pick-destination': { result: { success: 'required', error: 'optional', installPath: 'required', destinationGrantToken: 'required' } },
   'skillhub:pick-local': { result: { success: 'required', error: 'optional', canceled: 'optional', grantToken: 'optional',
     name: 'optional', description: 'optional', version: 'optional', errorCode: 'optional', message: 'optional' } },
   'skillhub:uninstall': { result: { success: 'required', error: 'optional', token: 'optional', path: 'optional',

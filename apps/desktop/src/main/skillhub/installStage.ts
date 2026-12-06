@@ -2,6 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
+export function inspectSkillInstallRoot(directory: string) {
+  try {
+    if (path.isAbsolute(directory)) {
+      const root = fs.realpathSync.native(directory);
+      const identity = installIdentity(root, true);
+      if (identity) return { root, identity };
+    }
+  } catch {
+    throwIpcError('PRECONDITION_FAILED', 'Selected Skill directory could not be verified');
+  }
+  throwIpcError('PRECONDITION_FAILED', 'Selected Skill directory is unavailable');
+}
+
 export function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
 }

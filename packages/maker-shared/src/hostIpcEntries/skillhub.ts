@@ -57,7 +57,7 @@ const marketSkill = object({
 const contents = result({ content: optional(text) });
 const installResult = result({ name: optional(text), version: optional(text), absolutePath: optional(text),
   replacedBackupPath: optional(text), errorCode: optional(text), message: optional(text), description: optional(text) });
-const installDestination = { installPath: optional(absolutePath), force: optional(boolean) };
+const installDestination = { installPath: optional(absolutePath), force: optional(boolean), destinationGrantToken: optional(bounded(64)) };
 const usage = object({ name, mdPath: optional(absolutePath) });
 // Desktop sends the raw renderer shape: a slug may be a string or an object with catalogScope.
 // Its market service normalizes the list and chunks upstream calls (100 each), so the wire has no
@@ -90,7 +90,7 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'skillhub:get-usage-diagnosis-context', params: [usage], result: result({ context: optional(json) }) },
   { ...read, channel: 'skillhub:get-usage-summary', params: [usage], result: result({ summary: optional(json), refreshing: optional(boolean) }) },
   { ...read, channel: 'skillhub:has-snapshot', params: [object({ name })], result: result({ exists: optional(boolean) }) },
-  { ...read, channel: 'skillhub:import-local', access: 'write', params: [object({
+  { ...read, channel: 'skillhub:import-local', access: 'write', awaitsAcceptedWork: true, params: [object({
     ...installDestination, grantToken: bounded(64),
   })], result: installResult },
   { ...read, channel: 'skillhub:info', params: [object({ name: text, catalogScope: browsePublished.catalogScope })],
@@ -112,6 +112,8 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'skillhub:list-published-versions', params: [object(published)], result: marketResult({ versions: optional(array(json)) }) },
   { ...read, channel: 'skillhub:list-user-teams', params: [], result: result({ teams: array(object({ slug: text, name: text, type: text,
     source: optional(nullable(text)), isPersonal: optional(boolean), myRole: optional(choice('admin', 'publisher', 'viewer')) })) }) },
+  { ...read, channel: 'skillhub:pick-destination', params: [object({ directory: absolutePath, root: absolutePath, identity: bounded(256), name })],
+    result: result({ installPath: absolutePath, destinationGrantToken: bounded(64) }) },
   { ...read, channel: 'skillhub:pick-local', params: [object({ filePath: absolutePath })],
     result: result({ canceled: optional(boolean), grantToken: optional(text), name: optional(text),
       description: optional(text), version: optional(text), errorCode: optional(text), message: optional(text) }) },

@@ -389,7 +389,8 @@ export async function commitGuardedInstall(
   skillName: string,
   installPath: string,
   check: () => void,
-  prepare: (previous?: StoredInstall) => StoredInstall,
+  prepare: (previous: StoredInstall | undefined, registryPath: string) => StoredInstall,
+  alternates: readonly string[] = [],
 ): Promise<void> {
   await withLock(skillName, async () => {
     check();
@@ -421,8 +422,16 @@ export async function commitGuardedInstall(
       || !previous.installs || typeof previous.installs !== 'object' || Array.isArray(previous.installs))) {
       throw new RegistryError('REGISTRY_CORRUPTED', 'Invalid Skill install registry');
     }
-    const next = prepare(previous?.installs[installPath]);
-    const installs = { ...previous?.installs, [installPath]: { ...next, catalogScopeMigrated: true } };
+    const matches = [...new Set([installPath, ...alternates])]
+      .filter(key => previous && Object.hasOwn(previous.installs, key));
+    if (matches.length > 1) throw new RegistryError('REGISTRY_IO_FAILED', 'Ambiguous Skill install registry keys');
+    const registryPath = matches[0] ?? installPath;
+    const entry = previous?.installs[registryPath];
+    const migrated = entry && migrateStoredManifest({
+      schemaVersion: 1, skillName, installs: { [registryPath]: entry },
+    }).manifest.installs[registryPath];
+    const next = prepare(migrated, registryPath);
+    const installs = { ...previous?.installs, [registryPath]: { ...next, catalogScopeMigrated: true } };
     const json = JSON.stringify({ schemaVersion: 1, skillName, installs });
     for (const file of [main, backup]) {
       check();

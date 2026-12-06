@@ -1,5 +1,5 @@
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
-import { runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
+import { runNativeSkillDestinationPicker, runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
@@ -553,6 +553,8 @@ import {
   type HostDelegatedSyncHandle,
 } from './host-delegation';
 import { deliverHostPluginPush, deliverHostSkillhubRefresh } from './hostPluginPushDelivery.js';
+import type { InstallResult } from './skillhub/installService.js';
+import { createNativeInstallProgress } from './skillhub/nativeInstallProgress.js';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { createHostIpcProxy, registerHostIpcProxies } from './host-ipc-proxy';
@@ -1734,7 +1736,10 @@ function installHostClientMode(): boolean {
     activeOwner: projectWindowOwnerStamp(),
     boundaryPending: isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
   });
-  const skillInstallWindows = new Map<string, { window: Electron.WebContents; signal: AbortSignal; pending: number }>();
+  const skillInstallProgress = createNativeInstallProgress({
+    readOwner: projectWindowOwnerStamp,
+    boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+  });
   const routed = registerHostIpcProxies({
     ipcMain,
     trackWebContents(track) {
@@ -1744,6 +1749,25 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (entry.channel === 'skillhub:pick-destination') {
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        const owner = projectWindowOwnerStamp();
+        return runNativeSkillDestinationPicker(args, {
+          check() {
+            document.signal.throwIfAborted();
+            assertTrustedAppRendererEvent(event);
+            if (!matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) {
+              throwIpcError('OWNER_CHANGED', 'Skill picker account changed');
+            }
+            if (!owner.dataOwnerId || !parent || parent.isDestroyed() || isAppSessionBoundaryPending()
+              || authManager.getAuthState().ownerBoundaryPending) {
+              throwIpcError('PRECONDITION_FAILED', 'Skill picker expired');
+            }
+          },
+          pick: () => dialog.showOpenDialog(parent!, { properties: ['openDirectory', 'createDirectory'] }),
+          authorize: selection => ipcProxy.invoke(entry, [selection], document),
+        });
+      }
       const skillChannel = entry.channel === 'skillhub:uninstall' || entry.channel === 'skillhub:retry-uninstall-cleanup'
         || entry.channel === 'skillhub:set-enabled' || entry.channel === 'skillhub:pick-local'
         || entry.channel === 'skillhub:install';
@@ -1770,13 +1794,10 @@ function installHostClientMode(): boolean {
         });
       }
       if (entry.channel === 'skillhub:install') {
-        const pending = skillInstallWindows.get(document.id) ?? { window: event.sender, signal: document.signal, pending: 0 };
-        pending.pending++;
-        skillInstallWindows.set(document.id, pending);
-        try { return await ipcProxy.invoke(entry, args, document); }
-        finally {
-          if (--pending.pending === 0) skillInstallWindows.delete(document.id);
-        }
+        const name = (args[0] as { name?: unknown } | null | undefined)?.name;
+        return skillInstallProgress.invoke({ window: event.sender, document, owner,
+          isTrusted: () => isTrustedAppRendererEvent(event) }, name,
+        () => ipcProxy.invoke(entry, args, document) as Promise<InstallResult>);
       }
       const uninstall = async (raw: unknown) => {
         const uninstallEntry = findHostIpcEntry('skillhub:uninstall');
@@ -2005,15 +2026,7 @@ function installHostClientMode(): boolean {
         return;
       }
       if (channel === 'skillhub:install-progress') {
-        const { document, progress } = payload as { document: string; progress: unknown };
-        const sender = skillInstallWindows.get(document);
-        const current = projectWindowOwnerStamp();
-        const stamp = ownerStamp as Partial<typeof current> | undefined;
-        if (sender && !sender.signal.aborted && !sender.window.isDestroyed() && !isAppSessionBoundaryPending()
-          && current.dataOwnerId && stamp?.dataOwnerId === current.dataOwnerId
-          && stamp.ownerGeneration === current.ownerGeneration) {
-          try { sender.window.send(channel, progress); } catch { /* The document closed. */ }
-        }
+        skillInstallProgress.forward(payload, ownerStamp);
         return;
       }
       if (channel === MAKER_PUSH.GOAL_STATUS_CHANGED) {

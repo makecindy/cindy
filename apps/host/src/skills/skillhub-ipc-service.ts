@@ -1,7 +1,7 @@
 import os from 'node:os';
 import { createSkillhubInstall } from './skillhub-install.js';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
-import { installIdentity } from '../../../desktop/src/main/skillhub/installStage.js';
+import { inspectSkillInstallRoot, installIdentity } from '../../../desktop/src/main/skillhub/installStage.js';
 import { resolveImportInstallPath } from '../../../desktop/src/main/skillhub/importLocalSkill.pure.js';
 import { createSkillhubUninstall } from './skillhub-uninstall.js';
 import { assertNativeSkillTrashTarget } from '../../../desktop/src/main/skillhub/nativeTrash.js';
@@ -87,6 +87,27 @@ export function createSkillhubMarketFetcher(
 function isCurrentOwner(owner: HostIpcHandlerContext['owner']): boolean {
   const now = getActiveDataOwnerPushStamp();
   return now.dataOwnerId === owner.dataOwnerId && now.ownerGeneration === owner.ownerGeneration;
+}
+
+function guardInstallCompatibilityLink(alias: string, target: string) {
+  const parent = path.dirname(alias);
+  const discovery = path.dirname(parent);
+  const read = () => fs.lstatSync(alias, { bigint: true, throwIfNoEntry: false });
+  const link = read();
+  if (!link?.isSymbolicLink() || !link.ino) return undefined;
+  const parentIdentity = installIdentity(parent, true);
+  const discoveryIdentity = installIdentity(discovery, true);
+  const pointsToTarget = () => projectRootKey(path.resolve(parent,
+    stripWindowsLongPathPrefix(fs.readlinkSync(alias)))) === projectRootKey(target);
+  if (!parentIdentity || !discoveryIdentity || !pointsToTarget()) return undefined;
+  return () => {
+    const current = read();
+    if (!current?.isSymbolicLink() || current.ino !== link.ino || current.dev !== link.dev
+      || current.birthtimeNs !== link.birthtimeNs || installIdentity(parent, true) !== parentIdentity
+      || installIdentity(discovery, true) !== discoveryIdentity || !pointsToTarget()) {
+      throwIpcError('PRECONDITION_FAILED', 'Skill compatibility link changed');
+    }
+  };
 }
 
 /** Some volumes report dev/ino 0 for every file; two zeros cannot identify the same entity. */
@@ -214,7 +235,16 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
         throwIpcError('PERMISSION_DENIED', 'Skill package is outside the current account');
       }
     },
-    async destination(ctx, name, requested, current) {
+    checkDestinationRoot(ctx, directory, root) {
+      assertCurrent(ctx);
+      const ownerPaths = ownerPathPolicy(ctx.owner.dataOwnerId);
+      const managed = ports.getManagedSkillRoots();
+      if (ownerPaths.foreign(directory) || ownerPaths.foreign(root)
+        || isPluginManagedSkillPath(directory, managed) || isPluginManagedSkillPath(root, managed)) {
+        throwIpcError('PERMISSION_DENIED', 'Selected Skill directory is outside the current account or is managed');
+      }
+    },
+    async destination(ctx, name, requested, current, selected) {
       const resolved = resolveImportInstallPath(name, requested, os.homedir());
       if ('errorCode' in resolved) throwIpcError('INVALID_PARAMS', resolved.message);
       const source = resolved.finalDir;
@@ -222,21 +252,44 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       const project = projectRootKey(sourceRoot);
       const home = projectRootKey(os.homedir());
       const projectKey = project === home ? null : project;
-      if (!project || (projectKey && !getProjectRootsSync().some(root => projectRootKey(root) === projectKey))) {
+      if (!project || (!selected && projectKey && !getProjectRootsSync().some(root => projectRootKey(root) === projectKey))) {
         throwIpcError('PERMISSION_DENIED', 'Skill installation project is unavailable');
       }
-      const root = fs.realpathSync.native(sourceRoot);
-      const target = path.join(root, path.relative(sourceRoot, source));
-      const rootIdentity = installIdentity(root, true);
+      const root = selected?.root ?? fs.realpathSync.native(sourceRoot);
+      const logical = path.join(root, path.relative(sourceRoot, source));
+      const rootIdentity = selected?.identity ?? installIdentity(root, true);
       if (!rootIdentity) throwIpcError('PERMISSION_DENIED', 'Skill installation root is unavailable');
+      const checkSelectedRoot = () => {
+        if (!selected) return;
+        selected.check();
+        const actual = inspectSkillInstallRoot(sourceRoot);
+        if (actual.root !== root || actual.identity !== rootIdentity) {
+          throwIpcError('PRECONDITION_FAILED', 'Selected Skill directory changed; select again');
+        }
+      };
+      checkSelectedRoot();
+      const linked = fs.lstatSync(logical, { bigint: true, throwIfNoEntry: false })?.isSymbolicLink() === true;
+      const otherDiscovery = path.basename(path.dirname(path.dirname(logical))).toLowerCase() === '.agents' ? '.claude' : '.agents';
+      const opposite = path.join(root, otherDiscovery, 'skills', path.basename(logical));
+      const target = linked ? opposite : logical;
+      let verifyLink: (() => void) | undefined;
+      if (linked) {
+        verifyLink = guardInstallCompatibilityLink(logical, target);
+        if (!verifyLink) throwIpcError('PRECONDITION_FAILED', 'Skill compatibility link is not local to this project');
+      } else {
+        try { verifyLink = guardInstallCompatibilityLink(opposite, target); } catch { /* No verified alternate key. */ }
+      }
       const parent = path.dirname(target);
       let parentIdentity = installIdentity(parent, true);
       const discovery = path.dirname(parent);
       let discoveryIdentity = installIdentity(discovery, true);
       const original = installIdentity(target, true);
+      if (linked && !original) throwIpcError('PRECONDITION_FAILED', 'Skill compatibility link target is unavailable');
       const checkRoot = () => {
         current.check();
-        if (projectKey) assertProject(getProjectRootsSync(), projectKey);
+        if (selected) checkSelectedRoot();
+        else if (projectKey) assertProject(getProjectRootsSync(), projectKey);
+        verifyLink?.();
         if (ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source)
           || fs.realpathSync.native(sourceRoot) !== root
           || isPluginManagedSkillPath(target, ports.getManagedSkillRoots())
@@ -257,7 +310,7 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       };
       check();
       return { target, guard: {
-        ...current, original, check,
+        ...current, original, check, registryAlternates: [source, logical, ...(!linked && verifyLink ? [opposite] : [])],
         beforeSwitch() { if (previous) assertPhysical(ctx, previous.record); },
         ensureParent() {
           check();

@@ -4598,6 +4598,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       force?: boolean;
       /** 完整安装目标路径。不传 → global scope 默认路径。 */
       installPath?: string;
+      destinationGrantToken?: string;
       /** force 覆盖时跳过 .bak.{ts}/ 持久备份,直接 rmrf 旧目录(完整替换)。 */
       skipBackup?: boolean;
     }): Promise<
@@ -4635,10 +4636,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       | { success: false; errorCode: string; message: string }
     > => ipcRenderer.invoke('skillhub:pick-local'),
 
+    pickDestination: (name: string): Promise<
+      | { success: true; canceled: true }
+      | { success: true; canceled?: false; installPath: string; destinationGrantToken?: string }
+    > => ipcRenderer.invoke('skillhub:pick-destination', name),
+
     /** 使用 main 签发的文件授权导入到全局或指定 installPath；registry origin=imported。 */
     importLocal: (params: {
       grantToken: string;
       installPath?: string;
+      destinationGrantToken?: string;
       force?: boolean;
     }): Promise<
       | {

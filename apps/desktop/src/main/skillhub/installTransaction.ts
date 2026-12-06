@@ -26,6 +26,7 @@ export interface InstallTransactionGuard {
   ensureParent(): void;
   beforeSwitch(): void;
   original: string | null;
+  registryAlternates?: readonly string[];
 }
 
 interface InstallReceipt {
@@ -38,6 +39,7 @@ interface InstallReceipt {
   original: string | null;
   staged: string | null;
   entry?: StoredInstall;
+  registryPath?: string;
   cloudUserId?: string;
   done?: true;
   skipBackup: boolean;
@@ -87,7 +89,12 @@ function readReceipt(token: string): InstallReceipt | null {
         || typeof receipt.parent !== 'string' || typeof receipt.skipBackup !== 'boolean'
         || (receipt.original !== null && typeof receipt.original !== 'string')
         || (receipt.staged !== null && typeof receipt.staged !== 'string')
-        || (receipt.entry && !receipt.staged)) throw new Error('Invalid Skill install receipt');
+        || (receipt.entry && !receipt.staged)
+        || (receipt.registryPath !== undefined && (!receipt.entry || typeof receipt.registryPath !== 'string'
+          || !path.isAbsolute(receipt.registryPath) || !isStandaloneSkillPath(receipt.registryPath)
+          || (process.platform === 'win32' ? path.basename(receipt.registryPath).toLowerCase() : path.basename(receipt.registryPath)) !== receipt.name))) {
+        throw new Error('Invalid Skill install receipt');
+      }
       return receipt;
     } catch (error) {
       if (!missing(error)) throw error;
@@ -144,9 +151,12 @@ async function settle(receipt: InstallReceipt, lease: SkillMutationRelease, chec
   let backupPath: string | undefined;
   if (entry) {
     if (!staged || atTarget !== staged || atStage) throw new Error('Committed Skill is missing');
-    if (!publishedCheck) await registryService.commitGuardedInstall(name, target, () => {
+    if (!publishedCheck) await registryService.commitGuardedInstall(name, receipt.registryPath ?? target, () => {
       verify();
       if (installIdentity(target, true) !== staged) throw new Error('Committed Skill identity changed');
+      if (receipt.registryPath && fs.realpathSync.native(receipt.registryPath) !== target) {
+        throw new Error('Committed Skill registry path changed');
+      }
     }, () => entry);
     const checkTarget = () => {
       verify();
@@ -266,7 +276,7 @@ export async function runInstallTransaction(
     const backupPath = await registryService.commitGuardedInstall(name, target, () => {
       check();
       if (receipt.entry && installIdentity(target, true) !== receipt.staged) throw new Error('Skill switch lost its target');
-    }, previous => {
+    }, (previous, registryPath) => {
       checkStage();
       guard.beforeSwitch();
       if (installIdentity(target, true) !== receipt.original || installIdentity(backup, true)) {
@@ -278,11 +288,15 @@ export async function runInstallTransaction(
       }
       renameSyncWithRetry(stage, target, true);
       const entry = metadata(hash, previous);
+      if (registryPath !== target) {
+        if (fs.realpathSync.native(registryPath) !== target) throw new Error('Skill registry path changed');
+        receipt.registryPath = registryPath;
+      }
       save({ ...receipt, entry }, check);
       receipt.entry = entry;
       onCommit?.();
       return entry;
-    }).then(() => settle(receipt, lease, guard.settle, guard.check));
+    }, guard.registryAlternates).then(() => settle(receipt, lease, guard.settle, guard.check));
     return backupPath;
   } catch (error) {
     // The durable receipt decides rollback vs. roll-forward. An old owner or held

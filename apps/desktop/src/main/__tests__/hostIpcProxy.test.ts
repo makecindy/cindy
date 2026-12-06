@@ -523,6 +523,21 @@ describe('host IPC proxy', () => {
     await expect(client.invoke(ENTRY, ['parent'])).rejects.toMatchObject({ code: 'INTERNAL' });
   });
 
+  it('does not retry a local Skill import whose reply was lost after dispatch', async () => {
+    const { host, proxy } = fakeHost();
+    const entry = findHostIpcEntry('skillhub:import-local')!;
+    host.offered.set(entry.channel, hostIpcFingerprint(entry));
+    const committed = vi.fn();
+    host.replies.push(() => {
+      committed();
+      throw new TypeError('socket closed before sending the reply');
+    });
+    await expect(proxy().invoke(entry, [{ grantToken: 'fixture-grant' }]))
+      .rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+    expect(committed).toHaveBeenCalledOnce();
+    expect(host.ipc).toHaveLength(1);
+  });
+
   it('keeps a negotiation failure before sending as a connection failure', async () => {
     const { host, proxy } = fakeHost();
     const runNow = findHostIpcEntry('maker:schedule:run-now')!;

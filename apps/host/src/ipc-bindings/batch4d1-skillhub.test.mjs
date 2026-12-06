@@ -788,7 +788,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   assert.equal((await call('sync', { slugs: ['fixture'] })).availableUninstalledCount, 1);
   // The native lifecycle suites exercise their own contracts through real HTTP.
   const lifecycle = new Set(['skillhub:uninstall', 'skillhub:retry-uninstall-cleanup',
-    'skillhub:install', 'skillhub:cancel-install', 'skillhub:pick-local', 'skillhub:import-local']);
+    'skillhub:install', 'skillhub:cancel-install', 'skillhub:pick-destination', 'skillhub:pick-local', 'skillhub:import-local']);
   assert.deepEqual([...exercised].sort(), SKILLHUB_IPC.map(entry => entry.channel).filter(channel => !lifecycle.has(channel)));
   assert.deepEqual(logs.filter(event => event.outcome === 'result_mismatch'), []);
 });

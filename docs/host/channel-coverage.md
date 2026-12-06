@@ -1558,6 +1558,7 @@
 | `skillhub:list-market` | invoke | contract | — | 1 | `skillhub/registerIpc.ts` |
 | `skillhub:list-published-versions` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:list-user-teams` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:pick-destination` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:pick-local` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:publish` | invoke | A（插件、技能与 MCP） | — | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-published-file` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` |

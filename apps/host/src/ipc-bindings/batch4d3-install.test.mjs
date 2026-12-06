@@ -22,7 +22,7 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts'
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { createDownloader } from '../../../desktop/src/main/downloader/service.ts';
-import { runNativeSkillPicker } from '../../../desktop/src/main/skillhub/nativeLocalPick.ts';
+import { runNativeSkillDestinationPicker, runNativeSkillPicker } from '../../../desktop/src/main/skillhub/nativeLocalPick.ts';
 import { registryService } from '../../../desktop/src/main/skillhub/registry/index.ts';
 import { createHostWriteAdmission } from '../agent/profile-hold.ts';
 import { createHostProfileCoexistenceMonitor } from '../agent/profile-coexistence.ts';
@@ -165,7 +165,7 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
     },
   } });
   const bindings = buildBindings();
-  const entries = ['scan', 'install', 'cancel-install', 'pick-local', 'import-local'].map(name => findHostIpcEntry(prefix + name));
+  const entries = ['scan', 'install', 'cancel-install', 'pick-destination', 'pick-local', 'import-local'].map(name => findHostIpcEntry(prefix + name));
   const route = createSkillhubHostIpcRoute({ instanceId, entries, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
     allowOwnerDrainSettlement: () => isDraining?.('owner') ?? false,
     bindings: Object.fromEntries(entries.map(entry => [entry.channel, bindings[entry.channel]])),
@@ -446,4 +446,101 @@ test('Skill installation checks, aborts and recovers through the Host route', { 
   await assert.rejects(install('3', { force: true }), { code: 'RESULT_UNKNOWN' });
   assert.equal(archiveRequests, downloaded + 1);
   assert.equal((await registryService.getInstall('example', target('example'))).version, '3');
+
+  loseInstallReply = false;
+  const prior = await registryService.getInstall('example', target('example'));
+  await registryService.removeInstall('example', target('example'));
+  await registryService.addInstall('example', discoveryLink, prior);
+  await scan();
+  const viaLink = { installPath: discoveryLink, force: true, skipBackup: true };
+  assert.equal((await install('4', viaLink)).success, true);
+  assert.ok(fs.lstatSync(discoveryLink).isSymbolicLink());
+  assert.equal(fs.realpathSync.native(discoveryLink), target('example'));
+  assert.equal(await registryService.getInstall('example', target('example')), null);
+  assert.equal((await registryService.getInstall('example', discoveryLink)).version, '4');
+
+  await scan();
+  hook = interrupt((from, to) => path.dirname(to) === journals && Boolean(JSON.parse(fs.readFileSync(to, 'utf8')).entry));
+  await assert.rejects(install('5', { force: true, skipBackup: true }), { code: 'PRECONDITION_FAILED' });
+  hook.mock.restore();
+  setHold(false);
+  await coldRecover();
+  assert.equal(fs.realpathSync.native(discoveryLink), target('example'));
+  assert.equal(await registryService.getInstall('example', target('example')), null);
+  assert.equal((await registryService.getInstall('example', discoveryLink)).version, '5');
+
+  const outsideSkill = path.join(root, 'other-project', '.agents', 'skills', 'example');
+  fs.mkdirSync(outsideSkill, { recursive: true });
+  fs.writeFileSync(path.join(outsideSkill, 'SKILL.md'), original);
+  fs.unlinkSync(discoveryLink);
+  fs.symlinkSync(outsideSkill, discoveryLink, process.platform === 'win32' ? 'junction' : 'dir');
+  const beforeRejected = archiveRequests;
+  await assert.rejects(install('6', viaLink), { code: 'PRECONDITION_FAILED' });
+  assert.equal(archiveRequests, beforeRejected);
+  assert.equal(fs.readFileSync(path.join(outsideSkill, 'SKILL.md'), 'utf8'), original);
+
+  await t.test('an unlisted install root needs a fresh native selection from this document', async subtest => {
+    const directory = path.join(root, 'not-a-project');
+    fs.mkdirSync(directory);
+    const options = { installPath: path.join(directory, '.agents', 'skills', 'example') };
+    const pickDestination = (name, authorize = selection => invoke('pick-destination', selection)) =>
+      runNativeSkillDestinationPicker([name], { check() {}, pick: async () => ({ canceled: false, filePaths: [directory] }), authorize });
+    const grantOptions = ({ installPath, destinationGrantToken }) => ({ installPath, destinationGrantToken });
+    const archivesBefore = archiveRequests;
+    await assert.rejects(install('6', options), { code: 'PERMISSION_DENIED' });
+    await assert.rejects(runNativeSkillDestinationPicker([{ name: 'example', directory }], {
+      check: assert.fail, pick: assert.fail, authorize: assert.fail,
+    }), { code: 'INVALID_PARAMS' });
+    const olderEntries = entries.filter(entry => entry.channel !== prefix + 'pick-destination');
+    const olderHost = await listen(createHostServer({ token, instanceId,
+      ipcRoute: createSkillhubHostIpcRoute({ instanceId, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable,
+        entries: olderEntries, bindings: Object.fromEntries(olderEntries.map(entry => [entry.channel, bindings[entry.channel]])) }),
+      webAuth: { accepts: () => false, onRevoke: () => () => {} }, probe: () => ({}), isOwnerReady: () => true }), subtest);
+    const olderRequests = [];
+    const olderProxy = createHostIpcProxy({ baseUrl: olderHost, token, instanceId,
+      readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }), applyAuthState() {},
+      fetch(url, init) { olderRequests.push(new URL(url).pathname); return fetch(url, init); } });
+    await assert.rejects(pickDestination('example', selection =>
+      olderProxy.invoke(findHostIpcEntry(prefix + 'pick-destination'), [selection], document)), { code: 'UNSUPPORTED_CAPABILITY' });
+    assert.equal(olderRequests.length, 1);
+    await pickDestination('example', async selection => {
+      const channel = prefix + 'pick-destination';
+      const response = await fetch(host + hostIpcPath(channel), {
+        method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json',
+          [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id, 'x-cindy-host-owner': owner.dataOwnerId,
+          'x-cindy-host-owner-generation': String(owner.ownerGeneration) },
+        body: JSON.stringify({ fingerprint: hostIpcFingerprint(findHostIpcEntry(channel)), args: [selection] }),
+      });
+      assert.equal((await response.json()).error.code, 'host_instance_required');
+    });
+
+    const selectedDirectory = grantOptions(await pickDestination('example'));
+    assert.equal(selectedDirectory.installPath, options.installPath);
+    await assert.rejects(install('6', selectedDirectory, other), { code: 'PERMISSION_DENIED' });
+    const displaced = directory + '-displaced';
+    fs.renameSync(directory, displaced);
+    fs.mkdirSync(directory);
+    await assert.rejects(install('6', selectedDirectory), { code: 'PRECONDITION_FAILED' });
+    await pickDestination('example', async selection => {
+      const displacedAgain = directory + '-before-host';
+      fs.renameSync(directory, displacedAgain);
+      fs.mkdirSync(directory);
+      await assert.rejects(invoke('pick-destination', selection), { code: 'PRECONDITION_FAILED' });
+    });
+    assert.deepEqual(fs.readdirSync(directory), []);
+    assert.deepEqual(fs.readdirSync(displaced), []);
+    assert.equal(archiveRequests, archivesBefore);
+
+    assert.equal((await install('6', grantOptions(await pickDestination('example')))).success, true);
+    assert.equal(fs.readFileSync(path.join(options.installPath, 'SKILL.md'), 'utf8'), update);
+    await assert.rejects(install('7', { ...options, force: true }), { code: 'PERMISSION_DENIED' });
+    await assert.rejects(install('7', { ...grantOptions(await pickDestination('example')), force: true }), { code: 'PRECONDITION_FAILED' });
+    assert.equal(fs.readFileSync(path.join(options.installPath, 'SKILL.md'), 'utf8'), update);
+
+    const { grantToken } = await pick();
+    const importSelection = grantOptions(await pickDestination('local'));
+    await assert.rejects(invoke('import-local', { grantToken, installPath: importSelection.installPath }), { code: 'PERMISSION_DENIED' });
+    assert.equal((await invoke('import-local', { grantToken, ...importSelection })).success, true);
+    assert.equal(fs.readFileSync(path.join(importSelection.installPath, 'SKILL.md'), 'utf8'), md('local', 'Changed'));
+  });
 });

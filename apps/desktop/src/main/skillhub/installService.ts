@@ -510,13 +510,19 @@ function safeJoin(dest: string, relPath: string): string | null {
   return isSubPathOrSame(dest, resolved) ? resolved : null;
 }
 
+class MarketSkillExtractError extends Error {}
+
+function rethrowMarketSkillDecodeError(error: unknown): never {
+  throw new MarketSkillExtractError(error instanceof Error ? error.message : String(error), { cause: error });
+}
+
 async function unpackMarketSkill(bytes: Uint8Array, stagingDir: string, signal: AbortSignal, check?: () => void) {
   const io = stageIo(check);
   await io.mkdir(stagingDir);
-  const zip = await JSZip.loadAsync(bytes);
+  const zip = await JSZip.loadAsync(bytes).catch(rethrowMarketSkillDecodeError);
   const entries = Object.values(zip.files);
   if (entries.length > MAX_SKILL_ZIP_ENTRIES) {
-    throw new Error(`zip entry 数量超过上限：${entries.length}/${MAX_SKILL_ZIP_ENTRIES}`);
+    throw new MarketSkillExtractError(`zip entry 数量超过上限：${entries.length}/${MAX_SKILL_ZIP_ENTRIES}`);
   }
   let totalUncompressedBytes = 0;
   for (const entry of entries) {
@@ -524,17 +530,17 @@ async function unpackMarketSkill(bytes: Uint8Array, stagingDir: string, signal: 
     if (entry.name.startsWith('__MACOSX/')) continue;
     const dest = safeJoin(stagingDir, entry.name);
     if (!dest) {
-      throw new Error(`非法 zip entry 路径：${entry.name}`);
+      throw new MarketSkillExtractError(`非法 zip entry 路径：${entry.name}`);
     }
     if (entry.dir) {
       await io.mkdir(dest);
       continue;
     }
     await io.mkdir(path.dirname(dest));
-    const buf = await entry.async('nodebuffer');
+    const buf = await entry.async('nodebuffer').catch(rethrowMarketSkillDecodeError);
     totalUncompressedBytes += buf.byteLength;
     if (totalUncompressedBytes > MAX_SKILL_UNCOMPRESSED) {
-      throw new Error(`zip 解压后大小超过上限：${MAX_SKILL_UNCOMPRESSED} bytes`);
+      throw new MarketSkillExtractError(`zip 解压后大小超过上限：${MAX_SKILL_UNCOMPRESSED} bytes`);
     }
     await io.write(dest, buf);
   }
@@ -805,6 +811,10 @@ export async function install(
       } catch (error) {
         guard.check();
         if (checkAbort()) return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+        if (error instanceof MarketSkillExtractError) {
+          onProgress({ phase: 'failed', name: p.name, errorCode: 'EXTRACT_FAILED', message: error.message });
+          return { success: false, errorCode: 'EXTRACT_FAILED', message: error.message };
+        }
         throw error;
       }
     }
