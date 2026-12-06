@@ -596,8 +596,8 @@ export function bindNativeProviderAuth(
  * 只回 boolean,供用户可见文案取舍(见 `selfAuthorized` 字段注释)。读不出绑定文件时按
  * `true` 保守处理 —— 「说不清来路」时不要声称「已沿用你本机的登录」。
  */
-export function isNativeProviderAuthSelfAuthorized(provider: NativeProviderId): boolean {
-  const read = readBindingsOrFail();
+export function isNativeProviderAuthSelfAuthorized(provider: NativeProviderId, { repair = true } = {}): boolean {
+  const read = readBindingsOrFail(repair);
   if (!read.ok && read.reason === 'unreadable') return true;
   return (
     read.bindings.sources?.[provider] === 'explicit-provider-oauth' ||

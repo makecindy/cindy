@@ -1071,7 +1071,7 @@
 | `maker:provider:import:local-scan` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:import:preview` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:list` | invoke | contract | — | 24 | `maker-ipc/providerHandlers.ts` |
-| `maker:provider:local-cli-scan` | invoke | A（供应商与模型） | — | 1 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:local-cli-scan` | invoke | contract | — | 1 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:models-auto-refresh` | invoke | A（供应商与模型） | — | 1 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:models-fetch` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:models-rediscover` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
@@ -1081,7 +1081,8 @@
 | `maker:provider:oauth:logout` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:order:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:presentation:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
-| `maker:provider:presets` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:presets` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
+| `maker:provider:qianfan-quota-connection` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:remote-access:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:run-location:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:provider:test-connection` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
