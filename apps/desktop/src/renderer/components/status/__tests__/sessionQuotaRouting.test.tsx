@@ -395,6 +395,68 @@ describe('sessionQuotaRouting projections', () => {
     ]);
   });
 
+  it('uses the complete receipt sum when the session counter excludes ACP turns', () => {
+    const counts = { inputTokens: 1_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, cacheHitRate: null };
+    const messages = [
+      { role: 'assistant', turnUsageDetails: { ...counts, totalTokens: 1_000, providerId: 'openai', model: 'gpt-5' } },
+      { role: 'assistant', turnUsageDetails: { ...counts, inputTokens: 9_000, totalTokens: 9_000,
+        providerId: 'acp-plugin:gemini', providerName: 'Google Gemini', model: 'gemini-3.1-pro' } },
+    ] as ChatMessage[];
+    const input = {
+      messages,
+      currentProviderId: 'acp-plugin:gemini',
+      currentProviderName: 'Google Gemini',
+      t: mockT,
+    };
+    const result = buildProviderConsumptionSummary({ ...input, sessionTokens: 1_000 });
+    expect(result?.totalTokensText).toBe('10.0k');
+    expect(result?.segments).toMatchObject([
+      { role: 'current', tokensText: '9.0k', sharePercent: 90 },
+      { role: 'previous', tokensText: '1.0k', sharePercent: 10 },
+    ]);
+    const largerCounter = buildProviderConsumptionSummary({ ...input, sessionTokens: 11_000 });
+    expect(largerCounter?.totalTokensText).toBe('11.0k');
+    expect(largerCounter?.segments.map((segment) => segment.tokensText)).toEqual([null, null]);
+  });
+
+  it.each([true, false])('keeps unattributed ledger costs separate with historyComplete=%s', (historyComplete) => {
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', model: 'claude-opus-4-6', money: usd(10, 'actual-cost') },
+      { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1, 'actual-cost') },
+    ];
+    const result = buildProviderConsumptionSummary({
+      costDetails,
+      historyComplete,
+      currentProviderId: 'openai',
+      t: mockT,
+    });
+    expect(result?.totalCostText).toBe('$11.00');
+    expect(result?.segments).toMatchObject([
+      { role: 'current', label: 'OpenAI', costText: '$1.00' },
+      { role: 'earlier', label: mockT('quotaCard.unknownProvider'), costText: '$10.00' },
+    ]);
+  });
+
+  it('keeps spending on renamed connections together and separates equal names with different IDs', () => {
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'account-a', providerName: 'Old name', model: 'gpt-5', money: usd(2) },
+      { category: 'conversation', providerId: 'account-a', providerName: 'Shared name', model: 'gpt-5', money: usd(1) },
+      { category: 'conversation', providerId: 'account-b', providerName: 'Shared name', model: 'gpt-5', money: usd(4) },
+    ];
+    const result = buildProviderConsumptionSummary({
+      costDetails,
+      currentProviderId: 'account-a',
+      currentProviderName: 'Shared name',
+      t: mockT,
+    });
+    expect(result?.segments).toHaveLength(2);
+    expect(result?.segments).toMatchObject([
+      { role: 'current', label: 'Shared name', costText: '$3.00' },
+      { role: 'previous', label: 'Shared name', costText: '$4.00' },
+    ]);
+    expect(result?.segments[0].key).not.toBe(result?.segments[1].key);
+  });
+
   it('folds 4+ providers into current, previous, and earlier folded count', () => {
     const costDetails: UsageCostRow[] = [
       { category: 'conversation', providerName: 'OpenAI', model: 'gpt-5', money: usd(0.5) },

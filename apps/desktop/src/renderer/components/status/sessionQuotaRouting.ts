@@ -511,23 +511,43 @@ export function buildProviderConsumptionSummary(input: {
     t,
   } = input;
 
-  const currentResolvedProvider =
-    resolveReadableProviderLabel(currentProviderId, {
-      providerName: currentProviderName,
+  const unknownSource = { key: 'p:unknown', label: t('quotaCard.unknownProvider') };
+  const providerFor = (
+    source: UsageBillingSource,
+    agentKind?: string | null,
+    engineName?: string | null,
+  ) => {
+    const id = source.providerId?.trim();
+    const plugin = pluginEngines?.find((engine) =>
+      id && (engine.providerId === id || (engine.key && `acp-plugin:${engine.key}` === id)),
+    );
+    const canonicalId = plugin?.providerId?.trim() || id;
+    const directoryName = providers?.find((provider) => provider.id === canonicalId)?.name ?? plugin?.name;
+    const label = resolveReadableProviderLabel(canonicalId, {
+      providerName: directoryName || source.providerName,
+      fallbackEngineName: engineName,
+      agentKind,
       providers,
       pluginEngines,
       t,
-    }) ?? currentProviderName?.trim() ?? null;
+    });
+    if (canonicalId) return { key: `p:id:${canonicalId}`, label: label ?? unknownSource.label };
+    return label ? { key: `p:name:${label.toLowerCase()}`, label } : null;
+  };
+
+  const billingProviderFor = (source: UsageBillingSource) =>
+    source.billingSource && source.billingSource !== 'unknown'
+      ? { key: `p:billing:${source.billingSource}`, label: t(`usageCost.source.${source.billingSource}`) }
+      : null;
+
+  const currentProvider = providerFor({
+    providerId: currentProviderId ?? undefined,
+    providerName: currentProviderName ?? undefined,
+  });
   const currentResolvedModel =
     currentModelName?.trim() || (currentModelId ? formatItemizedUsageModelLabel(currentModelId) : null);
-
   const prevFromChangeProvider = lastRouteChange
-    ? resolveReadableProviderLabel(lastRouteChange.from.providerId, {
-        agentKind: lastRouteChange.from.agentKind,
-        providers,
-        pluginEngines,
-        t,
-      })
+    ? providerFor({ providerId: lastRouteChange.from.providerId ?? undefined }, lastRouteChange.from.agentKind)
     : null;
   const currentModelKey = modelBucketKey(currentModelId ?? lastRouteChange?.to.model ?? currentModelName);
   const prevFromChangeModelKey = modelBucketKey(lastRouteChange?.from.model);
@@ -556,22 +576,13 @@ export function buildProviderConsumptionSummary(input: {
     return existing;
   };
 
-  const providerLabelFor = (source: UsageBillingSource) =>
-    resolveReadableProviderLabel(source.providerId, {
-      providerName: source.providerName,
-      providers,
-      pluginEngines,
-      t,
-    });
-
-  const billingLabelFor = (source: UsageBillingSource) =>
-    source.billingSource && source.billingSource !== 'unknown'
-      ? t(`usageCost.source.${source.billingSource}`)
-      : null;
-
-  const defaultProviderLabel = currentResolvedProvider ?? t('quotaCard.unknownProvider');
-  const addUsage = (providerLabel: string, model: string | null, tokens: number, money?: RegionalMoney) => {
-    const provider = ensureBucket(providerBuckets, `p:${providerLabel.toLowerCase()}`, providerLabel);
+  const addUsage = (
+    source: { key: string; label: string },
+    model: string | null,
+    tokens: number,
+    money?: RegionalMoney,
+  ) => {
+    const provider = ensureBucket(providerBuckets, source.key, source.label);
     provider.tokens += tokens;
     if (money) addMoneyToBucket(provider, money);
 
@@ -591,95 +602,65 @@ export function buildProviderConsumptionSummary(input: {
   if (hasPersistedCostDetails) {
     for (const row of costDetails) {
       if (row.category !== 'conversation') continue;
-      addUsage(providerLabelFor(row) ?? billingLabelFor(row) ?? defaultProviderLabel, row.model, 0, row.money);
+      addUsage(providerFor(row) ?? billingProviderFor(row) ?? unknownSource, row.model, 0, row.money);
     }
   }
 
-  // 2. Fold chronological assistant messages for per-provider / per-model tokens (and cost fallback if costDetails unavailable).
-  // Walk agent_switch boundaries in order so pre-upgrade / ACP messages without turnUsageDetails.providerId
-  // are still attributed to the exact harness & provider that produced them rather than the current provider.
-  let activeSegmentProvider: string | null = null;
-  let lastSwitchFromProvider: string | null = null;
+  // Older receipts can inherit the provider identified by the surrounding switch.
+  const switchProvider = (data: Record<string, unknown>, side: 'from' | 'to') => {
+    const providerId = data[`${side}ProviderId`];
+    const agentKind = data[`${side}AgentKind`];
+    const engineName = data[`${side}EngineName`];
+    return providerFor(
+      { providerId: typeof providerId === 'string' ? providerId : undefined },
+      typeof agentKind === 'string' ? agentKind : null,
+      typeof engineName === 'string' ? engineName : null,
+    );
+  };
+  const firstSwitch = messages.find((msg) => msg.systemCardType === 'agent-switch' && msg.systemCardData);
+  let activeSegmentProvider = firstSwitch?.systemCardData
+    ? switchProvider(firstSwitch.systemCardData, 'from')
+    : null;
+  let lastSwitchFromProvider: typeof activeSegmentProvider = null;
   let lastSwitchFromModelKey: string | null = null;
-  for (const msg of messages) {
-    if (msg.systemCardType === 'agent-switch' && msg.systemCardData) {
-      const data = msg.systemCardData as Record<string, unknown>;
-      const fromLabel = resolveReadableProviderLabel(
-        typeof data.fromProviderId === 'string' ? data.fromProviderId : null,
-        {
-          agentKind: typeof data.fromAgentKind === 'string' ? data.fromAgentKind : null,
-          providers,
-          pluginEngines,
-          fallbackEngineName: typeof data.fromEngineName === 'string' ? data.fromEngineName : null,
-          t,
-        },
-      );
-      if (fromLabel && activeSegmentProvider === null) {
-        activeSegmentProvider = fromLabel;
-      }
-      break;
-    }
-  }
 
   for (const msg of messages) {
     if (msg.systemCardType === 'agent-switch' && msg.systemCardData) {
-      const data = msg.systemCardData as Record<string, unknown>;
-      const fromLabel = resolveReadableProviderLabel(
-        typeof data.fromProviderId === 'string' ? data.fromProviderId : null,
-        {
-          agentKind: typeof data.fromAgentKind === 'string' ? data.fromAgentKind : null,
-          providers,
-          pluginEngines,
-          fallbackEngineName: typeof data.fromEngineName === 'string' ? data.fromEngineName : null,
-          t,
-        },
-      );
-      const toLabel = resolveReadableProviderLabel(
-        typeof data.toProviderId === 'string' ? data.toProviderId : null,
-        {
-          agentKind: typeof data.toAgentKind === 'string' ? data.toAgentKind : null,
-          providers,
-          pluginEngines,
-          fallbackEngineName: typeof data.toEngineName === 'string' ? data.toEngineName : null,
-          t,
-        },
-      );
-      if (fromLabel) lastSwitchFromProvider = fromLabel;
-      if (typeof data.fromModel === 'string' && data.fromModel.trim()) {
-        lastSwitchFromModelKey = modelBucketKey(data.fromModel);
-      }
-      if (toLabel) activeSegmentProvider = toLabel;
+      const data = msg.systemCardData;
+      lastSwitchFromProvider = switchProvider(data, 'from');
+      lastSwitchFromModelKey = modelBucketKey(typeof data.fromModel === 'string' ? data.fromModel : null);
+      activeSegmentProvider = switchProvider(data, 'to');
       continue;
     }
     if (msg.role !== 'assistant' || !msg.turnUsageDetails) continue;
     const details = msg.turnUsageDetails;
-    const msgProviderLabel =
-      providerLabelFor(details) ?? activeSegmentProvider ?? billingLabelFor(details) ?? defaultProviderLabel;
+    const msgProvider =
+      providerFor(details) ?? activeSegmentProvider ?? billingProviderFor(details) ?? unknownSource;
     const msgModel = details.model ?? (details.models?.length === 1 ? details.models[0] : null);
-    const receiptProviderLabel = (receipt: UsageBillingSource) =>
-      providerLabelFor(receipt) ??
-      (receipt.billingSource !== details.billingSource ? billingLabelFor(receipt) : null) ??
-      msgProviderLabel;
+    const receiptProvider = (receipt: UsageBillingSource) =>
+      providerFor(receipt) ??
+      (receipt.billingSource !== details.billingSource ? billingProviderFor(receipt) : null) ??
+      msgProvider;
 
     if (details.perModelTokens?.length) {
       for (const receipt of details.perModelTokens) {
         const tokens = receipt.inputTokens + receipt.outputTokens + receipt.cacheReadTokens + receipt.cacheCreateTokens;
-        if (tokens > 0) addUsage(receiptProviderLabel(receipt), receipt.model, tokens);
+        if (tokens > 0) addUsage(receiptProvider(receipt), receipt.model, tokens);
       }
     } else {
       const tokens = Number.isFinite(details.totalTokens) ? Math.max(0, details.totalTokens) : 0;
-      addUsage(msgProviderLabel, msgModel, tokens);
+      addUsage(msgProvider, msgModel, tokens);
     }
 
     if (hasPersistedCostDetails) continue;
     if (details.perModelCost?.length) {
       for (const receipt of details.perModelCost) {
-        addUsage(receiptProviderLabel(receipt), receipt.model, 0, receipt.money);
+        addUsage(receiptProvider(receipt), receipt.model, 0, receipt.money);
       }
     } else if (msg.turnMoney?.amount) {
-      addUsage(msgProviderLabel, msgModel, 0, msg.turnMoney);
+      addUsage(msgProvider, msgModel, 0, msg.turnMoney);
     } else if (typeof msg.turnCostUsd === 'number' && msg.turnCostUsd > 0) {
-      addUsage(msgProviderLabel, msgModel, 0, {
+      addUsage(msgProvider, msgModel, 0, {
         amount: msg.turnCostUsd,
         currency: 'USD',
         approximate: msg.turnCostIsEstimate === true,
@@ -693,7 +674,7 @@ export function buildProviderConsumptionSummary(input: {
 
   // Decide whether to slice by provider (multi-provider / provider switch) or by model (same-provider model switch).
   const providerSwitchHappened = Boolean(
-    effectivePrevProvider && currentResolvedProvider && effectivePrevProvider !== currentResolvedProvider,
+    effectivePrevProvider && currentProvider && effectivePrevProvider.key !== currentProvider.key,
   );
   const modelSwitchHappened = Boolean(
     !providerSwitchHappened && effectivePrevModelKey && currentModelKey && effectivePrevModelKey !== currentModelKey,
@@ -707,13 +688,9 @@ export function buildProviderConsumptionSummary(input: {
 
   const scope: 'provider' | 'model' = useProviderScope ? 'provider' : 'model';
   const sourceMap = useProviderScope ? providerBuckets : modelBuckets;
-  const currentLabel = useProviderScope ? currentResolvedProvider : currentResolvedModel;
-  const currentKey = useProviderScope
-    ? currentLabel ? `p:${currentLabel.toLowerCase()}` : null
-    : currentModelKey;
-  const previousHintKey = useProviderScope
-    ? effectivePrevProvider ? `p:${effectivePrevProvider.toLowerCase()}` : null
-    : effectivePrevModelKey;
+  const currentLabel = useProviderScope ? currentProvider?.label : currentResolvedModel;
+  const currentKey = useProviderScope ? currentProvider?.key : currentModelKey;
+  const previousHintKey = useProviderScope ? effectivePrevProvider?.key : effectivePrevModelKey;
 
   // Ensure current bucket exists even when we JUST switched and 0 turns have completed on it yet.
   let currentBucket: RawBucket | null = currentKey ? (sourceMap.get(currentKey) ?? null) : null;
@@ -748,7 +725,8 @@ export function buildProviderConsumptionSummary(input: {
   }
 
   const activeCurrent = currentBucket ?? otherBuckets.shift()!;
-  const previousBucket = otherBuckets.shift() ?? null;
+  const previousIndex = otherBuckets.findIndex((bucket) => bucket.key !== unknownSource.key);
+  const previousBucket = previousIndex >= 0 ? otherBuckets.splice(previousIndex, 1)[0] : null;
   const earlierBuckets = otherBuckets;
 
   const displayBuckets: Array<{ bucket: RawBucket; role: 'current' | 'previous' | 'earlier'; foldedCount?: number }> = [
@@ -872,17 +850,16 @@ export function buildProviderConsumptionSummary(input: {
     totalCostIsEstimate = summed.isEstimate;
   }
 
-  const effectiveTokens =
-    typeof sessionTokens === 'number' && Number.isFinite(sessionTokens) && sessionTokens > 0
-      ? sessionTokens
-      : historyComplete && providerTokens > 0
-        ? providerTokens
-        : null;
+  // Some harnesses persist receipts without contributing to the lifetime session counter.
+  const recordedSessionTokens = typeof sessionTokens === 'number' && Number.isFinite(sessionTokens)
+    ? sessionTokens
+    : 0;
+  const effectiveTokens = Math.max(recordedSessionTokens, historyComplete ? providerTokens : 0);
 
   return {
     totalCostText,
     totalCostIsEstimate,
-    totalTokensText: effectiveTokens !== null ? formatCompactTokens(Math.floor(effectiveTokens)) : null,
+    totalTokensText: effectiveTokens > 0 ? formatCompactTokens(Math.floor(effectiveTokens)) : null,
     actualCostText,
     estimatedValueText,
     segments,
