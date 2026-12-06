@@ -35,12 +35,15 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 vi.mock('react-router-dom', () => ({
+  useLocation: () => ({ key: 'resize', state: null }),
+  useNavigationType: () => 'REPLACE',
   useSearchParams: () => [h.params, vi.fn()],
 }));
 vi.mock('@/lib/messageService', () => ({ aroundClientId: h.around }));
 vi.mock('@/lib/makerChatStore', () => ({
   mapServerMessages: (rows: unknown[]) => rows,
   makerChatStore: {
+    getMessageHistoryEpoch: () => 0,
     getSnapshot: (sessionId: string) => h.snapshots.get(sessionId) ?? { messages: [] },
     subscribe: () => () => {},
     subscribeAll: () => () => {},
@@ -135,7 +138,7 @@ afterEach(() => {
 describe('private topic panel resize', () => {
   it('fetches just the old root when a detached topic becomes visible', async () => {
     h.detached = true;
-    h.around.mockResolvedValue([{ clientId: 'older', role: 'assistant', content: 'old root message' }]);
+    h.around.mockResolvedValue([{ sessionId: 'chat', clientId: 'older', role: 'assistant', content: 'old root message' }]);
     const panel = (visible: boolean) => <BotDmThreadPanel embedded visible={visible}
       bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" rootClientId="older"
       state={{ kind: 'ready', sessionId: 'thread-1' }} mentions={[]} lastAssistantAt={null}
@@ -143,8 +146,13 @@ describe('private topic panel resize', () => {
     const view = render(panel(false));
     expect(h.around).not.toHaveBeenCalled();
     view.rerender(panel(true));
-    expect(h.around).toHaveBeenCalledExactlyOnceWith('chat', 'older', { radius: 0 });
+    await waitFor(() => expect(h.around).toHaveBeenCalledExactlyOnceWith('chat', 'older', { radius: 0 }));
     expect(await screen.findByText('old root message')).toBeTruthy();
+    view.rerender(panel(false));
+    view.rerender(panel(true));
+    await act(async () => {});
+    expect(h.around).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('old root message')).toBeTruthy();
   });
 
   it('shares a single summary with visible consumers and stops when the last hides', async () => {
