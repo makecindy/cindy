@@ -44,59 +44,38 @@ export function useSessionSnooze(session: Session) {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
-    let unsubscribeRemotePatches: (() => void) | undefined;
+    let releaseReceipt: (() => void) | undefined;
     try {
       const remoteDeviceId = session.deviceLinkDeviceId;
-      const readRemoteSession = (deviceId: string) =>
-        remoteProjectsStore.getDeviceSessions(deviceId).find((row) => row.id === session.id);
       if (
         remoteDeviceId &&
         !isSharedTaskPeer(remoteDeviceId) &&
         isRemoteSessionWriteBlocked(session)
       ) {
-        const rawHostSession = readRemoteSession(remoteDeviceId) ?? session;
+        const rawHostSession = remoteProjectsStore.getDeviceSessions(remoteDeviceId)
+          .find((row) => row.id === session.id) ?? session;
         await queueOfflineInboxSnooze(remoteDeviceId, session.id, rawHostSession, until);
         return;
       }
       const target: sessionService.SessionStatusWriteTarget = remoteDeviceId
         ? { kind: 'device-link', deviceId: remoteDeviceId }
         : { kind: 'local' };
-      const remoteEpoch = remoteDeviceId
-        ? remoteProjectsStore.getDeviceLifecycleEpoch(remoteDeviceId)
+      const receipt = remoteDeviceId
+        ? remoteProjectsStore.captureSnoozeReceipt(remoteDeviceId, session.id)
         : undefined;
-      const before = remoteDeviceId ? readRemoteSession(remoteDeviceId) ?? session : session;
-      let sawRemoteStatePatch = false;
-      if (remoteDeviceId) {
-        // A coalesced host push can return the row to its starting values before the reply arrives.
-        unsubscribeRemotePatches = remoteProjectsStore.subscribePatches((deviceId, sessionId, patch) => {
-          if (deviceId === remoteDeviceId && sessionId === session.id && (
-            patch.status !== undefined || patch.snoozedUntil !== undefined || patch.snoozedAt !== undefined
-          )) {
-            sawRemoteStatePatch = true;
-          }
-        });
-      }
+      releaseReceipt = receipt?.release;
       const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until }, target);
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
-      // A snapshot can also replace these fields without emitting a patch.
-      if (remoteDeviceId && !sawRemoteStatePatch && remoteProjectsStore.getDeviceLifecycleEpoch(remoteDeviceId) === remoteEpoch) {
-        const current = readRemoteSession(remoteDeviceId);
-        if (
-          current &&
-          current.status === before.status &&
-          (current.snoozedUntil ?? null) === (before.snoozedUntil ?? null) &&
-          (current.snoozedAt ?? null) === (before.snoozedAt ?? null)
-        ) {
-          remoteProjectsStore.applyPatch(remoteDeviceId, session.id, {
-            snoozedUntil: updated.snoozedUntil,
-            snoozedAt: updated.snoozedAt ?? null,
-          });
-        }
+      if (remoteDeviceId && receipt?.isCurrent()) {
+        remoteProjectsStore.applyPatch(remoteDeviceId, session.id, {
+          snoozedUntil: updated.snoozedUntil,
+          snoozedAt: updated.snoozedAt ?? null,
+        });
       }
     } catch {
       toast.error(t('ccAgent.sidebar.inbox.snoozeFailed'));
     } finally {
-      unsubscribeRemotePatches?.();
+      releaseReceipt?.();
       pending.current = false;
       setSaving(false);
     }

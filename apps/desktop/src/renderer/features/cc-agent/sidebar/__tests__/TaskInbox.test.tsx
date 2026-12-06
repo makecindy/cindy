@@ -743,6 +743,54 @@ describe('clearing Pending', () => {
     });
     expect(remoteProjectsStore.getDeviceSessions('studio')[0].snoozedUntil).toBeNull();
   });
+
+  // Unit regression (PR #15428, r4815269457): a snapshot can confirm a wake
+  // without changing the row. Only observations of the addressed task count.
+  it.each([
+    {
+      snapshot: 'equal full snapshot', useReceipt: false,
+      publish: (row: Session) => remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]),
+    },
+    {
+      snapshot: 'equal bounded snapshot', useReceipt: false,
+      publish: (row: Session) => remoteProjectsStore.mergeDeviceSessions('studio', 'Studio', [row]),
+    },
+    {
+      snapshot: 'removal followed by a detail read', useReceipt: false,
+      publish: (row: Session) => {
+        remoteProjectsStore.setDeviceSessions('studio', 'Studio', []);
+        remoteProjectsStore.addSessionDetail('studio', row);
+      },
+    },
+    {
+      snapshot: 'same ID on another device', useReceipt: true,
+      publish: (row: Session) => remoteProjectsStore.setDeviceSessions('other', 'Other', [row]),
+    },
+    {
+      snapshot: 'different task in a bounded snapshot', useReceipt: true,
+      publish: () => remoteProjectsStore.mergeDeviceSessions('studio', 'Studio', [task('another-task')]),
+    },
+  ])('settles a snooze receipt after $snapshot', async ({ publish, useReceipt }) => {
+    const row = task('snapshot-wake', { snoozedUntil: null, snoozedAt: null });
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+    const { result } = renderHook(() => useSessionSnooze(remoteProjectsStore.getDeviceSessions('studio')[0]));
+    const snoozedAt = new Date().toISOString();
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    let acknowledge!: () => void;
+    patchMeta.mockImplementationOnce(() => new Promise(resolve => {
+      acknowledge = () => resolve({ snoozedUntil: until, snoozedAt });
+    }));
+    let inFlight!: Promise<void>;
+    act(() => { inFlight = result.current.snooze(until); });
+    act(() => publish({ ...row }));
+
+    await act(async () => {
+      acknowledge();
+      await inFlight;
+    });
+    expect(remoteProjectsStore.getDeviceSessions('studio').find(session => session.id === row.id))
+      .toMatchObject({ snoozedUntil: useReceipt ? until : null, snoozedAt: useReceipt ? snoozedAt : null });
+  });
 });
 
 // Unit regression: clicking View on an automation-stalled alert navigates to the automation
