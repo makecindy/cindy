@@ -228,6 +228,7 @@ import { createHostIpcRoute } from './ipc-route.mjs';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { createHostAssemblyContext } from './assembly/context.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
@@ -2803,6 +2804,8 @@ const commitClientProvisionalSession = createHostProvisionalSessionCommit({
   ...taskWriteAdmission,
   drafts: sessionDraftPorts,
 });
+/** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
+const hostAssemblyContext = createHostAssemblyContext({ profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable });
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createHostIpcRoute({
   instanceId,
@@ -3026,7 +3029,7 @@ const ipcRoute = createHostIpcRoute({
     refreshCodexMcpEnvironment: reason =>
       agentGraph ? agentGraph.refreshCodexMcpEnvironment(reason) : Promise.resolve({ codexMcpRefreshed: true }),
     getGhostSetupInteractionBridge: () => plugins?.authorization.bridge ?? null,
-  }),
+  }, hostAssemblyContext),
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
   assertWritable: assertHostIpcWritable,

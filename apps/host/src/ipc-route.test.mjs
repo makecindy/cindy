@@ -31,6 +31,8 @@ import { createHostIpcRoute } from './ipc-route.mjs';
 import {
   HOST_IPC_RESULT_FIELDS, createHostIpcBindings, createHostIpcFamilyBindings, mergeHostIpcBindings,
 } from './ipc-bindings/index.ts';
+import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies } from './assembly/manifest.ts';
+import { testAssemblyContext } from './test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
 import { createWebAuth } from './web-auth.mjs';
 import { projectHostAuthState } from './auth-state.ts';
@@ -456,16 +458,24 @@ const STUB_BINDINGS_DEPS = {
   },
 };
 
+// The registry families are served from two places while main.ts wiring moves into
+// assembly/: the inline map and the manifest. Minimal failure: a family in neither, in both, or
+// listed twice in the manifest. Tier: runner, in-process.
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {
-  const families = createHostIpcFamilyBindings(STUB_BINDINGS_DEPS);
-  assert.deepEqual(Object.keys(families), Object.keys(HOST_IPC_FAMILIES));
+  const inline = createHostIpcFamilyBindings(STUB_BINDINGS_DEPS);
+  const manifest = HOST_FAMILY_ASSEMBLY.map(entry => entry.family);
+  assert.deepEqual(manifest, [...manifest].sort(), 'manifest sorted by family name');
+  assert.deepEqual(manifest.filter(family => Object.hasOwn(inline, family)), [], 'no family both inline and in the manifest');
+  assert.deepEqual([...Object.keys(inline), ...manifest].sort(), Object.keys(HOST_IPC_FAMILIES));
+  const families = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext(), { ...inline });
+  assert.throws(() => assembleHostFamilies([{ family: 'x', resultFields: {}, bind: () => ({}) }], testAssemblyContext(), { x: {} }), /family x is wired twice/);
   for (const [family, bindings] of Object.entries(families)) {
     assert.deepEqual(Object.keys(bindings).sort(), HOST_IPC_FAMILIES[family].map(entry => entry.channel).sort(), family);
   }
   assert.throws(() => mergeHostIpcBindings({ a: { [CHANNEL]: () => [] }, b: { [CHANNEL]: () => [] } }), /bound twice \(again in b\)/);
   // Every registered entry bound, none left unsupported: the route's own startup check passes.
   assert.doesNotThrow(() => createHostIpcRoute({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
-    bindings: createHostIpcBindings(STUB_BINDINGS_DEPS) }));
+    bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }));
 });
 
 // Type half: the ResultFields tables in ipc-bindings/ stop type checking when the
@@ -511,7 +521,7 @@ test('desktop proxy and Host route agree over real HTTP with the production bind
   let owner = OWNER;
   const events = [];
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, assertWritable: () => {}, log: event => events.push(event),
-    bindings: createHostIpcBindings({ ...STUB_BINDINGS_DEPS, getLiveSession: id => (id === 'running' ? live : undefined) }) });
+    bindings: createHostIpcBindings({ ...STUB_BINDINGS_DEPS, getLiveSession: id => (id === 'running' ? live : undefined) }, testAssemblyContext()) });
   const server = createHostServer({ token: TOKEN, instanceId: 'host-a', probe: () => ({ runtime: { state: 'ready' } }),
     isOwnerReady: () => true, ipcRoute: route, getAuthState: () => ({ ...owner, canEnterApp: true }) });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -854,7 +864,7 @@ async function taskProjectionFixture(t, { persistMessage = async () => {}, proje
         capturePiSkillPreparation: queue.capturePiSkillPreparation,
         preparePiSkillRuntime: queue.preparePiSkillRuntime,
       },
-    }),
+    }, testAssemblyContext()),
   });
   const request = await serve(t, { ipcRoute, commitProvisionalSession: commitProvisional,
     profileHold: queue.profileHoldReason });

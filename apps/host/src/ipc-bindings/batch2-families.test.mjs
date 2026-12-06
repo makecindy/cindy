@@ -24,6 +24,7 @@ import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostIpcBindings } from './index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
@@ -142,7 +143,7 @@ async function setupBatch2Harness(t, opts = {}) {
       if (opts.onRefreshContextSettings) await opts.onRefreshContextSettings(targets);
     },
     broadcastProviderChanged: () => { providerChangedCount += 1; },
-  });
+  }, testAssemblyContext());
 
   const route = createHostIpcRoute({
     instanceId: 'host-batch2',

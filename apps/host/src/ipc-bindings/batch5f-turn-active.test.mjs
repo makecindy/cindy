@@ -29,6 +29,7 @@ import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostIpcBindings } from './index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const CHANNEL = 'maker:session:turn-active';
 const ENTRY = findHostIpcEntry(CHANNEL);
@@ -102,7 +103,7 @@ async function harness(t) {
         return running;
       },
     },
-  });
+  }, testAssemblyContext());
   const instanceId = 'batch5f-host';
   const token = 'fixture-only';
   const events = [];

@@ -27,6 +27,7 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostIpcBindings } from './index.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const CHANNEL = 'maker:bot-group:list';
 const INSTANCE = 'bot-directory-fixture';
@@ -149,7 +150,7 @@ async function fixture(t, chat, { socket, changed, me } = {}) {
         getMaker: () => null, getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
         isOwnerBoundaryPending: () => false, assertWritable, profileHoldGeneration: () => 0, fetch: () => async () => ({}),
       },
-    }),
+    }, testAssemblyContext()),
   });
   const getAuthState = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
   const server = createHostServer({

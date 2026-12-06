@@ -121,6 +121,8 @@ import {
 
 import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } from './skillhub.js';
 import { SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS, subscriptionPoolQuotaIpcBindings, type SubscriptionPoolQuotaIpcDeps } from './subscription-pool-quota.js';
+import type { HostAssemblyContext } from '../assembly/context.js';
+import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies, assembledResultFields } from '../assembly/manifest.js';
 
 export type { HostIpcHandlerContext };
 export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext) => unknown;
@@ -171,6 +173,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...PLUGIN_MARKET_RESULT_FIELDS,
   ...SKILLHUB_RESULT_FIELDS,
   ...SUBSCRIPTION_POOL_QUOTA_RESULT_FIELDS,
+  ...assembledResultFields(HOST_FAMILY_ASSEMBLY),
 };
 
 export type HostIpcBindingsDeps =
@@ -251,6 +254,8 @@ export function mergeHostIpcBindings(families: Record<string, Record<string, Hos
   return merged;
 }
 
-export function createHostIpcBindings(deps: HostIpcBindingsDeps): Record<string, HostIpcBinding> {
-  return mergeHostIpcBindings(createHostIpcFamilyBindings(deps));
+/** The production table: families wired inline from `deps` plus those in the assembly manifest. */
+export function createHostIpcBindings(deps: HostIpcBindingsDeps, assembly: HostAssemblyContext): Record<string, HostIpcBinding> {
+  if (!assembly) throw new Error('createHostIpcBindings needs the Host assembly context');
+  return mergeHostIpcBindings(assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly, createHostIpcFamilyBindings(deps)));
 }
