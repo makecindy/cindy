@@ -340,7 +340,7 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
   const syntax = format === 'markdown' ? parsed : undefined;
   const blocks = parsed?.protectedSpans ?? [];
   const paragraphs = parsed?.paragraphs ?? [];
-  const domain = /(?:\[[^\[\]\\\r\n]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)/uy;
+  const domain = /(?:\[[^\[\]\\\r\n]+\]|[\p{L}\p{N}-][\p{L}\p{M}\p{N}-]*(?:\.[\p{L}\p{N}-][\p{L}\p{M}\p{N}-]*)*)/uy;
   const addresses = syntax && escapes
     ? renderedAddressSpans(text, syntax, escapes, domain)
     : addressSpans(text, domain);
