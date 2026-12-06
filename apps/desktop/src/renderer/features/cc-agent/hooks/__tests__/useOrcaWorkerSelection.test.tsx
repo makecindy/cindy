@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../../../shared/orca-worker-project';
 
 import type { WorkerInfo } from '../useWorkers';
 import {
@@ -420,8 +421,8 @@ describe('useOrcaWorkerSelection', () => {
   });
 
   it.each([
-    { message: 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started', fields: { workingDir: '/project' } },
-    { message: 'Worktree source_branch must reference an existing commit', fields: { worktree: { sourceBranch: 'main' } } },
+    { message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable, fields: { workingDir: '/project' } },
+    { message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing, fields: { worktree: { sourceBranch: 'main' } } },
   ])('passes the original project rejection to the open picker: $message', async ({ message, fields }) => {
     const error = new Error(`[INVALID_PARAMS] ${message}`);
     mocks.createWorker.mockRejectedValueOnce(error);

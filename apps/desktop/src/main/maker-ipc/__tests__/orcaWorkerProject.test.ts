@@ -3,6 +3,9 @@ import { realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-worker-project';
+import { remoteWorkerProjectFailure } from '../../../renderer/features/cc-agent/collaborationErrors';
+import { throwOrcaServiceFailure } from '../orcaServiceFailure';
 import { gitExec } from '../../worktree/gitExec';
 import { createWorktree, awaitBackgroundCheckout, getForSession } from '../../worktree/WorktreeManager';
 import { createLogger } from '../../logger';
@@ -612,7 +615,26 @@ describe('Worker worktree source resolution', () => {
     vi.mocked(gitExec).mockRejectedValueOnce(new Error('revision not found'));
     await expect(resolveWorkerWorktreeSource('/repo', 'missing', async () => ({
       ...target, headState: 'unborn', branch: null,
-    }))).rejects.toThrow('source_branch must reference an existing commit');
+    }))).rejects.toThrow(ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing);
+  });
+  // Exercise the core's actual errors and the same IPC mapping that the Worker
+  // creation handler uses. A change in the Main throw site must not silently
+  // lose its renderer category, even if all UI mocks use the shared constants.
+  it.each([
+    { exists: false, category: 'directory' },
+    { exists: true, category: 'branch' },
+  ] as const)('classifies the actual worktree rejection as $category', async ({ exists, category }) => {
+    if (exists) vi.mocked(gitExec).mockRejectedValueOnce(new Error('revision not found'));
+    const failure = await resolveWorkerWorktreeSource('/repo', 'missing', async () => ({ ...target, exists }))
+      .then(() => null, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    let ipcError: unknown;
+    try {
+      throwOrcaServiceFailure({ ok: false, errorCode: 'INVALID_PARAMS', message: (failure as Error).message });
+    } catch (error) {
+      ipcError = error;
+    }
+    expect(remoteWorkerProjectFailure(ipcError, { worktree: { sourceBranch: 'missing' } })).toBe(category);
   });
   it.each(['', ' ', '-bad', 'bad\nbranch', 'x'.repeat(1025)])('rejects malformed source before probing', async source => {
     const probe = vi.fn(async () => target);

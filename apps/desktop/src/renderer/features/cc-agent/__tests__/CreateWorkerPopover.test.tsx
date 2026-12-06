@@ -2,7 +2,7 @@ import { readLocalWorkerCreationSelection } from '../../../state/workerCreationP
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 // @vitest-environment jsdom
 import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
-import type { WorkerProjectContext } from '../../../../shared/orca-worker-project';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } from '../../../../shared/orca-worker-project';
 
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { toast } from '@/lib/toast';
@@ -3932,7 +3932,7 @@ describe('controlled Lead Worker project selection', () => {
   it('re-probes a rejected directory once and lets the user explicitly use the Lead default', async () => {
     const toastError = vi.spyOn(toast, 'error').mockReturnValue('test-toast');
     onTestFinished(() => toastError.mockRestore());
-    const onCreate = vi.fn().mockRejectedValueOnce(new Error('[INVALID_PARAMS] working_dir is unavailable or collaboration is disabled for that directory; no Worker was started')).mockResolvedValue(undefined);
+    const onCreate = vi.fn().mockRejectedValueOnce(new Error(`[INVALID_PARAMS] ${ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable}`)).mockResolvedValue(undefined);
     render(<CreateWorkerPopover {...props} onCreate={onCreate} />);
     await openMoreSettings();
     fireEvent.click(await screen.findByRole('button', { name: 'orca.workerProject.current' }));
@@ -3958,7 +3958,7 @@ describe('controlled Lead Worker project selection', () => {
   it('reports a deleted worktree source branch without probing or retrying creation', async () => {
     const toastError = vi.spyOn(toast, 'error').mockReturnValue('test-toast');
     onTestFinished(() => toastError.mockRestore());
-    const onCreate = vi.fn().mockRejectedValueOnce(new Error('[INVALID_PARAMS] Worktree source_branch must reference an existing commit'));
+    const onCreate = vi.fn().mockRejectedValueOnce(new Error(`[INVALID_PARAMS] ${ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing}`));
     render(<CreateWorkerPopover {...props} onCreate={onCreate} />);
     await openMoreSettings();
     await screen.findByRole('button', { name: 'orca.workerProject.current' });

@@ -9,6 +9,7 @@
  *  · 镜像回流始终 fire-and-forget,且排在定性之后。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../shared/orca-worker-project';
 
 const refreshRemoteDeviceSessions = vi.fn().mockResolvedValue('ok');
 vi.mock('@/features/device-link/refreshRemoteSessions', async (importOriginal) => ({
@@ -111,8 +112,8 @@ describe('enableRemoteCollabForSession', () => {
   });
 
   it.each([
-    'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started',
-    'Worktree source_branch must reference an existing commit',
+    ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable,
+    ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing,
   ])('preserves the authoritative project rejection of the first Worker: %s', async message => {
     const error = new Error(`[INVALID_PARAMS] ${message}`);
     getCapabilities.mockResolvedValue({ supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerProject: true });

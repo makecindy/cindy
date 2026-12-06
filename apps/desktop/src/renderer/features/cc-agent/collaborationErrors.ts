@@ -1,3 +1,4 @@
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-worker-project';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryI18nKey } from '../../../shared/sharedTaskRecovery';
 import type { TFunction } from 'i18next';
@@ -27,10 +28,10 @@ export function remoteWorkerProjectFailure(err: unknown, options: WorkerProjectO
   // Some IPC adapters preserve the code prefix in the message as well as in err.code.
   const prefix = '[INVALID_PARAMS] ';
   const message = ipc.message.startsWith(prefix) ? ipc.message.slice(prefix.length) : ipc.message;
-  if (message === 'working_dir is unavailable or collaboration is disabled for that directory; no Worker was started'
-    || message === 'working_dir must be an existing absolute directory on the Worker host'
-    || (options.worktree && message === 'Worker worktree directory does not exist')) return 'directory';
-  if (options.worktree && message === 'Worktree source_branch must reference an existing commit') return 'branch';
+  if (message === ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable
+    || message === ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirInvalid
+    || (options.worktree && message === ORCA_WORKER_PROJECT_REJECTION_MESSAGES.worktreeDirectoryMissing)) return 'directory';
+  if (options.worktree && message === ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing) return 'branch';
   return null;
 }
 
