@@ -1358,7 +1358,6 @@ function CCAgentSessionContent({
   // 用户跟 IM 端 race; permission/ask/plan 三个 prompt 不替换 — 它们是 SDK 反向触
   // 发, 飞书那边的 setInteractionListener 会接管, 这里渲染保持兜底视觉一致
   // (实际接管期间 desktop renderer 收不到 INTERACTION_REQUEST 广播)。
-  const sessionBinding = useSessionBinding(sessionId);
 
   // ---------------------------------------------------------------------------
   // Session data: always fetch from server on sessionId change (requirement 1).
@@ -1506,6 +1505,7 @@ function CCAgentSessionContent({
   // 「视图这份热了、模块那份还是冷的」—— 用户在**首次开启协同之前**撞上 relay 瞬断,
   // makerApiForSticky 就会退回本机,在控制端建出 team。一份缓存,不会有两份各自预热的问题。
   const remoteDeviceId = useStickyRemoteSessionDeviceId(sessionId);
+  const sessionBinding = useSessionBinding(remoteDeviceId ? undefined : sessionId);
   // 右栏本地-only 能力需要区分三态：字符串=远端、null=已确认本机、undefined=归属尚未解析。
   // 冷启动 / bootstrap 竞态期间宁可暂时禁用系统文件打开，也不能把被控端 file:// 交给控制端。
   const rightSidebarDeviceLinkDeviceId =
@@ -6083,7 +6083,7 @@ function CCAgentSessionContent({
   const voiceModeAvailable = voiceSurfaceAvailable && !companionSettingsOpen;
   const voiceModeBlocked = Boolean(pendingPermission || pendingPlanReview
     || pendingPluginSetup || pendingIssueConfirm || pendingRenameSessionsConfirm
-    || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation || pendingInputHandoff || sessionBinding.attached
+    || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation || pendingInputHandoff || sessionBinding.attached || sessionBinding.unavailable
     || remoteHandoffPreparing || cindyMakeInputLocked || effectiveQueuePaused);
   // The host reads these live through the composer slot, so a pause cannot be undone by Resume.
   const voicePageBlocked = remoteHandoffPreparing || cindyMakeInputLocked;
@@ -6993,7 +6993,7 @@ function CCAgentSessionContent({
   // 底部操作条会随之卸载 —— 那样用户就失去了退出选择模式的入口(Esc 监听在条上)。
   // 所以这些态一出现就主动退出:分享是轻量的一次性动作,重新点一次即可。
   const shareSelectionBlocked =
-    Boolean(sessionBinding.attached) ||
+    Boolean(sessionBinding.attached || sessionBinding.unavailable) ||
     worktreePreparing ||
     cindyMakeInputLocked ||
     Boolean(
@@ -8069,12 +8069,13 @@ function CCAgentSessionContent({
               pendingPluginSetup ||
               (pendingIssueConfirm && !remoteDeviceId) ||
               pendingRenameSessionsConfirm ||
-              (pendingGhostGrantConfirm && !remoteDeviceId)) ? null : sessionBinding.attached && sessionId ? (
+              (pendingGhostGrantConfirm && !remoteDeviceId)) ? null : (sessionBinding.attached || (sessionBinding.unavailable && !remoteDeviceId)) && sessionId ? (
                 <TakeoverMask
                   sessionId={sessionId}
                   channel={sessionBinding.identity?.channel ?? 'feishu'}
                   userId={sessionBinding.identity?.userId ?? null}
                   displayName={sessionBinding.displayName}
+                  unavailable={sessionBinding.unavailable}
                 />
               ) : remoteMakeCards.blocked ? (
                 <SessionResourceCards state={remoteMakeCards} />

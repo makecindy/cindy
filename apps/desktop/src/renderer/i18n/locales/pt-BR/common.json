@@ -17124,6 +17124,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Não é possível retomar o controle nesta janela.",
+      "desktopOnly": "O controle de tarefas pode ser assumido e retomado no modo desktop.",
+      "bindingUnavailable": "O status do controle está temporariamente indisponível.",
       "remoteUser": "Usuário remoto",
       "channels": {
         "feishu": "FeiShu"

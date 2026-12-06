@@ -16957,6 +16957,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Pengambilalihan kembali tidak tersedia di jendela ini.",
+      "desktopOnly": "Pengambilalihan dan pengembalian tugas tersedia dalam mode desktop.",
+      "bindingUnavailable": "Status pengambilalihan sementara tidak tersedia.",
       "remoteUser": "Pengguna jarak jauh",
       "channels": {
         "feishu": "Feishu"

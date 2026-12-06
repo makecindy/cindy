@@ -17124,6 +17124,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Não é possível retomar o controlo nesta janela.",
+      "desktopOnly": "Pode assumir e retomar tarefas no modo de computador.",
+      "bindingUnavailable": "O estado da tomada de controlo está temporariamente indisponível.",
       "remoteUser": "Utilizador remoto",
       "channels": {
         "feishu": "FeiShu"

@@ -17124,6 +17124,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "La reprise du contrôle est indisponible dans cette fenêtre.",
+      "desktopOnly": "La prise et la reprise de contrôle sont disponibles en mode bureau.",
+      "bindingUnavailable": "Le statut de la prise de contrôle est temporairement indisponible.",
       "remoteUser": "Utilisateur distant",
       "channels": {
         "feishu": "FeiShu"

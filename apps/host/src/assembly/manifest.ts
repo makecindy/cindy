@@ -7,7 +7,11 @@
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 
-export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [];
+import { imBindingsAssembly } from './im-bindings.js';
+
+export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
+  imBindingsAssembly,
+];
 
 /** Adds each manifest family's bindings to `into`; a family already there is a startup error. */
 export function assembleHostFamilies(

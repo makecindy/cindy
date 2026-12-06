@@ -26,6 +26,7 @@ import { emitRefresh } from '@/lib/sessionsBus';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import type { ProjectNode } from '../lib/projectGrouping';
+import { readBindingActionState, type BindingActionTarget } from '../lib/sessionBindingAction';
 import { isDeviceLinkWriteBlocked } from '../lib/remoteSessionWriteGuard';
 import {
   projectBulkArchiveActionForStatus,
@@ -41,13 +42,10 @@ import {
 const log = createLogger('SessionGroupArchive');
 
 /** Read takeover first, then the live running store after that asynchronous boundary. */
-async function archiveBlockReason(sessionId: string): Promise<'attached' | 'running' | null> {
-  try {
-    if ((await window.electronAPI.binding.resolveSession(sessionId)).attached) return 'attached';
-  } catch {
-    // Match the existing single-session and selection archive preflight fallback.
-  }
-  return makerChatStore.getRunningSnapshot().get(sessionId)?.isRunning ? 'running' : null;
+async function archiveBlockReason(session: BindingActionTarget & { id: string }): Promise<'attached' | 'unavailable' | 'running' | null> {
+  const binding = await readBindingActionState(session.id, session);
+  if (binding !== 'unbound') return binding;
+  return makerChatStore.getRunningSnapshot().get(session.id)?.isRunning ? 'running' : null;
 }
 
 type SessionGroupArchiveScope =
@@ -258,11 +256,13 @@ export function useSessionGroupArchive({
       }
 
       let skippedAttached = projectMembers.filter((member) => member.blocked === 'attached').length;
+      let skippedUnavailable = false;
       const checked = await Promise.all(
         selection.candidates.map(async (session) => {
-          const reason = await archiveBlockReason(session.id);
+          const reason = await archiveBlockReason(session);
           if (reason === 'attached') skippedAttached++;
           if (reason === 'running') skippedRunning++;
+          if (reason === 'unavailable') skippedUnavailable = true;
           return reason ? null : session;
         }),
       );
@@ -281,8 +281,9 @@ export function useSessionGroupArchive({
       };
       const skipSep = t('ccAgent.sidebar.archiveAll.skipSeparator');
       const skipNotes = skipNotesFor(skippedRunning, skippedPinned, skippedAttached);
+      if (skippedUnavailable) skipNotes.push(t('newChat.takeoverMask.bindingUnavailable'));
       if (!removal && candidates.length === 0) {
-        if (skippedAttached > 0) {
+        if (skippedAttached > 0 || skippedUnavailable) {
           toast.warning(t('ccAgent.sidebar.archiveAll.skipped', { skip: skipNotes.join(skipSep) }));
         } else if (skippedPinned > 0 && skippedRunning > 0) {
           toast.warning(t(`ccAgent.sidebar.${archiveCopy}.allPinnedOrRunning`));
@@ -396,9 +397,10 @@ export function useSessionGroupArchive({
           }
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(s.id);
           // Confirmation, earlier writes and target resolution can outlive preflight.
-          const reason = await archiveBlockReason(s.id);
+          const reason = await archiveBlockReason(s);
           if (reason) {
             if (reason === 'attached') newlyAttached++;
+            else if (reason === 'unavailable') failed.push(s.id);
             else newlyRunning++;
             continue;
           }

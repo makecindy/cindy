@@ -16974,6 +16974,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Die Rücknahme ist in diesem Fenster nicht verfügbar.",
+      "desktopOnly": "Aufgaben lassen sich im Desktop-Modus übernehmen und zurückholen.",
+      "bindingUnavailable": "Der Übernahmestatus ist vorübergehend nicht verfügbar.",
       "remoteUser": "Remote-Benutzer",
       "channels": {
         "feishu": "FeiShu"

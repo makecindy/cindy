@@ -16896,6 +16896,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "이 창에서는 제어권을 되찾을 수 없습니다.",
+      "desktopOnly": "작업 인수 및 반환은 데스크톱 모드에서 사용할 수 있습니다.",
+      "bindingUnavailable": "인수 상태를 일시적으로 확인할 수 없습니다.",
       "remoteUser": "원격 사용자",
       "channels": {
         "feishu": "Feishu"

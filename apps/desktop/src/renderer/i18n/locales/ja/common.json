@@ -16896,6 +16896,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "このウィンドウでは操作を取り戻せません。",
+      "desktopOnly": "タスクの引き継ぎと解除はデスクトップ実行モードで利用できます。",
+      "bindingUnavailable": "引き継ぎの状態を一時的に取得できません。",
       "remoteUser": "リモートユーザー",
       "channels": {
         "feishu": "Feishu"

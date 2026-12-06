@@ -1,3 +1,4 @@
+import { readBindingActionState } from './lib/sessionBindingAction';
 import { projectKeyForDeepLink } from '../../../shared/projectKeys';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
@@ -3297,14 +3298,12 @@ function ExpandedView({
         toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectRunningBlocked'));
         return;
       }
-      try {
-        const binding = await window.electronAPI.binding.resolveSession(sessionId);
-        if (binding.attached) {
-          toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectAttachedBlocked'));
-          return;
-        }
-      } catch {
-        // resolveSession 失败时不阻断移动；它只是 IM 接管保护的额外检查。
+      const bindingState = await readBindingActionState(sessionId, session);
+      if (bindingState !== 'unbound') {
+        toast.warning(t(bindingState === 'attached'
+          ? 'ccAgent.sidebar.sessionMenu.moveToProjectAttachedBlocked'
+          : 'newChat.takeoverMask.bindingUnavailable'));
+        return;
       }
 
       if (target.kind === 'newProject') {
@@ -3503,16 +3502,11 @@ function ExpandedView({
       // 时不能漏拦)。**先发不 await**:它与下面的 dirty 预检互不依赖,让两次 IPC
       // 在链路上重叠,归档前的等待从 sum(两次往返) 降到 max —— dirty 预检要在
       // main 侧跑 git status,串行叠加会明显拖长"点了归档、列表还没反应"的时间。
-      // 失败降级为「未接管」(与改造前 catch 后继续归档同口径)。
-      const attachedPromise = isArchiveLike
-        ? window.electronAPI.binding
-            .resolveSession(sessionId)
-            .then((binding) => binding.attached)
-            .catch(() => false)
-        : null;
+      const bindingState = isArchiveLike ? readBindingActionState(sessionId, session) : null;
       const blockedByAttachment = async (): Promise<boolean> => {
-        if (!(await attachedPromise)) return false;
-        toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+        const state = await bindingState;
+        if (!state || state === 'unbound') return false;
+        toast.warning(t(state === 'attached' ? 'ccAgent.sidebar.archiveBlocked.attached' : 'newChat.takeoverMask.bindingUnavailable'));
         return true;
       };
       // For a pinned task or an active automation, Done settles this round without archiving.
