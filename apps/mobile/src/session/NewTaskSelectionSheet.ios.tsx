@@ -12,6 +12,7 @@ import { ComposerSheet } from './ComposerSheet';
 import { ComposerNativeRow } from './ComposerNativeRow';
 import { ComposerNativeSection as Section } from './ComposerNativeSection';
 import { newSessionText } from './newSessionMessages';
+import { WorkspaceSearchField } from './WorkspaceSearchField';
 import { useNativeGlassButtonStyle } from "@/platform/chrome/nativeGlassButtonStyle.ios";
 import type { NewTaskSelectionSheetProps } from './NewTaskSelectionSheet';
 
@@ -70,13 +71,17 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
           selected={device.deviceId === p.selectedDeviceId} disabled={p.busy}
           onPress={() => p.onDevice(device.deviceId)} testID="newSession.deviceOption" />)}
       </Section> : p.page === 'workspace' ? <>
-        {p.workspaceLoading ? <Section><ProgressView /></Section> : null}
+        {p.workspaceLoading || p.workspaceCatalogPending ? <Section><ProgressView /></Section> : null}
         {displayError ? <Section><NativeErrorNotice message={displayError} /></Section> : null}
         <Section>
           <ComposerNativeRow title={t('session.new.workspaceDialogue')} leading={icon('bubble.left')}
             selected={p.workspaceKind === 'dialogue'} disabled={workspaceUnavailable}
             onPress={p.onDialogue} testID="newSession.workspaceDialogueOption" />
         </Section>
+        {p.onWorkspaceSearchChange && p.workspaceSearchPlaceholder ? <Section>
+          <WorkspaceSearchField value={p.workspaceQuery ?? ''} placeholder={p.workspaceSearchPlaceholder}
+            disabled={workspaceUnavailable} onChange={p.onWorkspaceSearchChange} />
+        </Section> : null}
         {p.workspaces.length ? <Section>
           {p.workspaces.map(workspace => {
             const canRemove = Boolean(workspace.removable && p.onRemoveWorkspace);
@@ -154,6 +159,12 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
               </SwipeActions>
             );
           })}
+        </Section> : null}
+        {p.onWorkspaceSearchChange && p.workspaceSearchPlaceholder && p.workspaceQuery?.trim()
+          && !p.workspaceLoading && !p.workspaceCatalogPending && !displayError && p.workspaces.length === 0 ? <Section>
+          <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>
+            {t('devices.presentation.sessionList.context.noResults')}
+          </Text>
         </Section> : null}
         <Section>
           <ComposerNativeRow title={p.browseLabel ?? t('session.new.chooseOtherFolder')} leading={icon('folder.badge.plus')}

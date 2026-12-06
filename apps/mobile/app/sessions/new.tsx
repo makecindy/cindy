@@ -52,7 +52,7 @@ import {
   useNewSessionInitialWorkspace,
   useRegisteredProjects,
 } from '@/session/useNewSessionWorkspace';
-import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
+import { useRemoteProjectAliasesState } from '@/session/useRemoteProjectAliases';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { ModelSpeedIcon } from '@/session/ModelSpeedIcon';
 import { useNewSessionHostDefaults } from '@/session/useNewSessionHostDefaults';
@@ -80,6 +80,8 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { takeRefinementContextTail } from '@cindy/voice-input-core';
 import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
+import { WorkspaceSearchField } from '@/session/WorkspaceSearchField';
+import { WorkspaceSearchEmptyState } from '@/session/WorkspaceSearchEmptyState';
 import { resolveWorkspacePickerFrame, type WorkspacePickerFrame } from '@/session/workspacePickerPlacement';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
@@ -274,6 +276,7 @@ import {
   resolvePermissionModeForNewSessionAgent,
   buildRemoteCreateSessionOptions,
   buildNewSessionProjectOptions,
+  filterRecentWorkspaceOptions,
   filterRemoteDirectoryEntries,
   isCurrentRemoteBrowseRequest,
   isNewSessionRuntimePending,
@@ -681,7 +684,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const selectedDeviceLabel = selectedDeviceId ? deviceDisplayName(selectedDeviceId, selectedDeviceOption?.name || selectedDeviceName, deviceOptions) : t('session.new.selectDevice');
   const maker = useMobileMakerTransport(selectedDeviceId);
   const sessions = useRemoteSessions();
-  const projectAliases = useRemoteProjectAliases([selectedDeviceId]);
+  const { aliases: projectAliases, settled: projectAliasesSettled } = useRemoteProjectAliasesState([selectedDeviceId]);
   const projectInfoSnapshots = useProjectInfoSnapshots();
   const projectInfo = projectInfoSnapshots.get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
@@ -769,6 +772,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ],
     );
   }, [invoke, recentWorkspaces, registeredProjects, selectedDeviceId, t]);
+  // 搜索要走完整候选清单(不截断到 6 项):快捷项只有 6 个,用户要能搜到第 7 个
+  // 及以后的项目 —— 只在快捷项里搜,完整清单里根本没有那些项可搜。
+  // recentWorkspaces 本身就是完整清单(合并时 limit 传正无穷),搜索直接走它。
+  const [workspaceQuery, setWorkspaceQuery] = useState('');
+  const visibleWorkspaces = useMemo(
+    () => filterRecentWorkspaceOptions(recentWorkspaces, workspaceQuery),
+    [recentWorkspaces, workspaceQuery],
+  );
+  // 登记目录和别名清单都还没落定时,候选清单是不完整的(只从会话推导的项目覆盖不到
+  // 「任务全归档」的项目,只按别名命中的项目也还没有名字)。这时的空结果不是结论,
+  // 不能先告诉用户「没有匹配的项目」。
+  const workspaceCatalogPending = !registeredProjects.settled || !projectAliasesSettled;
+  useEffect(() => { setWorkspaceQuery(''); }, [selectedDeviceId]);
   const [draft, setDraft] = useState<NewSessionDraft>(() => createInitialNewSessionDraft({
     initialWorkingDir, visualInitialDraft, routeDraft: params.draft, suggestion: params.suggestion, t,
   }));
@@ -1047,6 +1063,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const createProjectPending = useRef(false);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
+  useEffect(() => { if (!workspacePickerOpen) setWorkspaceQuery(''); }, [workspacePickerOpen]);
   const workspacePickerHostRef = useRef<ViewInstance>(null);
   const workspacePickerAnchorRef = useRef<ViewInstance>(null);
   const [workspacePickerFrame, setWorkspacePickerFrame] = useState<WorkspacePickerFrame | null>(null);
@@ -7136,9 +7153,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 ) : null}
               </Pressable>
               <View style={styles.workspacePickerDivider} />
-              {recentWorkspaces.length > 0 ? (
+              <View style={styles.workspaceSearchRow}>
+                <WorkspaceSearchField
+                  value={workspaceQuery}
+                  placeholder={t('files.browser.searchPlaceholder')}
+                  disabled={creating}
+                  onChange={setWorkspaceQuery}
+                />
+              </View>
+              {visibleWorkspaces.length > 0 ? (
                 <View>
-                  {recentWorkspaces.map((workspace) => {
+                  {visibleWorkspaces.map((workspace) => {
                     const selected = draft.workspaceKind === 'project'
                       && workspacePathsEqual(draft.workingDir, workspace.workingDir);
                     return (
@@ -7165,7 +7190,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   })}
                 </View>
               ) : (
-                <Text style={styles.workspaceEmptyText}>{t('session.new.noProjects')}</Text>
+                <WorkspaceSearchEmptyState
+                  pending={workspaceCatalogPending}
+                  hasQuery={Boolean(workspaceQuery.trim())}
+                />
               )}
               <View style={styles.workspaceDivider} />
               <Pressable
@@ -7388,7 +7416,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         busy={creating || voiceIsProcessing}
         devices={deviceOptions}
         selectedDeviceId={selectedDeviceId}
-        workspaces={recentWorkspaces}
+        workspaces={visibleWorkspaces}
+        workspaceQuery={workspaceQuery}
+        workspaceCatalogPending={workspaceCatalogPending}
+        workspaceSearchPlaceholder={t('files.browser.searchPlaceholder')}
+        onWorkspaceSearchChange={setWorkspaceQuery}
         workspaceKind={draft.workspaceKind}
         workingDir={draft.workingDir}
         path={browsePath}
@@ -7936,6 +7968,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   workspaceProjectList: {
     flexShrink: 1,
   },
+  workspaceSearchRow: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
   workspaceOptionRow: {
     alignItems: 'center',
     borderRadius: radius.pill,
@@ -7976,14 +8012,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     marginTop: 1,
-  },
-  // 成句说明:§3「说明、提示」档 13/18 · textSecondary。
-  workspaceEmptyText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
   },
   workspaceDivider: {
     backgroundColor: colors.border,

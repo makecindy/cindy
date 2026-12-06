@@ -248,7 +248,10 @@ export function useAutomaticProjectIcon(
     setState({ identity, result: null, loading: true });
     const item = sharedIconRequest(identity, () =>
       Promise.resolve(
-        invoke(deviceId!, PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }]),
+        // 装饰性只读:工作区搜索一次可挂上百行,逐行各发一次前台 invoke 会占满
+        // 设备 12 个活动槽 + 128 队列,拖慢同设备的会话列表等前台读。后台优先级
+        // 让位于前台;超额 BACKPRESSURE 由 sharedIconRequest 吞成 null(默认图标)。
+        invoke(deviceId!, PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }], { background: true }),
       ).then(parseAutomaticProjectIcon),
     );
     void item.promise.then((result) => {
