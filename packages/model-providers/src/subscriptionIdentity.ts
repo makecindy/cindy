@@ -132,6 +132,8 @@ export interface ListedSourcesInput {
 }
 
 export interface ListedSourceFolds {
+  /** Hidden entry → the entry representing it; keys are deviceId (empty for base) + newline + providerId. */
+  foldedInto: ReadonlyMap<string, ListedSourceRef>;
   hiddenBase: Set<string>;
   /** deviceId → hidden provider ids on that computer. */
   hiddenOther: Map<string, Set<string>>;
@@ -173,27 +175,32 @@ export function listedSourceFolds(input: ListedSourcesInput): ListedSourceFolds 
   const hiddenBase = new Set<string>();
   const hiddenOther = new Map<string, Set<string>>();
   const askBeforeUse = new Map<string, string>();
+  const foldedInto = new Map<string, ListedSourceRef>();
+  const refKey = (ref: ListedSourceRef) => `${ref.deviceId ?? ''}\n${ref.providerId}`;
   const otherHidden = (deviceId: string, providerId: string) => hiddenOther.get(deviceId)?.has(providerId) ?? false;
-  const hide = (ref: ListedSourceRef) => {
+  const hide = (ref: ListedSourceRef, representative: ListedSourceRef) => {
+    foldedInto.set(refKey(ref), representative);
     if (ref.deviceId === null) { hiddenBase.add(ref.providerId); return; }
     const set = hiddenOther.get(ref.deviceId) ?? new Set<string>();
     set.add(ref.providerId);
     hiddenOther.set(ref.deviceId, set);
   };
-  const unhide = (ref: ListedSourceRef) => ref.deviceId === null
-    ? hiddenBase.delete(ref.providerId)
-    : hiddenOther.get(ref.deviceId)?.delete(ref.providerId);
+  const unhide = (ref: ListedSourceRef) => {
+    foldedInto.delete(refKey(ref));
+    if (ref.deviceId === null) hiddenBase.delete(ref.providerId);
+    else hiddenOther.get(ref.deviceId)?.delete(ref.providerId);
+  };
   const isCurrent = (ref: ListedSourceRef) => !!current && current.deviceId === ref.deviceId && current.providerId === ref.providerId;
 
   // 1. Equal logins within one computer.
   const foldWithin = (deviceId: string | null, providers: readonly ProviderView[]) => {
     const byId = new Map(providers.map(provider => [provider.id, provider]));
     for (const [id, representative] of duplicateSubscriptionProviders(providers)) {
-      hide({ deviceId, providerId: id });
+      hide({ deviceId, providerId: id }, { deviceId, providerId: representative });
       // The task's own source stays; its representative steps aside when nothing is lost.
       if (isCurrent({ deviceId, providerId: id })) {
         unhide({ deviceId, providerId: id });
-        if (subscriptionModelsCoveredBy(byId.get(representative)!, byId.get(id)!)) hide({ deviceId, providerId: representative });
+        if (subscriptionModelsCoveredBy(byId.get(representative)!, byId.get(id)!)) hide({ deviceId, providerId: representative }, { deviceId, providerId: id });
       }
     }
   };
@@ -232,13 +239,13 @@ export function listedSourceFolds(input: ListedSourcesInput): ListedSourceFolds 
       const ref = { deviceId: candidate.deviceId, providerId: candidate.provider.id };
       if (candidate === preferred) matched.add(`${ref.deviceId}\n${ref.providerId}`);
       else if (!isCurrent(ref) && subscriptionModelsCoveredBy(candidate.provider, representative)) {
-        hide(ref);
+        hide(ref, { deviceId: preferred?.deviceId ?? null, providerId: representative.id });
         matched.add(`${ref.deviceId}\n${ref.providerId}`);
       }
       // Entries with more than the representative stay listed and still fold among other computers.
     }
     if (preferred && !isCurrent({ deviceId: null, providerId: provider.id }) && subscriptionModelsCoveredBy(provider, representative))
-      hiddenBase.add(provider.id);
+      hide({ deviceId: null, providerId: provider.id }, { deviceId: preferred.deviceId, providerId: preferred.provider.id });
   }
 
   // 3. Two other computers offering the same source that the base computer does not have.
@@ -252,14 +259,14 @@ export function listedSourceFolds(input: ListedSourcesInput): ListedSourceFolds 
       if (!equal) { listed.push({ deviceId: computer.deviceId, provider }); continue; }
       const equalRef = { deviceId: equal.deviceId, providerId: equal.provider.id };
       if (isCurrent(ref) && subscriptionModelsCoveredBy(equal.provider, provider)) {
-        hide(equalRef);
+        hide(equalRef, ref);
         listed.splice(listed.indexOf(equal), 1, { deviceId: computer.deviceId, provider });
-      } else if (!isCurrent(ref)) hide(ref);
+      } else if (!isCurrent(ref)) hide(ref, equalRef);
     }
   }
   for (const key of askBeforeUse.keys()) {
     const [deviceId, providerId] = [key.slice(0, key.indexOf('\n')), key.slice(key.indexOf('\n') + 1)];
     if (otherHidden(deviceId, providerId)) askBeforeUse.delete(key);
   }
-  return { hiddenBase, hiddenOther, askBeforeUse };
+  return { hiddenBase, hiddenOther, askBeforeUse, foldedInto };
 }

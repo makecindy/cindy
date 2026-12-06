@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "アカウントの紐付けを確認",
+    "bailianCodingNote": "この接続で、ログインした Bailian アカウントの Coding Plan を使用していることを確認してください。クォータは、このセッションで紐付けたアカウントのものです。",
     "stepFunPlan": {
       "allowance": "プランの利用枠",
       "resetsAt": "リセット時刻 {{at}}",
