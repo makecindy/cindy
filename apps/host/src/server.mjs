@@ -404,16 +404,23 @@ export function createHostServer(input) {
         const native = isTrustedNativeClient();
         const requestedOwner = request.headers['x-cindy-host-owner'];
         const requestedGeneration = Number(request.headers['x-cindy-host-owner-generation']);
-        const writeEvent = event => {
+        const writeEvent = (event, live = false) => {
           // Preserve the shared cursor sequence without disclosing a private channel or payload.
           // SkillHub local-state pushes stay visible to web clients but never carry the owner stamp.
           const owner = event.ownerStamp;
           const privateEvent = deps.requiresNativeOwnerEvent?.(event) === true;
           const current = privateEvent && native ? deps.readSessionOwnerStamp?.() : undefined;
+          const matchesCurrent = !!current?.dataOwnerId && owner?.dataOwnerId === current.dataOwnerId
+            && owner.ownerGeneration === current.ownerGeneration;
+          const matchesSubscription = typeof requestedOwner === 'string' && current?.dataOwnerId === requestedOwner
+            && current?.ownerGeneration === requestedGeneration;
+          if (live && versioned && matchesCurrent && !matchesSubscription && typeof requestedOwner === 'string'
+            && Number.isSafeInteger(requestedGeneration)) {
+            response.end();
+            return;
+          }
           const hideOwnerEvent = privateEvent && (
-            !native || !requestedOwner || owner?.dataOwnerId !== requestedOwner
-            || owner?.ownerGeneration !== requestedGeneration || current?.dataOwnerId !== requestedOwner
-            || current?.ownerGeneration !== requestedGeneration
+            !matchesCurrent || !matchesSubscription
           );
           const visible = hideOwnerEvent || (!native && event.type === 'plugin_push'
             && (isHostGhostMirrorPush(event.channel) || event.channel === 'maker:goal:status-changed'))
@@ -447,7 +454,7 @@ export function createHostServer(input) {
         const unsubscribe = deps.events.subscribe((event) => {
           if (response.writableEnded) return;
           if (!isWebAuthorized(request, deps)) { response.end(); return; }
-          writeEvent(event);
+          writeEvent(event, true);
           response.flush?.();
         });
         // Confirmations go to one authenticated controller and never enter the

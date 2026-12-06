@@ -21,7 +21,7 @@ import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared
 import { createIpcError } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
-import { startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 
 export interface HostDelegationConfig {
   readonly baseUrl: string;
@@ -87,6 +87,9 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
+        if (path === '/api/auth/state' && response.status === 401) {
+          throw new HostEventAuthorizationError('Host authorization is required');
+        }
         if (path === '/api/sessions/get' && response.status === 409 &&
           text && JSON.parse(text)?.error === 'owner_scope_changed') {
           throw createIpcError('OWNER_CHANGED', 'Active account changed');
@@ -634,17 +637,23 @@ export interface HostEventBridgeInput {
  * channel the embedded runtime uses.
  */
 export function startHostEventBridge(input: HostEventBridgeInput) {
-  let subscribedOwner: ReturnType<NonNullable<HostEventBridgeInput['owner']>>;
-  let hasSubscription = false;
+  let subscribedOwner: ReturnType<NonNullable<HostEventBridgeInput['owner']>> | undefined;
+  const refreshOwner = () => {
+    const owner = input.owner?.();
+    if (subscribedOwner && owner && (owner.dataOwnerId !== subscribedOwner.dataOwnerId
+      || owner.ownerGeneration !== subscribedOwner.ownerGeneration)) {
+      subscribedOwner = undefined;
+      connection.reconnect();
+    }
+  };
   const connection = startHostEventStream({
     confirmations: true,
     open: async (query, signal) => {
-      hasSubscription = false;
-      await input.beforeEvents?.(signal);
+      subscribedOwner = undefined;
+      if (input.owner) await input.beforeEvents?.(signal);
       signal.throwIfAborted();
       const owner = input.owner?.();
-      if (owner) subscribedOwner = owner;
-      hasSubscription = owner !== undefined;
+      subscribedOwner = owner;
       return fetch(`${input.baseUrl}/events${query}`, {
         headers: { authorization: 'Bearer ' + input.token,
           ...(input.instanceId ? { 'x-cindy-host-instance': input.instanceId } : {}),
@@ -654,6 +663,10 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
           } : {}),
         }, signal, redirect: 'error',
       });
+    },
+    beforeEvents: async (signal) => {
+      await input.beforeEvents?.(signal);
+      if (!signal.aborted) refreshOwner();
     },
     onState: state => input.onConnectionState?.(state),
     onError: input.onError,
@@ -666,7 +679,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         input.onInteractionDismissed?.({ sessionId: payload.sessionId, requestId: payload.requestId, reason: payload.reason });
       } else if (payload?.type === 'auth_changed') {
         // A replay may contain an owner event older than the preflight snapshot.
-        if (!hasSubscription || typeof payload.ownerGeneration !== 'number'
+        if (!subscribedOwner || typeof payload.ownerGeneration !== 'number'
           || payload.ownerGeneration >= subscribedOwner.ownerGeneration) input.onAuthChanged?.(payload);
       } else if (payload?.type === 'schedule_event') {
         input.onScheduleEvent?.(payload.event, payload.ownerStamp);
@@ -699,13 +712,6 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
   });
   return Object.assign(() => connection.stop(), {
     reconnect: () => connection.reconnect(),
-    refreshOwner() {
-      const owner = input.owner?.();
-      if (hasSubscription && owner && (owner.dataOwnerId !== subscribedOwner.dataOwnerId
-        || owner.ownerGeneration !== subscribedOwner.ownerGeneration)) {
-        hasSubscription = false;
-        connection.reconnect();
-      }
-    },
+    refreshOwner,
   });
 }
