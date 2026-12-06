@@ -436,12 +436,13 @@ export function parseHostModelGroupSessionBinding(raw: unknown): RemoteSessionMo
   const id = str(selection?.id, 128);
   const routeName = str(value.routeName, 80);
   if (selection?.type !== 'route' || !id || !routeName) return null;
+  const deviceId = str(selection.deviceId, 256);
   const parentId = str(value.parentId, 64);
   const parentName = str(value.parentName, 40);
   const taskEffortLevel = str(value.taskEffortLevel, 32);
   const deferredEffort = str(value.deferredEffort, 32);
   return {
-    selection: { type: 'route', id },
+    selection: { type: 'route', id, ...(deviceId ? { deviceId } : {}) },
     routeName,
     ...(parentId ? { parentId } : {}),
     ...(parentName ? { parentName } : {}),

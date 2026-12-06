@@ -541,7 +541,8 @@ function hostRoutedPluginEngineModelName(
   hostProviderId: string,
   modelId: string,
 ): string | undefined {
-  if (!engine?.hostModelRouting?.protocols.length) return undefined;
+  const protocols = engine?.hostModelRouting?.protocols;
+  if (!protocols?.length) return undefined;
   const provider = providers.find((item) => item.id === hostProviderId);
   if (!provider) return undefined;
   // Same runtime preference as the ordinary host proxy. Resolve labels without
@@ -555,9 +556,22 @@ function hostRoutedPluginEngineModelName(
   const comparison = modelProtocolComparison(provider, models);
   for (const agent of agents) {
     const protocol = providerWireProtocolForApi(comparison.forAgent(agent)?.outbound);
-    if (engine.hostModelRouting?.protocols.some((supported) => supported === protocol)) return models[agent]?.name;
+    if (protocols.some(supported => supported === protocol)) return models[agent]?.name;
   }
-  return undefined;
+  // The saved wire ID does not identify a runtime. Multiple projections of
+  // the same catalog row agree on a label; don't guess between different rows.
+  let match: Pick<CatalogModel, 'id' | 'name'> | undefined;
+  for (const agent of agents) {
+    for (const model of provider.models[agent] ?? []) {
+      const binding = model.selectedInterface;
+      if (binding?.wireModelId !== modelId) continue;
+      const protocol = providerWireProtocolForApi(binding.api);
+      if (!protocols.some(supported => supported === protocol)) continue;
+      if (match && (match.id !== model.id || match.name !== model.name)) return undefined;
+      match = model;
+    }
+  }
+  return match?.name;
 }
 
 // 上下文窗口 tokens → 紧凑展示("1M" / "272K" / "8192")。

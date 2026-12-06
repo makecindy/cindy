@@ -293,7 +293,7 @@ describe('makerChatStore auto-name — 本机会话', () => {
   });
 
   it('最后一次尝试失败时照常撤回', async () => {
-    // 与上一条互为对照:轮次号相等 → 预览没有别的主人,该撤回。
+    // 与上一条互为对照:轮次号相等 → 预览没有其他拥有者,该撤回。
     autoTitle.mockResolvedValue({ applied: false, done: false });
 
     makerChatStore.autoNameSession(SESSION_ID, '第一句', 'claude-code');

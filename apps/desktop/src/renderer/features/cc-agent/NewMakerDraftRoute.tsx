@@ -83,7 +83,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './draftDirectoryRecovery';
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
 import { NEW_MAKER_DRAFT_KEY } from './newMakerDraftKeys';
-import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
+import { CreateWorkerPopover, type CreateWorkerForm, type WorkerLeadModelDefault } from './CreateWorkerPopover';
 import { createWorkerLabel } from './workerLabel';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -280,12 +280,18 @@ import * as sessionService from '@/lib/sessionService';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { clearSessionStarting, markSessionStarting } from '@/lib/sessionStartingStore';
 import { emitAutoTitlePreview, emitAutoTitlePreviewCleared } from '@/lib/sessionsBus';
+import { SystemCard } from '@/components/chat/SystemCard';
 import { NewGoalDialog } from '@/components/new-chat/NewGoalDialog';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import type { GoalLimitValues } from '@/components/new-chat/GoalAdvancedLimits';
 import { makerChatStore } from '@/lib/makerChatStore';
 import {
+  commandsForHelpCard,
+  findSelectedWindowCollision,
+  type UnifiedCommand,
   leadingSlashInvocation,
+  loadAllCommands,
+  type HelpCardCommand,
   rebaseInlineRangesAfterSlashCommandRewrite,
   rewritePiSkillMessageForSend,
   rewriteBuiltInSkillDraftForSend,
@@ -388,7 +394,7 @@ import {
 import { extractIpcError } from '@/utils/ipcError';
 import { rememberRemoteDraftDefaults, forgetRemoteDraftDefaults } from './remoteDraftDefaultsCache';
 import { nextRemoteDraftEngine } from './remoteDraftEngineFollow';
-import { matchNavigationCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
+import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
 import {
   useAgentCapabilities,
   evictDeviceCapabilities,
@@ -3802,7 +3808,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   } = useProvisionalDraftEmptyCleanup(NEW_MAKER_DRAFT_KEY, refreshProvisionalTitle);
   /** 已为哪一次建出来的未发送任务做过一次性的初始化(按 key 区分重建)。 */
   const provisionalSeededKeyRef = useRef<string | null>(null);
-  const openProvisionalDraftTask = useCallback(() => {
+  const openProvisionalDraftTask = useCallback((leadingSlash?: boolean) => {
+    if (window.electronAPI?.hostClientMode && leadingSlash) return;
     const args = provisionalDraftArgsRef.current;
     if (!args || !canOpenProvisionalDraftTask(args)) return;
     void ensureProvisionalDraftTask(args).then((session) => {
@@ -6153,7 +6160,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         onAccepted?: () => void;
       },
     ): Promise<boolean> => {
-      if (matchNavigationCommandName(message)) {
+      if (!window.electronAPI?.hostClientMode && matchNavigationCommandName(message)) {
         markSendInFlight(true);
         void (async () => {
           try {
@@ -6993,6 +7000,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ],
   );
 
+  const [draftHelp, setDraftHelp] = useState<{
+    owner: ReturnType<typeof getDataOwnerGeneration>;
+    commands: HelpCardCommand[];
+  } | null>(null);
+
   // ─── Send 拦截:vendorAuthGate → createSession → send / background worktree ──
   // 异步流程未接受发送时 resolve false，让 ChatInput 保留当前草稿。
   const handleSend = useCallback(
@@ -7009,12 +7021,47 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         agentReferences?: AgentInputReference[];
         pastedTextRanges?: PastedTextRange[];
         slashCommandRanges?: SlashCommandRange[];
+        selectedSlashCommand?: UnifiedCommand;
         // 推荐直接发送，不写首页草稿；失败时在新任务中恢复这份完整内容。
         recoveryDraftDoc?: JSONContent;
         onAccepted?: () => void;
       },
     ): Promise<boolean | undefined> => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return false;
+      const clientCommand = window.electronAPI?.hostClientMode
+        ? matchWindowSlashCommandName(message) : null;
+      let selectedAgentCommand: UnifiedCommand | undefined;
+      if (clientCommand) {
+        const page = activeDraftPage.current;
+        const owner = getDataOwnerGeneration();
+        const isCurrent = () => page !== null && activeDraftPage.current === page &&
+          isDataOwnerGenerationCurrent(owner);
+        markSendInFlight(true);
+        try {
+          const commands = clientCommand === 'help' || opts?.selectedSlashCommand
+            ? await loadAllCommands(capabilityAgentKind, effectiveWorkingDir, {
+                skipAgentSkills: !!effectiveRemoteHostId ||
+                  (!!activePluginEngine?.engine.deviceId &&
+                    activePluginEngine.engine.deviceId !== effectiveDeviceLinkDeviceId),
+                ...(opts?.selectedSlashCommand ? { forceReload: true } : {}),
+                ...(activePluginEngine ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
+              }, effectiveDeviceLinkDeviceId ?? undefined).catch(() => [])
+            : [];
+          if (!isCurrent()) return false;
+          selectedAgentCommand = findSelectedWindowCollision(clientCommand, opts?.selectedSlashCommand, commands);
+          if (!selectedAgentCommand) {
+            if (clientCommand !== 'help') {
+              await tryHandleNavigationCommand(message, { navigate, t, isNavigationCurrent: isCurrent });
+              return false;
+            }
+            setDraftHelp({ owner, commands: commandsForHelpCard(commands) });
+            return false;
+          }
+        } finally {
+          markSendInFlight(false);
+        }
+      }
+
       if (localModelIssueText) {
         toast.warning(localModelIssueText);
         return false;
@@ -7120,7 +7167,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
       // 本地导航命令(/jump-session)在进入 createSession 前同步短路:命中即直接
       // 跳转,新建界面不会先创建 session。这正是它和 /issue 的关键区别。
-      if (matchNavigationCommandName(message)) {
+      if (!window.electronAPI?.hostClientMode && matchNavigationCommandName(message)) {
         markSendInFlight(true);
         void (async () => {
           try {
@@ -7806,6 +7853,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             setPending(remoteSessionId, {
               text: message,
               builtInSkillIntent: currentBuiltInSkillIntent(),
+              ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
               files: rehydratedFiles,
               mentions,
               ...(shouldEnableCollab
@@ -8643,6 +8691,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               setPending(newSession.id, {
                 text: message,
                 builtInSkillIntent: currentBuiltInSkillIntent(),
+                ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
                 files: rehydratedFiles,
                 mentions,
                 ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -8774,6 +8823,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       activePluginEngine,
       dlPluginEngine,
       localModelIssueText,
+      capabilityAgentKind,
       localAlternate,
       rememberedPluginEngineDeviceId,
       sendWithPluginEngine,
@@ -10263,6 +10313,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                       <PluginUiEnablePrompt deviceId={effectiveDeviceLinkDeviceId ?? undefined} />
                     </div>
                   )}
+                  {draftHelp && isDataOwnerGenerationCurrent(draftHelp.owner) && (
+                    <SystemCard cardType="help" data={{ commands: draftHelp.commands }} />
+                  )}
                   <ChatInput
                     onOpenProjectSettings={
                       effectiveWorkingDir && (projectInfo?.settingsVersion ?? 0) >= 6 ? () => setProjectSettingsMode('edit') : undefined
@@ -10605,6 +10658,31 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           deviceId={effectiveDeviceLinkDeviceId ?? undefined}
           pluginEnginesEnabled={!effectiveRemoteHostId && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')}
           leadPermissionMode={activePluginEngine ? activePluginEngine.permissionMode : chatInitialPermissionMode}
+          leadModel={(() => {
+            const draftRouteId = activeModelGroup?.type === 'route' && !activeModelGroup.deviceId ? activeModelGroup.id : null;
+            if (activePluginEngine) {
+              return {
+                agent: 'acp',
+                model: activePluginEngine.modelId,
+                providerId: activePluginEngine.engine.providerId,
+                effort: activePluginEngine.effort ?? '',
+                ...(draftRouteId ? { modelGroup: draftRouteId } : {}),
+              } satisfies WorkerLeadModelDefault;
+            }
+            const vendor = normalizeDbAgentKind(draft.vendor);
+            const builtInAgent: 'claude-code' | 'codex' | 'pi' =
+              vendor === 'codex' ? 'codex' : vendor === 'pi' ? 'pi' : 'claude-code';
+            const draftModel = draftInitialModel?.trim() ?? '';
+            if (!draftModel && !draftRouteId) return null;
+            return {
+              agent: builtInAgent,
+              model: draftModel,
+              effort: draftInitialEffort ?? '',
+              fast: effectiveFastMode,
+              providerId: chatInitialProviderId ?? null,
+              ...(draftRouteId ? { modelGroup: draftRouteId } : {}),
+            } satisfies WorkerLeadModelDefault;
+          })()}
           // SSH 远程草稿(draft.remoteHostId):worker 在远端 spawn,模型清单按 SSH
           // 口径过滤,与本路由 ChatInput 候选及 main 侧 remote-worker guard 同口径。
           sshRemote={!!effectiveRemoteHostId}

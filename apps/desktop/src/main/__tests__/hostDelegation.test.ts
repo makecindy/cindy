@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IpcMainInvokeEvent } from 'electron';
+import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 
 import {
   PROXIED_CHANNELS,
@@ -20,6 +21,10 @@ import {
   startHostEventBridge,
 } from '../host-delegation';
 import { createIpcChannelUsage } from '../ipcChannelUsage';
+import { __testing as invokeRegistry, dispatchLocalInvoke } from '../device-link/invoke-registry';
+
+vi.mock('electron', () => ({ ipcMain: {} }));
+vi.mock('../logger', () => ({ createLogger: () => ({}) }));
 
 const roots: string[] = [];
 
@@ -31,9 +36,26 @@ function profileWithToken(token: string | null): string {
 }
 
 afterEach(() => {
+  invokeRegistry.reset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('forwards the legacy reconciliation probe without admitting a remote owner-stamped read', async () => {
+  const session = { id: 'probe-session' };
+  const request = vi.fn(async () => session);
+  const assertTrusted = vi.fn(() => { throw new Error('UNTRUSTED_RENDERER'); });
+  const ipcMain = { handle: invokeRegistry.register, removeHandler: vi.fn() };
+  const channel = 'local-db:sessions:get';
+  registerHostDelegatedIpc({ client: { request }, ipcMain, assertTrusted });
+
+  await expect(dispatchLocalInvoke(channel, [session.id, DEVICE_LINK_RECONCILIATION_PROBE_MARKER]))
+    .resolves.toEqual(session);
+  expect(assertTrusted).not.toHaveBeenCalled();
+  await expect(dispatchLocalInvoke(channel, [session.id, { dataOwnerId: 'fixture', ownerGeneration: 1 }]))
+    .rejects.toThrow('UNTRUSTED_RENDERER');
+  expect(request).toHaveBeenCalledExactlyOnceWith('/api/sessions/get', { sessionId: session.id });
 });
 
 describe('resolveHostDelegation', () => {

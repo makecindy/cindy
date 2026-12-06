@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "Kontoverknüpfung bestätigen",
+    "bailianCodingNote": "Bestätige, dass diese Verbindung den Coding Plan des angemeldeten Bailian-Kontos nutzt. Das Kontingent stammt aus dem für diese Sitzung verknüpften Konto.",
     "stepFunPlan": {
       "allowance": "Tarifkontingent",
       "resetsAt": "Zurücksetzung {{at}}",
@@ -13596,7 +13598,7 @@
       },
       "migrationPending": "Ein Teil des bisherigen Verlaufs wird noch hochgeladen. Der Upload wird automatisch erneut versucht; dieser Chat bleibt verfügbar.",
       "memberSeparator": ", ",
-      "ownerOf": "Besitzer von {{name}}",
+      "ownerOf": "Mit {{name}}",
       "elapsed": {
         "seconds": "{{count}} Sek.",
         "minutes": "{{count}} Min.",

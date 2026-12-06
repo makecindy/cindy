@@ -187,7 +187,11 @@ import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
-import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
+import {
+  CreateWorkerPopover,
+  type CreateWorkerForm,
+} from './CreateWorkerPopover';
+import { leadModelDefaultFromSession } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
 import { setModelWithWindowConfirmation } from './lib/modelWindowConfirmation';
 import { TakeoverMask } from '@/components/new-chat/TakeoverMask';
@@ -322,6 +326,7 @@ import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
 import {
   commandsForHelpCard,
+  findSelectedWindowCollision,
   loadAllCommands,
   dispatchCommand,
   leadingSlashInvocation,
@@ -425,7 +430,7 @@ import {
 } from './lib/runningTokenUsage';
 import { RunningTokenRatePopover, useRunningTokenRateHistory } from './RunningTokenRatePopover';
 import type { TokenSpeedSnapshot } from './lib/runningTokenRateHistory';
-import { matchNavigationCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
+import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { listActiveRunsForSession } from '@/features/learn/useLearnRun';
 import { subscribeLearnEvents } from '@/features/learn/learnTransport';
@@ -1392,10 +1397,18 @@ function CCAgentSessionContent({
     navigate(`${location.pathname}?${search.toString()}`);
   }, [botChatIdentity, location.pathname, location.search, navigate]);
   // assistant 气泡左侧的伙伴头像。节点在整场对话里是同一个,memo 住让 MessageItem
-  // 的 memo 比较仍然成立(否则每帧新节点 = 全流重渲染)。
+  // 的 memo 比较仍然成立(否则每帧新节点 = 全流重渲染)。仅依赖头像渲染字段，避免
+  // BotSessionView 验证完成切换 canonicalChat 时打穿整条消息流的 memo。
+  const hasBotAvatar = Boolean(botChatIdentity);
+  const botAvatarId = botChatIdentity?.id;
+  const botAvatarName = botChatIdentity?.name;
+  const botAvatarValue = botChatIdentity?.avatar;
+  const botAvatarColor = botChatIdentity?.avatarColor;
+  const botAvatarDeviceId = botChatIdentity?.deviceId;
   const botAssistantAvatar = useMemo(
     () => (botChatIdentity ? <BotAvatar bot={botChatIdentity} size="sm" /> : null),
-    [botChatIdentity],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- BotAvatar only reads avatar identity fields
+    [hasBotAvatar, botAvatarId, botAvatarName, botAvatarValue, botAvatarColor, botAvatarDeviceId],
   );
 
   // worktree-parallel-sessions:订阅当前 session 的 worktree 创建态(creating/failed)。
@@ -3777,9 +3790,9 @@ function CCAgentSessionContent({
   // 命令"主权"在 main(决定 /help /clear 是不是 desktop 命令), renderer 只负责
   // 落实 UI 副作用; 这是 palette refactor 的核心约束: desktop commands 走 main 派发。
   // 必须放在 useCCAgentChat 解构之后, 才能拿到 insertSystemCard / clearSession。
-  const getHelpCommandsSnapshot = useCallback(async (): Promise<UnifiedCommand[]> => {
+  const getHelpCommandsSnapshot = useCallback(async (forceReload = false): Promise<UnifiedCommand[]> => {
     const cached = allCommandsRef.current;
-    if (cached.length > 0) return cached;
+    if (!forceReload && cached.length > 0) return cached;
     const agentKind = dbToMakerAgentKind(session?.agentKind);
     const pluginEngineCommands = isPluginEngineKind(session?.agentKind);
     try {
@@ -3791,6 +3804,7 @@ function CCAgentSessionContent({
           skipAgentSkills: isRemoteSession || (pluginEngineCommands && !!session?.agentDeviceId),
           ...(pluginEngineCommands ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
           sessionId: session?.id,
+          ...(forceReload ? { forceReload } : {}),
         },
         remoteDeviceId,
       );
@@ -3800,7 +3814,9 @@ function CCAgentSessionContent({
   }, [session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);
 
   const insertHelpCard = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     const commands = await getHelpCommandsSnapshot();
+    if (!isDataOwnerGenerationCurrent(owner)) return;
     insertSystemCard('help', {
       commands: commandsForHelpCard(commands),
     });
@@ -3816,7 +3832,7 @@ function CCAgentSessionContent({
   useEffect(() => {
     if (!window.electronAPI?.maker?.onDesktopCommandTriggered) return;
     const unsub = window.electronAPI.maker.onDesktopCommandTriggered((payload) => {
-      if (readOnly) return;
+      if (readOnly || !isDataOwnerPushCurrent(payload.ownerStamp)) return;
       if (payload.sessionId && payload.sessionId !== sessionId) return;
       if (payload.command === 'help') {
         void insertHelpCard();
@@ -4662,6 +4678,7 @@ function CCAgentSessionContent({
       options?: {
         allowDesktopDispatch?: boolean;
         builtInSkillIntent?: BuiltInSkillDraftIntent;
+        selectedSlashCommand?: UnifiedCommand;
         piRuntimeRetryDelaysMs?: readonly number[];
         workingDirOverride?: string;
         preparePiRuntime?: () => Promise<void>;
@@ -4687,6 +4704,16 @@ function CCAgentSessionContent({
           return { handled: true, accepted: false, message };
         }
         return { handled: false, accepted: false, message: rewritten };
+      }
+      if (window.electronAPI?.hostClientMode && options?.selectedSlashCommand) {
+        const name = matchWindowSlashCommandName(message);
+        const owner = getDataOwnerGeneration();
+        const commands = name ? await getHelpCommandsSnapshot(true) : [];
+        const selected = name && findSelectedWindowCollision(name, options.selectedSlashCommand, commands);
+        if (!selected || !isDataOwnerGenerationCurrent(owner)) {
+          return { handled: true, accepted: false, message };
+        }
+        return { handled: false, accepted: false, message: rewriteAgentSkillInvocationForDispatch(message, selected) };
       }
       const slashMatch = message.match(/^\/(\S+)(?:\s+(.*))?$/s);
       const leading =
@@ -5253,6 +5280,7 @@ function CCAgentSessionContent({
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         onDeferredAccepted?: () => void;
         annotationBurnFailure?: 'abort';
+        selectedSlashCommand?: UnifiedCommand;
         firstMessageIdentity?: { clientId: string; createdAt: string };
       },
     ) => {
@@ -5307,13 +5335,32 @@ function CCAgentSessionContent({
       invalidateHistoryRecoveryNavigation();
       const deliveryMode = opts?.deliveryMode ?? 'queue';
       const originalMessage = message;
+      const clientCommand = window.electronAPI?.hostClientMode && !opts?.literalText
+        ? matchWindowSlashCommandName(message) : null;
+      let selectedAgentCommand: UnifiedCommand | undefined;
+      const selection = opts?.selectedSlashCommand;
+      const selectedCollision = selection && selection.kind !== 'desktop' &&
+        selection.name.toLowerCase() === clientCommand ? selection : undefined;
+      if (clientCommand && (clientCommand === 'help' || selectedCollision)) {
+        const owner = getDataOwnerGeneration();
+        // A cached palette entry can outlive the Skill it would dispatch.
+        const commands = await getHelpCommandsSnapshot(!!selectedCollision);
+        if (!isDataOwnerGenerationCurrent(owner)) return false;
+        selectedAgentCommand = findSelectedWindowCollision(clientCommand, selectedCollision, commands);
+        if (clientCommand === 'help' && !selectedAgentCommand) {
+          insertSystemCard('help', { commands: commandsForHelpCard(commands) });
+          const ready = commands.some((command) => command.kind === 'desktop' && command.name === 'help');
+          if (ready) opts?.onDeferredAccepted?.();
+          return ready;
+        }
+      }
       // Local navigation is a UI action, independent of model-input delivery.
       const navigationRequestVersion =
-        !opts?.literalText && matchNavigationCommandName(message)
+        !opts?.literalText && !selectedAgentCommand && matchNavigationCommandName(message)
           ? ++sessionNavigationVersionRef.current
           : null;
       if (
-        !opts?.literalText &&
+        !opts?.literalText && !selectedAgentCommand &&
         (await tryHandleNavigationCommand(message, {
           navigate,
           t,
@@ -5409,7 +5456,9 @@ function CCAgentSessionContent({
       const needsActiveSession = Symbol('archived Pi skill preparation');
       const pendingRoute = deliveryMode === 'steer' ? undefined : agentSwitchIntent ?? undefined;
       const dispatchSlash = async (deferPreparation: boolean) => {
-        const slashDispatch = opts?.literalText || opts?.builtInSkillIntent
+        const slashDispatch = selectedAgentCommand
+          ? { handled: false, accepted: false, message: rewriteAgentSkillInvocationForDispatch(message, selectedAgentCommand) }
+          : opts?.literalText || opts?.builtInSkillIntent
           ? { handled: false, accepted: false, message }
           : await maybeDispatchDesktopSlashCommand(message, files, {
               // Command ownership is resolved here after loading the catalog;
@@ -5730,6 +5779,8 @@ function CCAgentSessionContent({
     },
     [
       maybeDispatchDesktopSlashCommand,
+      getHelpCommandsSnapshot,
+      insertSystemCard,
       preparePiRuntimeForDispatch,
       maybeShowContextUsage,
       invalidateHistoryRecoveryNavigation,
@@ -6426,6 +6477,7 @@ function CCAgentSessionContent({
         let pendingText = pending.text;
         const slashDispatch = await maybeDispatchDesktopSlashCommand(pending.text, pending.files, {
           builtInSkillIntent: pending.builtInSkillIntent,
+          selectedSlashCommand: pending.selectedSlashCommand,
           piRuntimeRetryDelaysMs: PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
         });
         if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
@@ -8329,6 +8381,7 @@ function CCAgentSessionContent({
         // 本机与 Device Link 远端 Lead 的首个 Worker 均可选插件引擎；未解析、SSH 与共享访客关闭。
         pluginEnginesEnabled={Boolean(remoteDeviceId || (session && !session.deviceLinkDeviceId)) && !session?.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')}
         leadPermissionMode={session?.permissionMode}
+        leadModel={leadModelDefaultFromSession(session)}
       />
 
       {/* 来自 Automations 的入口浮动返回按钮：固定在聊天区左上角，

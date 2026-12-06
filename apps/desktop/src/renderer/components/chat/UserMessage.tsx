@@ -1316,8 +1316,8 @@ export function UserMessage({
     if (editing && (!isLastUserMessage || batchFollower)) setEditing(false);
   }, [editing, isLastUserMessage, batchFollower]);
 
-  // 伙伴对话：其他任务转来的消息不占主人在右侧的位置，收成左侧一行来信，点开看全文
-  // （2026-11-10 主人裁决；普通任务页不变）。
+  // 伙伴对话：其他任务转来的消息不占用户在右侧的位置，收成左侧一行来信，点开看全文
+  // （2026-11-10 产品裁决；普通任务页不变）。
   const botLetter =
     simplifiedBotConversation && !editing && !orcaCommunication && !hookSource
     && automationOrigin?.kind === 'session' && !automationOrigin.orca;
@@ -1329,7 +1329,7 @@ export function UserMessage({
   // 伙伴私聊：常用操作始终在气泡下方，保留群聊原图标与菜单。
   const bubbleActions = simplifiedBotConversation && !editing && !orcaCommunication && !hookSource && !botLetter
     && Boolean(inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble);
-  // 私聊话题：只有本机伙伴主对话里、主人自己发的消息能开话题（cindy-bots-runtime.md「私聊话题」）。
+  // 私聊话题：只有本机伙伴主对话里、用户自己发的消息能开话题（cindy-bots-runtime.md「私聊话题」）。
   const dmThread = useBotDmThreadForMessage(
     simplifiedBotConversation && !sharedGuest && !isBlocked && !isPendingPersist && !automationOrigin && !orcaCommunication && !hookSource ? sessionId : undefined,
     messageClientId,

@@ -1,5 +1,6 @@
 import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
+import type { BailianCodingUsageSnapshot } from '../../../shared/bailianCodingUsage';
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
@@ -522,6 +523,29 @@ export function buildBailianPersonalUsageCard(snapshot: BailianPersonalUsageSnap
     }] : [],
     updatedAt: current?.fetchedAt,
     emptyText: current ? undefined : t('quotaCard.waiting'),
+  };
+}
+
+export function buildBailianCodingUsageCard(snapshot: BailianCodingUsageSnapshot | null, t: TFunction, locale: string, now = Date.now()): UsageCardAccount {
+  const labels = {
+    per5Hour: 'providerAccountUsage.kimi.limit_5h',
+    perWeek: 'providerAccountUsage.kimi.limit_7d',
+    perBillMonth: 'providerAccountUsage.kimi.limit_month_total',
+  } as const;
+  const format = new Intl.NumberFormat(locale);
+  const current = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > now) ?? [];
+  return {
+    title: 'Bailian Coding Plan',
+    planLabel: snapshot?.level ?? undefined,
+    windows: current.map(window => ({
+      key: window.id,
+      title: t(labels[window.id]),
+      showRemaining: true,
+      window: { utilization: 100 * (1 - window.remaining / window.total), resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
+    })),
+    details: current.map(window => `${t(labels[window.id])} · ${format.format(window.remaining)} / ${format.format(window.total)}`),
+    updatedAt: snapshot?.fetchedAt,
+    emptyText: current.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
   };
 }
 

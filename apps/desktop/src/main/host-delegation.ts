@@ -15,9 +15,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { IpcMainInvokeEvent } from 'electron';
+import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
 import { createIpcError } from '../shared/ipc-errors.js';
+import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
 import { startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 
@@ -85,6 +87,10 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
+        if (path === '/api/sessions/get' && response.status === 409 &&
+          text && JSON.parse(text)?.error === 'owner_scope_changed') {
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        }
         // Account-switch & in-Host login routes return sanitized `{ error: CODE }` (S5).
         // Preserve fixed uppercase error codes in `[CODE]` format so renderer handlers
         // (e.g. RUNNING_TURNS_CONFIRMATION_REQUIRED §8.5) can react deterministically.
@@ -291,6 +297,7 @@ export function createHostRelaunchActivityClientDelegate(
 export interface HostDelegatedIpcDeps {
   readonly forwardProjectWrite?: (client: HostClient, event: IpcMainInvokeEvent, input: unknown) => Promise<unknown>;
   readonly assertTrusted?: (event: IpcMainInvokeEvent) => void;
+  readonly readOwnerStamp?: () => DataOwnerPushStamp | null;
   readonly client: HostClient;
   /** Newly delegated approval paths require the real registered top-level window. */
   readonly authorizePluginApproval?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => boolean;
@@ -393,6 +400,28 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
         } catch {
           return { busy: true, categories: [], companionNames: [] };
         }
+      }
+      if (entry.channel === 'local-db:sessions:get' && args[1] !== undefined &&
+          args[1] !== DEVICE_LINK_RECONCILIATION_PROBE_MARKER) {
+        if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
+        deps.assertTrusted(event);
+        const expected = args[1];
+        const matchesExpected = (stamp: unknown) =>
+          isDataOwnerPushStamp(stamp) && isDataOwnerPushStamp(expected) &&
+          stamp.dataOwnerId === expected.dataOwnerId &&
+          stamp.ownerGeneration === expected.ownerGeneration;
+        if (!matchesExpected(deps.readOwnerStamp?.()))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        const response = await deps.client.request(entry.path, {
+          sessionId: args[0],
+          owner: expected,
+        }) as { owner?: unknown; session?: unknown } | null;
+        if (!matchesExpected(deps.readOwnerStamp?.()))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        // A Host predating scoped reads can answer with an ordinary session row.
+        if (!response || !Object.hasOwn(response, 'session') || !matchesExpected(response.owner))
+          throw createIpcError('UNSUPPORTED_CAPABILITY', 'Host did not verify the account for this read');
+        return response.session;
       }
       const response = await deps.client.request(entry.path, entry.body(args));
       return entry.map ? entry.map(response) : response;

@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "アカウントの紐付けを確認",
+    "bailianCodingNote": "この接続で、ログインした Bailian アカウントの Coding Plan を使用していることを確認してください。クォータは、このセッションで紐付けたアカウントのものです。",
     "stepFunPlan": {
       "allowance": "プランの利用枠",
       "resetsAt": "リセット時刻 {{at}}",
@@ -13527,7 +13529,7 @@
       },
       "migrationPending": "過去の履歴の一部をアップロード中です。自動的に再試行します。このチャットは引き続き利用できます。",
       "memberSeparator": "、",
-      "ownerOf": "{{name}} のオーナー",
+      "ownerOf": "{{name}} と参加",
       "elapsed": {
         "seconds": "{{count}} 秒",
         "minutes": "{{count}} 分",

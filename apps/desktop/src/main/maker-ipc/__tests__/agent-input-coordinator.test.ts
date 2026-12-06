@@ -22908,9 +22908,9 @@ describe('provider group computer switch hold', () => {
   // - 生产入口与可观察结果：AgentInputCoordinator.retryLastError / ownsCompanionProviderGroupInput +
   //   createAutomaticContinueEligibility + createProviderGroupService + runSessionExecutionAction；
   //   验证伙伴会话(source='bot')中跨任务转发输入(origin.kind='session' + 非字符串 autoReviewUserText)
-  //   撞 usage-limit 后，无人操作仍拒绝换机；主人手动点重试保留原 origin/autoReviewUserText 与
+  //   撞 usage-limit 后，无人操作仍拒绝换机；用户手动点重试保留原 origin/autoReviewUserText 与
   //   directSessionRecovery 边界，并在 before-send 与 failure(共享组 guestFailover / 自有组 / 多跳)
-  //   触发换机；新到达的无人跨任务输入、非主人重试与 stop/clearError/模型保存均不继承。
+  //   触发换机；新到达的无人跨任务输入、非本人重试与 stop/clearError/模型保存均不继承。
   // - Bug／规则依据：docs/product-rules/provider-groups.md §6.1「伙伴主聊天与话题的故障换机」及现场反馈。
   // - 现有覆盖缺口：相邻 `companion group recovery: another task` 仅覆盖无人跨任务输入被拒绝，
   //   未覆盖手动重试（active-turn 零产出/有产出、directSessionRecovery、queue-head、多跳与失效边界）。

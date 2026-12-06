@@ -70,8 +70,13 @@ export interface OrcaWorkerFormValue {
 }
 
 /** Worker 的 Agent 在另一台电脑或分享上运行：模型与来源属于那台的目录，不按被控电脑的目录收敛 / 收窄。 */
-export function orcaWorkerAgentElsewhere(form: Pick<OrcaWorkerFormValue, 'agentDeviceId'>): boolean {
-  return typeof form.agentDeviceId === 'string';
+export function orcaWorkerAgentElsewhere(
+  form: Pick<OrcaWorkerFormValue, 'agentDeviceId' | 'executionDeviceId'>,
+  leadAgentDeviceId?: string | null,
+): boolean {
+  const deviceId = form.agentDeviceId === undefined && !form.executionDeviceId
+    ? leadAgentDeviceId : form.agentDeviceId;
+  return typeof deviceId === 'string';
 }
 
 export function parseOrcaExecutionDevices(value: unknown): OrcaExecutionDeviceView[] {
@@ -153,10 +158,11 @@ export function convergeOrcaWorkerModel(
 export function narrowOrcaWorkerProvider(
   form: OrcaWorkerFormValue,
   providers: readonly ProviderView[] | null,
+  leadAgentDeviceId?: string | null,
 ): OrcaWorkerFormValue {
   const model = form.model;
   // 插件引擎 Worker 不走内置供应商目录收窄；另一台电脑(远程供应商)的选择来自那台的目录，已在选择器里收窄过。
-  if (!model || !providers || form.agent === 'acp' || orcaWorkerAgentElsewhere(form)) return form;
+  if (!model || !providers || form.agent === 'acp' || orcaWorkerAgentElsewhere(form, leadAgentDeviceId)) return form;
   const views = [...providers];
   const providerId = model.providerId
     && chatEligibleSourcesForModel(views, model.id, form.agent).some((candidate) => candidate.id === model.providerId)

@@ -567,7 +567,7 @@ const COMPANION_TRANSIENT_RETRY_DELAYS_MS = [200, 600] as const;
 /**
  * 回给 IM 的原因。暂停 / 归档沿用已有专线发送前守卫的原句(群里本来就这样说); 其余
  * (没有可用模型、主任务正在变化、内部异常)一律只说稍后再试: 群里不论谁发言都不透露
- * 内部细节。主人私聊只解析伙伴主任务, 不会遇到「没有可用模型」, 所以也不另给详细原因。
+ * 内部细节。本人私聊只解析伙伴主任务, 不会遇到「没有可用模型」, 所以也不另给详细原因。
  */
 function companionUnavailableReason(unavailable: CompanionRouteUnavailable): string {
   if (COMPANION_INACTIVE_ERROR_CODES.has(unavailable.errorCode)) return BOT_INACTIVE_INPUT_MESSAGE;
@@ -769,7 +769,7 @@ export interface ImTurnRunner {
   companionBotIdFor?(botContextId: string): string | null;
   /**
    * 连接已交给伙伴时的 `/new`: 群 / 话题 → 归档当前专线并新开一条('rotated');
-   * 主人私聊 → 不轮换伙伴主任务('owner-dm')。未交出 → 'unbound', 调用方走原有
+   * 本人私聊 → 不轮换伙伴主任务('owner-dm')。未交出 → 'unbound', 调用方走原有
    * `/new`; 伙伴当前解析不出 → { unavailable: 拼好的提示 }, 调用方回这句, 不走原有 `/new`。
    */
   rotateCompanionLane?(
@@ -777,7 +777,7 @@ export interface ImTurnRunner {
     userId: string,
   ): Promise<'unbound' | 'owner-dm' | 'rotated' | { unavailable: string }>;
   /**
-   * 只读: 连接交给伙伴后这条消息会落到的任务行(主人私聊 → 主任务; 群 / 话题 / 外部
+   * 只读: 连接交给伙伴后这条消息会落到的任务行(本人私聊 → 主任务; 群 / 话题 / 外部
    * 用户 → 专线)。不建行、不恢复主任务; 未交出或还没有这条任务时返回 null。
    * `/settings` 用它报伙伴实际在用的模型, 而不是渠道自己那条确定性会话的默认值。
    */
@@ -873,7 +873,7 @@ export interface ImTurnRunnerDeps {
   ) => Promise<boolean | void>;
   /**
    * 设置页那份个人机器人(由 Cindy 自己回复时)的群成员轮次(「群成员也能提问」, guestGate.ts):
-   * 每个任务最多排队 `queueLimit` 条群成员的提问, 再多的不回答; 不进主人 `/ctr` 接管的桌面任务;
+   * 每个任务最多排队 `queueLimit` 条群成员的提问, 再多的不回答; 不进用户 `/ctr` 接管的桌面任务;
    * 渠道的群轮次策略不因会话是完全访问而被跳过(最高按自动审批)。伙伴连接不传。
    */
   personalGuests?: { queueLimit: number };
@@ -1061,7 +1061,7 @@ export function createTurnRunner(
   }
 
   /**
-   * 连接已交给伙伴时的落点: 主人私聊 → 伙伴主任务; 群 / 话题 / 陌生人私聊 →
+   * 连接已交给伙伴时的落点: 本人私聊 → 伙伴主任务; 群 / 话题 / 陌生人私聊 →
    * 伙伴的 channel 专线。未交出返回 null。伙伴解析不出(资料缺失 / 暂停 / 没有可用
    * 模型 / 主任务正在变化)时返回 companion-unavailable, 调用方拒绝这条消息, 不回落
    * 渠道自己的路由 —— 那会以另一个身份回话、绕过暂停, 消息也进不了伙伴时间线
@@ -1203,7 +1203,7 @@ export function createTurnRunner(
   ): Promise<RouteTarget | CompanionRouteUnavailable | null> {
     // 优先查 binding 是否命中 — bindingStore.get 走进程内 Map, 同步且 O(1)。
     // threadScoped 渠道的 binding 按 (identity, scopeKey) 维度存(多重接管)。
-    // 个人机器人的群成员轮次不进主人 `/ctr` 接管的桌面任务, 落在群自己的任务上。
+    // 个人机器人的群成员轮次不进用户 `/ctr` 接管的桌面任务, 落在群自己的任务上。
     const targetSessionId = opts.skipBinding ? undefined : bindingStore.get({
       channel,
       botContextId,
@@ -2410,7 +2410,7 @@ export function createTurnRunner(
             return im.sendText(userId, text, { threadTs: noticeScope });
           });
           // 策略轮保留逻辑占用直到后台续跑和收尾结束；新输入仍须等待，
-          // 主人在 Cindy 中切换权限则立即沿用普通任务的运行时切换。
+          // 用户在 Cindy 中切换权限则立即沿用普通任务的运行时切换。
           if (effectiveTurnPolicy) {
             item.turn.hostTurnLeaseRelease ??= state.makerSession.acquireTurnLease();
           }

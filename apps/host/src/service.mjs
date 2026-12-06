@@ -1,6 +1,7 @@
 import { holdError } from './agent/profile-hold.ts';
 import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
+import { readScopedHostSession } from './session-read-scope.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 /**
@@ -270,7 +271,7 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.deleteSession(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/sessions/get') {
-        return { status: 200, body: await deps.getSession(String(body.sessionId ?? '')) };
+        return readScopedHostSession(deps, body, context.trustedNativeClient);
     }
     if (url.pathname === '/api/sessions/discard') {
         return { status: 200, body: await deps.discardProvisionalSession(String(body.sessionId ?? '')) };

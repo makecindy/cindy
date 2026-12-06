@@ -219,7 +219,7 @@ import type { ComposerPlugin } from '@/session/remoteComposerPlugins';
 import { textComposerDocument, composerDocumentProjectedText } from '@/session/composerDocument';
 import { OrcaWorkerFormView } from '@/session/ContextSheetCollabView';
 import { OrcaWorkerDirectoryPicker } from '@/session/OrcaWorkerDirectoryPicker';
-import { useOrcaWorkerForm } from '@/session/useSessionOrcaCollab';
+import { useOrcaWorkerForm, type OrcaWorkerLeadModelDefault } from '@/session/useSessionOrcaCollab';
 import {
   buildOrcaEnableOptions,
   describeOrcaError,
@@ -937,6 +937,47 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     [activeHostModelGroup, activeAttachedSourceRouteId, pluginEnginePick, sourcePinned, hostModelGroupsPayload, remoteAgentPick, draft.providerId, draft.model],
   );
   const activeDraftSourceRouteId = activeAttachedSourceRouteId ?? activeImplicitSourceRouteId;
+  const activeDraftSourceRoute = useMemo(
+    () => (activeDraftSourceRouteId
+      ? hostModelGroupsPayload?.expandedRoutes.find((route) => route.id === activeDraftSourceRouteId) ?? null
+      : null),
+    [activeDraftSourceRouteId, hostModelGroupsPayload],
+  );
+  const collabLeadModel = useMemo<OrcaWorkerLeadModelDefault | null>(() => {
+    if (activeHostModelGroup) {
+      return {
+        agent: draft.agentKind,
+        model: draft.model,
+        providerId: draft.providerId,
+        effort: draft.effort || null,
+        fast: draft.fastMode,
+        modelGroup: { id: activeHostModelGroup.id, name: activeHostModelGroup.name, isSourceRoute: false },
+      };
+    }
+    if (pluginEnginePick) {
+      return {
+        agent: 'acp',
+        model: pluginEnginePick.model,
+        providerId: pluginEnginePick.providerId,
+        effort: pluginEnginePick.effort || null,
+        ...(activeDraftSourceRouteId
+          ? { modelGroup: { id: activeDraftSourceRouteId, name: activeDraftSourceRoute?.name, isSourceRoute: true } }
+          : {}),
+      };
+    }
+    const source = remoteAgentPick ?? draft;
+    if (!source.model) return null;
+    return {
+      agent: source.agentKind,
+      model: source.model,
+      providerId: source.providerId,
+      effort: source.effort || null,
+      fast: source.fastMode,
+      ...(activeDraftSourceRouteId
+        ? { modelGroup: { id: activeDraftSourceRouteId, name: activeDraftSourceRoute?.name, isSourceRoute: true } }
+        : {}),
+    };
+  }, [activeDraftSourceRoute?.name, activeDraftSourceRouteId, activeHostModelGroup, draft, pluginEnginePick, remoteAgentPick]);
   // 被控电脑支持给协同 Worker 单独选 Agent 所在电脑(远程供应商)时，Worker 与任务一样可以选其他
   // 电脑 / 分享的供应商，协同也不再与「任务的 Agent 在另一台电脑」互斥。
   const workerAgentLocationSupported = !!selectedDeviceId
@@ -952,9 +993,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     active: contextSheetOpen && contextSheetView === 'collab',
     setSheetOpen: setContextSheetOpen,
     connectionEpoch,
-    // Worker 默认跟任务(Lead)的 Agent 所在电脑。
+    // Worker 默认跟任务(Lead)的 Agent 所在电脑与当前模型。
     leadAgentDeviceId: pluginEnginePick?.agentDeviceId ?? remoteAgentPick?.deviceId ?? null,
     leadPermissionMode: pluginEnginePick?.permissionMode ?? draft.permissionMode,
+    leadModel: collabLeadModel,
     agentLocationSelectable: workerAgentLocationSupported,
     modelGroupSelectable: !!selectedDeviceId && !isSharedTaskPeer(selectedDeviceId) && capabilities?.supportsOrcaWorkerModelGroup === true,
     // 任务还没建：没有可审查、可测试的工作，内置角色不带出自带的首条任务。

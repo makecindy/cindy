@@ -716,7 +716,7 @@ describe('group timeline', () => {
   // bot-group-chat.md「群里显示什么」/ component: alone with the group Cindy my own Cindy reads 「Cindy」,
   // and a server message without mention ids still says 「@Cindy (Me)」. Real Screen -> Timeline must
   // style the whole spelling and open my companion, not split it at 「@Cindy」 into an ambiguous name.
-  it('keeps an 「@伙伴名 (主人)」 spelling whole and opens my own companion', async () => {
+  it('keeps an 「@伙伴名 (所属用户)」 spelling whole and opens my own companion', async () => {
     h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
     const data = group({ serverBacked: true, messages: [message('legacy-owner-label', 1, {
       authorKind: 'user', isSelf: true, content: '@Cindy (Me) 先看', mentions: { all: false, botIds: [] },
@@ -2802,7 +2802,7 @@ describe('group settings', () => {
   });
 
   // Owner report 2026-11-27 (unit): among same-name companions the group's own Cindy read
-  // 「伙伴 · 仅主人可用」, which is untrue of it. Desktop shows the switch's hint instead.
+  // 「伙伴 · 仅用户可用」, which is untrue of it. Desktop shows the switch's hint instead.
   it.each([true, false])('describes the group Cindy in the member list rather than as a teammate (direct=%s)', async direct => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5 });
     data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };

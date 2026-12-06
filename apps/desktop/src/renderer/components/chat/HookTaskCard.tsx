@@ -30,7 +30,7 @@ type ThreadContextEntry = NonNullable<ImMessageSource['threadContext']>[number];
 
 interface HookTaskCardProps {
   im: string;
-  /** 谁、在哪说的(伙伴自有 bot 的专线里主人与别人的消息混在一条任务); 缺省按主人显示。 */
+  /** 谁、在哪说的(伙伴自有 bot 的专线里用户与别人的消息混在一条任务); 缺省按用户显示。 */
   origin?: ImMessageOrigin;
   /** 用户 @ bot 的干净原文(卡片正文)。 */
   userText: string;
@@ -94,7 +94,7 @@ export function imLabel(im: string, t: TFunction): string {
   }
 }
 
-/** 卡片头: 主人 / 未知来源沿用「Cindy · 来自 X」; 别人说的写出发言人与群, 不冒充主人。 */
+/** 卡片头: 用户 / 未知来源沿用「Cindy · 来自 X」; 别人说的写出发言人与群, 不冒充用户。 */
 export function hookTaskCardHeading(
   im: string,
   origin: ImMessageOrigin | undefined,

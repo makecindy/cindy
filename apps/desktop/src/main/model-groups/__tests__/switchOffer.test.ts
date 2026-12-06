@@ -53,6 +53,7 @@ import {
   readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
   readModelGroupRoutedAccount,
+  subscribeModelGroupSessionBindings,
   unbindModelGroupSession,
 } from '../sessionBindings.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
@@ -409,6 +410,30 @@ describe('model group session bindings', () => {
   });
   afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('publishes a binding change when unbinding only cancels a deferred route on an already detached task', async () => {
+    const sessionId = 'detached-task';
+    expect(unbindModelGroupSession(sessionId)).toBe(false);
+    const cancelDeferredRouteChoice = vi.fn(async (_sessionId: string) => false).mockResolvedValueOnce(true);
+    const handlers = createModelGroupHandlers({
+      runtime: () => { throw new Error('Unbind does not use the route runtime'); },
+      isDeviceLink: () => false,
+      deviceLinkOrigin: () => undefined,
+      readSessionTarget: async () => null,
+      routeNotePorts: {} as never,
+      cancelDeferredRouteChoice,
+    });
+    const changed = vi.fn();
+    const unsubscribe = subscribeModelGroupSessionBindings(changed);
+    try {
+      await expect(handlers.unbindSession({ sessionId })).resolves.toMatchObject({ unbound: true });
+      expect(changed).toHaveBeenCalledExactlyOnceWith(sessionId);
+      await expect(handlers.unbindSession({ sessionId })).resolves.toMatchObject({ unbound: false });
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
   });
 
   // 回归 #13787：同账号手机／另一台电脑远程控制这台电脑上的任务属于远程控制，模型仍在这台本机运行，
