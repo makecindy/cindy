@@ -1,5 +1,5 @@
 /**
- * 中转的持久状态:中转身份、主人账号与主人公钥、设备档案(只存凭证哈希,另存主人签发的设备证书)、
+ * 中转的持久状态:中转身份、本人账号与所有者公钥、设备档案(只存凭证哈希,另存拥有者签发的设备证书)、
  * 媒体签名密钥。
  *
  * 单个 JSON 文件,原子写入(临时文件 + rename,权限 0600)。结构变化(加入、移除、改名、
@@ -15,7 +15,7 @@ import { createSecret, hashSecret, isSha256Hex } from './credentials';
 import { RelayError } from './errors';
 
 export const STATE_FILE = 'relay-state.json';
-/** 2:加入设备签名(主人公钥 + 每台设备的证书)。schema 1 的数据不再接受,需重新开启中转。 */
+/** 2:加入设备签名(所有者公钥 + 每台设备的证书)。schema 1 的数据不再接受,需重新开启中转。 */
 const STATE_SCHEMA = 2;
 
 export const DEVICE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -29,7 +29,7 @@ export interface StoredDevice {
   deviceId: string;
   role: DeviceRole;
   credentialHash: string;
-  /** 主人签发的设备证书:其他设备据此核对这台设备发出的消息。 */
+  /** 拥有者签发的设备证书:其他设备据此核对这台设备发出的消息。 */
   cert: RelayDeviceCert;
   /** 设备在 hello 里自报的名字。 */
   reportedName: string;
@@ -56,18 +56,18 @@ export interface InitializeRelayInput {
   dataDir: string;
   /** 中转的展示名,加入页与设置页显示。 */
   name: string;
-  /** 主人电脑登录的 Cindy 账号 ID;hello-ack.userId 原样返回,加入时用于防误操作。 */
+  /** 所有者电脑登录的 Cindy 账号 ID;hello-ack.userId 原样返回,加入时用于防误操作。 */
   ownerUserId: string;
-  /** 主人电脑与官方登录相同的设备 ID。 */
+  /** 所有者电脑与官方登录相同的设备 ID。 */
   ownerDeviceId: string;
   ownerDeviceName: string;
-  /** 主人电脑凭证的 SHA-256;明文只留在主人电脑。 */
+  /** 所有者电脑凭证的 SHA-256;明文只留在所有者电脑。 */
   ownerCredentialHash: string;
-  /** 中转 ID 由主人电脑生成(UUID):主人证书要签进这个 ID。 */
+  /** 中转 ID 由所有者电脑生成(UUID):用户证书要签进这个 ID。 */
   relayId: string;
-  /** 主人公钥;私钥只留在主人电脑。 */
+  /** 所有者公钥;私钥只留在所有者电脑。 */
   ownerPublicKey: string;
-  /** 主人给自己签发的设备证书。 */
+  /** 用户给自己签发的设备证书。 */
   ownerCert: unknown;
   now?: number;
 }
@@ -270,7 +270,7 @@ export class RelayStore {
     return [...this.devices.values()];
   }
 
-  /** 全部设备证书(由主人私钥签名,中转无法伪造)。 */
+  /** 全部设备证书(由用户私钥签名,中转无法伪造)。 */
   certificates(): RelayDeviceCert[] {
     return this.list().map((device) => device.cert);
   }
