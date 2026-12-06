@@ -10,6 +10,7 @@ import type { InvokePayload } from './protocol.js';
 import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs } from './remoteAgent.js';
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
+import { REMOTE_UTILITY_TEXT_CHANNEL } from './remoteUtilityText.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import {
   DL_VOICE_CALL_CHANNEL,
@@ -22,6 +23,13 @@ import {
   REMOTE_TERMINAL_OPEN_TIMEOUT_MS,
   REMOTE_TERMINAL_OP_TIMEOUT_MS,
 } from './remoteTerminal.js';
+
+/** Inference cancellation uses the existing control-traffic admission path. */
+export function isRemoteUtilityCancelInvoke(payload: InvokePayload | undefined): boolean {
+  const request = payload?.args?.[0];
+  return payload?.channel === REMOTE_UTILITY_TEXT_CHANNEL && !!request && typeof request === 'object'
+    && 'op' in request && request.op === 'cancel';
+}
 
 /** These reads may wait behind current-task work. Not a retry or authorization policy.
  * sessions:list also serves initial loading and recovery probes, so it stays foreground.
@@ -149,6 +157,7 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
 
 /** Control traffic must not wait behind business operations to maintain a link/lease. */
 export function bypassInvokeScheduling(payload: InvokePayload): boolean {
+  if (isRemoteUtilityCancelInvoke(payload)) return true;
   if (payload.channel === 'device-link:subscribe' || payload.channel === 'device-link:unsubscribe') return true;
   const request = payload.args?.[0];
   if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&

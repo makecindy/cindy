@@ -48,6 +48,7 @@ import {
   type DeviceLinkClientOptions,
   DL_REMOTE_TERMINAL_CHANNEL,
   FILE_PEER_CHANNEL,
+  isRemoteUtilityCancelInvoke,
   isProviderSharePeer,
   isScopedPeer,
   parseSharedTaskPeer,
@@ -4006,6 +4007,7 @@ async function remoteInvokeLive(
   if (
     (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close')
     || (channel === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'close')
+    || isRemoteUtilityCancelInvoke({ channel, args })
   ) {
     preSend();
     if (isDelegatedToLiveDaemon()) {

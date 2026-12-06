@@ -31,6 +31,7 @@ import { MAKER_INVOKE } from './channels.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { buildAuxiliaryRouteOptions, expandAuxiliaryRouteRef } from '../utility-model/auxiliaryRouteRefs.js';
 import { getEffectiveAuxiliaryModelChain } from '../utility-model/resolveAuxiliaryModelChain.js';
+import { getRemoteUtilityTextClient } from '../utility-model/remote/registry.js';
 import { dismissAuxiliaryModelNotice, getAuxiliaryModelHealthSnapshot, observeAuxiliarySettingsReads, recoverTestedAuxiliaryRoutes, retainAuxiliaryModelRoutes } from '../utility-model/auxiliary-model-health.js';
 import { createAuxiliaryModelSettings } from './auxiliaryModelSettingsCore.js';
 
@@ -43,6 +44,7 @@ const desktopSettings = createAuxiliaryModelSettings({
   cindyAiProviderName: () => getCindyAiProviderName(),
   readModelDisableOverrides: () => readModelDisableOverrides(),
   readProviderOrder: () => readProviderOrder(),
+  readRemoteCapabilities: (deviceId) => getRemoteUtilityTextClient()?.readCapabilities(deviceId) ?? Promise.resolve(null),
   hasCredential: (...args) => hasOneshotProviderCredential(...args),
   isRouteDisabled: (...args) => isUtilityRouteDisabled(...args),
   isRoutePaymentRequired: (...args) => isUtilityRoutePaymentRequired(...args),

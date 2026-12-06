@@ -6063,6 +6063,13 @@
       "budget": "Diskon",
       "subscription": "Langganan",
       "saveFailed": "Gagal menyimpan pengaturan model pendukung",
+      "remoteHint": "Model jarak jauh dapat membuat teks singkat. Penghalusan suara dengan kunci sendiri tetap memakai model yang didukung di komputer ini.",
+      "remoteStatus": {
+        "outdated": "Perbarui Cindy di {{device}} untuk memakai model bantunya.",
+        "offline": "{{device}} sedang offline.",
+        "revoked": "Akses ke model di {{device}} telah dicabut.",
+        "unavailable": "Model bantu di {{device}} saat ini tidak tersedia."
+      },
       "testFailed": "Uji koneksi gagal untuk {{model}}",
       "save": "Simpan model bantu",
       "saving": "Menyimpan dan menguji…",

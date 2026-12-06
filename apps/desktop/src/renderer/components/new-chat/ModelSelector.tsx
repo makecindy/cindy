@@ -170,6 +170,7 @@ import { modelCatalogKey, type ControlledModelFavoriteSource } from '../../../sh
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { buildUnifiedRail, remoteAgentProviders } from './unifiedModelSelection';
+import { filterModelSelectorRoutes, type ModelSelectorRouteFilter } from './modelSelectorRouteFilter';
 import {
   collectRemoteProviderGroups,
   providerGroupMemberOfRoute,
@@ -884,6 +885,11 @@ export interface ModelSelectorBaseProps {
   /** Authoritative surface-specific allowlist (e.g. one-shot or vision routes). */
   providersOverride?: ProviderView[];
   providersOverrideState?: { status: 'loading' | 'error' | 'ready'; refresh: () => void };
+  /** Optional exact-route admission applied to every device catalog. */
+  routeFilter?: ModelSelectorRouteFilter;
+  /** Include the selected remote computer and provider in the field label. */
+  showRemoteSourceLabel?: boolean;
+  onOpenChange?: (open: boolean) => void;
   /**
    * 已建立的本机任务跟着账号走时的原来源视图(sourceSwitch.ts followedAccountSourceProvider)：
    * 只替换本机目录里同 id 的那一项；远程目录、SSH 与外部注入目录不受影响。
@@ -1131,6 +1137,7 @@ export interface ModelSelectorContentBaseProps {
   readModelGroupDevices?(): void | (() => void);
   providersOverride?: ProviderView[];
   providersOverrideState?: ModelSelectorProps['providersOverrideState'];
+  routeFilter?: ModelSelectorRouteFilter;
   taskSourceProvider?: ModelSelectorProps['taskSourceProvider'];
   sshCodex?: SshCodexCatalog;
   modelId: string;
@@ -1432,6 +1439,7 @@ function ModelSelectorContentView({
   pluginEngines,
   providersOverride,
   providersOverrideState,
+  routeFilter,
   taskSourceProvider,
   sshCodex,
   modelId,
@@ -1670,8 +1678,10 @@ function ModelSelectorContentView({
   const { hasSavedKey, canReadKey } = useApiKey();
   // 供应商来源:本机会话用本机 useProviders;device-link 远程会话用**被控端**供应商目录
   // (useDeviceProviders,隧道 maker:provider:list)。两 hook 都无条件调用(hooks 规则),按 deviceId 取。
-  const localProviders = useProviders();
-  const remoteProviders = useDeviceProviders(catalogDeviceId);
+  const localSnapshot = useProviders();
+  const remoteSnapshot = useDeviceProviders(catalogDeviceId);
+  const localProviders = { ...localSnapshot, providers: filterModelSelectorRoutes(localSnapshot.providers, null, routeFilter) };
+  const remoteProviders = { ...remoteSnapshot, providers: filterModelSelectorRoutes(remoteSnapshot.providers, deviceId ?? null, routeFilter) };
   // 任务所在电脑那一格:本机任务用本机目录与可见性偏好;被控电脑上的任务用被控电脑的目录与它的
   // 可见性快照(顺序沿用被控端快照,不套本机排序,同远程控制)。
   const homeDeviceProviders = useDeviceProviders(homeDeviceId);
@@ -1699,7 +1709,7 @@ function ModelSelectorContentView({
   );
   const listedProviders = deviceId
     ? remoteCatalogProviders
-    : providersOverride ?? sshCatalogProviders ?? localTaskProviders;
+    : filterModelSelectorRoutes(providersOverride ?? sshCatalogProviders ?? localTaskProviders, null, routeFilter);
   const rawHomeSourceRouteConfig = routingMode.homeSourceRouteConfig;
   const [autoPrioritySnapshot, setAutoPrioritySnapshot] = useState(() => ({
     open: pickerOpen, priorities: rawHomeSourceRouteConfig?.autoModelPriorities,
@@ -1953,12 +1963,15 @@ function ModelSelectorContentView({
         deviceId
           ? isDeviceModelVisible(remoteProviders.modelVisibilityOverrides, memberAgent, memberProviderId, memberModel)
           : isModelEnabled(memberAgent, memberProviderId, memberModel);
-      const mergedVisible = checkSourceRouteVisibility(providerId, model, agent, checkHost, 'active');
-      if (mergedVisible !== null) return mergedVisible;
+      // An exact-route picker lists hosts, not merged source routes.
+      if (!routeFilter) {
+        const mergedVisible = checkSourceRouteVisibility(providerId, model, agent, checkHost, 'active');
+        if (mergedVisible !== null) return mergedVisible;
+      }
       return checkHost(providerId, model, agent);
     },
     // biome-ignore lint/correctness/useExhaustiveDependencies: visibilityVersion 是本机可见性偏好的外部刷新信号(值本身不进判定)。
-    [providersOverride, sshCodexActive, deviceId, remoteProviders.modelVisibilityOverrides, visibilityVersion, checkSourceRouteVisibility],
+    [providersOverride, sshCodexActive, deviceId, remoteProviders.modelVisibilityOverrides, visibilityVersion, checkSourceRouteVisibility, routeFilter],
   );
   const unifiedExcludeProvider = useMemo(
     () =>
@@ -1997,8 +2010,10 @@ function ModelSelectorContentView({
   // Keep each computer's rows while its catalog refreshes (and through a temporary read failure), as
   // the single-device catalog already does; disconnects, refusals and expiry still clear them.
   const scopedCatalogs = useDevicesProviders(remoteCatalogKeys, { retainDisplaySnapshot: true });
-  const remoteDeviceCatalogs = useMemo(() => new Map(remoteAgentDeviceIds.map((id, index) =>
-    [id, scopedCatalogs.get(remoteCatalogKeys[index])!] as const)), [remoteAgentDeviceIds, remoteCatalogKeys, scopedCatalogs]);
+  const remoteDeviceCatalogs = useMemo(() => new Map(remoteAgentDeviceIds.map((id, index) => {
+    const catalog = scopedCatalogs.get(remoteCatalogKeys[index]);
+    return [id, catalog ? { ...catalog, providers: filterModelSelectorRoutes(catalog.providers, id, routeFilter) } : catalog] as const;
+  })), [remoteAgentDeviceIds, remoteCatalogKeys, scopedCatalogs, routeFilter]);
   const localProviderGroups = useLocalProviderGroups();
   // 供应商组(provider-groups.md §10)：组里的电脑与分享收起，只列组那一项。组可以在其他电脑上
   // (看它们目录里的组摘要)，也可以是任务所在电脑自己建的(本机任务读本机设置，被控电脑上的任务看那台的
@@ -2012,9 +2027,9 @@ function ModelSelectorContentView({
         }),
         ...(homeDeviceId ? [{ deviceId: homeDeviceId, providers: homeDeviceProviders.providers }] : []),
       ],
-      homeDeviceId ? {} : localProviderGroups,
+      homeDeviceId || routeFilter ? {} : localProviderGroups,
     ),
-    [remoteAgentDevices, remoteDeviceCatalogs, homeDeviceId, homeDeviceProviders.providers, localProviderGroups],
+    [remoteAgentDevices, remoteDeviceCatalogs, homeDeviceId, homeDeviceProviders.providers, localProviderGroups, routeFilter],
   );
   // 组那一项在面板里的位置：任务所在电脑自己的供应商(被控电脑上的任务即被控电脑的)在本机那一栏，记为 null。
   const groupEntryAt = useCallback(
@@ -2090,6 +2105,9 @@ function ModelSelectorContentView({
   const runLocationFold = useMemo(() => {
     const hiddenRemote = new Set<string>();
     const hiddenLocal = new Set<string>();
+    // An exact-route picker must retain separate device identities, even for identical providers.
+    if (routeFilter) return { hiddenRemote, hiddenLocal, unavailableReasons: new Map<string, string>() };
+    // Deduplicate the task computer's catalog even when another computer is viewing it.
     // Never use the viewer's catalog or provider groups for a task on another computer.
     // Without location choices ChatInput supplies only deviceId, not remoteAgent.
     const taskDeviceId = homeDeviceId ?? (!remoteAgent ? deviceId : undefined);
@@ -2132,7 +2150,7 @@ function ModelSelectorContentView({
     return { hiddenRemote, hiddenLocal, unavailableReasons };
   }, [remoteAgent, deviceId, remoteProviders.providers, remoteAgentDevices, homeDeviceId, homeDeviceProviders.providers,
     localProviders.providers, localProviderGroups, remoteDeviceCatalogs,
-    remoteAgentDeviceId, currentProviderIdProp, remoteDisable, remoteProviderGroups.hidden, remoteProviderGroups.groups, t]);
+    remoteAgentDeviceId, currentProviderIdProp, remoteDisable, remoteProviderGroups.hidden, remoteProviderGroups.groups, routeFilter, t]);
   const remoteAgentGroups = useMemo(() => {
     if (!remoteAgentDevices) return [];
     // A share always has exactly one provider: key its rail cell by it whatever the catalog state
@@ -2247,7 +2265,14 @@ function ModelSelectorContentView({
     [remoteAgentDevices, remoteDeviceCatalogs],
   );
   const hasRemoteAgent = remoteAgent !== undefined;
-  const homeProviders = homeSourceRoutes.providers;
+  const homeProviders = useMemo(() => {
+    // An exact-route picker never shows source routes; filter that device's own catalog instead.
+    if (routeFilter) {
+      if (homeDeviceId) return filterModelSelectorRoutes(homeDeviceProviders.providers, homeDeviceId, routeFilter);
+      if (providersOverride) return filterModelSelectorRoutes(providersOverride, null, routeFilter);
+    }
+    return homeSourceRoutes.providers;
+  }, [homeDeviceId, homeDeviceProviders.providers, providersOverride, routeFilter, homeSourceRoutes.providers]);
   const homeModelVisibilityOverrides = homeDeviceProviders.modelVisibilityOverrides;
   const remoteAgentLocalRailItems = useMemo(() => {
     if (!hasRemoteAgent) return undefined;
@@ -4339,7 +4364,9 @@ function ModelSelectorContentView({
                   : effort
             }
             {...(modelMemory ? { modelMemory } : {})}
-            {...(preferenceStore ? { preferenceStore } : {})}
+            {...(preferenceStore ? { preferenceStore: preferenceStore.enginesForLocation
+              ? { ...preferenceStore, engines: preferenceStore.enginesForLocation(remoteBrowse?.deviceId ?? null) }
+              : preferenceStore } : {})}
             {...(remoteAgent && remoteAgentLocalRailItems
               ? {
                   remoteSources: {
@@ -4885,6 +4912,9 @@ export function ModelSelector({
   pluginEnginePending,
   providersOverride,
   providersOverrideState,
+  routeFilter,
+  showRemoteSourceLabel = false,
+  onOpenChange,
   taskSourceProvider,
   sshCodex,
   modelId: selectedModelId,
@@ -5014,8 +5044,9 @@ export function ModelSelector({
         resetDiscoveryPresentation();
       }
       setOpen(next);
+      onOpenChange?.(next);
     },
-    [resetDiscovery, resetDiscoveryPresentation],
+    [resetDiscovery, resetDiscoveryPresentation, onOpenChange],
   );
   useLayoutEffect(() => {
     if (!switchWaitingForCompaction) return;
@@ -5063,9 +5094,10 @@ export function ModelSelector({
         resetDiscoveryPresentation();
       }
       setOpen(nextOpen);
+      if (nextOpen !== wasOpen) onOpenChange?.(nextOpen);
     },
     [deviceId, disabled, discovery, resetDiscoveryPresentation, providersOverride, providersOverrideState, sshCodexRefresh,
-      pluginEngineSessionActive],
+      pluginEngineSessionActive, onOpenChange],
   );
 
   const consumedOpenRequest = useRef(0);
@@ -5218,6 +5250,7 @@ export function ModelSelector({
   // 处于自动换源托管或待切智能路由的已建任务，当前落点电脑离线会在下次发送时由宿主自动换源，
   // 按钮不显示阻断性的「模型读取失败」，保留模型身份与路由角标。
   const managedAutoSwitchTrigger =
+    !routeFilter &&
     !!actualRoute &&
     (modelGroups?.managedMeta?.autoSwitch === true || modelGroups?.managedMeta?.pendingSwitch === true) &&
     !selectionPreparation &&
@@ -5248,7 +5281,7 @@ export function ModelSelector({
         })
         .find((match) => match !== undefined)
     : undefined;
-  const localFallbackName = (!actualRoute && deviceId && remoteModelListStatus === 'ready' && agentKind
+  const localFallbackName = (!routeFilter && !actualRoute && deviceId && remoteModelListStatus === 'ready' && agentKind
     ? localProviders.providers
         .map((provider) => findCatalogModel(provider, modelId, agentKind, { exact: true })?.name)
         .find((name) => name !== undefined)
@@ -5316,7 +5349,7 @@ export function ModelSelector({
   const managedAutoSwitchFallbackLabel = managedAutoSwitchTrigger && remoteModelLoadFailed
     ? ((modelId ? displayNameOfStoredModelId(modelId) : null) || modelGroups?.managedMeta?.routeName || null)
     : null;
-  const displayLabel = followLabelShown && fallbackOption
+  const modelDisplayLabel = followLabelShown && fallbackOption
     ? fallbackOption.label
     : (localizedName ??
       (remoteModelLoading ? t('newChat.modelSelector.remoteLoading') : null) ??
@@ -5330,6 +5363,9 @@ export function ModelSelector({
             ? 'newChat.modelSelector.trigger.loading'
             : 'newChat.modelSelector.trigger.unresolved')
         : placeholder ?? t('newChat.modelSelector.trigger.placeholder')));
+  const displayLabel = showRemoteSourceLabel && agentDevice && !fallbackOption?.active
+    ? [modelDisplayLabel, agentDevice.name ?? agentDevice.deviceId, displayProvider?.name ?? currentProviderId].filter(Boolean).join(' · ')
+    : modelDisplayLabel;
   const showingPlaceholder = !modelId && !fallbackOption?.active && !preserveDraftModel;
   const agentName =
     agentIdentity && !followLabelShown
@@ -6978,6 +7014,7 @@ export function ModelSelector({
       fastModeConfigurable={fastModeConfigurable}
       providersOverride={providersOverride}
       providersOverrideState={providersOverrideState}
+      routeFilter={routeFilter}
       {...(taskSourceProvider ? { taskSourceProvider } : {})}
       sshCodex={sshCodex}
       unifiedPanel={unifiedPanel}
