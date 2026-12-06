@@ -47,12 +47,12 @@ function pair(automationHost?: ConstructorParameters<typeof PluginDeviceSync>[0]
       prepare: vi.fn(async () => {}),
       getIdentity: () => identity,
       getPeerPublicKey: (p: string) => pins.get(p) ?? null,
-      pinPeerPublicKey: async (p: string, k: string) => {
+      pinPeerPublicKey: vi.fn(async (p: string, k: string) => {
         if (pins.has(p) && pins.get(p) !== k) throw Error('pin');
         const fresh = !pins.has(p);
         pins.set(p, k);
         return fresh;
-      },
+      }),
     };
     const deliver = vi.fn(async (_ghost: InstalledGhost, msg: unknown, valid: () => boolean) => {
       if (!valid()) return false;
@@ -61,6 +61,7 @@ function pair(automationHost?: ConstructorParameters<typeof PluginDeviceSync>[0]
     });
     const other = { ...g, manifest: { ...manifest, id: 'other-sync' }, instanceKey: 'other-sync' } as InstalledGhost;
     const ghosts = [g, other];
+    const log = { warn: vi.fn() };
     const svc = new PluginDeviceSync({
       scope: () => scope,
       automationHost,
@@ -68,6 +69,7 @@ function pair(automationHost?: ConstructorParameters<typeof PluginDeviceSync>[0]
       getGhost: (key) => ghosts.find(ghost => ghost.instanceKey === key) ?? null,
       listGhosts: () => ghosts,
       deliver,
+      log,
     });
     const remoteBlocked = new Set<string>();
     const access: PluginSyncAccess = new PluginSyncAccess({
@@ -95,6 +97,7 @@ function pair(automationHost?: ConstructorParameters<typeof PluginDeviceSync>[0]
       remoteBlocked,
       keys,
       deliver,
+      log,
       addPlugin: (id: string) => ghosts.push({ ...g, manifest: { ...manifest, id }, instanceKey: id } as InstalledGhost),
       g,
       delivered,
@@ -351,10 +354,37 @@ it.each([4, 32])('counts incoming requests toward the combined %i request budget
   expect(b.delivered).toHaveLength(count);
   // Per-plugin limit with spare global slots, or global limit for a different plugin.
   const outbound = b.svc.handle(count === 4 ? 'budget-0' : 'example-sync', { op: 'request', peer: 'a', data: {} });
-  expect(await extra).toEqual({ ok: true, data: { error: 'SYNC_BUSY' } });
+  expect(await extra).toEqual({ ok: false, errorCode: 'SYNC_BUSY' });
   await vi.advanceTimersByTimeAsync(30001);
   expect(await outbound).toMatchObject({ errorCode: 'SYNC_BUSY' });
   expect(await Promise.all(requests)).toEqual(Array.from({ length: count }, () => ({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' })));
+});
+
+it('preserves plugin-defined data even when it contains a busy error', async () => {
+  const { a, b, ready, flush } = pair();
+  await ready();
+  const req = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: {} });
+  await vi.advanceTimersByTimeAsync(0);
+  await flush();
+  const data = { error: 'SYNC_BUSY' };
+  await b.svc.handle('example-sync', { op: 'reply', requestId: b.delivered[0].requestId, data });
+  await flush();
+  await expect(req).resolves.toEqual({ ok: true, data });
+});
+
+it('reports incoming sync failures by stage without logging exception text', async () => {
+  const { a, b, ready, flush } = pair();
+  await ready();
+  b.keys.prepare.mockRejectedValueOnce(new Error('private fixture detail'));
+  const req = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: {} });
+  await vi.advanceTimersByTimeAsync(0);
+  await flush();
+  expect(b.delivered).toHaveLength(0);
+  expect(b.log.warn.mock.calls).toEqual([['plugin-sync incoming frame dropped', {
+    peer: 'a', kind: 'data', stage: 'key_prepare', reason: 'failed',
+  }]]);
+  a.svc.reset();
+  await expect(req).resolves.toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
 });
 
 // Async boundary regressions (unit): real encrypted traffic and fake time.
@@ -573,4 +603,50 @@ it('surfaces SYNC_KEY_MISMATCH fast when a peer presents a different public key 
   expect(b.delivered.map(m => m.data)).toEqual(['after-reset']);
   a.svc.reset();
   expect(await req).toMatchObject({ errorCode: 'SYNC_RESULT_UNKNOWN' });
+});
+
+it.each(['reset', 'revoke', 'deadline'] as const)('ignores a late pin rejection after %s', async (end) => {
+  const { a, b, ready, flush } = pair();
+  await ready();
+  let rejectPin!: (error: Error) => void;
+  let started!: () => void;
+  const pinStarted = new Promise<void>(resolve => { started = resolve; });
+  a.keys.pinPeerPublicKey.mockImplementationOnce(() => new Promise((_, reject) => {
+    rejectPin = reject;
+    started();
+  }));
+  const stale = a.svc.receive('b', { version: 1, kind: 'key', publicKey: generateDeviceSyncIdentity().publicKey });
+  await pinStarted;
+  if (end === 'reset') { a.svc.reset(); a.svc.setActive(true); }
+  if (end === 'revoke') a.svc.invalidatePeer('b');
+  if (end === 'deadline') await vi.advanceTimersByTimeAsync(30001);
+  rejectPin(new Error('pin'));
+  await stale;
+  const req = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: 'fresh' });
+  await vi.advanceTimersByTimeAsync(0);
+  await flush();
+  expect(b.delivered.map(m => m.data)).toEqual(['fresh']);
+  a.svc.reset();
+  await expect(req).resolves.toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
+});
+
+it('does not let an old successful pin clear a mismatch reported after reset', async () => {
+  const { a, b, ready } = pair();
+  await ready();
+  let finishPin!: (isNew: boolean) => void;
+  let started!: () => void;
+  const pinStarted = new Promise<void>(resolve => { started = resolve; });
+  a.keys.pinPeerPublicKey.mockImplementationOnce(() => new Promise(resolve => {
+    finishPin = resolve;
+    started();
+  }));
+  const stale = a.svc.receive('b', { version: 1, kind: 'key', publicKey: b.keys.getIdentity().publicKey });
+  await pinStarted;
+  a.svc.reset();
+  a.svc.setActive(true);
+  await a.svc.receive('b', { version: 1, kind: 'key', publicKey: generateDeviceSyncIdentity().publicKey });
+  finishPin(false);
+  await stale;
+  await expect(a.svc.handle('example-sync', { op: 'request', peer: 'b', data: {} }))
+    .resolves.toEqual({ ok: false, errorCode: 'SYNC_KEY_MISMATCH' });
 });

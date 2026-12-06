@@ -24,11 +24,9 @@ const peerTag = (peer: string) => peer.slice(0, 8);
 type Identity = { namespace: string | null; id: string };
 type Packet = {
   version: 1;
-  kind: 'request' | 'response';
   id: string;
   plugin: Identity;
-  data: unknown;
-};
+} & ({ kind: 'request' | 'response'; data: unknown } | { kind: 'busy' });
 export interface PluginSyncTransport {
   self(): string | null;
   peers(): Array<{ deviceId: string; deviceName: string }>;
@@ -261,11 +259,10 @@ export class PluginDeviceSync {
       try {
         this.send(p.peer, { ...p.packet, kind: 'response', data: raw.data });
         return { ok: true };
-      } catch (err) {
+      } catch {
         this.deps.log?.warn('plugin-sync reply send failed', {
           instance,
           peer: peerTag(p.peer),
-          error: err instanceof Error ? err.message : String(err),
         });
         return error('SYNC_RESULT_UNKNOWN');
       }
@@ -307,23 +304,21 @@ export class PluginDeviceSync {
         this.pending.set(id, { peer, plugin, instance, current, finish: resolve, timer });
         try {
           this.send(peer, { version: 1, kind: 'request', id, plugin, data: raw.data });
-        } catch (err) {
+        } catch {
           clearTimeout(timer);
           this.pending.delete(id);
           this.deps.log?.warn('plugin-sync request send failed', {
             instance,
             pluginId: plugin.id,
             peer: peerTag(peer),
-            error: err instanceof Error ? err.message : String(err),
           });
           resolve(error('SYNC_RESULT_UNKNOWN'));
         }
       });
-    } catch (err) {
+    } catch {
       this.deps.log?.warn('plugin-sync secure storage prepare failed', {
         instance,
         peer: peerTag(peer),
-        error: err instanceof Error ? err.message : String(err),
       });
       return error('SYNC_SECURE_STORAGE_UNAVAILABLE');
     }
@@ -393,6 +388,7 @@ export class PluginDeviceSync {
       deadlineTimer.unref?.();
     });
     const wait = <T>(work: Promise<T>): Promise<T> => Promise.race([work, deadline]);
+    let stage: 'admission' | 'key_prepare' | 'key_reply' | 'decrypt' | 'decode' | 'dispatch' = 'admission';
     try {
       // The encrypted target is not known until after key preparation. Capture eligible
       // installs now so queued frames cannot acquire a replacement's new approval.
@@ -403,15 +399,17 @@ export class PluginDeviceSync {
       }) : [];
       await wait(Promise.resolve(previous));
       if (!current()) return;
+      stage = 'key_prepare';
       await wait(this.deps.keys.prepare());
       if (!current()) return;
       if (raw.kind === 'key') {
         if (!isValidDeviceSyncPublicKey(raw.publicKey)) return;
-        const existingPin = this.deps.keys.getPeerPublicKey(peer);
+        stage = 'key_reply';
         try {
           await wait(this.deps.keys.pinPeerPublicKey(peer, raw.publicKey));
-          this.keyMismatches.delete(peer);
-        } catch (err) {
+        } catch {
+          if (!current()) return;
+          const existingPin = this.deps.keys.getPeerPublicKey(peer);
           if (existingPin && existingPin !== raw.publicKey) {
             this.keyMismatches.add(peer);
             this.deps.log?.warn('plugin-sync peer key mismatch (TOFU pin rejected)', {
@@ -420,12 +418,12 @@ export class PluginDeviceSync {
           } else {
             this.deps.log?.warn('plugin-sync peer key pin failed', {
               peer: peerTag(peer),
-              error: err instanceof Error ? err.message : String(err),
             });
           }
           return;
         }
         if (!current()) return;
+        this.keyMismatches.delete(peer);
         if (Date.now() - (this.keyReplies.get(peer) ?? 0) > 5000) {
           this.keyReplies.set(peer, Date.now());
           this.transport!.send(peer, {
@@ -450,12 +448,14 @@ export class PluginDeviceSync {
         typeof raw.tag !== 'string'
       )
         return;
+      stage = 'decrypt';
       const bytes = decryptDeviceSyncBytes(
         { ciphertext: Buffer.from(raw.data, 'base64'), iv: raw.iv, tag: raw.tag },
         this.deps.keys.getIdentity().privateKey,
         key,
         { srcDeviceId: peer, dstDeviceId: self, transferId: raw.transferId, totalChunks: 1 },
       );
+      stage = 'decode';
       const p: unknown = JSON.parse(bytes.toString('utf8'));
       if (
         !record(p) ||
@@ -467,8 +467,9 @@ export class PluginDeviceSync {
         !(p.plugin.namespace === null || typeof p.plugin.namespace === 'string')
       )
         return;
+      stage = 'dispatch';
       const packet = p as unknown as Packet;
-      if (p.kind === 'response') {
+      if (p.kind === 'response' || p.kind === 'busy') {
         const pending = this.pending.get(p.id);
         if (
           !pending ||
@@ -479,7 +480,7 @@ export class PluginDeviceSync {
           return;
         this.pending.delete(p.id);
         clearTimeout(pending.timer);
-        pending.finish({ ok: true, data: p.data });
+        pending.finish(p.kind === 'busy' ? error('SYNC_BUSY') : { ok: true, data: p.data });
       } else if (p.kind === 'request') {
         const target = targets.find(t => same(t.plugin, packet.plugin));
         if (!target) return;
@@ -492,7 +493,9 @@ export class PluginDeviceSync {
             peer: peerTag(peer),
           });
           try {
-            this.send(peer, { ...packet, kind: 'response', data: { error: 'SYNC_BUSY' } });
+            // Hosts predating this control kind ignore it and keep their normal timeout.
+            // Never use an ordinary response: its data belongs to the plugin.
+            this.send(peer, { version: 1, kind: 'busy', id: packet.id, plugin: packet.plugin });
           } catch {
             /* Best-effort fast failure; sender still falls back to timeout. */
           }
@@ -531,12 +534,13 @@ export class PluginDeviceSync {
           this.incoming.delete(requestId);
         }
       }
-    } catch (err) {
-      /* Invalid/unauthenticated frames never surface their contents or mutate plugin data. */
+    } catch {
+      // Exceptions (including JSON parsing and plugin delivery) can contain plaintext.
       this.deps.log?.warn('plugin-sync incoming frame dropped', {
         peer: peerTag(peer),
         kind: raw.kind,
-        error: err instanceof Error ? err.message : String(err),
+        stage,
+        reason: expired ? 'deadline' : 'failed',
       });
     } finally {
       clearTimeout(deadlineTimer);
