@@ -2910,7 +2910,8 @@
           "zoomOut": "縮小",
           "exportFailed": "調整したアバターを書き出せませんでした"
         }
-      }
+      },
+      "myQrCode": "マイ QR コード"
     },
     "contactChange": {
       "phone": {

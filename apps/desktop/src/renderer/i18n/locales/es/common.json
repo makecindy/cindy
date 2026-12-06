@@ -2995,7 +2995,8 @@
           "zoomOut": "Alejar",
           "exportFailed": "No se pudo exportar el avatar ajustado"
         }
-      }
+      },
+      "myQrCode": "Mi código QR"
     },
     "contactChange": {
       "phone": {
