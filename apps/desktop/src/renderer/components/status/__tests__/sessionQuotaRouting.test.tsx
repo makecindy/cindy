@@ -484,7 +484,8 @@ describe('sessionQuotaRouting projections', () => {
       currentProviderId: 'acp-plugin:antigravity',
       currentProviderName: 'Google Gemini',
       currentModelName: 'Gemini 3.1 Pro',
-      sessionTokens: 210_000,
+      messages: costDetails.map(receiptMessage),
+      sessionTokens: 1_000,
       t: mockT,
     });
 
@@ -590,7 +591,7 @@ describe('sessionQuotaRouting projections', () => {
       { role: 'previous', label: 'OpenAI', costText: '$4.00' },
       { role: 'earlier', label: 'DeepSeek', costText: '$2.00' },
     ]);
-    expect(buildProviderConsumptionSummary({ ...input, historyComplete: false })?.segments).toMatchObject([
+    expect(buildProviderConsumptionSummary(input)?.segments).toMatchObject([
       { role: 'current', label: 'xAI', pending: true },
       { role: 'earlier', foldedCount: 2, costText: '$6.00' },
     ]);
@@ -750,6 +751,48 @@ describe('sessionQuotaRouting projections', () => {
     const largerCounter = buildProviderConsumptionSummary({ ...input, sessionTokens: 11_000 });
     expect(largerCounter?.totalTokensText).toBe('11.0k');
     expect(largerCounter?.segments.map((segment) => segment.tokensText)).toEqual([null, null]);
+  });
+
+  it.each(['auto', 'auto/coding'])('keeps a delegated Cindy model %s out of the usage model groups', (modelId) => {
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'xd', model: 'gpt-5.4', money: usd(1, 'actual-cost') },
+      { category: 'conversation', providerId: 'xd', model: 'gpt-5.5', money: usd(2, 'actual-cost') },
+    ];
+    const input = {
+      currentProviderId: 'xd', currentModelId: modelId, currentModelName: 'Auto',
+      costDetails, sessionUsage: taskOverview(...costDetails.map((row) => row.money)), t: mockT,
+    };
+    expect(buildProviderConsumptionSummary(input)).toBeNull();
+    expect(buildProviderConsumptionSummary({
+      ...input,
+      costDetails: [{ ...costDetails[0], providerId: 'openai' }, costDetails[1]],
+    })?.segments).toMatchObject([
+      { role: 'current', scope: 'provider', label: 'Cindy AI', costText: '$2.00', pending: false },
+      { role: 'previous', scope: 'provider', label: 'OpenAI', costText: '$1.00' },
+    ]);
+  });
+
+  it('requires complete evidence before saying an unitemized current source has no usage', () => {
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1) },
+    ];
+    const currentProviderId = 'acp-plugin:gemini:acp';
+    const priorReceipt = receiptMessage(costDetails[0], 0);
+    const agentReceipt = receiptMessage({ providerId: currentProviderId, model: 'gemini-3.1-pro' }, 1);
+    const input = {
+      costDetails, sessionUsage: taskOverview(usd(1)), currentProviderId, t: mockT,
+      messages: [priorReceipt], sessionTokens: 1_000,
+    };
+
+    expect(buildProviderConsumptionSummary({ ...input, historyComplete: false })).toBeNull();
+    expect(buildProviderConsumptionSummary({ ...input, sessionTokens: 2_000 })).toBeNull();
+    expect(buildProviderConsumptionSummary(input)?.segments[0]).toMatchObject({ role: 'current', pending: true });
+    expect(buildProviderConsumptionSummary({
+      ...input, historyComplete: false, sessionTokens: 2_000, messages: [priorReceipt, agentReceipt],
+    })?.segments[0]).toMatchObject({ role: 'current', pending: false, tokensText: null, sharePercent: null });
+    expect(buildProviderConsumptionSummary({
+      ...input, sessionTokens: 2_000, messages: [priorReceipt, agentReceipt],
+    })?.segments[0]).toMatchObject({ role: 'current', pending: false, tokensText: '1.0k' });
   });
 
   it.each([true, false])('keeps unattributed ledger costs separate with historyComplete=%s', (historyComplete) => {

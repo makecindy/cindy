@@ -12,7 +12,7 @@ import {
   type UsageBillingSource,
   type UsageCostRow,
 } from '@cindy/maker-shared/usage-cost-details';
-import type { ProviderView } from '@cindy/model-providers';
+import { isCindyAutoModelId, type ProviderView } from '@cindy/model-providers';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { Session } from '@/lib/ccAgent.types';
 import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
@@ -276,9 +276,10 @@ function readQuotaRouteChange(message: ChatMessage): QuotaRouteChange | null {
 
 function dispatchRepeatsRoute(dispatch: QuotaRouteChange, route: QuotaRouteChange): boolean {
   if (!dispatch.dispatchModelBoundary || route.modelOnly) return false;
-  const from = modelBucketKey(dispatch.from.model);
-  const to = modelBucketKey(dispatch.to.model);
-  return Boolean(from && to && from !== to && from === modelBucketKey(route.from.model) && to === modelBucketKey(route.to.model));
+  const from = usageModelIdentity(dispatch.from.model ?? '');
+  const to = usageModelIdentity(dispatch.to.model ?? '');
+  return Boolean(from && to && from !== to &&
+    from === usageModelIdentity(route.from.model ?? '') && to === usageModelIdentity(route.to.model ?? ''));
 }
 
 function latestQuotaRouteChange(
@@ -306,7 +307,7 @@ function latestQuotaRouteChange(
   if (dispatchRepeatsRoute(saved, live) && !interveningSwitch) return live;
 
   const continuesRuntimeModel = saved.modelOnly && saved.from.model && runtime.to.model &&
-    modelBucketKey(saved.from.model) === modelBucketKey(runtime.to.model);
+    usageModelIdentity(saved.from.model) === usageModelIdentity(runtime.to.model);
   return saved.atMs > runtimeTime || (saved.atMs === runtimeTime && continuesRuntimeModel) ? saved : live;
 }
 
@@ -573,7 +574,10 @@ function selectShareBasis(
 
 function modelBucketKey(model: string | null | undefined): string | null {
   const identity = model ? usageModelIdentity(model) : '';
-  return identity ? `m:${identity}` : null;
+  // The usage buckets refer to serving models. Delegated selections remain valid route identities.
+  return identity && identity !== PLUGIN_ENGINE_DEFAULT_MODEL && !isCindyAutoModelId(identity)
+    ? `m:${identity}`
+    : null;
 }
 
 function selectUsageGroups(
@@ -590,11 +594,9 @@ function selectUsageGroups(
     ? resolveProvider(transition.from)?.key
     : undefined;
   const modelProviderMatches = !transitionProviderKey || providerDestinationMatches;
-  // The delegated model selector does not identify a serving model.
-  const model = selected.modelId === PLUGIN_ENGINE_DEFAULT_MODEL
-    ? null
-    : selected.modelId ?? selected.modelName ?? (modelProviderMatches ? transition?.to.model : null);
-  const modelLabel = model ? selected.modelName?.trim() || formatItemizedUsageModelLabel(model) : null;
+  const model = selected.modelId ?? selected.modelName ?? (modelProviderMatches ? transition?.to.model : null);
+  const modelKey = modelBucketKey(model);
+  const modelLabel = model && modelKey ? selected.modelName?.trim() || formatItemizedUsageModelLabel(model) : null;
   const providerGroups = projectUsageBuckets(facts, 'provider', t);
   const comparedProviderKey = previousProviderKey ?? transitionProviderKey;
   const differentRecordedConnection = providerKey?.startsWith('p:id:') && [...providerGroups.keys()].some(
@@ -612,7 +614,6 @@ function selectUsageGroups(
     };
   }
 
-  const modelKey = modelBucketKey(model);
   if (!modelKey) return null;
   const transitionModelKey = modelBucketKey(transition?.to.model);
   const previousModelKey = modelProviderMatches && modelKey === transitionModelKey
@@ -765,8 +766,14 @@ export function buildProviderConsumptionSummary(input: {
   if (!selection) return null;
   const { scope, groups: sourceMap, current: { key: currentKey, label: currentLabel }, previousKey, modelLabel } = selection;
 
-  // A newly selected source can be current before its first receipt.
+  const recordedSessionTokens = typeof sessionTokens === 'number' && Number.isFinite(sessionTokens)
+    ? sessionTokens
+    : 0;
+  const observedTokens = [...sourceMap.values()].reduce((total, bucket) => total + bucket.tokens, 0);
+  const tokensComplete = historyComplete && recordedSessionTokens <= observedTokens;
   const recordedCurrent = sourceMap.get(currentKey);
+  // An absent bucket only means no usage when the receipt history covers the task.
+  if (!recordedCurrent && (!tokensComplete || sourceMap.size === 0)) return null;
   const currentIsPending = !recordedCurrent;
   const currentBucket = recordedCurrent ?? createBucket(currentKey, currentLabel ?? unknownSource.label);
   if (currentIsPending && modelLabel && scope === 'provider') currentBucket.models.add(modelLabel);
@@ -775,7 +782,6 @@ export function buildProviderConsumptionSummary(input: {
     .filter((b) => b.key !== currentKey)
     .sort((a, b) => b.lastReceiptOrder - a.lastReceiptOrder);
 
-  if (currentIsPending && otherBuckets.length === 0) return null;
   const previousCandidates = otherBuckets.filter((bucket) =>
     bucket.hasConversationUsage && bucket.key !== unknownSource.key && bucket.key !== 'unrecorded-model',
   );
@@ -799,10 +805,6 @@ export function buildProviderConsumptionSummary(input: {
   }
 
   const totals = mergeBuckets(createBucket('total', ''), displayBuckets.map(({ bucket }) => bucket));
-  const recordedSessionTokens = typeof sessionTokens === 'number' && Number.isFinite(sessionTokens)
-    ? sessionTokens
-    : 0;
-  const tokensComplete = historyComplete && recordedSessionTokens <= totals.tokens;
   const shareForBucket = historyComplete
     ? selectShareBasis(sourceMap.values(), totals, tokensComplete)
     : null;
