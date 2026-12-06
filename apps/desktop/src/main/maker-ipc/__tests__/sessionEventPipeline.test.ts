@@ -176,6 +176,8 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   enqueueDurableWrite: effects.fn('enqueueDurableWrite'),
   flushAssistantBlock: effects.fn('flushAssistantBlock'),
   onAssistantTextEvent: effects.fn('onAssistantTextEvent'),
+  getSessionTextSnapshot: effects.fn('getSessionTextSnapshot'),
+  promotePluginProgress: effects.fn('promotePluginProgress'),
   onAssistantAttemptFailure: effects.fn('onAssistantAttemptFailure'),
   onAssistantSamplingAccepted: effects.fn('onAssistantSamplingAccepted'),
   onStandaloneTextEvent: effects.fn('onStandaloneTextEvent'),
@@ -1446,6 +1448,7 @@ describe('production Session event pipeline', () => {
     async (scope) => {
       const h = harness();
       Object.defineProperty(h.session, 'agentKind', { value: 'acp' });
+      effects.fn('getSessionTextSnapshot').mockReturnValue({ persistId: 'assistant-row' });
       const turnMeta = scope === 'background' ? { turnScope: 'background' as const } : {};
       try {
         if (scope === 'turn') h.emit(event('status', { isRunning: true }));

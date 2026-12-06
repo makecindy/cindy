@@ -16852,6 +16852,7 @@
       "regionAria": "전송 대기 중인 메시지 큐",
       "listAria": "큐의 메시지",
       "pausedFooter": "작업 중지됨, 대기열 일시정지",
+      "executionPausedFooter": "작업 일시정지됨, 대기열 일시정지",
       "steerUnsupportedNotice": "이 엔진은 끼어들기를 지원하지 않습니다. 대기 중인 메시지는 현재 턴이 끝난 후 전송됩니다.",
       "resumeAction": "계속 전송",
       "resumeAria": "대기열 메시지 전송 계속",
@@ -18243,6 +18244,7 @@
         "searched": "검색",
         "fetched": "조회",
         "used": "사용",
+        "waited": "대기",
         "listed": "목록 조회",
         "inspect": "내용 확인",
         "inspectRepository": "저장소 확인",
@@ -24932,7 +24934,11 @@
     "autoTitle": "Auto 자동 승인 사용",
     "autoMessage": "“{{name}}”에 Auto 자동 승인을 허용할까요?",
     "autoDetail": "Cindy가 주 작업과 Worker 동작을 자동 심사합니다. 확인이 필요하거나 거부된 동작은 계속 일시 중지됩니다. 전체 접근 권한이 아닙니다. 이 선택은 플러그인 AI 설정에 저장되며 다른 작업의 전역 권한은 변경하지 않습니다.",
-    "autoTaskDetail": "Cindy가 주 작업과 Worker 동작을 자동 심사합니다. 확인이 필요하거나 거부된 동작은 일시 중지됩니다. 전체 접근 권한이 아닙니다. 현재 세션의 권한만 변경하며 플러그인 기본 설정은 변경하지 않습니다."
+    "autoTaskDetail": "Cindy가 주 작업과 Worker 동작을 자동 심사합니다. 확인이 필요하거나 거부된 동작은 일시 중지됩니다. 전체 접근 권한이 아닙니다. 현재 세션의 권한만 변경하며 플러그인 기본 설정은 변경하지 않습니다.",
+    "fullTitle": "전체 접근 사용",
+    "fullMessage": "“{{name}}”을(를) 전체 접근으로 실행할까요?",
+    "fullDetail": "주 작업과 Worker의 명령 실행, 작업 공간 밖의 파일 변경, 네트워크 접근에 더 이상 승인을 요청하지 않습니다. 기본 제공 고위험 작업은 계속 확인이 필요합니다. 이 플러그인을 신뢰할 때만 사용하세요. 이 선택은 플러그인 AI 설정에 저장되며 다른 작업의 전역 권한은 변경하지 않습니다.",
+    "fullTaskDetail": "주 작업과 Worker의 명령 실행, 작업 공간 밖의 파일 변경, 네트워크 접근에 더 이상 승인을 요청하지 않습니다. 기본 제공 고위험 작업은 계속 확인이 필요합니다. 이 플러그인을 신뢰할 때만 사용하세요. 이 세션의 권한만 바뀌며 플러그인 기본 설정은 그대로입니다."
   },
   "pluginCompanionAnswer": {
     "title": "허용 확인",
@@ -25770,6 +25776,7 @@
     "refresh": "할당량 새로고침"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "이 창에서는 구독 계정을 관리할 수 없습니다.",
     "pluginLoginTimeout": "로그인 시간이 초과되었습니다. 다시 로그인하세요.",
     "pluginLoginBusy": "로그인 중입니다. 완료될 때까지 기다려 주세요.",
     "pluginLoginUnsupported": "플러그인이 이 로그인 방식을 지원하지 않습니다.",
@@ -25870,6 +25877,7 @@
     "ready": "연결됨",
     "signedOut": "로그인 필요",
     "unavailable": "상태를 확인할 수 없음",
+    "statusUnconfirmed": "상태 미확인",
     "limited": "할당량 소진",
     "remove": "계정 제거",
     "removeTitle": "{{name}} 계정을 제거할까요?",

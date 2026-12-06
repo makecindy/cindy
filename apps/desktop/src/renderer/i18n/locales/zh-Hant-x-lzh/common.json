@@ -16852,6 +16852,7 @@
       "regionAria": "待遣之訊佇列",
       "listAria": "佇列之訊",
       "pausedFooter": "差事已止，佇列暫停",
+      "executionPausedFooter": "差事已暫歇，佇列暫停",
       "steerUnsupportedNotice": "此引擎不受插話，待遣之訊俟此輪畢乃遣。",
       "resumeAction": "續遣",
       "resumeAria": "續遣佇列之訊",
@@ -18234,6 +18235,7 @@
         "searched": "尋",
         "fetched": "訪",
         "used": "呼",
+        "waited": "候",
         "listed": "列",
         "inspect": "閱其內容",
         "inspectRepository": "察倉庫",
@@ -24932,7 +24934,11 @@
     "autoTitle": "啟 Auto 自動審批",
     "autoMessage": "許「{{name}}」用 Auto 自動審批乎？",
     "autoDetail": "主差事與 Worker 之操作，將交 Cindy 自動審批。需人工確認或遭拒時仍會暫停；此非完全存取。此擇存於法器 AI 規制，不改他差事之全域權柄。",
-    "autoTaskDetail": "主差事與 Worker 之操作，將交 Cindy 自動審批。需人工確認或遭拒時仍會暫停；此非完全存取。僅改目前差事之權柄，不改法器預設規制。"
+    "autoTaskDetail": "主差事與 Worker 之操作，將交 Cindy 自動審批。需人工確認或遭拒時仍會暫停；此非完全存取。僅改目前差事之權柄，不改法器預設規制。",
+    "fullTitle": "開 Full access",
+    "fullMessage": "許「{{name}}」以 Full access 行事乎？",
+    "fullDetail": "主差事與 Worker 行命令、讀寫工區外之文件、聯網，皆不復審批；內置高危之操作仍需確認。唯信此法器方可開之。此擇存於法器 AI 規制，不改他差事之全域權柄。",
+    "fullTaskDetail": "主差事與 Worker 行命令、讀寫工區外之文件、聯網，皆不復審批；內置高危之操作仍需確認。唯信此法器方可開之。僅改此差事之權柄，不動法器之預設。"
   },
   "pluginCompanionAnswer": {
     "title": "確許",
@@ -25770,6 +25776,7 @@
     "refresh": "更新額度"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "此窗暫不可管理訂閱之帳號。",
     "pluginLoginTimeout": "登入逾時，請重試。",
     "pluginLoginBusy": "方登入，請俟其畢。",
     "pluginLoginUnsupported": "法器不支援此登入之法。",
@@ -25870,6 +25877,7 @@
     "ready": "已連線",
     "signedOut": "須登入",
     "unavailable": "狀態暫不可得",
+    "statusUnconfirmed": "狀態待確認",
     "limited": "限額已盡",
     "remove": "移出帳號",
     "removeTitle": "移出 {{name}}？",

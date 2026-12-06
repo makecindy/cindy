@@ -429,3 +429,25 @@ it('passes sourceRoutesPayload and attaches expanded source route in CompanionMo
     authOwnerTesting.reset();
   }
 });
+
+it('exposes follow-default fallbackOption and catalogDeviceLabel in CompanionModelPicker', async () => {
+  const onFollowDefault = vi.fn(() => true);
+  await act(async () => root.render(createElement(CompanionModelPicker, {
+    visible: true,
+    deviceId: 'remote-mac',
+    deviceName: 'Studio Mac',
+    route,
+    followsDefault: true,
+    defaultModelLabel: 'Sonnet 4.6',
+    onFollowDefault,
+    onClose() {},
+    onClosed() {},
+    onSelect: () => true,
+  })));
+  expect(h.picker.unified.catalogDeviceLabel).toBe('Studio Mac');
+  expect(h.picker.unified.fallbackOption?.selected).toBe(true);
+  expect(h.picker.unified.fallbackOption?.title).toBe('models.unified.followDefault');
+  expect(h.picker.unified.fallbackOption?.subtitle).toBe('models.unified.currentlyUsing');
+  await h.picker.unified.fallbackOption.onSelect();
+  expect(onFollowDefault).toHaveBeenCalledOnce();
+});

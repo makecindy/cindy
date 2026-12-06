@@ -113,11 +113,12 @@ export async function finalizeAppliedSessionModelChoice(
   store: Pick<ReturnType<typeof createSessionModelChoiceStore>, 'read' | 'clear'>,
   sessionId: string,
   applyBinding: (binding: SessionModelChoiceCommit['binding']) => void,
+  knownChoice?: StoredSessionModelChoice,
 ): Promise<void> {
-  const record = await store.read(sessionId);
+  const record = knownChoice ?? await store.read(sessionId);
   if (record?.choice.kind !== 'applied') return;
   applyBinding(record.choice.binding);
-  await store.clear(sessionId, record.raw);
+  assertModelChoiceCurrent(await store.clear(sessionId, record.raw));
 }
 
 export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'>) {
@@ -139,7 +140,7 @@ export function createSessionModelChoiceStore(db: () => Pick<DbClient, 'drizzle'
         .where(stagedSessionChoicePredicate(sessionId)).limit(1);
       return parseSessionModelChoice(row?.raw ?? null);
     },
-    async write(sessionId: string, choice: SessionModelChoice, expected?: string) {
+    async write(sessionId: string, choice: SessionModelChoice, expected?: string | null) {
       const intent = choice.kind === 'manual' ? sanitizePendingRemoteModelChoice(choice.intent) : undefined;
       if (choice.kind === 'manual' && !intent) throwIpcError('INVALID_PARAMS', 'Invalid pending model choice');
       const raw = encode(intent ? { kind: 'manual', intent } : choice);

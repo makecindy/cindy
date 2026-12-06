@@ -26,7 +26,8 @@
     "priceAmounts": "Input {{input}} · Output {{output}}",
     "discountedVsStandard": "Scontato · {{percent}}% in meno rispetto al prezzo standard",
     "contextSuffix": "{{size}} di contesto",
-    "fastTag": "Veloce"
+    "fastTag": "Veloce",
+    "hiddenModels": "Nascosti ({{count}})"
   },
   "options": {
     "speed": {
@@ -91,6 +92,7 @@
     "favoriteChanged": "Questo preferito è stato modificato o rimosso. Annulla la modifica e riaprilo per riprovare.",
     "favoriteExists": "Questa configurazione è già nei Preferiti. Annulla la modifica per usarla.",
     "favorites": "Preferiti",
+    "favoritesEmpty": "Non ci sono ancora preferiti. Apri Altre impostazioni per un modello e salva la configurazione che usi più spesso. La vedrai qui.",
     "all": "Tutti i modelli",
     "recommended": "Consigliato",
     "source": "Origine",
@@ -141,7 +143,18 @@
       "expiringTotal": "{{percent}}% del totale",
       "expiringTotalTokens": "{{percent}}% del totale · circa {{tokens}} token"
     },
-    "brandTabs": "Filtra per produttore"
+    "brandTabs": "Filtra per produttore",
+    "addFavorite": "Aggiungi ai preferiti",
+    "removeFavorite": "Rimuovi dai preferiti",
+    "hostRoutedHarness": "Esegui tramite il runtime del plugin",
+    "catalogDevice": "Origine del catalogo: {{device}}",
+    "followDefault": "Usa il predefinito",
+    "followTask": "Segui l’attività",
+    "currentlyUsing": "In uso: {{model}}",
+    "draftSourceUnavailable": "L’origine selezionata non è disponibile. Scegli un modello per questa attività.",
+    "draftModelUnavailable": "Il modello selezionato non è disponibile. Scegli un modello per questa attività.",
+    "moreSettings": "Altre impostazioni…",
+    "subTabAll": "Tutti"
   },
   "modelGroups": {
     "title": "Gruppi di modelli",
@@ -204,7 +217,8 @@
       "routeDefault": "Predefinito dell'instradamento",
       "taskEffortHint": "Solo questa attività",
       "draftEffortHint": "Solo questa attività",
-      "customEffort": "Personalizzato",
+      "allRoutes": "Tutti",
+      "customRoutes": "Instradamenti personalizzati",
       "switchUnavailableWhy": "Al momento “{{name}}” non offre una fonte utilizzabile per questa attività. Il modello non è cambiato. {{reasons}}",
       "skippedSource": "{{source}}: {{reason}}",
       "switchFailedWhy": "Impossibile passare a “{{name}}”: {{reason}}",

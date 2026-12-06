@@ -193,7 +193,29 @@ export type ToolUseDescriptor =
       prompt?: string;
       detail?: string;
     }
+  | {
+      kind: 'wait';
+      toolName: string;
+      /** Optional planned wait duration in milliseconds (Codex `sleep`). */
+      durationMs?: number;
+    }
   | { kind: 'generic'; toolName: string; detail?: string };
+
+/** Format a wait/sleep duration concisely (`500ms`, `45s`, `1m`, `1m 30s`, `1h`, `1h 30m`). */
+export function formatWaitDuration(durationMs: number): string {
+  if (!Number.isFinite(durationMs) || durationMs < 0) return '0s';
+  if (durationMs > 0 && durationMs < 1000) return `${Math.round(durationMs)}ms`;
+  const totalSec = Math.round(durationMs / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  if (totalSec < 3600) {
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  }
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
 
 /** pi `edit` 的一段定向替换。 */
 export interface PiEditReplacement {
@@ -636,6 +658,11 @@ export function describeToolUse(
     case 'TodoWrite':
     case 'update_plan':
       return { kind: 'todo', toolName };
+    case 'sleep': {
+      const raw = inp?.durationMs ?? inp?.duration_ms;
+      const durationMs = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : undefined;
+      return { kind: 'wait', toolName, ...(durationMs !== undefined ? { durationMs } : {}) };
+    }
     case 'Task':
     case 'Agent': {
       const description = readNonEmptyString(inp?.description);
