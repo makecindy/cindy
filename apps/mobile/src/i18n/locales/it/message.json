@@ -502,7 +502,12 @@
     "learnBusyBody": "Un'attività di apprendimento è già in corso. Riprova quando sarà terminata.",
     "learnFailedBody": "Impossibile avviare: {{detail}}",
     "unknownError": "Errore sconosciuto",
-    "goalNetworkResumed": "Connessione ripristinata — ripresa dell'obiettivo"
+    "goalNetworkResumed": "Connessione ripristinata — ripresa dell'obiettivo",
+    "taskMove": {
+      "moved": "Spostata da {{from}} a {{to}}",
+      "modelChanged": "{{from}} non è disponibile qui. L’attività prosegue con {{to}}",
+      "anotherComputer": "un altro computer"
+    }
   },
   "queuePresentation": {
     "panel": {

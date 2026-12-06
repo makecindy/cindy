@@ -3,7 +3,8 @@ import { withScheduledModelDispatch } from '../remote-agent/controller/scheduled
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
-import { invalidateBailianCodingSession, invalidateChangedBailianCodingBinding, mutateBailianPersonalUsage, setBailianCodingUsageAdapter, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
+import { createQianfanPersonalUsageAdapter } from '../maker-host/qianfan-personal-usage.desktop.js';
+import { isQianfanPersonalUsageProviderId, readQianfanPersonalUsage, setQianfanPersonalUsageAdapter, invalidateBailianCodingSession, invalidateChangedBailianCodingBinding, mutateBailianPersonalUsage, setBailianCodingUsageAdapter, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoice, type SessionModelChoiceCommit, type StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
@@ -480,10 +481,12 @@ import {
   deriveAutoTitleSeed,
   isAutomaticInputOriginKind,
   normalizeAgentInputClearBoundaryMs,
+  sanitizeSessionRefDevices,
   serializeSessionReferencePayload,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
   HOST_ONLY_AGENT_PREFIX,
   type AgentInputClearBoundaryOpts,
+  type AgentInputTextEditOpts,
   type AgentInputCreateOpts,
   type AgentInputQueuedMessage,
   type AgentInputSessionRef,
@@ -1178,6 +1181,7 @@ import {
 } from '../maker-host/pi-package-mutation-grant.js';
 import { onCodexAutoResetRestored, readXaiSubscriptionUsageSnapshotForDeviceLink, readClaudeSubscriptionUsageSnapshotForDeviceLink, readCodexAccountUsageSnapshotWithWebRefresh, readCodexRateLimitsForHost } from './usage.js';
 import { requireEnum, requireObject, throwIpcError } from '../utils/ipcValidate.js';
+import { assertTaskAcceptsInput, movedTaskRejection } from '../task-migration/moveFence.js';
 import { applyPersistedCindyMakeMarker } from './cindyMakeSessionStart.js';
 import { createLocalRouteAdmission } from './localRouteAdmission.js';
 import { assertCindyMakeEnabled, assertCindyMakeSessionAvailable } from '../cindy-make/featureGate.js';
@@ -1896,7 +1900,12 @@ import {
   type MainOwnedInputBoundaryStamp,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
-import { resolveAgentSendToSessionHint, type AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import {
+  resolveAgentSendToSessionHint,
+  resolveAgentSessionReadHint,
+  type AgentSendToSessionHint,
+  type AgentSessionReadHint,
+} from '@cindy/maker-shared/agent-input-projection';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../i18n.desktop.js';
 import {
   buildUiLanguageErrorNote,
@@ -5229,6 +5238,16 @@ function notifyInputHandoffOwner(sessionId: string, snapshot: InputHandoffSnapsh
 let inputHandoffContinuation:
   | ((sessionId: string, requestId: string, message: string, route: HostWakeRoute | undefined) => Promise<void>)
   | null = null;
+let taskMoveContinuation: ((sessionId: string, clientId: string, message: string) => Promise<void>) | null =
+  null;
+/**
+ * Starts the first turn of a task that just moved here from another computer, with a hidden
+ * prompt. Runs under the stored route and permission mode; the client id keeps it idempotent.
+ */
+export async function continueMovedTask(sessionId: string, clientId: string, message: string): Promise<void> {
+  if (!taskMoveContinuation) throw new Error('MIGRATION_HOST_NOT_READY');
+  await taskMoveContinuation(sessionId, clientId, message);
+}
 initInputHandoffService({
   broadcast: (channel, payload) => {
     broadcastToAllWindows(channel, payload);
@@ -6456,6 +6475,15 @@ let pendingAgentSwitchApplyHolder:
     assertModelCurrent?: () => void,
   ) => Promise<{ release: () => void; selection?: ScheduledModelSelection }>) | null = null;
 let cancelPendingAgentSwitchHolder: ((sessionId: string) => Promise<void>) | null = null;
+let recoverScheduledBoundModelGroupHolder:
+  ((sessionId: string, modelGroupId: string, signal?: AbortSignal) => Promise<boolean>) | null = null;
+export async function recoverScheduledBoundModelGroup(
+  sessionId: string,
+  modelGroupId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  return await recoverScheduledBoundModelGroupHolder?.(sessionId, modelGroupId, signal) ?? false;
+}
 type ScheduledBillingFallback = (sessionId: string, model: string, providerId: string) => Promise<ScheduledModelSelection | null>;
 let scheduledBillingFallback: ScheduledBillingFallback | undefined;
 export const resolveScheduledBillingFallback: ScheduledBillingFallback = async (...args) =>
@@ -9387,6 +9415,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       supportsScheduleWebhookMaxRuns: true,
       // 定时任务能存模型组(模式)；旧端会丢掉 modelGroup 后照样报成功，调用方须先看到此能力。
       supportsScheduleModelGroup: true,
+      supportsScheduleGroupDelivery: true,
       // Remote schedule_create checks workingDir on this computer before insert.
       // Older peers accept maker:schedule:create without that check; callers must
       // see this flag or refuse instead of storing a missing path.
@@ -9630,8 +9659,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const bailianUsage = createBailianPersonalUsageAdapter(bailianOwner);
   const bailianCodingUsage = createBailianPersonalUsageAdapter(bailianOwner, 'coding-plan');
   setBailianPersonalUsageAdapter(bailianUsage);
+  const qianfanUsage = createQianfanPersonalUsageAdapter(() => {
+    const session = getActiveAppSession();
+    return JSON.stringify({ dataOwnerId: session.dataOwnerId, generation: session.generation });
+  }, isQianfanPersonalUsageProviderId);
+  setQianfanPersonalUsageAdapter(qianfanUsage);
   setBailianCodingUsageAdapter(bailianCodingUsage);
-  onAppSessionInvalidated(() => { void bailianUsage.clear(); });
+  onAppSessionInvalidated(() => { void bailianUsage.clear(); void qianfanUsage.clear(); });
   onAppSessionInvalidated(invalidateBailianCodingSession);
 
   configureModelSettingsActions(registerProviderHandlers(cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()), {
@@ -9664,7 +9698,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     finalizeCodexCustomProviderHostChange: finalizeCodexAfterAuthModeChange,
     cancelCodexCustomProviderHostChange: cancelCodexAuthModeChange,
     beginRouteMutation: (providerId) => beginProviderRouteMutation(providerId),
-    broadcastChanged: () => { invalidateKimiAccountUsage(); invalidateChangedBailianCodingBinding(); broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); },
+    broadcastChanged: () => { invalidateKimiAccountUsage(); invalidateChangedBailianCodingBinding(); void qianfanUsage.clearIneligible(); broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); },
     kickProviderGroupReshare: (reason) => providerGroupReshare.kick(reason),
     listProviderIds: () => orderableProviderIds(getDesktopSelectableCatalog().providers),
     setProviderOrder: (providerIds) => setProviderOrder(providerIds),
@@ -9681,6 +9715,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         broadcastToAllWindows('maker:provider:bailian-quota-changed', {}, scope);
         getQuotaOverviewService().rebuildLocalQuotaView();
       }
+      return result;
+    },
+    qianfanQuotaConnection: async (providerId, action) => {
+      const scope = captureDataOwnerBroadcastScope();
+      const result = await readQianfanPersonalUsage({ providerId }, action);
+      if (result.status !== 'unsupported') broadcastToAllWindows('maker:provider:qianfan-quota-changed', {}, scope);
       return result;
     },
     accountUsage: (input, allowLocalBailian) => readProviderAccountUsage(input, undefined, allowLocalBailian),
@@ -10786,6 +10826,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function assertReviewExternalInputAllowed(sessionId: string): Promise<void> {
+    // A task moving to (or already continued on) another computer takes no input here.
+    assertTaskAcceptsInput(sessionId);
     const source = await readSessionSource(sessionId);
     assertCindyMakeSessionAvailable(source);
     if (source === 'plugin-page') throwIpcError('UNSUPPORTED_CAPABILITY', 'Page tasks do not accept Agent input');
@@ -11720,6 +11762,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         remoteHostId: o.remoteHostId,
         reviewMode: o.reviewMode,
         supportsRemote: options.supportsRemoteSessionHandoff === true,
+      }),
+      sessionReadHint: resolveAgentSessionReadHint({
+        agentKind: o.agentKind,
+        remoteHostId: o.remoteHostId,
+        reviewMode: o.reviewMode,
+        supportsRemote: true,
+        supportsTaskDigest: true,
+        hasHelperMcp: o.agentKind === 'acp'
+          ? session.hasAcceptedMcpServer('cindy_helper') === true
+          : Boolean(o.remoteHostId && o.botRuntimeProfile),
+        selfDeviceId: getSelfDeviceId(),
       }),
     });
     wireSessionToIpc(session);
@@ -13943,6 +13996,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const pending = receiver === 'send' ? agentSwitchPending.get(sessionId) : undefined;
     return pending && pending.targetAgentKind !== hint?.agentKind ? undefined : hint;
   }
+  function confirmedSessionReadHint(
+    sessionId: string,
+    receiver: 'live' | 'send' = 'send',
+  ): AgentSessionReadHint | undefined {
+    const hint = (maker.getSession(sessionId) as { sessionReadHint?: AgentSessionReadHint } | null | undefined)
+      ?.sessionReadHint;
+    const pending = receiver === 'send' ? agentSwitchPending.get(sessionId) : undefined;
+    return pending && pending.targetAgentKind !== hint?.agentKind ? undefined : hint;
+  }
   // User send intent owns the next route boundary, including automatic requests
   // that read the runtime generation after the picker accepted that intent.
   const canApplyAutomaticRuntimeSelection = createCanApplyAutomaticRuntimeSelection({ agentSwitchPending });
@@ -14370,7 +14432,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       agentHandoffPending.set(sessionId, handoff, expectedGeneration),
     readPendingHandoffGeneration: (sessionId) => agentHandoffPending.readGeneration(sessionId),
     onCommitted: (
-      { sessionId, deletedClientIds, subagentRunIds, updatedAt, preview, lastUserTurnFromAutomation },
+      { sessionId, deletedClientIds, subagentRunIds, updatedAt, preview },
       requestedClientId,
     ) => {
       broadcastMessageDeleted({
@@ -14388,7 +14450,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sdkSessionId: null,
         updatedAt: new Date(updatedAt).toISOString(),
         preview,
-        ...(lastUserTurnFromAutomation !== undefined ? { lastUserTurnFromAutomation } : {}),
       });
     },
     withCloseSuppressed: withRehydrateCloseSuppressed,
@@ -14681,6 +14742,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return resolveBuiltinPermissionMode(agent, savedMode);
     },
     getLiveSession: (sid) => maker.getSession(sid),
+    closeSession: (sid) => maker.closeSession(sid, 'runtime-refresh'),
   });
   const updateSavedScheduledAxis = createUpdateSavedScheduledAxis({
     readUsableAgentDeviceProviders, updateScheduledPreference, getDesktopProviderService,
@@ -15296,9 +15358,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             + 'Ask the user to send it in the group chat instead.',
         };
       }
-      return isShadowedCompanionSession(link, isCompanionShadowed)
-        ? { ok: false as const, errorCode: 'AGENT_NOT_READY' as const, message: SHADOWED_COMPANION_INPUT_MESSAGE }
-        : null;
+      if (!isShadowedCompanionSession(link, isCompanionShadowed)) return null;
+      // The receiving host can still prove this handoff never reached queue admission.
+      // Demotion during dispatch must keep its uncertain AGENT_NOT_READY result.
+      return {
+        ok: false as const,
+        errorCode: params.taskActionDeliveryGuard ? 'HOST_NOT_READY' as const : 'AGENT_NOT_READY' as const,
+        message: SHADOWED_COMPANION_INPUT_MESSAGE,
+      };
     };
 
     let dispatchRejectedForDemotion = false;
@@ -16752,6 +16819,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!result.ok) throw new Error(`Input handoff continuation not accepted: ${result.errorCode}`);
   };
 
+  // A task moved here from another computer: its first turn here, like a background wake-up, but
+  // outside the device-link call that delivered it (that controller's context never applies).
+  taskMoveContinuation = (sessionId, clientId, message) =>
+    runOutsideDeviceLinkInvokeContext(() => runTaskActionRequest(async () => {
+      await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+      const result = await sendToSessionInternal({
+        targetSessionId: sessionId,
+        message,
+        persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
+        clientId,
+        forceQueue: true,
+        inheritTargetPlanMode: true,
+        resumeWithStoredPermissionMode: true,
+      }, 'bot');
+      if (!result.ok) throw new Error(`Task move continuation not accepted: ${result.errorCode}`);
+    }));
+
   // 远程执行器（cindy_exec）工作类后台命令自然退出时自动续跑：会话能立刻开始新一轮时直接拉起；这一轮还在跑、
   // 已有输入排队，或派发会被已保存路由的空闲等待／伙伴能力刷新放回队列时先暂存、收尾后再投递，不在排队区停成
   // 一行「系统指令」。模型已用 BashOutput 读到完成态时撤回，保留目标会话原 planMode 与权限档。
@@ -16806,6 +16890,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return res.ok ? { ...res, wakeKind: res.wakeKind === 'provisioning' ? 'queued' : res.wakeKind } : res;
   };
   registerSessionHandoffIpc({
+    movedTask: movedTaskRejection,
     supportsPluginEngineCreate: true,
     supportsModelGroupCreate: true,
     supportsAsyncWorktreeCreate: true,
@@ -16976,6 +17061,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
 
   bindFeishuCardInput(async (targetSessionId, clientId, message, check, _companion, feishuGuestScope, feishuCardReply) => {
+    // A card of a task that moved away never delivers here; the card closes (TASK_MOVED) or
+    // waits for the move to end (TASK_MOVING) instead of failing as unavailable.
+    const moved = movedTaskRejection(targetSessionId);
+    if (moved) throw new Error(moved.message);
     await inputCoordinator.ensureQueueRestored(targetSessionId);
     check();
     if (inputCoordinator.hasKnownClientId(targetSessionId, clientId) ||
@@ -21250,7 +21339,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           eq(sessions.source, 'bot'),
           eq(sessions.status, 'active'),
         )).limit(1);
-      if (!row) return null;
+      // Displaying route choices is read-only. Applying one can rebuild the engine and
+      // hand off history, so a companion already running elsewhere must skip reconciliation.
+      if (!row || (purpose === 'apply' && isShadowedCompanionSession(row, isCompanionShadowed))) return null;
       const groupRoute = groupModelOverrideForLane(row);
       const selection = groupRoute
         ? { chain: [groupBotModelRoute(groupRoute)], followsCindyDefault: false }
@@ -21268,6 +21359,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(modelGroupsSignature !== undefined ? { modelGroupsSignature } : {}),
         scheduledModelBaseline: row.scheduledModelBaseline,
         followsCindyDefault: selection.followsCindyDefault,
+        isReadOnlyCopy: () => isShadowedCompanionSession(row, isCompanionShadowed),
         current: {
           agentDeviceId: row.agentDeviceId,
           agentKind: currentAgentKind,
@@ -21690,6 +21782,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       options,
     );
 
+  recoverScheduledBoundModelGroupHolder = (sessionId, modelGroupId, signal) =>
+    withSendToSessionLock(sessionId, async () => {
+      signal?.throwIfAborted();
+      const result = await runDesktopModelGroupBeforeSend(sessionId, {
+        scheduled: true,
+        bootstrapAfterSwitch: false,
+        fallbackSelection: { type: 'route', id: modelGroupId },
+        forceCurrentUnavailable: true,
+        signal,
+      });
+      return result.switched;
+    });
+
   // Assembled before the runtime selection and the other helpers below; each is read when a fallback runs.
   const maybeApplySessionRuntimeFallback = createSessionRuntimeFallback<Session>({
     maker,
@@ -22035,7 +22140,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) => commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
     setSessionRuntime: createSessionControlRuntimeWriter({
       agentSwitchPending, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService,
-      keepSessionTaskChoice, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
+      keepSessionTaskChoice, readSessionRuntimeProfiles,
+      readAcpSessionRuntimeProfiles: (id) => readAcpSessionRuntimeProfiles(id, sid => maker.getSession(sid)),
+      readUsableAgentDeviceProviders,
       shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection: (...args) => applySessionRuntimeSelection(...args),
       runtimeSelectionRequiresModelWindowConfirmation,
       settlePendingRuntimeControlIfIdle: (sessionId) => {
@@ -22898,7 +23005,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (!sessionRuntimeGenerationMatches(found.sessionId, generation)) throw generationConflict;
         };
         const setBuiltinWorkerRuntime = async (params: Parameters<typeof sessionControlService.setSessionRuntime>[0]) => {
-          const result = await sessionControlService.setSessionRuntime(params);
+          const result = await sessionControlService.setSessionRuntime({ ...params, builtinSourceOnly: true });
           if (!result.ok) return result;
           const agentKind = builtinAgentKindOrNull(result.effectiveProfile.agentKind);
           return agentKind
@@ -25056,6 +25163,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
     sendToSessionHint: confirmedSendToSessionHint,
+    sessionReadHint: confirmedSessionReadHint,
     workerInputs,
     sendToAgent: async (sessionId, message, createOpts, sendOpts) => {
       try {
@@ -26115,6 +26223,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     delete normalized.uiLanguage;
     delete normalized.classicalStyle;
     const refs = requireSessionRefs(normalized.sessionRefs);
+    const sanitizedRefDevices = sanitizeSessionRefDevices(normalized.sessionRefDevices);
+    if (sanitizedRefDevices) normalized.sessionRefDevices = sanitizedRefDevices;
+    else delete normalized.sessionRefDevices;
     if (!isDeviceLinkInvoke()) {
       // preload/renderer 不属于可信边界，不能直接注入历史正文。
       delete normalized.trustedSessionReferenceContexts;
@@ -27336,6 +27447,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         contexts,
         remote,
         (updated) => stampQueuedEditProvenance(sid, updated, remote, editor),
+        sanitizeSessionRefDevices((opts as AgentInputTextEditOpts | null)?.sessionRefDevices),
       );
     },
   );

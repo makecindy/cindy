@@ -1,4 +1,20 @@
 {
+  "questions": {
+    "title": "Navigazione tra le domande",
+    "current": "Domanda attuale",
+    "loadEarlier": "Carica le domande precedenti",
+    "loading": "Caricamento…",
+    "count_one": "{{count}} domanda",
+    "count_other": "{{count}} domande",
+    "attachments_one": "{{count}} allegato",
+    "attachments_other": "{{count}} allegati",
+    "all": "Tutte",
+    "mine": "Le mie",
+    "showAll": "Mostra tutte le domande",
+    "onlyMine": "Mostra solo le mie domande",
+    "count_many": "{{count}} domande",
+    "attachments_many": "{{count}} allegati"
+  },
   "githubPrs": {
     "status": {
       "open": "Apri",
@@ -436,6 +452,8 @@
       "failed": "Cambio non riuscito",
       "usingPrevious": "Questo messaggio usa {{actual}}; {{target}} non è pronto."
     },
+    "taskMoved": "L’attività ora continua su {{name}}. Questa copia è di sola lettura.",
+    "taskMoving": "Spostamento su {{name}}… L’attività non riceve nuovi messaggi fino al termine dello spostamento.",
     "thinkingShare": "Ragionamento",
     "preparing": "Preparazione…"
   },

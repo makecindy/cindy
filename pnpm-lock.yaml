@@ -709,6 +709,9 @@ importers:
       '@cindy/maker-core':
         specifier: workspace:*
         version: link:../../packages/maker-core
+      '@cindy/maker-remote-ssh':
+        specifier: workspace:*
+        version: link:../../packages/maker-remote-ssh
       '@cindy/maker-shared':
         specifier: workspace:*
         version: link:../../packages/maker-shared
@@ -1084,6 +1087,9 @@ importers:
       '@cindy/agent-net-protocol':
         specifier: workspace:*
         version: link:../agent-net-protocol
+      '@cindy/device-link-relay':
+        specifier: workspace:*
+        version: link:../device-link-relay
       '@cindy/device-link-sharing':
         specifier: workspace:*
         version: link:../device-link-sharing

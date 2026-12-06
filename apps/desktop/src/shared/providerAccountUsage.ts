@@ -1,4 +1,5 @@
 import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
+import type { QianfanPersonalUsageSnapshot } from './qianfanPersonalUsage';
 import type { BailianCodingUsageSnapshot } from './bailianCodingUsage';
 /**
  * providerAccountUsage —— API Key 计费供应商的账户余额 / 用量快照（renderer ↔ main 共享形状）。
@@ -74,6 +75,7 @@ export type ProviderAccountUsageSnapshot =
   | StepFunPlanUsageSnapshot
   | CommandCodeUsageSnapshot
   | BailianPersonalUsageSnapshot
+  | QianfanPersonalUsageSnapshot
   | BailianCodingUsageSnapshot
   | MimoTokenPlanUsageSnapshot;
 

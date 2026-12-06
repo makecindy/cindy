@@ -261,6 +261,7 @@ import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
+import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
 import { Tip } from '@/components/ui/tooltip';
 import { RunningTokenCount } from './RunningTokenCount';
@@ -268,6 +269,7 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useSilentEncryptedRetry } from '@/hooks/useSilentEncryptedRetry';
 import { PluginEngineUsageChip } from '@/components/status/PluginEngineUsageChip';
 import { TodaySpendChip } from '@/components/status/TodaySpendChip';
+import type { SessionQuotaRoutingContext } from '@/components/status/useSessionQuotaInsights';
 import { ContextCapacityRing, formatTokenCount, getModelContextWindow } from '@/components/status/ContextCapacityRing';
 import { TopRightChipStack, TopRightChipStackProvider } from '@/components/chat/TopRightChipStack';
 import { DiffPanelContainer } from '@/components/diff-panel/DiffPanelShell';
@@ -310,6 +312,9 @@ import {
   resolveManualCompactChannel,
   useAgentCapabilities,
 } from '@/hooks/useAgentCapabilities';
+import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud';
+import { RejectedCompanionSessionBanner } from '@/features/bots/CompanionShadowBanner';
+import { refreshCompanionCloud } from '@/features/bots/companionCloudStore';
 import { useLiveErrorSourceProvider } from '@/hooks/useLiveErrorSourceProvider';
 import { resolveFastSupported } from '@/lib/providerModels';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
@@ -1122,7 +1127,7 @@ function CCAgentSessionContent({
   disableAutofocus = false,
   focusComposerOnOpen = false,
   shortcutFocusKey,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   botMentions,
   botIdentity,
   botInvitationStage,
@@ -1377,6 +1382,8 @@ function CCAgentSessionContent({
     sessionId && sessionBase
       ? sessionSnapshotPatchBufferRef.current.merge(sessionId, sessionBase)
       : null;
+  // Moving to, or continued on, another computer: this copy takes no input (the host enforces it).
+  const readOnly = readOnlyProp || !!session?.taskMove;
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
   useEffect(() => {
     if (!sessionId || !session || !canNavigateSession || readOnly
@@ -2288,6 +2295,11 @@ function CCAgentSessionContent({
   });
   // 待切到插件引擎(docs/plans/acp-plugin-bridge.md)的意图只交给模型选择器呈现；内置引擎的展示、
   // 能力、登录检查与发送只看切到内置引擎的意图，与没有插件引擎时一致。
+  const rejectedByCompanionHome = !!error?.includes(SHADOWED_COMPANION_INPUT_MESSAGE);
+  useEffect(() => {
+    // The queue projection and the companion-home notification arrive independently.
+    if (rejectedByCompanionHome && !remoteDeviceId) refreshCompanionCloud();
+  }, [rejectedByCompanionHome, remoteDeviceId, sessionId]);
   const agentSwitchIntent = builtinAgentSwitchIntent(storedAgentSwitchIntent);
   const pluginEngineSwitchIntent = pluginEngineAgentSwitchIntent(storedAgentSwitchIntent);
   useBotIslandVisibleSession(
@@ -2872,11 +2884,12 @@ function CCAgentSessionContent({
     : null;
   // 底部用量 chip 按意图显示下一轮的模型与来源;余量同样读下一轮 Agent 所在那台的账号
   // (远程 Agent,本机任务或远程控制的任务都一样),不读任务所在电脑的同名账号。
-  const pluginUsageKey = pluginEngineKeyFromProviderId(pluginEngineSwitchIntent?.providerId ??
-    (pluginEngineTask && !agentSwitchIntent ? session?.providerId : null));
   const usageChipProviderId = agentSwitchIntent
     ? agentSwitchIntent.providerId
     : (pluginEngineSwitchIntent?.providerId ?? session?.providerId ?? null);
+  const pluginUsageKey = pluginEngineKeyFromProviderId(
+    pluginEngineSwitchIntent || (pluginEngineTask && !agentSwitchIntent) ? usageChipProviderId : null,
+  );
   const usageAccount = useMemo(
     () =>
       resolveUsageAccountLocation({
@@ -3358,6 +3371,21 @@ function CCAgentSessionContent({
       }
     : null), [viewVisible, sessionId, remoteDeviceId, session?.remoteHostId, usageAccount.kind, modelGroupsTaskDeviceId, modelGroupsConfig,
     taskMixedRouteId, usageChipProviderId, taskMixedModelId, taskMixedModelName, agentStatus.isRunning]);
+  const historyIncludesInheritedUsage = Boolean(
+    session?.parentSessionId || session?.forkedAtMessageId || session?.source === 'side-chat' || session?.sideChatPromoted,
+  );
+  const sessionQuotaRoutingContext = useMemo<SessionQuotaRoutingContext>(() => ({
+    binding: usageSwitchPending ? null : effectiveManagedBinding,
+    modelGroupsConfig,
+    lastRouteChange: session?.runtimeLastRouteChange ?? null,
+    clearedAt: session?.clearedAt,
+    historyIncludesInheritedUsage,
+    deviceNameFor: modelGroupSwitchLocationName,
+    taskHostDeviceName: controlledDeviceName ?? (remoteDeviceId ? t('bots.cloud.unknownDevice') : null),
+    providers,
+    pluginEngines: usageCatalogue ?? pluginEngines,
+  }), [usageSwitchPending, effectiveManagedBinding, modelGroupsConfig, session?.runtimeLastRouteChange,
+    session?.clearedAt, historyIncludesInheritedUsage, modelGroupSwitchLocationName, controlledDeviceName, remoteDeviceId, providers, usageCatalogue, pluginEngines, t]);
   const taskModelGroupSwitchBusy = useSyncExternalStore(
     subscribeAgentSwitchPending,
     () => !!sessionId && hasPendingAgentSwitchOperation(sessionId),
@@ -6992,6 +7020,8 @@ function CCAgentSessionContent({
   const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
     ? sharedTaskRecovery.openModelPicker : undefined;
   const queueNotices = <>
+            {rejectedByCompanionHome && sessionId && !remoteDeviceId && !botChatIdentity && !readOnly
+              ? <RejectedCompanionSessionBanner sessionId={sessionId} /> : null}
             {/* Error display.
               - agentKind 传到 ErrorBanner 让 codex 401 / Missing bearer 不仅在远端
                 能 hide Retry (走 syncCodexAuth 引导), 本地 codex session 401 也能
@@ -7675,6 +7705,10 @@ function CCAgentSessionContent({
             {/* worktree 恢复横幅(P1):worktree 已被回收(目录缺失、分支还在)时
               提供一键恢复。组件自查 restore-status,非 restorable 自渲染 null;
               与 error/streaming 互斥条件从轻——目录缺失是持续状态,不依赖错误出现。 */}
+            {viewVisible && session && !readOnlyProp && (
+              <TaskMoveBanner session={session} style={{ width: inputWidth }} />
+            )}
+
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
               <WorktreeRestoreBanner
                 key={JSON.stringify([rightSidebarDeviceLinkDeviceId, sessionId])}
@@ -7848,8 +7882,9 @@ function CCAgentSessionContent({
                 ) : null}
               </InteractionPromptHost>
               </div>
-              {/* 会话内 /goal 进行中状态条(composer 上方);无 goal 时返回 null 不占位。 */}
-              {!isSharedTaskPeer(remoteDeviceId ?? '') && <GoalIndicator sessionId={sessionId} />}
+              {/* 会话内 /goal 进行中状态条(composer 上方);无 goal 时返回 null 不占位。
+                  A task moving or moved to another computer took its goal along: nothing to act on here. */}
+              {!isSharedTaskPeer(remoteDeviceId ?? '') && !session?.taskMove && <GoalIndicator sessionId={sessionId} />}
               {/* Only the compact bar reserves composer space; its transcript is a
                   dismissible popover, so expansion does not move the main timeline. */}
               {voiceSurfaceAvailable && sessionId ? (
@@ -7999,6 +8034,10 @@ function CCAgentSessionContent({
                   // Without same-turn input (or while execution-paused), Enter and Cmd/Ctrl+Enter both queue and the send tip offers no steer.
                   onQueueSteer={steerUnsupported || executionPaused ? undefined : steerQueuedMessage}
                   steeringQueueClientIds={steeringQueueClientIds}
+                  completedReplyRevision={viewVisible && session?.id === sessionId && session?.lastTurnEndedAt
+                    && (session.activeTurnStartedAt ?? 0) < session.lastTurnEndedAt
+                    && sideChatMessages.findLast(m => m.role === 'user' || m.role === 'assistant' || m.role === 'error')?.role === 'assistant'
+                    ? session.lastTurnEndedAt : null}
                   messages={sideChatMessages}
                   placeholder={
                     botChatIdentity
@@ -8239,15 +8278,23 @@ function CCAgentSessionContent({
                       && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
                       <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine])}
                         engineKey={pluginUsageKey} name={usageEngine?.name} deviceId={taskAccountDeviceId}
+                        providerId={usageChipProviderId}
                         modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
                         modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
                         running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined}
+                        taskSessionId={sessionId}
+                        sessionInitialMoney={session?.totalMoney ?? null}
+                        sessionInitialCostUsd={session?.totalCostUsd ?? null}
+                        sessionInitialUsdApproximate={session?.totalCostUsdIsApproximate}
+                        sessionInitialTokens={session?.totalTokenUsage ?? null}
+                        routingContext={sessionQuotaRoutingContext}
                         mixedBalance={mixedBalance} />
                     )}
                     {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
                       <TodaySpendChip
                         vendorKey={normalizeDbAgentKind(displayAgentKind)}
                         modelId={agentSwitchIntent?.model ?? session?.model ?? null}
+                        modelName={taskMixedModelName}
                         providerId={usageChipProviderId}
                         sessionId={sessionId}
                         sessionInitialMoney={session?.totalMoney ?? null}
@@ -8258,6 +8305,7 @@ function CCAgentSessionContent({
                         deviceLinkDeviceId={remoteDeviceId ?? null}
                         usageAccount={usageAccount}
                         mixedBalance={mixedBalance}
+                        routingContext={sessionQuotaRoutingContext}
                       />
                     )}
                     </>)}</TaskMixedBalanceScope>

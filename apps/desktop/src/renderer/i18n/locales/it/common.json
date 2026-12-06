@@ -111,6 +111,13 @@
         "updating": "La connessione a Bailian è cambiata. Aggiorna per caricare la quota."
       }
     },
+    "qianfan": {
+      "title": "Baidu Qianfan Token Plan",
+      "note": "Mostra la quota dell’account Baidu con cui accedi, senza verificare se corrisponde alla chiave del modello. La connessione resta attiva fino alla chiusura di Cindy.",
+      "connect": "Collega la quota Qianfan",
+      "disconnect": "Scollega la quota Qianfan",
+      "tokensLine": "{{remaining}} / {{total}} token rimanenti"
+    },
     "bailianCodingConfirm": "Conferma associazione account",
     "bailianCodingNote": "Verifica che il Coding Plan dell’account Bailian a cui hai effettuato l’accesso sia quello usato da questa connessione. La quota proviene dall’account che associ per questa sessione dell’app.",
     "commandCode": {
@@ -243,41 +250,98 @@
     "uploadDetails": "Cosa viene caricato"
   },
   "taskMove": {
-    "upgradeComputer": "La versione di Cindy su questo computer non supporta lo spostamento delle attività. Aggiorna Cindy su “{{name}}” per usare questa funzionalità.",
     "sourceProjects": "Progetti sul computer dell’attività",
     "otherComputers": "Copia su un altro computer",
+    "toComputer": "{{name}}…",
+    "dialog": {
+      "title": "Continua su un altro computer",
+      "description": "L’attività si sposta sul computer scelto con la conversazione e i file del progetto e continua lì. La copia su questo computer diventa di sola lettura.",
+      "device": "Sposta su",
+      "unavailable": {
+        "offline": "Offline",
+        "remoteControl": "Controllo remoto disattivato",
+        "upgrade": "Serve un aggiornamento di Cindy",
+        "model": "Nessun modello per questa attività",
+        "unreachable": "Non raggiungibile"
+      },
+      "sourceUpgrade": "Aggiorna Cindy sul computer in cui si trova l’attività per poterla spostare.",
+      "autoContinue": "Continua automaticamente all’arrivo",
+      "autoContinueOn": "L’attività riprende da dove era rimasta appena arriva.",
+      "autoContinueOff": "L’attività attende il tuo prossimo messaggio sul computer di destinazione.",
+      "running": "L’attività è in corso",
+      "whenRunning": {
+        "wait": "Sposta al termine di questo turno (un nuovo messaggio la mantiene qui)",
+        "stop": "Interrompi ora e sposta"
+      },
+      "bindings": "Questi elementi restano su questo computer e vengono messi in pausa dopo lo spostamento. Configurali di nuovo sul computer di destinazione se ti servono:",
+      "bindingsMove": "Questi elementi si spostano con l’attività e continuano a funzionare sul computer di destinazione:",
+      "leavesBehind": "Non sono inclusi i file esterni alla cartella del progetto, i processi e i server in esecuzione, né gli accessi e le impostazioni di questo computer.",
+      "start": "Sposta su {{name}}"
+    },
+    "bindings": {
+      "schedule": "Automazione",
+      "scheduleNamed": "Automazione “{{name}}”",
+      "goal": "Obiettivo",
+      "share": "Link di condivisione",
+      "im": "Conversazione di messaggistica",
+      "bot-route": "Conversazione con un bot",
+      "withReason": "{{label}} ({{reason}})"
+    },
+    "bindingReasons": {
+      "webhook": "l’indirizzo del webhook appartiene a questo computer",
+      "script": "lo script viene eseguito su questo computer",
+      "teammate": "routine di un amico",
+      "failed": "impossibile configurarlo sul computer di destinazione"
+    },
+    "banner": {
+      "waiting": "L’attività verrà spostata su {{name}} al termine di questo turno.",
+      "keepHere": "Mantieni qui",
+      "moving": "Spostamento su {{name}}…",
+      "movingProgress": "Spostamento su {{name}}… {{percent}}%",
+      "movingLocked": "L’attività non riceve nuovi messaggi fino al termine dello spostamento.",
+      "cancel": "Annulla spostamento",
+      "confirming": "Non è stato possibile confermare che {{name}} abbia ricevuto l’attività. Questa copia resta bloccata finché non sarà possibile verificarlo.",
+      "interrupted": "Lo spostamento su {{name}} si è interrotto.",
+      "retry": "Riprova",
+      "moved": "L’attività ora continua su {{name}}. Questa copia è di sola lettura.",
+      "open": "Apri su {{name}}",
+      "pausedBindings_one": "In pausa su questo computer: {{list}}. Configuralo di nuovo su {{name}} se ti serve.",
+      "pausedBindings_other": "In pausa su questo computer: {{list}}. Configurali di nuovo su {{name}} se ti servono.",
+      "movedBindings_one": "Spostato con l’attività su {{name}}: {{list}}.",
+      "movedBindings_other": "Spostati con l’attività su {{name}}: {{list}}.",
+      "listSeparator": ", ",
+      "skipped_one": "{{count}} elemento non spostato",
+      "skipped_other": "{{count}} elementi non spostati",
+      "failed": "Impossibile spostare l’attività su {{name}}. {{reason}} L’attività è ancora qui e funziona come prima.",
+      "dismiss": "Chiudi",
+      "pausedBindings_many": "In pausa su questo computer: {{list}}. Configurali di nuovo su {{name}} se ti servono.",
+      "movedBindings_many": "Spostati con l’attività su {{name}}: {{list}}.",
+      "skipped_many": "{{count}} elementi non spostati"
+    },
+    "divider": {
+      "moved": "Spostata da {{from}} a {{to}}",
+      "modelChanged": "{{from}} non è disponibile qui. L’attività prosegue con {{to}}",
+      "anotherComputer": "un altro computer"
+    },
     "offline": "Offline",
     "loading": "Caricamento…",
     "retry": "Impossibile caricare. Riprova",
     "moved": "Attività spostata",
-    "failed": "Impossibile spostare l'attività. Interrompila, controlla la cartella di destinazione e riprova."
+    "failed": "Impossibile spostare l'attività. Interrompila, controlla la cartella di destinazione e riprova.",
+    "menuItem": "Continua su un altro computer…"
   },
   "taskMigration": {
-    "title": "Copia su {{name}}",
-    "description": "Crea una copia dell'attività su {{name}}.",
-    "bindingsNotice": "Le automazioni e le connessioni di messaggistica rimangono sul computer di origine e non vengono copiate.",
-    "limits": "Questa funzione e il controllo remoto devono essere abilitati su entrambi i computer. Prima interrompi le attività che usano questa cartella. Prima del trasferimento vengono controllati lo spazio su disco e la memoria disponibili sul computer di destinazione. Il computer di destinazione usa le proprie impostazioni del modello; le credenziali di accesso a Cindy e le impostazioni del computer non vengono trasferite.",
-    "device": "Copia su",
     "project": "Posizione di salvataggio",
     "newFolder": "Crea una nuova cartella senza sovrascrivere i file esistenti.",
     "dialogue": "Chat",
     "newProject": "Nuovo progetto",
+    "sameRepository": "Stesso repository (verrà clonato se manca)",
+    "sameRepositoryHint": "Se il repository è già presente, l’attività riceve un nuovo worktree al suo interno. In caso contrario, prima viene clonato sul computer di destinazione.",
     "noDevices": "Nessun computer disponibile. Collega un altro computer e abilita il controllo remoto su entrambi i computer.",
-    "openTarget": "Apri l'attività appena copiata",
-    "close": "Chiudi",
     "cancel": "Annulla",
-    "start": "Copia attività",
     "failed": "La copia non è stata completata. Controlla entrambi i computer prima di copiare di nuovo. ({{code}})",
     "errorPath": "File: {{path}}",
     "errorSize": "Richiede circa {{needed}}; il limite è di circa {{limit}}.",
-    "stages": {
-      "preparing": "Preparazione di un'istantanea…",
-      "transferring": "Trasferimento e verifica dei file in corso…",
-      "complete": "Copia completata",
-      "cancelled": "Copia annullata.",
-      "receiving": "Ricezione dei file…",
-      "active": "L'attività è pronta su questo computer."
-    },
     "errors": {
       "MIGRATION_TASK_RUNNING": "Interrompi l'attività prima di copiarla.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Un'altra attività sta usando questa directory. Interrompila prima di riprovare.",
@@ -299,43 +363,27 @@
       "MIGRATION_NONPORTABLE_PATH": "Il progetto contiene nomi di file che altri sistemi non possono usare. I file di origine non sono stati modificati.",
       "MIGRATION_PATH_COLLISION": "Il progetto contiene nomi di file che differiscono solo per maiuscole e minuscole. I file di origine non sono stati modificati.",
       "MIGRATION_NOT_CONNECTED": "Questo computer non è connesso. Assicurati di aver effettuato l'accesso e che il controllo remoto sia attivo, poi riprova.",
-      "MIGRATION_TASK_BUSY": "Questa attività è già in fase di copia o è utilizzata da un'altra operazione. Riprova più tardi."
+      "MIGRATION_TASK_BUSY": "Questa attività è già in fase di copia o è utilizzata da un'altra operazione. Riprova più tardi.",
+      "MIGRATION_TASK_MOVED": "L’attività sta già continuando su un altro computer.",
+      "MIGRATION_FEISHU_TASK": "Le attività di una chat Feishu / Lark non si possono ancora spostare: i messaggi continuerebbero ad arrivare su questo computer.",
+      "MIGRATION_KEPT_HERE": "Hai inviato un nuovo messaggio prima della fine del turno, quindi l’attività è rimasta qui.",
+      "MIGRATION_TARGET_UNREACHABLE": "L’altro computer non è raggiungibile, quindi non è possibile confermare se ha ricevuto l’attività. Riprova quando è online.",
+      "MIGRATION_HOST_NOT_READY": "Cindy si sta ancora avviando. Riprova tra poco.",
+      "MIGRATION_TARGET_NOT_READY": "L’attività non è ancora pronta sul computer di destinazione. Riprova tra poco."
     },
-    "successTitle": "Copia completata",
-    "successDescription": "Copiato in {{name}}.",
-    "skippedTitle_one": "{{count}} file o cartella non è stato copiato. Tutto il resto è stato copiato integralmente:",
-    "skippedTitle_other": "{{count}} file o cartelle non sono stati copiati. Tutto il resto è stato copiato integralmente:",
-    "skippedTitle_many": "{{count}} file o cartelle non sono stati copiati. Tutto il resto è stato copiato integralmente:",
     "skippedMore_one": "{{count}} in più non elencati.",
     "skippedMore_other": "{{count}} in più non elencati.",
     "skippedMore_many": "{{count}} in più non elencati.",
-    "completeWithSkipped_one": "Copiato, {{count}} elemento saltato",
-    "completeWithSkipped_other": "Copiato, {{count}} elementi saltati",
-    "completeWithSkipped_many": "Copiato, {{count}} elementi saltati",
     "skippedReasons": {
       "MIGRATION_EXTERNAL_LINK": "Il link rimanda a una posizione esterna alla cartella del progetto",
       "MIGRATION_NONPORTABLE_PATH": "Il nome non è utilizzabile su altri sistemi",
       "MIGRATION_PATH_COLLISION": "Differisce da un altro file solo per maiuscole e minuscole",
       "MIGRATION_UNSUPPORTED_ENTRY": "File speciale (come un socket o una pipe) che non può essere copiato"
     },
-    "copyingTitle": "Copia in {{name}} in corso",
-    "keepOpen": "Copia in {{name}} in corso. Chiudere questa finestra non interromperà la copia; controlla l'avanzamento nella parte superiore dell'attività originale.",
-    "runInBackground": "Continua in background",
-    "cancelCopy": "Annulla copia",
-    "cancelling": "Annullamento in corso…",
-    "failureTitle": "Copia non riuscita",
-    "failureDescription": "Chiudi questa finestra e avvia una nuova copia dal menu delle attività.",
-    "finishing": "{{name}} sta ricevendo, verificando e creando l’attività…",
-    "transferProgress": "Trasferiti {{sent}} / {{total}} · Media {{speed}}/s",
-    "thisComputer": "questo computer",
     "selectedComputer": "computer selezionato",
-    "sourceComputer": "il computer di origine",
-    "waitingForSource": "In attesa che {{name}} torni online. La copia riprenderà allora.",
     "estimating": "Conteggio dei file e calcolo delle dimensioni…",
     "fileSummary": "File del progetto: {{count}}, per un totale di {{size}}",
-    "estimateNote": "Stima prima della copia, inclusi i file nascosti. La cronologia Git, la conversazione e gli allegati vengono copiati separatamente e sono esclusi da questa dimensione. I file potrebbero cambiare prima della copia.",
-    "estimateFailed": "Impossibile contare i file. Controlla la connessione e la versione del computer di origine, poi chiudi e riprova.",
-    "estimateFailedWithCode": "Impossibile contare i file. Controlla la connessione e la versione del computer di origine, poi chiudi e riprova. ({{code}})",
+    "changesSummary": "Si spostano solo le modifiche al codice: {{count}} file per un totale di {{size}}. Dipendenze, artefatti di build e altri file ignorati da Git restano qui, tranne quelli elencati in .worktreeinclude.",
     "estimateTimeout": "Tempo scaduto per il conteggio: il progetto contiene troppi file perché il computer di origine possa terminare in tempo. Prova a copiare un progetto con meno file.",
     "estimateTooManyFiles": "Il progetto contiene più di {{limit, number}} file e non può essere copiato. Copia invece un progetto con meno file."
   },
@@ -2424,6 +2472,8 @@
         "failed": "Impossibile installare {{agent}} su {{hostId}}: {{message}}. Apri Impostazioni → Remoto → espandi {{hostId}} per visualizzare il log completo."
       },
       "hostKey": {
+        "firstCheck": "Prima di connetterti, confronta questa impronta digitale con quella fornita dall’amministratore del server o da un’altra fonte attendibile.",
+        "trustFingerprint": "Considera attendibile l’impronta digitale",
         "title": "Chiave host SSH modificata",
         "review": "Esamina la chiave host",
         "explanation": "La chiave di identità di {{host}} non corrisponde più alla chiave salvata da Cindy. Verifica la nuova impronta con l'amministratore del server prima di aggiornare l'attendibilità.",
@@ -3093,6 +3143,9 @@
       "title": "Informazioni",
       "description": "Versioni dell'ambiente di esecuzione dell'app e degli Agent integrati.",
       "appVersionLabel": "Versione dell’app",
+      "desktopClientVersionLabel": "Versione del client desktop",
+      "hostVersionLabel": "Versione di {{name}} (servizio in background)",
+      "hostHarnessUpdateUnavailable": "Il servizio Cindy in background gestisce gli aggiornamenti dei motori. In questa versione non è possibile aggiornarli dal client desktop.",
       "claudeCodeVersionLabel": "Versione di Claude Code",
       "codexVersionLabel": "Versione Codex",
       "piVersionLabel": "Versione di Pi",
@@ -10704,6 +10757,8 @@
         "updateRequired": "Aggiorna Cindy su {{device}} per leggere i suoi plugin.",
         "fileInstallUnavailable": "{{device}} al momento non può installare plugin da un file. I plugin installati mantengono le proprie impostazioni di abilitazione e approvazione. I plugin che richiedono un browser non possono essere eseguiti per ora.",
         "managingTarget": "Gestione di {{device}}",
+        "managingDeviceCaption": "Gestione da remoto",
+        "managingCloudCaption": "Gestione di Cindy Cloud",
         "managingDescription": "Le modifiche vengono salvate su questo computer.",
         "viewingTarget": "Installato su {{device}}",
         "unsupported": "La versione di Cindy su {{device}} non supporta ancora la gestione remota. Qui puoi vedere i plugin installati. Per installare, aggiornare, disinstallare, abilitare, disabilitare o configurare i plugin e gestire le impostazioni del progetto, aggiorna Cindy su quel computer.",
@@ -11381,6 +11436,7 @@
       "overviewTitle": "Utilizzo dei progetti locali",
       "overviewNotScanned": "Esamina i progetti locali per trovare worktree inattivi.",
       "overviewEmpty": "Nessun worktree inattivo trovato.",
+      "overviewIncomplete": "Non è stato possibile controllare alcuni worktree. La panoramica potrebbe essere incompleta.",
       "overviewSummary": "{{count}} worktree inattivi (~{{size}}), di cui {{safeCount}} eliminabili in sicurezza (~{{safeSize}}).",
       "rescan": "Ripeti scansione",
       "cleanAllSafe": "Elimina tutti quelli sicuri",
@@ -11775,6 +11831,7 @@
       "AUTH_SERVICE_UNAVAILABLE": "Il servizio di accesso è temporaneamente non disponibile.",
       "AUTH_REQUEST_FAILED": "La richiesta di accesso non è riuscita. Riprova.",
       "CREDENTIAL_STORE_UNAVAILABLE": "L'archiviazione dei dati di accesso non è disponibile. Consulta le soluzioni.",
+      "SUBAGENT_BOUNDARY_BLOCKED": "Non è stato possibile confermare lo stato della sottoattività in background. Vedi come risolvere.",
       "BROWSER_OPEN_FAILED": "Impossibile aprire il browser. Riprova.",
       "BROWSER_OPEN_TIMEOUT": "Il browser non si è avviato in tempo. Riprova.",
       "NETWORK_ERROR": "Impossibile connettersi. Controlla la rete e riprova.",
@@ -11808,6 +11865,17 @@
       "intro": "Il servizio di accesso sta temporaneamente limitando le richieste. Questo problema è distinto da un errore di archiviazione locale delle credenziali.",
       "guidance": "Attendi prima di richiedere un altro codice. Riavviare, reinstallare o cambiare rete non garantisce la rimozione del limite.",
       "support": "Se il problema continua dopo aver atteso, invia in privato i log a feedback@cindy.app indicando il tuo sistema operativo, la versione di Cindy, l’ora dell’errore e il codice qui sotto. Non pubblicare i log."
+    },
+    "subagentBoundary": {
+      "title": "Controlla la sottoattività in background",
+      "subtitle": "Cindy ha sospeso il cambio di account: una sottoattività in background potrebbe essere ancora in esecuzione oppure il relativo file di stato potrebbe essere danneggiato.",
+      "intro": "Per proteggere dati e credenziali, Cindy verifica che le sottoattività locali in background siano terminate prima di cambiare account o passare alla modalità locale.",
+      "stepRetry": "Attendi che le sottoattività in background terminino oppure riavvia Cindy e riprova.",
+      "stepBackup": "Se è successo dopo un arresto anomalo o un’interruzione di corrente, apri la cartella delle sottoattività in background. Fai una copia di backup delle cartelle delle esecuzioni danneggiate in un’altra posizione e spostale da lì prima di riprovare.",
+      "stepSupport": "Se non riesci ancora ad accedere, invia i log in privato a feedback@cindy.app con il sistema operativo, la versione di Cindy, l’ora dell’errore e il codice riportato qui sotto.",
+      "preserveData": "Non eliminare le cartelle prima di averne fatto una copia di backup. Le attività e le trascrizioni restano salvate sul disco.",
+      "openDir": "Apri la cartella delle sottoattività",
+      "openDirFailed": "Impossibile aprire la cartella delle sottoattività in background."
     },
     "signup": {
       "title": "Ancora nessun account Cindy",
@@ -11846,6 +11914,7 @@
       "updating": "Aggiornamento di Cindy…",
       "updateDone": "Aggiornamento completato, riavvio a breve…",
       "checkingEnv": "Verifica dell'ambiente di runtime…",
+      "hostManagedEngines": "Il servizio Cindy in background gestisce i motori.",
       "waking": "Risveglio di Cindy…",
       "envFailed": "Configurazione dell'ambiente non riuscita — fai clic per riprovare"
     },
@@ -12053,7 +12122,33 @@
     "includedLabel": "Incluso {{name}}",
     "exhausted": "Limite raggiunto",
     "capacityLine": "{{remaining}} rimanenti / {{full}} totali (~{{tokens}} token)",
-    "capacityLineNoTokens": "{{remaining}} rimanenti / {{full}} totali"
+    "capacityLineNoTokens": "{{remaining}} rimanenti / {{full}} totali",
+    "smartRouteHeader": "Instradamento intelligente · {{route}}",
+    "autoSwitchBadge": "Cambio automatico",
+    "selectedProvider": "In uso",
+    "currentSelection": "Selezionato",
+    "switchReasonQuota": "Quota esaurita",
+    "switchReasonUnavailable": "Origine non disponibile",
+    "switchReasonVision": "Serve un modello con visione",
+    "switchReasonCacheExpired": "Cache scaduta",
+    "switchReasonFallback": "Ripiego automatico",
+    "switchSummaryFallback": "Passaggio automatico da {{from}} a {{to}}",
+    "switchSummaryRoute": "L’instradamento intelligente è passato da {{from}} a {{to}}",
+    "switchSummaryManual": "Passaggio da {{from}} a {{to}}",
+    "switchSummaryWithReason": "{{reason}} — {{summary}}",
+    "switchModelDetail": "Modello: {{from}} → {{to}}",
+    "sessionTotalConsumption": "Totale dell’attività",
+    "tokensCountShort": "{{tokens}} token",
+    "consumptionCurrent": "Attuale",
+    "consumptionPreviousProvider": "Precedente",
+    "consumptionPreviousModel": "Precedente",
+    "consumptionEarlier": "Anteriore",
+    "earlierProvidersFolded": "{{count}} origini precedenti",
+    "segmentNoUsageYet": "Nessun utilizzo per ora",
+    "sessionMixedComposition": "Addebitato: {{actual}} · Valore stimato: {{estimated}}",
+    "showItemizedCost": "Mostra il dettaglio dei costi",
+    "hideItemizedCost": "Nascondi il dettaglio dei costi",
+    "unknownProvider": "Altra origine"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}s",
@@ -15777,7 +15872,10 @@
         "takeover": {
           "summaryFailedThread": "_(Impossibile caricare il riepilogo. Invia un messaggio in questa discussione per continuare.)_",
           "summaryFailed": "_(Impossibile caricare il riepilogo. Invia un messaggio per continuare.)_",
-          "lastMessage": "Ultimo messaggio gestito: {{text}}"
+          "lastMessage": "Ultimo messaggio gestito: {{text}}",
+          "movedAway": "📦 L’attività è stata spostata su {{name}} e continua lì. Il controllo da questa chat è terminato: i nuovi messaggi inviati qui non le verranno più recapitati.",
+          "movingAway": "📦 L’attività si sta spostando su {{name}} e non riceve messaggi fino al termine dello spostamento. Riprova tra poco.",
+          "anotherComputer": "un altro computer"
         },
         "source": {
           "origin": "Fonte: {{channel}} · {{chat}}",
@@ -16855,6 +16953,7 @@
         "favoriteConfig": "Configurazione salvata",
         "recommended": "Consigliato",
         "deviceCatalog": "Modelli su {{device}}",
+        "manageDeviceProvidersAria": "Configura i modelli su {{device}}",
         "recommendedConfig": "Configurazione consigliata",
         "customized": "Personalizzato",
         "reset": "Ripristina i valori consigliati",
@@ -17210,7 +17309,6 @@
       },
       "credentialSwitchDeferred": "Fornitore del modello cambiato — la modifica diventa effettiva al termine dell’attività attuale.",
       "effortRuntimeDirty": "L’intensità del ragionamento è ancora in fase di aggiornamento. Attendi un momento, poi invia di nuovo.",
-      "tooManyTaskReferences": "Un messaggio può includere fino a {{max}} riferimenti ad attività. Rimuovi i link alle attività in eccesso.",
       "steerNotSent": "Messaggio non inviato. Steer è temporaneamente non disponibile; la tua bozza è stata conservata.",
       "credentialSwitchApplied": "Il cambio del fornitore del modello è ora effettivo.",
       "credentialSwitchFailed": "Cambio del fornitore del modello non riuscito. Scegli di nuovo il modello.",
@@ -19809,6 +19907,12 @@
         "collapse": "Comprimi questo dispositivo",
         "expand": "Espandi questo dispositivo"
       },
+      "deviceView": {
+        "label": "Disposizione dell’elenco",
+        "list": "Elenco unico",
+        "devices": "Per dispositivo",
+        "moreDevices": "Altri dispositivi"
+      },
       "foldAll": {
         "collapseGroups": "Comprimi tutti i gruppi",
         "collapseProjects": "Comprimi gruppi di progetti",
@@ -20497,6 +20601,10 @@
           "install": {
             "hint": "Fai clic per collegare GitHub",
             "aria": "Stato della PR #{{number}} non disponibile: collega GitHub"
+          },
+          "refresh": {
+            "hint": "Aggiorna l’autorizzazione GitHub dell’organizzazione",
+            "aria": "La PR n. {{number}} richiede l’autorizzazione SAML SSO: aggiorna l’autorizzazione GitHub"
           }
         },
         "setup": {
@@ -20554,6 +20662,11 @@
             },
             "error": {
               "title": "Connessione non completata"
+            },
+            "refresh": {
+              "title": "Aggiorna l’autorizzazione GitHub",
+              "description": "Autorizza di nuovo GitHub CLI per consentire l’accesso all’organizzazione tramite SAML SSO o aggiornare le autorizzazioni, senza modificare la configurazione Git esistente.",
+              "descriptionOrg": "Autorizza di nuovo GitHub CLI per {{org}} (SAML SSO) senza modificare la configurazione Git esistente."
             }
           },
           "errors": {
@@ -20635,7 +20748,10 @@
             "cliDescription": "Continua a usare l'accesso locale. È ancora necessario per le notifiche personali e altre funzionalità non supportate dalle app GitHub.",
             "disconnect": "Scollega l’app GitHub",
             "repositories": "Repository monitorati: {{count}}"
-          }
+          },
+          "refresh": "Aggiorna l’autorizzazione",
+          "ssoHint": "Per le organizzazioni che richiedono SAML SSO, fai clic su “Authorize” accanto all’organizzazione nella pagina di autorizzazione di GitHub.",
+          "ssoHintOrg": "Nella pagina di autorizzazione di GitHub, fai clic su “Authorize” accanto a {{org}} (SAML SSO), poi approva GitHub CLI."
         },
         "unresolved": "Discussioni di revisione non risolte: {{count}}",
         "checksFailed": "Controlli non superati: {{count}}",
@@ -20685,6 +20801,7 @@
         },
         "merge": "Unisci",
         "conflicts": "Conflitti",
+        "ghSsoRequired": "Questa organizzazione richiede GitHub SAML SSO. Lo stato della PR non è disponibile finché non autorizzi l’accesso",
         "comments": "Commenti",
         "unresolvedCount": "{{count}} da risolvere",
         "approvals": "Approvazioni",
@@ -21300,7 +21417,10 @@
         "finishSendToFeishu": "Invia risultato al bot di Feishu",
         "finishSendToWecomGroup": "Invia risultato al gruppo WeCom",
         "configWecomGroup": "Configura le notifiche di gruppo WeCom",
-        "configFeishu": "Configura il bot Feishu"
+        "configFeishu": "Configura il bot Feishu",
+        "finishSendToGroup": "Invia al gruppo Cindy",
+        "groupPickerPlaceholder": "Seleziona un gruppo",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "Sessione di esecuzione",
@@ -21967,6 +22087,26 @@
       "multiPrompt_one": "Esamina questa automazione bloccata, individua la causa e trova le possibili soluzioni:\n\n{{details}}\n\nUsa prima gli strumenti disponibili per controllare lo stato di automazioni, utilizzo degli abbonamenti, fornitori e registri e trovare alternative funzionanti. Presenta una diagnosi chiara e le opzioni consigliate, così posso confermare in un solo passaggio prima che tu modifichi le impostazioni delle automazioni, cambi l’instradamento dei modelli o ripeta un’esecuzione.",
       "multiPrompt_other": "Esamina queste {{count}} automazioni bloccate, riassumi le cause comuni e quelle specifiche e trova le possibili soluzioni:\n\n{{details}}\n\nUsa prima gli strumenti disponibili per controllare lo stato di automazioni, utilizzo degli abbonamenti, fornitori e registri e trovare alternative funzionanti. Presenta una diagnosi chiara e le opzioni consigliate, così posso confermare in un solo passaggio prima che tu modifichi le impostazioni delle automazioni, cambi l’instradamento dei modelli o ripeta un’esecuzione.",
       "multiPrompt_many": "Esamina queste {{count}} automazioni bloccate, riassumi le cause comuni e quelle specifiche e trova le possibili soluzioni:\n\n{{details}}\n\nUsa prima gli strumenti disponibili per controllare lo stato di automazioni, utilizzo degli abbonamenti, fornitori e registri e trovare alternative funzionanti. Presenta una diagnosi chiara e le opzioni consigliate, così posso confermare in un solo passaggio prima che tu modifichi le impostazioni delle automazioni, cambi l’instradamento dei modelli o ripeta un’esecuzione."
+    },
+    "groupConfirm": "Conferma l’invio dei prossimi risultati a {{name}}",
+    "groupUnavailable": "I risultati restano su questo computer. Verifica la connessione al gruppo Cindy e l’accesso dei membri.",
+    "groupConfirmChanged": "L’automazione o il gruppo associato sono cambiati. Riapri i dettagli per confermare.",
+    "groupDeliveryBadge": "Invia al gruppo {{name}} come {{sender}}",
+    "groupDelivery": {
+      "SILENT": "Silenzioso: nessun invio al gruppo",
+      "boundGroup": "il gruppo Cindy associato a {{name}}",
+      "sent": "Inviato al gruppo Cindy",
+      "failed": "Impossibile inviare al gruppo Cindy. {{reason}}",
+      "unknown": "Stato dell’invio al gruppo sconosciuto. Controlla il gruppo.",
+      "CONFIRM": "Autorizzazione mancante oppure automazione o gruppo associato modificati. Conferma nei dettagli dell’automazione.",
+      "CONNECTION": "Connessione al gruppo Cindy non disponibile.",
+      "GROUP_UNAVAILABLE": "Il gruppo di destinazione è archiviato, sciolto o non disponibile.",
+      "NOT_GROUP_MEMBER": "L’amico selezionato non fa parte di questo gruppo.",
+      "ASSISTANT_DISABLED": "@Cindy è disattivato in questo gruppo.",
+      "BOT_UNAVAILABLE": "L’amico selezionato non può inviare messaggi da questo computer.",
+      "RATE_LIMITED": "Invii troppo frequenti.",
+      "UNKNOWN": "Non è stato possibile confermare lo stato dell’invio.",
+      "FAILED": "Il servizio del gruppo ha rifiutato il messaggio."
     }
   },
   "issueTracker": {
@@ -26930,6 +27070,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Non è stato possibile confermare il risultato. Controlla lo stato del computer cloud prima di riprovare.",
     "badge": "Computer cloud",
     "defaultNameWithPlace": "Computer cloud · {{place}}",
     "specs": {

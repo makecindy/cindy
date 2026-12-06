@@ -142,6 +142,7 @@ function CheckedMenuItem({
 export function AnchoredPullDownMenu({
   actions,
   children,
+  disabled = false,
   longPress,
   onAction,
   onPress,
@@ -175,13 +176,14 @@ export function AnchoredPullDownMenu({
   const submenu = resolvePullDownSubmenu(actions, path);
   const sections = buildPullDownMenuSections(submenu?.subactions ?? actions);
   const show = () => {
+    if (disabled) return;
     setMounted(true);
     setPath([]);
     setOpen(true);
   };
   const back = () => setPath((current) => current.slice(0, -1));
   const choose = (action: NativePullDownAction) => {
-    if (action.disabled) return;
+    if (disabled || action.disabled) return;
     if (action.subactions?.length && !action.displayInline) {
       setPath((current) => [...current, action.id]);
       return;
@@ -200,7 +202,8 @@ export function AnchoredPullDownMenu({
         accessibilityHint={child.accessibilityHint}
         accessibilityValue={child.accessibilityValue}
         accessibilityRole="button"
-        accessibilityState={{ ...child.accessibilityState, expanded: open }}
+        accessibilityState={{ ...child.accessibilityState, ...(disabled ? { disabled: true } : {}), expanded: open }}
+        disabled={disabled}
         onPress={longPress ? onPress : show}
         onLongPress={longPress ? show : undefined}
         testID={testID}

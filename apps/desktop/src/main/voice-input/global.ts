@@ -10,6 +10,7 @@ import {
 } from 'electron';
 import type { Display, IpcMainInvokeEvent, NativeImage, Point, Rectangle, WebContents } from 'electron';
 import path from 'node:path';
+import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import {
@@ -17,6 +18,7 @@ import {
   type DictationDictionaryAdviceInput,
 } from '@cindy/voice-input-core';
 
+import { hasPersistedSessionHint } from '../authSessionHint.js';
 import { markAppearanceSettingsReaderWindow } from '../appearance-settings-reader.js';
 import { markMicrophonePermissionReaderWindow } from './microphonePermissionIpc.js';
 import { createLogger } from '../logger.js';
@@ -36,10 +38,18 @@ import {
   prewarmVoiceInputProvider,
 } from './index.js';
 import {
+  VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL,
   VOICE_INPUT_DICTIONARY_LEARNING_TRACK_TIMEOUT_MS,
 } from '../../shared/voiceInputDictionaryLearning.js';
 import {
+  DEFAULT_LOCALE,
+  resolvePreferredSystemLocale,
+} from '../../shared/locale.js';
+import {
   createVoiceGlobalShortcutSupportedArgument,
+  createVoiceOverlayAuthPersistedHintArgument,
+  createVoiceOverlayOsReleaseArgument,
+  createVoiceOverlayPreferredLocaleArgument,
   isLinuxX11GlobalVoiceSupported,
   isVoiceInputBareFunctionKeyShortcut,
   supportsGlobalVoiceShortcut,
@@ -2417,6 +2427,35 @@ async function showOverlayWindow(shortcutInvokedAt = Date.now()): Promise<void> 
   }
 }
 
+function buildVoiceOverlayAdditionalArguments(): string[] {
+  const langs =
+    typeof app.getPreferredSystemLanguages === 'function'
+      ? app.getPreferredSystemLanguages()
+      : [];
+  const preferredLocale =
+    langs.length > 0
+      ? resolvePreferredSystemLocale(langs)
+      : typeof app.getLocale === 'function'
+        ? resolvePreferredSystemLocale([app.getLocale()])
+        : DEFAULT_LOCALE;
+  let persistedHint = false;
+  try {
+    if (typeof app.getPath === 'function') {
+      persistedHint = hasPersistedSessionHint({ userDataPath: app.getPath('userData') });
+    }
+  } catch {
+    persistedHint = false;
+  }
+  return [
+    createVoiceGlobalShortcutSupportedArgument(
+      supportsGlobalVoiceShortcut(process.platform, process.env),
+    ),
+    createVoiceOverlayOsReleaseArgument(os.release()),
+    createVoiceOverlayPreferredLocaleArgument(preferredLocale),
+    createVoiceOverlayAuthPersistedHintArgument(persistedHint),
+  ];
+}
+
 function createOverlayWindow(shortcutInvokedAt: number): BrowserWindow {
   // 建窗时的 bounds 只是占位：真正的定位在 positionOverlayWindow 里按焦点屏做。
   const bounds = computeOverlayBounds(getCursorDisplay());
@@ -2464,12 +2503,8 @@ function createOverlayWindow(shortcutInvokedAt: number): BrowserWindow {
     hasShadow: false,
     backgroundColor: '#00000000',
     webPreferences: createSecureWebPreferences({
-      preload: path.join(__dirname, 'preload.js'),
-      additionalArguments: [
-        createVoiceGlobalShortcutSupportedArgument(
-          supportsGlobalVoiceShortcut(process.platform, process.env),
-        ),
-      ],
+      preload: path.join(__dirname, 'voiceInputOverlayPreload.js'),
+      additionalArguments: buildVoiceOverlayAdditionalArguments(),
       // The overlay is intentionally non-activating. Keep its renderer on the
       // foreground scheduling path so microphone callbacks are not delayed.
       backgroundThrottling: false,
@@ -2607,7 +2642,8 @@ function createDictionaryToastWindow(payload: DictionaryToastPayload): BrowserWi
     hasShadow: false,
     backgroundColor: '#00000000',
     webPreferences: createSecureWebPreferences({
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'voiceInputOverlayPreload.js'),
+      additionalArguments: buildVoiceOverlayAdditionalArguments(),
       backgroundThrottling: false,
       spellcheck: false,
     }),
@@ -3928,7 +3964,7 @@ function publishExternalDictionaryLearningEvidence(
       pendingDictionaryToastAnchors.shift();
     }
   }
-  window.webContents.send('voice-input:dictionary-learning-evidence', { evidence });
+  window.webContents.send(VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL, { evidence });
 }
 
 /** 拍下「当前这次浮窗现场」，供之后给它的词典 toast 定位。 */

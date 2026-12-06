@@ -855,11 +855,11 @@ describe('runDbSlimmingMaintenance', () => {
     });
     writeDbSlimmingRequest(tmpDir, pending);
 
-    const requestPathPrefix = `${dbSlimmingRequestPath(tmpDir)}.`;
     const originalWriteFileSync = fs.writeFileSync.bind(fs);
     const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((candidate, data, options) => {
+      // The atomic writer writes the staged rollback marker through an open descriptor.
       if (
-        String(candidate).startsWith(requestPathPrefix) &&
+        typeof candidate === 'number' &&
         String(data).includes('"phase":"rollback-completed"')
       ) {
         throw Object.assign(new Error('rollback marker is unavailable'), { code: 'EACCES' });

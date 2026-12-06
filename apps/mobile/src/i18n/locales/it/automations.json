@@ -52,7 +52,10 @@
     "expandPrompt": "Mostra il prompt completo",
     "collapsePrompt": "Mostra meno",
     "loadMoreRuns": "Carica altre esecuzioni",
-    "loadConfigError": "Impossibile caricare tutte le impostazioni dell'automazione. Riprova."
+    "loadConfigError": "Impossibile caricare tutte le impostazioni dell'automazione. Riprova.",
+    "groupDelivery": "Invia al gruppo",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "Amico"
   },
   "form": {
     "createTitle": "Nuova automazione",

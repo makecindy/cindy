@@ -1,3 +1,4 @@
+import { assertDesktopImWritable } from '../clientImControl.js';
 import { BLUEBUBBLES_SECRET_KEYS, parseBlueBubblesConfig } from '@cindy/im';
 /**
  * main/im/shared/botImConnectionRuntime.ts
@@ -553,6 +554,7 @@ async function addBotImConnectionNow(
   input: BotImConnectionAddInput,
   options: BotImConnectionAddOptions,
 ): Promise<BotImConnectionAddResult> {
+  assertDesktopImWritable(input.channel);
   if (options.shouldProceed && !options.shouldProceed()) {
     throw throwIpcError('PRECONDITION_FAILED', 'CANCELLED');
   }
@@ -817,6 +819,7 @@ export async function setBotImConnectionGroupMode(
   chatId: string,
   mode: 'mention' | 'always',
 ): Promise<BotImConnectionGroupsPayload> {
+  assertDesktopImWritable(readBotImConnection(id)?.channel);
   const transport = instances.get(id)?.transport;
   const updated = await setBotImConnectionGroupActivation(id, chatId, mode, transport?.kind === 'imessage' ? transport.im.groupAuthorization(chatId) : null);
   if (!updated) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
@@ -846,6 +849,7 @@ export async function setBotImDiscordChannelAccess(
   id: string,
   access: unknown,
 ): Promise<BotImDiscordChannelsPayload> {
+  assertDesktopImWritable('discord');
   const updated = await setBotImConnectionDiscordChannelAccess(id, access);
   if (!updated) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
   const live = instances.get(id);
@@ -857,6 +861,7 @@ export async function setBotImDiscordChannelAccess(
 export async function removeBotImConnection(id: string): Promise<BotImConnectionRemoveResult> {
   const record = readBotImConnection(id);
   if (!record) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+  assertDesktopImWritable(record.channel);
   const live = instances.get(id);
   const deliveryDirectory = record.channel === 'imessage' ? directDeliveryDirectory(id) : undefined;
   // 先归档这条连接的全部隐藏专线, 再放掉它们的运行时。

@@ -14,6 +14,9 @@ describe('lowPriorityReadGate', () => {
   it('only covers refresh reads, never writes or resource actions', () => {
     expect(isLowPriorityRead('git-context:pr-status')).toBe(true);
     expect(isLowPriorityRead('maker:remote-resources:list')).toBe(true);
+    expect(isLowPriorityRead('maker:schedule:list-sidebar-index-runs')).toBe(true);
+    expect(isLowPriorityRead('sidebar-settings:get-project-auto-icon')).toBe(true);
+    expect(isLowPriorityRead('sidebar-settings:get-project-icon-image')).toBe(true);
     expect(isLowPriorityRead('maker:remote-resources:invoke')).toBe(false);
     expect(isLowPriorityRead('maker:send')).toBe(false);
   });

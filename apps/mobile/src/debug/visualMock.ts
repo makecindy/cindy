@@ -1263,7 +1263,17 @@ async function visualMockInvoke<T = unknown>(
       return visualMockMessages(String(args[0] ?? VISUAL_MOCK_SESSION_ID)) as T;
     case 'local-db:messages:view': {
       const sessionId = String(args[0] ?? VISUAL_MOCK_SESSION_ID);
-      return { version: 1, items: projectHistoryView(visualMockMessages(sessionId),
+      const rows = visualMockMessages(sessionId);
+      // Only this long-chat fixture pages. The cursor uses an actual row identity,
+      // preserving the normal history-controller prepend path.
+      if (sessionId === 'ui-mock-my-questions') {
+        const before = (args[1] as { before?: string } | undefined)?.before;
+        const end = before ? rows.findIndex(row => row.id === before) : rows.length;
+        const start = Math.max(0, end - 34);
+        return { version: 1, items: projectHistoryView(rows.slice(start, end), false),
+          hasMore: start > 0, nextCursor: start > 0 ? rows[start].id : null } as T;
+      }
+      return { version: 1, items: projectHistoryView(rows,
         sessionId.includes('running')), hasMore: false, nextCursor: null } as T;
     }
     case 'maker:get-pending-interactions':

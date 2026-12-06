@@ -8,6 +8,22 @@ import { describe, expect, it } from 'vitest';
 describe("performMessageDeletion", () => {
 
 
+  it('keeps the deleted-session preview on the visible message projection', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/main/localDb/ipc/messages.ts'), 'utf8');
+    const deletionBlock = source.slice(
+      source.indexOf('export async function commitMessageDeletion'),
+      source.indexOf('export function broadcastMessageDeleted'),
+    );
+
+    expect(deletionBlock).toContain('const latest = await latestVisiblePreviewRow(sessionId, dbClient);');
+    expect(deletionBlock).toContain(
+      'preview = extractMessagePreview(latest?.content, latest?.role);',
+    );
+    expect(deletionBlock).not.toContain('persistSessionListPreview(');
+    expect(deletionBlock).not.toContain('.where(eq(messages.sessionId, sessionId))');
+  });
+
+
   /**
    * issue #1282:删除路径一度用「可见 user/assistant 行数」去 patch `_count.messages`,而列表的
    * 权威口径是全部 messages 行数(sessions.ts 的 SESSION_MESSAGE_COUNT_SQL),差几十倍。shallow

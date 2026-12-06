@@ -99,6 +99,13 @@ export interface MobilePluginEngine {
     protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages')[];
     providers?: string[];
   };
+  /**
+   * True when the harness declared host model routing, even while unavailable.
+   */
+  hostModelRoutingDeclared?: true;
+  standaloneProvider?: true;
+  /** True when the engine manages its own sign-in accounts (e.g. Antigravity / Google Gemini). */
+  hasAccounts?: true;
   models: MobilePluginEngineModel[];
   permissionModes: { id: string; displayName: string }[];
   defaultPermissionMode: string;
@@ -212,11 +219,13 @@ export function isPluginEngineProviderId(providerId: unknown): providerId is str
   return typeof providerId === 'string' && pluginEngineKeyFromProviderId(providerId) !== null;
 }
 
-/** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog). */
+/** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog or accounts). */
 export function isPureHostRoutedPluginEngine(
-  engine: Pick<MobilePluginEngine, 'hostModelRouting' | 'models'>,
+  engine: Pick<MobilePluginEngine, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'standaloneProvider' | 'hasAccounts' | 'models'>,
 ): boolean {
-  return Boolean(engine.hostModelRouting?.protocols.length && engine.models.length === 0);
+  if (engine.hasAccounts || engine.standaloneProvider) return false;
+  if (engine.models.length > 0) return false;
+  return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
 }
 
 export function isSupportedHostModelProxyProvider(
@@ -408,6 +417,8 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
     const hostModelRouting = validProtocols.length > 0
       ? { protocols: validProtocols, ...(validProviders?.length ? { providers: validProviders } : {}) }
       : undefined;
+    const hasAccounts = Boolean(item.accounts && typeof item.accounts === 'object');
+    const standaloneProvider = item.standaloneProvider === true || (Array.isArray(item.disabledModels) && item.disabledModels.length > 0);
     const accountProviderOf = text(item.accountProviderOf, 128);
     engines.push({
       key: providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length),
@@ -424,6 +435,9 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
       ...(remoteUse ? { remoteUse } : {}),
       ...(accountProviderOf ? { accountProviderOf } : {}),
       ...(hostModelRouting ? { hostModelRouting } : {}),
+      ...(item.hostModelRoutingDeclared === true ? { hostModelRoutingDeclared: true as const } : {}),
+      ...(standaloneProvider ? { standaloneProvider: true as const } : {}),
+      ...(hasAccounts ? { hasAccounts: true as const } : {}),
       models,
       permissionModes: modes,
       defaultPermissionMode: requestedDefault && modes.some((mode) => mode.id === requestedDefault)
@@ -671,6 +685,8 @@ export interface UnifiedMobilePluginEngineQuota {
   /** Sources page label aligned with built-in sourceQuota (e.g. "7d · 95% left"). */
   sourceLabel?: string;
   remaining?: number;
+  /** Upper recovery target % when a short (<=6h) window is exhausted at 0% while cycle quota remains. */
+  cycleRemaining?: number;
   level: QuotaLevel;
   accessibilityLabel: string;
   /** Pool-total expiring unused % for mixed-balance multi-account plugin headers (renders QuotaLeftPie). */
@@ -797,7 +813,12 @@ export function formatPluginEnginePickerQuota(
       };
     });
     const availablePools = pools.filter((pool) => !pool.overview.limited);
-    const barPools = availablePools.length > 0 ? availablePools : pools;
+    const allPoolsLimited = availablePools.length === 0;
+    const barPools = allPoolsLimited ? pools : availablePools;
+    const minBarRemaining = Math.min(...barPools.map((pool) => pool.remaining));
+    const allShortBlockedWithCycle = allPoolsLimited
+      && minBarRemaining > 0
+      && barPools.every((pool) => pool.overview.shortWindow !== null && pool.overview.shortWindow.remainingPercent <= 0);
     const summary = groups
       .map((group) => (group.statusText ? `${group.label} · ${group.statusText}` : `${group.label} ${group.remaining}%`))
       .join(' · ');
@@ -806,7 +827,8 @@ export function formatPluginEnginePickerQuota(
       sourceLabel: groups
         .map((group) => (group.statusText ? `${group.label} · ${group.statusText}` : `${group.label} ${formatPercent(group.remaining)}`))
         .join(' · '),
-      remaining: Math.min(...barPools.map((pool) => pool.remaining)),
+      remaining: allShortBlockedWithCycle ? 0 : minBarRemaining,
+      ...(allShortBlockedWithCycle ? { cycleRemaining: minBarRemaining } : {}),
       level: strongerQuotaLevel(...groups.map((group) => group.level)),
       accessibilityLabel: groups.map((group) => group.accessibilityLabel).join(' · '),
       isMultiGroup: true,
@@ -819,11 +841,15 @@ export function formatPluginEnginePickerQuota(
     const remaining = Math.round(clampPluginQuotaPercent(primary.remainingPercent));
     const exhaustedStatus = formatMobileExhaustedStatus(overview, now, countdown, labels);
     if (exhaustedStatus) {
+      const shortBlockedWithCycle = overview.shortWindow !== null
+        && overview.shortWindow.remainingPercent <= 0
+        && remaining > 0;
       return {
         summary: exhaustedStatus,
         statusText: exhaustedStatus,
         sourceLabel: exhaustedStatus,
-        remaining,
+        remaining: shortBlockedWithCycle ? 0 : remaining,
+        ...(shortBlockedWithCycle ? { cycleRemaining: remaining } : {}),
         level: 'normal',
         accessibilityLabel: exhaustedStatus,
       };
