@@ -28,8 +28,10 @@ import type {
   TransientPrecheckOutageState,
 } from '@cindy/maker-scheduler';
 import {
+  DECISIVE_PR_CHECK_DIAGNOSIS_KINDS,
   isTransientPrecheckHookFailure,
   PERSISTENT_PRECHECK_STDERR_TOKENS,
+  TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS,
   TRANSIENT_PRECHECK_ESCALATION_MS,
   TRANSIENT_PRECHECK_STDERR_TOKENS,
 } from '@cindy/maker-scheduler/precheck-transient';
@@ -89,6 +91,14 @@ function missingPluginField(raw: string | null): { missingPlugin?: ScheduleMissi
 function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
   const row = sql.raw(alias);
   const stderrExpr = sql`lower(COALESCE(json_extract(${row}.pre_run_hook_result, '$.stderr'), ''))`;
+  const decisiveKinds = sql.join(
+    DECISIVE_PR_CHECK_DIAGNOSIS_KINDS.map((kind) => sql`${kind}`),
+    sql`, `,
+  );
+  const transientKinds = sql.join(
+    TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS.map((kind) => sql`${kind}`),
+    sql`, `,
+  );
   const transientStderrMatch = sql.join(
     TRANSIENT_PRECHECK_STDERR_TOKENS.map((token) => sql`instr(${stderrExpr}, ${token}) > 0`),
     sql` OR `,
@@ -105,8 +115,8 @@ function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
       AND json_type(${row}.pre_run_hook_result, '$.missingPlugin') IS NULL
     THEN CASE
       WHEN json_type(${row}.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
-        AND json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN ('dns', 'timeout', 'auth', 'rate-limit', 'unknown')
-      THEN json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN ('dns', 'timeout', 'rate-limit')
+        AND json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN (${decisiveKinds})
+      THEN json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN (${transientKinds})
       ELSE (NOT (${persistentStderrMatch}) AND (${transientStderrMatch}))
     END
     ELSE 0 END
