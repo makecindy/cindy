@@ -11278,6 +11278,7 @@
       "overviewTitle": "本機專案佔用",
       "overviewNotScanned": "開啟時自動掃描各專案閒置 worktree。",
       "overviewEmpty": "目前沒有閒置 worktree。",
+      "overviewIncomplete": "部分 worktree 未能檢查，概覽可能不完整。",
       "overviewSummary": "共 {{count}} 個閒置 worktree（約 {{size}}），其中 {{safeCount}} 個可安全清理（約 {{safeSize}}）。",
       "rescan": "重新掃描",
       "cleanAllSafe": "清理全部安全項",

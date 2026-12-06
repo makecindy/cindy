@@ -11443,6 +11443,7 @@
       "overviewTitle": "Utilisation des projets locaux",
       "overviewNotScanned": "Analyse les worktrees inactifs des projets locaux.",
       "overviewEmpty": "Aucun worktree inactif détecté.",
+      "overviewIncomplete": "Certains worktrees n’ont pas pu être vérifiés. Le récapitulatif peut être incomplet.",
       "overviewSummary": "{{count}} worktrees inactifs (~{{size}}), dont {{safeCount}} sûrs à nettoyer (~{{safeSize}}).",
       "rescan": "Réanalyser",
       "cleanAllSafe": "Tout nettoyer (sûrs)",

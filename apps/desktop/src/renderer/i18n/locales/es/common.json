@@ -11443,6 +11443,7 @@
       "overviewTitle": "Uso por proyecto local",
       "overviewNotScanned": "Escanea worktrees inactivos en proyectos locales.",
       "overviewEmpty": "No se encontraron worktrees inactivos.",
+      "overviewIncomplete": "No se pudieron comprobar algunos worktrees. El resumen puede estar incompleto.",
       "overviewSummary": "{{count}} worktrees inactivos (~{{size}}), {{safeCount}} seguros para limpiar (~{{safeSize}}).",
       "rescan": "Volver a escanear",
       "cleanAllSafe": "Limpiar todos los seguros",
