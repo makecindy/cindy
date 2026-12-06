@@ -11,6 +11,7 @@
  */
 import { matchCodexBucketForModel, type BucketSnapshotLike } from './codexUsageBuckets';
 import { effectivePluginWindowMinutes, parsePluginQuotaWindowLabel, selectPluginWindowsForModel, type PluginQuotaModelRef, type PluginQuotaWindow } from './pluginEngineQuota';
+import { isShortQuotaWindow, isSinglePluginQuotaPool, quotaWindowGroupKey } from './quotaPoolMath';
 import {
   QUOTA_EXPIRING_MIN_UNUSED_PERCENT,
   QUOTA_RESET_CRIT_MS,
@@ -106,7 +107,7 @@ const BRAND_GROUP_FILLER_TOKENS = new Set([
 ]);
 
 function brandGroupTokensOf(label: string): string[] | null {
-  const tokens = label
+  const tokens = (parsePluginQuotaWindowLabel(label).groupName ?? label)
     .toLowerCase()
     .split(/[\s&/,·•|:+()-]+/)
     .filter((token) => token.length > 0 && !BRAND_GROUP_FILLER_TOKENS.has(token));
@@ -184,19 +185,24 @@ export function windowsRemainingPercent(
     remainingPercent: number;
     windowMinutes?: number | null;
     kind?: string | null;
+    label?: string | null;
+    groupKey?: string | null;
   }[],
 ): number | null {
-  const longs: number[] = [];
-  const shorts: number[] = [];
-  for (const window of windows) {
-    if (!finite(window.remainingPercent)) continue;
-    const mins = window.windowMinutes;
-    const isShort = window.kind === 'session'
-      || (typeof mins === 'number' && Number.isFinite(mins) && mins > 0 && mins <= SHORT_WINDOW_MAX_MINUTES);
-    if (isShort) shorts.push(window.remainingPercent);
-    else longs.push(window.remainingPercent);
+  const live = windows.filter((window) => finite(window.remainingPercent));
+  const singlePool = isSinglePluginQuotaPool(live);
+  const groups = new Map<string, { longs: number[]; shorts: number[] }>();
+  for (const window of live) {
+    const key = window.groupKey ?? (singlePool ? '' : quotaWindowGroupKey(window));
+    const group = groups.get(key) ?? { longs: [], shorts: [] };
+    if (isShortQuotaWindow({ kind: window.kind, windowMinutes: window.windowMinutes ?? 0 })) {
+      group.shorts.push(window.remainingPercent);
+    } else {
+      group.longs.push(window.remainingPercent);
+    }
+    groups.set(key, group);
   }
-  return cycleOrBlockedShortRemaining(longs, shorts);
+  return tightestRemainingPercent([...groups.values()].map(({ longs, shorts }) => cycleOrBlockedShortRemaining(longs, shorts)));
 }
 
 /**

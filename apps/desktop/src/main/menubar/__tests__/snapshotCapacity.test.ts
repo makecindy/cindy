@@ -123,7 +123,7 @@ describe('menubar snapshot capacity presentation', () => {
     if (!independent) expect(view.sources.find((cell) => cell.id === plugin.id)).toMatchObject({ value: '0', cycleFill: 0.8 });
     const recovery = view.details.engine?.facts.find((fact) => fact.label === 'fact.nextRecovery');
     expect(recovery?.value).toBe(independent ? 'fact.nextRecoveryRefill(percent=80)' : 'fact.nextRecoveryUnlock(percent=80)');
-    expect(recovery?.sub).toContain(independent ? 'fact.nextRecoverySubPlain' : 'tokens=800M');
+    expect(recovery?.sub).toContain(independent ? 'fact.nextRecoverySubPlain' : 'tokens=100M');
   });
 
   it('keeps generic Codex calibration off the Spark row of a custom route', () => {
@@ -360,7 +360,7 @@ describe('menubar snapshot capacity presentation', () => {
     expect(geminiGroup.facts.find((f) => f.label === 'fact.weeklyCapacity')?.value).toBe('~$140');
     expect(geminiGroup.facts.find((f) => f.label === 'fact.nextRecovery')).toMatchObject({
       value: 'fact.nextRecoveryUnlock(percent=90)',
-      sub: expect.stringContaining('tokens=58.5M'),
+      sub: expect.stringContaining('tokens=40M'),
     });
     const warmingFact = claudeGptGroup.facts.find((f) => f.label === 'fact.weeklyCapacity');
     expect(warmingFact?.value).toBe('fact.estimating');
@@ -448,7 +448,7 @@ describe('menubar snapshot capacity presentation', () => {
     expect(plans[2]!.valueLabel).toBe('fact.estimating');
   });
 
-  it.each([false, true])('reports cycle-scale unlock tokens in the next-recovery fact when 5h is exhausted (5h calibrated: %s)', (calibrated) => {
+  it.each([false, true])('shows the weekly waterline and calibrated short-window unlock tokens (5h calibrated: %s)', (calibrated) => {
     const throttled: MenubarSubscriptionInput = {
       kind: 'subscription',
       id: 'anthropic',
@@ -477,7 +477,7 @@ describe('menubar snapshot capacity presentation', () => {
     const recovery = view.details.anthropic!.facts.find((fact) => fact.label === 'fact.nextRecovery');
     expect(recovery).toBeDefined();
     expect(recovery!.value).toContain('percent=70');
-    expect(recovery!.sub).toContain('tokens=1.4B');
+    expect(recovery!.sub).toContain(calibrated ? 'tokens=100M' : 'fact.nextRecoverySubPlain');
 
     // Healthy 5h (10% left) stays on weekly 70% with no cycleFill and no nextRecovery fact.
     const healthy = {

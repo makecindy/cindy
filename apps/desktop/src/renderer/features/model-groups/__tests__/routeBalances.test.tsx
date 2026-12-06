@@ -380,6 +380,18 @@ it('scopes account remaining, reset-soon, and share left percentages strictly to
   expect(shareAccountLeftPercent(sharedAccount, now, { id: 'claude-opus-4-7', displayName: 'Opus 4.7' })).toBe(80);
 });
 
+it.each([false, true])('keeps short-only shared plugin quota separate from other cycles (reversed: %s)', (reversed) => {
+  const now = Date.now();
+  const windows = [
+    { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10_080 },
+    { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 2, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+    { kind: 'session' as const, label: 'Claude Models · 1h', remainingPercent: 10, resetsAt: now + HOUR * 1000, windowMinutes: 60 },
+  ];
+  const account = { state: 'ready' as const, updatedAt: now, balance: null, windows: reversed ? [...windows].reverse() : windows };
+  expect(shareAccountLeftPercent(account, now)).toBe(10);
+  expect(shareAccountLeftPercent(account, now, { id: 'gemini-4-neon' })).toBe(80);
+});
+
 it('useSelectionBalance scopes expanded merged routes strictly to that model and its serving members', () => {
   const anthropicA = account('acc-a', 20, 72 * HOUR, {
     identity: 'a@anthropic.test',

@@ -707,7 +707,7 @@ function poolLevelOf(
     cycle,
     percent: throttled ? Math.min(cycle, roundPercent(usableWeighted)) : cycle,
     throttled,
-    useShortCapacity: throttled,
+    useShortCapacity: members.length === 1 || throttled,
   };
 }
 
@@ -1031,9 +1031,8 @@ export function computeWeightedQuotaPool(
     const shortFullTokens = state.canReadCapacityAmounts ? resolved.shortFullTokens : null;
     const remainingTokens =
       fullTokens !== null ? Math.round(fullTokens * (state.cycleRemainingPercent / 100)) : null;
-    const memberShortBlocked = roundPercent(state.lockedByShortPercent) > 0;
     const usableQuantity = state.canReadCapacityAmounts
-      ? (memberShortBlocked ? 0 : remainingTokens)
+      ? quotaQuantityAt(quotaLimitsAt(state.levelWindows, nowMs, nowMs), fullTokens, shortFullTokens)
       : null;
     const usableTokens = usableQuantity === null ? null : Math.round(usableQuantity);
 
@@ -1175,8 +1174,8 @@ export function shouldShowRecoveryPreview(
 /**
  * Returns the upper recovery waterline percentage (0..100) for a single member bar or segment.
  * Shown only when the member is truly blocked by a short (5h) window at 0% while cycle quota
- * remains: projects the usable level right after the short window resets, or falls back to the
- * cycle level when no short reset timestamp is reported. Healthy members and non-throttled cycle
+ * remains: projects the usable level after all exhausted short windows reset, or falls back to the
+ * cycle level when no exhausted short window has a reset time. Healthy members and non-throttled cycle
  * resets return null (no dashed waterline).
  */
 export function memberRecoveryTargetPercent(
@@ -1187,9 +1186,11 @@ export function memberRecoveryTargetPercent(
   const current = clampPercent(member.usableNowPercent);
   const cycle = clampPercent(member.cycleRemainingPercent);
   if (roundPercent(current) > 0 || roundPercent(cycle) <= 0) return null;
-  const shortResetAt = member.shortWindow?.resetsAtMs ?? null;
-  if (shortResetAt !== null && shortResetAt > nowMs) {
-    const next = clampPercent(memberLevelAtCutoff(member, shortResetAt + QUOTA_RECOVERY_CLUSTER_MS, nowMs).usable);
+  const exhausted = levelWindowsOf(member).filter((window) => !window.cycle && window.remainingPercent <= 0);
+  if (exhausted.length === 0) return null;
+  const futureResets = exhausted.flatMap(({ resetsAtMs }) => resetsAtMs !== null && resetsAtMs > nowMs ? [resetsAtMs] : []);
+  if (futureResets.length > 0) {
+    const next = clampPercent(memberLevelAtCutoff(member, Math.max(...futureResets) + QUOTA_RECOVERY_CLUSTER_MS, nowMs).usable);
     return next > current + 1 ? next : null;
   }
   return cycle > current + 1 ? cycle : null;
