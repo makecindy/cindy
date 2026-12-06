@@ -39,6 +39,7 @@ import {
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
   AcpResumeUnavailableError,
+  AcpSessionSetupError,
   openAcpSession,
   type AcpSession,
   type OpenAcpSessionOptions,
@@ -509,6 +510,171 @@ describe('openAcpSession handshake', () => {
     expect(agent.methods()).toEqual(['initialize', method]);
     expect((agent.sent[1]!.params as AcpRecord).systemPrompt).toEqual(expected);
     await session.close();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession 的 session/new 失败路径——用户看到的错误类型与信息，
+  //   以及 logger.warn 记下的服务标识；日志里不出现对端原文中的令牌。
+  // - Bug／规则依据：#13431（任一 MCP 初始化失败让整条任务建不起来，界面只有 Internal error）；
+  //   通用层不为任何具体 CLI 写特例——只拿 Cindy 自己下发的服务名去比对对端 details，语言无关；
+  //   不照抄 dsh-acp 的错误文案（#13436 因此被拒）。
+  //   评审（greptile／codex，2026-12-04）要求：没点名就不改写、网络形态保留、日志不落对端原文。
+  //   评审（codex，2026-12-06）要求：内置服务在「外部工具」里没有条目，不能把用户指过去。
+  // - 现有覆盖缺口：既有握手用例只覆盖带 _meta.cindy 分类的错误（额度/鉴权/网络），没有覆盖
+  //   无分类的 -32603，也没断言 MCP 名称出现在提示里或日志里的令牌被抹掉。
+  // - 最小失败输入：session/new 回 { code: -32603, message: 'Internal error',
+  //   data: { details: 'mcp-client(readonly-docs): … token=abc123' } }。
+  // - tier：unit（进程内假对端，无真实等待）。
+  it.each([
+    { name: 'names the server Cindy sent that the peer mentions', details: 'mcp-client(readonly-docs): initial connection or tool synchronization failed token=abc123', failedServer: 'readonly-docs' },
+    { name: 'prefers the longest matching server name', details: 'mcp-client(cindy_bridge): failed', failedServer: 'cindy_bridge' },
+    // The credential lives in the peer's error message, not in what Cindy configured.
+    { name: 'redacts a credential carried by the peer message', details: 'mcp-client(readonly-docs): failed', peerMessage: 'GET https://mcp.example/x?access_token=tok_live_abc123 failed', failedServer: 'readonly-docs' },
+  ])('keeps a failed MCP identifiable when session/new only says Internal error: $name', async ({ details, failedServer, peerMessage = 'Internal error' }) => {
+    const sent = [
+      { type: 'http' as const, name: 'cindy', url: 'http://127.0.0.1:2/c', headers: [] },
+      { type: 'http' as const, name: 'cindy_bridge', url: 'http://127.0.0.1:3/b', headers: [] },
+      { type: 'http' as const, name: 'readonly-docs', url: 'http://127.0.0.1:1/mcp?token=secret', headers: [{ name: 'Authorization', value: 'Bearer secret' }] },
+    ];
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true, sse: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error(peerMessage), { code: -32603, data: { details } }); } },
+    });
+    const warn = vi.fn();
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, mcpServers: sent, logger,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AcpSessionSetupError);
+    expect(failure).toMatchObject({ code: -32603, failedServer, cause: expect.any(Error) });
+    const message = (failure as Error).message;
+    expect(message).toContain(`MCP server "${failedServer}"`);
+    // None of these ids is user-defined, and only user-defined MCPs have a row in External tools.
+    expect(message).not.toContain('External tools');
+    expect(message).toContain('Retry, or run this task with another engine.');
+    expect(message).not.toContain('secret');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![1]).toMatchObject({ code: -32603, failedServer });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('abc123');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('tok_live_abc123');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：自定义 MCP 的界面标签（`displayName`）与线上 id（`name`）不同时，
+  //   用户看到的错误点名标签（设置里唯一可见的那一行），日志仍记 id；`displayName` 不上 wire。
+  // - Bug／规则依据：评审（codex，2026-12-06）——非 ASCII 标签生成 `custom_mcp-2` 这类隐藏 id，
+  //   McpServerDialog 明确不展示该 id，设置行只渲染名称与 URL，只报 id 用户找不到对应条目。
+  // - 现有覆盖缺口：既有用例的下发服务都没有标签，没覆盖「标签与 id 不同」这条路径。
+  // - 最小失败输入：下发 `{ name: 'custom_mcp-2', displayName: '财务工具' }`，details 点名该 id。
+  // - tier：unit（进程内假对端，无真实等待）。
+  it('names the MCP server by its settings label without putting the label on the wire', async () => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), { code: -32603, data: { details: 'mcp-client(custom_mcp-2): failed' } }); } },
+    });
+    const warn = vi.fn();
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, logger,
+      mcpServers: [{ type: 'http', name: 'custom_mcp-2', displayName: '财务工具', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AcpSessionSetupError);
+    expect(failure).toMatchObject({ failedServer: 'custom_mcp-2', failedServerLabel: '财务工具' });
+    expect((failure as Error).message).toContain('MCP server "财务工具"');
+    expect((failure as Error).message).toContain('Settings → Tools → External tools');
+    expect(warn.mock.calls[0]![1]).toMatchObject({ failedServer: 'custom_mcp-2' });
+    expect(agent.sent[1]!.params).toMatchObject({ mcpServers: [{ name: 'custom_mcp-2' }] });
+    expect(JSON.stringify(agent.sent)).not.toContain('财务工具');
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：同一失败路径下不被改写的三种 -32603——没点名任何 Cindy 下发的服务
+  //   （模型/配置/目录问题）、点名了但文本是网络故障、以及已分类的账号错误；用户与发送入口看到的
+  //   仍是原来的错误类型与原文，自动重试与换号照旧。
+  // - Bug／规则依据：评审（greptile／codex，2026-12-04）——只把能归属到某个 MCP 的失败改写成
+  //   AcpSessionSetupError，否则会把模型故障指向「外部工具」、并让网络故障失去自动重试特征。
+  // - 现有覆盖缺口：既有用例没有覆盖「会话带了 MCP 但失败与 MCP 无关」这条分支。
+  // - 最小失败输入：session/new 回 -32603，details 为 `Unknown model x` / peer message 为
+  //   `connect ECONNREFUSED 127.0.0.1:1` / data 带 _meta.cindy.kind = 'usage-limit'。
+  // - tier：unit（进程内假对端，无真实等待）。
+  it.each([
+    { name: 'a diagnostic that names no server Cindy sent', data: { details: 'Unknown model gpt-x' }, message: 'Internal error', expected: 'AcpRpcError' },
+    { name: 'a transient network fault the send path must still retry', data: { details: 'mcp-client(readonly-docs): connect ECONNREFUSED 127.0.0.1:1' }, message: 'connect ECONNREFUSED 127.0.0.1:1', expected: 'AcpRpcError' },
+    { name: 'an account classification', data: { _meta: { cindy: { kind: 'usage-limit' } } }, message: 'quota', expected: 'AcpAccountError' },
+  ])('leaves a -32603 that is not a named MCP failure alone: $name', async ({ data, message, expected }) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error(message), { code: -32603, data }); } },
+    });
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' },
+      mcpServers: [{ type: 'http', name: 'readonly-docs', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    }).catch((error: unknown) => error);
+    expect(failure).not.toBeInstanceOf(AcpSessionSetupError);
+    expect((failure as Error).name).toBe(expected);
+    expect(agent.closedByClient).toBe(true);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：session/new 的 -32603 改写条件——只有对端 details 里出现的、长度足以
+  //   指明服务的 Cindy 下发服务名才算归属；日志只记 code 与 failedServer，对端原文一个字都不落。
+  // - Bug／规则依据：评审（codex，2026-12-06，多轮）——`details.includes(name)` 会把
+  //   `Unable to initialize API client` 里的 `client`（桌面本机应用下发的服务名，
+  //   apps/desktop/src/main/local-agent/{server,runtime}.ts）当成 MCP 故障；对端原文里的凭证
+  //   形状层出不穷（AWS `X-Amz-Signature`、Azure SIG `sig`、userinfo、Slack webhook 路径、
+  //   裸 `xoxb-` / `ghp_` 前缀），逐种枚举永远滞后，所以日志里不再放对端原文。
+  //   通用层不为任何具体 CLI 写特例：判定只看 Cindy 自己下发的服务名。
+  // - 现有覆盖缺口：既有用例的 details 都以 `mcp-client(name):` 开头，没有覆盖「名字只是英文单词
+  //   的一部分」与「对端原文里的凭证落进日志」。
+  // - 最小失败输入：details 为 `Unable to initialize API client`（下发服务名 `client`）；
+  //   peer message 为带 `X-Amz-Signature=` / `?sig=` / `user:password@` / 路径凭证 / 裸 xoxb- 的文本。
+  // - tier：unit（进程内假对端，无真实等待）。
+  it.each([
+    { name: 'a server name that only appears inside a word', details: 'Unable to initialize API client', server: 'client', peerMessage: 'Unable to initialize API client', rewritten: false },
+    { name: 'a name with no MCP marker next to it', details: 'cindy_bridge: failed', server: 'cindy_bridge', peerMessage: 'cindy_bridge: failed', rewritten: false },
+    { name: 'a presigned S3 URL in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://b.s3.amazonaws.com/x?X-Amz-Credential=AKIA1&X-Amz-Signature=deadbeefcafe1234 failed', rewritten: true },
+    { name: 'an Azure SAS signature in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://acct.blob.core.windows.net/c/b?sv=2021&sig=SuperSecretSig123 failed', rewritten: true },
+    { name: 'URL userinfo in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://alice:p4ssw0rd@mcp.example/x failed', rewritten: true },
+    { name: 'a capability URL whose path is the credential', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'POST https://hooks.slack.com/services/T000/B000/xoxb-path-secret failed', rewritten: true },
+    { name: 'an unlabelled provider token with no URL around it', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'Slack authentication failed for xoxb-1234567890-abcdefghij and ghp_AbCdEfGhIjKlMnOpQrStUvWx', rewritten: true },
+    { name: 'the MCP protocol role rather than a server name', details: 'MCP client: Unknown model gpt-x', server: 'client', peerMessage: 'MCP client: Unknown model gpt-x', rewritten: false },
+  ])('keeps attribution and credentials out of the failure report: $name', async ({ details, server, peerMessage, rewritten }) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error(peerMessage), { code: -32603, data: { details } }); } },
+    });
+    const warn = vi.fn();
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    const failure = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, logger,
+      mcpServers: [{ type: 'http', name: server, url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    }).catch((error: unknown) => error);
+    const logged = JSON.stringify(warn.mock.calls);
+    if (rewritten) {
+      expect(failure).toBeInstanceOf(AcpSessionSetupError);
+      // Only what Cindy itself knows is logged; the peer's sentence is not.
+      expect(logged).toContain('"failedServer":"cindy"');
+    } else {
+      expect(failure).not.toBeInstanceOf(AcpSessionSetupError);
+      expect((failure as Error).name).toBe('AcpRpcError');
+    }
+    expect(logged).not.toContain('deadbeefcafe1234');
+    expect(logged).not.toContain('SuperSecretSig123');
+    expect(logged).not.toContain('p4ssw0rd');
+    expect(logged).not.toContain('xoxb-path-secret');
+    expect(logged).not.toContain('xoxb-1234567890');
+    expect(logged).not.toContain('ghp_AbCdEfGhIjKlMnOpQrStUvWx');
+    expect(logged).not.toMatch(/https?:\/\//);
+    expect(agent.closedByClient).toBe(true);
   });
 
   it('maps auth-required to a typed error and closes the endpoint', async () => {
@@ -2817,12 +2983,14 @@ describe('AcpAgent (the acp engine)', () => {
     expect(acpMcpServersFromBridge({
       mcpBridge: { token: 'tok', servers: [
         { name: 'cindy_tools', url: 'http://127.0.0.1:9/mcp/cindy_tools' },
+        { name: 'custom_mcp-2', displayName: '财务工具', url: 'http://127.0.0.1:9/mcp/custom' },
         { name: 'remote_ok', url: 'https://mcp.example/a', remote: { headerEnvVars: { 'X-Key': 'K1' }, startupTimeoutMs: 1, requestTimeoutMs: 1 } },
         { name: 'remote_missing', url: 'https://mcp.example/b', remote: { headerEnvVars: { 'X-Key': 'K2' }, startupTimeoutMs: 1, requestTimeoutMs: 1 } },
       ] },
       mcpEnv: { K1: 'secret' },
     })).toEqual([
       { type: 'http', name: 'cindy_tools', url: 'http://127.0.0.1:9/mcp/cindy_tools', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
+      { type: 'http', name: 'custom_mcp-2', displayName: '财务工具', url: 'http://127.0.0.1:9/mcp/custom', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
     ]);
   });
 

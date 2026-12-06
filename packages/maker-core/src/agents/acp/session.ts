@@ -106,6 +106,7 @@ import {
   ACP_PERMISSION_GATE_SCOPE,
   ACP_PROTOCOL_VERSION,
   ACP_STEERING_METHOD,
+  JSONRPC_INTERNAL_ERROR,
   JSONRPC_INVALID_PARAMS,
   JSONRPC_METHOD_NOT_FOUND,
   acpCindyErrorSignals,
@@ -475,6 +476,63 @@ export function filterMcpServers(
   return { accepted, dropped };
 }
 
+/** The wire shape: ACP has no label field, so `displayName` stays on Cindy's side. */
+function toWireMcpServer(server: AcpMcpServer): AcpMcpServer {
+  if (!server.displayName) return server;
+  const { displayName: _label, ...wire } = server;
+  return wire as AcpMcpServer;
+}
+
+/**
+ * An agent that cannot start one of the MCP servers Cindy hands it often refuses the whole
+ * `session/new` with a bare `-32603 Internal error`, naming the server only in `error.data.details`.
+ * ACP has no field for it and peers word the reason differently, so the fix names a server only when
+ * the peer's diagnostic contains a name Cindy sent itself — never the peer's wording
+ * (docs/dev-rules/acp-plugin-harness.md §1: no CLI-specific handling here).
+ */
+export class AcpSessionSetupError extends Error {
+  constructor(
+    readonly code: number,
+    readonly failedServer: string,
+    readonly cause?: unknown,
+    /** What the settings row shows, when the hidden wire id differs from it. */
+    readonly failedServerLabel = failedServer,
+  ) {
+    // Only a user-defined MCP has a row in Settings → Tools → External tools; a built-in server
+    // (cindy_memory, cindy, …) has none, so that route would send the user nowhere.
+    super(`MCP server "${failedServerLabel}" could not connect or sync its tools, so the plugin engine did not start this task. ${failedServer.startsWith(USER_DEFINED_MCP_ID_PREFIX) ? 'Check that connection in Settings → Tools → External tools, then retry' : 'Retry'}, or run this task with another engine.`);
+    this.name = 'AcpSessionSetupError';
+  }
+}
+
+/** Ids the settings dialog mints for user-defined MCPs (renderer McpServerDialog.tsx). */
+const USER_DEFINED_MCP_ID_PREFIX = 'custom_';
+
+/** Words that name a role in the protocol, not a server Cindy sent. */
+const MCP_ROLE_WORDS = new Set(['mcp', 'client', 'server']);
+
+/** The server Cindy sent whose name the peer's diagnostic mentions, if it mentions one. */
+function readFailedMcpServer(data: unknown, sent: readonly AcpMcpServer[]): AcpMcpServer | undefined {
+  const details = asRecord(data).details;
+  if (typeof details !== 'string' || details.length > 2000) return undefined;
+  // Attribution needs an MCP marker as well as the name: the desktop's local-application server is
+  // called `client`, so a model failure like `Unable to initialize API client` would otherwise be
+  // rewritten as an MCP fault and send the user to External tools. `mcp` is the protocol's own
+  // name, not a particular CLI's wording.
+  if (!/\bmcp\b/i.test(details)) return undefined;
+  // Longest first so `cindy_bridge` wins over `cindy`; ignore names too short to be a real mention.
+  // A name must be a token of its own, never a substring of another word, and a name that is just
+  // the protocol's role word (`MCP client: Unknown model`) identifies nothing.
+  return [...sent]
+    .sort((a, b) => b.name.length - a.name.length)
+    .find(({ name }) => name.length >= 3 && !MCP_ROLE_WORDS.has(name.toLowerCase())
+      && new RegExp(`(^|[^A-Za-z0-9_-])${escapeRegExp(name)}($|[^A-Za-z0-9_-])`).test(details));
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function authAware(error: unknown, init: AcpInitializeResult): unknown {
   const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
   if (classified?.kind === 'network-error') return new AcpNetworkError(classified, error);
@@ -641,7 +699,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       ? userExtraDirsForHandshake(opts.extraDirs, opts.libraryRoot)
       : [];
     const additionalDirsField = additionalDirs.length > 0 ? { additionalDirectories: additionalDirs } : {};
-    const sessionParams: AcpRecord = { cwd: canonicalAcpCwd(opts.cwd), mcpServers: accepted, ...additionalDirsField };
+    const sessionParams: AcpRecord = { cwd: canonicalAcpCwd(opts.cwd), mcpServers: accepted.map(toWireMcpServer), ...additionalDirsField };
     if (application) {
       sessionParams._meta = { cindy: { hostToolsOnly: true, storageDirectory: application.storageDirectory } };
     }
@@ -682,7 +740,24 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           { onResult: onSessionOpened },
         );
       } catch (error) {
-        throw authAware(error, init);
+        const mapped = authAware(error, init);
+        if (mapped !== error) throw mapped;
+        if (!(error instanceof AcpRpcError) || error.code !== JSONRPC_INTERNAL_ERROR || accepted.length === 0) throw error;
+        const failed = readFailedMcpServer(error.data, accepted);
+        // Allowlisted fields only. The peer's sentence is untrusted and a credential can appear in it
+        // in any shape — labelled, Bearer, a provider prefix the shared redactor does not know yet, or
+        // a bare token with no marker — so enumerating shapes always lags. The peer's text stays on
+        // the error, which is what the user sees and what the send path inspects.
+        if (failed) {
+          opts.logger?.warn('acp: agent refused session/new naming an MCP server Cindy sent', {
+            code: error.code,
+            failedServer: failed.name,
+          });
+        }
+        // Anything else under the generic code (a model, config or directory failure, or a transient
+        // network fault the send path must still recognise as retryable) keeps its own identity.
+        if (!failed || isNetworkishErrorMessage(error.peerMessage ?? '')) throw error;
+        throw new AcpSessionSetupError(error.code, failed.name, error, failed.displayName || failed.name);
       }
       const created = asNonEmptyString(result.sessionId);
       if (!created) throw new Error('ACP session/new returned no sessionId');
