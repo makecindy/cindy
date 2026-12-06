@@ -2597,7 +2597,7 @@ describe('Provider history handshake lifetime', () => {
       await act(async () => current.resolve(accepted(supported)));
       expect(await fresh.result).toBe('history page');
       expect(currentClient.invoke).toHaveBeenCalledTimes(1);
-      expect(currentClient.invoke).toHaveBeenCalledWith('host', { channel: historyChannel, args: [] }, undefined, expect.objectContaining({ preSend: expect.any(Function) }));
+      expect(currentClient.invoke).toHaveBeenCalledWith('host', { channel: historyChannel, args: [] }, 30_000, expect.objectContaining({ preSend: expect.any(Function) }));
       // A late old completion must not evict the new successful single-flight.
       await act(async () => { expect(await context.invoke('host', historyChannel)).toBe('history page'); });
       expect(currentClient.openLink).toHaveBeenCalledTimes(currentClient === client ? 2 : 1);

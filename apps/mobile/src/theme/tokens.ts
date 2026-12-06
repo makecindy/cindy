@@ -161,6 +161,12 @@ export interface ThemeColors {
   quotaWidgetPlenty: string;
   /** 额度红（剩余不超过 10%）#EF4444，与 Desktop --quota-bar-crit、Mac 面板、iPhone 组件同值。 */
   quotaBarCrit: string;
+  /**
+   * 「尽情用」青绿（2026-12-05 用户裁决）：配额到重置时用不完，是请用户放开用的邀请，不是警告。
+   * 小饼图与「多久后回满」的时间各处同一种颜色，不随剩余时间变黄变红；
+   * 与 Desktop --quota-bar-spare、Mac 面板 spare、组件 plenty 同值。
+   */
+  quotaBarSpare: string;
   /** 会话状态点 — 等待用户回复/选择(TapTap 蓝,对齐桌面 --card-status-awaiting 与灵动岛 needs-interaction) */
   statusAwaiting: string;
   /**
@@ -502,6 +508,7 @@ export const lightColors: ThemeColors = {
   quotaBarWarn: '#F3A115',
   quotaWidgetPlenty: '#14B8A6',
   quotaBarCrit: '#EF4444',
+  quotaBarSpare: '#14B8A6',
   statusAwaiting: '#19D2C1',
   statusError: '#D91F37',
   statusDone: '#2AAE5B',
@@ -610,6 +617,7 @@ export const darkColors: ThemeColors = {
   quotaBarWarn: '#F3A115',
   quotaWidgetPlenty: '#2DD4BF',
   quotaBarCrit: '#EF4444',
+  quotaBarSpare: '#2DD4BF',
   statusAwaiting: '#19D2C1',
   statusError: '#D91F37',
   statusDone: '#2AAE5B',

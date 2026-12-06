@@ -2,9 +2,11 @@ import { app } from 'electron';
 import { additionalSettingsSchema, type ImSettingsDomain, type SettingsEditableValue } from '../../shared/settingsEditableCatalog.js';
 import type { HostSettingState } from '../../shared/hostSettings.js';
 import { createHostImDefaultsStore, interpretHostImDefaults, inspectImDefaultSettings } from '../im/defaultSettingsStore.js';
+import { retireLegacyImSettingsBeforeScopedReset } from '../im/defaultSettingsStoreCore.js';
+import { hasLegacyOwnerNamespaceClaim } from '../ownerNamespaceMigration.js';
 import type { ImDefaultSettings, ImDefaultSettingsChannel } from '../../shared/imDefaultSettings.js';
 import type { OverrideSettingsCommitOptions } from '../maker-host/override-settings-file.js';
-import { ownerScopedUserDataPath } from '../appSessionState.js';
+import { getActiveAppSession, ownerScopedUserDataPath } from '../appSessionState.js';
 import { HostSettingsError } from './operations.js';
 
 const channels = { imGlobal: null, imFeishu: 'feishu', imSlack: 'slack', imDiscord: 'discord', imWechat: 'wechat', imTelegram: 'telegram', imDingtalk: 'dingtalk', imWecom: 'wecom' } as const;
@@ -123,6 +125,17 @@ export async function commitImSettings(domain: ImSettingsDomain, change: { set: 
     if (channel === 'wechat') {
       const value = next.channels.wechat;
       if (value.agentKind === 'pi' || ['acceptEdits', 'bypassPermissions'].includes(value.permissionMode)) throw new HostSettingsError('UNSUPPORTED_CAPABILITY');
+    }
+    if (!customized) {
+      options.assertWritable?.();
+      options.assertCurrent?.();
+      const { mode, dataOwnerId } = getActiveAppSession();
+      if (mode === 'cloud' && dataOwnerId) {
+        try {
+          retireLegacyImSettingsBeforeScopedReset(app.getPath('userData'), dataOwnerId,
+            ownerScopedUserDataPath('im-default-settings.json'), () => hasLegacyOwnerNamespaceClaim(dataOwnerId));
+        } catch { throw new HostSettingsError('UNREADABLE'); }
+      }
     }
     return { set: raw, clear: Object.keys(state.value).filter(key => !Object.hasOwn(raw, key)) };
   }, options);

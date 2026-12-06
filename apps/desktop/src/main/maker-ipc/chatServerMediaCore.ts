@@ -1,4 +1,4 @@
-import { chatErrorDiagnostic, chatRetryDeadline, rememberUploadRetryDeadline } from './chatServerErrors.js';
+import { ChatResponseError, chatErrorDiagnostic, chatRetryDeadline, rememberUploadRetryDeadline } from './chatServerErrors.js';
 import { ReplyFileUnavailable } from './chatServerReplyAttachments.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
 import fs from 'node:fs/promises';
@@ -29,6 +29,35 @@ const MAX_SIZE = 100 * 1024 * 1024;
 const UPLOAD_CONCURRENCY = 3;
 /** The server's limit for one companion store value in the bucket. */
 const COMPANION_BLOB_MAX_BYTES = 100 * 1024 * 1024;
+/** Upper bound on remembered permanent download failures per chat media core. */
+const MAX_PERMANENT_FAILURES = 500;
+const SAFE_MIME = /^[a-z0-9][a-z0-9.+-]{0,63}\/[a-z0-9][a-z0-9.+-]{0,63}$/i;
+const PERMANENT_DOWNLOAD_CODES = new Set(['INVALID_MEDIA_SIZE', 'INVALID_MEDIA_IMAGE', 'INVALID_MEDIA_URL', 'MEDIA_NOT_FOUND']);
+
+function safeMimeType(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const base = value.split(';', 1)[0]?.trim();
+  return base && SAFE_MIME.test(base) ? base.toLowerCase() : undefined;
+}
+
+/** True when retrying the same media download cannot succeed (gone/deleted, over size, invalid image, 4xx). */
+export function isPermanentMediaDownloadFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const tagged = (error as { permanent?: unknown }).permanent;
+  if (typeof tagged === 'boolean') return tagged;
+  if (PERMANENT_DOWNLOAD_CODES.has(error.message)) return true;
+  const status = (error as { status?: unknown }).status;
+  // A 403 can be a room authorization refusal or an expired signed storage URL.
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 500
+    && ![401, 403, 408, 429].includes(status)) {
+    if (error instanceof ChatResponseError) {
+      // A room can become visible again after membership changes.
+      return error.message !== 'CONVERSATION_NOT_FOUND';
+    }
+    return error.message === 'MEDIA_DOWNLOAD_FAILED';
+  }
+  return false;
+}
 
 export interface ChatMediaPorts {
   fetch(input: string, init?: RequestInit): Promise<Response>;
@@ -46,6 +75,9 @@ export interface ChatMediaPorts {
 export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current: () => boolean, endpoint: string, log?: { warn(message: string, meta?: Record<string, unknown>): void }, options: { allowLoopback?: boolean } = {}) {
   // Images keep only in-flight transfers here; ordinary files retain service-local reuse.
   const cache = new Map<string, Promise<BotGroupAttachment>>();
+  // Permanent download failures (deleted/4xx, oversized, invalid image) are remembered per room/media
+  // so background history scans and UI prefetch do not hammer dead files every turn.
+  const permanentFailures = new Map<string, Error>();
   const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
   const signedUrl = (value: string) => {
     const url = new URL(value);
@@ -199,21 +231,67 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         }
       }
     },
-    async download(roomId: string, mediaId: string): Promise<BotGroupAttachment> {
+    async download(roomId: string, mediaId: string, downloadOptions?: { forceRetry?: boolean }): Promise<BotGroupAttachment> {
       check();
+      const permanentKey = `${roomId}\n${mediaId}`;
+      if (downloadOptions?.forceRetry) {
+        permanentFailures.delete(permanentKey);
+      } else {
+        const remembered = permanentFailures.get(permanentKey);
+        if (remembered) throw remembered;
+      }
+      const started = Date.now();
+      let stage: 'metadata' | 'size' | 'download' | 'cache' | 'write' = 'metadata';
+      let mediaSize: number | undefined;
+      let mediaType: string | undefined;
+      const noteFailure = (error: unknown) => {
+        const permanent = isPermanentMediaDownloadFailure(error);
+        if (permanent) {
+          permanentFailures.delete(permanentKey);
+          permanentFailures.set(permanentKey, error as Error);
+          if (permanentFailures.size > MAX_PERMANENT_FAILURES) {
+            const oldest = permanentFailures.keys().next().value;
+            if (oldest !== undefined) permanentFailures.delete(oldest);
+          }
+        }
+        if (!(error instanceof Error && (error.message === 'OWNER_CHANGED' || error.message === 'FILE_PEER_CANCELLED'))) {
+          log?.warn('Chat media download failed', {
+            stage,
+            groupId: roomId,
+            mediaId,
+            ...(mediaSize !== undefined ? { size: mediaSize } : {}),
+            ...(mediaType !== undefined ? { mimeType: mediaType } : {}),
+            permanent,
+            durationMs: Date.now() - started,
+            ...chatErrorDiagnostic(error),
+          });
+        }
+      };
       const generation = ports.cacheGeneration();
       const assertCacheCurrent = ports.captureCacheValidity();
       // Authorization is checked for each projection, even when bytes are cached.
-      const media = await api<{ name: string; type: string; size: string | number; url: string }>(`/conversations/${roomId}/media/${mediaId}`);
+      let media: { name: string; type: string; size: string | number; url: string };
+      try {
+        media = await api<{ name: string; type: string; size: string | number; url: string }>(`/conversations/${roomId}/media/${mediaId}`);
+      } catch (error) {
+        noteFailure(error);
+        throw error;
+      }
       check();
+      mediaType = safeMimeType(media.type);
+      const parsedSize = Number(media.size);
+      if (Number.isFinite(parsedSize) && parsedSize >= 0) mediaSize = parsedSize;
       const isImage = media.type.startsWith('image/') && ports.supportedMime(media.type);
       const checkDownload = () => { check(); if (isImage) assertCacheCurrent(); };
       checkDownload();
       const persistent = isImage ? ports.persistentImageCache(endpoint, roomId, mediaId, checkDownload) : null;
       const key = JSON.stringify([roomId, mediaId, isImage ? generation : null]);
       if (!cache.has(key)) cache.set(key, (async () => {
+        stage = 'size';
         const size = Number(media.size);
-        if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_SIZE) throw new Error('INVALID_MEDIA_SIZE');
+        if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_SIZE) {
+          throw Object.assign(new Error('INVALID_MEDIA_SIZE'), { permanent: true });
+        }
         const root = ownerScopedUserDataPath();
         const base = { id: mediaId, name: media.name, mimeType: media.type, size };
         if (isImage) {
@@ -222,9 +300,10 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
           if (hit && hit.bytes.length === size)
             return { ...base, mimeType: hit.mimeType, category: 'image' as const, url: hit.url, path: null };
         }
+        stage = 'download';
         const downloadBytes = async (): Promise<Buffer> => {
           const response = await ports.fetch(signedUrl(media.url), { redirect: 'error', signal: AbortSignal.timeout(60000) });
-          // The status tells a file that is gone (4xx: never comes) from a failing server (retried).
+          // Keep the status so callers can distinguish a missing file from a retryable response.
           if (!response.ok || !response.body) throw Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), response.ok ? {} : { status: response.status });
           const chunks: Uint8Array[] = []; let received = 0;
           const reader = response.body.getReader();
@@ -233,11 +312,17 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
               const next = await reader.read(); checkDownload();
               if (next.done) break;
               received += next.value.byteLength;
-              if (received > size) throw new Error('INVALID_MEDIA_SIZE');
+              if (received > size) throw Object.assign(new Error('INVALID_MEDIA_SIZE'), { permanent: true });
               chunks.push(next.value);
             }
           } finally { await reader.cancel(); }
-          if (received !== size) throw new Error('INVALID_MEDIA_SIZE');
+          if (received !== size) {
+            const contentLengthHeader = response.headers?.get?.('content-length');
+            const contentLength = contentLengthHeader !== null && contentLengthHeader !== undefined && contentLengthHeader.trim() !== ''
+              ? Number(contentLengthHeader) : NaN;
+            const permanent = Number.isSafeInteger(contentLength) && contentLength === received;
+            throw Object.assign(new Error('INVALID_MEDIA_SIZE'), { permanent });
+          }
           return Buffer.concat(chunks);
         };
         let buffer: Buffer;
@@ -250,12 +335,14 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         }
         checkDownload();
         if (isImage) {
+          stage = 'cache';
           const stored = await persistent?.put(buffer, media.type);
           checkDownload();
-          if (!stored) throw new Error('INVALID_MEDIA_IMAGE');
+          if (!stored) throw Object.assign(new Error('INVALID_MEDIA_IMAGE'), { permanent: Boolean(persistent) });
           return { ...base, mimeType: stored.mimeType, category: 'image' as const, url: stored.url, path: null };
         }
         // Non-media files use the existing account/group attachment directory.
+        stage = 'write';
         const dir = path.join(botGroupAttachmentsPath(root, roomId), mediaId);
         await fs.mkdir(dir, { recursive: true }); check();
         const file = path.join(dir, safeAttachmentFileName(media.name));
@@ -264,7 +351,11 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
       })().then(value => {
         if (isImage) cache.delete(key);
         return value;
-      }, error => { cache.delete(key); throw error; }));
+      }, error => {
+        cache.delete(key);
+        noteFailure(error);
+        throw error;
+      }));
       const result = await cache.get(key)!;
       checkDownload();
       return result;
