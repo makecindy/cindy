@@ -67,9 +67,14 @@ function compareTokenCardCandidate(a: SnapshotEntry, b: SnapshotEntry): number {
   if (scopeDiff !== 0) return scopeDiff;
   const dailyDiff = Number(b.snapshot.usage.daily.length > 0) - Number(a.snapshot.usage.daily.length > 0);
   if (dailyDiff !== 0) return dailyDiff;
-  const freshDiff = snapshotFreshness(b.snapshot) - snapshotFreshness(a.snapshot);
-  if (freshDiff !== 0) return freshDiff;
-  return b.receivedAtMs - a.receivedAtMs;
+  const lastDayA = a.snapshot.usage.days.at(-1) ?? '';
+  const lastDayB = b.snapshot.usage.days.at(-1) ?? '';
+  if (lastDayA !== lastDayB) return lastDayB.localeCompare(lastDayA);
+  const generatedDiff = b.snapshot.generatedAtMs - a.snapshot.generatedAtMs;
+  if (generatedDiff !== 0) return generatedDiff;
+  const receivedDiff = b.receivedAtMs - a.receivedAtMs;
+  if (receivedDiff !== 0) return receivedDiff;
+  return (b.snapshot.updatedAtMs ?? 0) - (a.snapshot.updatedAtMs ?? 0);
 }
 
 /**

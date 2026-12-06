@@ -248,6 +248,15 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta): {
     }
   }
 
+  if (!autoDeviceId || states[autoDeviceId]?.kind !== 'snapshot') {
+    const fallbackSnapshotId = computers.find(computer => states[computer.id]?.kind === 'snapshot')?.id
+      ?? Object.entries(states).find(([, state]) => state.kind === 'snapshot')?.[0]
+      ?? null;
+    if (fallbackSnapshotId) {
+      autoDeviceId = fallbackSnapshotId;
+    }
+  }
+
   const next: UsageWidgetStore = {
     version: 2,
     accountId: delta.accountId,
@@ -468,6 +477,15 @@ export async function refreshAllUsageWidgetStore(
     } else if (patch && 'fallbackAutoDeviceId' in patch && !autoDeviceId) {
       autoDeviceId = patch.fallbackAutoDeviceId;
       localAutoDeviceId = patch.fallbackAutoDeviceId;
+    }
+    if (!autoDeviceId || states[autoDeviceId]?.kind !== 'snapshot') {
+      const fallbackSnapshotId = computers.find(computer => states[computer.id]?.kind === 'snapshot')?.id
+        ?? Object.entries(states).find(([, state]) => state.kind === 'snapshot')?.[0]
+        ?? null;
+      if (fallbackSnapshotId) {
+        autoDeviceId = fallbackSnapshotId;
+        localAutoDeviceId = fallbackSnapshotId;
+      }
     }
     return {
       version: 2,

@@ -427,4 +427,55 @@ describe('refreshAllUsageWidgetStore', () => {
     expect(readUsageWidgetStore()?.states.a).toMatchObject({ kind: 'snapshot', receivedAtMs: 300, snapshot: snapA300 });
     expect(readUsageWidgetStore()?.states.c).toMatchObject({ kind: 'snapshot', receivedAtMs: 260, snapshot: snapC260 });
   });
+
+  // Regression (review P2): if automatic computer A has a cached snapshot, B answers first with
+  // a valid snapshot, and A later returns CHANNEL_NOT_ALLOWED (`update-desktop`), autoDeviceId
+  // must immediately re-select B rather than leaving widgets/drawer stuck on A's update prompt.
+  it('re-selects another snapshot computer as autoDeviceId when the current automatic device becomes update-desktop', async () => {
+    clearUsageWidgetState();
+    writeUsageWidgetStore({
+      version: 2,
+      accountId: 'account-a',
+      autoDeviceId: 'a',
+      computers: [
+        { id: 'a', name: 'Old Mac A' },
+        { id: 'b', name: 'Fresh PC B' },
+      ],
+      states: {
+        a: { kind: 'snapshot', receivedAtMs: 10, deviceName: 'Old Mac A', snapshot: snapshot as never },
+      },
+    });
+
+    const gateA = deferred<{ ok: boolean; snapshot: typeof snapshot }>();
+    const gateB = deferred<{ ok: boolean; snapshot: typeof snapshot }>();
+    const latest = {
+      current: {
+        readDeviceList: async () => ({
+          devices: [
+            device('a', { name: 'Old Mac A' }),
+            device('b', { name: 'Fresh PC B', platform: 'win32' }),
+          ],
+        }),
+        invoke: vi.fn(async (deviceId: string) => (deviceId === 'a' ? gateA.promise : gateB.promise)) as never,
+        accountGeneration: 1,
+        userId: 'account-a' as string | null,
+      },
+    };
+
+    const run = refreshAllUsageWidgetComputers(latest, 1, () => true, { nowMs: () => 50 });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+
+    // B answers first while A still holds its cached snapshot.
+    gateB.resolve({ ok: true, snapshot });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    expect(readUsageWidgetStore()?.autoDeviceId).toBe('a');
+
+    // A later fails with CHANNEL_NOT_ALLOWED -> autoDeviceId must promote B immediately.
+    gateA.reject(tooOld);
+    await run;
+    const finalStore = readUsageWidgetStore();
+    expect(finalStore?.states.a).toEqual({ kind: 'update-desktop', receivedAtMs: 50 });
+    expect(finalStore?.states.b).toMatchObject({ kind: 'snapshot', deviceName: 'Fresh PC B', receivedAtMs: 50 });
+    expect(finalStore?.autoDeviceId).toBe('b');
+  });
 });

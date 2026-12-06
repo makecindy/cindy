@@ -396,6 +396,47 @@ describe('buildAllComputersUsageView & AllComputersUsageDashboard', () => {
       ['cindy', '$24.00', false],
     ]);
   });
+
+  // Regression (review P2): Token cards must rank by usage freshness (latest usage day and
+  // snapshot generation time), not quota `updatedAtMs`, so a fresh today's usage snapshot with
+  // an older quota timestamp beats yesterday's cached snapshot.
+  it('ranks Token cards by usage day and generation time instead of quota updatedAtMs', () => {
+    const now = Date.now();
+    const yesterdayCached = makeSnapshot({
+      generatedAtMs: now - 24 * 3_600_000,
+      updatedAtMs: now - 60_000,
+      usage: {
+        scope: 'all',
+        days: ['2026-12-05'],
+        daily: [{ money: [1, 0, 0], paid: 1, tokens: [10_000, 0, 0] }],
+      },
+    });
+    const todayFreshUsage = makeSnapshot({
+      generatedAtMs: now,
+      updatedAtMs: now - 48 * 3_600_000,
+      usage: {
+        scope: 'all',
+        days: ['2026-12-06'],
+        daily: [{ money: [3, 0, 0], paid: 3, tokens: [55_000, 0, 0] }],
+      },
+    });
+
+    const view = buildAllComputersUsageView({
+      version: 2,
+      accountId: 'user-a',
+      autoDeviceId: 'dev-a',
+      computers: [
+        { id: 'dev-a', name: 'Mac A' },
+        { id: 'dev-b', name: 'Mac B' },
+      ],
+      states: {
+        'dev-a': { kind: 'snapshot', receivedAtMs: now - 24 * 3_600_000, deviceName: 'Mac A', snapshot: yesterdayCached },
+        'dev-b': { kind: 'snapshot', receivedAtMs: now, deviceName: 'Mac B', snapshot: todayFreshUsage },
+      },
+    });
+
+    expect(view.tokenCard?.deviceId).toBe('dev-b');
+  });
 });
 
 // UsageScreen interactive tests (unit, jsdom): verifies single-computer hides the switcher,
