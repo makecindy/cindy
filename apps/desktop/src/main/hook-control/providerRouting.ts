@@ -83,7 +83,7 @@ export interface OfficialBindingsSnapshot {
 }
 
 /**
- * 按当前官方绑定快照与 externalKey 精确解析已确认绑定的主人显示名。
+ * 按当前官方绑定快照与 externalKey 精确解析已确认绑定的用户显示名。
  * 只在已确认且主体匹配该 lane 时返回，避免旧绑定或跨账号串台；匹配不到时安全返回 null。
  */
 export function resolveOfficialOwnerDisplayName(

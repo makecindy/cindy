@@ -3,7 +3,7 @@
  */
 
 // @vitest-environment jsdom
-import { renderHook } from '@testing-library/react';
+import { act, render, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { formatRelative, useRelativeTime } from '../useRelativeTime';
@@ -17,7 +17,21 @@ vi.mock('react-i18next', () => ({
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
+  setDocumentHidden(false);
 });
+
+let documentHidden = false;
+Object.defineProperty(document, 'hidden', { configurable: true, get: () => documentHidden });
+
+function setDocumentHidden(hidden: boolean): void {
+  documentHidden = hidden;
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+function RelativeLabel({ createdAt, hovered }: { createdAt: string; hovered: boolean }) {
+  return <span>{useRelativeTime(createdAt, { hovered })}</span>;
+}
 
 const JUST_NOW = 'chat.messageActionBar.relative.justNow';
 const MINUTES = 'chat.messageActionBar.relative.minutesAgo';
@@ -97,5 +111,73 @@ describe('useRelativeTime', () => {
 
     rerender({ createdAt: 'not-a-date' });
     expect(result.current).toBe('');
+  });
+
+  it('keeps hundreds of unhovered rows timer-free and shares one timer once hovered', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 4, 20, 12, 0, 30));
+    const createdAt = new Date(2026, 4, 20, 11, 55, 0).toISOString();
+
+    const rows = Array.from({ length: 300 }, (_, index) => index);
+    const view = render(
+      <>{rows.map((index) => <RelativeLabel key={index} createdAt={createdAt} hovered={false} />)}</>,
+    );
+    expect(vi.getTimerCount()).toBe(0);
+
+    view.rerender(
+      <>{rows.map((index) => <RelativeLabel key={index} createdAt={createdAt} hovered={index < 3} />)}</>,
+    );
+    expect(vi.getTimerCount()).toBe(1);
+
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ticks on the shared clock while hovered and pauses while the window is hidden', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 4, 20, 12, 0, 30));
+    const createdAt = new Date(2026, 4, 20, 11, 55, 0).toISOString();
+    const view = render(<RelativeLabel createdAt={createdAt} hovered />);
+    expect(view.container.textContent).toBe('5 minutes ago');
+
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(view.container.textContent).toBe('6 minutes ago');
+
+    act(() => setDocumentHidden(true));
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => {
+      vi.advanceTimersByTime(23 * 60_000);
+    });
+    expect(view.container.textContent).toBe('6 minutes ago');
+
+    // Back after 23 minutes: the label catches up at once, before any tick.
+    act(() => setDocumentHidden(false));
+    expect(view.container.textContent).toBe('29 minutes ago');
+    expect(vi.getTimerCount()).toBe(1);
+
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['focus', 'pageshow'])('calibrates on %s before the next timer fires', (event) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-05-20T12:00:00Z'));
+    const view = render(<RelativeLabel createdAt="2026-05-20T12:00:00Z" hovered />);
+    vi.setSystemTime(new Date('2026-05-20T12:23:00Z'));
+    act(() => { window.dispatchEvent(new Event(event)); });
+    expect(view.container.textContent).toBe('23 minutes ago');
+    view.unmount();
+  });
+
+  it('pauses on an Electron window hide even when the document stays visible', async () => {
+    vi.useFakeTimers();
+    const view = render(<RelativeLabel createdAt="2026-05-20T12:00:00Z" hovered />);
+    await act(async () => { document.documentElement.dataset.appHidden = 'true'; });
+    expect(vi.getTimerCount()).toBe(0);
+    await act(async () => { delete document.documentElement.dataset.appHidden; });
+    expect(vi.getTimerCount()).toBe(1);
+    view.unmount();
   });
 });

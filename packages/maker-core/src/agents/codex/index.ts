@@ -9413,7 +9413,7 @@ assertRouteCurrent();
         // auto_review 负责；fallback 路由则由 user reviewer 把越界请求发回客户端，
         // 再由 Cindy reviewer 静默裁决。
         // MCP 的逐次审批标记不能覆盖用户选择的 Full access。
-        // 主人运行中选择 Full access 后，本轮 IM 策略同样跟随当前权限。
+        // 用户运行中选择 Full access 后，本轮 IM 策略同样跟随当前权限。
         if (
           mutablePermissionMode === 'bypassPermissions' &&
           !turnPolicyForcePrompt

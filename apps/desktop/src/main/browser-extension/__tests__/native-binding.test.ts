@@ -767,10 +767,10 @@ describe('native-binding · 回滚所有权', () => {
       renameSpy.mockRestore();
     }
     expect(allow).toBe(false);
-    // 已存在的清单保留现场:后继内容原样,另一个清单仍是原主人。
+    // 已存在的清单保留现场:后继内容原样,另一个清单仍是原用户。
     expect(await fs.readFile(manifests[0], 'utf8')).toBe(successor);
     expect(JSON.parse(await fs.readFile(manifests[1], 'utf8')).path).toBe(originalBinary);
-    // 外部已不再指向 B,共享注册恢复为原主人,不留悬空。
+    // 外部已不再指向 B,共享注册恢复为原用户,不留悬空。
     expect(JSON.parse(await fs.readFile(path.join(root, HOST + '.json'), 'utf8')).path)
       .toBe(originalBinary);
     // 本次新建的连接与二进制随失败撤回。
@@ -814,7 +814,7 @@ describe('native-binding · 回滚所有权', () => {
       renameSpy.mockRestore();
     }
     expect(allow).toBe(false);
-    // 已存在的清单一律不覆盖:第一个仍指向 B,第二个仍是原主人。
+    // 已存在的清单一律不覆盖:第一个仍指向 B,第二个仍是原用户。
     expect(JSON.parse(await fs.readFile(manifests[0], 'utf8')).path).toBe(contenderBinary);
     expect(JSON.parse(await fs.readFile(manifests[1], 'utf8')).path).toBe(originalBinary);
     // 外部仍指向 B:共享注册与 B 的二进制都保留,避免注册表/清单悬空。

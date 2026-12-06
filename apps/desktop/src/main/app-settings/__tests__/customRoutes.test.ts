@@ -22,7 +22,8 @@ vi.mock('../../ownerContext.js', async (importOriginal) => {
   return { ...actual, ownerScopedPath: () => paths.file };
 });
 
-import { readModelGroupsConfig, writeModelGroupsConfig } from '../../model-groups/store.js';
+import type { PluginEngineView } from '../../../shared/pluginEngines.js';
+import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../model-groups/store.js';
 import { configureModelSettingsActions, manageAppModels } from '../models.js';
 
 afterEach(() => {
@@ -30,6 +31,24 @@ afterEach(() => {
 });
 
 describe('manageAppModels customRoutes', () => {
+  it('allows reading existing routes but refuses writes when their catalog cannot refresh', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'app-models-routes-')), 'model-groups.json');
+    writeModelGroupsConfig({ routes: [{ id: 'worker', name: 'Worker', strategy: 'expiring', candidates: [] }] });
+    const broadcastChanged = vi.fn();
+    configureModelSettingsActions({
+      owner: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+      list: async () => ({ providers: [] }),
+      broadcastChanged,
+    } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
+    const sources = { refresh: async () => { throw new Error('catalog offline'); } };
+    await expect(manageAppModels({ operation: 'customRoutes', change: { action: 'list' } }, async () => {}, undefined, undefined, sources))
+      .resolves.toMatchObject({ routes: [{ id: 'worker' }] });
+    await expect(manageAppModels({ operation: 'customRoutes', change: { action: 'create', name: 'New' } }, async () => {}, undefined, undefined, sources))
+      .resolves.toMatchObject({ ok: false, errorCode: 'ROUTE_CATALOG_UNAVAILABLE' });
+    expect(readModelGroupsConfig().routes.map(route => route.id)).toEqual(['worker']);
+    expect(broadcastChanged).not.toHaveBeenCalled();
+  });
+
   it('lists custom routes, updates and clears route note, broadcasts change, and rejects missing routeId', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'app-models-routes-')), 'model-groups.json');
     writeModelGroupsConfig({
@@ -120,5 +139,219 @@ describe('manageAppModels customRoutes', () => {
       { id: 'worker', note: '批量改写' },
       { id: 'expert', note: '排障' },
     ]);
+  });
+});
+
+/*
+测试价值
+- 生产入口与可观察结果：manageAppModels(operation='customRoutes') 的 create / update / delete / get 与合并供应商路由的
+  createMerged / updateMerged / deleteMerged，落盘结果用 readModelGroupsConfig 读回。
+- 规则依据：与设置页「智能路由」同一套校验(ModelGroupsSection.tsx 新建默认值、重复来源、上限；ModelGroupRouteExceptions.tsx 例外规则；
+  ModelGroupsAutoRoutes.tsx 自动合成路由只能调成员顺序/开关/权重/档位、隐藏)。
+- 最小失败输入：本机目录里没有的型号、重复来源、新加账号槽位、指向自己的时段例外、第二条图片例外、隐藏中的自动路由改选法。
+- tier：unit（真实 store 写临时目录，无网络）
+*/
+describe('manageAppModels customRoutes editing', () => {
+  const openai = (id: string, name: string, models = [{ id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini' }]) => ({
+    id, name, connected: true, agents: ['codex'], routing: { codex: {} }, logoKind: 'openai', models: { codex: models },
+  }) as unknown as ProviderView;
+  const engine = {
+    key: 'ghost-a:harness', providerId: 'acp-plugin:ghost-a:harness', ghostId: 'ghost-a', harnessId: 'harness', name: 'Engine',
+    availability: { state: 'available' }, models: [{ id: 'm1', displayName: 'M1', efforts: [] }],
+  } as unknown as PluginEngineView;
+  let providers: ProviderView[] = [];
+  const broadcastChanged = vi.fn();
+  const setup = () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'app-models-routes-')), 'model-groups.json');
+    providers = [openai('openai', 'OpenAI'), openai('openai-work', 'OpenAI Work')];
+    broadcastChanged.mockReset();
+    configureModelSettingsActions({
+      owner: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+      list: async () => ({ providers }),
+      broadcastChanged,
+    } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
+  };
+  const refresh = vi.fn(async () => {});
+  const call = (change: Record<string, unknown>, sources: Parameters<typeof manageAppModels>[4] = { refresh, pluginEngines: () => [engine] }) =>
+    manageAppModels({ operation: 'customRoutes', change } as Parameters<typeof manageAppModels>[0], async () => {}, undefined, undefined, sources) as Promise<Record<string, any>>;
+  const stored = () => readModelGroupsConfig().routes.filter((route) => !route.parent);
+
+  it('creates a route with the settings defaults and rejects sources the settings page could not add', async () => {
+    setup();
+    const created = await call({ action: 'create', name: '  苦工  ', candidates: [{ agent: 'codex', providerId: 'openai', model: 'gpt-5.4-mini' }] });
+    expect(refresh).toHaveBeenCalled();
+    expect(created).toMatchObject({ scope: 'local', created: true, route: { name: '苦工', models: ['GPT-5.4 Mini'], strategy: 'expiring', effort: 'medium', available: true } });
+    expect(created.detail).toMatchObject({ autoSwitch: true, candidates: [{ agent: 'codex', providerId: 'openai', model: 'gpt-5.4-mini' }], exceptions: [] });
+    expect(stored()).toEqual([expect.objectContaining({ id: created.route.id, name: '苦工', strategy: 'expiring', effort: 'medium',
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4-mini' }] })]);
+    expect(broadcastChanged).toHaveBeenCalledTimes(1);
+
+    const rejected = await Promise.all([
+      call({ action: 'create', name: 'x', candidates: [{ agent: 'codex', providerId: 'openai', model: 'not-in-catalog' }] }),
+      call({ action: 'create', name: 'x', candidates: [{ agent: 'claude-code', providerId: 'openai', model: 'gpt-5.4-mini' }] }),
+      call({ action: 'create', name: 'x', candidates: [
+        { agent: 'codex', providerId: 'openai', model: 'gpt-5.4-mini' }, { agent: 'codex', providerId: 'openai', model: 'gpt-5.4-mini', off: true },
+      ] }),
+      call({ action: 'create', name: 'x', candidates: [{ agent: 'codex', providerId: 'openai', model: 'gpt-5.4-mini', accountId: 'acct-1' }] }),
+      call({ action: 'create', name: 'x', candidates: [{ agent: 'acp', providerId: 'acp-plugin:ghost-a:harness', model: 'm1' }] }, { refresh }),
+      call({ action: 'create', name: 'x', candidates: [{ mergedRouteId: 'src:missing' }] }),
+      call({ action: 'create', name: 'x', exceptions: [{ type: 'hours', from: 23, to: 8, routeId: 'nope' }] }),
+    ]);
+    expect(rejected.map((item) => item.errorCode)).toEqual([
+      'MODEL_NOT_AVAILABLE', 'MODEL_NOT_AVAILABLE', 'DUPLICATE_SOURCE', 'ACCOUNT_NOT_SUPPORTED', 'PLUGIN_ENGINES_UNAVAILABLE',
+      'MERGED_ROUTE_NOT_FOUND', 'EXCEPTION_TARGET_INVALID',
+    ]);
+    expect(rejected.every((item) => item.ok === false && typeof item.message === 'string')).toBe(true);
+    expect(stored()).toHaveLength(1);
+    expect(broadcastChanged).toHaveBeenCalledTimes(1);
+
+    // 其他电脑的来源属于那里的目录，按给的身份保存；本机插件引擎按插件引擎目录核实。
+    const remote = await call({ action: 'create', name: '远端', strategy: 'order', effort: 'high', autoSwitch: false, candidates: [
+      { agent: 'codex', providerId: 'openai', model: 'gpt-remote-only', agentDeviceId: 'mac-2' },
+      { agent: 'acp', providerId: 'acp-plugin:ghost-a:harness', model: 'm1', effort: 'low' },
+    ] });
+    expect(remote).toMatchObject({ created: true, detail: { strategy: 'order', effort: 'high', autoSwitch: false } });
+    expect(stored()[1]).toMatchObject({ autoSwitch: false, candidates: [
+      { agentKind: 'codex', model: 'gpt-remote-only', agentDeviceId: 'mac-2' }, { agentKind: 'acp', model: 'm1', effort: 'low' },
+    ] });
+
+    writeModelGroupsConfig({ routes: Array.from({ length: 32 }, (_, index) => ({ id: `r${index}`, name: `r${index}`, strategy: 'expiring' as const, candidates: [] })) });
+    expect(await call({ action: 'create', name: 'full' })).toMatchObject({ ok: false, errorCode: 'ROUTE_LIMIT_REACHED' });
+  });
+
+  it('updates, keeps sources that became unavailable, validates exceptions and deletes like the settings page', async () => {
+    setup();
+    writeModelGroupsConfig({ routes: [
+      { id: 'worker', name: '苦工', strategy: 'expiring', candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4-mini' }] },
+      { id: 'night', name: '夜间', strategy: 'expiring', candidates: [] },
+    ] });
+    expect(await call({ action: 'update', routeId: 'worker' })).toMatchObject({ ok: false, errorCode: 'NOTHING_TO_UPDATE' });
+    expect(await call({ action: 'update', routeId: 'nope', name: 'x' })).toMatchObject({ ok: false, errorCode: 'ROUTE_NOT_FOUND' });
+
+    // 原来的来源此刻不在目录里了：设置页照旧列着它，整体回传时同样保留。
+    providers = [openai('openai', 'OpenAI', [{ id: 'gpt-5.5', name: 'GPT-5.5' }])];
+    const updated = await call({
+      action: 'update', routeId: 'worker', name: '杂活', note: '批量改写', strategy: 'weighted', effort: 'xhigh', autoSwitch: false,
+      candidates: [
+        { agent: 'codex', providerId: 'openai', model: 'gpt-5.5', weight: 3, tier: 'secondary' },
+        { agent: 'codex', providerId: 'openai', model: 'gpt-5.4-mini', off: true, effort: 'low' },
+      ],
+      exceptions: [{ type: 'image' }, { type: 'hours', from: 23, to: 8, days: [5, 1, 1], routeId: 'night' }],
+    });
+    expect(updated).toMatchObject({ updated: true, route: { id: 'worker', name: '杂活', note: '批量改写', strategy: 'weighted' } });
+    expect(updated.detail.candidates[1]).toMatchObject({ model: 'gpt-5.4-mini', off: true, available: false });
+    expect(stored()[0]).toEqual({
+      id: 'worker', name: '杂活', note: '批量改写', strategy: 'weighted', effort: 'xhigh', autoSwitch: false,
+      candidates: [
+        { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', weight: 3, tier: 'secondary' },
+        { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4-mini', off: true, effort: 'low' },
+      ],
+      exceptions: [{ when: { type: 'image' }, use: 'vision' }, { when: { type: 'hours', from: 23, to: 8, days: [1, 5] }, use: { type: 'route', routeId: 'night' } }],
+    });
+
+    const invalid = await Promise.all([
+      call({ action: 'update', routeId: 'worker', exceptions: [{ type: 'image' }, { type: 'image' }] }),
+      call({ action: 'update', routeId: 'worker', exceptions: [{ type: 'hours', from: 3, to: 9, routeId: 'worker' }] }),
+      call({ action: 'update', routeId: 'worker', exceptions: [{ type: 'hours', from: 9, to: 9, routeId: 'night' }] }),
+    ]);
+    expect(invalid.map((item) => item.errorCode)).toEqual(['DUPLICATE_EXCEPTION', 'EXCEPTION_TARGET_INVALID', 'INVALID_EXCEPTION']);
+
+    // 打开自动换来源、清空备注与例外。
+    await call({ action: 'update', routeId: 'worker', autoSwitch: true, note: null, exceptions: [] });
+    expect(stored()[0]).not.toHaveProperty('autoSwitch');
+    expect(stored()[0]).not.toHaveProperty('note');
+    expect(stored()[0]).not.toHaveProperty('exceptions');
+
+    await call({ action: 'update', routeId: 'worker', exceptions: [{ type: 'hours', from: 23, to: 8, routeId: 'night' }] });
+    const deleted = await call({ action: 'delete', routeId: 'night' });
+    expect(deleted).toMatchObject({ deleted: true, routeId: 'night', removedTimeExceptions: 1 });
+    expect(stored().map((route) => route.id)).toEqual(['worker']);
+    expect(stored()[0]).not.toHaveProperty('exceptions');
+    expect(await call({ action: 'delete', routeId: 'night' })).toMatchObject({ ok: false, errorCode: 'ROUTE_NOT_FOUND' });
+  });
+
+  it('edits automatic and user merged provider routes within the settings page limits', async () => {
+    setup();
+    setModelGroupSourceCatalog({ views: providers, agents: ['codex'], available: () => true });
+    const listed = await call({ action: 'list' });
+    const auto = listed.mergedRoutes?.find((route: { auto: boolean }) => route.auto);
+    expect(auto).toMatchObject({ auto: true, sources: 2 });
+    const detail = (await call({ action: 'get', routeId: auto.id })).route;
+    expect(detail).toMatchObject({ kind: 'merged', auto: true, sources: [{ providerId: 'openai' }, { providerId: 'openai-work' }] });
+    const child = detail.models[0];
+    expect(child.mergedRouteId).toMatch(/^src:/);
+
+    // 自定义路由里引用合并供应商的一个模型，get 回传后整体替换仍是同一行。
+    const created = await call({ action: 'create', name: '合并引用', candidates: [{ mergedRouteId: child.mergedRouteId, tier: 'fallback' }] });
+    expect(stored()[0]?.candidates).toEqual([expect.objectContaining({ merged: { id: auto.id, model: expect.any(String) }, tier: 'fallback' })]);
+    const roundTrip = (await call({ action: 'get', routeId: created.route.id })).route.candidates;
+    expect(roundTrip).toEqual([expect.objectContaining({ mergedRouteId: child.mergedRouteId, mergedSource: { routeId: auto.id, model: expect.any(String) } })]);
+    const { mergedRouteId: _child, name: _name, ...keep } = roundTrip[0];
+    void _child; void _name;
+    expect(await call({ action: 'update', routeId: created.route.id, candidates: [{ ...keep, tier: 'primary' }] })).toMatchObject({ updated: true });
+    expect(stored()[0]?.candidates).toEqual([expect.objectContaining({ merged: { id: auto.id, model: expect.any(String) }, tier: 'primary' })]);
+
+    const autoErrors = await Promise.all([
+      call({ action: 'updateMerged', routeId: auto.id, name: '改名' }),
+      call({ action: 'updateMerged', routeId: auto.id, sources: [{ providerId: 'openai' }] }),
+      call({ action: 'updateMerged', routeId: auto.id, sources: [{ providerId: 'openai' }, { providerId: 'openai-work' }, { providerId: 'other' }] }),
+      call({ action: 'deleteMerged', routeId: auto.id }),
+    ]);
+    expect(autoErrors.map((item) => item.errorCode)).toEqual(['NOT_EDITABLE', 'MEMBERS_FIXED', 'MEMBERS_FIXED', 'NOT_EDITABLE']);
+
+    const reordered = await call({ action: 'updateMerged', routeId: auto.id, strategy: 'weighted', autoSwitch: false,
+      sources: [{ providerId: 'openai-work', weight: 5 }, { providerId: 'openai', off: true }] });
+    expect(reordered).toMatchObject({ updated: true, route: { strategy: 'weighted', autoSwitch: false,
+      sources: [{ providerId: 'openai-work', weight: 5 }, { providerId: 'openai', off: true }] } });
+    expect(readModelGroupsConfig()).toMatchObject({
+      autoStrategy: { [auto.id]: 'weighted' }, autoSwitchOff: [auto.id],
+      autoSources: { [auto.id]: [{ providerId: 'openai-work', weight: 5 }, { providerId: 'openai', off: true }] },
+    });
+
+    expect(await call({ action: 'updateMerged', routeId: auto.id, hidden: true })).toMatchObject({ updated: true, route: { hidden: true } });
+    expect(readModelGroupsConfig().hiddenAuto).toEqual([auto.id]);
+    expect(await call({ action: 'updateMerged', routeId: auto.id, strategy: 'order' })).toMatchObject({ ok: false, errorCode: 'ROUTE_HIDDEN' });
+    expect(await call({ action: 'updateMerged', routeId: auto.id, hidden: false, strategy: 'order' })).toMatchObject({ updated: true, route: { strategy: 'order' } });
+    expect(readModelGroupsConfig().hiddenAuto ?? []).toEqual([]);
+
+    // 用户自建的合并路由：可改名、增删成员；多账号的要在设置页按账号加。
+    providers.push({ ...openai('openai-pool', 'Pool'), subscriptionAccountPool: 'openai' } as ProviderView);
+    const mine = await call({ action: 'createMerged', name: '我的合并', sources: [{ providerId: 'openai' }] });
+    expect(mine).toMatchObject({ created: true, route: { kind: 'merged', auto: false, name: '我的合并', strategy: 'expiring' } });
+    const memberErrors = await Promise.all([
+      call({ action: 'updateMerged', routeId: mine.route.id, sources: [{ providerId: 'openai-pool' }] }),
+      call({ action: 'updateMerged', routeId: mine.route.id, sources: [{ providerId: 'missing' }] }),
+      call({ action: 'updateMerged', routeId: mine.route.id, sources: [{ providerId: 'openai', accountId: 'acct-1' }] }),
+      call({ action: 'updateMerged', routeId: mine.route.id, hidden: true }),
+    ]);
+    expect(memberErrors.map((item) => item.errorCode)).toEqual(['MEMBER_NEEDS_SETTINGS', 'SOURCE_NOT_AVAILABLE', 'MEMBER_NEEDS_SETTINGS', 'NOT_EDITABLE']);
+    expect(await call({ action: 'updateMerged', routeId: mine.route.id, name: '新名字',
+      sources: [{ providerId: 'openai-work', tier: 'secondary' }, { providerId: 'relay', agentDeviceId: 'mac-2' }] })).toMatchObject({ updated: true });
+    expect(readModelGroupsConfig().sourceRoutes?.find((route) => route.id === mine.route.id)).toMatchObject({
+      name: '新名字', sources: [{ providerId: 'openai-work', tier: 'secondary' }, { providerId: 'relay', agentDeviceId: 'mac-2' }],
+    });
+    expect(await call({ action: 'deleteMerged', routeId: mine.route.id })).toMatchObject({ deleted: true });
+    expect(readModelGroupsConfig().sourceRoutes?.some((route) => route.id === mine.route.id)).toBe(false);
+  });
+
+  // 整个供应商成员读出时按此刻未暂停的账号展开；改别的路由不能把展开结果写回，否则恢复的账号永远回不到那条路由。
+  it('keeps a whole-provider member stored when editing other routes while one of its accounts is paused', async () => {
+    setup();
+    writeModelGroupsConfig({
+      routes: [{ id: 'worker', name: '苦工', strategy: 'expiring', candidates: [] }],
+      sourceRoutes: [{ id: 'pool-route', name: '订阅池', strategy: 'expiring', sources: [{ providerId: 'openai' }] }],
+    });
+    const catalog = (paused: boolean) => setModelGroupSourceCatalog({
+      views: providers, agents: ['codex'], available: () => true,
+      localAccounts: new Map([['openai', [{ id: 'acct-a', label: 'A' }, { id: 'acct-b', label: 'B', paused }]]]),
+    });
+    catalog(true);
+
+    expect(await call({ action: 'update', routeId: 'worker', name: '杂活' })).toMatchObject({ updated: true });
+    expect(await call({ action: 'createMerged', name: '另一条', sources: [{ providerId: 'openai-work' }] })).toMatchObject({ created: true });
+
+    catalog(false);
+    const members = readModelGroupsConfig().sourceRoutes?.find((route) => route.id === 'pool-route')?.sources;
+    expect(members?.map((source) => source.accountId)).toEqual(['acct-a', 'acct-b']);
   });
 });

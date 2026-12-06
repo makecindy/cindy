@@ -532,7 +532,7 @@ describe('conversationSearch plugin background tasks', () => {
 // catch missing companion transcripts. Owner search now covers all sources. DB tier.
 describe('conversationSearch personal companion chats', () => {
   // 测试价值: searchConversations 必须返回本机渠道记录并标成只读, 旧覆盖只验证渠道被排除。
-  // 最小输入: 渠道、群专线、后台任务及同词消息; 主人跨电脑可读，删除记录仍排除。DB tier。
+  // 最小输入: 渠道、群专线、后台任务及同词消息; 用户跨电脑可读，删除记录仍排除。DB tier。
   it('finds every owner task locally and remotely while retaining deletion boundaries', async () => {
     const db = createSearchDb();
     const client = makeSearchDbClient(db);

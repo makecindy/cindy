@@ -295,7 +295,7 @@ export interface GhostAgentNeeds {
    */
   observe?: boolean;
   /**
-   * companions = 只读查看伙伴(含主人其他电脑上的)名单、实时状态、工作阶段、待处理请求摘要与最新回复,
+   * companions = 只读查看伙伴(含用户其他电脑上的)名单、实时状态、工作阶段、待处理请求摘要与最新回复,
    * 并在主窗口打开伙伴的任务。不能替用户批准或回答;不依赖 tasks,需独立批准(companionsCapabilityApproved)。
    */
   companions?: boolean;

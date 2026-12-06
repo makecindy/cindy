@@ -979,4 +979,271 @@ describe('Claude Code translator is_error result guard', () => {
     expect(errorData).toMatchObject({ message: localPluginFailure, isTerminal: true });
     expect(errorData.reason).toBeUndefined();
   });
+
+  it('classifies Opus 5.5 safeguards flagged + stop_details refusal (even after leaked markup) as provider-safety-refusal with refusalCategory', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'anthropic');
+    const refusalText =
+      "API Error: Opus 5.5's safeguards flagged this message. This may be a false positive. Try rephrasing or starting a new session. Details: [reasoning_extraction]";
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        message: {
+          id: 'msg-refusal-1',
+          role: 'assistant',
+          stop_reason: 'refusal',
+          stop_details: { type: 'refusal', category: 'reasoning_extraction' },
+          content: [{ type: 'text', text: '<invoke name="ToolSearch"></invoke>' }],
+          usage: { input_tokens: 120, output_tokens: 15 },
+        },
+        error: 'invalid_request',
+      } as never,
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: false,
+        stop_reason: 'refusal',
+        result: refusalText,
+        usage: { input_tokens: 120, output_tokens: 15 },
+      } as never,
+      queue,
+      ctx,
+    );
+    const events = await drain(queue);
+    const errors = events.filter((e) => e.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'provider-safety-refusal',
+      refusalCategory: 'reasoning_extraction',
+    });
+    expect(events.some((e) => e.type === 'text')).toBe(false);
+    const done = events.find((e) => e.type === 'done');
+    expect(done).toBeDefined();
+    expect((done?.data as Record<string, unknown>)?.result).toBe('');
+  });
+
+  it.each([
+    { outcome: 'fails', isError: true, stopReason: 'end_turn', result: 'API request failed', refusal: true },
+    { outcome: 'succeeds', isError: false, stopReason: 'end_turn', result: 'Recovered after retry.', refusal: false },
+    { outcome: 'explicitly refuses', isError: false, stopReason: 'refusal', result: 'Blocked response text', refusal: true },
+    { outcome: 'returns no output', isError: false, stopReason: 'end_turn', result: '', refusal: true },
+    { outcome: 'repeats the error envelope', isError: false, stopReason: 'end_turn', result: 'Blocked', refusal: true },
+    { outcome: 'returns a provider refusal', isError: false, stopReason: 'end_turn', result: 'This request was flagged for possible cybersecurity risk.', refusal: true },
+  ])('settles a provisional refusal when the SDK reports that the turn $outcome', async ({ isError, stopReason, result, refusal }) => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'anthropic');
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        error: 'invalid_request',
+        message: {
+          id: 'msg-refusal-retry',
+          role: 'assistant',
+          stop_reason: 'refusal',
+          stop_details: { type: 'refusal', category: 'reasoning_extraction' },
+          content: [{ type: 'text', text: 'Blocked' }],
+        },
+      } as never,
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'system',
+        subtype: 'api_retry',
+        attempt: 1,
+        max_retries: 1,
+        retry_delay_ms: 100,
+        error_status: 400,
+        error: 'invalid_request',
+      },
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: isError,
+        result,
+        stop_reason: stopReason,
+        usage: { input_tokens: 50, output_tokens: 5 },
+      } as never,
+      queue,
+      ctx,
+    );
+
+    const events = await drain(queue);
+    const errors = events.filter((event) => event.type === 'error').map((event) => event.data);
+    expect(errors).toHaveLength(refusal ? 2 : 1);
+    expect(errors[0]).toMatchObject({ isTerminal: false, willRetry: true });
+    if (refusal) {
+      expect(errors[1]).toMatchObject({
+        message: 'Blocked',
+        isTerminal: true,
+        reason: 'provider-safety-refusal',
+        refusalCategory: 'reasoning_extraction',
+        ...(isError ? { retryAttempt: 1, maxRetries: 1 } : {}),
+      });
+      expect(events.filter((event) => event.type === 'text')).toEqual([]);
+    } else {
+      expect(events.find((event) => event.type === 'text')?.data).toMatchObject({ text: result });
+    }
+    expect(events.find((event) => event.type === 'done')?.data).toMatchObject({
+      result: refusal && !isError ? '' : result,
+    });
+  });
+
+  it('drops stale refusal metadata when a later API-error envelope is not a refusal', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'anthropic');
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        error: 'invalid_request',
+        message: {
+          id: 'msg-refusal-retry-1',
+          role: 'assistant',
+          content: [
+            {
+              type: 'text',
+              text: "API Error: Opus 5.5's safeguards flagged this message. This may be a false positive. Try rephrasing or starting a new session. Details: [reasoning_extraction]",
+            },
+          ],
+        },
+      } as never,
+      queue,
+      ctx,
+    );
+    expect(ctx.turn.pendingApiError).toMatchObject({ safetyRefusal: true, refusalCategory: 'reasoning_extraction' });
+    translateSdkMessage(
+      {
+        type: 'system',
+        subtype: 'api_retry',
+        attempt: 1,
+        max_retries: 1,
+        retry_delay_ms: 100,
+        error_status: 400,
+        error: 'invalid_request',
+      },
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        error: 'rate_limit',
+        message: {
+          id: 'msg-rate-limit-1',
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Rate limited — retry later. status=429' }],
+        },
+      } as never,
+      queue,
+      ctx,
+    );
+    expect(ctx.turn.pendingApiError?.safetyRefusal).toBeUndefined();
+    expect(ctx.turn.pendingApiError?.refusalCategory).toBeUndefined();
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: true,
+        result: 'Rate limited — retry later. status=429',
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 50, output_tokens: 0 },
+      } as never,
+      queue,
+      ctx,
+    );
+    const events = await drain(queue);
+    const errors = events.filter((event) => event.type === 'error');
+    expect(errors.map((event) => event.data)).toMatchObject([
+      { isTerminal: false, willRetry: true },
+      { isTerminal: true },
+    ]);
+    const errorData = errors[1]?.data as Record<string, unknown>;
+    expect(errorData).toMatchObject({ sdkError: 'rate_limit', errorStatus: 429, isTerminal: true });
+    expect(errorData.reason).not.toBe('provider-safety-refusal');
+    expect(errorData.refusalCategory).toBeUndefined();
+  });
+
+  it('ignores subagent assistant messages when tracking root pendingRefusal state', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'anthropic');
+    // Root receives model_refusal_no_fallback; an interleaved subagent assistant message must not clear it.
+    translateSdkMessage(
+      {
+        type: 'system',
+        subtype: 'model_refusal_no_fallback',
+        api_refusal_category: 'reasoning_extraction',
+      } as never,
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'tool-subagent-1',
+        message: {
+          id: 'msg-child-1',
+          role: 'assistant',
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'Subagent finished normally.' }],
+          usage: { input_tokens: 10, output_tokens: 5 },
+        },
+      } as never,
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: false,
+        result: '',
+        usage: { input_tokens: 80, output_tokens: 0 },
+      } as never,
+      queue,
+      ctx,
+    );
+    const events = await drain(queue);
+    expect(events.find((e) => e.type === 'error')?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'provider-safety-refusal',
+      refusalCategory: 'reasoning_extraction',
+    });
+  });
+
+  it('captures system model_refusal_no_fallback into provider-safety-refusal on terminal result', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'anthropic');
+    translateSdkMessage(
+      {
+        type: 'system',
+        subtype: 'model_refusal_no_fallback',
+        api_refusal_category: 'reasoning_extraction',
+      } as never,
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: false,
+        result: '',
+        usage: { input_tokens: 80, output_tokens: 0 },
+      } as never,
+      queue,
+      ctx,
+    );
+    const events = await drain(queue);
+    const errorData = events.find((e) => e.type === 'error')?.data as Record<string, unknown>;
+    expect(errorData).toMatchObject({
+      isTerminal: true,
+      reason: 'provider-safety-refusal',
+      refusalCategory: 'reasoning_extraction',
+    });
+  });
 });

@@ -82,7 +82,7 @@ export const TELEGRAM_TOOLS_HINT =
 export interface TelegramAdapterOptions {
   /** Host runs without the Desktop-only Telegram and group-history tools. */
   supportsChannelTools?: boolean;
-  /** 伙伴自有连接: 不注入设置页人格, 私聊按主人 / 外部用户分落点。 */
+  /** 伙伴自有连接: 不注入设置页人格, 私聊按用户 / 外部用户分落点。 */
   /** 交给哪位伙伴: 固定 id(伙伴自有连接), 或每次现读(设置页那份个人机器人的「谁来回复」)。 */
   companionBotId?: string | (() => string | null);
   /**
@@ -146,7 +146,7 @@ export function buildTelegramAdapter(
     terminalReactionEmoji: (kind) => (kind === 'error' ? '👎' : null),
     // /project: 从 Telegram 把当前会话切到 desktop 项目目录(bot 原生会话)。
     projectSwitching: true,
-    // 伙伴自有连接: 主人私聊进主任务; 群 / topic 按 lane 一条专线。
+    // 伙伴自有连接: 本人私聊进主任务; 群 / topic 按 lane 一条专线。
     // guest-dm 路由保留兼容旧专线；新陌生私信由 transport 在派发前拒绝。
     companionLane: (userId) => {
       const lane = decodeTelegramLaneUserId(userId);
@@ -205,8 +205,8 @@ export function buildTelegramAdapter(
     // DM(无 speaker)不挂, owner 私聊保持全速。
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
-      // 伙伴自有 bot(2026-10-16 Chris 裁决): 伙伴设置里的权限档是唯一开关。主人触发
-      // 的轮次不另挂策略; 成员 / 外部用户触发的轮次只在破坏性动作上要主人确认。
+      // 伙伴自有 bot(2026-10-16 Chris 裁决): 伙伴设置里的权限档是唯一开关。用户触发
+      // 的轮次不另挂策略; 成员 / 外部用户触发的轮次只在破坏性动作上要用户确认。
       if (isCompanion()) {
         return event.speaker.isOwner
           ? undefined
@@ -220,10 +220,10 @@ export function buildTelegramAdapter(
     // 冒泡到 host，逐轮强确认策略无法兑现；owner 触发时取缔策略，避免 provider
     // 启动前报不支持。非 owner 保留策略，临时按 Auto 受理；无法启用 Auto 才
     // fail-closed，不能借同一群任务的 Full access 直接驱动工具。这里只负责新消息准入；
-    // 主人对已受理轮次主动切档
+    // 用户对已受理轮次主动切档
     // 按普通任务立即生效(2026-10-23 Dash 裁决)，不在这里增加运行中限制。
     // 其它权限档与群上下文隔离都不受影响。
-    // 伙伴自有 bot: 完全访问是主人对这个伙伴的明确授权, 三种 Agent 在该档下都
+    // 伙伴自有 bot: 完全访问是用户对这个伙伴的明确授权, 三种 Agent 在该档下都
     // 无法兑现逐轮策略, 成员触发的轮次同样取缔策略而不是拒跑 —— 要成员动手前
     // 必须确认, 把伙伴设成 Auto 或 Ask。
     turnPolicyOptionalForMode: (mode, policy) =>
@@ -238,7 +238,7 @@ export function buildTelegramAdapter(
       ) return undefined;
       const provider = `telegram-personal:${event.contextId}`;
       return {
-        // 跨 lane 检索只给通过主人身份检查的 DM。
+        // 跨 lane 检索只给通过用户身份检查的 DM。
         // 群轮次一律 lane-only —— 与上面 turnPermissionPolicyFor 的 2026-07-30
         // 裁决同一信任模型: 群窗口/引用块把成员可控文本注入 owner 触发的轮次,
         // 注入可借 owner 轮次把其它 lane 的历史检索出来回帖泄漏。owner 要跨
@@ -249,9 +249,9 @@ export function buildTelegramAdapter(
         lane: lane ? { provider, chatId: lane.chatId, threadId: lane.threadId } : null,
       };
     },
-    // 群里发言人已由 prepareAgentTurnText 的 `[发言人]` 行写明(含主人标记), 渠道说明不再重复。
+    // 群里发言人已由 prepareAgentTurnText 的 `[发言人]` 行写明(含用户标记), 渠道说明不再重复。
     // 私聊按 lane 判定(不按 speaker 有无猜): 伙伴自有 bot 对外开放后外部用户的私聊也带
-    // speaker, 说明里写明是谁、不是主人。末尾点一句本轮有 Bot API 工具可用。
+    // speaker, 说明里写明是谁、不是用户。末尾点一句本轮有 Bot API 工具可用。
     channelNoteSourceFor: (event) => ({
       ...(decodeTelegramLaneUserId(event.senderId)
         ? imChannelNoteSourceFromEvent(event, { omitSender: true })
@@ -259,10 +259,10 @@ export function buildTelegramAdapter(
       ...(options.supportsChannelTools === false ? {} : { toolsHint: TELEGRAM_TOOLS_HINT }),
     }),
     replyMediaScopeFor: (laneUserId) => ({ im: telegramIm, laneUserId }),
-    // cindy_telegram_bot 的逐轮作用域: 目标 chat 就是触发消息所在的 chat; 触发者是不是主人
+    // cindy_telegram_bot 的逐轮作用域: 目标 chat 就是触发消息所在的 chat; 触发者是不是用户
     // 由 Main 校验过的 speaker / owner id 决定(不来自模型参数)。transport 就是这条连接自己。
     // supportsChannelTools === false（如 Node Host）时不带 transport，但仍登记轻量 lane 作用域，
-    // 让跨任务转交（send_to_session）和账号作用域工具保留已核实的主人身份。
+    // 让跨任务转交（send_to_session）和账号作用域工具保留已核实的用户身份。
     channelToolScopeFor: (event) => {
       const lane = decodeTelegramLaneUserId(event.senderId);
       const requesterIsOwner = lane
@@ -376,7 +376,7 @@ export function buildTelegramAdapter(
       const speakerLine = event.speaker
         ? `[发言人] ${sanitizeSpeakerText(event.speaker.name)}` +
           (event.speaker.username ? ` (@${sanitizeSpeakerText(event.speaker.username)})` : '') +
-          ` · id:${event.speaker.id}${event.speaker.isOwner ? ' · 主人' : ''}\n`
+          ` · id:${event.speaker.id}${event.speaker.isOwner ? ' · 绑定用户' : ''}\n`
         : '';
       // 顺序: 群窗口(较远的背景) → 引用块(直接相关) → 发言人 → 用户正文。
       return {

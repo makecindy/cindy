@@ -61,7 +61,7 @@ export function discordLaneTargetChannelId(lane: DiscordLane): string {
   return lane.threadId || lane.channelId;
 }
 
-/** 显式选择的频道；`allowMembers` 缺省 = 只有主人能在该频道召唤。 */
+/** 显式选择的频道；`allowMembers` 缺省 = 只有用户能在该频道召唤。 */
 export interface DiscordChannelAccessEntry {
   guildId: string;
   channelId: string;
@@ -203,7 +203,7 @@ export function isDiscordLaneEnabled(
   return config.channels.some((entry) => entry.guildId === lane.guildId && entry.channelId === lane.channelId);
 }
 
-/** 这条 lane 现在是否允许该身份使用：必须在准入范围内，非主人还需显式允许成员。thread 随父频道。 */
+/** 这条 lane 现在是否允许该身份使用：必须在准入范围内，非本人还需显式允许成员。thread 随父频道。 */
 export function isDiscordLaneAdmitted(
   config: DiscordChannelAccessConfig,
   lane: DiscordLane,

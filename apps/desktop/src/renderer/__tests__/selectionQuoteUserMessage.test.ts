@@ -43,8 +43,9 @@ vi.mock('@cindy/maker-shared', async () => {
   const { leadingSlashInvocation } = await import('@cindy/maker-shared/composer-palette');
   const { normalizeTaskTags, reconcileTaskTags } = await import('../../../../../packages/maker-shared/src/taskTags');
   const sessionPrRefs = await import('../../../../../packages/maker-shared/src/sessionPrRefs');
+  const prDetails = await import('../../../../../packages/maker-shared/src/prDetails');
   const workingStatus = await import('../../../../../packages/maker-shared/src/workingStatus');
-  return { leadingSlashInvocation, normalizeTaskTags, reconcileTaskTags, ...sessionPrRefs, ...workingStatus };
+  return { leadingSlashInvocation, normalizeTaskTags, reconcileTaskTags, ...sessionPrRefs, ...prDetails, ...workingStatus };
 });
 vi.mock('@cindy/device-link', async () => ({
   ...await import('../../../../../packages/device-link/src/sharedTaskPeer'),
