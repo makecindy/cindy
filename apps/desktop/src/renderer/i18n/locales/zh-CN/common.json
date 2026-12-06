@@ -18502,7 +18502,8 @@
         "relocatedTo": "Agent 已改到 {{device}} 上运行",
         "relocatedTaskComputer": "Agent 已改到任务所在的电脑上运行",
         "relocatedElsewhere": "Agent 已改到另一台电脑上运行",
-        "quotaRebalance": "这个账号的配额更该先用"
+        "quotaRebalance": "这个账号的配额更该先用",
+        "startFailed": "{{device}} 没能启动"
       },
       "handoffCoverage": {
         "complete": "已完整接续对话",

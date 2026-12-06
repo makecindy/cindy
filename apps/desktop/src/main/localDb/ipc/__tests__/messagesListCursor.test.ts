@@ -1216,11 +1216,24 @@ describe('findPendingForkOrigin 来源标记重建', () => {
   });
 });
 
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：findPendingAgentHandoff / markLatestAgentHandoffConsumedWithPorts
+ *   ——重启后还能不能拿回待发的跨引擎交接、交接的消费位落在哪一行（用户看不到上下文丢失）。
+ * - Bug／规则依据：issue #12182 的位置提示行(只说明这一轮跑在哪，不带交接正文)排在真正
+ *   带交接的边界行之上时，不能挡住待发的交接，也不能被误标成已消费。
+ * - 现有覆盖缺口：既有用例都是单条边界行，没有「位置提示行压在新边界行之上」的组合，
+ *   也没有「空重置标记压在新边界行之上」的组合。
+ * - 最小失败输入：一条带交接的旧边界行 + 一条更新的、不带交接正文的位置提示行。
+ * - tier：unit（内存 SQLite + 既有 IPC 绑定，不起进程）。
+ * - 实测耗时：4 秒（pnpm --dir apps/desktop exec vitest run 该文件）。
+ */
 describe('findPendingAgentHandoff 持久消费位', () => {
   function insertBoundary(
     sqlite: Database.Database,
     content: Record<string, unknown>,
     createdAt = 1_000,
+    id = 'sw',
   ): void {
     sqlite
       .prepare(
@@ -1228,10 +1241,10 @@ describe('findPendingAgentHandoff 持久消费位', () => {
       INSERT INTO messages (
         id, client_id, session_id, role, content, tool_use_id, agent_meta,
         agent_kind, created_at, rewind_at
-      ) VALUES ('sw', 'sw', 's1', 'agent_switch', ?, NULL, NULL, 'cc', ?, NULL)
+      ) VALUES (?, ?, 's1', 'agent_switch', ?, NULL, NULL, 'cc', ?, NULL)
     `,
       )
-      .run(JSON.stringify(content), createdAt);
+      .run(id, id, JSON.stringify(content), createdAt);
   }
 
   function insertUser(sqlite: Database.Database, createdAt = 2_000): void {
@@ -1267,6 +1280,36 @@ describe('findPendingAgentHandoff 持久消费位', () => {
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
     insertBoundary(sqlite, { handoff: 'HANDOFF' });
     insertUser(sqlite);
+    await expect(findPendingAgentHandoff('s1')).resolves.toBeNull();
+  });
+
+  // issue #12182：供应商组换机失败后补的「位置提示行」只说明这一轮实际跑在哪，不带
+  // 交接正文。它不能把还在待发的交接挡住——查 pending 要越过它往回找。
+  it('位置提示行不挡住待发的交接', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    insertBoundary(sqlite, { handoff: 'HANDOFF', consumed: false }, 1_000, 'sw-carrier');
+    insertBoundary(sqlite, { handoff: '', consumed: false, switchReason: 'start-failed' }, 2_000, 'sw-notice');
+    await expect(findPendingAgentHandoff('s1')).resolves.toBe('HANDOFF');
+  });
+
+  // 回退到第一条用户消息后写的空重置标记(context_rebuild,交接正文为空)是终止旧交接的
+  // 标记：它上面的旧交接已经随回退作废。查 pending 必须在这里停住,不能越过它把用户
+  // 已撤回的内容重新送回模型。
+  it('空的回退重置标记终止旧交接,不会被越过', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    insertBoundary(sqlite, { handoff: 'HANDOFF', consumed: false }, 1_000, 'sw-carrier');
+    sqlite
+      .prepare(
+        `
+      INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta,
+        agent_kind, created_at, rewind_at
+      ) VALUES ('ctx', 'ctx', 's1', 'context_rebuild', ?, NULL, NULL, 'cc', 2000, 2000)
+    `,
+      )
+      .run(JSON.stringify({ handoff: '', consumed: false, reason: 'message-deletion' }));
     await expect(findPendingAgentHandoff('s1')).resolves.toBeNull();
   });
 
@@ -1394,6 +1437,46 @@ describe('markLatestAgentHandoffConsumed boundary broadcast', () => {
     await markLatestAgentHandoffConsumed('s1');
     expect(stored()).toEqual({ handoff: 'FILTERED', consumed: true });
     expect(sends).toHaveLength(0);
+  });
+
+  // issue #12182：消费位要落在真正带交接的那一行。位置提示行(换机失败后补的「这一轮
+  // 跑在哪」)不带交接正文，标记它等于让待发的交接永远留在库里。
+  it('marks the handoff row, not the location notice above it', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    const insert = (id: string, content: Record<string, unknown>, createdAt: number): void => {
+      sqlite
+        .prepare(
+          `
+        INSERT INTO messages (
+          id, client_id, session_id, role, content, tool_use_id, agent_meta,
+          agent_kind, created_at, rewind_at
+        ) VALUES (?, ?, 's1', 'agent_switch', ?, NULL, NULL, 'cc', ?, NULL)
+      `,
+        )
+        .run(id, id, JSON.stringify(content), createdAt);
+    };
+    insert('sw-carrier', { handoff: 'HANDOFF', consumed: false }, 1000);
+    insert('sw-notice', { handoff: '', consumed: false, switchReason: 'start-failed' }, 2000);
+    h.windows = [{ isDestroyed: () => false, webContents: { send: () => {} } }];
+    h.ownerGeneration = 1;
+    h.tx.mockImplementation(async (name: string, input: Record<string, unknown>) => {
+      if (name !== 'message.updateContent') return deletion!(name, input as never);
+      const { changes } = sqlite
+        .prepare('UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?')
+        .run(input.content, input.sessionId, input.clientId);
+      return { changes } as never;
+    });
+    const stored = (id: string): Record<string, unknown> =>
+      JSON.parse(
+        (sqlite.prepare('SELECT content FROM messages WHERE id = ?').get(id) as { content: string })
+          .content,
+      );
+
+    await markLatestAgentHandoffConsumed('s1');
+
+    expect(stored('sw-carrier')).toMatchObject({ handoff: 'HANDOFF', consumed: true });
+    expect(stored('sw-notice')).toMatchObject({ handoff: '', consumed: false });
   });
 });
 

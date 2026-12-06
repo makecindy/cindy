@@ -18579,7 +18579,8 @@
         "relocatedTo": "Agent kini berjalan di {{device}}",
         "relocatedTaskComputer": "Agent kini berjalan di komputer tempat tugas itu berada",
         "relocatedElsewhere": "Agent kini berjalan di komputer lain",
-        "quotaRebalance": "Kuota akun ini sebaiknya dipakai lebih dulu"
+        "quotaRebalance": "Kuota akun ini sebaiknya dipakai lebih dulu",
+        "startFailed": "{{device}} tidak dapat dimulai"
       },
       "handoffCoverage": {
         "complete": "Percakapan dilanjutkan secara lengkap",

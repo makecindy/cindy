@@ -8,6 +8,7 @@ import { messageToCamel, persistableSessionEffort, projectSessionRuntimeFields }
 import { dbToMakerEngineKind, isPluginEngineKind, normalizeDbAgentKind, type DbEngineKind } from '../../shared/agentKindConversion.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { POSITION_HINT_SWITCH_REASON } from './agentSwitchBoundary.js';
 
 type OwnerBroadcastScope = ReturnType<typeof import('../device-link/broadcast-tap.js').captureDataOwnerBroadcastScope>;
 
@@ -234,12 +235,15 @@ export async function findParkedEngineSession(
       fromSdkSessionId?: unknown;
       fromAgentDeviceId?: unknown;
       toAgentDeviceId?: unknown;
+      switchReason?: unknown;
     };
     try {
       parsed = JSON.parse(row.content) as typeof parsed;
     } catch {
       continue;
     }
+    // 位置提示行只说明去向,不是「该引擎离场」:不据此认定停泊绑定,继续找真正的离场行。
+    if (parsed.switchReason === POSITION_HINT_SWITCH_REASON) continue;
     if (parsed.fromAgentKind !== targetDbKind) {
       // toAgentDeviceId exists only on relocation boundaries. Forced provider
       // relocations can keep the same logical share/group id while moving to a

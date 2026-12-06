@@ -18748,7 +18748,8 @@
         "relocatedTo": "L'Agent s'exécute désormais sur {{device}}",
         "relocatedTaskComputer": "L'Agent s'exécute désormais sur l'ordinateur de la tâche",
         "relocatedElsewhere": "L'Agent s'exécute désormais sur un autre ordinateur",
-        "quotaRebalance": "son quota doit être utilisé en priorité"
+        "quotaRebalance": "son quota doit être utilisé en priorité",
+        "startFailed": "{{device}} n'a pas pu démarrer"
       },
       "handoffCoverage": {
         "complete": "Conversation reprise intégralement",

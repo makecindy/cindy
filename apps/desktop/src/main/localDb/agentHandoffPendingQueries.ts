@@ -9,9 +9,96 @@ import { messages, sessions } from './schema.js';
  * (maker-ipc/agentHandoffPending.ts), moved unchanged from ipc/messages.ts (which keeps exporting
  * them) so the Node Host can load them without Electron. The one change: showing a rewritten engine
  * switch boundary to the renderer is a port of the consumed write, which ipc/messages.ts binds.
+ * Later: boundary rows that carry no handoff (location notices) are skipped when looking for the
+ * pending handoff, so a location notice cannot hide the handoff that is still to be sent.
  */
 
 const messageRowid = sql<number>`rowid`;
+
+/** 边界行数量 = 切换次数,天然很小(位置提示行每次换机失败才多一行)。 */
+const BOUNDARY_SCAN_LIMIT = 20;
+
+interface HandoffBoundaryRow {
+  rowid: number;
+  clientId: string;
+  role: string;
+  createdAt: number;
+  /** 整份 content:消费位写回时要保留其余字段(界面靠它们显示换机前后)。 */
+  parsed: Record<string, unknown> & { handoff: string };
+}
+
+/**
+ * 最近一条**带着交接正文**的边界行——没有交接正文的行不算交接载体。
+ *
+ * 位置提示行(供应商组换机后那一台没启动成功时补的「这一轮实际跑在哪」)只说明去向,
+ * 不带交接正文。它要是被当成最新边界行,待发的交接就被它挡住:查不到 pending 就等于
+ * 跨引擎上下文在重启后丢掉。所以这里越过这类行(switchReason='start-failed'),往回找
+ * 最近一条真正带交接的行。
+ *
+ * 别的空交接边界不越过:消息删除/回退后写的空重置标记就是用它终止旧交接的,越过它
+ * 会把用户已经撤回的内容重新送回模型。
+ *
+ * content 是 JSON,没法在 SQL 里按字段过滤:边界行数量 = 切换次数,天然很小,取有界
+ * 条数在 JS 里扫(与 findParkedEngineSession 同口径)。老行解析失败时仍按今天的口径
+ * 挡住后面的行——数据损坏时宁可少注入,不猜。
+ */
+async function findLatestHandoffBoundary(sessionId: string): Promise<HandoffBoundaryRow | null> {
+  const db = getDbClient().drizzle;
+  const [sessRow] = await db
+    .select({ clearedAt: sessions.clearedAt })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  const clearedAt = sessRow?.clearedAt ?? null;
+  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
+  const rows = await db
+    .select({
+      rowid: messageRowid,
+      clientId: messages.clientId,
+      role: messages.role,
+      content: messages.content,
+      createdAt: messages.createdAt,
+    })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        or(
+          and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
+          eq(messages.role, 'context_rebuild'),
+        ),
+        afterClear,
+      ),
+    )
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(BOUNDARY_SCAN_LIMIT);
+  for (const row of rows) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.content) as unknown;
+    } catch {
+      return null;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const content = parsed as Record<string, unknown>;
+    const handoff = content.handoff;
+    if (typeof handoff !== 'string' || handoff.length === 0) {
+      // 只有位置提示行(供应商组换机失败后补的「这一轮实际跑在哪」)才越过:它不带交接
+      // 正文,不该把待发的交接挡住。别的空交接边界(消息删除/回退后写的空重置标记)按
+      // 老口径终止查找——越过它会把用户已经撤回的内容重新送回模型。
+      if (content.switchReason === 'start-failed') continue;
+      return null;
+    }
+    return {
+      rowid: row.rowid,
+      clientId: row.clientId,
+      role: row.role,
+      createdAt: row.createdAt,
+      parsed: { ...content, handoff },
+    };
+  }
+  return null;
+}
 
 export interface AgentHandoffConsumedPorts {
   /** Called first, before any read: the owner the rewritten boundary is shown to. */
@@ -30,52 +117,19 @@ export interface AgentHandoffConsumedPorts {
  * 判定规则(确定性,重启后可从 DB 重建 pending 状态):
  *   - agent_switch:未 rewind 的边界行；
  *   - context_rebuild:消息删除事务写入、刻意用 rewind_at 隐藏的内部行。
- * 两类取晚于 /clear 的最新一条，以 content.consumed 为真源。只有缺 consumed
- * 字段的 v1 agent_switch 老行才回落“边界后是否已有 user 行”的启发式。
+ * 两类取晚于 /clear 的最新一条**带交接正文**的，以 content.consumed 为真源。只有缺
+ * consumed 字段的 v1 agent_switch 老行才回落“边界后是否已有 user 行”的启发式。
  * 同毫秒并列用 rowid 决序(与 messages list 的 tie-break 口径一致)。
  */
 export async function findPendingAgentHandoff(sessionId: string): Promise<string | null> {
   const db = getDbClient().drizzle;
-  const [sessRow] = await db
-    .select({ clearedAt: sessions.clearedAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  const clearedAt = sessRow?.clearedAt ?? null;
-  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
-  const [boundary] = await db
-    .select({
-      rowid: messageRowid,
-      role: messages.role,
-      content: messages.content,
-      createdAt: messages.createdAt,
-    })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        or(
-          and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
-          eq(messages.role, 'context_rebuild'),
-        ),
-        afterClear,
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid))
-    .limit(1);
+  const boundary = await findLatestHandoffBoundary(sessionId);
   if (!boundary) return null;
-  let parsed: { handoff?: unknown; consumed?: unknown };
-  try {
-    parsed = JSON.parse(boundary.content) as typeof parsed;
-  } catch {
-    return null;
-  }
-  const handoff =
-    typeof parsed.handoff === 'string' && parsed.handoff.length > 0 ? parsed.handoff : null;
-  if (!handoff || parsed.consumed === true) return null;
+  const handoff = boundary.parsed.handoff;
+  if (boundary.parsed.consumed === true) return null;
   // v2 边界以持久消费位为真源:失败首发可能已先落 user 行；只要 vendor 尚未
   // accepted,重启后仍必须恢复交接。缺字段的 v1 老行才走 user-row 启发式。
-  if (parsed.consumed === false) return handoff;
+  if (boundary.parsed.consumed === false) return handoff;
   if (boundary.role === 'context_rebuild') return handoff;
   const [userAfter] = await db
     .select({ id: messages.id })
@@ -211,38 +265,11 @@ export async function markLatestAgentHandoffConsumedWithPorts(
   assertCommit?: () => void,
 ): Promise<void> {
   const ownerScope = ports.captureOwnerBroadcastScope();
-  const db = getDbClient().drizzle;
-  const [sessRow] = await db
-    .select({ clearedAt: sessions.clearedAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  const clearedAt = sessRow?.clearedAt ?? null;
-  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
-  const [boundary] = await db
-    .select({ clientId: messages.clientId, role: messages.role, content: messages.content })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        or(
-          and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
-          eq(messages.role, 'context_rebuild'),
-        ),
-        afterClear,
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid))
-    .limit(1);
+  // 标记的必须是**带着交接**的那一行:位置提示行不是交接载体,标记它等于把待发的
+  // 交接永远留在库里(消费位没落,下次重启又注入一次)。
+  const boundary = await findLatestHandoffBoundary(sessionId);
   if (!boundary) return;
-  let parsed: Record<string, unknown>;
-  try {
-    const value = JSON.parse(boundary.content) as unknown;
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-    parsed = value as Record<string, unknown>;
-  } catch {
-    return;
-  }
+  const parsed = boundary.parsed;
   if (parsed.consumed === true) return;
   const nextContent = { ...parsed, consumed: true };
   if (boundary.role === 'agent_switch') {
@@ -250,7 +277,7 @@ export async function markLatestAgentHandoffConsumedWithPorts(
     await ports.updateAgentSwitchBoundaryContent(sessionId, boundary.clientId, nextContent, ownerScope);
     return;
   }
-  const update = db.update(messages)
+  const update = getDbClient().drizzle.update(messages)
     .set({ content: safeStringify(nextContent) })
     .where(
       and(

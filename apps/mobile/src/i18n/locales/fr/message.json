@@ -496,6 +496,7 @@
     "agentSwitchLocationThisComputer": "Agent revenu sur cet ordinateur",
     "agentSwitchLocationOtherComputer": "Agent déplacé vers un autre ordinateur",
     "agentSwitchLocationQuotaRebalance": "son quota doit être utilisé en priorité",
+    "agentSwitchLocationStartFailed": "{{device}} n'a pas pu démarrer",
     "learnStarted": "Apprentissage de skill lancé",
     "learnStartedBody": "La distillation s'exécute en arrière-plan sur l'ordinateur. Une fois terminée, examinez le brouillon de skill sur l'ordinateur.",
     "learnFailed": "Impossible de lancer l'apprentissage de skill",

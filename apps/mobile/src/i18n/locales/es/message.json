@@ -496,6 +496,7 @@
     "agentSwitchLocationThisComputer": "El Agent volvió a esta computadora",
     "agentSwitchLocationOtherComputer": "El Agent se trasladó a otra computadora",
     "agentSwitchLocationQuotaRebalance": "su cuota debe usarse primero",
+    "agentSwitchLocationStartFailed": "{{device}} no pudo iniciarse",
     "learnStarted": "El aprendizaje de habilidades comenzó",
     "learnStartedBody": "La destilación se ejecuta en segundo plano en el escritorio. Cuando termine, revisa el borrador de la habilidad en el escritorio.",
     "learnFailed": "El aprendizaje de habilidades no pudo comenzar",

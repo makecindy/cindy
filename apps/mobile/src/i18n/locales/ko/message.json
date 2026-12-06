@@ -495,6 +495,7 @@
     "agentSwitchLocationThisComputer": "Agent 실행 위치가 이 컴퓨터로 돌아옴",
     "agentSwitchLocationOtherComputer": "Agent 실행 위치가 다른 컴퓨터로 변경됨",
     "agentSwitchLocationQuotaRebalance": "이 계정의 할당량을 먼저 쓰기 위해",
+    "agentSwitchLocationStartFailed": "{{device}}에서 시작하지 못했습니다",
     "learnStarted": "스킬 학습을 시작했습니다",
     "learnStartedBody": "증류는 데스크톱 백그라운드에서 진행됩니다. 완료되면 데스크톱에서 스킬 초안을 확인하고 검토하세요.",
     "learnFailed": "스킬 학습을 시작하지 못했습니다",

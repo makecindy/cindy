@@ -18748,7 +18748,8 @@
         "relocatedTo": "O Agent está agora em execução em {{device}}",
         "relocatedTaskComputer": "O Agent está agora em execução no computador da tarefa",
         "relocatedElsewhere": "O Agent está agora em execução noutro computador",
-        "quotaRebalance": "a respetiva quota deve ser utilizada primeiro"
+        "quotaRebalance": "a respetiva quota deve ser utilizada primeiro",
+        "startFailed": "{{device}} não conseguiu iniciar"
       },
       "handoffCoverage": {
         "complete": "Conversa retomada na íntegra",

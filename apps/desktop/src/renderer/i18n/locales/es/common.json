@@ -18748,7 +18748,8 @@
         "relocatedTo": "Agent ahora se ejecuta en {{device}}",
         "relocatedTaskComputer": "Agent ahora se ejecuta en la computadora de la tarea",
         "relocatedElsewhere": "Agent ahora se ejecuta en otra computadora",
-        "quotaRebalance": "su cuota debe usarse primero"
+        "quotaRebalance": "su cuota debe usarse primero",
+        "startFailed": "{{device}} no pudo iniciarse"
       },
       "handoffCoverage": {
         "complete": "Conversación transferida íntegramente",
