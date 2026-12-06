@@ -53,6 +53,18 @@
       "disconnect": "첸판 할당량 연결 해제",
       "tokensLine": "토큰 {{remaining}} / {{total}}개 남음"
     },
+    "copilot": {
+      "dashboard": "GitHub Copilot",
+      "credits": "AI Credits",
+      "premiumRequests": "프리미엄 요청",
+      "chatRequests": "채팅 요청",
+      "completions": "코드 완성",
+      "used": "사용 {{value}} {{unit}}",
+      "remaining": "남은 양 {{value}} {{unit}}",
+      "shared": "조직 공유 한도",
+      "sharedExhausted": "조직 공유 한도를 사용할 수 없음",
+      "unlimited": "무제한"
+    },
     "bailianCodingConfirm": "계정 연결 확인",
     "bailianCodingNote": "이 연결에서 로그인한 Bailian 계정의 Coding Plan을 사용하는지 확인하세요. 남은 할당량은 이번 세션에 연결한 계정의 정보입니다.",
     "stepFunPlan": {

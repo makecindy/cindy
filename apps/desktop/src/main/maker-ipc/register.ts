@@ -1650,6 +1650,7 @@ import {
   readProviderAccountUsage,
   setAccountUsageKeyReader,
   setAccountUsageOAuthReader,
+  setCopilotUsageCredentialReader,
   invalidateKimiAccountUsage,
   setAccountUsageFetch,
   setAccountUsageOwnerStampReader,
@@ -1685,6 +1686,7 @@ import {
   removeGenericOAuthCredentialsReversibly,
   runGenericOAuthLogin,
   readCachedGenericOAuthAccessToken,
+  readCopilotUsageCredential,
   refreshGenericOAuthIfNeeded,
 } from '../maker-host/generic-oauth.desktop.js';
 import {
@@ -9658,6 +9660,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getActiveCatalog().providers.find((p) => p.id === providerId));
   setAccountUsageKeyReader((providerId, agent) => readCustomProviderKey(providerId, agent));
   setAccountUsageFetch(outboundFetch);
+  setCopilotUsageCredentialReader(provider => provider.auth.oauth
+    ? readCopilotUsageCredential(storedCustomProviderId(provider.id), provider.auth.oauth)
+    : null);
   setAccountUsageOAuthReader(
     (id) => readCachedGenericOAuthAccessToken(storedCustomProviderId(id), undefined),
     async (id) => {
