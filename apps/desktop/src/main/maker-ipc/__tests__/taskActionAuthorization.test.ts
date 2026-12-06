@@ -8,10 +8,13 @@
  * Tier: unit. This file isolates the process-local authorization lifetime from SQLite/IPC.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { AutoReviewDecision, PermissionMode, SendOrigin } from '@cindy/maker-core';
 import { getDesktopMcpToolApprovalPolicy } from '../../maker-host/mcp-tool-approval-policy.js';
 import { withToolCallAuthority } from '../../../../../../packages/lizi-mcps/src/tool-call-authority.js';
-import { createOrcaMcpServer } from '../../../../../../packages/lizi-mcps/src/orca/server.js';
+import { createOrcaMcpServer, type OrcaMcpDeps } from '../../../../../../packages/lizi-mcps/src/orca/server.js';
+import { createDbTransportError, DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../localDb/client/DbTransport.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { SupportedLocale } from '../../../shared/locale.js';
 import {
@@ -225,6 +228,30 @@ describe('Host task action authorization', () => {
     expect(await admitTaskAction(call(), { key: 'input', ownerInput: true, delegated: false,
       assertCurrent: async () => { throw error; } })).toEqual({ ok: false, errorCode, message });
   });
+
+  it.each([DB_TRANSPORT_OUTCOME_UNKNOWN, DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT])(
+    'reports %s as an unavailable check for helper actions too', async code => {
+      const action = vi.fn(async () => 'changed');
+      const authorize = createTaskActionAuthorizer({ capture: async () => ({
+        key: 'input', ownerInput: true, delegated: true,
+        assertCurrent: async () => { throw createDbTransportError(code, 'database check failed'); },
+      }), confirm: vi.fn() });
+      const result = await withToolCallAuthority(authorize, call(), action);
+      expect(result).toMatchObject({ isError: true });
+      expect(JSON.parse((result as { content: Array<{ text: string }> }).content[0].text)).toMatchObject({
+        ok: false, errorCode: 'HOST_NOT_READY',
+      });
+      expect(action).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([new Error('database timeout'), Object.assign(new Error('query failed'), { code: 'SQLITE_ERROR' })])(
+    'does not promise DB recovery for an unclassified admission failure: %s', async error => {
+      const decision = await admitTaskAction(call(), { key: 'input', ownerInput: true, delegated: false,
+        assertCurrent: async () => { throw error; } });
+      expect(decision).toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' });
+    },
+  );
 
   it('does not let approval racing with revocation execute', async () => {
     const h = fixture(true);
@@ -772,7 +799,7 @@ describe('Desktop owner input task actions', () => {
   function orcaServer(h: ReturnType<typeof desktopFixture>) {
     const switchFocus = vi.fn(async () => ({ ok: true as const, workerId: 'worker' }));
     const unused = async (): Promise<never> => { throw new Error('Unexpected Orca operation'); };
-    const sendToWorker = vi.fn(unused);
+    const sendToWorker = vi.fn<OrcaMcpDeps['sendToWorker']>(unused);
     const server = createOrcaMcpServer(
       {
         authorizeCall: h.authorize, switchFocus,
@@ -795,6 +822,87 @@ describe('Desktop owner input task actions', () => {
     return { server, handlers, sendToWorker, switchFocus };
   }
 
+  // #15707, unit: typed database failures must reach the real MCP consumer without
+  // claiming revocation or sending. SDK serialization also covers the previously
+  // untested execution-check rejection; it remains an error, never a send receipt.
+  it.each([DB_TRANSPORT_OUTCOME_UNKNOWN, DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT])(
+    'keeps %s fail-closed across capture, admission and execution on the MCP wire', async code => {
+      for (const phase of [1, 2, 3]) {
+        const h = desktopFixture('private', () => 'zh-CN');
+        const { server, sendToWorker } = orcaServer(h);
+        const db = hostFacts.getDb();
+        const failure = createDbTransportError(code, 'database check unavailable');
+        expect(isTaskActionRevoked(failure)).toBe(false);
+        const select = db.drizzle.select;
+        let reads = 0;
+        db.drizzle.select = () => {
+          const query = select();
+          const limit = query.limit;
+          query.limit = async () => {
+            if (++reads === phase) throw failure;
+            return limit();
+          };
+          return query;
+        };
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        const client = new Client({ name: 'task-admission-regression', version: '1.0' });
+        try {
+          await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+          const result = await client.callTool({ name: 'send_to_worker', arguments: { target_session_id: 'worker', message: 'hello' } });
+          expect(result.isError).toBe(true);
+          const content = result.content as Array<{ type: string; text: string }>;
+          if (phase === 3) {
+            // McpServer converts a rejected run() to a plain tool error. It does
+            // not preserve the typed DB code or turn it into a structured receipt.
+            expect(content).toEqual([{ type: 'text', text: failure.message }]);
+          } else {
+            expect(JSON.parse(content[0].text)).toMatchObject({
+              ok: false,
+              errorCode: phase === 1 ? 'CAPABILITY_NOT_AVAILABLE' : 'HOST_NOT_READY',
+              data: { hint: expect.stringMatching(phase === 1 ? /暂时无法确认/ : /未执行.*暂时无法校验权限.*新回合/s) },
+            });
+          }
+          expect(sendToWorker).not.toHaveBeenCalled();
+          expect(h.confirm).not.toHaveBeenCalled();
+          // No automatic resend. A fresh invocation after recovery must capture
+          // current input and permission again before it can reach the callback.
+          hostFacts.getDb.mockReturnValue(db);
+          h.activeInput.key = 'new-owner-request';
+          sendToWorker.mockResolvedValue({ ok: true, agentKind: 'codex', wakeKind: 'queued',
+            targetTitle: null, targetLastUserSendAt: null });
+          const recovered = await client.callTool({ name: 'send_to_worker', arguments: { target_session_id: 'worker', message: 'hello' } });
+          expect(recovered.isError).not.toBe(true);
+          expect(JSON.parse((recovered.content as Array<{ text: string }>)[0].text)).toMatchObject({ ok: true });
+          expect(sendToWorker).toHaveBeenCalledTimes(1);
+        } finally { await client.close(); await server.close(); }
+      }
+    },
+  );
+
+  it.each([
+    [undefined, /not executed.*cannot check.*new turn/is],
+    ['ja', /not executed.*cannot check.*new turn/is],
+    ['zh-CN', /未执行.*暂时无法校验权限.*新回合/s],
+    ['zh-TW', /未執行.*暫時無法校驗權限.*新回合/s],
+    ['zh-Hans-x-lzh', /未执行.*暂时无法校验权限.*新回合/s],
+    ['zh-Hant-x-lzh', /未執行.*暫時無法校驗權限.*新回合/s],
+  ] as const)('localizes a known DB admission failure for %s without exposing DB details', async (locale, hint) => {
+    const h = desktopFixture('private', locale && (() => locale));
+    const { server, handlers, sendToWorker } = orcaServer(h);
+    const db = hostFacts.getDb();
+    hostFacts.getDb.mockReturnValueOnce(db).mockImplementationOnce(() => {
+      throw createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, 'private database diagnostic');
+    });
+    try {
+      const result = await handlers.send_to_worker.handler({ target_session_id: 'worker', message: 'hello' });
+      expect(JSON.parse(result.content[0].text)).toMatchObject({
+        ok: false, errorCode: 'HOST_NOT_READY', data: { hint: expect.stringMatching(hint) },
+      });
+      expect(result.content[0].text).not.toContain('private database diagnostic');
+      expect(sendToWorker).not.toHaveBeenCalled();
+    } finally { await server.close(); }
+  });
+
   // #15707, unit: a failed host check before dispatch must report the outcome and
   // recovery through the MCP payload. Checking the decision code alone misses the old owner hint.
   it.each([
@@ -811,7 +919,7 @@ describe('Desktop owner input task actions', () => {
       const db = hostFacts.getDb();
       hostFacts.getDb.mockReturnValueOnce(db).mockImplementationOnce(() => { throw new Error('check unavailable'); });
       try {
-        const result = await handlers.send_to_worker.handler({ worker_id: 'worker', message: 'hello' });
+        const result = await handlers.send_to_worker.handler({ target_session_id: 'worker', message: 'hello' });
         expect(JSON.parse(result.content[0].text)).toMatchObject({
           ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', data: { hint: expect.stringMatching(hint) },
         });
