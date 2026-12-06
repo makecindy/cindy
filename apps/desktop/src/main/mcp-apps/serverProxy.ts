@@ -123,12 +123,55 @@ class AppProxyServer extends McpServer {
   }
 }
 
+/**
+ * 自定义 MCP 的端点快照策略。
+ *
+ * 自定义 MCP 是用户自己写的配置：改端点只应让新会话与 Apps View 用新地址。
+ * 已开着的会话仍按它创建时拿到的配置调用工具——registry 里 refreshCustomMcpProviders
+ * 的注释写着「existing Agent calls retain their snapshot」，而 Host 的 revision 巡检
+ * 已经负责回收旧 View。默认(false)保持插件 Apps 的立即吊销语义。
+ */
+export interface AppServerProxyOptions {
+  retainCapturedConfig?: boolean;
+}
+
+/**
+ * Whether an already-running custom MCP session may keep its captured config.
+ *
+ * Only an endpoint edit qualifies. Deleting the server and creating another one with the same id
+ * bumps the registration generation (the runtime reuses ids by name), and removing a saved
+ * credential drops that header from the live config — both must revoke the old session instead of
+ * letting it keep calling the removed endpoint with credentials the user just deleted.
+ */
+/**
+ * 自定义 MCP 可能把凭证直接放在 URL 里（userinfo 或 query，例如 `...?api_key=old`）。
+ * 路径/主机就是这条选项要放过的「改端点」；query 里的 key 被删除或轮换是**凭证**变化，
+ * 必须像 header 里的 token 一样吊销旧会话，否则旧 facade 会继续发用户刚移除的 key。
+ */
+function urlCredentials(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.username}:${parsed.password}?${parsed.search}`;
+  } catch {
+    // 不是合法 URL 时整串参与比较：宁可多吊销，也不把可能带凭证的字符串当成没事。
+    return url;
+  }
+}
+
+function canKeepCapturedConfig(captured: AppServerConfig, current: AppServerConfig): boolean {
+  if ((captured.generation ?? 0) !== (current.generation ?? 0)) return false;
+  if (urlCredentials(captured.url) !== urlCredentials(current.url)) return false;
+  const live = current.headers ?? {};
+  return Object.entries(captured.headers ?? {}).every(([name, value]) => live[name] === value);
+}
+
 /** Generic MCP facade: the harness keeps its own tool approval, while Main negotiates Apps. */
 export function createAppServerProxyFactory(ports: Pick<ReturnType<typeof import('./runtimeCore.js').createMcpAppsRuntime>, 'getMcpAppsHost' | 'readAppServer'>) {
 const { getMcpAppsHost, readAppServer } = ports;
 function createAppServerProxy(
   readConfig: () => AppServerConfig,
   context: McpProviderContext,
+  options: AppServerProxyOptions = {},
 ): McpServer {
   const config = readConfig();
   // Main-only live checks use a process-private key, independent of the vault.
@@ -158,7 +201,14 @@ function createAppServerProxy(
   const assertCurrent = () => {
     host.assertOwner(owner);
     const current = readAppServer(config.id);
-    if (!current || appServerRevision(current) !== liveRevision)
+    if (!current) throw new Error('MCP_APP_SERVER_CHANGED');
+    // 用户改端点后，已开着的会话继续调用它创建时的地址（插件 Apps 仍按 revision 吊销）。
+    // 返回 live 配置只是为了取到最新的展示名等元数据；传输仍走创建时捕获的 AppConnection。
+    if (options.retainCapturedConfig) {
+      if (!canKeepCapturedConfig(config, current)) throw new Error('MCP_APP_SERVER_CHANGED');
+      return current;
+    }
+    if (appServerRevision(current) !== liveRevision)
       throw new Error('MCP_APP_SERVER_CHANGED');
     return current;
   };
