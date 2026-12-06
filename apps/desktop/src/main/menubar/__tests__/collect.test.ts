@@ -624,6 +624,29 @@ describe('collectMenubarInputs', () => {
     ]);
   });
 
+  it('projects the current local Qianfan allowance to the overview and desktop widget without a reset', async () => {
+    const personal = provider({
+      id: 'qianfan-personal', source: 'user', auth: { method: 'apiKey' },
+      routing: { codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' } },
+    });
+    let expiresAt = NOW + 60_000;
+    const read = vi.fn(async (): Promise<ProviderAccountUsageResult> => ({
+      status: 'ready', stale: false,
+      snapshot: { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: NOW, expiresAt },
+    }));
+    const inputs = deps({ listProviders: async () => [personal], readQianfanPersonal: read });
+    const view = await panel(inputs);
+    expect(read).toHaveBeenCalledWith(personal.id);
+    expect(view.sources.find(source => source.id === personal.id)).toMatchObject({ value: '75', resetsAtMs: null });
+    expect(view.details[personal.id]?.facts).toContainEqual(expect.objectContaining({ value: '75 / 100 credits' }));
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'desktop')?.sources).toContainEqual(
+      expect.objectContaining({ id: personal.id, value: '75', resetsAtMs: null, detail: expect.objectContaining({ bigCaption: '75 / 100 credits' }) }),
+    );
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources.some(source => source.id === personal.id)).toBe(false);
+    expiresAt = NOW;
+    expect((await panel(inputs)).sources.some(source => source.id === personal.id)).toBe(false);
+  });
+
   it('shows bound Coding Plan in the panel and widget without putting it in routing or marking it active', async () => {
     const coding = provider({ id: 'bailian-coding', source: 'user', auth: { method: 'apiKey' }, routing: { pi: {
       upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding',

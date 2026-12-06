@@ -82,10 +82,10 @@ import {
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
-export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'command-code' | 'stepfun-plan' | 'mimo-token-plan' | 'bailian-personal' | 'bailian-coding' | 'zhipu' | 'plugin' | 'shared';
+export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'command-code' | 'stepfun-plan' | 'mimo-token-plan' | 'qianfan-personal' | 'bailian-personal' | 'bailian-coding' | 'zhipu' | 'plugin' | 'shared';
 
 export function isDisplayOnlyQuota(family: MenubarFamily): boolean {
-  return family === 'bailian-personal' || family === 'bailian-coding';
+  return family === 'qianfan-personal' || family === 'bailian-personal' || family === 'bailian-coding';
 }
 
 export interface MenubarWindowInput {
@@ -101,6 +101,7 @@ export interface MenubarWindowInput {
   resetsAtMs: number | null;
   /** Display-only end of a non-resetting allowance. */
   expiresAtMs?: number;
+  allowance?: { remaining: number; total: number; unit: 'credits' | 'tokens' };
   windowMinutes: number;
 }
 
@@ -365,7 +366,7 @@ const POOL_MIN_MEMBERS = 3;
 const POOL_LISTED_LOW = 2;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
-const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'mimo-token-plan': 5, 'bailian-personal': 5, 'bailian-coding': 5, zhipu: 5, plugin: 6, shared: 7 };
+const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'mimo-token-plan': 5, 'qianfan-personal': 5, 'bailian-personal': 5, 'bailian-coding': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
   codex: ['codex', 'codex2'],
@@ -375,6 +376,7 @@ const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   'command-code': ['fill', 'fill2', 'fill3'],
   'stepfun-plan': ['fill', 'fill2', 'fill3'],
   'mimo-token-plan': ['fill', 'fill2', 'fill3'],
+  'qianfan-personal': ['fill'],
   'bailian-personal': ['fill'],
   'bailian-coding': ['fill'],
   zhipu: ['fill', 'fill2', 'fill3'],
@@ -2002,6 +2004,12 @@ class Builder {
         sub: source.creditsUnlimited || credits > 0 ? this.t('fact.creditsUsedAfter') : this.t('fact.noCredits'),
       });
     }
+    const allowance = limit.window.allowance;
+    const format = new Intl.NumberFormat(this.input.locale, { maximumFractionDigits: 2 });
+    const allowanceCaption = allowance
+      ? `${format.format(allowance.remaining)} / ${format.format(allowance.total)} ${allowance.unit === 'credits' ? 'credits' : 'Token'}`
+      : null;
+    if (allowanceCaption) facts.push({ label: this.t('detail.quotaCaption'), value: allowanceCaption, sub: '' });
     const recoveryFact = this.recoveryFact(source, limits);
     if (recoveryFact) facts.push(recoveryFact);
     for (const fact of this.ungroupedCapacityFacts(source)) facts.push(fact);
@@ -2016,7 +2024,7 @@ class Builder {
       bigUnit: '%',
       bigColor: null,
       bigCompact: multi,
-      bigCaption: this.t('detail.windowLeft', { window: this.windowLabel(limit.window) }),
+      bigCaption: allowanceCaption ?? this.t('detail.windowLeft', { window: this.windowLabel(limit.window) }),
       legend: multi
         ? state.windows.map((window, index) => ({
             label: `${this.windowLabel(window.window)} ${Math.round(window.remaining)}%`,

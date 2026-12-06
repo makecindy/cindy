@@ -60,12 +60,13 @@ vi.mock('@/hooks/useClaudeSubscriptionUsage', () => ({ useClaudeSubscriptionUsag
 vi.mock('@/hooks/useXaiSubscriptionUsage', () => ({ useXaiSubscriptionUsage: reads.xai }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, args?: { percent?: number; time?: string }) =>
+    t: (key: string, args?: { percent?: number; time?: string; remaining?: string; total?: string }) =>
       ({
         'todaySpend.unit.day': '天',
         'todaySpend.unit.hour': '小时',
         'todaySpend.unit.minute': '分钟',
         'todaySpend.unit.second': '秒',
+        'providerAccountUsage.mimo.creditsLine': `${args?.remaining} / ${args?.total} credits`,
         'quotaCard.resetPending': reads.pendingLabel,
         'quotaCard.remainingPercent': `剩余 ${args?.percent}%`,
         'providerAccountUsage.stepFunPlan.expiresIn': `${args?.time}后到期`,
@@ -505,6 +506,34 @@ describe('model source second line', () => {
           {details(mimoPlan.id, 'mimo-v2-pro')}
         </ModelSourceUsageProvider>,
       );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows Qianfan personal credits and expiry only for the local, current snapshot', async () => {
+    const qianfan: ProviderView = {
+      ...provider('qianfan-personal'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['codex'], routing: { codex: { upstream: 'https://qianfan.baidubce.com/v2/tokenplan/personal', authStrategy: 'api-key-header' } },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false,
+      snapshot: { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: now, expiresAt: now + 2000 },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    try {
+      const view = render(<ModelSourceUsageProvider providers={[qianfan]} scope={local}>{details(qianfan.id, 'ernie')}</ModelSourceUsageProvider>);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toContain('75 / 100 credits');
+      expect(view.container.textContent).toContain('75%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(view.container.textContent).not.toContain('75 / 100 credits');
+      view.unmount();
+      render(<ModelSourceUsageProvider providers={[qianfan]} scope={{ deviceId: 'remote-peer' }}>{details(qianfan.id, 'ernie')}</ModelSourceUsageProvider>);
       await act(async () => {});
       expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
     } finally {

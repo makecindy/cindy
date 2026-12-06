@@ -48,6 +48,7 @@ export function buildUsageWidgetSnapshot(
   for (const cell of view.sources) {
     // Pay-as-you-go and unread sources have no level; the panel lists them as rows, not tubes.
     if (cell.kind === 'payg' || cell.fill === null) continue;
+    if (target === 'mobile' && cell.logoSvg === familyLogo('qianfan-personal')) continue;
     const detail = view.details[cell.id];
     const defaultGroup = detail?.groups && detail.groups.length >= 2
       ? (detail.groups.find(group => group.id === detail.defaultGroupId) ?? detail.groups[0])
