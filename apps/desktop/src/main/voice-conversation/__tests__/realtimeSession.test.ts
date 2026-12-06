@@ -33,6 +33,7 @@ async function fixture(
   protocol: RealtimeProtocol,
   selectionOverride?: Partial<RealtimeVoiceSelection>,
   depsOverride?: Partial<ConstructorParameters<typeof RealtimeVoiceSession>[0]>,
+  gatewayNative?: true,
 ) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
@@ -67,7 +68,7 @@ async function fixture(
       voice: 'voice',
       ...selectionOverride,
     },
-    connection: () => ({ protocol, url: `ws://127.0.0.1:${address.port}`, headers: {} }),
+    connection: () => ({ protocol, gatewayNative, url: `ws://127.0.0.1:${address.port}`, headers: {} }),
     assertCurrent: () => {
       if (!current) throw new Error('owner_changed');
     },
@@ -97,6 +98,7 @@ async function fixture(
     turns,
     closePeer: (code?: number, reason?: string) => peer.close(code, reason),
     handoff,
+    serverClose: () => once(peer, 'close'),
     send,
     async drainEvents() {
       const pong = once(peer, 'pong');
@@ -3020,4 +3022,83 @@ it('keys opening greeting audio cache by serverModel and appliedVoice and invali
   };
   await openAndGreet(async () => guide);
   expect(responseCreates).toHaveLength(4);
+});
+
+describe('DashScope gateway socket', () => {
+  it('uses flat settings and replays completed turns after session.updated, without initiating a response', async () => {
+    const f = await fixture('qwen-audio-realtime', { voice: 'test-voice', speed: 1.5 }, {
+      reference: { companionName: 'Test', identity: 'Test', callResumeTurns: [
+        { role: 'user', content: 'previous question' },
+        { role: 'assistant', content: 'previous answer' },
+      ] },
+      loadGuide: async () => ({
+        voices: [{ id: 'test-voice', name: 'Test voice' }], defaultVoiceId: 'test-voice',
+        speed: { min: 0.5, max: 2, default: 1 }, tools: { supported: true }, inputTranscription: { supported: false },
+      }),
+    }, true);
+    await f.drainEvents();
+    const config = f.received[0].session;
+    expect(config).toMatchObject({
+      voice: 'test-voice', speech_rate: 1.5, input_audio_format: 'pcm', output_audio_format: 'pcm',
+      turn_detection: { type: 'server_vad', silence_duration_ms: 1200 },
+      tools: [expect.objectContaining({ type: 'function', function: expect.objectContaining({ name: 'handoff_task' }) }), ...config.tools.slice(1)],
+    });
+    expect(config.instructions).not.toContain('previous answer');
+    expect(config.enable_search).toBeUndefined();
+    expect(config.input_audio_transcription).toBeUndefined();
+    expect(f.session.getAppliedSpeed()).toBe(1.5);
+    expect(f.received.slice(1)).toEqual([
+      { type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'previous question' }] } },
+      { type: 'conversation.item.create', item: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'previous answer' }] } },
+    ]);
+  });
+
+  it('cancels and deletes an interrupted native reply once, without adding unplayed transcript to history', async () => {
+    const interrupted = vi.fn();
+    const f = await fixture('qwen-audio-realtime', undefined, { interrupted }, true);
+    f.send({ type: 'response.created', response: { id: 'resp_cut' } });
+    f.send({ type: 'response.audio.delta', item_id: 'item_cut', response_id: 'resp_cut', delta: Buffer.alloc(48_000).toString('base64') });
+    f.send({ type: 'response.audio_transcript.delta', item_id: 'item_cut', response_id: 'resp_cut', delta: 'unplayed marker' });
+    await f.drainEvents();
+    f.session.interrupt({ itemId: 'item_cut', playedMs: 520 });
+    f.send({ type: 'response.done', response: { id: 'resp_cut', status: 'cancelled' } });
+    await f.drainEvents();
+    expect(interrupted).toHaveBeenCalledWith('item_cut', true);
+    expect(f.received.slice(1).map(event => event.type)).toEqual([
+      'response.cancel', 'conversation.item.delete', 'conversation.item.create',
+    ]);
+    expect(f.received[2].item_id).toBe('item_cut');
+    expect(f.received[3].item.content[0].text).toContain('520 ms');
+    expect(JSON.stringify(f.received)).not.toContain('unplayed marker');
+  });
+
+  it('keeps an invalid request nonfatal, but ends on the native idle timeout', async () => {
+    const onDisconnect = vi.fn();
+    const f = await fixture('qwen-audio-realtime', undefined, { onDisconnect }, true);
+    f.send({ type: 'error', error: { type: 'invalid_request_error', code: 'bad_field' } });
+    await f.drainEvents();
+    expect(f.events).toContainEqual({ type: 'realtime-request-rejected' });
+    expect(f.session.isStopped()).toBe(false);
+    f.send({ type: 'error', error: { type: 'invalid_request_error', code: 'response_idle_timeout' } });
+    await vi.waitFor(() => expect(f.events).toContainEqual({ type: 'realtime-idle-ended' }));
+    expect(f.session.getLastDisconnect()).toMatchObject({ reason: 'native_idle_timeout', recoverable: false });
+    expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it('hands a native 1011 to the existing reconnect path', async () => {
+    const onDisconnect = vi.fn(() => true);
+    const f = await fixture('qwen-audio-realtime', undefined, { onDisconnect }, true);
+    f.closePeer(1011);
+    await vi.waitFor(() => expect(onDisconnect).toHaveBeenCalledWith(expect.objectContaining({
+      reason: 'socket_close', closeCode: 1011, wasReady: true, recoverable: true,
+    })));
+  });
+
+  it('sends a 1000 frame and finishes the hangup after the peer closes', async () => {
+    const f = await fixture('qwen-audio-realtime', undefined, {}, true);
+    const peerClosed = f.serverClose();
+    await f.session.hangUp();
+    await expect(peerClosed).resolves.toEqual([1000, expect.any(Buffer)]);
+    expect(f.events).not.toContainEqual({ type: 'error', text: '' });
+  });
 });

@@ -215,13 +215,13 @@ export function peekGatewayRealtimeGuide(modelId: string) {
 let lastAuthRealm: ReturnType<typeof authManager.getActiveAuthRealm> | null = null;
 
 function realtimeGatewaySnapshotSignature(
-  models: readonly Pick<ModelAccessGatewayModel, 'id' | 'mode' | 'availability'>[],
+  models: readonly Pick<ModelAccessGatewayModel, 'id' | 'mode' | 'availability' | 'realtimePurpose' | 'realtimeEndpoints'>[],
   defaults: RealtimeVoiceDefaults | null | undefined,
 ): string {
   const ids = models
     .filter((model) => model.mode === 'realtime' && model.availability === 'available')
-    .map((model) => model.id)
-    .sort();
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(({ id, realtimePurpose, realtimeEndpoints }) => [id, realtimePurpose, realtimeEndpoints]);
   return JSON.stringify([ids, defaults?.standard ?? '', defaults?.pro ?? '']);
 }
 

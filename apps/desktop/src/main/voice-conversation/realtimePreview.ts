@@ -37,7 +37,7 @@ export class RealtimeVoicePreview {
   }
 
   private async play({ voice, speed, text }: { voice: string; speed?: number; text: string }) {
-    const adapter = new RealtimeProtocolAdapter(this.binding.protocol);
+    const adapter = new RealtimeProtocolAdapter(this.binding.protocol, this.binding.gatewayNative);
     let guide = await this.loadGuide?.(false);
     this.assertCurrent();
     const socket = await connectRealtimeSocket(this.binding, this.assertCurrent);

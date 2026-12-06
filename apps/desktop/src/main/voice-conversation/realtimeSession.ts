@@ -58,6 +58,7 @@ type Output = {
   done: boolean;
   discarded: boolean;
   localOnly?: boolean;
+  nativeInterruption?: { playedMs: number; repaired?: boolean };
   text: string;
   wake?: () => void;
 };
@@ -662,7 +663,7 @@ export class RealtimeVoiceSession {
         message?: string;
         position?: number;
       }): Promise<VoiceSessionQueueManageResult>;
-      interrupted(itemId: string): void;
+      interrupted(itemId: string, omitFromResume?: boolean): void;
       createAudioGate?(): AudioGate | undefined;
       connect?(connection: RealtimeConnection): Promise<WebSocket>;
       onDisconnect?(info: RealtimeDisconnectInfo): boolean | void;
@@ -708,7 +709,7 @@ export class RealtimeVoiceSession {
     const connectStartedAt = this.now();
     this.startedAt = connectStartedAt;
     const binding = this.deps.connection();
-    this.adapter = new RealtimeProtocolAdapter(binding.protocol);
+    this.adapter = new RealtimeProtocolAdapter(binding.protocol, binding.gatewayNative);
     this.routeDiagnostics = binding.diagnostics;
     try {
       this.connectionOrigin = new URL(binding.url).origin;
@@ -726,6 +727,11 @@ export class RealtimeVoiceSession {
     this.deps.assertCurrent();
     if (this.stopped) throw new Error('call_ended');
     const { reference } = this.deps;
+    const resumeTurns = binding.gatewayNative && typeof reference !== 'string'
+      ? reference.callResumeTurns : undefined;
+    const promptReference = typeof reference !== 'string' && resumeTurns?.length
+      ? { ...reference, callResumeTurns: undefined }
+      : reference;
     // Use the call prompt's locale, including a remote controller's override.
     const dialBinding = withRealtimeGatewayLocale(
       binding,
@@ -772,7 +778,7 @@ export class RealtimeVoiceSession {
           toolsSupported: guide?.tools.supported,
           ...(speed !== undefined ? { speed } : {}),
           ...(this.deps.thinkingLevel ? { thinkingLevel: this.deps.thinkingLevel } : {}),
-          instructions: nativeVoiceCallInstructions(reference),
+          instructions: nativeVoiceCallInstructions(promptReference),
           ...(this.deps.transcriptionPrompt?.trim()
             ? { transcriptionPrompt: this.deps.transcriptionPrompt.trim() }
             : {}),
@@ -863,7 +869,8 @@ export class RealtimeVoiceSession {
             ? reasonBuffer
             : '';
         const classified = classifyCloseReason(rawReason);
-        this.fail(classified.quotaExceeded ? 'quota_exceeded' : 'socket_close', {
+        this.fail(this.adapter.gatewayNative && rawReason === 'response_idle_timeout'
+          ? 'native_idle_timeout' : classified.quotaExceeded ? 'quota_exceeded' : 'socket_close', {
           closeCode: typeof code === 'number' ? code : undefined,
           ...(classified.closeReasonToken ? { closeReasonToken: classified.closeReasonToken } : {}),
           ...(classified.quotaExceeded ? { quotaExceeded: true } : {}),
@@ -903,6 +910,12 @@ export class RealtimeVoiceSession {
               }
               if (event.type === 'session.updated' && !this.ready) {
                 this.adapter.checkCallAcknowledgement(event);
+                // Replay as native messages, not as a second copy in the system prompt.
+                // Item creation does not trigger a reply; use fresh upstream item IDs.
+                for (const turn of resumeTurns ?? []) {
+                  if (turn.role === 'user' || turn.role === 'assistant')
+                    this.send(this.adapter.dashScopeMessage(turn.role, turn.content));
+                }
                 this.ready = true;
                 const readyAt = this.now();
                 this.startedAt = readyAt;
@@ -1083,8 +1096,18 @@ export class RealtimeVoiceSession {
       }
       const errorCode = safeDiagToken(e.error?.code);
       const errorType = safeDiagToken(e.error?.type);
+      if (this.adapter.gatewayNative && errorCode === 'response_idle_timeout') {
+        this.fail('native_idle_timeout', { errorCode, errorType });
+        return;
+      }
+      if (this.adapter.gatewayNative && errorType === 'invalid_request_error') {
+        (this.deps.log?.warn ?? this.deps.log?.info)?.('native realtime request rejected', { errorCode, errorType });
+        this.deps.emit({ type: 'realtime-request-rejected' });
+        return;
+      }
       const quotaExceeded = isRealtimeQuotaErrorPayload(e.error?.message, e.error?.code, e.error?.type);
-      throw new RealtimeSessionError(quotaExceeded ? 'quota_exceeded' : 'provider_error', {
+      throw new RealtimeSessionError(quotaExceeded ? 'quota_exceeded'
+        : this.adapter.gatewayNative && errorType === 'server_error' ? 'native_server_error' : 'provider_error', {
         errorCode,
         errorType,
         ...(quotaExceeded ? { quotaExceeded: true } : {}),
@@ -1331,8 +1354,11 @@ export class RealtimeVoiceSession {
           output.done = true;
           output.wake?.();
           if (output.discarded) {
-            const event = this.adapter.finishDiscardedItem(itemId);
-            if (event) this.send(event);
+            if (output.nativeInterruption) this.repairNativeInterruptedItem(itemId, output);
+            else {
+              const event = this.adapter.finishDiscardedItem(itemId);
+              if (event) this.send(event);
+            }
           }
         }
       if (this.pendingGreetingCapture && this.pendingGreetingCapture.responseId === responseId) {
@@ -1587,16 +1613,33 @@ export class RealtimeVoiceSession {
       output.bytes = 0;
       output.chunks = [];
       output.wake?.();
-      this.deps.interrupted(id);
-      if (!output.localOnly) {
-        const event = this.adapter.interruptItem(
-          id,
-          output,
-          id === position?.itemId ? position.playedMs : 0,
-        );
+      if (this.adapter.gatewayNative) this.deps.interrupted(id, true);
+      else this.deps.interrupted(id);
+      if (output.localOnly) continue;
+      const playedMs = id === position?.itemId ? position.playedMs : 0;
+      if (this.adapter.gatewayNative) {
+        output.nativeInterruption = {
+          playedMs: Math.min(Math.floor(output.total / 48), Math.max(0, Math.floor(playedMs))),
+        };
+        if (output.done) this.repairNativeInterruptedItem(id, output);
+      } else {
+        const event = this.adapter.interruptItem(id, output, playedMs);
         if (event) this.send(event);
       }
     }
+  }
+
+  private repairNativeInterruptedItem(id: string, output: Output): void {
+    const interruption = output.nativeInterruption;
+    if (!interruption || interruption.repaired) return;
+    interruption.repaired = true;
+    this.send(this.adapter.deleteItem(id));
+    // Transcript deltas have no word-to-audio alignment. A partial transcript
+    // can include speech still in the playback queue, so never quote it.
+    const note = interruption.playedMs
+      ? `The previous assistant reply was interrupted after ${interruption.playedMs} ms of playback. Its exact spoken words are unknown. Do not assume the listener heard the rest; answer their latest request without referring to the unfinished reply.`
+      : 'The previous assistant reply was interrupted before any playback was confirmed. Do not assume the listener heard it; answer their latest request.';
+    this.send(this.adapter.dashScopeMessage('system', note));
   }
 
   private async executeTool(tool: Tool): Promise<void> {
@@ -2602,7 +2645,8 @@ export class RealtimeVoiceSession {
     const uptimeMs = this.startedAt ? Math.max(0, Date.now() - this.startedAt) : 0;
     const info: RealtimeDisconnectInfo = {
       reason,
-      recoverable: reason !== 'realtime_guide_outdated' && isRecoverableDisconnect(reason, details),
+      recoverable: reason !== 'realtime_guide_outdated' && reason !== 'native_idle_timeout' &&
+        reason !== 'native_server_error' && isRecoverableDisconnect(reason, details),
       wasReady,
       uptimeMs,
       stage,
@@ -2616,6 +2660,12 @@ export class RealtimeVoiceSession {
       ...(details?.retryAfterMs !== undefined ? { retryAfterMs: details.retryAfterMs } : {}),
     };
     this.lastDisconnect = info;
+    if (this.adapter.gatewayNative) {
+      for (const [id, output] of this.outputs) {
+        if (!output.discarded && (!output.done || output.bytes > 0))
+          this.deps.interrupted(id, true);
+      }
+    }
     this.stop();
     const callId = this.deps.callId;
     const route = this.routeDiagnostics;
@@ -2637,10 +2687,35 @@ export class RealtimeVoiceSession {
           : info.quotaExceeded
             ? 'quota'
             : '';
-      this.deps.emit({ type: 'error', text: errorText });
+      if (reason === 'native_idle_timeout') this.deps.emit({ type: 'realtime-idle-ended' });
+      else this.deps.emit({ type: 'error', text: errorText });
     }
   }
-  stop(): void {
+  async hangUp(): Promise<void> {
+    const socket = this.socket;
+    if (this.stopped || socket?.readyState !== WebSocket.OPEN) {
+      this.stop();
+      return;
+    }
+    const closed = new Promise<void>((resolve) => {
+      const timeout = setTimeout(() => socket.terminate(), 5_000);
+      timeout.unref();
+      socket.once('close', (closeCode) => {
+        clearTimeout(timeout);
+        this.deps.log?.info('realtime websocket closed', { closeCode });
+        resolve();
+      });
+    });
+    this.stop(false);
+    try {
+      socket.close(1000);
+    } catch {
+      socket.terminate();
+    }
+    await closed;
+  }
+
+  stop(terminate = true): void {
     if (this.stopped) return;
     this.stopped = true;
     clearTimeout(this.dialTimer);
@@ -2693,6 +2768,6 @@ export class RealtimeVoiceSession {
     this.pendingGreetingCapture = null;
     this.supersedePendingProgress = false;
     this.totalBuffered = 0;
-    this.socket?.terminate();
+    if (terminate) this.socket?.terminate();
   }
 }

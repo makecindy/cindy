@@ -122,7 +122,7 @@ export function buildModelsSyncRequest(baseUrl: string | (() => string), canSwit
       // exchange_rate: published V5 parsers reject unknown top-level fields, so the
       // USD→CNY reference rate is only sent to clients that declare it.
       headers: {
-        'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,exchange_rate,realtime,realtime_aliases,realtime_guides,rerank'
+        'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,exchange_rate,realtime,realtime_aliases,realtime_guides,realtime_endpoints,realtime_protocol:dashscope.realtime,rerank'
           + (canSwitchAutoEngines ? ',silent_switch' : ''),
       },
       // 模型权限随订阅权益变化，强制刷新不能命中 Electron HTTP cache。
