@@ -91,7 +91,11 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
     }
     const gen = generation;
     const token = await deps.readTokenForLogin(hit.login).catch(() => null);
-    if (token) return { ok: true, token };
+    if (token) {
+      // 登录态在读 token 期间变过(换 GitHub 设置、断开插件 PAT):这份 token 已经过期,
+      // 不能交给调用方去发下一次 PR 读取(审查 P2)。回到调用方的活跃凭证。
+      return gen === generation ? { ok: true, token } : null;
+    }
     // 登录态在读 token 期间变过:这次结果属于上一轮,不能删掉新选择。
     if (gen !== generation) return null;
     // 那个账号登出了:忘掉它,回到活跃账号。
@@ -111,6 +115,10 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
     if ((missing.get(k) ?? 0) > now()) return null;
     let unknown = false;
     const active = await deps.readToken();
+    // 活跃凭证这次没读成(钥匙串/子进程失败、App 刷新失败):默认凭证链没有结论。
+    // 这时候「列表里也没有能读的账号」不能写成 10 分钟失败记忆,否则一次瞬时失败会让
+    // 本机另一份能读的凭证被挡住(审查 P2)。
+    if (!active.ok) unknown = true;
     const listed = await deps.listLogins();
     // 账号列表没探测成功:整体当没查成,不留失败记忆(下次重新探测)。
     if (!listed) return UNKNOWN_RECOVERY;

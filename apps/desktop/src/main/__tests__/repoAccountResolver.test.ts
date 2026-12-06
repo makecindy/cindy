@@ -326,6 +326,47 @@ describe('repoAccountResolver', () => {
     expect(await recovering).toEqual({ ok: false, reason: 'unknown' });
   });
 
+  it('记住的账号 token 读到一半遇到 reset 时不把它交出去', async () => {
+    // Codex P2 on #12767:GitHub 设置或插件 PAT 变化只做 reset()。已 spawn 的
+    // `readTokenForLogin()` 仍会带着旧账号的 token 回包，`saved()` 原来在代次判断之前就
+    // 返回它，调用方接着就用刚被替换的账号发了 PR 读取。
+    let release!: (token: string | null) => void;
+    const gated = new Promise<string | null>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    const resolver = createRepoAccountResolver(
+      deps({
+        readToken: active,
+        readTokenForLogin: async (login: string) => {
+          if (login !== 'work') return login === 'me' ? 'active-token' : null;
+          reads += 1;
+          return reads === 1 ? 'work-token' : gated;
+        },
+      }),
+    );
+    expect(await resolver.recover(PR)).toEqual({ ok: true, token: 'work-token' });
+
+    const remembered = resolver.tokenFor(PR);
+    resolver.reset();
+    release('work-token');
+    expect(await remembered).toEqual({ ok: true, token: 'active-token' });
+  });
+
+  it('活跃凭证没读成时不写失败记忆', async () => {
+    // Codex P2 on #12767:钥匙串/子进程失败或 App 刷新失败时 `active.ok` 为 false，
+    // 默认凭证链其实没有结论。此时「列表里也没有能读的账号」若写成 10 分钟失败记忆，
+    // 一次瞬时失败会把本机另一份能读的凭证挡在门外。
+    const resolver = createRepoAccountResolver(
+      deps({
+        readToken: async () => ({ ok: false as const, reason: 'gh-timeout' as const }),
+        listLogins: async () => ({ logins: [], complete: true }),
+        repoAccess: async () => false,
+      }),
+    );
+    expect(await resolver.recover(PR, 'stale-token')).toEqual({ ok: false, reason: 'unknown' });
+  });
+
   it('活跃账号的凭证刚被拒时,按登录名跳过它,不再 spawn 读它的 token', async () => {
     // Codex P2 on #12767:404 恢复时活跃账号排在列表最前,旧实现在比对 token 之前就为它跑
     // 了一次 `gh auth token --user`(钥匙串子进程、3 秒超时)。gh 已把活跃账号标成 active,
