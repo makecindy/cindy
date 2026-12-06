@@ -554,7 +554,7 @@ function usageReceiptKey(fact: UsageFact): string | null {
     : null;
 }
 
-function usageShareAmounts(facts: readonly UsageFact[]) {
+function attributedAmounts(facts: readonly UsageFact[]) {
   const amounts = new Map<string, number>();
   for (const fact of facts) {
     const money = fact.money;
@@ -563,6 +563,13 @@ function usageShareAmounts(facts: readonly UsageFact[]) {
     amounts.set(key, (amounts.get(key) ?? 0) + money.amount);
   }
   return amounts;
+}
+
+function equalAttributedAmounts(left: ReadonlyMap<string, number>, right: ReadonlyMap<string, number>) {
+  return left.size === right.size && [...left].every(([key, amount]) => {
+    const recorded = right.get(key);
+    return recorded !== undefined && Math.abs(amount - recorded) <= 1e-8;
+  });
 }
 
 function usageShareCoverage(facts: readonly UsageFact[], receiptPrices: readonly UsageFact[]) {
@@ -576,13 +583,12 @@ function usageShareCoverage(facts: readonly UsageFact[], receiptPrices: readonly
     return true;
   });
   // Ledger rows aggregate turns. Match on the receipt first, then reconcile the covered amounts.
-  const covered = usageShareAmounts(pairedPrices);
-  const billed = usageShareAmounts(facts);
+  const covered = attributedAmounts(pairedPrices);
+  const billed = attributedAmounts(facts);
   return {
     pricesCoverTokens: tokenReceipts.every((key) => key !== null && pairedKeys.has(key)) &&
       [...covered].every(([key, amount]) => amount <= (billed.get(key) ?? 0) + 1e-8),
-    tokensCoverPrices: covered.size === billed.size &&
-      [...billed].every(([key, amount]) => Math.abs(amount - (covered.get(key) ?? 0)) <= 1e-8),
+    tokensCoverPrices: equalAttributedAmounts(covered, billed),
   };
 }
 
@@ -783,8 +789,10 @@ export function projectSessionQuotaUsage(input: {
   rememberDiscountRoute({ providerId: currentProviderId, model: currentModelId });
   rememberDiscountRoute(lastRouteChange?.from);
   rememberDiscountRoute(lastRouteChange?.to);
-  const facts: UsageFact[] = [];
+  const tokenFacts: UsageFact[] = [];
   const receiptPrices: UsageFact[] = [];
+  const receiptPricesBeforeAttribution: UsageFact[] = [];
+  let recoveredPriceSource = false;
   const factModel = (id: string | null | undefined): UsageFact['model'] => {
     const model = usageModelSelection(id);
     const key = modelBucketKey(model.usageId);
@@ -793,14 +801,12 @@ export function projectSessionQuotaUsage(input: {
   // A partial transcript cannot replace the task ledger.
   const hasPersistedCostDetails = Array.isArray(costDetails) && costDetails.length > 0;
   if (!historyComplete && !hasPersistedCostDetails) return overview;
-  for (const row of costDetails ?? []) {
-    if (row.money.amount > 0) facts.push({
-      ...row,
-      source: providerFor(row) ?? billingProviderFor(row) ?? unknownSource,
-      model: factModel(row.model),
-      tokens: 0,
-    });
-  }
+  const priceFact = (row: UsageCostRow): UsageFact => ({
+    ...row,
+    source: providerFor(row) ?? billingProviderFor(row) ?? unknownSource,
+    model: factModel(row.model),
+    tokens: 0,
+  });
 
   // Only an explicit endpoint can attribute legacy receipts in its segment.
   const firstSwitch = messages.find((msg) =>
@@ -831,13 +837,13 @@ export function projectSessionQuotaUsage(input: {
     if (details.perModelTokens?.length) {
       for (const receipt of details.perModelTokens) {
         const tokens = receipt.inputTokens + receipt.outputTokens + receipt.cacheReadTokens + receipt.cacheCreateTokens;
-        if (tokens > 0) facts.push({
+        if (tokens > 0) tokenFacts.push({
           source: receiptProvider(receipt), model: factModel(receipt.model), category: 'conversation', tokens, receiptOrder,
         });
       }
     } else {
       const tokens = Number.isFinite(details.totalTokens) ? Math.max(0, details.totalTokens) : 0;
-      if (tokens > 0) facts.push({
+      if (tokens > 0) tokenFacts.push({
         source: msgProvider, model: factModel(msgModel), category: 'conversation', tokens, receiptOrder,
       });
     }
@@ -851,13 +857,32 @@ export function projectSessionQuotaUsage(input: {
     }, msg.role);
     for (const row of rows) {
       if (row.money.amount <= 1e-9) continue;
-      const price = { ...row, source: receiptProvider(row), model: factModel(row.model), tokens: 0, receiptOrder };
-      receiptPrices.push(price);
-      if (!hasPersistedCostDetails) facts.push(price);
+      const original = priceFact(row);
+      const source = receiptProvider(row);
+      receiptPrices.push({ ...original, source, receiptOrder });
+      if (hasPersistedCostDetails) {
+        receiptPricesBeforeAttribution.push(original);
+        recoveredPriceSource ||= source.key !== original.source.key;
+      }
     }
   }
 
-  const observedTokens = facts.reduce((total, fact) => total + fact.tokens, 0);
+  // Reapply historical endpoints only when the complete conversation ledger is accounted for.
+  // Non-conversation charges stay with their recorded attribution.
+  let prices = receiptPrices;
+  if (hasPersistedCostDetails) {
+    const recordedPrices = (costDetails ?? []).filter((row) => row.money.amount > 1e-9).map(priceFact);
+    const canRecoverLedgerSources = historyComplete && recoveredPriceSource && equalAttributedAmounts(
+      attributedAmounts(receiptPricesBeforeAttribution),
+      attributedAmounts(recordedPrices.filter((fact) => fact.category === 'conversation')),
+    );
+    prices = canRecoverLedgerSources
+      ? [...receiptPrices, ...recordedPrices.filter((fact) => fact.category !== 'conversation')]
+      : recordedPrices;
+  }
+  const facts = [...tokenFacts, ...prices];
+
+  const observedTokens = tokenFacts.reduce((total, fact) => total + fact.tokens, 0);
   const tokensComplete = historyComplete && recordedSessionTokens <= observedTokens;
   // Some harnesses persist receipts without updating the session counter.
   overview.totalTokens = Math.max(recordedSessionTokens, historyComplete ? observedTokens : 0);

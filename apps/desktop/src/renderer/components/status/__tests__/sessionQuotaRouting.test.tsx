@@ -1461,6 +1461,67 @@ describe('sessionQuotaRouting projections', () => {
     ]);
   });
 
+  it('keeps the recovered sources when the ledger groups receipts that lack provider IDs', () => {
+    const previousId = 'account-a';
+    const currentId = 'account-b';
+    const model = 'gpt-5';
+    const conversation = (amount: number): UsageCostRow => ({
+      category: 'conversation', model, money: usd(amount),
+    });
+    const messages: ChatMessage[] = [
+      pricedReceiptMessage(conversation(1), 0),
+      {
+        clientId: 'switch-account',
+        role: 'assistant',
+        content: '',
+        systemCardType: 'agent-switch',
+        systemCardData: {
+          fromAgentKind: 'pi', toAgentKind: 'pi', fromProviderId: previousId, toProviderId: currentId,
+          fromModel: model, toModel: model, attribution: { by: 'manual' },
+        },
+      },
+      pricedReceiptMessage(conversation(9), 1),
+    ];
+    const inputs = {
+      messages,
+      sessionUsage: taskOverview(usd(10)),
+      currentProviderId: currentId,
+      currentModelId: model,
+      providers: [{ id: previousId, name: 'First account' }, { id: currentId, name: 'Second account' }],
+      t: mockT,
+    };
+    const beforeLedger = buildProviderConsumptionSummary(inputs);
+    expect(beforeLedger?.segments).toMatchObject([
+      { label: 'Second account', costText: '$9.00', tokensText: '1.0k', sharePercent: 90 },
+      { label: 'First account', costText: '$1.00', tokensText: '1.0k', sharePercent: 10 },
+    ]);
+    const grouped = groupUsageCostRows([conversation(1), conversation(9)]);
+    expect(grouped).toHaveLength(1);
+    expect(buildProviderConsumptionSummary({ ...inputs, costDetails: grouped })).toEqual(beforeLedger);
+
+    // Keep charges that don't come from assistant receipts in the ledger.
+    const media: UsageCostRow = { category: 'additional', model: 'image-model', providerId: currentId, money: usd(2) };
+    expect(buildProviderConsumptionSummary({
+      ...inputs, costDetails: [...grouped, media], sessionUsage: taskOverview(usd(12)),
+    })?.segments).toMatchObject([
+      { label: 'Second account', costText: '$11.00', sharePercent: 92 },
+      { label: 'First account', costText: '$1.00', sharePercent: 8 },
+    ]);
+
+    // Incomplete or contradictory receipts cannot change the ledger's attribution.
+    for (const outcome of [
+      buildProviderConsumptionSummary({ ...inputs, costDetails: grouped, historyComplete: false }),
+      buildProviderConsumptionSummary({
+        ...inputs, costDetails: [conversation(11)], sessionUsage: taskOverview(usd(11)),
+      }),
+      buildProviderConsumptionSummary({
+        ...inputs, costDetails: [{ ...grouped[0], providerId: currentId }],
+      }),
+    ]) {
+      expect(outcome?.segments.some((segment) => segment.label === 'First account' && segment.costText !== null)).toBe(false);
+    }
+  });
+
   it('does not equate a default-route Claude switch with Anthropic billing', () => {
     const from = { agentKind: 'claude-code', providerId: null, model: 'claude-opus-4-6', agentDeviceId: null };
     const to = { agentKind: 'pi', providerId: 'deepseek', model: 'deepseek-reasoner', agentDeviceId: null };
