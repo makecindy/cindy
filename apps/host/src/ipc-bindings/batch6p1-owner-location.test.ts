@@ -38,20 +38,21 @@ const PREPARE = 'create-project-from-task:prepare';
 const PROFILE = 'profile:get-state';
 const EXPORT = 'task-export-directory:get';
 
-async function fixture(context: TestContext, { linkedHome = false } = {}) {
+async function fixture(context: TestContext, { linkedHome = false, linkedProfile = false } = {}) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-owner-location-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const profileDir = path.join(root, 'profile');
   const homeDir = path.join(root, 'home');
+  const profileDir = path.join(linkedProfile ? homeDir : root, 'profile');
   const appDataDir = path.join(root, 'app-data');
   const ownerRoot = ownerScopedPath(profileDir, OWNER);
   const otherRoot = ownerScopedPath(profileDir, OTHER);
   const mkdir = (directory: string) => { fs.mkdirSync(directory, { recursive: true }); return directory; };
-  mkdir(ownerRoot);
-  mkdir(otherRoot);
   if (linkedHome) fs.symlinkSync(mkdir(path.join(root, 'home-storage')), homeDir, 'junction');
   else mkdir(homeDir);
+  if (linkedProfile) fs.symlinkSync(mkdir(path.join(root, 'profile-storage')), profileDir, 'junction');
+  mkdir(ownerRoot);
+  mkdir(otherRoot);
   const sqlite = new Database(':memory:');
   sqlite.exec('CREATE TABLE recent_workdirs(path TEXT, last_used_at INTEGER); ' +
     'CREATE TABLE sessions(id TEXT, title TEXT, working_dir TEXT, workspace_kind TEXT, remote_host_id TEXT)');
@@ -205,18 +206,42 @@ test('project inference counts an existing registered directory alias under its 
   assert.equal(f.changes(), changes);
 });
 
-test('the default project root keeps the configured home spelling for project creation', async t => {
+test('project roots keep the configured home spelling across default, inferred and explicit choices', async t => {
   const f = await fixture(t, { linkedHome: true });
   const projectRoot = path.join(f.homeDir, 'Projects');
   f.sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)').run('test-task', 'Fixture', null, 'dialogue', null);
-  for (const exists of [false, true]) {
-    if (exists) f.mkdir(projectRoot);
+  const register = f.sqlite.prepare('INSERT INTO recent_workdirs VALUES (?, ?)');
+  for (const [source, exists] of [['default', false], ['default', true], ['inferred', true], ['setting', true]] as const) {
+    if (source === 'setting') f.put('projects-root-settings.json', { directory: projectRoot });
+    else if (source === 'inferred') {
+      register.run(f.mkdir(path.join(projectRoot, 'alpha')), 2);
+      register.run(f.mkdir(path.join(projectRoot, 'beta')), 1);
+    } else if (exists) f.mkdir(projectRoot);
     const before = f.fingerprint();
-    const root = { path: projectRoot, source: 'default', exists };
+    const root = { path: projectRoot, source, exists };
     assert.deepEqual((await f.invoke(PROJECTS)).body.result, root);
     assert.deepEqual((await f.invoke(PREPARE, 'test-task')).body.result, { suggestedName: 'Fixture', root, movesFiles: false });
     assert.deepEqual(f.fingerprint(), before);
   }
+});
+
+test('the configured profile alias preserves default workspaces and managed-file previews', async t => {
+  const f = await fixture(t, { linkedHome: true, linkedProfile: true });
+  const directory = path.join(f.ownerRoot, 'dialogues');
+  const taskDir = f.mkdir(path.join(directory, '2026-12-06', 'task'));
+  const insert = f.sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)');
+  insert.run('logical', 'Fixture', taskDir, 'dialogue', null);
+  insert.run('physical', 'Fixture', fs.realpathSync(taskDir), 'dialogue', null);
+  const before = f.fingerprint();
+  const changes = f.changes();
+  assert.deepEqual((await f.invoke(DIALOGUE)).body.result, { directory, isCustomized: false });
+  assert.deepEqual((await f.invoke(BUDDY)).body.result, { directory: path.join(f.ownerRoot, 'bots'), isCustomized: false });
+  const root = { path: path.join(f.homeDir, 'Projects'), source: 'default', exists: false };
+  for (const id of ['logical', 'physical']) {
+    assert.deepEqual((await f.invoke(PREPARE, id)).body.result, { suggestedName: 'Fixture', root, movesFiles: true });
+  }
+  assert.deepEqual(f.fingerprint(), before);
+  assert.equal(f.changes(), changes);
 });
 
 test('an unpinned redirect at the default projects destination remains unavailable', async t => {

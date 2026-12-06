@@ -45,12 +45,19 @@ export const OWNER_LOCATION_RESULT_FIELDS = {
   },
 } as const;
 
+function relativeDirectory(root: string, directory: string): string | null {
+  const relative = path.relative(root, directory);
+  return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ? null : relative;
+}
+
 export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocationReadsDeps): Record<string, HostIpcBinding> {
   async function capture(ctx: HostIpcHandlerContext) {
     const ownerId = ctx.owner.dataOwnerId;
     const db = getCurrentDbClientSnapshot();
     if (!ownerId || !db || db.userId !== ownerId) throwIpcError('PRECONDITION_FAILED', 'Account storage is not ready');
-    const { physical: profileRoot } = await locateDirectory(deps.profileDir);
+    const logicalProfile = path.resolve(deps.profileDir);
+    const logicalHome = path.resolve(deps.homeDir);
+    const { physical: profileRoot } = await locateDirectory(logicalProfile);
     const ownerRoot = ownerScopedPath(profileRoot, ownerId);
     // Existing private data paths must never redirect to a different owner or volume.
     if ((await locateDirectory(ownerRoot)).physical !== ownerRoot) {
@@ -66,7 +73,7 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
       path.join(deps.appDataDir, 'CindyHost', 'cn'),
       path.join(deps.appDataDir, 'CindyHost', 'global'),
     ];
-    const logicalNamespaces = [...new Set([deps.profileDir, profileRoot, ...standardProfiles]
+    const logicalNamespaces = [...new Set([logicalProfile, profileRoot, ...standardProfiles]
       .map(profile => path.resolve(profile, 'owners')))];
     // Resolve only the registered owner namespaces. No account directory is
     // enumerated and a missing profile still reserves its logical namespace.
@@ -76,8 +83,21 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
     });
     assertDb();
     const ownerNamespaces = [...new Set([...logicalNamespaces, ...physicalNamespaces])];
-    const logicalOwnerRoot = ownerScopedPath(path.resolve(deps.profileDir), ownerId);
-    return { ownerRoot, logicalOwnerRoot, ownerNamespaces, db: db.client, assertDb };
+    const logicalOwnerRoot = ownerScopedPath(logicalProfile, ownerId);
+    let physicalHome: Promise<string> | undefined;
+    const expectedPhysicalPath = async (directory: string) => {
+      const profileRelative = relativeDirectory(logicalProfile, directory);
+      const homeRelative = relativeDirectory(logicalHome, directory);
+      if (profileRelative !== null && (homeRelative === null || logicalProfile.length >= logicalHome.length)) {
+        return path.join(profileRoot, profileRelative);
+      }
+      if (homeRelative !== null) {
+        physicalHome ??= locateDirectory(logicalHome).then(entry => entry.physical);
+        return path.join(await physicalHome, homeRelative);
+      }
+      return directory;
+    };
+    return { ownerRoot, logicalOwnerRoot, ownerNamespaces, db: db.client, assertDb, expectedPhysicalPath };
   }
 
   type Scope = Awaited<ReturnType<typeof capture>>;
@@ -101,9 +121,13 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
   async function checkDirectory(candidate: unknown, scope: Scope, pinned?: string) {
     const checked = await locateOwnerDirectory(candidate, scope);
     if (!checked) return null;
-    const expected = pinned === undefined ? checked.path : path.resolve(pinned);
-    if (!await matchesPhysicalDirectory(checked.physical, expected).catch(() => false)) return null;
-    return { path: checked.path, exists: checked.exists };
+    try {
+      const expected = pinned === undefined ? await scope.expectedPhysicalPath(checked.path) : path.resolve(pinned);
+      if (!await matchesPhysicalDirectory(checked.physical, expected)) return null;
+      return { path: checked.path, exists: checked.exists };
+    } catch {
+      return null;
+    }
   }
 
   async function settings(scope: Scope, file: string, maxBytes?: number) {
@@ -115,7 +139,8 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
   async function workspace(scope: Scope, kind: 'buddy' | 'dialogue', cwd?: string) {
     const data = await settings(scope, workspaceFile(kind));
     if (!data) return invalid();
-    const fallback = path.join(scope.ownerRoot, kind === 'buddy' ? 'bots' : 'dialogues');
+    const fallbackPart = kind === 'buddy' ? 'bots' : 'dialogues';
+    const fallback = path.join(scope.logicalOwnerRoot, fallbackPart);
     const select = async (value: unknown) => {
       if (!isAbsoluteDirectorySetting(value, kind === 'buddy' ? 4_096 : 32_768)) return null;
       const candidate = path.resolve(value);
@@ -127,7 +152,7 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
     if (data.directory != null && active === null) return invalid();
     if (!active && !(await checkDirectory(fallback, scope))) return invalid();
     const directory = active ?? fallback;
-    const candidates = [fallback, directory, path.join(scope.logicalOwnerRoot, 'dialogues')];
+    const candidates = [fallback, directory, path.join(scope.ownerRoot, fallbackPart)];
     if (cwd && Array.isArray(data.previousDirectories)) {
       for (const candidate of data.previousDirectories) {
         if (typeof candidate !== 'string' || !path.isAbsolute(candidate) || candidate.includes('\0')
@@ -161,13 +186,8 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
       for (const row of inspected) if (row !== null) known.push(row);
     }
     const inferred = inferProjectsRoot(known);
-    if (inferred) {
-      const result = await checkDirectory(inferred, scope);
-      return result ? { ...result, source: 'inferred' } : invalid();
-    }
-    const physicalHome = (await locateDirectory(deps.homeDir)).physical;
-    const result = await checkDirectory(path.join(deps.homeDir, 'Projects'), scope, path.join(physicalHome, 'Projects'));
-    return result ? { ...result, source: 'default' } : invalid();
+    const result = await checkDirectory(inferred ?? path.join(deps.homeDir, 'Projects'), scope);
+    return result ? { ...result, source: inferred ? 'inferred' : 'default' } : invalid();
   }
 
   const read = <T>(run: (scope: Scope, args: readonly unknown[]) => Promise<T>): HostIpcBinding =>
