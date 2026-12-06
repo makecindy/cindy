@@ -21480,7 +21480,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     }
   });
 
-  it('publishes a later tool-round sample and records the rejected prompt without billing it', async () => {
+  it.each(['error', 'turn/completed'])('publishes a later tool-round sample and reports the rejected prompt before idle (%s)', async channel => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);
     const handle = await agent.startSession({ sessionId: 'local-document', model: 'fixture', workingDir: '/repo' });
@@ -21503,11 +21503,19 @@ describe('CodexAgent MCP thread context hooks', () => {
       })));
       const measured = { type: 'exceed_context_size_error', n_ctx: 40960, n_prompt_tokens: 41007 };
       const message = JSON.stringify({ error: { code: 'upstream_error', message: JSON.stringify({ error: measured }) } });
-      handlers.error!({ threadId, turnId, willRetry: false, error: { message } });
-      expect(handle.getUsageSnapshot()).toMatchObject({ contextTokens: 41007, contextWindow: 40960, tokenUsage: 62807 });
+      const terminalStart = events.length;
+      if (channel === 'error') handlers.error!({ threadId, turnId, willRetry: false, error: { message } });
+      else handlers.turnCompleted!({ threadId, turn: { id: turnId, status: 'failed', error: { message } } });
+      expect(handle.getUsageSnapshot()).toMatchObject({ contextTokens: 41007, contextWindow: 40960 });
       await waitForExpectation(() => expect(events).toContainEqual(expect.objectContaining({
         type: 'status', data: expect.objectContaining({ contextTokens: 41007, isRunning: false }),
       })));
+      const terminal = events.slice(terminalStart);
+      const errorIndex = terminal.findIndex(event => event.type === 'error' && (event.data as { isTerminal?: boolean }).isTerminal);
+      const idleIndex = terminal.findIndex(event => event.type === 'status' && !(event.data as { isRunning: boolean }).isRunning);
+      expect(errorIndex).toBeGreaterThanOrEqual(0);
+      expect(idleIndex).toBeGreaterThan(errorIndex);
+      if (channel === 'error') expect(handle.getUsageSnapshot().tokenUsage).toBe(62807);
     } finally {
       await handle.close();
     }

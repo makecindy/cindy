@@ -12916,9 +12916,6 @@ assertRouteCurrent();
         currentTurnPlanModeActive = false;
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection);
-          if (turn.status === 'failed' && recordRejectedContext(classified.reason, classified.message)) {
-            eventQueue.push({ type: 'status', data: { status: 'Done', ...liveUsageSnapshot(), isRunning: false }, source: 'codex' });
-          }
           eventQueue.push({
             type: 'error',
             data: {
@@ -12928,6 +12925,9 @@ assertRouteCurrent();
             },
             source: 'codex',
           });
+          if (turn.status === 'failed' && recordRejectedContext(classified.reason, classified.message)) {
+            eventQueue.push({ type: 'status', data: { status: 'Done', ...liveUsageSnapshot(), isRunning: false }, source: 'codex' });
+          }
         } else if (turn.status === 'failed') {
           // failed turn 缺 error detail 时也必须推 terminal error —— 否则 renderer
           // 的 state.error 不置位, running→stopped 的通知链路把这次失败当正常完成
