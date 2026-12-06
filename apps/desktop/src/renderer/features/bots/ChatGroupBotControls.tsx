@@ -273,6 +273,9 @@ export function ChatGroupBotControls({
     )) return;
     void withBusy(async () => {
       if (nextPermission === 'same-as-owner' || nextPermission === 'auto') {
+        // The dialog outlives an account switch (its provider sits outside the owner boundary):
+        // a confirmation given to the previous account must not save into the next one.
+        const owner = getDataOwnerGeneration();
         const confirmed = await confirm({
           title: t(`${K}.permissionConfirm.${nextPermission}.title`, { name: member.name }),
           description: t(`${K}.permissionConfirm.${nextPermission}.description`, { name: member.name }),
@@ -280,7 +283,7 @@ export function ChatGroupBotControls({
           cancelText: t('bots.cancel'),
           confirmVariant: 'destructive',
         });
-        if (!confirmed) return;
+        if (!confirmed || !mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
       }
       const saved = await saveLocal({ guestPermission: nextPermission });
       if (!saved) return;

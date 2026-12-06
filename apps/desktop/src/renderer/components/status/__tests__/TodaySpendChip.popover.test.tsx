@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   providers: [] as ProviderView[],
   accountSnapshots: {} as Record<string, RateLimitSnapshot>,
   displaySnapshot: {
+    historyLoaded: false,
     messages: [] as Array<Record<string, unknown>>,
   },
   sessionUsage: {
@@ -54,6 +55,7 @@ vi.mock('react-i18next', () => ({
     t: (key: string, options: Record<string, string | number> = {}) => {
       const templates: Record<string, string> = {
         'quotaCard.usageTitle': '用量明细',
+        'settings.providers.xd.title': 'Cindy AI',
         'quotaCard.staleData': '数据更新于 {{minutes}} 分钟前',
         'todaySpend.openXaiUsage': '打开 Grok 用量页面',
         'todaySpend.codex.sessionTokensLine': '本任务 Token {{tokens}}',
@@ -97,6 +99,7 @@ vi.mock('react-i18next', () => ({
         'quotaCard.timeLabel': '耗时',
         'quotaCard.timeAndRateValue': '{{duration}} 速度：{{rate}} token/秒',
         'quotaCard.modelLabel': '模型',
+        'providerAccountUsage.commandCode.creditsLine': '剩余 {{remaining}} / {{total}} credits',
         'quotaCard.waiting': '等待额度数据',
         'quotaCard.latestMessageTitle': '最近一轮',
         'chat.messageActionBar.userTurnCostDetailsTitle': '本轮明细',
@@ -200,6 +203,7 @@ vi.mock('@/components/chat/ChatDisplaySnapshotContext', () => ({
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     getSnapshot: () => mocks.displaySnapshot,
+    hasClearedHistory: () => false,
     subscribe: () => () => undefined,
   },
 }));
@@ -267,6 +271,7 @@ beforeEach(() => {
   vi.spyOn(quotaFullCelebrations, 'observe').mockImplementation(history.observe.bind(history));
   vi.useFakeTimers();
   setLatestUsageMessage();
+  mocks.displaySnapshot.historyLoaded = false;
   mocks.sessionUsage = {
     actualMoney: null,
     estimatedValueMoney: null,
@@ -305,6 +310,60 @@ afterEach(async () => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.clearAllMocks();
+});
+
+it.each([
+  ['codex', 'codex/gpt-6-astra'],
+  ['codex', 'gpt-6-astra'],
+  ['pi', 'deepseek-reasoner'],
+] as const)('shows the gateway as current on the default %s route (%s) before its next receipt', (vendorKey, modelId) => {
+  mocks.codexAuthInjection = 'env-key';
+  mocks.displaySnapshot.historyLoaded = true;
+  mocks.displaySnapshot.messages = ['openai', 'deepseek'].map((providerId) => ({
+    clientId: providerId,
+    role: 'assistant',
+    turnUsageDetails: { ...TURN_USAGE_DETAILS, providerId },
+  }));
+
+  render(<TodaySpendChip vendorKey={vendorKey} modelId={modelId} sessionId="session-1" />);
+  const { card } = openCardFromHover();
+  const breakdown = within(card).getByTestId('quota-provider-breakdown');
+  expect(breakdown.querySelector('[data-segment-role="current"]')?.textContent).toContain('Cindy AI');
+  expect(breakdown.querySelector('[data-segment-role="previous"]')?.textContent).toContain('DeepSeek');
+});
+
+it.each([
+  { providerId: 'custom-magpie', modelId: 'magpie-mix', metadata: { opaqueModelId: true } },
+  { providerId: 'custom-magpie', modelId: 'magpie-mix', metadata: { discoveredSource: { kind: 'magpie', providerId: 'gateway-catalog' } } },
+  { providerId: 'anthropic', modelId: 'opus', metadata: null },
+  { providerId: 'anthropic', modelId: 'sonnet[1m]', metadata: null },
+] as const)('keeps the task total when a selection delegates the serving model ($modelId)', ({ providerId, modelId, metadata }) => {
+  mocks.providers = metadata ? [{
+    id: providerId,
+    name: 'Magpie',
+    models: { 'claude-code': [{ id: modelId, name: 'Magpie Mix', ...metadata }] },
+  } as unknown as ProviderView] : [];
+  mocks.displaySnapshot.historyLoaded = true;
+  mocks.displaySnapshot.messages = [
+    { model: 'claude-sonnet-4-6', tokens: 1_000, cost: 1 },
+    { model: 'claude-opus-4-6', tokens: 9_000, cost: 2 },
+  ].map(({ model, tokens, cost }) => ({
+    clientId: model,
+    role: 'assistant',
+    turnMoney: usdMoney(cost),
+    turnUsageDetails: {
+      providerId, model, inputTokens: tokens, totalTokens: tokens,
+      outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, cacheHitRate: null,
+    },
+  }));
+  mocks.sessionUsage = { actualMoney: usdMoney(3), totalMoney: usdMoney(3), estimatedValueMoney: null };
+
+  render(<TodaySpendChip vendorKey="cc" providerId={providerId} modelId={modelId} sessionId="session-1" />);
+  const { card } = openCardFromHover();
+  expect(within(card).queryByTestId('quota-provider-breakdown')).toBeNull();
+  const total = within(card).getByTestId('quota-session-usage');
+  expect(total.textContent).toContain('10.0k');
+  expect(total.textContent).toContain('$3.00');
 });
 
 // PR #7031: replace the brittle three-route source regex with actual navigation.
@@ -398,28 +457,61 @@ it('ticks the Step Plan expiry on the closed chip and labels it separately from 
 // - Bug 依据：PR #14976 当前 head 的 review #4774910172。
 // - 现有覆盖缺口：已有 stale 展示只测 Kimi/OpenCodeGo，没有 Bailian 分支。
 // - 最小失败输入与 tier：Bailian ready + stale 快照（已用 37%）；unit。
-it('marks a retained Bailian quota snapshot as stale in the task usage card', async () => {
+it('switches the closed Coding Plan chip to its weekly window when the exhausted short window resets', async () => {
   mocks.providers = [{
-    id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    id: 'coding-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
     routing: { codex: {
-      upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
-      catalogPresetId: 'aliyun-bailian-token-plan-cn', usagePresetId: 'aliyun-bailian-token-plan-cn',
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1',
+      catalogPresetId: 'aliyun-bailian-coding', authStrategy: 'api-key-header',
+    } },
+  } as ProviderView];
+  const now = Date.now();
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready', stale: false,
+    snapshot: { kind: 'bailian-coding-quota', level: 'pro', fetchedAt: now, windows: [
+      { id: 'per5Hour', remaining: 0, total: 100, resetsAt: now + 2_000 },
+      { id: 'perWeek', remaining: 800, total: 1000, resetsAt: null },
+    ] },
+  });
+  render(<TodaySpendChip vendorKey="codex" providerId="coding-bailian" sessionId="session-1" />);
+  await act(async () => {});
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toMatch(/(?:^|[^0-9])0%/);
+  const initialReadCount = mocks.fetchProviderAccountUsage.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(trigger.textContent).toMatch(/(?:^|[^0-9])0%/);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(trigger.textContent).toContain('80%');
+  expect(mocks.fetchProviderAccountUsage).toHaveBeenCalledTimes(initialReadCount);
+});
+
+it.each(['personal', 'coding'] as const)('shows retained Bailian %s quota only in the stale task usage card', async (plan) => {
+  const coding = plan === 'coding';
+  const preset = coding ? 'aliyun-bailian-coding' : 'aliyun-bailian-token-plan-cn';
+  mocks.providers = [{
+    id: 'stale-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: coding ? 'https://coding.dashscope.aliyuncs.com/v1' : 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: preset, usagePresetId: preset,
       authStrategy: 'api-key-header',
     } },
   } as ProviderView];
   mocks.fetchProviderAccountUsage.mockResolvedValue({
     status: 'ready',
     stale: true,
-    snapshot: { kind: 'bailian-personal-quota', usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
+    snapshot: coding
+      ? { kind: 'bailian-coding-quota', level: 'pro', fetchedAt: Date.now(),
+          windows: [{ id: 'perWeek', remaining: 63, total: 100, resetsAt: null }] }
+      : { kind: 'bailian-personal-quota', usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
   });
 
-  render(<TodaySpendChip vendorKey="codex" providerId="personal-bailian" sessionId="session-1" />);
+  render(<TodaySpendChip vendorKey="codex" providerId="stale-bailian" sessionId="session-1" />);
   await act(async () => {});
   const { card } = openCardFromHover();
 
   expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('63%');
   expect(within(card).getByTestId('quota-status').textContent).toContain('providerAccountUsage.kimi.stale');
-  expect(within(card).getByTestId('quota-window')).toBeTruthy();
+  expect(within(card).getByTestId('quota-window').textContent).toContain('63%');
 });
 
 // 测试价值
@@ -540,6 +632,51 @@ it('renders MiMo Token Plan chip and popover with expiry and hides expired non-r
   expect(within(staleExpiredCard).queryByRole('progressbar')).toBeNull();
   expect(within(staleExpiredCard).queryByText('providerAccountUsage.mimo.creditsLine')).toBeNull();
   expect(within(staleExpiredCard).getByTestId('quota-status').textContent).toContain('providerAccountUsage.kimi.stale');
+});
+
+// Unit/jsdom: a real local task chip renders three provider windows and stops showing the
+// previous monthly credits at the reported period end, without requesting a new route.
+it('renders Command Code windows, live countdown, and monthly credits in the task popover', async () => {
+  mocks.providers = [{
+    id: 'command-code',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: {
+      codex: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+      'claude-code': { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+    },
+  } as ProviderView];
+  const now = Date.now();
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready', stale: false, agent: 'codex',
+    snapshot: {
+      kind: 'command-code-quota', planId: 'goat', fetchedAt: now,
+      monthlyCredits: 68.5, monthlyCreditsGranted: 100,
+      windows: [
+        { id: 'fiveHour', usedPercent: 25, resetsAt: now + 50_000 },
+        { id: 'weekly', usedPercent: 40, resetsAt: null },
+        { id: 'monthly', usedPercent: 31.5, resetsAt: now + 2_000 },
+      ],
+    },
+  });
+
+  render(<TodaySpendChip vendorKey="codex" providerId="command-code" sessionId="session-1" />);
+  await act(async () => {});
+  expect(mocks.fetchProviderAccountUsage).toHaveBeenCalledWith({ providerId: 'command-code', agent: 'codex', forceRefresh: false });
+  const chip = screen.getByTestId('task-usage-trigger');
+  expect(chip.textContent).toContain('50秒');
+  expect(chip.textContent).toContain('75%');
+  expect(chip.textContent).toContain('60%');
+  const { card } = openCardFromHover();
+  expect(within(card).getByText('GOAT')).toBeTruthy();
+  expect(within(card).getByText('剩余 68.5 / 100 credits')).toBeTruthy();
+  expect(within(card).getAllByRole('progressbar')).toHaveLength(3);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(chip.textContent).toContain('48秒');
+  expect(within(card).queryByText('剩余 68.5 / 100 credits')).toBeNull();
+  expect(within(card).getAllByRole('progressbar')).toHaveLength(2);
 });
 
 // #4907: QuotaHoverCard tests cover the threshold, but the real chip never supplied

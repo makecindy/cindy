@@ -635,7 +635,7 @@ describe('配对交卷', () => {
       result: { hijacked: true },
     });
     expect(outcome.accepted).toBe(false);
-    // 原调用仍在等真主人交卷。
+    // 原调用仍在等真用户交卷。
     expect(h.dispatcher.pendingCount()).toBe(1);
     h.dispatcher.handleToolResult('art', {
       type: 'tool-result',
@@ -963,7 +963,7 @@ describe('长任务续命(hold / release / tool-progress)', () => {
 
     // 冒名 hold:不生效,窗口仍按基础档到点。
     h.dispatcher.holdCall('evil-ghost', callId, 600_000);
-    // 真主人 hold 后,冒名 release 也收不走(计数未被污染)。
+    // 真用户 hold 后,冒名 release 也收不走(计数未被污染)。
     h.dispatcher.holdCall('art', callId, 600_000);
     h.dispatcher.releaseCall('evil-ghost', callId);
     vi.advanceTimersByTime(200_000); // 若冒名 release 生效,60s 余量早已到点

@@ -37,6 +37,7 @@ import {
   invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
   isPluginEngineSwitchSourceAllowed,
+  isPureHostRoutedPluginEngine,
   loadControlledPluginEngines,
   loadPluginEngines,
   prefetchControlledPluginEngineIcons,
@@ -48,6 +49,7 @@ import {
   pluginEngineExecutionDeviceId,
   pluginEngineSessionCapabilities,
   resolveMobilePluginEngineFavorite,
+  resolveNewSessionPluginEngineSelection,
   matchesPluginEngineFavoriteQuery,
   setCachedPluginEngines,
   type MobilePluginEngine,
@@ -279,6 +281,62 @@ describe('creating a task on a plugin engine', () => {
       fastMode: false, workspaceKind: 'project', workingDir: '/repo',
     });
     expect(opts).not.toHaveProperty('agentDeviceId');
+  });
+
+  it('creates a task with the bound host source and concrete model of a catalog-less harness', () => {
+    const engines = normalizePluginEngines([{
+      ...desktopView,
+      models: [],
+      defaultModelAllowed: false,
+      hostModelRouting: { protocols: ['openai-chat'], providers: ['xai'] },
+    }]);
+    const providerId = DSH + '@xai';
+    const model = 'grok-4';
+    const active = resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model, effort: 'high' }, 'default');
+    expect(active?.engine.providerId).toBe(DSH);
+    expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(draft, active ? {
+      providerId: active.providerId, model: active.modelId, effort: active.effort ?? '', permissionMode: active.permissionMode,
+    } : null))).toMatchObject({ agentKind: 'acp', providerId, model, effort: 'high' });
+    expect(resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model }, 'default')?.effort).toBeNull();
+  });
+
+  // 静态声明 hostModelRoutingDeclared（即使 CLI 尚未安装）被识别为纯宿主路由 Harness，
+  // 同时带有 accounts（如 Antigravity / Google Gemini）或自有模型的引擎不被误判为纯 Harness。tier: unit。
+  it('classifies declared pure host-routed harnesses while preserving account-backed and standalone engines', () => {
+    const [grokUnavailable, agyAccounts, dshStandalone] = normalizePluginEngines([
+      {
+        ...desktopView,
+        providerId: 'acp-plugin:grok-acp:grok',
+        name: 'Grok Harness',
+        models: [],
+        availability: { state: 'unavailable', message: 'not-installed' },
+        hostModelRoutingDeclared: true,
+      },
+      {
+        ...desktopView,
+        providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+        name: 'Antigravity',
+        models: [],
+        accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] },
+        hostModelRoutingDeclared: true,
+      },
+      desktopView,
+    ]);
+    expect(isPureHostRoutedPluginEngine(grokUnavailable!)).toBe(true);
+    expect(isPureHostRoutedPluginEngine(agyAccounts!)).toBe(false);
+    expect(isPureHostRoutedPluginEngine(dshStandalone!)).toBe(false);
+  });
+
+  it.each([{ disabledModels: desktopView.models }, { standaloneProvider: true }])('keeps a routed provider with no enabled model: %o', providerEvidence => {
+    const [engine] = normalizePluginEngines([{
+      ...desktopView,
+      models: [],
+      hostModelRouting: { protocols: ['openai-responses'] },
+      hostModelRoutingDeclared: true,
+      ...providerEvidence,
+    }]);
+    expect(isPureHostRoutedPluginEngine(engine!)).toBe(false);
+    expect(engine?.hostModelRouting?.protocols).toEqual(['openai-responses']);
   });
 
   // 桌面对插件引擎隐藏额外目录、引擎也不接受；手机此前仍把记住的额外目录带进创建。最小失败输入：extraDirs=['/docs']。
@@ -580,7 +638,8 @@ describe('a task running on a plugin engine', () => {
       summary: '5 hours · Quota exhausted · Resets in 2h',
       statusText: '5 hours · Quota exhausted · Resets in 2h',
       sourceLabel: '5 hours · Quota exhausted · Resets in 2h',
-      remaining: 80,
+      remaining: 0,
+      cycleRemaining: 80,
       level: 'normal',
       accessibilityLabel: '5 hours · Quota exhausted · Resets in 2h',
     });

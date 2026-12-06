@@ -15,10 +15,11 @@ import {
   useOutletContext,
 } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { CalendarClock, Cloud, MoreHorizontal } from 'lucide-react';
+import { CalendarClock, Cloud, Laptop, MoreHorizontal } from 'lucide-react';
 import { isCloudDeviceId } from '@cindy/device-link';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
 import {
   CatalogManagementNotice,
   PLUGIN_MANAGEMENT_FRAME_CLASS,
@@ -108,8 +109,11 @@ export function CloudSettingsPanel({
   schedules,
   connecting = false,
   ignoreCisPause = false,
+  target = 'device',
 }: {
   name: string;
+  /** What is being managed, for the label and mark above the left nav: another desktop or a cloud instance. */
+  target?: 'device' | 'cloud';
   client: CloudSettingsClient;
   online: boolean;
   /** The instance's availability has not been read yet: not offline, just not known. */
@@ -649,9 +653,44 @@ export function CloudSettingsPanel({
             width={outlet?.sidebarWidth}
             onBack={() => void leave()}
             disabled={writing}
+            // Which computer every category below changes, whatever the tab or scroll position
+            // (the notice above the content scrolls away with it).
+            context={
+              <div
+                data-settings-managed-target
+                role="note"
+                aria-label={t('settings.ghosts.remote.managingTarget', { device: name })}
+                className="-mt-2 flex min-w-0 flex-col items-start gap-1 px-3 pb-1"
+              >
+                <span aria-hidden className="px-1 text-12 font-medium leading-[1.33] text-[var(--text-tertiary)]">
+                  {t(
+                    target === 'cloud'
+                      ? 'settings.ghosts.remote.managingCloudCaption'
+                      : 'settings.ghosts.remote.managingDeviceCaption',
+                  )}
+                </span>
+                <Tip text={name} side="bottom">
+                  <span
+                    aria-hidden
+                    data-settings-managed-target-name
+                    className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full bg-[var(--surface-chip)] px-2.5 text-13 font-medium text-[var(--text-secondary)]"
+                  >
+                    {target === 'cloud' ? (
+                      <Cloud size={14} aria-hidden className="shrink-0" />
+                    ) : (
+                      <Laptop size={14} aria-hidden className="shrink-0" />
+                    )}
+                    <span className="min-w-0 truncate">{name}</span>
+                  </span>
+                </Tip>
+              </div>
+            }
           >
             <SettingsSidebarNav
               tabIds={tabs}
+              // As on this computer, About and its neighbours close the list; the remote-only
+              // Schedules category sits with the other features, before them.
+              extraTabsBefore={['storage', 'help', 'about']}
               // A moved setting is found under its original category, then opens where it is.
               searchTabIds={visibility.tabs.includes('general') ? tabs : [...tabs, 'general']}
               activeTab={tab === 'instance' || tab === 'schedules' || tab === 'more' ? null : tab}
@@ -736,7 +775,9 @@ export function CloudSettingsPanel({
               className={`min-h-0 flex-1 [scrollbar-gutter:stable] ${fills ? 'overflow-hidden' : 'overflow-y-auto'}`}
             >
               <div
-                className={`mx-auto w-full min-w-0 animate-fade-in ${pluginPage ? 'max-w-none' : 'max-w-[920px] px-1'} ${fills ? 'flex h-full min-h-0 flex-col' : 'pb-32'}`}
+                // Providers widen to 1200px as on this computer's settings (2026-11-24 user ruling): the
+                // model table only shows its price columns once it is wide enough.
+                className={`mx-auto w-full min-w-0 animate-fade-in ${pluginPage ? 'max-w-none' : tab === 'providers' ? 'max-w-[1200px] px-1' : 'max-w-[920px] px-1'} ${fills ? 'flex h-full min-h-0 flex-col' : 'pb-32'}`}
               >
                 {/* As the client shows another computer it manages: one notice
                     at the top, whose text says what the page is doing. On the plugin page it
@@ -1173,6 +1214,7 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
         <CloudSettingsPanel
           key={scope}
           name={name}
+          target="cloud"
           plugins={
             Plugins &&
             ((active) => (

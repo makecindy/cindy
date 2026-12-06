@@ -22,7 +22,7 @@ const DEFAULT_LIMIT = 10;
 
 /**
  * `readDeviceId`：本机的设备号，拼进结果里的任务链接（桌面读登录状态，Host 读它自己的设备号）。
- * `botAccountWide`：宿主已判定这是伙伴主任务里主人本人（或主人事先安排）的一轮，可以搜全部任务。
+ * `botAccountWide`：宿主已判定这是伙伴主任务里用户本人（或用户事先安排）的一轮，可以搜全部任务。
  * 其余伙伴调用只搜这个伙伴自己的会话与它开的后台任务。
  */
 export async function searchSessionsWithBotScopeCore(

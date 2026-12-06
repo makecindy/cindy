@@ -1637,6 +1637,12 @@ export class ClaudeCodeAgent extends BaseAgent {
     // 必须早于下面的 configuredWindows （窗口表在 buildQuery 之前就要用它，
     // 否则会撞 TDZ）。
     let mutableContextWindowBudget: number | null = opts.contextWindowBudget ?? null;
+    // A native account may execute on the built-in route for a different subscription pool.
+    // Window settings belong to the logical provider selected for this session.
+    const contextProviderFor = (provider: string | null | undefined) =>
+      (provider ?? null) === (opts.providerId ?? null)
+        ? nativeSubscriptionAccount?.contextProviderId ?? provider : provider;
+    const initialContextProvider = contextProviderFor(opts.providerId);
     const binaryPath = opts.remoteHostId ? undefined : this.deps.binaryPath;
     const providerRoutedModels = this.capabilities.availableModels.filter((model) =>
       isProviderRoutedModel(model.id),
@@ -1654,9 +1660,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       contextWindow: number;
       mirrorOneMillionSuffix: false;
     } | null => {
-      if (!opts.providerId) return null;
+      if (!initialContextProvider) return null;
       if (!opts.model.startsWith('claude-')) return null;
-      const verified = this.deps.resolveVerifiedContextWindow?.(opts.providerId, opts.model);
+      const verified = this.deps.resolveVerifiedContextWindow?.(initialContextProvider, opts.model);
       if (typeof verified !== 'number' || verified <= 0) return null;
       return {
         id: sdkModelFor(opts.model),
@@ -1669,8 +1675,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       const normalized = normalizeClaudeSubagentModel(exact);
       try {
         const resolveVerified = this.deps.resolveVerifiedContextWindow;
-        const verified = resolveVerified?.(opts.providerId ?? null, exact, Number.MAX_SAFE_INTEGER)
-          ?? (exact === normalized ? null : resolveVerified?.(opts.providerId ?? null, normalized, Number.MAX_SAFE_INTEGER));
+        const verified = resolveVerified?.(initialContextProvider ?? null, exact, Number.MAX_SAFE_INTEGER)
+          ?? (exact === normalized ? null : resolveVerified?.(initialContextProvider ?? null, normalized, Number.MAX_SAFE_INTEGER));
         if (typeof verified === 'number' && Number.isFinite(verified) && verified > 0) return verified;
       } catch {
         // Fall back to catalog metadata when route verification is unavailable.
@@ -1685,7 +1691,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         // 其余模型条目保持目录/上限口径。
         const limit = model === opts.model && mutableContextWindowBudget !== null
           ? mutableContextWindowBudget
-          : this.deps.resolveModelContextLimit?.(opts.providerId, model);
+          : this.deps.resolveModelContextLimit?.(initialContextProvider, model);
         return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0
           ? [{
             id: model === opts.model ? sdkModel : toSdkModelString(model, resolveSubagentModelCapacity(model)),
@@ -1970,7 +1976,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       model = mutableModel,
       provider = mutableProviderId,
     ): number | undefined =>
-      this.deps.resolveModelCompactionPct?.(provider, model)
+      this.deps.resolveModelCompactionPct?.(contextProviderFor(provider), model)
         ?? this.deps.runtimeConfig.autoCompactThresholdPct;
     const autoCompactController =
       getAutoCompactThresholdPct() === undefined
@@ -3103,7 +3109,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (mutableContextWindowBudget !== null && Number.isFinite(mutableContextWindowBudget) && mutableContextWindowBudget > 0) {
         return mutableContextWindowBudget;
       }
-      const configured = this.deps.resolveModelContextLimit?.(providerId, model);
+      const source = contextProviderFor(providerId);
+      const configured = this.deps.resolveModelContextLimit?.(source, model);
       if (configured && Number.isFinite(configured) && configured > 0) return configured;
 
       // 核实窗口按会话实际来源取。host 注入了 resolver 时,null = 不要收敛
@@ -3111,7 +3118,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       // 只有未注入 resolver 的路径(测试 / 无 host)才退回扁平目录。
       const resolveVerified = this.deps.resolveVerifiedContextWindow;
       if (resolveVerified) {
-        const verified = resolveVerified(providerId, model);
+        const verified = resolveVerified(source, model);
         return typeof verified === 'number' && verified > 0 ? verified : undefined;
       }
       const descriptor = this.capabilities.availableModels.find((item) => item.id === model);
@@ -3200,7 +3207,8 @@ export class ClaudeCodeAgent extends BaseAgent {
         // 受邀者不走订阅直连，env 里有 CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST，CLI 会从所有
         // settings 来源的 env 里剥掉 ANTHROPIC_CUSTOM_HEADERS（见 env-builder 第三道防线）。
       }
-      if (!reviewMode) return settings;
+      // Read-only group sessions share Review's tool set and need the same credential filter.
+      if (!hardReadOnly) return settings;
       return {
         ...settings,
         permissions: {

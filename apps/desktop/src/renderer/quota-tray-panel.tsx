@@ -2,11 +2,19 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { ArrowLeft, ArrowUpRight, ChevronRight, MonitorSmartphone, RefreshCw, Settings } from 'lucide-react';
 import wordmarkLight from '../../native/menubar/wordmark-light.png';
 import wordmarkDark from '../../native/menubar/wordmark-dark.png';
-import type { MenubarView } from '../shared/menubarQuota';
+import type { MenubarRouteNode, MenubarRouting, MenubarRoutingScopeId, MenubarView } from '../shared/menubarQuota';
 import { QUOTA_PANEL_DESIGN } from '../shared/quotaPanelDesign';
 import type { QuotaTrayBridge } from '../shared/quotaTray';
 import { Chart, Devices, Logo, Manage, Detail, Usage, money, relative, text, tokens, usageBreakdown } from './quota-tray-pages';
-import { SourceValue, Tube } from './quota-tray-tube';
+import {
+  ALL_MODELS_SCOPE,
+  QuotaSection,
+  isAllModelsShown,
+  layerExpiringItems,
+  reconcileRoutingState,
+  resolveRouteLayer,
+  type RoutingUiState,
+} from './quota-tray-routing';
 import './styles/quota-tray.css';
 
 declare global { interface Window { quotaTray: QuotaTrayBridge } }
@@ -37,6 +45,11 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
   }, [hidden, openingTab]);
   const [expanded, setExpanded] = useState(false);
   const [page, setPage] = useState('main');
+  const [detailGroupId, setDetailGroupId] = useState<string | undefined>(undefined);
+  const [routingState, setRoutingState] = useState<RoutingUiState>({ routeScope: null, routePath: [], routeScopeHeld: false });
+  const [showingExpiring, setShowingExpiring] = useState(false);
+  const [openPools, setOpenPools] = useState<Set<string>>(() => new Set());
+  const prevRoutingRef = useRef<MenubarRouting | undefined>(view.routing);
   // The page being left stays mounted while it slides out, as both pages do in the Swift panel.
   const [leaving, setLeaving] = useState<string | null>(null);
   const [spins, setSpins] = useState(0);
@@ -52,10 +65,75 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
   useLayoutEffect(() => {
     if (currentPage !== page) setPage(currentPage);
   }, [currentPage, page]);
+  useLayoutEffect(() => {
+    if (hidden) {
+      setRoutingState({ routeScope: null, routePath: [], routeScopeHeld: false });
+      setShowingExpiring(false);
+      setOpenPools(new Set());
+      prevRoutingRef.current = view.routing;
+      return;
+    }
+    const previous = prevRoutingRef.current;
+    prevRoutingRef.current = view.routing;
+    setRoutingState(prev => reconcileRoutingState(prev, view.routing, previous, true));
+  }, [hidden, view.routing]);
+  useLayoutEffect(() => {
+    if (!showingExpiring) return;
+    const routing = view.routing;
+    const activeExpiring = routing
+      ? (isAllModelsShown(routing, routingState.routeScope)
+        ? (view.expiringItems ?? [])
+        : (() => {
+            const layer = resolveRouteLayer(routing, routingState.routeScope, routingState.routePath);
+            return layer ? layerExpiringItems(layer) : [];
+          })())
+      : (view.expiringItems ?? []);
+    if (activeExpiring.length === 0) setShowingExpiring(false);
+  }, [showingExpiring, view, routingState.routeScope, routingState.routePath]);
   const go = (next: string) => {
     if (next === currentPage) return;
     setLeaving(matchMedia('(prefers-reduced-motion: reduce)').matches ? null : currentPage);
     setPage(next);
+  };
+  const openDetail = (sourceId: string, groupId?: string) => {
+    setDetailGroupId(groupId);
+    go(`detail:${sourceId}`);
+  };
+  const selectRouteScope = (id: MenubarRoutingScopeId) => {
+    const routing = view.routing;
+    if (!routing) return;
+    if (id === ALL_MODELS_SCOPE && !routing.allModels) return;
+    const current = isAllModelsShown(routing, routingState.routeScope)
+      ? ALL_MODELS_SCOPE
+      : resolveRouteLayer(routing, routingState.routeScope, routingState.routePath)?.scope.id;
+    if (current === id && !showingExpiring) return;
+    setShowingExpiring(false);
+    setRoutingState({ routeScope: id, routePath: [], routeScopeHeld: false });
+    if (current !== id) window.quotaTray.updateSettings({ routingScope: id });
+  };
+  const openRouteNode = (node: MenubarRouteNode) => {
+    if (node.childIds.length > 0) {
+      setShowingExpiring(false);
+      setRoutingState(prev => ({ ...prev, routePath: [...prev.routePath, node.id] }));
+    } else if (node.detailId) {
+      openDetail(node.detailId, node.detailGroupId);
+    }
+  };
+  const popRoute = () => {
+    setShowingExpiring(false);
+    setRoutingState(prev => ({ ...prev, routePath: prev.routePath.slice(0, -1) }));
+  };
+  const popRouteTo = (depth: number) => {
+    setShowingExpiring(false);
+    setRoutingState(prev => ({ ...prev, routePath: prev.routePath.slice(0, Math.max(0, depth)) }));
+  };
+  const togglePool = (groupId: string) => {
+    setOpenPools(prev => {
+      const next = new Set(prev);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
   };
   useEffect(() => {
     if (!leaving) return;
@@ -111,25 +189,34 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
     ...row, preview: row.status ? row.status + ' · ' + row.preview : row.preview,
     time: relative(view, row.lastActivityAtMs, now), pulse: row.phase === 'running',
   }));
-  const measured = view.sources.filter(source => source.fill !== null);
   const style = Object.fromEntries(Object.entries(design.colors).map(([name, pair]) => ['--' + name, `light-dark(${pair[0]}, ${pair[1]})`])) as CSSProperties;
   const tubeHeight = short ? design.metrics.tubeShort : design.metrics.tubeTall;
   Object.assign(style, { '--tube-height': tubeHeight + 'px',
     '--ring-size': (short ? design.metrics.ringShort : design.metrics.ringTall) + 'px',
     '--tile-radius': design.metrics.tileRadius + 'px', '--panel-radius': design.metrics.panelRadius + 'px' });
   const mainPage = <>
-    <div className="headline"><h1>{view.gate ? s.gateTitle : view.headlinePrimary}</h1>
-      <p className="secondary" data-alert={!view.gate && view.headlineAlert}>{view.gate ? s.gateBody : view.headlineSecondary}</p></div>
-    {!view.gate && <>
-      <section className="sources" data-dense={measured.length > 6}>{measured.map((source, index) =>
-        <button key={source.id} className="source" style={{ animationDelay: (index * 60) + 'ms' }} aria-label={source.accessibilityLabel} onClick={() => go('detail:' + source.id)}>
-          <SourceValue source={source} locale={view.locale} visible={!hidden} delay={index * 0.06}/>
-          <Tube fill={source.fill ?? 0} cycleFill={source.cycleFill ?? null} index={index} active={source.active} visible={!hidden} height={tubeHeight} emphasized={source.emphasized} level={source.level}/>
-          <Logo svg={source.logoSvg}/><span>{source.name}</span><small data-level={source.whenLevel}>{source.when}</small>
-        </button>)}</section>
-      {view.sources.filter(source => source.fill === null).map(source => <button className="unmeasured" key={source.id} onClick={() => go('detail:' + source.id)}>
-        <Logo svg={source.logoSvg}/><span>{source.name}</span><small>{source.valueLabel}</small><ChevronRight size={14}/></button>)}
-      <nav className="tabs">{tabs.map(key => {
+    {view.gate ? <div className="headline"><h1>{s.gateTitle}</h1>
+      <p className="secondary" data-alert={false}>{s.gateBody}</p></div>
+      : <>
+        <QuotaSection
+          view={view}
+          visible={!hidden}
+          short={short}
+          tubeHeight={tubeHeight}
+          routeScope={routingState.routeScope}
+          routePath={routingState.routePath}
+          showingExpiring={showingExpiring}
+          openPools={openPools}
+          onSelectScope={selectRouteScope}
+          onOpenNode={openRouteNode}
+          onPopRoute={popRoute}
+          onPopTo={popRouteTo}
+          onOpenExpiring={() => setShowingExpiring(true)}
+          onCloseExpiring={() => setShowingExpiring(false)}
+          onTogglePool={togglePool}
+          onOpenDetail={openDetail}
+        />
+        <nav className="tabs">{tabs.map(key => {
         const count = key === 'tabUnread' ? unread.length : key === 'tabOngoing' ? ongoing.length : 0;
         return <button key={key} aria-pressed={key === tab} onClick={() => {
           selectTab(key); setExpanded(false); if (key !== 'tabUnread') lastTab = key;
@@ -160,9 +247,9 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
       </button>
     </>}
   </>;
-  const body = (which: string) => which === 'manage' ? <Manage view={view}/> : which === 'usage' ? <Usage view={view} onOpenDetail={sourceId => go(`detail:${sourceId}`)}/> :
+  const body = (which: string) => which === 'manage' ? <Manage view={view}/> : which === 'usage' ? <Usage view={view} onOpenDetail={sourceId => openDetail(sourceId)}/> :
     which === 'devices' ? <Devices view={view} now={now} onOpenDeviceManagement={window.quotaTray.openDeviceManagement}/> :
-    which.startsWith('detail:') ? <Detail view={view} id={which.slice(7)}/> : mainPage;
+    which.startsWith('detail:') ? <Detail view={view} id={which.slice(7)} initialGroupId={detailGroupId}/> : mainPage;
   // The header's device button: other devices online, and the menu-bar dot while this computer is controlled.
   const othersOnline = devices.filter(device => device.online && !device.isSelf).length;
   const controllers = devices.filter(device => device.controlling).map(device => device.name);

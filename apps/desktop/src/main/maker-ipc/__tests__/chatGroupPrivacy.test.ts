@@ -267,4 +267,34 @@ describe('group project lane companion continuity', () => {
     expect(opts.botUserProfilePrompt).not.toContain('PRIVATE_USER');
     expect(opts.botUserProfilePrompt).not.toContain('PRIVATE_OWNER_NAME');
   });
+
+  // 「允许群成员读取伙伴记忆」对所有群成员档位都显示;带工具的群成员通道(最高自动审批 /
+  // 和我一样)在开关关闭时也不得拿到伙伴记忆(索引快照、记忆工具作用域、记忆引用)。
+  it.each(['auto', 'full'] as const)('keeps teammate memory off a :policy:%s guest lane unless allowGuestMemory is on', async guestPolicy => {
+    const run = async (allowGuestMemory: boolean) => {
+      state.rows = [
+        [{ botId: 'bot', role: 'group', routeKey: chatGroupLaneRouteKey('test', { mode: 'tools', revision: 4, guestPolicy }), profileVersion: 1 }],
+        [{ displayName: 'Ask Cindy', description: 'Support bot' }],
+        [{ identitySource: 'ASK_CINDY_SOUL', capabilitiesJson: JSON.stringify({ memory: true, permissions: 'trusted' }) }],
+        [],
+      ];
+      const deps = {
+        readMemoryIndex: vi.fn(async () => 'PRIVATE_MEMORY'),
+        readGroupBotSettings: vi.fn(() => ({ ...DEFAULT_GROUP_BOT_SETTINGS, guestPermission: guestPolicy === 'auto' ? 'auto' as const : 'same-as-owner' as const, allowGuestMemory })),
+      };
+      const opts = { id: `guest-${guestPolicy}`, agentKind: 'codex', workingDir: '/repos/cindy', workspaceKind: 'project', model: 'gpt-5', makerMemoryIndexSnapshot: 'STALE_MEMORY' } as MakerSessionCreateOpts;
+      await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
+      return { opts, deps };
+    };
+    const denied = await run(false);
+    expect(denied.opts.makerMemoryEnabled).toBe(false);
+    expect(denied.opts.makerMemoryScopeKey).toBeUndefined();
+    expect(denied.deps.readMemoryIndex).not.toHaveBeenCalled();
+    expect([denied.opts.botProfilePrompt, denied.opts.botProfileContextPrompt, denied.opts.makerMemoryIndexSnapshot].join('\n'))
+      .not.toMatch(/PRIVATE_MEMORY|STALE_MEMORY/);
+
+    const allowed = await run(true);
+    expect(allowed.opts.makerMemoryEnabled).toBe(true);
+    expect(allowed.opts.makerMemoryIndexSnapshot).toContain('PRIVATE_MEMORY');
+  });
 });

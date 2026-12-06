@@ -2200,6 +2200,83 @@ describe('networkSlot · GitHub CLI 优先凭证(source:gh-cli)', () => {
       expect(fetchImpl).not.toHaveBeenCalled();
     }
   });
+
+  // Production entry: NetworkSlot.handleFetchRequest for source:'gh-cli' with SAML SSO 403 / 401.
+  // Bug/rule: x-github-sso was stripped by RESPONSE_HEADER_WHITELIST and a 5-min cached gh token
+  // stayed stale after an external `gh auth refresh`. Minimal failing input: GET receiving 403 + x-github-sso
+  // with a newly refreshed token available on re-read, plus same-token and POST non-replay cases (tier: unit).
+  it('forwards x-github-sso / x-ratelimit-* headers, invalidates gh-cli cache on SAML 403, and retries GET only when token changed', async () => {
+    const ssoUrl = 'https://github.com/orgs/acme/sso?authorization_request=TESTREQ123';
+    const ssoHeader = `required; url=${ssoUrl}`;
+
+    // 1) Token changed externally: GET 403 SAML invalidates cache and transparently retries once with fresh token.
+    {
+      let currentToken = 'synthetic-old-gh-token';
+      const invalidateGhCliToken = vi.fn(() => { currentToken = 'synthetic-new-gh-token'; });
+      const readGhCliToken = vi.fn(async () => currentToken);
+      const fetchImpl = vi.fn()
+        .mockResolvedValueOnce(new Response('{"message":"Resource protected by organization SAML enforcement"}', {
+          status: 403,
+          headers: { 'content-type': 'application/json', 'x-github-sso': ssoHeader, 'x-ratelimit-remaining': '4999' },
+        }))
+        .mockResolvedValueOnce(new Response('{"full_name":"acme/ios"}', {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '4998', 'x-github-sso': 'partial-results; organizations=42' },
+        }));
+      const { slot } = makeGithubSlot({ readGhCliToken, invalidateGhCliToken, fetchImpl });
+      const res = await slot.handleFetchRequest('web-search', { url: GITHUB_URL });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.status).toBe(200);
+        expect(res.headers['x-github-sso']).toBe('partial-results; organizations=42');
+        expect(res.headers['x-ratelimit-remaining']).toBe('4998');
+      }
+      expect(invalidateGhCliToken).toHaveBeenCalledOnce();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect((fetchImpl.mock.calls[0][1].headers as Record<string, string>).Authorization).toBe('Bearer synthetic-old-gh-token');
+      expect((fetchImpl.mock.calls[1][1].headers as Record<string, string>).Authorization).toBe('Bearer synthetic-new-gh-token');
+    }
+
+    // 2) Token unchanged: invalidates cache but does NOT waste a duplicate request; forwards x-github-sso to plugin.
+    {
+      const invalidateGhCliToken = vi.fn();
+      const readGhCliToken = vi.fn(async () => 'synthetic-same-gh-token');
+      const fetchImpl = vi.fn(async () => new Response('{"message":"SAML"}', {
+        status: 403,
+        headers: { 'content-type': 'application/json', 'x-github-sso': ssoHeader },
+      }));
+      const { slot } = makeGithubSlot({ readGhCliToken, invalidateGhCliToken, fetchImpl });
+      const res = await slot.handleFetchRequest('web-search', { url: GITHUB_URL });
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.status).toBe(403);
+        expect(res.headers['x-github-sso']).toBe(ssoHeader);
+      }
+      expect(invalidateGhCliToken).toHaveBeenCalledOnce();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+
+    // 3) Non-idempotent POST: invalidates cache on SAML 403 without replaying side-effectful request.
+    {
+      let currentToken = 'synthetic-old-gh-token';
+      const invalidateGhCliToken = vi.fn(() => { currentToken = 'synthetic-new-gh-token'; });
+      const readGhCliToken = vi.fn(async () => currentToken);
+      const fetchImpl = vi.fn(async () => new Response('{"message":"SAML"}', {
+        status: 403,
+        headers: { 'content-type': 'application/json', 'x-github-sso': ssoHeader },
+      }));
+      const { slot } = makeGithubSlot({ readGhCliToken, invalidateGhCliToken, fetchImpl });
+      const res = await slot.handleFetchRequest('web-search', {
+        url: GITHUB_URL,
+        method: 'POST',
+        body: '{}',
+      });
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.status).toBe(403);
+      expect(invalidateGhCliToken).toHaveBeenCalledOnce();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+  });
 });
 
 describe('networkSlot · 目录上传(uploadDir,过户票据)', () => {

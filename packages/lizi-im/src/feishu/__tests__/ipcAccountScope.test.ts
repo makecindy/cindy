@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   writeCredentials: vi.fn(() => true),
   writeLifecycleAnnouncement: vi.fn(),
   setLifecycleAnnouncement: vi.fn(),
+  emitRendererStatus: vi.fn(),
   writeOwnerOpenId: vi.fn(() => true),
   clearAll: vi.fn(),
   clearOwner: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('../wsClient.js', () => ({
   clearOrphanRetriesForCredentialClear: vi.fn(),
   stop: mocks.stop,
   start: mocks.start,
+  emitRendererStatus: mocks.emitRendererStatus,
 }));
 
 vi.mock('../storage.js', () => ({
@@ -670,6 +672,7 @@ describe('Feishu credential connection semantics', () => {
 
     expect(mocks.writeOwnerOpenId).toHaveBeenCalledWith('ou_registered_owner');
     expect(mocks.loadOwner).toHaveBeenCalledOnce();
+    expect(mocks.emitRendererStatus).toHaveBeenCalledOnce();
     expect(mocks.stop).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
   });
@@ -686,6 +689,7 @@ describe('Feishu credential connection semantics', () => {
     ).rejects.toThrow('[OWNER_PERSIST_FAILED]');
 
     expect(mocks.loadOwner).not.toHaveBeenCalled();
+    expect(mocks.emitRendererStatus).not.toHaveBeenCalled();
     expect(mocks.stop).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
   });

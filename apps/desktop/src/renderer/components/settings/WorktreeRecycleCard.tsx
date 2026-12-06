@@ -317,6 +317,7 @@ export function WorktreeRecycleCard() {
   const showEmpty = !failed && rows !== null && rows.length === 0 && !hasRemoteSection;
   const totalIdleCount = overview ? overview.repos.reduce((sum, r) => sum + r.idleCount, 0) : 0;
   const totalSafeCount = overview ? overview.repos.reduce((sum, r) => sum + r.safeCount, 0) : 0;
+  const hasUnavailableWorktrees = (overview?.unavailableCount ?? 0) > 0;
   const hasGovernanceApi =
     typeof window.electronAPI?.worktreeGetAutoCleanupPolicy === 'function' ||
     typeof window.electronAPI?.worktreeStorageOverview === 'function';
@@ -393,15 +394,22 @@ export function WorktreeRecycleCard() {
                 <p className="mt-1 text-12 leading-[1.4] text-[var(--text-secondary)]">
                   {overview === null
                     ? t('settings.worktreeStorage.overviewNotScanned')
-                    : totalIdleCount === 0
-                      ? t('settings.worktreeStorage.overviewEmpty')
-                      : t('settings.worktreeStorage.overviewSummary', {
+                    : totalIdleCount > 0
+                      ? t('settings.worktreeStorage.overviewSummary', {
                           count: totalIdleCount,
                           size: formatBytes(overview.totalIdleBytes),
                           safeCount: totalSafeCount,
                           safeSize: formatBytes(overview.safeReclaimableBytes),
-                        })}
+                        })
+                      : hasUnavailableWorktrees
+                        ? t('settings.worktreeStorage.overviewIncomplete')
+                        : t('settings.worktreeStorage.overviewEmpty')}
                 </p>
+                {hasUnavailableWorktrees && totalIdleCount > 0 && (
+                  <p className="mt-0.5 text-12 leading-[1.4] text-[var(--text-secondary)]">
+                    {t('settings.worktreeStorage.overviewIncomplete')}
+                  </p>
+                )}
                 {overview?.isMacOs && totalIdleCount > 0 && (
                   <p className="mt-0.5 text-11 leading-[1.4] text-[var(--text-tertiary)]">
                     {t('newChat.workspaceCleanup.apfsEstimateNote')}

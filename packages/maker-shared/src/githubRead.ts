@@ -13,6 +13,7 @@ export interface GithubReadArgs {
   kind?: GithubDetailKind;
   item?: string;
   device?: string;
+  view?: 'panel';
 }
 
 export function parseGithubPr(value: unknown): {
@@ -112,6 +113,8 @@ export function parseGithubReadArgs(value: unknown): GithubReadArgs {
     !["cached_or_refresh", "refresh"].includes(String(v.freshness))
   )
     throw new Error("INVALID_FRESHNESS");
+  if (v.view !== undefined && (v.view !== 'panel' || (v.kind !== 'checks' && v.kind !== 'reviews')))
+    throw new Error('INVALID_VIEW');
   return {
     pr: { url: pr.url },
     freshness: v.freshness as GithubReadArgs["freshness"],
@@ -120,5 +123,6 @@ export function parseGithubReadArgs(value: unknown): GithubReadArgs {
     kind: v.kind as GithubDetailKind | undefined,
     item: v.item as string | undefined,
     device: v.device as string | undefined,
+    ...(v.view === 'panel' ? { view: v.view } : {}),
   };
 }

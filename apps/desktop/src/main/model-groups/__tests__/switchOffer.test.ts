@@ -53,6 +53,7 @@ import {
   readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
   readModelGroupRoutedAccount,
+  subscribeModelGroupSessionBindings,
   unbindModelGroupSession,
 } from '../sessionBindings.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
@@ -411,6 +412,30 @@ describe('model group session bindings', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('publishes a binding change when unbinding only cancels a deferred route on an already detached task', async () => {
+    const sessionId = 'detached-task';
+    expect(unbindModelGroupSession(sessionId)).toBe(false);
+    const cancelDeferredRouteChoice = vi.fn(async (_sessionId: string) => false).mockResolvedValueOnce(true);
+    const handlers = createModelGroupHandlers({
+      runtime: () => { throw new Error('Unbind does not use the route runtime'); },
+      isDeviceLink: () => false,
+      deviceLinkOrigin: () => undefined,
+      readSessionTarget: async () => null,
+      routeNotePorts: {} as never,
+      cancelDeferredRouteChoice,
+    });
+    const changed = vi.fn();
+    const unsubscribe = subscribeModelGroupSessionBindings(changed);
+    try {
+      await expect(handlers.unbindSession({ sessionId })).resolves.toMatchObject({ unbound: true });
+      expect(changed).toHaveBeenCalledExactlyOnceWith(sessionId);
+      await expect(handlers.unbindSession({ sessionId })).resolves.toMatchObject({ unbound: false });
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   // 回归 #13787：同账号手机／另一台电脑远程控制这台电脑上的任务属于远程控制，模型仍在这台本机运行，
   // 选路不看「允许被远程调用」；只有请求显式带 remoteInvocableOnly（Agent 在这台替另一台电脑上的任务运行）
   // 才收窄到对远程开放的来源。unit，生产 resolve handler + 真实 resolver；最小输入是首选来源未开放远程调用。
@@ -636,12 +661,14 @@ describe('model group session bindings', () => {
       binding: null,
       deferredRoute: { type: 'route', id: 'r1' },
       deferredEffort: 'max',
+      deferredFastMode: true,
       config: { routes: [route('order')] },
       current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
     })).toMatchObject({
       routeName: '主力编程',
       pendingSwitch: true,
       deferredEffort: 'max',
+      deferredFastMode: true,
     });
   });
 
@@ -1276,8 +1303,17 @@ describe('model group session bindings', () => {
     expect(commitDeferredSelection).toHaveBeenCalledWith('dec-1');
     expect(settleAppliedChoice).toHaveBeenCalledWith('dead-empty-model-s1');
 
-    // When the target route explicitly specifies effort and fastMode, keep explicit flags true.
     applySameEngineRoute.mockClear();
+    const resolveDeferredSelection = vi.fn(async ({ context }: { context?: { fastMode?: true | 'ultrafast' } }) => ({
+      outcome: 'routed' as const,
+      groupName: '备用路由',
+      modelName: 'GPT',
+      sourceName: 'B',
+      why: 'order' as const,
+      quota: null,
+      route: { agentKind: 'codex' as const, providerId: 'acct-b', model: 'gpt', effort: 'high', fastMode: context?.fastMode },
+      trace: [],
+    }));
     const explicit = await runModelGroupBeforeSend({
       readSession: async () => ({
         source: 'desktop',
@@ -1291,23 +1327,18 @@ describe('model group session bindings', () => {
       readDeferredChoice: async () => ({
         raw: choiceRaw,
         revision: '1',
-        choice: { kind: 'route', selection: { type: 'route', id: 'r1' }, options: { effort: 'high', fastMode: true } },
+        choice: { kind: 'route', selection: { type: 'route', id: 'r1' }, options: { fastMode: true, location: { agentDeviceId: null } } },
       }),
-      resolveDeferredSelection: async () => ({
-        outcome: 'routed',
-        groupName: '备用路由',
-        modelName: 'GPT',
-        sourceName: 'B',
-        why: 'order',
-        quota: null,
-        route: { agentKind: 'codex', providerId: 'acct-b', model: 'gpt', effort: 'high', fastMode: true },
-        trace: [],
-      }),
+      resolveDeferredSelection,
       applySameEngineRoute,
       performCrossSwitch: vi.fn(async () => ({ switched: false })),
     }, 'explicit-axes-s1');
 
     expect(explicit.switched).toBe(true);
+    expect(resolveDeferredSelection).toHaveBeenCalledWith(expect.objectContaining({
+      context: expect.objectContaining({ effort: undefined, fastMode: true }),
+      location: { agentDeviceId: null },
+    }));
     expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
       effort: 'high',
       fastMode: true,
@@ -1353,6 +1384,36 @@ describe('model group session bindings', () => {
     });
     expect(bound).toEqual({ deferred: true });
     expect(refreshAutoModelGroupRoutes).toHaveBeenCalledWith({ waitRemote: true });
+    expect(saveDeferredRouteChoice).toHaveBeenCalledTimes(1);
+  });
+
+  // unit: picking a route in an archived task stages it for the next send, which restores
+  // the task first; only a deleted or missing task is refused (#15910).
+  it('stages a route for an archived task and refuses only a deleted or missing one', async () => {
+    const sampleRoute = route('order');
+    modelGroupStore.writeModelGroupsConfig({ routes: [sampleRoute] });
+    let target: { status: 'active' | 'archived' | 'deleted'; agentKind: 'codex'; providerId: string; model: string } | null =
+      { status: 'archived', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' };
+    const saveDeferredRouteChoice = vi.fn(async () => {});
+    const handlers = createModelGroupHandlers({
+      runtime: () => ({ refreshAutoModelGroupRoutes: vi.fn(async () => {}) }) as never,
+      isDeviceLink: () => false,
+      deviceLinkOrigin: () => undefined,
+      readSessionTarget: async () => target,
+      saveDeferredRouteChoice,
+      routeNotePorts: {} as never,
+    });
+    const stage = () => handlers.bindSession({
+      sessionId: 'archived-s1', selection: { type: 'route', id: sampleRoute.id }, deferSelection: {},
+    });
+
+    await expect(stage()).resolves.toEqual({ deferred: true });
+    expect(saveDeferredRouteChoice).toHaveBeenCalledExactlyOnceWith('archived-s1', { type: 'route', id: sampleRoute.id }, {});
+
+    target = { status: 'deleted', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' };
+    await expect(stage()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    target = null;
+    await expect(stage()).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(saveDeferredRouteChoice).toHaveBeenCalledTimes(1);
   });
 });
@@ -1545,5 +1606,179 @@ describe('evaluateModelGroupBeforeSend', () => {
       sourceName: 'OpenAI · second@example.com',
       crossEngine: false,
     });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：runModelGroupBeforeSend + evaluateModelGroupBeforeSend；非定时发送遇到未恢复的
+  //   离线 scheduledModelBaseline 时，须以基线身份评估绑定的智能路由、按物理 DB 行判定同/跨引擎切换路径并退场基线；
+  //   定时运行与无可用替代时仍保持原跳过语义。
+  // - Bug／规则依据：2026-12-06 任务「个人版」线上复现——restoreBeforeSend 因 Mac mini 离线延迟后，
+  //   applyTurnRouting 见到 row.scheduledModelBaseline 直接早退，既不换源又静默使用定时临时模型。
+  // - 现有覆盖缺口：既有测试仅覆盖 scheduled=true 或 deferred choice，未覆盖普通发送的未恢复基线换源与同/跨引擎分流。
+  // - 最小失败输入：物理行 codex/xd/auto/null，scheduledModelBaseline 为离线远程 cc/anthropic/claude-opus/mac-mini，绑定路由含在线本地候选。
+  // - tier：unit。
+  it.each([
+    {
+      name: 'same-engine relative to temporary DB row (local codex target)',
+      target: { agentKind: 'codex' as const, providerId: 'acct-b', model: 'gpt', agentDeviceId: null },
+      expectCross: false,
+    },
+    {
+      name: 'cross-engine relative to temporary DB row (local cc target)',
+      target: { agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: null },
+      expectCross: true,
+    },
+    {
+      name: 'same-engine route escalated to a bounded handoff',
+      target: { agentKind: 'codex' as const, providerId: 'acct-b', model: 'gpt', agentDeviceId: null },
+      expectCross: false,
+      requiresWindowConfirmation: true,
+    },
+  ])('recovers an un-restored offline scheduledModelBaseline through its bound route ($name)', async (example) => {
+    const sid = `sched-baseline-recover-${example.expectCross ? 'cross' : 'same'}`;
+    const offlineRemote = {
+      agentKind: 'cc' as const,
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      agentDeviceId: 'offline-mac',
+    };
+    const rawBaseline = JSON.stringify({
+      scopeId: 'sched-run-1',
+      agentKind: 'claude-code',
+      agentDeviceId: 'offline-mac',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      fastMode: true,
+      permissionMode: 'bypassPermissions',
+    });
+    bindModelGroupSession(sid, { type: 'route', id: 'r-work' }, modelGroupCandidateKey(offlineRemote), NOW);
+
+    const route: ModelGroupRoute = {
+      id: 'r-work',
+      name: '工作主力',
+      strategy: 'order',
+      candidates: [
+        offlineRemote,
+        {
+          agentKind: example.target.agentKind,
+          providerId: example.target.providerId,
+          model: example.target.model,
+        },
+      ],
+    };
+    const evaluateTurnRouting: RunModelGroupBeforeSendPorts['evaluateTurnRouting'] = (id, current, turn) =>
+      evaluateModelGroupBeforeSend({
+        readBinding: () => ({
+          selection: { type: 'route', id: 'r-work' },
+          pickedKey: modelGroupCandidateKey(offlineRemote),
+          at: NOW,
+        }),
+        config: () => ({ routes: [route] }),
+        candidateFacts: async () => [
+          { available: false, modelName: 'Claude Opus 5.5', sourceName: 'Anthropic · Mac mini', windows: [] },
+          { available: true, modelName: example.target.model, sourceName: 'Local', windows: [] },
+        ],
+        now: () => NOW,
+      }, id, current, turn);
+
+    const tempRow: RunModelGroupBeforeSendSessionRow = {
+      source: 'desktop',
+      agentKind: 'codex',
+      providerId: 'xd',
+      model: 'auto',
+      effort: 'low',
+      fastMode: false,
+      agentDeviceId: null,
+      scheduledModelBaseline: rawBaseline,
+      permissionMode: 'default',
+    };
+
+    const applySameEngineRoute = vi.fn(async () => example.requiresWindowConfirmation
+      ? { contextWindowConfirmationRequired: 100_000 }
+      : {});
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const retireScheduledBaseline = vi.fn(async () => true);
+
+    // Scheduled runs still skip while an override baseline is active.
+    const scheduledResult = await runModelGroupBeforeSend({
+      readSession: async () => tempRow,
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch,
+      retireScheduledBaseline,
+    }, sid, { scheduled: true });
+    expect(scheduledResult).toEqual({ switched: false });
+    expect(retireScheduledBaseline).not.toHaveBeenCalled();
+
+    // Non-scheduled user send evaluates against the offline baseline, dispatches via the path
+    // matching the live DB row, and retires the stale baseline once switched.
+    const recovered = await runModelGroupBeforeSend({
+      readSession: async () => tempRow,
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch,
+      retireScheduledBaseline,
+    }, sid, { scheduled: false });
+
+    expect(recovered.switched).toBe(true);
+    if (example.expectCross || example.requiresWindowConfirmation) {
+      expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({
+        targetAgentKind: example.expectCross ? 'claude-code' : 'codex',
+        providerId: example.target.providerId,
+        model: example.target.model,
+        agentDeviceId: null,
+        effort: 'high',
+        fastMode: true,
+      }));
+    } else {
+      expect(performCrossSwitch).not.toHaveBeenCalled();
+    }
+    if (example.expectCross) {
+      expect(applySameEngineRoute).not.toHaveBeenCalled();
+    } else {
+      expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
+        providerId: example.target.providerId,
+        model: example.target.model,
+        effort: 'high',
+        fastMode: true,
+      }));
+    }
+    expect(retireScheduledBaseline).toHaveBeenCalledWith(sid, rawBaseline, {
+      agentKind: example.target.agentKind,
+      providerId: example.target.providerId,
+      model: example.target.model,
+      agentDeviceId: null,
+    });
+  });
+
+  it('keeps scheduledModelBaseline untouched when no alternative candidate is available', async () => {
+    const sid = 'sched-baseline-no-alt';
+    const rawBaseline = JSON.stringify({
+      scopeId: 'sched-run-2',
+      agentKind: 'claude-code',
+      agentDeviceId: 'offline-mac',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      fastMode: false,
+    });
+    const retireScheduledBaseline = vi.fn(async () => true);
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        source: 'desktop',
+        agentKind: 'codex',
+        providerId: 'xd',
+        model: 'auto',
+        agentDeviceId: null,
+        scheduledModelBaseline: rawBaseline,
+      }),
+      evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
+      applySameEngineRoute: vi.fn(async () => ({})),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      retireScheduledBaseline,
+    }, sid, { scheduled: false });
+    expect(result).toEqual({ switched: false });
+    expect(retireScheduledBaseline).not.toHaveBeenCalled();
   });
 });

@@ -57,12 +57,26 @@ describe('create_task_worktree compensation', () => {
 
   // A clone in a /tmp scratchpad lost its files to the system purge and left a recycle pause;
   // the tool can only warn the agent if the host reports the location.
-  it('reports a repository inside a system temporary folder', async () => {
+  it('reports a repository inside a system temporary folder and forwards multibox warnings', async () => {
     h.rows = [{ workingDir: '/repo', status: 'active', source: null }, { status: 'active', source: null }];
-    h.prepare.mockResolvedValueOnce({ ok: true, created: true, meta: { ...meta, baseRepo: path.join(os.tmpdir(), 'clone') } });
-    await expect(createTaskWorktreeHost()({ callerSessionId: 's5' })).resolves.toMatchObject({ ok: true, temporaryLocation: true });
+    h.prepare.mockResolvedValueOnce({
+      ok: true,
+      created: true,
+      meta: {
+        ...meta,
+        baseRepo: path.join(os.tmpdir(), 'clone'),
+        multiboxWarnings: ['Unity Client/Library/ left behind'],
+      },
+    });
+    await expect(createTaskWorktreeHost()({ callerSessionId: 's5' })).resolves.toMatchObject({
+      ok: true,
+      temporaryLocation: true,
+      multiboxWarnings: ['Unity Client/Library/ left behind'],
+    });
     h.rows = [{ workingDir: '/repo', status: 'active', source: null }, { status: 'active', source: null }];
-    await expect(createTaskWorktreeHost()({ callerSessionId: 's6' })).resolves.not.toHaveProperty('temporaryLocation');
+    const plain = await createTaskWorktreeHost()({ callerSessionId: 's6' });
+    expect(plain).not.toHaveProperty('temporaryLocation');
+    expect(plain).not.toHaveProperty('multiboxWarnings');
   });
 
   it('runs the terminal recycle and reports failure when the task was archived meanwhile', async () => {

@@ -1,11 +1,11 @@
 import type { NativeImage } from 'electron';
 import sharp from 'sharp';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { setSharpForTest } from '../../utils/lazySharp';
 import { encodeScreenshotImage } from '../encodeImage';
 
-vi.mock('sharp', async original => {
-  const actual = await original<typeof import('sharp')>();
-  return { ...actual, default: vi.fn(actual.default) };
+afterEach(() => {
+  setSharpForTest(null);
 });
 
 // Unit: the new async PNG branch must preserve pixels and leave alpha/JPEG on
@@ -48,6 +48,6 @@ it('keeps small PNGs and JPEG quality without reading raw pixels', async () => {
 
 it('falls back to the native PNG if the optional encoder fails', async () => {
   const image = source();
-  vi.mocked(sharp).mockImplementationOnce(() => { throw new Error('native binding unavailable'); });
+  setSharpForTest(vi.fn(() => { throw new Error('native binding unavailable'); }) as unknown as typeof sharp);
   expect(await encodeScreenshotImage(image)).toEqual(image.toPNG());
 });
