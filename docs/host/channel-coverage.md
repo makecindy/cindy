@@ -457,7 +457,7 @@
 | `ghosts:card:remote-mail-attachment` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:card:report-height` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:clear-unread` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:composer-list` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:composer-list` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:confirm:resolve` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:control-points:candidates` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:control-points:get` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
