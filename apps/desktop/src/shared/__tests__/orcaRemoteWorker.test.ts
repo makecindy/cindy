@@ -19,12 +19,6 @@ describe('orca remote lead marker', () => {
     });
   });
 
-  it('preserves a pending archive generation when the execution host restarts', () => {
-    const pending = { ...lead, archiveRun: { deviceId: 'provider-pc', runId: 'run-1' } };
-    expect(parseOrcaRemoteLead(serializeOrcaRemoteLead(pending))).toEqual(pending);
-    expect(parseOrcaRemoteLead({ ...lead, archiveRun: { deviceId: 'provider-pc' } })).toBeNull();
-  });
-
   it('treats missing, corrupt or incomplete values as a normal task', () => {
     expect(parseOrcaRemoteLead(null)).toBeNull();
     expect(parseOrcaRemoteLead('{not json')).toBeNull();

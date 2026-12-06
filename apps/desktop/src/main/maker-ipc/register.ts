@@ -13115,6 +13115,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return () => { if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed'); };
     },
     liveAgentDeviceId: sessionId => maker.getSession(sessionId)?.agentDeviceId,
+    localRuntimeInstanceId: sessionId => maker.getSession(sessionId)?.instanceId ?? null,
     providerArchive: async (deviceId, sessionId, runId) => {
       const owner = getCurrentDbClientSnapshot();
       if (!owner || isProviderShareAgentDeviceId(deviceId)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Worker requires a same-account provider');

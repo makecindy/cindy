@@ -810,6 +810,31 @@ describe('wrapTeamDeps', () => {
     }
   });
 
+  it('confirms only the provider generation observed by this public archive call', async () => {
+    const targets = ['first', 'second'];
+    const requests: unknown[] = [];
+    const h = await trackedTeam({ handle: (_device, channel, args) => {
+      if (channel !== 'maker:orca:remote-worker:archive') return undefined;
+      const payload = args[0] as { sessionId: string; prepare?: true; target?: { runId: string } };
+      requests.push(payload);
+      if (payload.prepare) return ok({ sessionId: payload.sessionId, target: { deviceId: 'lead-pc', runId: targets.shift() } });
+      return payload.target?.runId === 'second' ? ok({ runtimeClosed: true }) : fail('INVOKE_TIMEOUT', 'lost reply');
+    } });
+    try {
+      store.getRemoteWorkerByProxySession.mockResolvedValue(restoredRow as never);
+      const archive = () => h.service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1' });
+      await expect(archive()).rejects.toThrow('lost reply');
+      expect(store.archiveSingleWorkerSession).not.toHaveBeenCalled();
+      await expect(archive()).resolves.toMatchObject({ ok: true });
+      expect(requests).toEqual(['first', 'second'].flatMap(runId => [
+        { sessionId: 'remote-1', prepare: true }, { sessionId: 'remote-1', target: { deviceId: 'lead-pc', runId } },
+      ]));
+    } finally {
+      store.getRemoteWorkerByProxySession.mockResolvedValue(null);
+      h.workers.stop();
+    }
+  });
+
   // #11042 / PR #11060: unit, real TeamService + remote adapter. Existing report
   // tests never acknowledged done. A foreground-idle remote has no background
   // signal, so automatic acknowledgement must preserve done. Explicit idle and
@@ -1399,7 +1424,8 @@ describe('wrapTeamDeps', () => {
     await workers.wrapTeamDeps(base).archiveWorkerSession('proxy-1');
     expect(base.archiveWorkerSession).not.toHaveBeenCalled();
     expect(store.archiveSingleWorkerSession).toHaveBeenCalledWith('proxy-1', expect.any(Function));
-    expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:archive', [{ sessionId: 'remote-1' }]);
+    expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:archive',
+      [{ sessionId: 'remote-1', prepare: true }]);
     expect(store.markWorkerRemoteReleased).toHaveBeenCalledWith('w-1');
     expect(workers.runtime.isRemote('proxy-1')).toBe(false);
   });

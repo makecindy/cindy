@@ -313,28 +313,49 @@ describe('orca remote worker host', () => {
     expect(deps.closeRuntime).toHaveBeenCalledWith(request.sessionId);
   });
 
-  // #16159: a lost provider reply must retry only the originally selected run.
-  it('pins the provider generation before close and replays the completed archive', async () => {
-    const { host, deps, sessions } = setup();
+  // #16159: replay the exact wire confirmation after a failed archive and a normal redispatch.
+  it('rejects an old confirmation but lets a fresh archive select the replacement run', async () => {
+    const { host, deps } = setup();
     await host.open(request);
     deps.liveAgentDeviceId = () => 'dev-xdpc';
     deps.closeRuntime = vi.fn(async () => undefined);
-    const target = { sessionId: request.sessionId, runId: 'first' };
-    deps.providerArchive = vi.fn()
-      .mockResolvedValueOnce(target)
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce({ ...target, runtimeClosed: true, runId: 'second' })
-      .mockResolvedValueOnce({ ...target, runtimeClosed: true });
-    const raw = { sessionId: request.sessionId };
-    await expect(host.archive(raw)).rejects.toThrow('offline');
-    expect(sessions.get(request.sessionId)?.orcaRemoteLead?.archiveRun).toEqual({ deviceId: 'dev-xdpc', runId: 'first' });
+    let generation = 'first';
+    let offline = false;
+    deps.providerArchive = vi.fn(async (_device, sessionId, runId) => {
+      if (offline) throw new Error('offline');
+      if (runId && runId !== generation) throw new Error('stale run');
+      return { sessionId, runId: generation, ...(runId ? { runtimeClosed: true } : {}) };
+    });
+    const prepare = { sessionId: request.sessionId, prepare: true };
+    const old = await host.archive(prepare);
+    offline = true;
+    await expect(host.archive(old)).rejects.toThrow('offline');
+    offline = false;
+    generation = 'second';
     const restarted = createOrcaRemoteWorkerHost(deps);
-    await expect(restarted.archive(raw)).rejects.toThrow(/unconfirmed/);
+    await expect(restarted.archive(old)).rejects.toThrow('stale run');
     expect(deps.closeRuntime).not.toHaveBeenCalled();
-    await expect(restarted.archive(raw)).resolves.toEqual({ runtimeClosed: true });
-    await expect(restarted.archive(raw)).resolves.toEqual({ runtimeClosed: true });
-    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'first');
-    expect(vi.mocked(deps.providerArchive).mock.calls.map(args => args[2])).toEqual([undefined, 'first', 'first', 'first']);
+    const fresh = await restarted.archive(prepare);
+    expect(fresh).toMatchObject({ target: { deviceId: 'dev-xdpc', runId: 'second' } });
+    await expect(restarted.archive(fresh)).resolves.toEqual({ runtimeClosed: true });
+    await expect(restarted.archive(old)).resolves.toEqual({ runtimeClosed: true });
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'second');
+  });
+
+  it('explicitly archives the selected local runtime even with an active turn, and rejects replacement instances', async () => {
+    const { host, deps } = setup();
+    await host.open(request);
+    const running = { instanceId: 'first', isTurnRunning: () => true };
+    deps.liveAgentDeviceId = () => null;
+    deps.localRuntimeInstanceId = () => running.instanceId;
+    deps.closeRuntime = vi.fn(async () => { expect(running.isTurnRunning()).toBe(true); });
+    const prepare = { sessionId: request.sessionId, prepare: true };
+    const old = await host.archive(prepare);
+    running.instanceId = 'replacement';
+    await expect(host.archive(old)).rejects.toThrow(/WORKER_STATE_CHANGED/);
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    await expect(host.archive(await host.archive(prepare))).resolves.toEqual({ runtimeClosed: true });
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId);
   });
 
   it('marks release once and keeps the task', async () => {

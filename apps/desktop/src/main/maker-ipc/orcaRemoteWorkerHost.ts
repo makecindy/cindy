@@ -14,6 +14,8 @@ import {
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   ORCA_REMOTE_WORKER_VERSION,
   parseOrcaRemoteWorkerOpenRequest,
+  parseOrcaArchiveTarget,
+  type OrcaArchiveTarget,
   parseOrcaRemoteWorkerModelsRequest,
   parseOrcaRemoteWorkerReleaseRequest,
   type OrcaRemoteWorkerCaps,
@@ -244,6 +246,7 @@ export interface OrcaRemoteWorkerHostDeps {
   }>;
   /** null = live local handle; undefined = consult the persisted execution route. */
   liveAgentDeviceId?(sessionId: string): string | null | undefined;
+  localRuntimeInstanceId?(sessionId: string): string | null;
   providerArchive?(deviceId: string, sessionId: string, runId?: string): Promise<unknown>;
   closeRuntime?(sessionId: string, providerRun?: string): Promise<void>;
   captureOwner?(): () => void;
@@ -346,10 +349,12 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
       });
     },
 
-    async archive(raw: unknown): Promise<{ runtimeClosed: true }> {
+    async archive(raw: unknown): Promise<{ runtimeClosed: true } | { sessionId: string; target: OrcaArchiveTarget }> {
       const caller = requireCaller(deps.getCaller());
       const assertOwner = deps.captureOwner?.();
       const { sessionId } = parseOrcaRemoteWorkerReleaseRequest(raw);
+      const prepare = !!raw && typeof raw === 'object' && 'prepare' in raw && raw.prepare === true;
+      const target = raw && typeof raw === 'object' && 'target' in raw ? parseOrcaArchiveTarget(raw.target) : undefined;
       return deps.withSessionLock(sessionId, async () => {
         assertOwner?.();
         const session = await deps.readSession(sessionId);
@@ -365,33 +370,35 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
         }
         const liveDevice = deps.liveAgentDeviceId?.(sessionId);
         const agentDevice = liveDevice === undefined ? session.agentDeviceId : liveDevice;
-        let pin = lead.archiveRun;
-        if (pin && pin.deviceId !== agentDevice) fail('PRECONDITION_FAILED', 'Worker provider changed');
+        if (prepare && !agentDevice && deps.localRuntimeInstanceId) {
+          return { sessionId, target: { deviceId: null, runId: deps.localRuntimeInstanceId(sessionId) } };
+        }
+        if (prepare && agentDevice) {
+          if (!deps.providerArchive) fail('UNSUPPORTED_CAPABILITY', '无法确认供应电脑上的 Worker 已停止。');
+          const snapshot = await deps.providerArchive(agentDevice, sessionId);
+          assertOwner?.();
+          if (!snapshot || typeof snapshot !== 'object' || !('sessionId' in snapshot) || snapshot.sessionId !== sessionId
+            || !('runId' in snapshot)) fail('PRECONDITION_FAILED', 'Worker provider run unavailable');
+          return { sessionId, target: parseOrcaArchiveTarget({ deviceId: agentDevice, runId: snapshot.runId }) };
+        }
+        if (target !== undefined && target.deviceId !== (agentDevice ?? null)) {
+          fail('WORKER_STATE_CHANGED', 'Worker provider changed');
+        }
         if (!deps.closeRuntime) fail('UNSUPPORTED_CAPABILITY', 'Worker archive unavailable');
         if (agentDevice) {
-          if (!deps.providerArchive) fail('UNSUPPORTED_CAPABILITY', '无法确认供应电脑上的 Worker 已停止。');
-          if (!pin) {
-            const target = await deps.providerArchive(agentDevice, sessionId);
-            assertOwner?.();
-            if (!target || typeof target !== 'object' || !('sessionId' in target) || target.sessionId !== sessionId
-              || !('runId' in target) || typeof target.runId !== 'string' || !target.runId || target.runId.length > 128) {
-              fail('PRECONDITION_FAILED', 'Worker provider run unavailable');
-            }
-            pin = { deviceId: agentDevice, runId: target.runId };
-            deps.onMutationStarted?.();
-            await deps.writeRemoteLead(sessionId, { ...lead, archiveRun: pin });
-            assertOwner?.();
-          } else {
-            deps.onMutationStarted?.();
-          }
-          const receipt = await deps.providerArchive(agentDevice, sessionId, pin.runId);
+          if (!target?.deviceId || !deps.providerArchive) fail('UNSUPPORTED_CAPABILITY', '无法确认供应电脑上的 Worker 已停止。');
+          deps.onMutationStarted?.();
+          const receipt = await deps.providerArchive(agentDevice, sessionId, target.runId);
           assertOwner?.();
           if (!receipt || typeof receipt !== 'object' || !('sessionId' in receipt) || receipt.sessionId !== sessionId
-            || !('runId' in receipt) || receipt.runId !== pin.runId || !('runtimeClosed' in receipt) || receipt.runtimeClosed !== true) {
+            || !('runId' in receipt) || receipt.runId !== target.runId || !('runtimeClosed' in receipt) || receipt.runtimeClosed !== true) {
             fail('PRECONDITION_FAILED', 'Worker provider stop is unconfirmed');
           }
-          await deps.closeRuntime(sessionId, pin.runId);
+          await deps.closeRuntime(sessionId, target.runId);
         } else {
+          if (target && target.runId !== deps.localRuntimeInstanceId?.(sessionId)) {
+            fail('WORKER_STATE_CHANGED', 'Worker runtime changed');
+          }
           deps.onMutationStarted?.();
           await deps.closeRuntime(sessionId);
         }

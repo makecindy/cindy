@@ -16,8 +16,6 @@ export interface OrcaRemoteLead {
   releasedAt?: number;
   /** Set with releasedAt only after the host closes the Worker runtime. */
   runtimeClosed?: true;
-  /** 固定首次归档选定的供应电脑和运行代次，断线重试不能改停新实例。 */
-  archiveRun?: { deviceId: string; runId: string };
 }
 
 /** Host-only handoff identity; receipt reconciliation never replays an unknown send. */
@@ -63,17 +61,7 @@ export function parseOrcaRemoteLead(raw: unknown): OrcaRemoteLead | null {
     typeof record.releasedAt === 'number' && Number.isFinite(record.releasedAt)
       ? record.releasedAt
       : undefined;
-  const archive = record.archiveRun;
-  let archiveRun: OrcaRemoteLead['archiveRun'];
-  if (archive !== undefined) {
-    if (!archive || typeof archive !== 'object' || !('deviceId' in archive) || !('runId' in archive)) return null;
-    const deviceId = text(archive.deviceId, 128);
-    const runId = text(archive.runId, 128);
-    if (!deviceId || !runId) return null;
-    archiveRun = { deviceId, runId };
-  }
   return {
-    ...(archiveRun ? { archiveRun } : {}),
     leadDeviceId,
     leadDeviceName: text(record.leadDeviceName) ?? '',
     leadSessionId,
