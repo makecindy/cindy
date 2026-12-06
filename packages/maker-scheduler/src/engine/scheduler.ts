@@ -863,6 +863,13 @@ export class Scheduler extends EventEmitter {
    * 一个自动化可同时有多个在飞拉起（如创建的后台拉起与首次投递的拉起重叠），
    * 全部各自登记：新拉起不得覆盖旧拉起的中止入口（review r3 P1-A）。 */
   private readonly residentEnsureControllers = new Map<string, Set<AbortController>>();
+  /** 在飞拉起对应的调度行，按各自的控制器登记。暂停行上的强制投递（runNow）
+   * 既不进 activeSchedules 也不进自动派发表，交接前也没有持有者——停机只能
+   * 靠这份行数据把在飞拉起并入释放目标（review r21 Codex P2）。 */
+  private readonly residentEnsureSchedules = new Map<AbortController, Schedule>();
+  /** 每个在飞拉起的结算（含钩子迟到成功后的放掉）。停机返回前等它们落地，
+   * 否则执行体可能在停机之后才由迟到钩子创建出来（review r21 Codex P2）。 */
+  private readonly residentEnsureSettlements = new Set<Promise<void>>();
   /** 已成功拉起的持续运行执行体登记表（review r5）：手动强投可发生在非 active
    * 行上（任务列表允许强投暂停行），执行体持有状态不能只从自动派发登记表推断。
    * ensure 成功即登记、release 单点注销——停机经此遍历全部持有者，暂停/删除/
@@ -1163,6 +1170,20 @@ export class Scheduler extends EventEmitter {
       this.residentEnsureControllers.set(id, controllers);
     }
     controllers.add(controller);
+    // 不只登记控制器，也登记「这条拉起属于哪一行」与「它何时真正结算」：
+    // 停机既要把在飞拉起并进释放目标，也要等到迟到的成功被放掉（review r21
+    // Codex P2）。登记随控制器同生共死，结算在本函数所有出口收尾。
+    this.residentEnsureSchedules.set(controller, schedule);
+    let markEnsureSettled!: () => void;
+    const ensureSettlement = new Promise<void>((resolve) => {
+      markEnsureSettled = resolve;
+    });
+    this.residentEnsureSettlements.add(ensureSettlement);
+    const finishEnsure = () => {
+      this.residentEnsureSchedules.delete(controller);
+      this.residentEnsureSettlements.delete(ensureSettlement);
+      markEnsureSettled();
+    };
     // 登记要同时盖住两件事才允许摘除（review r2 P1-2 + r16 Codex P1）：
     //  1. 钩子自身 settle：race 超时后钩子仍可能在跑，编辑/删除/停机要还能
     //     经 abortResidentEnsure 中止它；
@@ -1197,6 +1218,7 @@ export class Scheduler extends EventEmitter {
       hookSettled = true;
       handoffDone = true;
       settle();
+      finishEnsure();
       throw await abortPromise;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1218,6 +1240,7 @@ export class Scheduler extends EventEmitter {
         hookSettled = true;
         handoffDone = true;
         settle();
+        finishEnsure();
         throw syncErr;
       }
       // 钩子成败只决定 race 结果；登记摘除在「胜出交接」或「迟到成功排水」里做。
@@ -1242,6 +1265,7 @@ export class Scheduler extends EventEmitter {
         handoffDone = true;
         settle();
         await this.releaseResidentExecutorQuiet(schedule);
+        finishEnsure();
         throw new Error('resident executor ensure aborted');
       }
       // 执行体就绪即登记持有（review r5 A2）：登记表是停机的完整释放目标源，
@@ -1249,6 +1273,7 @@ export class Scheduler extends EventEmitter {
       this.residentExecutorHolders.set(id, schedule);
       handoffDone = true;
       settle();
+      finishEnsure();
       return ensured;
     } catch (err) {
       // 本路不再认领执行体，但登记不摘（review r2 P1-2：钩子可能仍在跑，
@@ -1259,14 +1284,22 @@ export class Scheduler extends EventEmitter {
       // 迟到的成功此刻若既无持有、也无在飞拉起即将认领（它胜出后会登记持有），
       // 就地放掉，不留孤儿；有在飞拉起时放行，避免跟新持有打架。
       if (hookPromise) {
-        void hookPromise.catch(() => {}).then(() => {
-          // markHookSettled 已在挂钩时执行（hookSettled=true）；这里补交接收尾。
-          settle();
-          if (this.residentExecutorHolders.has(id)) return;
-          const pending = this.residentEnsureControllers.get(id);
-          if (pending && pending.size > 0) return;
-          void this.releaseResidentExecutorQuiet(schedule);
+        // 结算覆盖「迟到的成功 + 它引出的放掉」：停机等这份结算，才能保证
+        // 返回时钩子创建的执行体已经被放掉（review r21 Codex P2）。
+        void hookPromise.catch(() => {}).then(async () => {
+          try {
+            // markHookSettled 已在挂钩时执行（hookSettled=true）；这里补交接收尾。
+            settle();
+            if (this.residentExecutorHolders.has(id)) return;
+            const pending = this.residentEnsureControllers.get(id);
+            if (pending && pending.size > 0) return;
+            await this.releaseResidentExecutorQuiet(schedule);
+          } finally {
+            finishEnsure();
+          }
         });
+      } else {
+        finishEnsure();
       }
       throw err;
     } finally {
@@ -1556,12 +1589,28 @@ export class Scheduler extends EventEmitter {
     // 成功由共用排水钩子放掉，不留孤儿执行体越过 stop()。
     const residentReleaseTargets = new Map<string, Schedule>(residentStopTargets.map((s) => [s.id, s]));
     for (const [holderId, holder] of this.residentExecutorHolders) residentReleaseTargets.set(holderId, holder);
-    for (const pendingId of this.residentEnsureControllers.keys()) {
-      this.abortResidentEnsure(pendingId);
-      const pendingSchedule = this.residentExecutorHolders.get(pendingId) ?? residentReleaseTargets.get(pendingId);
-      if (pendingSchedule) residentReleaseTargets.set(pendingId, pendingSchedule);
+    for (const pendingId of this.residentEnsureControllers.keys()) this.abortResidentEnsure(pendingId);
+    // 在飞拉起同样是释放目标（review r21 Codex P2）：暂停行上的强制投递既不在
+    // activeSchedules/自动派发表内，交接前也没有持有登记，上面两张表都构造不出
+    // 目标；只中止挡不住无视 signal 的钩子，它迟到成功会在 stop() 返回后创建
+    // 执行体。放掉本身幂等，先补目标不影响未拉起的情形。
+    for (const pendingSchedule of this.residentEnsureSchedules.values()) {
+      if (pendingSchedule.lifecycle === 'resident') residentReleaseTargets.set(pendingSchedule.id, pendingSchedule);
     }
     await Promise.all([...residentReleaseTargets.values()].map((schedule) => this.releaseResidentExecutorQuiet(schedule)));
+    // 迟到成功的执行体由各自的结算路径放掉（放掉已并入结算）；等它们落地再返回，
+    // 否则停机返回后执行体仍可能被钩子创建出来。预算同其余排水窗口，超时只
+    // 留 warn，不拖死退出（review r21 Codex P2）。
+    const unsettledEnsures = await this.waitForResidentEnsureSettlement();
+    if (unsettledEnsures > 0) {
+      this.logger?.warn?.('scheduler.stop: resident executor ensures did not settle before the shutdown wait budget', { remaining: unsettledEnsures });
+    }
+    // 结算期间胜出的交接会把持有者登记在快照之后（race 已定、续体还没跑），
+    // 这一步把它们一并放掉：停机返回时登记表必须为空（review r21 Codex P2）。
+    const lateHolders = [...this.residentExecutorHolders.values()];
+    if (lateHolders.length > 0) {
+      await Promise.all(lateHolders.map((schedule) => this.releaseResidentExecutorQuiet(schedule)));
+    }
     if (options?.interrupted) {
       // A returned runner no longer owns a live turn, but its original terminal
       // writes still own the attempt. Keep those writes (and silence) alive.
@@ -1604,6 +1653,11 @@ export class Scheduler extends EventEmitter {
     // 第一次 begin 的不变量断言把它当悬挂登记抛错(codex review P1)。语义上也与
     // silenceRun 文档一致 —— 标记丢失的安全方向就是照常通知。
     this.silencedRuns.clear();
+    // 无响应钩子的拉起登记不留给下一代（已在上方预算内等过结算）：清掉只丢
+    // 跟踪，迟到成功的放掉仍由各自结算闭包完成（review r21 Codex P2）。
+    this.residentEnsureControllers.clear();
+    this.residentEnsureSchedules.clear();
+    this.residentEnsureSettlements.clear();
     this.quietFailedRuns.clear();
     this.activeSchedules.clear();
     // 拆除栅栏随生命周期一起清零（段内泄漏的 fail-closed 条目不能带进新周期）。
@@ -5078,6 +5132,21 @@ export class Scheduler extends EventEmitter {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     return pendingCount();
+  }
+
+  /** 等在飞的执行体拉起结算（含钩子迟到成功后的放掉），预算同其余排水窗口。
+   * 用真实的 5s 计时而非轮询：钩子不响应中止时不拖死退出。返回仍未结算的
+   * 数量，供调用方留 warn（review r21 Codex P2）。 */
+  private async waitForResidentEnsureSettlement(): Promise<number> {
+    if (this.residentEnsureSettlements.size === 0) return 0;
+    const pending = [...this.residentEnsureSettlements];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const budgetExceeded = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, 5000);
+    });
+    await Promise.race([Promise.allSettled(pending), budgetExceeded]);
+    if (timer) clearTimeout(timer);
+    return this.residentEnsureSettlements.size;
   }
 
   // ---------- typed event API ----------

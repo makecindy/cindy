@@ -10209,9 +10209,11 @@ describe('resident lifecycle (持续运行)', () => {
   it('执行体保证超时按事件硬上限判失败', async () => {
     vi.useFakeTimers();
     const clock = new FakeClock();
+    let finishEnsure!: () => void;
+    const ensureGate = new Promise<void>((resolve) => { finishEnsure = resolve; });
     const h = makeHarness({
       clock,
-      ensureResidentExecutor: async () => { await new Promise<void>(() => {}); },
+      ensureResidentExecutor: async () => { await ensureGate; },
       runnerImpl: async () => { throw new Error('runner must not be reached'); },
     });
     try {
@@ -10224,6 +10226,9 @@ describe('resident lifecycle (持续运行)', () => {
       expect(runs).toHaveLength(1);
       expect(runs[0].status).toBe('failed');
     } finally {
+      // stop 会等待在飞拉起的结算（bug 修复后），挂死钩子须先放行，否则本次
+      // 排水窗口在假时钟下永远不到期。
+      finishEnsure();
       await h.scheduler.stop();
       vi.useRealTimers();
     }
@@ -10784,11 +10789,13 @@ describe('resident lifecycle (持续运行)', () => {
     vi.useFakeTimers();
     const clock = new FakeClock();
     let ensureSignal: AbortSignal | undefined;
+    let finishEnsure!: () => void;
+    const ensureGate = new Promise<void>((resolve) => { finishEnsure = resolve; });
     const h = makeHarness({
       clock,
       ensureResidentExecutor: async ({ signal }) => {
         ensureSignal = signal;
-        await new Promise<void>(() => {});
+        await ensureGate;
       },
       releaseResidentExecutor: async () => {},
       runnerImpl: async () => ({ sessionId: 'sess-r3b' }),
@@ -10803,6 +10810,7 @@ describe('resident lifecycle (持续运行)', () => {
       // 若误用 eventHardCapMs（300s）当预算，5s 处不会中止 → 本断言红。
       expect(ensureSignal!.aborted).toBe(true);
     } finally {
+      finishEnsure();
       await h.scheduler.stop();
       vi.useRealTimers();
     }
@@ -12736,5 +12744,107 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.update('half-hooked-resident', { lifecycle: 'oneshot' });
     expect(warn).toHaveBeenCalled();
     expect((await h.storage.get('half-hooked-resident'))?.lifecycle ?? 'oneshot').toBe('oneshot');
+  });
+
+  // 停机目标源的三张表（在册 / 自动派发 / 持有登记）都构造不出在飞拉起：暂停行
+  // 上的强制投递不走 tick，交接前也没有持有。只中止控制器挡不住无视 signal 的
+  // 钩子，它迟到成功会在 stop() 返回后创建执行体（review r21 Codex P2）。
+  it('r21 守卫：停机把在飞拉起当作释放目标，不等钩子结算就先放掉', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    let hookEntered!: () => void;
+    const hookEnteredPromise = new Promise<void>((resolve) => { hookEntered = resolve; });
+    let finishHook!: () => void;
+    const hookGate = new Promise<void>((resolve) => { finishHook = resolve; });
+    let stopSettled = false;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+        if (ensureCalls === 1) return; // 创建时的就绪拉起
+        hookEntered();
+        await hookGate; // 强投的拉起挂住，且无视中止
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r21-pending' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await h.scheduler.pause(s.id);
+    const forced = h.scheduler.runNow(s.id);
+    forced.catch(() => {});
+    await hookEnteredPromise;
+    const stopping = h.scheduler.stop();
+    stopping.then(
+      () => { stopSettled = true; },
+      () => { stopSettled = true; },
+    );
+    await yieldUntil(() => releaseCalls >= 1);
+    // 拉起尚未结算就已放掉（修复前它不在任何目标源里，release 要等钩子落地）。
+    expect(releaseCalls).toBeGreaterThanOrEqual(1);
+    expect(stopSettled).toBe(false);
+    finishHook();
+    await stopping;
+    await forced.catch(() => {});
+    expect(
+      (h.scheduler as unknown as { residentExecutorHolders: Map<string, unknown> }).residentExecutorHolders.size,
+    ).toBe(0);
+  });
+
+  // 迟到成功的放掉也属于结算：钩子无视中止、在停机放掉之后才就绪时，它引出的
+  // release 必须被 stop() 等到返回前，否则执行体在 stop() 返回后仍活着。
+  it('r21 守卫：停机等到迟到成功的放掉落地后才返回', async () => {
+    const clock = new FakeClock();
+    let ensureCalls = 0;
+    let releaseCalls = 0;
+    let gateRelease = false;
+    let releaseEntered!: () => void;
+    const releaseEnteredPromise = new Promise<void>((resolve) => { releaseEntered = resolve; });
+    let finishRelease!: () => void;
+    const releaseGate = new Promise<void>((resolve) => { finishRelease = resolve; });
+    let finishHook!: () => void;
+    const hookGate = new Promise<void>((resolve) => { finishHook = resolve; });
+    let stopSettled = false;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCalls += 1;
+        if (ensureCalls === 1) return;
+        await hookGate;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+        if (gateRelease) {
+          releaseEntered();
+          await releaseGate;
+        }
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r21-late' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    await h.scheduler.pause(s.id);
+    void h.scheduler.runNow(s.id).catch(() => {});
+    await yieldUntil(() => ensureCalls >= 2);
+    const stopping = h.scheduler.stop();
+    stopping.then(
+      () => { stopSettled = true; },
+      () => { stopSettled = true; },
+    );
+    await yieldUntil(() => releaseCalls >= 2);
+    expect(stopSettled).toBe(false);
+    // 钩子迟到成功，其排水放掉改为可等待。
+    gateRelease = true;
+    finishHook();
+    await releaseEnteredPromise;
+    // 放掉还挂在门上；给停机几个宏任务落地，它必须仍在等。
+    for (let i = 0; i < 20 && !stopSettled; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(stopSettled).toBe(false);
+    finishRelease();
+    await stopping;
+    expect(releaseCalls).toBeGreaterThanOrEqual(3);
   });
 });
