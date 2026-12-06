@@ -762,7 +762,20 @@ export class RemoteHost {
     if (this.disposed) throw cancelledError();
     // The round spans retry delays, handshakes, and intermediate failed statuses.
     if (this.reconnectRound) {
-      const error = await this.reconnectRound.promise;
+      const { promise } = this.reconnectRound;
+      const { signal } = options;
+      signal?.throwIfAborted();
+      let onAbort: (() => void) | undefined;
+      const error = await (signal ? Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          onAbort = () => reject(signal.reason);
+          signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]).finally(() => {
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+      }) : promise);
+      signal?.throwIfAborted();
       if (error) throw error;
       if (this.getStatus() !== 'ready') throw new Error(this.lastError ?? 'SSH host was disconnected');
       if (options.allowFirstTrust === false && this.connectionTrust.trustedOnFirstUse) throw unverifiedHostError();

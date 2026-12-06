@@ -743,9 +743,9 @@ export class AppServerClient {
     const recovery = this.recovery;
     if (!recovery) return this.sendRequest<R>(method, params, opts);
 
-    const startsTask = method === Method.ThreadStart || method === Method.ThreadResume ||
-      method === Method.ThreadFork || method === Method.TurnStart;
-    if (startsTask) return this.requestAfterRecovery<R>(method, params, opts);
+    const changesSubscriptionOrStartsTurn = method === Method.ThreadStart || method === Method.ThreadResume ||
+      method === Method.ThreadFork || method === Method.ThreadUnsubscribe || method === Method.TurnStart;
+    if (changesSubscriptionOrStartsTurn) return this.requestAfterRecovery<R>(method, params, opts);
     if (recovery.replaying) return this.sendRequest<R>(method, params, opts);
 
     // Stop is a new user intent, not a replay of an uncertain write. Keep it
@@ -1216,9 +1216,9 @@ export class AppServerClient {
       if (thread.id !== threadId || !['active', 'idle'].includes(thread.status.type)) {
         throw new Error('SSH recovery could not prove thread identity');
       }
-      outstandingInteraction ||= Boolean(thread.status.activeFlags?.length);
-      if (outstandingInteraction && recovery.interrupts.size === 0) {
-        throw new Error('SSH recovery found an outstanding interaction');
+      if (thread.status.activeFlags?.length) {
+        outstandingInteraction = true;
+        if (recovery.interrupts.size === 0) continue;
       }
       const observed = this.activeTurns.get(threadId);
       if (!observed) continue;
@@ -1237,10 +1237,12 @@ export class AppServerClient {
     }
     // Map iteration includes intents received while another interrupt is in
     // flight; the same thread/turn shares one acknowledgement.
+    let stopFailure: string | undefined;
     for (const { params, result } of unconfirmedTurn ? [] : recovery.interrupts.values()) {
       const snapshot = snapshots.find(({ threadId }) => threadId === params.threadId);
       if (snapshot?.turn.id !== params.turnId) {
-        throw new Error('SSH recovery could not confirm the turn to stop');
+        stopFailure = 'SSH recovery could not confirm the turn to stop';
+        continue;
       }
       const alreadyCompleted = () => recovery.messages.some(({ message }) => {
         if (message.method !== 'turn/completed') return false;
@@ -1261,27 +1263,28 @@ export class AppServerClient {
       }
     }
     signal.throwIfAborted();
-    if (outstandingInteraction || recovery.messages.some(({ message }) => {
+    const receivedInteraction = recovery.messages.some(({ message }) => {
       if ('id' in message) return true;
       if (message.method !== 'thread/status/changed') return false;
       const params = message.params as { status?: { activeFlags?: string[] } } | undefined;
       return Boolean(params?.status?.activeFlags?.length);
-    })) {
-      throw new Error('SSH recovery received an interactive server request');
-    }
+    });
+    const recoveryFailure = outstandingInteraction || receivedInteraction
+      ? 'SSH recovery received an interactive server request'
+      : unconfirmedTurn ? 'SSH recovery could not find the original Codex turn' : stopFailure;
     const liveTurns = new Set<string>();
-    for (const { message } of unconfirmedTurn ? [] : recovery.messages) {
+    for (const { message } of recoveryFailure ? [] : recovery.messages) {
       const params = message.params as { threadId?: string; turn?: { id: string } } | undefined;
       if (message.method === 'turn/completed' && params?.turn) {
         liveTurns.add(JSON.stringify([params.threadId, params.turn.id]));
       }
     }
     // A verified terminal snapshot needs no further use of the shared transport.
-    const deliverable = unconfirmedTurn ? snapshots.filter(({ turn }) => turn.status !== 'inProgress') : snapshots;
+    const deliverable = recoveryFailure ? snapshots.filter(({ turn }) => turn.status !== 'inProgress') : snapshots;
     const restoredStarts = recovery.acknowledgedStarts.flatMap(({ request, threadId, turnId }) => {
       const snapshot = deliverable.find(({ threadId: id, turn }) => id === threadId && turn.id === turnId);
       if (snapshot) return [{ request, turn: snapshot.turn }];
-      if (unconfirmedTurn) return [];
+      if (recoveryFailure) return [];
       throw new Error('SSH recovery could not confirm the acknowledged turn start');
     });
     const itemAliases = deliverable.map(({ threadId, turn, observed }) => {
@@ -1305,7 +1308,7 @@ export class AppServerClient {
       // The replacement stream can start after a gap. A buffered completion
       // only matches a reconstructed ID when it has one possible position.
       const seen = new Set(observed.completedItems.keys());
-      for (const { message } of unconfirmedTurn ? [] : recovery.messages) {
+      for (const { message } of recoveryFailure ? [] : recovery.messages) {
         if (message.method !== 'item/completed') continue;
         const event = message.params as { threadId?: string; turnId?: string; item?: RecoveredItem } | undefined;
         if (event?.threadId !== threadId || event.turnId !== turn.id || event.item?.type !== 'agentMessage') continue;
@@ -1348,7 +1351,7 @@ export class AppServerClient {
         observed.restoredItems.add(item.id);
       }
     }
-    if (!unconfirmedTurn) {
+    if (!recoveryFailure) {
       for (const { line } of recovery.messages) this.handleLine(line, true);
     }
     for (const { threadId, turn } of deliverable) {
@@ -1363,7 +1366,7 @@ export class AppServerClient {
     }
     signal.throwIfAborted();
     for (const { request, turn } of restoredStarts) request.resolve({ turn });
-    if (unconfirmedTurn) throw new Error('SSH recovery could not find the original Codex turn');
+    if (recoveryFailure) throw new Error(recoveryFailure);
     this.recovery = undefined;
     recovery.ready.resolve(undefined);
     this.logger.info('Codex SSH transport recovered', { threadCount: snapshots.length });

@@ -869,7 +869,7 @@ describe('AppServerClient SSH recovery', () => {
   async function startCase(
     snapshotStatus: 'inProgress' | 'completed',
     { waitingOnApproval = false, withChild = false, withSecondRoot = false, missingSecondTurn = false, items = [item] }: {
-      waitingOnApproval?: boolean; withChild?: boolean; withSecondRoot?: boolean;
+      waitingOnApproval?: boolean | 'second-root'; withChild?: boolean; withSecondRoot?: boolean;
       missingSecondTurn?: boolean; items?: Array<{ id: string; type: string; text?: string; server?: string; tool?: string }>;
     } = {},
   ) {
@@ -877,7 +877,9 @@ describe('AppServerClient SSH recovery', () => {
     const replacement = new RespondingTransport({
       [Method.Initialize]: initialize,
       [Method.ThreadResume]: (params: { threadId: string }) => ({
-        thread: { id: params.threadId, status: { type: 'active', activeFlags: waitingOnApproval ? ['waitingOnApproval'] : [] } },
+        thread: { id: params.threadId, status: {
+          type: 'active', activeFlags: waitingOnApproval === true || waitingOnApproval === params.threadId ? ['waitingOnApproval'] : [],
+        } },
       }),
       [Method.ThreadTurnsList]: (params: { threadId: string }) => ({
         data: missingSecondTurn && params.threadId === 'second-root' ? [] : [{
@@ -886,6 +888,7 @@ describe('AppServerClient SSH recovery', () => {
         }],
       }),
       [Method.TurnInterrupt]: {},
+      [Method.ThreadUnsubscribe]: { status: 'unsubscribed' },
     });
     const transport = Object.assign(
       new RespondingTransport({ [Method.Initialize]: initialize, [Method.TurnStart]: { turn: { id: turnId } } }),
@@ -997,9 +1000,11 @@ describe('AppServerClient SSH recovery', () => {
     }
   });
 
-  it('delivers a verified completed turn before failing recovery of an unconfirmed sibling task', async () => {
+  it.each(['unconfirmed', 'interactive'] as const)('delivers a verified completed turn before failing recovery of an %s sibling', async failure => {
     const { client, transport, fail, completedThreads, received } = await startCase('completed', {
-      withSecondRoot: true, missingSecondTurn: true,
+      withSecondRoot: true,
+      missingSecondTurn: failure === 'unconfirmed',
+      waitingOnApproval: failure === 'interactive' ? 'second-root' : false,
     });
     fail.mockImplementation(() => { received.push('failure'); });
     try {
@@ -1007,6 +1012,20 @@ describe('AppServerClient SSH recovery', () => {
       await vi.waitFor(() => expect(fail).toHaveBeenCalledTimes(1));
       expect(received).toEqual(['item', 'turn', 'failure']);
       expect(completedThreads).toEqual([threadId]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('dispatches a new unsubscribe only after SSH recovery', async () => {
+    const { client, transport, replacement, fail } = await startCase('completed', { withSecondRoot: true });
+    try {
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      const params = { threadId };
+      await expect(client.request(Method.ThreadUnsubscribe, params)).resolves.toEqual({ status: 'unsubscribed' });
+      expect(transport.lines.map(line => JSON.parse(line).method)).not.toContain(Method.ThreadUnsubscribe);
+      expect(JSON.parse(replacement.lines.at(-1)!)).toMatchObject({ method: Method.ThreadUnsubscribe, params });
+      expect(fail).not.toHaveBeenCalled();
     } finally {
       await client.close();
     }

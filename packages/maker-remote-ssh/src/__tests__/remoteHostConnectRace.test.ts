@@ -351,6 +351,11 @@ describe('RemoteHost arm/disconnect race', () => {
           .then(() => originalResult('ready'), (error: Error) => originalResult(error.message));
         const newTask = host.connect()
           .then(() => newTaskResult('ready'), (error: Error) => newTaskResult(error.message));
+        const cancelledCaller = new AbortController();
+        const cancellation = new Error('caller stopped waiting');
+        const cancelledWait = expect(host.connect({ signal: cancelledCaller.signal })).rejects.toBe(cancellation);
+        cancelledCaller.abort(cancellation);
+        await cancelledWait;
         await vi.advanceTimersByTimeAsync(0);
         expect(h.createClient).toHaveBeenCalledTimes(connectionCount);
         expect(host.getStatus()).toBe('reconnecting');
