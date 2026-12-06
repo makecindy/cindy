@@ -374,6 +374,41 @@ it('explains that Bailian must be connected without blaming the model API key', 
   expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.connect' })).toBeTruthy();
 });
 
+// Unit/jsdom: Settings renders monthly quota and credit details from the same snapshot.
+it('shows Command Code monthly credits only when the provider reports the grant', async () => {
+  const provider = {
+    id: 'command-code',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+  const now = Date.now();
+  const weekly = { id: 'weekly', usedPercent: 53, resetsAt: null };
+  const monthly = { id: 'monthly', usedPercent: 25, resetsAt: now + 86_400_000 };
+  const fetchProviderAccountUsage = vi.fn();
+  const ready = {
+    status: 'ready', stale: false, snapshot: {
+      kind: 'command-code-quota', planId: 'goat', fetchedAt: now,
+      monthlyCredits: 75, monthlyCreditsGranted: 100, windows: [weekly, monthly],
+    },
+  };
+  fetchProviderAccountUsage.mockResolvedValue(ready);
+  (window as unknown as { electronAPI: unknown }).electronAPI = { maker: { fetchProviderAccountUsage } };
+  const known = render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('75%')).toBeTruthy();
+  expect(screen.getByText('GOAT')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.commandCode.creditsLine')).toBeTruthy();
+  known.unmount();
+
+  fetchProviderAccountUsage.mockResolvedValue({
+    ...ready, snapshot: { ...ready.snapshot, monthlyCreditsGranted: null, windows: [weekly] },
+  });
+  render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('47%')).toBeTruthy();
+  expect(screen.queryByText('providerAccountUsage.commandCode.creditsLine')).toBeNull();
+});
+
 // 测试价值
 // - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard 渲染 MiMo Token Plan 档位、余量、
 //   credits 明细、官网用量入口和鉴权错误，并在传入远端 reader（云端设置跨版本场景）时不渲染。
