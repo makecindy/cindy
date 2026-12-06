@@ -297,6 +297,100 @@ describe('subscriptionCapacity', () => {
     expect(rolled.record.active?.windowUsd).toBe(0);
   });
 
+  it('keeps the segment through a small dip while the reported reset time stays put', () => {
+    // 2026-12-04 (a Claude Max account): its usage endpoint (integer) and SDK headers (decimal)
+    // alternate, and a reading 0.6 points under the last one restarted the window although
+    // resetsAt never moved, wiping two calibrated segments ($81 of local spend).
+    const observe = (
+      record: SubscriptionCapacityPoolRecord | undefined,
+      usedPercent: number,
+      atMs: number,
+      resetsAtMs = RESET_MS,
+    ) => observeCapacityQuota(record, {
+      accountScopeKey: 'anthropic:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usedPercent,
+      resetsAtMs,
+      windowMinutes: WEEK_MINUTES,
+      atMs,
+      percentPrecision: 'integer',
+    }).record;
+    let record = observe(undefined, 40, BASE_MS);
+    record = recordCapacityTurn(record, {
+      accountScopeKey: 'anthropic:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usd: 30,
+      tokens: 1_000_000,
+      atMs: BASE_MS + 60_000,
+    })!;
+    record = observe(record, 41.6, BASE_MS + 120_000);
+    record = observe(record, 41, BASE_MS + 180_000);
+    expect(record.active).toMatchObject({ baselineUsedPercent: 40, segmentUsd: 30, windowUsd: 30 });
+    record = observe(record, 46, BASE_MS + 240_000);
+    expect(record.samples).toMatchObject([{ deltaPercent: 6, usd: 30, fullUsd: 500 }]);
+
+    // A larger drop, or a reset time that moved, is still a new window.
+    expect(observe(record, 43.5, BASE_MS + 300_000).active)
+      .toMatchObject({ baselineUsedPercent: 43.5, windowUsd: 0 });
+    expect(observe(record, 45.5, BASE_MS + 300_000, RESET_MS + 7 * 86_400_000).active)
+      .toMatchObject({ baselineUsedPercent: 45.5, windowUsd: 0 });
+  });
+
+  it('drops integer-percent samples kept from before the 5-point threshold', () => {
+    // A Codex account kept six Δp=3 samples recorded before integer pools needed 5 points. Each
+    // carries up to ±33% rounding error, and together they set the P75 of its estimate.
+    const sample = (deltaPercent: number, fullUsd: number, observedAtMs: number) => ({
+      resetsAtMs: RESET_MS,
+      deltaPercent,
+      usd: (fullUsd * deltaPercent) / 100,
+      tokens: 1_000_000,
+      cacheReadTokens: 0,
+      fullUsd,
+      fullTokens: 100_000_000,
+      turnCount: 1,
+      observedAtMs,
+    });
+    const stored = parseSubscriptionCapacityFile({
+      version: 1,
+      pools: {
+        'openai:a|weekly': {
+          accountScopeKey: 'openai:a',
+          poolKey: CAPACITY_WEEKLY_POOL_KEY,
+          windowMinutes: WEEK_MINUTES,
+          updatedAtMs: BASE_MS - 1_000,
+          active: null,
+          samples: [
+            sample(3, 900, BASE_MS - 5_000),
+            sample(3, 1_000, BASE_MS - 4_000),
+            sample(3, 1_100, BASE_MS - 3_000),
+            sample(6, 400, BASE_MS - 2_000),
+            sample(8, 420, BASE_MS - 1_000),
+          ],
+        },
+      },
+    }).pools['openai:a|weekly']!;
+    expect(computeCapacityEstimate(stored, { nowMs: BASE_MS })).toMatchObject({ sampleCount: 5, fullUsd: 1_000 });
+
+    const { record } = observeCapacityQuota(stored, {
+      accountScopeKey: 'openai:a',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usedPercent: 20,
+      resetsAtMs: RESET_MS,
+      windowMinutes: WEEK_MINUTES,
+      atMs: BASE_MS,
+      percentPrecision: 'integer',
+    });
+    expect(record.samples.map((entry) => entry.deltaPercent)).toEqual([6, 8]);
+    expect(computeCapacityEstimate(record, { nowMs: BASE_MS })).toMatchObject({
+      status: 'ready',
+      sampleCount: 2,
+      fullUsd: 415,
+    });
+    // The pool stays integer after a restart.
+    expect(parseSubscriptionCapacityFile({ version: 1, pools: { pool: record } }).pools.pool)
+      .toMatchObject({ percentPrecision: 'integer' });
+  });
+
   it('waits until Δp >= 3% before emitting a sample so integer rounding noise does not distort estimates', () => {
     let record: SubscriptionCapacityPoolRecord | undefined;
     ({ record } = observeCapacityQuota(record, {

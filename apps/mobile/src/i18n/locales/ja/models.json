@@ -190,6 +190,10 @@
     "picker": {
       "switched": "「{{name}}」でこのタスクを {{model}} に切り替えました",
       "switchUnavailable": "「{{name}}」には、今このタスクで使えるソースがありません。モデルは変更していません。",
+      "switchUnavailableWhy": "「{{name}}」には、今このタスクで使えるソースがありません。モデルは変更していません。{{reasons}}。",
+      "skippedSource": "{{source}}：{{reason}}",
+      "switchFailedWhy": "「{{name}}」に切り替えられませんでした：{{reason}}",
+      "taskGone": "このタスクが見つかりません。削除またはアーカイブされた可能性があります。",
       "selectedRouteUnavailable": "選択したルートには現在利用できるソースがないため、メッセージは送信されていません。",
       "chooseUnavailable": "「{{name}}」には今使えるソースがないため、選択しませんでした。",
       "managedBy": "「{{name}}」で継続管理中",

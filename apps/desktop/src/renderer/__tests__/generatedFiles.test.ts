@@ -1,3 +1,4 @@
+import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -30,6 +31,22 @@ describe('isExplicitFailedToolResult', () => {
 });
 
 describe('collectGeneratedFiles', () => {
+  it.each(['Write', 'write'])('retains the generated ACP %s target across repeated compaction', toolName => {
+    const path = '/work/report.txt ';
+    const input = { file_path: '/work/other.txt', content: 'x'.repeat(10000) };
+    const acp = { kind: 'edit', path };
+    const compact = compactAcpToolInput(toolName, input, acp);
+    for (const args of [input, compact, compactAcpToolInput(toolName, compact, acp)]) {
+      const row = { ...toolUse(toolName, args), acp };
+      expect(collectGeneratedFiles([row], WORKDIR).map(file => file.path)).toEqual([path]);
+      expect(collectGeneratedFiles([{ ...row, toolName: 'Edit' }], WORKDIR)).toEqual([]);
+      expect(collectGeneratedFiles([{ ...row, mcpToolName: 'mcp:server:lookup' }], WORKDIR)).toEqual([]);
+    }
+    const absent = { kind: 'edit' };
+    const over = compactAcpToolInput(toolName, { file_path: 'x'.repeat(4097), path: 'other.txt' }, absent);
+    expect(collectGeneratedFiles([{ ...toolUse(toolName, over), acp: absent }], WORKDIR)).toEqual([]);
+  });
+
   // Tier 1: the paired successful pack is the evidence for a generated plugin package;
   // an identically named tool from another server or a publish hint is not.
   it('carries the local Forge package into the turn and ignores publish tickets', () => {

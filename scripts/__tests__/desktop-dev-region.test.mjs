@@ -290,3 +290,18 @@ test("explicit endpoint option rejects missing, duplicate and conflicting choice
   assert.throws(() => resolveDesktopDevStartupConfig({ argv: ["--endpoints-file=a"], env: { XDT_ENDPOINTS_CDN: "1" } }), /cannot be combined/);
   assert.throws(() => resolveDesktopDevStartupConfig({ argv: ["--endpoints-file=a"], env: {}, mode: "local" }), /only supports remote/);
 });
+
+test("direct desktop launchers strip the inherited dev terminal guard before spawning Forge", () => {
+  for (const mode of ["local", "remote"]) {
+    const wrapper = fileURLToPath(new URL("../../apps/desktop/scripts/dev-" + mode + "-env.mjs", import.meta.url));
+    const child = spawnSync(process.execPath, [wrapper, process.execPath, "-e",
+      "process.stdout.write(process.env.CINDY_DEV_TERMINAL_SPAWNED ?? 'unset')",
+    ], { encoding: "utf8", env: {
+      ...process.env,
+      CINDY_DEV_TERMINAL_SPAWNED: "1",
+      XDT_ENDPOINT_MANIFEST_FILE: "config/endpoint.json",
+    } });
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stdout, "unset", mode);
+  }
+});

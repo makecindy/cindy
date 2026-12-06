@@ -51,6 +51,8 @@ vi.mock('react-i18next', () => ({
             ? '每周'
             : key === 'todaySpend.unit.hour'
               ? '小时'
+              : key === 'quotaCard.monthlyLabel'
+                ? '月度配额'
               : key,
     i18n: { language: 'en' },
   }),
@@ -95,6 +97,113 @@ afterEach(() => {
 });
 
 describe('provider weekly quota identity and windows', () => {
+  it('shows the limiting monthly Coding Plan window in the model rail', async () => {
+    const now = Date.now();
+    reads.codex.mockReturnValue({ snapshot: null });
+    const coding = provider('bailian-coding-picker', {
+      source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { codex: {
+        upstream: 'https://coding.dashscope.aliyuncs.com/v1',
+        authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding',
+      } },
+    });
+    const fetchProviderAccountUsage = vi.fn().mockResolvedValue({
+      status: 'ready', stale: false,
+      snapshot: { kind: 'bailian-coding-quota', level: 'pro', fetchedAt: now, windows: [
+        { id: 'per5Hour', remaining: 60, total: 100, resetsAt: now + 3_600_000 },
+        { id: 'perWeek', remaining: 800, total: 1000, resetsAt: null },
+        { id: 'perBillMonth', remaining: 30, total: 1000, resetsAt: null },
+      ] },
+    });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(<UnifiedModelRail items={[{ kind: 'provider', providerId: coding.id }]} active={{ kind: 'all' }}
+        providers={[coding]} providerLabel={() => 'Bailian'} onSelect={() => {}} providerUsage={{ deviceId: 'self-a' }} />);
+      await act(async () => {});
+      expect(view.container.querySelector('[data-weekly-remaining="3"]')).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // Unit/jsdom: the IPC snapshot reaches both picker surfaces, without treating
+  // a monthly reset as a week or borrowing the local account on a remote device.
+  it('shows Bailian Personal monthly quota in the source details and rail only while current and local', async () => {
+    vi.useFakeTimers();
+    const now = Date.UTC(2026, 11, 6);
+    vi.setSystemTime(now);
+    reads.codex.mockReturnValue({ snapshot: null });
+    const preset = 'aliyun-bailian-token-plan-cn';
+    const personal = provider('bailian-picker-test', {
+      source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { codex: {
+        upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        authStrategy: 'api-key-header', catalogPresetId: preset, usagePresetId: preset,
+      } },
+    });
+    const fetchProviderAccountUsage = vi.fn().mockResolvedValue({
+      status: 'ready', stale: false,
+      snapshot: { kind: 'bailian-personal-quota', usedPercent: 23, resetsAt: now + 2 * 3_600_000, fetchedAt: now },
+    });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    const picker = (p: ProviderView, deviceId: string | null) => (
+      <ModelSourceUsageProvider providers={[p]} scope={{ deviceId }}>
+        <UnifiedModelRail items={[{ kind: 'provider', providerId: p.id }]} active={{ kind: 'all' }}
+          providers={[p]} providerLabel={() => 'Bailian'} onSelect={() => {}} providerUsage={{ deviceId }} />
+        <ModelSourceDetails providerId={p.id} label="Bailian" modelId="qwen" />
+      </ModelSourceUsageProvider>
+    );
+    try {
+      const view = render(picker(personal, 'self-a'));
+      await act(async () => {});
+      // Each surface reads the existing IPC. The host shares one pending/cache entry.
+      expect(fetchProviderAccountUsage.mock.calls).toEqual(Array(2).fill([{
+        providerId: personal.id, forceRefresh: false,
+      }]));
+      const details = () => view.container.querySelector('[data-model-source-details]');
+      const rail = () => view.container.querySelector('[data-rail-item="provider:bailian-picker-test"]');
+      expect(details()?.textContent).toBe('Bailian·2小时 77%');
+      expect(rail()?.querySelector('[data-weekly-remaining="77"]')).not.toBeNull();
+      expect(rail()?.getAttribute('aria-description')).toBe('月度配额 · 剩余 77%');
+
+      vi.setSystemTime(now + 2 * 3_600_000);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(details()?.textContent).toBe('Bailian');
+      expect(rail()?.querySelector('[data-weekly-remaining]')).toBeNull();
+
+      fetchProviderAccountUsage.mockClear();
+      view.rerender(picker(personal, 'remote-peer'));
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).not.toHaveBeenCalled();
+      expect(details()?.textContent).toBe('Bailian');
+      expect(rail()?.querySelector('[data-weekly-remaining]')).toBeNull();
+
+      const team = 'aliyun-bailian-token-plan-team-cn';
+      view.rerender(picker({ ...personal, routing: { codex: {
+        ...personal.routing.codex!, catalogPresetId: team, usagePresetId: team,
+      } } }, null));
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).not.toHaveBeenCalled();
+      expect(rail()?.querySelector('[data-weekly-remaining]')).toBeNull();
+
+      view.unmount();
+      const routeId = 'sroute:auto:bailian-picker-test';
+      const route = render(<UnifiedModelRail
+        items={[{ kind: 'provider', providerId: routeId }]} active={{ kind: 'all' }}
+        providers={[{ ...personal, id: routeId }]}
+        providerLabel={() => 'Automatic route'} onSelect={() => {}} providerUsage={{ deviceId: null }}
+        routeUsageMember={() => ({ provider: personal, agentDeviceId: null })}
+      />);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).not.toHaveBeenCalled();
+      expect(route.container.querySelector('[data-weekly-remaining]')).toBeNull();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   // User report / unit: created OpenAI providers lost rail and summary quotas
   // when the connection ID was treated as the account kind. Existing pool
   // fixtures carry both Claude and Codex windows, hiding that mismatch;
@@ -600,6 +709,58 @@ describe('provider weekly quota identity and windows', () => {
 });
 
 describe('provider rail weekly remaining bars', () => {
+  it.each([true, false])('keeps the GLM tier after the short window resets (weekly window: %s)', async hasWeekly => {
+    vi.useFakeTimers();
+    const now = Date.UTC(2026, 8, 12);
+    vi.setSystemTime(now);
+    const glm = provider('zhipu-coding-plan-cn', {
+      auth: { method: 'apiKey' },
+      access: { kind: 'api' },
+      routing: { 'claude-code': { upstream: 'https://open.bigmodel.cn/api/anthropic', authStrategy: 'api-key-header' } },
+    });
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'zhipu-coding-plan-quota', level: 'max', noPlan: false, fetchedAt: now,
+        fiveHour: { usedPercent: 100, resetsAt: now + 2_000 },
+        weekly: hasWeekly ? { usedPercent: 30, resetsAt: null } : null,
+      },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const { container } = render(
+        <UnifiedModelRail
+          items={[{ kind: 'provider', providerId: glm.id }]}
+          active={{ kind: 'all' }}
+          providers={[glm]}
+          providerLabel={() => 'GLM'}
+          onSelect={() => {}}
+          providerUsage={{ deviceId: null }}
+        />,
+      );
+      await act(async () => {});
+      const button = screen.getByRole('button', { name: 'GLM' });
+      const bar = () => container.querySelector('[data-weekly-remaining]');
+      expect(bar()?.getAttribute('data-weekly-remaining')).toBe('0');
+      expect(bar()?.getAttribute('data-cycle-remaining')).toBe(hasWeekly ? '70' : null);
+      expect(button.getAttribute('aria-description')).toContain('MAX');
+      expect(button.getAttribute('aria-description')).toContain('剩余 0% · 2todaySpend.unit.second');
+      if (hasWeekly) expect(button.getAttribute('aria-description')).toContain('每周 · 剩余 70%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      if (hasWeekly) {
+        expect(bar()?.getAttribute('data-weekly-remaining')).toBe('70');
+        expect(bar()?.hasAttribute('data-cycle-remaining')).toBe(false);
+      } else {
+        expect(bar()).toBeNull();
+      }
+      expect(button.getAttribute('aria-description')).toContain('MAX');
+      expect(button.getAttribute('aria-description')).not.toContain('剩余 0%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['openai', 'anthropic', 'xai', 'independent'])(
     'shows %s account identity without quota and updates it with the directory',
     async (id) => {

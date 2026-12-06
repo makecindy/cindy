@@ -375,7 +375,7 @@ describe('armShutdownHardKillWatchdog', () => {
     expect(cmd).toBe('/bin/sh');
     // 杀前身份校验(review P1 两轮):命令行匹配区分不了同一 App 的两次运行
     // (更新器重启的新实例复用 PID 会被误杀), 所以布防时先捕获进程创建时间
-    // (lstart), 补刀前重取比对;不一致 = PID 已易主, 放弃。execPath grep 保留
+    // (lstart), 补刀前重取比对;不一致 = PID 已被复用, 放弃。execPath grep 保留
     // 作第二道校验。
     expect(args).toEqual([
       '-c',

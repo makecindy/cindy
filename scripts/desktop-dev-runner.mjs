@@ -38,14 +38,16 @@ const restartedRequestIds = new Set();
 startChild();
 
 function startChild() {
+  const childEnv = {
+    ...withoutInheritedCliProxyBridgeEnv(process.env),
+    COREPACK_ENABLE_AUTO_PIN: '0',
+    XDT_DESKTOP_DEV_RELAUNCH_SIGNAL_FILE: relaunchSignalPath,
+    ...(invocation.env ?? {}),
+  };
+  delete childEnv.CINDY_DEV_TERMINAL_SPAWNED;
   const child = spawn(command, args, {
     cwd: rootDir,
-    env: {
-      ...withoutInheritedCliProxyBridgeEnv(process.env),
-      COREPACK_ENABLE_AUTO_PIN: '0',
-      XDT_DESKTOP_DEV_RELAUNCH_SIGNAL_FILE: relaunchSignalPath,
-      ...(invocation.env ?? {}),
-    },
+    env: childEnv,
     stdio: 'inherit',
     windowsHide: false,
     shell: invocation.shell,

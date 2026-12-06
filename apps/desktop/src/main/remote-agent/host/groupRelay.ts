@@ -20,7 +20,7 @@ export function relayKeyFor(guestController: string): string {
 
 /**
  * 受邀者的转分享键(32 位十六进制，provider-sharing.md §4.3)：按本机分享给他的那个分享与成员派生，同一个人从
- * 哪台电脑来都相同(relay 键按设备分)。分享来的组内电脑的主人按这个键逐人同意；不含身份信息。
+ * 哪台电脑来都相同(relay 键按设备分)。分享来的组内电脑的拥有者按这个键逐人同意；不含身份信息。
  */
 export function reshareKeyFor(shareId: string, memberId: string): string {
   return createHash('sha256').update(`provider-group-reshare\0${shareId}\0${memberId}`).digest('hex').slice(0, 32);

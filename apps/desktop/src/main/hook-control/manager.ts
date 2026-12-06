@@ -1210,7 +1210,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   function activateCurrentAccount(): void {
     if (accountActive || disposed) return;
     accountActive = true;
-    // 新账号的档位要重新拉 —— 沿用上一位主人的选择就是串台。
+    // 新账号的档位要重新拉 —— 沿用上一位用户的选择就是串台。
     resetTelegramEmojiReactions();
     // 群窗口生命周期兼容入口(永久保留模式下是 no-op)。仍纳入
     // pendingAccountOps，保证未来若恢复本地维护动作也受账号 DB 边界保护。
@@ -1437,8 +1437,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
    * 缓存里那个档位是**谁的**。
    *
    * 档位是 per-binding 的用户设置。换绑(A → B)时如果只是重新拉一次而不先作废
-   * 旧值, B 的设置到达之前的每一次派发都会按 A 的选择发表情 —— 上一位主人关了
-   * 表情、新主人开着(或反过来)都会串号。
+   * 旧值, B 的设置到达之前的每一次派发都会按 A 的选择发表情 —— 上一位用户关了
+   * 表情、新用户开着(或反过来)都会串号。
    */
   let telegramEmojiReactionsBindingId: string | null = null;
 
@@ -1457,8 +1457,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   /**
    * 账号切换/停用时把档位打回**未知**, 而不是打回基线。
    *
-   * 档位是 per-binding 的用户设置 —— 换个账号还沿用上一位主人的选择就是串台;
-   * 而拿基线顶上同样不对: 新主人可能正是把表情关掉的那个, 在他的值到达前发
+   * 档位是 per-binding 的用户设置 —— 换个账号还沿用上一位用户的选择就是串台;
+   * 而拿基线顶上同样不对: 新用户可能正是把表情关掉的那个, 在他的值到达前发
    * 一轮 minimal 就是无视他的选择。未知期间一帧不发, 等 hydrate 落定。
    * 与 serverFeatures 的清理同理由: 留着比没有更糟。
    */
@@ -1767,10 +1767,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   function persistLaneBinding(lane: NeutralProviderLane, view: ProviderBindingView): void {
     // 档位是 per-binding 的: 绑定确认(首绑 / 改绑)之后才知道该读谁的设置, 而
     // 绑定确认往往发生在连接之后 —— 只在连接就绪时拉一次会漏掉这一路。撤销 /
-    // 换绑则回到基线, 不把上一位主人的选择留给下一个。
+    // 换绑则回到基线, 不把上一位用户的选择留给下一个。
     if (lane.config.provider === 'telegram') {
       if (view.state === 'confirmed') {
-        // 换绑: 先把旧主人的档位作废再拉新的。不作废的话, B 的设置到达之前
+        // 换绑: 先把旧用户的档位作废再拉新的。不作废的话, B 的设置到达之前
         // 每一次派发都按 A 的选择发表情 —— 配置串号。同一个 binding 的重复
         // confirmed 不清, 免得把已经就绪的档位打回未知、白白漏发一批。
         if ((view.bindingId ?? null) !== telegramEmojiReactionsBindingId) {

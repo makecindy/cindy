@@ -17,7 +17,12 @@ import {
   reconcilePendingSafeDirectoryCleanups,
   suggestName,
 } from '../../../desktop/src/main/worktree/WorktreeManager.js';
-import { readOriginDefaultBranch } from '../../../desktop/src/main/worktree/branchSync.js';
+import {
+  readBranchSyncStatus,
+  readOriginDefaultBranch,
+  type BranchSyncReadOptions,
+} from '../../../desktop/src/main/worktree/branchSync.js';
+import { createReadOnlyGitBudget, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { inventoryWorktree as inventoryWorktreeDirect } from '../../../desktop/src/main/worktree/recoveryArchiveIO.js';
 import {
   getWorktreeRestoreStatus,
@@ -25,11 +30,29 @@ import {
   restoreWorktreeForSession,
 } from '../../../desktop/src/main/worktree/restore.js';
 import { configureRestoreRecoveryPorts } from '../../../desktop/src/main/worktree/restoreRecoveryPorts.js';
+import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
+import type { BranchSyncRequest } from '../../../desktop/src/shared/worktreeBranchSync.js';
 import { configureWorktreeStoreDbSync } from '../../../desktop/src/main/worktree/worktreeStoreCore.js';
-import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { getDbClient, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { eq } from 'drizzle-orm';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import {
+  projectWorktreeRegistry,
+  readOwnerWorktreeScope,
+  type OwnerStampLike,
+} from './worktree-read-scope.js';
+
+export type HostBranchSyncReadOptions = ReadOnlyGitBudget & Required<Pick<BranchSyncReadOptions, 'resolveAuthorizedCheckout'>>;
+
+export function detectHostWorktreeForRead(cwd: string, options?: ReadOnlyGitBudget) {
+  const budget = createReadOnlyGitBudget(options);
+  return detectCwd(cwd, {
+    repairSafeDirectory: false,
+    signal: budget.signal,
+    deadlineAtMs: budget.deadlineAtMs,
+  });
+}
 
 /**
  * Windows legacy packaged-Desktop guard for Host worktree recovery.
@@ -75,6 +98,9 @@ export function createHostLegacyWorktreeRuntimeGuard(
  * Bind the shared Git lifecycle to this Host's profile. The general archive/recovery
  * recycler remains Desktop-only; the narrow precreated flow uses preserveDirty and
  * never enters that port.
+ *
+ * Browse reads use a separate read-only contract: no profile directory is created, no Git
+ * ownership/config repair, and the shared registry is projected onto the current owner.
  */
 export function createHostWorktreeLifecycle(
   profileDir: string,
@@ -82,9 +108,14 @@ export function createHostWorktreeLifecycle(
     legacyRuntimeGuard?: ReturnType<typeof createHostLegacyWorktreeRuntimeGuard>;
   },
 ) {
-  // runtimeLeases.readWorktreeRuntimePaths requires the registry directory even
-  // when this Host has no Desktop instance record of its own.
-  fs.mkdirSync(path.join(profileDir, '.dev-instances'), { recursive: true });
+  // runtimeLeases.readWorktreeRuntimePaths requires the registry directory, but only a
+  // mutation needs it: a browse read must leave a fresh profile byte-for-byte unchanged.
+  let registryDirectoryReady = false;
+  const ensureWriteEntry = () => {
+    if (registryDirectoryReady) return;
+    fs.mkdirSync(path.join(profileDir, '.dev-instances'), { recursive: true });
+    registryDirectoryReady = true;
+  };
   const legacyRuntimeGuard =
     options?.legacyRuntimeGuard ?? createHostLegacyWorktreeRuntimeGuard(profileDir);
   const cancellation = createPrecreatedCancellation({
@@ -113,23 +144,69 @@ export function createHostWorktreeLifecycle(
     },
   });
 
+  /** Entries this account may see; anything unattributable in the shared registry stays hidden. */
+  const registryForOwner = async (
+    owner: OwnerStampLike,
+    client?: CurrentDbClientSnapshot | null,
+  ) => {
+    const [entries, scope] = await Promise.all([
+      readWorktreesForRead(profileDir),
+      readOwnerWorktreeScope(client),
+    ]);
+    return projectWorktreeRegistry(entries, scope, owner);
+  };
+
   return {
-    async detect(cwd: string) {
-      const result = await detectCwd(cwd);
-      // The Host does not expose the main-checkout switch invoked by this flag.
+    async detect(cwd: string, options?: ReadOnlyGitBudget) {
+      const result = await detectCwd(cwd, options);
       return { ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
     },
-    async listBranches(baseRepo: string) {
+    async listBranches(baseRepo: string, options?: ReadOnlyGitBudget) {
+      const budget = createReadOnlyGitBudget(options);
       const branches = await listBranches(baseRepo);
-      const remoteDefaultBranch = await readOriginDefaultBranch(baseRepo).catch(() => undefined);
+      const remoteDefaultBranch = await readOriginDefaultBranch(baseRepo, {
+        readOnly: true,
+        ...budget,
+      }).catch(() => undefined);
       return { ...branches, remoteDefaultBranch };
     },
     suggestName,
-    reconcilePendingSafeDirectoryCleanups,
-    createWorktree,
-    discardPrecreatedWorktree,
-    discardPrecreatedWorktreeByRecoveryKey,
-    cancelPrecreatedWorktree,
+    /** Read-only Worktree state for the local client windows (no store or git mutation). */
+    async getForSession(
+      sessionId: string,
+      owner: OwnerStampLike,
+      client?: CurrentDbClientSnapshot | null,
+    ) {
+      const entries = await registryForOwner(owner, client);
+      return entries.find((meta) => meta.sessionId === sessionId) ?? null;
+    },
+    async listAll(owner: OwnerStampLike, client?: CurrentDbClientSnapshot | null) {
+      return registryForOwner(owner, client);
+    },
+    branchSyncStatus: (request: BranchSyncRequest, options: HostBranchSyncReadOptions) =>
+      readBranchSyncStatus(request, { readOnly: true, ...options }),
+    reconcilePendingSafeDirectoryCleanups: (...args: Parameters<typeof reconcilePendingSafeDirectoryCleanups>) => {
+      ensureWriteEntry();
+      return reconcilePendingSafeDirectoryCleanups(...args);
+    },
+    createWorktree: (...args: Parameters<typeof createWorktree>) => {
+      ensureWriteEntry();
+      return createWorktree(...args);
+    },
+    discardPrecreatedWorktree: (...args: Parameters<typeof discardPrecreatedWorktree>) => {
+      ensureWriteEntry();
+      return discardPrecreatedWorktree(...args);
+    },
+    discardPrecreatedWorktreeByRecoveryKey: (
+      ...args: Parameters<typeof discardPrecreatedWorktreeByRecoveryKey>
+    ) => {
+      ensureWriteEntry();
+      return discardPrecreatedWorktreeByRecoveryKey(...args);
+    },
+    cancelPrecreatedWorktree: (...args: Parameters<typeof cancelPrecreatedWorktree>) => {
+      ensureWriteEntry();
+      return cancelPrecreatedWorktree(...args);
+    },
     async getRestoreStatus(sessionId: string) {
       if (await hasUnsupportedEncryptedWorktreeRecovery(sessionId)) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Legacy encrypted worktree recovery requires the desktop app');
@@ -140,6 +217,7 @@ export function createHostWorktreeLifecycle(
       if (await hasUnsupportedEncryptedWorktreeRecovery(sessionId)) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Legacy encrypted worktree recovery requires the desktop app');
       }
+      ensureWriteEntry();
       try {
         return await legacyRuntimeGuard(async (isHeld) => {
           if (!isHeld()) {
@@ -165,6 +243,7 @@ export function createHostWorktreeLifecycle(
     },
     /** A precreated Worktree is registered before its session row exists. */
     async backfillWorktreePath(sessionId: string): Promise<void> {
+      ensureWriteEntry();
       const meta = getForSession(sessionId);
       if (meta?.path) await syncWorktreePath(sessionId, meta.path);
     },

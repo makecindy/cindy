@@ -40,10 +40,11 @@ afterEach(() => {
 
 function stubCommandLists(
   skillResult: { success: boolean; skills?: UnifiedCommand[] },
-  sources: { desktopCommands?: UnifiedCommand[]; agentCommands?: UnifiedCommand[] } = {},
+  sources: { desktopCommands?: UnifiedCommand[]; agentCommands?: UnifiedCommand[]; hostClientMode?: boolean } = {},
 ) {
   vi.stubGlobal('window', {
     electronAPI: {
+      hostClientMode: sources.hostClientMode,
       maker: {
         listDesktopCommands: vi.fn(async () => ({
           success: true,
@@ -68,6 +69,32 @@ it('warns once per conflict while preserving command precedence across rebuilds'
   expect(warnings()).toHaveLength(1);
   expect(mergeCommands([], [{ kind: 'agent-builtin', name: preferred.name, description: 'builtin' }], [preferred])).toEqual([preferred]);
   expect(warnings()).toHaveLength(2);
+});
+
+// §3.2: source rejection must not flip the client's capability policy.
+it.each([false, true])('filters official Learn in client mode when the desktop source rejects (%s)', async (rejectDirectory) => {
+  const personal = skill({ name: 'learn', source: 'user' });
+  const jumpSkill = skill({ name: 'jump-session' });
+  const jump: UnifiedCommand = { kind: 'desktop', name: 'jump-session', description: '' };
+  const agent: UnifiedCommand = { kind: 'agent-builtin', name: 'compact', description: '' };
+  stubCommandLists({ success: true, skills: [
+    jumpSkill,
+    skill({ name: 'learn', builtIn: true, description: CINDY_LEARN_SOURCE_DESCRIPTION }),
+    personal,
+  ] }, { desktopCommands: [jump], agentCommands: [agent], hostClientMode: true });
+  if (rejectDirectory) {
+    vi.mocked(window.electronAPI.maker.listDesktopCommands).mockRejectedValueOnce(Error('fixture IPC unavailable'));
+  }
+  await expect(loadAllCommands('claude-code', null))
+    .resolves.toEqual([jumpSkill, personal, ...(rejectDirectory ? [] : [jump]), agent]);
+});
+
+it('keeps the parent embedded name precedence and official Learn', async () => {
+  const jumpSkill = skill({ name: 'jump-session' });
+  const jump: UnifiedCommand = { kind: 'desktop', name: 'jump-session', description: '' };
+  const learn = skill({ name: 'learn', builtIn: true, description: CINDY_LEARN_SOURCE_DESCRIPTION });
+  stubCommandLists({ success: true, skills: [jumpSkill, learn] }, { desktopCommands: [jump] });
+  await expect(loadAllCommands('claude-code', null)).resolves.toEqual([learn, jumpSkill]);
 });
 
 describe('loadAllCommands Learn fallback', () => {

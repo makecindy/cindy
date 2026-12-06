@@ -1,5 +1,5 @@
 /**
- * 企业微信个人 bot 的控制文案包。文案跟随主人在 Cindy 里选的界面语言
+ * 企业微信个人 bot 的控制文案包。文案跟随用户在 Cindy 里选的界面语言
  * (`imBot.text.wecom.*`), 每个叶子在读取 / 调用时现取, 切换语言后下一条消息即生效。
  */
 import type { IMUnsupportedEntry } from '@cindy/im';

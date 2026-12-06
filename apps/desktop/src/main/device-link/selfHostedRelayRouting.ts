@@ -18,7 +18,7 @@ export interface ActiveSelfHostedRelay {
   deviceId: string;
   /** 本机签名私钥种子(base64url),只在内存与安全存储里。 */
   signingSeed: string;
-  /** 主人公钥:核对其他设备证书。 */
+  /** 所有者公钥:核对其他设备证书。 */
   ownerPublicKey: string;
 }
 
