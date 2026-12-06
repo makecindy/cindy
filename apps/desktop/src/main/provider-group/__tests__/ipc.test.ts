@@ -855,8 +855,8 @@ describe('provider management receiver account boundary', () => {
     expect(reply.result).toEqual({ providerId: 'anthropic', config, members: [] });
   });
 
-  // 同账号管理：新增备注与转分享决定共用主人操作入口，受邀者读取仍不在此范围。
-  // PR #7772 的分区摘要同样只允许主人读取；复用真实管理 parser，防止新查询在远程被拒。
+  // 同账号管理：新增备注与转分享决定共用用户操作入口，受邀者读取仍不在此范围。
+  // PR #7772 的分区摘要同样只允许用户读取；复用真实管理 parser，防止新查询在远程被拒。
   it.each([
     { action: 'shared-provider-ids' },
     { action: 'reshare-decide', id: 'rs-pending', decision: 'approve' },
@@ -866,10 +866,30 @@ describe('provider management receiver account boundary', () => {
     expect(parseProviderManagementRequest({ action: 'manage-share', command })).toEqual({ action: 'manage-share', command });
     vi.mocked(executeProviderShareManagementCommand).mockResolvedValueOnce({ ok: true });
     expect(await handleProviderManagementRequest({ action: 'manage-share', command })).toMatchObject({ result: { ok: true } });
-    expect(executeProviderShareManagementCommand).toHaveBeenLastCalledWith(command);
+    expect(executeProviderShareManagementCommand).toHaveBeenLastCalledWith(command, expect.any(Function));
     vi.mocked(parseProviderShareCommand).mockReturnValueOnce({ action: 'received' });
     expect(() => parseProviderManagementRequest({ action: 'manage-share', command: { action: 'received' } }))
       .toThrow(/PERMISSION_DENIED/);
+  });
+
+  it.each([
+    { action: 'set-fast-policy', providerId: 'anthropic', allowFast: true },
+    { action: 'set-visibility', providerId: 'anthropic', visibility: { quota: false } },
+  ] satisfies ProviderShareManagementCommand[])('passes the caller guard to the $action write boundary', async (command) => {
+    vi.mocked(parseProviderShareCommand).mockReturnValueOnce(command);
+    const persist = vi.fn();
+    let authorized = true;
+    vi.mocked(executeProviderShareManagementCommand).mockImplementationOnce(async (_command, assertCurrent) => {
+      await Promise.resolve();
+      authorized = false;
+      assertCurrent?.();
+      persist();
+      return { ok: true };
+    });
+    await expect(handleProviderManagementRequest({ action: 'manage-share', command }, {
+      assertCaller: () => { if (!authorized) throw new Error('caller revoked'); },
+    })).rejects.toThrow('caller revoked');
+    expect(persist).not.toHaveBeenCalled();
   });
 
   // 「用量」块的按天明细(provider-groups.md §7)：只读的分享者查询，和 own-usage 一样经管理通道转交。

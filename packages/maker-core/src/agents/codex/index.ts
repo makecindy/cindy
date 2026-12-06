@@ -4022,6 +4022,10 @@ assertRouteCurrent();
     const sid = opts.sessionId ?? '';
     const log = this.deps.logger.child(sid ? `s:${sid}/codex` : 'codex');
     const reviewMode = opts.reviewMode === true;
+    const hardReadOnly = reviewMode || opts.readOnlyTools === true;
+    if (opts.readOnlyTools && (opts.remoteHostId || opts.deviceHosted)) {
+      throw new AgentStartupStoppedError(new Error('Read-only project access requires a local Codex runtime'));
+    }
     // 设备托管：Codex 在本机运行(本机的登录与供应商)，项目、文件与命令在任务所在电脑上。
     // 那台电脑经隧道提供 Codex 原生的 exec-server 环境，命令、读写与补丁都在那里执行；
     // Cindy 工具也经隧道。opts.workingDir 是本机影子目录。
@@ -5624,20 +5628,21 @@ assertRouteCurrent();
     const currentWireEffort = () =>
       clampEffortForCodex(hosted ? (mutableCatalogModel ?? mutableModel) : mutableModel, mutableEffort);
     let mutablePermissionMode: PermissionMode =
-      reviewMode ? 'ask' : opts.permissionMode ?? 'ask';
-    let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || reviewMode ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
+      hardReadOnly ? 'ask' : opts.permissionMode ?? 'ask';
+    let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || hardReadOnly ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
     let mutableExtraDirs = [...(opts.extraDirs ?? [])];
-    let mutableWritableDirs = [...(opts.writableDirs ?? [])];
+    let mutableWritableDirs = hardReadOnly ? [] : [...(opts.writableDirs ?? [])];
     let autoReviewDirectoryGeneration = 0;
     let reviewReadGrants: Awaited<ReturnType<typeof buildReviewReadGrants>> = [];
-    if (reviewMode) {
+    if (hardReadOnly) {
+      const readPaths = reviewMode ? (opts.reviewReadPaths ?? []) : (opts.extraDirs ?? []);
       try {
         if (process.platform === 'win32') {
-          if ([opts.workingDir, ...(opts.reviewReadPaths ?? [])].some((candidate) => !isWindowsReviewLocalPath(candidate, opts.workingDir))) {
+          if ([opts.workingDir, ...readPaths].some((candidate) => !isWindowsReviewLocalPath(candidate, opts.workingDir))) {
             throw new Error('Windows Cindy Review requires local drive paths; UNC shares, device paths and alternate data streams are not supported. Use a local copy before retrying Review.');
           }
         }
-        reviewReadGrants = await buildReviewReadGrants(opts.workingDir, opts.reviewReadPaths ?? []);
+        reviewReadGrants = await buildReviewReadGrants(opts.workingDir, readPaths);
         if (process.platform === 'win32' && reviewReadGrants.some((grant) => !isWindowsReviewLocalPath(grant.realPath, opts.workingDir))) {
           throw new Error('Windows Cindy Review requires evidence paths that resolve to a local drive. Use a local copy before retrying Review.');
         }
@@ -5665,7 +5670,7 @@ assertRouteCurrent();
     // "武装"态 —— send 消耗它并立即 emit plan_mode_changed(false) 让勾选熄灭;
     // 本轮「计划 → 审阅 → 修订/批准」循环由 planCycleActive 承载:
     // 修订 turn 保持 plan, 批准/取消/计划轮空跑(没产出计划)/turn 失败都会结束循环。
-    let mutablePlanMode = !reviewMode && opts.planMode === true;
+    let mutablePlanMode = !hardReadOnly && opts.planMode === true;
     let planCycleActive = false;
     let currentTurnPlanModeActive = false;
     let pendingTurnStartPlanMode: boolean | null = null;
@@ -5704,8 +5709,8 @@ assertRouteCurrent();
     const sessionDynamicTools = [
       // Windows Review requires 0.156+ and exposes flat function tools. The legacy
       // ordinary provider gate concerns namespace tools, not these scoped reads.
-      ...(reviewMode && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
-      ...(!reviewMode && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
+      ...(hardReadOnly && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
+      ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
     const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
     const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
@@ -6139,65 +6144,54 @@ assertRouteCurrent();
     );
     const capabilityRoutingProtocolSupported =
       supportsCodexCapabilityRoutingProtocol(initResp.userAgent);
-    if (reviewMode && !capabilityRoutingProtocolSupported) {
+    if (hardReadOnly && !capabilityRoutingProtocolSupported) {
       releaseHostBindingLeaseIfNeeded();
       throw new Error(
         `Cindy Review requires Codex app-server 0.145.0 or newer for plugin and Skill isolation (current: ${initResp.userAgent ?? 'unknown'})`,
       );
     }
-    if (requiresCodexCapabilitySkillDiscovery(capabilityRoutingPolicy)) {
-      try {
-        // Local custom providers use a dedicated control-plane host so skills/list
-        // cannot reload a reused ChatGPT OAuth session host. Remote sessions must
-        // keep discovery on their daemon because its cwd and CODEX_HOME are remote.
-        // See: https://github.com/makecindy/cindy/issues/3467
-        const useLocalSkillDiscoveryHost =
-          !opts.remoteHostId && sessionCredentialMode === 'provider-oauth';
-        const skillDiscoveryHostKey = useLocalSkillDiscoveryHost
-          ? codexLocalAuthHostIdentity(localControlPlaneHostKey('provider-oauth'), 'isolated')
-          : currentHostKey;
-        const skillDiscoveryHost = useLocalSkillDiscoveryHost
-          ? await this.getHost(undefined, 'provider-oauth', {
-              keyOverride: skillDiscoveryHostKey,
-              localAuthPolicy: 'isolated',
-              hostPurpose: 'control-plane',
-            })
-          : host;
-        const skillDiscoveryHostGeneration = useLocalSkillDiscoveryHost
-          ? (this.hostGenerations.get(skillDiscoveryHostKey) ?? 0)
-          : hostGeneration;
-        const assertCurrentSkillDiscoveryHost = (): void => {
-          assertCurrentHost('capability Skill discovery');
-          if (!useLocalSkillDiscoveryHost) return;
-          if (
-            this.hosts.get(skillDiscoveryHostKey) === skillDiscoveryHost
-            && (this.hostGenerations.get(skillDiscoveryHostKey) ?? 0)
-              === skillDiscoveryHostGeneration
-          ) {
-            return;
-          }
-          log.warn('codex Skill discovery rejected after control-plane host replacement', {
-            hostKey: skillDiscoveryHostKey,
-            credentialMode: sessionCredentialMode,
-          });
-          throw new Error(
-            'Codex Skill discovery expired because its control-plane app-server was replaced',
-          );
-        };
-        assertCurrentSkillDiscoveryHost();
+    // Local custom providers without a scoped runtime home use a control-plane
+    // host so skills/list cannot reload a reused ChatGPT OAuth session host.
+    // A scoped home (including guests) or a remote daemon owns its own catalog.
+    // See: https://github.com/makecindy/cindy/issues/3467
+    const skillDiscoveryHostKey = !opts.remoteHostId && !sessionStorage && sessionCredentialMode === 'provider-oauth'
+      ? codexLocalAuthHostIdentity(localControlPlaneHostKey('provider-oauth'), 'isolated')
+      : null;
+    const listSessionSkills = async (timeoutMs?: number, startupCatalog?: typeof refreshedSkills) => {
+      assertCurrentHost('Skill discovery');
+      if (skillDiscoveryHostKey === null) {
         // Reuse the force-reloaded catalog just fetched on this same host and
         // cwd right after prepareCodexSkills, avoiding a duplicate skills/list RPC.
-        // provider-oauth uses an isolated control-plane host (#3467) and always queries it.
-        const { skills, errors } =
-          !useLocalSkillDiscoveryHost && refreshedSkills
-            ? refreshedSkills
-            : await this.listSkillsForHost(
-                skillDiscoveryHost,
-                opts.workingDir,
-                false,
-                CRITICAL_THREAD_RPC_TIMEOUT_MS,
-              );
-        assertCurrentSkillDiscoveryHost();
+        const catalog = startupCatalog ?? await this.listSkillsForHost(host, opts.workingDir, false, timeoutMs);
+        assertCurrentHost('Skill discovery');
+        return catalog;
+      }
+      const skillDiscoveryHost = await this.getHost(undefined, 'provider-oauth', {
+        keyOverride: skillDiscoveryHostKey,
+        localAuthPolicy: 'isolated',
+        hostPurpose: 'control-plane',
+      });
+      const skillDiscoveryHostGeneration = this.hostGenerations.get(skillDiscoveryHostKey) ?? 0;
+      const assertCurrentSkillDiscoveryHost = (): void => {
+        assertCurrentHost('Skill discovery');
+        if (
+          this.hosts.get(skillDiscoveryHostKey) === skillDiscoveryHost
+          && (this.hostGenerations.get(skillDiscoveryHostKey) ?? 0) === skillDiscoveryHostGeneration
+        ) return;
+        log.warn('codex Skill discovery rejected after control-plane host replacement', {
+          hostKey: skillDiscoveryHostKey,
+          credentialMode: sessionCredentialMode,
+        });
+        throw new Error('Codex Skill discovery expired because its control-plane app-server was replaced');
+      };
+      assertCurrentSkillDiscoveryHost();
+      const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, false, timeoutMs);
+      assertCurrentSkillDiscoveryHost();
+      return catalog;
+    };
+    if (requiresCodexCapabilitySkillDiscovery(capabilityRoutingPolicy)) {
+      try {
+        const { skills, errors } = await listSessionSkills(CRITICAL_THREAD_RPC_TIMEOUT_MS, refreshedSkills);
         capabilityRoutingConfig = {
           ...capabilityRoutingConfig,
           ...buildCodexCapabilitySkillConfigOverrides(capabilityRoutingPolicy, [
@@ -6218,7 +6212,7 @@ assertRouteCurrent();
         );
       }
     }
-    if (reviewMode || opts[LOCAL_AGENT_CLIENT]) {
+    if (hardReadOnly || opts[LOCAL_AGENT_CLIENT]) {
       try {
         assertCurrentHost('local capability isolation');
         // Native execution retains its project Skills and installed native plugins.
@@ -6448,13 +6442,13 @@ assertRouteCurrent();
     const resumeExcludeTurnsSupported = supportsCodexResumeExcludeTurns(initResp.userAgent);
     // Verified with 0.156.0: features.view_image removes the native reader.
     // 0.145.0 ignores this flag and reads images outside the permission scope.
-    if (reviewMode && process.platform === 'win32' && !codexUserAgentAtLeast(initResp.userAgent, [0, 156, 0])) {
+    if (hardReadOnly && process.platform === 'win32' && !codexUserAgentAtLeast(initResp.userAgent, [0, 156, 0])) {
       releaseHostBindingLeaseIfNeeded();
       throw new Error(
         `Windows Cindy Review requires Codex app-server 0.156.0 or newer to enforce scoped reads (current: ${initResp.userAgent ?? 'unknown'})`,
       );
     }
-    if (reviewMode && !readonlyReferenceDirsSupported) {
+    if (hardReadOnly && !readonlyReferenceDirsSupported) {
       releaseHostBindingLeaseIfNeeded();
       throw new Error(
         `Cindy Review requires Codex permission profiles from app-server 0.144.6 or newer (current: ${initResp.userAgent ?? 'unknown'})`,
@@ -6493,16 +6487,16 @@ assertRouteCurrent();
         ? `${sessionCodexHome.replace(/\/+$/, '')}/${sub}`
         : path.join(sessionCodexHome ?? '', sub);
     // 受邀者会话关闭 Codex 记忆，也不把本机的 CODEX_HOME 路径交给任务所在电脑的沙箱。
-    const codexExtraWritableRoots = reviewMode || !sessionCodexHome || hostedGuest
+    const codexExtraWritableRoots = hardReadOnly || !sessionCodexHome || hostedGuest
       ? []
       : [joinCodexHome('memories')];
     // 设备托管：工作区在任务所在电脑上，根目录用那台电脑的真实路径(随 exec-server 环境下发)。
     const runtimeWorkspaceRoots = (): string[] =>
-      reviewMode
+      hardReadOnly
         ? [opts.workingDir]
         : [...new Set([hosted?.workingDir ?? opts.workingDir, ...mutableExtraDirs, ...mutableWritableDirs])];
     const runtimeWritableRoots = (): string[] =>
-      reviewMode ? [] : [...new Set([hosted?.workingDir ?? opts.workingDir, ...mutableWritableDirs])];
+      hardReadOnly ? [] : [...new Set([hosted?.workingDir ?? opts.workingDir, ...mutableWritableDirs])];
     // Auto-review 传给 core 的会话平台(决定是否抹平 macOS /private firmlink)。远端会话的 host
     // process.platform 不代表远端 OS(host 可能 macOS、远端 Linux)——远端 OS 未接入前保守传 'linux'
     // 关掉抹平 → fail-closed(不把远端 /private/tmp 误当 /tmp 区内)。本地用真实 process.platform。
@@ -7305,7 +7299,7 @@ assertRouteCurrent();
     });
     function currentApprovalConfig(): CodexPermissionConfig {
       if (opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly) return { approvalPolicy: 'never', sandbox: 'read-only' };
-      if (reviewMode) {
+      if (hardReadOnly) {
         return { approvalPolicy: 'never', sandbox: 'read-only' };
       }
       const config = mapPermissionToCodex(
@@ -7317,7 +7311,7 @@ assertRouteCurrent();
     }
 
     function currentWorkspacePermissionProfile(): string | undefined {
-      if (reviewMode) return REVIEW_PERMISSION_PROFILE;
+      if (hardReadOnly) return REVIEW_PERMISSION_PROFILE;
       if (
         readonlyReferenceDirsSupported
         && (mutableExtraDirs.length > 0 || mutableWritableDirs.length > 0)
@@ -7479,7 +7473,7 @@ assertRouteCurrent();
       const threadContextWindow = effectiveThreadContextWindow(contextLimit);
       const config = {
         // Apply transport defaults before the per-session Bot capability policy.
-        ...(reviewMode ? {} : readSessionMcpConfig()),
+        ...(hardReadOnly ? {} : readSessionMcpConfig()),
         ...capabilityRoutingConfig,
         ...customProviderThreadConfig,
         ...(opts.confirmHostedRuntimeSelection ? {
@@ -7503,7 +7497,7 @@ assertRouteCurrent();
         ...(permissionProfile === READONLY_REFERENCES_PERMISSION_PROFILE
           ? readonlyReferencesConfig()
           : {}),
-        ...(reviewMode ? reviewPermissionsConfig : {}),
+        ...(hardReadOnly ? reviewPermissionsConfig : {}),
         // Workspace routing reloads retained config without thread/start's RPC
         // overrides (Codex 0.156+). Keep the selected permission syntax in that
         // config too, otherwise our profile definitions have no default and
@@ -7513,7 +7507,7 @@ assertRouteCurrent();
             ? { default_permissions: permissionProfile }
             : { sandbox_mode: sandbox }
           : {}),
-        ...(reviewMode
+        ...(hardReadOnly
           ? {
               // Keep project instructions inside the approved Review root.
               // An empty marker list stops Codex from walking above cwd while
@@ -7606,7 +7600,7 @@ assertRouteCurrent();
       // A policy turn must make execution observable to the host. Read-only +
       // untrusted routes command/file escalations through the request handlers;
       // those handlers auto-accept non-forced actions in Auto mode.
-      const turnApprovalConfig: CodexPermissionConfig = reviewMode
+      const turnApprovalConfig: CodexPermissionConfig = hardReadOnly
         ? { approvalPolicy: 'never', sandbox: 'read-only' }
         : activeTurnPermissionPolicy && mutablePermissionMode !== 'bypassPermissions'
           ? {
@@ -7625,7 +7619,7 @@ assertRouteCurrent();
       };
       if (
         currentWorkspacePermissionProfile() !== undefined &&
-        (!activeTurnPermissionPolicy || mutablePermissionMode === 'bypassPermissions')
+        (hardReadOnly || !activeTurnPermissionPolicy || mutablePermissionMode === 'bypassPermissions')
       ) {
         // The profile was selected on thread/start or thread/resume. Repeating
         // the selector here makes Codex 0.145.0 reload its base config (which
@@ -7694,7 +7688,7 @@ assertRouteCurrent();
       pinnedSkill?: PinnedSkillInvocation,
       sourceContent?: UserMessage['content'],
     ): Promise<UserInput[]> => {
-      if (reviewMode) {
+      if (hardReadOnly) {
         if (pinnedSkill) {
           throw new Error('A pinned Skill invocation is not allowed in review mode');
         }
@@ -7741,7 +7735,7 @@ assertRouteCurrent();
       if (!slash) return toAppServerInput(content, opts.workingDir);
 
       try {
-        const { skills } = await this.listSkillsForCwd(opts.workingDir, false);
+        const { skills } = await listSessionSkills();
         // 受邀者：斜杠只解析它自己带来的技能与 Codex 自带技能，不把本机用户的技能文件交给模型。
         const skill = selectInvocableCodexSkill(
           guestSkillAllowed ? skills.filter((candidate) => guestSkillAllowed(candidate.path, candidate.scope)) : skills,
@@ -9419,7 +9413,7 @@ assertRouteCurrent();
         // auto_review 负责；fallback 路由则由 user reviewer 把越界请求发回客户端，
         // 再由 Cindy reviewer 静默裁决。
         // MCP 的逐次审批标记不能覆盖用户选择的 Full access。
-        // 主人运行中选择 Full access 后，本轮 IM 策略同样跟随当前权限。
+        // 用户运行中选择 Full access 后，本轮 IM 策略同样跟随当前权限。
         if (
           mutablePermissionMode === 'bypassPermissions' &&
           !turnPolicyForcePrompt
@@ -10709,7 +10703,7 @@ assertRouteCurrent();
       params: CommandExecutionRequestApprovalParams,
       rpc?: { requestId: string | number },
     ): Promise<CommandExecutionRequestApprovalResponse> => {
-      if (reviewMode) return { decision: 'decline' };
+      if (hardReadOnly) return { decision: 'decline' };
       // buffered/墓碑 turn 的审批请求不得上 UI (codex R12 P1) — 孤儿直接拒。
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
       if (turnGate === false) return { decision: 'decline' };
@@ -10756,7 +10750,7 @@ assertRouteCurrent();
       params: FileChangeRequestApprovalParams,
       rpc?: { requestId: string | number },
     ): Promise<FileChangeRequestApprovalResponse> => {
-      if (reviewMode) return { decision: 'decline' };
+      if (hardReadOnly) return { decision: 'decline' };
       // buffered/墓碑 turn 的审批请求不得上 UI (codex R12 P1) — 孤儿直接拒。
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
       if (turnGate === false) return { decision: 'decline' };
@@ -10969,7 +10963,7 @@ assertRouteCurrent();
       params: McpServerElicitationRequestParams,
       rpc?: { requestId: string | number },
     ): Promise<McpServerElicitationRequestResponse> => {
-      if (reviewMode) return { action: 'decline', content: null, _meta: null };
+      if (hardReadOnly) return { action: 'decline', content: null, _meta: null };
       // buffered/墓碑 turn 的 elicitation 不得上 UI / auto-approve (codex R12 P1)。
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
       if (turnGate === false) return { action: 'decline', content: null, _meta: null };
@@ -11135,7 +11129,7 @@ assertRouteCurrent();
       params: PermissionsRequestApprovalParams,
       rpc?: { requestId: string | number },
     ): Promise<PermissionsRequestApprovalResponse> => {
-      if (reviewMode) return { permissions: {}, scope: 'turn' };
+      if (hardReadOnly) return { permissions: {}, scope: 'turn' };
       // buffered/墓碑 turn 的审批请求不得上 UI (codex R12 P1) — 孤儿直接拒
       // (空 permissions 即拒绝授权, 与非 accept 分支同款)。
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
@@ -11542,7 +11536,7 @@ assertRouteCurrent();
       params: ToolRequestUserInputParams,
       meta: { requestId: string | number },
     ): Promise<ToolRequestUserInputResponse> => {
-      if (reviewMode) return { answers: {} };
+      if (hardReadOnly) return { answers: {} };
       // buffered/墓碑 turn 的输入请求不得上 UI (codex R12 P1) — 空 answers 即拒。
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
       if (turnGate === false) return { answers: {} };
@@ -11620,7 +11614,7 @@ assertRouteCurrent();
       params: DynamicToolCallParams,
       meta: { requestId: string | number },
     ): Promise<DynamicToolCallResponse> => {
-      if (reviewMode && process.platform !== 'win32') {
+      if (hardReadOnly && process.platform !== 'win32') {
         return {
           contentItems: [{ type: 'inputText', text: 'Cindy Review does not allow dynamic tools.' }],
           success: false,
@@ -11644,7 +11638,7 @@ assertRouteCurrent();
           success: false,
         };
       }
-      if (reviewMode) {
+      if (hardReadOnly) {
         const readIsActive = () => !closed && isCurrentHost()
           && params.threadId === threadId && params.turnId === currentTurnId
           && !turnInterruptOrigins.has(params.turnId)
@@ -16530,10 +16524,11 @@ assertRouteCurrent();
       },
 
       async setPermissionMode(newMode: PermissionMode) {
-        if (reviewMode) {
+        if (hardReadOnly) {
           log.debug('setPermissionMode ignored for host-owned hard read-only session', {
             requested: newMode,
             reviewMode,
+            readOnlyTools: opts.readOnlyTools === true,
           });
           return;
         }
@@ -16594,7 +16589,7 @@ assertRouteCurrent();
       },
 
       async setExtraDirs(newDirs: string[], libraryRoot?: string | null) {
-        if (reviewMode) return;
+        if (hardReadOnly) return;
         // 低版本不得假授权:setExtraDirs 非空必须闸 app-server ≥0.144.6,抛错留给宿主记 not-granted。
         if (newDirs.length > 0 && !readonlyReferenceDirsSupported) {
           throw new Error(
@@ -16612,7 +16607,7 @@ assertRouteCurrent();
       },
 
       async setWritableDirs(newDirs: string[]) {
-        if (reviewMode) return;
+        if (hardReadOnly) return;
         if (newDirs.length > 0 && !readonlyReferenceDirsSupported) {
           throw new Error(
             `Codex writable directories require app-server 0.144.6 or newer (current: ${initResp.userAgent ?? 'unknown'})`,

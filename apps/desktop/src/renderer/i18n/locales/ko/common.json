@@ -46,8 +46,13 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "계정 연결 확인",
+    "bailianCodingNote": "이 연결에서 로그인한 Bailian 계정의 Coding Plan을 사용하는지 확인하세요. 남은 할당량은 이번 세션에 연결한 계정의 정보입니다.",
     "stepFunPlan": {
-      "allowance": "요금제 한도"
+      "allowance": "요금제 한도",
+      "resetsAt": "초기화 시각 {{at}}",
+      "expiresAt": "만료 시각 {{at}}",
+      "expiresIn": "{{time}} 후 만료"
     },
     "bailian": {
       "dashboard": "바이롄 사용량 페이지 열기",
@@ -107,6 +112,9 @@
       "invalid-response": "제공자가 인식할 수 없는 잔액 데이터를 반환했습니다. 나중에 다시 시도하세요.",
       "throttled": "잔액을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
       "unknown": "제공자 잔액을 불러올 수 없습니다. 나중에 다시 시도하세요."
+    },
+    "commandCode": {
+      "creditsLine": "남은 credits {{remaining}} / {{total}}"
     },
     "mimo": {
       "usage": "MiMo Token Plan 사용량 보기",
@@ -622,7 +630,7 @@
       "factFiles": "프로젝트 파일과 명령은 계속 내 컴퓨터에서 실행됩니다",
       "factFilesDetail": "내 세션 권한이 그대로 적용됩니다",
       "factPrivacy": "채팅 내용과 Agent가 읽은 파일 내용은 {{name}}님의 컴퓨터를 거쳐, 실제로 세션을 실행하는 컴퓨터에 저장됩니다",
-      "factPrivacyDetail": "{{name}}님과 동의가 필요한 다른 컴퓨터 주인에게는 내 닉네임과 프로필 사진만 표시됩니다",
+      "factPrivacyDetail": "{{name}}님과 동의가 필요한 다른 컴퓨터 소유자에게는 내 닉네임과 프로필 사진만 표시됩니다",
       "factApproval": "요청을 보낸 뒤 {{name}}님이 승인해야 적용됩니다",
       "factApprovalDetail": "{{name}}님은 언제든지 이 공유를 일시 중지하거나 삭제할 수 있습니다",
       "send": "요청 보내기",
@@ -847,6 +855,10 @@
       "focus": {
         "clear": "전체 보기",
         "only": "{{name}}만 보기"
+      },
+      "col": {
+        "unitPrice": "평균 단가/MTok",
+        "unitPriceTooltip": "예상 금액이 있는 사용량만: 예상 금액 ÷ 토큰(캐시 읽기·쓰기 포함), 100만 토큰당 기준입니다. 캐시 적중률이 높을수록 보통 낮아집니다."
       },
       "byParty": {
         "title": "사람별",
@@ -1424,7 +1436,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "이 SSH 작업에서는 Harness를 전환할 수 없습니다. 현재 Harness의 모델을 선택하거나 필요한 Harness로 새 SSH 작업을 만드세요.",
     "MODEL_SELECTION_UNAVAILABLE": "선택한 모델을 해당 제공자에서 더 이상 사용할 수 없습니다. 설정에서 연결을 확인하거나 사용 가능한 모델을 다시 선택하세요.",
     "MODEL_CATALOG_UNCONFIRMED": "모델 목록을 확인할 수 없습니다. 선택한 모델은 유지됩니다. 모델 목록을 새로 고친 후 다시 시도하세요.",
-    "HARNESS_SWITCH_NOT_READY": "Harness 전환이 완료되지 않았습니다. 오류 세부 정보를 확인하고 Harness가 준비되면 다시 시도하세요.",
+    "HARNESS_SWITCH_NOT_READY": "Harness 전환이 아직 완료되지 않았습니다. 잠시 후 다시 시도하세요.",
     "DEVICE_LINK_BUSY": "원격 컴퓨터가 사용 중입니다. 잠시 후 다시 시도해 주세요.",
     "INVALID_PARAMS": "입력값이 올바르지 않습니다. 확인 후 다시 시도하세요.",
     "PRECONDITION_FAILED": "현재 상태에서는 이 작업을 수행할 수 없습니다. 잠시 후 다시 시도하세요.",
@@ -1654,17 +1666,37 @@
     "routing": {
       "scopeMerged": "제공자",
       "scopeRoutes": "스마트 라우팅",
+      "scopeAll": "모든 모델",
       "left": "{{name}}에 {{n}}% 남았어요.",
       "unread": "{{name}}의 남은 양을 아직 읽지 못했어요.",
-      "expiring_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
-      "expiringShort": "곧 만료",
-      "expiringBadge_other": "{{count}}개 곧 만료",
+      "expiring_other": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
+      "expiringShort": "마음껏 사용",
+      "expiringBadge_other": "{{count}}개 마음껏 사용",
       "accounts_other": "계정 {{count}}개",
       "sources_other": "소스 {{count}}개",
       "models_other": "모델 {{count}}개",
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "읽지 못함",
       "a11y": "{{name}}, {{n}}% 남음, {{detail}}"
+    },
+    "verdict": {
+      "none": "모두 다 썼어요",
+      "unread": "남은 양을 아직 읽지 못했어요",
+      "empty": "남은 양을 보여 줄 계정이 아직 없어요",
+      "low": "계정 {{n}}개 곧 소진",
+      "usedOne": "{{name}} 다 썼어요",
+      "usedMany": "계정 {{n}}개 다 썼어요",
+      "fineOne": "{{name}} 여유 있어요",
+      "fineBoth": "두 계정 모두 여유 있어요",
+      "fineAll": "계정 {{n}}개 모두 여유 있어요",
+      "count": "계정 {{n}}개"
+    },
+    "pool": {
+      "lowAll": "모두 곧 소진",
+      "low": "{{n}}개 곧 소진",
+      "usedAll": "모두 다 씀",
+      "used": "{{n}}개 다 씀",
+      "nextReset": "가장 빠른 초기화"
     },
     "alert": {
       "none": "모두 다 썼어요",
@@ -1680,6 +1712,7 @@
       "lastsDays": "약 {{n}}일",
       "lastsDaysShort": "{{n}}일",
       "resetsIn": "{{duration}} 후 초기화",
+      "expiresAt": "{{date}}에 만료",
       "credits": "credits"
     },
     "a11y": {
@@ -1723,6 +1756,7 @@
       "full": "가득 찼어요.",
       "relaxed": "속도에 여유가 있어요.",
       "onPace": "속도가 적당해요.",
+      "useFreely": "{{window}} 할당량이 {{n}}% 남았고 {{duration}} 후 다시 채워져요. 마음껏 사용하세요.",
       "windowRefresh": "{{window}} 구간은 {{at}}에 갱신",
       "usedUpWithResets_other": "초기화를 {{n}}회 더 쓸 수 있어요. 쓰면 바로 다시 채워져요."
     },
@@ -1804,7 +1838,12 @@
       "capacityDetailCache": "공개 API 참고가와 이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%, 캐시 적중 {{cache}}%)로 로컬 추정합니다. 다른 기기 사용량은 보정에서 제외됩니다.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% 수집됨",
       "capacityWarmingEmpty": "로컬 사용량으로 보정 중",
-      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다."
+      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다.",
+      "nextRecovery": "다음 회복 예정",
+      "nextRecoveryUnlock": "+{{percent}}% 해제",
+      "nextRecoveryRefill": "+{{percent}}% 회복",
+      "nextRecoverySub": "{{duration}} 후 · 약 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}} 후"
     },
     "action": {
       "newTask": "{{name}}(으)로 새 작업 시작",
@@ -5915,6 +5954,7 @@
       },
       "emptySlot": "선택 안 함",
       "customHint": "선택한 순서대로 시도하며, 내장 모델을 사용할 수 없을 때는 자동 리뷰에도 사용합니다. 선택한 제공자에게 메시지와 참조 콘텐츠, Agent의 공개 텍스트(참고용), 작업·동작의 상세 정보(차단된 동작 포함), 요청자의 신원과 권한, 파일 경로, 운영 체제를 포함한 리뷰 맥락이 전송됩니다.",
+      "claudeSubscriptionHint": "Claude 구독은 내장 Claude Code 엔진에서 사용할 수 있습니다. 여기서 Claude 모델을 사용하려면 API 키가 설정된 호환 제공자를 선택하세요. API 사용 요금은 구독과 별도로 청구됩니다.",
       "signInHint": "Cindy에 로그인하면 자동 추천을 사용할 수 있습니다. 로그인하지 않은 상태에서는 「사용자 지정」에서 설정된 다른 제공자의 모델을 선택하세요.",
       "chooseAgent": "Agent 선택",
       "backToAgents": "Agent 선택으로 돌아가기",
@@ -9624,7 +9664,9 @@
         "exported": "\"{{name}}\"의 .cindy 파일을 내보냈습니다",
         "exportFailed": "\"{{name}}\"을(를) 내보내지 못했습니다. 다시 시도하세요",
         "projectDisabled": "이 프로젝트에서 \"{{name}}\"을(를) 껐습니다",
-        "projectEnabled": "\"{{name}}\"이(가) 이 프로젝트에서 전역 설정을 따릅니다"
+        "projectEnabled": "\"{{name}}\"이(가) 이 프로젝트에서 전역 설정을 따릅니다",
+        "updateScheduled": "현재 작업이 끝난 뒤 \"{{name}}\"을(를) 업데이트하도록 예약했습니다",
+        "scheduledUpdateFailed": "예약된 ‘{{name}}’ 업데이트에 실패했습니다. 다시 업데이트해 보세요."
       },
       "panelError": {
         "crashed": "이 플러그인이 충돌했습니다",
@@ -9743,7 +9785,11 @@
         "sourceChangedIsolated": "이 업데이트는 설치된 버전과 다른 소스에서 가져옵니다. 기존 계정과 데이터는 별도로 보관되므로 업데이트 후 계정을 다시 연결하세요.",
         "marketSourceChanged": "이 업데이트는 플러그인 마켓의 버전으로 전환합니다. 기존 계정과 데이터는 별도로 보관됩니다. 업데이트 후 계정을 다시 연결하세요.",
         "runningEngineTasksWarning": "이 플러그인의 엔진을 사용 중인 작업이 {{count}}개 있습니다. 업데이트하면 엔진이 다시 시작되며 이 작업들이 중단됩니다.",
-        "confirmUpdateRunningEngine": "작업 중단 후 업데이트"
+        "confirmUpdateRunningEngine": "작업 중단 후 업데이트",
+        "runningEngineTasksWarningDeferrable": "이 플러그인의 엔진을 사용 중인 작업이 {{count}}개 있습니다. 지금 업데이트하면 작업이 중단되며, 작업이 끝난 뒤 자동으로 업데이트할 수도 있습니다.",
+        "deferUpdateAfterTasks": "작업 후 업데이트",
+        "updateScheduled": "업데이트 예정",
+        "updateScheduledAria": "\"{{name}}\"은(는) 현재 작업이 끝나면 v{{version}}(으)로 업데이트됩니다"
       },
       "trust": {
         "official": "Cindy 공식 플러그인",
@@ -13483,7 +13529,7 @@
       },
       "migrationPending": "이전 기록 일부가 아직 업로드되지 않았습니다. 자동으로 다시 시도하며 채팅은 계속 사용할 수 있습니다.",
       "memberSeparator": ", ",
-      "ownerOf": "{{name}}의 소유자",
+      "ownerOf": "{{name}}와 함께",
       "elapsed": {
         "seconds": "{{count}}초",
         "minutes": "{{count}}분",
@@ -14147,7 +14193,87 @@
           "accessToolsTitle": "도구와 정보도 사용",
           "accessToolsHint": "{{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
           "capabilitiesRow": "{{name}}의 도구와 권한",
-          "accessMenu": "이 그룹 권한"
+          "accessMenu": "이 그룹 권한",
+          "botControls": {
+            "runtimeSectionTitle": "그룹 실행 설정",
+            "guestSectionTitle": "그룹 멤버 질문 및 권한",
+            "scopeCaption": "변경 사항은 이 그룹의 다음 답변부터 적용되며 이 컴퓨터에만 저장됩니다.",
+            "statusPaused": "멤버 답변 일시정지",
+            "statusReadOnly": "프로젝트 읽기 전용",
+            "statusAuto": "자동 승인 한도",
+            "statusSameAsOwner": "소유자와 동일 권한",
+            "statusCustom": "개별 설정됨",
+            "project": {
+              "label": "프로젝트",
+              "followWith": "그룹 및 동반자 따르기 ({{name}})",
+              "followNone": "그룹 및 동반자 따르기 (프로젝트 없음)",
+              "none": "대화 전용 (프로젝트 없음)"
+            },
+            "model": {
+              "label": "모델",
+              "followBot": "동반자 따르기",
+              "resetToBot": "모델을 동반자 설정으로 되돌리기"
+            },
+            "systemPrompt": {
+              "label": "그룹 시스템 프롬프트",
+              "empty": "미설정 (동반자 SOUL 및 규칙 따름)",
+              "edit": "설정",
+              "collapse": "접기",
+              "clear": "지우기",
+              "placeholder": "예: 3문장 이내로 간결하게 답변하고, Cindy 관련 질문만 처리하세요."
+            },
+            "memory": {
+              "label": "그룹 멤버 질문 시 동반자 기억 읽기 허용",
+              "hint": "켜면 {{name}}의 핵심 기억을 읽기 전용으로 참조합니다(개인 USER.md는 노출되지 않음)."
+            },
+            "guestEnabled": {
+              "label": "그룹 멤버도 질문 가능",
+              "hint": "켜면 다른 멤버가 {{name}}을 멘션하거나 인용할 때 이 그룹의 설정으로 답변합니다."
+            },
+            "whoCanAsk": {
+              "label": "질문 가능한 사람",
+              "allTitle": "모든 그룹 멤버",
+              "allHint": "그룹 내 누구나 멘션하거나 인용하면 답변합니다.",
+              "trustedTitle": "신뢰하는 사람만",
+              "trustedHint": "아래에서 선택한 멤버의 질문만 답변하고 나머지는 조용히 무시합니다.",
+              "selectedCount": "{{count}}명 선택됨",
+              "searchPlaceholder": "그룹 멤버 검색",
+              "empty": "일치하는 멤버가 없습니다"
+            },
+            "guestPerm": {
+              "label": "그룹 멤버 권한",
+              "recommendedTag": "추천",
+              "chatTitle": "대화만 허용",
+              "chatHint": "도구나 파일 접근 없이 동반자 성격·규칙·그룹 지침만으로 답변합니다.",
+              "readOnlyTitle": "연결된 프로젝트 읽기 전용",
+              "readOnlyHint": "연결된 프로젝트 파일과 문서를 읽기 전용으로 검색합니다. 쓰기·수정 명령 및 개인 도구는 차단됩니다.",
+              "readOnlyNoProjectHint": "사용 가능한 연결 프로젝트가 없습니다. 위에서 프로젝트를 선택하거나 동반자에 연결하세요.",
+              "autoTitle": "자동 승인 한도",
+              "autoHint": "자동 승인 범위 내에서 {{name}}의 도구를 사용할 수 있습니다.",
+              "sameAsOwnerTitle": "나와 동일한 권한",
+              "sameAsOwnerHint": "허용된 그룹 멤버의 요청을 {{name}} 자체 권한으로 실행합니다.",
+              "sameAsOwnerWarning": "주의: 허용된 그룹 멤버가 {{name}}을 통해 이 컴퓨터에서 파일을 읽고 쓰거나 명령을 실행할 수 있습니다."
+            },
+            "permissionConfirm": {
+              "confirm": "확인",
+              "auto": {
+                "title": "그룹 멤버에게 {{name}} 도구 사용을 허용할까요?",
+                "description": "그룹 멤버가 자동 승인 한도 내에서 {{name}}의 도구를 사용할 수 있으며 결과는 그룹에 공개됩니다."
+              },
+              "same-as-owner": {
+                "title": "그룹 멤버에게 나와 같은 권한을 줄까요?",
+                "description": "허용된 멤버의 요청이 {{name}}의 전체 권한으로 이 컴퓨터에서 실행됩니다."
+              }
+            },
+            "idleLimit": {
+              "label": "내가 발언하지 않을 때 멤버 답변 제한",
+              "hint": "내 발언 없이 연속 {{limit}}회 답변하면 자동으로 일시정지됩니다.",
+              "maxLabel": "연속 답변 한도",
+              "countOption": "{{count}}회",
+              "pausedNotice": "연속 {{count}}회 답변하여 멤버 답변이 일시정지되었습니다.",
+              "resume": "재개"
+            }
+          }
         }
       },
       "lifecycle": {
@@ -15507,7 +15633,7 @@
         "companion": {
           "retryLater": "잠시 후 다시 시도해 주세요"
         },
-        "membersPaused": "주인이 돌아올 때까지 멤버 질문은 잠시 쉬어요 🙈"
+        "membersPaused": "연결된 사용자가 돌아올 때까지 멤버 질문은 잠시 쉬어요 🙈"
       },
       "hook": {
         "interaction": {
@@ -20167,6 +20293,16 @@
         "unresolvedLabel": "미해결 리뷰 코멘트",
         "checks": "검사",
         "following": "팔로우 중",
+        "comments": "댓글",
+        "unresolvedCount": "미해결 {{count}}개",
+        "approvals": "승인",
+        "running": "실행 중",
+        "queued": "대기 중",
+        "review": {
+          "approved": "승인됨",
+          "changesRequested": "변경 요청됨",
+          "reviewRequired": "검토 필요"
+        },
         "checksTotal": "총 {{count}}개",
         "failed": "실패",
         "passed": "통과",
@@ -21243,6 +21379,7 @@
       "runDeleted": "실행 기록 삭제됨",
       "restarted": "재시작됨",
       "runFailed": "실행 실패: {{error}}",
+      "runOutcomeUnknown": "실행 결과를 알 수 없습니다. 실행 기록을 확인하세요.",
       "actionFailed": "작업 실패: {{error}}",
       "renameFailed": "이름 변경 실패: {{error}}",
       "deleteFailed": "삭제 실패: {{error}}",
@@ -25750,8 +25887,8 @@
     "quotaAverage": "평균 잔여량 {{percent}}%",
     "quotaUpdating": "잔여량 업데이트 대기",
     "quotaResetSoon": "곧 초기화",
-    "quotaAverageHint": "주간 할당량 · 계정별 동일 가중 평균",
-    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남을 수 있습니다. 24시간 이내는 노란색, 6시간 이내는 빨간색입니다.",
+    "quotaAverageHint": "주간 할당량 · 플랜 용량 기준 가중 평균",
+    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남습니다. 마음껏 사용하세요.",
     "capacity": {
       "weeklyLabel": "주간 용량 참고",
       "monthlyLabel": "월간 용량 참고",
@@ -25856,6 +25993,10 @@
       "deviceTitle": "스마트 라우팅 · {{device}}",
       "switched": "'{{name}}'이(가) 이 작업을 {{model}}(으)로 바꿨습니다",
       "switchUnavailable": "'{{name}}'에 지금 이 작업에서 쓸 수 있는 소스가 없습니다. 모델을 바꾸지 않았습니다.",
+      "switchUnavailableWhy": "'{{name}}'에 지금 이 작업에서 쓸 수 있는 소스가 없습니다. 모델을 바꾸지 않았습니다. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "'{{name}}'(으)로 전환하지 못했습니다: {{reason}}",
+      "taskGone": "이 작업을 찾을 수 없습니다. 삭제되었거나 보관되었을 수 있습니다.",
       "selectedRouteUnavailable": "선택한 경로에 지금 사용할 수 있는 소스가 없어 메시지를 보내지 않았습니다.",
       "chooseUnavailable": "'{{name}}'에 지금 쓸 수 있는 소스가 없어 선택하지 않았습니다.",
       "mergedLabel_other": "{{name}} · 라우트(소스 {{count}}개)",
@@ -26105,12 +26246,21 @@
     "balance": {
       "current": "사용 중",
       "sources": "전체 소스",
-      "expiringShort": "곧 만료",
-      "expiringTitle_one": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
-      "expiringTitle_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringShort": "마음껏 사용",
+      "expiringTitle_one": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
+      "expiringTitle_other": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
       "expiringMore_one": "{{count}}개 더",
       "expiringMore_other": "{{count}}개 더",
-      "expiringHint": "초기화되면 남지 않습니다. 지금 더 사용하세요."
+      "cycleRemaining": "주기 남은 비율 {{percent}}%",
+      "tokensRemaining": "약 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "보정됨 약 {{remaining}} tokens",
+      "recoveryTitle": "다음 회복 예정",
+      "recoveryKindUnlock": "해제",
+      "recoveryKindRefill": "초기화",
+      "recoveryWaveTokens": "약 {{tokens}} tokens",
+      "memberShare": "비중 {{percent}}%",
+      "expiringTotal": "전체의 {{percent}}%",
+      "expiringTotalTokens": "전체의 {{percent}}% · 약 {{tokens}} tokens"
     }
   },
   "projectSettings": {

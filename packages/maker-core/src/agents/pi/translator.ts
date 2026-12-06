@@ -29,7 +29,9 @@ import type { Logger } from '../../interfaces/logger.js';
 import { PI_SUBAGENT_RUNTIME_TOOL_NAME, PI_SUBAGENT_TOOL_NAME, subagentSpawnResultIndicatesRunning } from '@cindy/maker-shared/agent-task';
 import {
   extractNonSecretErrorSignals,
+  extractProviderSafetyRefusalCategory,
   isProviderSafetyRefusalError,
+  isSafetyRefusalStopReason,
   isTlsCertificateError,
   TLS_CERTIFICATE_ERROR_REASON,
   matchesDeterministicUsageExhaustionText,
@@ -114,6 +116,7 @@ interface PiPendingAssistantError {
   piCacheCompatibility?: import('./cache-compatibility.js').PiCacheCompatibility;
   errorStatus?: NonSecretErrorSignals['errorStatus'] | 400;
   usageLimit?: true;
+  refusalCategory?: string;
   reason?:
     | typeof UPSTREAM_OVERLOAD_REASON
     | typeof CONTEXT_OVERFLOW_REASON
@@ -851,13 +854,17 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
   const requestTooLarge = parseRequestTooLargeMessage(redactedError);
+  const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
   return {
     message: requestTooLarge?.message ?? redactedError,
     sdkError: redactedError,
     ...(errorStatus !== undefined ? { errorStatus } : {}),
     ...(!isSafetyRefusal && signals.usageLimit ? { usageLimit: true } : {}),
     ...(isSafetyRefusal
-      ? { reason: PROVIDER_SAFETY_REFUSAL_REASON }
+      ? {
+          reason: PROVIDER_SAFETY_REFUSAL_REASON,
+          ...(refusalCategory ? { refusalCategory } : {}),
+        }
       : isContextOverflowErrorMessage(redactedError)
         ? { reason: CONTEXT_OVERFLOW_REASON }
         : isUnsupportedRequestOptionErrorMessage(redactedError)
@@ -1429,7 +1436,7 @@ function translatePiEventInternal(
         && ctx.finalAssistantStopReason === 'length';
       const safetyRefusalStopped = !hostAbortRequested
         && !ctx.terminalAssistantErrorEmitted
-        && (ctx.finalAssistantStopReason === 'refusal' || ctx.finalAssistantStopReason === 'content_filter');
+        && isSafetyRefusalStopReason(ctx.finalAssistantStopReason);
       const usage = {
         ...piTurnUsageOf(ctx),
         // durationMs is deliberately generation-only. Prefer the calibrated meter's
@@ -1454,11 +1461,12 @@ function translatePiEventInternal(
         // Consumers may settle on this error and ignore the paired done.
         result: ctx.finalAssistantText,
         usage,
-      } : safetyRefusalStopped && ctx.finalAssistantText.trim().length === 0 ? {
+      } : safetyRefusalStopped ? {
         message: 'The model provider blocked this response under its safety policy.',
         sdkError: `Pi response stopped with ${ctx.finalAssistantStopReason}`,
         reason: PROVIDER_SAFETY_REFUSAL_REASON,
-        result: '',
+        ...(ctx.finalAssistantStopReason ? { refusalCategory: ctx.finalAssistantStopReason.toLowerCase() } : {}),
+        result: ctx.finalAssistantText,
         usage,
       } : null);
       const outcome = terminalError || ctx.terminalAssistantErrorEmitted

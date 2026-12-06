@@ -1,3 +1,4 @@
+import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
@@ -1303,6 +1304,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
   setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
     ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
+  hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
   hostConnection: {
     client: 'desktop',
     onStateChanged: (callback: (state: HostConnectionState) => void): (() => void) => {
@@ -1915,8 +1917,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('forge-oidc-install:resolve-confirm', { requestId, confirmed }),
     onInstallConsentRequest: fanOutGhostInstallConsentRequest,
     onInstallConsentDismissed: fanOutGhostInstallConsentDismissed,
-    resolveInstallConsent: (requestId: string, confirmed: boolean): Promise<{ handled: boolean }> =>
-      ipcRenderer.invoke('ghosts:install-consent:resolve', { requestId, confirmed }),
+    resolveInstallConsent: (
+      requestId: string,
+      confirmed: boolean,
+      options?: { deferAfterEngineTurns?: boolean },
+    ): Promise<{ handled: boolean }> =>
+      ipcRenderer.invoke('ghosts:install-consent:resolve', {
+        requestId,
+        confirmed,
+        ...(options?.deferAfterEngineTurns ? { deferAfterEngineTurns: true } : {}),
+      }),
     onPreviewOpen: fanOutGhostPreviewOpen,
     onTaskViewOpen: fanOutGhostTaskViewOpen,
     onScheduleDraft: fanOutGhostScheduleDraft,
@@ -7041,7 +7051,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:sessions:project-archive', request),
       create: (body?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('local-db:sessions:create', body),
-      get: (id: string): Promise<unknown> => ipcRenderer.invoke('local-db:sessions:get', id),
+      get: (id: string, owner?: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:sessions:get', id, ...(owner ? [owner] : [])),
       getMany: (ids: string[]): Promise<unknown> =>
         ipcRenderer.invoke('local-db:sessions:get-many', ids),
       resolveReferences: (sessionIds: string[]): Promise<unknown> =>
@@ -7670,6 +7681,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
       acceptInvite: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['acceptInvite']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['acceptInvite']> =>
         ipcRenderer.invoke('maker:chat-server:acceptInvite', input),
     },
+    groupBotSettingsList: (
+      groupId: string,
+    ): Promise<Record<string, import('../shared/groupBotSettings').GroupBotSettingsEntry>> =>
+      ipcRenderer.invoke('maker:group-bot-settings:list', groupId),
+    groupBotSettingsGet: (
+      input: { groupId: string; botId: string },
+    ): Promise<import('../shared/groupBotSettings').GroupBotSettingsView> =>
+      ipcRenderer.invoke('maker:group-bot-settings:get', input),
+    groupBotSettingsSet: (
+      input: { groupId: string; botId: string; patch: import('../shared/groupBotSettings').GroupBotSettingsPatch },
+    ): Promise<import('../shared/groupBotSettings').GroupBotSettingsView> =>
+      ipcRenderer.invoke('maker:group-bot-settings:set', input),
+    groupBotSettingsResumeGuests: (
+      input: { groupId: string; botId: string },
+    ): Promise<import('../shared/groupBotSettings').GroupBotSettingsView> =>
+      ipcRenderer.invoke('maker:group-bot-settings:resume-guests', input),
     listBotGroups: (): Promise<import('../shared/botGroupChat').BotGroupListResult> =>
       ipcRenderer.invoke('maker:bot-group:list'),
     getBotGroup: (
@@ -7875,7 +7902,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
      * 供应商账户余额查询（API Key 计费连接的余额卡）。查询型结构化结果：
      * ready 带 snapshot；unsupported / unavailable(error) 不拖拽 UI，快照不含密钥材料。
      */
-    setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'disconnect' }): Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult> =>
+    setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'confirm' | 'disconnect'; confirmationId?: string }): Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult> =>
       ipcRenderer.invoke('maker:provider:bailian-quota-connection', input),
     fetchProviderAccountUsage: (input: {
       providerId: string;
@@ -8405,6 +8432,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onDesktopCommandTriggered: (
       handler: (payload: {
         command: string;
+        ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp;
         doctorReport?: import('../shared/cindyMakeDoctor').MakeDoctorReport;
         sessionId?: string;
         workingDir?: string;

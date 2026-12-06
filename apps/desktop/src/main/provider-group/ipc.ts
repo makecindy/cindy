@@ -100,7 +100,7 @@ export interface ProviderGroupCommandDeps {
   rebalancePreference(sessionId: string, enabled: boolean): Promise<boolean>;
   changed(providerId: string): void;
   /**
-   * 转分享(provider-sharing.md §4.3)：分享来的组内电脑的主人对本机分享出去的人逐人同意的结果，设置页据此显示；
+   * 转分享(provider-sharing.md §4.3)：分享来的组内电脑的拥有者对本机分享出去的人逐人同意的结果，设置页据此显示；
    * 设置页打开时顺带核对一次。不提供时不显示(测试)。
    */
   reshare?: {
@@ -617,7 +617,7 @@ export interface ProviderGroupIpcReshare {
 }
 
 export function createProviderGroupCommandDeps(
-  options: { reshare?: ProviderGroupIpcReshare; onGroupChanged?: (providerId: string) => void } = {},
+  options: { reshare?: ProviderGroupIpcReshare; onGroupChanged?: (providerId: string) => void; assertCaller?: () => void } = {},
 ): ProviderGroupCommandDeps {
   const reshare = options.reshare;
   return {
@@ -632,7 +632,7 @@ export function createProviderGroupCommandDeps(
     router: getProviderGroupRouter(),
     directory: getProviderGroupDirectory(),
     readGroup: readProviderGroup,
-    writeGroup: writeProviderGroup,
+    writeGroup: (providerId, config, expected) => writeProviderGroup(providerId, config, expected, options.assertCaller),
     pruneBindings: pruneProviderGroupBindings,
     ownerKey: activeOwnerScopeKey,
     remoteView: (deviceId, providerId, display) => getProviderGroupRemoteClient().view(deviceId, providerId, { includeGuestSupport: true, display }),
@@ -643,7 +643,7 @@ export function createProviderGroupCommandDeps(
     rebalanceDecision: recordProviderGroupRebalanceDecision,
     rebalancePreference: setProviderGroupRebalancePreference,
     changed: (providerId) => {
-      // 组里的电脑变了：重新报转分享(加进来的分享来的电脑要请它的主人同意，移出的不再列着)。
+      // 组里的电脑变了：重新报转分享(加进来的分享来的电脑要请其拥有者同意，移出的不再列着)。
       reshare?.kick('group');
       options.onGroupChanged?.(providerId);
       if (supportsSubscriptionFastPolicy(getActiveCatalog().providers.find(provider => provider.id === providerId))) {

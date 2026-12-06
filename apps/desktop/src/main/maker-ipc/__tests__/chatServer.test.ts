@@ -63,8 +63,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   }) as typeof actual.lstat;
   return { ...actual, mkdir: vi.fn(async () => undefined), default: { ...actual, lstat }, lstat };
 });
-vi.mock('node:fs', async original => ({ constants: (await original<typeof import('node:fs')>()).constants,
-  existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}',
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 const replyScope = vi.hoisted(() => ({ snapshot: null as unknown }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => replyScope.snapshot, getDbClient: () => ({ drizzle: {
@@ -2895,7 +2905,7 @@ describe('Chat Server result delivery and refresh', () => {
         expect(dispatched()[1]!.attachments).toBeUndefined();
       });
 
-      it('keeps available main-group attachments when a recent message has a failed download', async () => {
+      it('keeps available main-group attachments without posting a group notice when only a background message has a failed download', async () => {
         history.push(message(1, peerId, '', { content: [file(1)] }),
           message(2, peerId, '', { content: [file(2)] }),
           message(3, peerId, '', { threadRootId: message(1, peerId, '').id, content: [file(3)] }));
@@ -2903,6 +2913,15 @@ describe('Chat Server result delivery and refresh', () => {
         await ask(4, 'Please check');
         expect(fixture.download.mock.calls).toEqual([2, 1].map(n => [roomId, file(n).mediaId]));
         expect(dispatched()[0]!.attachments).toEqual([downloaded(1)]);
+        expect(notices()).toHaveLength(0);
+        expect(dispatched()[0]!.message).not.toContain(t('bots.groupChat.notice.capability.ATTACHMENTS_DOWNLOAD_FAILED').replaceAll('{{name}}', 'Cindy'));
+      });
+
+      it('posts ATTACHMENTS_DOWNLOAD_FAILED when the current request attachment itself fails to download', async () => {
+        fixture.download.mockRejectedValueOnce(Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 404 }));
+        history.push(message(4, selfId, '', { content: [{ type: 'text', text: '@Cindy check this' }, file(4)] }));
+        queue.push(request(4));
+        await vi.advanceTimersByTimeAsync(12_000);
         expect(notices()[0]?.[2].content[0].data).toEqual({ code: 'ATTACHMENTS_DOWNLOAD_FAILED' });
         expect(dispatched()[0]!.message).toContain(t('bots.groupChat.notice.capability.ATTACHMENTS_DOWNLOAD_FAILED').replaceAll('{{name}}', 'Cindy'));
         expect(notices()).toHaveLength(1);
@@ -3117,7 +3136,7 @@ describe('Chat Server result delivery and refresh', () => {
       // The owner's own words are the request; the label and the model's note read the same stamp.
       expect(verifiedOwnerRequestText(input!.autoReviewUserText)).toBe('@Cindy please fix it');
       expect(buildMessageSourceNote(messageSourceSenderFromMeta({ origin: input!.origin })))
-        .toContain(`由「Chris」(member_id: ${selfId})在群聊「Room」(group_id: ${roomId})里交给群里的 Cindy，发言人就是本机主人`);
+        .toContain(`由「Chris」(member_id: ${selfId})在群聊「Room」(group_id: ${roomId})里交给群里的 Cindy，发言人就是本机用户`);
       // The user's own turn in that task is not the group's reply.
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: 'typed-here', resultText: 'Mine' })).toBe(false);
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: input!.clientId, resultText: 'Fixed in #12' })).toBe(true);
@@ -5149,7 +5168,7 @@ describe('Chat Server result delivery and refresh', () => {
         expect(await service.stopRound(roomId)).toMatchObject({ ok: false, errorCode: 'NOTHING_TO_STOP' });
       });
 
-      // Own companions are written as plain names now; the earlier 「伙伴名 (主人)」 spelling, still in
+      // Own companions are written as plain names now; the earlier 「伙伴名 (所属用户)」 spelling, still in
       // teammates' history and old drafts, keeps splitting into the same clean steps.
       // #6907: that full label uses the human's group name Peer, not account name Owner.
       it.each(['登录页：@Bot 出方案，然后 @Nova 按方案实现', '登录页：@Bot (Peer) 出方案，然后 @Nova (Peer) 按方案实现'])('starts the card a request writes out, without the organizer: %s', async text => {

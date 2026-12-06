@@ -246,7 +246,7 @@ it('uses the same account identity in source choices and rows for each computer'
 });
 it('a provider with several accounts shows one mixed balance, its members and the quota about to expire unused',async()=>{
   // 规则：docs/product-rules/model-groups.md §3.5「别处的余额也写混合的」——账号取最紧的窗口、成员取平均，不写重置时间；
-  // 只为快过期还没用完的额度提醒(小饼图画那份额度还剩多少)，暂停的账号不算。
+  // 只为可以尽情用的额度(快重置、还用不完)提示(小饼图画那份额度还剩多少)，暂停的账号不算。
   const nowMs=Date.UTC(2026,11,1,12); test.now=nowMs;
   const week=(used:number,hours:number)=>({claude:{fiveHour:{utilization:10,resetsAt:nowMs/1000+3600},sevenDay:{utilization:used,resetsAt:nowMs/1000+hours*3600}}});
   test.quotas={account:{accountIdentity:null,source:'claude',raw:null,members:[]}};
@@ -257,13 +257,15 @@ it('a provider with several accounts shows one mixed balance, its members and th
   ]}};
   await mount();
   const quota=test.view.groups[0].quota;
-  expect(quota).toMatchObject({remaining:50,summary:'session.menu.usage.remaining',mixed:{expiringLeft:70}});
+  // 2026-12-05：可以尽情用的额度折算为池子总量百分比：2 个等权账号中 second (70%) 占总量 0.5 × 70% = 35%。
+  expect(quota).toMatchObject({remaining:50,summary:'session.menu.usage.remaining',mixed:{expiringLeft:35}});
   expect(quota.reset).toBeUndefined();
   expect(test.view.groups[0].rows[0].quotaLabel).toBeNull();
   const lines=test.view.filters.find((item:any)=>item.id==='account').quota.label.split('\n');
   expect(lines[0]).toBe('session.menu.usage.remaining · models.unified.mixed.expiringShort');
   expect(lines.slice(1,3)).toEqual(['first@example.test · 30%','second@example.test · 70%']);
-  expect(lines[3]).toBe('models.unified.mixed.expiringTitle');
+  expect(lines[3]).toContain('models.unified.mixed.expiringTitle');
+  expect(lines[3]).toContain('models.unified.mixed.expiringTotal');
   expect(lines[4]).toContain('second@example.test · 70%');
   expect(lines.at(-1)).toBe('models.unified.mixed.memberNote');
   test.balancePools={}; test.now=0;
@@ -1367,6 +1369,38 @@ it('keeps a reset warning when another account makes the pool average unknown', 
   expect(quota.label).toContain('soon@example.test');
   expect(quota.label).toContain('models.unified.quotaResetSoon');
   expect(test.view.groups[0].rows[0].quotaLabel).toBeNull();
+});
+
+// Review 2026-12-05 / unit: a 5h-throttled account was judged on its 5h countdown, so the pool invited
+// "use freely" an hour before a 5h reset although its weekly quota resets in days.
+it.each([
+  {weeklyResetsAt:6*86400,soon:false},
+  {weeklyResetsAt:3*3600,soon:true},
+])('judges a throttled account on its weekly reset at $weeklyResetsAt, not on the 5h countdown', async({weeklyResetsAt,soon})=>{
+  test.quotas={account:{accountIdentity:null,source:'claude',raw:null,members:[
+    {accountIdentity:'throttled@example.test',source:'claude',raw:null,remaining:30,resetsAt:3600,windowMinutes:300,cycleRemaining:60,cycleResetsAt:weeklyResetsAt,shortThrottled:true},
+    {accountIdentity:'steady@example.test',source:'claude',raw:null,remaining:50,resetsAt:5*86400},
+  ]}};
+  await mount();
+  const quota=test.view.groups[0].quota;
+  expect(quota.resetSoon).toBe(soon);
+  expect(quota.reset).toEqual(soon?{remaining:30,time:'3h',level:'crit'}:undefined);
+  expect(quota.label.includes('models.unified.quotaResetSoon')).toBe(soon);
+});
+
+it('only counts the spendable remainder of the retained verified login in the picker pie', async () => {
+  const soon = { source: 'claude', raw: null, remaining: 80, resetsAt: 3 * 3600 };
+  test.quotas = { account: { accountIdentity: null, source: 'claude', raw: null, members: [
+    { ...soon, id: 'first', accountKey: 'verified-a' },
+    { ...soon, id: 'duplicate', accountKey: 'verified-a' },
+    { ...soon, id: 'blocked', accountKey: 'verified-b', remaining: 0, resetsAt: 3600,
+      cycleRemaining: 80, cycleResetsAt: 3 * 3600, shortThrottled: true },
+  ] } };
+  await mount();
+  const quota = test.view.groups[0].quota;
+  expect(quota.mixed.expiringLeft).toBe(40);
+  expect(quota.members.map((member: { label: string }) => member.label.includes('models.unified.quotaResetSoon')))
+    .toEqual([true, false, false]);
 });
 
 // Unit: phone source rows share desktop's verified account identity, while saved routes survive.

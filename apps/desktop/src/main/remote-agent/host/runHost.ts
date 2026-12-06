@@ -26,7 +26,7 @@ import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits, type RemoteAgentLi
  *  - 其他账号的控制端(供应商分享的受邀者，deps.controllerTrust 判定)不可信：载荷按白名单复核
  *    (guestIsolation.ts)，只开放已隔离的 Agent，只能恢复自己建立的会话；
  *  - 本机从不主动向控制端发起请求，一切经控制端拉取的事件流交付；控制端长时间不拉取视为离开；
- *  - 任务不忙且闲置满主人设置的时长(远程任务数量里的「闲置收回」)就结束它的 Agent 进程，事件流以带
+ *  - 任务不忙且闲置满用户设置的时长(远程任务数量里的「闲置收回」)就结束它的 Agent 进程，事件流以带
  *    idleReclaimed 的 `closed` 收尾，控制端再要它干活时带原来的会话 id 重新打开；
  *  - 本机的地址、凭证与供应商配置不进事件流：事件只含 Agent 输出与反向请求；
  *  - open / call / reply / push / close 都按各自的 id 去重，poll 按游标幂等；
@@ -277,13 +277,14 @@ export interface RemoteAgentHostDeps {
   /**
    * 本机替同账号的另一台电脑运行插件提供的引擎(`open` 的引擎种类为插件引擎；来源即引擎标识
    * `acp-plugin:<插件>:<引擎>`)。它们不是供应商：不经 providerAccess 解析来源、不计用量、不进供应商组，
-   * 受邀者与本机应用也不提供。缺省 = 这台不支持。
+   * 普通任务可用直连分享。本机应用仅限同账号及声明了工具隔离的引擎。缺省 = 这台不支持。
    *  - isOffered：这个引擎此刻对这台控制端开放(插件声明支持、未报告不可用、用户打开了「允许被远程调用」)，
    *    打开任务、每轮发送前与换模型时都问一次；
    *  - start：用引擎自己的入口启动，影子目录与工具隧道同内置引擎。
    */
   pluginEngines?: {
     canUse?(controller: string): boolean;
+    supportsHostToolsOnly?(providerId: string): boolean;
     isOffered(providerId: string, controller: string, model?: string): boolean;
     start(input: PluginEngineHostedStartInput): Promise<AgentSessionHandle>;
   };
@@ -390,8 +391,8 @@ export interface RemoteAgentHostDeps {
   };
   /**
    * 转分享(本机是分享者，docs/product-rules/provider-sharing.md §4.3)：受邀者把这里分享的供应商放进了它自己的
-   * 供应商组又分享给了别人。组所在电脑(受邀者)经 op `reshare` 报上它分享的人，本机记下等主人逐人同意；组转来的
-   * 受邀者任务(带 relay)只在主人同意过的人上运行。不提供 = 不接受 op `reshare`、也不核对(测试 / 旧接线)。
+   * 供应商组又分享给了别人。组所在电脑(受邀者)经 op `reshare` 报上它分享的人，本机记下等用户逐人同意；组转来的
+   * 受邀者任务(带 relay)只在用户同意过的人上运行。不提供 = 不接受 op `reshare`、也不核对(测试 / 旧接线)。
    */
   reshare?: {
     /** Delegated G→M access never owns the original share's consent list. */
@@ -485,12 +486,12 @@ export interface RemoteAgentGroupRelayDeps {
     /** Direct G→M admission has its own authenticated controller quota. */
     direct?: true;
     /**
-     * 这个受邀者的转分享键(provider-sharing.md §4.3)：分享来的组内电脑只在它的主人同意过这个人时才选；
+     * 这个受邀者的转分享键(provider-sharing.md §4.3)：分享来的组内电脑只在其拥有者同意过这个人时才选；
      * 没有时一律不选分享来的电脑。
      */
     reshareKey?: string;
   }): Promise<GroupRelayPlan | null>;
-  /** 分享来的那台拒绝了这个受邀者(主人没同意或已撤回)：组所在电脑据此重新核对同意情况。 */
+  /** 分享来的那台拒绝了这个受邀者(用户没同意或已撤回)：组所在电脑据此重新核对同意情况。 */
   noteReshareDenied?(agentDeviceId: string, reshareKey: string): void;
   /** 经设备互联连某台组内电脑的远程 Agent 通道(与本机作为控制端共用拉取器)。 */
   connect(agentDeviceId: string): { invoke: RemoteAgentInvoke; poller: RemoteAgentPoller };
@@ -622,7 +623,7 @@ interface Run {
    */
   relayKey?: string;
   /**
-   * 受邀者(本机的分享成员)的组转来的、它分享的那个人的任务：那个人的转分享键。主人撤回对这个人的同意时
+   * 受邀者(本机的分享成员)的组转来的、它分享的那个人的任务：那个人的转分享键。用户撤回对这个人的同意时
    * 按它结束任务(abortReshare)。
    */
   reshareKey?: string;
@@ -706,8 +707,7 @@ function fail(code: string, message: string): never {
 }
 
 /**
- * 受邀者、供应商组与用量账本只认内置引擎。插件引擎的任务在 open 时已限定为同账号电脑直接发来的普通任务，
- * 不会进入这些分支；万一进入就按「不支持」拒绝，绝不把它当成某个内置引擎去分配或记账。
+ * 内置引擎专用的供应商组与用量分支不接受插件引擎，避免把插件引擎当成某个内置引擎分配或记账。
  */
 function builtinKindOf(kind: RemoteAgentEngineKind): RemoteAgentKind {
   if (kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
@@ -1509,7 +1509,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
-  /** 主人设置的闲置收回时长(分钟，0 = 不收回)；caps 声明的与巡检用的是同一个值。 */
+  /** 用户设置的闲置收回时长(分钟，0 = 不收回)；caps 声明的与巡检用的是同一个值。 */
   function idleReclaimMinutes(): number {
     return (deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS).idleMinutes ?? 0;
   }
@@ -2161,6 +2161,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   async function startRun(run: Run, payload: RemoteAgentOpenPayload): Promise<void> {
+    const applicationMcp = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? payload.options.localApplication?.mcpName : undefined;
     run.imageDeliveryEpoch = payload.imageDeliveryEpoch;
     const timing = remoteAgentStartupTiming(deps.log, {
       side: 'host',
@@ -2214,13 +2215,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               await finishRun(other, 'superseded', 'navigation');
             }
           }
-          return prepareShadow(run.controller, payload, hostSessionId, run.trust, run.kind);
+          const workspacePayload = applicationMcp
+            ? { ...payload, projectFiles: [], ancestorFiles: [], importFiles: [], personal: { files: [] } }
+            : payload;
+          return prepareShadow(run.controller, workspacePayload, hostSessionId, run.trust, run.kind);
         }),
       );
       run.workspaceDir = sessionRoot;
       run.virtualRoot = payload.virtualWorkspace ? mirrorRoot : undefined;
       // 虚拟工作区里注定不存在的路径查询由本机直接回答，不再逐条跨设备往返(见 execServerShortcut)。
-      const shortcut = payload.virtualWorkspace ? createExecServerShortcut(shortcutLayout) : null;
+      const shortcut = payload.virtualWorkspace && !applicationMcp ? createExecServerShortcut(shortcutLayout) : null;
       execServerStats.shortcutEnabled = shortcut !== null;
       const claudeConfigDirs = new Set<string>();
       if (guestHome) claudeConfigDirs.add(guestHome);
@@ -2238,7 +2242,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const tunnel = await timing.measure('tunnel-prepare', () =>
         createRunTunnel({
           trackStartupMcp: run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND,
+          ...(applicationMcp ? { allowWebSockets: false } : {}),
           http: async (request, signal) => {
+            if (applicationMcp && request.path.split('?')[0] !== `/mcp/${applicationMcp}`) {
+              return { status: 403, headers: [] };
+            }
             // Pi API-key providers keep their native transports. Their adapter
             // checks this authenticated, run-local endpoint before opening a stream.
             if (request.path === '/cindy/model-access') {
@@ -2395,10 +2403,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!provider || provider !== run.providerId || run.closing ||
           !deps.isOwnerCurrent(run.owner) || !deps.isControllerAuthorized(run.controller)) failProviderNotAllowed();
       }
-      if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
+      if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && !applicationMcp) {
         mcpReplay = await timing.measure('mcp-prewarm', () => prewarmRunMcp(run));
         if (run.closing) return;
       }
+      const localApplicationStorage = payload.options.localApplication
+        ? path.join(guestHomeFor(guestScopeOf(run.controller, run.relayKey)),
+          'local-applications', payload.options.localApplication.storageKey, run.kind,
+          ...(applicationMcp ? [createHash('sha256').update(run.providerId!).digest('hex')] : []))
+        : undefined;
       const handle = await timing.measure('agent-session', () =>
         startHostedRun(run, {
           ...(runtimeAxes ? { confirmRuntimeSelection: true } : {}),
@@ -2411,7 +2424,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           extraDirs,
           writableDirs,
           virtualWorkspace: payload.virtualWorkspace === true,
-          ...(payload.personal.instructions ? { personalInstructions: projectText(payload.personal.instructions) } : {}),
+          ...(!applicationMcp && payload.personal.instructions ? { personalInstructions: projectText(payload.personal.instructions) } : {}),
           // 恢复标识属于提供方；Pi 的标识即使是文件路径，也不能按控制端路径投影。
           options: Object.fromEntries(Object.entries(payload.options).map(([key, value]) => [
             key,
@@ -2428,8 +2441,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 },
               }
             : {}),
-          ...(payload.options.localApplication ? { localApplicationStorage: path.join(guestHomeFor(guestScopeOf(run.controller, run.relayKey)),
-            'local-applications', payload.options.localApplication.storageKey, run.kind) } : {}),
+          ...(localApplicationStorage ? { localApplicationStorage } : {}),
           ...(run.trust === 'guest' ? { guest: true, ...(guestHome ? { guestHome } : {}), ...(guestProvider ? { guestProvider } : {}) } : {}),
           ...(payload.options.invalidResumeCallback
             ? {
@@ -2448,17 +2460,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
         // 引擎静默丢掉 MCP 时仍会报启动成功：以隧道上真实的握手结果为准，没连上就不放行（#13143）。
         const handshakes = tunnel.mcpHandshakes();
-        const unready = unreadyStartupMcpServers(handshakes);
+        const unready = unreadyStartupMcpServers(handshakes, applicationMcp);
         if (unready.length) {
           // 只记个数：自定义 MCP 的名字由用户起，不进日志。
           deps.log?.warn('remote agent: plugin engine started without its MCP tools connected; rejecting run', {
             runId: run.id,
-            execReady: !unready.includes('cindy_exec'),
+            ...(applicationMcp ? {} : { execReady: !unready.includes('cindy_exec') }),
             unreadyServers: unready.length,
             attemptedServers: Object.keys(handshakes).length,
           });
           await handle.close({ reason: 'navigation' }).catch(() => undefined);
-          throw new Error(startupMcpErrorMessage(unready));
+          throw new Error(startupMcpErrorMessage(unready, applicationMcp));
         }
         const skippedServers = skippedStartupMcpServerCount(handshakes);
         if (skippedServers) {
@@ -2867,7 +2879,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     // 「需要换一台」只在受邀者与本机之间：组内电脑不认识也不需要。受邀者自己填的转分享键不转发。
     const { acceptsGroupSwitch: _accepts, groupSwitchToken: _token, requireGroupSwitchToken: _required,
       reshareKey: _reshare, relayModelAccess: _modelAccess, ...rest } = payload;
-    // 分享来的组内电脑按这个人的转分享键核对它的主人是否同意过(provider-sharing.md §4.3)。
+    // 分享来的组内电脑按这个人的转分享键核对其拥有者是否同意过(provider-sharing.md §4.3)。
     const reshareKey = member.sameAccount ? undefined : reshareKeyForGuest(run.controller);
     return {
       ...rest,
@@ -3402,7 +3414,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         // 这次尝试里受邀者那边已经打开的连接全部关掉，下一次尝试的连接编号不同。
         for (const connId of wsOpened) append(run, { t: 'ws', connId, kind: 'close' });
         if (run.closing) break;
-        // 分享来的那台拒绝了这个人(主人没同意或刚撤回)：组所在电脑重新核对同意情况，之后不再选它。
+        // 分享来的那台拒绝了这个人(用户没同意或刚撤回)：组所在电脑重新核对同意情况，之后不再选它。
         const reshareKey = reshareKeyForGuest(run.controller);
         if (!current.sameAccount && reshareKey && /\[REMOTE_AGENT_RESHARE_NOT_ALLOWED\]/.test(String(error))) {
           relayDeps.noteReshareDenied?.(current.agentDeviceId, reshareKey);
@@ -4427,7 +4439,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               reshareKey: reshareKeyForGuest(controller),
             }]));
           } catch (error) {
-            // 受邀者只看到中性错误；原始原因只记在本机，组主人排查时才有据可查。
+            // 受邀者只看到中性错误；原始原因只记在本机，组拥有者排查时才有据可查。
             deps.log?.warn('remote agent: a computer in the provider group could not fork the shared task', {
               to: member.agentDeviceId,
               error: remoteAgentErrorInfo(error),
@@ -4631,6 +4643,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(deps.imageArtifacts ? { imageRecovery: true, imageRecoveryRelay: true } : {}),
           ...(deps.generateSharedImage ? { sharedImageGeneration: true, sharedBuiltinOpenAiImage: true as const } : {}),
           ...(deps.pluginEngines && (!guest || deps.pluginEngines.canUse?.(controller) === true) ? { pluginEngines: true as const } : {}),
+          ...(!guest && deps.pluginEngines?.supportsHostToolsOnly ? { pluginEngineLocalApplication: true as const } : {}),
           // 能按受邀者隔离运行(供应商级授权与出站边界都已接上)，才接受组所在电脑中转过来的受邀者任务。
           ...(deps.providerAccess && deps.bindGuestProviderRoute ? { guestRelay: true } : {}),
           ...(deps.directGuestExecution && deps.providerAccess && deps.bindGuestProviderRoute
@@ -4690,7 +4703,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         return {};
       case 'reshare':
-        // 转分享：受邀者的组所在电脑报上它分享的人(整体替换它上一份)，主人逐人同意。同账号电脑经组使用不需要同意。
+        // 转分享：受邀者的组所在电脑报上它分享的人(整体替换它上一份)，用户逐人同意。同账号电脑经组使用不需要同意。
         if (!deps.reshare || trustOf(controller) !== 'guest' || deps.reshare.canUse?.(controller) === false) {
           fail('REMOTE_AGENT_INVALID', 'reshare is only for shared users');
         }
@@ -4784,12 +4797,21 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           fail('REMOTE_AGENT_UNSUPPORTED', `${request.agentKind} is not available to shared users on this computer`);
         }
         // 插件引擎只接同账号电脑或直连分享受邀者发来的普通任务：没有虚拟工作区(旧控制端)时它会拿到那台的真实路径，
-        // 供应商组分配与本机应用各有自己的隔离约定，都不提供。
-        if (pluginEngine && (payload.virtualWorkspace !== true || payload.groupAssigned || payload.options.localApplication
-          || !payload.options.providerId)) {
+        // 供应商组分配仍不提供。本机应用只接受同账号与显式声明工具隔离的引擎。
+        if (pluginEngine && (payload.virtualWorkspace !== true || payload.groupAssigned || !payload.options.providerId)) {
           fail('REMOTE_AGENT_UNSUPPORTED', 'plugin engines only run ordinary tasks of your own computers or direct shares');
         }
-        // 转分享(provider-sharing.md §4.3)：受邀者的组替它分享的人转来的任务，只在本机主人同意过那个人时运行。
+        if (pluginEngine && payload.options.localApplication) {
+          const { mcpName, hostToolsOnly } = payload.options.localApplication;
+          if (trust !== 'owner' || hostToolsOnly !== true
+            || deps.pluginEngines?.supportsHostToolsOnly?.(payload.options.providerId!) !== true) {
+            fail('REMOTE_AGENT_UNSUPPORTED', 'this plugin engine does not support application tools only for this controller');
+          }
+          if (payload.mcpServers.length !== 1 || payload.mcpServers[0] !== mcpName) {
+            fail('REMOTE_AGENT_INVALID', 'the application must provide exactly its own MCP server');
+          }
+        }
+        // 转分享(provider-sharing.md §4.3)：受邀者的组替它分享的人转来的任务，只在本机用户同意过那个人时运行。
         // 新错误码只回给带了 reshareKey 的组所在电脑；旧版本按「没开放这个供应商」处理，照常换组里下一台。
         const reshareKey = controllerTrust === 'guest' && relayKey ? payload.reshareKey : undefined;
         if (controllerTrust === 'guest' && relayKey && deps.reshare && !deps.reshare.allows(controller, reshareKey)) {
@@ -5217,7 +5239,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     },
     /**
      * 转分享的同意被撤回(provider-sharing.md §4.3)：立即结束匹配控制端(受邀者的组所在电脑)替那个人转来的任务。
-     * 那个人的会话记录与目录留着，主人再同意后还能续接；受邀者删除时随它一起清理。
+     * 那个人的会话记录与目录留着，用户再同意后还能续接；受邀者删除时随它一起清理。
      */
     async abortReshare(match: (controller: string) => boolean, reshareKey: string): Promise<void> {
       await Promise.all([...runs.values()]

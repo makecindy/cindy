@@ -1,36 +1,14 @@
 import type { GithubClient } from '@cindy/github-client';
-import type { PrChecksSummary } from '@cindy/maker-shared';
+import { supersededPrCheckRuns, type PrCheckRunIdentity, type PrChecksSummary } from '@cindy/maker-shared';
 import type { PrRemoteState, PrStatusQuery } from './prStatusService';
 
 interface StateCount {
   state: string;
   count: number;
 }
-interface RollupNode {
-  __typename?: string;
-  databaseId?: number | null;
-  name?: string | null;
+interface RollupNode extends PrCheckRunIdentity {
   status?: string | null;
   conclusion?: string | null;
-  checkSuite?: {
-    databaseId?: number | null;
-    app?: { slug?: string | null } | null;
-    workflowRun?: { workflow?: { databaseId?: number | null } | null } | null;
-  } | null;
-}
-
-/** Stable job identity; null keeps the run ungrouped (raw counts) rather than risk merging jobs. */
-function checkRunKey(node: RollupNode): string | null {
-  const slug = node.checkSuite?.app?.slug;
-  if (!slug || !node.name) return null;
-  const workflowRun = node.checkSuite?.workflowRun;
-  // Workflow display names are not unique; only the workflow id separates same-named workflows.
-  if (workflowRun || slug === 'github-actions') {
-    const workflowId = workflowRun?.workflow?.databaseId;
-    if (typeof workflowId !== 'number' || !Number.isSafeInteger(workflowId)) return null;
-    return [slug, workflowId, node.name].join('\u0000');
-  }
-  return [slug, '', node.name].join('\u0000');
 }
 interface RollupCounts {
   totalCount: number;
@@ -52,29 +30,8 @@ function withoutSupersededRuns(counts: RollupCounts): RollupCounts {
   const { nodes, checkRunCountsByState } = counts;
   if (!nodes || !checkRunCountsByState) return counts;
   if (counts.pageInfo?.hasNextPage !== false || nodes.length !== counts.totalCount) return counts;
-  // key → suite id → runs of that suite and their newest run id.
-  const groups = new Map<string, Map<number, { newest: number; runs: RollupNode[] }>>();
-  for (const node of nodes) {
-    if (node.__typename !== 'CheckRun') continue;
-    const id = node.databaseId;
-    const suiteId = node.checkSuite?.databaseId;
-    const key = checkRunKey(node);
-    if (key === null || typeof id !== 'number' || !Number.isSafeInteger(id)) continue;
-    if (typeof suiteId !== 'number' || !Number.isSafeInteger(suiteId)) continue;
-    const suites = groups.get(key) ?? new Map<number, { newest: number; runs: RollupNode[] }>();
-    const suite = suites.get(suiteId) ?? { newest: id, runs: [] };
-    suite.newest = Math.max(suite.newest, id);
-    suite.runs.push(node);
-    suites.set(suiteId, suite);
-    groups.set(key, suites);
-  }
-  const superseded: RollupNode[] = [];
-  for (const suites of groups.values()) {
-    if (suites.size < 2) continue;
-    const current = Math.max(...[...suites.values()].map((suite) => suite.newest));
-    for (const suite of suites.values()) if (suite.newest !== current) superseded.push(...suite.runs);
-  }
-  if (!superseded.length) return counts;
+  const superseded = supersededPrCheckRuns(nodes);
+  if (!superseded.size) return counts;
   const runCounts = checkRunCountsByState.map((entry) => ({ ...entry }));
   for (const run of superseded) {
     const state = run.status === 'COMPLETED' ? run.conclusion : run.status;
@@ -84,7 +41,7 @@ function withoutSupersededRuns(counts: RollupCounts): RollupCounts {
   }
   return {
     ...counts,
-    totalCount: counts.totalCount - superseded.length,
+    totalCount: counts.totalCount - superseded.size,
     checkRunCountsByState: runCounts,
   };
 }
@@ -226,6 +183,7 @@ const PR_REMOTE_FIELDS_FRAGMENT = `fragment PrRemoteFields on PullRequest {
       }
     }
   }
+  totalCommentsCount
   reviewThreads(first: 100) { nodes { isResolved } pageInfo { hasNextPage } }
   commits(last: 1) { nodes { commit { oid statusCheckRollup {
     contexts(first: 100) {
@@ -272,6 +230,7 @@ interface GraphqlPrRemoteNode {
       requestedReviewer?: { __typename?: string; login?: string | null; slug?: string | null; name?: string | null } | null;
     } | null> | null;
   } | null;
+  totalCommentsCount?: number | null;
   reviewThreads?: { nodes: { isResolved: boolean }[]; pageInfo: { hasNextPage: boolean } } | null;
   commits?: {
     nodes: { commit: { oid: string; statusCheckRollup: { contexts: RollupCounts } | null } }[];
@@ -296,6 +255,9 @@ function mapGraphqlMergeable(value: string | null | undefined): boolean | null {
   return null;
 }
 
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
 function mapGraphqlPrToRemoteState(pr: GraphqlPrRemoteNode, q: PrStatusQuery): PrRemoteState {
   const headSha = pr.headRefOid ?? '';
   const commit = pr.commits?.nodes?.[0]?.commit;
@@ -309,6 +271,8 @@ function mapGraphqlPrToRemoteState(pr: GraphqlPrRemoteNode, q: PrStatusQuery): P
   const unresolved = !threads || threads.pageInfo.hasNextPage
     ? null
     : threads.nodes.filter((n) => !n.isResolved).length;
+  // GitHub's own total: conversation comments, review comments and reviews with a body.
+  const commentCount = isCount(pr.totalCommentsCount) ? pr.totalCommentsCount : null;
   const merged = Boolean(pr.merged || pr.state === 'MERGED');
   const mergeable = mapGraphqlMergeable(pr.mergeable);
   const reviewRequests: Array<{ login: string } | { slug: string; name?: string }> = [];
@@ -352,6 +316,7 @@ function mapGraphqlPrToRemoteState(pr: GraphqlPrRemoteNode, q: PrStatusQuery): P
     base_branch: pr.baseRefName ?? '',
     review_decision: pr.reviewDecision ?? null,
     unresolved_count: unresolved,
+    comment_count: commentCount,
     checks,
     merge_state: pr.mergeStateStatus ?? null,
   };

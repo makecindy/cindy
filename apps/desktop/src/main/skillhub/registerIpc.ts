@@ -586,13 +586,19 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
   // ── SkillHub market broker IPC ───────────────────────────────────────────
   ipcMain.handle(
     'skillhub:sync',
-    async (_event, params: { skills?: unknown; slugs?: string[] } | undefined) => {
+    async (event, params: { skills?: unknown; slugs?: string[] } | undefined) => {
+      // Stop dispatching hub batches once the asking window is gone.
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      event.sender.once('destroyed', cancel);
       try {
-        return await marketService.sync(params);
+        return await marketService.sync(params, { signal: controller.signal });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.error('[skillhub:sync] failed:', err);
         return { success: false, error: message };
+      } finally {
+        event.sender.removeListener('destroyed', cancel);
       }
     },
   );

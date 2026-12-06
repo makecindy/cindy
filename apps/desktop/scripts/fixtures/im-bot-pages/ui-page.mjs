@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 const MEI = { id: 'bot-mei', name: '小美', status: 'active', avatar: '', avatarColor: '', enabled: true, skills: [], capabilities: {}, createdAt: 0, sessions: [], description: '' };
 const DASH = { ...MEI, id: 'bot-dash', name: 'Dash' };
-// 伙伴多的用户(主人反馈「有的用户伙伴十几个」): 14 位, 各带一句自我介绍。
+// 伙伴多的用户(用户反馈「有的用户伙伴十几个」): 14 位, 各带一句自我介绍。
 const MANY = [
   ['Cindy', '什么都可以先问我'], ['ivy', '帮你盯日程和邮件'], ['小满', '写周报、整理会议纪要'], ['阿哲', '盯 PR 和 CI，坏了先告诉你'],
   ['Momo', '陪你练英语口语'], ['老周', '记账和报销'], ['Nova', '找资料、读论文，读完给你一页摘要和出处链接'], ['七七', '管家里的智能设备'],
