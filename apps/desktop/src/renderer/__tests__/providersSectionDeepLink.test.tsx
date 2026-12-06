@@ -1474,6 +1474,36 @@ describe('ProvidersSection — 分享来的供应商深链', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  // Unit/jsdom, review r4814525520: the rail keeps a share folded into a group visible while it
+  // is selected, so its own detail must count its tasks instead of the group row. No other case
+  // renders a grouped share. Minimal input: a local group with the selected share as a member.
+  it('counts a grouped share’s tasks on its own detail while it is selected', async () => {
+    localProviderGroupsTesting.reset();
+    stubReceived([share]);
+    const groupCommand = vi.fn(async ({ action }: { action: string }) => action === 'list' ? { anthropic: {
+      strategy: 'expiring', autoSwitch: true, members: [
+        { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false },
+        { key: 'share:share-1:anthropic', kind: 'share', agentDeviceId: 'share:share-1', providerId: 'anthropic', limit: 4, weight: 1, paused: false },
+      ],
+    } } : action === 'account-detail' ? { accounts: [] } : {});
+    window.electronAPI.providerGroup.command = groupCommand as unknown as typeof window.electronAPI.providerGroup.command;
+    taskState.useAttribution = true;
+    taskState.rows = [{ session: { id: 'grouped-share-task', title: 'Grouped share task', agentKind: 'codex',
+      agentDeviceId: 'share:share-1', providerId: share.providerId, model: 'default', status: 'active',
+      workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as import('@/lib/ccAgent.types').Session,
+      status: 'running', activityAt: '2026-12-04T00:00:00Z' }];
+    try {
+      renderAt('?tab=providers&receivedShare=share-1');
+      const detail = await screen.findByTestId('provider-share-received-detail');
+      await waitFor(() => expect(groupCommand).toHaveBeenCalledWith({ action: 'list' }));
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      fireEvent.click(await within(detail).findByRole('button', { name: 'settings.providers.tasksInUse.tipRunning' }));
+      expect(within(await screen.findByRole('dialog')).getByText('Grouped share task')).toBeTruthy();
+    } finally {
+      localProviderGroupsTesting.reset();
+    }
+  });
+
   it('这条分享已不在列表里 → 只停在供应商页，参数同样清除', async () => {
     stubReceived([{ ...share, shareId: 'share-other' }]);
     renderAt('?tab=providers&receivedShare=share-gone');

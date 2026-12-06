@@ -3885,6 +3885,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   // 之后用户可以再收起,不反复弹开。
   // Use the exact lists and folds that are rendered, including the owned-share
   // group which deliberately does not participate in equal-login folding.
+  const railSelectedShareId = hideProviderSelection ? null : selectedShare?.shareId ?? null;
   const taskRouteIndex = useMemo<ProviderTaskRouteIndex>(() => {
     const visible = new Set<string>();
     for (const provider of [...ordinaryLocalProviders, ...sharedLocalProviders]) visible.add(providerTaskKey(null, provider.id));
@@ -3897,7 +3898,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     const remote = new Map<string, { providers: readonly ProviderView[] }>(remoteTaskCatalogs);
     for (const share of receivedShares) {
       const deviceId = PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId;
-      if (!groupedShareIds.has(share.shareId)) visible.add(providerTaskKey(deviceId, share.providerId));
+      // The rail keeps the selected grouped share as its own row; count its tasks there too.
+      if (!groupedShareIds.has(share.shareId) || share.shareId === railSelectedShareId) visible.add(providerTaskKey(deviceId, share.providerId));
       // Reuse a received share's existing directory when its task is shown
       // under a provider group, without requesting or subscribing to a catalog.
       const cached = getCachedDeviceProviders(deviceId);
@@ -3906,7 +3908,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     return { selfDeviceId: null, local: currentProviders, remote, shares: receivedShares,
       engines, visible, foldedInto: listedFolds.foldedInto, groupMembers: taskGroups.memberOf };
   }, [ordinaryLocalProviders, sharedLocalProviders, ordinaryRemoteProviders, sharedRemoteProviders, pluginEngines,
-    remotePluginEngines, receivedShares, groupedShareIds, currentProviders, remoteTaskCatalogs, listedFolds, taskGroups]);
+    remotePluginEngines, receivedShares, groupedShareIds, railSelectedShareId, currentProviders, remoteTaskCatalogs, listedFolds, taskGroups]);
   const selectedTaskKey = selectedShare ? providerTaskKey(PROVIDER_SHARE_AGENT_DEVICE_PREFIX + selectedShare.shareId, selectedShare.providerId)
     : selectedRemote ? providerTaskKey(selectedRemote.deviceId, selectedRemote.provider.id)
     : selectedEngine ? providerTaskKey(null, selectedEngine.providerId)
@@ -4169,7 +4171,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               )}
               {/* 分享给我的供应商(受邀者)：单独成组，没有分享时不显示。 */}
               <ProviderShareReceivedRailGroup
-                selectedShareId={hideProviderSelection ? null : selectedShare?.shareId ?? null}
+                selectedShareId={railSelectedShareId}
                 hiddenShareIds={groupedShareIds}
                 onSelect={(shareId) => {
                   setFocusedModel(null);
