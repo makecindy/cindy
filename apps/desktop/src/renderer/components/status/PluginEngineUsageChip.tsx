@@ -20,6 +20,7 @@ import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
 import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
 import type { RegionalMoney } from '../../../shared/regionalMoney';
+import { pluginEngineProviderId } from '../../../shared/pluginEngines';
 import {
   registerStatusBarCard,
   STATUS_CARD_HOVER_CLOSE_GRACE_MS,
@@ -100,6 +101,7 @@ function renderSegmentedLabel(segments: React.ReactNode[]): React.ReactNode {
  */
 export function PluginEngineUsageChip({
   engineKey,
+  providerId,
   name,
   deviceId,
   running,
@@ -118,6 +120,8 @@ export function PluginEngineUsageChip({
   /** 任务绑着路由、或这个引擎在本机有几个账号时，它成员的混合余额(任务视图读好交进来)：给了就写平均余额。 */
   mixedBalance?: RouteBalance | null;
   engineKey: string;
+  /** Task provider ID for usage attribution, including any host provider suffix. */
+  providerId?: string | null;
   name?: string;
   deviceId: string | null;
   running: boolean;
@@ -386,8 +390,9 @@ export function PluginEngineUsageChip({
     refresh.current();
   }, [hasPendingResetWindow, now]);
 
+  const quotaProviderId = pluginEngineProviderId(engineKey);
   const capacityEstimates = useSubscriptionCapacity({
-    providerId: `acp-plugin:${engineKey}`,
+    providerId: quotaProviderId,
     sessionId,
     enabled: popoverOpen && !deviceId && !hosted && !mixed,
   });
@@ -405,7 +410,7 @@ export function PluginEngineUsageChip({
     sessionId: taskSessionId,
     enabled: popoverOpen,
     routingContext,
-    currentProviderId: `acp-plugin:${engineKey}`,
+    currentProviderId: providerId ?? quotaProviderId,
     currentProviderName: name || null,
     currentModelId: modelId,
     currentModelName: modelName,

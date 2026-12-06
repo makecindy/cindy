@@ -18,6 +18,7 @@ import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { capacityGroupPoolKey, capacityShortPoolKey } from '@cindy/maker-shared/subscription-capacity';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { usdMoney } from '../../../../shared/regionalMoney';
 import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
 import { pluginEngineUsageAccount } from '../pluginEngineUsageAccount';
 
@@ -246,6 +247,47 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     fireEvent.keyDown(trigger, { key: 'Escape' });
     expect(screen.queryByTestId('quota-hover-card')).toBeNull();
     expect(estimatedSessionValue).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { route: 'host-routed', providerId: 'acp-plugin:usage-routing:acp@xai' },
+    { route: 'direct', providerId: 'acp-plugin:usage-routing:acp' },
+    { route: 'engine key only', providerId: undefined },
+  ])('attributes ACP receipts to the current source ($route)', async ({ providerId }) => {
+    const engineKey = 'usage-routing:acp';
+    const now = Date.now();
+    setDataOwnerGeneration(`usage-routing-${providerId ?? 'engine'}`);
+    vi.stubGlobal('electronAPI', {
+      maker: { getPluginEngineUsage: vi.fn(async () => ({
+        updatedAt: now,
+        windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+      })) },
+      localDb: {
+        messages: { estimatedSessionValue: async () => ({
+          entries: [],
+          costBreakdown: [
+            { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usdMoney(1) },
+            { category: 'conversation', providerId: providerId ?? `acp-plugin:${engineKey}`, model: 'grok-4', money: usdMoney(2) },
+          ],
+        }) },
+        sessions: { get: async () => ({ totalMoney: usdMoney(3) }) },
+      },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('en');
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip engineKey={engineKey} providerId={providerId} name="ACP Engine" deviceId={null}
+          modelId="grok-4" taskSessionId="task-usage-routing" running={false} />
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+
+    const breakdown = screen.getByTestId('quota-provider-breakdown');
+    expect(breakdown.querySelector('[data-segment-role="current"]')?.textContent).toContain('$2.00');
+    expect(breakdown.querySelector('[data-segment-role="previous"]')?.textContent).toContain('$1.00');
   });
 
   it('keeps reset-pending windows visible with pulse ellipsis instead of showing stale percentages', async () => {
