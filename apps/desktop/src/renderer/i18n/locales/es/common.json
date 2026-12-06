@@ -10766,6 +10766,8 @@
         "updateRequired": "Actualiza Cindy en {{device}} para leer sus complementos.",
         "fileInstallUnavailable": "{{device}} no puede instalar complementos desde un archivo por ahora. Los complementos instalados conservan su estado de activación y aprobación. Los que necesitan un navegador no pueden ejecutarse por el momento.",
         "managingTarget": "Administrando {{device}}",
+        "managingDeviceCaption": "Administrando en remoto",
+        "managingCloudCaption": "Administrando Cloud Cindy",
         "managingDescription": "Los cambios se guardan en esta computadora.",
         "viewingTarget": "Instalado en {{device}}",
         "unsupported": "La versión de Cindy en {{device}} aún no admite la administración remota. Aquí puedes ver sus complementos instalados. Para instalar, actualizar, desinstalar, activar, desactivar o configurar complementos y administrar la configuración de los proyectos, actualiza Cindy en esa computadora.",
@@ -16962,6 +16964,7 @@
         "favoriteConfig": "Configuración guardada",
         "recommended": "Recomendado",
         "deviceCatalog": "Modelos en {{device}}",
+        "manageDeviceProvidersAria": "Configurar los modelos de {{device}}",
         "recommendedConfig": "Configuración recomendada",
         "customized": "Personalizado",
         "reset": "Volver a lo recomendado",
@@ -27071,6 +27074,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "No se pudo confirmar el resultado. Comprueba el estado del ordenador en la nube antes de volver a intentarlo.",
     "badge": "Equipo en la nube",
     "defaultNameWithPlace": "Equipo en la nube · {{place}}",
     "specs": {

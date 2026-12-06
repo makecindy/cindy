@@ -10588,6 +10588,8 @@
         "updateRequired": "请于 {{device}} 更新 Cindy，乃可读法器之录。",
         "fileInstallUnavailable": "{{device}} 暂不得由文件安装法器。既装法器之启用及批准照旧，须用浏览器者暂不能行。",
         "managingTarget": "方理「{{device}}」",
+        "managingDeviceCaption": "方遥理",
+        "managingCloudCaption": "方理云端 Cindy",
         "managingDescription": "变更将存于此机。",
         "viewingTarget": "「{{device}}」已纳之法器",
         "unsupported": "「{{device}}」之 Cindy 版本尚不支持远程管理。今可观其已纳之法器；若欲安装、升级、卸载、启用、禁用、设置或理案，请先于彼机更新 Cindy。",
@@ -16733,6 +16735,7 @@
         "favoriteConfig": "珍藏之设",
         "recommended": "荐",
         "deviceCatalog": "此列「{{device}}」之模型",
+        "manageDeviceProvidersAria": "设「{{device}}」之模型",
         "recommendedConfig": "所荐之设",
         "customized": "已自择",
         "reset": "复所荐",
@@ -26607,6 +26610,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "操作之果尚未确认。请先察云电脑状态，再试。",
     "badge": "云主机",
     "defaultNameWithPlace": "云主机 · {{place}}",
     "specs": {

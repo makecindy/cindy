@@ -22,6 +22,7 @@ import {
   botImSettingsIpcBindings,
   type BotImSettingsDeps,
 } from './bot-im-settings.js';
+import { CLOUD_COMPUTER_RESULT_FIELDS, cloudComputerIpcBindings, type CloudComputerDeps } from './cloud-computer.js';
 import {
   DATABASE_SIZE_WARNING_RESULT_FIELDS,
   databaseSizeWarningIpcBindings,
@@ -147,6 +148,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...BOT_PROFILES_RESULT_FIELDS,
+  ...CLOUD_COMPUTER_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
   ...GIT_WORKTREE_RESULT_FIELDS,
   ...MAKER_BINARY_VERSION_RESULT_FIELDS,
@@ -180,6 +182,7 @@ export type HostIpcBindingsDeps =
   & BotDirectoryDeps
   & BotImSettingsDeps
   & BotProfilesDeps
+  & CloudComputerDeps
   & DatabaseSizeWarningDeps
   & GitWorktreeDeps
   & MakerBinaryVersionDeps
@@ -211,6 +214,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),
     'bot-profiles': botProfilesIpcBindings(deps),
+    'cloud-computer': cloudComputerIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
     'maker-agent-resource-settings': agentResourceSettingsIpcBindings(deps),

@@ -6474,6 +6474,15 @@ let pendingAgentSwitchApplyHolder:
     assertModelCurrent?: () => void,
   ) => Promise<{ release: () => void; selection?: ScheduledModelSelection }>) | null = null;
 let cancelPendingAgentSwitchHolder: ((sessionId: string) => Promise<void>) | null = null;
+let recoverScheduledBoundModelGroupHolder:
+  ((sessionId: string, modelGroupId: string, signal?: AbortSignal) => Promise<boolean>) | null = null;
+export async function recoverScheduledBoundModelGroup(
+  sessionId: string,
+  modelGroupId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  return await recoverScheduledBoundModelGroupHolder?.(sessionId, modelGroupId, signal) ?? false;
+}
 type ScheduledBillingFallback = (sessionId: string, model: string, providerId: string) => Promise<ScheduledModelSelection | null>;
 let scheduledBillingFallback: ScheduledBillingFallback | undefined;
 export const resolveScheduledBillingFallback: ScheduledBillingFallback = async (...args) =>
@@ -21761,6 +21770,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       options,
     );
 
+  recoverScheduledBoundModelGroupHolder = (sessionId, modelGroupId, signal) =>
+    withSendToSessionLock(sessionId, async () => {
+      signal?.throwIfAborted();
+      const result = await runDesktopModelGroupBeforeSend(sessionId, {
+        scheduled: true,
+        bootstrapAfterSwitch: false,
+        fallbackSelection: { type: 'route', id: modelGroupId },
+        forceCurrentUnavailable: true,
+        signal,
+      });
+      return result.switched;
+    });
+
   // Assembled before the runtime selection and the other helpers below; each is read when a fallback runs.
   const maybeApplySessionRuntimeFallback = createSessionRuntimeFallback<Session>({
     maker,
@@ -22106,7 +22128,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) => commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
     setSessionRuntime: createSessionControlRuntimeWriter({
       agentSwitchPending, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService,
-      keepSessionTaskChoice, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
+      keepSessionTaskChoice, readSessionRuntimeProfiles,
+      readAcpSessionRuntimeProfiles: (id) => readAcpSessionRuntimeProfiles(id, sid => maker.getSession(sid)),
+      readUsableAgentDeviceProviders,
       shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection: (...args) => applySessionRuntimeSelection(...args),
       runtimeSelectionRequiresModelWindowConfirmation,
       settlePendingRuntimeControlIfIdle: (sessionId) => {
@@ -22969,7 +22993,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (!sessionRuntimeGenerationMatches(found.sessionId, generation)) throw generationConflict;
         };
         const setBuiltinWorkerRuntime = async (params: Parameters<typeof sessionControlService.setSessionRuntime>[0]) => {
-          const result = await sessionControlService.setSessionRuntime(params);
+          const result = await sessionControlService.setSessionRuntime({ ...params, builtinSourceOnly: true });
           if (!result.ok) return result;
           const agentKind = builtinAgentKindOrNull(result.effectiveProfile.agentKind);
           return agentKind

@@ -10766,6 +10766,8 @@
         "updateRequired": "Atualize Cindy em {{device}} para ler os plugins.",
         "fileInstallUnavailable": "{{device}} não consegue instalar plugins a partir de um ficheiro neste momento. Os plugins instalados mantêm o seu estado de ativação e aprovação. Os que precisam de um navegador não podem ser executados de momento.",
         "managingTarget": "A gerir {{device}}",
+        "managingDeviceCaption": "A gerir remotamente",
+        "managingCloudCaption": "A gerir a Cloud Cindy",
         "managingDescription": "As alterações são guardadas neste computador.",
         "viewingTarget": "Instalado em {{device}}",
         "unsupported": "A versão do Cindy em {{device}} ainda não suporta gestão remota. Pode ver aqui os plugins instalados. Para instalar, atualizar, desinstalar, ativar, desativar ou configurar plugins e gerir as definições dos projetos, atualize o Cindy nesse computador.",
@@ -16962,6 +16964,7 @@
         "favoriteConfig": "Configuração guardada",
         "recommended": "Recomendado",
         "deviceCatalog": "Modelos em {{device}}",
+        "manageDeviceProvidersAria": "Configurar modelos em {{device}}",
         "recommendedConfig": "Configuração recomendada",
         "customized": "Personalizada",
         "reset": "Repor configuração recomendada",
@@ -27071,6 +27074,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "Não foi possível confirmar o resultado. Verifique o estado do computador na nuvem antes de tentar novamente.",
     "badge": "Computador na nuvem",
     "defaultNameWithPlace": "Computador na nuvem · {{place}}",
     "specs": {

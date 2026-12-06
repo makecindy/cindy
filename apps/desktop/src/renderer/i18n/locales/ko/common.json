@@ -10602,6 +10602,8 @@
         "updateRequired": "{{device}}에서 Cindy를 업데이트한 후 플러그인 목록을 읽어 주세요.",
         "fileInstallUnavailable": "{{device}}에서는 지금 파일로 플러그인을 설치할 수 없습니다. 설치된 플러그인의 활성화 및 승인 상태는 유지됩니다. 브라우저가 필요한 플러그인은 일시적으로 실행할 수 없습니다.",
         "managingTarget": "관리 대상: {{device}}",
+        "managingDeviceCaption": "원격으로 관리 중",
+        "managingCloudCaption": "클라우드 Cindy 관리 중",
         "managingDescription": "변경 사항은 이 컴퓨터에 저장됩니다.",
         "viewingTarget": "{{device}}에 설치된 플러그인",
         "unsupported": "{{device}}의 Cindy 버전은 아직 원격 관리를 지원하지 않습니다. 설치된 플러그인은 여기서 확인할 수 있습니다. 설치, 업데이트, 제거, 활성화·비활성화, 설정 및 프로젝트 관리를 하려면 해당 컴퓨터에서 Cindy를 업데이트하세요.",
@@ -16734,6 +16736,7 @@
         "favoriteConfig": "저장된 설정",
         "recommended": "추천",
         "deviceCatalog": "{{device}}의 모델 목록입니다",
+        "manageDeviceProvidersAria": "{{device}}의 모델 설정",
         "recommendedConfig": "추천 설정",
         "customized": "사용자 지정됨",
         "reset": "추천으로 되돌리기",
@@ -26607,6 +26610,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "결과를 확인할 수 없습니다. 다시 시도하기 전에 클라우드 컴퓨터 상태를 확인하세요.",
     "badge": "클라우드 호스트",
     "defaultNameWithPlace": "클라우드 호스트 · {{place}}",
     "specs": {

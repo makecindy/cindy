@@ -20,8 +20,8 @@ import { useMobileMakerTransport } from './useMobileMakerTransport';
 
 export type { DeviceApiKeyStatus } from './deviceModelMetaCache';
 
-/** 被控端视角的模型单价表;null = 还没拿到 / 拉不到(消费方隐藏价格)。 */
-export function useDeviceModelPricing(deviceId?: string): MobileModelPricingMap | null {
+/** 被控端视角的模型单价表;null = 还没拿到 / 拉不到(消费方隐藏价格)。enabled=false 时不发 RPC(命中缓存仍返回缓存)。 */
+export function useDeviceModelPricing(deviceId?: string, enabled = true): MobileModelPricingMap | null {
   const maker = useMobileMakerTransport(deviceId ?? '');
   const [pricing, setPricing] = useState<MobileModelPricingMap | null>(
     deviceId ? getCachedDeviceModelPricing(deviceId) ?? null : null,
@@ -37,6 +37,10 @@ export function useDeviceModelPricing(deviceId?: string): MobileModelPricingMap 
       setPricing(cached);
       return;
     }
+    if (!enabled) {
+      setPricing(null);
+      return;
+    }
     let cancelled = false;
     setPricing(null);
     void fetchDeviceModelPricing(deviceId, () => maker.getModelPricing()).then((res) => {
@@ -45,13 +49,13 @@ export function useDeviceModelPricing(deviceId?: string): MobileModelPricingMap 
     return () => {
       cancelled = true;
     };
-  }, [deviceId, maker]);
+  }, [deviceId, enabled, maker]);
 
   return pricing;
 }
 
-/** 被控端网关 API key presence;'unknown' = 还没拿到 / 拉不到(消费方不置灰折扣版)。 */
-export function useDeviceApiKeyStatus(deviceId?: string): DeviceApiKeyStatus {
+/** 被控端网关 API key presence;'unknown' = 还没拿到 / 拉不到(消费方不置灰折扣版)。enabled=false 时不发 RPC(命中缓存仍返回缓存)。 */
+export function useDeviceApiKeyStatus(deviceId?: string, enabled = true): DeviceApiKeyStatus {
   const maker = useMobileMakerTransport(deviceId ?? '');
   const [status, setStatus] = useState<DeviceApiKeyStatus>(
     deviceId ? getCachedDeviceApiKeyStatus(deviceId) ?? 'unknown' : 'unknown',
@@ -67,6 +71,10 @@ export function useDeviceApiKeyStatus(deviceId?: string): DeviceApiKeyStatus {
       setStatus(cached);
       return;
     }
+    if (!enabled) {
+      setStatus('unknown');
+      return;
+    }
     let cancelled = false;
     setStatus('unknown');
     void fetchDeviceApiKeyStatus(deviceId, () => maker.getApiKeyPresent()).then((res) => {
@@ -75,7 +83,7 @@ export function useDeviceApiKeyStatus(deviceId?: string): DeviceApiKeyStatus {
     return () => {
       cancelled = true;
     };
-  }, [deviceId, maker]);
+  }, [deviceId, enabled, maker]);
 
   return status;
 }

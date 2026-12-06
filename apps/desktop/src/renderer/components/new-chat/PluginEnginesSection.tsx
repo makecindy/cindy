@@ -412,10 +412,10 @@ function PluginEngineGroupQuota({
       ? overview.primary.resetsAt / 1000
       : null;
   const weeklyRemaining = overview.primary ? Math.round(overview.primary.remainingPercent) : null;
-  const shortRemaining = overview.shortWindow ? Math.round(overview.shortWindow.remainingPercent) : null;
+  const shortExhausted = overview.shortWindow !== null && overview.shortWindow.remainingPercent <= 0;
   const shortThrottled =
-    weeklyRemaining !== null && shortRemaining !== null && shortRemaining < weeklyRemaining;
-  const usableRemaining = shortThrottled ? shortRemaining : weeklyRemaining;
+    weeklyRemaining !== null && weeklyRemaining > 0 && shortExhausted;
+  const usableRemaining = shortThrottled ? 0 : weeklyRemaining;
   const cycleRemainingNote =
     shortThrottled && weeklyRemaining !== null
       ? t('modelGroups.balance.cycleRemaining', { percent: weeklyRemaining })
@@ -563,9 +563,9 @@ function PluginEngineFocusedPoolQuota({
 }) {
   const { t } = useTranslation();
   const exhaustedLine = formatPluginQuotaExhaustedLine(pool.overview, now, t);
-  const shortRemaining = pool.overview.shortWindow ? Math.round(pool.overview.shortWindow.remainingPercent) : null;
-  const shortThrottled = shortRemaining !== null && shortRemaining < pool.remaining;
-  const usableRemaining = shortThrottled ? shortRemaining : pool.remaining;
+  const shortExhausted = pool.overview.shortWindow !== null && pool.overview.shortWindow.remainingPercent <= 0;
+  const shortThrottled = pool.remaining > 0 && shortExhausted;
+  const usableRemaining = shortThrottled ? 0 : pool.remaining;
   const cycleRemainingNote = shortThrottled
     ? t('modelGroups.balance.cycleRemaining', { percent: pool.remaining })
     : null;
@@ -729,10 +729,11 @@ function PluginEngineModelSourceDetails({
       const expired = resetsAtSec !== null && resetsAtSec * 1000 <= nowMs;
       const pending = expired && nowMs - resetsAtSec! * 1000 < RESET_PENDING_MAX_MS;
       const remaining = Math.round(clampPluginQuotaPercent(window.remainingPercent));
-      const used = 100 - remaining;
+      const rawUsed = 100 - clampPluginQuotaPercent(window.remainingPercent);
       return {
         countdown: expired ? (pending ? t('quotaCard.resetPending') : '—') : (countdown ?? '—'),
         percentage: expired ? null : `${remaining}%`,
+        remaining: expired ? null : remaining,
         title: expired
           ? pending
             ? t('quotaCard.resetPending')
@@ -740,13 +741,23 @@ function PluginEngineModelSourceDetails({
           : [countdown, t('quotaCard.remainingPercent', { percent: remaining })]
               .filter(Boolean)
               .join(' · '),
-        used: expired ? -1 : used,
+        short: windowMinutes !== null && windowMinutes > 0 && windowMinutes <= 6 * 60,
+        used: expired ? -1 : rawUsed,
       };
     });
-  const tightest = parts.reduce<(typeof parts)[number] | undefined>(
-    (best, part) => (!best || part.used >= best.used ? part : best),
-    undefined,
-  );
+  const pickTightest = (list: typeof parts) =>
+    list.reduce<(typeof parts)[number] | undefined>(
+      (best, part) => (!best || part.used >= best.used ? part : best),
+      undefined,
+    );
+  const liveParts = parts.filter((part) => part.used >= 0);
+  const liveLong = liveParts.filter((part) => !part.short);
+  const liveShort = liveParts.filter((part) => part.short);
+  const longBest = pickTightest(liveLong);
+  const shortBest = pickTightest(liveShort);
+  const tightest = longBest
+    ? (shortBest && shortBest.used >= 100 && (longBest.remaining ?? 0) > 0 ? shortBest : longBest)
+    : (shortBest ?? pickTightest(parts));
   return (
     <div
       data-model-source-details

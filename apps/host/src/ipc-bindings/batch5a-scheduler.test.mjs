@@ -37,6 +37,7 @@ import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { readScheduleGrant, saveRunDelivery, writeScheduleGrant } from '../../../desktop/src/main/scheduler-host/feishuDeliveryStore.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import {
@@ -1055,6 +1056,29 @@ test('maker-schedule: run-now keeps finishing its background run after the clien
   const result = await pending;
   assert.equal(typeof result.runId, 'string');
   assert.deepEqual(runStatuses(), ['success'], 'the terminal status must still land after the disconnect');
+});
+
+test('maker-schedule: an automation left on a task a desktop moved away never runs on the Host', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const operations = production.runtime.localWriteOperations;
+  production.sqlite.prepare("INSERT INTO sessions (id, status, agent_kind, working_dir) VALUES ('moved-task', 'active', 'claude-code', ?)")
+    .run(production.profileDir);
+  const created = await operations['maker:schedule:create']({
+    name: 'Left behind', prompt: 'Keep going', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
+    recurring: true, manual: true, agentKind: 'claude-code', workingDir: production.profileDir,
+    targetSessionId: 'moved-task', useWorktree: false, notify: { desktop: false, feishu: false },
+  });
+  // The desktop confirmed the move and exited before it removed this automation.
+  const moveId = crypto.randomUUID();
+  atomicWriteFileSync(path.join(ownerScopedUserDataPath('task-copies'), 'records', 'moved-task.json'), JSON.stringify({
+    kind: 'outgoing', id: moveId, sessionId: 'moved-task', targetDeviceId: 'other-computer',
+    targetSessionId: moveId, stage: 'complete', move: true, workingDir: production.profileDir,
+  }));
+  await operations['maker:schedule:run-now'](created.id);
+  const runs = production.sqlite.prepare('SELECT status, result_text AS resultText FROM schedule_runs WHERE schedule_id = ?')
+    .all(created.id);
+  assert.deepEqual(runs.map(run => run.status), ['skipped']);
+  assert.match(runs[0].resultText, /^TASK_MOVED: .*other-computer::/);
 });
 
 test('maker-schedule: create accepts a new local task whose own modelAgentDeviceId key is undefined', { timeout: TEST_TIMEOUT_MS }, async t => {

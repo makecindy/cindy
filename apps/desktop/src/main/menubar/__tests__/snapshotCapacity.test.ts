@@ -98,24 +98,32 @@ describe('menubar snapshot capacity presentation', () => {
       account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
       windows: [
         { kind: 'week', label: 'Gemini Models · Weekly', models: ['gemini'], usedPercent: 20, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
-        { kind: 'session', label: independent ? 'Gemini Models · 5h' : '5h', ...(independent ? { models: ['other'] } : {}), usedPercent: 75, resetsAtMs: RESET_5H, windowMinutes: 300 },
+        { kind: 'session', label: independent ? 'Gemini Models · 5h' : '5h', ...(independent ? { models: ['other'] } : {}), usedPercent: 100, resetsAtMs: RESET_5H, windowMinutes: 300 },
       ],
       capacity: [
         readyEstimate({ fullTokens: 1_000_000_000 }),
         readyEstimate({ poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullTokens: 100_000_000 }),
       ],
     };
-    const other = { ...plugin, id: 'other', providerId: 'other' };
+    const other: MenubarSubscriptionInput = {
+      ...plugin,
+      id: 'other',
+      providerId: 'other',
+      windows: [
+        { kind: 'week', label: 'Gemini Models · Weekly', models: ['gemini'], usedPercent: 20, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
+        { kind: 'session', label: independent ? 'Gemini Models · 5h' : '5h', ...(independent ? { models: ['other'] } : {}), usedPercent: 20, resetsAtMs: RESET_5H, windowMinutes: 300 },
+      ],
+    };
     const view = buildMenubarView({ ...makeInput([plugin, other]), routes: [{
       kind: 'merged', id: 'team', name: 'Team', members: [plugin, other].map(({ providerId, brand }) => ({
         providerId, name: brand, logoSvg: '',
       })),
     }] });
-    expect(view.routing?.nodes['m:team']?.cell.value).toBe(independent ? '25' : '80');
-    if (!independent) expect(view.sources.find((cell) => cell.id === plugin.id)).toMatchObject({ value: '25', cycleFill: 0.8 });
+    expect(view.routing?.nodes['m:team']?.cell.value).toBe(independent ? '40' : '80');
+    if (!independent) expect(view.sources.find((cell) => cell.id === plugin.id)).toMatchObject({ value: '0', cycleFill: 0.8 });
     const recovery = view.details.engine?.facts.find((fact) => fact.label === 'fact.nextRecovery');
-    expect(recovery?.value).toBe(independent ? 'fact.nextRecoveryRefill(percent=55)' : 'fact.nextRecoveryUnlock(percent=55)');
-    expect(recovery?.sub).toContain(independent ? 'fact.nextRecoverySubPlain' : 'tokens=75M');
+    expect(recovery?.value).toBe(independent ? 'fact.nextRecoveryRefill(percent=80)' : 'fact.nextRecoveryUnlock(percent=80)');
+    expect(recovery?.sub).toContain(independent ? 'fact.nextRecoverySubPlain' : 'tokens=100M');
   });
 
   it('keeps generic Codex calibration off the Spark row of a custom route', () => {
@@ -315,7 +323,7 @@ describe('menubar snapshot capacity presentation', () => {
       account: null,
       plan: 'Pro',
       windows: [
-        { kind: 'session', label: 'Gemini Models · 5h', displayLabel: 'Gemini Models · 5h', usedPercent: 75, resetsAtMs: RESET_5H, windowMinutes: 300 },
+        { kind: 'session', label: 'Gemini Models · 5h', displayLabel: 'Gemini Models · 5h', usedPercent: 100, resetsAtMs: RESET_5H, windowMinutes: 300 },
         { kind: 'week', label: 'Gemini Models · Weekly', displayLabel: 'Gemini Models · Weekly', usedPercent: 10, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
         { kind: 'session', label: 'Claude and GPT Models · 5h', displayLabel: 'Claude and GPT Models · 5h', usedPercent: 40, resetsAtMs: RESET_5H, windowMinutes: 300 },
         { kind: 'week', label: 'Claude and GPT Models · Weekly', displayLabel: 'Claude and GPT Models · Weekly', usedPercent: 60, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
@@ -351,8 +359,8 @@ describe('menubar snapshot capacity presentation', () => {
     const claudeGptGroup = detail.groups!.find((g) => g.label === 'Claude & GPT')!;
     expect(geminiGroup.facts.find((f) => f.label === 'fact.weeklyCapacity')?.value).toBe('~$140');
     expect(geminiGroup.facts.find((f) => f.label === 'fact.nextRecovery')).toMatchObject({
-      value: 'fact.nextRecoveryUnlock(percent=65)',
-      sub: expect.stringContaining('tokens=30M'),
+      value: 'fact.nextRecoveryUnlock(percent=90)',
+      sub: expect.stringContaining('tokens=40M'),
     });
     const warmingFact = claudeGptGroup.facts.find((f) => f.label === 'fact.weeklyCapacity');
     expect(warmingFact?.value).toBe('fact.estimating');
@@ -440,7 +448,7 @@ describe('menubar snapshot capacity presentation', () => {
     expect(plans[2]!.valueLabel).toBe('fact.estimating');
   });
 
-  it.each([false, true])('uses only calibrated short-window tokens in the next-recovery fact (5h calibrated: %s)', (calibrated) => {
+  it.each([false, true])('shows the weekly waterline and calibrated short-window unlock tokens (5h calibrated: %s)', (calibrated) => {
     const throttled: MenubarSubscriptionInput = {
       kind: 'subscription',
       id: 'anthropic',
@@ -451,7 +459,7 @@ describe('menubar snapshot capacity presentation', () => {
       account: 'dash@example.com',
       plan: 'Max',
       windows: [
-        { kind: 'session', usedPercent: 90, resetsAtMs: RESET_5H, windowMinutes: 300 },
+        { kind: 'session', usedPercent: 100, resetsAtMs: RESET_5H, windowMinutes: 300 },
         { kind: 'week', usedPercent: 30, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
       ],
       credits: null,
@@ -465,11 +473,24 @@ describe('menubar snapshot capacity presentation', () => {
     };
 
     const view = buildMenubarView(makeInput([throttled]));
-    expect(view.sources[0]).toMatchObject({ fill: 0.1, cycleFill: 0.7, value: '10' });
+    expect(view.sources[0]).toMatchObject({ fill: 0, cycleFill: 0.7, value: '0' });
     const recovery = view.details.anthropic!.facts.find((fact) => fact.label === 'fact.nextRecovery');
     expect(recovery).toBeDefined();
-    expect(recovery!.value).toContain('percent=60');
-    expect(recovery!.sub).toContain(calibrated ? 'tokens=90M' : 'fact.nextRecoverySubPlain');
+    expect(recovery!.value).toContain('percent=70');
+    expect(recovery!.sub).toContain(calibrated ? 'tokens=100M' : 'fact.nextRecoverySubPlain');
+
+    // Healthy 5h (10% left) stays on weekly 70% with no cycleFill and no nextRecovery fact.
+    const healthy = {
+      ...throttled,
+      windows: [
+        { kind: 'session' as const, usedPercent: 90, resetsAtMs: RESET_5H, windowMinutes: 300 },
+        { kind: 'week' as const, usedPercent: 30, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
+      ],
+    };
+    const healthyView = buildMenubarView(makeInput([healthy]));
+    expect(healthyView.sources[0]).toMatchObject({ fill: 0.7, value: '70' });
+    expect(healthyView.sources[0]?.cycleFill).toBeUndefined();
+    expect(healthyView.details.anthropic!.facts.some((fact) => fact.label === 'fact.nextRecovery')).toBe(false);
   });
 
   it('shows a plan measured on unpriced models in tokens, and keeps per-model limits out of the next-recovery fact', () => {
