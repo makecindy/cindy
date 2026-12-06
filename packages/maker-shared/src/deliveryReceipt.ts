@@ -30,6 +30,15 @@ export const DELIVERY_COMMAND_TOOL_NAMES = new Set([
   'powershell',
 ]);
 
+function isDeliveryCommandTool(name: string): boolean {
+  if (DELIVERY_COMMAND_TOOL_NAMES.has(name)) return true;
+  const folded = name.toLowerCase();
+  for (const known of DELIVERY_COMMAND_TOOL_NAMES) {
+    if (known.toLowerCase() === folded) return true;
+  }
+  return false;
+}
+
 const NEW_FILE_STATUSES = new Set(['added', 'untracked', 'copied']);
 
 export interface DeliveryReceiptCommandMessage {
@@ -227,7 +236,12 @@ export function judgeCommandOutcome(input: {
   if (exitMatch) return `exit ${exitMatch[1]}`;
   // 落库把 isError 编成整段文本的这层包裹，对象上的字段会丢掉。只认整段，避免命令输出里偶然出现这个词。
   if (text.startsWith('<tool_use_error>') && text.endsWith('</tool_use_error>')) return 'failed';
-  if (/\b(tests? failed|failing tests|assertionerror)\b/i.test(text)) return 'tests failed';
+  const countedFailures = text.match(/\b(\d+)\s+tests?\s+failed\b/i);
+  if (countedFailures) {
+    if (countedFailures[1] !== '0') return 'tests failed';
+  } else if (/\b(tests? failed|failing tests|assertionerror)\b/i.test(text)) {
+    return 'tests failed';
+  }
   if (input.isError === false) return 'ok';
   return undefined;
 }
@@ -379,7 +393,7 @@ export function recordedCommandsFromMessages(
       const described = name ? describeToolUse(name, input) : null;
       const command = described?.kind === 'command'
         ? described.command
-        : DELIVERY_COMMAND_TOOL_NAMES.has(name)
+        : isDeliveryCommandTool(name)
           ? commandTextOf(input)
           : '';
       if (!command) continue;

@@ -167,6 +167,27 @@ describe('buildDeliveryReceipt', () => {
     expect(receipt.conversationOnly).toBe(false);
   });
 
+  it('keeps a failed Claude PowerShell command and ignores a zero-failure summary', () => {
+    const failed = buildDeliveryReceipt({
+      title: 'Windows checks',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'ps',
+          content: { toolName: 'PowerShell', toolUseId: 'ps', input: { command: 'pnpm test' } },
+        },
+        { role: 'tool_result', toolUseId: 'ps', content: '<tool_use_error>failed</tool_use_error>' },
+      ],
+    });
+    expect(failed.verification.items).toEqual([
+      { command: 'pnpm test', outcome: 'failed', failed: true },
+    ]);
+    expect(judgeCommandOutcome({
+      text: '100% tests passed, 0 tests failed out of 1',
+    })).toBeUndefined();
+    expect(judgeCommandOutcome({ text: '2 tests failed' })).toBe('tests failed');
+  });
+
   it('keeps a failed Pi PowerShell command', () => {
     const receipt = buildDeliveryReceipt({
       title: 'Windows checks',
