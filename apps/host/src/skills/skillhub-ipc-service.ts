@@ -76,6 +76,7 @@ export function createSkillhubMarketFetcher(
     skipAutoRefresh: true,
     skipSessionInvalidation: true,
     logLabel: '/api/skills-hub',
+    beforeDispatch: options?.beforeDispatch,
     baseUrl: () => {
       const base = endpoint();
       if (!base) throw new ServerApiError('UNSUPPORTED_CAPABILITY', 0, 'Cindy Skill Hub is not configured for this environment');
@@ -197,7 +198,8 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   type MarketSyncResult = Awaited<ReturnType<SkillhubMarketService['sync']>>;
   type MarketOwnership = { request: number; item?: Omit<ReconcileMineRegistryItem, 'absolutePath'> };
   // `settled` resolves when this scan finishes (or fails); its grants exist only after success.
-  type Scan = { owner: HostIpcHandlerContext['owner']; grants?: SkillScanGrants; settled?: Promise<void>;
+  type Scan = { owner: HostIpcHandlerContext['owner']; projectSelection: string; grants?: SkillScanGrants; settled?: Promise<void>;
+    pendingPublicationGrants?: SkillScanGrants;
     ownedMarketItems?: Map<string, MarketOwnership> };
   const scans = new Map<string, Scan>();
   let marketSequence = 0;
@@ -421,13 +423,17 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   async function scan(ctx: HostIpcHandlerContext, params?: { projects?: ProjectInput[] }) {
     assertCurrent(ctx);
     const id = documentId(ctx);
+    const previous = activeSnapshot(ctx);
+    const projectSelection = JSON.stringify(params?.projects?.map(({ projectRoot, hash }) => [projectRoot, hash]) ?? []);
     let settle!: () => void;
-    const revision: Scan = { owner: ctx.owner, settled: new Promise<void>(resolve => { settle = resolve; }) };
+    const revision: Scan = { owner: ctx.owner, projectSelection, settled: new Promise<void>(resolve => { settle = resolve; }),
+      pendingPublicationGrants: previous?.projectSelection === projectSelection
+        ? previous.grants ?? previous.pendingPublicationGrants : undefined };
     scans.delete(id);
     scans.set(id, revision);
     if (scans.size > 64) scans.delete(scans.keys().next().value!);
     try { return await scanInto(ctx, revision, params); }
-    finally { settle(); }
+    finally { revision.pendingPublicationGrants = undefined; settle(); }
   }
 
   async function scanInto(ctx: HostIpcHandlerContext, revision: Scan, params?: { projects?: ProjectInput[] }) {
@@ -603,6 +609,52 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     assertPhysical(ctx, record);
   }
 
+  async function requirePublicationSkill(ctx: HostIpcHandlerContext, source: string) {
+    for (let attempt = 0; ; attempt++) {
+      const revision = await settledSnapshot(ctx);
+      try { return await requireSkill(ctx, source); }
+      catch (err) {
+        if (attempt + 1 >= SUPERSEDED_SCAN_WAITS || !revision || !isSuperseded(ctx, revision)) throw err;
+      }
+    }
+  }
+
+  async function authorizePublish(ctx: HostIpcHandlerContext, source: string) {
+    const checkScope = beginWrite(ctx);
+    const match = await requirePublicationSkill(ctx, source);
+    const { skill, physicalIdentity: identity } = match.record;
+    if (skill.kind !== 'skill') throwIpcError('PERMISSION_DENIED', 'This entry cannot be published');
+    const project = skill.scope === 'project' ? projectRootKey(skill.projectRoot) : null;
+    const name = skill.registrySkillName ?? skill.name;
+    const check = () => {
+      checkScope();
+      const revision = activeSnapshot(ctx);
+      const record = (revision?.grants ?? revision?.pendingPublicationGrants)?.records.find(candidate =>
+        candidate.skill.absolutePath === skill.absolutePath && candidate.physicalIdentity === identity
+        && candidate.skill.scope === skill.scope
+        && (candidate.skill.scope !== 'project' || projectRootKey(candidate.skill.projectRoot) === project)
+        && (candidate.skill.registrySkillName ?? candidate.skill.name) === name);
+      if (!record) throwIpcError('PRECONDITION_FAILED', 'Skill listing changed; refresh and retry');
+      if (skill.scope === 'project') assertProject(getProjectRootsSync(), project);
+      assertEditable(ctx, record);
+    };
+    check();
+    return { check, absolutePath: skill.absolutePath, identity, project, name };
+  }
+
+  function isPublicationSourceCurrent(ctx: HostIpcHandlerContext, source: string, identity: string, project: string | null): boolean {
+    assertCurrent(ctx);
+    if (project !== null && !getProjectRootsSync().some(root => projectRootKey(root) === project)) return false;
+    try {
+      if (physicalIdentity(source) !== identity) return false;
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return false;
+      throw error;
+    }
+    return !ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source)
+      && !isPluginManagedSkillPath(source, ports.getManagedSkillRoots());
+  }
+
   function assertFileIdentity(file: SkillScanGrants['files'][number]) {
     let current: string;
     try { current = physicalIdentity(file.source); }
@@ -695,7 +747,10 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     const oldRoot = record.skill.absolutePath;
     const grants = revision.grants;
     if (!grants) return;
-    const snapshots = new Set([grants, ...[...scans.values()].flatMap(scan => scan.grants ? [scan.grants] : [])]);
+    const snapshots = new Set([grants, ...[...scans.values()].flatMap(scan => {
+      const candidate = scan.grants ?? scan.pendingPublicationGrants;
+      return candidate ? [candidate] : [];
+    })]);
     const affected = renamedGrantScope(record, snapshots);
     const sameSkill = (item: SkillScanGrants['records'][number]) => item.physicalIdentity === record.physicalIdentity;
     const affectedRecord = (item: SkillScanGrants['records'][number]) => sameSkill(item) || affected(item.skill.absolutePath);
@@ -1039,5 +1094,5 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       throwIpcError('PERMISSION_DENIED', 'Skill cannot be confirmed in this window');
     }
   });
-  return { assertCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile, uninstall, retryUninstall, installation };
+  return { assertCurrent, authorizePublish, beginWrite, isPublicationSourceCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile, uninstall, retryUninstall, installation };
 }
