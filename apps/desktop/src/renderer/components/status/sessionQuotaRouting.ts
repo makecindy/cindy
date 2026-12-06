@@ -27,6 +27,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSessionBindingView,
 } from '../../../shared/modelGroups';
+import { pluginEngineKeyFromProviderId, pluginEngineProviderId } from '../../../shared/pluginEngines';
 import type { RegionalMoney } from '../../../shared/regionalMoney';
 import { usageModelIdentity } from '../../../shared/usageModelLabel';
 
@@ -128,37 +129,14 @@ export function resolveReadableProviderLabel(
   providerId: string | null | undefined,
   options?: QuotaProviderDirectory & { providerName?: string | null },
 ): string | null {
-  const explicitName = options?.providerName?.trim();
-  if (explicitName) return explicitName;
+  return options?.providerName?.trim() || resolveQuotaProvider({ providerId }, options ?? {})?.label || null;
+}
 
-  const trimmedId = providerId?.trim() || '';
-  if (trimmedId) {
-    const matchedProvider = options?.providers?.find((p) => p.id === trimmedId);
-    if (matchedProvider?.name?.trim()) return matchedProvider.name.trim();
-
-    if (trimmedId.startsWith('acp-plugin:')) {
-      const engineKey = trimmedId.slice('acp-plugin:'.length);
-      const matchedEngine = options?.pluginEngines?.find(
-        (e) => e.key === engineKey || e.providerId === trimmedId,
-      );
-      if (matchedEngine?.name?.trim()) return matchedEngine.name.trim();
-    }
-
-    const matchedEngineById = options?.pluginEngines?.find(
-      (e) => e.key === trimmedId || e.providerId === trimmedId,
-    );
-    if (matchedEngineById?.name?.trim()) return matchedEngineById.name.trim();
-
-    const lower = trimmedId.toLowerCase();
-    if (KNOWN_PROVIDER_LABELS[lower]) return KNOWN_PROVIDER_LABELS[lower];
-    for (const [prefix, label] of Object.entries(KNOWN_PROVIDER_LABELS)) {
-      if (lower.startsWith(`${prefix}:`) || lower.startsWith(`${prefix}-`)) {
-        return label;
-      }
-    }
-  }
-
-  return null;
+function knownProviderLabel(id: string): string | null {
+  const lower = id.toLowerCase();
+  return KNOWN_PROVIDER_LABELS[lower] ?? Object.entries(KNOWN_PROVIDER_LABELS).find(([prefix]) =>
+    lower.startsWith(`${prefix}:`) || lower.startsWith(`${prefix}-`),
+  )?.[1] ?? null;
 }
 
 export function buildQuotaRoutingInfo(input: {
@@ -317,17 +295,22 @@ function resolveQuotaProvider(
 ) {
   const { providers, pluginEngines } = directory;
   const id = source.providerId?.trim();
-  const plugin = pluginEngines?.find((engine) =>
-    id && (engine.providerId === id || (engine.key && `acp-plugin:${engine.key}` === id)),
+  const savedName = source.providerName?.trim();
+  if (!id) return savedName ? { key: `p:name:${savedName.toLowerCase()}`, label: savedName } : null;
+
+  const matchingPlugin = pluginEngines?.find((engine) =>
+    engine.providerId === id || (engine.key && pluginEngineProviderId(engine.key) === id),
   );
-  const canonicalId = plugin?.providerId?.trim() || id;
-  const directoryName = providers?.find((provider) => provider.id === canonicalId)?.name ?? plugin?.name;
-  const label = resolveReadableProviderLabel(canonicalId, {
-    ...directory,
-    providerName: directoryName || source.providerName,
-  });
-  if (canonicalId) return { key: `p:id:${canonicalId}`, label };
-  return label ? { key: `p:name:${label.toLowerCase()}`, label } : null;
+  const canonicalId = matchingPlugin?.providerId?.trim() || id;
+  // A host-routed provider can borrow the base engine's display name, while its full ID owns its receipts.
+  const engineKey = pluginEngineKeyFromProviderId(id);
+  const engineProviderId = engineKey ? pluginEngineProviderId(engineKey) : null;
+  const engineName = pluginEngines?.find((engine) =>
+    engine.key === (engineKey ?? id) || (engineProviderId && engine.providerId === engineProviderId),
+  )?.name?.trim();
+  const label = providers?.find((provider) => provider.id === canonicalId)?.name?.trim() ||
+    matchingPlugin?.name?.trim() || savedName || engineName || knownProviderLabel(canonicalId);
+  return { key: `p:id:${canonicalId}`, label };
 }
 
 export function buildQuotaSwitchNotice(input: QuotaProviderDirectory & {
@@ -630,12 +613,20 @@ export function buildProviderConsumptionSummary(input: {
     providerName: currentProviderName ?? undefined,
   });
   const latestChange = latestQuotaRouteChange(lastRouteChange, messages);
-  const currentModel = currentModelId ?? latestChange?.to.model;
+  const transitionProviderKey = latestChange ? providerFor(latestChange.to)?.key : undefined;
+  const providerDestinationMatches = Boolean(transitionProviderKey && transitionProviderKey === currentProvider?.key);
+  const modelProviderMatches = !transitionProviderKey || providerDestinationMatches;
+  const currentModel = currentModelId ?? currentModelName ?? (modelProviderMatches ? latestChange?.to.model : null);
   const currentResolvedModel =
     currentModelName?.trim() || (currentModel ? formatItemizedUsageModelLabel(currentModel) : null);
-  const effectivePrevProvider = latestChange && !latestChange.modelOnly ? providerFor(latestChange.from) : null;
-  const currentModelKey = modelBucketKey(currentModel ?? currentModelName);
-  const effectivePrevModelKey = modelBucketKey(latestChange?.from.model);
+  const currentModelKey = modelBucketKey(currentModel);
+  const transitionModelKey = modelBucketKey(latestChange?.to.model);
+  const previousProviderHint = latestChange && !latestChange.modelOnly && providerDestinationMatches
+    ? providerFor(latestChange.from)?.key
+    : undefined;
+  const previousModelHint = modelProviderMatches && currentModelKey === transitionModelKey
+    ? modelBucketKey(latestChange?.from.model)
+    : null;
 
   const facts: UsageFact[] = [];
   // A partial transcript cannot replace the task ledger.
@@ -705,12 +696,15 @@ export function buildProviderConsumptionSummary(input: {
   if (!equalAmountsByCurrency(projectedCosts.actual, overviewCosts.actual) ||
       !equalAmountsByCurrency(projectedCosts.estimated, overviewCosts.estimated)) return null;
 
-  // Decide whether to slice by provider (multi-provider / provider switch) or by model (same-provider model switch).
+  // A completed switch supplies its origin only when it led to the selected source.
+  // With a new selection, its destination still identifies the source being left.
+  const comparedProviderKey = previousProviderHint ?? transitionProviderKey;
+  const comparedModelKey = previousModelHint ?? transitionModelKey;
   const providerSwitchHappened = Boolean(
-    effectivePrevProvider && currentProvider && effectivePrevProvider.key !== currentProvider.key,
+    comparedProviderKey && currentProvider && comparedProviderKey !== currentProvider.key,
   );
   const modelSwitchHappened = Boolean(
-    !providerSwitchHappened && effectivePrevModelKey && currentModelKey && effectivePrevModelKey !== currentModelKey,
+    !providerSwitchHappened && modelProviderMatches && comparedModelKey && currentModelKey && comparedModelKey !== currentModelKey,
   );
 
   const providerBuckets = projectUsageBuckets(facts, 'provider', t);
@@ -725,7 +719,7 @@ export function buildProviderConsumptionSummary(input: {
   const currentLabel = useProviderScope ? currentProvider?.label : currentResolvedModel;
   const currentKey = useProviderScope ? currentProvider?.key : currentModelKey;
   if (!currentKey) return null;
-  const previousHintKey = useProviderScope ? effectivePrevProvider?.key : effectivePrevModelKey;
+  const previousHintKey = useProviderScope ? previousProviderHint : previousModelHint;
 
   // A newly selected source can be current before its first receipt.
   const recordedCurrent = sourceMap.get(currentKey);

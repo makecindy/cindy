@@ -173,6 +173,35 @@ describe('sessionQuotaRouting projections', () => {
     });
   });
 
+  it('uses the ACP catalogue name in both switch directions and keeps host-routed accounts distinct', () => {
+    const key = 'usage-routing:acp';
+    const providerId = `acp-plugin:${key}@xai`;
+    const alternateId = `acp-plugin:${key}@openai`;
+    const pluginEngines = [{ key, providerId: `acp-plugin:${key}`, name: 'ACP Engine' }];
+    const native = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5', agentDeviceId: null };
+    const hosted = { agentKind: 'acp', providerId, model: 'grok-4', agentDeviceId: null };
+    const change = { at: '2026-12-06T03:00:00Z', by: 'user' as const, reason: 'explicit' };
+    expect(buildQuotaSwitchNotice({ lastRouteChange: { ...change, from: native, to: hosted }, pluginEngines, t: mockT }))
+      .toMatchObject({ summary: '已从 OpenAI 切换至 ACP Engine' });
+    expect(buildQuotaSwitchNotice({ lastRouteChange: { ...change, from: hosted, to: native }, pluginEngines, t: mockT }))
+      .toMatchObject({ summary: '已从 ACP Engine 切换至 OpenAI' });
+
+    const summary = buildProviderConsumptionSummary({
+      currentProviderId: providerId,
+      pluginEngines,
+      costDetails: [
+        { category: 'conversation', providerId: alternateId, model: 'gpt-5', money: usd(1) },
+        { category: 'conversation', providerId, model: 'grok-4', money: usd(2) },
+      ],
+      sessionUsage: taskOverview(usd(3)),
+      t: mockT,
+    });
+    expect(summary?.segments).toMatchObject([
+      { role: 'current', label: 'ACP Engine', costText: '$2.00' },
+      { role: 'previous', label: 'ACP Engine', costText: '$1.00' },
+    ]);
+  });
+
   it('uses the latest real model switch and preserves its provider when replaying old receipts', () => {
     const runtime = {
       at: '2026-12-06T03:00:00.000Z',
@@ -401,6 +430,45 @@ describe('sessionQuotaRouting projections', () => {
       costText: '$1.85',
       sharePercent: 100,
     });
+  });
+
+  it.each([
+    { scope: 'provider', firstProvider: 'openai', secondProvider: 'deepseek', nextProvider: 'xai' },
+    { scope: 'model', firstProvider: 'openai', secondProvider: 'openai', nextProvider: 'openai' },
+  ])('uses the latest recorded usage after staging the third $scope', ({
+    firstProvider, secondProvider, nextProvider, scope,
+  }) => {
+    const from = { agentKind: 'pi', providerId: firstProvider, model: 'gpt-5.4', agentDeviceId: null };
+    const to = { agentKind: 'pi', providerId: secondProvider, model: 'gpt-5.5', agentDeviceId: null };
+    const lastRouteChange = { at: '2026-12-06T03:00:00Z', by: 'user' as const, reason: 'explicit', from, to };
+    const messages: ChatMessage[] = [{
+      clientId: 'committed-switch', role: 'assistant', content: '', systemCardType: 'agent-switch',
+      systemCardData: {
+        fromModel: from.model, toModel: to.model,
+        fromProviderId: from.providerId, toProviderId: to.providerId, modelOnly: scope === 'model',
+      },
+      createdAt: lastRouteChange.at,
+    }];
+    const costDetails: UsageCostRow[] = [
+      { category: 'conversation', providerId: from.providerId, model: from.model, money: usd(1) },
+      { category: 'conversation', providerId: to.providerId, model: to.model, money: usd(2) },
+    ];
+    const input = { costDetails, sessionUsage: taskOverview(usd(3)), t: mockT };
+    for (const history of [{ lastRouteChange }, { messages }]) {
+      expect(buildProviderConsumptionSummary({
+        ...input, ...history, currentProviderId: to.providerId, currentModelId: to.model,
+      })?.segments).toMatchObject([
+        { role: 'current', scope, costText: '$2.00' },
+        { role: 'previous', scope, costText: '$1.00' },
+      ]);
+      expect(buildProviderConsumptionSummary({
+        ...input, ...history, currentProviderId: nextProvider, currentModelId: 'gpt-5.6',
+      })?.segments).toMatchObject([
+        { role: 'current', scope, pending: true },
+        { role: 'previous', scope, costText: '$2.00' },
+        { role: 'earlier', scope, costText: '$1.00' },
+      ]);
+    }
   });
 
   it('uses token shares without summing incompatible currencies across providers', () => {
