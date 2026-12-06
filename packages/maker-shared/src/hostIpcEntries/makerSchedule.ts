@@ -97,6 +97,7 @@ const SCHEDULE: HostIpcSchema = {
     preRunHook: OPTIONAL_OPAQUE,
     webhookTrigger: OPTIONAL_OPAQUE,
     preRunPlugin: OPTIONAL_OPAQUE,
+    groupDelivery: OPTIONAL_OPAQUE,
     primaryHostKey: OPTIONAL_STRING,
     lastFiredAt: { type: 'number', optional: true },
     lastFinishedAt: { type: 'number', optional: true },
@@ -131,8 +132,9 @@ const RUN: HostIpcSchema = {
     triggerSource: { type: 'string', enum: ['webhook', 'pr-status', 'pr-check'], optional: true },
     readAt: { type: 'number', optional: true },
     heartbeatAt: { type: 'number', optional: true },
-    // Added by the Host's Feishu delivery ledger; older clients ignore it.
+    // Added by the Host's Feishu/Cindy group delivery ledgers; older clients ignore them.
     feishuNeedsConfirmation: { type: 'boolean', optional: true },
+    groupNeedsConfirmation: { type: 'boolean', optional: true },
   },
 };
 
@@ -266,6 +268,7 @@ const CREATE_PROPERTIES = {
   webhookTrigger: OPTIONAL_OPAQUE,
   primaryHostKey: OPTIONAL_STRING,
   preRunPlugin: OPTIONAL_OPAQUE,
+  groupDelivery: OPTIONAL_OPAQUE,
   notify: NOTIFY,
   expireAt: { type: 'number', optional: true, nullable: true },
 } as const satisfies Readonly<Record<string, HostIpcSchema>>;

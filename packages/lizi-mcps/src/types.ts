@@ -389,6 +389,10 @@ export interface SchedulerMcpDeps {
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
   /** Captured before an explicit create/update. Only the verified Feishu owner may grant delivery. */
   captureFeishuDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
+  /** Captured before an explicit create/update. Only a verified owner-authored turn may grant Cindy group delivery. */
+  captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
+  /** Resolves the active companion botId when the caller session belongs to a companion. */
+  resolveCallerCompanionBotId?(sessionId: string): Promise<string | undefined>;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
   /** Live physical device ID, for matching qualified local task references without device discovery. */
   getLocalDeviceId?: () => string | null;

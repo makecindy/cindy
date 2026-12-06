@@ -12,6 +12,14 @@ export interface RemoteScheduleNotifyConfig {
   wecomGroup?: boolean;
 }
 
+export interface RemoteScheduleGroupDelivery {
+  groupId: string;
+  threadRootId?: string;
+  sender: 'assistant' | 'bot';
+  botId?: string;
+  groupName?: string;
+}
+
 export interface RemoteScheduleWriteInput {
   name: string;
   prompt: string;
@@ -53,6 +61,7 @@ export interface RemoteScheduleWriteInput {
   persistentSession?: boolean;
   silentWhenIdle?: boolean;
   preRunHook?: { command: string; timeoutMs?: number } | null;
+  groupDelivery?: RemoteScheduleGroupDelivery | null;
   notify: RemoteScheduleNotifyConfig;
 }
 
@@ -133,6 +142,7 @@ export interface RemoteSchedule {
   persistentSession?: boolean;
   silentWhenIdle?: boolean;
   preRunHook?: { command: string; timeoutMs?: number } | null;
+  groupDelivery?: RemoteScheduleGroupDelivery | null;
   notify?: RemoteScheduleNotifyConfig;
   status: RemoteScheduleStatus;
   createdAt?: RemoteTimestamp;
@@ -187,6 +197,7 @@ export interface RemoteScheduleRun {
   estimatedValueAmounts?: RemoteScheduleRunMoney[];
   costAttribution?: 'exact' | 'direct' | 'mixed' | 'zero' | 'unavailable' | 'legacy';
   readAt?: RemoteTimestamp;
+  groupNeedsConfirmation?: boolean;
 }
 
 export interface RemoteScheduleRunMoney {

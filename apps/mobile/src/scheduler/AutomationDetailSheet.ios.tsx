@@ -614,6 +614,24 @@ function AutomationDetailNativeSections({
             </Text>
           </LabeledContent>
         ) : null}
+
+        {schedule.groupDelivery ? (
+          <LabeledContent label={t('automations.detail.groupDelivery')}>
+            <Text
+              modifiers={[
+                font({ textStyle: 'subheadline' }),
+                foregroundStyle(colors.textSecondary),
+                lineLimit(1),
+              ]}
+            >
+              {`${schedule.groupDelivery.groupName || schedule.groupDelivery.groupId.slice(0, 8)} · ${t(
+                schedule.groupDelivery.sender === 'assistant'
+                  ? 'automations.detail.groupSenderAssistant'
+                  : 'automations.detail.groupSenderBot',
+              )}`}
+            </Text>
+          </LabeledContent>
+        ) : null}
       </Section>
 
       <Section

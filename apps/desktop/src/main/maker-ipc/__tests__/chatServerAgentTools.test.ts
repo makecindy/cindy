@@ -138,6 +138,10 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   beforeAll(async () => {
     db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
     for (const stmt of [
+      `CREATE TABLE bot_profiles (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL
+      )`,
       `CREATE TABLE bot_session_links (
         id TEXT PRIMARY KEY,
         bot_id TEXT NOT NULL,
@@ -157,10 +161,14 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         team_id TEXT NOT NULL,
         session_id TEXT NOT NULL
       )`,
+      `INSERT INTO bot_profiles (id, status) VALUES
+        ('bot-nova', 'active'),
+        ('bot-paused', 'archived')`,
       `INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES
         ('link-group-owner', 'bot-nova', 'lane-owner', 'group', 1),
         ('link-group-guest', 'bot-nova', 'lane-guest', 'group', 1),
-        ('link-canonical', 'bot-nova', 'bot-private', 'canonical', 1)`,
+        ('link-canonical', 'bot-nova', 'bot-private', 'canonical', 1),
+        ('link-archived-bot', 'bot-paused', 'bot-paused-private', 'canonical', 1)`,
       `INSERT INTO orca_teams (id, lead_session_id, status) VALUES
         ('team-cindy', 'cindy-group-session', 'active'),
         ('team-guest', 'lane-guest', 'active')`,
@@ -239,7 +247,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     ]);
 
     let postCounter = 50;
-    const requests: Array<{ route: string; method: string; body: unknown }> = [];
+    const requests: Array<{ route: string; method: string; body: unknown; actorId?: string }> = [];
     const changed = vi.fn();
 
     const projection = createChatGroupProjection({
@@ -255,8 +263,8 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       attachment: (_room, mediaId, name) => ({ id: mediaId, name, category: 'file', mimeType: '', size: 0, url: null, path: null }),
     });
 
-    const api: ChatRequest = async <T>(route: string, method = 'GET', body?: unknown): Promise<T> => {
-      requests.push({ route, method, body });
+    const api: ChatRequest = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
+      requests.push({ route, method, body, actorId });
       const url = new URL(route, 'https://chat.example');
 
       if (method === 'GET' && url.pathname === '/conversations') {
@@ -405,6 +413,8 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     const service = createChatServerAgentTools({
       ensureReady: async () => undefined,
       selfId: () => SELF_ID,
+      assistantActorId: () => ASSISTANT_ID,
+      canPostAsBot: actor => actor === BOT_ACTOR_ID,
       supportsMessageSearch: () => supportsMessageSearch,
       supportsPublicAddress: () => true,
       caps: () => ({
@@ -440,6 +450,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     });
 
     return {
+      service,
       callbacks,
       requests,
       snapshotCalls,
@@ -1080,5 +1091,138 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       idempotencyKey: idemKey,
     });
     expect(conflictAttempt).toMatchObject({ ok: false, errorCode: 'QUOTE_UNAVAILABLE' });
+  });
+
+  it('supports as_teammate companion posting via X-Chat-Actor and scheduled assistant/bot delivery without waking bots', async () => {
+    const h = createHarness();
+
+    // 1. Companion DM posts as its own bot actor when asTeammate=true.
+    const botSend = await h.callbacks.sendMessage({
+      callerSessionId: 'bot-private',
+      groupId: ROOM_ALPHA,
+      text: '新版本发布说明已就绪',
+      asTeammate: true,
+    });
+    expect(botSend).toMatchObject({
+      ok: true,
+      group_id: ROOM_ALPHA,
+      author_actor_id: BOT_ACTOR_ID,
+    });
+    const botPost = h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1);
+    expect(botPost?.actorId).toBe(BOT_ACTOR_ID);
+
+    // 2. Companion DM replies in thread as its own bot actor.
+    const botReply = await h.callbacks.replyThread({
+      callerSessionId: 'bot-private',
+      groupId: ROOM_ALPHA,
+      targetMessageId: MSG_MAIN_USER,
+      text: '补充说明',
+      asTeammate: true,
+    });
+    expect(botReply).toMatchObject({
+      ok: true,
+      group_id: ROOM_ALPHA,
+      thread_root_id: MSG_MAIN_USER,
+      author_actor_id: BOT_ACTOR_ID,
+    });
+    expect(h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1)?.actorId).toBe(
+      BOT_ACTOR_ID,
+    );
+
+    // 3. Ordinary or archived-bot sessions cannot use asTeammate=true, and bots cannot mentionAll.
+    expect(
+      await h.callbacks.sendMessage({
+        callerSessionId: 'ordinary-task',
+        groupId: ROOM_ALPHA,
+        text: '越权发群',
+        asTeammate: true,
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE' });
+
+    expect(
+      await h.callbacks.sendMessage({
+        callerSessionId: 'bot-paused-private',
+        groupId: ROOM_ALPHA,
+        text: '停用伙伴发群',
+        asTeammate: true,
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE' });
+
+    const mentionAllHarness = createHarness({
+      extraRooms: [
+        {
+          ...makeRoom('20000000-0000-4000-8000-000000000099', 'Open Mention Room'),
+          allow_member_mention_all: true,
+        },
+      ],
+    });
+    expect(
+      await mentionAllHarness.callbacks.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: '20000000-0000-4000-8000-000000000099',
+        text: '全员通知',
+        asTeammate: true,
+        mentionAll: true,
+      }),
+    ).toMatchObject({ ok: false, errorCode: 'ALL_HUMANS_MENTION_FORBIDDEN' });
+
+    // 4. Session binding resolution, actor target resolution, & scheduled delivery (assistant + bot) resolve human @mentions only.
+    expect(h.service.resolveSessionGroupBinding('cindy-group-session')).toEqual({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      sender: 'assistant',
+    });
+
+    const assistantTarget = await h.service.resolveGroupActorTarget({
+      groupId: ROOM_ALPHA,
+      sender: 'assistant',
+    });
+    expect(assistantTarget).toMatchObject({
+      ok: true,
+      groupId: ROOM_ALPHA,
+      actorId: ASSISTANT_ID,
+    });
+    const scheduledAssistant = await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: assistantTarget.ok ? assistantTarget.actorId : '',
+      text: '每日汇总：请 @Alice 跟进，忽略 @Nova',
+      operationId: 'sched-run-1',
+    });
+    expect(scheduledAssistant).toMatchObject({
+      messageId: expect.any(String),
+      seq: expect.any(String),
+    });
+    const assistantPost = h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1);
+    expect(assistantPost?.actorId).toBe(ASSISTANT_ID);
+    expect(assistantPost?.body).toMatchObject({
+      operationId: 'sched-run-1',
+      threadRootId: MSG_MAIN_USER,
+      mentions: [PEER_HUMAN_ID],
+    });
+
+    const botTarget = await h.service.resolveGroupActorTarget({
+      groupId: ROOM_ALPHA,
+      sender: 'bot',
+      botId: 'bot-nova',
+    });
+    expect(botTarget).toMatchObject({
+      ok: true,
+      groupId: ROOM_ALPHA,
+      actorId: BOT_ACTOR_ID,
+    });
+    const scheduledBot = await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      actorId: botTarget.ok ? botTarget.actorId : '',
+      text: '伙伴定时播报',
+      operationId: 'sched-run-2',
+    });
+    expect(scheduledBot).toMatchObject({
+      messageId: expect.any(String),
+      seq: expect.any(String),
+    });
+    expect(h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1)?.actorId).toBe(
+      BOT_ACTOR_ID,
+    );
   });
 });

@@ -14,7 +14,7 @@
  *   - buildScheduleInput:表单 → CreateScheduleInput(原 toInput 迁入)
  */
 
-import type { Schedule, CreateScheduleInput, PreRunPluginFailureAction, ScheduleTemplate, ScheduleWorkspaceKind, ScriptCapability } from '@cindy/maker-scheduler';
+import type { Schedule, CreateScheduleInput, PreRunPluginFailureAction, ScheduleGroupDelivery, ScheduleTemplate, ScheduleWorkspaceKind, ScriptCapability } from '@cindy/maker-scheduler';
 import {
   effectiveSourceIdForModel,
   getModel,
@@ -277,6 +277,8 @@ export interface ScheduleFormState {
   notifyDesktop: boolean;
   notifyFeishu: boolean;
   notifyWecomGroup?: boolean;
+  /** 显式配置的 Cindy 群聊投递目标；null 表示关闭/清除，undefined 表示表单未触碰。 */
+  groupDelivery?: ScheduleGroupDelivery | null;
 }
 
 /** bound 态"已选绑定但尚未挑会话"的占位 id;validate 用 selectThread 拦截。 */
@@ -900,6 +902,7 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
           }
         : null,
     }),
+    ...(form.groupDelivery === undefined ? {} : { groupDelivery: form.groupDelivery }),
     notify: {
       desktop: form.notifyDesktop,
       feishu: form.notifyFeishu,

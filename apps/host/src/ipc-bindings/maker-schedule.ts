@@ -52,7 +52,7 @@ const SCHEDULE_FIELDS = {
   lastFiredAt: 'optional', lastFinishedAt: 'optional', nextFireAt: 'optional',
   expireAt: 'optional', scheduleRevision: 'optional',
   scriptConfig: 'optional', prTrigger: 'optional', preRunHook: 'optional',
-  webhookTrigger: 'optional', preRunPlugin: 'optional',
+  webhookTrigger: 'optional', preRunPlugin: 'optional', groupDelivery: 'optional',
 } as const;
 
 const NOTIFY_FIELDS = { desktop: 'required', feishu: 'required', wecomGroup: 'optional' } as const;
@@ -62,7 +62,7 @@ const RUN_FIELDS = {
   sessionId: 'optional', finishedAt: 'optional', errorMsg: 'optional', failureRecovered: 'optional',
   costUsd: 'optional', estimatedValueUsd: 'optional', totalTokens: 'optional',
   costAttribution: 'optional', resultText: 'optional', triggerSource: 'optional',
-  readAt: 'optional', heartbeatAt: 'optional', feishuNeedsConfirmation: 'optional',
+  readAt: 'optional', heartbeatAt: 'optional', feishuNeedsConfirmation: 'optional', groupNeedsConfirmation: 'optional',
   completionNotificationRequested: 'optional', mrObservation: 'optional',
   costMoney: 'optional', estimatedValueMoney: 'optional', estimatedValueAmounts: 'optional',
   preRunHookResult: 'optional',

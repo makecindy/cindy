@@ -626,7 +626,16 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
     },
     localBot: actorId => latestIdentity?.executionDirectory.localBot(actorId),
-    assistantSessions: () => ({}),
+    assistantActorId: () => latestIdentity?.assistant ?? null,
+    canPostAsBot: actorId => {
+      const actor = latestIdentity?.directory.get(actorId);
+      if (!actor || actor.kind !== 'bot' || actor.disabled) return false;
+      const profile = latestIdentity?.executionDirectory.localBot(actorId);
+      if (!profile || profile.status !== 'active') return false;
+      if (actor.homeDeviceId && latestIdentity?.selfDeviceId && actor.homeDeviceId !== latestIdentity.selfDeviceId) return false;
+      return true;
+    },
+    assistantSessions: () => (execution?.current() ? execution.assistantSessions() : {}),
     taskCards: () => ({}),
   });
   const hostAgentTools: typeof agentTools = {

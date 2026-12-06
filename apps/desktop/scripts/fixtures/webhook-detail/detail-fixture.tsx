@@ -88,6 +88,7 @@ mountPage({
         if (token === 'confirm') feishuAuthorized = true;
         return { state: feishuAuthorized ? 'authorized' : 'confirm', name: '测试项目群', token: 'confirm' };
       },
+      groupDelivery: async () => null,
       webhookAccount: async () => ({ used: released ? 1 : 2, limit: 10, endpoints: [] }),
       setWebhookSecret: forbid('setWebhookSecret'),
       rotateWebhookUrl: forbid('rotateWebhookUrl'),

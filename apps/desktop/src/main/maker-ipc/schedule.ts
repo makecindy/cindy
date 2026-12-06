@@ -68,6 +68,12 @@ import {
   stabilizeHookCommand,
 } from '../scheduler-host/hook-script-generator.js';
 import { authorizeSavedSchedule, confirmFeishuDelivery, feishuDeliveryPreview } from '../scheduler-host/feishuDelivery.js';
+import {
+  authorizeSavedCindyGroupSchedule,
+  cindyGroupDeliveryPreview,
+  confirmCindyGroupDelivery,
+} from '../scheduler-host/cindyGroupDelivery.js';
+import { tryGetBotGroupChatService } from './register.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
 import { getActiveOwnerPluginSkillProjection, getGhostManager } from '../cindy-brain/index.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
@@ -402,11 +408,28 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
   }))) {
     ipcMain.handle(channel, async (_event, ...args: unknown[]) => {
       const run = () => Reflect.apply(handler, undefined, args);
+      const getGroupService = () => tryGetBotGroupChatService()?.agentTools;
       if (channel === MAKER_INVOKE.SCHEDULE_CREATE && !isDeviceLinkInvoke() && isTrustedAppRendererEvent(_event)) {
         const owner = captureDataOwnerBroadcastScope();
         const saved = await run() as Schedule;
         // Changing another field on an old automation is not consent to begin external delivery.
-        if (saved?.targetSessionId && isDataOwnerBroadcastScopeCurrent(owner)) await authorizeSavedSchedule(saved, 'desktop');
+        if (saved && isDataOwnerBroadcastScopeCurrent(owner)) {
+          if (saved.targetSessionId) await authorizeSavedSchedule(saved, 'desktop');
+          if (saved.groupDelivery || saved.targetSessionId) {
+            await authorizeSavedCindyGroupSchedule(saved, 'desktop', getGroupService);
+          }
+        }
+        return saved;
+      }
+      if (channel === MAKER_INVOKE.SCHEDULE_UPDATE && !isDeviceLinkInvoke() && isTrustedAppRendererEvent(_event)) {
+        const owner = captureDataOwnerBroadcastScope();
+        const patch = args[1] && typeof args[1] === 'object' ? (args[1] as Record<string, unknown>) : null;
+        const touchedGroupDelivery =
+          Boolean(patch && Object.prototype.hasOwnProperty.call(patch, 'groupDelivery') && patch.groupDelivery);
+        const saved = await run() as Schedule;
+        if (saved && touchedGroupDelivery && isDataOwnerBroadcastScopeCurrent(owner)) {
+          await authorizeSavedCindyGroupSchedule(saved, 'desktop', getGroupService);
+        }
         return saved;
       }
       return run();
@@ -425,6 +448,22 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
         broadcastSchedulerChanged(schedule.id);
       }
       return feishuDeliveryPreview(schedule);
+    });
+  });
+
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_GROUP_DELIVERY, async (_event, id: unknown, token?: unknown) => {
+    if (isDeviceLinkInvoke() || !isTrustedAppRendererEvent(_event)) throwIpcError('INVALID_PARAMS', 'Confirm delivery on the automation host.');
+    const owner = captureDataOwnerBroadcastScope();
+    const getGroupService = () => tryGetBotGroupChatService()?.agentTools;
+    return withScheduler(async ({ scheduler }) => {
+      const schedule = await scheduler.get(requireString(id, 'id'));
+      if (!schedule) throwIpcError('NOT_FOUND', 'Schedule not found');
+      if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('INVALID_PARAMS', 'Account changed.');
+      if (token !== undefined) {
+        await confirmCindyGroupDelivery(schedule, requireString(token, 'token'), getGroupService);
+        broadcastSchedulerChanged(schedule.id);
+      }
+      return cindyGroupDeliveryPreview(schedule, getGroupService);
     });
   });
 

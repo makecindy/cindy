@@ -1,4 +1,9 @@
 import { scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
+import {
+  beginScheduledCindyGroupDelivery,
+  scheduledCindyGroupTarget,
+} from '../../../desktop/src/main/scheduler-host/cindyGroupDelivery.js';
+import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs/promises';
@@ -97,6 +102,8 @@ export interface HostSchedulerPorts extends TaskPorts {
   readyWaitMs?: number;
   /** Active owner's plugin skill projection target (`<approvalStateRoot>/agent-skills/skills` + confirmed registry lookup). */
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
+  /** Group chat service for Cindy group scheduled delivery. */
+  getGroupChatService?: () => GroupChatAgentService | null | undefined;
 }
 
 const unsupportedScheduleMessage = (feature: string) => `This Host does not yet support ${feature} in scheduled tasks.`;
@@ -371,6 +378,24 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             if (!saved) return;
             return beginScheduledFeishuDelivery({ ...plan, notify: { ...plan.notify, desktop: saved.notify.desktop } },
               id, signal, load, kind, assertFireWritable);
+          },
+          cindyGroupDeliveryUnavailable: () => i18n.t('scheduler.groupDelivery.CONNECTION'),
+          scheduledCindyGroupTarget: async plan =>
+            (await scheduledCindyGroupTarget(plan, () => ports.getGroupChatService?.())) !== null,
+          async beginCindyGroupDelivery(plan, id, signal, load) {
+            assertFireWritable();
+            const saved = await load();
+            assertFireWritable();
+            if (!saved) return;
+            const delivery = await beginScheduledCindyGroupDelivery(
+              { ...plan, notify: { ...plan.notify, desktop: saved.notify.desktop } },
+              id,
+              signal,
+              load,
+              () => ports.getGroupChatService?.(),
+              assertFireWritable,
+            );
+            return { hasTarget: delivery.targetRoute !== null, finish: delivery.finish };
           },
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),

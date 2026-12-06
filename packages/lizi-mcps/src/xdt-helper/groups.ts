@@ -59,6 +59,7 @@ export interface GroupChatToolCallbacks {
     quoteMessageId?: string;
     mentionActorIds?: string[];
     mentionAll?: boolean;
+    asTeammate?: boolean;
     idempotencyKey?: string;
   }): Promise<GroupToolOutcome>;
   replyThread(input: {
@@ -68,6 +69,7 @@ export interface GroupChatToolCallbacks {
     text: string;
     mentionActorIds?: string[];
     alsoShareToMain?: boolean;
+    asTeammate?: boolean;
     idempotencyKey?: string;
   }): Promise<GroupToolOutcome>;
   setReaction(input: {
@@ -264,14 +266,15 @@ export function registerGroupChatTools(
     name: 'send_group_message',
     category: 'groups',
     description:
-      '以当前登录人类用户本人的身份在群主时间线发送消息，或引用回复某条消息（传 quote_message_id）。' +
+      '在群主时间线发送消息，或引用回复某条消息（传 quote_message_id）。默认以当前登录人类用户本人身份发言；若当前会话属于某个已加入目标群的伙伴且用户要求以伙伴身份发到群里，可传 as_teammate=true 以当前伙伴自身群身份发言（不借用人类账号）。' +
       '注意：若你要围绕某条消息新建讨论话题或回复已有话题，请用 reply_group_thread。',
     inputShape: {
       group_id: groupSelector,
       text: z.string().trim().min(1).max(8000).describe('要发送的消息正文（支持 Markdown）。'),
       quote_message_id: z.string().uuid().optional().describe('要引用回复的目标消息 ID（会自动附带原消息引用卡）。'),
       mention_actor_ids: z.array(z.string().uuid()).max(100).optional().describe('要显式 @ 的群成员 actor_id 列表（可从 get_group 获取）。'),
-      mention_all: z.boolean().optional().describe('是否 @所有人（须具备群主/管理员权限或群已开启成员 @所有人）。'),
+      mention_all: z.boolean().optional().describe('是否 @所有人（须具备群主/管理员权限或群已开启成员 @所有人；as_teammate=true 时不可用）。'),
+      as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份发送（须已加入目标群且本机为其宿主）；默认 false（以登录人类用户身份发送）。'),
       idempotency_key: idempotencyKey,
     },
     handler: async (args) =>
@@ -282,6 +285,7 @@ export function registerGroupChatTools(
         ...(args.quote_message_id !== undefined ? { quoteMessageId: args.quote_message_id } : {}),
         ...(args.mention_actor_ids !== undefined ? { mentionActorIds: args.mention_actor_ids } : {}),
         ...(args.mention_all !== undefined ? { mentionAll: args.mention_all } : {}),
+        ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
         ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
       })),
   });
@@ -290,7 +294,7 @@ export function registerGroupChatTools(
     name: 'reply_group_thread',
     category: 'groups',
     description:
-      '以当前登录人类用户本人的身份在群内「生成新话题」或「回复已有话题」。' +
+      '在群内「生成新话题」或「回复已有话题」。默认以当前登录人类用户本人身份发言；伙伴会话传 as_teammate=true 时以当前伙伴自身群身份发言。' +
       'target_message_id 传主群普通消息 ID 时，自动围绕该消息开启新话题；传已有话题的根消息 ID 或话题内任意子回复 ID 时，自动归一到该话题根消息并追加回复；' +
       'also_share_to_main=true 时会将本次话题回复同步转发到主群时间线。',
     inputShape: {
@@ -299,6 +303,7 @@ export function registerGroupChatTools(
       text: z.string().trim().min(1).max(8000).describe('话题回复正文（支持 Markdown）。'),
       mention_actor_ids: z.array(z.string().uuid()).max(100).optional().describe('要显式 @ 的群成员 actor_id 列表。'),
       also_share_to_main: z.boolean().optional().describe('是否同时将该话题回复转发到主群时间线，默认 false。'),
+      as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份回复（须已加入目标群且本机为其宿主）；默认 false。'),
       idempotency_key: idempotencyKey,
     },
     handler: async (args) =>
@@ -309,6 +314,7 @@ export function registerGroupChatTools(
         text: args.text,
         ...(args.mention_actor_ids !== undefined ? { mentionActorIds: args.mention_actor_ids } : {}),
         ...(args.also_share_to_main !== undefined ? { alsoShareToMain: args.also_share_to_main } : {}),
+        ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
         ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
       })),
   });

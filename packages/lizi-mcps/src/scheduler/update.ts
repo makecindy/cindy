@@ -162,6 +162,20 @@ export function registerScheduleUpdateTool(
           feishu: z.boolean(),
         })
         .optional(),
+      groupDelivery: z
+        .strictObject({
+          groupId: z.string().uuid().describe('目标 Cindy 群聊 ID（UUID）'),
+          threadRootId: z.string().uuid().optional().describe('可选：目标群内话题根消息 ID（UUID）'),
+          sender: z
+            .enum(['assistant', 'bot'])
+            .optional()
+            .describe('群内发送身份：assistant=群里 @Cindy，bot=已入群伙伴（伙伴会话省略默认 bot，否则默认 assistant）'),
+          botId: z.string().min(1).max(128).optional().describe('sender=bot 时的伙伴 ID；伙伴会话内省略时自动取当前伙伴'),
+          groupName: z.string().min(1).max(128).optional().describe('可选：目标群名称（仅用于离线展示）'),
+        })
+        .nullable()
+        .optional()
+        .describe('Cindy 群聊投递目标，语义见 schedule_create 同名字段。传 null = 清除显式群投递；省略 = 不修改。'),
       expireAt: z.number().int().nullable().optional().describe('Unix ms 截止时间戳；省略保留，null 清除。到期后不再自动触发，已开始的运行继续完成。'),
       ...writeDeviceShape,
     },
@@ -288,7 +302,41 @@ export function registerScheduleUpdateTool(
           }
           input = { ...input, targetSessionId: sessionId };
         }
+        const rawGroupDelivery = (patch as {
+          groupDelivery?: {
+            groupId: string;
+            threadRootId?: string;
+            sender?: 'assistant' | 'bot';
+            botId?: string;
+            groupName?: string;
+          } | null;
+        }).groupDelivery;
+        if (rawGroupDelivery && typeof rawGroupDelivery === 'object') {
+          const callerSessionId = getSessionContext?.().sessionId;
+          const callerBotId =
+            callerSessionId && (!rawGroupDelivery.sender || (rawGroupDelivery.sender === 'bot' && !rawGroupDelivery.botId))
+              ? await deps.resolveCallerCompanionBotId?.(callerSessionId)
+              : undefined;
+          const sender = rawGroupDelivery.sender ?? (callerBotId ? 'bot' : 'assistant');
+          const botId = sender === 'bot' ? (rawGroupDelivery.botId ?? callerBotId) : undefined;
+          if (sender === 'bot' && !botId) {
+            throw new Error('invalid request: groupDelivery.sender="bot" 需要指定 botId（或在伙伴会话中省略由宿主自动填充）');
+          }
+          input = {
+            ...input,
+            groupDelivery: {
+              groupId: rawGroupDelivery.groupId,
+              ...(rawGroupDelivery.threadRootId ? { threadRootId: rawGroupDelivery.threadRootId } : {}),
+              sender,
+              ...(botId ? { botId } : {}),
+              ...(rawGroupDelivery.groupName ? { groupName: rawGroupDelivery.groupName } : {}),
+            },
+          };
+        }
         const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
+        const authorizeGroupDelivery = getSessionContext
+          ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
+          : undefined;
         const updated = await scheduler.updateFromCurrent(id, async (existing) => {
           // worktree 模式以 workingDir 为基仓(workdir-resolver 会拒绝无目录的 worktree
           // 任务,每次 fire 都失败)。清目录时若任务仍开着 useWorktree 且本次没关,
@@ -338,6 +386,7 @@ export function registerScheduleUpdateTool(
           });
         }, expected);
         await authorizeDelivery?.(updated);
+        await authorizeGroupDelivery?.(updated);
         return attachMultiPrSessionWarning(scheduler, updated);
       });
     },

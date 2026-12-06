@@ -86,6 +86,7 @@ const COMPACT_SCHEDULE_KEYS = [
   'lastFiredAt',
   'lastRunStatus',
   'silentWhenIdle',
+  'groupDelivery',
   'notify',
   'expireAt',
 ] as const;

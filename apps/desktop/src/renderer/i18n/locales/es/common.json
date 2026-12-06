@@ -21346,7 +21346,10 @@
         "finishSendToFeishu": "Enviar a FeishuBot al finalizar",
         "finishSendToWecomGroup": "Enviar resultado al grupo de WeCom",
         "configWecomGroup": "Configurar notificaciones del grupo de WeCom",
-        "configFeishu": "Configurar FeishuBot"
+        "configFeishu": "Configurar FeishuBot",
+        "finishSendToGroup": "Post to Cindy group",
+        "groupPickerPlaceholder": "Select group",
+        "groupSenderAssistant": "@Cindy"
       },
       "runSession": {
         "label": "Sesión de ejecución",
@@ -21984,6 +21987,26 @@
       "multiPrompt_many": "Investiga estas {{count}} automatizaciones bloqueadas, resume las causas comunes e individuales e identifica las soluciones disponibles:\n\n{{details}}\n\nPrimero revisa el estado actual y las alternativas disponibles con las herramientas de automatizaciones, uso de suscripción, proveedores y registros. Presenta un diagnóstico claro y opciones breves para que pueda confirmar en un solo paso antes de cambiar ajustes, cambiar de modelo o volver a ejecutarlas.",
       "multiPrompt_one": "Investiga esta automatización bloqueada, encuentra la causa raíz e identifica las soluciones disponibles:\n\n{{details}}\n\nPrimero revisa el estado actual y las alternativas disponibles con las herramientas de automatizaciones, uso de suscripción, proveedores y registros. Presenta un diagnóstico claro y opciones breves para que pueda confirmar en un solo paso antes de cambiar ajustes, cambiar de modelo o volver a ejecutarla.",
       "multiPrompt_other": "Investiga estas {{count}} automatizaciones bloqueadas, resume las causas comunes e individuales e identifica las soluciones disponibles:\n\n{{details}}\n\nPrimero revisa el estado actual y las alternativas disponibles con las herramientas de automatizaciones, uso de suscripción, proveedores y registros. Presenta un diagnóstico claro y opciones breves para que pueda confirmar en un solo paso antes de cambiar ajustes, cambiar de modelo o volver a ejecutarlas."
+    },
+    "groupConfirm": "Confirm sending future results to {{name}}",
+    "groupUnavailable": "Results stay on this computer. Check the Cindy group connection and member access.",
+    "groupConfirmChanged": "The plan or its group binding changed. Reopen details to confirm.",
+    "groupDeliveryBadge": "Delivers to group {{name}} as {{sender}}",
+    "groupDelivery": {
+      "SILENT": "Silent, not sent to group",
+      "boundGroup": "the Cindy group bound to {{name}}",
+      "sent": "Sent to Cindy group",
+      "failed": "Could not send to Cindy group. {{reason}}",
+      "unknown": "Group delivery status unknown. Check the group.",
+      "CONFIRM": "Not authorized yet, or the plan/group binding changed. Confirm in plan details.",
+      "CONNECTION": "Cindy group connection is unavailable.",
+      "GROUP_UNAVAILABLE": "The target group is archived, dissolved, or unavailable.",
+      "NOT_GROUP_MEMBER": "The selected buddy is not a member of this group.",
+      "ASSISTANT_DISABLED": "@Cindy is disabled in this group.",
+      "BOT_UNAVAILABLE": "The selected buddy cannot post from this computer.",
+      "RATE_LIMITED": "Sending too frequently.",
+      "UNKNOWN": "Delivery status could not be confirmed.",
+      "FAILED": "The group service rejected this message."
     }
   },
   "issueTracker": {

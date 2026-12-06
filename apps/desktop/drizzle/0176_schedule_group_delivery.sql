@@ -1,0 +1,1 @@
+ALTER TABLE `schedules` ADD `group_delivery` text;

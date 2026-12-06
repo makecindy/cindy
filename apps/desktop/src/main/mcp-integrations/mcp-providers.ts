@@ -1,4 +1,8 @@
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
+import {
+  captureCindyGroupPlanOwner,
+  resolveActiveCompanionBotIdForSession,
+} from '../scheduler-host/cindyGroupDelivery.js';
 import { runFeishuCard } from '../im/feishu/personalCards.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { createProjectToolCallbacks, type ProjectToolPorts } from './projectToolCallbacks.js';
@@ -816,6 +820,14 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       }),
       withAccountDataAccess,
       captureFeishuDeliveryOwner: captureFeishuPlanOwner,
+      captureCindyGroupDeliveryOwner: context =>
+        captureCindyGroupPlanOwner(context, {
+          getService: () => tryGetBotGroupChatService()?.agentTools,
+          readLiveGroupSource: sessionId => readGroupToolSource(sessionId),
+          getInputState: sessionId => getTaskActionInputState(sessionId),
+          getSessionInstanceId: sessionId => getTaskActionSession(sessionId)?.instanceId,
+        }),
+      resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
       getLocalDeviceId: deps.getLocalDeviceId,

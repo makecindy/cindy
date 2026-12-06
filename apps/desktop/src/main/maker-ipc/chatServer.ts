@@ -3280,6 +3280,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       attachmentName,
     },
     localBot,
+    assistantActorId: () => assistantActorId,
+    canPostAsBot: actorId => {
+      const botActor = actors.find(a => a.id === actorId);
+      return !!botActor && claimable(botActor);
+    },
     assistantSessions: () => executionPorts.assistantSessionStore().read(),
     taskCards: () => executionPorts.taskCardStore().read(),
   });

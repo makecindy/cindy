@@ -1638,6 +1638,8 @@ export const schedules = sqliteTable(
     primaryHostKey: text('primary_host_key'),
     /** 插件没回应 / 出错 / 不可用时的处理:allow | skip | block。仅 plugin id 非空时有意义。 */
     preRunPluginOnFailure: text('pre_run_plugin_on_failure'),
+    /** JSON ScheduleGroupDelivery; NULL = 未显式配置 Cindy 群聊投递目标。 */
+    groupDelivery: text('group_delivery'),
     /**
      * 跳过留痕承载会话 id(runner 管理)。前置检查拦截时合成的"已跳过"消息写进
      * 该会话;首次跳过创建、后续复用,避免高频任务每次跳过都新建会话。

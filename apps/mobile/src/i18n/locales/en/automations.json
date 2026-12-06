@@ -52,7 +52,10 @@
     "expandPrompt": "Show full prompt",
     "collapsePrompt": "Show less",
     "loadMoreRuns": "Load more runs",
-    "loadConfigError": "Could not load full automation settings. Try again."
+    "loadConfigError": "Could not load full automation settings. Try again.",
+    "groupDelivery": "Send to group",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "Buddy"
   },
   "form": {
     "createTitle": "New automation",

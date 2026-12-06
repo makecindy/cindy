@@ -1,0 +1,370 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { Schedule } from '@cindy/maker-scheduler';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMainI18n } from '../../i18n';
+import { configureImText } from '../../im/shared/imText';
+import type { GroupChatAgentService } from '../../maker-ipc/chatServerAgentTools';
+import {
+  authorizeSavedCindyGroupSchedule,
+  beginScheduledCindyGroupDelivery,
+  captureCindyGroupPlanOwner,
+  cindyGroupDeliveryPreview,
+  confirmCindyGroupDelivery,
+  parseBotGroupRouteKey,
+  resolveScheduledCindyGroupRoute,
+} from '../cindyGroupDelivery';
+import { readGroupRunDeliveries, readGroupScheduleGrant } from '../cindyGroupDeliveryStore';
+
+const GROUP_ID = 'b84c8fd4-452e-4aaf-b7a0-4de23ced987b';
+const THREAD_ID = '11111111-2222-4333-8444-555555555555';
+const ASSISTANT_ACTOR_ID = '17a74a6f-60f7-48ca-abe2-2173c96645b7';
+const BOT_ACTOR_ID = '1fccda9e-0410-446a-a243-beca116204ae';
+const BOT_PROFILE_ID = 'bot_1796472922529_askcindy';
+
+let dir: string;
+let ownerEpoch = 1;
+let boundaryPending = false;
+let planRow: { revision: number; updatedAt: number; target: string | null } = {
+  revision: 1,
+  updatedAt: 100,
+  target: 'group-session',
+};
+let botLinkRow: { botId: string; role: string; routeKey: string | null; botStatus: string; sessionStatus: string } | null = null;
+let livePlanIds = ['plan-1'];
+
+vi.mock('../../appSessionState.js', () => ({
+  isAppSessionBoundaryPending: () => boundaryPending,
+  activeOwnerScopeKey: () => `${dir}:${ownerEpoch}`,
+  ownerScopedUserDataPath: (part: string) => path.join(dir, part),
+}));
+
+let activeDb: unknown;
+function makeDbSnapshot() {
+  return {
+    client: {
+      drizzle: {
+        select: (columns: Record<string, unknown>) => {
+          const query = {
+            from: () => ('id' in columns ? Promise.resolve(livePlanIds.map(id => ({ id }))) : query),
+            innerJoin: () => query,
+            where: () => query,
+            limit: () => {
+              if ('routeKey' in columns) return Promise.resolve(botLinkRow ? [botLinkRow] : []);
+              if ('revision' in columns) return Promise.resolve([planRow]);
+              if ('botId' in columns) return Promise.resolve(botLinkRow ? [{ botId: botLinkRow.botId, botStatus: botLinkRow.botStatus }] : []);
+              return Promise.resolve([]);
+            },
+          };
+          return query;
+        },
+      },
+    },
+  };
+}
+
+vi.mock('../../localDb/client/current.js', () => ({
+  getCurrentDbClientSnapshot: () => activeDb,
+}));
+
+const postScheduledGroupMessage = vi.fn<GroupChatAgentService['postScheduledGroupMessage']>();
+const resolveGroupActorTarget = vi.fn<GroupChatAgentService['resolveGroupActorTarget']>();
+const resolveSessionGroupBinding = vi.fn<GroupChatAgentService['resolveSessionGroupBinding']>();
+
+function mockService(): GroupChatAgentService {
+  return {
+    defaultGroupForSession: () => undefined,
+    resolveSessionGroupBinding,
+    resolveGroupActorTarget,
+    postScheduledGroupMessage,
+    listGroups: vi.fn(),
+    getGroup: vi.fn(),
+    searchMessages: vi.fn(),
+    readMessages: vi.fn(),
+    listThreads: vi.fn(),
+    sendMessage: vi.fn(),
+    replyThread: vi.fn(),
+    setReaction: vi.fn(),
+  };
+}
+
+const baseSchedule = (overrides: Partial<Schedule> = {}): Schedule =>
+  ({
+    id: 'plan-1',
+    name: 'Cindy反馈交流 · 每日汇总',
+    prompt: '汇总未处理反馈',
+    kind: 'cron',
+    cronExpr: '0 9 * * *',
+    timezone: 'Asia/Shanghai',
+    recurring: true,
+    manual: false,
+    agentKind: 'claude-code',
+    workspaceKind: 'project',
+    useWorktree: false,
+    targetSessionId: 'group-session',
+    notify: { desktop: true, feishu: false },
+    status: 'active',
+    createdAt: 1,
+    updatedAt: 100,
+    scheduleRevision: 1,
+    ...overrides,
+  }) as Schedule;
+
+beforeEach(async () => {
+  configureImText(createMainI18n(() => ['zh-CN']));
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-scheduled-group-'));
+  ownerEpoch = 1;
+  boundaryPending = false;
+  activeDb = makeDbSnapshot();
+  planRow = { revision: 1, updatedAt: 100, target: 'group-session' };
+  botLinkRow = null;
+  livePlanIds = ['plan-1'];
+  postScheduledGroupMessage.mockReset().mockResolvedValue({ messageId: 'msg-1', seq: '42' });
+  resolveGroupActorTarget.mockReset().mockImplementation(async input => ({
+    ok: true,
+    groupId: input.groupId,
+    groupName: 'Cindy反馈交流',
+    ...(input.threadRootId ? { threadRootId: input.threadRootId } : {}),
+    actorId: input.sender === 'bot' ? BOT_ACTOR_ID : ASSISTANT_ACTOR_ID,
+    actorName: input.sender === 'bot' ? 'Ask Cindy' : 'Cindy',
+    sender: input.sender,
+    ...(input.botId ? { botId: input.botId } : {}),
+  }));
+  resolveSessionGroupBinding.mockReset().mockReturnValue(undefined);
+});
+
+afterEach(async () => {
+  await fs.rm(dir, { force: true, recursive: true });
+});
+
+describe('parseBotGroupRouteKey', () => {
+  it('parses main group, thread, and access lane keys while ignoring plan/talk lanes', () => {
+    expect(parseBotGroupRouteKey(`group:${GROUP_ID}`)).toEqual({ groupId: GROUP_ID, threadRootId: null });
+    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:access:owner`)).toEqual({ groupId: GROUP_ID, threadRootId: null });
+    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:thread:${THREAD_ID}`)).toEqual({
+      groupId: GROUP_ID,
+      threadRootId: THREAD_ID,
+    });
+    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:thread:${THREAD_ID}:access:tools`)).toEqual({
+      groupId: GROUP_ID,
+      threadRootId: THREAD_ID,
+    });
+    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:plan:abc`)).toBeNull();
+    expect(parseBotGroupRouteKey(`group:${GROUP_ID}:talk:abc`)).toBeNull();
+    expect(parseBotGroupRouteKey('im:feishu:123')).toBeNull();
+  });
+});
+
+describe('scheduled Cindy group delivery', () => {
+  it('requires confirmation for an existing bound @Cindy group session, then delivers as assistant after confirm', async () => {
+    resolveSessionGroupBinding.mockReturnValue({ groupId: GROUP_ID, sender: 'assistant' });
+    const schedule = baseSchedule();
+    const service = mockService();
+
+    // Before confirmation: preview asks to confirm, and a run records CONFIRM without posting.
+    const preview = await cindyGroupDeliveryPreview(schedule, () => service);
+    expect(preview).toMatchObject({ state: 'confirm', name: 'Cindy反馈交流', senderName: 'Cindy', sender: 'assistant' });
+
+    const unconfirmed = await beginScheduledCindyGroupDelivery(
+      schedule,
+      'run-unconfirmed',
+      new AbortController().signal,
+      async () => schedule,
+      () => service,
+    );
+    expect(await unconfirmed.finish('@Chris 每日汇总：剩 9 条')).toBeUndefined();
+    expect(postScheduledGroupMessage).not.toHaveBeenCalled();
+    expect(readGroupRunDeliveries()('run-unconfirmed')).toEqual({ text: 'CONFIRM' });
+
+    // Confirm with preview token -> subsequent run delivers with idempotent operationId and assistant actorId.
+    await confirmCindyGroupDelivery(schedule, preview!.token!, () => service);
+    expect(await cindyGroupDeliveryPreview(schedule, () => service)).toMatchObject({ state: 'authorized' });
+
+    const authorized = await beginScheduledCindyGroupDelivery(
+      schedule,
+      'run-ok',
+      new AbortController().signal,
+      async () => schedule,
+      () => service,
+    );
+    expect(await authorized.finish('@Chris 每日汇总：剩 9 条')).toBeUndefined();
+    expect(postScheduledGroupMessage).toHaveBeenCalledTimes(1);
+    expect(postScheduledGroupMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        groupId: GROUP_ID,
+        actorId: ASSISTANT_ACTOR_ID,
+        text: '@Chris 每日汇总：剩 9 条',
+        operationId: 'schedule-group:run-ok',
+      }),
+    );
+    expect(readGroupRunDeliveries()('run-ok')).toEqual({ text: 'sent' });
+  });
+
+  it('resolves implicit companion group thread lanes and delivers with the companion actor', async () => {
+    botLinkRow = {
+      botId: BOT_PROFILE_ID,
+      role: 'group',
+      routeKey: `group:${GROUP_ID}:thread:${THREAD_ID}:access:owner`,
+      botStatus: 'active',
+      sessionStatus: 'active',
+    };
+    const schedule = baseSchedule();
+    const service = mockService();
+
+    const route = await resolveScheduledCindyGroupRoute(schedule, () => service);
+    expect(route).toMatchObject({
+      groupId: GROUP_ID,
+      threadRootId: THREAD_ID,
+      sender: 'bot',
+      botId: BOT_PROFILE_ID,
+      implicit: true,
+    });
+
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+    const delivery = await beginScheduledCindyGroupDelivery(
+      schedule,
+      'run-thread',
+      new AbortController().signal,
+      async () => schedule,
+      () => service,
+    );
+    expect(await delivery.finish('发布完成')).toBeUndefined();
+    expect(postScheduledGroupMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        groupId: GROUP_ID,
+        threadRootId: THREAD_ID,
+        actorId: BOT_ACTOR_ID,
+        text: '发布完成',
+      }),
+    );
+  });
+
+  it('supports explicit groupDelivery from a companion DM and only auto-grants owner-authored turns', async () => {
+    const schedule = baseSchedule({
+      targetSessionId: 'dm-ask-cindy',
+      groupDelivery: {
+        groupId: GROUP_ID,
+        sender: 'bot',
+        botId: BOT_PROFILE_ID,
+        groupName: 'Cindy反馈交流',
+      },
+    });
+    planRow = { revision: 1, updatedAt: 100, target: 'dm-ask-cindy' };
+    const service = mockService();
+
+    // Non-owner turn (e.g. unattended scheduler or guest) cannot capture authorization.
+    const nonOwner = captureCindyGroupPlanOwner(
+      { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
+      {
+        getService: () => service,
+        getInputState: () => ({ ownerInput: false, boundary: 'b1' }),
+        getSessionInstanceId: () => 'inst-1',
+      },
+    );
+    expect(nonOwner).toBeUndefined();
+
+    // Verified owner-authored DM turn auto-grants immediately.
+    const owner = captureCindyGroupPlanOwner(
+      { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
+      {
+        getService: () => service,
+        getInputState: () => ({ ownerInput: true, boundary: 'b1' }),
+        getSessionInstanceId: () => 'inst-1',
+      },
+    );
+    expect(owner).toBeDefined();
+    await owner!(schedule);
+    expect(readGroupScheduleGrant(schedule.id)).toBeDefined();
+
+    const delivery = await beginScheduledCindyGroupDelivery(
+      schedule,
+      'run-release',
+      new AbortController().signal,
+      async () => schedule,
+      () => service,
+    );
+    expect(await delivery.finish('Cindy v0.1.163 公开测试版来了！')).toBeUndefined();
+    expect(postScheduledGroupMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        groupId: GROUP_ID,
+        actorId: BOT_ACTOR_ID,
+        text: 'Cindy v0.1.163 公开测试版来了！',
+      }),
+    );
+  });
+
+  it('invalidates authorization when the schedule prompt changes after grant', async () => {
+    const schedule = baseSchedule({
+      groupDelivery: { groupId: GROUP_ID, sender: 'bot', botId: BOT_PROFILE_ID },
+    });
+    const service = mockService();
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+
+    const mutated = baseSchedule({
+      prompt: '被篡改的 prompt',
+      groupDelivery: { groupId: GROUP_ID, sender: 'bot', botId: BOT_PROFILE_ID },
+    });
+    const delivery = await beginScheduledCindyGroupDelivery(
+      mutated,
+      'run-tampered',
+      new AbortController().signal,
+      async () => mutated,
+      () => service,
+    );
+    await delivery.finish('不应发出的消息');
+    expect(postScheduledGroupMessage).not.toHaveBeenCalled();
+    expect(readGroupRunDeliveries()('run-tampered')).toEqual({ text: 'CONFIRM' });
+  });
+
+  it('skips posting on silent runs and NO_REPLY responses', async () => {
+    const schedule = baseSchedule({
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    const service = mockService();
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+
+    const silentDelivery = await beginScheduledCindyGroupDelivery(
+      schedule,
+      'run-silent',
+      new AbortController().signal,
+      async () => schedule,
+      () => service,
+    );
+    expect(await silentDelivery.finish('不会发出的内容', true)).toBeUndefined();
+    expect(postScheduledGroupMessage).not.toHaveBeenCalled();
+    expect(readGroupRunDeliveries()('run-silent')).toEqual({ text: 'SILENT' });
+
+    const noReplyDelivery = await beginScheduledCindyGroupDelivery(
+      schedule,
+      'run-noreply',
+      new AbortController().signal,
+      async () => schedule,
+      () => service,
+    );
+    expect(await noReplyDelivery.finish('NO_REPLY', false)).toBeUndefined();
+    expect(postScheduledGroupMessage).not.toHaveBeenCalled();
+    expect(readGroupRunDeliveries()('run-noreply')).toEqual({ text: 'SILENT' });
+  });
+
+  it('blocks posting if the active account switches mid-run', async () => {
+    const schedule = baseSchedule({
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    const service = mockService();
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+
+    const delivery = await beginScheduledCindyGroupDelivery(
+      schedule,
+      'run-switched',
+      new AbortController().signal,
+      async () => schedule,
+      () => service,
+    );
+    ownerEpoch = 2;
+    activeDb = makeDbSnapshot();
+    const err = await delivery.finish('账号已切走');
+    expect(postScheduledGroupMessage).not.toHaveBeenCalled();
+    expect(err).toBeTruthy();
+  });
+});

@@ -1,4 +1,8 @@
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
+import {
+  captureCindyGroupPlanOwner,
+  resolveActiveCompanionBotIdForSession,
+} from '../../../desktop/src/main/scheduler-host/cindyGroupDelivery.js';
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
@@ -221,6 +225,21 @@ export function createHostToolService(options: Options) {
     },
     ...(options.scheduler ? { scheduler: {
       captureFeishuDeliveryOwner: context => captureFeishuPlanOwner(context, () => current() && !options.profileHold?.()),
+      captureCindyGroupDeliveryOwner: context => {
+        const groupChat = options.groupChat;
+        const getService = () =>
+          !groupChat ? undefined : 'getService' in groupChat ? groupChat.getService() : groupChat;
+        const readLiveGroupSource =
+          groupChat && 'readLiveGroupSource' in groupChat ? groupChat.readLiveGroupSource : undefined;
+        return captureCindyGroupPlanOwner(context, {
+          getService,
+          readLiveGroupSource,
+          getInputState: options.taskActions ? sessionId => options.taskActions!.input(sessionId) : undefined,
+          getSessionInstanceId: sessionId => options.getSession(sessionId)?.instanceId,
+          isCurrent: () => current() && !options.profileHold?.(),
+        });
+      },
+      resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
       ...options.scheduler,
       ...(options.getPluginPendingCallLookup ? {
         getPluginPendingCallSessionIds: (pluginId: string) => {

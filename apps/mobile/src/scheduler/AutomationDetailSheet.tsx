@@ -574,6 +574,23 @@ function AutomationDetailList({
                 </View>
               </>
             ) : null}
+            {schedule.groupDelivery ? (
+              <>
+                {schedule.timezone || schedule.workingDir || schedule.prompt || (schedule.summaryOnly && (detailLoading || detailError)) ? (
+                  <View style={styles.divider} />
+                ) : null}
+                <View style={styles.labeledRow}>
+                  <Text style={styles.labeledTitle}>{t('automations.detail.groupDelivery')}</Text>
+                  <Text style={styles.labeledValue} numberOfLines={1}>
+                    {`${schedule.groupDelivery.groupName || schedule.groupDelivery.groupId.slice(0, 8)} · ${t(
+                      schedule.groupDelivery.sender === 'assistant'
+                        ? 'automations.detail.groupSenderAssistant'
+                        : 'automations.detail.groupSenderBot',
+                    )}`}
+                  </Text>
+                </View>
+              </>
+            ) : null}
           </View>
         </View>
 
@@ -634,6 +651,7 @@ function AutomationDetailList({
       promptExpanded,
       runNowDisabled,
       runsError,
+      schedule.groupDelivery,
       schedule.prompt,
       schedule.status,
       schedule.summaryOnly,

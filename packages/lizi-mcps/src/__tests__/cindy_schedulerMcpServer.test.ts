@@ -169,6 +169,8 @@ async function makeHarness(opts?: {
   provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
   webhookManagement?: SchedulerMcpDeps['webhookManagement'];
   listModels?: SchedulerMcpDeps['listModels'];
+  captureCindyGroupDeliveryOwner?: SchedulerMcpDeps['captureCindyGroupDeliveryOwner'];
+  resolveCallerCompanionBotId?: SchedulerMcpDeps['resolveCallerCompanionBotId'];
   context?: Parameters<typeof createSchedulerMcpServer>[1];
 }): Promise<Harness> {
   const storage = new InMemoryStorage();
@@ -188,6 +190,8 @@ async function makeHarness(opts?: {
     provisionDedicatedSession: opts?.provisionDedicatedSession,
     webhookManagement: opts?.webhookManagement,
     listModels: opts?.listModels,
+    captureCindyGroupDeliveryOwner: opts?.captureCindyGroupDeliveryOwner,
+    resolveCallerCompanionBotId: opts?.resolveCallerCompanionBotId,
     getScheduler: () => {
       if (opts?.schedulerNotReady) {
         throw new Error('scheduler not started');
@@ -2987,6 +2991,66 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       expect(raw.data?.validation_errors?.[0]?.message).toContain('unknownField');
     } finally {
       z.config({ localeError: prevLocaleError });
+      await h.cleanup();
+    }
+  });
+
+  it('defaults companion schedule_create groupDelivery to caller bot, authorizes owner plan, and clears on update', async () => {
+    const grant = vi.fn(async () => undefined);
+    const captureCindyGroupDeliveryOwner = vi.fn(() => grant);
+    const groupUuid = '20000000-0000-4000-8000-000000000100';
+    const h = await makeHarness({
+      context: { sessionId: 'companion-dm-1' },
+      captureCindyGroupDeliveryOwner,
+      resolveCallerCompanionBotId: async () => 'bot-helper-1',
+    });
+    try {
+      const createdRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_create',
+          args: {
+            ...baseCreate,
+            name: 'Release Announcement',
+            prompt: 'Post release notes',
+            groupDelivery: {
+              groupId: groupUuid,
+              groupName: 'Release Group',
+            },
+          },
+        },
+      });
+      const created = parseToolResult(createdRes as { content: unknown[]; isError?: boolean });
+      expect(created.isError).toBe(false);
+      expect(created.envelope).toMatchObject({
+        ok: true,
+        data: {
+          groupDelivery: {
+            groupId: groupUuid,
+            sender: 'bot',
+            botId: 'bot-helper-1',
+            groupName: 'Release Group',
+          },
+        },
+      });
+      expect(captureCindyGroupDeliveryOwner).toHaveBeenCalledWith({ sessionId: 'companion-dm-1' });
+      expect(grant).toHaveBeenCalledTimes(1);
+
+      const scheduleId = ((created.envelope as { ok: true; data: { id: string } }).data).id;
+      const clearedRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_update',
+          args: {
+            id: scheduleId,
+            groupDelivery: null,
+          },
+        },
+      });
+      const cleared = parseToolResult(clearedRes as { content: unknown[]; isError?: boolean });
+      expect(cleared.isError).toBe(false);
+      expect((cleared.envelope as { ok: true; data: { groupDelivery?: unknown } }).data.groupDelivery).toBeUndefined();
+    } finally {
       await h.cleanup();
     }
   });
