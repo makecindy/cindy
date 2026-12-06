@@ -27,7 +27,8 @@ test('the restore planner loads with Electron and desktop recovery modules unres
       return result;
     } });
     await assert.rejects(import('electron'), { code: 'ERR_MODULE_NOT_FOUND', message: 'Forbidden restore planner dependency: electron' });
-    const { getWorktreeRestorePlan } = await import(pathToFileURL(process.argv[1]).href);
+    const planner = await import(pathToFileURL(process.argv[1]).href);
+    const getWorktreeRestorePlan = planner.getWorktreeRestorePlan ?? planner.default?.getWorktreeRestorePlan;
     assert.equal(typeof getWorktreeRestorePlan, 'function');
   `;
   await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script, entry]);
