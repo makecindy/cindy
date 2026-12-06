@@ -709,6 +709,9 @@ importers:
       '@cindy/maker-core':
         specifier: workspace:*
         version: link:../../packages/maker-core
+      '@cindy/maker-remote-ssh':
+        specifier: workspace:*
+        version: link:../../packages/maker-remote-ssh
       '@cindy/maker-shared':
         specifier: workspace:*
         version: link:../../packages/maker-shared

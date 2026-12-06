@@ -2483,6 +2483,8 @@
         "failed": "No se pudo instalar {{agent}} en {{hostId}}: {{message}}. Abre Configuración → Máquinas remotas → expande {{hostId}} para ver el registro completo."
       },
       "hostKey": {
+        "firstCheck": "Comprueba esta huella con el administrador del servidor u otra fuente de confianza antes de conectarte.",
+        "trustFingerprint": "Confiar en la huella",
         "title": "Clave de host SSH cambiada",
         "review": "Revisar clave de host",
         "explanation": "La clave de identidad de {{host}} ya no coincide con la clave que guardó Cindy. Verifica la nueva huella digital con el administrador del servidor antes de actualizar la confianza.",

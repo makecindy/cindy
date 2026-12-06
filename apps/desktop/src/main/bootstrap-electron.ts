@@ -1860,7 +1860,7 @@ function installHostClientMode(): boolean {
       if (platformOwner === owner) return;
       await platformClient?.close(); platformClient = null; platformOwner = null;
       if (owner && owner === activeOwnerScopeKey() && authManager.getAuthState().isAuthenticated) {
-        platformClient = connectHostPlatformClient(delegation); platformOwner = owner;
+        platformClient = connectHostPlatformClient(delegation, () => mainWindowRef); platformOwner = owner;
       }
     });
     return platformTransition;

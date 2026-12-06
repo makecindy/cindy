@@ -2397,6 +2397,8 @@
         "failed": "遠端 {{hostId}} 安裝 {{agent}} 失敗：{{message}}。請到 設定 → 遠端機器 → 展開 {{hostId}} 檢視完整日誌。"
       },
       "hostKey": {
+        "firstCheck": "連線前，請向伺服器管理員或透過其他可信來源核對此指紋。",
+        "trustFingerprint": "信任此指紋",
         "title": "SSH 主機金鑰已變更",
         "review": "核對主機金鑰",
         "explanation": "{{host}} 的身分金鑰與 Cindy 儲存的記錄不一致。請先向伺服器管理員核實新指紋，再更新信任記錄。",

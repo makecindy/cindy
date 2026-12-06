@@ -2397,6 +2397,8 @@
         "failed": "{{hostId}}에 {{agent}} 설치 실패: {{message}}. 설정 → 원격 머신 → {{hostId}}을(를) 펼쳐 전체 로그를 확인하세요."
       },
       "hostKey": {
+        "firstCheck": "연결하기 전에 서버 관리자 또는 다른 신뢰할 수 있는 출처에서 이 지문을 확인하세요.",
+        "trustFingerprint": "지문 신뢰",
         "title": "SSH 호스트 키가 변경됨",
         "review": "호스트 키 확인",
         "explanation": "{{host}}의 호스트 키가 Cindy에 저장된 키와 일치하지 않습니다. 신뢰할 키를 업데이트하기 전에 서버 관리자에게 새 지문을 확인하세요.",

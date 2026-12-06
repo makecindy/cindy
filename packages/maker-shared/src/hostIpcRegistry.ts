@@ -1,3 +1,4 @@
+import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
 /**
  * Registry of desktop IPC channels that a Host serves through one generic route
  * (`POST /api/ipc/<channel>`).
@@ -234,6 +235,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-usage': MAKER_USAGE_IPC,
   'plugin-author': PLUGIN_AUTHOR_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
+  'remote-ssh': REMOTE_SSH_IPC,
   skillhub: SKILLHUB_IPC,
 };
 
