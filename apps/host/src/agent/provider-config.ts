@@ -42,7 +42,7 @@ import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 
 export class ProviderConfigOwnerChangedError extends Error {
   constructor() {
-    super('Provider configuration owner changed');
+    super('PROVIDER_OWNER_CHANGED');
     this.name = 'ProviderConfigOwnerChangedError';
   }
 }
@@ -273,6 +273,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     },
     async publicViews(gatewayConnected = false, viewOptions: { readOnly?: boolean } = {}) {
       await list({ migrate: viewOptions.readOnly !== true });
+      const hasGrokLogin = viewOptions.readOnly === true ? grok.hasGrokOAuthLoginReadOnly : grok.hasGrokOAuthLogin;
       const safeRead = <T>(label: string, read: () => T, fallback: T): T => {
         try { return read(); }
         catch (error) {
@@ -300,13 +301,13 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
             const bound = isNativeProviderAuthBound('openai', { repair: viewOptions.readOnly !== true });
             return bound && state.authenticated && state.authSource === 'oauth';
           }, false),
-          xai: () => safeRead('xai', viewOptions.readOnly === true ? grok.hasGrokOAuthLoginReadOnly : grok.hasGrokOAuthLogin, false),
+          xai: () => safeRead('xai', hasGrokLogin, false),
         },
         customApiKeyConnected: provider => safeRead('custom provider', () => hasCustomProviderCredential(provider, readKey), false),
         genericOAuthConnected: id => safeRead('generic OAuth', () => oauth.hasGenericOAuthLogin(storedCustomProviderId(id)), false),
         codexAccountConnected: id => safeRead('Codex account', () => codexAccounts.codexAccountState(id).authenticated, false),
         subscriptionAccountConnected: id => safeRead('subscription account', () => getActiveCatalog().providers.find(p => p.id === id)?.auth.native === 'xai'
-          && grok.hasGrokOAuthLogin(id), false),
+          && hasGrokLogin(id), false),
         builtinApiKeyConnected: id => safeRead('built-in key', () => isBuiltinApiKeyProviderId(id) && Boolean(builtinStore.get(id)?.trim()), false),
       });
       const views = await service.listProviders({ allowSideEffects: false }); check();

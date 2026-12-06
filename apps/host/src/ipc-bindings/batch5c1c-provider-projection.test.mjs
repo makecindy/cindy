@@ -147,6 +147,7 @@ const responsibility = (responsible = true) => ({ responsible, created: true, up
 
 import { createHostProviderConfig, isProviderProjectionBoundaryError } from '../agent/provider-config.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
+import { getBaseOfficialCatalog, setActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { createBotModelChainStore } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.ts';
 import { readExplicitBotModelChain } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.ts';
@@ -211,8 +212,15 @@ for(const held of [true,false]) for(const scenario of ['backup','corrupt-primary
   } finally {await config.close();}
 });
 
-test('default model isolates one broken provider connection', async t => {
+for (const xaiNative of [false, true]) test(`default model isolates a broken xAI connection (native subscription: ${xaiNative})`, async t => {
   const h = await fixture(t);
+  if (xaiNative) {
+    const catalog = getBaseOfficialCatalog();
+    setActiveCatalog({ ...catalog, providers: catalog.providers.map(provider => provider.id === 'xai'
+      ? { ...provider, auth: { ...provider.auth, native: 'xai' } }
+      : provider) });
+    t.after(() => setActiveCatalog(catalog));
+  }
   await addProfile(h, 'default-route');
   await h.db.insert(botProfileVersions).values({ id: 'default-version', botId: 'default-route', version: 1,
     identitySource: 'test', createdAt: 1, capabilitiesJson: JSON.stringify({}) }).run();
@@ -241,8 +249,8 @@ test('default model isolates one broken provider connection', async t => {
     assert.equal(reply.status, 200);
     assert.equal(row.id, 'default-route');
     assert.ok(row.capabilities.model);
-    assert.deepEqual(ops, ['decrypt']);
     assert.deepEqual(h.profileFacts(), before);
+    assert.deepEqual(ops, xaiNative ? ['decrypt', 'decrypt'] : ['decrypt']);
   } finally { await config.close(); }
 });
 
