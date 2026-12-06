@@ -14722,6 +14722,11 @@
       "remove": "제거",
       "removeAria": "{{platform}} 제거",
       "empty": "기존 봇을 추가하거나 아래에서 개인 WeChat을 연결하면 {{name}}이(가) 그곳에서 답장합니다.",
+      "feishuResultOnly": {
+        "title": "결과만 보내기",
+        "hint": "켜면 작업 과정은 Cindy에서만 보입니다. Feishu/Lark 개인 메시지와 그룹에는 최종 답변만 새 메시지로 전송되어 알림이 옵니다.",
+        "saveFailed": "저장하지 못했습니다. 다시 시도해 주세요."
+      },
       "externalNote": "연결 후 Telegram과 Feishu/Lark의 개인 메시지는 소유자에게서만 받습니다. 그룹 참여는 각 플랫폼의 설정을 따르며, 도구는 {{name}}의 권한으로 실행됩니다. 별도 작업에서도 자료와 메모리는 공유됩니다.",
       "sharedMemoryNote": "{{name}}은(는) 여기의 정보와 다른 대화의 정보를 함께 사용합니다. 기억을 분리하려면 다른 동반자를 사용하세요.",
       "groups": {
@@ -15307,6 +15312,7 @@
             },
             "preparingImage": "🎨 이미지 인화 중이에요. 잠시만요~",
             "preparingFile": "📦 파일 포장 중, 곧 보내 드릴게요~",
+            "answerBelow": "답변은 아래에 있습니다 👇",
             "fileSentOne": "🎉 파일을 보냈어요. 확인해 주세요!",
             "filesSent_other": "🎉 파일 {{count}}개를 모두 보냈어요~",
             "emptyReply": "_(빈 응답)_",

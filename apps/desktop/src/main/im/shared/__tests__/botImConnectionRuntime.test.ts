@@ -596,6 +596,21 @@ describe('bot im connection runtime', () => {
     expect(() => handler({}, { id: record.id, chatId: 'any;-;private', mode: 'always' })).toThrow(/INVALID_PARAMS/);
   });
 
+  // 伙伴页「只发结果」开关走真实 IPC 落盘并返回最新列表；只接受飞书连接和布尔值。
+  it('toggles Feishu result-only replies through the settings IPC', async () => {
+    const feishu = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'feishu' });
+    const telegram = await addBotImConnectionRecord({ botId: 'bot-mia', channel: 'telegram' });
+    registerBotImConnectionIpc();
+    const handler = h.ipcHandlers.get('botImConnection:set-feishu-result-only')!;
+    const on = await handler({}, { id: feishu.id, enabled: true }) as { connections: Array<{ id: string; feishuResultOnly?: true }> };
+    expect(connectionStore.readBotImConnection(feishu.id)?.feishuResultOnly).toBe(true);
+    expect(on.connections.find((view) => view.id === feishu.id)?.feishuResultOnly).toBe(true);
+    await handler({}, { id: feishu.id, enabled: false });
+    expect(connectionStore.readBotImConnection(feishu.id)?.feishuResultOnly).toBeUndefined();
+    await expect(handler({}, { id: telegram.id, enabled: true })).rejects.toThrow(/NOT_FOUND/);
+    expect(() => handler({}, { id: feishu.id, enabled: 'yes' })).toThrow(/INVALID_PARAMS/);
+  });
+
   afterEach(async () => {
     vi.restoreAllMocks();
     laneTesting.setStore(null);

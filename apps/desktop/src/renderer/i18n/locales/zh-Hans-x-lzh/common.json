@@ -14722,6 +14722,11 @@
       "remove": "除",
       "removeAria": "除 {{platform}}",
       "empty": "增君已有之机器人，或于下方接个人微信，{{name}} 即于彼处回复。",
+      "feishuResultOnly": {
+        "title": "惟传其果",
+        "hint": "启之，则行事之程惟见于 Cindy；飞书/Lark 私讯与群讯惟得终答，作新讯以告。",
+        "saveFailed": "未能存之，请再试。"
+      },
       "externalNote": "Telegram 与飞书/Lark 既绑定，私讯惟受已系用户。群讯依各平台参与之设，工具循 {{name}} 之权柄。差事虽分，资料与记忆共用。",
       "sharedMemoryNote": "{{name}} 将合用此处与他处言谈之信息。欲隔记忆，请换一同伴。",
       "groups": {
@@ -15307,6 +15312,7 @@
             },
             "preparingImage": "🎨 方冲其图，少待~",
             "preparingFile": "📦 方封其卷，旋即送达~",
+            "answerBelow": "答在其下 👇",
             "fileSentOne": "🎉 卷已送达，请查收！",
             "filesSent_other": "🎉 {{count}} 卷皆已送达~",
             "emptyReply": "_(未有所答)_",

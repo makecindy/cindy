@@ -14713,6 +14713,11 @@
       "remove": "移除",
       "removeAria": "移除 {{platform}}",
       "empty": "把你已有的机器人添加到平台，或在下方连接个人微信，{{name}} 就会在那里回复。",
+      "feishuResultOnly": {
+        "title": "只发结果",
+        "hint": "打开后，干活过程只在 Cindy 里看，飞书/Lark 的私聊和群聊只收到最终答案，作为一条新消息发来并提醒你。",
+        "saveFailed": "没有保存成功，请重试。"
+      },
       "externalNote": "Telegram 和飞书/Lark 绑定后只接收绑定用户的私聊。群聊按各平台的参与设置接收消息，工具沿用 {{name}} 的权限。独立任务共享资料与记忆。",
       "sharedMemoryNote": "{{name}} 会把这里和其他对话里的信息放在一起用。想隔开记忆，请换一位伙伴。",
       "groups": {
@@ -15307,6 +15312,7 @@
             },
             "preparingImage": "🎨 图片冲洗中，稍等一下 ~",
             "preparingFile": "📦 文件打包中，马上送达 ~",
+            "answerBelow": "回复见下方 👇",
             "fileSentOne": "🎉 文件已送达，请查收！",
             "filesSent_other": "🎉 {{count}} 个文件已全部送达 ~",
             "emptyReply": "_(空回复)_",

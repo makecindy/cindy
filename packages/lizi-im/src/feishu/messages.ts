@@ -69,6 +69,12 @@ export const messages = {
       const [name, fallback] = THINKING_VARIANTS[Math.floor(Math.random() * THINKING_VARIANTS.length)];
       return tt(`${K}.streaming.thinking.${name}`, fallback);
     },
+    /**
+     * 「只发结果」时开场白卡的收尾: 答案另发为话题里的新消息(飞书会提醒), 开场白卡改成这句。
+     */
+    get answerBelow(): string {
+      return tt(`${K}.streaming.answerBelow`, '回复见下方 👇');
+    },
     /** Intermediate frame: buffer contains only xdt-image refs (no real text). */
     get preparingImage(): string {
       return tt(`${K}.streaming.preparingImage`, '🎨 图片冲洗中,稍等一下 ~');

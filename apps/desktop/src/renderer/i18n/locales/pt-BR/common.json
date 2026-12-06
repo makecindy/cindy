@@ -14924,6 +14924,11 @@
       "remove": "Remover",
       "removeAria": "Remover {{platform}}",
       "empty": "Adicione um bot que você já tem ou conecte seu WeChat pessoal abaixo, e {{name}} responderá por lá.",
+      "feishuResultOnly": {
+        "title": "Enviar só o resultado",
+        "hint": "Quando ativado, o andamento do trabalho fica no Cindy. As mensagens privadas e os grupos do Feishu/Lark recebem só a resposta final, como uma nova mensagem que notifica você.",
+        "saveFailed": "Não foi possível salvar. Tente novamente."
+      },
       "externalNote": "Após a vinculação, Telegram e Feishu/Lark só aceitam mensagens privadas do proprietário. Os grupos seguem as configurações de participação de cada plataforma e as permissões de ferramentas de {{name}}. Tarefas separadas compartilham arquivos e memória.",
       "sharedMemoryNote": "{{name}} usa informações daqui e de outras conversas em conjunto. Para manter as memórias separadas, use outro amigo.",
       "groups": {
@@ -15513,6 +15518,7 @@
             },
             "preparingImage": "🎨 Revelando a imagem, só um instante~",
             "preparingFile": "📦 Empacotando o arquivo, já vai chegar~",
+            "answerBelow": "Resposta abaixo 👇",
             "fileSentOne": "🎉 Arquivo entregue, confira!",
             "filesSent_other": "🎉 Os {{count}} arquivos foram todos entregues~",
             "filesSent_one": "🎉 {{count}} arquivo entregue~",

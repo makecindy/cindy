@@ -61,6 +61,7 @@ import {
   removeBotImConnectionRecord,
   secretKeyPrefixFor,
   setBotImConnectionDiscordChannelAccess,
+  setBotImConnectionFeishuResultOnly,
   setBotImConnectionGroupActivation,
   updateBotImConnectionRecord,
 } from './botImConnectionStore';
@@ -854,6 +855,17 @@ export async function setBotImDiscordChannelAccess(
   return listBotImDiscordChannels(id);
 }
 
+/** 飞书 / Lark 连接的「只发结果」; 传输层每轮现读, 下一轮即生效。 */
+export async function setBotImFeishuResultOnly(id: string, enabled: boolean): Promise<BotImConnectionListPayload> {
+  const updated = await setBotImConnectionFeishuResultOnly(id, enabled);
+  if (!updated) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+  const live = instances.get(id);
+  if (live) live.record = updated;
+  log.info(`bot im connection ${id}: feishu result-only=${enabled}`);
+  broadcastChanged();
+  return buildBotImConnectionListPayload();
+}
+
 export async function removeBotImConnection(id: string): Promise<BotImConnectionRemoveResult> {
   const record = readBotImConnection(id);
   if (!record) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
@@ -1044,6 +1056,13 @@ export function registerBotImConnectionIpc(): void {
     const p = (payload ?? {}) as { id?: unknown; access?: unknown };
     if (!isBotImConnectionId(p.id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
     return setBotImDiscordChannelAccess(p.id, p.access);
+  });
+  ipcMain.handle('botImConnection:set-feishu-result-only', (e, payload) => {
+    assertTrustedAppRendererEvent(e);
+    const p = (payload ?? {}) as { id?: unknown; enabled?: unknown };
+    if (!isBotImConnectionId(p.id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
+    if (typeof p.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled is invalid');
+    return setBotImFeishuResultOnly(p.id, p.enabled);
   });
   ipcMain.handle('botImConnection:set-group-activation', (e, payload) => {
     assertTrustedAppRendererEvent(e);

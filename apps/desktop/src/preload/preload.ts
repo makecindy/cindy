@@ -3208,6 +3208,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       mode: import('../shared/botImConnection').BotImGroupActivationMode;
     }): Promise<import('../shared/botImConnection').BotImConnectionGroupsPayload> =>
       ipcRenderer.invoke('botImConnection:set-group-activation', payload),
+    setFeishuResultOnly: (payload: {
+      id: string;
+      enabled: boolean;
+    }): Promise<import('../shared/botImConnection').BotImConnectionListPayload> =>
+      ipcRenderer.invoke('botImConnection:set-feishu-result-only', payload),
     listDiscordChannels: (payload: {
       id: string;
     }): Promise<import('../shared/botImConnection').BotImDiscordChannelsPayload> =>

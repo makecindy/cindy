@@ -14766,6 +14766,11 @@
       "remove": "Hapus",
       "removeAria": "Hapus {{platform}}",
       "empty": "Tambahkan bot yang sudah kamu punya ke platform, atau sambungkan WeChat pribadi di bawah, dan {{name}} akan membalas di sana.",
+      "feishuResultOnly": {
+        "title": "Kirim hasilnya saja",
+        "hint": "Jika aktif, proses kerja hanya terlihat di Cindy. Pesan pribadi dan grup Feishu/Lark hanya menerima jawaban akhir sebagai pesan baru yang memberi notifikasi.",
+        "saveFailed": "Gagal menyimpan. Coba lagi."
+      },
       "externalNote": "Setelah terhubung, Telegram dan Feishu/Lark hanya menerima pesan pribadi dari pemiliknya. Grup mengikuti pengaturan partisipasi tiap platform, dengan izin alat milik {{name}}. Tugas terpisah berbagi berkas dan memori.",
       "sharedMemoryNote": "{{name}} memakai informasi dari sini dan dari percakapan lain secara bersamaan. Untuk memisahkan memori, gunakan Rekan lain.",
       "groups": {
@@ -15362,6 +15367,7 @@
             },
             "preparingImage": "🎨 Gambar sedang dicetak, tunggu sebentar ~",
             "preparingFile": "📦 Berkas sedang dikemas, segera terkirim ~",
+            "answerBelow": "Balasan di bawah 👇",
             "fileSentOne": "🎉 Berkas sudah terkirim, silakan diperiksa!",
             "filesSent_other": "🎉 Semua {{count}} berkas sudah terkirim ~",
             "filesSent_one": "🎉 {{count}} file terkirim~",
