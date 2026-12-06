@@ -167,24 +167,41 @@ it.each(['native', 'wasm'] as const)(
       rejectOffer();
       await flush();
 
-      socket.setPeerPathPreference(remote.deviceId, 'direct');
+      // Replacing the channel while local stays Auto must not treat the peer's
+      // unchanged Direct announcement as a new switch that clears backoff.
+      connect();
+      await flush();
+      deliver(peerDirect);
+      await flush();
+      expect(offers).toHaveLength(1);
+
+      // A genuine peer Auto -> Direct transition on the replaced channel still retries.
+      deliver({ pathPreference: 'auto' });
+      await flush();
+      deliver(peerDirect);
       await flush();
       expect(offers).toHaveLength(2);
       rejectOffer();
       await flush();
 
       socket.setPeerPathPreference(remote.deviceId, 'direct');
+      await flush();
+      expect(offers).toHaveLength(3);
+      rejectOffer();
+      await flush();
+
+      socket.setPeerPathPreference(remote.deviceId, 'direct');
       deliver(peerDirect);
       await flush();
-      expect(offers).toHaveLength(2);
+      expect(offers).toHaveLength(3);
 
       connect();
       await flush();
       deliver(peerDirect);
       await flush();
-      expect(offers).toHaveLength(2);
-      await vi.advanceTimersByTimeAsync(5_000);
       expect(offers).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(offers).toHaveLength(4);
     } finally {
       socket?.close();
       await native?.close();
