@@ -323,8 +323,11 @@ export async function updateVendors({ target = 'latest', kinds = VENDOR_KINDS, m
     const codexCliMarker = path.join(path.dirname(BINARY['codex-cli']), '.version');
     const codexCliInstalled = fs.existsSync(BINARY['codex-cli']) && fs.existsSync(codexCliMarker)
       ? fs.readFileSync(codexCliMarker, 'utf8').trim() : null;
-    if (codexCliInstalled !== pinnedVersion('codex-cli') && !run(process.execPath, [UPDATER['codex-cli'], `--version=${pinnedVersion('codex-cli')}`, `--platform=${platformKey}`]).ok) {
-      fail('could not ensure the standalone Codex CLI');
+    if (codexCliInstalled !== pinnedVersion('codex-cli')) {
+      // Install the committed asset record; the updater CLI would rewrite the pin from live release metadata.
+      const { ensurePlatform } = await import(pathToFileURL(path.join(root, UPDATER['codex-cli'])).href);
+      await ensurePlatform({ version: pinnedVersion('codex-cli'), platformKey })
+        .catch((error) => fail(`could not ensure the standalone Codex CLI: ${error.message}`));
     }
 
     // ── Gate ──
