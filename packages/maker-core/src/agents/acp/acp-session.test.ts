@@ -518,7 +518,7 @@ describe('openAcpSession handshake', () => {
   // - Bug／规则依据：#13431（任一 MCP 初始化失败让整条任务建不起来，界面只有 Internal error）；
   //   通用层不为任何具体 CLI 写特例——只拿 Cindy 自己下发的服务名去比对对端 details，语言无关；
   //   不照抄 dsh-acp 的错误文案（#13436 因此被拒）。
-  //   评审（greptile／codex，2026-12-04）要求：没点名就不改写、网络形态保留、日志先脱敏。
+  //   评审（greptile／codex，2026-12-04）要求：没点名就不改写、网络形态保留、日志不落对端原文。
   //   评审（codex，2026-12-06）要求：内置服务在「外部工具」里没有条目，不能把用户指过去。
   // - 现有覆盖缺口：既有握手用例只覆盖带 _meta.cindy 分类的错误（额度/鉴权/网络），没有覆盖
   //   无分类的 -32603，也没断言 MCP 名称出现在提示里或日志里的令牌被抹掉。
@@ -624,17 +624,17 @@ describe('openAcpSession handshake', () => {
 
   // 测试价值
   // - 生产入口与可观察结果：session/new 的 -32603 改写条件——只有对端 details 里出现的、长度足以
-  //   指明服务的 Cindy 下发服务名才算归属；日志里对端原文中的预签名 URL 凭证被抹掉。
-  // - Bug／规则依据：评审（codex，2026-12-06）——`details.includes(name)` 会把
+  //   指明服务的 Cindy 下发服务名才算归属；日志只记 code 与 failedServer，对端原文一个字都不落。
+  // - Bug／规则依据：评审（codex，2026-12-06，多轮）——`details.includes(name)` 会把
   //   `Unable to initialize API client` 里的 `client`（桌面本机应用下发的服务名，
-  //   apps/desktop/src/main/local-agent/{server,runtime}.ts）当成 MCP 故障；`redactSensitiveText`
-  //   的 query 规则只认 api_key / access_token 等，AWS `X-Amz-Signature` 与 Azure SAS `sig` 原样落盘；
-  //   凭证也可以在 userinfo 或路径里（Slack webhook），逐种形态去抹永远漏，所以日志里不留任何 URL。
+  //   apps/desktop/src/main/local-agent/{server,runtime}.ts）当成 MCP 故障；对端原文里的凭证
+  //   形状层出不穷（AWS `X-Amz-Signature`、Azure SIG `sig`、userinfo、Slack webhook 路径、
+  //   裸 `xoxb-` / `ghp_` 前缀），逐种枚举永远滞后，所以日志里不再放对端原文。
   //   通用层不为任何具体 CLI 写特例：判定只看 Cindy 自己下发的服务名。
   // - 现有覆盖缺口：既有用例的 details 都以 `mcp-client(name):` 开头，没有覆盖「名字只是英文单词
-  //   的一部分」与「URL 里的凭证落进日志」。
+  //   的一部分」与「对端原文里的凭证落进日志」。
   // - 最小失败输入：details 为 `Unable to initialize API client`（下发服务名 `client`）；
-  //   peer message 为带 `X-Amz-Signature=` / `?sig=` / `user:password@` / 路径凭证的 URL。
+  //   peer message 为带 `X-Amz-Signature=` / `?sig=` / `user:password@` / 路径凭证 / 裸 xoxb- 的文本。
   // - tier：unit（进程内假对端，无真实等待）。
   it.each([
     { name: 'a server name that only appears inside a word', details: 'Unable to initialize API client', server: 'client', peerMessage: 'Unable to initialize API client', rewritten: false },
@@ -643,6 +643,7 @@ describe('openAcpSession handshake', () => {
     { name: 'an Azure SAS signature in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://acct.blob.core.windows.net/c/b?sv=2021&sig=SuperSecretSig123 failed', rewritten: true },
     { name: 'URL userinfo in the peer message', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'GET https://alice:p4ssw0rd@mcp.example/x failed', rewritten: true },
     { name: 'a capability URL whose path is the credential', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'POST https://hooks.slack.com/services/T000/B000/xoxb-path-secret failed', rewritten: true },
+    { name: 'an unlabelled provider token with no URL around it', details: 'mcp-client(cindy): failed', server: 'cindy', peerMessage: 'Slack authentication failed for xoxb-1234567890-abcdefghij and ghp_AbCdEfGhIjKlMnOpQrStUvWx', rewritten: true },
     { name: 'the MCP protocol role rather than a server name', details: 'MCP client: Unknown model gpt-x', server: 'client', peerMessage: 'MCP client: Unknown model gpt-x', rewritten: false },
   ])('keeps attribution and credentials out of the failure report: $name', async ({ details, server, peerMessage, rewritten }) => {
     const agent = createFakeAgent({
@@ -657,16 +658,21 @@ describe('openAcpSession handshake', () => {
       transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, logger,
       mcpServers: [{ type: 'http', name: server, url: 'http://127.0.0.1:1/mcp', headers: [] }],
     }).catch((error: unknown) => error);
-    if (rewritten) expect(failure).toBeInstanceOf(AcpSessionSetupError);
-    else {
+    const logged = JSON.stringify(warn.mock.calls);
+    if (rewritten) {
+      expect(failure).toBeInstanceOf(AcpSessionSetupError);
+      // Only what Cindy itself knows is logged; the peer's sentence is not.
+      expect(logged).toContain('"failedServer":"cindy"');
+    } else {
       expect(failure).not.toBeInstanceOf(AcpSessionSetupError);
       expect((failure as Error).name).toBe('AcpRpcError');
     }
-    const logged = JSON.stringify(warn.mock.calls);
     expect(logged).not.toContain('deadbeefcafe1234');
     expect(logged).not.toContain('SuperSecretSig123');
     expect(logged).not.toContain('p4ssw0rd');
     expect(logged).not.toContain('xoxb-path-secret');
+    expect(logged).not.toContain('xoxb-1234567890');
+    expect(logged).not.toContain('ghp_AbCdEfGhIjKlMnOpQrStUvWx');
     expect(logged).not.toMatch(/https?:\/\//);
     expect(agent.closedByClient).toBe(true);
   });

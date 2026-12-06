@@ -33,7 +33,6 @@ import {
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
-  redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
@@ -534,15 +533,6 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * The peer's text is user data: keep the reason, drop every URL. `redactSensitiveText` only knows a
- * few query names, and a credential can sit anywhere in a URL — userinfo, query, fragment or an
- * opaque path segment (a Slack webhook) — so no URL of any scheme reaches the log.
- */
-function redactPeerDiagnostic(text: string): string {
-  return redactSensitiveText(text).replace(/\b[a-z][a-z0-9+.-]+:\/\/[^\s"'<>]+/gi, '[REDACTED_URL]');
-}
-
 function authAware(error: unknown, init: AcpInitializeResult): unknown {
   const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
   if (classified?.kind === 'network-error') return new AcpNetworkError(classified, error);
@@ -754,12 +744,14 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         if (mapped !== error) throw mapped;
         if (!(error instanceof AcpRpcError) || error.code !== JSONRPC_INTERNAL_ERROR || accepted.length === 0) throw error;
         const failed = readFailedMcpServer(error.data, accepted);
-        // The peer's text is user data: log it redacted, and only when it attributes the refusal.
+        // Allowlisted fields only. The peer's sentence is untrusted and a credential can appear in it
+        // in any shape — labelled, Bearer, a provider prefix the shared redactor does not know yet, or
+        // a bare token with no marker — so enumerating shapes always lags. The peer's text stays on
+        // the error, which is what the user sees and what the send path inspects.
         if (failed) {
           opts.logger?.warn('acp: agent refused session/new naming an MCP server Cindy sent', {
             code: error.code,
             failedServer: failed.name,
-            detail: redactPeerDiagnostic(error.peerMessage ?? ''),
           });
         }
         // Anything else under the generic code (a model, config or directory failure, or a transient
