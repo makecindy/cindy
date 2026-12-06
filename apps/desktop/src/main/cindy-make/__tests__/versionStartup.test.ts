@@ -360,6 +360,60 @@ describe('one original version type for Dev and installed Cindy', () => {
     expect(h.spawn).not.toHaveBeenCalled();
     expect((await import('../versionRuntimeIdentity')).getCindyVersionLockScope()).toBe('profile');
   });
+  // Unit regression for PR #15463: an original launch cannot deliver over the same-image
+  // pipe while a different, elevated personal executable owns the profile. The normal
+  // startup test above only covers Electron's fallback; an ACK here must exit before it.
+  it('exits after the active personal executable acknowledges an unadorned launch', async () => {
+    h.packaged = true;
+    delete original.development;
+    saveOriginal();
+    const personal = await savePersonalVersion();
+    const active = 45003;
+    h.live.add(active);
+    store.writeVersionJson(path.join(store.versionsRoot(h.profile), 'active.json'), {
+      pid: active,
+      id: personal.id,
+      scope: 'profile',
+      windowsTaskbarActivation: 1,
+    });
+    process.argv = [process.execPath];
+    const launch = vi.fn((resolveExecutable: () => string, pid: number) => {
+      expect(resolveExecutable()).toBe(fs.realpathSync(personal.executable));
+      expect(pid).toBe(active);
+      return true;
+    });
+    expect(await startup.dispatchCindyVersionStartup(launch)).toBe(true);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(h.exit).toHaveBeenCalledExactlyOnceWith(0);
+  });
+  it.each(['older version', 'argument', 'no acknowledgement', 'bad digest'])(
+    'retains normal arbitration for %s without exiting early',
+    async (reason) => {
+      h.packaged = true;
+      delete original.development;
+      saveOriginal();
+      const personal = await savePersonalVersion({ corrupt: reason === 'bad digest' });
+      const active = 45003;
+      h.live.add(active);
+      store.writeVersionJson(path.join(store.versionsRoot(h.profile), 'active.json'), {
+        pid: active,
+        id: personal.id,
+        scope: 'profile',
+        ...(reason === 'older version' ? {} : { windowsTaskbarActivation: 1 }),
+      });
+      process.argv = [process.execPath, ...(reason === 'argument' ? ['cindy://focus/test'] : [])];
+      const run = vi.fn((_exe: string) => false);
+      const launch = (resolveExecutable: () => string) => run(resolveExecutable());
+      expect(await startup.dispatchCindyVersionStartup(launch)).toBe(false);
+      if (reason === 'no acknowledgement') {
+        expect(run).toHaveBeenCalledExactlyOnceWith(fs.realpathSync(personal.executable));
+      } else {
+        expect(run).not.toHaveBeenCalled();
+      }
+      expect(h.exit).not.toHaveBeenCalled();
+      expect((await import('../versionRuntimeIdentity')).getCindyVersionLockScope()).toBe('profile');
+    },
+  );
   it.each(['different-executable', 'different-app', 'expired', 'cancelled'])(
     'rejects %s handoffs before opening a profile',
     (failure) => {

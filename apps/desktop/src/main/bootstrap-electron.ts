@@ -5186,9 +5186,9 @@ if (
     );
     app.quit();
   } else {
-    windowsHandoff?.start();
+    const activationListening = windowsHandoff?.start();
     app.once('will-quit', () => windowsHandoff?.close());
-    finishCindyVersionStartup();
+    finishCindyVersionStartup(activationListening);
     app.on('second-instance', (_event, argv, workingDirectory, additionalData) => {
       // Windows / Linux: 用户点 cindy://(或历史 xdt-maker://)链接、右键 "通过 Cindy 打开"
       // 或双击已关联的 .cindy / .cshare 时,OS 会再起一个本 app 实例;单例锁把它

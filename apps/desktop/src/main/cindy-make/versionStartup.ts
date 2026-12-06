@@ -73,6 +73,7 @@ let helper = false;
 let switching = false;
 /** Selection decided during dispatch; persisted by finishCindyVersionStartup() once the registry lock may be taken. */
 let deferredSelection: 'original' | undefined;
+let windowsTaskbarActivationListening = false;
 let inheritedProfile: VersionProfile | undefined;
 let forwardedArguments: string[] = [];
 let bufferedUrls: string[] = [];
@@ -403,6 +404,9 @@ export function recordCindyVersionActive(): void {
     pid: process.pid,
     id: currentId,
     scope,
+    ...(currentId !== 'original' && windowsTaskbarActivationListening
+      ? { windowsTaskbarActivation: 1 }
+      : {}),
   });
 }
 /**
@@ -412,7 +416,8 @@ export function recordCindyVersionActive(): void {
  * must not yield to the event loop, or Electron becomes ready before bootstrap installs its
  * privileged schemes and 'ready' listener.
  */
-export function finishCindyVersionStartup(): void {
+export function finishCindyVersionStartup(activationListening = false): void {
+  windowsTaskbarActivationListening = activationListening;
   recordCindyVersionActive();
   if (helper) return;
   const profile = app.getPath('userData');
@@ -703,7 +708,9 @@ async function recoverOriginalAfterReady(profile: string): Promise<true> {
  * the personal-version self-check hashes synchronously, and registry writes are deferred to
  * finishCindyVersionStartup(). Only paths that end in app.exit() may await real I/O.
  */
-export async function dispatchCindyVersionStartup(): Promise<boolean> {
+export async function dispatchCindyVersionStartup(
+  forwardPersonalActivation?: (resolveExecutable: () => string, activePid: number) => boolean,
+): Promise<boolean> {
   if (helper && request) {
     try {
       await runVersionHelper(request);
@@ -730,13 +737,36 @@ export async function dispatchCindyVersionStartup(): Promise<boolean> {
         }
       }
     }
-    const active = readVersionJson<{ pid: number; scope?: string }>(
-      path.join(versionsRoot(profile), 'active.json'),
-    );
+    const active = readVersionJson<{
+      pid: number;
+      id?: string;
+      scope?: string;
+      windowsTaskbarActivation?: number;
+    }>(path.join(versionsRoot(profile), 'active.json'));
     if (active && active.pid !== process.pid && pidAlive(active.pid)) {
       if (active.scope === 'none') throw versionError('busy');
-      // Let Electron's existing second-instance path focus the running version.
       setCindyVersionLockScope(active.scope === 'dev' ? 'dev' : 'profile');
+      const activeId = active.id;
+      if (
+        forwardPersonalActivation && app.isPackaged && !request && !restoreOriginal &&
+        process.argv.length === 1 && currentId === 'original' && active.scope === 'profile' &&
+        active.windowsTaskbarActivation === 1 && typeof activeId === 'string' && VERSION_ID.test(activeId)
+      ) {
+        try {
+          // This record is a routing hint, not an identity proof. Verify the retained
+          // runtime before launch; the native addon checks the live image and the pipe.
+          if (forwardPersonalActivation(() => {
+            const original = describeOriginalVersion();
+            const personal = verifyPersonalVersionSync(profile, activeId, original);
+            return fs.realpathSync(path.join(versionDirectory(profile, activeId), personal.executable));
+          }, active.pid)) {
+            app.exit(0);
+            return true;
+          }
+        } catch {
+          log.warn('Personal version taskbar activation could not be forwarded');
+        }
+      }
       return false;
     }
     setCindyVersionLockScope('profile');

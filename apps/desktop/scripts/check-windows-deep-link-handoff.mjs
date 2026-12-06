@@ -3,8 +3,14 @@
  * native pipe and handoff controller with disposable permission fixtures. No Cindy
  * install/profile/protocol registration is touched. Run from an elevated dev
  * terminal with --addon=<built cindy-windows-taskbar.node or .dll>.
- * Regression: browser deep links disappeared after Program Files updates.
- * Unit tests cannot exercise Windows tokens, ACLs, or cross-process delivery.
+ * Regressions: browser deep links disappeared after Program Files updates;
+ * an argument-free taskbar relaunch could not wake an elevated window (#12098).
+ * Minimal relaunch fixture: the ordinary sender has only its exe in argv;
+ * forwardWindowsLaunchActivation must deliver one focus-only intent to the
+ * elevated receiver and return false when there is no receiver in its scope.
+ * PR #15463 adds a different-image taskbar broker: the installed image cannot send
+ * directly; only the personal-image helper can deliver a focus and acknowledge it.
+ * Integration tier: units cannot exercise Windows tokens, ACLs, or real delivery.
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -25,12 +31,31 @@ if (process.argv.includes('--electron') && !process.versions.electron) {
   delete env.ELECTRON_RUN_AS_NODE;
   const driver = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-handoff-electron-'));
   try {
-    const entry = path.join(driver, 'main.cjs');
-    await fs.writeFile(entry, `const {app}=require('electron');
-app.setPath('userData', ${JSON.stringify(path.join(driver, 'profile'))});
-app.whenReady().then(()=>import(${JSON.stringify(import.meta.url)})).catch(error=>{console.error(error);app.exit(1)});`);
-    execFileSync(require('electron'), [entry, ...process.argv.slice(2)], {
-      env, stdio: 'inherit', windowsHide: true, timeout: 240_000,
+    const original = require('electron');
+    const runtime = path.join(driver, 'personal');
+    const executable = path.join(runtime, 'Cindy.exe');
+    const appDirectory = path.join(runtime, 'resources', 'app');
+    await fs.cp(path.dirname(original), runtime, { recursive: true });
+    await fs.rename(path.join(runtime, path.basename(original)), executable);
+    await fs.mkdir(appDirectory);
+    await fs.writeFile(path.join(appDirectory, 'package.json'), JSON.stringify({ main: 'main.cjs' }));
+    await fs.writeFile(path.join(appDirectory, 'main.cjs'), `const {app}=require('electron');
+const env = process.env;
+if (env.CINDY_TEST_ACTIVATION_CONTROLLER) {
+  const { forwardWindowsLaunchActivation, WINDOWS_PERSONAL_ACTIVATION_FLAG, WINDOWS_PERSONAL_ACTIVATION_ACK } = require(env.CINDY_TEST_ACTIVATION_CONTROLLER);
+  if (process.argv.length !== 2 || process.argv[1] !== WINDOWS_PERSONAL_ACTIVATION_FLAG) app.exit(1);
+  const addon = { exports: {} };
+  process.dlopen(addon, env.CINDY_TEST_ACTIVATION_ADDON);
+  app.exit(forwardWindowsLaunchActivation({ argv: [process.execPath], lockScopeDir: env.CINDY_TEST_ACTIVATION_SCOPE, deepLinkPrefix: 'cindy://', loadNative: () => addon.exports, onFailure() {} }) ? WINDOWS_PERSONAL_ACTIVATION_ACK : 1);
+} else if (process.argv[1]?.endsWith('client.cjs')) {
+  require(process.argv[1]);
+} else {
+  app.setPath('userData', ${JSON.stringify(path.join(driver, 'profile'))});
+  app.whenReady().then(()=>import(${JSON.stringify(import.meta.url)})).catch(error=>{console.error(error);app.exit(1)});
+}`);
+    execFileSync(executable, process.argv.slice(2), {
+      env: { ...env, CINDY_TEST_ORIGINAL_EXE: original },
+      stdio: 'inherit', windowsHide: true, timeout: 240_000,
     });
   } finally {
     await fs.rm(driver, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
@@ -81,6 +106,25 @@ try {
   const receipt = path.join(fixture, 'receipt.json');
   const senderStarted = path.join(fixture, 'sender-started.txt');
   const senderExit = path.join(fixture, 'sender-exit.txt');
+  const originalExe = process.env.CINDY_TEST_ORIGINAL_EXE;
+  const originalLaunch = path.join(fixture, 'original.cjs');
+  if (originalExe) {
+    await fs.writeFile(originalLaunch, `
+const {app} = require('electron');
+app.setPath('userData', ${JSON.stringify(path.join(fixture, 'original-profile'))});
+const assert = require('node:assert/strict');
+const addon = { exports: {} };
+process.dlopen(addon, ${JSON.stringify(binary)});
+const native = addon.exports;
+const { forwardWindowsLaunchActivation } = require(${JSON.stringify(controllerFile)});
+assert.equal(native.isProcessElevated(), false);
+const direct = forwardWindowsLaunchActivation({ argv: [process.execPath], lockScopeDir: ${JSON.stringify(fixture)}, deepLinkPrefix: 'cindy://', loadNative: () => native, onFailure() {} });
+assert.equal(direct, false, 'different-image sender must not bypass pipe validation');
+assert.equal(native.launchPersonalTaskbarActivation(process.execPath, ${process.pid}), false, 'wrong live image must not launch');
+assert.equal(native.launchPersonalTaskbarActivation(${JSON.stringify(process.execPath)}, ${process.pid}), true, 'personal image must acknowledge');
+app.exit(0);
+`);
+  }
   // The fixture verifies the sender's user/session against this receiver.
   // Prepare the malformed-frame endpoint before the sender's bounded run;
   // a cold PowerShell startup is not part of the production pipe operation.
@@ -97,7 +141,7 @@ if (process.versions.electron) require('electron').app.setPath('userData', ${JSO
 const addonModule = { exports: {} };
 process.dlopen(addonModule, ${JSON.stringify(binary)});
 const native = addonModule.exports;
-const { createWindowsDeepLinkHandoff } = require(${JSON.stringify(controllerFile)});
+const { createWindowsDeepLinkHandoff, forwardWindowsLaunchActivation } = require(${JSON.stringify(controllerFile)});
 const failures = [];
 const options = { lockScopeDir: ${JSON.stringify(fixture)}, native, isDeepLink: url => url.startsWith('cindy://'), dispatch: () => { throw new Error('sender must not dispatch'); }, onFailure: stage => failures.push(stage) };
 const handoff = createWindowsDeepLinkHandoff(options);
@@ -119,7 +163,16 @@ const first = handoff.forward('cindy://focus/integration', { cindyDeepLinkReques
 const second = handoff.forward('cindy://shared-task/join?invitation=synthetic-test-only', { cindyDeepLinkRequest: ${JSON.stringify(secondId)} });
 const otherProfile = createWindowsDeepLinkHandoff({ ...options, lockScopeDir: options.lockScopeDir + '-other' });
 const wrongProfile = otherProfile.forward('cindy://focus/integration', { cindyDeepLinkRequest: ${JSON.stringify(randomUUID())} });
-fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ elevated, first, second, wrongProfile, failures }));
+const activation = { argv: [process.execPath], lockScopeDir: options.lockScopeDir, deepLinkPrefix: 'cindy://', loadNative: () => native, onFailure: () => failures.push('activation') };
+const noReceiver = forwardWindowsLaunchActivation({ ...activation, lockScopeDir: options.lockScopeDir + '-other' });
+const activated = forwardWindowsLaunchActivation(activation);
+if (${Boolean(originalExe)}) {
+  require('node:child_process').execFileSync(process.env.CINDY_TEST_ORIGINAL_EXE, [${JSON.stringify(originalLaunch)}], {
+    env: { ...process.env, CINDY_TEST_ACTIVATION_CONTROLLER: ${JSON.stringify(controllerFile)}, CINDY_TEST_ACTIVATION_ADDON: ${JSON.stringify(binary)}, CINDY_TEST_ACTIVATION_SCOPE: ${JSON.stringify(fixture)} },
+    windowsHide: true, timeout: 10_000,
+  });
+}
+fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ elevated, first, second, wrongProfile, noReceiver, activated, failures }));
 })().catch(error => { fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ error: String(error) })); process.exitCode = 1; }).finally(() => { if (process.versions.electron) require('electron').app.exit(process.exitCode || 0); });
 `);
 
@@ -155,8 +208,9 @@ fn main() {
     assert!(windows_launch::launch_via_desktop_shell(std::path::Path::new("missing-test-app.exe")).unwrap().is_none());
     let status = std::process::Command::new(${JSON.stringify(process.execPath)})
       .arg(${JSON.stringify(clientFile)}).creation_flags(0x08000000).status().unwrap();
-    std::fs::write(${JSON.stringify(senderExit)}, format!("{status:?}")).unwrap();
-    std::process::exit(status.code().unwrap_or(1));
+    let code = status.code().unwrap_or(1);
+    std::fs::write(${JSON.stringify(senderExit)}, code.to_string()).unwrap();
+    std::process::exit(code);
   }
 }
 `);
@@ -171,26 +225,34 @@ fn main() {
   execFileSync(path.join(project, 'target/debug/cindy-launch-check.exe'), ['--launch'], {
     env, stdio: 'inherit', windowsHide: true, timeout: 10_000,
   });
-  const deadline = Date.now() + 10_000;
+  const focusCount = originalExe ? 2 : 1;
+  const deadline = Date.now() + 20_000;
   let result;
+  let exit;
   while (Date.now() < deadline) {
-    try { result = JSON.parse(await fs.readFile(receipt, 'utf8')); break; } catch {}
+    try {
+      result ??= JSON.parse(await fs.readFile(receipt, 'utf8'));
+      exit = await fs.readFile(senderExit, 'utf8');
+      // The native ACK only queues the JS callback; wait for the receiver too.
+      if (exit && (result.activated !== true || deliveries.filter(({ url }) => url === 'cindy://focus').length >= focusCount)) break;
+    } catch {}
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   if (result === undefined) {
     const started = await fs.readFile(senderStarted, 'utf8').catch(() => 'not observed');
-    const exit = await fs.readFile(senderExit, 'utf8').catch(() => 'not observed');
-    assert.fail(`Sender did not produce its receipt within 10 seconds (entry: ${started}; exit: ${exit})`);
+    assert.fail(`Sender did not produce its receipt within 20 seconds (entry: ${started}; exit: ${exit ?? 'not observed'})`);
   }
-  assert.deepEqual(result, { elevated: false, first: true, second: true, wrongProfile: false, failures: [] });
+  assert.deepEqual(result, { elevated: false, first: true, second: true, wrongProfile: false, noReceiver: false, activated: true, failures: [] });
+  assert.equal(exit, '0', 'The ordinary sender must have exited successfully');
   assert.deepEqual(failures, []);
   assert.deepEqual(deliveries, [
     { url: 'cindy://focus/integration', source: 'second-instance' },
     { url: 'cindy://shared-task/join?invitation=synthetic-test-only', source: 'windows-handoff' },
+    ...Array.from({ length: focusCount }, () => ({ url: 'cindy://focus', source: 'windows-handoff' })),
   ]);
   handoff.close();
   handoff = undefined;
-  console.log('PASS: ' + (electronApp ? 'Electron' : 'Node') + ' normal sender → elevated receiver; verified ordinary sender context; launch deduplication; profile isolation; malformed-client recovery');
+  console.log('PASS: ' + (electronApp ? 'Electron' : 'Node') + ' ordinary sender to elevated receiver; focus-only relaunch; absent receiver fallback; launch deduplication; profile isolation; malformed-client recovery');
 } catch (error) {
   process.exitCode = 1;
   console.error(error);

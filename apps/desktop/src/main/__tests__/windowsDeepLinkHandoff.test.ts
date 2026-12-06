@@ -1,14 +1,13 @@
 /**
- * 测试价值：生产 createWindowsDeepLinkHandoff 把普通权限启动的链接交给提权主进程，
- * 同一启动的 Electron/pipe 双投递只处理一次。依据：Windows 邀请与 OAuth 唤起失败。
- * 现有 deepLink 测试仅覆盖进程内解析，没有进程交接、重复投递与关闭后的回调。
- * 最小输入：同一个启动 ID 经 second-instance 和 pipe 各到达一次。
+ * 测试价值：生产 handoff 把普通权限启动的深链和无参点击交给提权实例；同一次深链不会重复处理。
+ * 依据：Windows 邀请与 OAuth 唤起失败，以及 #12098 的任务栏恢复场景。
+ * deepLink 测试只覆盖进程内分发。最小输入：同一个启动 ID 双投递；普通权限进程仅带 exe 路径启动。
  * tier: unit；原生传输用内存替身，真实 Windows 权限交接另作 integration 验证。
- * 实测耗时：单独 vitest run 本文件 1.17 s（Windows，8 项用例）。
+ * 实测耗时：单独 vitest run 本文件 1.78 s（Windows，15 项用例）。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { matchDeepLinkPrefix } from '../../shared/deepLinkSchemes';
-import { createWindowsDeepLinkHandoff, deepLinkRequestData } from '../windowsDeepLinkHandoff';
+import { DEEP_LINK_URL_PREFIX, matchDeepLinkPrefix } from '../../shared/deepLinkSchemes';
+import { createWindowsDeepLinkHandoff, deepLinkRequestData, forwardWindowsLaunchActivation } from '../windowsDeepLinkHandoff';
 
 function setup(elevated = true, lockScopeDir = 'C:\\fixture\\profile') {
   let receive: (message: string) => void = () => { throw new Error('listener not started'); };
@@ -32,6 +31,56 @@ function setup(elevated = true, lockScopeDir = 'C:\\fixture\\profile') {
 }
 
 afterEach(() => vi.useRealTimers());
+
+function setupLaunch(argv: readonly string[] = ['Cindy.exe']) {
+  const lockScopeDir = 'C:\\fixture\\profile';
+  const sender = setup(false, lockScopeDir);
+  const loadNative = vi.fn(() => sender.native);
+  const onFailure = vi.fn();
+  const forward = () => forwardWindowsLaunchActivation({
+    argv, lockScopeDir, deepLinkPrefix: DEEP_LINK_URL_PREFIX, loadNative, onFailure,
+  });
+  return { ...sender, loadNative, onFailure, forward };
+}
+
+describe('Windows taskbar relaunch handoff', () => {
+  it('hands an argument-free launch to the existing instance as a focus-only intent', () => {
+    const receiver = setup();
+    const sender = setupLaunch();
+    sender.native.sendDeepLink.mockImplementation((scope, message) => {
+      if (scope !== receiver.native.startDeepLinkServer.mock.calls[0][0]) return false;
+      receiver.receive(message);
+      return true;
+    });
+    expect(sender.forward()).toBe(true);
+    expect(receiver.dispatch).toHaveBeenCalledExactlyOnceWith('cindy://focus', 'windows-handoff');
+  });
+
+  it.each([
+    ['cindy://focus/oauth'],
+    ['--open-folder', 'C:\\fixture'],
+    ['C:\\fixture\\file.cindy'],
+    ['--restore-original'],
+  ])('leaves launches with %s to the existing startup path', (...args) => {
+    const sender = setupLaunch(['Cindy.exe', ...args]);
+    expect(sender.forward()).toBe(false);
+    expect(sender.loadNative).not.toHaveBeenCalled();
+  });
+
+  it('continues normal startup when the pipe does not acknowledge the launch', () => {
+    const sender = setupLaunch();
+    sender.native.sendDeepLink.mockReturnValue(false);
+    expect(sender.forward()).toBe(false);
+    expect(sender.onFailure).not.toHaveBeenCalled();
+  });
+
+  it('leaves elevated launches on Electron single-instance arbitration', () => {
+    const sender = setupLaunch();
+    sender.native.isProcessElevated.mockReturnValue(true);
+    expect(sender.forward()).toBe(false);
+    expect(sender.native.sendDeepLink).not.toHaveBeenCalled();
+  });
+});
 
 describe('Windows elevated-instance deep-link handoff', () => {
   it.each(['electron-first', 'pipe-first'])('handles one launch once with %s arrival order, while allowing a fresh click', (order) => {

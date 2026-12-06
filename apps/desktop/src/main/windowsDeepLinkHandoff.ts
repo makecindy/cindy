@@ -8,6 +8,11 @@ export interface WindowsDeepLinkNative {
   sendDeepLink(scope: string, message: string): boolean;
 }
 
+// Private startup mode of the personal executable; the native launcher uses the
+// same flag and acknowledges only this exit code, never an ordinary clean exit.
+export const WINDOWS_PERSONAL_ACTIVATION_FLAG = '--cindy-version-taskbar-activation';
+export const WINDOWS_PERSONAL_ACTIVATION_ACK = 42;
+
 const MAX_MESSAGE_BYTES = 32_768;
 const MAX_RECEIPTS = 256;
 const requestIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -23,6 +28,40 @@ export function deepLinkRequestData(): { cindyDeepLinkRequest: string } {
   return { cindyDeepLinkRequest: randomUUID() };
 }
 
+function handoffScope(lockScopeDir: string): string {
+  // Match Electron's profile/flavor lock without exposing the profile path.
+  return createHash('sha256')
+    .update(path.win32.resolve(lockScopeDir).toLowerCase())
+    .digest('hex');
+}
+
+function send(native: WindowsDeepLinkNative, scope: string, url: string, id: string): boolean {
+  if (native.isProcessElevated() || url.includes('\0')) return false;
+  const message = JSON.stringify({ cindyDeepLinkRequest: id, url });
+  return Buffer.byteLength(message) <= MAX_MESSAGE_BYTES && native.sendDeepLink(scope, message);
+}
+
+/** Hand off an argument-free Windows launch as a focus-only link, never as argv. */
+export function forwardWindowsLaunchActivation(options: {
+  argv: readonly string[];
+  lockScopeDir: string;
+  deepLinkPrefix: string;
+  loadNative: () => WindowsDeepLinkNative | null;
+  onFailure: () => void;
+}): boolean {
+  // Do not intercept links, file associations, or special startup modes.
+  if (options.argv.length !== 1) return false;
+  try {
+    const native = options.loadNative();
+    return native !== null && send(
+      native, handoffScope(options.lockScopeDir), `${options.deepLinkPrefix}focus`, randomUUID(),
+    );
+  } catch {
+    options.onFailure();
+    return false;
+  }
+}
+
 export function createWindowsDeepLinkHandoff(options: {
   lockScopeDir: string;
   native: WindowsDeepLinkNative;
@@ -30,11 +69,7 @@ export function createWindowsDeepLinkHandoff(options: {
   dispatch: (url: string, source: string) => void;
   onFailure: (stage: 'listen' | 'send' | 'receive') => void;
 }) {
-  // Match Electron's profile/flavor lock. No profile paths, invitation tokens or
-  // API keys are written to disk, passed to a shell, or included in pipe names.
-  const scope = createHash('sha256')
-    .update(path.win32.resolve(options.lockScopeDir).toLowerCase())
-    .digest('hex');
+  const scope = handoffScope(options.lockScopeDir);
   const receipts = new Set<string>();
   let server: { close(): void } | undefined;
   let closed = false;
@@ -55,10 +90,12 @@ export function createWindowsDeepLinkHandoff(options: {
 
   return {
     dispatch,
-    start(): void {
+    start(): boolean {
       try {
         // Normal applications retain Electron's existing single-instance path.
-        if (closed || server || !options.native.isProcessElevated()) return;
+        if (closed) return false;
+        if (server) return true;
+        if (!options.native.isProcessElevated()) return false;
         server = options.native.startDeepLinkServer(scope, (message) => {
           if (closed || Buffer.byteLength(message) > MAX_MESSAGE_BYTES) return;
           try {
@@ -71,17 +108,16 @@ export function createWindowsDeepLinkHandoff(options: {
             options.onFailure('receive');
           }
         });
+        return true;
       } catch {
         options.onFailure('listen');
+        return false;
       }
     },
     forward(url: string, data: unknown): boolean {
       try {
-        // Only the proven failing privilege direction needs compensation.
-        if (!requestId(data) || !options.isDeepLink(url) || options.native.isProcessElevated()) return false;
-        const message = JSON.stringify({ cindyDeepLinkRequest: requestId(data), url });
-        if (Buffer.byteLength(message) > MAX_MESSAGE_BYTES || url.includes('\0')) return false;
-        return options.native.sendDeepLink(scope, message);
+        const id = requestId(data);
+        return id !== null && options.isDeepLink(url) && send(options.native, scope, url, id);
       } catch {
         options.onFailure('send');
         return false;
