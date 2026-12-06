@@ -193,7 +193,7 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
       else return end;
     }
   }
-  function recordLocal(start: number, end: number, quoted: boolean): boolean {
+  function recordLocal(start: number, end: number, quoted: boolean, openingProseQuote = false): boolean {
     const at = quoted ? skipMailboxPadding(end) : skipAdjacentRanges(end, after);
     if (text[at] !== '@') return false;
     domain.lastIndex = skipMailboxPadding(at + 1);
@@ -218,6 +218,7 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     }
     // After whitespace, an unqualified @name is also a standalone recipient.
     if (at > end && /[ \t]/.test(text[at - 1]) && !qualified) return false;
+    if (openingProseQuote && at === end && text[hostEnd] === '"') return false;
     const open = precedingSpace(first) - 1;
     const close = skipMailboxPadding(last);
     if (text[open] === '<' && text[close] === '>') {
@@ -233,13 +234,20 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
 
   // A single forward cursor handles quoted local parts, with or without comments.
   let open = -1;
+  let insideQuote = false;
   for (let i = 0; i < text.length; i++) {
     if (text.startsWith('\r\n', i) && (text[i + 2] === ' ' || text[i + 2] === '\t')) i++;
-    else if (text[i] === '\r' || text[i] === '\n') open = -1;
-    else if (open >= 0 && text[i] === '\\' && text[i + 1] !== '\r' && text[i + 1] !== '\n') i++;
+    else if (text[i] === '\r' || text[i] === '\n') {
+      open = -1;
+      insideQuote = false;
+    } else if (open >= 0 && text[i] === '\\' && text[i + 1] !== '\r' && text[i + 1] !== '\n') i++;
     else if (text[i] === '"') {
       if (open >= 0) wordStarts.set(i + 1, open);
-      open = open >= 0 && recordLocal(open, i + 1, true) ? -1 : i;
+      // A quote opening the next prose phrase cannot close the preceding
+      // local part when the following @name ends at its matching quote.
+      const mailbox: boolean = open >= 0 && recordLocal(open, i + 1, true, !insideQuote);
+      insideQuote = !mailbox && !insideQuote;
+      open = mailbox ? -1 : i;
     }
   }
   for (const [end, start] of wordStarts) {
@@ -361,7 +369,7 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
   const lastTagEnd = text.lastIndexOf('>');
   const lineEnd = /[ \t]*\r?\n/y;
   const tokens = /(`{3,}|~{3,})|<at\b|\]\(|@(?=\S)/gimu;
-  const boundary = /^$|[\s([{（【,，。！？、：;；>|]/u;
+  const boundary = /^$|[\s\p{Ps}\p{Pi}",，。！？、：;；>|]/u;
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {

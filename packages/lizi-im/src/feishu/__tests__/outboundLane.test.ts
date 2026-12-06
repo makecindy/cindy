@@ -455,7 +455,9 @@ describe('feishu outbound lane routing', () => {
 
   // #14337: comments attached to a mailbox can contain names, just like surrounding prose.
   it.each(['send', 'text reply', 'markdown reply', 'finalize'])('preserves mailbox comments on %s', async route => {
-    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_a', name: 'Alex' }, { member_id: 'ou_domain', name: 'mailguard.test' },
+    ], has_more: false } });
     const mail = 'a(note,@Alex)@example.test / (from @Alex)"a b"@(via (team,@Alex))example.test(to @Alex) / b(close\\),@Alex)@example.test'
       + String.raw` / "sales\"desk,@Alex"(team)@example.test`;
     const spaced = ' / a (note,@Alex)@example.test / b\t(first) (also,@Alex) @example.test / c@\r\n (via,@Alex)example.test';
@@ -470,7 +472,9 @@ describe('feishu outbound lane routing', () => {
     const protectedMail = mail + spaced + dotted + quoted + angle + display + groups + international + ' / "a,\r\n @Alex\r\n\t@Alex"@example.test';
     const prose = ' / "ping @Alex" @Alex / "ping @Alex"\r\n@example.test / a(note,@Alex)..b@example.test / @Alex / "open\r\n(ping @Alex)"@example.test / "open\n (ping @Alex)"@example.test';
     const incomplete = ' / a@\u0301example.test(note,@Alex) / 李(note,@Alex) 继续，@Alex / (ping @Alex) 李 <team> / Task (ping @Alex): say hi; / (ping @Alex) <team> / (ping @Alex) <team@example.test';
-    const input = '(ping @Alex), ' + protectedMail + prose + incomplete;
+    const quotedMailbox = '"@Alex"@mailguard.test';
+    const quotedNames = '"@Alex" / “@Alex” / ‘@Alex’ / 「@Alex」 / "@Alex"';
+    const input = '(ping @Alex), ' + protectedMail + prose + incomplete + '\n' + quotedNames + ' / ' + quotedMailbox;
     if (route === 'send') await outbound.sendText('g/oc_here', input);
     else if (route === 'text reply') await outbound.replyText('om_here', input, 'g/oc_here');
     else if (route === 'markdown reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
@@ -479,7 +483,8 @@ describe('feishu outbound lane routing', () => {
     const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
     const plain = route === 'send' || route === 'text reply';
     const mention = plain ? '<at user_id="ou_a">Alex</at>' : '<at id="ou_a"></at>';
-    expect(plain ? body.text : body.body.elements[0].content).toBe('(ping ' + mention + '), ' + protectedMail + (prose + incomplete).replaceAll('@Alex', mention));
+    expect(plain ? body.text : body.body.elements[0].content).toBe('(ping ' + mention + '), ' + protectedMail
+      + (prose + incomplete).replaceAll('@Alex', mention) + '\n' + quotedNames.replaceAll('@Alex', mention) + ' / ' + quotedMailbox);
   });
 
   // #14337: mailbox domains and member aliases may start with the same character reference.
