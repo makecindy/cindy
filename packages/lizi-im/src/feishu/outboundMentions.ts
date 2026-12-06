@@ -144,6 +144,13 @@ function quotedMailboxSpans(text: string, domain: RegExp) {
 // A URI protects its whole non-whitespace target, including any apparent names.
 function addressSpans(text: string, domain: RegExp) {
   const spans = quotedMailboxSpans(text, domain);
+  // A dot-atom ends in an atext character. Check the domain in the same
+  // representation as that character, before mapping ranges back to source.
+  for (const at of text.matchAll(/@/g)) {
+    if (!/[a-z\d!#$%&'*+/=?^_`{|}~-]/i.test(text[at.index - 1] ?? '')) continue;
+    domain.lastIndex = at.index + 1;
+    if (domain.test(text)) spans.push({ start: at.index, end: domain.lastIndex });
+  }
   const uri = /(?:(?<![a-z\d+.\-])[a-z][a-z\d+.\-]*:|\/\/(?=[^\s/<>])|www\.)[^\s<>]+/giu;
   for (const match of text.matchAll(uri)) spans.push({ start: match.index, end: match.index + match[0].length });
   return spans;
@@ -236,9 +243,10 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
-    while (addressIndex < addresses.length && addresses[addressIndex].end <= match.index) addressIndex++;
+    const addressOffset = match[2] ? tokens.lastIndex - 1 : match.index;
+    while (addressIndex < addresses.length && addresses[addressIndex].end <= addressOffset) addressIndex++;
     const address = addresses[addressIndex];
-    if (address && address.start <= match.index) {
+    if (address && address.start <= addressOffset) {
       tokens.lastIndex = address.end;
       continue;
     }
@@ -290,17 +298,7 @@ function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: 
       const span = textSpans.at(-1);
       let left = at;
       while (hiddenBefore.has(left)) left = hiddenBefore.get(left)!;
-      // Links and emphasis can split a visible mailbox. Its last local-part
-      // character must be in the same cell, outside the formatting delimiters.
-      const hasLeftText = !syntax || (span && span.start < at) || (left < at && left !== cell?.contentStart);
       const previous = characterBefore(text, left, format);
-      if (hasLeftText && /[a-z\d!#$%&'*+/=?^_`{|}~-]/i.test(previous)) {
-        domain.lastIndex = at + 1;
-        if (domain.test(text)) {
-          tokens.lastIndex = domain.lastIndex;
-          continue;
-        }
-      }
       if (text[match.index - 1] === '|' && cell?.contentStart !== match.index) continue;
       if (match[2] && skipHiddenMarkdown(match.index, syntax?.hiddenMarkdown) !== at) continue;
       if (!boundary.test(previous)) continue;

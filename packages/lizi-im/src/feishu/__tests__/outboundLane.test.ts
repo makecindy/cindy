@@ -436,6 +436,18 @@ describe('feishu outbound lane routing', () => {
     else expect(body.body.elements[0].content).toBe(addresses + ',<at id="ou_a"></at>');
   });
 
+  // #14337: mailbox domains and member aliases may start with the same character reference.
+  it.each(['reply', 'finalize'])('checks unquoted mailbox domains in visible text on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex.dev' }], has_more: false } });
+    const mail = 'a{@&#65;lex.dev / a&lbrace;**@&#x41;lex.dev**';
+    const input = mail + ' / @&#65;lex.dev';
+    if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const body = JSON.parse((sdk.mock.lastCall![0].data as { content: string }).content);
+    expect(body.body.elements[0].content).toBe(mail + ' / <at id="ou_a"></at>');
+  });
+
   // #14337 (unit): a comma can separate recipients or belong to a quoted mailbox.
   it.each(['send', 'reply', 'finalize'])('mentions both comma-separated members on %s', async route => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
