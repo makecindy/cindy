@@ -2580,6 +2580,19 @@ describe('Provider network recovery priority', () => {
       });
       expect(client.restartConnection).toHaveBeenCalledExactlyOnceWith('network-path-changed');
       expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: true });
+
+      // 4) A switch arriving within the 1s throttle window is coalesced into a trailing check instead of dropped.
+      client.restartConnection.mockClear();
+      agentNetNetworkChanged.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      await act(async () => { networkEvents.network(unknownConnected); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      currentIps = ['10.99.88.77', '198.18.0.1'];
+      await act(async () => { networkEvents.network(unknownConnected); });
+      expect(client.restartConnection).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+      expect(client.restartConnection).toHaveBeenCalledExactlyOnceWith('network-path-changed');
+      expect(agentNetNetworkChanged).toHaveBeenCalledWith({ routeChanged: true });
     } finally {
       supportsSpy.mockRestore();
       ipsSpy.mockRestore();

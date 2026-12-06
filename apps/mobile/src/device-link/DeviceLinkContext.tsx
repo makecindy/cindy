@@ -1750,6 +1750,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     let lastLocalIpSignature: string | undefined;
     let localIpCheckRevision = 0;
     let lastUnknownIpCheckAt = -Infinity;
+    let pendingLocalIpTimer: ReturnType<typeof setTimeout> | undefined;
+    let pendingLocalIpTriggerRecovery = false;
+    const clearPendingLocalIpCheck = () => {
+      if (pendingLocalIpTimer !== undefined) {
+        clearTimeout(pendingLocalIpTimer);
+        pendingLocalIpTimer = undefined;
+      }
+      pendingLocalIpTriggerRecovery = false;
+    };
     const recoverNetwork = (urgent: boolean) => {
       const replaceOldPath = networkPathChanged;
       networkPathChanged = false;
@@ -1770,7 +1779,23 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const inspectLocalIpRoute = (options: { triggerRecovery: boolean; force?: boolean; now?: number }) => {
       if (!MobileAgentNetEngine.supportsLocalIpAddresses()) return;
       const now = options.now ?? Date.now();
-      if (!options.force && now - lastUnknownIpCheckAt < UNKNOWN_IP_CHECK_MIN_INTERVAL_MS) return;
+      const elapsed = now - lastUnknownIpCheckAt;
+      if (!options.force && elapsed < UNKNOWN_IP_CHECK_MIN_INTERVAL_MS) {
+        // Coalesce rapid UNKNOWN notifications into one trailing check instead of dropping
+        // a real Wi-Fi <-> cellular switch that lands within 1 s of an earlier check.
+        pendingLocalIpTriggerRecovery = pendingLocalIpTriggerRecovery || options.triggerRecovery;
+        if (pendingLocalIpTimer === undefined) {
+          pendingLocalIpTimer = setTimeout(() => {
+            pendingLocalIpTimer = undefined;
+            const shouldRecover = pendingLocalIpTriggerRecovery;
+            pendingLocalIpTriggerRecovery = false;
+            if (!disposed) inspectLocalIpRoute({ triggerRecovery: shouldRecover, force: true });
+          }, Math.max(0, UNKNOWN_IP_CHECK_MIN_INTERVAL_MS - elapsed));
+        }
+        return;
+      }
+      const shouldRecover = options.triggerRecovery || pendingLocalIpTriggerRecovery;
+      clearPendingLocalIpCheck();
       lastUnknownIpCheckAt = now;
       const revision = ++localIpCheckRevision;
       void MobileAgentNetEngine.localIpAddresses().then((ips) => {
@@ -1779,7 +1804,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (!signature) return;
         const changed = lastLocalIpSignature !== undefined && lastLocalIpSignature !== signature;
         lastLocalIpSignature = signature;
-        if (!changed || !options.triggerRecovery) return;
+        if (!changed || !shouldRecover) return;
         networkPathChanged = true;
         mobileDebugLog('info', 'device-link', 'network route changed via local ip', {
           appState: AppState.currentState,
@@ -1891,6 +1916,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       // A new authenticated connection already supersedes any retained old path.
       networkPathChanged = false;
+      clearPendingLocalIpCheck();
       lastLocalIpSignature = undefined;
       inspectLocalIpRoute({ triggerRecovery: false, force: true });
       // presence 是当前在线控制端收到的 delta,server 不会在 hello-ack 后重放
@@ -2503,6 +2529,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
 
     return () => {
       disposed = true;
+      clearPendingLocalIpCheck();
       diagnostics.background();
       recoveryDiagnostics.delete(client);
       networkSubscription?.remove();
