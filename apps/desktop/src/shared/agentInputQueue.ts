@@ -196,6 +196,10 @@ export interface AgentInputClearBoundaryOpts {
   expectedClearBoundaryMs?: number | null;
 }
 
+export interface AgentInputTextEditOpts extends AgentInputClearBoundaryOpts {
+  sessionRefDevices?: Record<string, string>;
+}
+
 /**
  * 一次自动续跑（中断自愈）的展示信息，main 与 renderer 共用。
  *
@@ -845,6 +849,7 @@ export function updateQueuedMessageText(
   entry: AgentInputQueuedMessage,
   newText: string,
   sessionRefs?: AgentInputSessionRef[],
+  sessionRefDevices?: Readonly<Record<string, string>>,
 ): AgentInputQueuedMessage {
   // A plugin rewrite must not turn a hidden host message into an editable user draft.
   if ((entry.toolsDisabled === true || entry.agentOmitsTriggerPrefix === true)
@@ -856,7 +861,7 @@ export function updateQueuedMessageText(
   const allRefs = reconcileSessionRefsForText(
     newText,
     sessionRefs ? [...(entry.sessionRefs ?? []), ...sessionRefs] : entry.sessionRefs,
-    previousDevices ? (id) => previousDevices[id] : undefined,
+    (id) => sessionRefDevices?.[id] ?? previousDevices?.[id],
   );
   const resolvedSessionRefs = sessionRefs ?? selectSessionRefsForHydration(allRefs);
   const nextSessionRefDevices = extractSessionRefDevices(allRefs);

@@ -1522,7 +1522,7 @@ export function createInputQueue(deps) {
           remote ? updated => {
             const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
             return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-          } : undefined), parseControlBoundary(id, opts));
+          } : undefined, sanitizeSessionRefDevices(opts?.sessionRefDevices)), parseControlBoundary(id, opts));
       },
       updateContent(id, clientId, item) {
         return command(id, async (state, admission) => {

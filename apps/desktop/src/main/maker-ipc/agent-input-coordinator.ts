@@ -3752,6 +3752,7 @@ export class AgentInputCoordinator {
         ...(typeof item.persistedContent === 'string' ? { [REPLY_QUOTE_SOURCE_CONTENT]: item.persistedContent } : {}),
         messageUuid,
         userName: item.userName,
+        ...(item.toolsDisabled === true ? { toolsDisabled: true } : {}),
         signal: AbortSignal.any([inputBoundarySignal, steerAbort.signal]),
         expectedClearBoundaryMs: steerClearBoundaryMs,
         expectedInputGeneration: steerGeneration,
@@ -5288,6 +5289,7 @@ export class AgentInputCoordinator {
     trustedSessionReferenceContexts?: AgentInputSessionReferenceContext[],
     requireTrustedSnapshot = false,
     finalizeUpdatedMessage?: (updated: AgentInputQueuedMessage) => AgentInputQueuedMessage,
+    sessionRefDevices?: AgentInputQueuedMessage['sessionRefDevices'],
   ): AgentInputProjection {
     const trimmed = newText.trim();
     if (!trimmed) return this.getProjection(sessionId);
@@ -5301,7 +5303,7 @@ export class AgentInputCoordinator {
       // as "no refs" is fail-closed; otherwise updateQueuedMessageText would
       // re-parse remote text and resolve links in the target device's DB.
       const refsForUpdate = requireTrustedSnapshot && sessionRefs === undefined ? [] : sessionRefs;
-      const updated = updateQueuedMessageText(entry, newText, refsForUpdate);
+      const updated = updateQueuedMessageText(entry, newText, refsForUpdate, sessionRefDevices);
       if (requireTrustedSnapshot && updated.sessionRefs && updated.sessionRefs.length > 0) {
         updated.sessionReferencesRequireTrustedSnapshot = true;
         if (trustedSessionReferenceContexts) {

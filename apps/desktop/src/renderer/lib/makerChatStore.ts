@@ -16516,17 +16516,8 @@ function extractSessionReferenceState(
       allRefs,
       collectInlineMessageReferenceKeys(agentReferences),
     ),
-    sessionRefDevices: extractSessionRefDevices(allRefs),
+    sessionRefDevices: extractSessionRefDevices(allRefs.filter((ref) => !ref.messageClientId)),
   };
-}
-
-function extractSessionRefs(
-  text: string,
-  previous?: readonly AgentInputSessionRef[],
-  previousDevices?: Readonly<Record<string, string>>,
-  agentReferences?: readonly AgentInputReference[],
-): NonNullable<AgentInputQueuedMessage['sessionRefs']> {
-  return extractSessionReferenceState(text, previous, previousDevices, agentReferences).sessionRefs;
 }
 
 export function buildCreateOptsForCurrentSession(
@@ -16784,21 +16775,23 @@ function updateQueueItem(sessionId: string, clientId: string, newText: string): 
   if (!trimmed) return;
   const queued = getOrCreateState(sessionId).pendingQueue.find((q) => q.clientId === clientId);
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  const refs = extractSessionReferenceState(newText, queued?.sessionRefs, queued?.sessionRefDevices);
+  const editOpts = refs.sessionRefDevices ? { ...boundaryOpts, sessionRefDevices: refs.sessionRefDevices } : boundaryOpts;
   runInputProjectionOperation(sessionId, (input) =>
-    boundaryOpts
+    editOpts
       ? input.updateText(
           sessionId,
           clientId,
           newText,
-          extractSessionRefs(newText, queued?.sessionRefs, queued?.sessionRefDevices),
+          refs.sessionRefs,
           undefined,
-          boundaryOpts,
+          editOpts,
         )
       : input.updateText(
           sessionId,
           clientId,
           newText,
-          extractSessionRefs(newText, queued?.sessionRefs, queued?.sessionRefDevices),
+          refs.sessionRefs,
         ),
   ).catch((err) => log.warn('updateQueueItem failed:', err));
 }
@@ -17145,23 +17138,26 @@ async function updateQueueItemContent(
     ) {
       // update-text strips agentReferences, so any raw `?message=` link in the
       // fallback text needs side-channel hydration even if it was an inline chip.
-      const fallbackTextSessionRefs = extractSessionRefs(
+      const fallbackRefs = extractSessionReferenceState(
         content.text,
         queued.sessionRefs,
         queued.sessionRefDevices,
       );
       const fallbackRefsArg =
-        fallbackTextSessionRefs.length > 0 ? fallbackTextSessionRefs : undefined;
+        fallbackRefs.sessionRefs.length > 0 ? fallbackRefs.sessionRefs : undefined;
+      const fallbackOpts = fallbackRefs.sessionRefDevices
+        ? { ...boundaryOpts, sessionRefDevices: fallbackRefs.sessionRefDevices }
+        : boundaryOpts;
       try {
         ({ projection } = await runInputProjectionOperation(sessionId, (input) =>
-          boundaryOpts
+          fallbackOpts
             ? input.updateText(
                 sessionId,
                 clientId,
                 content.text,
                 fallbackRefsArg,
                 undefined,
-                boundaryOpts,
+                fallbackOpts,
               )
             : input.updateText(sessionId, clientId, content.text, fallbackRefsArg),
         ));

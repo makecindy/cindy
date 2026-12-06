@@ -208,6 +208,24 @@ describe('rewriteOutboundSessionReferences', () => {
     expect(resolveSessionReferences).not.toHaveBeenCalled();
   });
 
+  it('keeps plain edit origins even when an anchor cannot be hydrated', async () => {
+    resolveSessionReferences.mockRejectedValueOnce(new Error('anchor unavailable'));
+    const text = 'cindy://session/local cindy://session/third cindy://session/anchor?message=msg';
+    const args = ['target', 'client-1', text, [{ sessionId: 'anchor', messageClientId: 'msg' }], undefined, {
+      expectedClearBoundaryMs: 42,
+      sessionRefDevices: { third: 'dev-c' },
+    }];
+    const rewritten = await rewriteOutboundSessionReferences('maker:input:update-text', args, {
+      selfDeviceId: 'dev-a', targetDeviceId: 'dev-b',
+    });
+
+    expect(rewritten).toEqual(['target', 'client-1', text, [], [], {
+      expectedClearBoundaryMs: 42,
+      sessionRefDevices: { local: 'dev-a', third: 'dev-c' },
+    }]);
+    expect(outboundSessionReferencesRequested('maker:input:update-text', rewritten)).toBe(false);
+  });
+
   it('strips every queue-mutation side channel without changing user text', () => {
     const enqueue = stripOutboundSessionReferenceSideChannels('maker:input:enqueue', [
       'target-on-b',

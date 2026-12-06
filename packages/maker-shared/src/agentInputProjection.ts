@@ -1072,7 +1072,7 @@ function formatReference(
     const effectiveDeviceId = rawDeviceId && rawDeviceId !== readHint?.selfDeviceId
       ? rawDeviceId
       : null;
-    const action = formatSessionReferenceAction(
+    const action = isScopedSharedTaskDeviceId(effectiveDeviceId) ? null : formatSessionReferenceAction(
       reference.sessionId,
       effectiveDeviceId,
       readHint,

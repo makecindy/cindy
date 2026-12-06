@@ -526,6 +526,17 @@ describe('agentInputQueue', () => {
     expect(updated.chatMessage.agentReferences).toBeUndefined();
   });
 
+  it('uses fresh device hints only for task links still present after a text edit', () => {
+    const entry = queuedMessage(undefined);
+    entry.sessionRefDevices = { removed: 'dev-a', kept: 'dev-b' };
+    const text = 'compare cindy://session/kept and cindy://session/added';
+    const updated = updateQueuedMessageText(entry, text, [], { added: 'dev-c', absent: 'dev-a' });
+
+    expect(updated.chatMessage.content).toBe(text);
+    expect(updated.sessionRefDevices).toEqual({ kept: 'dev-b', added: 'dev-c' });
+    expect(updated.sessionRefs).toBeUndefined();
+  });
+
   it('clears stale slash offsets but keeps the explicit no-legacy marker after a text rewrite', () => {
     const entry = queuedMessage(undefined);
     entry.persistedContent = JSON.stringify({

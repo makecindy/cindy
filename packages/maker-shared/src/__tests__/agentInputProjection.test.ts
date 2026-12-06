@@ -656,6 +656,21 @@ describe('agent-facing Composer projection', () => {
     expect(projectedDraft).toContain('pass "<deviceId>::<id>"');
   });
 
+  it('keeps the full shared task link without directing guest chips to account history', () => {
+    const sharedDevice = JSON.stringify(['share-id', 'host', null, 'device']).padEnd(129, '~');
+    const href = 'cindy://session/shared?device=' + encodeURIComponent(sharedDevice);
+    const reference = rangeFor(href, href, { kind: 'session' as const, href, sessionId: 'shared' });
+    const hints = {
+      sessionRead: { agentKind: 'claude-code' as const, supportsRemote: true, supportsTaskDigest: true },
+      sendToSession: { agentKind: 'claude-code' as const, supportsRemote: true },
+    };
+
+    const chip = projectAgentFacingText({ text: href, agentReferences: [reference], ...hints });
+    expect(chip).toContain(href);
+    expect(chip).not.toMatch(/get_task_digest|get_chat_history|send_to_session/);
+    expect(projectAgentFacingText({ text: href, ...hints })).toBe(href);
+  });
+
   it('includes truncated inline message chips in collectInlineMessageReferenceKeys to prevent duplicate hydration', () => {
     const keys = collectInlineMessageReferenceKeys([
       {

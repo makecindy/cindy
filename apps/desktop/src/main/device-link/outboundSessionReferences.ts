@@ -13,6 +13,7 @@ import {
   sanitizeSessionRefDevices,
   selectSessionRefsForHydration,
   type AgentInputQueuedMessage,
+  type AgentInputTextEditOpts,
 } from '../../shared/agentInputQueue.js';
 import { createLogger } from '../logger.js';
 import { resolveSessionReferences } from '../maker-ipc/sessionReferenceResolver.js';
@@ -81,7 +82,7 @@ export function stripOutboundSessionReferenceSideChannels(
 }
 
 function computeOutboundSessionRefDevices(
-  queued: AgentInputQueuedMessage,
+  queued: Pick<AgentInputQueuedMessage, 'text' | 'sessionRefs' | 'sessionRefDevices'>,
   options?: OutboundSessionReferenceRewriteOptions,
 ): Record<string, string> | undefined {
   const existing = sanitizeSessionRefDevices(queued.sessionRefDevices);
@@ -123,10 +124,15 @@ export async function rewriteOutboundSessionReferences(
   options?: OutboundSessionReferenceRewriteOptions,
 ): Promise<unknown[]> {
   if (channel === 'maker:input:update-text') {
-    if (!Array.isArray(args[3])) return args;
+    const next = [...args];
+    if (typeof args[2] === 'string') {
+      const editOpts = args[5] as AgentInputTextEditOpts | undefined;
+      const devices = computeOutboundSessionRefDevices({ text: args[2], sessionRefDevices: editOpts?.sessionRefDevices }, options);
+      if (devices || editOpts?.sessionRefDevices) next[5] = { ...editOpts, sessionRefDevices: devices };
+    }
+    if (!Array.isArray(args[3])) return next[5] !== args[5] ? next : args;
     const refs = args[3] as AgentInputQueuedMessage['sessionRefs'];
     const hydratable = selectSessionRefsForHydration(refs);
-    const next = [...args];
     if (hydratable.length === 0) {
       next[3] = [];
       next[4] = [];
@@ -135,7 +141,7 @@ export async function rewriteOutboundSessionReferences(
     try {
       const contexts = await resolveSessionReferences(hydratable);
       if (contexts.length !== hydratable.length) {
-        return stripOutboundSessionReferenceSideChannels(channel, args);
+        return stripOutboundSessionReferenceSideChannels(channel, next);
       }
       next[3] = hydratable;
       next[4] = contexts;
@@ -147,7 +153,7 @@ export async function rewriteOutboundSessionReferences(
         referenceCount: hydratable.length,
         error: error instanceof Error ? error.message : String(error),
       });
-      return stripOutboundSessionReferenceSideChannels(channel, args);
+      return stripOutboundSessionReferenceSideChannels(channel, next);
     }
     return next;
   }
@@ -163,19 +169,19 @@ export async function rewriteOutboundSessionReferences(
   const outboundRefDevices = computeOutboundSessionRefDevices(queued, options);
   if (outboundRefDevices) nextItem.sessionRefDevices = outboundRefDevices;
   else delete nextItem.sessionRefDevices;
+  const next = [...args];
+  next[itemIndex] = nextItem;
   const inlineMessageKeys = collectInlineMessageReferenceKeys(queued.agentReferences);
   const hydratable = selectSessionRefsForHydration(queued.sessionRefs, inlineMessageKeys);
   if (hydratable.length === 0) {
     delete nextItem.sessionRefs;
     delete nextItem.sessionReferencesRequireTrustedSnapshot;
-    const next = [...args];
-    next[itemIndex] = nextItem;
     return next;
   }
   try {
     const contexts = await resolveSessionReferences(hydratable, { inlineMessageKeys });
     if (contexts.length !== hydratable.length) {
-      return stripOutboundSessionReferenceSideChannels(channel, args);
+      return stripOutboundSessionReferenceSideChannels(channel, next);
     }
     nextItem.sessionRefs = hydratable;
     nextItem.trustedSessionReferenceContexts = contexts;
@@ -188,9 +194,7 @@ export async function rewriteOutboundSessionReferences(
       referenceCount: hydratable.length,
       error: error instanceof Error ? error.message : String(error),
     });
-    return stripOutboundSessionReferenceSideChannels(channel, args);
+    return stripOutboundSessionReferenceSideChannels(channel, next);
   }
-  const next = [...args];
-  next[itemIndex] = nextItem;
   return next;
 }

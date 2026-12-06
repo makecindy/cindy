@@ -485,6 +485,7 @@ import {
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
   HOST_ONLY_AGENT_PREFIX,
   type AgentInputClearBoundaryOpts,
+  type AgentInputTextEditOpts,
   type AgentInputCreateOpts,
   type AgentInputQueuedMessage,
   type AgentInputSessionRef,
@@ -1212,7 +1213,6 @@ import {
   MAX_REFERENCE_MESSAGES,
   MAX_REFERENCE_TOKENS,
   MAX_SESSION_REFERENCES,
-  resolveCompactSessionReferenceFallbacks,
   resolveSessionReferences,
 } from './sessionReferenceResolver.js';
 import { registerAndroidAutomationHandlers } from './androidHandlers.js';
@@ -23358,7 +23358,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getResolvedMainLocale: () => getResolvedMainLocale(),
     getMainClassicalStyle: () => getMainClassicalStyle(),
     readMcpAppModelContext: sessionId => mcpAppModelContext(sessionId),
-    resolveCompactSessionReferenceFallbacks,
     prepareRuntimePrompt: prepareTaskPromptForSend,
     composeRuntimeContext: composeGhostRuntimeContext,
     prepareRuntimeTurn,
@@ -24122,7 +24121,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     inputHandoffSteerNote: (...args) => inputHandoffSteerNote(...args),
     inputHandoffNoteDelivered: id => inputHandoffNoteDelivered(id),
     mcpAppModelContext: id => mcpAppModelContext(id),
-    resolveCompactSessionReferenceFallbacks,
     publishUiSessionIntervention: id => publishUiSessionIntervention(id),
     log,
   });
@@ -27308,6 +27306,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         contexts,
         remote,
         (updated) => stampQueuedEditProvenance(sid, updated, remote, editor),
+        sanitizeSessionRefDevices((opts as AgentInputTextEditOpts | null)?.sessionRefDevices),
       );
     },
   );
