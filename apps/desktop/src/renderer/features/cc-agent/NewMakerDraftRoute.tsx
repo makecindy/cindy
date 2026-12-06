@@ -83,7 +83,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './draftDirectoryRecovery';
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
 import { NEW_MAKER_DRAFT_KEY } from './newMakerDraftKeys';
-import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
+import { CreateWorkerPopover, type CreateWorkerForm, type WorkerLeadModelDefault } from './CreateWorkerPopover';
 import { createWorkerLabel } from './workerLabel';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -10658,6 +10658,31 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           deviceId={effectiveDeviceLinkDeviceId ?? undefined}
           pluginEnginesEnabled={!effectiveRemoteHostId && !isSharedTaskPeer(effectiveDeviceLinkDeviceId ?? '')}
           leadPermissionMode={activePluginEngine ? activePluginEngine.permissionMode : chatInitialPermissionMode}
+          leadModel={(() => {
+            const draftRouteId = activeModelGroup?.type === 'route' && !activeModelGroup.deviceId ? activeModelGroup.id : null;
+            if (activePluginEngine) {
+              return {
+                agent: 'acp',
+                model: activePluginEngine.modelId,
+                providerId: activePluginEngine.engine.providerId,
+                effort: activePluginEngine.effort ?? '',
+                ...(draftRouteId ? { modelGroup: draftRouteId } : {}),
+              } satisfies WorkerLeadModelDefault;
+            }
+            const vendor = normalizeDbAgentKind(draft.vendor);
+            const builtInAgent: 'claude-code' | 'codex' | 'pi' =
+              vendor === 'codex' ? 'codex' : vendor === 'pi' ? 'pi' : 'claude-code';
+            const draftModel = draftInitialModel?.trim() ?? '';
+            if (!draftModel && !draftRouteId) return null;
+            return {
+              agent: builtInAgent,
+              model: draftModel,
+              effort: draftInitialEffort ?? '',
+              fast: effectiveFastMode,
+              providerId: chatInitialProviderId ?? null,
+              ...(draftRouteId ? { modelGroup: draftRouteId } : {}),
+            } satisfies WorkerLeadModelDefault;
+          })()}
           // SSH 远程草稿(draft.remoteHostId):worker 在远端 spawn,模型清单按 SSH
           // 口径过滤,与本路由 ChatInput 候选及 main 侧 remote-worker guard 同口径。
           sshRemote={!!effectiveRemoteHostId}
