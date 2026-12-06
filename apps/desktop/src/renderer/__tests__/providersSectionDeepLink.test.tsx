@@ -58,11 +58,15 @@ const {
 
 const taskState = vi.hoisted(() => ({
   rows: [] as import('../components/settings/providerTaskRows').ProviderTaskRow[],
+  useAttribution: false,
 }));
-import { providerTaskSummary } from '../components/settings/providerTaskRows';
+import { attributeProviderTask, providerTaskSummary, type ProviderTaskRouteIndex } from '../components/settings/providerTaskRows';
 // Keep the task-store fixture isolated from the existing settings regressions.
 vi.mock('@/components/settings/useProviderTasksInUse', () => ({
-  useProviderTasksInUse: () => ({ rows: taskState.rows, summary: providerTaskSummary(taskState.rows) }),
+  useProviderTasksInUse: (key: string, _providers: unknown, index: ProviderTaskRouteIndex) => {
+    const rows = taskState.useAttribution ? taskState.rows.filter(row => attributeProviderTask(row.session, index)?.key === key) : taskState.rows;
+    return { rows, summary: providerTaskSummary(rows) };
+  },
 }));
 
 vi.mock('react-i18next', () => ({
@@ -240,6 +244,7 @@ function renderAt(search: string, onSearch?: (search: string) => void) {
 
 beforeEach(() => {
   taskState.rows = [];
+  taskState.useAttribution = false;
   routingState.useReal = false;
   routingState.loaded = false;
   routingState.loadFailed = false;
@@ -1453,10 +1458,50 @@ describe('ProvidersSection — 分享来的供应商深链', () => {
 
   it('receivedShare=<shareId> → 选中那条分享来的供应商；参数消费后清除', async () => {
     stubReceived([share]);
+    taskState.useAttribution = true;
+    taskState.rows = [{ session: { id: 'received-task', title: 'Received task', agentKind: 'codex',
+      agentDeviceId: 'share:share-1', providerId: share.providerId, model: 'default', status: 'active',
+      workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as import('@/lib/ccAgent.types').Session,
+      status: 'running', activityAt: '2026-12-04T00:00:00Z' }];
     renderAt('?tab=providers&receivedShare=share-1');
 
-    await screen.findByTestId('provider-share-received-detail');
+    const detail = await screen.findByTestId('provider-share-received-detail');
     await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?tab=providers'));
+    fireEvent.click(within(detail).getByRole('button', { name: 'settings.providers.tasksInUse.tipRunning' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Received task')).toBeTruthy();
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  // Unit/jsdom, review r4814525520: the rail keeps a share folded into a group visible while it
+  // is selected, so its own detail must count its tasks instead of the group row. No other case
+  // renders a grouped share. Minimal input: a local group with the selected share as a member.
+  it('counts a grouped share’s tasks on its own detail while it is selected', async () => {
+    localProviderGroupsTesting.reset();
+    stubReceived([share]);
+    const groupCommand = vi.fn(async ({ action }: { action: string }) => action === 'list' ? { anthropic: {
+      strategy: 'expiring', autoSwitch: true, members: [
+        { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false },
+        { key: 'share:share-1:anthropic', kind: 'share', agentDeviceId: 'share:share-1', providerId: 'anthropic', limit: 4, weight: 1, paused: false },
+      ],
+    } } : action === 'account-detail' ? { accounts: [] } : {});
+    window.electronAPI.providerGroup.command = groupCommand as unknown as typeof window.electronAPI.providerGroup.command;
+    taskState.useAttribution = true;
+    taskState.rows = [{ session: { id: 'grouped-share-task', title: 'Grouped share task', agentKind: 'codex',
+      agentDeviceId: 'share:share-1', providerId: share.providerId, model: 'default', status: 'active',
+      workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as import('@/lib/ccAgent.types').Session,
+      status: 'running', activityAt: '2026-12-04T00:00:00Z' }];
+    try {
+      renderAt('?tab=providers&receivedShare=share-1');
+      const detail = await screen.findByTestId('provider-share-received-detail');
+      await waitFor(() => expect(groupCommand).toHaveBeenCalledWith({ action: 'list' }));
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      fireEvent.click(await within(detail).findByRole('button', { name: 'settings.providers.tasksInUse.tipRunning' }));
+      expect(within(await screen.findByRole('dialog')).getByText('Grouped share task')).toBeTruthy();
+    } finally {
+      localProviderGroupsTesting.reset();
+    }
   });
 
   it('这条分享已不在列表里 → 只停在供应商页，参数同样清除', async () => {
@@ -1628,10 +1673,21 @@ it('lists providers that plugins offer beside the ordinary ones and falls back w
     expect(anthropicCurrent()).toBe('true');
     expect(screen.queryByTestId('plugin-engine-provider-detail')).toBeNull();
 
+    taskState.useAttribution = true;
+    taskState.rows = [{
+      session: { id: 'plugin-task', title: 'Plugin task', agentKind: 'acp', providerId: dsh.providerId,
+        model: 'default', status: 'active', workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as unknown as import('@/lib/ccAgent.types').Session,
+      status: 'running', activityAt: '2026-12-04T00:00:00Z',
+    }];
     fireEvent.click(screen.getByTestId('plugin-engine-provider-row'));
     expect(within(screen.getByTestId('plugin-engine-provider-detail')).getByText('DeepSeek Harness')).toBeTruthy();
+    fireEvent.click(within(screen.getByTestId('plugin-engine-provider-detail')).getByRole('button', { name: 'settings.providers.tasksInUse.tipRunning' }));
+    const taskDialog = await screen.findByRole('dialog');
+    expect(within(taskDialog).getByText('Plugin task')).toBeTruthy();
+    fireEvent.keyDown(taskDialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(anthropicCurrent()).toBe('false');
-    expect(screen.queryByTestId('provider-detail-identity')).toBeNull();
+    expect(within(screen.getByTestId('plugin-engine-provider-detail')).getByTestId('provider-detail-identity').textContent).toContain('DeepSeek Harness');
 
     // 「远程与分享」 opens the share page for this engine, and 「返回」 comes back to it, not to Anthropic.
     fireEvent.click(await within(await screen.findByTestId('plugin-engine-remote-access')).findByTestId('provider-share-entry'));
@@ -1787,9 +1843,19 @@ it('lists my other computer’s shared plugin provider under my shared providers
       .map(row => row.getAttribute('data-listed-source'))).toEqual([`mac-b:${agy.providerId}`]));
     expect(rows()).toHaveLength(1);
 
+    taskState.useAttribution = true;
+    taskState.rows = [{ session: { id: 'own-shared-task', title: 'Own shared plugin task', agentKind: 'acp',
+      agentDeviceId: 'mac-b', providerId: agy.providerId, model: 'm1', status: 'active',
+      workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as unknown as import('@/lib/ccAgent.types').Session,
+      status: 'running', activityAt: '2026-12-04T00:00:00Z' }];
     fireEvent.click(within(owned).getByTestId('own-remote-plugin-engine-row'));
     const detail = await screen.findByTestId('own-remote-plugin-engine-detail');
     expect(within(detail).getByText('XDMacS')).toBeTruthy();
+    fireEvent.click(within(detail).getByRole('button', { name: 'settings.providers.tasksInUse.tipRunning' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Own shared plugin task')).toBeTruthy();
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     fireEvent.click(within(detail).getByTestId('provider-share-entry'));
 
     const sharePage = await screen.findByTestId('share-manage-stub');
@@ -1893,6 +1959,53 @@ describe('ProvidersSection — pluginEngine=<key>', () => {
       await act(async () => deliver([dsh, agy]));
       await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?tab=providers'));
       expect(within(openedEngine()!).getByText('Antigravity')).toBeTruthy();
+    } finally {
+      cleanup();
+      resetPluginEnginesStoreForTests();
+    }
+  });
+
+  // 2026-12-06 用户要求：纯宿主路由 Harness（如 Grok Harness，含未安装 CLI 态）不进入「模型供应商」列表
+  // 且不响应 ?pluginEngine= 深链；自带账号/模型的 Antigravity（Google Gemini）与 DeepSeek Harness 照常保留。
+  // tier: unit。
+  it('excludes pure host-routed harnesses (even when unavailable) while keeping Antigravity accounts and standalone engines', async () => {
+    providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
+    const grokUnavailable = {
+      key: 'grok-acp:grok',
+      providerId: 'acp-plugin:grok-acp:grok',
+      ghostId: 'grok-acp',
+      harnessId: 'grok',
+      name: 'Grok Harness',
+      availability: { state: 'unavailable', reason: 'not-installed', message: 'Grok CLI not installed' },
+      models: [],
+      permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+      defaultPermissionMode: 'ask',
+      hostModelRoutingDeclared: true,
+    };
+    const grokReady = {
+      ...grokUnavailable,
+      key: 'grok-acp:grok-ready',
+      providerId: 'acp-plugin:grok-acp:grok-ready',
+      harnessId: 'grok-ready',
+      name: 'Grok Ready',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    const agyWithAccounts = {
+      ...agy,
+      accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] },
+    };
+    try {
+      serveEngines(async () => [agyWithAccounts, grokUnavailable, grokReady]);
+      renderAt('?tab=providers&pluginEngine=grok-acp%3Agrok');
+      await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?tab=providers'));
+      const rows = screen.getAllByTestId('plugin-engine-provider-row');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.getAttribute('data-plugin-engine')).toBe('agy-plugin:agy');
+      expect(screen.queryByText('Grok Harness')).toBeNull();
+      expect(screen.queryByText('Grok Ready')).toBeNull();
+      expect(openedEngine()).toBeNull();
+      expect(anthropicCurrent()).toBe('true');
     } finally {
       cleanup();
       resetPluginEnginesStoreForTests();
@@ -2085,7 +2198,7 @@ describe('provider tasks in use', () => {
   it('shows one entry, moves it into the menu at narrow width, and pages the dialog', async () => {
     providersState.providers = [makeProvider('anthropic', { connected: true, hidden: true })];
     const makeRow = (i: number, status: import('../components/settings/providerTaskRows').ProviderTaskStatus) => ({
-      session: { id: `task-${i}`, title: `Fixture task ${i}`, agentKind: 'cc', model: 'claude-sonnet-4-6', status: 'active', workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as import('@/lib/ccAgent.types').Session,
+      session: { id: `task-${i}`, title: `Fixture task ${i}`, agentKind: 'cc', model: 'claude-sonnet-4-6', status: 'active', workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as unknown as import('@/lib/ccAgent.types').Session,
       status, activityAt: '2026-12-04T00:00:00Z',
     });
     taskState.rows = [makeRow(0, 'running'), ...Array.from({ length: 20 }, (_, i) => makeRow(i + 1, 'idle'))];

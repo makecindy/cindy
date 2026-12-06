@@ -71,11 +71,18 @@ describe('create_task_worktree MCP', () => {
         created: true,
         staleBaseReason: 'stale-remote-ref',
         temporaryLocation: true,
+        multiboxWarnings: ['Unity Client/Library/ left behind: source 2022.3 vs target 2020.3'],
       } as never);
       const temporary = await call({});
-      expect(temporary).toMatchObject({ ok: true, base_fetched: false, temporary_location: true });
+      expect(temporary).toMatchObject({
+        ok: true,
+        base_fetched: false,
+        temporary_location: true,
+        multibox_warnings: ['Unity Client/Library/ left behind: source 2022.3 vs target 2020.3'],
+      });
       expect(temporary.warning).toContain('stale-remote-ref');
       expect(temporary.warning).toContain('system temporary folder');
+      expect(temporary.warning).toContain('Multibox: Unity Client/Library/ left behind');
 
       // #9513:base_ref is optional; when given it reaches the host as the explicit base branch.
       expect(await call({ repo_dir: '/repo', base_ref: 'release/2.x' })).toMatchObject({ ok: true });

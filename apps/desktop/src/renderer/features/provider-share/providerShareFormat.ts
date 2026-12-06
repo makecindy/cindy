@@ -75,6 +75,15 @@ export function formatShareMoney(money: ProviderShareMoney): string {
   });
 }
 
+/**
+ * 综合单价：估算金额 ÷ token(含缓存读写)，按每百万 token 计，如 `$1.09`(单位 /MTok 写在列名里)。
+ * 两者须来自同一批行(见 ProviderUsageTotals.pricedTokens)。没有金额或没有 token 时返回 null，由表格显示「—」。
+ */
+export function formatShareUnitPrice(money: ProviderShareMoney | null, tokens: number): string | null {
+  if (!money || !(tokens > 0)) return null;
+  return formatShareMoney({ ...money, amount: (money.amount / tokens) * 1_000_000 });
+}
+
 /** 头像缺省时显示的首字：取第一个字符(含 emoji / 汉字)，英文转大写。 */
 export function shareAvatarInitial(displayName: string): string {
   const first = Array.from(displayName.trim())[0];

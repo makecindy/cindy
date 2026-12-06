@@ -1,6 +1,6 @@
 /**
  * 伙伴私聊的引用块（docs/product-rules/cindy-bots-runtime.md「私聊引用回复」「回复对应的消息」），
- * 与群聊引用回复同一组件：主人消息里的引用、伙伴回复上方「回复对应的消息」、输入框上方等待发出的引用。
+ * 与群聊引用回复同一组件：用户消息里的引用、伙伴回复上方「回复对应的消息」、输入框上方等待发出的引用。
  */
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { ChatReplyQuote } from '../../../shared/chatReplyQuote';

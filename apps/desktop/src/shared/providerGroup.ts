@@ -181,7 +181,7 @@ export interface ProviderGroupMemberStatus {
   ownerName?: string;
   /** Cindy 应用版本；缺失表示旧端或分享来源未提供，不是 remote-agent 协议版本。 */
   appVersion?: string;
-  /** 仅描述接收分享任务的能力，不改变主人自己的可用状态。 */
+  /** 仅描述接收分享任务的能力，不改变用户自己的可用状态。 */
   guestSupport?: ProviderGroupGuestSupport;
   state: ProviderGroupMemberState;
   reason?: ProviderGroupUnavailableReason;
@@ -212,7 +212,7 @@ export interface ProviderGroupMemberStatus {
    */
   unreachableHere?: boolean;
   /**
-   * 分享来的电脑：这台的主人对本机分享出去的人逐人同意的结果(provider-sharing.md §4.3)。只在本机自己的组里、
+   * 分享来的电脑：这台电脑的拥有者对本机分享出去的人逐人同意的结果(provider-sharing.md §4.3)。只在本机自己的组里、
    * 组所在的供应商分享给了别人时有；不经设备互联发给其他电脑。
    */
   reshare?: ProviderGroupReshareSummary;
@@ -263,7 +263,7 @@ export function parseProviderGroupRebalanceSuggestion(raw: unknown): ProviderGro
   return label && quota ? { kind: value.kind, memberKey: value.memberKey, label, quota } : null;
 }
 
-/** 本机分享出去的一个人：分享来的那台电脑的主人是否同意他经组使用那台。 */
+/** 本机分享出去的一个人：分享来的那台电脑的拥有者是否同意他经组使用那台。 */
 export interface ProviderGroupReshareGuest {
   memberId: string;
   displayName: string;

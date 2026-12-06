@@ -1361,7 +1361,7 @@ function activityTypeOf(kind: GhostInteractionActivityKind): 'approval' | 'user-
 }
 
 /**
- * activity 边界状态机：同步、O(1)、不读取正文。两类活动的生命周期主人不同:
+ * activity 边界状态机：同步、O(1)、不读取正文。两类活动的生命周期归属不同:
  *
  * - **thinking 归回合**:是单活跃 block 模型(vendor 的 reasoning block 串行产出,
  *   新 block 开始即代表上一个已收口),只在回合内有意义,turn 收口时强制结束。

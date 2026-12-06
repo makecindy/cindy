@@ -27,8 +27,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { app, shell } from 'electron';
-import { createDownloadProgressReporter, download, DownloadError } from '../downloader/index.js';
+import { createDownloadProgressReporter } from '../downloader/progressReporter.js';
+import { DownloadError, type DownloadOptions, type DownloadResult } from '../downloader/types.js';
 import { isLocalSkillTargetCurrent, type LocalSkillTarget } from './localSkillTarget';
 import {
   isCindySkillEnabled,
@@ -44,11 +44,10 @@ import {
   listUninstallCleanups,
   deleteUninstallCleanup,
   type UninstallCleanup,
+  type NativeSkillTrashReceipt,
 } from './uninstallJournal';
 import JSZip from 'jszip';
-import { skillhubApiFetch } from './hubApi';
-import { getCurrentDataOwnerId, getCurrentUserId } from '../authManager';
-import { getAppCapabilities } from '../appCapabilities.js';
+import type { SkillhubMarketFetcher } from './marketService';
 import {
   assertGhostSkillProjectionBoundaryStableForOwner,
   withSharedGlobalSkillProjectionMutation,
@@ -72,12 +71,6 @@ import {
   projectWorkingDirFromSkillPath,
   shouldProjectToClaudeSkills,
 } from '../maker-host/shared-global-skills.js';
-import {
-  clearIgnoredAutoSyncSkill,
-  ignoreAutoSyncSkill,
-  listIgnoredAutoSyncSkills,
-  isKnownAutoSyncCandidateSkill,
-} from './autoSyncPreferences';
 import { withSkillhubCatalogScope, type SkillhubCatalogScope } from '../../shared/skillhubCatalog';
 import type { DownloadProgress } from '../../shared/downloadProgress';
 
@@ -237,12 +230,8 @@ function rand(): string {
   return crypto.randomBytes(4).toString('hex');
 }
 
-function backupsRoot(): string {
-  return path.join(app.getPath('userData'), 'skillhub', 'backups');
-}
-
-async function movePersistentBackup(tempDir: string, skillName: string): Promise<string> {
-  const root = path.join(backupsRoot(), skillName);
+async function movePersistentBackup(tempDir: string, skillName: string, userDataDir: string): Promise<string> {
+  const root = path.join(userDataDir, 'skillhub', 'backups', skillName);
   await fs.promises.mkdir(root, { recursive: true });
   const dest = path.join(root, `${Date.now()}-${rand()}`);
   try {
@@ -520,13 +509,37 @@ function safeJoin(dest: string, relPath: string): string | null {
 
 // ── 主入口：install ─────────────────────────────────────────────────────────
 
-export async function install(p: InstallParams, onProgress: ProgressCb, remoteGuard?: { current(): boolean; beforeCommit(): Promise<boolean> }): Promise<InstallResult> {
-  const userId = getCurrentUserId();
+export interface SkillInstallPorts {
+  userDataDir(): string;
+  getCurrentDataOwnerId(): string | null;
+  getCurrentUserId(): string | null;
+  canUseSkillHubCloud(): boolean;
+  fetch: SkillhubMarketFetcher;
+  download(options: DownloadOptions): Promise<DownloadResult>;
+  clearIgnoredAutoSyncSkill(name: string, userId?: string): Promise<void>;
+}
+
+export interface SkillUninstallPorts extends Pick<SkillInstallPorts,
+  'getCurrentDataOwnerId' | 'getCurrentUserId'> {
+  clearIgnoredAutoSyncSkill(name: string, userId?: string, check?: () => boolean): Promise<void>;
+  trashItem?(path: string): Promise<void>;
+  listIgnoredAutoSyncSkills(userId?: string, readOnly?: boolean): Promise<Set<string>>;
+  ignoreAutoSyncSkill(name: string, userId?: string, check?: () => boolean): Promise<void>;
+  isKnownAutoSyncCandidateSkill(name: string, userId?: string): Promise<boolean>;
+}
+
+export async function install(
+  ports: SkillInstallPorts,
+  p: InstallParams,
+  onProgress: ProgressCb,
+  remoteGuard?: { current(): boolean; beforeCommit(): Promise<boolean> },
+): Promise<InstallResult> {
+  const userId = ports.getCurrentUserId();
   if (!userId) {
     onProgress({ phase: 'failed', name: p.name, errorCode: 'AUTH_REQUIRED', message: '未登录' });
     return { success: false, errorCode: 'AUTH_REQUIRED', message: '未登录' };
   }
-  const installOwnerId = getCurrentDataOwnerId();
+  const installOwnerId = ports.getCurrentDataOwnerId();
   if (!installOwnerId) {
     onProgress({
       phase: 'failed',
@@ -566,8 +579,8 @@ export async function install(p: InstallParams, onProgress: ProgressCb, remoteGu
     if (
       signal.aborted ||
       (remoteGuard !== undefined && !remoteGuard.current()) ||
-      !getAppCapabilities().canUseSkillHubCloud ||
-      getCurrentDataOwnerId() !== installOwnerId
+      !ports.canUseSkillHubCloud() ||
+      ports.getCurrentDataOwnerId() !== installOwnerId
     ) {
       ac.abort();
       onProgress({ phase: 'failed', name: p.name, errorCode: 'CANCELLED', message: '已取消' });
@@ -578,6 +591,7 @@ export async function install(p: InstallParams, onProgress: ProgressCb, remoteGu
 
   let releaseShared: SkillMutationRelease | null = null;
   try {
+    if (checkAbort()) return { success: false, errorCode: 'CANCELLED', message: '已取消' };
     releaseShared = await acquireSharedSkillMutationLease([p.name]);
     if (!releaseShared) {
       const message = skillLockBusyMessage(p.name);
@@ -597,22 +611,26 @@ export async function install(p: InstallParams, onProgress: ProgressCb, remoteGu
     try {
       // 如果没传版本号，先查 hub 拿最新版本
       if (!downloadVersion) {
-        const detail = await skillhubApiFetch<{ version: string }>(
+        const detail = await ports.fetch<{ version: string }>(
           withSkillhubCatalogScope(
             `/api/skills-hub/skills/${encodeURIComponent(p.name)}`,
             p.catalogScope,
           ),
+          { signal },
         );
+        if (checkAbort()) return { success: false, errorCode: 'CANCELLED', message: '已取消' };
         downloadVersion = detail.version;
       }
       const versionQs = downloadVersion ? `?version=${encodeURIComponent(downloadVersion)}` : '';
-      info = await skillhubApiFetch<DownloadInfoResponse>(
+      info = await ports.fetch<DownloadInfoResponse>(
         withSkillhubCatalogScope(
           `/api/skills-hub/skills/${encodeURIComponent(p.name)}/download${versionQs}`,
           p.catalogScope,
         ),
+        { signal },
       );
     } catch (err) {
+      if (checkAbort()) return { success: false, errorCode: 'CANCELLED', message: '已取消' };
       const message = err instanceof Error ? err.message : String(err);
       const code: InstallErrorCode =
         (err as { statusCode?: number }).statusCode === 404 ? 'NOT_FOUND' : 'DOWNLOAD_FAILED';
@@ -647,7 +665,7 @@ export async function install(p: InstallParams, onProgress: ProgressCb, remoteGu
     try {
       downloadDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-skill-download-'));
       const archive = path.join(downloadDir, 'skill.zip');
-      await download({
+      await ports.download({
         url: info.url,
         targetPath: archive,
         sha256: info.zipSha256,
@@ -804,12 +822,13 @@ export async function install(p: InstallParams, onProgress: ProgressCb, remoteGu
     // 与 info / batch sync 使用同一 owner slug，组织归属不能换成当前成员 ID。
     let authorId = '';
     try {
-      const resp = await skillhubApiFetch<{
+      const resp = await ports.fetch<{
         items: Array<{ slug: string; owner: { slug: string }; isMine: boolean }>;
         availableCount?: number;
       }>(withSkillhubCatalogScope('/api/skills-hub/skills/batch-detail', p.catalogScope), {
         method: 'POST',
         body: { slugs: [p.name] },
+        signal,
       });
       const matched = resp.items?.find((i) => i.slug === p.name);
       authorId = matched?.owner.slug ?? '';
@@ -922,7 +941,7 @@ export async function install(p: InstallParams, onProgress: ProgressCb, remoteGu
           });
       } else {
         try {
-          replacedBackupPath = await movePersistentBackup(rollbackState.backupDir, p.name);
+          replacedBackupPath = await movePersistentBackup(rollbackState.backupDir, p.name, ports.userDataDir());
         } catch (backupErr) {
           log.warn('[skillInstall] move persistent backup failed:', backupErr);
           const backupMessage = backupErr instanceof Error ? backupErr.message : String(backupErr);
@@ -956,7 +975,7 @@ export async function install(p: InstallParams, onProgress: ProgressCb, remoteGu
     }
 
     if (p.autoSync !== true) {
-      await clearIgnoredAutoSyncSkill(p.name, userId).catch((err) => {
+      await ports.clearIgnoredAutoSyncSkill(p.name, userId).catch((err) => {
         log.warn('[skillInstall] clear auto-sync ignore failed:', err);
       });
     }
@@ -975,7 +994,7 @@ export async function install(p: InstallParams, onProgress: ProgressCb, remoteGu
       reconcileProjectSkillLinksForPaths(logicalFinalDir, finalDir),
     );
     try {
-      const ownerId = getCurrentDataOwnerId();
+      const ownerId = ports.getCurrentDataOwnerId();
       const linkResult = await withSharedGlobalSkillProjectionMutation(ownerId, () =>
         releaseShared!.run(() =>
           prepareSharedGlobalSkillLinks({
@@ -1012,11 +1031,16 @@ export async function install(p: InstallParams, onProgress: ProgressCb, remoteGu
  * Local management is available offline. External imports remove only their links.
  */
 export async function uninstall(
+  ports: SkillUninstallPorts,
   absolutePath: string,
   target?: LocalSkillTarget,
   canMutate: () => boolean = () => true,
   beforeCommit?: () => boolean | Promise<boolean>,
+  nativeTrash?: NativeSkillTrashReceipt,
 ): Promise<UninstallResult> {
+  if (nativeTrash ? !target || target.linkOnly : !ports.trashItem) {
+    return { success: false, errorCode: 'INTERNAL', message: 'Native trash is unavailable' };
+  }
   // 防御：resolve 后验证路径是精确的 skill 根目录（只允许一层 slug，防 traversal）
   let resolved: string;
   try {
@@ -1058,7 +1082,8 @@ export async function uninstall(
   }
   let releaseShared: SkillMutationRelease | null = null;
   try {
-    releaseShared = await acquireSharedSkillMutationLease(lockNames);
+    const check = () => { if (!canMutate()) throw new Error('Skill mutation context changed'); };
+    releaseShared = await acquireSharedSkillMutationLease(lockNames, undefined, { beforeAttempt: check });
     if (!releaseShared)
       return { success: false, errorCode: 'INTERNAL', message: skillLockBusyMessage(skillName) };
     // Keep the exact registry identity for metadata cleanup after trash succeeds.
@@ -1072,7 +1097,7 @@ export async function uninstall(
               pathTextEquals(path.resolve(alias), path.resolve(record.installPath)),
             ),
         ) ?? null)
-      : await findRegistryInstallForPath(skillName, absolutePath, resolved);
+      : await findRegistryInstallForPath(skillName, absolutePath, resolved, Boolean(nativeTrash));
     if (!registryMatch && !target) {
       return {
         success: false,
@@ -1091,8 +1116,9 @@ export async function uninstall(
     if (beforeCommit && !(await beforeCommit())) {
       return { success: false, errorCode: 'INTERNAL', message: 'Skill source changed; refresh and retry' };
     }
-    const cloudUserId = getCurrentUserId();
+    const cloudUserId = ports.getCurrentUserId();
     return await uninstallLocked(
+      ports,
       absolutePath,
       resolved,
       registryMatch?.skillName ?? skillName,
@@ -1102,6 +1128,7 @@ export async function uninstall(
       lockNames,
       target,
       canMutate,
+      nativeTrash,
     );
   } finally {
     await releaseShared?.();
@@ -1125,6 +1152,7 @@ async function findRegistryInstallForPath(
   skillName: string,
   absolutePath: string,
   resolved: string,
+  readOnly = false,
 ): Promise<RegistryInstallMatch | null> {
   const candidatePaths = uniqueNormalizedPaths([
     resolved,
@@ -1137,12 +1165,12 @@ async function findRegistryInstallForPath(
       }
     }),
   ]);
-  for (const installPath of candidatePaths) {
+  if (!readOnly) for (const installPath of candidatePaths) {
     const entry = await registryService.getInstall(skillName, installPath).catch(() => null);
     if (entry) return { skillName, installPath, entry };
   }
 
-  const manifest = await registryService.readManifest(skillName).catch(() => null);
+  const manifest = await registryService.readManifest(skillName, { readOnly }).catch(() => null);
   for (const [installPath, entry] of Object.entries(manifest?.installs ?? {})) {
     let realInstallPath: string;
     try {
@@ -1162,7 +1190,7 @@ async function findRegistryInstallForPath(
   }
   // A case-only directory rename does not rename the registry manifest. Resolve
   // its original key by physical identity; do not loosen manifest self-validation.
-  const installs = await registryService.listAllInstalls();
+  const installs = await registryService.listAllInstalls({ readOnly });
   for (const record of installs) {
     if (skillInstallLockKey(record.skillName) !== skillInstallLockKey(skillName)) continue;
     try {
@@ -1176,6 +1204,7 @@ async function findRegistryInstallForPath(
 
 /** The durable receipt owns cleanup; window grants only authorize execution. */
 async function uninstallLocked(
+  ports: SkillUninstallPorts,
   absolutePath: string,
   resolved: string,
   skillName: string,
@@ -1185,17 +1214,18 @@ async function uninstallLocked(
   lockNames: string[],
   target?: LocalSkillTarget,
   canMutate: () => boolean = () => true,
+  nativeTrash?: NativeSkillTrashReceipt,
 ): Promise<UninstallResult> {
-  const ownerId = getCurrentDataOwnerId();
+  const ownerId = ports.getCurrentDataOwnerId();
   if (!ownerId || !canMutate())
     return { success: false, errorCode: 'CANCELLED', message: 'Skill mutation context changed' };
-  const allowed = () => ownerId === getCurrentDataOwnerId() && canMutate();
+  const allowed = () => ownerId === ports.getCurrentDataOwnerId() && canMutate();
   const recordIgnore = !!(
     registryMatch &&
-    (await shouldRecordAutoSyncIgnore(skillName, registryMatch.entry, cloudUserId ?? undefined))
+    (await shouldRecordAutoSyncIgnore(ports, skillName, registryMatch.entry, cloudUserId ?? undefined))
   );
   const wasIgnored =
-    recordIgnore && (await listIgnoredAutoSyncSkills(cloudUserId ?? undefined)).has(skillName);
+    recordIgnore && (await ports.listIgnoredAutoSyncSkills(cloudUserId ?? undefined, Boolean(nativeTrash))).has(skillName);
   const knownEntries = [
     ...(target?.aliases ?? []),
     absolutePath,
@@ -1240,7 +1270,7 @@ async function uninstallLocked(
     }
     const links = candidates.flatMap((candidate) => {
       try {
-        return fs.lstatSync(candidate).isSymbolicLink() &&
+        return fs.lstatSync(candidate, { bigint: true }).isSymbolicLink() &&
           fs.realpathSync.native(candidate) === resolved
           ? [
               {
@@ -1259,7 +1289,8 @@ async function uninstallLocked(
       version: 2,
       token: crypto.randomUUID(),
       ownerId,
-      phase: 'prepared',
+      phase: nativeTrash ? 'pending-trash' : 'prepared',
+      ...(nativeTrash ? { nativeTrash } : {}),
       lockNames,
       skillName,
       resolved,
@@ -1276,8 +1307,8 @@ async function uninstallLocked(
     };
     // Journal first, then the shared barrier, then side effects. A crash in any
     // gap leaves either no effects or enough information to finish without trashing twice.
-    writeUninstallCleanup(cleanup);
-    lease.retainUntilComplete(cleanup.token);
+    if (!allowed()) throw new Error('Skill mutation context changed');
+    lease.retainUntilComplete(cleanup.token, () => writeUninstallCleanup(cleanup));
   } catch (error) {
     return {
       success: false,
@@ -1285,6 +1316,8 @@ async function uninstallLocked(
       message: error instanceof Error ? error.message : String(error),
     };
   }
+
+  if (nativeTrash) return { success: true, cleanupToken: cleanup.token };
 
   let trashError: unknown;
   let trashAttempted = false;
@@ -1297,7 +1330,7 @@ async function uninstallLocked(
     )
       throw new Error('Skill source changed; refresh and retry');
     trashAttempted = true;
-    await shell.trashItem(operationPath);
+    await ports.trashItem!(operationPath);
     cleanup.phase = 'removed';
     writeUninstallCleanup(cleanup);
   } catch (error) {
@@ -1312,7 +1345,7 @@ async function uninstallLocked(
 
   // Even a rejected trash call can have removed its entry. Recovery inspects
   // the original identity; it never repeats the destructive operation.
-  const complete = await finishUninstallCleanup(cleanup, lease, allowed);
+  const complete = await finishUninstallCleanup(ports, cleanup, lease, allowed);
   if (
     !trashAttempted ||
     (trashError && cleanup.phase === 'completed' &&
@@ -1336,8 +1369,8 @@ async function uninstallLocked(
 }
 
 /** Only the current profile/data owner can receive a new window grant. */
-export function listPendingUninstallCleanups(): Array<{ token: string; name: string }> {
-  const ownerId = getCurrentDataOwnerId();
+export function listPendingUninstallCleanups(ports: Pick<SkillUninstallPorts, 'getCurrentDataOwnerId'>): Array<{ token: string; name: string }> {
+  const ownerId = ports.getCurrentDataOwnerId();
   return listUninstallCleanups()
     .filter((record) => record.ownerId === ownerId)
     .map((record) => ({ token: record.token, name: record.skillName }));
@@ -1359,9 +1392,11 @@ function compareUninstallEntryIdentity(
 }
 
 async function finishUninstallCleanup(
+  ports: SkillUninstallPorts,
   cleanup: UninstallCleanup,
   lease: SkillMutationRelease,
   canMutate: () => boolean,
+  guarded = Boolean(cleanup.nativeTrash),
 ): Promise<boolean> {
   if (!canMutate()) return false;
   try {
@@ -1383,16 +1418,17 @@ async function finishUninstallCleanup(
           compareUninstallEntryIdentity(link.path, link.identity, link) === 'unknown')
       ))
         return false;
+      if (cleanup.nativeTrash && operationState === 'different') return false;
       if (
         cleanup.cancelledBeforeTrash ||
-        (cleanup.phase === 'prepared' &&
+        ((cleanup.phase === 'prepared' || cleanup.phase === 'pending-trash') &&
           (operationState === 'same' || (cleanup.deferIgnore && operationState === 'different')))
       ) {
         // A known no-trash cancellation only undoes this operation's opt-out;
         // it never cleans paths, even if the source has since been replaced.
         // Legacy prepared receipts also roll back when the original remains.
         if (cleanup.undoIgnore && !cleanup.deferIgnore)
-          await clearIgnoredAutoSyncSkill(cleanup.skillName, cleanup.cloudUserId ?? undefined);
+          await ports.clearIgnoredAutoSyncSkill(cleanup.skillName, cleanup.cloudUserId ?? undefined, guarded ? canMutate : undefined);
       } else {
         if (cleanup.deferIgnore && cleanup.undoIgnore && (
           cleanup.phase === 'removed' ||
@@ -1402,7 +1438,7 @@ async function finishUninstallCleanup(
           // preference so every retry knows whether the opt-out may exist.
           cleanup.phase = 'removed';
           writeUninstallCleanup(cleanup);
-          await ignoreAutoSyncSkill(cleanup.skillName, cleanup.cloudUserId ?? undefined);
+          await ports.ignoreAutoSyncSkill(cleanup.skillName, cleanup.cloudUserId ?? undefined, guarded ? canMutate : undefined);
           if (!canMutate()) return false;
         }
         for (const link of cleanup.links) {
@@ -1431,6 +1467,7 @@ async function finishUninstallCleanup(
           await registryService.removeInstall(registryMatch.skillName, registryMatch.installPath, {
             expected: registryMatch.entry,
             canMutate,
+            guarded,
             shouldRemove: () => fileIdentity(registryMatch.installPath) === null,
           });
         }
@@ -1447,6 +1484,7 @@ async function finishUninstallCleanup(
       writeUninstallCleanup({ ...cleanup, phase: 'completed' });
       cleanup.phase = 'completed';
     }
+    if (!canMutate()) return false;
     lease.complete(cleanup.token);
     deleteUninstallCleanup(cleanup.token);
     return true;
@@ -1457,12 +1495,17 @@ async function finishUninstallCleanup(
 }
 
 export async function retryUninstallCleanup(
+  ports: SkillUninstallPorts,
   token: string,
   canMutate: () => boolean,
+  native = false,
+  guarded = native,
+  abandonLegacyLink = false,
 ): Promise<boolean> {
-  const cleanup = readUninstallCleanup(token);
+  const cleanup = readUninstallCleanup(token, false);
   if (!cleanup) return true;
-  const allowed = () => cleanup.ownerId === getCurrentDataOwnerId() && canMutate();
+  if (Boolean(cleanup.nativeTrash) !== native) return false;
+  const allowed = () => cleanup.ownerId === ports.getCurrentDataOwnerId() && canMutate();
   if (!allowed()) return false;
   const releases: Array<() => void> = [];
   let lease: SkillMutationRelease | null = null;
@@ -1472,13 +1515,20 @@ export async function retryUninstallCleanup(
       if (!release) return false;
       releases.push(release);
     }
-    lease = await acquireSharedSkillMutationLease(cleanup.lockNames, token);
+    lease = await acquireSharedSkillMutationLease(cleanup.lockNames, token, { beforeAttempt: () => {
+      if (!allowed()) throw new Error('Skill mutation context changed');
+    } });
     if (!lease) return false;
     // A second process may have completed the same receipt while this caller
     // waited for a lease. Always re-read under the acquired lock.
-    const current = readUninstallCleanup(token);
+    const current = readUninstallCleanup(token, false);
     if (!current) return true;
-    return await finishUninstallCleanup(current, lease, allowed);
+    if (current.ownerId !== cleanup.ownerId || Boolean(current.nativeTrash) !== native) return false;
+    if (abandonLegacyLink && !current.nativeTrash && current.linkOnly && current.phase === 'prepared') {
+      if (!allowed()) return false;
+      return await finishUninstallCleanup(ports, { ...current, version: 2, cancelledBeforeTrash: true }, lease, allowed, guarded);
+    }
+    return await finishUninstallCleanup(ports, current, lease, allowed, guarded);
   } finally {
     await lease?.();
     for (const release of releases) release();
@@ -1486,6 +1536,7 @@ export async function retryUninstallCleanup(
 }
 
 async function shouldRecordAutoSyncIgnore(
+  ports: SkillUninstallPorts,
   skillName: string,
   registryEntry: StoredInstall,
   userId?: string,
@@ -1493,5 +1544,5 @@ async function shouldRecordAutoSyncIgnore(
   if (registryEntry.autoSynced === true) return true;
   if (registryEntry.origin !== 'installed' || registryEntry.autoSynced !== undefined) return false;
   // 兼容 auto-sync 首版：当时 registry 没有 autoSynced 字段，候选集合来自最近一次 auto-sync 配置。
-  return isKnownAutoSyncCandidateSkill(skillName, userId).catch(() => false);
+  return ports.isKnownAutoSyncCandidateSkill(skillName, userId).catch(() => false);
 }

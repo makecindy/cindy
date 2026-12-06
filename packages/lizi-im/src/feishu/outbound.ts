@@ -887,6 +887,10 @@ export async function sendText(userId: string, text: string, opts?: { threadTs?:
   return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
 }
 
+export function sendDirectText(userId: string, text: string): Promise<{ messageId: string }> {
+  return createMessage({ kind: 'open_id', id: userId }, 'text', JSON.stringify({ text }));
+}
+
 /** 直接回复某条消息(非 owner 群 @ 的礼貌回应等 — 不走 lane 锚点)。 */
 export async function replyText(
   replyToMessageId: string,
@@ -1260,6 +1264,10 @@ export function resolveCardLane(messageId: string, chatId: string): string | nul
   const lane = decodeLaneUserId(entry.lane);
   if (!lane || lane.chatId !== chatId) return null;
   return entry.lane;
+}
+
+export function routesOwnerDmCard(userId: string): boolean {
+  return Boolean(ownerGuard.firstAllowed() && decodeLaneUserId(userId));
 }
 
 export async function sendInteractive(

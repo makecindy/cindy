@@ -1,10 +1,39 @@
 {
+  "questions": {
+    "title": "Navigasi pertanyaan",
+    "current": "Sedang dilihat",
+    "loadEarlier": "Muat pertanyaan sebelumnya",
+    "loading": "Memuat…",
+    "count_one": "{{count}} pertanyaan",
+    "count_other": "{{count}} pertanyaan",
+    "attachments_one": "{{count}} lampiran",
+    "attachments_other": "{{count}} lampiran",
+    "all": "Semua",
+    "mine": "Saya",
+    "showAll": "Tampilkan semua pertanyaan",
+    "onlyMine": "Tampilkan hanya pertanyaan saya"
+  },
   "githubPrs": {
     "status": {
       "open": "Terbuka",
       "draft": "Draf",
       "merged": "Sudah di-merge",
       "closed": "Ditutup"
+    },
+    "details": {
+      "comments": "Komentar",
+      "unresolvedCount": "{{count}} belum selesai",
+      "approvals": "Persetujuan",
+      "approved": "Disetujui",
+      "changesRequested": "Perubahan diminta",
+      "reviewRequired": "Perlu ditinjau",
+      "running": "Berjalan",
+      "queued": "Dalam antrean",
+      "openProvider": "Buka di {{provider}}",
+      "checks": "Pemeriksaan",
+      "passed": "Lulus",
+      "failed": "Gagal",
+      "skipped": "Dilewati atau netral"
     },
     "statusUnavailable": "Status belum dimuat",
     "title": "Kelola tautan PR",
@@ -316,6 +345,8 @@
     }
   },
   "screen": {
+    "taskMoved": "Tugas ini sekarang berlanjut di {{name}}. Salinan ini hanya baca.",
+    "taskMoving": "Memindahkan ke {{name}}… Tugas tidak menerima pesan baru sampai pemindahan selesai.",
     "fileUploadFailed": "Tidak bisa mengunggah “{{name}}”. {{reason}}",
     "thinking": "Berpikir…",
     "replyStreaming": "Membuat…",
@@ -764,7 +795,7 @@
     "MODEL_SELECTION_UNAVAILABLE": "Model yang dipilih tidak lagi tersedia dari penyedianya. Periksa koneksi di Pengaturan atau pilih model lain yang tersedia.",
     "MODEL_CATALOG_UNCONFIRMED": "Daftar model tidak dapat dikonfirmasi. Model pilihan kamu tetap disimpan. Muat ulang daftar model lalu coba lagi.",
     "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Pesan tidak terkirim. Cindy tidak dapat memastikan catatan keamanan tepat waktu.",
-    "HARNESS_SWITCH_NOT_READY": "Pergantian Harness belum selesai. Lihat detail kesalahan dan coba lagi setelah Harness siap.",
+    "HARNESS_SWITCH_NOT_READY": "Pergantian Harness belum selesai. Coba lagi sebentar lagi.",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "Akun yang tersedia untuk model ini sudah mencapai batas penggunaan. Beralih model atau lanjutkan setelah kuota direset.",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "Tidak ada komputer di grup penyedia yang bisa menjalankan tugas ini saat ini. Mungkin semuanya offline, dijeda, sedang cooldown, atau tidak punya model ini. Periksa komputer di grup pada halaman “Jarak jauh & berbagi” penyedia ini di komputer.",
     "REMOTE_DAEMON_CLOSED": "Koneksi jarak jauh terputus, mungkin sedang diperbarui. Giliran ini sudah berakhir; kirim ulang pesannya.",

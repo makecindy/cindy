@@ -23,6 +23,7 @@ export interface PluginTaskRoute {
 export function isPluginTaskAgentDeviceId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value) && value !== 'local';
 }
+
 export const PLUGIN_TASK_PERMISSION_MODES = ['ask', 'auto', 'bypassPermissions'] as const;
 export type PluginTaskPermissionMode = (typeof PLUGIN_TASK_PERMISSION_MODES)[number];
 export function isPluginTaskPermissionMode(value: unknown): value is PluginTaskPermissionMode {
@@ -110,6 +111,15 @@ export interface PluginTeamPlan {
   task?: string;
   items: Array<{label: string; workingDir: string; route: PluginTaskRoute; task?: string}>;
 }
+/**
+ * Worker permission a plugin may set for its own team in startTeam. It applies to that team only
+ * and never rewrites the user's global Worker preference; Full access needs a Full access coordinator.
+ */
+export const PLUGIN_TEAM_WORKER_PERMISSION_MODES = ['auto', 'bypassPermissions'] as const;
+export type PluginTeamWorkerPermissionMode = (typeof PLUGIN_TEAM_WORKER_PERMISSION_MODES)[number];
+export function isPluginTeamWorkerPermissionMode(value: unknown): value is PluginTeamWorkerPermissionMode {
+  return value === 'auto' || value === 'bypassPermissions';
+}
 /** UTF-16 JSON characters, including escaping; reject rather than truncate scope. */
 export const PLUGIN_TEAM_PLAN_MAX_JSON_CHARS = 1_048_576;
 export const PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS = PLUGIN_TEAM_PLAN_MAX_JSON_CHARS + 65_536;
@@ -173,10 +183,11 @@ export type PluginTaskRequest = (
   | { type: 'tasks-request'; kind: 'archive'; taskId: string }
   | { type: 'tasks-request'; kind: 'list'; after?: string; limit?: number }
   | { type: 'tasks-request'; kind: 'get'; taskId: string }
-  | { type: 'tasks-request'; kind: 'startTeam' | 'getTeam'; taskId: string }
+  | { type: 'tasks-request'; kind: 'startTeam'; taskId: string; workerPermissionMode?: PluginTeamWorkerPermissionMode }
+  | { type: 'tasks-request'; kind: 'getTeam'; taskId: string }
   | { type: 'tasks-request'; kind: 'setTeamPlan'; taskId: string; plan: PluginTeamPlan }
   | { type: 'tasks-request'; kind: 'releaseWorker'; taskId: string; workerId: string; completedAt: number }
-  | { type: 'tasks-request'; kind: 'requestWriteAccess'; taskId: string; mode?: 'acceptEdits' | 'auto' }
+  | { type: 'tasks-request'; kind: 'requestWriteAccess'; taskId: string; mode?: 'acceptEdits' | 'auto' | 'bypassPermissions' }
   | { type: 'tasks-request'; kind: 'readMessages'; taskId: string; progressForRun?: string; after?: string; limit?: number }
   | {
       type: 'tasks-request';

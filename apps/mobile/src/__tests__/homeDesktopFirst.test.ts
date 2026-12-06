@@ -577,9 +577,10 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('const attention = item.pendingInteractionCount > 0');
     expect(source).toContain('|| (item.scheduleInfo?.unreadCount ?? 0) > 0');
     expect(source).toContain('|| item.liveActivity?.attention === true;');
-    // 提醒点已从行首 icon 角标移到行右侧状态槽(替代时间位),五档判定与桌面
+    // 提醒点位于行右侧(双行落在预览行右下角、单行留在标题行尾替代任务信息),五档判定与桌面
     // sidebarRightStatus 对齐:error 红 > awaiting TapTap 蓝 > running spinner > 完成绿 > 时间。
     expect(source).toContain('resolveMobileSessionRowStatus(item, sessionIsRunning, groupExpanded)');
+    expect(source).toContain('resolveMobileSessionRowRightSlots(rightStatus, showPreviewLine)');
     expect(source).toContain('styles.sessionRightDot');
     expect(source).toContain('<SessionRightSpinner');
     expect(source).not.toContain('sessionAttentionDot');
@@ -712,7 +713,19 @@ describe('mobile home desktop-first surface', () => {
     expect(sessionRowSource).not.toContain('numberOfLines={2}');
     // 相对时间下沉到独家订阅分钟心跳的叶子组件(行主体 memo 化后由它单独保鲜,风暴修复)
     // 时间槽改由「任务信息」渲染,时间仍是其中独家订阅分钟心跳的叶子组件。
+    // 双行列表 / 置顶卡片有预览行时,标题行常显任务信息、状态指示器落在第二行右下角(对齐桌面 SessionCard);
+    // 单行文字模式无预览行时,状态指示器仍在标题行尾替代任务信息(对齐桌面 SessionItem)。
     expect(sessionRowSource).toContain('<HomeSessionInfoMeta item={item} textStyle={styles.sessionTime} />');
+    const titleRowEnd = sessionRowSource.indexOf('{showPreviewLine ? (');
+    expect(titleRowEnd).toBeGreaterThan(-1);
+    const titleRowSection = sessionRowSource.slice(sessionRowSource.indexOf('styles.sessionTitleRow'), titleRowEnd);
+    const previewRowSection = sessionRowSource.slice(titleRowEnd);
+    expect(titleRowSection).toContain('{showTitleMeta ? (');
+    expect(titleRowSection).toContain("{statusRow === 'title' ? rightStatusIndicator : null}");
+    expect(previewRowSection).toContain("{statusRow === 'preview' ? rightStatusIndicator : null}");
+    expect(previewRowSection.indexOf('styles.sessionTrailingIcons')).toBeLessThan(
+      previewRowSection.indexOf("{statusRow === 'preview' ? rightStatusIndicator : null}"),
+    );
     const infoMeta = readSource('src/session/HomeSessionInfoMeta.tsx');
     expect(infoMeta).toContain('<SessionRelativeTime lastActivityAt={item.lastActivityAt}');
     expect(infoMeta).toContain('formatRemoteSessionSidebarTime(lastActivityAt)');

@@ -1,6 +1,12 @@
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
-import { beginBotGroupDetailRead, cachedBotGroupDetail, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
+import {
+  beginBotGroupDetailRead,
+  cachedBotGroupDetail,
+  forgetBotGroupDetail,
+  preloadBotGroupDetail,
+} from './botGroupDetailCache';
+import { botOpenRoute } from './botNavigation';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
 import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } from '@cindy/maker-shared/bot-group-unread-window';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
@@ -167,7 +173,13 @@ import {
   openBotGroupPlan,
   type BotGroupUnreadBoundary,
 } from './botGroupPresentation';
-import { botGroupApi, editBotGroupPlanStep, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
+import { botGroupApi, editBotGroupPlanStep, getBotGroupListSnapshot, runBotGroupPlanAction, setBotGroupAutoContinue, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
+import {
+  isRecoverableOnAuthStateChange,
+  isSameOwnerAuthenticatedState,
+  nonRetryableChatAuthErrorCode,
+} from './chatError';
+import { preloadBotGroupSettingsDrawer } from './botRoutePreload';
 import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 import { useGroupMentionHistory, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
 import {
@@ -413,8 +425,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     return localBots.some(bot => bot.id === member.botId && bot.status !== 'archived');
   }, [localBots]);
   const openMemberDirectChat = useCallback((member: BotGroupMemberView) => {
+    const localBot = localBots.find(bot => bot.id === member.botId);
+    if (localBot) {
+      const { to, state } = botOpenRoute(localBot);
+      if (state) navigate(to, { state });
+      else navigate(to);
+      return;
+    }
     navigate(`/bots/${encodeURIComponent(member.botId)}`);
-  }, [navigate]);
+  }, [localBots, navigate]);
   const quoteDraftScope = useRef(captureDraftRecoveryScope(attachmentScope)).current;
   /** 引用回复 waiting in this group's composer; the page is rebuilt per group. */
   const [quoteDraft, setQuoteDraft] = useState<BotGroupQuoteView | null>(
@@ -516,6 +535,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     let hasTimeline = stateRef.current.kind === 'ready';
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let readAfter = 0;
+    let haltedAuthCode: string | null = null;
+    let authRecoveryEpoch = 0;
     const clearRetry = () => {
       clearTimeout(retryTimer);
       retryTimer = undefined;
@@ -542,6 +563,14 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       const readToken = beginBotGroupTimelineRead();
       const settleReactions = reactionReads.beginRead();
       const owner = getDataOwnerGeneration();
+      const requestAuthRecovery = authRecoveryEpoch;
+      const settleAuthFailure = (code: string) => {
+        clearRetry();
+        haltedAuthCode = null;
+        if (!isRecoverableOnAuthStateChange(code)) return;
+        if (authRecoveryEpoch !== requestAuthRecovery) load(additionalSources, changedIds);
+        else haltedAuthCode = code;
+      };
       const api = botGroupApi();
       const isCurrent = () => !cancelled && current === version && isDataOwnerGenerationCurrent(owner);
       // Reads run one at a time, so a result is never older than what is on screen; only the
@@ -555,7 +584,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         const cacheDetail = beginBotGroupDetailRead(owner, groupId, direct);
         const displayed = stateRef.current;
         const readAttachmentSeq = attachmentSeqRef.current;
-        if (!hasTimeline && reloadVersion === 0) void preloadBotGroupDetail(groupId, direct).then(cached => {
+        // 本地群聊摘要不带 serverBacked=true，其 getBotGroup 本身就是本地 SQLite 直读且不支持 cacheOnly，
+        // 跳过重复预读；未加载列表、直聊或已升级别名仍保留磁盘缓存预读路径。
+        const listedGroup = !direct
+          ? getBotGroupListSnapshot().groups.find((item) => item.id === groupId)
+          : undefined;
+        const knownLocalGroup = listedGroup !== undefined && listedGroup.serverBacked !== true;
+        if (!hasTimeline && reloadVersion === 0 && !knownLocalGroup) void preloadBotGroupDetail(groupId, direct).then(cached => {
           if (!cached || hasTimeline || !isCurrent()) return;
           hasTimeline = true;
           const cachedGroup = applyBufferedAttachmentsToGroup(cached, readAttachmentSeq);
@@ -587,6 +622,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         // the already queued read starts after the delta and reconciles everything.
         if (result.ok && readDeltaVersion !== deltaVersion) return;
         if (result.ok) {
+          haltedAuthCode = null;
           hasTimeline = true;
           const nextGroup = applyBufferedAttachmentsToGroup(result.group, readAttachmentSeq);
           cacheDetail(nextGroup);
@@ -634,7 +670,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             const refreshed = await refreshPendingBotGroupAttachments(displayed.older, latestFrom, async (before) => {
               const pageSeq = attachmentSeqRef.current;
               const page = await api.getBotGroup(groupId, { ...(direct ? { conversationKind: 'direct' as const } : {}), beforeSequence: before });
-              if (!page.ok || !isCurrent() || !acceptHistoryPage(page.group, nextGroup.historyRevision)) return null;
+              if (!isCurrent()) return null;
+              if (!page.ok) {
+                if (isRecoverableOnAuthStateChange(page.errorCode)) settleAuthFailure(page.errorCode);
+                return null;
+              }
+              if (!acceptHistoryPage(page.group, nextGroup.historyRevision)) return null;
               const patched = applyBufferedAttachments(page.group.messages, pageSeq);
               for (const message of patched) received.add(message);
               return patched;
@@ -648,6 +689,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             }
           }
         } else if (result.errorCode === 'NOT_FOUND' || result.errorCode === 'PERMISSION_DENIED') {
+          haltedAuthCode = null;
           // A disk read started beside this request may finish after the rejection.
           // It must never restore a conversation whose access was just revoked.
           forgetBotGroupDetail(groupId);
@@ -662,17 +704,28 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           // Keep a timeline that is already on screen; only a first read fails loudly.
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
           if (['REQUEST_TIMEOUT', 'SERVICE_ERROR', 'CHAT_UNAVAILABLE', 'HOST_NOT_READY', 'INTERNAL'].includes(result.errorCode)) {
+            haltedAuthCode = null;
             retryRead(owner, additionalSources, changedIds, result.retryAt);
+          } else if (isRecoverableOnAuthStateChange(result.errorCode)) {
+            settleAuthFailure(result.errorCode);
+          } else {
+            haltedAuthCode = null;
           }
         }
-      } catch {
+      } catch (error) {
         if (isApplicable()) {
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
-          retryRead(owner, additionalSources, changedIds);
+          const authCode = nonRetryableChatAuthErrorCode(error);
+          if (!authCode) {
+            haltedAuthCode = null;
+            retryRead(owner, additionalSources, changedIds);
+          } else {
+            settleAuthFailure(authCode);
+          }
         }
       } finally {
         inFlight = false;
-        if (queued && !cancelled && !readAfter) load();
+        if (queued && !haltedAuthCode && !cancelled && isDataOwnerGenerationCurrent(owner)) load();
       }
     };
     /**
@@ -684,8 +737,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       if (inFlight || readAfter > Date.now()) {
         queued = { sources: [...new Set([...(queued?.sources ?? []), ...additionalSources])],
           changed: [...new Set([...(queued?.changed ?? []), ...changedIds])] };
+        if (!inFlight && retryTimer === undefined) retryRead(getDataOwnerGeneration(), [], [], readAfter);
         return;
       }
+      readAfter = 0;
       const pending = queued;
       queued = null;
       void run([...(pending?.sources ?? []), ...additionalSources], [...(pending?.changed ?? []), ...changedIds]);
@@ -840,6 +895,17 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         }
         load();
       }) ?? (() => {});
+    const unsubscribeAuth = window.electronAPI?.onAuthStateChange?.((authState) => {
+      if (cancelled) return;
+      if (!isSameOwnerAuthenticatedState(authState, getDataOwnerGeneration())) return;
+      if (isRecoverableOnAuthStateChange(haltedAuthCode)) {
+        haltedAuthCode = null;
+        authRecoveryEpoch += 1;
+        load();
+      } else if (inFlight) {
+        authRecoveryEpoch += 1;
+      }
+    }) ?? (() => {});
     return () => {
       cancelled = true;
       queued = null;
@@ -850,6 +916,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       loadRef.current = () => {};
       resetHistoryRef.current = () => {};
       unsubscribe();
+      unsubscribeAuth();
     };
   }, [groupId, reloadVersion, navigate, acceptHistoryPage, reactionReads, applyBufferedAttachments, applyBufferedAttachmentsToGroup, recordBufferedMessageUpdates]);
 
@@ -1419,6 +1486,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           <ChromeIconButton
             tooltip={settingsLabel}
             onClick={openSettings}
+            onMouseEnter={preloadBotGroupSettingsDrawer}
+            onFocus={preloadBotGroupSettingsDrawer}
             aria-label={settingsLabel}
             className="shrink-0 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             style={WINDOW_NO_DRAG_STYLE}
@@ -1433,6 +1502,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         <button
           type="button"
           onClick={direct ? undefined : openSettings}
+          onMouseEnter={direct ? undefined : preloadBotGroupSettingsDrawer}
+          onFocus={direct ? undefined : preloadBotGroupSettingsDrawer}
           disabled={direct}
           title={names}
           className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left hover:bg-[var(--surface-hover)]"

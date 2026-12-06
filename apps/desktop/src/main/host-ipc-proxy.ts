@@ -39,6 +39,7 @@ import {
   HOST_IPC_PROTOCOL,
   HOST_IPC_REJECTION,
   checkHostIpcValue,
+  findHostIpcEntry,
   hostIpcFingerprint,
   hostIpcPath,
   type HostIpcEntry,
@@ -90,6 +91,11 @@ interface Reply { readonly status: number; readonly body: unknown }
 const unsupported = (entry: HostIpcEntry) => createIpcError(
   'UNSUPPORTED_CAPABILITY', `Capability ${entry.channel} is not supported in host client mode`,
 );
+
+const GROUP_SCHEDULE_CHANNELS = new Set([
+  'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
+  'maker:schedule:list-runs', 'maker:schedule:update',
+]);
 
 const HOST_STOPPING = 'host_stopping';
 
@@ -361,8 +367,20 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   ): Promise<unknown> {
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
-    const fingerprint = hostIpcFingerprint(entry);
     const offered = await negotiated(instance);
+    if (GROUP_SCHEDULE_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else if (entry.access === 'write') {
+        const input = args[entry.channel === 'maker:schedule:update' ? 1 : 0];
+        if (input && typeof input === 'object' && 'groupDelivery' in input) {
+          if (extended) throw unsupported(extended);
+          throw unsupported(entry);
+        }
+      }
+    }
+    const fingerprint = hostIpcFingerprint(entry);
     document?.signal.throwIfAborted();
     if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) throw unsupported(entry);
     // JSON.stringify turns trailing `undefined` array elements into `null`, which would fail
@@ -461,6 +479,7 @@ export function registerHostIpcProxies(input: {
   readonly proxy: HostIpcProxy;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
+  readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
   readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => void) => void;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
@@ -498,7 +517,8 @@ export function registerHostIpcProxies(input: {
     rawHandle(entry.channel, async (event, ...args) => {
       admit(event);
       const { id, abort } = currentDocument(event.sender);
-      return input.proxy.invoke(entry, args, { id, signal: abort.signal });
+      const document = { id, signal: abort.signal };
+      return input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
     });
   }
   return entries.map((entry) => entry.channel);

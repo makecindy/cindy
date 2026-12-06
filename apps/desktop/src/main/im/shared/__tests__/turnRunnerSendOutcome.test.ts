@@ -92,6 +92,7 @@ const mocks = vi.hoisted(() => ({
   rejectAllPending: vi.fn<(reason: string, owner?: symbol) => Array<{ requestId: string; messageId: string }>>(() => []),
   registerPending: vi.fn(),
   registerPendingExternal: vi.fn(),
+  forgetSharedPending: vi.fn(),
   buildPermissionCard: vi.fn(),
   buildAskUserCard: vi.fn(),
   buildPlanReviewCard: vi.fn(),
@@ -103,6 +104,8 @@ const mocks = vi.hoisted(() => ({
   peekGoalInactiveNote: vi.fn(async (): Promise<string | null> => null),
 }));
 
+const taskMove = vi.hoisted(() => ({ notice: vi.fn((_sessionId: string): string | null => null) }));
+vi.mock('../taskMoveNotice.js', () => ({ taskMoveImNotice: taskMove.notice }));
 vi.mock('../../../logger', () => ({
   createLogger: () => mocks.logger,
 }));
@@ -189,6 +192,7 @@ vi.mock('../pendingInteractions', () => ({
   cancelPending: mocks.cancelPending,
   registerPending: mocks.registerPending,
   registerPendingExternal: mocks.registerPendingExternal,
+  forgetSharedPending: mocks.forgetSharedPending,
   rejectAllPending: mocks.rejectAllPending,
 }));
 
@@ -364,6 +368,7 @@ const fakeCards = {
   buildControlPickerCard: vi.fn(),
   buildControlSessionPickerCard: vi.fn(),
   buildResolvedCard: vi.fn(),
+  buildResolvedPermissionCard: vi.fn(() => ({ title: 'resolved', body: 'ok', buttons: [] })),
   buildPermissionModeFixCard: vi.fn(() => ({ title: 'fix', body: 'fix', buttons: [] })),
 } as unknown as ImCardBuilders;
 
@@ -2583,6 +2588,19 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     expect(onTurnComplete).toHaveBeenCalledTimes(1);
     expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledTimes(1);
     expect(mocks.feishuIm.sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells the chat where the task went when it moved to another computer', async () => {
+    setupSession(async () => ({ accepted: false, reason: 'cancelled-before-dispatch' }));
+    taskMove.notice.mockReturnValueOnce('这个任务已搬到「Office Mac」继续');
+    await runDefaultTurn();
+    await flushMicrotasks();
+
+    expect(mocks.feishuIm.sendText).toHaveBeenCalledExactlyOnceWith(
+      'ou_user',
+      '这个任务已搬到「Office Mac」继续',
+      { threadTs: undefined },
+    );
   });
 
   it('早期拒绝兜底发送认领暂存 opener, 避免排空后再发一份', async () => {
@@ -7560,6 +7578,504 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       } finally {
         mocks.desktopSessionRows.mockResolvedValue([]);
         vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      { path: 'prepared', prepareUnhealthySession: vi.fn(async () => undefined) },
+      { path: 'pre-wire', prepareUnhealthySession: undefined },
+    ])('checks cold IM authorization after the $path route switch and before wiring', async ({ prepareUnhealthySession }) => {
+      const deadRow: ImSessionRow = {
+        id: SESSION_ID,
+        workingDir: '/tmp/workspace',
+        workspaceKind: 'dialogue',
+        agentKind: 'pi',
+        model: 'grok-4.7',
+        effort: 'high',
+        permissionMode: 'bypassPermissions',
+        fastMode: false,
+        sdkSessionId: null,
+        remoteHostId: null,
+        providerId: 'custom-dead',
+        agentDeviceId: null,
+      };
+      const healthyRow: ImSessionRow = {
+        ...deadRow,
+        providerId: 'custom-healthy',
+        model: 'grok-4.7',
+      };
+      let currentRow = deadRow;
+      let switchSucceeds = true;
+      const sentMessages: unknown[] = [];
+      const createdOpts: Array<{ providerId?: string | null }> = [];
+      const harness = createSessionHarness(async (msg) => {
+        sentMessages.push(msg);
+        return { accepted: true };
+      }, SESSION_ID);
+
+      mocks.findActiveSession.mockImplementation(async () => currentRow);
+      mocks.peekSessionById.mockImplementation(async () => currentRow);
+      mocks.listProviders.mockResolvedValue([
+        {
+          id: 'custom-dead',
+          name: 'Dead',
+          type: 'openai-compatible',
+          connected: false,
+          agents: ['pi'],
+          routing: { pi: { authStrategy: 'api-key-header' } },
+          models: { pi: [{ id: 'grok-4.7', name: 'Grok 4.7', mode: 'chat' }] },
+        },
+        {
+          id: 'custom-healthy',
+          name: 'Healthy',
+          type: 'openai-compatible',
+          connected: true,
+          agents: ['pi'],
+          routing: { pi: { authStrategy: 'api-key-header' } },
+          models: { pi: [{ id: 'grok-4.7', name: 'Grok 4.7', mode: 'chat' }] },
+        },
+      ]);
+      mocks.hasCustomProviderKey.mockImplementation((id: string) => id === 'custom-healthy');
+      mocks.getMaker.mockReturnValue({
+        getSession: vi.fn(() => undefined),
+        createSession: vi.fn(async (opts: { providerId?: string | null }) => {
+          createdOpts.push(opts);
+          return harness.session;
+        }),
+        recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        on: vi.fn(() => () => {}),
+      });
+
+      const releaseSwitch = vi.fn();
+      const acquirePendingAgentSwitch = vi.fn(async () => {
+        if (switchSucceeds) currentRow = healthyRow;
+        return releaseSwitch;
+      });
+      const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        acquirePendingAgentSwitch,
+        prepareUnhealthySession,
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+      });
+
+      // Case 1: 锁内智能路由切到健康来源 -> 不提前报 missing_auth，直接按新健康源建会话并派发
+      const okDispatch = await localRunner.dispatchAgentTurn({
+        botContextId: BOT_ID,
+        userId: USER_ID,
+        text: '测试智能路由发前切源',
+        attachments: [],
+        userMessageId: 'msg-smart-auth-1',
+        queueMode: 'external',
+        beforeProviderStart: async () => {},
+      });
+      expect(okDispatch.kind).toBe('accepted');
+      expect(acquirePendingAgentSwitch).toHaveBeenCalled();
+      expect(createdOpts[0]?.providerId).toBe('custom-healthy');
+      expect(sentMessages).toHaveLength(1);
+      harness.emit({ type: 'text', data: { text: '切源回复成功', isFinal: true } });
+      harness.emit({ type: 'done', data: {} });
+      if (okDispatch.kind === 'accepted') await okDispatch.terminal;
+      await localRunner.disposeAllSessions();
+
+      // Case 2: 锁内智能路由未能切离断开来源 -> 复核后仍以 missing_auth 拒绝且不建会话
+      currentRow = deadRow;
+      switchSucceeds = false;
+      acquirePendingAgentSwitch.mockClear();
+      releaseSwitch.mockClear();
+      createdOpts.length = 0;
+      sentMessages.length = 0;
+      const rejectedDispatch = await localRunner.dispatchAgentTurn({
+        botContextId: BOT_ID,
+        userId: USER_ID,
+        text: '全员不可用时仍应报缺授权',
+        attachments: [],
+        userMessageId: 'msg-smart-auth-2',
+        queueMode: 'external',
+        beforeProviderStart: async () => {},
+      });
+      expect(rejectedDispatch).toEqual({ kind: 'rejected', reason: 'missing_auth' });
+      expect(acquirePendingAgentSwitch).toHaveBeenCalledOnce();
+      expect(releaseSwitch).toHaveBeenCalledOnce();
+      expect(createdOpts).toHaveLength(0);
+      expect(sentMessages).toHaveLength(0);
+      await localRunner.disposeAllSessions();
+    });
+  });
+
+  describe('permission prompts and stream preservation', () => {
+    const makeStreamHandle = (id: string) => ({
+      messageId: id,
+      append: vi.fn(),
+      replace: vi.fn(),
+      finalize: vi.fn(async (_text: string, _opts?: unknown) => undefined),
+      addExtraImageAbsPath: vi.fn(),
+      close: vi.fn(),
+    });
+
+    // 生产入口与可观察结果：createTurnRunner -> handleInteractionFor(sharedPermission) -> startStreamingText / replace / finalize / sendInteractiveCard。
+    // Bug 或规则依据：Telegram 群授权卡经 deliverToOwnerDm 改投机器人所属用户的私聊、原群无卡片也不发 dmRoutedNotice；此前无条件调用 finalizeActiveStream 导致连续权限提示把同一轮回复拆成多条永久消息。
+    // 现有覆盖缺口：既有测试未覆盖群 lane 连续/重叠权限提示下的流式载体保活与原地等待提示。
+    // 最小失败输入与 tier：unit，routesOwnerDmCard=true 且无 dmRoutedNotice 的群轮次触发两次重叠 + 一次连续共享权限请求并完成。
+    it('keeps a single group stream across consecutive and overlapping owner-DM permissions without splitting', async () => {
+      const h = setupSession(async () => ({ accepted: true }));
+      const stream = makeStreamHandle('tg-group-stream-1');
+      const groupIm = {
+        ...mocks.feishuIm,
+        startStreamingText: vi.fn(async () => stream),
+        sendInteractiveCard: vi.fn(async () => ({ messageId: 'dm-card-1' })),
+        updateInteractiveCard: vi.fn(async () => undefined),
+        routesOwnerDmCard: vi.fn((lane: string) => lane.startsWith('g/')),
+      };
+      mocks.buildPermissionCard.mockImplementation((req: { toolName: string }) => ({
+        title: `Approve ${req.toolName}`,
+        body: `Allow ${req.toolName}?`,
+        buttons: [{ id: 'allow', label: '允许' }],
+      }));
+      const decideByRequestId = new Map<string, (decision: InteractionDecision) => void>();
+      mocks.registerPendingExternal.mockImplementation(
+        (requestId: string, _kind: string, _msgId: string, decide: (decision: InteractionDecision) => void) => {
+          decideByRequestId.set(requestId, decide);
+        },
+      );
+      const telegramLikeAdapter: ImChannelAdapter = {
+        ...fakeAdapter,
+        channel: 'telegram',
+        im: groupIm as unknown as ChannelIM,
+        output: { kind: 'rich-card', im: groupIm as unknown as ChannelIM },
+        ui: {
+          ...ui,
+          cards: {
+            ...ui.cards,
+            permission: { ...ui.cards.permission, dmRoutedNotice: undefined },
+          },
+        },
+      };
+      const localRunner = createTurnRunner(telegramLikeAdapter, fakeRepo, fakeCards);
+      try {
+        const onTurnComplete = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: 'tg-bot',
+          userId: 'g/-100200',
+          userMessageId: '-100200:90',
+          text: 'check this pdf',
+          attachments: [],
+          onTurnComplete,
+        });
+
+        h.emit({ type: 'tool_use', data: { toolName: 'WebFetch', toolUseId: 'tu-1', input: { url: 'https://example.com/a.pdf' } } });
+        h.emit({ type: 'text', data: { text: '我先看一下这份文档。', isFinal: true } });
+        await waitForAssertion(() => expect(groupIm.startStreamingText).toHaveBeenCalledTimes(1));
+
+        // Overlapping permission #1 and #2 routed to Owner DM.
+        const perm1 = h.dispatchInteraction({ kind: 'permission', requestId: 'perm-1', toolName: 'WebFetch', input: { url: 'https://example.com/a.pdf' } });
+        const perm2 = h.dispatchInteraction({ kind: 'permission', requestId: 'perm-2', toolName: 'Bash', input: { command: 'pdftotext a.pdf' } });
+        await waitForAssertion(() => expect(groupIm.sendInteractiveCard).toHaveBeenCalledTimes(2));
+        expect(stream.finalize).not.toHaveBeenCalled();
+        expect(groupIm.startStreamingText).toHaveBeenCalledTimes(1);
+        expect(groupIm.sendInteractiveCard).toHaveBeenNthCalledWith(
+          1,
+          'g/-100200',
+          expect.objectContaining({ title: 'Approve WebFetch' }),
+          expect.objectContaining({ deliverToOwnerDm: true, ownerDmSourceMessageId: '-100200:90' }),
+        );
+        await waitForAssertion(() => {
+          expect(String(stream.replace.mock.calls.at(-1)?.[0] ?? '')).toContain('等待授权 · 需要你确认');
+        });
+
+        // Resolve perm-1 while perm-2 is still pending -> notice stays visible.
+        decideByRequestId.get('perm-1')!({ kind: 'permission', behavior: 'allow' });
+        await expect(perm1).resolves.toMatchObject({ behavior: 'allow' });
+        await flushMicrotasks();
+        expect(String(stream.replace.mock.calls.at(-1)?.[0] ?? '')).toContain('等待授权 · 需要你确认');
+
+        // Resolve perm-2 -> notice clears in-place without finalizing stream.
+        decideByRequestId.get('perm-2')!({ kind: 'permission', behavior: 'allow' });
+        await expect(perm2).resolves.toMatchObject({ behavior: 'allow' });
+        await waitForAssertion(() => {
+          expect(String(stream.replace.mock.calls.at(-1)?.[0] ?? '')).not.toContain('等待授权 · 需要你确认');
+        });
+        expect(stream.finalize).not.toHaveBeenCalled();
+
+        // Consecutive permission #3 after resumption -> still same stream.
+        h.emit({ type: 'tool_use', data: { toolName: 'Read', toolUseId: 'tu-2', input: { path: '/tmp/a.txt' } } });
+        const perm3 = h.dispatchInteraction({ kind: 'permission', requestId: 'perm-3', toolName: 'Read', input: { path: '/tmp/a.txt' } });
+        await waitForAssertion(() => expect(groupIm.sendInteractiveCard).toHaveBeenCalledTimes(3));
+        await waitForAssertion(() => {
+          expect(String(stream.replace.mock.calls.at(-1)?.[0] ?? '')).toContain('等待授权 · 需要你确认');
+        });
+        decideByRequestId.get('perm-3')!({ kind: 'permission', behavior: 'allow' });
+        await expect(perm3).resolves.toMatchObject({ behavior: 'allow' });
+
+        // Final answer and done -> exactly one startStreamingText and one finalize.
+        h.emit({ type: 'text', data: { text: '完整总结如下：一切正常。', isFinal: true } });
+        h.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+
+        expect(groupIm.startStreamingText).toHaveBeenCalledTimes(1);
+        expect(stream.finalize).toHaveBeenCalledTimes(1);
+        expect(stream.finalize).toHaveBeenCalledWith(
+          '完整总结如下：一切正常。',
+          expect.anything(),
+        );
+      } finally {
+        await localRunner.disposeAllSessions();
+      }
+    });
+
+    // 生产入口与可观察结果：createTurnRunner -> handleInteractionFor(owner DM) -> handleTurnErrorAsync。
+    // Bug 或规则依据：错误路径不置 turn.done，若未清理 pendingInteractionNotices，错误终稿会永久残留「等待授权 · 需要你确认」。
+    // 现有覆盖缺口：此前无个人 IM 侧 pendingInteractionNotices 的错误收口清理测试。
+    // 最小失败输入与 tier：unit，群授权挂起期间触发终态 error，验证错误终稿不含等待授权提示。
+    it('clears the in-place awaiting-permission notice when a group turn terminates with an error', async () => {
+      const h = setupSession(async () => ({ accepted: true }));
+      const stream = makeStreamHandle('tg-group-stream-err');
+      const groupIm = {
+        ...mocks.feishuIm,
+        startStreamingText: vi.fn(async () => stream),
+        sendInteractiveCard: vi.fn(async () => ({ messageId: 'dm-card-err' })),
+        updateInteractiveCard: vi.fn(async () => undefined),
+        routesOwnerDmCard: vi.fn((lane: string) => lane.startsWith('g/')),
+      };
+      mocks.buildPermissionCard.mockReturnValue({
+        title: 'Approve Bash',
+        body: 'Allow Bash?',
+        buttons: [{ id: 'allow', label: '允许' }],
+      });
+      const telegramLikeAdapter: ImChannelAdapter = {
+        ...fakeAdapter,
+        channel: 'telegram',
+        im: groupIm as unknown as ChannelIM,
+        output: { kind: 'rich-card', im: groupIm as unknown as ChannelIM },
+        ui: {
+          ...ui,
+          cards: {
+            ...ui.cards,
+            permission: { ...ui.cards.permission, dmRoutedNotice: undefined },
+          },
+        },
+      };
+      const localRunner = createTurnRunner(telegramLikeAdapter, fakeRepo, fakeCards);
+      try {
+        const onTurnComplete = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: 'tg-bot',
+          userId: 'g/-100200',
+          userMessageId: '-100200:91',
+          text: 'run command',
+          attachments: [],
+          onTurnComplete,
+        });
+        h.emit({ type: 'tool_use', data: { toolName: 'Bash', toolUseId: 'tu-err', input: { command: 'ls' } } });
+        const permPromise = h.dispatchInteraction({ kind: 'permission', requestId: 'perm-err', toolName: 'Bash', input: { command: 'ls' } });
+        await waitForAssertion(() => {
+          expect(String(stream.replace.mock.calls.at(-1)?.[0] ?? '')).toContain('等待授权 · 需要你确认');
+        });
+
+        h.emit({ type: 'error', data: { message: 'boom', isTerminal: true } });
+        await waitForAssertion(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+        await permPromise;
+
+        expect(stream.finalize).toHaveBeenCalledTimes(1);
+        const finalizedText = String(stream.finalize.mock.calls[0]?.[0] ?? '');
+        expect(finalizedText).toContain('boom');
+        expect(finalizedText).not.toContain('等待授权 · 需要你确认');
+      } finally {
+        await localRunner.disposeAllSessions();
+      }
+    });
+
+    it.each([false, true])('delivers queued images on terminal error after ending the interaction stream (opener consumed: %s)', async (openerConsumed) => {
+      const h = setupSession(async () => ({ accepted: true }));
+      const stream = makeStreamHandle('dm-stream-error');
+      const generatedImage = '/media/terminal-error.png';
+      const inputMessageId = '111:10';
+      const dmIm = {
+        ...mocks.feishuIm,
+        startStreamingText: vi.fn(async () => stream),
+        sendInteractiveCard: vi.fn(async () => ({ messageId: 'dm-card-error' })),
+        getPendingOpenerTrigger: vi.fn(() => openerConsumed ? inputMessageId : undefined),
+        consumePendingOpenerCard: vi.fn(async () => openerConsumed),
+        sendText: vi.fn(async () => ({ messageId: 'error-text' })),
+        sendFile: vi.fn(async () => ({ ok: true })),
+      };
+      mocks.resolveXdtImageUrl.mockReturnValue({ absPath: generatedImage });
+      mocks.buildPermissionCard.mockReturnValue({
+        title: 'Allow Read?', body: 'Read file', buttons: [{ id: 'allow', label: '允许' }],
+      });
+      const localRunner = createTurnRunner({
+        ...fakeAdapter,
+        im: dmIm as unknown as ChannelIM,
+        output: { kind: 'rich-card', im: dmIm as unknown as ChannelIM },
+      }, fakeRepo, fakeCards);
+      try {
+        const turn = await localRunner.dispatchAgentTurn({
+          botContextId: 'fs-bot', userId: '111', userMessageId: inputMessageId, text: 'read file', attachments: [],
+          queueMode: 'external', beforeProviderStart: async () => undefined,
+        });
+        h.emit({ type: 'tool_result_full', data: { fullText: '{"xdt_image_url":"xdt-image://terminal-error.png"}' } });
+        h.emit({ type: 'text', data: { text: '先读文件。![](xdt-image://terminal-error.png)', isFinal: true } });
+        const permission = h.dispatchInteraction({ kind: 'permission', requestId: 'perm-media-error', toolName: 'Read', input: { path: 'file.ts' } });
+        await waitForAssertion(() => expect(dmIm.sendInteractiveCard).toHaveBeenCalledTimes(1));
+        expect(stream.finalize).toHaveBeenCalledExactlyOnceWith('先读文件。');
+        expect(stream.addExtraImageAbsPath).not.toHaveBeenCalled();
+
+        h.emit({ type: 'error', data: { message: 'terminal failure', isTerminal: true } });
+        expect(turn.kind).toBe('accepted');
+        if (turn.kind === 'accepted') await expect(turn.terminal).resolves.toMatchObject({ kind: 'error' });
+        await permission;
+        if (openerConsumed) {
+          expect(dmIm.consumePendingOpenerCard).toHaveBeenCalledExactlyOnceWith('111', expect.stringContaining('terminal failure'));
+          expect(dmIm.sendText).not.toHaveBeenCalled();
+        } else {
+          expect(dmIm.sendText).toHaveBeenCalledExactlyOnceWith('111', expect.stringContaining('terminal failure'), expect.anything());
+        }
+        expect(dmIm.startStreamingText).toHaveBeenCalledTimes(1);
+        expect(dmIm.sendFile).toHaveBeenCalledExactlyOnceWith('111', generatedImage, undefined, { threadTs: undefined });
+      } finally {
+        await localRunner.disposeAllSessions();
+      }
+    });
+
+    // 生产入口与可观察结果：createTurnRunner -> finalizeActiveStream（DM 权限卡与飞书群 dmRoutedNotice）。
+    // Bug 或规则依据：卡片落在原聊天时须先收口旧流，但此前 finalizeActiveStream 未 await 在途建卡、且把含「工作中 · N 项」的运行视图直接定稿成永久消息。
+    // 现有覆盖缺口：此前无测试校验工具阶段空正文收口为 finalize('') 与带正文时剥离过程区。
+    // 最小失败输入与 tier：unit，(1) 私聊工具阶段在途 startStreamingText 后触发权限卡；(2) 私聊有正文+工具后触发权限卡；(3) 飞书群带 dmRoutedNotice 仍收口旧流。
+    it('awaits pending stream start, recalls empty activity carrier, and strips activity header on in-chat interactions', async () => {
+      const h = setupSession(async () => ({ accepted: true }));
+      const firstDeferred = deferred<ReturnType<typeof makeStreamHandle>>();
+      const stream1 = makeStreamHandle('dm-stream-1');
+      const stream2 = makeStreamHandle('dm-stream-2');
+      const stream3 = makeStreamHandle('dm-stream-3');
+      const streams = [stream2, stream3];
+      const dmIm = {
+        ...mocks.feishuIm,
+        startStreamingText: vi.fn()
+          .mockImplementationOnce(() => firstDeferred.promise)
+          .mockImplementation(async () => streams.shift() ?? makeStreamHandle('extra')),
+        sendInteractiveCard: vi.fn(async () => ({ messageId: 'dm-card' })),
+        updateInteractiveCard: vi.fn(async () => undefined),
+        routesOwnerDmCard: vi.fn((lane: string) => lane.startsWith('g/')),
+      };
+      mocks.buildPermissionCard.mockReturnValue({
+        title: 'Approve Bash',
+        body: 'Allow Bash?',
+        buttons: [{ id: 'allow', label: '允许' }],
+      });
+      const decideByRequestId = new Map<string, (decision: InteractionDecision) => void>();
+      mocks.registerPendingExternal.mockImplementation(
+        (requestId: string, _kind: string, _msgId: string, decide: (decision: InteractionDecision) => void) => {
+          decideByRequestId.set(requestId, decide);
+        },
+      );
+      const dmAdapter: ImChannelAdapter = {
+        ...fakeAdapter,
+        channel: 'telegram',
+        im: dmIm as unknown as ChannelIM,
+        output: { kind: 'rich-card', im: dmIm as unknown as ChannelIM },
+        ui: {
+          ...ui,
+          cards: {
+            ...ui.cards,
+            permission: { ...ui.cards.permission, dmRoutedNotice: undefined },
+          },
+        },
+      };
+      const localRunner = createTurnRunner(dmAdapter, fakeRepo, fakeCards);
+      try {
+        const onTurnComplete = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: 'tg-bot',
+          userId: '111',
+          userMessageId: '111:10',
+          text: 'run in dm',
+          attachments: [],
+          onTurnComplete,
+        });
+
+        // (1) Tool-only phase with in-flight startStreamingText promise -> must await and recall with finalize('').
+        h.emit({ type: 'tool_use', data: { toolName: 'Bash', toolUseId: 'dm-tu-1', input: { command: 'ls' } } });
+        const perm1 = h.dispatchInteraction({ kind: 'permission', requestId: 'dm-perm-1', toolName: 'Bash', input: { command: 'ls' } });
+        await flushMicrotasks();
+        expect(dmIm.sendInteractiveCard).not.toHaveBeenCalled();
+        firstDeferred.resolve(stream1);
+        await waitForAssertion(() => expect(dmIm.sendInteractiveCard).toHaveBeenCalledTimes(1));
+        expect(stream1.finalize).toHaveBeenCalledWith('');
+        decideByRequestId.get('dm-perm-1')!({ kind: 'permission', behavior: 'allow' });
+        await expect(perm1).resolves.toMatchObject({ behavior: 'allow' });
+
+        // (2) Partial body text + tool activity before second DM permission -> finalize clean body only (no "工作中").
+        const generatedImage = '/media/generated.png';
+        mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({
+          absPath: url.includes('generated.png') ? generatedImage : '/media/inline-only.png',
+        }));
+        h.emit({ type: 'tool_use', data: { toolName: 'Read', toolUseId: 'dm-tu-2', input: { path: 'a.ts' } } });
+        h.emit({ type: 'tool_result_full', data: { fullText: '{"xdt_image_url":"xdt-image://generated.png"}' } });
+        h.emit({ type: 'text', data: {
+          text: '先查一下日志。![](xdt-image://generated.png)\n\n![](xdt-image://inline-only.png)', isFinal: true,
+        } });
+        await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledTimes(2));
+        const perm2 = h.dispatchInteraction({ kind: 'permission', requestId: 'dm-perm-2', toolName: 'Read', input: { path: 'a.ts' } });
+        await waitForAssertion(() => expect(dmIm.sendInteractiveCard).toHaveBeenCalledTimes(2));
+        expect(stream2.finalize).toHaveBeenCalledTimes(1);
+        expect(stream2.finalize).toHaveBeenCalledWith('先查一下日志。\n\n![](xdt-image://inline-only.png)');
+        expect(String(stream2.finalize.mock.calls[0]?.[0])).not.toContain('工作中');
+        decideByRequestId.get('dm-perm-2')!({ kind: 'permission', behavior: 'allow' });
+        await expect(perm2).resolves.toMatchObject({ behavior: 'allow' });
+
+        // Post-decision text opens a fresh stream below the card and does not repeat '先查一下日志。'.
+        h.emit({ type: 'text', data: { text: '日志正常。', isFinal: true } });
+        h.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+        expect(stream3.finalize).toHaveBeenCalledWith('日志正常。', expect.anything());
+        expect(stream3.addExtraImageAbsPath).toHaveBeenCalledExactlyOnceWith(generatedImage);
+        expect(stream3.addExtraImageAbsPath).toHaveBeenCalledBefore(stream3.finalize);
+      } finally {
+        await localRunner.disposeAllSessions();
+      }
+
+      // (3) Feishu group with dmRoutedNotice still finalizes before posting the in-group notice.
+      const feishuGroupStream = makeStreamHandle('fs-group-stream');
+      const feishuFinalStream = makeStreamHandle('fs-final-stream');
+      const generatedImage = '/media/generated.png';
+      mocks.resolveXdtImageUrl.mockReturnValue({ absPath: generatedImage });
+      const feishuGroupIm = {
+        ...mocks.feishuIm,
+        startStreamingText: vi.fn(async () => feishuFinalStream)
+          .mockResolvedValueOnce(feishuGroupStream),
+        sendInteractiveCard: vi.fn(async () => ({ messageId: 'fs-dm-card' })),
+        updateInteractiveCard: vi.fn(async () => undefined),
+        sendText: vi.fn(async () => ({ messageId: 'fs-notice-1' })),
+        routesOwnerDmCard: vi.fn((lane: string) => lane.startsWith('g/')),
+      };
+      const feishuAdapter: ImChannelAdapter = {
+        ...fakeAdapter,
+        im: feishuGroupIm as unknown as ChannelIM,
+        output: { kind: 'rich-card', im: feishuGroupIm as unknown as ChannelIM },
+      };
+      const h2 = setupSession(async () => ({ accepted: true }));
+      const feishuRunner = createTurnRunner(feishuAdapter, fakeRepo, fakeCards);
+      try {
+        await feishuRunner.runAgentTurn({
+          botContextId: 'fs-bot',
+          userId: 'g/oc_group1',
+          userMessageId: 'om_1',
+          text: 'feishu group run',
+          attachments: [],
+        });
+        h2.emit({ type: 'tool_use', data: { toolName: 'Bash', toolUseId: 'fs-tu-1', input: { command: 'ls' } } });
+        h2.emit({ type: 'tool_result_full', data: { fullText: '{"xdt_image_url":"xdt-image://generated.png"}' } });
+        await waitForAssertion(() => expect(feishuGroupIm.startStreamingText).toHaveBeenCalledTimes(1));
+        const perm = h2.dispatchInteraction({ kind: 'permission', requestId: 'fs-perm-1', toolName: 'Bash', input: { command: 'ls' } });
+        await waitForAssertion(() => expect(feishuGroupIm.sendText).toHaveBeenCalledTimes(1));
+        expect(feishuGroupStream.finalize).toHaveBeenCalledWith('');
+        expect(feishuGroupStream.addExtraImageAbsPath).not.toHaveBeenCalled();
+        decideByRequestId.get('fs-perm-1')!({ kind: 'permission', behavior: 'allow' });
+        await expect(perm).resolves.toMatchObject({ behavior: 'allow' });
+        h2.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect(feishuFinalStream.finalize).toHaveBeenCalledWith(''));
+        expect(feishuFinalStream.addExtraImageAbsPath).toHaveBeenCalledExactlyOnceWith(generatedImage);
+        expect(feishuFinalStream.addExtraImageAbsPath).toHaveBeenCalledBefore(feishuFinalStream.finalize);
+      } finally {
+        await feishuRunner.disposeAllSessions();
       }
     });
   });

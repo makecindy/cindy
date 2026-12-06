@@ -61,6 +61,8 @@ import path from 'node:path';
 import { ipcMain, BrowserWindow, dialog, type IpcMainEvent } from 'electron';
 import { and, eq, ne } from 'drizzle-orm';
 
+import { isHostClientMode } from '../host-client-mode.js';
+import { readClientImBindings, routePersonalImCall } from './clientImControl.js';
 import { getDbClient } from '../localDb/client/current';
 import {
   captureSessionRuntimeControlOwnerEpoch,
@@ -69,6 +71,7 @@ import {
 import { sessions } from '../localDb/schema';
 import {
   im,
+  clientModeIm,
   feishuIm,
   discordIm,
   telegramIm,
@@ -374,7 +377,7 @@ export function startImOrchestrators(): void {
 
   // 把设置页那份个人 bot 移给伙伴: 停 = 与登出同一个 dispose(静默、凭证保留),
   // 恢复 = init(按安全存储里的凭证重连); 凭证删掉之后再 init / clearCredentials 让设置页
-  // 随各渠道的状态广播回到「未配置」。Telegram / Discord 不走 disconnect: 它会给主人发
+  // 随各渠道的状态广播回到「未配置」。Telegram / Discord 不走 disconnect: 它会给用户发
   // 「已断开」并删命令菜单, 而同一个 bot 已经由伙伴接着用。
   configureBotImPersonalAdoption({
     isReady: () => connectionLifecycle.isStarted(),
@@ -622,8 +625,11 @@ export function startImOrchestrators(): void {
   // Reconnect is account-scoped: serialize it with login/logout so a click
   // racing logout cannot bring the Feishu transport back after the account
   // boundary has closed. Credentials and TOFU owner binding stay untouched.
-  ipcMain.handle('feishuBot:reconnect', async () => {
-    return connectionLifecycle.runWhileStarted(() => feishuIm.reconnect());
+  const reconnectFeishu = routePersonalImCall('feishuBot:reconnect', () =>
+    connectionLifecycle.runWhileStarted(() => feishuIm.reconnect()));
+  ipcMain.handle('feishuBot:reconnect', (event) => {
+    assertTrustedAppRendererEvent(event);
+    return reconnectFeishu(undefined);
   });
 
   // 注册 binding:revoke IPC — desktop UI 上"收回"按钮调它结束接管。
@@ -665,6 +671,12 @@ export function startImOrchestrators(): void {
 }
 
 async function initializeImConnection(): Promise<void> {
+  if (isHostClientMode()) {
+    await bindingStore.preload(readClientImBindings);
+    activateImAccountBoundary();
+    await Promise.all([clientModeIm.init(), startBotImConnections()]);
+    return;
+  }
   await reconcileOwnerScopedImWorkingDirs();
   // 个人 Telegram 群窗口不做自动清理(Chris 2026-07-30: 本地群消息库即 bot
   // 的长期记忆, 永久保留, 清理只按用户明确指令执行)。
@@ -833,7 +845,7 @@ const connectionLifecycle = createSerializedConnectionLifecycle({
     try {
       // 伙伴自有连接先放掉(记录保留, 下次登录再起), 再停设置页那份。
       await stopBotImConnections();
-      await im.dispose();
+      await (isHostClientMode() ? clientModeIm : im).dispose();
     } finally {
       bindingStore.resetRuntime();
       // 普通退出、登出、换账号与模式切换都只清内存热缓存, 保留本地 DB 游标；
@@ -937,7 +949,7 @@ export function startImConnection(): void {
   // 从未保存/重置过渠道设置的升级老任务等不到设置保存触发回填, 趁当前基线还能
   // 识别先补一次, 不依赖用户以后主动保存(PR #5155 review P2)。后台 best-effort,
   // 不挡连接; DbClient 同样要求 localDb 已 ensureReady, 时序保证同下。
-  void backfillImDefaultRoutesAtStartup();
+  if (!isHostClientMode()) void backfillImDefaultRoutesAtStartup();
   // 先 preload binding 表, 再 init bot WS。preload 必须在 init 之前完成 ——
   // bot 上线后第一个进来的消息会经 runAgentTurn 同步查 bindingStore.get(),
   // 此时 forward map 必须已经填好, 否则会被当成"没接管"误路由到默认 session。

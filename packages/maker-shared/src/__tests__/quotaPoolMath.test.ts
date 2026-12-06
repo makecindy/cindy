@@ -117,19 +117,20 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
   });
 
   it.each([
-    { cycle: 80, shortTokens: 100_000_000, expected: 10_000_000 },
-    { cycle: 5, shortTokens: 800_000_000, expected: 50_000_000 },
-    { cycle: 5, shortTokens: 100_000_000, expected: 10_000_000 },
-    { cycle: 80, shortTokens: null, expected: null },
-    { cycle: 5, shortTokens: null, expected: null },
-  ])('bounds immediately usable tokens by each window’s own capacity ($cycle, $shortTokens)', ({ cycle, shortTokens, expected }) => {
+    { short: 10, cycle: 80, shortTokens: 100_000_000, expected: 10_000_000 },
+    { short: 10, cycle: 5, shortTokens: 800_000_000, expected: 50_000_000 },
+    { short: 10, cycle: 80, shortTokens: null, expected: null },
+    { short: 0, cycle: 80, shortTokens: 100_000_000, expected: 0 },
+    { short: 0, cycle: 80, shortTokens: null, expected: 0 },
+  ])('displays the cycle percentage while still bounding available tokens by both limits ($short, $cycle, $shortTokens)', ({ short, cycle, shortTokens, expected }) => {
     const pool = computeWeightedQuotaPool([{
       id: 'claude', name: 'Claude', family: 'claude',
-      usage: { claude: { fiveHour: { utilization: 90 }, sevenDay: { utilization: 100 - cycle } } },
+      usage: { claude: { fiveHour: { utilization: 100 - short }, sevenDay: { utilization: 100 - cycle } } },
       capacity: [readyEst({ fullTokens: 1_000_000_000 }), readyEst({
         poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullTokens: shortTokens,
       })],
     }], NOW);
+    expect(pool.usableNowPercent).toBe(short === 0 ? 0 : cycle);
     expect(pool.members[0]?.usableTokens).toBe(expected);
     expect(pool.totalUsableTokens).toBe(expected);
   });
@@ -139,7 +140,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     { shortPercent: 0, shortTokens: 100_000_000, shortUsd: null, usable: 0, deltaTokens: 100_000_000, deltaUsd: null },
     { shortPercent: 0, shortTokens: null, shortUsd: 50, usable: 0, deltaTokens: null, deltaUsd: 50 },
     { shortPercent: 100, shortTokens: null, shortUsd: null, usable: null, deltaTokens: null, deltaUsd: null },
-  ])('does not infer a missing short capacity from a known percentage ($shortPercent, $shortTokens, $shortUsd)', ({ shortPercent, shortTokens, shortUsd, usable, deltaTokens, deltaUsd }) => {
+  ])('does not infer missing short capacity from a known cycle percentage ($shortPercent, $shortTokens, $shortUsd)', ({ shortPercent, shortTokens, shortUsd, usable, deltaTokens, deltaUsd }) => {
     const pool = computeWeightedQuotaPool([{
       id: 'account', name: 'Claude', family: 'claude',
       usage: { claude: {
@@ -160,9 +161,9 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     const geminiKey = capacityGroupPoolKey('Gemini Models');
     const windows = [
       { label: 'Claude Models · weekly', windowMinutes: 10_080, remainingPercent: 40, resetsAt: NOW + DAY },
-      { label: 'Claude Models · 5h', windowMinutes: 300, remainingPercent: 30, resetsAt: NOW + 2 * HOUR },
+      { label: 'Claude Models · 5h', windowMinutes: 300, remainingPercent: 0, resetsAt: NOW + 2 * HOUR },
       { label: 'Gemini Models · weekly', windowMinutes: 10_080, remainingPercent: 90, resetsAt: NOW + DAY },
-      { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 10, resetsAt: NOW + HOUR },
+      { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 0, resetsAt: NOW + HOUR },
     ];
     const member = {
       id: 'engine', name: 'Antigravity', family: 'plugin:agy',
@@ -175,22 +176,23 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       ],
     };
     const account = computeWeightedQuotaPool([member], NOW);
-    expect(account).toMatchObject({ usableNowPercent: 10, cycleRemainingPercent: 40, totalUsableTokens: null, totalFullUsd: null });
-    expect(account.recovery.nextWave).toMatchObject({ projectedPercent: 30, deltaTokens: null, deltaUsd: null });
+    expect(account).toMatchObject({ usableNowPercent: 0, cycleRemainingPercent: 40, totalUsableTokens: null, totalFullUsd: null });
+    expect(account.recovery.nextWave).toMatchObject({ atMs: NOW + 2 * HOUR, projectedPercent: 40, deltaTokens: null, deltaUsd: null });
+    expect(memberRecoveryTargetPercent(account.members[0], NOW)).toBe(40);
     expect(account.recovery.cadence).toMatchObject({ shortTypicalTokens: null, cycleTotalTokens: null });
 
     const claude = computeWeightedQuotaPool([{ ...member, model: { id: 'claude-opus-5-5' } }], NOW);
-    expect(claude).toMatchObject({ usableNowPercent: 30, totalUsableTokens: 30_000_000 });
-    expect(claude.recovery.nextWave).toMatchObject({ projectedPercent: 40, deltaTokens: 70_000_000, deltaUsd: 35 });
+    expect(claude).toMatchObject({ usableNowPercent: 0, cycleRemainingPercent: 40, totalUsableTokens: 0 });
+    expect(claude.recovery.nextWave).toMatchObject({ projectedPercent: 40, deltaTokens: 100_000_000, deltaUsd: 50 });
     const gemini = computeWeightedQuotaPool([{ ...member, model: { id: 'gemini-4-neon' } }], NOW);
-    expect(gemini).toMatchObject({ usableNowPercent: 10, totalUsableTokens: 2_000_000 });
-    expect(gemini.recovery.nextWave).toMatchObject({ projectedPercent: 90, deltaTokens: 18_000_000, deltaUsd: 9 });
+    expect(gemini).toMatchObject({ usableNowPercent: 0, cycleRemainingPercent: 90, totalUsableTokens: 0 });
+    expect(gemini.recovery.nextWave).toMatchObject({ projectedPercent: 90, deltaTokens: 20_000_000, deltaUsd: 10 });
   });
 
   it.each([false, true])('retains the account calibration for a named plugin window and its shared sibling (reversed: %s)', (reversed) => {
     const windows = [
       { label: 'Gemini Models · weekly', models: ['gemini-4-neon'], windowMinutes: 10_080, remainingPercent: 80, resetsAt: NOW + DAY },
-      { label: '5h', windowMinutes: 300, remainingPercent: 25, resetsAt: NOW + HOUR },
+      { label: '5h', windowMinutes: 300, remainingPercent: 0, resetsAt: NOW + HOUR },
     ];
     const member = {
       id: 'engine', name: 'Antigravity', family: 'plugin:agy',
@@ -202,8 +204,8 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     };
     for (const model of [undefined, { id: 'gemini-4-neon' }]) {
       const pool = computeWeightedQuotaPool([{ ...member, model }], NOW);
-      expect(pool).toMatchObject({ usableNowPercent: 25, cycleRemainingPercent: 80, totalUsableTokens: 25_000_000 });
-      expect(pool.recovery.nextWave).toMatchObject({ projectedPercent: 80, deltaTokens: 75_000_000, deltaUsd: 30 });
+      expect(pool).toMatchObject({ usableNowPercent: 0, cycleRemainingPercent: 80, totalUsableTokens: 0 });
+      expect(pool.recovery.nextWave).toMatchObject({ projectedPercent: 80, deltaTokens: 100_000_000, deltaUsd: 40 });
     }
   });
 
@@ -301,16 +303,17 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
   });
 
   it.each([
-    { shortResetHours: 3, cycle: 0, shortTokens: 100_000_000, expected: [[10_000_000, 5], [90_000_000, 45]] },
-    { shortResetHours: 1.25, cycle: 0, shortTokens: 100_000_000, expected: [[100_000_000, 50]] },
-    { shortResetHours: 1.25, cycle: 80, shortTokens: 100_000_000, expected: [[90_000_000, 45]] },
-    { shortResetHours: 3, cycle: 0, shortTokens: null, expected: [[null, null], [null, null]] },
-  ])('measures recovery between the same usable quantities as the current balance ($shortResetHours, $cycle, $shortTokens)', ({ shortResetHours, cycle, shortTokens, expected }) => {
+    { short: 0, shortResetHours: 3, cycle: 0, shortTokens: 100_000_000, expected: [[100_000_000, 50]] },
+    { short: 0, shortResetHours: 1.25, cycle: 0, shortTokens: 100_000_000, expected: [[100_000_000, 50]] },
+    { short: 0, shortResetHours: 1.25, cycle: 80, shortTokens: 100_000_000, expected: [[100_000_000, 50]] },
+    { short: 0, shortResetHours: 3, cycle: 80, shortTokens: null, expected: [[null, null]] },
+    { short: 10, shortResetHours: 3, cycle: 80, shortTokens: 100_000_000, expected: [[0, 0]] },
+  ])('measures recovery between the same usable quantities as the current balance ($short, $shortResetHours, $cycle, $shortTokens)', ({ short, shortResetHours, cycle, shortTokens, expected }) => {
     const shortUsd = shortTokens === null ? null : 50;
     const member = {
       id: 'solo', name: 'Solo', family: 'claude',
       windows: [
-        { remainingPercent: 10, resetsAtMs: NOW + shortResetHours * HOUR, windowMinutes: 300, kind: 'session' as const },
+        { remainingPercent: short, resetsAtMs: NOW + shortResetHours * HOUR, windowMinutes: 300, kind: 'session' as const },
         { remainingPercent: cycle, resetsAtMs: NOW + HOUR, windowMinutes: 10_080, kind: 'week' as const },
       ],
       capacity: [
@@ -495,8 +498,9 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
 
   it('keeps recovery rows, the hatched level and the final 100% on one projection', () => {
     // A bare period id is the account's 5h throttle, not a model group of its own
-    // (OpenCode Go reports "rolling" / "weekly" / "monthly").
-    const openCodeGo = computeWeightedQuotaPool(
+    // (OpenCode Go reports "rolling" / "weekly" / "monthly"). Only rolling === 0% triggers
+    // shortThrottled; healthy rolling > 0% stays directly on the weekly cycle.
+    const openCodeGoHealthy = computeWeightedQuotaPool(
       [
         {
           id: 'go',
@@ -511,13 +515,39 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       ],
       NOW,
     );
-    expect(openCodeGo).toMatchObject({
-      usableNowPercent: 10,
+    expect(openCodeGoHealthy).toMatchObject({
+      usableNowPercent: 80,
       cycleRemainingPercent: 80,
-      lockedByShortPercent: 70,
+      lockedByShortPercent: 0,
+      shortThrottled: false,
+    });
+    expect(memberRecoveryTargetPercent(openCodeGoHealthy.members[0], NOW)).toBeNull();
+    expect(poolRecoveryTargetPercent(openCodeGoHealthy, NOW)).toBeNull();
+
+    const openCodeGoBlocked = computeWeightedQuotaPool(
+      [
+        {
+          id: 'go',
+          name: 'OpenCode Go',
+          family: 'opencode-go',
+          windows: [
+            { remainingPercent: 0, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300, kind: 'session', label: 'rolling' },
+            { remainingPercent: 80, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080, kind: 'week', label: 'weekly' },
+            { remainingPercent: 90, resetsAtMs: NOW + 12 * DAY, windowMinutes: 43_200, kind: 'period', label: 'monthly' },
+          ],
+        },
+      ],
+      NOW,
+    );
+    expect(openCodeGoBlocked).toMatchObject({
+      usableNowPercent: 0,
+      cycleRemainingPercent: 80,
+      lockedByShortPercent: 80,
       shortThrottled: true,
     });
-    expect(openCodeGo.recovery.nextWave).toMatchObject({ kind: 'unlock', deltaPercent: 70, projectedPercent: 80 });
+    expect(openCodeGoBlocked.recovery.nextWave).toMatchObject({ kind: 'unlock', deltaPercent: 80, projectedPercent: 80 });
+    expect(memberRecoveryTargetPercent(openCodeGoBlocked.members[0], NOW)).toBe(80);
+    expect(poolRecoveryTargetPercent(openCodeGoBlocked, NOW)).toBe(80);
 
     // A weekly reset does not clear the 5h window: nothing is usable until that opens too.
     const blockedPastReset = computeWeightedQuotaPool(
@@ -540,7 +570,8 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     ).toEqual([[4 * HOUR, 100, 100]]);
     expect(memberRecoveryTargetPercent(blockedPastReset.members[0], NOW)).toBe(100);
 
-    // A weekly reset does not lift the monthly limit either: the level stops at what the month holds.
+    // A weekly reset does not lift the monthly limit either: the level stops at what the month holds,
+    // and because the member is NOT 5h-blocked, no dashed waterline is drawn on the bar.
     const cappedByMonth = computeWeightedQuotaPool(
       [
         {
@@ -557,7 +588,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     );
     expect(cappedByMonth).toMatchObject({ usableNowPercent: 10, cycleRemainingPercent: 10, shortThrottled: false });
     expect(projectPoolPercentAt(cappedByMonth, NOW + 3 * HOUR, NOW)).toBe(40);
-    expect(memberRecoveryTargetPercent(cappedByMonth.members[0], NOW)).toBe(40);
+    expect(memberRecoveryTargetPercent(cappedByMonth.members[0], NOW)).toBeNull();
     expect(
       cappedByMonth.recovery.waves.map((wave) => [wave.atMs - NOW, wave.kind, wave.deltaPercent, wave.projectedPercent]),
     ).toEqual([
@@ -674,6 +705,18 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       { id: 'own', family: engine, plan: 'Pro', estimate: readyEst({ fullUsd: 900 }) },
       { id: 'taken-out', family: `${engine}~a1b2c3d4`, plan: 'Pro', primaryWindowMinutes: 10_080 },
     ])).toEqual([[50, 'calibrated'], [50, 'tier-calibrated']]);
+  });
+
+  it('weighs the two ChatGPT Pro sizes by their Codex allowance', () => {
+    // Codex reports the $200 Pro tier as `promax` and the $100 tier as `prolite`. Neither matched
+    // `pro`, so such accounts pooled with no plan weight at all.
+    expect(normalizeCapacityPlanTier('codex', 'promax')).toMatchObject({ tierKey: 'pro-max', multiplier: 20 });
+    expect(normalizeCapacityPlanTier('openai', 'Pro Lite')).toMatchObject({ tierKey: 'pro-lite', multiplier: 5 });
+    const shares = resolveMemberCapacityWeights([
+      { id: 'max', family: 'codex', plan: 'promax', estimate: readyEst({ fullUsd: 2_000 }) },
+      { id: 'lite', family: 'codex', plan: 'prolite', primaryWindowMinutes: 10_080 },
+    ]).map((member) => [Math.round(member.share * 100), member.source]);
+    expect(shares).toEqual([[80, 'calibrated'], [20, 'tier-scaled']]);
   });
 
   it('looks a plugin estimate up under the key it was stored under', () => {
@@ -968,9 +1011,25 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     ];
     const account = extractAccountQuotaState({ usage: { plugin: { windows } } }, NOW);
     expect([account?.usableNowPercent, account?.cycleRemainingPercent, account?.shortWindow]).toEqual([20, 20, null]);
+    // Healthy 60m (20%) paired with shared weekly (70%): displays weekly 70% while tracking shortWindow.
     const claude = extractAccountQuotaState({ usage: { plugin: { windows } }, model: { id: 'claude-opus-5-5' } }, NOW);
-    expect([claude?.usableNowPercent, claude?.cycleRemainingPercent]).toEqual([20, 70]);
+    expect([claude?.usableNowPercent, claude?.cycleRemainingPercent]).toEqual([70, 70]);
     expect(claude?.shortWindow?.resetsAtMs).toBe(NOW + HOUR);
+    // Exhausted 60m (0%) paired with shared weekly (70%): drops usableNow to 0% behind weekly 70%.
+    const claudeBlocked = extractAccountQuotaState({
+      usage: {
+        plugin: {
+          windows: [
+            { label: 'Gemini', remainingPercent: 23, resetsAt: NOW + 3 * DAY, models: ['gemini-4-neon'] },
+            { label: 'Claude', remainingPercent: 0, resetsAt: NOW + HOUR, windowMinutes: 60, models: ['claude-opus-5-5'] },
+            { label: 'weekly', remainingPercent: 70, resetsAt: NOW + 2 * DAY, windowMinutes: 10_080 },
+          ],
+        },
+      },
+      model: { id: 'claude-opus-5-5' },
+    }, NOW);
+    expect([claudeBlocked?.usableNowPercent, claudeBlocked?.cycleRemainingPercent]).toEqual([0, 70]);
+    expect(claudeBlocked?.shortWindow?.resetsAtMs).toBe(NOW + HOUR);
   });
 
   it('converts expiring-unused accounts into pool-total percentage and calibrated tokens', () => {
@@ -1049,7 +1108,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
   });
 
   it('projects post-reset usable percentage accurately for 5h unlocks, weekly refills, and staggered pools', () => {
-    // 1. Single account 5h-throttled: 18% now -> 84% at 5h reset, 100% at weekly reset.
+    // 1. Single account 5h-blocked (0%): 0% now -> 84% at 5h reset, 100% at weekly reset.
     const singleThrottled = computeWeightedQuotaPool(
       [
         {
@@ -1057,13 +1116,14 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
           name: 'Grok',
           family: 'grok',
           windows: [
-            { remainingPercent: 18, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300, kind: 'session' },
+            { remainingPercent: 0, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300, kind: 'session' },
             { remainingPercent: 84, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080, kind: 'week' },
           ],
         },
       ],
       NOW,
     );
+    expect(singleThrottled.usableNowPercent).toBe(0);
     expect(projectPoolPercentAt(singleThrottled, NOW + 2 * HOUR, NOW)).toBe(84);
     expect(projectPoolPercentAt(singleThrottled, NOW + 5 * DAY, NOW)).toBe(100);
 
@@ -1211,11 +1271,50 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       ],
       NOW,
     );
-    // Healthy (55%), yet A resets in 3h (<= 5h): both card recovery and bar waterline surface.
+    // Healthy (55%) with A resetting in 3h (<= 5h): card recovery surfaces, while bar waterlines stay
+    // clean because neither the pool nor any member is 5h-blocked at 0%.
     expect(shouldShowRecoveryPreview(imminentRefill, NOW)).toBe(true);
-    expect(poolRecoveryTargetPercent(imminentRefill, NOW)).toBe(85);
-    expect(memberRecoveryTargetPercent(imminentRefill.members[0], NOW)).toBe(100);
+    expect(poolRecoveryTargetPercent(imminentRefill, NOW)).toBeNull();
+    expect(memberRecoveryTargetPercent(imminentRefill.members[0], NOW)).toBeNull();
     expect(memberRecoveryTargetPercent(imminentRefill.members[1], NOW)).toBeNull();
+
+    // Healthy 5h < weekly (e.g. 93% 5h vs 98% weekly): shows weekly 98% with no dashed waterline.
+    const healthyShortLower = computeWeightedQuotaPool(
+      [
+        {
+          id: 'gemini',
+          name: 'Gemini',
+          family: 'plugin:antigravity',
+          windows: [
+            { remainingPercent: 93, resetsAtMs: NOW + 3 * HOUR, windowMinutes: 300, kind: 'session' },
+            { remainingPercent: 98, resetsAtMs: NOW + 6 * DAY, windowMinutes: 10_080, kind: 'week' },
+          ],
+        },
+      ],
+      NOW,
+    );
+    expect(healthyShortLower).toMatchObject({ usableNowPercent: 98, cycleRemainingPercent: 98, shortThrottled: false });
+    expect(poolRecoveryTargetPercent(healthyShortLower, NOW)).toBeNull();
+    expect(memberRecoveryTargetPercent(healthyShortLower.members[0], NOW)).toBeNull();
+
+    // Fractional near-zero 5h (0.4% left, usedPercent=99.6) is NOT exhausted yet -> stays on weekly 80%, no dashed waterline.
+    const fractionalShort = computeWeightedQuotaPool(
+      [
+        {
+          id: 'near-zero',
+          name: 'Near Zero',
+          family: 'claude',
+          windows: [
+            { remainingPercent: 0.4, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300, kind: 'session' },
+            { remainingPercent: 80, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080, kind: 'week' },
+          ],
+        },
+      ],
+      NOW,
+    );
+    expect(fractionalShort).toMatchObject({ usableNowPercent: 80, cycleRemainingPercent: 80, shortThrottled: false });
+    expect(poolRecoveryTargetPercent(fractionalShort, NOW)).toBeNull();
+    expect(memberRecoveryTargetPercent(fractionalShort.members[0], NOW)).toBeNull();
 
     const shortBlocked = computeWeightedQuotaPool(
       [

@@ -123,6 +123,7 @@ export function _setStoreForTests(store: WorktreesStoreBackend | null): void {
 
 export {
   addPendingSafeDirectoryCleanups,
+  captureOwnerStamp,
   del,
   get,
   getAll,
