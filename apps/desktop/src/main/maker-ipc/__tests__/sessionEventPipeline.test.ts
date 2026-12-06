@@ -176,6 +176,8 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   enqueueDurableWrite: effects.fn('enqueueDurableWrite'),
   flushAssistantBlock: effects.fn('flushAssistantBlock'),
   onAssistantTextEvent: effects.fn('onAssistantTextEvent'),
+  notePluginProgressCandidate: effects.fn('notePluginProgressCandidate'),
+  promotePluginProgress: effects.fn('promotePluginProgress'),
   onAssistantAttemptFailure: effects.fn('onAssistantAttemptFailure'),
   onAssistantSamplingAccepted: effects.fn('onAssistantSamplingAccepted'),
   onStandaloneTextEvent: effects.fn('onStandaloneTextEvent'),

@@ -160,10 +160,94 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     /** Provider message identity; a changed identity is an assistant block boundary. */
     agentMessageId?: string;
     agentMeta: AgentMeta | null;
+    /** Deferred plugin progress input stamped when a mid-turn tool boundary flushes this block. */
+    pluginProgressInputId?: string;
     createdAt: number;
   }
 
+  interface PendingPluginProgressCandidate {
+    persistId: string;
+    inputId: string;
+    persisted: boolean;
+  }
+
   const assistantBlocks = new Map<string, AssistantBlock>();
+  const pendingPluginProgressBySession = new Map<string, PendingPluginProgressCandidate>();
+  const markedPluginProgressBySession = new Map<string, string>();
+
+  function clearPluginProgressState(sessionId: string): void {
+    pendingPluginProgressBySession.delete(sessionId);
+    markedPluginProgressBySession.delete(sessionId);
+  }
+
+  function notePluginProgressCandidate(
+    sessionId: string,
+    persistId: string,
+    inputId: string | null,
+  ): void {
+    const block = assistantBlocks.get(sessionId);
+    if (!inputId) {
+      if (block?.persistId === persistId) block.pluginProgressInputId = undefined;
+      if (pendingPluginProgressBySession.get(sessionId)?.persistId === persistId) {
+        pendingPluginProgressBySession.delete(sessionId);
+      }
+      return;
+    }
+    if (markedPluginProgressBySession.get(sessionId) === persistId) return;
+    if (block?.persistId === persistId) {
+      pendingPluginProgressBySession.set(sessionId, { persistId, inputId, persisted: false });
+      return;
+    }
+    if (
+      lastAssistantPersistIdBySession.get(sessionId) === persistId ||
+      lastBoundaryFlushedAssistantBySession.get(sessionId)?.persistId === persistId
+    ) {
+      pendingPluginProgressBySession.set(sessionId, { persistId, inputId, persisted: true });
+    }
+  }
+
+  function promotePluginProgress(
+    sessionId: string,
+    inputId: string,
+    excludePersistId?: string,
+  ): void {
+    const candidate = pendingPluginProgressBySession.get(sessionId);
+    if (!candidate || candidate.inputId !== inputId) return;
+    if (excludePersistId && candidate.persistId === excludePersistId) return;
+    pendingPluginProgressBySession.delete(sessionId);
+    const block = assistantBlocks.get(sessionId);
+    if (block?.persistId === candidate.persistId) {
+      if (
+        block.agentMeta?.parentUuid ||
+        block.agentMeta?.botPrivateReply ||
+        block.agentMeta?.botTaskCoordination ||
+        block.agentMeta?.pluginProgressInputId
+      ) {
+        return;
+      }
+      block.pluginProgressInputId = inputId;
+      markedPluginProgressBySession.set(sessionId, candidate.persistId);
+      return;
+    }
+    if (!candidate.persisted || markedPluginProgressBySession.get(sessionId) === candidate.persistId) {
+      return;
+    }
+    markedPluginProgressBySession.set(sessionId, candidate.persistId);
+    const clearBoundary = clearBoundaryBySession.get(sessionId);
+    const isCurrentBoundary = () => clearBoundaryBySession.get(sessionId) === clearBoundary;
+    const persistId = candidate.persistId;
+    enqueueWrite(`plugin_progress_meta:${sessionId}:${persistId}`, async (ownerScope) => {
+      if (!isCurrentBoundary() || !isOwnerScopeCurrent(ownerScope)) return;
+      const patched = await patchMessageAgentMetaWithResult(
+        sessionId,
+        persistId,
+        { pluginProgressInputId: inputId },
+      );
+      if (patched && isCurrentBoundary() && isOwnerScopeCurrent(ownerScope)) {
+        await broadcastMessageAgentMetaUpdate(sessionId, persistId, ownerScope);
+      }
+    });
+  }
   /** Exact provider item → durable row links, scoped to the current product turn. */
   const assistantItemPersistIds = new Map<string, Map<string, string>>();
   /** Native items whose response can still be invalidated by a sampling disconnect. */
@@ -433,6 +517,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       clearBoundaryBySession.set(sessionId, parsed);
       sealedAssistantLateFinalBySession.delete(sessionId);
       lastBoundaryFlushedAssistantBySession.delete(sessionId);
+      clearPluginProgressState(sessionId);
       // A cleared transcript must not be revived by a late terminal update from an
       // older background task. New tool calls repopulate this linkage after the boundary.
       clearAgentTaskPersistState(sessionId);
@@ -481,6 +566,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       lastAssistantPersistIdBySession.delete(sessionId);
       lastTopLevelAssistantPersistIdBySession.delete(sessionId);
     }
+    clearPluginProgressState(sessionId);
     samplingRuntimeIds.set(sessionId, createId());
     dbAgentKindBySession.set(sessionId, dbAgentKind);
   }
@@ -1014,6 +1100,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     });
     notePersistedMessage(sessionId, 'assistant', clientId, content, agentMessageId);
     lastAssistantPersistIdBySession.set(sessionId, clientId);
+    if (agentMeta?.pluginProgressInputId) {
+      markedPluginProgressBySession.set(sessionId, clientId);
+      if (pendingPluginProgressBySession.get(sessionId)?.persistId === clientId) {
+        pendingPluginProgressBySession.delete(sessionId);
+      }
+    }
     if (
       isTopLevelTitleAssistant(
         agentMeta as Record<string, unknown> | null,
@@ -2759,6 +2851,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     lastPersistedMsgBySession.delete(sessionId);
     lastBoundaryFlushedAssistantBySession.delete(sessionId);
     lastTopLevelAssistantPersistIdBySession.delete(sessionId);
+    clearPluginProgressState(sessionId);
   }
 
   /**
@@ -3151,6 +3244,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     assistantBlocks.delete(sessionId);
     const visible = stripInternalWebCitations(block.text);
     if (!visible) {
+      if (pendingPluginProgressBySession.get(sessionId)?.persistId === block.persistId) {
+        pendingPluginProgressBySession.delete(sessionId);
+      }
       // No row was queued for this block, so a later full snapshot must create
       // one rather than treating the discarded item as an already durable row.
       if (block.agentMessageId) {
@@ -3162,8 +3258,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
     // 三级兜底,对齐 renderer 老逻辑:本 block 自带 meta → 边界事件 meta(tool_use/done
     // 同属或携带这条 assistant 的 meta)→ 会话最近一次非空 meta(interaction 边界靠这级)。
-    const meta =
+    const baseMeta =
       block.agentMeta ?? agentMetaFallback ?? lastAgentMetaBySession.get(sessionId) ?? null;
+    const canMarkProgress =
+      Boolean(block.pluginProgressInputId) &&
+      !baseMeta?.parentUuid &&
+      !baseMeta?.botPrivateReply &&
+      !baseMeta?.botTaskCoordination &&
+      !baseMeta?.pluginProgressInputId;
+    const meta = canMarkProgress
+      ? { ...baseMeta, pluginProgressInputId: block.pluginProgressInputId }
+      : baseMeta;
     enqueuePersistAssistant(
       sessionId,
       block.persistId,
@@ -3172,6 +3277,19 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       block.createdAt,
       block.agentMessageId,
     );
+    const pendingCandidate = pendingPluginProgressBySession.get(sessionId);
+    if (pendingCandidate?.persistId === block.persistId) {
+      if (
+        meta?.pluginProgressInputId ||
+        meta?.parentUuid ||
+        meta?.botPrivateReply ||
+        meta?.botTaskCoordination
+      ) {
+        pendingPluginProgressBySession.delete(sessionId);
+      } else {
+        pendingCandidate.persisted = true;
+      }
+    }
     // 登记这次边界 flush 的身份,供随后到达的同源 isFinal 全文快照复用(见
     // onAssistantTextEvent 的 burst 分支)。
     lastBoundaryFlushedAssistantBySession.set(sessionId, {
@@ -3682,6 +3800,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     lastBoundaryFlushedAssistantBySession.delete(sessionId);
     lastAssistantPersistIdBySession.delete(sessionId);
     lastTopLevelAssistantPersistIdBySession.delete(sessionId);
+    clearPluginProgressState(sessionId);
     lastAssistantTranscriptUuidBySession.delete(sessionId);
     finalizedInteractionPersistIdsBySession.delete(sessionId);
     dbAgentKindBySession.delete(sessionId);
@@ -3741,6 +3860,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     resetTurnPersistState,
     onStandaloneTextEvent,
     onAssistantTextEvent,
+    notePluginProgressCandidate,
+    promotePluginProgress,
     flushAssistantBlock,
     sealAssistantBlockForLateFinal,
     reserveTurnErrorPersistId,

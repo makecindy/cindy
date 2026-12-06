@@ -40,6 +40,11 @@ export function persistSessionStreamEventCore(
   } = deps.persistence;
   const { broadcastSubagentRunsChanged } = deps;
   const { event, eventAgentMeta } = prepared;
+  const progressInput = prepared.groupLaneInputClientId ?? '';
+  const progressEligible = progressInput.startsWith('plugin-task:')
+    && event.turnScope !== 'background' && !event.runtimeRecovery && !eventAgentMeta?.parentUuid
+    && !eventAgentMeta?.botPrivateReply && !eventAgentMeta?.botTaskCoordination;
+  const deferredProgressEngine = event.source === 'claude-code' || session.agentKind === 'acp';
   let persistId: string | undefined;
   let resolvedContent: string | undefined;
   let persistedOnly = false;
@@ -78,13 +83,10 @@ export function persistSessionStreamEventCore(
         isFinal: td.isFinal === true,
       });
     }
-    const progressInput = prepared.groupLaneInputClientId ?? '';
     const textPhase = (event.data as { phase?: unknown } | null)?.phase;
     // Only a finished public assistant block can leave the task. The input snapshot
     // comes from the coordinator before it applies steering or advances the queue.
-    const pluginProgress = progressInput.startsWith('plugin-task:') && td?.isFinal === true
-      && event.turnScope !== 'background' && !event.runtimeRecovery && !eventAgentMeta?.parentUuid
-      && !eventAgentMeta?.botPrivateReply && !eventAgentMeta?.botTaskCoordination
+    const pluginProgress = progressEligible && td?.isFinal === true
       && ((event.source === 'codex' && textPhase === 'commentary' && td.isFullText === true)
         || (event.source === 'claude-code' && eventAgentMeta?.stopReason === 'tool_use')
         || (event.source === 'pi' && eventAgentMeta?.stopReason === 'toolUse'));
@@ -99,6 +101,26 @@ export function persistSessionStreamEventCore(
       pluginProgress ? { ...eventAgentMeta, pluginProgressInputId: progressInput } : eventAgentMeta,
       event.turnScope,
     );
+    if (persistId) {
+      const hasVisibleText = typeof td?.text === 'string' && td.text.trim().length > 0;
+      const claudeExplicitNonToolStop =
+        event.source === 'claude-code'
+        && typeof eventAgentMeta?.stopReason === 'string'
+        && eventAgentMeta.stopReason !== 'tool_use';
+      // ACP flushes an earlier segment on messageId switch or idle timeout before starting
+      // a new segment: promote that prior segment once new visible text arrives.
+      if (session.agentKind === 'acp' && progressEligible && hasVisibleText) {
+        deps.persistence.promotePluginProgress?.(session.id, progressInput, persistId);
+      }
+      // Claude Code's live stream emits per-block assistant events with stop_reason=null,
+      // and ACP flushes segments without a stop_reason. Track eligible foreground text so
+      // the next mid-turn continuation boundary promotes it without mislabeling final replies.
+      if (!progressEligible || pluginProgress || !deferredProgressEngine || claudeExplicitNonToolStop) {
+        deps.persistence.notePluginProgressCandidate?.(session.id, persistId, null);
+      } else if (hasVisibleText) {
+        deps.persistence.notePluginProgressCandidate?.(session.id, persistId, progressInput);
+      }
+    }
     // Codex commentary carries a complete item snapshot. Keep Claude's block
     // confirmations buffered until tool_use so later blocks cannot be written twice.
     // A late Codex snapshot must not flush a newer streaming answer.
@@ -126,7 +148,12 @@ export function persistSessionStreamEventCore(
     const data = event.data as { toolUseId?: unknown; toolName?: unknown; input?: unknown; acpInputPatch?: unknown };
     const acpTool = session.agentKind === 'acp';
     persistedOnly = acpTool && data.acpInputPatch === true;
-    if (!persistedOnly && event.turnScope !== 'background') flushAssistantBlock(session.id, eventAgentMeta);
+    if (!persistedOnly && event.turnScope !== 'background') {
+      if (progressEligible && deferredProgressEngine) {
+        deps.persistence.promotePluginProgress?.(session.id, progressInput);
+      }
+      flushAssistantBlock(session.id, eventAgentMeta);
+    }
     persistId = onToolUseEvent(
       session.id,
       data,
@@ -169,6 +196,12 @@ export function persistSessionStreamEventCore(
       );
     }
   } else if (event.type === 'thinking') {
+    // ACP flushes an in-turn assistant segment right before starting a new thinking
+    // block for the next reasoning/tool step; promote it immediately so plugins do not
+    // wait through a long thinking block to relay progress.
+    if (session.agentKind === 'acp' && progressEligible) {
+      deps.persistence.promotePluginProgress?.(session.id, progressInput);
+    }
     // thinking final/redacted 落库收口 main;clientId=blockId(renderer 同源),无需
     // persistId 回传。start/delta 不落库。
     onThinkingEvent(

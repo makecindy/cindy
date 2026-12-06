@@ -384,6 +384,230 @@ it('persists Claude multi-block plugin progress once at the tool boundary', asyn
   ]);
 });
 
+// Unit: live Claude Code streams emit per-block assistant events with stop_reason=null
+// before message_delta arrives, so relying on stopReason==='tool_use' dropped all live
+// Claude plugin progress. The tool_use boundary must stamp progress directly on flush
+// (or patch a burst-persisted row), while leaving the final answer unmarked.
+it('marks Claude live-stream and burst progress at tool_use without stopReason, leaving final answers unmarked', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'claude-code' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const inputId = 'plugin-task:live-cc';
+  const liveMeta = { uuid: 'u-1', requestId: 'msg_1', replyToClientId: inputId };
+  const emit = (
+    event: Args[2]['event'],
+    eventAgentMeta: Args[2]['eventAgentMeta'] = liveMeta,
+    groupLaneInputClientId: string | null = inputId,
+  ) =>
+    persistSessionStreamEventCore(deps, session, { event, eventAgentMeta, groupLaneInputClientId });
+
+  // 1) Streaming progress block (stopReason omitted, matching live Claude CLI stream-json)
+  emit({ type: 'text', source: 'claude-code', data: { text: '先查仓库列表。', isFinal: false } });
+  emit({ type: 'text', source: 'claude-code', data: { text: '先查仓库列表。', isFinal: true } });
+  emit({ type: 'tool_use', source: 'claude-code', data: { toolUseId: 'tu-1', toolName: 'Bash', input: {} } });
+  emit({ type: 'tool_result', source: 'claude-code', data: { summary: 'ok', toolUseIds: ['tu-1'] } });
+
+  // 2) Non-streaming burst progress block (no prior delta, stopReason omitted)
+  const burst = emit({ type: 'text', source: 'claude-code', data: { text: '再核对权限。', isFinal: true } });
+  emit({ type: 'tool_use', source: 'claude-code', data: { toolUseId: 'tu-2', toolName: 'Bash', input: {} } });
+  emit({ type: 'tool_result', source: 'claude-code', data: { summary: 'ok', toolUseIds: ['tu-2'] } });
+
+  // 3) Final answer (no subsequent tool_use)
+  emit({ type: 'text', source: 'claude-code', data: { text: '最终结论。', isFinal: false } });
+  emit({ type: 'text', source: 'claude-code', data: { text: '最终结论。', isFinal: true } });
+  flushAssistantBlock(SESSION, liveMeta);
+  resetTurnPersistState(SESSION);
+  await drainPersistQueue();
+
+  const assistantRows = vi.mocked(createMessage).mock.calls
+    .map(([, row]) => row)
+    .filter((row) => row.role === 'assistant');
+  expect(assistantRows).toEqual([
+    expect.objectContaining({
+      content: '先查仓库列表。',
+      agentMeta: expect.objectContaining({ replyToClientId: inputId, pluginProgressInputId: inputId }),
+    }),
+    expect.objectContaining({
+      content: '再核对权限。',
+      agentMeta: expect.not.objectContaining({ pluginProgressInputId: expect.anything() }),
+    }),
+    expect.objectContaining({
+      content: '最终结论。',
+      agentMeta: expect.not.objectContaining({ pluginProgressInputId: expect.anything() }),
+    }),
+  ]);
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).toHaveBeenCalledWith(
+    SESSION,
+    burst.persistId,
+    { pluginProgressInputId: inputId },
+  );
+  expect(vi.mocked(broadcastMessageAgentMetaUpdate)).toHaveBeenCalledTimes(1);
+});
+
+// Unit: ineligible Claude events (subagent, runtimeRecovery, human steer, background) must
+// never be promoted as plugin progress, while a parallel subagent tool_use must not drop
+// main-thread text from being promoted when the main thread later calls its own tool.
+it('enforces eligibility guards for deferred Claude plugin progress promotion', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'claude-code' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const inputId = 'plugin-task:guard-cc';
+  const emit = (
+    event: Args[2]['event'],
+    eventAgentMeta: Args[2]['eventAgentMeta'],
+    groupLaneInputClientId: string | null = inputId,
+  ) =>
+    persistSessionStreamEventCore(deps, session, { event, eventAgentMeta, groupLaneInputClientId });
+
+  // Subagent text + subagent tool_use -> never promoted
+  emit(
+    { type: 'text', source: 'claude-code', data: { text: 'subagent note', isFinal: false } },
+    { parentUuid: 'agent-1', replyToClientId: inputId },
+  );
+  emit(
+    { type: 'tool_use', source: 'claude-code', data: { toolUseId: 'sub-tu', toolName: 'Read', input: {} } },
+    { parentUuid: 'agent-1', replyToClientId: inputId },
+  );
+
+  // runtimeRecovery text followed by main tool_use -> never promoted
+  emit(
+    { type: 'text', source: 'claude-code', runtimeRecovery: true, data: { text: '正在重连', isFinal: true } },
+    { replyToClientId: inputId },
+  );
+  emit(
+    { type: 'tool_use', source: 'claude-code', data: { toolUseId: 'main-tu-0', toolName: 'Read', input: {} } },
+    { replyToClientId: inputId },
+  );
+
+  // Human steer mid-block before tool_use -> never promoted
+  emit(
+    { type: 'text', source: 'claude-code', data: { text: '被插话截断', isFinal: false } },
+    { replyToClientId: inputId },
+    inputId,
+  );
+  emit(
+    { type: 'tool_use', source: 'claude-code', data: { toolUseId: 'steer-tu', toolName: 'Read', input: {} } },
+    { replyToClientId: 'human-steer' },
+    'human-steer',
+  );
+
+  // Parallel subagent tool_use flushes main text without promoting; main tool_use then promotes it
+  const mainText = emit(
+    { type: 'text', source: 'claude-code', data: { text: '主线程进展', isFinal: false } },
+    { replyToClientId: inputId },
+    inputId,
+  );
+  emit(
+    { type: 'tool_use', source: 'claude-code', data: { toolUseId: 'sub-tu-2', toolName: 'Read', input: {} } },
+    { parentUuid: 'agent-1', replyToClientId: inputId },
+    inputId,
+  );
+  await drainPersistQueue();
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).not.toHaveBeenCalled();
+
+  emit(
+    { type: 'tool_use', source: 'claude-code', data: { toolUseId: 'main-tu-1', toolName: 'Read', input: {} } },
+    { replyToClientId: inputId },
+    inputId,
+  );
+  resetTurnPersistState(SESSION);
+  await drainPersistQueue();
+
+  const assistantRows = vi.mocked(createMessage).mock.calls
+    .map(([, row]) => row)
+    .filter((row) => row.role === 'assistant');
+  for (const row of assistantRows) {
+    expect(row.agentMeta).not.toEqual(expect.objectContaining({ pluginProgressInputId: expect.anything() }));
+  }
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).toHaveBeenCalledWith(
+    SESSION,
+    mainText.persistId,
+    { pluginProgressInputId: inputId },
+  );
+});
+
+// Unit: ACP flushes each segment (isFinal + isFullText) without stopReason before
+// tool_use, thinking, or a subsequent text segment (which often begins with "\n\n").
+// Each mid-turn segment must be promoted exactly once; acpInputPatch, leading whitespace,
+// and the final answer must not trigger promotion.
+it('promotes ACP plugin progress across tool_use, thinking, and next-segment boundaries without marking final answers', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'acp' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const inputId = 'plugin-task:acp-run';
+  const meta = { replyToClientId: inputId };
+  const emit = (
+    event: Args[2]['event'],
+    groupLaneInputClientId: string | null = inputId,
+  ) =>
+    persistSessionStreamEventCore(deps, session, { event, eventAgentMeta: meta, groupLaneInputClientId });
+
+  // Segment 1 -> tool_use (plus acpInputPatch must not double-patch)
+  emit({ type: 'text', data: { text: '第一步查代码。', isFinal: false } });
+  const seg1 = emit({ type: 'text', data: { text: '第一步查代码。', isFinal: true, isFullText: true } });
+  emit({ type: 'tool_use', data: { toolUseId: 'acp-t1', toolName: 'read_file', input: {} } });
+  emit({ type: 'tool_use', data: { toolUseId: 'acp-t1', toolName: 'read_file', input: { path: 'a.ts' }, acpInputPatch: true } });
+
+  // Segment 2 -> thinking (start/delta/final) -> tool_use (must promote once at thinking start)
+  emit({ type: 'text', data: { text: '\n\n', isFinal: false } });
+  emit({ type: 'text', data: { text: '第二步分析。', isFinal: false } });
+  const seg2 = emit({ type: 'text', data: { text: '\n\n第二步分析。', isFinal: true, isFullText: true } });
+  emit({ type: 'thinking', data: { stage: 'start', blockId: 'acp-think-1', startedAt: 1000 } });
+  emit({ type: 'thinking', data: { stage: 'delta', blockId: 'acp-think-1', text: 'reasoning' } });
+  emit({ type: 'thinking', data: { stage: 'final', blockId: 'acp-think-1', text: 'reasoning', durationMs: 500 } });
+  emit({ type: 'tool_use', data: { toolUseId: 'acp-t2', toolName: 'run_cmd', input: {} } });
+
+  // Segment 3 -> leading "\n\n" of Segment 4 must not promote prematurely; visible text promotes Segment 3
+  emit({ type: 'text', data: { text: '第三步汇总。', isFinal: false } });
+  const seg3 = emit({ type: 'text', data: { text: '第三步汇总。', isFinal: true, isFullText: true } });
+  emit({ type: 'text', data: { text: '\n\n', isFinal: false } });
+  await drainPersistQueue();
+  expect(vi.mocked(patchMessageAgentMetaWithResult).mock.calls.map(([, id]) => id)).toEqual([
+    seg1.persistId,
+    seg2.persistId,
+  ]);
+
+  emit({ type: 'text', data: { text: '最终答复。', isFinal: false } });
+  const seg4 = emit({ type: 'text', data: { text: '\n\n最终答复。', isFinal: true, isFullText: true } });
+  resetTurnPersistState(SESSION);
+  await drainPersistQueue();
+
+  expect(vi.mocked(patchMessageAgentMetaWithResult).mock.calls).toEqual([
+    [SESSION, seg1.persistId, { pluginProgressInputId: inputId }],
+    [SESSION, seg2.persistId, { pluginProgressInputId: inputId }],
+    [SESSION, seg3.persistId, { pluginProgressInputId: inputId }],
+  ]);
+  expect(seg4.persistId).toBeDefined();
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).not.toHaveBeenCalledWith(
+    SESSION,
+    seg4.persistId,
+    expect.anything(),
+  );
+});
+
 // Unit: AcpUpdateTranslator flushes each assistant segment (isFinal + isFullText)
 // before a later thinking block, steer, messageId switch, or tool update in the
 // same turn and resets its segment buffer. Without committing the first segment,
