@@ -95,7 +95,7 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
-import { HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
+import { channelReplyRequestFor, scheduledChannelReplyRequest, HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
 import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
 import type { McpAppModelContext } from '../mcp-apps/host.js';
@@ -2277,7 +2277,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           onTurnReserved: channelTurnReservation(sess, so[HOST_WAKE_ROUTE] ?? channelTurnSourceFor(
             persistUserMessage?.origin,
             persistUserMessage?.botTaskCoordination !== undefined,
-          ), so.onVendorTurnReserved),
+          ), so.onVendorTurnReserved, channelReplyRequestFor(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]) ?? scheduledChannelReplyRequest(persistUserMessage?.origin)),
           // scheduler 排队消息:origin 打到本轮 turnOrigin(IM 转播识别自动 turn),
           // 与 runner 直发路径的 session.send({ origin }) 语义对齐。
           origin: so.origin ?? so[TELEGRAM_QUESTION_ORIGIN],

@@ -1,3 +1,4 @@
+import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
 import { imQuestionRespondent } from '../shared/questionPresentation.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { captureImContext } from '../../../shared/imMessageSource';
@@ -22,7 +23,7 @@ import { captureImContext } from '../../../shared/imMessageSource';
  *     (飞书有拉历史 API, 不需要 telegram 那样的本地群消息池)。
  */
 
-import { resolveFeishuNotificationReply } from './notificationOrigin';
+import { resolveFeishuNotificationReply, resolveFeishuReplyInput } from './notificationOrigin';
 import { FEISHU_MERGE_FORWARD_PLACEHOLDER, decodeFeishuLaneUserId, type FeishuIM, type FeishuLane, type IMAttachment } from '@cindy/im';
 
 import { imChannelNoteDirectSourceFromEvent } from '../shared/channelNote';
@@ -53,13 +54,14 @@ export interface FeishuAdapterPorts {
   contextFailureDetail(error: string): string;
   /** Describe the channel tools actually available in this runtime. */
   channelToolsHint?(service: 'feishu' | 'lark'): string;
+  reportDeliveryFailure(sessionId: string, text: string): Promise<void>;
   /** Host runtimes do not expose the desktop-only group history MCP. */
   historyMediaToolsAvailable?: boolean;
 }
 
 /** lane userId 含 `/`, 会话 id 场景统一替换成 `-`(telegram 同款)。 */
 function sessionSafeUserId(userId: string): string {
-  return userId.replace(/\//g, '-');
+  return userId.replace(/[/:]/g, '-');
 }
 
 // ── 群上下文: 拉取失败的 owner 可见提示(带冷却, 防刷屏) ────────────────────────
@@ -177,7 +179,7 @@ export function buildFeishuAdapterCore(
        * 群 lane userId 含 `/`(g/{chatId}[/{threadId}]) — 替换为 `-` 后同规则,
        * 每群/每话题恒同一行。
        */
-      sessionIdFor: (botAppId, userId) => `feishu_${botAppId}_${sessionSafeUserId(userId)}`,
+      sessionIdFor: (botAppId, userId, scopeKey) => `feishu_${botAppId}_${sessionSafeUserId(scopeKey?.startsWith('feishu-topic:') ? userId + '/' + scopeKey : userId)}`,
       defaultTitle: (userId) => {
         const lane = decodeFeishuLaneUserId(userId);
         if (!lane) return `[${channelLabel()}·DM] ${userId.slice(-6)}`;
@@ -190,9 +192,10 @@ export function buildFeishuAdapterCore(
       // im-working-dir, 不该以它聚成假项目组
       workspaceKind: 'dialogue',
       ensureWorkingDir,
-      extraInsertColumns: (botAppId, userId) => ({
+      extraInsertColumns: (botAppId, userId, scopeKey) => ({
         feishuBotAppId: botAppId,
-        feishuOpenId: userId,
+        feishuOpenId: scopeKey?.startsWith('feishu-topic:') ? scopeKey : userId,
+        ...(scopeKey?.startsWith('feishu-topic:') ? { imUserId: userId } : {}),
       }),
       /**
        * 群/话题里新建的会话一律用渠道设置「群聊新建任务权限档」, 不吃上面那条
@@ -248,7 +251,7 @@ export function buildFeishuAdapterCore(
         feishuIm.getService(),
         event.contextId,
         lane?.chatId ?? event.chatId,
-        lane?.threadId ?? '',
+        lane?.threadId ?? event.replyThread?.threadId ?? '',
       );
       const botId = feishuIm.getBotAppId();
       const service = feishuIm.getService();
@@ -270,7 +273,10 @@ export function buildFeishuAdapterCore(
     buildVendorOptions: (userId) => ({ feishuChatId: userId, source: 'feishu' }),
     // 伙伴自有连接: TOFU 认定的本人私聊进主任务; 群 / 话题按 lane 一条专线。
     // guest-dm 路由保留兼容旧专线；新陌生私信由 transport 在派发前拒绝。
-    companionLane: (userId) => {
+    companionLane: (userId, scopeKey) => {
+      if (userId === feishuIm.getOwnerOpenId() && /^feishu-topic:om_[A-Za-z0-9_-]+:omt_[A-Za-z0-9_-]+:oc_[A-Za-z0-9_-]+$/.test(scopeKey ?? '')) {
+        return { kind: 'direct-topic', userId, scopeKey: scopeKey! };
+      }
       const lane = decodeFeishuLaneUserId(userId);
       if (lane) return { kind: 'group', chatId: lane.chatId, threadId: lane.threadId };
       return userId === feishuIm.getOwnerOpenId() ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
@@ -321,6 +327,12 @@ export function buildFeishuAdapterCore(
     // cindy_feishu_bot 轮次内工具的逐轮作用域: 目标 chat 就是触发消息所在的 chat / 话题; 触发者
     // 是不是用户由 Main 校验过的 speaker / owner open_id 决定(不来自模型参数)。transport 就是
     // 这条连接自己的 FeishuIM —— 伙伴自有连接的工具不会串到设置页那份 bot。
+    replyFileTransport: () => feishuIm,
+    startFileRecovery: authorize => feishuIm.startReplyFileRecovery(authorize),
+    reportDeliveryFailure: sessionId => ports.reportDeliveryFailure(sessionId, feishuText('agent.deliveryUnconfirmed')),
+    resolveReplyInput: (sessionId, input) => resolveFeishuReplyInput(feishuIm, sessionId, input, typeof options.companionBotId === 'function' ? options.companionBotId() ?? undefined : options.companionBotId),
+    connectedChatForLane: (botId, routeKey) => botId === (typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId) && feishuIm.getStatus().kind === 'connected'
+      ? feishuLaneFromRoute(feishuIm.getBotAppId() ?? '', routeKey, feishuIm.getOwnerOpenId() ?? undefined) : undefined,
     channelToolScopeFor: (event): FeishuToolScope => {
       const lane = decodeFeishuLaneUserId(event.senderId);
       const requesterIsOwner = lane
@@ -333,12 +345,13 @@ export function buildFeishuAdapterCore(
         im: feishuIm,
         respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
         botId: event.contextId,
-        laneUserId: event.senderId,
+        laneUserId: event.scopeKey?.startsWith('feishu-topic:') ? event.scopeKey : event.senderId,
         chatId: lane ? lane.chatId : event.chatId,
-        threadId: lane ? lane.threadId : '',
+        threadId: lane ? lane.threadId : event.replyThread?.threadId ?? '',
         chatKind: lane ? 'group' : 'direct',
         requesterIsOwner,
         triggerMessageId: event.messageId,
+        ...(event.replyThread?.parentMessageId ? { parentMessageId: event.replyThread.parentMessageId } : {}),
         companion: isCompanion(),
       };
     },
@@ -414,6 +427,7 @@ export function buildFeishuAdapterCore(
       const built = await buildFeishuGroupContext({
         lane: contextLane,
         triggerMessageId: event.messageId,
+        ...(event.replyThread?.parentMessageId ? { parentMessageId: event.replyThread.parentMessageId } : {}),
         question: event.text,
         excludeMessageId: safeReply?.messageId,
         reservedChars: replyPrefix.length,

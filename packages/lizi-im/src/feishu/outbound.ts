@@ -18,6 +18,8 @@
  * `img` elements directly.
  */
 
+import { createHash } from 'node:crypto';
+import { FileDeliveryLedger, UnknownTopicReceipts, type FileDeliveryPayload, type FileDeliveryReceipt } from './fileDeliveryLedger.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -25,7 +27,7 @@ import { open as openFile, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import * as Lark from '@larksuiteoapi/node-sdk';
 
-import { getLog, getScope, scopeSlot } from './moduleScope.js';
+import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
 import { createFeishuTenantRest, createRedactedFeishuRestHttp, missingCardWritePermission } from './restHttp.js';
 import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
 import { decodeLaneUserId } from './codec.js';
@@ -630,17 +632,18 @@ export function rearmAnchorToTrigger(laneUserId: string, expectedOpenerId: strin
 type SendTarget =
   | { kind: 'open_id'; id: string }
   | { kind: 'chat_id'; id: string }
-  | { kind: 'reply'; messageId: string; replyInThread?: boolean };
+  | { kind: 'reply'; messageId: string; replyInThread?: boolean; requireThread?: boolean; expectedThread?: { chatId: string; threadId: string } };
 
 /**
  * reply 目标: 被飞书拒过 reply_in_thread 的根直接普通回复, 不再重复那次
  * 注定失败的写。
  */
-function replyTarget(messageId: string, wantInThread: boolean): SendTarget {
-  const inThread = wantInThread === true && threadReplyAllowed(messageId);
+function replyTarget(messageId: string, wantInThread: boolean, requireThread = false): SendTarget {
+  // A known topic may never inherit a plain-reply fallback learned for its root.
+  const inThread = wantInThread === true && (requireThread || threadReplyAllowed(messageId));
   return inThread
-    ? { kind: 'reply', messageId, replyInThread: true }
-    : { kind: 'reply', messageId };
+    ? { kind: 'reply', messageId, replyInThread: true, requireThread }
+    : { kind: 'reply', messageId, requireThread };
 }
 
 /**
@@ -670,8 +673,17 @@ function threadReplyAllowed(messageId: string): boolean {
  * 开场, 一次性回复(slash 提示等)则一条消息领取一次。
  */
 function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string }): SendTarget | null {
+  if (userId.startsWith('feishu-topic:')) {
+    return resolveSendTarget('', { ...opts, threadTs: userId });
+  }
   const lane = decodeLaneUserId(userId);
   if (!lane && opts?.threadTs) {
+    if (opts.threadTs.startsWith('feishu-topic:')) {
+      const match = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(opts.threadTs);
+      if (!match) throw new Error('Invalid Feishu topic scope');
+      return { kind: 'reply', messageId: match[1]!, replyInThread: true, requireThread: true,
+        expectedThread: { threadId: match[2]!, chatId: match[3]! } };
+    }
     if (!opts.threadTs.startsWith('om_')) throw new Error('Invalid Feishu reply message id');
     return replyTarget(opts.threadTs, true);
   }
@@ -700,7 +712,7 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
     // 消息发进群主流(位置错误比丢失更糟)。held 是回拨的群主流触发消息时
     // 带 reply_in_thread 回复才能落回话题。
     return state.held
-      ? replyTarget(state.held, state.inThreadReply)
+      ? replyTarget(state.held, state.inThreadReply, true)
       : null;
   }
   if (state.held && !state.quotedHeld) {
@@ -728,6 +740,12 @@ function thrownBusinessCode(err: unknown): number | undefined {
   return typeof nested === 'number' ? nested : undefined;
 }
 
+class UnverifiedMessageReceipt extends Error {
+  constructor(readonly messageId: string) {
+    super('[feishu/outbound] topic delivery requires reconciliation; do not resend automatically');
+  }
+}
+
 /** 统一出站: target 三形态 → message.create(open_id/chat_id) 或 message.reply。 */
 async function createMessage(
   target: SendTarget,
@@ -748,14 +766,45 @@ async function createMessage(
         ...(inThread ? { reply_in_thread: true } : {}),
       },
     });
+    const topicKey = target.expectedThread ? target.messageId + ':' + target.expectedThread.threadId + ':' + target.expectedThread.chatId : undefined;
+    const topicReceipts = topicKey ? unknownTopicReceipts() : undefined;
+    const digest = createHash("sha256").update(JSON.stringify([msgType, content, uuid])).digest("hex");
+    const legacyDigest = createHash("sha256").update(JSON.stringify([msgType, content])).digest("hex");
+    const legacyKey = topicKey ? createHash("sha256").update(JSON.stringify([replyFileIdentity(), topicKey])).digest("hex") : undefined;
+    const receiptKey = legacyKey ? createHash("sha256").update(JSON.stringify([legacyKey, digest])).digest("hex") : undefined;
+    if (topicReceipts && receiptKey && target.expectedThread) {
+      const legacy = topicReceipts.get(legacyKey!);
+      const previous = topicReceipts.get(receiptKey) ?? (legacy?.digest === legacyDigest ? legacy : undefined);
+      if (previous) {
+        if (!previous.messageId) throw new Error('[feishu/outbound] topic delivery requires reconciliation; no message receipt, no automatic resend');
+        try {
+          const read = await ensureClient().im.v1.message.get({ path: { message_id: previous.messageId } });
+          ensureClient();
+          const message = read.data?.items?.find(item => item.message_id === previous.messageId && !item.deleted);
+          if ((read.code && read.code !== 0) || message?.chat_id !== target.expectedThread.chatId ||
+              message.thread_id !== target.expectedThread.threadId) throw new UnverifiedMessageReceipt(previous.messageId);
+          topicReceipts.remove(previous.key);
+          // The same retry receives proof of its original write, never a second POST.
+          if (previous.digest === digest || previous.digest === legacyDigest) return { messageId: previous.messageId };
+        } catch {
+          ensureClient();
+          throw new UnverifiedMessageReceipt(previous.messageId);
+        }
+      }
+      topicReceipts.put({ key: receiptKey, digest });
+    }
     const inThread = target.replyInThread === true;
-    let res: { code?: number; data?: { message_id?: string } };
+    let res: { code?: number; data?: { message_id?: string; thread_id?: string; chat_id?: string } };
     let retriedWithoutThread = false;
     try {
       res = await sendReply(inThread);
     } catch (err) {
+      if (topicKey && thrownBusinessCode(err) !== undefined) {
+        ensureClient();
+        topicReceipts!.remove(receiptKey!);
+      }
       // 话题回复被拒时改成普通回复再发一次, 否则「不支持」提示会跟这次失败一起被吞(#9245)。
-      if (!inThread || thrownBusinessCode(err) !== REPLY_IN_THREAD_UNSUPPORTED_CODE) throw err;
+      if (target.requireThread || !inThread || thrownBusinessCode(err) !== REPLY_IN_THREAD_UNSUPPORTED_CODE) throw err;
       getLog().warn('[feishu/outbound] reply_in_thread rejected (230072); retrying as a normal reply');
       // 这个根确定不支持话题回复: 记住它, 后续出站直接普通回复(#9313 review)。
       markThreadReplyUnsupported(target.messageId);
@@ -763,6 +812,7 @@ async function createMessage(
       res = await sendReply(false);
     }
     if (
+      !target.requireThread &&
       !retriedWithoutThread &&
       inThread &&
       responseBusinessCode(res) === REPLY_IN_THREAD_UNSUPPORTED_CODE &&
@@ -772,8 +822,35 @@ async function createMessage(
       markThreadReplyUnsupported(target.messageId);
       res = await sendReply(false);
     }
+    if (res.code && res.code !== 0) {
+      if (topicKey && !res.data?.message_id) {
+        ensureClient();
+        topicReceipts!.remove(receiptKey!);
+      }
+      throw new Error('[feishu/outbound] reply failed: ' + res.code);
+    }
     const id = res.data?.message_id ?? '';
     if (!id) throw new Error('[feishu/outbound] reply: no message_id in response');
+    if (target.expectedThread) {
+      // A message id alone proves acceptance, not delivery to the intended topic.
+      // Query at most once if the reply receipt omits location; never repeat POST.
+      ensureClient();
+      topicReceipts!.put({ key: receiptKey!, digest, messageId: id });
+      let location = res.data;
+      if (!location?.thread_id || !location.chat_id) {
+        try {
+          const read = await ensureClient().im.v1.message.get({ path: { message_id: id } });
+          ensureClient(); // rejects a changed account after the read
+          if (read.code && read.code !== 0) throw new Error('receipt lookup failed');
+          location = read.data?.items?.find(item => item.message_id === id && !item.deleted);
+        } catch { throw new UnverifiedMessageReceipt(id); }
+      }
+      if (location?.thread_id !== target.expectedThread.threadId || location.chat_id !== target.expectedThread.chatId) {
+        throw new UnverifiedMessageReceipt(id);
+      }
+      ensureClient();
+      topicReceipts!.remove(receiptKey!);
+    }
     return { messageId: id };
   }
   const res = await c.im.v1.message.create({
@@ -1398,6 +1475,196 @@ export interface FeishuSendFileResult extends SendFileResult {
   uploadedSource?: FeishuUploadedFileSource;
 }
 
+const replyFileLedgerSlot = Symbol('reply-file-ledger');
+
+function unknownTopicReceipts(): UnknownTopicReceipts {
+  const secrets = getHost().secrets;
+  const key = getScope().secretKeyPrefix + 'feishu_unknown_topic_receipts_v1';
+  return new UnknownTopicReceipts({
+    read: () => {
+      const result = secrets.readResult?.(key);
+      if (!result || result.kind === 'error') throw new Error('DELIVERY_STORAGE_UNAVAILABLE');
+      return result.kind === 'missing' ? null : result.value;
+    },
+    write: value => { if (!secrets.write(key, value)) throw new Error('DELIVERY_STORAGE_FAILED'); },
+  });
+}
+
+function replyFileIdentity(): string {
+  return JSON.stringify([getBoundCreds()?.appId, getBoundCreds()?.service, ownerGuard.firstAllowed()]);
+}
+function replyFileLedger(): FileDeliveryLedger {
+  return scopeSlot(replyFileLedgerSlot, () => {
+    const secrets = getHost().secrets;
+    const storageKey = getScope().secretKeyPrefix + 'feishu_reply_file_deliveries_v1';
+    const receiptKey = (key: string) => storageKey + '_sent_' + createHash('sha256').update(key).digest('hex');
+    return new FileDeliveryLedger({
+      readReceipt: key => {
+        const result = secrets.readResult?.(receiptKey(key));
+        if (!result || result.kind === 'error') throw new Error('DELIVERY_STORAGE_UNAVAILABLE');
+        if (result.kind === 'missing') return null;
+        const value = JSON.parse(result.value);
+        if (value?.version !== 1 || value.key !== key || typeof value.messageId !== 'string' || !value.messageId)
+          throw new Error('DELIVERY_STORAGE_INVALID');
+        return value.messageId;
+      },
+      writeReceipt: (key, messageId) => {
+        if (!secrets.write(receiptKey(key), JSON.stringify({ version: 1, key, messageId })))
+          throw new Error('DELIVERY_STORAGE_FAILED');
+      },
+      read: () => {
+        const result = secrets.readResult?.(storageKey);
+        if (!result || result.kind === 'error') throw new Error('DELIVERY_STORAGE_UNAVAILABLE');
+        return result.kind === 'missing' ? null : result.value;
+      },
+      write: value => { if (!secrets.write(storageKey, value)) throw new Error('DELIVERY_STORAGE_FAILED'); },
+    });
+  });
+}
+
+/** Validate the accepted attachment's actual location without another upload or POST. */
+async function verifyReplyFileReceipt(laneUserId: string, messageId: string): Promise<boolean> {
+  const lane = decodeLaneUserId(laneUserId);
+  const topic = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(laneUserId);
+  if (!lane && !topic) return false;
+  const chatId = lane?.chatId ?? topic![3]!;
+  const threadId = lane?.threadId ?? topic?.[2];
+  const res = await ensureClient().im.v1.message.get({ path: { message_id: messageId } });
+  ensureClient();
+  if (res.code && res.code !== 0) return false;
+  const message = res.data?.items?.find(item => item.message_id === messageId && !item.deleted);
+  return !!message && message.chat_id === chatId &&
+    (threadId ? message.thread_id === threadId : !message.thread_id) &&
+    (message.msg_type === 'file' || message.msg_type === 'image');
+}
+
+async function confirmReplyFileReceipt(lane: string, receipt: FileDeliveryReceipt, assertCurrent: () => void): Promise<FileDeliveryReceipt> {
+  if (!receipt.ok || !receipt.messageId) return receipt;
+  // Legacy owner-DM output uses the explicit open_id; group/topic delivery requires location proof.
+  if (!decodeLaneUserId(lane) && !lane.startsWith('feishu-topic:')) return receipt;
+  let verified = false;
+  try { assertCurrent(); verified = await verifyReplyFileReceipt(lane, receipt.messageId); } catch { /* Do not repeat POST. */ }
+  assertCurrent();
+  return verified ? receipt : { ok: false, reason: 'DELIVERY_UNKNOWN', messageId: receipt.messageId };
+}
+
+/** Recovery rechecks current session/connection authorization; it never depends on a fresh user turn. */
+export async function recoverReplyFiles(authorize: (payload: FileDeliveryPayload) => Promise<boolean>): Promise<boolean> {
+  const ledger = replyFileLedger();
+  let pending = false;
+  for (const entry of await ledger.recoveryEntries()) {
+    const payload = entry.payload!;
+    // Unknown/corrupt/expired grants remain visible but cannot authorize any new send.
+    if (!payload || typeof payload.base64 !== 'string' || payload.base64.length > 42 * 1024 * 1024 ||
+        typeof payload.createdAt !== 'number' || Date.now() - payload.createdAt > 24 * 60 * 60 * 1000 ||
+        payload.identity !== replyFileIdentity() || !await authorize(payload)) continue;
+    const bytes = Buffer.from(payload.base64, 'base64');
+    if (createHash('sha256').update(bytes).digest('hex') !== payload.digest) throw new Error('DELIVERY_SNAPSHOT_INVALID');
+    if (entry.state === 'uncertain') {
+      // A missing message id cannot be reconciled by guessing from a filename or latest message.
+      if (!entry.messageId) continue;
+      const client = ensureClient();
+      const epoch = S().accountEpoch;
+      const assertIdentity = () => {
+        if (ensureClient() !== client || epoch !== S().accountEpoch || payload.identity !== replyFileIdentity())
+          throw new Error('DELIVERY_AUTHORIZATION_CHANGED');
+      };
+      const reconciled = await ledger.reconcile(entry.key, assertIdentity, async candidate => {
+        const verified = await verifyReplyFileReceipt(payload.lane, candidate.messageId!);
+        return verified && await authorize(payload);
+      });
+      const topic = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(payload.lane);
+      if (reconciled.ok && reconciled.messageId && topic) {
+        // Never clear another in-flight/unknown send in the same topic.
+        unknownTopicReceipts().removeVerifiedMessage(reconciled.messageId);
+      }
+      continue;
+    }
+    const receipt = await withSendTarget(payload.lane, undefined, async target => {
+      const client = ensureClient();
+      const assertIdentity = () => {
+        ensureClient();
+        if (payload.identity !== replyFileIdentity()) throw new Error('DELIVERY_AUTHORIZATION_CHANGED');
+      };
+      return ledger.deliver(entry.key, assertIdentity, async () => {
+        if (!await authorize(payload)) return { ok: false, reason: 'PERMISSION_DENIED' };
+        const result = await sendFileSourceToTarget(client, target, {
+          absPath: payload.filePath, size: bytes.length, createReadStream: () => bytes,
+          assertCurrent: async () => { assertIdentity(); if (!await authorize(payload)) throw new Error('DELIVERY_AUTHORIZATION_CHANGED'); },
+        }, payload.name, entry.key.slice(0, 32));
+        const confirmed = await confirmReplyFileReceipt(payload.lane, result, assertIdentity);
+        if (!await authorize(payload)) return { ok: false, reason: 'DELIVERY_UNKNOWN', messageId: result.messageId };
+        return confirmed;
+      });
+    });
+    if (!receipt.ok) { getLog().warn('Feishu attachment delivery pending: ' + receipt.reason); pending ||= receipt.reason === 'UPLOAD_FAIL'; }
+  }
+  return pending;
+}
+
+/** Background output only: pinned account/lane, directory-attested bytes and durable receipts. */
+export async function sendReplyFile(
+  userId: string, absPath: string, root: string, deliveryNamespace: string,
+  displayName: string | undefined, isActive: () => boolean, expectedCanonicalRoot?: string,
+): Promise<FileDeliveryReceipt> {
+  if (!path.isAbsolute(absPath) || !path.isAbsolute(root)) return { ok: false, reason: 'PERMISSION_DENIED' };
+  return withSendTarget(userId, undefined, async target => {
+    const client = ensureClient();
+    const owner = ownerGuard.firstAllowed();
+    const assertCurrent = () => {
+      ensureClient();
+      if (!isActive() || ownerGuard.firstAllowed() !== owner) throw new Error('NO_ACTIVE_FEISHU_SCOPE');
+    };
+    assertCurrent();
+    const [realRoot, realFile] = await Promise.all([fs.promises.realpath(root), fs.promises.realpath(absPath)]);
+    if (expectedCanonicalRoot && realRoot !== expectedCanonicalRoot) return { ok: false, reason: 'PERMISSION_DENIED' };
+    const relative = path.relative(realRoot, realFile);
+    if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+      return { ok: false, reason: 'PERMISSION_DENIED' };
+    }
+    const directory = await openFile(realRoot, 'r');
+    try {
+      const rootStat = await directory.stat({ bigint: true });
+      if (await attestedRealPath(directory.fd, { dev: String(rootStat.dev), ino: String(rootStat.ino) }) !== realRoot) {
+        return { ok: false, reason: 'PERMISSION_DENIED' };
+      }
+      const file = await openFile(realFile, 'r');
+      try {
+        if (!await attestOpenFileWithinDirectory(file.fd, directory.fd, relative.split(path.sep))) {
+          return { ok: false, reason: 'PERMISSION_DENIED' };
+        }
+        const stat = await file.stat();
+        // Containment alone cannot prove ownership of bytes aliased from another directory.
+        if (stat.nlink !== 1) return { ok: false, reason: 'PERMISSION_DENIED' };
+        if (!stat.isFile() || !stat.size || stat.size > FEISHU_FILE_SIZE_LIMIT) return { ok: false, reason: 'TOO_LARGE' };
+        // Snapshot once from the authorized descriptor; upload never reopens an Agent-controlled path.
+        const bytes = Buffer.alloc(stat.size);
+        let read = 0;
+        while (read < bytes.length) {
+          const part = await file.read(bytes, read, bytes.length - read, read);
+          if (!part.bytesRead) return { ok: false, reason: 'UPLOAD_FAIL' };
+          read += part.bytesRead;
+        }
+        assertCurrent();
+        const name = displayName || path.basename(realFile);
+        const key = createHash('sha256').update(JSON.stringify([
+          getBoundCreds()?.appId, getBoundCreds()?.service, owner, userId, deliveryNamespace, realRoot, realFile, name,
+        ])).update(bytes).digest('hex');
+        const ledger = replyFileLedger();
+        return ledger.deliver(key, assertCurrent, async () => {
+          assertCurrent();
+          const result = await sendFileSourceToTarget(client, target, {
+            absPath: realFile, size: bytes.length, createReadStream: () => bytes, assertCurrent,
+          }, name, key.slice(0, 32));
+          return confirmReplyFileReceipt(userId, result, assertCurrent);
+        }, { sessionId: deliveryNamespace, lane: userId, root: realRoot, name, filePath: realFile,
+          identity: replyFileIdentity(), digest: createHash('sha256').update(bytes).digest('hex'),
+          base64: bytes.toString('base64'), createdAt: Date.now() });
+      } finally { await file.close(); }
+    } finally { await directory.close(); }
+  });
+}
+
 export async function sendFile(
   userId: string,
   absPath: string,
@@ -1436,7 +1703,8 @@ export async function sendFileToChat(
 interface OutboundFileSource {
   absPath: string;
   size: number;
-  createReadStream(): fs.ReadStream;
+  createReadStream(): fs.ReadStream | Buffer;
+  assertCurrent?(): void | Promise<void>;
 }
 
 function isSyntheticFdPath(resolved: string): boolean {
@@ -1796,7 +2064,7 @@ async function sendFileSourceToTarget(
   // Image fast-path: if the file is a feishu-supported image type and within
   // the image-msg size cap, send as msg_type:image so it previews inline.
   if (isFeishuImageExt(source.absPath) && source.size <= FEISHU_IMAGE_MAX_BYTES) {
-    return sendImageMessage(c, target, source.createReadStream, uuid);
+    return sendImageMessage(c, target, source.createReadStream, uuid, source.assertCurrent);
   }
 
   // 1. Upload to obtain file_key.
@@ -1821,6 +2089,7 @@ async function sendFileSourceToTarget(
 
   // 2. Send message referencing file_key.
   try {
+    await source.assertCurrent?.();
     const content = JSON.stringify({ file_key: fileKey });
     const res = await createMessage(target, 'file', content, uuid);
     return {
@@ -1831,7 +2100,7 @@ async function sendFileSourceToTarget(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log.error(`[feishu/outbound] sendFile SEND_FAIL: ${msg}`);
-    return { ok: false, reason: 'SEND_FAIL' };
+    return { ok: false, reason: 'SEND_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };
   }
 }
 
@@ -2282,10 +2551,12 @@ export async function replyMarkdownText(
 async function sendImageMessage(
   c: Lark.Client,
   target: SendTarget,
-  createReadStream: () => fs.ReadStream,
+  createReadStream: () => fs.ReadStream | Buffer,
   uuid?: string,
+  assertCurrent?: () => void | Promise<void>,
 ): Promise<FeishuSendFileResult> {
   const log = getLog();
+  let posting = false;
   try {
     const upRes = await c.im.v1.image.create({
       data: {
@@ -2296,7 +2567,9 @@ async function sendImageMessage(
     const imageKey = (upRes as { image_key?: string }).image_key;
     if (!imageKey) return { ok: false, reason: 'UPLOAD_FAIL' };
 
+    await assertCurrent?.();
     const content = JSON.stringify({ image_key: imageKey });
+    posting = true;
     const res = await createMessage(target, 'image', content, uuid);
     return {
       ok: true,
@@ -2306,6 +2579,6 @@ async function sendImageMessage(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log.error(`[feishu/outbound] sendImageMessage failed: ${msg}`);
-    return { ok: false, reason: 'SEND_FAIL' };
+    return { ok: false, reason: posting ? 'SEND_FAIL' : 'UPLOAD_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };
   }
 }

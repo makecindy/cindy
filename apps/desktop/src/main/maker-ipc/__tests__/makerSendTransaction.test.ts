@@ -17,7 +17,7 @@ import { createAttachmentNormalizer } from '../normalizeAttachments.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
-import { HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
+import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
 import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
@@ -748,6 +748,68 @@ it('inherits provider-wake delivery from an admitted question answer and clears 
     }
     expect(seen.mock.calls.filter(call => call[2]?.startsWith('provider-wake')).map(call => call[2]))
       .toEqual(['provider-wake', 'provider-wake-local', 'provider-wake-local']);
+  } finally { unsubscribe(); }
+});
+
+// Unit: the callback reference survives provider wakes and rolls back with an
+// undispatched input. Existing tests only classified the relay boolean.
+it('preserves the dispatched input reference on a provider wake', async () => {
+  const { session } = createDeps();
+  Object.assign(session, { getCurrentTurnOrigin: () => undefined });
+  const target = session as unknown as Session;
+  const observer = createChannelTurnObserver(target);
+  const seen = vi.fn();
+  const unsubscribe = onChannelTurn(seen);
+  const request = { sessionId: target.id, clientId: 'input-A' };
+  try {
+    await withChannelTurnSource(target.id, 'other-task', async () => {
+      observer.onTurnReserved(); await observer.beforeProviderStart(); observer.onDispatching();
+    }, request);
+    observer.onProviderInitiatedTurn();
+    expect(seen).toHaveBeenLastCalledWith(target, 'starting', 'provider-wake', request);
+    await withChannelTurnSource(target.id, 'other-task', async () => {
+      observer.onTurnReserved(); await observer.beforeProviderStart(); observer.onDispatching(); await observer.onUndispatched();
+    }, { ...request, clientId: 'cancelled-B' });
+    observer.onProviderInitiatedTurn();
+    expect(seen).toHaveBeenLastCalledWith(target, 'starting', 'provider-wake', request);
+  } finally { unsubscribe(); }
+});
+
+// Unit: the reservation carries the accepted input, while an overtaking local turn
+// has no file reply capability. Host wakes retain only a still-current input route.
+it('reserves reply inputs per send and retires a host wake after a local turn', async () => {
+  const { session } = createDeps();
+  Object.assign(session, { getCurrentTurnOrigin: () => undefined });
+  const target = session as unknown as Session;
+  const observer = createChannelTurnObserver(target);
+  const seen = vi.fn();
+  const unsubscribe = onChannelTurn(seen);
+  const request = { sessionId: target.id, clientId: 'reserved-input' };
+  const reserve = channelTurnReservation(target, 'other-task', undefined, request);
+  try {
+    observer.onTurnReserved();
+    await observer.beforeProviderStart();
+    observer.onDispatching();
+    expect(seen).toHaveBeenLastCalledWith(target, 'starting', undefined, undefined);
+    observer.onTurnReserved();
+    reserve?.(2);
+    await observer.beforeProviderStart();
+    observer.onDispatching();
+    expect(seen).toHaveBeenLastCalledWith(target, 'starting', 'other-task', request);
+    const route = captureHostWakeRoute(target.id);
+    observer.onTurnReserved();
+    channelTurnReservation(target, route)?.(3);
+    await observer.beforeProviderStart();
+    observer.onDispatching();
+    expect(seen).toHaveBeenLastCalledWith(target, 'starting', 'provider-wake', request);
+    observer.onTurnReserved();
+    await observer.beforeProviderStart();
+    observer.onDispatching();
+    observer.onTurnReserved();
+    channelTurnReservation(target, route)?.(5);
+    await observer.beforeProviderStart();
+    observer.onDispatching();
+    expect(seen).toHaveBeenLastCalledWith(target, 'starting', 'provider-wake-local', undefined);
   } finally { unsubscribe(); }
 });
 

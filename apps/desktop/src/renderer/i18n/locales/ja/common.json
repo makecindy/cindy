@@ -15907,6 +15907,7 @@
         },
         "agent": {
           "completedNoText": "✅ 完了しました（このターン、Agent は何も返しませんでした）",
+          "deliveryUnconfirmed": "Feishuへの配信を確認できませんでした。結果はこのタスクに保存されています。再送する前に、元のチャットとメッセージの受領記録を確認してください。",
           "runtimeError": "⚠️ Agent でエラーが発生しました: {{error}}",
           "sendInternalError": "❌ 内部エラーが発生しました: {{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key がまだ設定されていません〜\nデスクトップ版の「設定 → プロバイダー」で Cindy AI を接続してから、もう一度話しかけてください",

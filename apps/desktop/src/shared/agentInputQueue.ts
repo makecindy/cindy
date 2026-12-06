@@ -457,6 +457,8 @@ export interface AgentInputQueuedMessage {
         kind: 'scheduler';
         scheduleId: string;
         scheduleName: string;
+        /** Host-captured input reference, reauthorized at dispatch; not an API grant. */
+        replyRequest?: { sessionId: string; clientId: string };
         /** 老队列快照可能没有；新 scheduler run 始终写入。 */
         runId?: string;
       }

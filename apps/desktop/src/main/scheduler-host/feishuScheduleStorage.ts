@@ -69,8 +69,9 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
      * Desktop passes nothing and keeps its existing in-process semantics.
      */
     assertCleanupAdmitted?: () => void,
+    replyOrigins?: ConstructorParameters<typeof SharedScheduleStorage>[4],
   ) {
-    super(getDb, broadcast, withReplanRequestLimit, assertWrite);
+    super(getDb, broadcast, withReplanRequestLimit, assertWrite, replyOrigins);
     if (assertCleanupAdmitted) {
       cleanupAdmission.set(this, assertCleanupAdmitted);
       // Host start: finish any orphan left by a crash or by a refused delete.

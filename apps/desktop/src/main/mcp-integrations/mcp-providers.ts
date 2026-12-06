@@ -129,7 +129,7 @@ import { discordIm, feishuIm, wechatIm } from '../im';
 import { directDeliveryFile, prepareDirectDelivery } from '../im/imessage/directDelivery';
 import { getBotFeishuTransport, getBotIMessageDirectTarget, getBotIMessageLaneTarget } from '../im/shared/botImConnectionRuntime';
 import { createFeishuTransportResolver } from './feishuTransportRouting';
-import { readChannelToolScope } from '../im/shared/channelToolScope';
+import { readChannelToolScope, readFeishuReplyFileScope } from '../im/shared/channelToolScope';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
 import { getRemoteFileBrowser } from '../file-browser/remote-deps.js';
@@ -219,6 +219,9 @@ import {
 } from './remoteChatHistory.js';
 import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
+import { withScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
+import { channelReplyRequestFor } from '../maker-ipc/channelTurnSignal';
+import { captureSessionAgentRequest } from '../maker-ipc/register';
 import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
 import { createRemoteSessionHandoff, type TaskMovedTo } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
@@ -692,6 +695,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     // lizi_gitlab 已于 2026-07-14 退役(迁入内置意识 cindy-gitlab;老 PAT +
     // 实例地址由 gitlabAccountsMigration 无感搬进意识多连接声明)。
     feishuBot: {
+      readReplyFileScope: (session) => readFeishuReplyFileScope(session),
       interactiveCard: runFeishuCard,
       // 轮次内直通工具的作用域: 逐轮租约(im/shared/channelToolScope.ts), 不来自模型参数;
       // 非飞书轮次 / 轮次已结束为 null, 工具 fail closed。
@@ -836,6 +840,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       logger: createLogger('mcp/cindy_slack'),
     },
     scheduler: {
+      withReplyOrigin: async (sessionId, work) => {
+        const captured = await captureSessionAgentRequest(sessionId, '', { sessionId });
+        const request = channelReplyRequestFor(captured.autoReviewUserText);
+        return withScheduleReplyOrigin({ targetSessionId: sessionId,
+          ...(request?.sessionId === sessionId ? { request } : {}) }, work);
+      },
       getSessionProject: readCurrentSessionProject,
       provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
         captureOwner: () => {
@@ -1919,7 +1929,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         },
       },
       sendToSharedTask: createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent }),
+      supportsFileHandoff: true,
       sendToSession: async ({
+        filePaths,
         expiresAtMs,
         device,
         targetSessionId,
@@ -2049,6 +2061,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             || fast !== undefined;
           const recordCreation = targetSessionId ? null : await captureBotCreatedTaskResponsibility(dispatcherSessionId);
           const result = await svc.sendToSession({
+            sourceFiles: filePaths,
             ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
             targetSessionId,
             message,

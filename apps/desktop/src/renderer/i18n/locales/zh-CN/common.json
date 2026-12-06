@@ -15907,6 +15907,7 @@
         },
         "agent": {
           "completedNoText": "✅ 跑完啦（这一轮 Agent 没说话）",
+          "deliveryUnconfirmed": "尚未确认飞书送达。结果保留在本任务中，请核对原对话和消息回执后再决定是否补发。",
           "runtimeError": "⚠️ Agent 翻车了：{{error}}",
           "sendInternalError": "❌ 内部出 bug 了：{{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key 还没配呢~\n去 desktop 的 Settings → 模型供应商里连接 Cindy AI，再来 ping 我",

@@ -32,6 +32,8 @@ export interface ImMessageSource {
   contextSnapshot?: ImContextSnapshot;
   /** 可选; 旧记录与官方 hook 没有, 界面按「用户 / 未知」渲染。 */
   origin?: ImMessageOrigin;
+  /** Host-captured private topic destination; reauthorized against notification ownership on use. */
+  feishuReply?: { botContextId: string; ownerId: string; scopeKey: string; parentMessageId?: string };
 }
 
 const IM_CHANNEL_DISPLAY_NAMES: Record<string, string> = {

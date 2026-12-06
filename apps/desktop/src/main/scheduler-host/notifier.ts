@@ -7,6 +7,7 @@ import { stripTrailingPathSeparators } from '../../shared/pathText';
 import type { WecomGroupNotificationPublisher } from '../wecomGroupNotification';
 
 export interface ScheduleNotifierDeps {
+  shouldSendFeishuOwnerNotification?: (schedule: Schedule) => Promise<boolean>;
   hasUnrecoveredMatchingFailure?: (run: ScheduleRun) => Promise<boolean>;
   feishuIm: FeishuIM;
   logger: Logger;
@@ -121,6 +122,8 @@ export class ScheduleNotifier implements Notifier {
   }
 
   private async notifyFeishu(schedule: Schedule, run: ScheduleRun): Promise<void> {
+    if (this.deps.shouldSendFeishuOwnerNotification &&
+        !await this.deps.shouldSendFeishuOwnerNotification(schedule)) return;
     // 通知目标 = bot owner(用户私聊 bot 时 ownerGuard TOFU 记录的 open_id)。
     // 飞书 open_id 是 per-app 的,只有 bot 自己 app 内的 open_id 能调它的 IM API;
     // 历史上曾注入登录用户的主 app feishuOpenId 作参考,该字段已随飞书登录

@@ -1,4 +1,5 @@
 import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
+import type { ScheduleReplyOriginPersistence } from './replyOrigin';
 /**
  * Phase 2: DrizzleScheduleStorage —— `ScheduleStorage` 接口的 SQLite 实现。
  *
@@ -441,6 +442,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
      * earlier await still stops the SQLite write. Desktop passes nothing.
      */
     private readonly assertWrite?: () => void,
+    private readonly replyOrigins?: ScheduleReplyOriginPersistence,
   ) {}
 
   protected admitWrite(): void {
@@ -535,9 +537,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async insert(s: Schedule): Promise<Schedule> {
     const db = this.getDb();
+    const commitReplyOrigin = await this.replyOrigins?.prepare(s.id, s.targetSessionId);
     const row = scheduleCreateToRow(s);
     this.admitWrite();
     await db.insert(schedules).values(row);
+    await commitReplyOrigin?.();
     // 返回 round-tripped 版本（确保 timezone/booleans/默认值都按 DB 实际形态回流）
     const inserted = await this.get(s.id);
     if (!inserted) {
@@ -554,6 +558,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     // pause/resume into the same slot. Metadata edits preserve their generation.
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
       'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
+    const commitReplyOrigin = await this.replyOrigins?.prepare(id, patch.targetSessionId, Object.hasOwn(patch, 'targetSessionId'));
     const setObj = {
       ...schedulePatchToRow(patch),
       ...(changesScheduling && mode !== 'replan' ? {
@@ -606,6 +611,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const [updated] = await db.update(schedules).set(setObj).where(where).returning();
     if (!updated) return null;
     this.bumpSidebarIndexCache();
+    await commitReplyOrigin?.();
     return scheduleToCamel(updated);
   }
 

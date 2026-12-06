@@ -16132,6 +16132,7 @@
         },
         "agent": {
           "completedNoText": "✅ Pronto (o Agent não disse nada neste turno)",
+          "deliveryUnconfirmed": "Não foi possível confirmar a entrega no Feishu. O resultado permanece nesta tarefa. Verifique a conversa original e o comprovante de recebimento antes de reenviar.",
           "runtimeError": "⚠️ O Agent teve um problema: {{error}}",
           "sendInternalError": "❌ Erro interno: {{error}}",
           "apiKeyMissing": "⚠️ A Cindy AI Key ainda não foi configurada~\nConecte o Cindy AI no app desktop, em Configurações → Provedores, e depois me chame de novo",

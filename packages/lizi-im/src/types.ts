@@ -313,7 +313,7 @@ export interface IMMessageEvent {
   /** Feishu quote resources; host downloads after accepting the inbound turn. */
   feishuReplyAttachments?: AttachmentRef[];
   /** Native private topic metadata. Root message id and thread id are distinct. */
-  replyThread?: { rootMessageId: string; threadId: string };
+  replyThread?: { rootMessageId: string; threadId: string; parentMessageId?: string };
   /** Channel-specific raw event for debug. */
   raw?: unknown;
   /**

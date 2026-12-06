@@ -1,3 +1,4 @@
+import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 /**
  * main/im/shared/turnRunner.ts
  * ---------------------------------------------------------------------------
@@ -139,14 +140,14 @@ import {
   type InteractionRouteLease,
 } from '../../maker-ipc/interactionRouter';
 import { beginGroupHistoryAccess, type GroupHistoryAccessScope } from './groupHistoryAccess';
-import { beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
+import { beginFeishuReplyFileScope, beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from '../../maker-ipc/agentHandoff';
 import { buildPlanReconcileNote, summarizeOpenPlan } from '../../maker-ipc/planReconcile';
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
 import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
 import { telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
-import { isRelayedChannelTurnSource, type ChannelTurnSource } from '../../maker-ipc/channelTurnSignal';
+import { ChannelReplyUnavailableError, isRelayedChannelTurnSource, type ChannelReplyRequest, type ChannelTurnSource } from '../../maker-ipc/channelTurnSignal';
 import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.js';
 import {
   cancelPending,
@@ -498,6 +499,12 @@ interface SessionState {
    * 桌面输入等其它来源不回传；在该轮终态清除，避免沿用到下一轮。
    */
   relayedTurn: boolean;
+  /** Execution is permitted, but no external destination was verified for this input. */
+  suppressChannelOutput?: boolean;
+  /** This one callback was reauthorized against its exact original private-topic input. */
+  replyInputBound?: boolean;
+  replyInputRequest?: ChannelReplyRequest;
+  replyInputGeneration?: number | null;
   replyRequesterIsOwner?: boolean;
   replyMediaRelease?: () => void;
 }
@@ -701,14 +708,14 @@ export interface ImTurnRunner {
   attachSessionOutput(
     session: MakerSession,
     userId: string,
-    route?: { attached: boolean; scopeKey?: string; companionChannel?: boolean },
+    route?: { attached: boolean; scopeKey?: string; nativeChannel?: boolean; companionChannel?: boolean; replyInputBound?: boolean; replyRequest?: ChannelReplyRequest },
     source?: ChannelTurnSource,
   ): void;
   /**
    * 同步标记已接好输出的会话正在开始的轮次来源，不查库、不新建监听。Agent 自己唤醒的
    * 轮次没有发送前的等待窗口，首个事件紧随其后，只有已接线的会话来得及完整回传。
    */
-  noteChannelTurnSource(session: MakerSession, source: ChannelTurnSource | undefined): void;
+  noteChannelTurnSource(session: MakerSession, source: ChannelTurnSource | undefined, request?: ChannelReplyRequest): boolean;
   runAgentTurn(args: ImRunAgentTurnArgs): Promise<void>;
   /**
    * 把渠道用户消息**提前**写进本地 messages 表 —— 只给「dispatch 之前还有重活」
@@ -1084,7 +1091,7 @@ export function createTurnRunner(
     const companion = deps.companion;
     const botId = companionBotIdFor(botContextId, userId);
     if (!companion || !botId || !adapter.companionLane) return null;
-    const lane = adapter.companionLane(userId);
+    const lane = adapter.companionLane(userId, scopeKey);
     const target: ImCompanionSessionTarget =
       lane.kind === 'owner-dm'
         ? { kind: 'canonical' }
@@ -1942,12 +1949,16 @@ export function createTurnRunner(
           sessionId: rowId,
           text: item.text,
           attachments: item.attachments,
-          source: createLocalImSource(
+          source: { ...createLocalImSource(
             adapter.messageSourceIm?.() ?? channel,
             item.text,
             item.contextSnapshot,
             item.messageOrigin,
-          ),
+          ), ...(item.channelToolScope?.channel === 'feishu' && item.channelToolScope.requesterIsOwner
+            && item.turn.scopeKey?.startsWith('feishu-topic:') && item.channelToolScope.im.getOwnerOpenId()
+            ? { feishuReply: { botContextId: item.channelToolScope.botId,
+              ownerId: item.channelToolScope.im.getOwnerOpenId()!, scopeKey: item.turn.scopeKey,
+              ...(item.channelToolScope.parentMessageId ? { parentMessageId: item.channelToolScope.parentMessageId } : {}) } } : {}) },
           ...(item.requesterIsOwner === true ? { autoReviewOwnerTurn: true } : {}),
           existingClientId: prePersisted?.clientId,
         });
@@ -3027,9 +3038,35 @@ export function createTurnRunner(
   function updateReplyMediaScope(state: SessionState): void {
     state.replyMediaRelease?.();
     state.replyMediaRelease = undefined;
-    if (!state.relayedTurn || !ownsChannelOutput(state) || state.queue.length ||
-        state.makerSession.remoteHostId || !adapter.replyMediaScopeFor) return;
+    if (state.suppressChannelOutput || !state.relayedTurn || !(ownsChannelOutput(state) || state.replyInputBound) || state.queue.length ||
+        state.makerSession.remoteHostId) return;
     const session = state.makerSession;
+    if (adapter.replyFileTransport) {
+      const transport = adapter.replyFileTransport();
+      const botId = transport.getBotAppId();
+      const owner = transport.getOwnerOpenId();
+      const generation = captureImAccountGeneration();
+      const lane = state.scopeKey?.startsWith('feishu-topic:') ? state.scopeKey : state.userId;
+      const outputUserId = state.userId;
+      const outputScopeKey = state.scopeKey;
+      const root = state.workingDir;
+      const isActive = () => generation !== null && isImAccountGenerationCurrent(generation) &&
+        sessionStates.get(session.id) === state && state.makerSession === session &&
+        state.relayedTurn && state.queue.length === 0 && state.userId === outputUserId && state.scopeKey === outputScopeKey && state.workingDir === root &&
+        im.getStatus().kind === 'connected' && transport.getBotAppId() === botId && transport.getOwnerOpenId() === owner;
+      state.replyMediaRelease = beginFeishuReplyFileScope({
+        sessionId: session.id, sessionInstanceId: session.instanceId, isActive,
+        scope: { sendFile: (file, name) => {
+          if (!isActive()) return Promise.resolve({ ok: false, reason: 'NO_ACTIVE_FEISHU_SCOPE' });
+          const handoff = taskFileHandoffRoot(session.id);
+          const relative = path.relative(handoff, file);
+          const fileRoot = relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? handoff : root;
+          return transport.sendReplyFile(lane, file, fileRoot, session.id, name, isActive, fileRoot === handoff ? handoff : undefined);
+        } },
+      });
+      return;
+    }
+    if (!adapter.replyMediaScopeFor) return;
     const scope = adapter.replyMediaScopeFor(state.userId);
     const botId = scope.im.getBotId();
     state.replyMediaRelease = beginTelegramReplyMediaScope({
@@ -3815,11 +3852,11 @@ export function createTurnRunner(
         // 收口(含 silent-stop 自动续跑)。伙伴 channel 专线只服务这个渠道, 同样回传;
         // 伙伴主任务与桌面共用, 不回传。
         const channelOwned = ownsChannelOutput(state);
-        if (
+        if (!state.suppressChannelOutput && (
           state.scheduledTranspond !== null ||
           (event.turnOrigin?.kind === 'scheduler' && (channelOwned || state.attached)) ||
-          (channelOwned && state.relayedTurn)
-        ) {
+          ((channelOwned || state.replyInputBound) && state.relayedTurn)
+        )) {
           transpondScheduledEvent(state, event);
         }
         // done / 终止型 error 同时是"session 空闲了"的信号 — 触发排队消息派发。
@@ -4315,6 +4352,7 @@ export function createTurnRunner(
   }
 
   async function finalizeTranspond(state: SessionState, errMsg: string | null, completion?: AgentEvent): Promise<void> {
+    const deliveryGeneration = captureImAccountGeneration();
     const t = state.scheduledTranspond;
     if (!t) return;
     state.scheduledTranspond = null; // 防重入(下一条 stray 不会再命中)
@@ -4382,6 +4420,11 @@ export function createTurnRunner(
       if (t.held) for (const absPath of t.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
       await handle.finalize(body);
     } catch (err) {
+      if (deliveryGeneration !== null && isImAccountGenerationCurrent(deliveryGeneration) &&
+          sessionStates.get(state.makerSession.id) === state) {
+        try { await adapter.reportDeliveryFailure?.(state.makerSession.id); }
+        catch { log.warn('channel delivery failure notice could not be persisted'); }
+      }
       log.warn(
         `transpond finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -6322,9 +6365,30 @@ export function createTurnRunner(
     attachSessionOutput: (session, userId, route, source) => {
       const existing = sessionStates.get(session.id);
       if (existing) {
+        // Finalization awaits network/file work after the provider has stopped. Do not
+        // let a later input change the destination still used by that output.
+        const changesDestination = existing.userId !== userId ||
+          ((route?.attached || route?.replyInputBound || route?.nativeChannel) && existing.scopeKey !== route.scopeKey);
+        if (changesDestination && (existing.scheduledTranspond || existing.pendingTranspondFinals > 0 ||
+            existing.queue.length > 0 || existing.makerSession.isTurnRunning())) {
+          throw new ChannelReplyUnavailableError();
+        }
         existing.replyRequesterIsOwner = undefined;
+        existing.suppressChannelOutput = false;
+        existing.replyInputBound = route?.replyInputBound === true;
+        existing.replyInputRequest = route?.replyRequest;
+        existing.replyInputGeneration = route?.replyInputBound ? captureImAccountGeneration() : undefined;
         existing.relayedTurn = isRelayedChannelTurnSource(source);
         const userChanged = existing.userId !== userId;
+        // Only the orchestrator's freshly verified native route can retire a
+        // temporary input-bound policy; shared notification tasks never gain ownership.
+        if (route?.nativeChannel) {
+          existing.preserveSessionConfig = false;
+          existing.attached = false;
+          existing.botLane = null;
+          existing.userId = userId;
+          existing.scopeKey = route.scopeKey;
+        }
         if (route?.companionChannel) {
           existing.botLane = 'channel';
           existing.preserveSessionConfig = true;
@@ -6335,6 +6399,10 @@ export function createTurnRunner(
           existing.userId = userId;
           existing.scopeKey = route.scopeKey;
         }
+        if (route?.replyInputBound) {
+          existing.userId = userId;
+          existing.scopeKey = route.scopeKey;
+        }
         if (existing.makerSession !== session || userChanged) rebindSessionOutput(existing, session, userId);
         updateReplyMediaScope(existing);
         return;
@@ -6342,7 +6410,10 @@ export function createTurnRunner(
       ensureMakerCloseSubscription(getMaker());
       const state: SessionState = {
         makerSession: session,
-        preserveSessionConfig: route?.attached === true || route?.companionChannel === true,
+        preserveSessionConfig: route?.attached === true || route?.companionChannel === true || route?.replyInputBound === true,
+        replyInputBound: route?.replyInputBound === true,
+        replyInputRequest: route?.replyRequest,
+        replyInputGeneration: route?.replyInputBound ? captureImAccountGeneration() : undefined,
         userId,
         scopeKey: route?.scopeKey,
         workingDir: session.workDir,
@@ -6363,13 +6434,29 @@ export function createTurnRunner(
       state.unsubscribers.push(session.onEvent(handleEventFor(session.id, userId)));
       updateReplyMediaScope(state);
     },
-    noteChannelTurnSource: (session, source) => {
+    noteChannelTurnSource: (session, source, request) => {
       const state = sessionStates.get(session.id);
       // An IM turn still in the queue owns whatever runs now; it is delivered once, as itself.
-      if (state?.makerSession !== session || state.queue.length > 0) return;
+      if (state?.makerSession !== session) return false;
+      if (state.queue.length > 0) return true;
+      state.suppressChannelOutput = source === 'local-only' ||
+        ((source === 'provider-wake' || source === 'provider-wake-local') && state.suppressChannelOutput === true);
+      // A provider wake has no async admission window. Reuse only the exact live
+      // input already reauthorized for this runtime/account; never restore a cold
+      // route or borrow the most recent topic for an unrelated input.
+      state.replyInputBound = source === 'provider-wake' && !!request &&
+        request.sessionId === session.id && request.sessionId === state.replyInputRequest?.sessionId &&
+        request.clientId === state.replyInputRequest?.clientId &&
+        state.replyInputGeneration != null && isImAccountGenerationCurrent(state.replyInputGeneration);
+      if (source === 'provider-wake' && state.replyInputRequest && !state.replyInputBound &&
+          state.replyInputGeneration != null && isImAccountGenerationCurrent(state.replyInputGeneration)) {
+        void adapter.reportDeliveryFailure?.(session.id)
+          .catch(() => log.warn('provider wake delivery notice could not be persisted'));
+      }
       if (source !== 'provider-wake') state.replyRequesterIsOwner = undefined;
       state.relayedTurn = isRelayedChannelTurnSource(source);
       updateReplyMediaScope(state);
+      return true;
     },
     runAgentTurn,
     persistInboundUserMessageEarly,

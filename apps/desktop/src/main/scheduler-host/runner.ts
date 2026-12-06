@@ -3,6 +3,7 @@ import { scheduledBillingHold, rejectScheduledBilling, claimScheduledBillingNoti
 import { isGrokBillingRejection } from '../../shared/usageLimitRecovery.js';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { primaryHostTargetIsRemote, skipPrimaryHostRun } from './pluginAutomationHostGuard.js';
+import { ChannelReplyUnavailableError, type ChannelReplyRequest } from '../maker-ipc/channelReplyRequest';
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
 import { throwIpcError } from '../utils/ipcValidate';
 import { beginQuietScheduledOutput, hidesScheduledTranscript, hasVisibleScheduledOutput, isQuietScheduledOutput, revealScheduledOutput } from './silent-output.js';
@@ -354,7 +355,7 @@ export interface SchedulerQueueDeps {
     text: string;
     persistedContent: string;
     inheritTargetPlanMode?: boolean;
-    origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId: string };
+    origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId: string; replyRequest?: ChannelReplyRequest };
     /** Runs under the send lock before the queued Session is captured. */
     onPreparing?: () => Promise<void>;
     onPreparationFailed?: (error: unknown) => void;
@@ -387,6 +388,7 @@ export interface SchedulerQueueDeps {
 }
 
 export interface MakerScheduleRunnerDeps {
+  replyRequest?: (schedule: Schedule) => Promise<ChannelReplyRequest | undefined>;
   projectForNewTask?: ScheduleProjectLookup;
   /**
    * 模型组(model-groups.md §6.3)：模式跟着任务走。这次要新建任务时按模式选来源，把凭据随建任务参数交出去，
@@ -695,6 +697,8 @@ export interface SchedulerRunnerRuntime {
   remotePiNotFoundHint(): string;
   billingWaitMessage?(): string;
   terminalErrorText(data: unknown): string;
+  /** Only launchers with a channel reply dispatcher may execute a bound reply. */
+  withReplySource?<T>(sessionId: string, request: ChannelReplyRequest | undefined, send: () => Promise<T>): Promise<T>;
   shouldApplyExclusiveProviderRerouteLive: typeof import('../maker-host/model-route-guard-live.js').shouldApplyExclusiveProviderRerouteLive;
   createMessage: typeof import('../localDb/ipc/messages.js').createMessage;
   rewindPersistedUserMessageAfterClear: typeof import('../localDb/ipc/messages.js').rewindPersistedUserMessageAfterClear;
@@ -3204,11 +3208,19 @@ export class MakerScheduleRunner implements ScheduleRunner {
         return this.settleInvalidatedDispatch(schedule, ctx, session.id);
       }
       assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
+      const replyRequest = await this.deps.replyRequest?.(schedule);
       sendStarted = true;
       const dispatchMoveBlock = this.readTaskMoveBlock(schedule);
       if (dispatchMoveBlock) throw new TaskMoveDispatchBlocked(dispatchMoveBlock);
       let providerDispatchStarted = false;
-      const sendResult = await session.send(outgoingMessage as never, {
+      const sendWithReplySource = <T>(send: () => Promise<T>): Promise<T> => {
+        if (!this.runtime.withReplySource) {
+          if (replyRequest) throw new ChannelReplyUnavailableError();
+          return send();
+        }
+        return this.runtime.withReplySource(session.id, replyRequest, send);
+      };
+      const sendResult = await sendWithReplySource(() => session.send(outgoingMessage as never, {
         origin,
         ...(isHeartbeat || schedule.source === 'bot' || agentDeviceId || ctx.webhook
           ? {
@@ -3330,7 +3342,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           // notifyFailureSilent / notifyForcedFailure / notifyPluginStop）再推进，
           // 避免静默轮把任务顶到收件箱/列表最前或提前解除「稍后处理」。
         },
-      }).catch((error: unknown) => {
+      })).catch((error: unknown) => {
         const block = !providerDispatchStarted && schedule.targetSessionId && error instanceof Error &&
           taskMoveBlockFromRejection(error.message);
         if (block) throw new TaskMoveDispatchBlocked(block);
@@ -3849,6 +3861,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
 
     const enqueuePrompt = options?.enqueuePrompt ?? sq.enqueuePrompt.bind(sq);
+    const replyRequest = await this.deps.replyRequest?.(schedule);
     const enqueueMoveBlock = this.readTaskMoveBlock(schedule);
     if (enqueueMoveBlock) throw new TaskMoveDispatchBlocked(enqueueMoveBlock);
     const enqueueResult = await enqueuePrompt({
@@ -3860,7 +3873,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         schedule.source === 'bot'
           ? `${UI_ACTION_TRIGGER_PREFIX}${schedule.prompt}`
           : schedule.prompt,
-      origin,
+      origin: { ...origin, ...(replyRequest ? { replyRequest } : {}) },
       onPreparing: async () => {
         const preparingMoveBlock = this.readTaskMoveBlock(schedule);
         if (preparingMoveBlock) throw new TaskMoveDispatchBlocked(preparingMoveBlock);
@@ -5923,6 +5936,9 @@ function normalizeSchedulerSendError(err: unknown): {
     };
   }
   const error = sanitizeSendOutcomeError(err);
+  if (err instanceof ChannelReplyUnavailableError) {
+    return { source: 'channel-provenance', reason: 'CHANNEL_REPLY_SOURCE_UNAVAILABLE', error };
+  }
   if (isSessionRunningSendError(err, error)) {
     return {
       source: 'session-state',

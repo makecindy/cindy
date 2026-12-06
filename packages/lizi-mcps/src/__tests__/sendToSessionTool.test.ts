@@ -23,7 +23,7 @@ type SendResult = Awaited<ReturnType<SendToSessionCallback>>;
 
 const UUID = '11111111-1111-4111-8111-111111111111';
 
-function setup(opts?: { sessionId?: string | undefined; result?: SendResult }) {
+function setup(opts?: { sessionId?: string | undefined; result?: SendResult; supportsFileHandoff?: boolean }) {
   const sessionId = 'sessionId' in (opts ?? {}) ? opts?.sessionId : 'disp-1';
   const sendToSession = vi.fn<SendToSessionCallback>(
     async (): Promise<SendResult> =>
@@ -44,6 +44,7 @@ function setup(opts?: { sessionId?: string | undefined; result?: SendResult }) {
       workingDir: '/tmp/wd',
     }),
     sendToSession,
+    supportsFileHandoff: opts?.supportsFileHandoff,
     supportsExpiry: true,
   });
   return { registry, sendToSession };
@@ -94,6 +95,29 @@ describe('send_to_session tool', () => {
     expect(parse(await registry.call('send_to_session', { target_session_id: receipt.task_link, message: 'x' }))).toMatchObject({ errorCode: 'DELIVERY_UNKNOWN', data: { target_session_id: receipt.task_link, delivery_id: 'delivery' } });
   });
 
+  // Unit: file handoff is local-only; a shared link used to accept text while silently dropping files.
+  // Exercise registry/schema routing with a supporting Host and assert zero external/local deliveries.
+  it('rejects shared targets with files before any delivery, including receipt reconciliation', async () => {
+    const registry = new XdtHelperToolRegistry();
+    const sendToSession = vi.fn();
+    const sendToRemoteSession = vi.fn();
+    const sendToSharedTask = vi.fn();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'source', workingDir: '/fixture', agentKind: 'codex' }),
+      sendToSession, sendToRemoteSession, sendToSharedTask, supportsFileHandoff: true,
+    });
+    for (const target of ['cindy://session/shared?device=scoped', '["share","host",null,"owner"]::shared']) {
+      for (const delivery_id of [undefined, 'existing-receipt']) {
+        expect(parse(await registry.call('send_to_session', {
+          target_session_id: target, message: 'Artifact', file_paths: ['/fixture/verification.md'], delivery_id,
+        }))).toMatchObject({ errorCode: 'UNSUPPORTED_CAPABILITY' });
+      }
+    }
+    expect(sendToSession).not.toHaveBeenCalled();
+    expect(sendToRemoteSession).not.toHaveBeenCalled();
+    expect(sendToSharedTask).not.toHaveBeenCalled();
+  });
+
   it('refuses shared target syntax on older hosts without trying local or same-account delivery', async () => {
     const { registry, sendToSession } = setup();
     for (const target of ['cindy://session/shared?device=scoped', '["share","host",null,"owner"]::shared', 'https://relay.example.test/shared-task/join#invitation']) {
@@ -117,6 +141,20 @@ describe('send_to_session tool', () => {
     for (const [request] of calls.slice(1) as unknown as [object][]) {
       expect(request).not.toHaveProperty('providerId');
     }
+  });
+
+  // Unit: explicit attachments must never silently degrade to text-only on an older or remote Host.
+  it('admits local file handoff only on a supporting Host with an existing target', async () => {
+    const old = setup();
+    expect(parse(await old.registry.call('send_to_session', { target_session_id: 'target', message: 'report', file_paths: ['/project/report.md'] })).ok).toBe(false);
+    expect(old.sendToSession).not.toHaveBeenCalled();
+    const local = setup({ supportsFileHandoff: true });
+    for (const target of [undefined, 'remote::target']) {
+      expect(parse(await local.registry.call('send_to_session', { target_session_id: target, message: 'report', file_paths: ['/project/report.md'] })).ok).toBe(false);
+    }
+    expect(local.sendToSession).not.toHaveBeenCalled();
+    await local.registry.call('send_to_session', { target_session_id: 'target', message: 'report', file_paths: ['/project/report.md'] });
+    expect(local.sendToSession).toHaveBeenCalledWith(expect.objectContaining({ targetSessionId: 'target', dispatcherSessionId: 'disp-1', filePaths: ['/project/report.md'] }));
   });
 
   // Unit contract: task host and provider location are independent; conflicting aliases

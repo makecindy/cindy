@@ -9,6 +9,7 @@ import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { captureManualPiBillingRecovery, scheduledBillingHold } from '../scheduler-host/billingHolds.js';
+import { prepareTaskFileHandoff } from './taskFileHandoff';
 import { assertSessionTreeOwner, navigateAndRehydrateSessionTree } from './sessionTreeNavigation.js';
 import { selectMakerBroadcastTargets } from './broadcastTargets.js';
 import {
@@ -1942,6 +1943,7 @@ import {
 } from './uiContinuationSignal.js';
 import { createAsyncQuestionInputDispatcher } from './asyncQuestionInput.js';
 import {
+  channelReplyRequestFor,
   captureHostWakeRoute,
   channelTurnReservation,
   channelTurnSourceFor,
@@ -1950,6 +1952,7 @@ import {
   stampHostWakeInput,
   type HostWakeRoute,
 } from './channelTurnSignal.js';
+import { scheduleReplyOrigins } from '../scheduler-host/replyOrigin.desktop';
 import { readSilentStopAutoResumeSettings } from '../maker-host/silent-stop-auto-resume-store.js';
 import {
   type OrcaSuppressedTerminal,
@@ -4442,6 +4445,7 @@ interface OrcaCollabService {
     readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
     /** Host-generated stable delivery ID for a script retry, not model-supplied metadata. */
     deliveryClientId?: string;
+    sourceFiles?: string[];
     /** 省略 → create 新 session;提供 → jump 到该既有 session。 */
     targetSessionId?: string;
     message: string;
@@ -6823,6 +6827,13 @@ export async function captureSessionAgentRequest(sessionId: string, supplement: 
   const request = await captureRequest(sessionId, supplement, evidence,
     () => listMessagesForAgentHandoff(sessionId, 1, undefined, 'user'),
     ownerVerified || relayed, ownerVerified, target?.sessionId);
+  const turnOrigin = session?.getCurrentTurnOrigin();
+  if (!request.autoReviewUserText.request && turnOrigin?.kind === 'scheduler' && turnOrigin.scheduleId) {
+    const replyInput = await scheduleReplyOrigins.read(turnOrigin.scheduleId, sessionId);
+    // Preserve the destination reference without delegatedText/ownerVerified: a
+    // scheduled result is not a new owner request and gains no execution authority.
+    if (replyInput) request.autoReviewUserText.request = { ...replyInput, plainBody: true };
+  }
   if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new Error('Data owner changed before request capture');
   return request;
 }
@@ -15032,7 +15043,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const interruptedAckAt = Math.max(0, Date.now() - 1);
         const sendResult = await session.send(outgoingMessage, {
           ...opts,
-          onTurnReserved: channelTurnReservation(session, turnIntent, opts.onTurnReserved),
+          onTurnReserved: channelTurnReservation(session, turnIntent, opts.onTurnReserved, channelReplyRequestFor(source?.autoReviewUserText)),
           onAccepted: async (signal) => {
             await opts.onAccepted?.(signal);
             await beginTurnChangeSetAtDispatch(session, anchorClientId);
@@ -15187,6 +15198,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   let persistUserTurnMessage: typeof createDbMessage = createDbMessage;
 
   async function sendToSessionInternal(params: {
+    sourceFiles?: string[];
     expiresAtMs?: number;
     feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
     feishuCardReply?: AgentInputQueuedMessage['feishuCardReply'];
@@ -15250,6 +15262,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }, hostDispatch?: 'bot' | 'group' | 'group-assistant', localSessionTool = false): Promise<SendToSessionInternalResult> {
     await assertTaskActionCurrent();
+    if (params.sourceFiles && (!params.targetSessionId || !params.dispatcherSessionId))
+      return { ok: false, errorCode: 'INVALID_ARGS', message: 'File handoff requires existing local source and target tasks.' };
     if (hasTaskActionAuthorization()) params = { ...params, forceQueue: true };
     const {
       targetSessionId,
@@ -16171,6 +16185,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // turn is running. Recheck before either queue admission or idle dispatch.
       const rejectedAfterRestore = await rejectUnsupportedTarget(targetSessionId);
       if (rejectedAfterRestore) return rejectedAfterRestore;
+      if (params.sourceFiles?.length) {
+        const source = await getSessionRowSnapshot(params.dispatcherSessionId!);
+        if (!source?.workingDir || source.status !== 'active' || source.remoteHostId || dbRow.remoteHostId)
+          return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: 'File handoff requires active local task files.' };
+        const owner = captureDataOwnerBroadcastScope();
+        const assertFileScopeCurrent = async () => {
+          await assertTaskActionCurrent();
+          if (!isDataOwnerBroadcastScopeCurrent(owner)) throw new Error('FILE_HANDOFF_OWNER_CHANGED');
+          const current = await getSessionRowSnapshot(params.dispatcherSessionId!);
+          if (current?.status !== 'active' || current.workingDir !== source.workingDir || current.remoteHostId)
+            throw new Error('FILE_HANDOFF_SOURCE_CHANGED');
+          if (await rejectUnsupportedTarget(targetSessionId)) throw new Error('FILE_HANDOFF_TARGET_UNAVAILABLE');
+        };
+        params.files = await prepareTaskFileHandoff({ sourceSessionId: params.dispatcherSessionId!,
+          sourceRoot: source.workingDir, targetSessionId, paths: params.sourceFiles, assertCurrent: assertFileScopeCurrent });
+      }
       // Private messages and authorization continuations use the durable coordinator, including an idle
       // recipient. This preserves input provenance and one recovery/dispatch path.
       // Pending selections also need the canonical send transaction: it consumes the intent,
@@ -16224,7 +16254,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             : {}),
           ...(sharedReconnectTarget ? { sharedReconnectTarget } : {}),
         });
-        if (durableScriptDelivery) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+        if (durableScriptDelivery || params.sourceFiles?.length) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
         return {
           ok: true as const,
           targetSessionId,

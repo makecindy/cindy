@@ -149,6 +149,8 @@ export interface TaskMoveDividerMeta {
 }
 
 export interface CcMeta {
+  /** Host-authored local notice; not proof of an external delivery. */
+  imDelivery?: { state: 'unconfirmed'; channel: 'feishu' };
   /** This input yielded to already queued messages after a context overflow. */
   inputNotice?: 'oversized-input-skipped';
   /** 新任务「让插件选」的结果(宿主写入，非模型回复)。 */

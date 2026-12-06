@@ -1,4 +1,4 @@
-import type { ImContextSnapshot } from '../../../shared/imMessageSource';
+import type { ImContextSnapshot, ImMessageSource } from '../../../shared/imMessageSource';
 import type { ImDefaultAgentKind, ImDefaultEffort } from '../../../shared/imDefaultSettings';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ResolvedImSessionDefaults } from '../defaultSessionSettings';
@@ -121,7 +121,7 @@ export interface ImSessionNamespace {
    */
   ensureWorkingDir(botContextId: string, userId?: string): string;
   /** 渠道专属列(feishu: feishuBotAppId/feishuOpenId;slack: imBotContextId/imUserId)。 */
-  extraInsertColumns(botContextId: string, userId: string): Record<string, unknown>;
+  extraInsertColumns(botContextId: string, userId: string, scopeKey?: string): Record<string, unknown>;
   /**
    * 按 userId 覆写新会话的权限档:
    *   - telegram guest lane → 'plan' 只读探索(收紧);
@@ -194,12 +194,14 @@ export interface ImSessionNamespace {
  * 连接交给伙伴后, 一个入站 userId 落在伙伴的哪条任务上:
  *   - owner-dm: 已验证的本人私聊 → 伙伴主任务(canonical);
  *   - group: 群 / 话题 → 伙伴的 `channel` 专线(按 chat + topic 一条);
+ *   - direct-topic: 本人私聊内部话题 → 按精确话题作用域的 channel 专线;
  *   - guest-dm: 获准的非本人私聊 → 伙伴的 `channel` 专线(按 userId 一条)。
  */
 export type ImCompanionLane =
   | { kind: 'owner-dm' }
   | { kind: 'group'; chatId: string; threadId: string }
-  | { kind: 'guest-dm'; userId: string };
+  | { kind: 'guest-dm'; userId: string }
+  | { kind: 'direct-topic'; userId: string; scopeKey: string };
 
 /**
  * 渠道适配器 — 编排层所有渠道差异的唯一注入点。
@@ -209,7 +211,7 @@ export interface ImChannelAdapter {
    * 连接交给伙伴时的落点解析(见 ImCompanionLane)。只有支持「交给伙伴」的渠道
    * 实现; 缺省 = 这个渠道的连接不能交给伙伴, 保持原有路由。
    */
-  companionLane?: (userId: string) => ImCompanionLane;
+  companionLane?: (userId: string, scopeKey?: string) => ImCompanionLane;
   steerWhileBusy?(botId: string, chatId: string): boolean;
   /** An explicitly delegated chat stays on its recipient even when the recipient is unavailable. */
   requiresCompanionLane?(userId: string): boolean;
@@ -363,6 +365,11 @@ export interface ImChannelAdapter {
   channelToolScopeFor?(event: IMMessageEvent): ChannelToolScope | undefined;
   /** Only for an already admitted background reply to this exact lane. */
   replyMediaScopeFor?(userId: string): TelegramReplyMediaScope;
+  startFileRecovery?(authorize: (payload: import('@cindy/im').FileDeliveryPayload) => Promise<boolean>): () => void;
+  /** Persist a local visible notice; never send to an alternative external target. */
+  reportDeliveryFailure?(sessionId: string): Promise<void>;
+  replyFileTransport?(): Pick<import('@cindy/im').FeishuIM, 'getBotAppId' | 'getOwnerOpenId' | 'sendReplyFile'>;
+  resolveReplyInput?(sessionId: string, input: ImMessageSource): Promise<{ userId: string; scopeKey: string } | null>;
   /**
    * 本条消息的 `[渠道说明]` 来源事实（只进模型正文, 见 channelNote.ts）。
    * 缺省按入站事件通用推断（imChannelNoteSourceFromEvent）; 渠道有更准确的

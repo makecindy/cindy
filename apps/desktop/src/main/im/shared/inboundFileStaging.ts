@@ -43,7 +43,7 @@ const SWEEP_INTERVAL_MS = 60 * 60 * 1_000;
  * 同一棵树的 `plugin/` 下: 消息本身的文件随即领养进任务目录, 只给模型的参考文件
  * 留在 staging 按龄回收, 任务删除时由 `removeImSessionAttachmentDirs` 一并清理。
  */
-type Integration = Parameters<IMHostFileStaging['stage']>[0]['integration'] | 'plugin';
+type Integration = Parameters<IMHostFileStaging['stage']>[0]['integration'] | 'plugin' | 'handoff';
 
 const lastSweepAt = new Map<string, number>();
 const UUID_PREFIX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i;
@@ -72,16 +72,16 @@ function truncateUtf8(value: string, maxBytes: number): string {
 }
 
 /** 平台文件名不可信: 去路径分隔与保留字符、按 UTF-8 字节截断, 保留扩展名。 */
-export function sanitizeInboundFileName(name: string): string {
+export function sanitizeInboundFileName(name: string, maxBytes = MAX_NAME_BYTES): string {
   const base = path.basename(name.replace(/\\/g, '/'));
   // eslint-disable-next-line no-control-regex
   const cleaned = base.replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_').replace(/^\.+/, '').trim();
   if (!cleaned) return 'attachment';
-  if (Buffer.byteLength(cleaned, 'utf8') <= MAX_NAME_BYTES) return cleaned;
+  if (Buffer.byteLength(cleaned, 'utf8') <= maxBytes) return cleaned;
   const rawExt = path.extname(cleaned);
   const ext = Buffer.byteLength(rawExt, 'utf8') <= 16 ? rawExt : '';
   const stem = cleaned.slice(0, cleaned.length - rawExt.length);
-  return `${truncateUtf8(stem, MAX_NAME_BYTES - Buffer.byteLength(ext, 'utf8'))}${ext}` || 'attachment';
+  return `${truncateUtf8(stem, maxBytes - Buffer.byteLength(ext, 'utf8'))}${ext}` || 'attachment';
 }
 
 function stagingDir(integration: Integration): string {
