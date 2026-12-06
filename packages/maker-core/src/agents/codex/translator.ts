@@ -35,6 +35,7 @@ import {
   stableStandaloneModelStopTokenBoundary,
   stripInternalWebCitations,
 } from '@cindy/maker-shared/internal-citation';
+import { formatWaitDuration } from '@cindy/maker-shared/tool-use-descriptor';
 
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -472,6 +473,7 @@ const CODEX_GENERATION_PAUSE_ITEM_TYPES: ReadonlySet<string> = new Set([
   'imageGeneration',
   'imageView',
   'contextCompaction',
+  'sleep',
 ]);
 // App-server v2 reports fileChange only after the patch is complete. With no
 // matching start event it is an output notification, not a pairable timing
@@ -595,7 +597,7 @@ type ItemPhase = 'started' | 'updated' | 'completed';
 // Host-executed tool results prove the preceding response was accepted. Built-in
 // search/image items can complete inside the still-open SSE response and do not.
 const SAMPLING_ACCEPTED_TOOL_TYPES = new Set([
-  'commandExecution', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'fileChange',
+  'commandExecution', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'fileChange', 'sleep',
 ]);
 
 function isSamplingStreamFailure(error: CodexErrorInput | null | undefined): boolean {
@@ -743,6 +745,9 @@ export function translateItemNotification(
     case 'subAgentActivity':
       handleSubAgentActivity(phase, item as unknown as SubAgentActivityItem, queue, ctx);
       return;
+    case 'sleep':
+      handleSleep(phase, item as unknown as SleepItem, queue, ctx);
+      return;
     // 以下 v2 item 类型故意不消费 (无 UI 对应概念, 不是 bug):
     //   userMessage:  SDK echo 用户输入, claude-code translator 也只挑 tool_result 包装的
     //   hookPrompt:   codex 用户配置 hook 注入的 prompt, UI 不展示
@@ -751,9 +756,6 @@ export function translateItemNotification(
     case 'hookPrompt':
     case 'enteredReviewMode':
     case 'exitedReviewMode':
-    //   sleep:        codex 的 clock.sleep 长等待通知（轮询工具自带），无 UI 概念；
-    //                 落 default 会每条约一条 unhandled warning，长任务刷满日志
-    case 'sleep':
       return;
     default:
       ctx.log.warn('unhandled item type', { phase, itemType });
@@ -1497,6 +1499,14 @@ interface ImageViewItem {
   type: 'imageView';
   id: string;
   path: string;
+}
+
+// v2.rs ThreadItem::Sleep { id, durationMs } — Codex clock.sleep 等待步骤。
+interface SleepItem {
+  type: 'sleep';
+  id: string;
+  durationMs?: number | null;
+  duration_ms?: number | null;
 }
 
 // result may contain bare Base64 even when savedPath is also present (Codex 0.159.2).
@@ -3015,6 +3025,58 @@ function handleImageView(
       processMedia: [{ kind: 'image', path: item.path } satisfies NativeToolMedia] } });
   queue.push({ type: 'tool_result', source: 'codex',
     data: { toolUseIds: [item.id], summary: 'done' } });
+}
+
+function sleepItemDurationMs(item: SleepItem): number | undefined {
+  const raw = item.durationMs ?? item.duration_ms;
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0
+    ? raw
+    : undefined;
+}
+
+/**
+ * Codex clock.sleep 等待步骤:started 发出 tool_use 供 UI/任务胶囊展示当前正在等待，
+ * completed 补齐 tool_result 收口。缺失 started 时在 completed 补发 tool_use 保持配对。
+ */
+function handleSleep(
+  phase: ItemPhase,
+  item: SleepItem,
+  queue: AsyncQueue<AgentEvent>,
+  ctx: CodexTranslateContext,
+): void {
+  const durationMs = sleepItemDurationMs(item);
+  const input = durationMs !== undefined ? { durationMs } : {};
+  if (phase === 'started') {
+    if (ctx.rt.emittedToolUse.has(item.id)) return;
+    ctx.rt.emittedToolUse.add(item.id);
+    queue.push({
+      type: 'tool_use',
+      source: 'codex',
+      data: { toolUseId: item.id, toolName: 'sleep', input },
+    });
+    return;
+  }
+  if (phase === 'updated') return;
+
+  const toolUseEmitted = ctx.rt.emittedToolUse.delete(item.id);
+  if (!toolUseEmitted) {
+    queue.push({
+      type: 'tool_use',
+      source: 'codex',
+      data: { toolUseId: item.id, toolName: 'sleep', input },
+    });
+  }
+  const summary = durationMs !== undefined ? formatWaitDuration(durationMs) : 'done';
+  queue.push({
+    type: 'tool_result_full',
+    source: 'codex',
+    data: { toolUseId: item.id, fullText: '', isError: false },
+  });
+  queue.push({
+    type: 'tool_result',
+    source: 'codex',
+    data: { toolUseIds: [item.id], summary },
+  });
 }
 
 // ── imageGeneration → image event (kind='generation') ────────────────────────
