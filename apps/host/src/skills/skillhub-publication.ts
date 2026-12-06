@@ -5,7 +5,7 @@ import matter from 'gray-matter';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
-import { activePublishedReviewVersion, effectivePublishedStatus, effectivePublishedStatusVersion } from '../../../desktop/src/shared/skillhubPublishedStatus.js';
+import { isActivePublishedReview, normalizePublishedStatus } from '../../../desktop/src/shared/skillhubPublishedStatus.js';
 import { physicalIdentity } from '../../../desktop/src/main/skillhub/skillScanGrants.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -333,12 +333,14 @@ export function createSkillhubPublication(
     const input = { name: receipt.name, catalogScope: receipt.catalogScope ?? undefined };
     const info = await market.info(input.name, input.catalogScope);
     if (!('info' in info) || !(info.info?.isMine || info.info?.canManage) || !info.info.authorId) return null;
-    const activeReview = activePublishedReviewVersion(info.info);
-    const rejectedVersion = effectivePublishedStatus(info.info) === 'rejected' ? effectivePublishedStatusVersion(info.info) : null;
-    const latestVersion = info.info.latestVersion;
-    const releasedVersion = latestVersion !== activeReview && latestVersion !== rejectedVersion ? latestVersion : null;
-    const mode = rejectedVersion === receipt.version || isLaterRelease(releasedVersion, receipt.version) ? 'repair-only'
-      : releasedVersion === receipt.version || activeReview === receipt.version ? 'apply' : null;
+    const { latestVersion, moderationStatus, pendingVersion } = info.info;
+    const latest = { version: latestVersion?.trim(), status: normalizePublishedStatus(moderationStatus?.trim() || 'published') };
+    const pending = { version: pendingVersion?.version?.trim(), status: normalizePublishedStatus(pendingVersion?.status?.trim() || 'pending') };
+    const matching = [latest, pending].filter(entry => entry.version === receipt.version);
+    const releasedVersion = latest.status === 'published'
+      && (latest.version !== pending.version || pending.status === 'published') ? latest.version : null;
+    const mode = matching.some(entry => entry.status === 'rejected') || isLaterRelease(releasedVersion, receipt.version) ? 'repair-only'
+      : releasedVersion === receipt.version || matching.some(entry => isActivePublishedReview(entry.status)) ? 'apply' : null;
     if (!mode) return null;
     const response = await market.getPublishedFiles({ ...input, version: receipt.version, includeHashes: true });
     return response.version === receipt.version

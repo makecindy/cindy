@@ -814,7 +814,14 @@ test('recovery gives an untried receipt priority over entries whose cooldown has
   }
 });
 
-for (const result of ['rejected pending', 'rejected latest', 'different pending version']) {
+for (const [result, remote, recorded] of [
+  ['rejected pending', { hubVersion: '1.0.0', pendingVersion: { version: '1.1.0', status: 'rejected' } }, false],
+  ['rejected latest', { moderationStatus: 'blocked' }, false],
+  ['rejected latest with a newer active review', { moderationStatus: 'blocked', pendingVersion: { version: '1.2.0', status: 'scanning' } }, false],
+  ['rejected latest with the same active review version', { moderationStatus: 'blocked', pendingVersion: { version: '1.1.0', status: 'pending' } }, false],
+  ['different rejected pending version', { pendingVersion: { version: '1.2.0', status: 'rejected' } }, true],
+  ['active pending above a rejected latest', { hubVersion: '1.0.0', moderationStatus: 'blocked', pendingVersion: { version: '1.1.0' } }, true],
+]) {
   test('recovery checks moderation for the exact version: ' + result, { timeout: 5000 }, async t => {
     const controls = { holdCommit: true };
     const f = await fixture(t, controls);
@@ -823,20 +830,13 @@ for (const result of ['rejected pending', 'rejected latest', 'different pending 
     assert.equal((await f.publish()).success, true);
     assert.equal(f.stages().length, 1);
 
-    if (result === 'rejected pending') {
-      controls.hubVersion = '1.0.0';
-      controls.pendingVersion = { version: '1.1.0', status: 'rejected' };
-    } else if (result === 'rejected latest') {
-      controls.moderationStatus = 'blocked';
-    } else {
-      controls.pendingVersion = { version: '1.2.0', status: 'rejected' };
-    }
+    Object.assign(controls, remote);
     assert.equal((await f.resetRoute()).success, true);
     assert.deepEqual(f.stages(), []);
     assert.equal(f.requestsOf('GET', '/files?version=1.1.0&includeHashes=1'), 1);
     const installed = await registry.getInstall(f.name, f.absolutePath);
     const snapshot = getSnapshotPath(f.name, f.owner.dataOwnerId);
-    if (result === 'different pending version') {
+    if (recorded) {
       assert.equal(installed?.version, '1.1.0');
       assert.equal(fs.existsSync(snapshot), true);
     } else {
@@ -897,6 +897,12 @@ for (const [label, hubVersion, history] of [
   ['missing history', '1.2.0', { historyUnavailable: true }],
   ['an older release', '1.0.0', {}],
   ['an ambiguous version', '1_2_0', {}],
+  ['a newer rejected latest with an active review', '1.2.0', {
+    moderationStatus: 'rejected', pendingVersion: { version: '1.3.0', status: 'pending' },
+  }],
+  ['a rejected latest hidden by active review without exact historical files', '1.1.0', {
+    moderationStatus: 'rejected', pendingVersion: { version: '1.2.0', status: 'pending' }, historyUnavailable: true,
+  }],
   ['rejected version with different contents', '1.0.0', {
     pendingVersion: { version: '1.1.0', status: 'failed' }, historyMismatch: true,
   }],
@@ -913,7 +919,11 @@ for (const [label, hubVersion, history] of [
 
     Object.assign(controls, history, { hubVersion });
     assert.equal((await f.resetRoute()).success, true);
-    if (history.pendingVersion) assert.equal(f.requestsOf('GET', '/files?version=1.1.0&includeHashes=1'), 1);
+    if (history.historyMismatch || history.historyUnavailable) {
+      assert.equal(f.requestsOf('GET', '/files?version=1.1.0&includeHashes=1'), 1);
+    } else {
+      assert.equal(f.requestsOf('GET', '/files?version=1.1.0&includeHashes=1'), 0);
+    }
     assert.deepEqual(f.stages(), stages);
     assert.equal((await capture(f.publish())).code, 'REMOTE_RESULT_UNKNOWN');
     assert.equal(await registry.getInstall(f.name, f.absolutePath), null);
