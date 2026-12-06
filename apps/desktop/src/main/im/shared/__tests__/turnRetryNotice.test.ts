@@ -13,6 +13,7 @@ import {
   openAiSubscriptionReconnectNotice,
   overloadFailureNotice,
   overloadRetryNotice,
+  countsAsInTurnOverloadRetry,
   quotaFailureNoticePrefix,
   terminalErrorText,
   turnRetryNotice,
@@ -57,6 +58,24 @@ describe('turnRetryNotice', () => {
     expect(text).toContain('辅助模型');
     expect(text).not.toMatch(/PRIVATE_EXCEPTION|完全访问/);
   });
+  // Unit, model-groups §4.6: a confirmed retry can have no recognizable error
+  // text. Publishing its first update must not shorten the channel's retry budget.
+  it('localizes confirmed retries and preserves the outer overload budget', () => {
+    const retry = { message: 'Private provider detail', willRetry: true, isTerminal: false };
+    expect(turnRetryNotice(retry)).toBe('正在自动重试');
+    expect(turnRetryNotice({ ...retry, retryAttempt: 1, maxRetries: 4 })).toBe('正在自动重试 · 1/4');
+    expect(turnRetryNotice({ ...retry, isTerminal: true })).toBeNull();
+    expect(turnRetryNotice({ ...retry, willRetry: false })).toBeNull();
+    const capacity = { ...retry, message: 'Selected model is at capacity.' };
+    expect(turnRetryNotice({ ...capacity, retryAttempt: 2, maxRetries: 4 }))
+      .toBe('模型服务繁忙，正在自动重试（2/4）…');
+    expect(turnRetryNotice({ ...retry, reason: 'terminal-rate-limit-retry', retryAttempt: 2, maxRetries: 4 }))
+      .toBe('请求受到限流，正在自动重试（2/4）…');
+    expect(turnRetryNotice({ ...capacity, retryProgressOnly: true })).toBe(turnRetryNotice(capacity));
+    expect(countsAsInTurnOverloadRetry({ ...capacity, retryProgressOnly: true })).toBe(false);
+    expect(countsAsInTurnOverloadRetry(capacity)).toBe(true);
+  });
+
   it('终态 429 外层重投 → 渠道侧限流进度', () => {
     expect(
       turnRetryNotice({

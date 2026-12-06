@@ -1301,6 +1301,8 @@ describe('production callGhostTool usage hot path and fail-closed boundaries', (
           return true;
         },
         noteGhostRuntimeActivity: () => {},
+        noteGhostAutonomousActivity: () => {},
+        noteGhostInteractiveActivity: () => {},
         log: { info: () => {}, warn: () => {}, error: () => {} },
       });
 

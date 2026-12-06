@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "方案額度"
+      "allowance": "方案額度",
+      "resetsAt": "恢復時間 {{at}}",
+      "expiresAt": "到期時間 {{at}}",
+      "expiresIn": "{{time}} 後過期"
     },
     "bailian": {
       "dashboard": "開啟百煉用量頁",
@@ -107,6 +110,24 @@
       "invalid-response": "供應商回傳了無法辨識的餘額資料，請稍後重試。",
       "throttled": "剛剛重新整理過餘額，請稍後重試。",
       "unknown": "Cindy 無法載入供應商餘額，請稍後重試。"
+    },
+    "mimo": {
+      "usage": "查看 MiMo Token Plan 用量",
+      "period": "目前週期",
+      "creditsLine": "剩餘 {{remaining}} / {{total}} credits",
+      "resetsAt": "恢復時間 {{at}}",
+      "expiresAt": "到期時間 {{at}}",
+      "error": {
+        "no-credentials": "這個供應商沒有可用的 MiMo Token Plan API 金鑰，請編輯供應商並補齊金鑰。",
+        "auth": "MiMo Token Plan 拒絕了這個 API 金鑰，請確認使用個人版 Token Plan 專屬金鑰（tp-）與對應區域端點後重試。",
+        "rate-limited": "MiMo Token Plan 限制了配額查詢頻率，請稍後重試。",
+        "network": "Cindy 無法連接 MiMo Token Plan，請檢查網路後重試。",
+        "server": "MiMo Token Plan 暫時無法回傳配額，請稍後重試。",
+        "invalid-response": "MiMo Token Plan 回傳了無法辨識的配額資料，請稍後重試。",
+        "throttled": "剛剛重新整理過配額，請稍後重試。",
+        "unknown": "Cindy 無法載入 MiMo Token Plan 配額，請稍後重試。",
+        "updating": "連線已變更，請重新整理以取得配額。"
+      }
     }
   },
   "localAgent": {
@@ -1615,7 +1636,8 @@
       "kimiMonthCode": "每月程式開發配額",
       "session": "{{hours}} 小時",
       "week": "本週",
-      "scoped": "{{model}} 本週"
+      "scoped": "{{model}} 本週",
+      "planCycle": "目前週期"
     },
     "headline": {
       "recommend": "{{name}} 餘量最足。",
@@ -1637,9 +1659,9 @@
       "scopeRoutes": "智慧路由",
       "left": "{{name}} 還剩 {{n}}%。",
       "unread": "{{name}} 還沒讀到餘量。",
-      "expiring_other": "{{count}} 份配額快過期，還沒用完",
-      "expiringShort": "快過期",
-      "expiringBadge_other": "{{count}} 份快過期",
+      "expiring_other": "{{count}} 份配額即將回滿，盡情用",
+      "expiringShort": "盡情用",
+      "expiringBadge_other": "{{count}} 份盡情用",
       "accounts_other": "{{count}} 個帳號",
       "sources_other": "{{count}} 個來源",
       "models_other": "{{count}} 個模型",
@@ -1661,6 +1683,7 @@
       "lastsDays": "約{{n}}天",
       "lastsDaysShort": "{{n}}天",
       "resetsIn": "{{duration}}後重置",
+      "expiresAt": "{{date}}到期",
       "credits": "credits"
     },
     "a11y": {
@@ -1704,6 +1727,7 @@
       "full": "滿格。",
       "relaxed": "節奏寬鬆。",
       "onPace": "節奏正常。",
+      "useFreely": "{{window}}還剩 {{n}}%，{{duration}}後回滿，盡情用。",
       "windowRefresh": "{{window}}週期{{at}}更新",
       "usedUpWithResets_other": "還有 {{n}} 次額度重置可用，用一次立即回滿。"
     },
@@ -1785,7 +1809,12 @@
       "capacityDetailCache": "依公開 API 參考價與本機 {{samples}} 次配額變化（累計 {{delta}}%，快取命中約 {{cache}}%）估算，自動排除其他裝置用量干擾。",
       "capacityWarmingProgress": "已取樣 {{current}}% / {{target}}%",
       "capacityWarmingEmpty": "需繼續使用以校準",
-      "capacityWarmingDetail": "本機累計觀測到 {{target}}% 配額消耗後將自動顯示估算，僅於本機計算。"
+      "capacityWarmingDetail": "本機累計觀測到 {{target}}% 配額消耗後將自動顯示估算，僅於本機計算。",
+      "nextRecovery": "下一階段恢復",
+      "nextRecoveryUnlock": "解鎖 +{{percent}}%",
+      "nextRecoveryRefill": "恢復 +{{percent}}%",
+      "nextRecoverySub": "{{duration}}後 · 約 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}}後"
     },
     "action": {
       "newTask": "用 {{name}} 開新任務",
@@ -5896,6 +5925,7 @@
       },
       "emptySlot": "未選擇",
       "customHint": "輕量文字按所選順序嘗試；內建審核無法使用時，也用於自動審核備援。所選供應商會收到審核上下文，包括訊息與引用內容、Agent 的公開文字（僅作參考）、任務與操作詳情及攔截記錄、身分與權限、檔案路徑和作業系統。",
+      "claudeSubscriptionHint": "Claude 訂閱適用於內建 Claude Code 引擎。若要在此使用 Claude 模型，請選擇已設定 API 金鑰的相容供應商。API 用量與訂閱分開計費。",
       "signInHint": "登入 Cindy 後可使用自動推薦；未登入時請在自訂中選擇已設定的其他供應商模型。",
       "chooseAgent": "選擇 Agent",
       "backToAgents": "返回選擇 Agent",
@@ -9605,7 +9635,9 @@
         "exported": "已匯出「{{name}}」的 .cindy 檔案",
         "exportFailed": "匯出「{{name}}」失敗，請重試",
         "projectDisabled": "已在此專案停用「{{name}}」",
-        "projectEnabled": "「{{name}}」在此專案恢復跟隨全域設定"
+        "projectEnabled": "「{{name}}」在此專案恢復跟隨全域設定",
+        "updateScheduled": "已安排在目前任務結束後更新「{{name}}」",
+        "scheduledUpdateFailed": "「{{name}}」未能按計畫更新，請重試。"
       },
       "panelError": {
         "crashed": "這個插件崩潰了",
@@ -9724,7 +9756,11 @@
         "sourceChangedIsolated": "這次更新的來源與已安裝的版本不同。舊帳號和資料會隔離保留，需要重新連接帳號。",
         "marketSourceChanged": "這次更新會改為插件市場裡的版本。舊帳號和資料會隔離保留，需要重新連接帳號。",
         "runningEngineTasksWarning": "目前有 {{count}} 個任務正在使用此插件的引擎。更新會重啟引擎並中斷這些任務。",
-        "confirmUpdateRunningEngine": "中斷任務並更新"
+        "confirmUpdateRunningEngine": "中斷任務並更新",
+        "runningEngineTasksWarningDeferrable": "目前有 {{count}} 個任務正在使用此插件的引擎。立即更新會中斷這些任務，也可以等任務結束後自動更新。",
+        "deferUpdateAfterTasks": "任務結束後更新",
+        "updateScheduled": "待更新",
+        "updateScheduledAria": "「{{name}}」將在目前任務結束後更新到 v{{version}}"
       },
       "trust": {
         "official": "Cindy 官方插件",
@@ -14132,7 +14168,87 @@
           "accessToolsTitle": "可以用工具和資料",
           "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人資料，結果全群可見。原有的操作審批照常；撤回後，已經完成的操作無法撤銷。",
           "capabilitiesRow": "{{name}} 的工具與授權",
-          "accessMenu": "在本群的權限"
+          "accessMenu": "在本群的權限",
+          "botControls": {
+            "runtimeSectionTitle": "本群執行設定",
+            "guestSectionTitle": "群成員提問與權限",
+            "scopeCaption": "修改後會在本群下一則回覆生效，僅套用於目前這台電腦。",
+            "statusPaused": "群成員已暫停",
+            "statusReadOnly": "僅可查閱關聯專案",
+            "statusAuto": "最高自動核准",
+            "statusSameAsOwner": "同夥伴權限",
+            "statusCustom": "已單獨設定",
+            "project": {
+              "label": "專案",
+              "followWith": "跟隨群組與夥伴（{{name}}）",
+              "followNone": "跟隨群組與夥伴（未關聯專案）",
+              "none": "純對話（不關聯專案）"
+            },
+            "model": {
+              "label": "模型",
+              "followBot": "跟隨夥伴",
+              "resetToBot": "模型改回跟隨夥伴"
+            },
+            "systemPrompt": {
+              "label": "本群系統提示詞",
+              "empty": "未單獨設定（跟隨夥伴人設與規則）",
+              "edit": "設定",
+              "collapse": "收起",
+              "clear": "清除",
+              "placeholder": "例如：回答簡短、不超過 3 句；僅回答 Cindy 相關問題，婉拒無關請求。"
+            },
+            "memory": {
+              "label": "允許群成員讀取夥伴記憶",
+              "hint": "開啟後，群成員提問時會參考 {{name}} 自己的核心記憶（唯讀、不暴露你的個人資料）。夥伴人設與規則始終生效。"
+            },
+            "guestEnabled": {
+              "label": "群成員也能提問",
+              "hint": "開啟後，其他群成員 @ {{name}} 或引用它的訊息也會獲得回答，使用本群的專案、模型與規則。"
+            },
+            "whoCanAsk": {
+              "label": "誰能提問",
+              "allTitle": "所有群成員",
+              "allHint": "群裡任何人 @ 它或引用它的訊息，都會獲得回答。",
+              "trustedTitle": "只有我信任的人",
+              "trustedHint": "僅下列勾選的群成員可提問，其餘人的提問靜默忽略。",
+              "selectedCount": "已選 {{count}} 人",
+              "searchPlaceholder": "搜尋群成員",
+              "empty": "沒有符合的群成員"
+            },
+            "guestPerm": {
+              "label": "群成員的權限",
+              "recommendedTag": "推薦",
+              "chatTitle": "僅對話",
+              "chatHint": "只依夥伴人設、規則與本群提示詞回答，不呼叫工具或讀取檔案。",
+              "readOnlyTitle": "僅可查閱關聯專案",
+              "readOnlyHint": "可唯讀查閱關聯專案的程式碼與文件以準確答疑；禁止修改檔案、執行寫入指令或存取私人工具與目錄。",
+              "readOnlyNoProjectHint": "目前沒有可用的關聯專案。請在上方選擇專案，或先為夥伴關聯專案，否則將按純對話模式回覆。",
+              "autoTitle": "最高自動核准",
+              "autoHint": "可使用 {{name}} 的工具，權限上限為自動核准；高風險操作仍受攔截，且不暴露你的個人資料。",
+              "sameAsOwnerTitle": "所有群成員都和我一樣",
+              "sameAsOwnerHint": "允許提問的群成員皆按 {{name}} 自身的權限檔執行，與你本人提問相同。",
+              "sameAsOwnerWarning": "注意：開啟後，允許提問的群成員都能讓 {{name}} 依自身權限在這台電腦上讀寫檔案或執行指令。"
+            },
+            "permissionConfirm": {
+              "confirm": "確認開啟",
+              "auto": {
+                "title": "允許群成員使用 {{name}} 的工具？",
+                "description": "群成員將可在自動核准上限內呼叫 {{name}} 的工具，結果對全群可見。"
+              },
+              "same-as-owner": {
+                "title": "讓群成員擁有與你相同的權限？",
+                "description": "允許提問的群成員將依 {{name}} 自身的權限檔在這台電腦上執行操作。"
+              }
+            },
+            "idleLimit": {
+              "label": "我沒發言時，限制回覆群友",
+              "hint": "你未在群內發言時，連續回覆群友達 {{limit}} 次後自動暫停，待你發言或點「恢復」解除。",
+              "maxLabel": "連續回覆上限",
+              "countOption": "{{count}} 次",
+              "pausedNotice": "已連續回覆群友 {{count}} 次，目前暫停回覆群友。",
+              "resume": "恢復"
+            }
+          }
         }
       },
       "lifecycle": {
@@ -17434,6 +17550,15 @@
     "verificationFailed": "暫時無法確認 ChatGPT 登入是否已恢復，請重新檢測。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "正在自動重試",
+      "retryCurrentSource": "正在重試目前的來源",
+      "sourceSwitched": "已切換至其他來源",
+      "tryAnotherSource": "正在嘗試其他來源…",
+      "retryRecord": "自動重試",
+      "retrySucceeded": "自動重試成功",
+      "retryFailed": "自動重試未成功"
+    },
     "pluginModelRoute": {
       "routed": "為這個任務選了",
       "kept": {
@@ -17821,6 +17946,8 @@
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。如需繼續，請調整請求內容後再傳送",
       "overloadRetryingWithProvider": "{{provider}} 暫時繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} 暫時繁忙，正在自動重試…",
+      "overloadRetryingNoCount": "模型服務繁忙，正在自動重試…",
       "overloadBusyWithProvider": "{{provider}} 暫時繁忙，目前沒有可用容量。可點擊「重試」，或換一個模型。",
       "overloadBusyNoRetryWithProvider": "{{provider}} 暫時繁忙，目前沒有可用容量。可稍後重試，或換一個模型。",
       "streamInterruptedWithProvider": "{{provider}} 回傳回覆時中途斷線，可點擊「重試」。",
@@ -20436,6 +20563,35 @@
     "ultra": "極致"
   },
   "scheduler": {
+    "feishuConfirm": "確認將此計畫的後續結果傳送至「{{name}}」",
+    "feishuUnavailable": "結果保留在這台電腦。請檢查原來的飛書連線及連結的對話。",
+    "feishuConfirmChanged": "計畫或連結的對話已變更，請重新開啟詳情確認。",
+    "feishuDelivery": {
+      "SILENT": "靜默執行，未傳送",
+      "boundConversation": "「{{name}}」連結的飛書對話",
+      "owner": "與機器人主人的私聊",
+      "sent": "{{kind}}已送達飛書。",
+      "failed": "{{kind}}未送達飛書。{{reason}}",
+      "unknown": "{{kind}}的送達狀態不明，請查看原對話。",
+      "text": "文字",
+      "card": "卡片",
+      "CONFIRM": "尚未授權，或計畫或連結的對話已變更。請在計畫詳情確認。",
+      "UNSUPPORTED": "目前的伺服器尚不支援排程建立卡片。",
+      "INVALID_ARGS": "卡片參數不正確。",
+      "BINDING_MISMATCH": "連結的飛書對話已變更，請重新確認。",
+      "BOUND_SCOPE_UNAVAILABLE": "原飛書對話無法使用。",
+      "NOT_CHAT_MEMBER": "主人已離開群組，或機器人無權查看成員。",
+      "RATE_LIMITED": "傳送過於頻繁。",
+      "IDEMPOTENCY_CONFLICT": "重試同一次傳送時內容已變更。",
+      "CARD_UNAVAILABLE": "伺服器無法傳送這張卡片。",
+      "CARD_PERMISSION_MISSING_STORE_APP": "商店應用缺少卡片寫入權限。",
+      "CARD_PERMISSION_MISSING_ORG_APP": "企業自建應用缺少卡片寫入權限。",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "個人機器人缺少卡片寫入權限。",
+      "api": "飛書拒絕請求（{{code}}）。",
+      "FAILED": "飛書未接受此次傳送。",
+      "CONNECTION": "原機器人無法連線。",
+      "topic": "話題"
+    },
     "remotePiNotFoundHint": "本輪任務在所選遠端電腦上執行時，Pi 回報了此錯誤。請在該電腦上查看 Pi 記錄並檢查模型連線。",
     "billingWait": "正在等待點數或訂閱恢復。恢復後，使用此連線成功傳送一則訊息，即可繼續執行排程任務。",
     "prTrigger": {
@@ -21188,6 +21344,7 @@
       "runDeleted": "執行記錄已刪除",
       "restarted": "已重啟",
       "runFailed": "執行失敗：{{error}}",
+      "runOutcomeUnknown": "執行結果未知，請以執行紀錄為準",
       "actionFailed": "操作失敗：{{error}}",
       "renameFailed": "重新命名失敗：{{error}}",
       "deleteFailed": "刪除失敗：{{error}}",
@@ -25695,8 +25852,8 @@
     "quotaAverage": "平均餘量 {{percent}}%",
     "quotaUpdating": "餘量待更新",
     "quotaResetSoon": "即將重設",
-    "quotaAverageHint": "每週限額 · 各帳號等權平均",
-    "quotaResetHint": "依目前使用速度，重設時可能仍有餘量：24 小時內為黃色，6 小時內為紅色。",
+    "quotaAverageHint": "每週限額 · 依方案容量加權",
+    "quotaResetHint": "依目前使用速度，重設時還會有餘量，盡情用。",
     "capacity": {
       "weeklyLabel": "週滿額參考",
       "monthlyLabel": "月滿額參考",
@@ -26045,12 +26202,21 @@
     "balance": {
       "current": "正在使用",
       "sources": "全部來源",
-      "expiringShort": "快過期",
-      "expiringTitle_one": "{{count}} 份配額快過期，還沒用完",
-      "expiringTitle_other": "{{count}} 份配額快過期，還沒用完",
+      "expiringShort": "盡情用",
+      "expiringTitle_one": "{{count}} 份配額即將回滿，盡情用",
+      "expiringTitle_other": "{{count}} 份配額即將回滿，盡情用",
       "expiringMore_one": "另有 {{count}} 份",
       "expiringMore_other": "另有 {{count}} 份",
-      "expiringHint": "重置後不保留，趁現在多用。"
+      "cycleRemaining": "週期餘量 {{percent}}%",
+      "tokensRemaining": "約 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "已校準約 {{remaining}} tokens",
+      "recoveryTitle": "下一階段恢復",
+      "recoveryKindUnlock": "解鎖",
+      "recoveryKindRefill": "重置",
+      "recoveryWaveTokens": "約 {{tokens}} tokens",
+      "memberShare": "佔 {{percent}}%",
+      "expiringTotal": "佔總量 {{percent}}%",
+      "expiringTotalTokens": "佔總量 {{percent}}% · 約 {{tokens}} tokens"
     }
   },
   "projectSettings": {

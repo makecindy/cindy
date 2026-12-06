@@ -3,6 +3,7 @@
  * (docs/product-rules/new-device-setup-migration.md). Business rules live in
  * service/plan/apply/snapshot; this file only adapts existing host modules.
  */
+import { projectSkillList } from '../skillhub/customizationScanHost';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os, { hostname as osHostname } from 'node:os';
@@ -447,6 +448,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       options.getMaker(),
       options.getManagedSkillRoots(),
       options.getBuiltInSkills(),
+      projectSkillList,
     );
     const byName = new Map<string, Skill>();
     for (const skill of result.skills) {

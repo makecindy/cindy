@@ -98,6 +98,8 @@ export type IpcErrorCode =
   | (typeof COMPANION_IMPORT_ERROR_CODES)[number]
   // 通用错误
   | 'INVALID_PARAMS'
+  /** The Host took the request; its answer never arrived. The work may have run. */
+  | 'RESULT_UNKNOWN'
   | 'PLUGIN_NOT_INSTALLED'
   | 'NOT_FOUND'
   | 'INTERNAL'
@@ -409,6 +411,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   ...CONTRIBUTION_ERROR_CODES,
   ...PLUGIN_AUTHOR_IPC_ERROR_CODES,
   'INVALID_PARAMS',
+  'RESULT_UNKNOWN',
   'PLUGIN_NOT_INSTALLED',
   'NOT_FOUND',
   'INTERNAL',

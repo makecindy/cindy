@@ -1934,6 +1934,11 @@ describe('opening the providers page on Smart routing', () => {
   }
 
   it('opens on Smart routing on the first frame when routes are already loaded, without highlighting or flashing the first provider', async () => {
+    // Keep cold module transforms out of the assertion timeout while still rendering the real lazy panels.
+    await Promise.all([
+      import('../components/settings/ModelGroupsSection'),
+      import('../components/settings/OtherModelSettings'),
+    ]);
     routingState.loaded = true;
     routingState.config = { routes: [], sourceRoutes: [ROUTE] };
     const { onRoutingChange } = renderPage('?tab=providers');

@@ -20,6 +20,7 @@ export const {
   pluginEngineRemoteUse,
   isPluginEngineOfferedRemotely,
   isPluginEngineOfferedToGuests,
+  supportsPluginEngineHostToolsOnly,
   hasPluginEngineOfferedRemotely,
   setPluginEngineRemoteUse,
 } = desktopRemoteUse;
