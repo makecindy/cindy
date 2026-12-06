@@ -846,19 +846,24 @@ describe('botDirectMessageService', () => {
       return { id: row.id, sessionId: row.session_id, clientId: row.client_id, role: row.role, content: row.content,
         agentMeta: JSON.parse(row.agent_meta), createdAt: row.created_at, rewindAt: row.rewind_at } as never;
     });
-    const service = createBotDirectMessageService({ dispatch, hasQueuedDelivery: async () => true });
+    const service = createBotDirectMessageService({ dispatch });
     const sent = await service.messageAgent({ callerSessionId: 'a-main', targetBotId: 'bot-b', message: 'Update the timeline card.' });
     if (!sent.ok) throw new Error(sent.errorCode);
-    await service.restore();
+    const onChanged = vi.fn();
+    const recovered = createBotDirectMessageService({ dispatch, hasQueuedDelivery: async () => true, onChanged });
+    await recovered.restore();
     expect(sqlite.prepare(`SELECT count(*) AS count FROM messages
       WHERE role='assistant' AND json_extract(agent_meta, '$.botDirectMessage.deliveryStatus')='queued'`).get()).toEqual({ count: 2 });
     const params = dispatch.mock.calls[0]![0];
     sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
       VALUES ('timeline-receipt', 'b-main', ?, 'user', '', 1, NULL)`).run(params.clientId);
-    await params.onAccepted?.();
+    await recovered.acceptRestoredQueuedDelivery('b-main', params.clientId);
     expect(sqlite.prepare(`SELECT count(*) AS count FROM messages
       WHERE role='assistant' AND json_extract(agent_meta, '$.botDirectMessage.deliveryStatus')='delivered'`).get()).toEqual({ count: 2 });
     expect(h.broadcastMessageRow).toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalledWith({
+      threadId: sent.threadId, participantBotIds: ['bot-a', 'bot-b'],
+    }, undefined);
   });
 
   it('does not rebroadcast an unchanged queue-owned pending thread on every read', async () => {
@@ -909,9 +914,16 @@ describe('botDirectMessageService', () => {
     expect(sqlite.prepare(`SELECT count(*) AS count FROM messages
       WHERE role='assistant' AND json_extract(agent_meta, '$.botDirectMessage.deliveryStatus')='queued'`).get()).toEqual({ count: 2 });
 
+    const senderAnchorId = `bot-dm-thread:${sent.threadId}:${sent.messageId}:a-main`;
+    sqlite.prepare('UPDATE messages SET rewind_at = 2 WHERE session_id = ? AND client_id = ?')
+      .run('a-main', senderAnchorId);
+    h.broadcastMessageDeleted.mockClear();
+    h.broadcastMessageRow.mockClear();
     queueOwnsDelivery = false;
     await service.settleDiscardedQueuedDelivery('b-main', `bot-dm:${sent.threadId}:${sent.messageId}`);
 
+    expect(sqlite.prepare('SELECT rewind_at FROM messages WHERE session_id = ? AND client_id = ?')
+      .get('a-main', senderAnchorId)).toEqual({ rewind_at: 2 });
     expect(h.broadcastMessageDeleted).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'b-main',
       clientId: `bot-dm-thread:${sent.threadId}:${sent.messageId}:b-main`,
