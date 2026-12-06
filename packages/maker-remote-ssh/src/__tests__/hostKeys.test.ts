@@ -153,6 +153,24 @@ describe('FileHostKeyStore', () => {
     expect(await fileStore(filePath).get('one:22')).toBe('SHA256:reviewed-again');
   });
 
+  it.each(['new', 'existing'])('cleans up only a newly created trust directory on cancellation (%s)', async (directoryState) => {
+    const profile = path.join(scratchDir, 'profile');
+    const directory = path.join(profile, 'remote-ssh');
+    if (directoryState === 'existing') await fs.mkdir(directory, { recursive: true });
+    const store = fileStore(path.join(directory, 'known-hosts.json'));
+    let current = true;
+    const sync = fsSync.fsyncSync.bind(fsSync);
+    const staged = vi.spyOn(fsSync, 'fsyncSync').mockImplementationOnce(descriptor => {
+      sync(descriptor);
+      current = false;
+    });
+
+    await store.set('h:22', 'SHA256:fixture', () => current);
+    expect(staged).toHaveBeenCalledOnce();
+    expect(await fs.readdir(profile)).toEqual(directoryState === 'existing' ? ['remote-ssh'] : []);
+    if (directoryState === 'existing') expect(await fs.readdir(directory)).toEqual([]);
+  });
+
   it('keeps concurrent reads and first-use writes behind a pending trust replacement', async () => {
     const store = fileStore(filePath);
     await store.set('one:22', 'SHA256:old');

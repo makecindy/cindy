@@ -174,7 +174,14 @@ export class FileHostKeyStore implements HostKeyStore {
         const next = { ...map, [key]: fingerprint };
         const temporary = `${this.filePath}.${randomUUID()}.tmp`;
         const directory = path.dirname(this.filePath);
-        const createdDirectory = fsSync.mkdirSync(directory, { recursive: true }) === directory;
+        fsSync.mkdirSync(path.dirname(directory), { recursive: true });
+        let createdDirectory = false;
+        try {
+          fsSync.mkdirSync(directory);
+          createdDirectory = true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
         let committed = false;
         try {
           const fd = fsSync.openSync(temporary, 'wx', 0o600);
