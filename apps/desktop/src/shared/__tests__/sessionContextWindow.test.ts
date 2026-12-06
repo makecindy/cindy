@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Catalog, CatalogModel, Provider } from '@cindy/model-providers';
-import { projectSessionContextWindow, resolveRouteContextWindowBounds, resolveSessionContextWindow, resolveVerifiedContextWindow } from '../sessionContextWindow';
+import { clampManagedOllamaContextWindow, projectSessionContextWindow, resolvePiNativeModelContextCapacity, resolveRouteContextWindowBounds, resolveSessionContextWindow, resolveVerifiedContextWindow } from '../sessionContextWindow';
 import { shouldRebuildForModelWindowSwitch } from '../../main/maker-ipc/contextOverflowRollover';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../localModelRuntime';
 
@@ -158,6 +158,20 @@ describe('route context window bounds', () => {
         catalog, agent, MANAGED_OLLAMA_PROVIDER_ID, row.id, 128_000,
       )).toBe(4_096);
     }
+  });
+
+  it('preserves explicit non-Ollama Pi model limits above the catalog window', () => {
+    expect(clampManagedOllamaContextWindow('custom-pi', 256_000, 128_000)).toBe(256_000);
+  });
+
+  it('keeps Pi native Ollama capacity separate from its num_ctx work budget', () => {
+    const nativeCapacity = resolvePiNativeModelContextCapacity(
+      MANAGED_OLLAMA_PROVIDER_ID, 4_096, 128_000,
+    );
+    expect(nativeCapacity).toBe(128_000);
+    expect(clampManagedOllamaContextWindow(
+      MANAGED_OLLAMA_PROVIDER_ID, nativeCapacity ?? null, 4_096,
+    )).toBe(4_096);
   });
 
   it('prefers a declared max over the verified context window', () => {
