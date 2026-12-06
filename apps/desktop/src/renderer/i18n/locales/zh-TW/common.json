@@ -17980,6 +17980,8 @@
       "piRetryHistoryUnavailable": "這則訊息未送出。Pi 讀取傳送所需的歷史記錄時失敗。你可以重試，或在新任務中繼續。",
       "upstreamStatusError": "模型供應商服務回傳異常（HTTP {{status}}），本次回覆未完成。",
       "messageNotSent": "這則訊息未送出。",
+      "sharedTurnBusy": "這則訊息未送出：執行 Agent 的電腦還在處理上一則訊息。請稍後重試。",
+      "sharedTurnStopped": "這則訊息未送出：執行 Agent 的電腦在送出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
       "replyFailed": "回覆未完成",
       "queuedSendRecovery": "上一則訊息尚未傳送。點選「重試」可原樣傳送。傳送新訊息會取代這一則。",

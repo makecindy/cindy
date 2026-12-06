@@ -2013,8 +2013,16 @@ export class TurnDispatchRejectedError extends Error {
    *   reason (upstream refused it, RPC error). The message was never accepted
    *   by the provider, so the host must say "not sent" rather than "reply
    *   failed".
+   * - `shared-turn-busy`: the computer running the shared Agent was still
+   *   admitting or running the previous turn.
+   * - `shared-turn-stopped`: that computer stopped the turn before dispatch.
    */
-  readonly diagnostic?: 'pi-retry-history-frame-too-large' | 'pi-retry-history-unavailable' | 'acp-image-prompt-too-large';
+  readonly diagnostic?:
+    | 'pi-retry-history-frame-too-large'
+    | 'pi-retry-history-unavailable'
+    | 'acp-image-prompt-too-large'
+    | 'shared-turn-busy'
+    | 'shared-turn-stopped';
   /**
    * Bounded HTTP status the upstream answered with (400–599), when the
    * rejection carries one. A number only — never the upstream body.
