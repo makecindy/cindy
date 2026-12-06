@@ -23065,7 +23065,13 @@
         "deviceOutdated": "{{device}} 的 Cindy 版本过旧，更新后才能运行 Worker。",
         "dirRejected": "{{device}} 上找不到这个目录或不允许使用。Worker 没有创建。",
         "dirUnavailable": "{{device}} 上的目录暂时无法访问。请检查连接或网络盘后重试。Worker 没有创建。"
-      }
+      },
+      "memberLabel": "成员",
+      "temporaryWorker": "临时 Worker",
+      "companionHint": "复用该伙伴的模型配置、记忆、技能与能力。",
+      "enableBotCollabTitle": "由 {{name}} 发起协同",
+      "enableBotCollabDescription": "开启一条由 {{name}} 统筹的独立协同任务，并选一位伙伴或临时 Worker 加入。",
+      "companionLeadDefaultTitle": "{{name}} · 协同"
     },
     "rolePill": {
       "unread": "未读更新",
@@ -23116,7 +23122,10 @@
       "viewWorkerInMainWindow": "在主窗口查看",
       "remoteWorkerLoading": "正在读取 {{device}} 上的任务…",
       "remoteWorkerUnreachable": "{{device}} 当前无法连接，恢复后会自动显示这个 Worker 的任务。",
-      "closeAria": "关闭"
+      "closeAria": "关闭",
+      "leadCompanionLabel": "主伙伴 · {{name}}",
+      "expandSplitWorkers": "并排显示两个协同窗口",
+      "collapseSplitWorkers": "切回单个协同窗口"
     },
     "workerProject": {
       "missingDirectory": "目录已不存在，请重新选择。",

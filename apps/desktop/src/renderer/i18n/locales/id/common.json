@@ -23158,7 +23158,13 @@
         "deviceOutdated": "Cindy di {{device}} sudah usang. Perbarui untuk menjalankan Worker di sana.",
         "dirRejected": "Direktori tidak ditemukan di {{device}} atau tidak boleh dipakai. Worker tidak dibuat.",
         "dirUnavailable": "Direktori di {{device}} sementara tidak bisa diakses. Periksa koneksi atau drive jaringan, lalu coba lagi. Worker tidak dibuat."
-      }
+      },
+      "memberLabel": "Kolaborator",
+      "temporaryWorker": "Worker Sementara",
+      "companionHint": "Menggunakan model, memori, skill, dan kemampuan partner ini.",
+      "enableBotCollabTitle": "Mulai kolaborasi dengan {{name}}",
+      "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker sementara.",
+      "companionLeadDefaultTitle": "{{name}} · Kolaborasi"
     },
     "rolePill": {
       "unread": "Pembaruan belum dibaca",
@@ -23210,7 +23216,10 @@
       "viewWorkerInMainWindow": "Lihat di jendela utama",
       "remoteWorkerLoading": "Memuat tugas di {{device}}…",
       "remoteWorkerUnreachable": "{{device}} tidak bisa dihubungi saat ini. Tugas Worker ini akan muncul lagi setelah tersambung.",
-      "closeAria": "Tutup"
+      "closeAria": "Tutup",
+      "leadCompanionLabel": "Lead · {{name}}",
+      "expandSplitWorkers": "Tampilkan dua panel Worker berdampingan",
+      "collapseSplitWorkers": "Kembali ke satu panel Worker"
     },
     "workerProject": {
       "missingDirectory": "Direktori ini sudah tidak ada. Pilih direktori lain.",

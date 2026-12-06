@@ -1,0 +1,171 @@
+/**
+ * Test intent:
+ * - Production entry points: `applyBotRuntimeToolPolicy`, `registerOrcaTeamUiHandlers`
+ *   (`SESSION_ENABLE_ORCA` and `WORKER_CREATE`).
+ * - Verifies companion-backed Orca Lead/Worker sessions preserve collaboration MCP/toolsets,
+ *   link/rollback `leadBotId`, and forward `botId` without altering ordinary anonymous Orca behavior.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import type { CreateSessionOptions } from '@cindy/maker-core';
+import { applyBotRuntimeToolPolicy } from '../../maker-host/botRuntimeToolPolicy.js';
+import {
+  CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY,
+  CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY,
+} from '../../mcp-integrations/codexBuiltinToolPolicy.js';
+import { RUNTIME_MCP_NAMES_KEY } from '../../maker-host/agentCapabilityCatalog.js';
+import { registerOrcaTeamUiHandlers } from '../orcaTeamUiHandlers.js';
+import { MAKER_INVOKE } from '../channels.js';
+import type { IpcHandlerRegistry } from '../ipcHandlerRegistry.js';
+
+describe('companion collaboration integration', () => {
+  it('keeps collab toolset and Orca MCP servers enabled on companion Lead and Worker sessions', () => {
+    const baseSnapshot = {
+      botId: 'bot-lead',
+      profileVersion: 1,
+      disabledToolsets: ['collab', 'docs'],
+      unavailableSkills: [],
+      runtimeEpochChanged: false,
+    } as unknown as Parameters<typeof applyBotRuntimeToolPolicy>[1];
+    const providers = [
+      { name: 'cindy_helper' },
+      { name: 'cindy_orca' },
+      { name: 'orca_worker_bridge' },
+      { name: 'cindy_docs' },
+    ];
+    const baseProfile = {
+      botId: 'bot-lead',
+      profileVersion: 1,
+      skillPolicy: { mode: 'allowlist' as const, configured: [], catalog: [] },
+      mcpPolicy: { mode: 'allowlist' as const, configured: ['cindy_helper'], catalog: [] },
+      toolsetPolicy: {
+        mode: 'allowlist' as const,
+        configured: ['xdt_helper'],
+        catalog: [{ id: 'xdt_helper', available: true }, { id: 'collab', available: true }],
+      },
+    };
+
+    const leadOpts = {
+      agentKind: 'codex',
+      workingDir: '/tmp/repo',
+      botRuntimeProfile: baseProfile,
+      vendorOptions: { orcaRole: 'lead' },
+    } as unknown as CreateSessionOptions;
+    applyBotRuntimeToolPolicy(leadOpts, baseSnapshot, ['collab'], providers);
+    expect(leadOpts.vendorOptions?.[CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]).toEqual(['docs']);
+    expect(leadOpts.vendorOptions?.[CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY]).toContain('collab');
+    expect(leadOpts.vendorOptions?.[RUNTIME_MCP_NAMES_KEY]).toContain('cindy_orca');
+
+    const workerOpts = {
+      agentKind: 'codex',
+      workingDir: '/tmp/repo',
+      botRuntimeProfile: baseProfile,
+      vendorOptions: { orcaRole: 'worker' },
+    } as unknown as CreateSessionOptions;
+    applyBotRuntimeToolPolicy(workerOpts, baseSnapshot, ['collab'], providers);
+    expect(workerOpts.vendorOptions?.[CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]).toEqual(['docs']);
+    expect(workerOpts.vendorOptions?.[RUNTIME_MCP_NAMES_KEY]).toContain('orca_worker_bridge');
+
+    const ordinaryBotOpts = {
+      agentKind: 'codex',
+      workingDir: '/tmp/repo',
+      botRuntimeProfile: baseProfile,
+      vendorOptions: {},
+    } as unknown as CreateSessionOptions;
+    applyBotRuntimeToolPolicy(ordinaryBotOpts, baseSnapshot, [], providers);
+    expect(ordinaryBotOpts.vendorOptions?.[CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]).toContain('collab');
+    expect(ordinaryBotOpts.vendorOptions?.[RUNTIME_MCP_NAMES_KEY]).not.toContain('cindy_orca');
+  });
+
+  it('links leadBotId, forwards worker botId, and rolls back lead link if enableOrca fails', async () => {
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const registry: IpcHandlerRegistry = {
+      handle(channel, handler) {
+        handlers.set(channel, handler as (...args: unknown[]) => unknown);
+      },
+    } as IpcHandlerRegistry;
+
+    const callOrder: string[] = [];
+    const enableOrca = vi.fn(async () => {
+      callOrder.push('enableOrca');
+      return { teamId: 't-1', workerSessionId: 'w-1', workerId: 'wk-1', dispatched: true };
+    });
+    const createWorker = vi.fn(async () => ({
+      ok: true as const,
+      workerId: 'wk-2',
+      workerSessionId: 'w-2',
+      teamId: 't-1',
+      workingDir: '/tmp/repo',
+      resolved: { agent: 'codex' as const, model: 'gpt-5.4', effort: null, fastMode: false, providerId: null, role: 'frontend', label: 'frontend' },
+    }));
+    const linkBotToCollabSession = vi.fn(async () => {
+      callOrder.push('linkLead');
+      return true;
+    });
+    const unlinkBotCollabSession = vi.fn(async () => {
+      callOrder.push('unlinkLead');
+    });
+    const recordBotCreatedTask = vi.fn(async () => {
+      callOrder.push('recordTask');
+    });
+
+    registerOrcaTeamUiHandlers(registry, {
+      projectOptions: async () => ({ fields: {}, remember: async () => {} }),
+      assertLead: async () => 'codex',
+      enableOrca,
+      disableOrca: async () => ({ ok: true }),
+      createWorker,
+      sendToWorker: vi.fn(),
+      listWorkersByLead: async () => [],
+      setWorkerFocus: async () => {},
+      resumeFocusedWorker: () => {},
+      broadcastWorkerChanged: () => {},
+      captureAuthority: async () => ({ assertCurrent: async () => {} }),
+      waitForLeadHistory: async () => true,
+      runAssignmentOnce: async (_k, fn) => fn(),
+      linkBotToCollabSession,
+      unlinkBotCollabSession,
+      recordBotCreatedTask,
+    });
+
+    const enableHandler = handlers.get(MAKER_INVOKE.SESSION_ENABLE_ORCA)!;
+    await enableHandler({}, 'lead-1', {
+      workerAgent: 'codex',
+      role: 'Alice',
+      label: 'alice',
+      botId: 'bot-worker',
+      leadBotId: 'bot-lead',
+      sourceSessionId: 'bot-canonical-1',
+    });
+
+    expect(callOrder).toEqual(['linkLead', 'enableOrca', 'recordTask']);
+    expect(linkBotToCollabSession).toHaveBeenCalledWith('bot-lead', 'lead-1');
+    expect(enableOrca).toHaveBeenCalledWith('lead-1', expect.objectContaining({ botId: 'bot-worker' }));
+    expect(recordBotCreatedTask).toHaveBeenCalledWith('bot-canonical-1', 'lead-1');
+
+    const createHandler = handlers.get(MAKER_INVOKE.WORKER_CREATE)!;
+    await createHandler({}, {
+      leadSessionId: 'lead-1',
+      role: 'Bob',
+      label: 'bob',
+      agent: 'codex',
+      botId: 'bot-bob',
+    });
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ botId: 'bot-bob' }));
+
+    callOrder.length = 0;
+    enableOrca.mockImplementationOnce(async () => {
+      callOrder.push('enableOrca');
+      throw new Error('enable failed');
+    });
+    await expect(
+      enableHandler({}, 'lead-2', {
+        workerAgent: 'codex',
+        role: 'Alice',
+        label: 'alice',
+        leadBotId: 'bot-lead',
+      }),
+    ).rejects.toThrow('enable failed');
+    expect(callOrder).toEqual(['linkLead', 'enableOrca', 'unlinkLead']);
+    expect(unlinkBotCollabSession).toHaveBeenCalledWith('lead-2');
+  });
+});

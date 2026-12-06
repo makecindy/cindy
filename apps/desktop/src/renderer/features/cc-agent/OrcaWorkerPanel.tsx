@@ -6,12 +6,16 @@
  * 双栏布局与独立 resize/maximize。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
+import { Columns2, X } from 'lucide-react';
 
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
+import { BotAvatar } from '@/features/bots/BotAvatar';
+import { cn } from '@/lib/utils';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
@@ -30,6 +34,8 @@ import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 
 export interface OrcaWorkerPanelProps {
   leadSessionId: string;
+  /** Lead 本身是伙伴时传入其 botId，用于新建 Worker 时从伙伴列表排除自己。 */
+  leadBotId?: string | null;
   /**
    * device-link 受控设备：string = 被控设备(远程)，null = 已确认本机，undefined = 归属尚未解析。
    * 本地设置跳转只在归属解析为 null(本机)时启用，未解析时 fail closed，
@@ -109,6 +115,7 @@ function sameVisibleSessionPayload(
 
 export function OrcaWorkerPanel({
   leadSessionId,
+  leadBotId,
   deviceId,
   agentDeviceId,
   leadPermissionMode,
@@ -165,12 +172,31 @@ export function OrcaWorkerPanel({
     onSelectionIntentCleared,
   });
   const lastAgentIslandPayloadRef = useRef<string | string[] | null>(null);
+  const [splitWorkerId, setSplitWorkerId] = useState<string | null>(null);
+  useEffect(() => {
+    setSplitWorkerId(null);
+  }, [leadSessionId]);
   const shownWorker = selectedWorkerRecord ?? focusedWorker;
+  const secondaryWorker = useMemo(() => {
+    if (isSidebarWindow() || !splitWorkerId || !shownWorker || workers.length < 2) return null;
+    const pinned = workers.find((w) => w.workerId === splitWorkerId && w.workerId !== shownWorker.workerId);
+    if (pinned) return pinned;
+    return workers.find((w) => w.workerId !== shownWorker.workerId) ?? null;
+  }, [shownWorker, splitWorkerId, workers]);
+  const handleToggleSplitWorker = useCallback(() => {
+    if (secondaryWorker) {
+      setSplitWorkerId(null);
+      return;
+    }
+    const candidate = workers.find((w) => w.workerId !== shownWorker?.workerId);
+    if (candidate) setSplitWorkerId(candidate.workerId);
+  }, [secondaryWorker, shownWorker?.workerId, workers]);
   // 在另一台电脑运行的 Worker：本机代理任务不跑 Agent，展示运行设备上的真实任务。
   const remoteDevice =
     shownWorker && shownWorker.sessionId === workerSessionId
       ? shownWorker.executionDevice
       : undefined;
+  const secondaryRemoteDevice = secondaryWorker?.executionDevice;
   const workerOriginReady = useLeadDeviceWorkerOrigins(
     typeof deviceId === 'string' ? deviceId : null,
     workers.filter((worker) => !worker.executionDevice && worker.sessionId).map((worker) => worker.sessionId),
@@ -283,9 +309,42 @@ export function OrcaWorkerPanel({
           onArchiveWorker={handleArchiveWorker}
           onEditWorker={canEditWorker ? handleOpenEditWorker : undefined}
           clearAttentionWhenVisible={workerConversationVisible}
+          trailingActions={
+            !isSidebarWindow() && workers.length >= 2 ? (
+              <Tip
+                text={
+                  secondaryWorker
+                    ? t('orca.split.collapseSplitWorkers')
+                    : t('orca.split.expandSplitWorkers')
+                }
+              >
+                <button
+                  type="button"
+                  aria-label={
+                    secondaryWorker
+                      ? t('orca.split.collapseSplitWorkers')
+                      : t('orca.split.expandSplitWorkers')
+                  }
+                  aria-pressed={Boolean(secondaryWorker)}
+                  className={cn(
+                    'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-colors',
+                    secondaryWorker
+                      ? 'border-[var(--accent-cta-bg)] bg-[var(--accent-cta-bg)] text-[var(--accent-pure-cta-fg)]'
+                      : 'border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
+                  )}
+                  onClick={handleToggleSplitWorker}
+                >
+                  <Columns2 size={13} aria-hidden />
+                </button>
+              </Tip>
+            ) : undefined
+          }
         />
       </div>
-      <div className="chat-rail-compact min-h-0 flex-1">
+      <div className={cn(
+        'chat-rail-compact min-h-0 flex-1',
+        secondaryWorker && 'grid grid-cols-2 divide-x divide-border/40',
+      )}>
         {workerSessionId && isSidebarWindow() ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center">
             <p className="text-sm text-muted-foreground">
@@ -302,34 +361,101 @@ export function OrcaWorkerPanel({
             )}
           </div>
         ) : workerSessionId && remoteDevice ? (
-          <RemoteWorkerSessionPane
-            key={workerSessionId}
-            leadSessionId={leadSessionId}
-            device={remoteDevice}
-            viewVisible={viewVisible}
-            chatRealtime={chatRealtime}
-            searchJumpProp={searchJump}
-            onSearchJumpConsumed={onSearchJumpConsumed}
-          />
+          <div className="flex h-full min-h-0 min-w-0 flex-col">
+            {secondaryWorker && shownWorker ? (
+              <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-border/40 px-2.5 text-11 font-medium text-[var(--text-secondary)]">
+                {shownWorker.bot ? (
+                  <BotAvatar bot={shownWorker.bot} size="xs" className="h-4 w-4 text-10" />
+                ) : null}
+                <span className="min-w-0 truncate">{shownWorker.bot?.name ?? shownWorker.role}</span>
+              </div>
+            ) : null}
+            <div className="min-h-0 flex-1">
+              <RemoteWorkerSessionPane
+                key={workerSessionId}
+                leadSessionId={leadSessionId}
+                device={remoteDevice}
+                viewVisible={viewVisible}
+                chatRealtime={chatRealtime}
+                searchJumpProp={searchJump}
+                onSearchJumpConsumed={onSearchJumpConsumed}
+              />
+            </div>
+          </div>
         ) : workerSessionId && !workerOriginReady ? null : workerSessionId ? (
-          <CCAgentSessionView
-            key={workerSessionId}
-            sessionIdProp={workerSessionId}
-            compact
-            orcaMode
-            compactToolbar
-            viewVisible={viewVisible}
-            chatRealtime={chatRealtime}
-            searchJumpProp={searchJump}
-            onSearchJumpConsumed={onSearchJumpConsumed}
-            navigationMode="sidebar-embedded"
-            sidebarTargetSessionId={leadSessionId}
-          />
+          <div className="flex h-full min-h-0 min-w-0 flex-col">
+            {secondaryWorker && shownWorker ? (
+              <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-border/40 px-2.5 text-11 font-medium text-[var(--text-secondary)]">
+                {shownWorker.bot ? (
+                  <BotAvatar bot={shownWorker.bot} size="xs" className="h-4 w-4 text-10" />
+                ) : null}
+                <span className="min-w-0 truncate">{shownWorker.bot?.name ?? shownWorker.role}</span>
+              </div>
+            ) : null}
+            <div className="min-h-0 flex-1">
+              <CCAgentSessionView
+                key={workerSessionId}
+                sessionIdProp={workerSessionId}
+                compact
+                orcaMode
+                compactToolbar
+                viewVisible={viewVisible}
+                chatRealtime={chatRealtime}
+                searchJumpProp={searchJump}
+                onSearchJumpConsumed={onSearchJumpConsumed}
+                navigationMode="sidebar-embedded"
+                sidebarTargetSessionId={leadSessionId}
+              />
+            </div>
+          </div>
         ) : (
           <div className="flex h-full w-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
             {t('orca.split.waitingForWorker')}
           </div>
         )}
+        {secondaryWorker ? (
+          <div className="flex min-h-0 min-w-0 flex-col">
+            <div className="flex h-7 shrink-0 items-center justify-between gap-1.5 border-b border-border/40 px-2.5 text-11 font-medium text-[var(--text-secondary)]">
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
+                {secondaryWorker.bot ? (
+                  <BotAvatar bot={secondaryWorker.bot} size="xs" className="h-4 w-4 text-10" />
+                ) : null}
+                <span className="min-w-0 truncate">{secondaryWorker.bot?.name ?? secondaryWorker.role}</span>
+              </span>
+              <button
+                type="button"
+                aria-label={t('orca.split.collapseSplitWorkers')}
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]"
+                onClick={() => setSplitWorkerId(null)}
+              >
+                <X size={12} aria-hidden />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1">
+              {secondaryRemoteDevice ? (
+                <RemoteWorkerSessionPane
+                  key={secondaryWorker.sessionId}
+                  leadSessionId={leadSessionId}
+                  device={secondaryRemoteDevice}
+                  viewVisible={viewVisible}
+                  chatRealtime={chatRealtime}
+                />
+              ) : (
+                <CCAgentSessionView
+                  key={secondaryWorker.sessionId}
+                  sessionIdProp={secondaryWorker.sessionId}
+                  compact
+                  orcaMode
+                  compactToolbar
+                  viewVisible={viewVisible}
+                  chatRealtime={chatRealtime}
+                  navigationMode="sidebar-embedded"
+                  sidebarTargetSessionId={leadSessionId}
+                />
+              )}
+            </div>
+          </div>
+        ) : null}
       </div>
       <CreateWorkerPopover
         leadSessionId={leadSessionId}
@@ -349,6 +475,7 @@ export function OrcaWorkerPanel({
         pluginEnginesEnabled={deviceId !== undefined && !sshRemote && !isSharedTaskPeer(deviceId ?? '')}
         leadPermissionMode={leadPermissionMode}
         leadModel={leadModel}
+        excludeBotId={leadBotId}
       />
       <EditWorkerPopover
         open={!!editWorker}

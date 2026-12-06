@@ -23455,7 +23455,13 @@
         "deviceOutdated": "O Cindy em {{device}} está desatualizado. Atualize-o para executar Workers nesse dispositivo.",
         "dirRejected": "A pasta não foi encontrada em {{device}} ou não pode ser utilizada. O Worker não foi criado.",
         "dirUnavailable": "A pasta em {{device}} está temporariamente indisponível. Verifique a ligação ou a unidade de rede e tente novamente. O Worker não foi criado."
-      }
+      },
+      "memberLabel": "Colaborador",
+      "temporaryWorker": "Worker temporário",
+      "companionHint": "Utiliza o modelo, a memória, as competências e as capacidades deste parceiro.",
+      "enableBotCollabTitle": "Iniciar colaboração com {{name}}",
+      "enableBotCollabDescription": "Cria uma tarefa de colaboração liderada por {{name}} e escolhe um parceiro ou Worker temporário.",
+      "companionLeadDefaultTitle": "{{name}} · Colaboração"
     },
     "rolePill": {
       "unread": "Atualização não lida",
@@ -23508,7 +23514,10 @@
       "viewWorkerInMainWindow": "Ver na janela principal",
       "remoteWorkerLoading": "A carregar a tarefa em {{device}}…",
       "remoteWorkerUnreachable": "Não é possível contactar {{device}} neste momento. A tarefa deste Worker voltará a aparecer quando a ligação for restabelecida.",
-      "closeAria": "Fechar"
+      "closeAria": "Fechar",
+      "leadCompanionLabel": "Lead · {{name}}",
+      "expandSplitWorkers": "Mostrar dois painéis de Worker lado a lado",
+      "collapseSplitWorkers": "Voltar a um único painel de Worker"
     },
     "workerProject": {
       "missingDirectory": "Este diretório já não existe. Escolha outro diretório.",

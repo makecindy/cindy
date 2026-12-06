@@ -23455,7 +23455,13 @@
         "deviceOutdated": "Cindy en {{device}} está desactualizado. Actualízalo para ejecutar Workers allí.",
         "dirRejected": "No se encontró la carpeta en {{device}} o no se puede usar. No se creó el Worker.",
         "dirUnavailable": "La carpeta en {{device}} no está disponible temporalmente. Revisa la conexión o la unidad de red y vuelve a intentarlo. No se creó el Worker."
-      }
+      },
+      "memberLabel": "Colaborador",
+      "temporaryWorker": "Worker temporal",
+      "companionHint": "Usa el modelo, la memoria, las habilidades y las capacidades de este compañero.",
+      "enableBotCollabTitle": "Iniciar colaboración con {{name}}",
+      "enableBotCollabDescription": "Crea una tarea de colaboración dirigida por {{name}} y elige un compañero o un Worker temporal.",
+      "companionLeadDefaultTitle": "{{name}} · Colaboración"
     },
     "rolePill": {
       "unread": "Actualización sin leer",
@@ -23508,7 +23514,10 @@
       "viewWorkerInMainWindow": "Ver en la ventana principal",
       "remoteWorkerLoading": "Cargando la tarea en {{device}}…",
       "remoteWorkerUnreachable": "No se puede acceder a {{device}} en este momento. La tarea de este Worker volverá a aparecer cuando se reconecte.",
-      "closeAria": "Cerrar"
+      "closeAria": "Cerrar",
+      "leadCompanionLabel": "Líder · {{name}}",
+      "expandSplitWorkers": "Mostrar dos paneles de Worker en paralelo",
+      "collapseSplitWorkers": "Volver a un solo panel de Worker"
     },
     "workerProject": {
       "missingDirectory": "Este directorio ya no existe. Elige otro directorio.",

@@ -23065,7 +23065,13 @@
         "deviceOutdated": "{{device}} 的 Cindy 版本過舊，更新後才能執行 Worker。",
         "dirRejected": "{{device}} 上找不到這個目錄或不允許使用。Worker 沒有建立。",
         "dirUnavailable": "{{device}} 上的目錄暫時無法存取。請檢查連線或網路磁碟後重試。Worker 沒有建立。"
-      }
+      },
+      "memberLabel": "成員",
+      "temporaryWorker": "臨時 Worker",
+      "companionHint": "沿用該夥伴的模型設定、記憶、技能與能力。",
+      "enableBotCollabTitle": "由 {{name}} 發起協同",
+      "enableBotCollabDescription": "開啟一條由 {{name}} 統籌的獨立協同任務，並選一位夥伴或臨時 Worker 加入。",
+      "companionLeadDefaultTitle": "{{name}} · 協同"
     },
     "rolePill": {
       "unread": "未讀更新",
@@ -23116,7 +23122,10 @@
       "viewWorkerInMainWindow": "在主視窗查看",
       "remoteWorkerLoading": "正在讀取 {{device}} 上的任務…",
       "remoteWorkerUnreachable": "{{device}} 目前無法連線，恢復後會自動顯示這個 Worker 的任務。",
-      "closeAria": "關閉"
+      "closeAria": "關閉",
+      "leadCompanionLabel": "主夥伴 · {{name}}",
+      "expandSplitWorkers": "並排顯示兩個協同視窗",
+      "collapseSplitWorkers": "切回單個協同視窗"
     },
     "workerProject": {
       "missingDirectory": "目錄已不存在，請重新選擇。",

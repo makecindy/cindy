@@ -23065,7 +23065,13 @@
         "deviceOutdated": "{{device}}의 Cindy 버전이 오래되었습니다. 업데이트해야 Worker를 실행할 수 있습니다.",
         "dirRejected": "{{device}}에서 이 폴더를 찾을 수 없거나 사용할 수 없습니다. Worker가 생성되지 않았습니다.",
         "dirUnavailable": "{{device}}의 폴더를 일시적으로 사용할 수 없습니다. 연결 또는 네트워크 드라이브를 확인한 후 다시 시도하세요. Worker가 생성되지 않았습니다."
-      }
+      },
+      "memberLabel": "멤버",
+      "temporaryWorker": "임시 Worker",
+      "companionHint": "이 파트너의 모델 설정, 메모리, 스킬 및 기능을 그대로 사용합니다.",
+      "enableBotCollabTitle": "{{name}}와 협업 시작",
+      "enableBotCollabDescription": "{{name}}가 이끄는 독립 협업 작업을 만들고 참여할 파트너 또는 임시 Worker를 선택합니다.",
+      "companionLeadDefaultTitle": "{{name}} · 협업"
     },
     "rolePill": {
       "unread": "읽지 않은 업데이트",
@@ -23116,7 +23122,10 @@
       "viewWorkerInMainWindow": "메인 창에서 보기",
       "remoteWorkerLoading": "{{device}}의 작업을 불러오는 중…",
       "remoteWorkerUnreachable": "{{device}}에 지금 연결할 수 없습니다. 다시 연결되면 이 Worker의 작업이 다시 표시됩니다.",
-      "closeAria": "닫기"
+      "closeAria": "닫기",
+      "leadCompanionLabel": "리더 · {{name}}",
+      "expandSplitWorkers": "Worker 창 2개 나란히 보기",
+      "collapseSplitWorkers": "단일 Worker 창으로 돌아가기"
     },
     "workerProject": {
       "missingDirectory": "이 디렉터리가 더 이상 존재하지 않습니다. 다른 디렉터리를 선택해 주세요.",

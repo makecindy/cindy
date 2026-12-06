@@ -23065,7 +23065,13 @@
         "deviceOutdated": "{{device}} の Cindy が古くなっています。Worker を実行するにはアップデートしてください。",
         "dirRejected": "{{device}} 上にこのフォルダーが見つからないか、使用できません。Worker は作成されていません。",
         "dirUnavailable": "{{device}} のフォルダーは一時的に使用できません。接続やネットワークドライブを確認して再試行してください。Worker は作成されていません。"
-      }
+      },
+      "memberLabel": "メンバー",
+      "temporaryWorker": "一時 Worker",
+      "companionHint": "このパートナーのモデル設定・記憶・スキル・能力をそのまま引き継ぎます。",
+      "enableBotCollabTitle": "{{name}} で共同作業を開始",
+      "enableBotCollabDescription": "{{name}} が統括する独立した共同作業タスクを作成し、参加するパートナーまたは一時 Worker を選びます。",
+      "companionLeadDefaultTitle": "{{name}} · 共同作業"
     },
     "rolePill": {
       "unread": "未読の更新",
@@ -23116,7 +23122,10 @@
       "viewWorkerInMainWindow": "メインウィンドウで表示",
       "remoteWorkerLoading": "{{device}} 上のタスクを読み込み中…",
       "remoteWorkerUnreachable": "{{device}} に現在接続できません。再接続すると、この Worker のタスクが再び表示されます。",
-      "closeAria": "閉じる"
+      "closeAria": "閉じる",
+      "leadCompanionLabel": "リーダー · {{name}}",
+      "expandSplitWorkers": "2 つの Worker ペインを並べて表示",
+      "collapseSplitWorkers": "単一の Worker ペインに戻す"
     },
     "workerProject": {
       "missingDirectory": "このディレクトリは存在しません。別のディレクトリを選択してください。",

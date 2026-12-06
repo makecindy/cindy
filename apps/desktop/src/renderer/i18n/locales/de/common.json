@@ -23195,7 +23195,13 @@
         "deviceOutdated": "Cindy auf {{device}} ist veraltet. Aktualisiere Cindy, um dort Worker auszuführen.",
         "dirRejected": "Der Ordner auf {{device}} wurde nicht gefunden oder kann nicht verwendet werden. Der Worker wurde nicht erstellt.",
         "dirUnavailable": "Der Ordner auf {{device}} ist vorübergehend nicht verfügbar. Prüfe die Verbindung oder das Netzlaufwerk und versuche es erneut. Der Worker wurde nicht erstellt."
-      }
+      },
+      "memberLabel": "Mitglied",
+      "temporaryWorker": "Temporärer Worker",
+      "companionHint": "Nutzt Modell, Speicher, Skills und Fähigkeiten dieses Partners.",
+      "enableBotCollabTitle": "Zusammenarbeit mit {{name}} starten",
+      "enableBotCollabDescription": "Erstellt eine eigene Zusammenarbeitsaufgabe unter Leitung von {{name}} mit einem Partner oder temporären Worker.",
+      "companionLeadDefaultTitle": "{{name}} · Zusammenarbeit"
     },
     "rolePill": {
       "unread": "Ungelesenes Update",
@@ -23247,7 +23253,10 @@
       "viewWorkerInMainWindow": "Im Hauptfenster ansehen",
       "remoteWorkerLoading": "Aufgabe auf {{device}} wird geladen…",
       "remoteWorkerUnreachable": "{{device}} ist gerade nicht erreichbar. Die Aufgabe dieses Workers wird wieder angezeigt, sobald die Verbindung wiederhergestellt ist.",
-      "closeAria": "Schließen"
+      "closeAria": "Schließen",
+      "leadCompanionLabel": "Lead · {{name}}",
+      "expandSplitWorkers": "Zwei Worker-Bereiche nebeneinander anzeigen",
+      "collapseSplitWorkers": "Zurück zu einem Worker-Bereich"
     },
     "workerProject": {
       "missingDirectory": "Dieses Verzeichnis existiert nicht mehr. Wähle ein anderes Verzeichnis.",

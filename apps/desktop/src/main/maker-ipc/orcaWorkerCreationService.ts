@@ -340,6 +340,8 @@ export interface OrcaWorkerCreateParams {
    * 缺省 = 与 Lead 的任务同一台。SSH Lead 不支持；远程 Agent Lead 可独立选工作电脑。
    */
   executionDeviceId?: string;
+  /** 可选，直接以已有伙伴上岗为本次 Worker（复用其模型配置、记忆、Skill 与能力）。 */
+  botId?: string;
   /**
    * Worker 的 Agent 在哪运行(远程供应商)，与普通任务的 `agentDeviceId` 同一含义：任务、目录与命令
    * 始终在 Lead 所在电脑，只有 Agent 在那台运行，模型与来源按那台允许被远程调用的目录选。
@@ -456,6 +458,24 @@ export interface OrcaWorkerCreationDeps {
     | Promise<{ model: string; effort: string; permissionMode: string }>;
   addOrUpdateWorker(worker: OrcaWorkerRecordInput): Promise<void>;
   markOrcaRoleIfNeeded(sessionId: string, role: 'worker'): Promise<void>;
+  /** 可选：校验并读取伙伴的默认运行配置，用于 `botId` 创建 Worker 时自动补齐模型/引擎。 */
+  resolveBotWorkerSpec?(botId: string): Promise<
+    | {
+        ok: true;
+        botId: string;
+        displayName: string;
+        agent?: EngineKind;
+        model?: string;
+        providerId?: string | null;
+        effort?: OrcaWorkerEffort;
+        fast?: boolean | 'ultrafast';
+      }
+    | { ok: false; errorCode: 'NOT_FOUND' | 'INVALID_PARAMS'; message: string }
+  >;
+  /** 可选：将新建的 Worker session 绑定到已有伙伴（bot_session_links.role = 'collab'）。 */
+  linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
+  /** 回滚清理：移除 collab 伙伴绑定。 */
+  unlinkBotCollabSession?(sessionId: string): Promise<void>;
   closeWorkerSession(sessionId: string): Promise<void>;
   archiveWorkerSession(sessionId: string): Promise<void>;
   forgetWorkerSession(sessionId: string): void;
@@ -940,6 +960,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     } catch {
       // cache 清理是 best-effort；DB 归档仍继续执行。
     }
+    await deps.unlinkBotCollabSession?.(sessionId).catch(() => undefined);
     await deps.archiveWorkerSession(sessionId).catch(() => undefined);
   }
 
@@ -1168,6 +1189,35 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
 
   async function createWorkerInTeam(request: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & OrcaWorkerCreateRequest,
     assertCurrent?: () => Promise<void>, onCreated?: (guard: () => Promise<void>) => void): Promise<OrcaWorkerCreationResult> {
+    if (request.botId !== undefined) {
+      const botId = request.botId.trim();
+      if (!botId) {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'botId must be a non-empty companion id' };
+      }
+      if (request.executionDeviceId !== undefined) {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'companion Workers currently run on the Lead computer only' };
+      }
+      if (deps.resolveBotWorkerSpec) {
+        const botSpec = await deps.resolveBotWorkerSpec(botId);
+        if (!botSpec.ok) return botSpec;
+        await assertCurrent?.();
+        request = {
+          ...request,
+          botId: botSpec.botId,
+          ...(!request.agent && !request.modelGroup && botSpec.agent
+            ? {
+                agent: botSpec.agent,
+                ...(request.model === undefined && botSpec.model ? { model: botSpec.model } : {}),
+                ...(request.providerId === undefined && botSpec.providerId !== undefined ? { providerId: botSpec.providerId } : {}),
+                ...(request.effort === undefined && botSpec.effort ? { effort: botSpec.effort } : {}),
+                ...(request.fast === undefined && botSpec.fast !== undefined ? { fast: botSpec.fast } : {}),
+              }
+            : {}),
+        };
+      } else {
+        request = { ...request, botId };
+      }
+    }
     // 插件引擎是显式选择：不读也不写创建偏好(偏好会同步到其他设备，插件引擎只在本机)。
     if ((!request.useCreationPrefs || request.agent === 'acp') && request.agent) {
       return createResolvedWorkerInTeam({ ...request, agent: request.agent }, assertCurrent, onCreated);
@@ -1875,6 +1925,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           orcaLeadSessionId: params.leadSessionId,
           orcaWorkerId: workerId,
           orcaWorkerSessionId: workerSessionId,
+          ...(params.botId ? { collabBotId: params.botId } : {}),
         };
 
         const workerOpts = deps.buildCreateOptsWithStderr({
@@ -1946,6 +1997,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
 
         try {
           await deps.markOrcaRoleIfNeeded(workerSession.id, 'worker');
+          if (params.botId && deps.linkBotToCollabSession) {
+            const linked = await deps.linkBotToCollabSession(params.botId, workerSession.id);
+            if (!linked) {
+              throw new Error(`companion ${params.botId} is no longer active`);
+            }
+          }
           await assertCurrent?.();
         } catch (err) {
           await cleanupBootstrappedWorkerSession(workerSession.id);

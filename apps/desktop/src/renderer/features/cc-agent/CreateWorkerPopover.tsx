@@ -116,6 +116,13 @@ import {
   type OrcaWorkerPermissionMode,
 } from '../../../shared/orca-worker-permission-mode';
 import { selectWorkerModels } from './workerModelAvailability';
+import { BotAvatar } from '@/features/bots/BotAvatar';
+import {
+  ensureBotProfilesLoaded,
+  hasLoadedBotProfiles,
+  useBotProfiles,
+  type BotProfile,
+} from '@/features/bots/botStore';
 import {
   BUILTIN_WORKER_ROLES,
   resolveCustomWorkerRole,
@@ -140,6 +147,8 @@ const LOCAL_WORKER_MODEL_MEMORY = {
 
 export interface CreateWorkerForm {
   role: string;
+  /** 可选：直接选已有伙伴作为本次 Worker（复用其模型配置、记忆、Skill 与能力）。 */
+  botId?: string;
   /** 'acp' = 插件引擎 Worker(docs/plans/acp-plugin-bridge.md)：providerId 指出是哪一个引擎。 */
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
   model: string;
@@ -255,6 +264,8 @@ export interface CreateWorkerPopoverProps {
   leadPermissionMode?: string | null;
   /** Lead 当前模型配置；尚无上次 Worker 模型记忆时默认跟随它。 */
   leadModel?: WorkerLeadModelDefault | null;
+  /** 当前 Lead 本身是某个伙伴时传入其 botId，从 Worker 伙伴候选中排除自己。 */
+  excludeBotId?: string | null;
 }
 
 export function CreateWorkerPopover({
@@ -277,6 +288,7 @@ export function CreateWorkerPopover({
   pluginEnginesEnabled = false,
   leadPermissionMode,
   leadModel,
+  excludeBotId,
 }: CreateWorkerPopoverProps) {
   const { t } = useTranslation();
   const { confirm: confirmDialog } = useConfirmDialog();
@@ -284,6 +296,8 @@ export function CreateWorkerPopover({
   // 选中的预设角色；null = 「自定义」，角色名取下面的输入。
   const [selectedRole, setSelectedRole] = useState<string | null>(BUILTIN_WORKER_ROLES[0] ?? null);
   const [customRole, setCustomRole] = useState('');
+  const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
+  const allBotProfiles = useBotProfiles();
   const [moreSettingsOpen, setMoreSettingsOpen] = useState(false);
   // 远程控制的任务从任务所在电脑读到的记忆；prefs 为 null = 那台读不到角色清单。
   // memory 是「上次选择」记在哪：'host' = 那台电脑上；'controller' = 那台电脑版本太旧，沿用这台
@@ -362,6 +376,32 @@ export function CreateWorkerPopover({
   const localProjectEnabled =
     !!leadSessionId && !leadDeviceId && !sshRemote && !executionDeviceId && !isSidebarWindow();
   const project = useWorkerProjectSelection(open, leadSessionId, localProjectEnabled);
+  const companionPickerEnabled = !leadDeviceId && !sshRemote && !executionDeviceId;
+  useEffect(() => {
+    if (!open || !companionPickerEnabled || hasLoadedBotProfiles()) return;
+    void ensureBotProfilesLoaded().catch(() => {});
+  }, [companionPickerEnabled, open]);
+  useEffect(() => {
+    if (!open || !companionPickerEnabled) {
+      setSelectedBotId(null);
+    }
+  }, [companionPickerEnabled, open]);
+  const eligibleBots = useMemo(
+    () =>
+      companionPickerEnabled
+        ? allBotProfiles.filter(
+            (bot) =>
+              (bot.status === undefined || bot.status === 'active')
+              && !bot.hiddenAt
+              && bot.id !== excludeBotId,
+          )
+        : [],
+    [allBotProfiles, companionPickerEnabled, excludeBotId],
+  );
+  const selectedBot = useMemo(
+    () => (selectedBotId ? eligibleBots.find((bot) => bot.id === selectedBotId) ?? null : null),
+    [eligibleBots, selectedBotId],
+  );
   // 选中的插件引擎；null = 用内置模型。支持本机、同账号其他电脑与分享的插件引擎，也支持被控/远端执行电脑。
   // 被停用、卸载或报告不可用时按没选处理，回到下面的内置模型。
   const [pluginEngine, setPluginEngine] = useState<PluginEngineSelection | null>(null);
@@ -1385,7 +1425,46 @@ export function CreateWorkerPopover({
     BUILTIN_WORKER_ROLES.includes(role) ? builtinRoleName(role) : role;
   const customTemplate = selectedRole === null;
   // 输入的名字与某个预设同名就算继续用那个预设(移除过的内置预设也这样找回来)，不报错。
-  const activeRole = selectedRole ?? resolveCustomWorkerRole(customRole, builtinRoleName);
+  // 选中已有伙伴时，直接以该伙伴名字作为角色标识。
+  const activeRole = selectedBot
+    ? (selectedBot.name.trim().slice(0, 32) || 'teammate')
+    : (selectedRole ?? resolveCustomWorkerRole(customRole, builtinRoleName));
+  const selectBot = useCallback(
+    (bot: BotProfile | null) => {
+      interactedRef.current = true;
+      if (!bot) {
+        setSelectedBotId(null);
+        return;
+      }
+      setSelectedBotId(bot.id);
+      const primaryRoute = bot.capabilities?.modelChain?.[0];
+      const rawHarness = primaryRoute?.harness ?? bot.capabilities?.harness;
+      const nextAgent: 'claude-code' | 'codex' | 'pi' | null =
+        rawHarness === 'claude' ? 'claude-code'
+          : rawHarness === 'codex' ? 'codex'
+            : rawHarness === 'pi' ? 'pi'
+              : null;
+      const nextModel = (primaryRoute?.model ?? bot.capabilities?.model ?? '').trim();
+      const nextProvider = primaryRoute?.providerId ?? bot.capabilities?.providerId ?? null;
+      const nextEffort = (primaryRoute?.effort ?? bot.capabilities?.effort ?? '') as Effort;
+      const nextFast = primaryRoute?.fastMode ?? bot.capabilities?.fastMode ?? false;
+      if (nextAgent && nextModel) {
+        modelSelectionChosenRef.current = true;
+        restoredModelSelectionRef.current = false;
+        setPluginEngine(null);
+        setPluginEngineOrigin(null);
+        setModelGroup(null);
+        setModelGroupOrigin(null);
+        setAgentDeviceId(primaryRoute?.agentDeviceId ?? bot.capabilities?.agentDeviceId ?? null);
+        setAgent(nextAgent);
+        setModel(nextModel);
+        setProviderSource(nextProvider);
+        if (nextEffort) setEffort(nextEffort);
+        setFast(nextFast);
+      }
+    },
+    [],
+  );
   // 一个角色上次提交的模型和权限一起带回；没记过的保持表单当前的选择不动。
   // 选了其他运行设备时模型目录来自那台电脑，记的是任务所在电脑的路线，不套用。
   const applyRoleMemory = useCallback(
@@ -1642,6 +1721,8 @@ export function CreateWorkerPopover({
       rememberedRoute: WorkerSavedModelRoute | undefined,
       builtInLegacy?: { submitProviderId: string | null },
     ) => {
+      // 选了已有伙伴时，不把伙伴名字与任务写进临时 Worker 的自定义角色历史或默认模型偏好。
+      if (selectedBot) return;
       const withSubmission = (base: WorkerCreationPrefs): WorkerCreationPrefs => ({
         ...base,
         // 只记手动确认的路线，默认跟随与运行设备的临时目录不固化成模型偏好。
@@ -1761,6 +1842,7 @@ export function CreateWorkerPopover({
         await onCreate({
           ...(localProjectEnabled ? project.fields : {}),
           role: activeRole,
+          ...(selectedBot ? { botId: selectedBot.id } : {}),
           agent: 'acp',
           model: activePluginEngine.modelId,
           ...(attachedSourceRoute && modelGroupsAllowed ? { modelGroup: attachedSourceRoute } : {}),
@@ -1826,6 +1908,7 @@ export function CreateWorkerPopover({
       await onCreate({
         ...(localProjectEnabled ? project.fields : {}),
         role: activeRole,
+        ...(selectedBot ? { botId: selectedBot.id } : {}),
         agent,
         model,
         ...(modelGroup ? { modelGroup } : {}),
@@ -1889,9 +1972,11 @@ export function CreateWorkerPopover({
     t,
     leadDeviceId,
     remoteRoles,
+    selectedBot,
   ]);
 
   const openerRef = useRef<HTMLElement | null>(null);
+  const memberLabelId = useId();
   const templateLabelId = useId();
   const moreSettingsId = useId();
   useEffect(() => {
@@ -1986,9 +2071,57 @@ export function CreateWorkerPopover({
           </Tip>
         </div>
 
+        {/* 成员来源：本机有已有伙伴时，可直接点选伙伴上岗（复用模型/记忆/技能/能力），也可继续用临时 Worker。 */}
+        {eligibleBots.length > 0 && (
+          <div className="mb-4">
+            <div
+              id={memberLabelId}
+              className="mb-2 text-12 font-medium text-[var(--text-tertiary)]"
+            >
+              {t('orca.createWorker.memberLabel')}
+            </div>
+            <div className="flex flex-wrap gap-2" role="radiogroup" aria-labelledby={memberLabelId}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={selectedBot === null}
+                className={cn(choiceChipClass(selectedBot === null), 'max-w-full truncate')}
+                onClick={() => selectBot(null)}
+              >
+                {t('orca.createWorker.temporaryWorker')}
+              </button>
+              {eligibleBots.map((bot) => {
+                const active = selectedBot?.id === bot.id;
+                return (
+                  <button
+                    key={bot.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={cn(
+                      choiceChipClass(active),
+                      'inline-flex max-w-full items-center gap-1.5 pl-1.5 pr-3',
+                    )}
+                    onClick={() => selectBot(bot)}
+                  >
+                    <BotAvatar bot={bot} size="xs" className="h-[18px] w-[18px] text-10" />
+                    <span className="min-w-0 truncate">{bot.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {selectedBot ? (
+              <p className="mt-2 text-12 leading-snug text-[var(--text-secondary)]">
+                {selectedBot.description.trim() || t('orca.createWorker.companionHint')}
+              </p>
+            ) : null}
+          </div>
+        )}
+
         {/* 角色:先选让 Worker 做哪类事,选中即带回这个角色上次用的任务文字、模型和权限;内置的检查类
             角色另带一句现成的任务。顺序是最近使用在前。末尾的加号添加新角色:原地变成输入框,
-            创建后它留在这一排。 */}
+            创建后它留在这一排。选了已有伙伴时跳过临时角色模板。 */}
+        {!selectedBot && (
         <div className="mb-4">
           <div
             id={templateLabelId}
@@ -2060,6 +2193,7 @@ export function CreateWorkerPopover({
             )}
           </div>
         </div>
+        )}
 
         {deviceId && remoteProviders.unsupported && (
           <div className="mb-3">

@@ -367,6 +367,7 @@ import {
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
 import { BotAvatar } from '@/features/bots/BotAvatar';
+import { useBotProfiles } from '@/features/bots/botStore';
 import { BotSessionContentHeaderRegistration } from '@/features/bots/BotSessionContentHeader';
 import { BotOpeningPending } from '@/features/bots/BotOpeningPending';
 import {
@@ -3932,9 +3933,17 @@ function CCAgentSessionContent({
     leadAgentKind === 'acp' ? session?.providerId : null,
     session?.agentDeviceId || remoteDeviceId || undefined,
   );
-  const leadPaneLabel = t('orca.split.leadLabel', {
-    agent: orcaAgentLabel(leadAgentKind, leadPluginIdentity.name),
-  });
+  const allBotProfiles = useBotProfiles();
+  const leadCompanionId = session?.companion?.id ?? null;
+  const leadCompanion = useMemo(
+    () => (leadCompanionId ? allBotProfiles.find((bot) => bot.id === leadCompanionId) ?? null : null),
+    [allBotProfiles, leadCompanionId],
+  );
+  const leadPaneLabel = leadCompanion
+    ? t('orca.split.leadCompanionLabel', { name: leadCompanion.name })
+    : t('orca.split.leadLabel', {
+        agent: orcaAgentLabel(leadAgentKind, leadPluginIdentity.name),
+      });
   const passiveOrcaWorkersRevealSessionRef = useRef<string | null>(null);
   const routeWorkerHint = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -4087,9 +4096,13 @@ function CCAgentSessionContent({
     // 协同策略退回查控制端本机,读到的是另一台机器的开关。
     deviceLinkDeviceId: remoteDeviceId,
   });
-  // A teammate is already a Bot-owned orchestration surface. Exposing generic
-  // Orca here creates an unrelated Worker tree and breaks Bot ownership.
-  const collabPolicyEligible = !orcaMode && !botChatIdentity && collabEntry.eligible;
+  // 本地活跃的伙伴主对话允许从「+」拉起一条由该伙伴作为 Lead 的独立协同任务，
+  // 原主聊天保持干净，底层完全复用标准 Orca 协同。
+  const canStartCollabFromBotChat = Boolean(
+    botChatIdentity && !readOnly && !remoteDeviceId && !session?.remoteHostId,
+  );
+  const collabPolicyEligible =
+    !orcaMode && (!botChatIdentity || canStartCollabFromBotChat) && collabEntry.eligible;
   const collabPolicy = useCollabProjectPolicy(session?.workingDir, collabPolicyEligible, {
     workspaceKind: collabWorkspaceKind,
     // SSH 远端会话的 workingDir 是远端主机路径, 跳过项目级查询; 用户级/全局级 collab
@@ -4183,7 +4196,8 @@ function CCAgentSessionContent({
       setEnableBusy(true);
       const previousWorker = collabWorker;
       let workersTabOpened = false;
-      const revealWorkersTab = !isCompactRail
+      const launchingFromBotChat = Boolean(botChatIdentity);
+      const revealWorkersTab = !isCompactRail && !launchingFromBotChat
         ? revealOrcaWorkersWithRetry({
             reveal: () => revealOrcaWorkersTab(collabSessionId),
           })
@@ -4211,6 +4225,7 @@ function CCAgentSessionContent({
           workerAgent,
           role: form.role,
           label: createWorkerLabel(form.role, []),
+          ...(form.botId ? { botId: form.botId } : {}),
           model: form.model,
           ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
           effort: form.effort as
@@ -4231,6 +4246,44 @@ function CCAgentSessionContent({
           // 首个 Worker 的 Agent 所在电脑(远程供应商)；面板只在任务所在电脑支持时才带。
           ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
         };
+        if (launchingFromBotChat && botChatIdentity) {
+          const leadTitle =
+            form.initialTask.trim().replace(/\s+/g, ' ').slice(0, 48)
+            || t('orca.createWorker.companionLeadDefaultTitle', { name: botChatIdentity.name });
+          const createdLead = await sessionService.create({
+            title: leadTitle,
+            ...(form.workingDir ? { workingDir: form.workingDir, workspaceKind: 'project' as const } : {
+              ...(session?.workingDir ? { workingDir: session.workingDir } : {}),
+              workspaceKind: session?.workspaceKind === 'project' ? 'project' as const : 'dialogue' as const,
+            }),
+            agentKind: session?.agentKind,
+            model: session?.model,
+            effort: session?.effort,
+            permissionMode: session?.permissionMode,
+            fastMode: session?.fastMode,
+            providerId: session?.providerId ?? undefined,
+          });
+          try {
+            await window.electronAPI.maker.enableOrca(createdLead.id, {
+              ...enableOptions,
+              leadBotId: botChatIdentity.id,
+              sourceSessionId: collabSessionId,
+            });
+          } catch (enableErr) {
+            await sessionService.setStatus(createdLead.id, 'archived').catch(() => undefined);
+            throw enableErr;
+          }
+          void sessionsStore.forceRefresh('active');
+          if (!isCompactRail) {
+            void revealOrcaWorkersWithRetry({
+              reveal: () => revealOrcaWorkersTab(createdLead.id),
+            }).catch((err) => {
+              log.warn('revealOrcaWorkersTab failed after companion collab launch', err);
+            });
+          }
+          navigate(`/cc-agent/${createdLead.id}`);
+          return;
+        }
         const orcaDeviceId = getStickySessionDeviceId(collabSessionId);
         if (orcaDeviceId) {
           await enableRemoteCollabForSession({
@@ -4268,7 +4321,7 @@ function CCAgentSessionContent({
         setEnableBusy(false);
       }
     },
-    [collabSessionId, collabWorker, enableBusy, isCompactRail, remoteDeviceId, t],
+    [botChatIdentity, collabSessionId, collabWorker, enableBusy, isCompactRail, navigate, remoteDeviceId, session?.agentKind, session?.effort, session?.fastMode, session?.model, session?.permissionMode, session?.providerId, session?.workingDir, session?.workspaceKind, t],
   );
 
   // "本次会话改动文件列表"已迁移到 RSB review tab(单一入口),原 SessionDiffPanel
@@ -7499,12 +7552,16 @@ function CCAgentSessionContent({
         {showOrcaLeadIdentityBar && (
           <div className="flex h-8 shrink-0 select-none items-center border-b border-border/40 px-3 text-11 font-medium leading-none text-muted-foreground">
             <span className="min-w-0 flex flex-1 items-center gap-1.5 truncate">
-              <VendorIcon
-                vendor={leadVendor}
-                size={leadVendor === 'cc' ? 14 : 13}
-                className="text-current"
-                iconDataUrl={leadAgentKind === 'acp' ? leadPluginIdentity.iconDataUrl : undefined}
-              />
+              {leadCompanion ? (
+                <BotAvatar bot={leadCompanion} size="xs" className="h-[18px] w-[18px] text-10" />
+              ) : (
+                <VendorIcon
+                  vendor={leadVendor}
+                  size={leadVendor === 'cc' ? 14 : 13}
+                  className="text-current"
+                  iconDataUrl={leadAgentKind === 'acp' ? leadPluginIdentity.iconDataUrl : undefined}
+                />
+              )}
               <span className="min-w-0 truncate">{leadPaneLabel}</span>
             </span>
           </div>
@@ -8389,9 +8446,18 @@ function CCAgentSessionContent({
             if (isDataOwnerGenerationCurrent(owner)) await requestEnableCollab(form);
           });
         }}
-        title={t('orca.createWorker.enableCollabTitle')}
-        description={t('orca.createWorker.enableCollabDescription')}
+        title={
+          botChatIdentity
+            ? t('orca.createWorker.enableBotCollabTitle', { name: botChatIdentity.name })
+            : t('orca.createWorker.enableCollabTitle')
+        }
+        description={
+          botChatIdentity
+            ? t('orca.createWorker.enableBotCollabDescription', { name: botChatIdentity.name })
+            : t('orca.createWorker.enableCollabDescription')
+        }
         submitLabel={t('orca.createWorker.enableCollabSubmit')}
+        excludeBotId={botChatIdentity?.id ?? leadCompanion?.id ?? null}
         requireWorkerPermissionModeSupport
         deviceId={remoteDeviceId}
         // SSH 远程 Lead:worker 在远端 spawn,模型清单按 SSH 口径过滤(订阅直连 /

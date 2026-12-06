@@ -815,6 +815,7 @@ import {
   getWorkerLink,
   isActiveWorkerStatus,
   isOrphanedTeamInit,
+  linkBotToCollabSession,
   listWorkersByLead,
   markTeamEnded,
   markWorkersStatusByTeam,
@@ -829,9 +830,11 @@ import {
   setSessionOrcaRole,
   setTeamWorkerPermissionMode,
   setWorkerFocus,
+  unlinkBotCollabSession,
   updateWorkerIdentity,
   updateWorkerStatus,
 } from '../localDb/orcaTeamStore.js';
+import { captureBotCreatedTaskResponsibility } from './botTaskCreation.js';
 import {
   botLifecycleEvents,
   botProfileVersions,
@@ -4768,6 +4771,8 @@ interface EnableOrcaOptions {
   executionDeviceId?: string;
   /** 运行设备上的工作目录；缺省由那台分配。只在指定运行设备时生效。 */
   workingDir?: string;
+  /** 首个 Worker 绑定的已有伙伴 id（可选）。 */
+  botId?: string;
   /** 首个 Worker 的 Agent 所在位置(远程供应商)；语义见 OrcaWorkerCreateParams.agentDeviceId。 */
   agentDeviceId?: string | null;
   worktree?: WorkerWorktreeRequest;
@@ -14897,6 +14902,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : {}),
       ...(opts.workingDir !== undefined ? { workingDir: opts.workingDir } : {}),
       ...(opts.worktree ? { worktree: opts.worktree } : {}),
+      ...(opts.botId !== undefined ? { botId: opts.botId } : {}),
       ...(opts.agentDeviceId !== undefined ? { agentDeviceId: opts.agentDeviceId } : {}),
     });
     if (!result.ok) throwOrcaServiceFailure(result);
@@ -20163,6 +20169,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     waitForLeadHistory: (...args) => orcaUiAssignmentHistoryGate.waitUntilQueryable(...args),
     runAssignmentOnce: (...args) => orcaUiAssignmentDispatchClaims.runOnce(...args),
     isRemoteWorker: id => orcaRemoteWorkersForHost?.runtime.isRemote(id) === true,
+    linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
+    unlinkBotCollabSession,
+    recordBotCreatedTask: async (sourceSessionId, createdSessionId) => {
+      const record = await captureBotCreatedTaskResponsibility(sourceSessionId);
+      if (record) await record(createdSessionId);
+    },
   });
 
   registerOrcaWorkerControlHandlers(createElectronIpcHandlerRegistry(), {
@@ -20729,6 +20741,81 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     markOrcaRoleIfNeeded: async (sessionId, role) => {
       await markOrcaRoleIfNeeded(sessionId, role);
     },
+    resolveBotWorkerSpec: async (botId) => {
+      const db = getDbClient().drizzle;
+      const [row] = await db
+        .select({
+          id: botProfiles.id,
+          displayName: botProfiles.displayName,
+          status: botProfiles.status,
+          capabilitiesJson: botProfileVersions.capabilitiesJson,
+        })
+        .from(botProfiles)
+        .innerJoin(
+          botProfileVersions,
+          and(
+            eq(botProfileVersions.botId, botProfiles.id),
+            eq(botProfileVersions.version, botProfiles.currentVersion),
+          ),
+        )
+        .where(eq(botProfiles.id, botId))
+        .limit(1);
+      if (!row || row.status !== 'active') {
+        return { ok: false, errorCode: 'NOT_FOUND', message: `companion "${botId}" not found or inactive` };
+      }
+      let caps: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(row.capabilitiesJson);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) caps = parsed as Record<string, unknown>;
+      } catch {
+        caps = {};
+      }
+      const chain = Array.isArray(caps.modelChain) ? caps.modelChain : [];
+      const firstRoute = chain[0] && typeof chain[0] === 'object' ? (chain[0] as Record<string, unknown>) : null;
+      const rawHarness = typeof firstRoute?.harness === 'string'
+        ? firstRoute.harness
+        : typeof caps.harness === 'string'
+          ? caps.harness
+          : undefined;
+      const agent: EngineKind | undefined =
+        rawHarness === 'claude' || rawHarness === 'claude-code'
+          ? 'claude-code'
+          : rawHarness === 'codex'
+            ? 'codex'
+            : rawHarness === 'pi'
+              ? 'pi'
+              : rawHarness === 'acp'
+                ? 'acp'
+                : undefined;
+      const model = typeof firstRoute?.model === 'string' && firstRoute.model.trim()
+        ? firstRoute.model.trim()
+        : typeof caps.model === 'string' && caps.model.trim()
+          ? caps.model.trim()
+          : undefined;
+      const providerId = typeof firstRoute?.providerId === 'string' && firstRoute.providerId.trim()
+        ? firstRoute.providerId.trim()
+        : typeof caps.providerId === 'string' && caps.providerId.trim()
+          ? caps.providerId.trim()
+          : undefined;
+      const rawEffort = typeof firstRoute?.effort === 'string' ? firstRoute.effort : typeof caps.effort === 'string' ? caps.effort : undefined;
+      const effort = (rawEffort === 'minimal' || rawEffort === 'low' || rawEffort === 'medium' || rawEffort === 'high' || rawEffort === 'xhigh' || rawEffort === 'max' || rawEffort === 'ultra')
+        ? rawEffort
+        : undefined;
+      const rawFast = firstRoute?.fastMode !== undefined ? firstRoute.fastMode : caps.fastMode;
+      const fast = (typeof rawFast === 'boolean' || rawFast === 'ultrafast') ? rawFast : undefined;
+      return {
+        ok: true,
+        botId: row.id,
+        displayName: row.displayName,
+        ...(agent ? { agent } : {}),
+        ...(model ? { model } : {}),
+        ...(providerId !== undefined ? { providerId } : {}),
+        ...(effort ? { effort } : {}),
+        ...(fast !== undefined ? { fast } : {}),
+      };
+    },
+    linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
+    unlinkBotCollabSession,
     closeWorkerSession: async (sessionId) => {
       if (!maker.getSession(sessionId)) return;
       await maker.closeSession(sessionId);

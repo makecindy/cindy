@@ -31,6 +31,9 @@ interface OrcaTeamUiDeps {
   waitForLeadHistory(leadSessionId: string, snapshotBeforeMs: number): Promise<boolean>;
   runAssignmentOnce: ReturnType<typeof createOrcaUiAssignmentDispatchClaims>['runOnce'];
   isRemoteWorker?(workerSessionId: string): boolean;
+  linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
+  unlinkBotCollabSession?(sessionId: string): Promise<void>;
+  recordBotCreatedTask?(sourceSessionId: string, createdSessionId: string): Promise<void>;
 }
 
 function parseWorkerModelGroup(value: unknown): string | undefined {
@@ -64,6 +67,9 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
         worktree?: unknown;
         projectPath?: unknown;
         agentDeviceId?: unknown;
+        botId?: unknown;
+        leadBotId?: unknown;
+        sourceSessionId?: unknown;
       };
       // 'acp' = the first Worker runs on a plugin engine (docs/plans/acp-plugin-bridge.md).
       const workerAgent: EngineKind =
@@ -71,6 +77,9 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
           : body.workerAgent === 'pi' ? 'pi'
             : body.workerAgent === 'acp' ? 'acp' : 'claude-code';
       const delegateTask = typeof body.delegateTask === 'string' ? body.delegateTask : undefined;
+      const botId = typeof body.botId === 'string' && body.botId.trim().length > 0 ? body.botId.trim() : undefined;
+      const leadBotId = typeof body.leadBotId === 'string' && body.leadBotId.trim().length > 0 ? body.leadBotId.trim() : undefined;
+      const sourceSessionId = typeof body.sourceSessionId === 'string' && body.sourceSessionId.trim().length > 0 ? body.sourceSessionId.trim() : undefined;
       if (
         body.workerPermissionMode !== undefined &&
         !isOrcaWorkerPermissionMode(body.workerPermissionMode)
@@ -81,35 +90,55 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
         throwIpcError('INVALID_PARAMS', 'deferDelegateTask must be a boolean');
       }
       const project = await deps.projectOptions(_e, leadSessionId, body);
-      const result = await deps.enableOrca(leadSessionId, {
-        ...project.fields,
-        workerAgent,
-        delegateTask,
-        role: typeof body.role === 'string' ? body.role : undefined,
-        label: typeof body.label === 'string' ? body.label : undefined,
-        model: typeof body.model === 'string' ? body.model : undefined,
-        modelGroup: parseWorkerModelGroup(body.modelGroup),
-        effort: typeof body.effort === 'string' ? (body.effort as OrcaWorkerEffort) : undefined,
-        fast: (typeof body.fast === 'boolean' || body.fast === 'ultrafast') ? body.fast : undefined,
-        // 只认非空(trim 后)string 为显式来源;其余(null/空白/缺省/异型)一律按「未显式」处理。
-        providerId:
-          typeof body.providerId === 'string' && body.providerId.trim().length > 0
-            ? body.providerId.trim()
-            : undefined,
-        workerPermissionMode: body.workerPermissionMode,
-        deferDelegateTask: body.deferDelegateTask,
-        // 运行设备与那台上的目录(可选)；旧控制端不带，行为不变。
-        ...(typeof body.executionDeviceId === 'string' && body.executionDeviceId.trim()
-          ? {
-              executionDeviceId: body.executionDeviceId.trim(),
-              ...(typeof body.workingDir === 'string' && body.workingDir.trim()
-                ? { workingDir: body.workingDir.trim() }
-                : {}),
-            }
-          : {}),
-        // 首个 Worker 的 Agent 所在位置(远程供应商)；旧控制端不带 = 跟 Lead。
-        ...pickWorkerAgentDeviceId(body.agentDeviceId),
-      });
+      let linkedLeadBot = false;
+      if (leadBotId && deps.linkBotToCollabSession) {
+        const linked = await deps.linkBotToCollabSession(leadBotId, leadSessionId);
+        if (!linked) {
+          throwIpcError('NOT_FOUND', `companion ${leadBotId} not found or inactive`);
+        }
+        linkedLeadBot = true;
+      }
+      let result: unknown;
+      try {
+        result = await deps.enableOrca(leadSessionId, {
+          ...project.fields,
+          workerAgent,
+          delegateTask,
+          role: typeof body.role === 'string' ? body.role : undefined,
+          label: typeof body.label === 'string' ? body.label : undefined,
+          model: typeof body.model === 'string' ? body.model : undefined,
+          modelGroup: parseWorkerModelGroup(body.modelGroup),
+          effort: typeof body.effort === 'string' ? (body.effort as OrcaWorkerEffort) : undefined,
+          fast: (typeof body.fast === 'boolean' || body.fast === 'ultrafast') ? body.fast : undefined,
+          // 只认非空(trim 后)string 为显式来源;其余(null/空白/缺省/异型)一律按「未显式」处理。
+          providerId:
+            typeof body.providerId === 'string' && body.providerId.trim().length > 0
+              ? body.providerId.trim()
+              : undefined,
+          workerPermissionMode: body.workerPermissionMode,
+          deferDelegateTask: body.deferDelegateTask,
+          ...(botId ? { botId } : {}),
+          // 运行设备与那台上的目录(可选)；旧控制端不带，行为不变。
+          ...(typeof body.executionDeviceId === 'string' && body.executionDeviceId.trim()
+            ? {
+                executionDeviceId: body.executionDeviceId.trim(),
+                ...(typeof body.workingDir === 'string' && body.workingDir.trim()
+                  ? { workingDir: body.workingDir.trim() }
+                  : {}),
+              }
+            : {}),
+          // 首个 Worker 的 Agent 所在位置(远程供应商)；旧控制端不带 = 跟 Lead。
+          ...pickWorkerAgentDeviceId(body.agentDeviceId),
+        });
+      } catch (err) {
+        if (linkedLeadBot) {
+          await deps.unlinkBotCollabSession?.(leadSessionId).catch(() => undefined);
+        }
+        throw err;
+      }
+      if (sourceSessionId) {
+        void deps.recordBotCreatedTask?.(sourceSessionId, leadSessionId).catch(() => undefined);
+      }
       await project.remember();
       return result;
     },
@@ -231,6 +260,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
       label: label.value,
       initialTask:
         typeof b.initialTask === 'string' && b.initialTask.length > 0 ? b.initialTask : undefined,
+      ...(typeof b.botId === 'string' && b.botId.trim().length > 0 ? { botId: b.botId.trim() } : {}),
       // 运行设备与那台上的目录(可选)；旧控制端不带，行为不变。
       ...(typeof b.executionDeviceId === 'string' && b.executionDeviceId.trim()
         ? {

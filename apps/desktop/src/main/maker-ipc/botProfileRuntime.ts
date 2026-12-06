@@ -6,7 +6,7 @@ import {
 } from '../../shared/botGroupChat.js';
 import type { GroupBotSettings } from '../../shared/groupBotSettings.js';
 import { buildTeammateGuide as buildBotCapabilityContextPrompt } from './teammateGuide.js';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, or } from 'drizzle-orm';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -529,7 +529,7 @@ export async function hydrateBotProfileRuntime(
 ): Promise<BotProfileRuntimeSnapshot | null> {
   if (!opts.id) return null;
   const db = getDbClient().drizzle;
-  const [row] = await db
+  let [row] = await db
     .select({
       botId: botSessionLinks.botId,
       role: botSessionLinks.role,
@@ -538,16 +538,44 @@ export async function hydrateBotProfileRuntime(
     })
     .from(botSessionLinks)
     .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
-    .where(and(eq(botSessionLinks.sessionId, opts.id), eq(sessions.source, 'bot')))
+    .where(and(
+      eq(botSessionLinks.sessionId, opts.id),
+      or(eq(sessions.source, 'bot'), eq(botSessionLinks.role, 'collab')),
+    ))
     .limit(1);
-  // Group lanes, IM channel lanes and private-chat topics are long-lived like the
-  // canonical Chat and share its Profile/Home. Channel lanes and topics are
-  // full-profile lanes (not chat-only).
-  if (!row || !['canonical', 'delegation', 'group', 'channel', 'thread', 'routine'].includes(row.role)) return null;
+  let syntheticPendingCollab = false;
+  // First-turn bootstrap of a newly created companion Worker: the sessions row is
+  // persisted inside bootstrapSession before bot_session_links can reference it, so
+  // vendorOptions.collabBotId carries the validated botId for initial hydration.
+  if (!row && typeof opts.vendorOptions?.collabBotId === 'string' && opts.vendorOptions.collabBotId.trim()) {
+    const collabBotId = opts.vendorOptions.collabBotId.trim();
+    const [pendingProfile] = await db
+      .select({ id: botProfiles.id, status: botProfiles.status, currentVersion: botProfiles.currentVersion })
+      .from(botProfiles)
+      .where(eq(botProfiles.id, collabBotId))
+      .limit(1);
+    if (pendingProfile && pendingProfile.status === 'active') {
+      syntheticPendingCollab = true;
+      row = {
+        botId: pendingProfile.id,
+        role: 'collab',
+        routeKey: null,
+        profileVersion: pendingProfile.currentVersion,
+      };
+    }
+  }
+  // Group lanes, IM channel lanes, private-chat topics, and Orca collaboration
+  // roles (`collab`) share the teammate's Profile/Home/Memory/Skills.
+  if (!row || !['canonical', 'delegation', 'group', 'channel', 'thread', 'routine', 'collab'].includes(row.role)) return null;
   // A private-chat topic is the owner's own conversation, so it carries the main
   // Chat's owner-private abilities (cindy-bots-runtime.md「私聊话题」).
+  const isCollabLane = row.role === 'collab';
+  const collabOrcaRole = opts.orcaRole
+    ?? (opts.vendorOptions?.orcaRole === 'lead' || opts.vendorOptions?.orcaRole === 'worker'
+      ? opts.vendorOptions.orcaRole
+      : undefined);
   const privateChat = row.role === 'canonical' || row.role === 'thread';
-  const ownerChat = privateChat || row.role === 'routine';
+  const ownerChat = privateChat || row.role === 'routine' || isCollabLane;
   const [profile] = await db
     .select()
     .from(botProfiles)
@@ -747,9 +775,9 @@ export async function hydrateBotProfileRuntime(
         memoryRef('bot', botMemoryScopeKey, 'read-write', botMemoryIndex),
         memoryRef('user', `profile:${row.botId}:v${row.profileVersion}`, 'read-only', userContextSource),
       ];
-  // Canonical Chats, private-chat topics, group lanes and IM channel lanes follow
+  // Canonical Chats, private-chat topics, group lanes, IM channel lanes, and collab roles follow
   // Profile updates; delegation children stay frozen.
-  const followsProfile = row.role === 'canonical' || row.role === 'thread' || row.role === 'routine' || row.role === 'group' || row.role === 'channel';
+  const followsProfile = row.role === 'canonical' || row.role === 'thread' || row.role === 'routine' || row.role === 'group' || row.role === 'channel' || isCollabLane;
   const [previousSnapshot] = await db
     .select({
       profileVersion: botRuntimeSnapshots.profileVersion,
@@ -1037,6 +1065,29 @@ export async function hydrateBotProfileRuntime(
       runtimeConfiguredMcpServers.push(imServer);
     }
   }
+  if (isCollabLane) {
+    disabledToolsets = disabledToolsets.filter((id) => id !== 'collab');
+    if (
+      !runtimeConfiguredToolsets.includes('collab')
+      && toolsetCatalog.some((item) => item.id === 'collab' && item.available !== false)
+    ) {
+      runtimeConfiguredToolsets.push('collab');
+    }
+    if (
+      collabOrcaRole === 'lead'
+      && !runtimeConfiguredMcpServers.includes('cindy_orca')
+      && mcpCatalog.some((item) => item.name === 'cindy_orca' && item.available !== false)
+    ) {
+      runtimeConfiguredMcpServers.push('cindy_orca');
+    }
+    if (
+      collabOrcaRole === 'worker'
+      && !runtimeConfiguredMcpServers.includes('orca_worker_bridge')
+      && mcpCatalog.some((item) => item.name === 'orca_worker_bridge' && item.available !== false)
+    ) {
+      runtimeConfiguredMcpServers.push('orca_worker_bridge');
+    }
+  }
   if ((row.role === 'channel' && typeof opts.vendorOptions?.imessageChatId === 'string')
     || boundImChannels.includes('imessage')) {
     if (!runtimeConfiguredMcpServers.includes('cindy_imessage')
@@ -1127,8 +1178,9 @@ export async function hydrateBotProfileRuntime(
     名单,是纯粹的上下文浪费。查失败当作「没有队友」,绝不拦住会话启动。
   */
   const teammates =
-    promptCapabilities.botModeEnabled
-      && promptCapabilities.partnerActionsEnabled && deps.listTeammates
+    ((promptCapabilities.botModeEnabled && promptCapabilities.partnerActionsEnabled)
+      || (isCollabLane && collabOrcaRole === 'lead'))
+      && deps.listTeammates
       ? await deps.listTeammates({ excludeBotId: row.botId }).catch(() => [])
       : [];
   const promptInput: BotSystemPromptInput = {
@@ -1146,6 +1198,12 @@ export async function hydrateBotProfileRuntime(
     ...(projectContext ? { projectMode: true } : {}),
     ...(teammates.length > 0 ? { teammates } : {}),
     contextSections: [
+      ...(isCollabLane && collabOrcaRole === 'lead' ? [
+        `## Orca Collaboration Lead (${profile.displayName})\nYou lead this collaboration task as ${profile.displayName}. You can invite any teammate from your roster into this collaboration by passing their \`bot_id\` to \`create_worker\` or \`create_workers\` on server \`cindy_orca\` (they bring their own model, memory, skills, and capabilities), or create a temporary anonymous Worker without \`bot_id\`.`,
+      ] : []),
+      ...(isCollabLane && collabOrcaRole === 'worker' ? [
+        `## Orca Collaboration Worker (${profile.displayName})\nYou are joining this collaboration task as ${profile.displayName} with your own persona, memory, skills, and capabilities. Follow the Orca Worker rules when reporting to the Lead (\`send_to_lead\`), and answer naturally whenever the user talks to you directly in your pane.`,
+      ] : []),
       ...(groupInstructions ? [
         `## Group Instructions\nFollow these owner-configured rules for this group with highest priority:\n${groupInstructions}`,
       ] : []),
@@ -1361,7 +1419,7 @@ export async function hydrateBotProfileRuntime(
       }
     }
   }
-  if (options.persistSnapshot !== false) {
+  if (options.persistSnapshot !== false && !syntheticPendingCollab) {
     await getDbClient().tx('bots.prepareRuntime', {
       snapshot: {
         id: snapshotId,

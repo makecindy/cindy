@@ -44,6 +44,8 @@ export interface OrcaEnableTeamParams {
   /** 显式工作目录；本机可选项目，指定运行设备时为那台电脑上的路径。 */
   workingDir?: string;
   worktree?: OrcaWorkerCreateParams['worktree'];
+  /** 首个 Worker 绑定的已有伙伴 id（可选）。 */
+  botId?: string;
   /** 首个 Worker 的 Agent 所在位置(远程供应商)；语义见 OrcaWorkerCreateParams.agentDeviceId。 */
   agentDeviceId?: string | null;
 }
@@ -187,6 +189,7 @@ function normalizeEnableParams(params: OrcaEnableTeamParams): OrcaWorkerCreatePa
       : {}),
     ...(params.workingDir !== undefined ? { workingDir: params.workingDir } : {}),
     ...(params.worktree ? { worktree: params.worktree } : {}),
+    ...(params.botId !== undefined ? { botId: params.botId } : {}),
     ...(params.agentDeviceId !== undefined ? { agentDeviceId: params.agentDeviceId } : {}),
   };
 }

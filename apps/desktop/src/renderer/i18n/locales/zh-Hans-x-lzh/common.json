@@ -23065,7 +23065,13 @@
         "deviceOutdated": "{{device}} 之 Cindy 版本过旧，更新后方能行 Worker。",
         "dirRejected": "{{device}} 上无此目录，或不许用之。Worker 未立。",
         "dirUnavailable": "{{device}} 上之目录暂不可达。请察相通或网络磁盘后再试。Worker 未立。"
-      }
+      },
+      "memberLabel": "与事者",
+      "temporaryWorker": "临时 Worker",
+      "companionHint": "沿用此伙伴之模型、记忆、技能与诸能。",
+      "enableBotCollabTitle": "由 {{name}} 启协同",
+      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同任务，择一伙伴或临时 Worker 与事。",
+      "companionLeadDefaultTitle": "{{name}} · 协同"
     },
     "rolePill": {
       "unread": "新报未读",
@@ -23116,7 +23122,10 @@
       "viewWorkerInMainWindow": "于主窗观之",
       "remoteWorkerLoading": "方读 {{device}} 上之差事…",
       "remoteWorkerUnreachable": "{{device}} 今不可达，复通后当自现此 Worker 之差事。",
-      "closeAria": "阖"
+      "closeAria": "阖",
+      "leadCompanionLabel": "主伙伴 · {{name}}",
+      "expandSplitWorkers": "并列二协同窗",
+      "collapseSplitWorkers": "复归单协同窗"
     },
     "workerProject": {
       "missingDirectory": "目录已不存，请重择。",
