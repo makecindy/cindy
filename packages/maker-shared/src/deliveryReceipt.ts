@@ -81,7 +81,8 @@ export function projectReceiptChangeSets(sets: readonly ReceiptChangeSetInput[])
     const hiddenFiles = Math.max(0, set.fileCount - set.files.length);
     if (applied) {
       unlistedChangeCount += hiddenFiles;
-      if (hiddenFiles > 0) fileHistoryTruncated = true;
+      const discardedDiff = (set.incompleteReasons ?? []).some((reason) => reason === 'diff-too-large');
+      if (hiddenFiles > 0 || discardedDiff) fileHistoryTruncated = true;
       if (set.state === 'partial' || (set.incompleteReasons?.length ?? 0) > 0 || hiddenFiles > 0) {
         captureIncomplete = true;
       }

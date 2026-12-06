@@ -472,6 +472,49 @@ describe('buildDeliveryReceipt', () => {
     expect(receipt.changes.items.map((file) => file.path)).toEqual(['/repo/out/report.pdf']);
   });
 
+  it('drops outputs when a later applied diff was discarded', () => {
+    const projected = projectReceiptChangeSets([
+      {
+        createdAt: 1,
+        cwd: '/repo',
+        workspaceState: 'applied',
+        state: 'complete',
+        incompleteReasons: [],
+        fileCount: 1,
+        files: [{ path: 'out/report.csv', status: 'added' }],
+      },
+      {
+        createdAt: 2,
+        cwd: '/repo',
+        workspaceState: 'applied',
+        state: 'partial',
+        incompleteReasons: ['diff-too-large'],
+        fileCount: 0,
+        files: [],
+      },
+    ]);
+    expect(projected.fileHistoryTruncated).toBe(true);
+    const receipt = buildDeliveryReceipt({
+      title: 'Report',
+      workingDir: '/repo',
+      ...projected,
+    });
+    expect(receipt.outputs.shown).toBe(false);
+    const sensitive = projectReceiptChangeSets([
+      {
+        createdAt: 1,
+        cwd: '/repo',
+        workspaceState: 'applied',
+        state: 'partial',
+        incompleteReasons: ['sensitive-file'],
+        fileCount: 1,
+        files: [{ path: 'out/report.csv', status: 'added' }],
+      },
+    ]);
+    expect(sensitive.fileHistoryTruncated).toBe(false);
+    expect(sensitive.captureIncomplete).toBe(true);
+  });
+
   it('does not call an incomplete capture a conversation with no file changes', () => {
     const receipt = buildDeliveryReceipt({
       title: 'Edit env',
