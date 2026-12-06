@@ -69,7 +69,7 @@ export function readOnlyGitOptions(budget: ReadOnlyGitBudget = {}): GitExecOpts 
 
 /** First Git version that honours GIT_NO_LAZY_FETCH. */
 const NO_LAZY_FETCH_MAJOR = 2;
-const NO_LAZY_FETCH_MINOR = 42;
+const NO_LAZY_FETCH_MINOR = 45;
 
 let gitVersion: { key: string; value: [number, number] } | null = null;
 
