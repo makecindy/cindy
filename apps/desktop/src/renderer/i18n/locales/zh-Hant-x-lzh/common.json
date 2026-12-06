@@ -13685,6 +13685,7 @@
         "emptyDescriptionInvite": "可自右上邀友與同伴。",
         "roundEnded": "同伴言畢",
         "stepTag": "第 {{count}} 步",
+        "expandFullMessage": "{{expand}}（共 {{lines}} {{unit}}）",
         "sending": "方遣",
         "continue": "續議",
         "continueFailed": "未能續議，請再試",

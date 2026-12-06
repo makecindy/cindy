@@ -13685,6 +13685,7 @@
         "emptyDescriptionInvite": "오른쪽 위 초대 메뉴에서 사람을 초대하거나 동반자를 추가할 수 있어요.",
         "roundEnded": "동반자들이 말을 마쳤습니다",
         "stepTag": "{{count}}단계",
+        "expandFullMessage": "{{expand}} ({{lines}} {{unit}})",
         "sending": "보내는 중",
         "continue": "토론 계속하기",
         "continueFailed": "토론을 이어 가지 못했습니다. 다시 시도하세요",

@@ -13738,6 +13738,7 @@
         "emptyDescriptionInvite": "Pakai menu Undang di kanan atas untuk mengundang orang atau menambahkan buddy.",
         "roundEnded": "Rekan sudah selesai membalas",
         "stepTag": "Langkah {{count}}",
+        "expandFullMessage": "{{expand}} ({{lines}} {{unit}})",
         "sending": "Mengirim",
         "continue": "Lanjutkan diskusi",
         "continueFailed": "Gagal melanjutkan diskusi. Coba lagi.",

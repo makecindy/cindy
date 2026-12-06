@@ -55,6 +55,7 @@ const mocks = vi.hoisted(() => ({
     key === 'bots.groupChat.assistant.actingFor' ? `${options?.name} · for ${options?.person}`
       : key === 'bots.groupChat.notice.memberJoinedSummary' ? `${key}:${String(options?.names)}:${String(options?.others)}`
       : key === 'bots.groupChat.notice.memberJoinedList' ? `${key}:${String(options?.names)}`
+      : key === 'bots.groupChat.timeline.expandFullMessage' ? `${key}:${String(options?.lines)}`
       : options && 'name' in options ? `${key}:${String(options.name)}`
       : key === 'bots.groupChat.memberCount' ? `${key}:${String(options?.count)}` : key,
   groupId: 'g1',
@@ -2309,19 +2310,90 @@ describe('BotGroupChatView', () => {
     });
   });
 
-  it('opens the full text from a long human message without folding bot answers', async () => {
+  it('shows a long human message inline, keeps ten lines and the full text for copy', async () => {
     const text = Array.from({ length: 24 }, (_, i) => `line ${i}`).join('\n');
+    const tenLines = Array.from({ length: 10 }, (_, i) => `ten ${i}`).join('\n');
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [
       msg({ id: 'long-human', authorKind: 'user', authorBotId: null, content: text }),
-      msg({ id: 'long-bot', sequence: 2, authorKind: 'bot', authorBotId: 'mimi', content: text }),
+      msg({ id: 'ten-human', sequence: 2, authorKind: 'user', authorBotId: null, content: tenLines }),
+      msg({ id: 'long-bot', sequence: 3, authorKind: 'bot', authorBotId: 'mimi', content: text }),
     ] }) });
     renderView();
-    const chip = await screen.findByText('newChat.pastedText.chipLabel');
-    fireEvent.click(chip);
-    const preview = await screen.findByRole('textbox', { name: 'newChat.pastedText.previewTitle' });
-    expect((preview as HTMLTextAreaElement).value).toBe(text);
-    expect((preview as HTMLTextAreaElement).readOnly).toBe(true);
-    expect(document.querySelector('[data-bot-group-message-id="long-bot"]')?.textContent).toContain('line 23');
+    const row = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>('[data-bot-group-message-id="long-human"]')!;
+      expect(element.querySelector('[data-bot-group-message-body]')).not.toBeNull();
+      return element;
+    });
+    const body = row.querySelector<HTMLElement>('[data-bot-group-message-body]')!;
+    expect(body.getAttribute('data-collapsed')).toBe('true');
+    expect(body.textContent).toContain('line 23');
+    expect(within(row).queryByText('newChat.pastedText.chipLabel')).toBeNull();
+
+    // The ten-line cap is a view: selection copy still carries every line.
+    const { formats } = copyRenderedSelection(body);
+    expect(formats.get('text/plain')).toContain('line 23');
+
+    const expand = within(row).getByRole('button', { name: 'bots.groupChat.timeline.expandFullMessage:24' });
+    expect(expand.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(expand);
+    expect(expand.getAttribute('aria-expanded')).toBe('true');
+    expect(body.getAttribute('data-collapsed')).toBeNull();
+    expect(within(row).getByText('chat.userMessage.collapseLongMessage')).toBeTruthy();
+    fireEvent.click(expand);
+    expect(body.getAttribute('data-collapsed')).toBe('true');
+
+    const ten = document.querySelector<HTMLElement>('[data-bot-group-message-id="ten-human"]')!;
+    expect(ten.querySelector('[data-bot-group-message-body]')?.getAttribute('data-collapsed')).toBeNull();
+    expect(within(ten).queryByRole('button', { name: /expandFullMessage/ })).toBeNull();
+    const bot = document.querySelector<HTMLElement>('[data-bot-group-message-id="long-bot"]')!;
+    expect(bot.textContent).toContain('line 23');
+    expect(within(bot).queryByRole('button', { name: /expandFullMessage/ })).toBeNull();
+  });
+
+  it('collapses a long single-line paste that only overflows after wrapping', async () => {
+    // 真实踩坑：折叠条件只数换行符，一段没有换行、在窄面板里折成几十行的粘贴
+    // 会被当成一行——既不上限高，也不给展开按钮，单条消息占几屏。
+    // jsdom 没有排版，这里直接把 clientHeight / scrollHeight 造出来。
+    const body = 'x'.repeat(4000);
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [
+      msg({ id: 'one-line', authorKind: 'user', authorBotId: null, content: body }),
+    ] }) });
+    const proto = HTMLElement.prototype;
+    const originalClientHeight = Object.getOwnPropertyDescriptor(proto, 'clientHeight');
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(proto, 'scrollHeight');
+    Object.defineProperty(proto, 'clientHeight', { configurable: true, get: () => 220 });
+    Object.defineProperty(proto, 'scrollHeight', { configurable: true, get: () => 900 });
+    try {
+      renderView();
+      const row = await waitFor(() => {
+        const element = document.querySelector<HTMLElement>('[data-bot-group-message-id="one-line"]')!;
+        expect(element.querySelector('[data-bot-group-message-body]')).not.toBeNull();
+        return element;
+      });
+      const node = row.querySelector<HTMLElement>('[data-bot-group-message-body]')!;
+      await waitFor(() => expect(node.getAttribute('data-collapsed')).toBe('true'));
+      const expand = within(row).getByRole('button', { name: /expandFullMessage/ });
+      fireEvent.click(expand);
+      await waitFor(() => expect(node.getAttribute('data-collapsed')).toBeNull());
+      // 展开后仍然要能收回去：溢出过一次就一直算可折叠。
+      expect(within(row).getByRole('button', { name: 'chat.userMessage.collapseLongMessage' })).toBeTruthy();
+    } finally {
+      delete (proto as unknown as Record<string, unknown>).clientHeight;
+      delete (proto as unknown as Record<string, unknown>).scrollHeight;
+      if (originalClientHeight) Object.defineProperty(proto, 'clientHeight', originalClientHeight);
+      if (originalScrollHeight) Object.defineProperty(proto, 'scrollHeight', originalScrollHeight);
+    }
+  });
+
+  it('keeps a direct chat long paste on its existing chip', async () => {
+    mocks.locationSearch = '?conversationKind=direct';
+    const text = Array.from({ length: 24 }, (_, i) => `line ${i}`).join('\n');
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [msg({ id: 'dm-long', content: text })] }) });
+    renderView();
+    expect(await screen.findByText('newChat.pastedText.chipLabel')).toBeTruthy();
+    const row = document.querySelector<HTMLElement>('[data-bot-group-message-id="dm-long"]')!;
+    expect(row.querySelector('[data-bot-group-message-body][data-collapsed]')).toBeNull();
+    expect(within(row).queryByRole('button', { name: /expandFullMessage/ })).toBeNull();
   });
 
   it('keeps surrounding text and restores the complete folded draft', async () => {
@@ -4496,7 +4568,7 @@ describe('BotGroupChatView', () => {
   });
 });
 
-it('keeps copy/share in the more menu and includes folded human text in exported message clones', async () => {
+it('keeps copy/share in the more menu and includes long human text in exported message clones', async () => {
   // A 24-line human message used to export just the label because the clone
   // reads from the selection view. Cover both own and other-member rows.
   const long = 'export line\n'.repeat(23) + 'final export line';
@@ -4507,8 +4579,16 @@ it('keeps copy/share in the more menu and includes folded human text in exported
     msg({ id: 'notice', sequence: 4, kind: 'notice', authorKind: 'system', content: 'Group notice' }),
   ] }) });
   const view = renderView();
+  const writeText = vi.fn(async () => {});
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
   try {
     const article = (await screen.findByText('Share this answer')).closest('article')!;
+    const longRow = document.querySelector<HTMLElement>('[data-bot-group-message-id="mine-share"]')!;
+    fireEvent.pointerDown(within(longRow).getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'chat.messageActionBar.copy' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(long));
+
     fireEvent.pointerDown(within(article).getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
     expect(await screen.findByRole('menuitem', { name: 'chat.messageActionBar.copy' })).toBeTruthy();
     fireEvent.click(screen.getByRole('menuitem', { name: 'chat.shareImage.entry' }));
@@ -4523,7 +4603,11 @@ it('keeps copy/share in the more menu and includes folded human text in exported
     fireEvent.click(screen.getByRole('button', { name: 'chat.shareImage.cancel' }));
     expect(shareSelectionStore.getActiveSessionId()).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();
-  } finally { view.unmount(); }
+  } finally {
+    if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    else delete (navigator as { clipboard?: unknown }).clipboard;
+    view.unmount();
+  }
 });
 
  it.each(['bot', 'guest'] as const)('acknowledges visible %s replies at the tail and preserves new replies while reading above it', async (sender) => {

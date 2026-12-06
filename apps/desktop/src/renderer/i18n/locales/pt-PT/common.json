@@ -13876,6 +13876,7 @@
         "emptyDescriptionInvite": "Use o menu de convite no canto superior direito para convidar pessoas ou adicionar amigos.",
         "roundEnded": "Os amigos terminaram",
         "stepTag": "Passo {{count}}",
+        "expandFullMessage": "{{expand}} ({{lines}} {{unit}})",
         "sending": "A enviar",
         "continue": "Continuar discussão",
         "continueFailed": "Não foi possível continuar a discussão. Tente novamente.",

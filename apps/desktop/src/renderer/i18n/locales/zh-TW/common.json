@@ -13685,6 +13685,7 @@
         "emptyDescriptionInvite": "可以從右上角邀請朋友和夥伴。",
         "roundEnded": "夥伴們說完了",
         "stepTag": "第 {{count}} 步",
+        "expandFullMessage": "{{expand}}（共 {{lines}} {{unit}}）",
         "sending": "傳送中",
         "continue": "繼續討論",
         "continueFailed": "沒能繼續討論，請再試一次",

@@ -13685,6 +13685,7 @@
         "emptyDescriptionInvite": "右上の招待メニューから友だちを招待したり、仲間を追加したりできます。",
         "roundEnded": "仲間たちの発言が終わりました",
         "stepTag": "ステップ {{count}}",
+        "expandFullMessage": "{{expand}}（{{lines}} {{unit}}）",
         "sending": "送信中",
         "continue": "議論を続ける",
         "continueFailed": "議論を続けられませんでした。もう一度お試しください",

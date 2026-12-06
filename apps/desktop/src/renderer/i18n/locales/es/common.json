@@ -13876,6 +13876,7 @@
         "emptyDescriptionInvite": "Desde el menú de invitación de la esquina superior derecha puedes invitar a personas o agregar amigos.",
         "roundEnded": "Los amigos terminaron",
         "stepTag": "Paso {{count}}",
+        "expandFullMessage": "{{expand}} ({{lines}} {{unit}})",
         "sending": "Enviando",
         "continue": "Continuar la discusión",
         "continueFailed": "No se pudo continuar la discusión. Inténtalo de nuevo.",

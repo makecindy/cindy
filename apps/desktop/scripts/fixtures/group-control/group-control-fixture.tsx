@@ -57,6 +57,8 @@ interface GroupData {
   sidebar: boolean;
   /** A server group with teammates' bubbles: quote, reactions, thread entry and a task card. */
   bubbles?: boolean;
+  /** A 24-line human message for the inline long-text disclosure. */
+  longHuman?: boolean;
   wrappedReactions?: boolean;
   reactionMotion?: boolean;
   reactionRecents?: boolean;
@@ -169,6 +171,14 @@ function teammateReadMessages() {
     mine('tr-read', 1, '帮我整理一下周五评审前要确认的事。', true),
     mine('tr-sent', 2, '再补一条：设计稿也一起看。', false),
     mine('tr-mixed', 3, '评审会的结论我整理好了，大家看一下。', true),
+  ];
+}
+
+function longHumanMessages() {
+  const lines = Array.from({ length: 24 }, (_, i) => `第 ${i + 1} 行：发布前检查项与负责人确认。`);
+  return [
+    message({ id: 'long-human', sequence: 1, isSelf: false, authorKind: 'user', authorName: 'Ada', content: lines.join('\n'), createdAt: T0 }),
+    message({ id: 'long-human-bot', sequence: 2, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster', content: '收到，我按这 24 项逐条核对。', createdAt: T0 + MINUTE }),
   ];
 }
 
@@ -328,7 +338,7 @@ function threadSummaries() {
 }
 
 function groupFrom(data: GroupData) {
-  const bubbles = data.bubbles ? bubbleMessages(data.wrappedReactions) : null;
+  const bubbles = data.bubbles ? bubbleMessages(data.wrappedReactions) : data.longHuman ? longHumanMessages() : null;
   const receipts = data.readReceipts ? (data.readReceiptsTeammates ? teammateReadMessages() : data.readReceiptsMask ? maskReceiptMessages() : readReceiptMessages(data.readReceiptsFill)) : null;
   const planKind = data.workMentioned ? 'work' : 'talk';
   return {
@@ -364,7 +374,7 @@ function groupFrom(data: GroupData) {
       ? { id: 'p1', status: 'waiting', currentStep: 4, stepCount: 7, currentBotName: 'Pax', currentStepStatus: 'done', kind: planKind }
       : data.arrangement === 'running' ? { id: 'p1', status: 'running', currentStep: 1, stepCount: 2, currentBotName: 'Nova', currentStepStatus: 'running', kind: planKind } : null,
       singleSpeaker: true } : {}),
-    ...(data.bubbles || data.arrangement || data.division || data.readReceipts || data.planningForeign ? { serverBacked: true } : {}),
+    ...(data.bubbles || data.longHuman || data.arrangement || data.division || data.readReceipts || data.planningForeign ? { serverBacked: true } : {}),
     ...(data.entryReadSequence ? { serverBacked: true, readSequence: data.entryReadSequence } : {}),
     // The requester's own group-Cindy requests held until they choose a computer (bot-group-chat.md 第 9 节).
     ...(data.assistantDeviceWaits ? { serverBacked: true, assistantDeviceId: null, assistantSelfDeviceId: 'mac',

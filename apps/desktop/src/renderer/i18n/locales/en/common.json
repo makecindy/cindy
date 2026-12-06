@@ -13753,6 +13753,7 @@
         "emptyDescriptionInvite": "Use the Invite menu in the top right to invite people or add buddies.",
         "roundEnded": "Buddies are done",
         "stepTag": "Step {{count}}",
+        "expandFullMessage": "{{expand}} ({{lines}} {{unit}})",
         "sending": "Sending",
         "continue": "Continue Discussion",
         "continueFailed": "Couldn’t continue the discussion. Try again.",

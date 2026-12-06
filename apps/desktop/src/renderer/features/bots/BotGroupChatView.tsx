@@ -2199,6 +2199,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   locale={locale}
                   shareScope={shareScope}
                   sharing={sharing}
+                  clampLongText={!direct}
                   reactionGroupId={group.serverBacked && !direct ? group.id : undefined}
                   attachmentGroupId={group.serverBacked ? group.id : undefined}
                   readersEnabled={group.serverBacked && !direct && group.supportsMessageReaders === true}

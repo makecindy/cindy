@@ -13754,6 +13754,7 @@
         "emptyDescriptionInvite": "Über das Einladungsmenü oben rechts kannst du Personen einladen und Freunde hinzufügen.",
         "roundEnded": "Freunde sind fertig",
         "stepTag": "Schritt {{count}}",
+        "expandFullMessage": "{{expand}} ({{lines}} {{unit}})",
         "sending": "Wird gesendet",
         "continue": "Diskussion fortsetzen",
         "continueFailed": "Die Diskussion konnte nicht fortgesetzt werden. Versuch es erneut.",
