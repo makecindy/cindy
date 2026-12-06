@@ -17,6 +17,7 @@ import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore'
 import { startDeviceLinkFirstConnectionWatch } from '@/features/device-link/deviceLinkFirstConnection';
 import { useCompanionCloud, companionCloudApi } from './companionCloudStore';
 import { parseRemoteBots, remoteBotCreatedTaskIds, type RemoteBot } from './remoteBotRoster';
+import { setRemoteBotsSnapshot } from './remoteBotsSnapshot';
 
 const CACHE_PREFIX = 'cindy.remoteBots.v1.';
 let owner: string | null = null;
@@ -27,6 +28,7 @@ const publish = (next: RemoteBot[]) => {
   next = next.map(bot => cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot);
   // A projection lookup is in memory. Never scan localStorage for each delegation result.
   snapshot = next.map(bot => ({ ...bot, readAt: getRemoteBotReadAt(bot.deviceId, bot.id) }));
+  setRemoteBotsSnapshot(owner ? snapshot : empty, owner);
   const readStatus = getBotReadStateSyncStatus();
   if (owner && !isSecondaryWindow() && readStatus.phase === 'ready'
     && !readStatus.corruptSources.includes(CACHE_PREFIX + owner)) {

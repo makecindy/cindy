@@ -2,6 +2,8 @@ import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skil
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
+import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
+import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { findHostIpcEntry, isHostGhostMirrorPush, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
@@ -1122,11 +1124,7 @@ import {
 import { createTaskExportDirectoryHandlers } from './task-export-settings.js';
 import { cleanupActiveReviewArtifactSnapshots } from './reviewer/reviewArtifactSnapshot.js';
 import { MAKER_INVOKE as MAKER_IPC_INVOKE, MAKER_PUSH, MAKER_SEND } from './maker-ipc/channels.js';
-import {
-  preserveLegacyMakerMemoryDisabled,
-  readMemorySettings,
-  readMemorySettingsState,
-} from './maker-host/memory-settings-store.js';
+import { registerDesktopMemoryBootstrap } from './maker-host/memory-settings-bootstrap.js';
 import {
   createAppFocusAutoRefreshTracker,
   refreshProviderModelsManually,
@@ -2088,7 +2086,15 @@ function installHostClientMode(): boolean {
       sendToAllWindows(MAKER_PUSH.EVENT, payload);
     },
     onSettingsChanged: (domain, value) => {
-      if (domain === 'appearance') {
+      if (domain === 'memory') {
+        const current = projectWindowOwnerStamp();
+        if (!isAppSessionBoundaryPending() && isDataOwnerPushStamp(value) &&
+            value.dataOwnerId === current.dataOwnerId && value.ownerGeneration === current.ownerGeneration) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(APP_SETTINGS_CHANGED, { section: 'memory', ownerStamp: value });
+          }
+        }
+      } else if (domain === 'appearance') {
         sendToAllWindows('appearance-settings:changed', value);
       } else if (domain === 'layout') {
         sendToAllWindows('layout:changed', { layout: value });
@@ -6698,41 +6704,7 @@ const registerIpcHandlers = () => {
     },
   );
 
-  // Maker memory 启动 IPC —— renderer/index.tsx 在 React mount 前调用，用 main 真值
-  // 同步 localStorage 并迁移旧 opt-out；时机远早于 splash 后才注册的交互式 maker:*
-  // handler，因此独立提前挂载。迁移只会写持久化值，并在 Maker 已被其它启动路径构造
-  // 时顺带 disable 现有 manager；不会为迁移而主动构造 Maker。正常 toggle/reset 仍在
-  // register.ts 中注册，因为它们依赖 splash 完成后的完整 agent runtime。
-  ipcMain.handle(MAKER_IPC_INVOKE.MEMORY_GET_SETTINGS, async () => {
-    return readMemorySettings();
-  });
-  ipcMain.handle(MAKER_IPC_INVOKE.MEMORY_GET_SETTINGS_STATE, async () => {
-    return memorySettingsWire();
-  });
-  ipcMain.handle(
-    MAKER_IPC_INVOKE.MEMORY_PRESERVE_LEGACY_MAKER_DISABLED,
-    async (_e, legacyRendererValue: unknown) => {
-      const parsedLegacyRendererValue =
-        legacyRendererValue === true ? true : legacyRendererValue === false ? false : null;
-      try {
-        const settings = preserveLegacyMakerMemoryDisabled(parsedLegacyRendererValue);
-        // renderer migration 可能晚于 splash 创建 Maker。持久化为 false 后必须立即同步
-        // 已存在的 manager，避免当前进程继续按旧的 enabled=true 启动新 Session。
-        const maker = getMakerIfReady();
-        if (!settings.maker && maker?.makerMemory?.isEnabled()) {
-          await maker.makerMemory.disable();
-          await maker.setAgentMemory('claude-code', settings.claudeCode);
-          await maker.setAgentMemory('codex', settings.codex);
-        }
-        return settings;
-      } catch (err) {
-        throwIpcError(
-          'INTERNAL',
-          `memory settings migration failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    },
-  );
+  registerDesktopMemoryBootstrap(ipcMain, { hostClientMode, getMakerIfReady });
   cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
     MAKER_IPC_INVOKE.IM_DEFAULT_SETTINGS_GET,
     async (_e, rawChannel: unknown) => imDefaultSettingsWire(parseImDefaultSettingsChannel(rawChannel)),
@@ -9147,6 +9119,7 @@ const registerIpcHandlers = () => {
   // 新电脑设置(docs/product-rules/new-device-setup-migration.md)：从同账号另一台电脑读取非秘密配置，
   // 经本机原有安装器与设置存储重建；同时应答另一台电脑的只读快照请求。
   registerSetupMigration({
+    skipMemorySettings: hostClientMode,
     getMaker: getMakerCore,
     getManagedSkillRoots: () => getGhostManager().managedRootDirs(),
     getBuiltInSkills: () => builtInSkillDescriptors(
@@ -13084,16 +13057,6 @@ app.on('activate', () => {
     createWindow();
   }
 });
-
-function memorySettingsWire() {
-  const state = readMemorySettingsState();
-  return {
-    ...state.value,
-    isCustomized: state.isCustomized,
-    customizedKeys: state.customizedKeys,
-    defaults: state.defaults,
-  };
-}
 
 async function imDefaultSettingsWire(channel?: ImDefaultSettingsChannel) {
   const ownerGeneration = getActiveAppSession().generation;

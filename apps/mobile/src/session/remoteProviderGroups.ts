@@ -88,13 +88,14 @@ export function collectMobileProviderGroups(input: {
   /** 被控电脑自己的目录。 */
   hostProviders: readonly ProviderView[];
   /** 列表里其他电脑与分享的目录。 */
-  catalogs: readonly Pick<RemoteAgentCatalog, 'deviceId' | 'providers'>[];
+  catalogs: readonly Pick<RemoteAgentCatalog, 'deviceId' | 'providers' | 'offline'>[];
 }): MobileProviderGroups {
   const sizes = new Map<string, number>();
   const groupKeys = new Set<string>();
   const memberOf = new Map<string, MobileProviderGroupEntry>();
   const addGroup = (deviceId: string | null, provider: ProviderView) => {
     if (provider.remoteInvocationEnabled !== true) return;
+    if (!provider.connected || provider.suspended || provider.removed) return;
     const key = providerGroupEntryKey(deviceId, provider.id);
     const members = readSummaryMembers(provider);
     if (!members) {
@@ -115,6 +116,7 @@ export function collectMobileProviderGroups(input: {
   };
   for (const provider of input.hostProviders) addGroup(null, provider);
   for (const catalog of input.catalogs) {
+    if (catalog.offline === true) continue;
     for (const provider of catalog.providers) addGroup(catalog.deviceId, provider);
   }
   for (const key of groupKeys) memberOf.delete(key);

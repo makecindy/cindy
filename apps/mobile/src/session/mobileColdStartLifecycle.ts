@@ -1,7 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
 import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { clearAllDeviceModelMeta } from '@/device-link/deviceModelMetaCache';
 import { clearAllDeviceProviders } from '@/device-link/deviceProvidersCache';
+import { clearAllProviderShareCatalogs } from '@/device-link/providerShareCatalogCache';
 import '@/device-link/selfHostedRelay';
 import { getActiveSelfHostedRelay, subscribeSelfHostedRelayRoute, waitForSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 import { resetAgentCapabilitiesCache } from './agentCapabilitiesCache';
@@ -33,6 +35,8 @@ function sync() {
     }
     activateColdStartScope('', '');
     clearAllDeviceProviders();
+    clearAllProviderShareCatalogs();
+    clearAllDeviceModelMeta();
     resetAgentCapabilitiesCache();
     clearNewSessionHostDefaults();
   }
@@ -44,8 +48,16 @@ function sync() {
     if (generation === mine) return activateColdStartScope(accountKey, coldStartRelayKey(getActiveSelfHostedRelay()));
   });
 }
-subscribeMobileAuthOwner(sync);
-subscribeSelfHostedRelayRoute(sync);
+subscribeMobileAuthOwner(() => {
+  clearAllProviderShareCatalogs();
+  clearAllDeviceModelMeta();
+  sync();
+});
+subscribeSelfHostedRelayRoute(() => {
+  clearAllProviderShareCatalogs();
+  clearAllDeviceModelMeta();
+  sync();
+});
 sync();
 AppState.addEventListener('change', state => {
   if (state !== 'active') {
