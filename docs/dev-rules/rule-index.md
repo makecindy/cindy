@@ -37,7 +37,7 @@
 | [远程连接与手机端适配](remote-and-mobile-adaptation.md) | 修改 device-link 重试/超时/断链恢复或跨设备执行路径之前 | 路径 |
 | [仓库结构与核心入口速查](repo-map.md) | 首次定位模块归属、跨端入口或不确定改动影响面之前 | 主题 |
 | [服务器通道调用审查](server-channel-review.md) | 新增或修改直接/间接的服务器请求、订阅、推送、同步、轮询或重试之前 | 路径 |
-| [伙伴工具装配](../product-rules/cindy-bots-runtime.md) | 修改伙伴的 MCP 挂载、工具权限、Codex 能力路由或 IM 连接之前 | 路径 |
+| [伙伴工具装配与回合恢复](../product-rules/cindy-bots-runtime.md) | 修改伙伴的 MCP 挂载、工具权限、Codex 能力路由、IM 连接或伙伴回合额度恢复之前 | 路径 |
 | [Cindy 核心产品原则](../product-rules/core-product-principles.md) | 新增或调整产品功能、判断能力应进入 Core / Skill / 插件、设计人机交互或多端体验之前 | 主题 |
 | [代输入与续接](../product-rules/input-handoff.md) | 修改代输入卡、宿主读页与执行、终端 askpass 或表单值传递之前 | 路径 |
 | [区域与版本关系](../product-rules/region-and-editions.md) | 新增或修改区域分支逻辑、构建身份、端点选择、区域相关 UI 或对外 文案之前 | 路径 |
@@ -69,7 +69,7 @@
 | [托管听写润色提示词兼容](protocol-compatibility/voice-refinement-prompt.md) | `packages/voice-input-core/src/DictationRefiner.ts`<br>`scripts/check-voice-refinement-compat.mjs` |
 | [远程连接与手机端适配](remote-and-mobile-adaptation.md) | `packages/{device-link,remote-file-service,maker-remote-ssh}/**`<br>`apps/desktop/src/main/device-link/**`<br>`apps/mobile/src/device-link/**` |
 | [服务器通道调用审查](server-channel-review.md) | `packages/{device-link,device-link-relay,heartbeat-client}/**`<br>`apps/desktop/src/main/{heartbeatService,clientEndpointsService,serverApiClient*}.ts`<br>`apps/desktop/src/main/companion-cloud/**` |
-| [伙伴工具装配](../product-rules/cindy-bots-runtime.md) | `packages/maker-core/src/agents/codex/capability-routing.ts`<br>`apps/desktop/src/main/maker-host/**/{botMcpCatalog,botToolsetAvailability}*` |
+| [伙伴工具装配与回合恢复](../product-rules/cindy-bots-runtime.md) | `packages/maker-core/src/agents/codex/capability-routing.ts`<br>`apps/desktop/src/main/maker-host/**/{botMcpCatalog,botToolsetAvailability}*`<br>`apps/desktop/src/main/maker-ipc/interruptedTurnAutoResumeHooks.ts` |
 | [代输入与续接](../product-rules/input-handoff.md) | `apps/desktop/src/main/input-handoff/**`<br>`apps/desktop/src/renderer/features/input-handoff/**`<br>`apps/mobile/src/inputHandoff/**`<br>`packages/device-link/src/**/inputHandoff*` |
 | [区域与版本关系](../product-rules/region-and-editions.md) | `apps/desktop/src/shared/{brandRegion,regionCode}.ts`<br>`packages/maker-shared/src/brandIdentity.ts`<br>`packages/maker-shared/src/{clientEndpoints,clientEndpointSchema}.ts`<br>`config/endpoint*.json`<br>`scripts/shared/{client-endpoint-build-env.cjs,desktop-dev-region.mjs}`<br>`apps/desktop/src/main/{clientEndpointsService,regionUserData}.ts`<br>`apps/desktop/scripts/package-desktop.mjs`<br>`apps/mobile/app.config.js`<br>`apps/mobile/src/config/clientEndpointStartup.ts`<br>`apps/mobile/scripts/lib/mobile-dev-region.mjs`<br>`scripts/brand-terminology-guard.mjs` |
 | [Telegram 任务结果回传](../product-rules/telegram-bot-parity.md) | `packages/lizi-im/src/telegram/**`<br>`apps/desktop/src/main/im/telegram/**`<br>`apps/desktop/src/main/hook-control/**` |

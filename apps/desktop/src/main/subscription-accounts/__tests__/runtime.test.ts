@@ -394,7 +394,9 @@ import { prepareSubscriptionAccountForSend } from '../prepareSend.js';
 import { getActiveCatalog, getActiveCatalogWithCodexModels, setActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog.js';
 import { refreshCatalogDerivedModels } from '../../maker-host/catalog-to-descriptors.js';
 import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.js';
-import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch } from '../failover.js';
+import { createInterruptedTurnAutoResumeHooks } from '../../maker-ipc/interruptedTurnAutoResumeHooks.js';
+import { InterruptedTurnAutoResumeGuard } from '../../maker-ipc/interruptedTurnAutoResume.js';
+import { canSwitchSubscriptionAccount, captureCompanionQuotaSwitch, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch } from '../failover.js';
 import { UsageLimitAutoResume, USAGE_LIMIT_RESUME_BUFFER_MS } from '../../maker-ipc/usageLimitAutoResume.js';
 import { createProviderGroupDirectory } from '../../provider-group/directory.js';
 import { createProviderGroupRouter, type ProviderGroupPersistedCooling } from '../../provider-group/router.js';
@@ -680,6 +682,119 @@ it.each(['billing', 'partial-output', 'rate-limit', 'subscription'] as const)(
     }
   },
 );
+
+// #14531, unit: the hook-only tests cannot detect a lost queue token or a stale
+// pool binding between the candidate check and vendor dispatch.
+it.each([false, true])('continues the accepted companion input only on an admitted sibling (withdrawn=%s)', async withdrawn => {
+  const task = 'companion', model = 'gpt-6', text = 'Write the artifact once';
+  const row = { status: 'active', source: 'bot', providerId: 'openai', agentKind: 'codex', model, sdkSessionId: 'native-default' as string | null };
+  const readSession = async () => row;
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+  const lease = await acquireSubscriptionAccount('openai', model, ['task:' + task]);
+  expect(lease?.accountId).toBe('default');
+  await lease!.bind(['task:' + task]);
+  const signals = { usageLimit: true, codexErrorInfo: 'usageLimitExceeded' as const };
+  const sends: Array<{ member: string; content: unknown }> = [];
+  const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+  let releaseError!: () => void, releaseDone!: () => void;
+  const failed = new Promise<void>(resolve => { releaseError = resolve; });
+  const finished = new Promise<void>(resolve => { releaseDone = resolve; });
+  let retireFirst!: () => void;
+  const retired = new Promise<void>(resolve => { retireFirst = resolve; });
+  const open = (member: string) => new Session({ id: task, agentKind: 'codex', workDir: '/work', permissionMode: 'default',
+    capabilities: {} as never, logger, handle: {
+      id: 'native-' + member, agentKind: 'codex', model, setInteractionResolver() {}, abort: async () => {},
+      close: async () => { if (member === 'default') retireFirst(); else releaseDone(); },
+      send: async (input: { content: unknown }) => { sends.push({ member, content: input.content }); },
+      events: async function* () {
+        if (member === 'default') {
+          await failed;
+          yield { type: 'error', source: 'codex', data: { ...signals, isTerminal: true, message: "You've hit your usage limit" } };
+          await retired;
+          return;
+        }
+        await finished;
+        yield { type: 'done', source: 'codex', data: {} };
+      },
+    } as unknown as AgentSessionHandle });
+  let live: Session | undefined = open('default');
+  const preparations: boolean[] = [];
+  const tx = sharedAccountSendTransaction({
+    getSession: () => live, bootstrapSession: async () => {
+      const member = h.bindings.get('task:' + task)!.accountId;
+      live = open(member);
+      return { session: live, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+    },
+    prepareUnhealthySession: async id => {
+      if (sends.length) {
+        if (withdrawn) h.pools.openai!.accounts[1]!.paused = true;
+        preparations.push(await prepareSubscriptionAccountFailover(id, { readSession, isRunning: () => false, rebuild: async (_id, assertCurrent) => {
+          assertCurrent();
+          row.sdkSessionId = null;
+          await live?.close();
+          live = undefined;
+        } }));
+      }
+    },
+    peekPendingHandoff: async () => null, consumePendingHandoff() {}, createDbMessage: vi.fn(),
+  });
+  const createOpts = { agentKind: 'codex' as const, model, providerId: 'openai', workingDir: '/work' };
+  let scheduled: (() => void | Promise<void>) | undefined;
+  const probed: boolean[] = [];
+  const dispatchBindings: Array<string | undefined> = [];
+  const fallback = vi.fn(async () => ({ session: null, outcome: 'exhausted' as const }));
+  const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+    sendToAgent: async (...args) => (await tx.sendToAgentAccepted(...args)).outcome,
+    steerToAgent: vi.fn(), abortSession: vi.fn(), touchUserSend: async () => {}, createUserMessage: vi.fn(),
+    isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+    getSdkSessionId: async () => undefined, getTurnGeneration: () => live?.getTurnGeneration() ?? null, getTurnSessionIdentity: () => live ?? null,
+    hasAssistantProgressAfter: async () => false, emitProjection() {},
+    onResumableTurnError: (...args) => hooks.onResumableTurnError(...args),
+    isResumableTurnErrorCandidate: (...args) => hooks.canRecoverTurn(...args),
+  });
+  const hooks = createInterruptedTurnAutoResumeHooks({
+    inputCoordinator: coordinator, botFallbackInputs: new WeakSet([createOpts]),
+    interruptedTurnAutoResumeGuard: new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: logger }),
+    captureCompanionQuotaSwitch: async id => {
+      const guard = await captureCompanionQuotaSwitch(id, live, readSession);
+      probed.push(guard !== null);
+      return guard && (async () => {
+        dispatchBindings.push(h.bindings.get('task:' + id)?.accountId);
+        await guard();
+      });
+    },
+    autoResumeBookkeeping: { beginAttempt: vi.fn(), schedule: (id, token, _delay, run) => {
+      scheduled = () => run!({ isCurrent: () => coordinator.isAutoResumeAttemptCurrent(id, token) });
+    }, takeDeferredError: vi.fn(), surfaceSuppressedError: vi.fn(), flushSuppressedError: vi.fn(),
+    finalizeSuppressedError: vi.fn(), abandonUnconfirmedPersistedResume: vi.fn(), surfaceSuppressedErrorForRetry: vi.fn() },
+    saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(), getStableSessionForTurnBoundary: () => live,
+    pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(), pendingSessionRuntimeFallbackRebuilds: new WeakMap(),
+    maybeApplySessionRuntimeFallback: fallback, providerGroupHeldErrors: { stash: vi.fn() }, providerGroupHeldTerminals: { stash: vi.fn() },
+    pendingSchedulerAutoResumeRunBySession: new Map(), notifySchedulerAutoResumeFailed: vi.fn(), autoResumeAttemptToken: () => null, log: logger,
+  });
+  live.onEvent(event => {
+    if (event.type === 'error') coordinator.onTurnEvent(task, 'error', "You've hit your usage limit", signals, event);
+  });
+  try {
+    coordinator.enqueue(task, { clientId: 'accepted', text, persistedContent: text, model, effort: 'medium', workingDir: '/work',
+      permissionMode: 'default', createOpts, chatMessage: { clientId: 'accepted', role: 'user', content: text, isStreaming: false, createdAt: new Date().toISOString() } });
+    await vi.waitFor(() => expect(sends, coordinator.getProjection(task).error ?? undefined).toHaveLength(1));
+    expect(lease!.observeFailure(Object.assign(new Error("You've hit your usage limit"), signals), model, 'run')).toBe(true);
+    lease!.release();
+    releaseError();
+    await vi.waitFor(() => expect(scheduled).toBeDefined());
+    await scheduled!();
+    expect(probed).toEqual([true]);
+    expect(fallback).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(preparations).toEqual([!withdrawn]));
+    if (!withdrawn) expect(dispatchBindings).toEqual(['second']);
+    if (!withdrawn) await vi.waitFor(() => expect(sends, coordinator.getProjection(task).error ?? undefined).toHaveLength(2));
+    expect(h.bindings.get('task:' + task)?.accountId).toBe(withdrawn ? 'default' : 'second');
+    expect(sends.map(s => s.member)).toEqual(withdrawn ? ['default'] : ['default', 'second']);
+    if (!withdrawn) expect(sends[1]?.content).toContain('[UI_ACTION_TRIGGER]');
+    expect(sends.filter(s => s.content === text)).toHaveLength(1);
+  } finally { retireFirst(); releaseError(); releaseDone(); lease!.release(); coordinator.onSessionClosed(task); await live?.close(); }
+});
 
 // Unit through real Orca dispatch acceptance, Session, input coordinator,
 // allocator, group recovery and product terminal ownership. The vendor and DB

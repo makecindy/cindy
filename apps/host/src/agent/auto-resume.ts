@@ -188,6 +188,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     scheduledQuotaInputs: undefined,
     // The Node Host does not manage local subscription-account pools.
     canSwitchAccountNow: undefined,
+    captureCompanionQuotaSwitch: undefined,
     saveTurnStartedAtForDeferred: sessionId => ports.history(sessionId).saveTurnStartedAtForDeferred(sessionId),
     // Scheduler (see above).
     beginSchedulerAutoResume: () => {},

@@ -4577,11 +4577,13 @@ export class AgentInputCoordinator {
     attemptToken: number,
     /** Added to the recorded continuation, e.g. the model group's source switch (model-groups.md §4.6). */
     resumeExtra?: Pick<AutoResumeInfo, 'agentSwitch'>,
+    accountSwitchGuard?: () => Promise<void>,
   ): Promise<AutoRetryOutcome> {
     const { outcome } = await this.performRetryLastError(sessionId, {
       auto: true,
       attemptToken,
       ...(resumeExtra ? { resumeExtra } : {}),
+      ...(accountSwitchGuard ? { forceContinuationOnly: true, beforeRecoveryDispatch: accountSwitchGuard } : {}),
     });
     return outcome;
   }
