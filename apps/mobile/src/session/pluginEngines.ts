@@ -1958,16 +1958,26 @@ function invalidateKnownPluginEngineCataloguesForResume(): void {
   // A read that started before the app backgrounded has no cache entry yet, so it is in
   // flight only: it needs the same marker, or its `finally` finds nothing to re-read and
   // the recovered remote engine stays on 「读取中」.
+  const controlledHostIds = new Set<string>();
   for (const key of new Set([...controlledCache.keys(), ...controlledInFlight.keys()])) {
     try {
       const pair = JSON.parse(key) as unknown;
       if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') {
+        controlledHostIds.add(pair[0]);
         pendingResumeNotifyHostIds.add(pair[0]);
         invalidateControlledPluginEnginesCache(pair[0], pair[1], { deferNotify: true });
       }
     } catch {
       // ignore malformed key
     }
+  }
+  // 只发过 `op: 'locations'`、还没有任何引擎条目的电脑在上面两张表里都不在，但它同样会把
+  // 后台期间丢掉的分享变化留在旧位置清单上：整台电脑失效一次，读回来的分享才能在回前台
+  // 后重新出现（#14511 审查 P2）。
+  for (const hostId of new Set([...controlledLocationsCache.keys(), ...controlledLocationsInFlight.keys()])) {
+    if (controlledHostIds.has(hostId)) continue;
+    pendingResumeNotifyHostIds.add(hostId);
+    invalidateControlledPluginEnginesCache(hostId, undefined, { deferNotify: true });
   }
   if (pendingResumeNotifyDeviceIds.size === 0 && pendingResumeNotifyHostIds.size === 0) return;
   scheduleCoalescedInvalidationNotify('resume', () => {
