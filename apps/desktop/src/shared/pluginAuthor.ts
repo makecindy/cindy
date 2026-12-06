@@ -242,8 +242,20 @@ export type PersonalReleasePage = z.infer<typeof personalReleaseListSchema>;
 export const personalPluginChangesSchema = z.object({
   changedAt: z.string().nullable(),
   eventCount: z.number().int().nonnegative(),
+  readUpdatedAt: z.string().nullable().optional(),
 });
 export type PersonalPluginChanges = z.infer<typeof personalPluginChangesSchema>;
+
+export const personalPluginReviewReadsSchema = z.object({
+  readUpdatedAt: z.string().nullable(),
+  reads: z.record(z.string(), z.string()),
+});
+export type PersonalPluginReviewReads = z.infer<typeof personalPluginReviewReadsSchema>;
+export interface PersonalPluginReviewReadInput {
+  pluginId: string;
+  key: string;
+  decidedAt?: string | null;
+}
 
 /** Review results of organization plugins share the public read markers under this prefix. */
 export const ORGANIZATION_REVIEW_ID_PREFIX = 'org:';

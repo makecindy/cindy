@@ -25769,6 +25769,7 @@
     "refresh": "할당량 새로고침"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "이 창에서는 구독 계정을 관리할 수 없습니다.",
     "pluginLoginTimeout": "로그인 시간이 초과되었습니다. 다시 로그인하세요.",
     "pluginLoginBusy": "로그인 중입니다. 완료될 때까지 기다려 주세요.",
     "pluginLoginUnsupported": "플러그인이 이 로그인 방식을 지원하지 않습니다.",
@@ -25869,6 +25870,7 @@
     "ready": "연결됨",
     "signedOut": "로그인 필요",
     "unavailable": "상태를 확인할 수 없음",
+    "statusUnconfirmed": "상태 미확인",
     "limited": "할당량 소진",
     "remove": "계정 제거",
     "removeTitle": "{{name}} 계정을 제거할까요?",

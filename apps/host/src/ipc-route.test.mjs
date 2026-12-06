@@ -709,6 +709,7 @@ async function taskProjectionFixture(t, { persistMessage = async () => {}, proje
         commitProvisional,
         runAutoTitle: titles.runAutoTitle,
         isTurnRunning: queue.isTurnRunning,
+        isTurnContinuationPending: queue.isTurnContinuationPending,
         isLiveTurnRunning: queue.isLiveTurnRunning,
         capturePiSkillPreparation: queue.capturePiSkillPreparation,
         preparePiSkillRuntime: queue.preparePiSkillRuntime,

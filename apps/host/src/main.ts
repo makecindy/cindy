@@ -121,6 +121,9 @@ import {
   CODEX_POOL_RESET_PREFIX,
   createHostDefaultClaudeSubscriptionUsagePort,
   readDefaultSubscriptionPoolUsage,
+  readDefaultSubscriptionPoolView,
+  readDefaultSubscriptionSessionAccount,
+  readDefaultSubscriptionUsage,
   resolveHostPooledCodexResetAccount,
 } from './device-link-usage-plugins.js';
 import { createHostUsageService, type HostUsageService } from './agent/usage-service.js';
@@ -223,6 +226,8 @@ import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
+import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { resolveModelCompactionPct } from '../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
@@ -2768,6 +2773,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       commitProvisional: commitClientProvisionalSession,
       runAutoTitle: hostAutoTitle.runAutoTitle,
       isTurnRunning: inputQueue.isTurnRunning,
+      isTurnContinuationPending: inputQueue.isTurnContinuationPending,
       isLiveTurnRunning: inputQueue.isLiveTurnRunning,
       capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
@@ -2841,6 +2847,17 @@ const ipcRoute = createSkillhubHostIpcRoute({
     assertWritable: assertHostIpcWritable,
     getCodexHome: () => path.join(profileDir, 'codex-home'),
     getCodexBinaryPath: () => activeCodexBinaryPath,
+    readAgentMemoryStatus: createHostMemoryStatusReader({
+      getRuntime: () => runtime.state === 'ready' ? agentGraph ?? null : null,
+      hasMemoryManager: () => Boolean(makerMemory),
+    }),
+    readSession: (providerId, query) => readDefaultSubscriptionSessionAccount(providerId, query, { localView: true }),
+    readPluginEngineSession: readPluginEngineSessionAccountSnapshot,
+    readUsage: readDefaultSubscriptionUsage,
+    readPool: (providerId, options) => readDefaultSubscriptionPoolView(providerId, {
+      ...options, readTask: id => agentGraph?.maker.getSessionMeta(id),
+    }),
+    readPluginEnginePool: readPluginEnginePoolSnapshot,
     getSelectableCatalog: () => agentGraph?.modelContext.getSelectableCatalog() ?? getActiveCatalog(),
     resolveContextWindowBounds: input => {
       if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Host agent runtime is not ready');

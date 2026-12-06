@@ -3257,5 +3257,74 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
         lastEscalatedFiredAt: null,
       });
     }
+
+    // 7) PR checks downgraded to wire kind='unknown' for TCP/route outages still track as transient
+    //    outages in SQL, while unknown permanent errors and auth errors with network stderr do not.
+    const routeOutageAt = escalatedAt + 60_000;
+    await storage.insertRun({
+      id: 'pr-unknown-no-route',
+      scheduleId: 'sch-1',
+      firedAt: routeOutageAt,
+      finishedAt: routeOutageAt + 500,
+      readAt: routeOutageAt + 500,
+      status: 'failed',
+      errorMsg: 'pre-run hook failed with exit code 1: [pr-heartbeat-gate] Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host',
+      preRunHookResult: {
+        status: 'failed',
+        decision: 'block',
+        exitCode: 1,
+        durationMs: 30,
+        stdout: '',
+        stderr: '[pr-heartbeat-gate] Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host; PR snapshot failed 3 consecutive rounds.',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        aborted: false,
+        transientQuiet: true,
+        prCheckDiagnosis: { kind: 'unknown' as const, device: 'Dash的MacBook Pro', failures: 3, retryAt: routeOutageAt + 1_800_000 },
+      },
+    });
+    expect(await storage.getTransientPrecheckOutageState('sch-1', 'pr-unknown-next')).toEqual({
+      firstUnrecoveredFiredAt: routeOutageAt,
+      lastEscalatedFiredAt: null,
+    });
+    await storage.insertRun({
+      id: 'skip-ok-3',
+      scheduleId: 'sch-1',
+      firedAt: routeOutageAt + 5_000,
+      status: 'skipped',
+      readAt: routeOutageAt + 5_000,
+      preRunHookResult: { ...rateLimitHook, status: 'skipped', decision: 'skip', exitCode: 2, checkSucceeded: true },
+    });
+    for (const [id, diagnosisKind, stderr, offset] of [
+      ['pr-unknown-404', 'unknown', '[pr-heartbeat-gate] HTTP 404 Not Found', 10_000],
+      ['pr-auth-with-route-stderr', 'auth', 'dial tcp 4.237.22.34:443: connect: no route to host', 20_000],
+    ] as const) {
+      await storage.insertRun({
+        id,
+        scheduleId: 'sch-1',
+        firedAt: routeOutageAt + offset,
+        finishedAt: routeOutageAt + offset + 500,
+        status: 'failed',
+        errorMsg: 'pre-run hook failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: 1,
+          durationMs: 10,
+          stdout: '',
+          stderr,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          prCheckDiagnosis: { kind: diagnosisKind, device: 'Dash的MacBook Pro', failures: 1, retryAt: routeOutageAt + offset + 1_800_000 },
+        },
+      });
+      expect(await storage.getTransientPrecheckOutageState('sch-1', 'next-run')).toEqual({
+        firstUnrecoveredFiredAt: null,
+        lastEscalatedFiredAt: null,
+      });
+    }
   } finally { h.close(); }
 });

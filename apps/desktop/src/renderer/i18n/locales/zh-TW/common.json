@@ -25769,6 +25769,7 @@
     "refresh": "重新整理配額"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "此視窗暫不支援管理訂閱帳號。",
     "pluginLoginTimeout": "登入逾時，請重新登入。",
     "pluginLoginBusy": "正在登入，請等候本次登入結束。",
     "pluginLoginUnsupported": "插件不支援此登入方式。",
@@ -25869,6 +25870,7 @@
     "ready": "已連線",
     "signedOut": "需要登入",
     "unavailable": "暫時讀不到狀態",
+    "statusUnconfirmed": "狀態待確認",
     "limited": "配額已用完",
     "remove": "移出帳號",
     "removeTitle": "移出 {{name}}？",
