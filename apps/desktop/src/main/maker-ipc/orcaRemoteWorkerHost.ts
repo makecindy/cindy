@@ -392,7 +392,7 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
           assertOwner?.();
           if (!receipt || typeof receipt !== 'object' || !('sessionId' in receipt) || receipt.sessionId !== sessionId
             || !('runId' in receipt) || typeof receipt.runId !== 'string' || !receipt.runId
-            || !('runtimeClosed' in receipt) || receipt.runtimeClosed !== true) {
+            || !(('runtimeClosed' in receipt && receipt.runtimeClosed === true) || ('startupEnded' in receipt && receipt.startupEnded === true))) {
             fail('UNSUPPORTED_CAPABILITY', '先前供应电脑尚未确认此 Worker 已停止。');
           }
         }

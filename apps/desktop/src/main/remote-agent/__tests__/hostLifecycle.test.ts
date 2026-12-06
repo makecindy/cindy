@@ -28,6 +28,7 @@ import {
   type HostMemorySnapshot,
   type IdleResidentReclaimPolicy,
 } from '../host/idleReclaimPolicy';
+import { createOrcaRemoteWorkerHost } from '../../maker-ipc/orcaRemoteWorkerHost';
 import * as runTunnel from '../host/tunnel';
 
 /** 协议层 id 是 36 位 UUID 形态。 */
@@ -526,6 +527,99 @@ describe('idle reclaim by the provider', () => {
       await expect(fixture.host.handle(controller, target)).rejects.toThrow(/unconfirmed/);
       await expect(fixture.host.handle(controller, { ...target, runId: RUN_2 })).rejects.toThrow(/unconfirmed/);
     } finally { await fixture.host.dispose(); }
+  });
+
+  // After failover to B the execution host still needs a read-only answer
+  // from A. Use the real provider dispatcher on both sides of that check.
+  it.each([true, false])('archives on B only after provider A settles its new startup (probe during admission=%s)', async probeDuringAdmission => {
+    const sessionId = 'task-1';
+    const controller = 'execution-device';
+    const probe = { op: 'worker-archive', sessionId };
+    const entered = whenStarted(), resume = whenStarted();
+    let blockAdmission = false;
+    let owner = 'owner';
+    const startA = vi.fn(async (input: HostedStartInput) => {
+      if (blockAdmission) throw new AgentNotAuthenticatedError('claude-code');
+      return busyHandle(input, { turn: false, background: 0, wake: 0 });
+    });
+    const a = createRemoteAgentHost({
+      runsRoot: path.join(runsRoot, 'a'), isAgentAvailable: () => true, isControllerAuthorized: id => id === controller,
+      captureOwner: () => owner, isOwnerCurrent: value => value === owner, startHosted: startA,
+      providerAccess: { resolve: async () => {
+        if (blockAdmission) { entered.resolve(); await resume.promise; }
+        return 'provider';
+      }, isAllowed: () => true },
+    });
+    const b = await openBusy(0, { turn: false, background: 0, wake: 0 });
+    const save = vi.fn(async () => {});
+    const execution = createOrcaRemoteWorkerHost({
+      getCaller: () => ({ controllerDeviceId: 'lead' }),
+      readSession: async () => ({ status: 'active', workingDir: '/', model: 'm', agentKind: 'claude-code', agentDeviceId: 'B',
+        orcaRemoteLead: { leadDeviceId: 'lead', leadDeviceName: '', leadSessionId: 'lead-1', leadTitle: '', workerLabel: 'w', previousProviderDevices: ['A'] } }),
+      openSession: async () => { throw new Error('unused'); }, writeRemoteLead: save,
+      withSessionLock: (_id, task) => task(), now: () => clock, closeRuntime: async () => {},
+      previousProviderReceipt: () => a.handle(controller, probe),
+      providerArchive: (_device, id, runId) => b.host.handle('controller-1', { op: 'worker-archive', sessionId: id, runId }),
+    });
+    const open = (id: string) => a.handle(controller, { op: 'open', runId: id, agentKind: 'claude-code', payload: { json: openPayload(sessionId) } });
+    let admission: Promise<unknown> | undefined;
+    try {
+      await open(RUN_1);
+      await vi.waitFor(async () => { await expect(a.handle(controller, { ...probe, runId: RUN_1 })).resolves.toMatchObject({ runtimeClosed: true }); });
+      await open(RUN_1);
+      expect(startA).toHaveBeenCalledTimes(1);
+      await expect(a.handle('foreign', { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: openPayload(sessionId) } })).rejects.toThrow();
+      await expect(a.handle(controller, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: {} } })).rejects.toThrow();
+      await expect(a.handle(controller, probe)).resolves.toMatchObject({ runtimeClosed: true, runId: RUN_1 });
+      const pinned = await execution.archive({ sessionId, prepare: true });
+      blockAdmission = true;
+      admission = open(RUN_2);
+      await entered.promise;
+      if (probeDuringAdmission) {
+        await expect(execution.archive(pinned)).rejects.toThrow(/starting/);
+        expect(save).not.toHaveBeenCalled();
+      }
+      resume.resolve();
+      await admission;
+      await vi.waitFor(async () => { await expect(a.handle(controller, probe)).resolves.toEqual({ sessionId, runId: RUN_2, startupEnded: true }); });
+      await expect(execution.archive(pinned)).resolves.toEqual({ runtimeClosed: true });
+      expect(save).toHaveBeenCalledOnce();
+      expect(startA).toHaveBeenCalledTimes(2);
+      owner = 'another-owner';
+      await expect(a.handle(controller, probe)).rejects.toThrow(/cannot be confirmed/);
+    } finally { resume.resolve(); await admission; await a.dispose(); await b.host.dispose(); }
+  });
+
+  it('keeps a live successor current when cleanup of the previous startup arrives late', async () => {
+    const cleanup = whenStarted(), failed = whenStarted(), ready = whenStarted();
+    let first = true;
+    const host = createRemoteAgentHost({
+      runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      startHosted: async input => {
+        if (first) {
+          first = false;
+          failed.resolve();
+          throw new AgentStartupCleanupPendingError('retiring', { cause: new Error(), whenStopped: cleanup.promise });
+        }
+        ready.resolve();
+        return busyHandle(input, { turn: false, background: 0, wake: 0 });
+      },
+    });
+    const target = { op: 'worker-archive', sessionId: 'task-1' };
+    const open = (id: string) => host.handle('controller', { op: 'open', runId: id, agentKind: 'claude-code', payload: { json: openPayload(target.sessionId) } });
+    try {
+      await open(RUN_1);
+      await failed.promise;
+      await open(RUN_2);
+      await ready.promise;
+      await expect(host.handle('controller', target)).rejects.toThrow(/unconfirmed/);
+      cleanup.resolve();
+      await vi.waitFor(async () => {
+        await expect(host.handle('controller', target)).resolves.toEqual({ sessionId: target.sessionId, runId: RUN_2 });
+      });
+      await expect(host.handle('controller', { ...target, runId: RUN_1 })).rejects.toThrow(/cannot be confirmed/);
+    } finally { cleanup.resolve(); await host.dispose(); }
   });
 
   // A factory rejection can precede spawn, follow a confirmed teardown, or
