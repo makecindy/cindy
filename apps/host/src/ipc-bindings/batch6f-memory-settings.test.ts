@@ -27,9 +27,10 @@ import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createMakerLogger } from '../../../desktop/src/main/maker-host/logger-adapter.js';
 import { AppServerHost } from '../../../../packages/maker-core/src/agents/codex/app-server/host.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createInputQueue } from '../agent/input-queue.mjs';
 import { createHostAgentGraph, createHostMakerLifecycleHooks } from '../agent/runtime.js';
 import { createHostMcpRuntime } from '../agent/mcp-runtime.js';
-import { createHostMemoryManager, refreshStartupMemorySettings } from '../agent/memory.js';
+import { createHostMemoryManager, refreshHostMakerMemorySettings } from '../agent/memory.js';
 import { holdError } from '../agent/profile-hold.js';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
@@ -187,7 +188,7 @@ test('early migration is reflected by the same owner runtime when its graph beco
   assert.equal(f.manager.isEnabled(), false);
   f.setRuntimeReady(false);
   assert.equal((await f.invoke(MIGRATE, null, OWNER)).body.result.maker, true);
-  await refreshStartupMemorySettings(f.manager, f.profileDir, OWNER);
+  refreshHostMakerMemorySettings(f.manager, f.profileDir, OWNER);
   assert.equal(f.manager.isEnabled(), true);
 });
 
@@ -527,6 +528,43 @@ test('a normal local task uses the Host setting even when its window mirror was 
     const opts = { ...flags };
     await hooks.prepareStartOptions!('normal-task', opts as Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1]);
     assert.equal(opts.makerMemoryEnabled, expected);
+  }
+});
+
+test('the reopened queue sees both standalone Maker Memory changes before release completes', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.invoke(MIGRATE, true, OWNER)).status, 200);
+  assert.equal(f.manager.isEnabled(), true);
+  const hooks = createHostMakerLifecycleHooks(
+    { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
+    { makerMemory: f.manager, readSessionForRun: undefined },
+  );
+  let projectionAtReopen: boolean | undefined;
+  const queue = createInputQueue({
+    getMaker: () => null,
+    hub: { publish() {} },
+    beforeProfileReopen: () => refreshHostMakerMemorySettings(f.manager, f.profileDir, OWNER),
+    deferredTurnSettlements: () => {
+      projectionAtReopen = f.manager.isEnabled();
+      return [];
+    },
+  });
+  t.after(() => queue.dispose());
+  for (const enabled of [false, true]) {
+    queue.holdForDesktop('Fixture hold');
+    await getMemorySettingsStore(f.ownerRoot).commitAtomic(() => ({ set: { maker: enabled } }));
+    assert.equal(f.manager.isEnabled(), !enabled);
+    projectionAtReopen = undefined;
+    const interrupted = queue.releaseDesktopHold();
+    queue.holdForDesktop('New fixture hold');
+    assert.equal(await interrupted, false);
+    assert.equal(f.manager.isEnabled(), !enabled);
+    assert.equal(projectionAtReopen, undefined);
+    assert.equal(await queue.releaseDesktopHold(), true);
+    assert.equal(projectionAtReopen, enabled);
+    const opts = { makerMemoryEnabled: !enabled };
+    await hooks.prepareStartOptions!('normal-task', opts as Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1]);
+    assert.equal(opts.makerMemoryEnabled, enabled);
   }
 });
 

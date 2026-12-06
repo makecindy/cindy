@@ -41,11 +41,13 @@ export function createHostMemoryManager({ userDataDir, ownerId, review, profileH
   return manager;
 }
 
-/** Account migration can finish while the runtime is waiting for the plugin bridge. */
-export function refreshStartupMemorySettings(manager: ReturnType<typeof createHostMemoryManager>, profileDir: string, ownerId: string) {
+/** Refresh the manager projection without dispatching native memory updates. */
+export function refreshHostMakerMemorySettings(manager: ReturnType<typeof createHostMemoryManager>, profileDir: string, ownerId: string) {
   if (getActiveAppSession().dataOwnerId !== ownerId || isAppSessionBoundaryPending()) return;
   const settings = readHostMemorySettings(ownerScopedPath(profileDir, ownerId), ownerId);
-  return settings?.maker ? manager.enable({ skipAgentSync: true }) : manager.disable();
+  if ((settings?.maker === true) === manager.isEnabled()) return;
+  if (settings?.maker) void manager.enable({ skipAgentSync: true });
+  else void manager.disable();
 }
 
 /**
