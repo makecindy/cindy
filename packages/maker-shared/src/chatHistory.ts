@@ -53,6 +53,8 @@ export function createChatHistory(input: {
    * dropped and restored from the store on their next use; nothing durable is lost. Leave
    * unset where callers read the in-memory state directly (cursor, committedSnapshot). */
   maxIdleMessages?: number;
+  /** Maximum `/changes` catch-up pages before falling back to a fresh `/snapshot` bootstrap (default 20). */
+  maxCatchUpPages?: number;
 }) {
   const chains = new Map<string, Promise<unknown>>();
   // coalesceWrites: the room state awaiting its single commit, and what may run only after it.
@@ -352,7 +354,8 @@ export function createChatHistory(input: {
     dirty.delete(room);
     try {
       // Bound one catch-up. A compacted or exceptionally long backlog is cheaper to rebootstrap.
-      for (let page = 0; page < 20; page++) {
+      const catchUpLimit = Math.max(1, input.maxCatchUpPages ?? 20);
+      for (let page = 0; page < catchUpLimit; page++) {
         const batch = await input.api<ChatHistoryBatch>(`/changes?scope=conversation:${room}&after=${state.cursor}&limit=100`);
         if (batch.hasMore && batch.cursor === state.cursor) throw new Error('CHAT_SYNC_STALLED');
         const moved = batch.cursor !== state.cursor;
@@ -466,6 +469,14 @@ export function createChatHistory(input: {
       const state = await ensure(room);
       return { ...state.snapshot, cursor: state.cursor, cacheGeneration: state.generation } as S & { cacheGeneration: string };
     }),
+    hasCachedPage: (room: string, query: URLSearchParams): boolean => {
+      assertCurrent();
+      const state = states.get(room);
+      if (!state) return false;
+      const key = query.toString();
+      if (!state.stalePages?.includes(key) && state.pages[key]) return true;
+      return coveredPage(state, query) !== undefined;
+    },
     page: <M extends ChatHistoryMessage>(room: string, query: URLSearchParams): Promise<M[]> => serial(room, async () => {
       let state = await ensure(room);
       const key = query.toString();

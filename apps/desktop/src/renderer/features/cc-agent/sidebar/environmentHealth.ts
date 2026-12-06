@@ -116,6 +116,8 @@ function worktreeRecycleDescriptionKey(reason: WorktreeRecycleStatus['reason']):
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleConflictDesc';
     case 'submodule':
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc';
+    case 'missing':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleMissingDesc';
     case 'identity':
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleIdentityDesc';
     case 'storage':

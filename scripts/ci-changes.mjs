@@ -32,6 +32,7 @@ export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/src/device-link/**",
 	"apps/mobile/src/session/coldStartProjection.ts",
 	"apps/mobile/src/session/mobileColdStartCache.ts",
+	"apps/mobile/src/session/backgroundCacheFlushRegistry.ts",
 	"apps/mobile/src/session/utf8ByteLength.ts",
 	"apps/mobile/src/i18n/locales/**",
 	"apps/mobile/src/settings/appIconPreviews.generated.ts",

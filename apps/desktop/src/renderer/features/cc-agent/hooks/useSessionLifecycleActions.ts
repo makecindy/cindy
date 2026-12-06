@@ -61,7 +61,7 @@ import {
 import type { ListStatusFilter } from '@/lib/sessionService';
 import type { Session, SessionStatus } from '@/lib/ccAgent.types';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
-import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
+import { isTaskBusyArchiveBlockedError, type SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 
 const log = createLogger('useSessionLifecycleActions');
 
@@ -306,6 +306,8 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         }
         if (action === 'delete' && isRemoteSessionDeletionUnknown(err)) {
           toast.warning(t('ccAgent.sidebar.deleteUnconfirmed'));
+        } else if (action === 'archive' && isTaskBusyArchiveBlockedError(err)) {
+          toast.warning(t('ccAgent.sidebar.archiveBlocked.running'));
         } else {
           toast.error(action === 'delete' ? t('ccAgent.sidebar.deleteFailed') : t('ccAgent.sidebar.archiveFailed'));
         }

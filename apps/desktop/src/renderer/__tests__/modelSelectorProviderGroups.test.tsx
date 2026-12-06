@@ -1482,19 +1482,18 @@ describe('saved user routes', () => {
     expect(trigger.textContent).not.toContain('gemini-4-neon');
   });
 
-  // model-groups.md §推理强度：按钮显示所有启用来源共同的档位。旧用例只覆盖路由本身设档；
-  // 最小回归输入是路由未设档、两个来源都设 low。unit：从真实 ModelSelector 读取按钮。
-  it('shows the sources’ common effort on a saved route without a route default', () => {
+  // model-groups.md §推理强度：两个来源都设 low，只有旧路由未设默认时才沿用 low。unit：读取真实选择器按钮。
+  it.each([[undefined, 'low'], ['max', 'max']] as const)('shows the configured or legacy route default (%s)', (effort, expected) => {
     const route = routeConfig.routes[0];
     renderSelector({
       modelGroups: {
-        config: { routes: [{ ...route, effort: undefined, candidates: route.candidates.map((candidate) => ({ ...candidate, effort: 'low' })) }] },
+        config: { routes: [{ ...route, effort, candidates: route.candidates.map((candidate) => ({ ...candidate, effort: 'low' })) }] },
         active: { type: 'route', id: route.id },
         onSelect: vi.fn(),
       },
     });
     const trigger = screen.getByRole('button', { name: /大神/ });
-    expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBe('low');
+    expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBe(expected);
   });
 
   // 2026-11-29 用户裁决「只改这一个任务」：草稿选中路由时调的是这个任务的推理强度，按钮跟着写它，路由本身不动。
@@ -1629,9 +1628,8 @@ describe('saved user routes', () => {
     });
   });
 
-  // 2026-12-04 回归：混合分来源推理强度的自定义路由在草稿中展示「自定义」，点击中档即可提交本次任务覆写，
-  // 覆写后可通过「恢复自定义」清除覆写；进行中已落地态匹配当前运行来源（含合并供应商展开行）的独立 effort 标「路由默认」。
-  it('shows custom effort state for mixed per-source routes, allows committing medium and resetting, and uses matched merged candidate effort on settled tasks', async () => {
+  // 草稿取路由默认档，即使两个来源各设了别的档位；手动覆盖、待切换与落定具体来源各走自己的强度。
+  it('shows the configured route effort in a draft, supports task overrides and uses the matched source on a settled task', async () => {
     const onChange = vi.fn();
     const mixedConfig: ModelGroupsConfig = {
       routes: [
@@ -1639,7 +1637,7 @@ describe('saved user routes', () => {
           id: 'expert',
           name: '专家',
           strategy: 'order',
-          effort: 'medium',
+          effort: 'xhigh',
           candidates: [
             { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8', effort: 'high' },
             { agentKind: 'codex', providerId: 'openai', model: 'gpt-5', effort: 'low' },
@@ -1661,18 +1659,19 @@ describe('saved user routes', () => {
       },
     });
     const effortBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
-    expect(effortBtn.textContent).toContain('modelGroups.picker.customEffort');
+    expect(effortBtn.textContent).toContain('xhigh');
     await act(async () => fireEvent.click(effortBtn));
     const slider = await waitFor(() => {
       const found = document.querySelector('[data-effort-quick-menu] [role="slider"]');
       expect(found).toBeTruthy();
       return found as HTMLElement;
     });
-    expect(document.querySelector('[data-effort-quick-value="custom"]')?.textContent).toContain('modelGroups.picker.customEffort');
-    // 5 档中点为空心占位(index 2 = high)，按左键立即提交 medium，再按右键切到 high，不再被旧兜底值吞掉。
+    expect(document.querySelector('[data-effort-quick-value="xhigh"]')?.textContent).toContain('modelGroups.picker.routeDefault');
+    expect(onChange).not.toHaveBeenCalled();
+    // 即使默认档已经显示为 xhigh，按 Enter 仍可显式选作本次任务的统一档位。
+    await act(async () => fireEvent.keyDown(slider, { key: 'Enter' }));
+    expect(onChange).toHaveBeenLastCalledWith('xhigh');
     await act(async () => fireEvent.keyDown(slider, { key: 'ArrowLeft' }));
-    expect(onChange).toHaveBeenLastCalledWith('medium');
-    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
     expect(onChange).toHaveBeenLastCalledWith('high');
     draftView.unmount();
 
@@ -1689,7 +1688,9 @@ describe('saved user routes', () => {
         taskEffort: { value: 'medium', onChange },
       },
     });
-    await act(async () => fireEvent.click(document.querySelector('[data-composer-effort-trigger]') as HTMLElement));
+    const overrideBtn = document.querySelector('[data-composer-effort-trigger]') as HTMLElement;
+    expect(overrideBtn.textContent).toContain('medium');
+    await act(async () => fireEvent.click(overrideBtn));
     const resetBtn = await waitFor(() => {
       const found = document.querySelector('[data-effort-quick-reset]');
       expect(found).toBeTruthy();

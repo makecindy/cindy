@@ -231,6 +231,12 @@ it('does not offer batch steer on an older controlled host', async () => {
   // Host eligibility is authoritative even if this window's running status is delayed.
   await show({ projection: { ...live, queueSteerAll: { eligibleCount: 2 } }, isRunning: false, queueSteerActions: actions });
   expect(host.textContent).toContain('message.queue.steerAll');
+  // Main's execution-pause and blocking locks can arrive with a previously
+  // computed count; don't offer an action the host cannot execute.
+  for (const lock of ['execution-pause', 'profile-coexistence']) {
+    await show({ projection: { ...live, queueInteractionLocks: [lock], queueSteerAll: { eligibleCount: 2 } }, queueSteerActions: actions });
+    expect(host.textContent).not.toContain('message.queue.steerAll');
+  }
   await show({ projection: { ...live, pendingQueue: live.pendingQueue.slice(0, 1), queueSteerAll: { eligibleCount: 2 } },
     isRunning: true, queueSteerActions: actions });
   expect(host.textContent).not.toContain('message.queue.steerAll');
@@ -286,4 +292,42 @@ it.each([
   await act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent === 'message.queue.steerAll')!.click(); });
   expect(host.textContent).toContain('message.queue.steerAllConfirm');
   expect(host.textContent?.includes('message.queue.steerAllAutoReviewNotice')).toBe(visible);
+});
+
+// Unit: an execution-paused queue with visible pending items must surface the
+// paused banner + Resume action (and suppress steer-unsupported notice), while
+// disabling Resume if another blocking lock (e.g. profile-coexistence) is held.
+it('shows the paused banner for execution-pause and disables Resume when a blocking lock coexists', async () => {
+  const base = {
+    sessionId: 's1',
+    pendingQueue: [{ clientId: 'q1' }],
+    steerUnsupported: true,
+    steeringQueueClientIds: [],
+    queuePaused: false,
+    queueExpanded: false,
+    queueInteractionLocks: ['execution-pause'],
+    queueEditLocks: [],
+    queueAbortPending: false,
+    error: null,
+    errorRetryText: null,
+    credentialSwitchWait: null,
+  } as unknown as InputProjection;
+
+  await show({ projection: base, isRunning: true });
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="queue.inline.steerUnsupportedNotice"]')).toBeNull();
+  expect(button('resume').disabled).toBe(false);
+  await act(async () => button('resume').click());
+  expect(resume).toHaveBeenCalledOnce();
+
+  await show({
+    projection: { ...base, queueInteractionLocks: ['execution-pause', 'profile-coexistence'] },
+    isRunning: false,
+  });
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).not.toBeNull();
+  expect(button('resume').disabled).toBe(true);
+  expect(button('resume').title).toBe('message.queuePresentation.row.interactionLocked');
+
+  await show({ projection: { ...base, pendingQueue: [] }, isRunning: false });
+  expect(host.querySelector('[data-testid="queue.inline.pausedBanner"]')).toBeNull();
 });

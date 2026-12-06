@@ -123,7 +123,8 @@
       "modeSpeech": "音声合成",
       "modeSpeechShort": "チャットモデルと TTS 読み上げ",
       "restoreFollowGlobal": "グローバル設定に戻す",
-      "companionOverrideFootnote": "ここでは会話方式と音色の上書きのみ保存されます。モデルや話速はグローバル音声設定で管理します。"
+      "companionOverrideFootnote": "ここでは会話方式と音色の上書きのみ保存されます。モデルや話速はグローバル音声設定で管理します。",
+      "estimatedPerMinute": "約 {{price}} / 分（従量課金）"
     }
   },
   "piSubagentControl": {
@@ -330,6 +331,9 @@
     "groupSentNamed": "グループ「{{name}}」から送信",
     "groupSent": "グループから送信",
     "sourceGroupId": "グループ ID: {{id}}",
+    "groupRequestSent": "グループ「{{group}}」から · {{name}}",
+    "groupThreadSent": "「{{name}}」がグループチャット「{{group}}」のスレッドから送信",
+    "groupViewChat": "グループチャットを表示",
     "selectText": "テキストを選択",
     "you": "あなた",
     "recentActivity": "直近のアクティビティ"

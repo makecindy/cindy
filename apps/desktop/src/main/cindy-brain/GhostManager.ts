@@ -121,6 +121,7 @@ import {
 } from './pluginInstanceRegistryService.js';
 import {
   assertManagedPluginParentSync,
+  type ApprovedPluginSkillSnapshot,
   approvedCindyModelActionsField,
   approvedHarnessesField,
   runtimeDefaultOnField,
@@ -3167,6 +3168,47 @@ export class GhostManager {
    */
   async listAsync(): Promise<InstalledGhost[]> {
     return (await this.scanInstalledAsync()).ghosts;
+  }
+
+  /** Skill discovery cannot reconcile the plugin registry or recover mutations. */
+  async listApprovedSkillSnapshotsReadOnly(
+    allowManifest: (manifest: GhostManifest) => boolean,
+    expected?: ApprovedPluginSkillSnapshot,
+  ) {
+    const { contentRoot, stateRoot } = this.resolvePhysicalRoots(true);
+    const owner = this.ownerContextKeyForRoots(contentRoot, stateRoot);
+    const mutation = this.mutationTail;
+    const receipts = new GhostInstallReceiptStore(() => stateRoot);
+    const result: Array<ApprovedPluginSkillSnapshot & { items: NonNullable<GhostManifest['skill']>['items'] }> = [];
+    const entries = expected
+      ? [{ relId: expected.relId, dir: path.join(contentRoot, expected.relId) }]
+      : await this.listContentEntriesAsync(contentRoot);
+    for (const { relId, dir } of entries) {
+      const readActiveReceipt = () => {
+        if (!parsePluginInstallRelId(relId) || !assertManagedPluginParentSync(contentRoot, relId)
+          || classifyGhostDirEntrySync(dir) !== 'directory' || !this.effectiveEnabled(dir, true)
+          || receipts.readPendingMutationSync(relId).state !== 'missing') return undefined;
+        const approval = this.readApproval(relId, () => receipts.read(relId));
+        return approval.state === 'approved' && approval.receipt.enabled ? approval.receipt : undefined;
+      };
+      try {
+        const receipt = readActiveReceipt();
+        if (!receipt?.manifest.skill?.items.length || findFeatureRetirement(receipt.manifest)
+          || !allowManifest(receipt.manifest)) continue;
+        const { revision, skillContentSha256 } = receipt;
+        const root = receipts.skillSnapshotRoot(relId, revision);
+        if (expected && (expected.revision !== revision || expected.root !== root
+          || !isDeepStrictEqual(expected.skillContentSha256, skillContentSha256))) continue;
+        if (!await receipts.skillSnapshotMatchesReceipt(receipt, root)) continue;
+        const current = readActiveReceipt();
+        if (current?.revision === revision && isDeepStrictEqual(current.skillContentSha256, skillContentSha256)) {
+          result.push({ relId, revision, root, skillContentSha256, items: receipt.manifest.skill.items });
+        }
+      } catch { /* A missing or unsafe plugin directory cannot authorize a read. */ }
+    }
+    const current = this.resolvePhysicalRoots(true);
+    return this.ownerContextKeyForRoots(current.contentRoot, current.stateRoot) === owner
+      && this.mutationTail === mutation ? result : [];
   }
 
   /** Topic discovery only; never use these candidates to authorize execution. */

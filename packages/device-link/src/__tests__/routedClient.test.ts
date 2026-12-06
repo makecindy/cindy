@@ -232,6 +232,61 @@ describe('RoutedDeviceLinkClient', () => {
     expect(legacy.sent.some((f) => f.kind === 'invoke')).toBe(!newer);
     client.stop();
   });
+  // #15726: a mixed-version peer advertised V2 before first enrollment, then restarted with V2 off.
+  // The controller stays running. Its next business read needs a fresh handshake with that peer.
+  it.each(['inbound', 'outbound'])('renegotiates an unsigned %s V2 hint after the peer returns to Device Link', async (direction) => {
+    const sockets: FakeWs[] = [];
+    const options = (url: string): DeviceLinkClientOptions => ({
+      getWsUrl: () => url, getToken: async () => 'unit-token',
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => { const socket = new FakeWs(address, headers); sockets.push(socket); return socket; },
+    });
+    const peer = 'never-enrolled';
+    let directoryReady = direction === 'outbound';
+    const client = new RoutedDeviceLinkClient(options(RELAY), undefined, {
+      active: () => true, useForPeer: id => directoryReady && id === peer, probeForPeer: () => false,
+      primaryCapability: 'agent-net-node-v2', options: options(OFFICIAL),
+      openOnPrimary: async () => { throw new Error('session unavailable'); },
+    });
+    client.onFrame(frame => {
+      if (frame.kind === 'link-open' && frame.src && frame.id) client.sendLinkAccept(frame.src, frame.id, { appVersion: '1', allowlistHash: 'unit' });
+    });
+    client.start();
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      const legacy = sockets.find(socket => socket.url === OFFICIAL)!;
+      for (const socket of sockets) socket.ack();
+      if (direction === 'outbound') {
+        const first = expect(client.openLink(peer, {})).rejects.toThrow('session unavailable');
+        await vi.advanceTimersByTimeAsync(1);
+        const initial = legacy.sent.find(frame => frame.kind === 'link-open')!;
+        legacy.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: initial.id, src: peer,
+          payload: { appVersion: '1', allowlistHash: 'unit', capabilities: ['agent-net-node-v2'] } });
+        await first;
+      } else {
+        legacy.push({ v: PROTOCOL_VERSION, kind: 'link-open', id: 'incoming', src: peer,
+          payload: { controllerName: 'peer', protocolVersion: PROTOCOL_VERSION, appVersion: '1', capabilities: ['agent-net-node-v2'] } });
+        expect(legacy.sent.some(frame => frame.kind === 'link-accept' && frame.id === 'incoming')).toBe(true);
+        directoryReady = true;
+      }
+      const probeCount = legacy.sent.filter(frame => frame.kind === 'link-open').length;
+      const restored = client.openLink(peer, {});
+      void restored.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(1);
+      const probes = legacy.sent.filter(frame => frame.kind === 'link-open');
+      expect(probes).toHaveLength(probeCount + 1);
+      legacy.push({ v: PROTOCOL_VERSION, kind: 'link-accept', id: probes[probeCount].id, src: peer,
+        payload: { appVersion: '1', allowlistHash: 'unit' } });
+      await restored;
+      const read = client.invoke(peer, { channel: 'local-db:sessions:list', args: [] });
+      await vi.advanceTimersByTimeAsync(1);
+      const invokes = sockets.flatMap(socket => socket.sent.filter(frame => frame.kind === 'invoke'));
+      expect(invokes).toHaveLength(1);
+      expect(legacy.sent).toContain(invokes[0]);
+      legacy.push({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: peer, id: invokes[0].id, payload: { ok: true, result: ['session'] } });
+      await expect(read).resolves.toMatchObject({ ok: true, result: ['session'] });
+    } finally { client.stop(); }
+  });
   // 2026-11-17: a peer probed during its restart attests the newer transport before it is reachable there; the host opens the link
   // on its own channel to that peer (Agent-Net sessions) instead of queueing a link-open frame on the main connection.
   it('lets the host re-open a peer that prefers the main connection on its own channel, or fall back to the main connection', async () => {

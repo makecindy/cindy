@@ -1,3 +1,4 @@
+import { isSilencedTurnEvent } from '../maker-ipc/turnNotificationState.js';
 import { scheduledBillingHold, rejectScheduledBilling, claimScheduledBillingNotice } from './billingHolds.js';
 import { isGrokBillingRejection } from '../../shared/usageLimitRecovery.js';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
@@ -645,6 +646,7 @@ interface TurnCompletionWaiter {
   stopListening: () => void;
   getAssistantText: () => string;
   finalTextMatchesStream: () => boolean;
+  isSilentCompletion: () => boolean;
 }
 
 interface TurnCompletionWaiterOptions {
@@ -670,6 +672,10 @@ interface SchedulerRunContextOwner {
 
 /** Execution ports supplied by the launcher; no desktop imports in the runner. */
 export interface SchedulerRunnerRuntime {
+  feishuDeliveryUnavailable?(): string;
+  scheduledFeishuTarget?(schedule: Schedule, row: SessionRowSnapshot | null): 'official' | 'personal' | undefined;
+  beginFeishuDelivery?(schedule: Schedule, runId: string, signal: AbortSignal, reload: () => Promise<Schedule | null>, kind: 'official' | 'personal'):
+    Promise<{ finish(text: string, silent?: boolean): Promise<string | undefined>; release(): void } | undefined>;
   remotePiNotFoundHint(): string;
   billingWaitMessage?(): string;
   terminalErrorText(data: unknown): string;
@@ -1262,6 +1268,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
    * 事件流进行中不能关;这里在 run 终态(done/error 已收)之后关,不冲突。
    */
   async fire(schedule: Schedule, ctx: FireContext, enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt']): Promise<FireResult> {
+    const savedDefinition = schedule;
     if (ctx.resumeSessionId) {
       // The original precheck may now say "nothing to do" because the agent
       // already applied effects. Resume its transcript, never replay that gate
@@ -1331,8 +1338,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
     try {
       throwIfFireAborted(ctx.signal, 'runner entry');
       return await withScheduledModelDispatch({ signal: ctx.signal, assertCurrent: ctx.assertFireContext },
-        () => this.fireInner(schedule, ctx, holder, enqueuePrompt));
+        () => this.fireInner(schedule, ctx, holder, enqueuePrompt, savedDefinition));
     } finally {
+      holder.feishuDelivery?.release();
       this.rejectedBillingProviders.delete(ctx.runId);
       closeQuietOutput?.();
       holder.releaseAgentSwitchLock?.();
@@ -1379,6 +1387,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     ctx: FireContext,
     holder: EphemeralSessionHolder,
     enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'],
+    savedDefinition = schedule,
   ): Promise<FireResult> {
     const waitingSessionId = await this.deps.findUsageLimitWait?.(schedule.id);
     throwIfFireAborted(ctx.signal, 'quota wait check');
@@ -1420,6 +1429,22 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
       if (target && target.status !== 'deleted') {
         await this.runtime.restoreScheduledTarget(schedule.targetSessionId, target, ctx.signal);
+      }
+    }
+
+    if (savedDefinition.targetSessionId && this.scheduler && this.runtime.beginFeishuDelivery &&
+        savedDefinition.executionMode !== 'script') {
+      let matched: 'personal' | 'official' | undefined;
+      try {
+        const row = boundTarget ?? (savedDefinition.source === 'bot'
+          ? await this.runtime.getSessionRowSnapshot(savedDefinition.targetSessionId).catch(() => null) : null);
+        matched = this.runtime.scheduledFeishuTarget?.(savedDefinition, row);
+        if (matched) holder.feishuDelivery = await this.runtime.beginFeishuDelivery(savedDefinition, ctx.runId, ctx.signal,
+          () => this.scheduler!.get(savedDefinition.id), matched);
+      } catch {
+        // Delivery preparation never owns model execution. Surface its failure at completion.
+        this.deps.logger.warn?.('[runner] could not prepare scheduled Feishu delivery');
+        if (matched) holder.feishuDelivery = { release() {}, finish: async () => this.runtime.feishuDeliveryUnavailable?.() ?? 'Feishu delivery unavailable' };
       }
     }
 
@@ -3383,7 +3408,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       session.id,
       runError,
       waiter.getAssistantText(),
-      waiter.finalTextMatchesStream(),
+      waiter.finalTextMatchesStream(), holder, waiter.isSilentCompletion(),
     );
   }
 
@@ -4278,7 +4303,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       sessionId,
       runError,
       assistantText,
-      activeWaiter?.finalTextMatchesStream() ?? false,
+      activeWaiter?.finalTextMatchesStream() ?? false, holder, activeWaiter?.isSilentCompletion(),
     );
   }
 
@@ -4824,7 +4849,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
     runError: string | undefined,
     assistantText: string,
     finalTextMatchesStream: boolean,
+    holder: EphemeralSessionHolder,
+    silentCompletion = false,
   ): Promise<FireResult> {
+    if (!ctx.signal.aborted && !this.scheduler?.isRunAbandoned?.(ctx.runId) && sessionId === schedule.targetSessionId && holder.feishuDelivery) {
+      const silent = !runError && (silentCompletion || !!this.scheduler?.isRunSilenced(ctx.runId));
+      const deliveryError = await holder.feishuDelivery.finish(runError || silent ? '' : assistantText, silent);
+      if (deliveryError) runError = [runError, deliveryError].filter(Boolean).join('\n');
+    }
     const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
     const rejectedProvider = this.rejectedBillingProviders.get(ctx.runId);
     if (runError && rejectedProvider && isGrokBillingRejection({ message: runError })) {
@@ -4985,6 +5017,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const billingOwner = captureDataOwnerBroadcastScope();
     let assistantText = '';
     let finalTextMatchesStream = false;
+    let silentCompletion = false;
     let streamContainsHiddenText = false;
     // A non-empty full-text snapshot (`isFullText`, e.g. a completed Codex or
     // Pi item) is already a sealed transcript row; deltas that follow it start a
@@ -5210,6 +5243,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             );
             return;
           }
+          silentCompletion = isSilencedTurnEvent(sessionId, ev);
           if (isSilentStopDone) {
             this.deps.logger.info?.(
               '[runner] silent-stop done deferred; waiting for auto-resume or settled',
@@ -5344,6 +5378,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         stopListeningTurn = undefined;
       },
       getAssistantText: (): string => assistantText,
+      isSilentCompletion: () => silentCompletion,
       finalTextMatchesStream: (): boolean => finalTextMatchesStream,
     };
   }
@@ -5494,7 +5529,7 @@ function buildScheduledRunContextInstruction(
     `firedAtUtc: ${new Date(ctx.firedAt).toISOString()}`,
     `firedAtInScheduleTimezone: ${firedAtInScheduleTimezone}`,
     'These timestamps identify when this run was triggered, not when a queued run started processing. Use the task instructions to determine the requested time range.',
-    'Unattended: nobody is watching this run. Do not call blocking ask_user_question / request_user_input — finish this run with a stated default. When a decision genuinely needs the user’s input, you may ask asynchronously via your non-blocking async question tool (request_user_input_async or ask_user_question_async, if available; check manage_user_questions first to avoid duplicating an unanswered question from an earlier round) and/or offer clickable cindy-ui send buttons, and still summarize the open question in the final report. In plan mode the plan review cannot be approved automatically: put the plan in the final report and leave execution to the owner.',
+    'Unattended: nobody is watching this run. Do not call blocking ask_user_question / request_user_input — finish this run with a stated default. When a decision genuinely needs the user’s input, you may ask asynchronously via your non-blocking async question tool (request_user_input_async or ask_user_question_async, if available; check manage_user_questions first to avoid duplicating an unanswered question from an earlier round) and/or offer clickable cindy-ui send buttons, and still summarize the open question in the final report. In plan mode the plan review cannot be approved automatically: put the plan in the final report and leave execution to the user.',
   ].join('\n');
 }
 
@@ -5560,6 +5595,7 @@ function throwIfFireAborted(signal: AbortSignal, stage: FireAbortStage): void {
  * 用 per-call 对象而非实例字段:并发 fire(多任务同 tick 触发)互不串扰。
  */
 interface EphemeralSessionHolder {
+  feishuDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginFeishuDelivery']>>>;
   assertOwner?: () => void;
   ownerScope?: ReturnType<typeof captureDataOwnerBroadcastScope>;
   /** 这次新建任务按模式选来源时的凭据，随建任务参数交给 bootstrapSession(model-groups/sessionStart.ts)。 */

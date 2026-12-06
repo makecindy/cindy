@@ -32,6 +32,7 @@ import {
   readAgentInputReferences,
   type AgentInputReference,
   type AgentSendToSessionHint,
+  type ModelRecoveryAction,
 } from '@cindy/maker-shared/agent-input-projection';
 
 export type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
@@ -200,6 +201,8 @@ export interface AgentInputClearBoundaryOpts {
  * 而不是让 renderer 引用 main 的常量——这样以后调整上限，旧记录仍显示当时的值。
  */
 export interface AutoResumeInfo {
+  /** Display only. A confirmed destination is carried separately in agentSwitch. */
+  recoveryAction?: ModelRecoveryAction;
   /** One retry after the Gemini per-minute input limit, independent of subscription reset. */
   geminiInputRetry?: true;
   /** 中断原文（terminal error 的 message，通常是 SDK 的英文文案）。 */
@@ -430,6 +433,8 @@ export interface AgentInputQueuedMessage {
         displayText?: string;
         /** 发出本条的 Lead / Worker 会话；接收方据此渲染可点击的来源标签。老快照没有。 */
         senderSessionId?: string;
+        /** 发出本条消息时，来源任务中对应那一段对话的锚点消息 clientId（仅用于点击定位）。 */
+        senderMessageClientId?: string;
         autoBridge?: true;
         autoBridgeBatchCount?: number;
       }
@@ -453,6 +458,8 @@ export interface AgentInputQueuedMessage {
          */
         kind: 'session';
         senderSessionId: string;
+        /** 发出本条消息时，来源任务中对应那一段对话的锚点消息 clientId（仅用于点击定位）。 */
+        senderMessageClientId?: string;
         /** 原始可编辑正文；单独保留以兼容未来可能加入的派发包装。 */
         displayText: string;
         /**
@@ -469,7 +476,7 @@ export interface AgentInputQueuedMessage {
          */
         groupThread?: MessageSourceGroupThread;
         /**
-         * 本机主人在群里交给「群里的 Cindy」的请求，送进这台电脑上这个群的普通任务（bot-group-chat.md
+         * 本机用户在群里交给「群里的 Cindy」的请求，送进这台电脑上这个群的普通任务（bot-group-chat.md
          * 「群里的 Cindy」）。标签与 `[消息来源]` 写出是谁、在哪个群；没有来源任务（senderSessionId 为空）。
          */
         groupRequest?: MessageSourceGroupRequest;

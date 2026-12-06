@@ -629,7 +629,11 @@ async function requestAutoRelaunch(
     lastAutoRelaunchBlockReason = null;
     autoRelaunchInProgress = true;
     log.info('auto relaunch conditions met (%s), applying update v%s', reason, readyVersion ?? '<unknown>');
-    void executeRelaunch(theme);
+    if (useStartupPolicy) {
+      void executeRelaunch(theme);
+    } else {
+      void executeRelaunch(theme, { deferIfSubagentActive: true });
+    }
     return { accepted: true };
   } finally {
     autoRelaunchDecisionDepth = Math.max(0, autoRelaunchDecisionDepth - 1);
@@ -1898,7 +1902,11 @@ async function reclaimSubagentRunnersOnce(agentHome: string): Promise<boolean> {
  * another round, up to a hard ceiling. Failing to reach it cancels the
  * relaunch, which is the same verdict as failing to reclaim.
  */
-async function reclaimSubagentRunnersForRelaunch(): Promise<boolean> {
+type SubagentRelaunchGateResult = 'reclaimed' | 'deferred' | 'unconfirmed';
+
+async function reclaimSubagentRunnersForRelaunch(
+  options: { deferIfActive?: boolean } = {},
+): Promise<SubagentRelaunchGateResult> {
   const agentHome = path.join(app.getPath('userData'), 'pi-agent-home');
   // Close the door before the first sweep, not after the last one. The spawn
   // that has to be prevented happens inside the Pi process, in an extension the
@@ -1909,23 +1917,40 @@ async function reclaimSubagentRunnersForRelaunch(): Promise<boolean> {
     log.error('Could not raise the Subagent launch fence: %s', String(err));
     return null;
   });
-  if (!releaseSubagentLaunchFence) return false;
+  if (!releaseSubagentLaunchFence) return 'unconfirmed';
+  if (options.deferIfActive) {
+    // Unattended auto-relaunch must yield instead of sending stop/kill signals
+    // if a durable Pi Subagent started in the window between the idle busy
+    // probe and raising the launch fence above.
+    let activeAfterFence: boolean;
+    try {
+      activeAfterFence = hasActivePiSubagentRunsSync(agentHome, { hostPid: process.pid });
+    } catch (err) {
+      log.warn(
+        'Subagent activity re-check after launch fence failed; deferring unattended relaunch: %s',
+        String(err),
+      );
+      return 'deferred';
+    }
+    if (activeAfterFence) return 'deferred';
+  }
   const deadline = Date.now() + SUBAGENT_RECLAIM_TOTAL_MS;
   for (let round = 1; round <= SUBAGENT_RECLAIM_MAX_ROUNDS; round += 1) {
-    if (!await reclaimSubagentRunnersOnce(agentHome)) return false;
+    if (!await reclaimSubagentRunnersOnce(agentHome)) return 'unconfirmed';
     let stillActive: boolean;
     try {
       stillActive = hasActivePiSubagentRunsSync(agentHome, { hostPid: process.pid });
     } catch (err) {
       // An unreadable agent home cannot be called stable.
       log.error('Subagent stability re-check failed: %s', String(err));
-      return false;
+      return 'unconfirmed';
     }
-    if (!stillActive) return true;
+    if (!stillActive) return 'reclaimed';
+    if (options.deferIfActive) return 'deferred';
     log.warn('A durable Subagent run appeared after reclaim round %d; retrying', round);
     if (Date.now() >= deadline) break;
   }
-  return false;
+  return 'unconfirmed';
 }
 
 /**
@@ -2108,6 +2133,12 @@ interface RelaunchOptions {
    * spawns. Returning false keeps the patch staged and does not restart.
    */
   shouldProceed?: () => boolean;
+  /**
+   * Unattended idle auto-relaunch only: once the Pi Subagent launch fence is
+   * raised, re-check for active runners before sending stop signals and defer
+   * with the staged patch intact if any are found.
+   */
+  deferIfSubagentActive?: boolean;
 }
 
 async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOptions): Promise<void> {
@@ -2128,6 +2159,9 @@ async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOption
     if (!isRelaunching) {
       cancelStartupUpdateMarkers();
       await clearSubagentLaunchFence();
+      if (autoRelaunchDecisionDepth === 0 && !autoRelaunchInProgress) {
+        flushDeferredStagedPatchClear();
+      }
     }
   }
 }
@@ -2246,7 +2280,20 @@ async function executeRelaunchUnguarded(
   //
   // A runner we cannot confirm stopped holds direct BYOM credentials inherited
   // through its spawn env, and the relaunched app has no handle to it.
-  if (!await reclaimSubagentRunnersForRelaunch()) {
+  const subagentGate = await reclaimSubagentRunnersForRelaunch({
+    deferIfActive: options?.deferIfSubagentActive,
+  });
+  if (subagentGate === 'deferred') {
+    log.info(
+      'executeRelaunch() deferred — active PI Subagent run detected after launch fence; patch remains staged',
+    );
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    lastAutoRelaunchBlockReason = 'busy';
+    markRecentBusyActivity();
+    return;
+  }
+  if (subagentGate !== 'reclaimed') {
     log.error(
       'executeRelaunch() cancelled — PI Subagent runners could not be confirmed stopped; '
       + 'update relaunch aborted rather than leaving them running unsupervised',

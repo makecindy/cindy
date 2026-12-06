@@ -1,6 +1,7 @@
+import { memberContextMenuHandlers } from './BotGroupMemberContextMenu';
 import { BotGroupProcess } from './BotGroupProcess';
 import { Bot, FileText } from 'lucide-react';
-import { groupShareSpeaker } from '@cindy/maker-shared/botGroupPresentation';
+import { canMentionBotGroupMember, groupShareSpeaker } from '@cindy/maker-shared/botGroupPresentation';
 import { InlineReferenceChip } from '@/components/chat/InlineReferenceChip';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPasteText';
@@ -25,7 +26,18 @@ import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPast
  */
 import type { BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
-import { memo, useMemo, useEffect, useState, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react';
+import {
+  memo,
+  useMemo,
+  useEffect,
+  useState,
+  useLayoutEffect,
+  useRef,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type Ref,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, CircleAlert, CornerDownRight, RefreshCcw } from 'lucide-react';
 import { BotGroupCapabilityNotice } from './BotGroupCapabilityNotice';
@@ -296,7 +308,7 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
 
 // ---- Pieces ----------------------------------------------------------------------------
 
-/** Quiet pill after an author name (负责人, 第 k 步, 某某的主人, 部门). */
+/** Quiet pill after an author name (负责人, 第 k 步, 带了某某, 部门). */
 export function BotGroupNameTag({ children, title }: { children: ReactNode; title?: string }) {
   return (
     <Badge title={title} className="max-w-[12rem] truncate">
@@ -350,11 +362,11 @@ export interface BotGroupTimelineItemProps {
   /** Fold compact date + clock into this row's timestamp instead of a centered date divider. */
   inlineDate?: boolean;
   timelineDay?: number;
-  /** Author name as this reader sees it (`伙伴名 (主人昵称)` where it applies). */
+  /** Author name as this reader sees it (`伙伴名 (所属用户昵称)` where it applies). */
   authorName: string;
   /** Avatar identity of the author (the organizer on a 安排卡). */
   avatar?: { name: string; avatar: string | null; avatarUrl?: string | null; avatarColor: string | null };
-  /** Bots a human author brought into the group: 「某某的主人」. */
+  /** Bots a human author brought into the group: 「带了某某」. */
   ownerOf?: string;
   /** Same-organization colleague leaf department (strictly same-org viewers only). */
   department?: string;
@@ -414,6 +426,12 @@ export interface BotGroupTimelineItemProps {
   onPlanAutoContinue?: (planId: string, on: boolean) => void;
   /** Deduplicated names when consecutive `member-joined` system notices are collapsed onto this row. */
   joinedNames?: readonly string[];
+  /** Whether the group's own Cindy is enabled (decides if its avatar/name can be directly @-mentioned). */
+  assistantEnabled?: boolean;
+  /** Left-click avatar/name inserts `@member ` into the active composer. */
+  onMentionMember?: (memberId: string) => void;
+  /** Right-click (or ContextMenu / Shift+F10) on avatar/name opens the shared member context menu. */
+  onMemberContextMenu?: (member: BotGroupMemberView, x: number, y: number, origin: HTMLElement) => void;
 }
 
 function Row({ message, highlighted, focusable, entering, block, children, firstRow = true, thread = false }: {
@@ -781,15 +799,73 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   }
   // A legacy plan is signed by its human creator; present the organizer without changing authorship.
   const isPlanCard = message.kind === 'plan';
+  const authorMemberId = isPlanCard ? props.plan?.organizerBotId : message.authorBotId;
+  const authorMember = authorMemberId ? members.find(member => member.botId === authorMemberId) : undefined;
+  const canMentionAuthor = !sharing && Boolean(props.onMentionMember) && canMentionBotGroupMember(authorMember, {
+    assistantEnabled: props.assistantEnabled,
+    readOnly: props.readOnly,
+  });
+  const menu = memberContextMenuHandlers(authorMember, sharing ? undefined : props.onMemberContextMenu);
+  const mentionAuthor = canMentionAuthor && authorMember ? () => props.onMentionMember!(authorMember.botId) : undefined;
+  const keepComposerFocus = mentionAuthor ? (event: ReactMouseEvent<HTMLElement>) => {
+    if (event.button === 0) event.preventDefault();
+  } : undefined;
+  const authorActionLabel = t(mentionAuthor ? 'bots.groupChat.mention.memberAction' : 'bots.list.moreActions', { name: resolvedAuthorName });
   const authorAvatarNode = attribution ? <>
-    <span {...{ [SHARE_EXCLUDE_ATTR]: '' }} className="contents"><GroupMaskMessageAvatar messageId={message.id} attribution={attribution} /></span>
+    <span {...{ [SHARE_EXCLUDE_ATTR]: '' }} className="contents">
+      <GroupMaskMessageAvatar
+        messageId={message.id}
+        attribution={attribution}
+        ariaHasPopup={menu ? 'menu' : undefined}
+        onMouseDown={keepComposerFocus}
+        onClick={mentionAuthor ?? menu?.openAtTrigger}
+        onContextMenu={menu?.onContextMenu}
+        onKeyDown={menu?.onKeyDown}
+      />
+    </span>
     {exportAuthor && <span {...{ [SHARE_IDENTITY_ATTR]: 'show' }} style={{ display: 'none' }} className="inline-flex">
       <BotAvatar bot={attribution.self} size="sm" />
     </span>}
-  </> : <BotAvatar bot={resolvedAvatar} size="sm" />;
+  </> : mentionAuthor || menu ? (
+    <button
+      type="button"
+      data-testid={mentionAuthor ? 'bot-group-author-avatar-mention' : undefined}
+      aria-label={authorActionLabel}
+      aria-haspopup={menu ? 'menu' : undefined}
+      onMouseDown={keepComposerFocus}
+      onClick={mentionAuthor ?? menu?.openAtTrigger}
+      onContextMenu={menu?.onContextMenu}
+      onKeyDown={menu?.onKeyDown}
+      className="inline-flex shrink-0 cursor-pointer rounded-full outline-none transition-opacity duration-[var(--motion-fast)] hover:opacity-85 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+    >
+      <BotAvatar bot={resolvedAvatar} size="sm" />
+    </button>
+  ) : <BotAvatar bot={resolvedAvatar} size="sm" />;
   const authorHeaderContent = (
     <>
-      <span title={thread ? resolvedAuthorName : undefined} className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]">{resolvedAuthorName}</span>
+      {mentionAuthor || menu ? (
+        <button
+          type="button"
+          data-testid={mentionAuthor ? 'bot-group-author-name-mention' : undefined}
+          aria-label={authorActionLabel}
+          aria-haspopup={menu ? 'menu' : undefined}
+          title={thread ? resolvedAuthorName : undefined}
+          onMouseDown={keepComposerFocus}
+          onClick={mentionAuthor ?? menu?.openAtTrigger}
+          onContextMenu={menu?.onContextMenu}
+          onKeyDown={menu?.onKeyDown}
+          className="min-w-0 cursor-pointer truncate rounded-lg text-left text-13 font-medium leading-[1.54] text-[var(--text-primary)] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        >
+          {resolvedAuthorName}
+        </button>
+      ) : (
+        <span
+          title={thread ? resolvedAuthorName : undefined}
+          className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]"
+        >
+          {resolvedAuthorName}
+        </span>
+      )}
       {props.external ? <BotGroupExternalBadge /> : null}
       {props.department ? <BotGroupNameTag title={props.departmentPath ?? props.department}>{props.department}</BotGroupNameTag> : null}
       {isPlanCard ? <BotGroupOrganizerTag /> : null}

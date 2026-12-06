@@ -123,7 +123,8 @@
       "modeSpeech": "語音合成",
       "modeSpeechShort": "承本事模型配 TTS 朗讀",
       "restoreFollowGlobal": "復歸隨全域",
-      "companionOverrideFootnote": "此處唯存此夥伴之對談法與音色別定；模型、語速與逐句朗讀皆統於全域語音之設。"
+      "companionOverrideFootnote": "此處唯存此夥伴之對談法與音色別定；模型、語速與逐句朗讀皆統於全域語音之設。",
+      "estimatedPerMinute": "約 {{price}} / 分，按實用計費"
     }
   },
   "piSubagentControl": {
@@ -330,6 +331,9 @@
     "groupSentNamed": "遣自群議「{{name}}」",
     "groupSent": "遣自群議",
     "sourceGroupId": "群議 ID：{{id}}",
+    "groupRequestSent": "自群「{{group}}」· {{name}}",
+    "groupThreadSent": "「{{name}}」於群聊「{{group}}」之話題所遣",
+    "groupViewChat": "觀群議",
     "selectText": "選文字",
     "you": "君",
     "recentActivity": "近事"

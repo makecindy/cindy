@@ -214,6 +214,8 @@ export interface ReviewStartHandlerDeps {
     reviewerSessionId: string;
     /** Labels the Reviewer input as sent from its source task, a durable way back. */
     sourceSessionId: string;
+    /** Review card in the source task; clicking the Reviewer's source label jumps back to it. */
+    sourceCardClientId?: string;
     runId: string;
     /** Display text for the Reviewer task's first message. */
     prompt: string;
@@ -676,6 +678,7 @@ export function registerReviewStartHandler(
           await deps.persistReviewerPrompt({
             reviewerSessionId,
             sourceSessionId: request.sourceSessionId,
+            sourceCardClientId,
             runId,
             prompt: prepared.inputSummary || prepared.prompt,
             sourceAgentKind: preparedSourceAgentKind,

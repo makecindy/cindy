@@ -96,7 +96,7 @@ type DispatchResult =
   | { ok: false; errorCode: string; message: string };
 
 /** `permissionSynced`: the lane was reused and its permission reconciled just now (`syncLanePermission`). */
-type LaneResult = { ok: true; sessionId: string; created?: boolean; replacedSessionId?: string; permissionSynced?: boolean } | { ok: false; errorCode: string; message: string };
+type LaneResult = { ok: true; sessionId: string; workingDir?: string; created?: boolean; replacedSessionId?: string; permissionSynced?: boolean } | { ok: false; errorCode: string; message: string };
 
 interface TurnExecution {
   instanceId: string;
@@ -152,6 +152,7 @@ export interface BotGroupChatServiceDeps {
     /** Project selected on the executing device (§7.5); chat-only lanes use a separate cwd. */
     projectDir?: string;
     continueConversation?: boolean;
+    modelRoute?: import('../../shared/groupBotSettings.js').GroupBotModelRouteOverride | null;
   }) => Promise<LaneResult>;
   refineTopicTitle?: (sessionId: string, initialTitle: string | undefined, topic: GroupTaskTopic) => void;
   /** Live native context identity; absent/unknown means background must be restored. */
@@ -571,9 +572,9 @@ export function buildMemberTurnPrompt(input: {
 }): string {
   const lines = [
     `[Cindy group chat "${input.groupName.replace(/["\\\r\n]/g, ' ')}"]`,
-    `You are ${input.botName}, one participant in this group chat with the user (your owner)${
+    `You are ${input.botName}, one participant in this group chat with the user${
       input.peerNames.length > 0 ? ` and your buddies ${input.peerNames.join(', ')}` : ''
-    }.`,
+    }. Address participants directly by name; never use master/servant terms.`,
   ];
   if (input.mentioned === 'you') lines.push('The user mentioned you, so answer this time.');
   if (input.mentioned === 'everyone') lines.push('The user asked everyone in the group to answer.');

@@ -21,8 +21,10 @@ vi.mock('../device-link/crossProcessLock.js', () => ({
     action: (lease: { held: boolean }) => unknown,
   ) => action({ held: true }),
 }));
+import { wallpaperPlaylist } from '../wallpaper-playlist-store';
 import { customWallpaperStore, readCustomWallpaperUrl } from '../custom-wallpaper-settings';
 import {
+  updateAppearanceSettingsAtomic,
   readAppearanceSettings,
   resetAppearanceSettings,
   writeAppearanceSettingsPatch,
@@ -38,6 +40,22 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(h.dir, { recursive: true, force: true }));
 
 describe('profile-wide wallpaper preference', () => {
+  // #15799: plugin media updates and app-settings reset share the persisted appearance owner.
+  // Exercise the real profile stores with a selected playlist item. Tier: unit.
+  it('returns explicit wallpaper selection and reset to single mode while retaining adjustments', async () => {
+    const active = { entries: [{ key: 'dune-dawn', name: '' }], current: 'dune-dawn', trigger: 'interval' as const };
+    await wallpaperPlaylist.writePatchAtomic(active);
+    await writeAppearanceSettingsPatch({ wallpaperVisibility: 0.64, wallpaperBlur: 7 });
+    expect(readAppearanceSettings()).toMatchObject({ wallpaperId: 'dune-dawn', singleWallpaperUrlDuringPlaylist: '' });
+    await customWallpaperStore.writePatchAtomic({ url: urlA });
+    expect(readAppearanceSettings().singleWallpaperUrlDuringPlaylist).toBe(urlA);
+    const selected = await updateAppearanceSettingsAtomic(() => ({ wallpaperId: 'custom' }));
+    expect(selected).toMatchObject({ wallpaperId: 'custom', customWallpaperUrl: urlA });
+    expect(wallpaperPlaylist.readStrict()).toMatchObject({ entries: active.entries, current: null, trigger: 'manual' });
+    await wallpaperPlaylist.writePatchAtomic(active);
+    expect((await resetAppearanceSettings()).wallpaperId).toBe('none');
+    expect(wallpaperPlaylist.readStrict().current).toBeNull();
+  });
   // Unit persistence regression: upgrade reads must leave the old file untouched;
   // a desktop opt-in survives reread without rewriting artwork or other settings.
   it('persists desktop visibility separately and removes only its override on reset', async () => {

@@ -15,7 +15,7 @@ import {
 } from '@/features/device-link/remoteProjectsStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import type { Session } from '@/lib/ccAgent.types';
-import { buildSessionDeepLink } from '@/lib/deepLink';
+import { buildSessionDeepLink, buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
 import { isInteractiveSessionNavigationMode, useSessionNavigationMode } from './embeddedSessionNavigation';
@@ -41,6 +41,7 @@ export function SessionOriginChip({ session }: { session: Session }) {
   const delegatingBot = useSessionDelegatingBot(session);
   const origin = session.createdBySession;
   const senderSessionId = origin?.sessionId;
+  const originMessageClientId = origin?.messageClientId;
   const sourceTarget = parseSourceSessionTarget(senderSessionId);
   const hostDeviceId = session.deviceLinkDeviceId ?? getStickySessionDeviceId(session.id);
   const liveTitle = useLiveOriginTitle(
@@ -49,7 +50,11 @@ export function SessionOriginChip({ session }: { session: Session }) {
   );
   const { openTarget: openCrossDeviceTarget } = useSessionLinkTarget(
     sourceTarget?.deviceId
-      ? buildSessionDeepLink(sourceTarget.sessionId, { deviceId: sourceTarget.deviceId })
+      ? originMessageClientId
+        ? buildSessionMessageDeepLink(sourceTarget.sessionId, originMessageClientId, {
+            deviceId: sourceTarget.deviceId,
+          })
+        : buildSessionDeepLink(sourceTarget.sessionId, { deviceId: sourceTarget.deviceId })
       : '',
   );
   const botCanonicalSessionId =
@@ -89,7 +94,22 @@ export function SessionOriginChip({ session }: { session: Session }) {
       return;
     }
     if (hostDeviceId) remoteProjectsStore.pinSessionOrigin(hostDeviceId, sourceTarget.sessionId);
-    navigate(`/cc-agent/${encodeURIComponent(sourceTarget.sessionId)}`);
+    const route = `/cc-agent/${encodeURIComponent(sourceTarget.sessionId)}`;
+    if (originMessageClientId) {
+      navigate(route, {
+        state: {
+          searchJump: {
+            kind: 'conversation-search',
+            sessionId: sourceTarget.sessionId,
+            messageId: originMessageClientId,
+            messageIdKind: 'clientId',
+            messageClientId: originMessageClientId,
+          },
+        },
+      });
+      return;
+    }
+    navigate(route);
   };
 
   if (!canNavigate) {

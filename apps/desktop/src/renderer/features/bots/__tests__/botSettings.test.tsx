@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => {
   onboarding: false,
   selectableDevices: [] as Array<{ deviceId: string; name: string; platform: string; online: boolean }>,
   readSession: sessionGet,
+  locationState: null as unknown,
   initialSearch: '' as string,
   listCustomMcpServers: vi.fn<(context?: CustomMcpListContext) => Promise<CustomMcpListResult>>(),
   getSession: sessionGet,
@@ -77,6 +78,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
   return {
     ...actual,
     useParams: () => mocks.params,
+    useLocation: () => ({ state: mocks.locationState }),
     useNavigate: () => mocks.navigate,
     useSearchParams: () => {
       const [params, setParams] = useState(() => new URLSearchParams(mocks.initialSearch));
@@ -250,6 +252,7 @@ beforeEach(() => {
   mocks.openPath.mockReset();
   mocks.openPath.mockResolvedValue({ success: true });
   mocks.initialSearch = '';
+  mocks.locationState = null;
   mocks.profiles = [];
   mocks.profilesLoaded = true;
   mocks.profileLoadError = false;
@@ -361,6 +364,23 @@ describe('Bot entry after deletion', () => {
     render(<BotsHomeView />);
     expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1', { replace: true });
     expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  // /bots 命中含健康 canonical 会话的伙伴时，直接跳往 /bots/:id/session/:sid（带直达标记），
+  // 不绕行 /bots/:id 再触发二次 sessionService.get。
+  it('redirects /bots directly to the active canonical session when the entry target already has one', () => {
+    mocks.profiles = [
+      bot({
+        canonicalSessionId: 'session-1',
+        sessions: [{ id: 'session-1', kind: 'chat', role: 'canonical', status: 'active', title: 'PR steward', updatedAt: 1 }],
+      }),
+    ];
+    render(<BotsHomeView />);
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1/session/session-1', {
+      replace: true,
+      state: { botDirectEntry: true },
+    });
+    expect(mocks.readSession).not.toHaveBeenCalled();
   });
 
   it('prefers the last viewed ID over Cindy, independent of renamed profiles', () => {
@@ -571,6 +591,25 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByTestId('model-selector')).toBeNull();
     expect(createCanonicalSession).not.toHaveBeenCalled();
     expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+  });
+
+  it('preserves the source message jump when opening the canonical buddy task', async () => {
+    const existing = bot();
+    mocks.profiles = [existing];
+    mocks.params = { botId: existing.id };
+    mocks.locationState = {
+      searchJump: {
+        kind: 'conversation-search', sessionId: existing.canonicalSessionId,
+        messageId: 'source-message', messageIdKind: 'clientId',
+      },
+    };
+    mocks.readSession.mockResolvedValue({ id: existing.canonicalSessionId, status: 'active', source: 'bot' });
+
+    render(<BotsHomeView />);
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1/session/bot-1-chat', {
+      replace: true, state: mocks.locationState,
+    }));
   });
 
   it.each(['missing', 'archived', 'foreign'])('requires a model before rebuilding a %s canonical task', async (state) => {
@@ -819,7 +858,7 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByRole('textbox', { name: 'bots.nameLabel' })).toBeNull();
   });
 
-  it('lists messaging platforms after capabilities and opens it from the home row or a deep link', () => {
+  it('lists messaging platforms after capabilities and opens it from the home row or a deep link', async () => {
     const view = renderSettings();
     const rows = screen
       .getAllByRole('button')
@@ -827,7 +866,7 @@ describe('Bot settings profile consolidation', () => {
       .filter((text) => text === 'bots.capabilities.title' || text === 'bots.channels.title');
     expect(rows).toEqual(['bots.capabilities.title', 'bots.channels.title']);
     fireEvent.click(screen.getByRole('button', { name: 'bots.channels.title' }));
-    expect(screen.getByTestId('bot-channels-page').textContent).toBe('bot-1');
+    expect((await screen.findByTestId('bot-channels-page')).textContent).toBe('bot-1');
     expect(screen.getByRole('heading', { name: 'bots.channels.title' })).toBeTruthy();
     view.unmount();
 
@@ -835,7 +874,7 @@ describe('Bot settings profile consolidation', () => {
       <BotSettings bot={bot()} initialPage="channels" onBack={vi.fn()} onOpenSession={vi.fn()} />,
       { wrapper: ConfirmDialogProvider },
     );
-    expect(screen.getByTestId('bot-channels-page')).toBeTruthy();
+    expect(await screen.findByTestId('bot-channels-page')).toBeTruthy();
   });
 
   it('keeps the current inner page and its draft when saving before navigation fails', async () => {
@@ -1463,11 +1502,11 @@ it('opens voice settings from the companion settings list and supports the dedic
   const companion = { ...bot(), canonicalSessionId: 'canonical-voice' };
   const view = render(<BotSettings bot={companion} onBack={vi.fn()} onOpenSession={vi.fn()} />, { wrapper: ConfirmDialogProvider });
   fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.settingsTitle' }));
-  expect(screen.getByTestId('companion-voice-settings').textContent).toBe(`${companion.id}:canonical-voice`);
+  expect((await screen.findByTestId('companion-voice-settings')).textContent).toBe(`${companion.id}:canonical-voice`);
   fireEvent.click(screen.getByRole('button', { name: 'bots.settingsBack' }));
   await waitFor(() => expect(screen.queryByTestId('companion-voice-settings')).toBeNull());
   expect(screen.getByRole('button', { name: 'bots.voiceMode.settingsTitle' })).toBe(document.activeElement);
   view.unmount();
   render(<BotSettings bot={companion} initialPage="voice" onBack={vi.fn()} onOpenSession={vi.fn()} />, { wrapper: ConfirmDialogProvider });
-  expect(screen.getByTestId('companion-voice-settings')).toBeTruthy();
+  expect(await screen.findByTestId('companion-voice-settings')).toBeTruthy();
 });

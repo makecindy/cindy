@@ -123,7 +123,8 @@
       "modeSpeech": "Synthèse vocale",
       "modeSpeechShort": "Modèle de chat de la tâche + TTS",
       "restoreFollowGlobal": "Revenir aux réglages globaux",
-      "companionOverrideFootnote": "Seuls le mode et la voix sont enregistrés ici. Modèles et vitesse se règlent dans les réglages vocaux globaux."
+      "companionOverrideFootnote": "Seuls le mode et la voix sont enregistrés ici. Modèles et vitesse se règlent dans les réglages vocaux globaux.",
+      "estimatedPerMinute": "Env. {{price}} / min selon utilisation"
     }
   },
   "piSubagentControl": {
@@ -330,6 +331,9 @@
     "groupSentNamed": "Envoyé depuis le groupe « {{name}} »",
     "groupSent": "Envoyé depuis un groupe",
     "sourceGroupId": "ID du groupe : {{id}}",
+    "groupRequestSent": "Du groupe « {{group}} » · {{name}}",
+    "groupThreadSent": "Envoyé par « {{name}} » dans un fil de « {{group}} »",
+    "groupViewChat": "Voir la conversation de groupe",
     "selectText": "Sélectionner le texte",
     "you": "Vous",
     "recentActivity": "Activité récente"

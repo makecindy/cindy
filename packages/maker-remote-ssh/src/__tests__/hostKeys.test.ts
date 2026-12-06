@@ -46,6 +46,12 @@ describe('hostKeyId', () => {
     expect(hostKeyId('example.com', 22)).toBe('example.com:22');
     expect(hostKeyId('example.com', 2222)).toBe('example.com:2222');
   });
+
+  it('uses hostKeyAlias when provided, and falls back to hostname:port when absent or empty', () => {
+    expect(hostKeyId('example.com', 22, 'cindy-device-abc')).toBe('cindy-device-abc');
+    expect(hostKeyId('example.com', 2222, undefined)).toBe('example.com:2222');
+    expect(hostKeyId('example.com', 2222, '')).toBe('example.com:2222');
+  });
 });
 
 describe('decideHostKey', () => {

@@ -9,8 +9,8 @@
  *   cindy-relay.service          systemd 服务,只放行绑定 80/443 的权限
  * 自动复用正在使用 80/443 的 Nginx；已有可信证书时沿用，否则由中转申请并续期后同步给 Nginx。
  *
- * 主人身份(中转 ID、主人凭证、主人密钥)只在这台电脑生成与保存;交给服务器的只有凭证哈希、
- * 主人公钥与主人证书。命令里不出现任何秘密,也不把服务器输出写进日志。
+ * 用户身份(中转 ID、所有者凭证、用户密钥)只在这台电脑生成与保存;交给服务器的只有凭证哈希、
+ * 所有者公钥与用户证书。命令里不出现任何秘密,也不把服务器输出写进日志。
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -63,7 +63,7 @@ export interface DeployParams {
   baseUrl: string;
   /** 服务器上已有不属于这台电脑的中转时,是否清掉重来。 */
   replaceExisting: boolean;
-  /** 服务器上没有中转数据时用它初始化;已有本机主人的数据时保留原数据(升级)。 */
+  /** 服务器上没有中转数据时用它初始化;已有本机用户的数据时保留原数据(升级)。 */
   init: RelayInitArgs;
   /** 国内网络:先试镜像再试官方源。 */
   preferMirror: boolean;
@@ -71,7 +71,7 @@ export interface DeployParams {
   onProgress?(message: RelayDeployProgressMessage): void;
   /** 每次继续 SSH 操作前核对发起账号,避免连接等待期间换账号后取到另一份主机配置。 */
   assertCurrent?(): void;
-  /** 检查通过、第一次改动服务器之前调用:调用方此时才保存部署记录与主人身份。 */
+  /** 检查通过、第一次改动服务器之前调用:调用方此时才保存部署记录与用户身份。 */
   onServerChange?(): void;
   /** Obtained only after the existing owner vault has been committed; contains public material only. */
   agentNetBootstrap?(): Bootstrap;
@@ -523,7 +523,7 @@ const UNINSTALL_SCRIPT = `
 set -e
 NODE=${INSTALL_DIR}/node/bin/node
 STATE=${DATA_DIR}/relay-state.json
-# 没有设备档案时只剩未完成部署留下的程序文件，无需核对主人；有档案就必须是本机这一份。
+# 没有设备档案时只剩未完成部署留下的程序文件，无需核对用户；有档案就必须是本机这一份。
 if [ -f "$STATE" ]; then
   if [ ! -x "$NODE" ]; then echo "RELAY_MISMATCH"; exit 22; fi
   "$NODE" -e 'try{const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(s.relayId!==process.argv[2]||s.ownerPublicKey!==process.argv[3])process.exit(22)}catch{process.exit(22)}' "$STATE" "$2" "$3" || { echo "RELAY_MISMATCH"; exit 22; }
@@ -732,7 +732,7 @@ async function nginxAction(remote: Remote, action: string, args: string[] = []):
   return parsed;
 }
 
-/** 部署或升级:服务器上已有本机主人的中转时保留数据,只换程序与配置。 */
+/** 部署或升级:服务器上已有本机用户的中转时保留数据,只换程序与配置。 */
 export async function deployRelayToServer(params: DeployParams): Promise<{ relayVersion: string }> {
   const authIssuer = params.agentNetAuthIssuer?.replace(/\/+$/, '') ?? '';
   const peerIssuer = params.agentNetAuthPeer?.issuer?.replace(/\/+$/, '') ?? '', authRegion = params.agentNetAuthRegion ?? 'global';

@@ -202,16 +202,18 @@ describe('sidebar inbox Done with a bound automation', () => {
     const handleSessionClick = vi.fn();
     const navigate = vi.fn();
     const markSessionsRead = vi.fn(async () => true);
+    const markCompletedTaskHandled = vi.fn(async (_id: string, _session: unknown) => true);
+    const toast = { warning: vi.fn(), error: vi.fn() };
     const session = { id: 'task', deviceLinkDeviceId: undefined, pinnedAt: null as string | null };
     const targets = (ids: string[]) => new Map<string, { sessionId: string }>(
       ids.map(id => [`session:${id}`, { sessionId: id }] as const),
     );
     const handler = callback('handleActionClick', {
       window: { electronAPI: { binding: { resolveSession: async () => ({ attached: false }) } } },
-      toast: { warning: vi.fn() }, t: (key: string) => key,
+      toast, t: (key: string) => key,
       sessionsByIdRef: { current: new Map([['task', session]]) }, attachedSessionIdsRef: { current: new Set() },
       isRemoteSessionWriteBlocked: () => false, archiveBlockedByRunning: () => false,
-      shouldKeepCompletedTaskActive, markSessionsRead,
+      shouldKeepCompletedTaskActive, markSessionsRead, markCompletedTaskHandled,
       viewedSessionIdRef: { current: 'task' }, handleSessionClick, navigate, pickSessionIdAfterRemoval,
       sidebarScrollRef: { current: { querySelector: () => ({ isConnected: true }) } },
       getVisibleInboxTargets: vi.fn(() => targets(remaining)).mockReturnValueOnce(targets(rows)),
@@ -221,14 +223,26 @@ describe('sidebar inbox Done with a bound automation', () => {
     return { session, run: () => {
       vi.mocked(loadActiveBoundScheduleNames).mockResolvedValue(names);
       return handler('task', 'complete');
-    }, runSessionAction, markSessionsRead, handleSessionClick, navigate };
+    }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, navigate };
   }
   it('marks the task read and keeps it when an active automation is bound', async () => {
     const h = done(new Map([['task', ['Nightly check']]]));
     expect(await h.run()).toBe('marked-read');
     expect(h.markSessionsRead).toHaveBeenCalledWith(['task'], undefined, { announce: false });
+    expect(h.markCompletedTaskHandled).toHaveBeenCalledWith('task', h.session);
     expect(h.runSessionAction).not.toHaveBeenCalled();
     expect(h.handleSessionClick).toHaveBeenCalledWith('after');
+  });
+  // 2026-12-05 user decision: reading never settles a task, so Done that could not record the
+  // handled time on the task's computer must leave it in Pending and say so, not advance silently.
+  it('keeps Done pending and reports it when the handled time could not be recorded', async () => {
+    const h = done(new Map([['task', ['PR follow-up']]]));
+    h.markCompletedTaskHandled.mockResolvedValue(false);
+    expect(await h.run()).toBeUndefined();
+    expect(h.markSessionsRead).toHaveBeenCalledOnce();
+    expect(h.toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.completeFailed');
+    expect(h.runSessionAction).not.toHaveBeenCalled();
+    expect(h.handleSessionClick).not.toHaveBeenCalled();
   });
   it('keeps an individually pinned task active when Done is clicked without a bound automation', async () => {
     const h = done(new Map());

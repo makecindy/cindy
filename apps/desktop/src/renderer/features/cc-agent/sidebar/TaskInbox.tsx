@@ -178,8 +178,8 @@ export function TaskInbox({
               : sessionPriorityRank(session, inboxContext),
             sessionNaturalPriorityRank(session, inboxContext),
           ),
-          following: followingSessions.has(session)
-            || (!session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id)),
+          following: followingSessions.has(session),
+          quietRun: !session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id),
           teammate: isTeammateTask?.(session) === true,
           turnInboxPolicy: session.deviceLinkDeviceId
             ? getRemoteTurnInboxPolicy(session.id, session.deviceLinkDeviceId)

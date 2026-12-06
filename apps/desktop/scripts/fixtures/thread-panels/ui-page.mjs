@@ -13,6 +13,7 @@ export default {
   },
   cases: {
     'group-actions': { about: 'Bare topic rows keep message menus reachable for every author' },
+    'group-member-mention': { about: 'Left-click avatar/name directly mentions; right-click opens member menu without hover card' },
     group: { about: 'Group topic with a long source message and working follow switch, with and without wallpaper' },
     'group-attachments': { about: 'Thread + menu, image-only send and tray reset at narrow panel width' },
     'group-cache-pending': { about: 'Reopen a thread before its delayed image cache finishes; retain the image and newer text' },
@@ -41,6 +42,30 @@ export default {
       return;
     }
     const panel = page.locator('aside');
+    if (ui.case === 'group-member-mention') {
+      const textarea = panel.locator('textarea');
+      const avatars = panel.getByTestId('bot-group-author-avatar-mention');
+      const names = panel.getByTestId('bot-group-author-name-mention');
+      await avatars.first().waitFor();
+      await avatars.first().hover();
+      assert.equal(await page.locator('[data-bot-group-mention-card]').count(), 0, 'no hover card on author avatar');
+      await avatars.first().click();
+      assert.equal(await textarea.inputValue(), '@林安 ');
+      await names.nth(1).click();
+      assert.equal(await textarea.inputValue(), '@林安 @Aster ');
+      await ui.capture('after-click-mention');
+      await names.first().click({ button: 'right' });
+      const menu = page.getByTestId('bot-group-member-context-menu');
+      await menu.waitFor();
+      await ui.capture('member-context-menu-human');
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'detached' });
+      await names.nth(1).click({ button: 'right' });
+      await menu.waitFor();
+      await ui.capture('member-context-menu-bot');
+      await page.keyboard.press('Escape');
+      return;
+    }
     if (ui.case === 'group-actions') {
       // UI tier: bare thread rows use full content width, inline read marks in the header,
       // and a top-right overlay toolbar inside the panel bounds.
