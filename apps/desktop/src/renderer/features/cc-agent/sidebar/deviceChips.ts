@@ -19,20 +19,25 @@ import {
 export const DEVICE_CHIP_INLINE_LIMIT = 5;
 
 /**
- * 5 台以内全部常驻；更多时常驻前 4 台，其余收进「+N」。
- * 选中的设备若落在「+N」里，顶到最后一个常驻位——当前在看的设备始终可见。
+ * 5 台以内全部常驻；更多时常驻 4 个，其余收进「+N」。
+ * 选中的设备全部留在常驻位（多选超过 4 个时常驻位随之变多），再按原顺序用未选中的
+ * 设备补满——当前在看的设备始终可见，「+N」里只会是没选中的设备。
  */
 export function splitDeviceChips<T extends { id: string }>(
   chips: readonly T[],
   selection: MachineSelection,
 ): { inline: T[]; overflow: T[] } {
   if (chips.length <= DEVICE_CHIP_INLINE_LIMIT) return { inline: [...chips], overflow: [] };
-  const head = chips.slice(0, DEVICE_CHIP_INLINE_LIMIT - 1);
-  const tail = chips.slice(DEVICE_CHIP_INLINE_LIMIT - 1);
-  const promoted = tail.find((chip) => isMachineSelected(selection, chip.id));
-  if (!promoted) return { inline: head, overflow: tail };
-  const inline = [...head.slice(0, -1), promoted];
-  return { inline, overflow: chips.filter((chip) => !inline.includes(chip)) };
+  const slots = DEVICE_CHIP_INLINE_LIMIT - 1;
+  const kept = new Set(chips.filter((chip) => isMachineSelected(selection, chip.id)));
+  for (const chip of chips) {
+    if (kept.size >= slots) break;
+    kept.add(chip);
+  }
+  return {
+    inline: chips.filter((chip) => kept.has(chip)),
+    overflow: chips.filter((chip) => !kept.has(chip)),
+  };
 }
 
 /**

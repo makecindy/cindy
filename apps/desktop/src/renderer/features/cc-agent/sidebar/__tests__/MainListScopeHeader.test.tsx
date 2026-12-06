@@ -52,7 +52,8 @@ vi.mock('@/hooks/useActiveMainView', () => ({
 vi.mock('@/lib/toast', () => ({ toast: { warning: mocks.toastWarning } }));
 
 vi.mock('@/components/ui/tooltip', () => ({
-  Tip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  Tip: ({ text, children }: { text?: React.ReactNode; children: React.ReactNode }) =>
+    typeof text === 'string' ? <span data-tip={text}>{children}</span> : <>{children}</>,
 }));
 vi.mock('../MachineSwitcherMenu', () => ({ MachineSwitcherMenu: () => null }));
 vi.mock('../SidebarFilterPopover', () => ({
@@ -193,15 +194,46 @@ describe('MainListScopeHeader device view', () => {
     fireEvent.click(screen.getByRole('button', { name: 'revoked' }));
     expect(mocks.toastWarning).toHaveBeenCalledWith('settings.remoteControl.accessRevokedByPeer');
     expect(mocks.select).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'nas' }).title).toBe('ccAgent.sidebar.deviceGroup.offline');
+    expect(screen.getByRole('button', { name: 'nas' }).closest('[data-tip]')?.getAttribute('data-tip')).toBe(
+      'ccAgent.sidebar.deviceGroup.offline',
+    );
   });
 
-  it('keeps the selected device among the labels when the rest collapse into +N', () => {
+  it('keeps every selected device among the labels when the rest collapse into +N', () => {
     mocks.devices = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => device(id));
     mocks.storage.set(DEVICE_VIEW_KEY, 'devices');
-    mocks.selectedDeviceId = ['f'];
+    mocks.selectedDeviceId = ['c', 'f'];
     renderScopeHeader();
     const labels = within(chipStrip()!).getAllByRole('button').map((chip) => chip.textContent);
-    expect(labels).toEqual(['ccAgent.sidebar.machineSwitcher.localMachine', 'a', 'b', 'f', '+3']);
+    expect(labels).toEqual(['ccAgent.sidebar.machineSwitcher.localMachine', 'a', 'c', 'f', '+3']);
+  });
+
+  it('shows all selected devices even when they outnumber the usual labels', () => {
+    mocks.devices = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => device(id));
+    mocks.storage.set(DEVICE_VIEW_KEY, 'devices');
+    mocks.selectedDeviceId = ['b', 'c', 'd', 'e', 'f'];
+    renderScopeHeader();
+    const labels = within(chipStrip()!).getAllByRole('button').map((chip) => chip.textContent);
+    expect(labels).toEqual(['b', 'c', 'd', 'e', 'f', '+2']);
+  });
+
+  it('a modifier pick in the +N menu adds the device and keeps the menu open', async () => {
+    mocks.devices = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => device(id));
+    mocks.storage.set(DEVICE_VIEW_KEY, 'devices');
+    mocks.selectedDeviceId = ['a'];
+    renderScopeHeader();
+    fireEvent.keyDown(
+      screen.getByRole('button', { name: 'ccAgent.sidebar.deviceView.moreDevices' }),
+      { key: 'Enter' },
+    );
+    const item = within(await screen.findByRole('menu')).getByRole('menuitem', { name: 'e' });
+    fireEvent.keyDown(item, { key: 'Enter', metaKey: true });
+    expect(mocks.toggle).toHaveBeenCalledWith('e');
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(screen.queryByRole('menu')).not.toBeNull();
+    fireEvent.keyDown(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'f' }), {
+      key: 'Enter',
+    });
+    expect(mocks.select).toHaveBeenCalledWith(['f']);
   });
 });
