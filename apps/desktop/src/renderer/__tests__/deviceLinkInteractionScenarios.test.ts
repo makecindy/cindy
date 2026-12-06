@@ -580,6 +580,49 @@ describe('device-link 远程交互往返 — permission', () => {
     });
   });
 
+  // Bug #3101: a metadata-light reconnect snapshot can precede the full live app request.
+  // Existing live request coverage starts from complete metadata and missed same-id enrichment.
+  // Minimal failure: snapshot has only mcpApp metadata; later live request carries IM source and Auto-review reason.
+  // tier: integration; real makerChatStore + device-link fake host + permission response wire.
+  it('enriches a pending app permission from the later same-id live request without reopening submission', async () => {
+    const s = openRemoteSession();
+    const appRequest = (metadata: Record<string, unknown>) => ({
+      kind: 'permission',
+      requestId: 'app-metadata-race',
+      toolName: 'MCP App: save',
+      input: { draft: true },
+      metadata,
+    });
+    const app = { clientId: 'planner', serverId: 'custom', title: 'Planner', scope: 'once' };
+    host.seedPending(s, appRequest({ mcpApp: app }));
+    await makerChatStore.reconcilePendingInteractions(s);
+    expect(makerChatStore.getSnapshot(s).pendingAppPermissions?.[0]).toMatchObject({
+      requestId: 'app-metadata-race',
+      mcpApp: app,
+    });
+
+    // A decision already in flight must stay submitted while metadata is enriched.
+    host.invoke.mockReturnValueOnce(new Promise(() => {}));
+    makerChatStore.respondToPermission(s, { behavior: 'allow' }, 'app-metadata-race');
+    await flush();
+    expect(makerChatStore.getSnapshot(s).pendingAppPermissions?.[0]?.submitting).toBe(true);
+
+    host.hostInteraction(s, appRequest({
+      mcpApp: app,
+      imSourceDescription: 'Telegram · 开发群',
+      autoReviewUnavailable: true,
+      autoReviewReason: 'Auto-review quota is exhausted.',
+    }));
+    await flush();
+    expect(makerChatStore.getSnapshot(s).pendingAppPermissions?.[0]).toMatchObject({
+      requestId: 'app-metadata-race',
+      sourceDescription: 'Telegram · 开发群',
+      autoReviewUnavailable: true,
+      autoReviewReason: 'Auto-review quota is exhausted.',
+      submitting: true,
+    });
+  });
+
   it('reconnect snapshot preserves the displayed FIFO order instead of the host list order', async () => {
     const s = openRemoteSession();
     host.hostInteraction(s, {
