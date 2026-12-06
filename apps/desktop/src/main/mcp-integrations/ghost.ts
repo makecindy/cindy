@@ -2614,12 +2614,18 @@ function getCindyGhostsMcpDeps(
         } } : ghost;
       };
       if (query !== undefined) {
-        let targets = visibleChipGhosts(workdir, installed, namespace === undefined)
-          .filter(ghost => ghost.approval.state === 'approved').map(visibleManual).filter(ghostHasManual);
+        let targets: InstalledGhost[];
         if (ghostId) {
-          const found = classifyGhostVisibility(ghostId, workdir, { ...ghostVisibilityDeps, listGhosts: () => targets }, namespace);
-          if (!found.ok) return { ok: false, content: '', manual: [], errorCode: found.errorCode, message: found.message };
-          targets = [found.ghost];
+          const found = classifyGhostVisibility(ghostId, workdir, { ...ghostVisibilityDeps, listGhosts: () => installed }, namespace);
+          const target = found.ok && found.ghost.approval.state === 'approved' && isGhostDiscoverable(found.ghost)
+            ? visibleManual(found.ghost) : undefined;
+          if (!target || !ghostHasManual(target) || (manualPath !== undefined && pageControlHidden(target)?.manual.has(manualPath.split('/')[0]!))) {
+            return { ok: false, content: '', manual: [], errorCode: 'GHOST_NOT_FOUND', message: t('newChat.pluginSetup.targetNotFound') };
+          }
+          targets = [target];
+        } else {
+          targets = visibleChipGhosts(workdir, installed).filter(ghost => ghost.approval.state === 'approved')
+            .map(visibleManual).filter(ghostHasManual);
         }
         const result = await searchManuals(targets, request);
         if ((resolveSessionContext()?.workingDir ?? null) !== workdir || targets.some(target => {

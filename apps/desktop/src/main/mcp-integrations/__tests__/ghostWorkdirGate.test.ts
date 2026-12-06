@@ -1887,10 +1887,22 @@ describe('花名册 / ghost_list 过滤', () => {
 
     await expect(deps.readGhostManual({ query: 'quota' })).resolves.toMatchObject({ hits: [], totalHits: 0 });
     await expect(deps.readGhostManual({ ghostId: 'art', query: 'quota' })).resolves.toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
-    await expect(deps.readGhostManual({ ghostId: 'art', namespace: 'local', query: 'quota' })).resolves.toMatchObject({
+    const localHits = {
       hits: [expect.objectContaining({ ghost_id: 'art', namespace: 'local', section: 'Quota' })],
       totalHits: 1,
+    };
+    const localKey = installedGhostStoragePart(local);
+    await expect(deps.readGhostManual({ ghostId: localKey, path: 'guide' })).resolves.toMatchObject({ content: '# Quota\nDeploy quota.' });
+    await expect(deps.readGhostManual({ ghostId: 'art', namespace: 'local', query: 'quota' })).resolves.toMatchObject(localHits);
+    await expect(deps.readGhostManual({ ghostId: localKey, query: 'quota' })).resolves.toMatchObject(localHits);
+
+    await fs.promises.mkdir(path.join(published.dir, 'docs'), { recursive: true });
+    await fs.promises.writeFile(path.join(published.dir, 'docs', 'MANUAL.md'), '# Public quota');
+    listMock.mockReturnValue([local, { ...published, manifest: { ...published.manifest, manual: local.manifest.manual } }]);
+    await expect(deps.readGhostManual({ ghostId: 'art', query: 'quota' })).resolves.toMatchObject({
+      hits: [{ namespace: null, section: 'Public quota' }], totalHits: 1,
     });
+    await expect(deps.readGhostManual({ ghostId: localKey, query: 'quota' })).resolves.toMatchObject(localHits);
   });
 
   it('无禁用时全量在列(基线不受影响)', async () => {
@@ -2262,6 +2274,11 @@ describe('Manual-only Ghost discovery and read gates', () => {
         expect(await deps.readGhostManual({ ghostId, query })).toEqual(await deps.readGhostManual({ ghostId: 'absent', query }));
         expect(JSON.stringify(result)).not.toContain(ghostId);
       }
+      hidden.manifest.manual = { items: [...ghost.manifest.manual!.items, { name: 'visible', dir: 'other', description: 'Visible' }] };
+      const hiddenPath = { query, path: 'workflow-guide/details.md' };
+      await expect(deps.readGhostManual({ ghostId: 'page-hidden', ...hiddenPath })).resolves.toEqual(
+        await deps.readGhostManual({ ghostId: 'absent', ...hiddenPath }),
+      );
       expect(confirmRequestMock).not.toHaveBeenCalled();
       expect(ensureReadyMock).not.toHaveBeenCalled();
     } finally {
