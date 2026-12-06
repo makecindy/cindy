@@ -35,8 +35,10 @@ import { buildMiniMaxPlanUsageCard, buildBailianCodingUsageCard, buildBailianPer
 export function ProviderAccountUsageModule({
   provider,
   reader,
+  showProviderName = false,
 }: {
   provider?: ProviderView;
+  showProviderName?: boolean;
   reader?: Parameters<typeof useProviderAccountUsage>[4];
 }) {
   const { t, i18n } = useTranslation();
@@ -83,6 +85,7 @@ export function ProviderAccountUsageModule({
   const usage = useProviderAccountUsage(qianfan || bailianCoding || bailian || deepSeek || zhipu || mimo || minimax || kimi || opencodeGo || commandCode || stepFun ? provider : undefined, undefined, null, {}, reader);
   const dashboardUrl = usage.result?.dashboardUrl ?? getProviderAccountUsageDashboardUrlView(provider);
   if (!qianfan && !bailianCoding && !bailian && !deepSeek && !zhipu && !mimo && !minimax && !kimi && !opencodeGo && !commandCode && !stepFun) return null;
+  if (minimax && usage.result?.status === 'unsupported') return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
   const codingBinding = usage.result?.bailianCodingBinding;
   const codingError = bailianFailure ?? (usage.result?.status === 'unavailable' ? usage.result.error : null);
@@ -126,7 +129,7 @@ export function ProviderAccountUsageModule({
     ? buildDeepSeekUsageCard(snapshot?.kind === 'deepseek-balance' ? snapshot : null, t, locale)
     : buildZhipuUsageCard(snapshot?.kind === 'zhipu-coding-plan-quota' ? snapshot : null, t);
   if (errorText && !snapshot) account.emptyText = errorText;
-  if (minimax && usage.result?.status === 'unsupported') account.emptyText = t('quotaCard.noWindows');
+  if (minimax && showProviderName && provider?.name) account.title = provider.name;
   // 余额来自哪个引擎的密钥：同一供应商各引擎可用不同账户，标注免得用户误读。
   if (!bailian && !kimi && usage.result?.status === 'ready' && usage.result.agent) {
     account.identity ??=
@@ -144,6 +147,7 @@ export function ProviderAccountUsageModule({
   return (
     <div
       data-testid="provider-usage-module"
+      data-slot="provider-account-usage"
       className="border-t px-1 py-2"
       style={{ borderColor: 'var(--settings-theme-card-border)' }}
     >

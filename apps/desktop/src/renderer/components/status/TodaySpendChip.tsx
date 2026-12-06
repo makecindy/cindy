@@ -1175,16 +1175,18 @@ export function TodaySpendChip({
   const usesBailianPersonalForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesBailianCodingForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianCodingProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesMimoTokenPlanForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && Boolean(isMimoTokenPlanProviderView(selectedQuotaProvider, providerAccountAgent));
-  const usesMiniMaxPlanForm = !isAnyRemoteSession && !!providerAccountAgent
+  const canReadMiniMaxPlan = !isAnyRemoteSession && !!providerAccountAgent
     && isMiniMaxPlanProvider(selectedQuotaProvider, providerAccountAgent);
   const usesQianfanPersonalForm = !isAnyRemoteSession && !!providerAccountAgent && isQianfanPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
-  const usesExistingProviderAccountForm = usesQianfanPersonalForm || usesMiniMaxPlanForm || usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
-  const usesProviderAccountUsageForm = usesExistingProviderAccountForm || usesCommandCodeForm;
+  const usesExistingProviderAccountForm = usesQianfanPersonalForm || usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
+  const usesOtherProviderAccountForm = usesExistingProviderAccountForm || usesCommandCodeForm;
   const providerAccountUsage = useProviderAccountUsage(
-    usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,
+    (usesOtherProviderAccountForm || canReadMiniMaxPlan) && providerAccountAgent ? selectedQuotaProvider : undefined,
     providerAccountAgent,
     usesKimiCodingForm || usesOpenCodeGoForm ? accountDeviceId : null,
   );
+  const usesMiniMaxPlanForm = canReadMiniMaxPlan && providerAccountUsage.result?.status !== 'unsupported';
+  const usesProviderAccountUsageForm = usesOtherProviderAccountForm || usesMiniMaxPlanForm;
   const providerAccountSnapshot =
     providerAccountUsage.result?.status === 'ready' ? providerAccountUsage.result.snapshot : null;
   // Model Access 配额只属于实际走 XD/Cindy AI Gateway 的本地会话。显式自定义供应商即使
@@ -2187,7 +2189,6 @@ export function TodaySpendChip({
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
       if ((usesBailianCodingForm || usesBailianPersonalForm || usesMiniMaxPlanForm || usesMimoTokenPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
-      if (usesMiniMaxPlanForm && providerAccountUsage.result?.status === 'unsupported') account.emptyText = t('quotaCard.noWindows');
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
         const error = providerAccountUsage.result.error;
         account.emptyText = usesQianfanPersonalForm && (error === 'auth' || error === 'no-credentials' || error === 'updating')

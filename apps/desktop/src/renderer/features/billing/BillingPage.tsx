@@ -312,9 +312,11 @@ function ThirdPartyPlanUsage() {
   const miniMaxProviders = providers.filter(provider => isMiniMaxPlanProvider(provider));
   if (miniMaxProviders.length === 0) return null;
   return (
-    <BillingGroup titleId="billing-third-party-plan-title" title={t('providerAccountUsage.minimax.thirdPartyTitle')}>
-      {miniMaxProviders.map(provider => <ProviderAccountUsageModule key={provider.id} provider={provider} />)}
-    </BillingGroup>
+    <div className="hidden has-[[data-slot=provider-account-usage]]:block">
+      <BillingGroup titleId="billing-third-party-plan-title" title={t('providerAccountUsage.minimax.thirdPartyTitle')}>
+        {miniMaxProviders.map(provider => <ProviderAccountUsageModule key={provider.id} provider={provider} showProviderName />)}
+      </BillingGroup>
+    </div>
   );
 }
 

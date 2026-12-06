@@ -201,21 +201,26 @@ describe('BillingPage remote catalog rendering', () => {
     commitProvidersSnapshot(token, {
       dataOwnerId: getDataOwnerGeneration().dataOwnerId,
       ownerGeneration: 1,
-      providerOrder: ['mini-test'],
-      providers: [{
-        id: 'mini-test', name: 'MiniMax', source: 'user', connected: true, auth: { method: 'apiKey' },
+      providerOrder: ['mini-test', 'mini-other', 'mini-metered'],
+      providers: [['mini-test', 'MiniMax Work'], ['mini-other', 'MiniMax Personal'], ['mini-metered', 'MiniMax Metered']].map(([id, name]) => ({
+        id, name, source: 'user', connected: true, auth: { method: 'apiKey' },
         routing: { codex: { upstream: 'https://api.minimax.io/v1', authStrategy: 'api-key-header' } },
-      } as ProviderView],
+      } as ProviderView)),
     });
-    const fetchProviderAccountUsage = vi.fn(async () => ({
-      status: 'ready', stale: false, snapshot: { kind: 'minimax-plan-quota', fetchedAt: Date.now(),
-        windows: [{ id: 'weekly', remainingPercent: 46, resetsAt: null, durationMs: null }] },
-    }));
+    const fetchProviderAccountUsage = vi.fn(async ({ providerId }: { providerId: string }) => providerId === 'mini-metered'
+      ? { status: 'unsupported' }
+      : { status: 'ready', stale: false, snapshot: { kind: 'minimax-plan-quota', fetchedAt: Date.now(),
+          windows: [{ id: 'weekly', remainingPercent: providerId === 'mini-test' ? 46 : 73, resetsAt: null, durationMs: null }] },
+        });
     Object.defineProperty(window.electronAPI, 'maker', { value: { fetchProviderAccountUsage }, configurable: true });
     try {
       render(<BillingPage />);
       const quota = (await screen.findByText('providerAccountUsage.minimax.thirdPartyTitle')).closest('section')!;
-      expect(await within(quota).findByText('46%')).toBeTruthy();
+      const work = (await within(quota).findByText('MiniMax Work')).closest('[data-slot=provider-account-usage]') as HTMLElement;
+      const personal = (await within(quota).findByText('MiniMax Personal')).closest('[data-slot=provider-account-usage]') as HTMLElement;
+      expect(await within(work).findByText('46%')).toBeTruthy();
+      expect(await within(personal).findByText('73%')).toBeTruthy();
+      expect(within(quota).queryByText('MiniMax Metered')).toBeNull();
       const balance = (await screen.findByText('billing.balance.title')).closest('section')!;
       expect(within(balance).queryByText('46%')).toBeNull();
       expect(checkout.startTopup).not.toHaveBeenCalled();

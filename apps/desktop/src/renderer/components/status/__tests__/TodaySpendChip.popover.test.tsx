@@ -2061,3 +2061,18 @@ it('shows MiniMax task quota for the active runtime only', async () => {
   expect(within(card).getByText('providerAccountUsage.kimi.limit_5h')).toBeTruthy();
   expect(within(card).queryByText('providerAccountUsage.kimi.limit_7d')).toBeNull();
 });
+
+// Production entry: unsupported MiniMax plan credentials preserve the ordinary Codex task fallback.
+it('keeps API token usage for a MiniMax pay-as-you-go connection', async () => {
+  mocks.providers = [{
+    id: 'mini-api', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://api.minimax.io/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView];
+  mocks.sessionTokens = 123_000;
+  mocks.fetchProviderAccountUsage.mockResolvedValue({ status: 'unsupported' });
+  render(<TodaySpendChip vendorKey="codex" providerId="mini-api" sessionId="session-1" />);
+  await act(async () => {});
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('123.0k');
+  const { card } = openCardFromHover();
+  expect(within(card).queryByText('providerAccountUsage.minimax.title')).toBeNull();
+});
