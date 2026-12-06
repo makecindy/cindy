@@ -17157,7 +17157,7 @@ const autoNameSettled = new Set<string>();
  *
  * 用户在首次 `maker:auto-title` 返回前连着发两条文字时,两次都会通过 `autoNameSettled`
  * 检查、各起一次尝试。若**较早**那次失败,它的撤回不能动预览 —— 更晚的尝试仍在飞,
- * 预览还有主人,撤回会让标题白闪一次「未命名任务」(PR #1031 review P1)。
+ * 预览还有用户,撤回会让标题白闪一次「未命名任务」(PR #1031 review P1)。
  * 与 SessionMenuSheet 的 `renameSeqRef`、搜索框的 `requestSeqRef` 同款守卫。
  */
 const autoNameAttempts = new Map<string, number>();

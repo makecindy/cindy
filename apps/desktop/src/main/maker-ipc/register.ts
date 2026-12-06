@@ -5187,7 +5187,7 @@ function wakePresetSilentTurnForInteraction(sessionId: string): void {
  */
 function notifyInputHandoffOwner(sessionId: string, snapshot: InputHandoffSnapshot): void {
   wakePresetSilentTurnForInteraction(sessionId);
-  // 「消息免打扰」任务不提醒主人:这一行的 IM 指引(渠道内一行 / 飞书兜底)与
+  // 「消息免打扰」任务不提醒用户:这一行的 IM 指引(渠道内一行 / 飞书兜底)与
   // 手机推送都不发。推送侧另有同一道门,这里同时收掉 IM 一侧。
   if (isSessionNotificationsMutedSync(sessionId)) return;
   const generation = getMobileNotifyGeneration();
@@ -6746,7 +6746,7 @@ export function getSessionActiveInputClientIds(sessionId: string): string[] {
 
 /** Request a phone-only card without waiting for a response from the phone. */
 export function requestPhoneDiagnosticLogs(sessionId: string, purpose: string) {
-  const fallback = 'Ask the owner to export the diagnostic logs from Settings → Developer → Debug logs on their phone.';
+  const fallback = 'Ask the user to export the diagnostic logs from Settings → Developer → Debug logs on their phone.';
   const unavailable = { ok: false as const, errorCode: 'PHONE_UNAVAILABLE', message: 'No usable phone is viewing this task after sending its current message. ' + fallback };
   if (isAppSessionBoundaryPending()) return unavailable;
   const source = agentInputCoordinatorHolder?.getPhoneDiagnosticInputSource(sessionId);
@@ -6766,7 +6766,7 @@ export function requestPhoneDiagnosticLogs(sessionId: string, purpose: string) {
     }, ownerStamp);
   }
   tapWindowBroadcast(MAKER_PUSH.INTERACTION_REQUEST, { sessionId, request, phoneDiagnosticTarget: deviceId }, ownerStamp);
-  return { ok: true as const, message: `Sent a diagnostic request to ${getControllerName(deviceId) ?? source.device.name ?? 'your phone'}. The phone will ask the owner to enable recording or confirm upload based on its local state.` };
+  return { ok: true as const, message: `Sent a diagnostic request to ${getControllerName(deviceId) ?? source.device.name ?? 'your phone'}. The phone will ask the user to enable recording or confirm upload based on its local state.` };
 }
 
 /** Runtime-only attribution; queued or rejected steering cannot take ownership. */

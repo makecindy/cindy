@@ -3136,7 +3136,7 @@ describe('Chat Server result delivery and refresh', () => {
       // The owner's own words are the request; the label and the model's note read the same stamp.
       expect(verifiedOwnerRequestText(input!.autoReviewUserText)).toBe('@Cindy please fix it');
       expect(buildMessageSourceNote(messageSourceSenderFromMeta({ origin: input!.origin })))
-        .toContain(`由「Chris」(member_id: ${selfId})在群聊「Room」(group_id: ${roomId})里交给群里的 Cindy，发言人就是本机主人`);
+        .toContain(`由「Chris」(member_id: ${selfId})在群聊「Room」(group_id: ${roomId})里交给群里的 Cindy，发言人就是本机用户`);
       // The user's own turn in that task is not the group's reply.
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: 'typed-here', resultText: 'Mine' })).toBe(false);
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: input!.clientId, resultText: 'Fixed in #12' })).toBe(true);
@@ -5168,7 +5168,7 @@ describe('Chat Server result delivery and refresh', () => {
         expect(await service.stopRound(roomId)).toMatchObject({ ok: false, errorCode: 'NOTHING_TO_STOP' });
       });
 
-      // Own companions are written as plain names now; the earlier 「伙伴名 (主人)」 spelling, still in
+      // Own companions are written as plain names now; the earlier 「伙伴名 (所属用户)」 spelling, still in
       // teammates' history and old drafts, keeps splitting into the same clean steps.
       // #6907: that full label uses the human's group name Peer, not account name Owner.
       it.each(['登录页：@Bot 出方案，然后 @Nova 按方案实现', '登录页：@Bot (Peer) 出方案，然后 @Nova (Peer) 按方案实现'])('starts the card a request writes out, without the organizer: %s', async text => {

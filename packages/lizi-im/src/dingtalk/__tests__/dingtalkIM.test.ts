@@ -1049,7 +1049,7 @@ describe("DingTalkIM", () => {
     expect(im.getStatus()).toMatchObject({ kind: "connected", appId: "app-key-2" });
     client.emit({ ...directMessage(), robotCode: "app-key-2" });
     await vi.waitFor(() => expect(received).toHaveLength(1));
-    // TOFU 主人也落在前缀键下, 设置页那份键名不受影响。
+    // TOFU 用户也落在前缀键下, 设置页那份键名不受影响。
     expect(secrets.get("bot-im-abc-dingtalk-bot-owner-user-id")).toBe("owner-1");
     expect(secrets.has("dingtalk-bot-owner-user-id")).toBe(false);
     expect(im.getOwnerUserId()).toBe("owner-1");
