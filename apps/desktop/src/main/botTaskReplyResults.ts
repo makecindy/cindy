@@ -156,7 +156,8 @@ export async function readTaskResultsForReply(
     : await recoverCompletionInputIds(sessionId, reply, reply.clearedAt, db));
   // 投递分支证据：快照项数是 done 时刻未过滤的输入快照，唤醒 id 是本轮消费掉的那些。
   // 快照为空说明这一轮没有登记 activeTurn（直发），快照非空说明走了输入协调器。
-  if (!snapshot.length || inputs.length) {
+  // 两样都没有 = 普通直发、本轮没有完成唤醒，记下来只会污染验收统计（对不上任何唤醒）。
+  if (inputs.length) {
     recordBotCompletionWakeSnapshot({
       sessionId,
       clientIds: inputs.map(input => input.inputClientId),

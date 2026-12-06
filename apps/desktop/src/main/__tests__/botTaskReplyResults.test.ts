@@ -297,3 +297,12 @@ it('records the done-time snapshot size when the turn consumed the wake through 
   expect(line).toContain('"kind":"snapshot"');
   expect(line).toContain('"snapshotSize":1');
 });
+
+// 普通直发（快照为空、恢复也没命中唤醒）不对应任何唤醒：不记样本，否则验收统计里
+// 会混进一批对不上任何唤醒哈希的记录。
+it('does not record a snapshot sample for an ordinary direct send with no completion wake', async () => {
+  row('human', 'user', 'Hello'); row('final', 'assistant', 'Hi');
+  logInfo.mockClear();
+  await readTaskResultsForReply('chat', 'final', [], db);
+  expect(logInfo).not.toHaveBeenCalled();
+});
