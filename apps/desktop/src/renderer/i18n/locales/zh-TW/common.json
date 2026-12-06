@@ -26605,6 +26605,7 @@
     }
   },
   "cloudComputer": {
+    "operationResultUnknown": "操作結果尚未確認。請先查看雲端電腦狀態，再決定是否重試。",
     "badge": "雲主機",
     "defaultNameWithPlace": "雲主機 · {{place}}",
     "specs": {
