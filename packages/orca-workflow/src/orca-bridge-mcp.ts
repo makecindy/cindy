@@ -360,13 +360,17 @@ export function embedOrcaReportCompatInMessage(
   return `${message.trimEnd()}\n${ORCA_REPORT_COMPAT_MARKER}\n${compatLines.join('\n')}`;
 }
 
-/** 内嵌段与本次 report 字段逐行吻合才算兼容段（fmfs#2 2026-12-07：防误截 Worker 正文）。 */
+/** 内嵌段与本次 report 字段吻合才算兼容段（fmfs#2 2026-12-07：防误截 Worker 正文）。 */
 export function orcaReportCompatMatches(block: string, report: OrcaStructuredWorkerReport): boolean {
-  const lines = block.split('\n').map((line) => line.trim());
+  // 多行值（greptile 4816987136 2026-12-07）：发送端把多行值原样展开进段内，
+  // 逐行 includes 永远失配 → 段保留 + 结构化重复。改成归一化后的整段子串匹配。
+  const normalized = block.replace(/\r\n/g, '\n').trim();
+  const lines = normalized.split('\n').map((line) => line.trim());
   const stateLine = lines.find((line) => line.startsWith('State:'));
   if (!stateLine || stateLine.slice('State:'.length).trim() !== report.state) return false;
   const has = (label: string, value: string | undefined) =>
-    !value?.trim() || lines.includes(`${label}: ${value.trim()}`);
+    !value?.trim()
+    || normalized.includes(`${label}: ${value.trim().replace(/\r\n/g, '\n')}`);
   return has('Question', report.question)
     && has('Summary', report.summary)
     && has('Verification', report.verification)
@@ -379,12 +383,18 @@ export function stripOrcaReportCompatFromMessage(
   report?: OrcaStructuredWorkerReport,
 ): string {
   if (typeof message !== 'string') return message;
-  const marker = `\n${ORCA_REPORT_COMPAT_MARKER}\n`;
-  const idx = message.lastIndexOf(marker);
+  // CRLF 容差（greptile 4816987136 2026-12-07）：定位归一，返回值不动原文行尾。
+  const lfMarker = `\n${ORCA_REPORT_COMPAT_MARKER}\n`;
+  const crlfMarker = `\r\n${ORCA_REPORT_COMPAT_MARKER}\r\n`;
+  const idxLf = message.lastIndexOf(lfMarker);
+  const idxCrLf = message.lastIndexOf(crlfMarker);
+  const useCrLf = idxCrLf > idxLf;
+  const idx = useCrLf ? idxCrLf : idxLf;
   if (idx === -1) return message;
+  const markerLen = useCrLf ? crlfMarker.length : lfMarker.length;
   // fmfs#2：只有标记段与本次 report 的字段吻合才剥离；Worker 自己写的同名文本块
   // （字段对不上）原样保留——兼容段只可能来自发送端转发器。
-  if (report && !orcaReportCompatMatches(message.slice(idx + marker.length), report)) {
+  if (report && !orcaReportCompatMatches(message.slice(idx + markerLen), report)) {
     return message;
   }
   return message.slice(0, idx);

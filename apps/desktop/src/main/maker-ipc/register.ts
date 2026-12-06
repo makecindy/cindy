@@ -1358,7 +1358,7 @@ import {
   createOrcaUiAssignmentHistoryGate,
 } from './orcaUiAssignmentHistoryGate.js';
 import { orcaModelDiscoveryFailure, throwOrcaServiceFailure } from './orcaServiceFailure.js';
-import type { OrcaStructuredWorkerReport } from '@cindy/orca-workflow';
+import type { OrcaStructuredWorkerReport, OrcaWorkerTurnIdentity } from '@cindy/orca-workflow';
 import {
   captureOrcaDeliveryBaselines,
   createOrcaTeamService,
@@ -4919,9 +4919,10 @@ export function persistWorkerReportOutcome(
 export async function recordWorkerReport(
   sessionId: string,
   report: OrcaStructuredWorkerReport,
+  expectedTurn?: OrcaWorkerTurnIdentity,
 ): Promise<void> {
   if (!orcaTeamServiceForEvents) throw new Error('Orca team service is not initialized');
-  await orcaTeamServiceForEvents.recordWorkerReport(sessionId, report);
+  await orcaTeamServiceForEvents.recordWorkerReport(sessionId, report, expectedTurn);
 }
 
 /** Worker 管理自己排在 Lead 队列里的回报；bridge 核实 Worker 身份后经这里进入宿主队列。 */

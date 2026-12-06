@@ -16,6 +16,7 @@ export {
   type OrcaPersistedSession,
   type OrcaSteerFallbackReason,
   type OrcaStructuredWorkerReport,
+  type OrcaWorkerTurnIdentity,
   type OrcaTeamStore,
   type OrcaWorkerLink,
   type OrcaWorkerQueuedReport,

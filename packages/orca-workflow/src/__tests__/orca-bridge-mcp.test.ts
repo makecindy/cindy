@@ -2329,5 +2329,42 @@ describe('formatAgentMessage', () => {
       expect(rendered).not.toContain('[Report details]');
       expect((rendered.match(/Should I take option A or B\?/g) ?? []).length).toBe(1);
     });
+
+    // greptile 4816987136 2026-12-07：多行值展开进段后，逐行 includes 永远失配
+    // → 段保留 + 结构化重复。归一化整段后子串匹配，新 Lead 只拿到一份。
+    it('strips a compat section whose verification spans multiple lines', () => {
+      const multiline: OrcaStructuredWorkerReport = {
+        state: 'done',
+        summary: 'Ran the suite.',
+        verification: 'step 1 passed\nstep 2 passed',
+      };
+      const message = embedOrcaReportCompatInMessage('All green.', multiline);
+      expect(message).toContain('Verification: step 1 passed\nstep 2 passed');
+      const stripped = stripOrcaReportCompatFromMessage(message, multiline);
+      expect(stripped).toBe('All green.');
+      const rendered = formatWorkerReportForLead(multiline, stripped);
+      expect((rendered.match(/step 2 passed/g) ?? []).length).toBe(1);
+      expect(stripOrcaReportCompatFromMessage(message)).toBe('All green.');
+    });
+
+    // fmfs#2 2026-12-07：Worker 自己写的同名文本块（字段对不上）原样保留。
+    it('keeps a worker-authored marker block whose fields do not match the report', () => {
+      const block = [
+        'Completed',
+        '[Report details]',
+        'The actual result is on this line only',
+      ].join('\n');
+      const report: OrcaStructuredWorkerReport = { state: 'done', summary: 'Shipped.' };
+      expect(stripOrcaReportCompatFromMessage(block, report)).toBe(block);
+    });
+
+    it('matches a compat section across CRLF line endings', () => {
+      const report: OrcaStructuredWorkerReport = {
+        state: 'blocked',
+        question: 'Take A or B?',
+      };
+      const block = ['[Report details]', 'State: blocked', 'Question: Take A or B?'].join('\r\n');
+      expect(stripOrcaReportCompatFromMessage(`Before\r\n${block}`, report)).toBe('Before');
+    });
   });
 });
