@@ -261,7 +261,7 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: ''
           ELECTRON_OVERRIDE_DIST_PATH: ''
-        run: pnpm --filter desktop exec node node_modules/electron/install.js
+        run: node node_modules/electron/install.js
       - name: Run Host regressions
         if: matrix.os != 'windows-latest'
         run: pnpm --filter @cindy/host test
