@@ -346,17 +346,27 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
 
     async rotate() {
       const fence = deps.captureOperationFence?.();
-      const isAdmitted = () => {
+      const assertAdmitted = () => {
         if (fence?.isCurrent() === false) throw fence.refusal();
-        return true;
       };
-      isAdmitted();
+      assertAdmitted();
       // rotate 不与 sync 合并:等待在途同步完成后执行,语义上必须真的轮换。
       if (inflight) await inflight.catch(() => undefined);
-      isAdmitted();
+      assertAdmitted();
       const myEpoch = epoch;
-      const payload = await deps.rotateCredentials(); // 失败原样抛给 IPC 层映射
-      isAdmitted();
+      const admitAfterDispatch = () => {
+        if (fence?.isCurrent() !== false) return true;
+        if (myEpoch === epoch) deps.onSyncDeferred?.(false);
+        throw fence.refusal();
+      };
+      let payload: CredentialsPayload;
+      try {
+        payload = await deps.rotateCredentials();
+      } catch (error) {
+        admitAfterDispatch();
+        throw error;
+      }
+      admitAfterDispatch();
       if (myEpoch !== epoch) {
         // 轮换响应归属旧账号(期间登出/换号),不落盘。
         throw Object.assign(new Error('rotate outcome discarded: account changed'), {
@@ -370,7 +380,7 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
           statusCode: 0,
         });
       }
-      return applyPayload(payload, myEpoch, { silent: false }, isAdmitted);
+      return applyPayload(payload, myEpoch, { silent: false }, admitAfterDispatch);
     },
 
     handleAuthChange(state) {

@@ -325,6 +325,9 @@ test('a rotation while held sends nothing and writes nothing', async t => {
   assert.equal(f.upstream.length, 0);
   assert.equal(f.keyWrites.length, 0);
   assert.deepEqual(f.snapshot(), before);
+  f.release();
+  await turn();
+  assert.equal(f.upstream.length, 0);
 });
 
 test('a new rotation after an uneventful hold is admitted immediately', async t => {
@@ -337,16 +340,39 @@ test('a new rotation after an uneventful hold is admitted immediately', async t 
   assert.equal(f.key(), NEW_KEY);
 });
 
-test('a hold that begins while the rotation POST is in flight: the new key is not written', async t => {
-  const response = gate();
-  const f = await fixture(t, [{ ...OK, before: () => response.opened }]);
-  const pending = f.modelAccess.sync.rotate();
-  await until(() => f.upstream.length === 1);
-  f.hold();
-  const before = f.snapshot();
-  response.open();
-  await assert.rejects(pending, { code: 'PRECONDITION_FAILED' });
-  assert.equal(f.keyWrites.length, 0);
-  assert.equal(f.key(), OLD_KEY);
-  assert.deepEqual(f.snapshot(), before);
-});
+for (const { releaseFirst, rotationResponse } of [
+  { releaseFirst: false, rotationResponse: OK },
+  { releaseFirst: true, rotationResponse: OK },
+  { releaseFirst: true, rotationResponse: { status: 500, body: { error: 'synthetic' } } },
+]) {
+  test(`rotation response ${rotationResponse.status} ${releaseFirst ? 'after' : 'during'} a hold is dropped and the key is reread`, async t => {
+    const rotation = gate();
+    const reread = gate();
+    const f = await fixture(t, [{ ...rotationResponse, before: () => rotation.opened }, { ...OK, before: () => reread.opened }]);
+    t.after(reread.open);
+    t.after(rotation.open);
+    const pending = f.modelAccess.sync.rotate();
+    await until(() => f.upstream.length === 1);
+    f.hold();
+    const before = f.snapshot();
+    if (releaseFirst) f.release();
+    rotation.open();
+    await assert.rejects(pending, { code: 'PRECONDITION_FAILED' });
+    assert.equal(f.keyWrites.length, 0);
+    assert.equal(f.key(), OLD_KEY);
+    assert.deepEqual(f.snapshot(), before);
+    if (!releaseFirst) {
+      assert.equal(f.upstream.length, 1, 'the recovery GET must wait for release');
+      f.release();
+    }
+    reread.open();
+    for (let attempt = 0; attempt < 200 && f.keyWrites.length === 0; attempt++) await turn();
+    assert.deepEqual(f.upstream, [
+      { method: 'POST', url: '/api/model-access/credentials/rotate' },
+      { method: 'GET', url: '/api/model-access/credentials' },
+    ]);
+    assert.deepEqual(f.keyWrites, [{ held: null }]);
+    assert.equal(f.key(), NEW_KEY);
+    assert.equal(f.modelAccess.sync.getStatus().state, 'ok');
+  });
+}
