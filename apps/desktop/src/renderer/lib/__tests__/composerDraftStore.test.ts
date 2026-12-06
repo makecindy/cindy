@@ -1380,6 +1380,12 @@ describe('restart persistence (text only)', () => {
       expect(thisWindow.getDraft('kept-task')?.text).toEqual(plainTextToTiptapDoc('still unsent'));
       expect(thisWindow.getDraftPresence('kept-task')).toBe(true);
       expect(onEditorReset).not.toHaveBeenCalled();
+
+      // A window still holding the evicted draft sends it: this window must follow the clear.
+      asOtherWindow(storage, dispatchStorage, () => removePersistedComposerDraft('owner:persist-hana:kept-task'));
+      expect(thisWindow.getDraft('kept-task')?.text ?? null).toBeNull();
+      expect(thisWindow.getDraftPresence('kept-task')).toBe(false);
+      expect(storage.getItem(`${prefix}kept-task`)).toBeNull();
       unsubscribe();
     } finally {
       vi.unstubAllGlobals();

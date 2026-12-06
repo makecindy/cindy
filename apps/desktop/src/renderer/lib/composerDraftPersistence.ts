@@ -131,13 +131,15 @@ export function readPersistedComposerDraftChange(
   return { sessionId, text: newValue ? parseStored(newValue)?.text ?? null : null };
 }
 
-/** 有意清空(发送成功、清空、删除任务):带上清空标记再删除,让其他窗口跟随。 */
+/**
+ * 有意清空(发送成功、清空、删除任务):带上清空标记再删除,让其他窗口跟随。
+ * 磁盘条目已被淘汰时也要发出,其他窗口可能仍在内存里显示这份草稿。
+ */
 export function removePersistedComposerDraft(ownerScopedKey: string): void {
   const store = storage();
   if (!store) return;
   const key = storageKeyFor(ownerScopedKey);
   try {
-    if (store.getItem(key) === null) return;
     store.setItem(key, CLEARED_MARKER);
   } catch {
     // 标记写不进去:仍删除,其他窗口不跟随这次清空。
