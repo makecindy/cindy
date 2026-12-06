@@ -129,7 +129,7 @@ function fakePty() {
 let manager: DeviceTerminalWindows | null = null;
 const mainSender: any = { id: 100, isDestroyed: () => false };
 
-function setup() {
+function setup(extra: { enableSpareReplenish?: boolean } = {}) {
   manager = new DeviceTerminalWindows((sender) => sender === mainSender, {
     spawn: ((command: string, args: string[], options: any) => {
       const pty = fakePty();
@@ -138,6 +138,7 @@ function setup() {
     }) as any,
     program: (alias) => ({ command: '/usr/bin/ssh', args: [alias] }),
     platform: 'darwin',
+    ...extra,
   });
   manager.register();
   return manager;
@@ -297,6 +298,26 @@ it('hides a closed window for reuse when no spare waits', async () => {
   expect(fixture.windows).toEqual([win]);
   expect(call(DEVICE_TERMINAL.STATE, win).target).toMatchObject({ deviceId: 'mac' });
   expect(win.isVisible()).toBe(true);
+});
+
+it('does not prewarm or keep hidden spare windows when enableSpareReplenish is false', async () => {
+  setup({ enableSpareReplenish: false });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.syncSpare();
+  hostsChanged();
+  await Promise.resolve();
+  expect(fixture.windows).toHaveLength(0);
+
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  expect(fixture.windows).toHaveLength(1);
+  const win = fixture.windows[0];
+  call(DEVICE_TERMINAL.READY, win);
+  call(DEVICE_TERMINAL.PRESENTED, win);
+  expect(win.isVisible()).toBe(true);
+
+  win.emit('close', { preventDefault: () => {} });
+  expect(win.isDestroyed()).toBe(true);
+  expect(fixture.windows).toHaveLength(1);
 });
 
 it.each([
