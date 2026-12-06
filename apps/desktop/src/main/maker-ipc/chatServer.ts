@@ -1,6 +1,6 @@
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
 import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
-import { hasMarkdownImages, prepareChatReplyFiles, replyFileLinks } from './chatServerReplyFiles.js';
+import { prepareChatReplyFiles, replyFileLinks } from './chatServerReplyFiles.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 /** Production chat transport. The server owns messages and execution leases;
@@ -25,7 +25,7 @@ import { chatErrorDiagnostic, chatGroupFailure, contentShapes, detailsDiagnostic
 import { chatInviteShareBase, createChatInviteShare, notifyChatInviteRevoked, resolveChatInviteShare } from './chatInviteShares.js';
 import { createChatMedia } from './chatServerMedia.js';
 import { mergeChatReplyAttachments } from './chatServerReplyAttachments.js';
-import { prepareChatReplyImages } from './chatServerReplyImages.js';
+import { hasReplyImages, prepareChatReplyImages } from './chatServerReplyImages.js';
 import { chatServerWorkspaces } from './chatServerWorkspaces.js';
 import { buildPlanStepBrief, draftPlanSteps, type PlanStepDraft } from './botGroupDivision.js';
 import { botGroupMentionAudience, splitBotGroupRelaySteps } from '@cindy/maker-shared/botGroupMentions';
@@ -2394,7 +2394,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               && !['STALE_EXECUTOR', 'STALE_EXECUTION', 'EXECUTION_EXPIRED'].includes(code);
             const permanentUpload = code === 'MEDIA_UPLOAD_FAILED' && status !== undefined
               && status >= 400 && status < 500 && ![408, 429].includes(status);
-            if (ordinaryReply && filePreparationFailed && fileRefusedHere(error) && !hasMarkdownImages(text)) {
+            if (ordinaryReply && filePreparationFailed && fileRefusedHere(error) && !hasReplyImages(text)) {
               // A local path can become unavailable after the Agent emitted its
               // reply (for example, it points outside the task directory). The
               // path must remain unreadable and unuploadable, but losing the

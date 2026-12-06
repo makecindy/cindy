@@ -57,6 +57,11 @@ function replyImageReferences(text: string): ReplyImageReference[] {
   });
 }
 
+/** Preserve both Markdown images and final cindy-ui image nodes on file-only refusal. */
+export function hasReplyImages(text: string): boolean {
+  return replyImageReferences(text).length > 0;
+}
+
 /** Feed exact references to the existing importer without exposing synthetic text.
  * Character references prevent source paths from injecting Markdown structure.
  */
