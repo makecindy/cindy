@@ -531,6 +531,7 @@ import {
   createHostRelaunchActivityClientDelegate,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
+  forwardScheduleEvent,
   resolveHostDelegation,
   startHostEventBridge,
   type HostDelegationConfig,
@@ -1095,6 +1096,7 @@ import {
   withSendToSessionLock,
   pendingRequestForAlert,
 } from './maker-ipc/register.js';
+import { acceptBotReadStateHostPush } from './maker-ipc/botReadStateHostPush.js';
 import { buildPermissionAlert, buildQuestionAlert } from './device-link/mobileNotify.js';
 import { getPermissionAlertQuestion } from './sessionNotificationCopy.js';
 import { moveSessionProjectFromHost } from './mcp-integrations/moveSession.js';
@@ -1804,13 +1806,30 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
-      if (channel === 'skillhub:usage-analytics-refreshed') {
+      if (channel === 'local-db:bots:read-state:changed') {
+        const decision = acceptBotReadStateHostPush({
+          incoming: ownerStamp,
+          hostOwner: projectWindowOwnerStamp(),
+          boundaryPending: isAppSessionBoundaryPending(),
+        });
+        if (!decision.forward) return;
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!isTrustedAppRendererWindow(win)) continue;
+          if (decision.stamp === undefined) win.webContents.send(channel, payload);
+          else win.webContents.send(channel, payload, decision.stamp);
+        }
+        return;
+      }
+      if (channel === 'skillhub:usage-analytics-refreshed' || channel === SKILLHUB_LOCAL_STATE_CHANGED) {
         const current = projectWindowOwnerStamp();
         const stamp = ownerStamp as Partial<typeof current> | undefined;
         if (!isAppSessionBoundaryPending() && current?.dataOwnerId && stamp?.dataOwnerId === current.dataOwnerId
           && stamp.ownerGeneration === current.ownerGeneration) {
           for (const win of BrowserWindow.getAllWindows()) {
-            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, {});
+            if (isTrustedAppRendererWindow(win)) {
+              if (channel === SKILLHUB_LOCAL_STATE_CHANGED) win.webContents.send(channel);
+              else win.webContents.send(channel, {});
+            }
           }
         }
         return;
@@ -1869,6 +1888,19 @@ function installHostClientMode(): boolean {
       }
     },
     onInputProjection: (payload) => sendToAllWindows('maker:input:projection', payload),
+    onScheduleEvent: (event, ownerStamp) => {
+      // Compare against the Host's authoritative stamp (projectWindowOwnerStamp in
+      // client mode reads the delegated auth state), not this process's local
+      // generation: authManager bumps its own generation when the Host state
+      // arrives, so the two only agree by luck. A switch in progress drops first.
+      forwardScheduleEvent({
+        event,
+        ownerStamp,
+        boundaryPending: isAppSessionBoundaryPending(),
+        currentOwner: projectWindowOwnerStamp(),
+        send: payload => sendToAllWindows(MAKER_PUSH.SCHEDULE_EVENT, payload),
+      });
+    },
     onInteractionRequest: (payload) => sendToAllWindows('maker:interaction-request', payload),
     onInteractionDismissed: (payload) => sendToAllWindows('maker:interaction-dismissed', payload),
     onAuthChanged: (payload) => {
@@ -3560,7 +3592,7 @@ setRemotePluginManagementServices({
   },
 });
 registerGhostIpc();
-registerPluginMarketIpc();
+registerPluginMarketIpc({ hostAttached: hostClientMode });
 configurePluginIdleUpgradeGate({
   // Single-plugin updates only restart that plugin, never the whole Cindy app.
   // Only app-level account/auth transitions block all plugins; per-plugin busy
@@ -6534,9 +6566,10 @@ const registerIpcHandlers = () => {
       // 写新设置之前按旧默认给老任务补跟随记录(见 prepareImDefaultSettingsChange)。
       // 回填失败必须挡住本次保存: 记录补不上就提交新默认的话, 还停在旧默认上的
       // 老任务之后只能按新默认匹配, 永久失去跟随资格(PR #5155 review P2)。
+      let prepared: Awaited<ReturnType<typeof prepareImDefaultSettingsChange>> = null;
       if (routeDefaultChanged) {
         try {
-          await prepareImDefaultSettingsChange(channel);
+          prepared = await prepareImDefaultSettingsChange(channel);
         } catch (err) {
           throwIpcError(
             'INTERNAL',
@@ -6552,6 +6585,15 @@ const registerIpcHandlers = () => {
           `渠道默认未保存：账号切换中，请重试（${err instanceof Error ? err.message : String(err)}）`,
         );
       }
+      // 回填跨了多个 await: 提交前复核回填写过的账号与数据库仍未被替换。
+      try {
+        prepared?.assertStillCurrent();
+      } catch (err) {
+        throwIpcError(
+          'INTERNAL',
+          `渠道默认未保存：账号或数据库已切换，请重试（${err instanceof Error ? err.message : String(err)}）`,
+        );
+      }
       writeImDefaultSettingsPatch(parsedPatch, channel);
       return imDefaultSettingsWire(channel);
     },
@@ -6565,9 +6607,10 @@ const registerIpcHandlers = () => {
     // 同 SET: 仅路由默认实际变化时才要求阻塞式回填(PR #5155 review P2)。
     const routeDefaultChanged =
       readImDefaultSettingsFingerprint(channel) !== fingerprintImDefaultSettings(IM_DEFAULT_SETTINGS);
+    let prepared: Awaited<ReturnType<typeof prepareImDefaultSettingsChange>> = null;
     if (routeDefaultChanged) {
       try {
-        await prepareImDefaultSettingsChange(channel);
+        prepared = await prepareImDefaultSettingsChange(channel);
       } catch (err) {
         throwIpcError(
           'INTERNAL',
@@ -6581,6 +6624,14 @@ const registerIpcHandlers = () => {
       throwIpcError(
         'INTERNAL',
         `渠道默认未重置：账号切换中，请重试（${err instanceof Error ? err.message : String(err)}）`,
+      );
+    }
+    try {
+      prepared?.assertStillCurrent();
+    } catch (err) {
+      throwIpcError(
+        'INTERNAL',
+        `渠道默认未重置：账号或数据库已切换，请重试（${err instanceof Error ? err.message : String(err)}）`,
       );
     }
     if (channel) {
@@ -6742,6 +6793,19 @@ const registerIpcHandlers = () => {
     }
     writeCodexServerCompaction(enabled as boolean | null);
     return codexCompactionWire();
+  });
+  // 个性化 → 上下文压缩「Codex 服务器压缩」开关的 AI 入口：同一 store、同一写法；账号归属由设置服务的 assertCurrent 把关。
+  registerRuntimeSettingsSection({
+    id: 'codex-compaction', title: 'Codex 服务器压缩',
+    description: 'Codex 引擎是否使用服务器端上下文压缩（默认开启）；关闭后改由本机压缩。全局设置，影响以后所有 Codex 任务。按型号的自动压缩阈值用 set_model_configuration。',
+    effective: 'next-turn',
+    schema: settingsSchema.strictObject({ enabled: settingsSchema.boolean().optional() }),
+    read: () => {
+      const state = readCodexCompactionState();
+      return { value: { enabled: state.value.serverEnabled !== false }, defaults: { enabled: true }, isCustomized: state.isCustomized };
+    },
+    update: (patch, guard) => { guard?.assertUnchanged(); writeCodexServerCompaction(patch.enabled as boolean); },
+    reset: guard => { guard?.assertUnchanged(); writeCodexServerCompaction(null); },
   });
 
   ipcMain.handle(MAKER_IPC_INVOKE.COMPACTION_GET_PCT, async (event) => {

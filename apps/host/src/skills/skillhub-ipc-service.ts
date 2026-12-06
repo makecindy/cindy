@@ -6,7 +6,7 @@ import type { ApprovedPluginSkillSnapshot } from '../../../desktop/src/main/cind
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { createHostServerApi } from '../server-api.js';
 import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
-import type { SkillhubMarketFetcher } from '../../../desktop/src/main/skillhub/marketService.js';
+import type { SkillhubMarketFetcher, SkillhubMarketService } from '../../../desktop/src/main/skillhub/marketService.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -17,11 +17,13 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isCindyLearnSkillEnabledForListing, setCindySkillEnabled } from '../../../desktop/src/main/skillhub/activationPreferences.js';
 import { listAllowedSkillhubProjectRoots, listAllowedSkillhubProjectRootsSync } from '../../../desktop/src/main/skillhub/allowedProjectRoots.js';
 import { tryAcquireSkillInstallLock } from '../../../desktop/src/main/skillhub/installLock.js';
-import { isPluginManagedSkillPath } from '../../../desktop/src/main/skillhub/localSkillTarget.js';
-import { isExistingSkillPathGranted, readSkillRawFile, scanAllSkills, type ProjectInput, type Skill } from '../../../desktop/src/main/skillhub/scanner.js';
+import { inspectLocalSkillTarget, isPluginManagedSkillPath } from '../../../desktop/src/main/skillhub/localSkillTarget.js';
+import { isExistingSkillPathGranted, readSkillRawFile, renameLocalSkill, scanAllSkills, writeSkillFile, type ProjectInput, type Skill } from '../../../desktop/src/main/skillhub/scanner.js';
 import { isPathWithin } from '../../../desktop/src/main/skillhub/skillPathPolicy.js';
-import { physicalIdentity, prepareSkillScanGrants, projectRootKey, validateRequestedProjects, type SkillScanGrantInput, type SkillScanGrants } from '../../../desktop/src/main/skillhub/skillScanGrants.js';
+import { physicalIdentity, physicalIdentityFromDevIno, prepareSkillScanGrants, projectRootKey, validateRequestedProjects, type SkillScanGrantInput, type SkillScanGrants } from '../../../desktop/src/main/skillhub/skillScanGrants.js';
 import { listUninstallCleanups } from '../../../desktop/src/main/skillhub/uninstallJournal.js';
+import { reconcileMineRegistry, type ReconcileMineRegistryItem } from '../../../desktop/src/main/skillhub/reconcileMineRegistry.js';
+import { skillhubCatalogKey } from '../../../desktop/src/shared/skillhubCatalog.js';
 import { getLocalSkillUsageDiagnosisContext, getLocalSkillUsageSummary, refreshLocalSkillUsageAnalytics, requestLocalSkillUsageAnalyticsRefresh, type SkillUsageRefreshOptions } from '../../../desktop/src/main/skillhub/usageIndexer.js';
 
 interface SkillhubPorts {
@@ -33,6 +35,7 @@ interface SkillhubPorts {
   assertWritable(): void;
   profileHoldGeneration(): number;
   onUsageRefreshed(owner: HostIpcHandlerContext['owner']): void;
+  onLocalStateChanged(owner: HostIpcHandlerContext['owner']): void;
   getBuiltInSkills?: () => ReturnType<typeof builtInSkillDescriptors>;
   getProjectRoots?: typeof listAllowedSkillhubProjectRoots;
   getProjectRootsSync?: typeof listAllowedSkillhubProjectRootsSync;
@@ -62,6 +65,21 @@ export function createSkillhubMarketFetcher(
 function isCurrentOwner(owner: HostIpcHandlerContext['owner']): boolean {
   const now = getActiveDataOwnerPushStamp();
   return now.dataOwnerId === owner.dataOwnerId && now.ownerGeneration === owner.ownerGeneration;
+}
+
+/** Some volumes report dev/ino 0 for every file; two zeros cannot identify the same entity. */
+function hasDistinguishableIdentity(dev: string, ino: string): boolean {
+  return !((dev === '0' || dev === '') && (ino === '0' || ino === ''));
+}
+
+/** Catalog keys of the skills this scan granted, i.e. the ones a reconcile can refer to. */
+function scannedCatalogKeys(grants: SkillScanGrants): Set<string> {
+  const keys = new Set<string>();
+  for (const record of grants.records) {
+    const { skill } = record;
+    keys.add(skillhubCatalogKey(skill.registrySkillName ?? skill.name, skill.registryEntry?.catalogScope));
+  }
+  return keys;
 }
 
 function ownerPathPolicy(ownerId: string | null) {
@@ -133,8 +151,13 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   const getBuiltInSkills = ports.getBuiltInSkills ?? (() => builtInSkillDescriptors(getUserDataDir(), getAppDataDir()));
   const getProjectRoots = ports.getProjectRoots ?? listAllowedSkillhubProjectRoots;
   const getProjectRootsSync = ports.getProjectRootsSync ?? listAllowedSkillhubProjectRootsSync;
-  type Scan = { owner: HostIpcHandlerContext['owner']; grants?: SkillScanGrants };
+  type MarketSyncResult = Awaited<ReturnType<SkillhubMarketService['sync']>>;
+  type MarketOwnership = { request: number; item?: Omit<ReconcileMineRegistryItem, 'absolutePath'> };
+  // `settled` resolves when this scan finishes (or fails); its grants exist only after success.
+  type Scan = { owner: HostIpcHandlerContext['owner']; grants?: SkillScanGrants; settled?: Promise<void>;
+    ownedMarketItems?: Map<string, MarketOwnership> };
   const scans = new Map<string, Scan>();
+  let marketSequence = 0;
   type UsageDemand = { canWrite: () => boolean; waiters: Set<AbortSignal>; controller: AbortController; background: boolean };
   type UsageFlight = { demand: UsageDemand; promise: Promise<void>; drain?: Promise<void> };
   // Host has one live profile. Keep the write drain across DB client epochs.
@@ -181,10 +204,16 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   async function scan(ctx: HostIpcHandlerContext, params?: { projects?: ProjectInput[] }) {
     assertCurrent(ctx);
     const id = documentId(ctx);
-    const revision: Scan = { owner: ctx.owner };
+    let settle!: () => void;
+    const revision: Scan = { owner: ctx.owner, settled: new Promise<void>(resolve => { settle = resolve; }) };
     scans.delete(id);
     scans.set(id, revision);
     if (scans.size > 64) scans.delete(scans.keys().next().value!);
+    try { return await scanInto(ctx, revision, params); }
+    finally { settle(); }
+  }
+
+  async function scanInto(ctx: HostIpcHandlerContext, revision: Scan, params?: { projects?: ProjectInput[] }) {
     const builtInSkills = getBuiltInSkills();
     const managedSkillRoots = ports.getManagedSkillRoots();
     const { projects, sources } = await validateRequestedProjects(params?.projects, getProjectRoots);
@@ -225,16 +254,49 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     try { return isPathWithin(root, fs.realpathSync.native(source)); } catch { return false; }
   }
 
+  const SUPERSEDED_SCAN_WAITS = 3;
+
+  /**
+   * A rescan replaces the window's grants as soon as it starts. Saving a Skill triggers one (the
+   * local-state push and the editor's own refresh) while the editor re-reads the file it just
+   * saved, so a request arriving mid-rescan waits for that scan and is authorized by its result.
+   */
+  async function settledSnapshot(ctx: HostIpcHandlerContext) {
+    for (let wait = 0; wait < SUPERSEDED_SCAN_WAITS; wait += 1) {
+      const revision = activeSnapshot(ctx);
+      if (!revision?.settled || revision.grants) return revision;
+      let abort: ReturnType<typeof addAbortListener> | undefined;
+      const cancelled = new Promise<never>((_resolve, reject) => {
+        abort = addAbortListener(ctx.signal, () => reject(ctx.signal.reason));
+      });
+      try { await Promise.race([revision.settled, cancelled]); }
+      finally { abort?.[Symbol.dispose](); }
+    }
+    return activeSnapshot(ctx);
+  }
+
+  function isSuperseded(ctx: HostIpcHandlerContext, revision: Scan) {
+    return isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending() && !ctx.signal.aborted
+      && !!ctx.callerDocument && scans.get(ctx.callerDocument) !== revision;
+  }
+
   async function readGrant(ctx: HostIpcHandlerContext, source: string) {
-    const revision = activeSnapshot(ctx);
-    const entries = revision?.grants?.entries ?? [];
-    const matches = (grant: Grant) => matchesGrant(grant, source);
-    const grant = entries.find(entry => !entry.projectRootKey && matches(entry)) ?? entries.find(matches);
-    if (!grant || !revision) throwIpcError('PERMISSION_DENIED', 'Path was not granted by the latest Skill scan');
-    const before = { revision, grant, source };
-    await requireSameReadGrant(ctx, before);
-    return { ...before, access: { grantedRoot: grant.root,
-      ...(grant.builtIn || grant.pluginSnapshot ? { attestedRoot: grant.root } : {}) } };
+    for (let attempt = 0; ; attempt += 1) {
+      const revision = await settledSnapshot(ctx);
+      const entries = revision?.grants?.entries ?? [];
+      const matches = (grant: Grant) => matchesGrant(grant, source);
+      const grant = entries.find(entry => !entry.projectRootKey && matches(entry)) ?? entries.find(matches);
+      if (!grant || !revision) throwIpcError('PERMISSION_DENIED', 'Path was not granted by the latest Skill scan');
+      const before = { revision, grant, source };
+      try { await requireSameReadGrant(ctx, before); }
+      catch (err) {
+        // A rescan that started during the project/plugin checks re-authorizes against its result.
+        if (attempt + 1 < SUPERSEDED_SCAN_WAITS && isSuperseded(ctx, revision)) continue;
+        throw err;
+      }
+      return { ...before, access: { grantedRoot: grant.root,
+        ...(grant.builtIn || grant.pluginSnapshot ? { attestedRoot: grant.root } : {}) } };
+    }
   }
 
   async function requireSameReadGrant(ctx: HostIpcHandlerContext, { revision, grant, source }: ReadGrant) {
@@ -245,7 +307,8 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       if (grant.projectRootKey) assertProject(getProjectRootsSync(), grant.projectRootKey);
     }
     assertLatest(ctx, revision);
-    if (ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source) || !matchesGrant(grant, source)) {
+    if (!revision.grants?.entries.includes(grant)
+      || ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source) || !matchesGrant(grant, source)) {
       throwIpcError('PERMISSION_DENIED', 'Path is no longer granted');
     }
     if (!grant.builtIn && !grant.pluginSnapshot && isPluginManagedSkillPath(source, ports.getManagedSkillRoots())) {
@@ -297,18 +360,328 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     }
   }
 
-  async function setEnabled(ctx: HostIpcHandlerContext, params: { absolutePath: string; skillId?: string; enabled: boolean }) {
-    assertCurrent(ctx);
-    ports.assertWritable();
+  function beginWrite(ctx: HostIpcHandlerContext) {
     const holdGeneration = ports.profileHoldGeneration();
-    const { record, records, revision } = await requireSkill(ctx, params.absolutePath, params.skillId);
-    const { skill } = record;
     const check = () => {
-      assertLatest(ctx, revision);
+      assertCurrent(ctx);
       ports.assertWritable();
       if (holdGeneration !== ports.profileHoldGeneration()) {
         throwIpcError('PRECONDITION_FAILED', 'Profile availability changed; retry');
       }
+      return true;
+    };
+    check();
+    return check;
+  }
+
+  function assertEditable(ctx: HostIpcHandlerContext, record: SkillScanGrants['records'][number]) {
+    const { skill } = record;
+    if (skill.builtIn || record.pluginSnapshot || skill.managedByPlugin
+      || isPluginManagedSkillPath(skill.absolutePath, ports.getManagedSkillRoots())) {
+      throwIpcError('PERMISSION_DENIED', 'Skill cannot be edited here');
+    }
+    assertPhysical(ctx, record);
+  }
+
+  function assertFileIdentity(file: SkillScanGrants['files'][number]) {
+    let current: string;
+    try { current = physicalIdentity(file.source); }
+    catch { throwIpcError('PRECONDITION_FAILED', 'Skill source changed; refresh and retry'); }
+    if (current !== file.physicalIdentity) {
+      throwIpcError('PRECONDITION_FAILED', 'Skill source changed; refresh and retry');
+    }
+  }
+
+  async function writeFile(ctx: HostIpcHandlerContext, params: Parameters<typeof writeSkillFile>[0]) {
+    const checkScope = beginWrite(ctx);
+    const { revision, grant, source } = await readGrant(ctx, params.filePath);
+    if (grant.builtIn || grant.pluginSnapshot) throwIpcError('PERMISSION_DENIED', 'Skill cannot be edited here');
+    const grants = revision.grants;
+    if (!grants) throwIpcError('PERMISSION_DENIED', 'Skill root changed; refresh and retry');
+    let identity: string;
+    try { identity = physicalIdentity(grant.root); }
+    catch { throwIpcError('PERMISSION_DENIED', 'Skill root is no longer available'); }
+    const record = grants.records.find(item => item.physicalIdentity === identity
+      && (item.skill.scope === 'project' ? projectRootKey(item.skill.projectRoot) : undefined) === grant.projectRootKey);
+    // A command/agent is one editable file with no Skill record: this scan's file identity is the
+    // grant, and a committed save renews it so the next save from the same scan stays valid.
+    const file = record ? undefined : grants.files.find(item => item.source === grant.root
+      && item.projectRootKey === grant.projectRootKey);
+    if (!record && !file) throwIpcError('PERMISSION_DENIED', 'Skill root changed; refresh and retry');
+    const check = () => {
+      checkScope();
+      assertLatest(ctx, revision);
+      if (grant.projectRootKey) assertProject(getProjectRootsSync(), grant.projectRootKey);
+      if (ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source) || !matchesGrant(grant, source)
+        || isPluginManagedSkillPath(source, ports.getManagedSkillRoots())) {
+        throwIpcError('PERMISSION_DENIED', 'Path is no longer granted');
+      }
+      if (record) assertEditable(ctx, record);
+      else assertFileIdentity(file!);
+    };
+    check();
+    const result = await writeSkillFile(params, check, commit => {
+      if (!file) return;
+      if (!hasDistinguishableIdentity(commit.dev, commit.ino)) {
+        grants.files = grants.files.filter(item => item !== file);
+        return;
+      }
+      const committed = physicalIdentityFromDevIno(commit.realPath, commit.dev, commit.ino);
+      let current: string | undefined;
+      try { current = physicalIdentity(file.source); }
+      catch { current = undefined; }
+      file.physicalIdentity = current === committed ? committed : null;
+    });
+    assertCurrent(ctx);
+    if (result.success) {
+      ports.onLocalStateChanged(ctx.owner);
+    }
+    return result;
+  }
+
+  function renamedGrantScope(record: SkillScanGrants['records'][number], snapshots: ReadonlySet<SkillScanGrants>) {
+    const roots = new Set([record.skill.absolutePath]);
+    for (const snapshot of snapshots) {
+      for (const item of snapshot.records) {
+        if (item.physicalIdentity !== record.physicalIdentity) continue;
+        roots.add(item.skill.absolutePath);
+        roots.add(item.skill.discoveredPath);
+        for (const source of item.skill.discoveryPaths ?? []) roots.add(source);
+      }
+    }
+    const affectedRoots = [...roots];
+    return (value: string) => affectedRoots.some(root => isPathWithin(root, value));
+  }
+
+  function identityParts(identity: string): [string, string, string] {
+    const parsed = JSON.parse(identity) as unknown;
+    if (!Array.isArray(parsed) || parsed.length !== 3 || parsed.some(value => typeof value !== 'string')) {
+      throw new Error('Invalid Skill identity');
+    }
+    return [parsed[0] as string, parsed[1] as string, parsed[2] as string];
+  }
+
+  /**
+   * Carry this document's own grants to the committed rename target. The directory keeps its
+   * inode across the rename, so the pre-rename identity proves the target is the same entity.
+   * Any mismatch (or an alias that cannot be attested) revokes the old tree everywhere.
+   */
+  function migrateGrantsAfterRename(
+    ctx: HostIpcHandlerContext,
+    revision: Scan,
+    record: SkillScanGrants['records'][number],
+    newAbsolutePath: string,
+  ) {
+    const oldRoot = record.skill.absolutePath;
+    const grants = revision.grants;
+    if (!grants) return;
+    const snapshots = new Set([grants, ...[...scans.values()].flatMap(scan => scan.grants ? [scan.grants] : [])]);
+    const affected = renamedGrantScope(record, snapshots);
+    const sameSkill = (item: SkillScanGrants['records'][number]) => item.physicalIdentity === record.physicalIdentity;
+    const affectedRecord = (item: SkillScanGrants['records'][number]) => sameSkill(item) || affected(item.skill.absolutePath);
+    const revoke = (keep?: SkillScanGrants) => {
+      for (const snapshot of snapshots) {
+        if (snapshot === keep) continue;
+        snapshot.entries = snapshot.entries.filter(entry => !affected(entry.root));
+        snapshot.files = snapshot.files.filter(file => !affected(file.source));
+        snapshot.records = snapshot.records.filter(item => !affectedRecord(item));
+      }
+    };
+    try {
+      const [oldRealPath, oldDev, oldIno] = identityParts(record.physicalIdentity);
+      const physical = fs.realpathSync.native(newAbsolutePath);
+      const expected = path.join(path.dirname(oldRealPath), path.basename(newAbsolutePath));
+      const stat = fs.lstatSync(newAbsolutePath, { bigint: true });
+      if (path.relative(expected, physical) !== '' || stat.isSymbolicLink() || !stat.isDirectory()
+        || !hasDistinguishableIdentity(oldDev, oldIno)
+        || String(stat.dev) !== oldDev || String(stat.ino) !== oldIno
+        || ownerPathPolicy(ctx.owner.dataOwnerId).foreign(newAbsolutePath)
+        || isPluginManagedSkillPath(newAbsolutePath, ports.getManagedSkillRoots())) {
+        revoke();
+        return;
+      }
+      const inside = (value: string) => value === oldRoot || isPathWithin(oldRoot, value);
+      const rewrite = (value: string): string => {
+        const relative = path.relative(oldRoot, value);
+        if (relative === '') return physical;
+        if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
+          return path.join(physical, relative);
+        }
+        throw new Error('Grant is not inside the renamed tree');
+      };
+      const related = new Set(grants.records.filter(item => sameSkill(item) && !item.pluginSnapshot && !item.skill.builtIn));
+      for (const item of related) {
+        const paths = [item.skill.absolutePath, item.skill.mdPath,
+          ...(item.skill.discoveryPaths ?? [item.skill.discoveredPath])];
+        if (!paths.every(inside)) {
+          revoke();
+          return;
+        }
+      }
+      const records = grants.records.flatMap(item => {
+        if (!related.has(item)) return affectedRecord(item) ? [] : [item];
+        const discoveryPaths = item.skill.discoveryPaths?.map(rewrite);
+        const skill: Skill = {
+          ...item.skill,
+          // A renamed local Skill answers to the name the next scan derives (the directory name).
+          // An installed Skill keeps the server registry name it was scanned with.
+          ...(item.skill.registrySkillName ? {} : { name: path.basename(physical) }),
+          absolutePath: physical,
+          mdPath: rewrite(item.skill.mdPath),
+          discoveredPath: rewrite(item.skill.discoveredPath),
+          ...(discoveryPaths ? { discoveryPaths } : {}),
+        };
+        let target: SkillScanGrants['records'][number]['target'] = null;
+        try {
+          target = inspectLocalSkillTarget(physical, skill.discoveryPaths ?? [skill.discoveredPath], ports.getManagedSkillRoots());
+        } catch { target = null; }
+        return [{ ...item, skill, target, physicalIdentity: physicalIdentityFromDevIno(physical, oldDev, oldIno) }];
+      });
+      const seen = new Set<string>();
+      const entries = grants.entries.flatMap(entry => {
+        const touched = affected(entry.root);
+        if (touched && (!inside(entry.root) || entry.builtIn || entry.pluginSnapshot)) return [];
+        const root = touched ? rewrite(entry.root) : entry.root;
+        const key = JSON.stringify([root, entry.projectRootKey ?? '', entry.builtIn === true,
+          entry.pluginSnapshot?.root ?? '']);
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [root === entry.root ? entry : { ...entry, root }];
+      });
+      const files = grants.files.flatMap(file => {
+        if (!affected(file.source)) return [file];
+        if (!inside(file.source)) return [];
+        const source = rewrite(file.source);
+        if (file.physicalIdentity === null) return [{ ...file, source }];
+        const [, dev, ino] = identityParts(file.physicalIdentity);
+        return [{ ...file, source, physicalIdentity: physicalIdentityFromDevIno(source, dev, ino) }];
+      });
+      grants.records = records;
+      grants.entries = entries;
+      grants.files = files;
+      // The old path no longer holds this entity. Another scanned document must not keep a grant
+      // that would reopen whatever later appears under the old name.
+      revoke(grants);
+    } catch (error) {
+      revoke();
+    }
+  }
+
+  async function renameSkill(ctx: HostIpcHandlerContext, params: Parameters<typeof renameLocalSkill>[0]) {
+    const checkScope = beginWrite(ctx);
+    const { record, revision } = await requireSkill(ctx, params.absolutePath);
+    const { skill, target } = record;
+    if (skill.kind !== 'skill' || !target || target.linkOnly) throwIpcError('PERMISSION_DENIED', 'Skill cannot be renamed here');
+    const check = () => {
+      checkScope();
+      assertLatest(ctx, revision);
+      if (skill.scope === 'project') assertProject(getProjectRootsSync(), projectRootKey(skill.projectRoot));
+      return true;
+    };
+    const checkSource = () => {
+      check();
+      assertEditable(ctx, record);
+      const prospective = path.join(path.dirname(skill.absolutePath), params.newName);
+      if (ownerPathPolicy(ctx.owner.dataOwnerId).foreign(prospective)
+        || isPluginManagedSkillPath(prospective, ports.getManagedSkillRoots())) {
+        throwIpcError('PERMISSION_DENIED', 'Skill cannot be moved to this location');
+      }
+    };
+    checkSource();
+    const result = await renameLocalSkill(params, check, checkSource);
+    assertCurrent(ctx);
+    if (!result.success) checkSource();
+    else if (result.newAbsolutePath !== params.absolutePath) {
+      migrateGrantsAfterRename(ctx, revision, record, result.newAbsolutePath);
+      ports.onLocalStateChanged(ctx.owner);
+    }
+    return result;
+  }
+
+  /** Ownership as proved by a market answer, independent of the request that delivered it. */
+  function sameMarketOwnership(left: MarketOwnership | undefined, right: MarketOwnership | undefined): boolean {
+    if (!left?.item || !right?.item) return !left?.item && !right?.item;
+    return left.item.name === right.item.name && left.item.version === right.item.version
+      && left.item.authorId === right.item.authorId && left.item.folderHash === right.item.folderHash;
+  }
+
+  async function syncMarket(ctx: HostIpcHandlerContext, sync: () => Promise<MarketSyncResult>) {
+    const revision = ctx.callerDocument ? activeSnapshot(ctx) : undefined;
+    const request = ++marketSequence;
+    const result = await sync();
+    assertCurrent(ctx);
+    if (revision?.grants && activeSnapshot(ctx) === revision) {
+      // Merge by catalog key: an incremental sync keeps the ownership proved by earlier batches,
+      // while a late older answer can never replace a newer answer for the same key. Only keys
+      // this scan can reconcile are recorded, and the map is updated in place so one document
+      // does not accumulate tombstones for skills it never scanned.
+      const scanned = scannedCatalogKeys(revision.grants);
+      const owned = revision.ownedMarketItems ?? new Map<string, MarketOwnership>();
+      revision.ownedMarketItems = owned;
+      for (const item of result.results) {
+        const key = skillhubCatalogKey(item.name, item.catalogScope);
+        if (!scanned.has(key)) continue;
+        const previous = owned.get(key);
+        if (previous && previous.request > request) continue;
+        const isOwned = item.exists && item.isMine && item.authorId;
+        owned.set(key, isOwned
+          ? { request, item: { name: item.name, version: item.latestVersion,
+              authorId: item.authorId, folderHash: item.folderHash || undefined } }
+          : { request });
+      }
+    }
+    return result;
+  }
+
+  async function reconcileRegistry(ctx: HostIpcHandlerContext, requested: ReconcileMineRegistryItem[]) {
+    const checkScope = beginWrite(ctx);
+    const revision = activeSnapshot(ctx);
+    const items: ReconcileMineRegistryItem[] = [];
+    const checks = new Map<ReconcileMineRegistryItem, () => void>();
+    const seen = new Set<string>();
+    for (const input of requested) {
+      const match = await requireSkill(ctx, input.absolutePath);
+      const { record } = match;
+      const { skill } = record;
+      const name = skill.registrySkillName ?? skill.name;
+      const catalogKey = skillhubCatalogKey(name, skill.registryEntry?.catalogScope);
+      const ownedEntry = revision?.ownedMarketItems?.get(catalogKey);
+      const authoritative = ownedEntry?.item;
+      if (skill.kind !== 'skill' || name !== input.name || revision !== match.revision || !authoritative
+        || authoritative.authorId !== input.authorId || authoritative.version !== input.version
+        || authoritative.folderHash !== input.folderHash) {
+        throwIpcError('PERMISSION_DENIED', 'Skill registry update was not verified by the current market sync');
+      }
+      const checkItem = () => {
+        checkScope();
+        assertLatest(ctx, match.revision);
+        // Re-check only the key this item depends on. An unrelated incremental sync, or a
+        // same-key sync that proved the same ownership, must not fail a pending reconcile.
+        if (!sameMarketOwnership(match.revision.ownedMarketItems?.get(catalogKey), ownedEntry)) {
+          throwIpcError('PRECONDITION_FAILED', 'Market sync changed; retry');
+        }
+        if (skill.scope === 'project') assertProject(getProjectRootsSync(), projectRootKey(skill.projectRoot));
+        assertEditable(ctx, record);
+      };
+      checkItem();
+      if (seen.has(skill.absolutePath)) continue;
+      seen.add(skill.absolutePath);
+      const item = { ...authoritative, absolutePath: skill.absolutePath };
+      items.push(item);
+      checks.set(item, checkItem);
+    }
+    const result = await reconcileMineRegistry(items, item => checks.get(item)!());
+    assertCurrent(ctx);
+    return result;
+  }
+
+  async function setEnabled(ctx: HostIpcHandlerContext, params: { absolutePath: string; skillId?: string; enabled: boolean }) {
+    const checkScope = beginWrite(ctx);
+    const { record, records, revision } = await requireSkill(ctx, params.absolutePath, params.skillId);
+    const { skill } = record;
+    const check = () => {
+      checkScope();
+      assertLatest(ctx, revision);
       if (record.pluginSnapshot || skill.managedByPlugin || isPluginManagedSkillPath(skill.absolutePath, ports.getManagedSkillRoots())) {
         throwIpcError('PRECONDITION_FAILED', 'Manage this Skill in its plugin');
       }
@@ -439,5 +812,5 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     return { ...result, refreshing };
   }
 
-  return { assertCurrent, scan, readGrant, requireSkill, requireSameSkill, setEnabled, usage };
+  return { assertCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile };
 }

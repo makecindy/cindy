@@ -837,6 +837,10 @@ export const MAKER_INVOKE = {
   BOT_DIRECT_MESSAGE_THREAD_GET: 'maker:bot-direct-message-thread:get',
   /** 伙伴群聊：列表、详情、创建、修改、成员、删除、发言、继续讨论与停止。 */
   CHAT_SERVER_MANAGE: 'maker:chat-server:manage',
+  GROUP_BOT_SETTINGS_GET: 'maker:group-bot-settings:get',
+  GROUP_BOT_SETTINGS_LIST: 'maker:group-bot-settings:list',
+  GROUP_BOT_SETTINGS_SET: 'maker:group-bot-settings:set',
+  GROUP_BOT_SETTINGS_RESUME_GUESTS: 'maker:group-bot-settings:resume-guests',
   CHAT_SERVER_MASK: 'maker:chat-server:mask',
   CHAT_SERVER_MENTIONS: 'maker:chat-server:mentions',
   CHAT_SERVER_OWNEDBOTS: 'maker:chat-server:ownedBots',
@@ -995,9 +999,10 @@ export const MAKER_PUSH = {
   PI_PACKAGES_CHANGED: 'maker:pi-packages:changed',
   /**
    * 自定义供应商上游错误的结构化广播(payload = ProviderUpstreamErrorEvent:
-   * { agent, providerId, code, retryable, status, detail?, errorType?, reqId? })。
-   * 仅「会话显式路由到 user 供应商」的 status≥400 响应触发,main 侧 30s/(providerId, code) 节流。
-   * renderer 据 code 显示 providerError.* i18n toast + 修复引导;errorType / reqId 供诊断详情。
+   * { agent, providerId, providerName, sessionId?, code, retryable, status, detail?, errorType?, reqId? })。
+   * 仅「会话显式路由到自定义(user/organization)供应商」的 status≥400 响应触发,
+   * main 侧按 (sessionId, providerId, code, 5xx/non5xx) 30s 节流。
+   * renderer 忽略可重试 5xx 与非当前前台可见会话,其余据 code 显示 providerError.* i18n toast。
    */
   PROVIDER_UPSTREAM_ERROR: 'maker:provider:upstream-error',
   /**

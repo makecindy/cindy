@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "套額"
+      "allowance": "套額",
+      "resetsAt": "復期 {{at}}",
+      "expiresAt": "屆期 {{at}}",
+      "expiresIn": "{{time}} 後逾期"
     },
     "bailian": {
       "dashboard": "啟百煉用量頁",
@@ -107,6 +110,9 @@
       "invalid-response": "供方回報之餘資資料不可辨，請稍後再試。",
       "throttled": "餘資方纔已重察，請稍後再試。",
       "unknown": "Cindy 不能載供方餘資，請稍後再試。"
+    },
+    "commandCode": {
+      "creditsLine": "餘籌 {{remaining}} / {{total}}"
     },
     "mimo": {
       "usage": "察 MiMo Token Plan 耗用",
@@ -848,6 +854,10 @@
         "clear": "覽全部",
         "only": "唯覽 {{name}}"
       },
+      "col": {
+        "unitPrice": "綜合單價/MTok",
+        "unitPriceTooltip": "唯計有估額之用量：估額 ÷ token（含快取讀寫），以百萬 token 計。快取命中愈高，價常愈低。"
+      },
       "byParty": {
         "title": "以人",
         "col": {
@@ -1424,7 +1434,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 差事暫不支援易 Harness。請擇今 Harness 下之模型，或以所需 Harness 新立 SSH 差事。",
     "MODEL_SELECTION_UNAVAILABLE": "所擇模型於此供方下已不可用。請於規制中察連線，或另擇可用之模型。",
     "MODEL_CATALOG_UNCONFIRMED": "模型清單暫未能核實。已保留所選模型，可刷新清單後重試。",
-    "HARNESS_SWITCH_NOT_READY": "Harness 尚未易畢。請察錯誤詳情，俟 Harness 就緒而後再試。",
+    "HARNESS_SWITCH_NOT_READY": "Harness 尚未易畢，請少頃再試。",
     "DEVICE_LINK_BUSY": "遠端方忙，請稍後再試。",
     "INVALID_PARAMS": "引數無效，請察之而後再試。",
     "PRECONDITION_FAILED": "今之狀態下不能行此操作，請稍後再試。",
@@ -1654,6 +1664,7 @@
     "routing": {
       "scopeMerged": "供方",
       "scopeRoutes": "智慧路由",
+      "scopeAll": "諸模型",
       "left": "{{name}} 尚餘 {{n}}%。",
       "unread": "{{name}} 餘量未讀。",
       "expiring_other": "{{count}} 份配額將復盈，可恣用之",
@@ -1665,6 +1676,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "未讀",
       "a11y": "{{name}}，餘 {{n}}%，{{detail}}"
+    },
+    "verdict": {
+      "none": "餘量盡矣",
+      "unread": "餘量未得讀",
+      "empty": "尚無帶餘量之名籍",
+      "low": "{{n}} 名籍將見底",
+      "usedOne": "{{name}} 已盡",
+      "usedMany": "{{n}} 名籍已盡",
+      "fineOne": "{{name}} 餘量尚裕",
+      "fineBoth": "兩名籍餘量皆裕",
+      "fineAll": "{{n}} 名籍餘量皆裕",
+      "count": "名籍凡 {{n}}"
+    },
+    "pool": {
+      "lowAll": "皆將見底",
+      "low": "{{n}} 將見底",
+      "usedAll": "皆已盡",
+      "used": "{{n}} 已盡",
+      "nextReset": "最早重置"
     },
     "alert": {
       "none": "餘量盡矣",
@@ -1680,6 +1710,7 @@
       "lastsDays": "約{{n}}日",
       "lastsDaysShort": "{{n}}日",
       "resetsIn": "{{duration}}後重置",
+      "expiresAt": "{{date}}期滿",
       "credits": "credits"
     },
     "a11y": {
@@ -14183,6 +14214,86 @@
             "noneHint": "止本群一切系統告知，未讀之訊仍存。",
             "saving": "正存之…",
             "saveFailed": "告知之設未能存，請再試。"
+          },
+          "botControls": {
+            "runtimeSectionTitle": "本群執行設定",
+            "guestSectionTitle": "群成員提問與權限",
+            "scopeCaption": "修改後會在本群下一則回覆生效，僅套用於目前這台電腦。",
+            "statusPaused": "群成員已暫停",
+            "statusReadOnly": "唯讀綁定專案",
+            "statusAuto": "最高自動核准",
+            "statusSameAsOwner": "同夥伴權限",
+            "statusCustom": "已單獨設定",
+            "project": {
+              "label": "專案",
+              "followWith": "跟隨群組與夥伴（{{name}}）",
+              "followNone": "跟隨群組與夥伴（未綁定專案）",
+              "none": "純對話（不綁定專案）"
+            },
+            "model": {
+              "label": "模型",
+              "followBot": "跟隨夥伴",
+              "resetToBot": "模型改回跟隨夥伴"
+            },
+            "systemPrompt": {
+              "label": "本群系統提示詞",
+              "empty": "未單獨設定（跟隨夥伴人設與規則）",
+              "edit": "設定",
+              "collapse": "收起",
+              "clear": "清除",
+              "placeholder": "例如：回答簡短、不超過 3 句；僅回答 Cindy 相關問題，婉拒無關請求。"
+            },
+            "memory": {
+              "label": "允許群成員讀取夥伴記憶",
+              "hint": "開啟後，群成員提問時會參考 {{name}} 自己的核心記憶（唯讀、不暴露你的個人資料）。夥伴人設與規則始終生效。"
+            },
+            "guestEnabled": {
+              "label": "群成員也能提問",
+              "hint": "開啟後，其他群成員 @ {{name}} 或引用它的訊息也會獲得回答，使用本群的專案、模型與規則。"
+            },
+            "whoCanAsk": {
+              "label": "誰能提問",
+              "allTitle": "所有群成員",
+              "allHint": "群裡任何人 @ 它或引用它的訊息，都會獲得回答。",
+              "trustedTitle": "只有我信任的人",
+              "trustedHint": "僅下列勾選的群成員可提問，其餘人的提問靜默忽略。",
+              "selectedCount": "已選 {{count}} 人",
+              "searchPlaceholder": "搜尋群成員",
+              "empty": "沒有符合的群成員"
+            },
+            "guestPerm": {
+              "label": "群成員的權限",
+              "recommendedTag": "推薦",
+              "chatTitle": "唯言談",
+              "chatHint": "只依夥伴人設、規則與本群提示詞回答，不呼叫工具或讀取檔案。",
+              "readOnlyTitle": "唯讀綁定專案",
+              "readOnlyHint": "可唯讀查閱已綁定專案的程式碼與文件以準確答疑；禁止修改檔案、執行寫入指令或存取私人工具與目錄。",
+              "readOnlyNoProjectHint": "今未繫專案。請於上選定，或先為同伴繫專案，否則唯以純言談相答。",
+              "autoTitle": "最高自動核准",
+              "autoHint": "可使用 {{name}} 的工具，權限上限為自動核准；高風險操作仍受攔截，且不暴露你的個人資料。",
+              "sameAsOwnerTitle": "所有群成員都和我一樣",
+              "sameAsOwnerHint": "允許提問的群成員皆按 {{name}} 自身的權限檔執行，與你本人提問相同。",
+              "sameAsOwnerWarning": "注意：開啟後，允許提問的群成員都能讓 {{name}} 依自身權限在這台電腦上讀寫檔案或執行指令。"
+            },
+            "permissionConfirm": {
+              "confirm": "確認開啟",
+              "auto": {
+                "title": "允許群成員使用 {{name}} 的工具？",
+                "description": "群成員將可在自動核准上限內呼叫 {{name}} 的工具，結果對全群可見。"
+              },
+              "same-as-owner": {
+                "title": "讓群成員擁有與你相同的權限？",
+                "description": "允許提問的群成員將依 {{name}} 自身的權限檔在這台電腦上執行操作。"
+              }
+            },
+            "idleLimit": {
+              "label": "我沒發言時，限制回覆群友",
+              "hint": "你未在群內發言時，連續回覆群友達 {{limit}} 次後自動暫停，待你發言或點「恢復」解除。",
+              "maxLabel": "連續回覆上限",
+              "countOption": "{{count}} 次",
+              "pausedNotice": "已連續回覆群友 {{count}} 次，目前暫停回覆群友。",
+              "resume": "恢復"
+            }
           }
         }
       },
@@ -20203,6 +20314,16 @@
         "unresolvedLabel": "未決之 review 評論",
         "checks": "查驗",
         "following": "正隨之",
+        "comments": "評議",
+        "unresolvedCount": "{{count}} 未決",
+        "approvals": "審議",
+        "running": "行中",
+        "queued": "待行",
+        "review": {
+          "approved": "已允",
+          "changesRequested": "請改",
+          "reviewRequired": "待審"
+        },
         "checksTotal": "凡 {{count}} 項",
         "failed": "未成",
         "passed": "已過",
@@ -21279,6 +21400,7 @@
       "runDeleted": "行錄已刪",
       "restarted": "已再啟",
       "runFailed": "行之未成：{{error}}",
+      "runOutcomeUnknown": "未知其果，請以行錄為準",
       "actionFailed": "操作未成：{{error}}",
       "renameFailed": "易名未成：{{error}}",
       "deleteFailed": "刪之未成：{{error}}",
@@ -25892,6 +26014,10 @@
       "deviceTitle": "智慧路由 · {{device}}",
       "switched": "「{{name}}」已將此差事易為 {{model}}",
       "switchUnavailable": "「{{name}}」今無可供此差事之源，模型未易。",
+      "switchUnavailableWhy": "「{{name}}」今無可供此差事之源，模型未易。{{reasons}}。",
+      "skippedSource": "{{source}}：{{reason}}",
+      "switchFailedWhy": "未能改用「{{name}}」：{{reason}}",
+      "taskGone": "此任務不可尋，或已刪，或已封存。",
       "selectedRouteUnavailable": "所擇路由暫無可用之源，訊息未發。",
       "chooseUnavailable": "「{{name}}」今無可用之源，未取之。",
       "mergedLabel_other": "{{name}} · 路（{{count}} 源）",

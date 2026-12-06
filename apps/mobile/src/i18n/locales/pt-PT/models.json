@@ -195,6 +195,10 @@
     "picker": {
       "switched": "«{{name}}» mudou esta tarefa para {{model}}",
       "switchUnavailable": "«{{name}}» não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.",
+      "switchUnavailableWhy": "«{{name}}» não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado. {{reasons}}.",
+      "skippedSource": "{{source}}: {{reason}}",
+      "switchFailedWhy": "Não foi possível mudar para «{{name}}»: {{reason}}",
+      "taskGone": "Não foi possível encontrar esta tarefa. Pode ter sido eliminada ou arquivada.",
       "selectedRouteUnavailable": "De momento, a rota selecionada não tem fontes disponíveis. A mensagem não foi enviada.",
       "chooseUnavailable": "«{{name}}» não tem agora nenhuma fonte utilizável, por isso não foi selecionado.",
       "managedBy": "Gerido por «{{name}}»",

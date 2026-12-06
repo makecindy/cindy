@@ -468,6 +468,8 @@ export class AcpUpdateTranslator {
         || (fields.title !== undefined && fields.title !== tool.title)
       );
       const wasMountedMcp = namingChanged && this.mountedMcpTool(tool) !== null;
+      const metadataChanged = (fields.kind !== undefined && fields.kind !== tool.kind)
+        || (fields.locations !== undefined && !isDeepStrictEqual(fields.locations, tool.locations));
       if (fields.title !== undefined) tool.title = fields.title;
       if (fields.name !== undefined) tool.name = fields.name;
       if (fields.kind !== undefined) tool.kind = fields.kind;
@@ -476,7 +478,7 @@ export class AcpUpdateTranslator {
       if (fields.locations !== undefined) tool.locations = fields.locations;
       if (fields.rawOutput !== undefined) tool.rawOutput = fields.rawOutput;
       const inputChanged = fields.rawInput !== undefined && !isDeepStrictEqual(fields.rawInput, tool.rawInput);
-      if (!tool.settled && (inputChanged || (namingChanged && (wasMountedMcp || this.mountedMcpTool(tool))))) {
+      if (!tool.settled && (inputChanged || metadataChanged || (namingChanged && (wasMountedMcp || this.mountedMcpTool(tool))))) {
         if (inputChanged) tool.rawInput = fields.rawInput;
         this.emitToolUse(tool, events, true);
       }
@@ -515,7 +517,7 @@ export class AcpUpdateTranslator {
         toolUseId: tool.toolCallId,
         ...(mcp ? { mcpToolName: `mcp:${mcp.serverName}:${mcp.toolName}` } : {}),
         ...(tool.kind ? { acpKind: tool.kind } : {}),
-        ...(tool.locations?.length ? { acpLocations: tool.locations } : {}),
+        ...(tool.locations !== undefined ? { acpLocations: tool.locations } : {}),
         ...(inputPatch ? { acpInputPatch: true } : {}),
       },
     });

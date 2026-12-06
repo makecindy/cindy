@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describeToolUse } from '../toolUseDescriptor.js';
+import { formatToolRowText } from '../messagePresentation.js';
+import { parseMessageToolUse } from '../messageNormalize.js';
 import { HistoryViewController } from '../historyViewController.js';
 import type { HistoryDetailPage, HistoryMessageSource, HistoryViewPage, HistoryWorkPatch, HistoryWorkSummary } from '../historyView.js';
 import { renderHistoryView } from '../historyViewRender.js';
@@ -23,6 +26,84 @@ function result(use: HistoryMessageSource, content: string) {
 }
 
 describe('projectHistoryWorkLines', () => {
+  // #15870 review: kind can arrive without any structured target. A readable
+  // title is display text only; no edit artifact or command can be inferred from it.
+  it('keeps opaque ACP titles and beat levels without inventing file paths or command input', () => {
+    const title = 'File ../../fixtures/example.js';
+    const kinds = ['read', 'edit', 'search', 'execute'];
+    const rows = kinds.map(acpKind => row('tool_use', { acpKind, toolName: title, input: {} }));
+    const lines = projectHistoryWorkLines(rows, false, 4);
+    expect(lines.map(line => line.kind === 'tool' && formatToolRowText(line.descriptor).label))
+      .toEqual(['读取 ' + title, '编辑 ' + title, '搜索 ' + title, title]);
+    expect(summarizeWorkPhase(lines)).toMatchObject({ counts: { 1: 0, 2: 2, 3: 1, 4: 1 }, editedFiles: [] });
+    expect(lines[0]).toMatchObject({ descriptor: { kind: 'file', filePath: '' } });
+    expect(lines[3]).toMatchObject({ descriptor: { kind: 'command', command: '' } });
+  });
+
+  // #15870: opaque ACP titles used to turn every step into a command and a read
+  // containing a nonzero exit code into a failure. Compare live rows with stored history.
+  it('classifies ACP steps and outcomes consistently while running and after reopening', () => {
+    const title = 'File ../../fixtures/example.js';
+    const uses = [
+      row('tool_use', { toolName: title, toolUseId: 'r', acpKind: 'read',
+        acpLocations: [{ path: '../../fixtures/example.js' }], input: { path: 'ignored.js' } }),
+      row('tool_use', { toolName: 'Find matches', toolUseId: 's', acpKind: 'search', input: { query: 'example' } }),
+      row('tool_use', { toolName: 'Change file', toolUseId: 'e', acpKind: 'edit', input: { TargetFile: '../fixtures/example.js' } }),
+      row('tool_use', { toolName: 'Run command', toolUseId: 'x', acpKind: 'execute', input: { CommandLine: 'false' } }),
+    ];
+    const outputs = ['test fixture\nExit code 1', 'match', 'ok', '<tool_use_error>Exit code 1</tool_use_error>'];
+    const activities = projectWorkActivities([{
+      kind: 'tools', key: 'acp', resultMap: new Map(uses.map((use, i) => [use.clientId, outputs[i]])),
+      toolCalls: uses.map(use => {
+        const tool = parseMessageToolUse(use);
+        return { clientId: use.clientId, content: '', toolName: tool.toolName, toolInput: tool.input, acp: tool.acp };
+      }),
+    }], true).activities;
+    const reopened = projectHistoryWorkLines(uses.flatMap((use, i) => [use, result(use, outputs[i])]), false, 4);
+    for (const steps of [activities, reopened]) {
+      const phase = summarizeWorkPhase(steps);
+      expect(phase.counts).toEqual({ 1: 0, 2: 2, 3: 1, 4: 1 });
+      expect(phase.firstFailure?.stepId).toBe(uses[3].clientId);
+      expect(phase.failedCount).toBe(1);
+    }
+    const labels = reopened.map(line => line.kind === 'tool' && formatToolRowText(line.descriptor).label);
+    expect(labels[0]).toBe('读取 example.js');
+    expect(labels[2]).toBe('编辑 example.js');
+    const legacy = projectHistoryWorkLines([tool(title, { path: 'example.js' })], false);
+    expect(legacy[0]).toMatchObject({ descriptor: { kind: 'generic', toolName: title } });
+  });
+
+  it('counts literal ACP read targets and keeps the first failure', () => {
+    const read = (id: string, path: string) => row('tool_use', {
+      toolUseId: id, toolName: 'Open', acpKind: 'read', acpLocations: [{ path }], input: {},
+    });
+    const first = read('first', '/repo/report.txt');
+    for (const same of [false, true]) {
+      const next = read('second', same ? '/repo/report.txt' : '/repo/report.txt ');
+      const phase = summarizeWorkPhase(projectHistoryWorkLines([
+        first, result(first, '<tool_use_error>missing</tool_use_error>'), next, result(next, 'ok'),
+      ], false));
+      expect(phase.counts[2]).toBe(same ? 1 : 2);
+      expect(phase.firstFailure?.stepId).toBe(same ? undefined : first.clientId);
+    }
+  });
+
+  it('keeps native file_change diffs and the full edited file list with ACP hints', () => {
+    const changes = ['a.ts', 'b.ts'].map(path => ({ path, kind: { type: 'update' }, diff: '+' + path }));
+    for (const locations of [[], [{ path: 'a.ts' }]]) {
+      const use = row('tool_use', { toolName: 'file_change', toolUseId: 'patch', input: { changes },
+        acpKind: 'edit', acpLocations: locations });
+      const parsed = parseMessageToolUse(use);
+      expect(describeToolUse(parsed.toolName, parsed.input, parsed)).toMatchObject({
+        kind: 'fileChange', changes: changes.map(({ path, diff }) => ({ path, diff })),
+      });
+      const summary = summarizeWorkPhase(projectHistoryWorkLines([use, result(use, 'ok')], false));
+      expect(summary.editedFiles.map(file => file.path)).toEqual(['a.ts', 'b.ts']);
+    }
+    expect(describeToolUse('file_change', {}, { acp: { kind: 'edit', path: 'only.ts' } }))
+      .toMatchObject({ kind: 'file', filePath: 'only.ts' });
+  });
+
   it('uses the shared latest-three projection: Codex split actions and repeated reads', () => {
     const codex = tool('exec', {
       command: 'cat a.ts && rg needle && ls src',

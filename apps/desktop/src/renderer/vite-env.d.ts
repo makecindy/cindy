@@ -6374,6 +6374,18 @@ interface ElectronAPI {
       viewerBotId: string,
     ) => Promise<import('../shared/botDirectMessage').BotDirectMessageThreadResult>;
     chatServer: import('../shared/botGroupChat').ChatServerApi;
+    groupBotSettingsList: (
+      groupId: string,
+    ) => Promise<Record<string, import('../shared/groupBotSettings').GroupBotSettingsEntry>>;
+    groupBotSettingsGet: (
+      input: { groupId: string; botId: string },
+    ) => Promise<import('../shared/groupBotSettings').GroupBotSettingsView>;
+    groupBotSettingsSet: (
+      input: { groupId: string; botId: string; patch: import('../shared/groupBotSettings').GroupBotSettingsPatch },
+    ) => Promise<import('../shared/groupBotSettings').GroupBotSettingsView>;
+    groupBotSettingsResumeGuests: (
+      input: { groupId: string; botId: string },
+    ) => Promise<import('../shared/groupBotSettings').GroupBotSettingsView>;
     listBotGroups: () => Promise<import('../shared/botGroupChat').BotGroupListResult>;
     getBotGroup: (
       groupId: string,
@@ -6709,6 +6721,7 @@ interface ElectronAPI {
         agent: 'claude-code' | 'codex' | 'pi';
         providerId: string;
         providerName?: string;
+        sessionId?: string;
         code: import('../shared/providerErrors').ProviderErrorCode;
         retryable: boolean;
         status: number;

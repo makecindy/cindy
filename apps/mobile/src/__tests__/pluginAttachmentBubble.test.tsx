@@ -8,6 +8,10 @@ const cardHarness = vi.hoisted(() => ({ read: vi.fn(() => ({})) }));
 
 // Keep site-video's native surface out of this Node message-rendering test.
 // Window geometry is a native boundary; preview placement has its own production-hook suite.
+vi.mock('react-native-reanimated', async () => ({
+  default: { View: (await import('react-native')).View },
+}));
+
 vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({
   top: 0, bottom: 0, left: 12, right: 12, contentTop: 48,
   documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false,

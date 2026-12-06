@@ -22,6 +22,7 @@ import {
   savedPluginTaskRemoteRoute,
 } from '../pluginTaskModelRoute.js';
 import { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog.js';
+import { builtinAgentKindOrNull } from '../../maker-host/engineKind.js';
 import * as sessionAgentSwitch from '../sessionAgentSwitchHandler.js';
 import { getSessionRuntimeControlSnapshot } from '../sessionRuntimeControl.js';
 import { createSessionControlService, type SessionControlServiceDeps } from '../sessionControlService.js';
@@ -121,6 +122,7 @@ function compile(text: string, deps: Record<string, unknown>) {
     savedPluginTaskRemoteRoute,
     applyPluginTaskModelRoute,
     resolvePluginTaskReadRoute,
+    builtinAgentKindOrNull,
     agentSwitchPending: { get: () => undefined },
     snapshot: { client: { drizzle: { select: () => defaultQuery } } },
     sessions: {},

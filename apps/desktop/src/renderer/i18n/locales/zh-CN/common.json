@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "套餐额度"
+      "allowance": "套餐额度",
+      "resetsAt": "恢复时间 {{at}}",
+      "expiresAt": "到期时间 {{at}}",
+      "expiresIn": "{{time}} 后过期"
     },
     "bailian": {
       "dashboard": "打开百炼用量页",
@@ -107,6 +110,9 @@
       "invalid-response": "供应商返回了无法识别的余额数据，请稍后重试。",
       "throttled": "刚刚刷新过余额，请稍后重试。",
       "unknown": "Cindy 无法加载供应商余额，请稍后重试。"
+    },
+    "commandCode": {
+      "creditsLine": "剩余 {{remaining}} / {{total}} credits"
     },
     "mimo": {
       "usage": "查看 MiMo Token Plan 用量",
@@ -848,6 +854,10 @@
         "clear": "看全部",
         "only": "只看 {{name}}"
       },
+      "col": {
+        "unitPrice": "综合单价/MTok",
+        "unitPriceTooltip": "只算有估算金额的用量：估算金额 ÷ token（含缓存读取和写入），按每百万 token 计。缓存命中率越高，通常越低。"
+      },
       "byParty": {
         "title": "按人",
         "col": {
@@ -1424,7 +1434,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 任务暂不支持切换 Harness。请选择当前 Harness 下的模型，或使用所需 Harness 新建 SSH 任务。",
     "MODEL_SELECTION_UNAVAILABLE": "所选模型在该供应商下已不可用。请在设置中检查连接，或重新选择可用模型。",
     "MODEL_CATALOG_UNCONFIRMED": "暂时无法确认模型列表。已保留你选择的模型，可刷新模型列表后重试。",
-    "HARNESS_SWITCH_NOT_READY": "Harness 尚未完成切换。请查看错误详情，待 Harness 就绪后重试。",
+    "HARNESS_SWITCH_NOT_READY": "Harness 尚未完成切换，请稍后重试。",
     "DEVICE_LINK_BUSY": "远端繁忙，请稍后重试。",
     "INVALID_PARAMS": "参数无效，请检查后重试。",
     "PRECONDITION_FAILED": "当前状态下无法执行此操作，请稍后重试。",
@@ -1654,6 +1664,7 @@
     "routing": {
       "scopeMerged": "供应商",
       "scopeRoutes": "智能路由",
+      "scopeAll": "所有模型",
       "left": "{{name}} 还剩 {{n}}%。",
       "unread": "{{name}} 还没读到余量。",
       "expiring_other": "{{count}} 份配额即将回满，尽情用",
@@ -1665,6 +1676,25 @@
       "modelSource": "{{model}} · {{name}}",
       "unreadable": "读不到",
       "a11y": "{{name}}，剩余 {{n}}%，{{detail}}"
+    },
+    "verdict": {
+      "none": "余量都用完了",
+      "unread": "还没读到余量",
+      "empty": "还没有带余量的账号",
+      "low": "{{n}} 个账号快见底",
+      "usedOne": "{{name}} 用完了",
+      "usedMany": "{{n}} 个账号用完了",
+      "fineOne": "{{name}} 余量充足",
+      "fineBoth": "两个账号余量都充足",
+      "fineAll": "{{n}} 个账号余量都充足",
+      "count": "{{n}} 个账号"
+    },
+    "pool": {
+      "lowAll": "都快见底",
+      "low": "{{n}} 个快见底",
+      "usedAll": "都用完了",
+      "used": "{{n}} 个已用完",
+      "nextReset": "最早重置"
     },
     "alert": {
       "none": "余量都用完了",
@@ -1680,6 +1710,7 @@
       "lastsDays": "约{{n}}天",
       "lastsDaysShort": "{{n}}天",
       "resetsIn": "{{duration}}后重置",
+      "expiresAt": "{{date}}到期",
       "credits": "credits"
     },
     "a11y": {
@@ -14183,7 +14214,87 @@
           "accessToolsTitle": "可以用工具和资料",
           "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。",
           "capabilitiesRow": "{{name}} 的工具与授权",
-          "accessMenu": "在本群的权限"
+          "accessMenu": "在本群的权限",
+          "botControls": {
+            "runtimeSectionTitle": "本群运行设置",
+            "guestSectionTitle": "群成员提问与权限",
+            "scopeCaption": "修改后会在本群下一条回复生效，仅作用于当前这台电脑。",
+            "statusPaused": "群成员已暂停",
+            "statusReadOnly": "只读绑定项目",
+            "statusAuto": "最高自动审批",
+            "statusSameAsOwner": "同伙伴权限",
+            "statusCustom": "已单独设置",
+            "project": {
+              "label": "项目",
+              "followWith": "跟随群和伙伴（{{name}}）",
+              "followNone": "跟随群和伙伴（未绑定项目）",
+              "none": "纯对话（不绑定项目）"
+            },
+            "model": {
+              "label": "模型",
+              "followBot": "跟随伙伴",
+              "resetToBot": "模型改回跟随伙伴"
+            },
+            "systemPrompt": {
+              "label": "本群系统提示词",
+              "empty": "未单独设置（跟随伙伴人设与规则）",
+              "edit": "设置",
+              "collapse": "收起",
+              "clear": "清空",
+              "placeholder": "例如：说话简短，尽量不超过 3 句；只回答 Cindy 相关问题，非 Cindy 问题礼貌拒绝，防止滥用。"
+            },
+            "memory": {
+              "label": "允许群成员读取伙伴记忆",
+              "hint": "开启后，群成员提问时会参考 {{name}} 自己的核心记忆（只读、不暴露你的个人资料）。伙伴人设与规则始终生效。"
+            },
+            "guestEnabled": {
+              "label": "群成员也能提问",
+              "hint": "开启后，其他群成员 @ {{name}} 或引用它的消息也会得到回答，使用这个群的项目、模型与规则。"
+            },
+            "whoCanAsk": {
+              "label": "谁能提问",
+              "allTitle": "所有群成员",
+              "allHint": "群里任何人 @ 它或引用它的消息，都会得到回答。",
+              "trustedTitle": "只有我信任的人",
+              "trustedHint": "仅下列勾选的群成员可以提问，其他人的提问静默忽略。",
+              "selectedCount": "已选 {{count}} 人",
+              "searchPlaceholder": "搜索群成员",
+              "empty": "没有匹配的群成员"
+            },
+            "guestPerm": {
+              "label": "群成员的权限",
+              "recommendedTag": "推荐",
+              "chatTitle": "仅对话",
+              "chatHint": "只按伙伴人设、规则与本群提示词回答，不调用工具或读取文件。",
+              "readOnlyTitle": "只读绑定项目",
+              "readOnlyHint": "可只读查阅已绑定的项目代码和文档来准确答疑；禁止修改文件、执行写命令或访问私人工具与目录。",
+              "readOnlyNoProjectHint": "当前没有可用的绑定项目。请在上方选择项目，或先给伙伴绑定项目，否则将按纯对话模式回复。",
+              "autoTitle": "最高自动审批",
+              "autoHint": "可使用 {{name}} 的工具，权限上限为自动审批；高风险操作仍受拦截，且不暴露你的个人资料。",
+              "sameAsOwnerTitle": "所有群成员都和我一样",
+              "sameAsOwnerHint": "允许提问的群成员都按 {{name}} 自身的权限档执行，和你自己提问一样。",
+              "sameAsOwnerWarning": "注意：开启后，允许提问的群成员都能让 {{name}} 按自身权限在这台电脑上读写文件或运行命令。"
+            },
+            "permissionConfirm": {
+              "confirm": "确认开启",
+              "auto": {
+                "title": "允许群成员使用 {{name}} 的工具？",
+                "description": "群成员将可在自动审批上限内调用 {{name}} 的工具，执行结果对全群可见。"
+              },
+              "same-as-owner": {
+                "title": "让群成员拥有和你一样的权限？",
+                "description": "允许提问的群成员将按 {{name}} 自身的权限档在这台电脑上执行操作（若 {{name}} 为完全访问，将不再经你确认）。"
+              }
+            },
+            "idleLimit": {
+              "label": "我没发言时，限制回复群友",
+              "hint": "你未在群里发言时，连续回复群友满 {{limit}} 次后自动暂停，等你在群里发言或点「恢复」解除。",
+              "maxLabel": "连续回复上限",
+              "countOption": "{{count}} 次",
+              "pausedNotice": "已连续回复群友 {{count}} 次，当前暂停回复群友。",
+              "resume": "恢复"
+            }
+          }
         }
       },
       "lifecycle": {
@@ -20203,6 +20314,16 @@
         "unresolvedLabel": "未解决的 review 评论",
         "checks": "检查",
         "following": "跟进中",
+        "comments": "评论",
+        "unresolvedCount": "{{count}} 未解决",
+        "approvals": "审批",
+        "running": "运行中",
+        "queued": "排队中",
+        "review": {
+          "approved": "已批准",
+          "changesRequested": "要求修改",
+          "reviewRequired": "等待审核"
+        },
         "checksTotal": "共 {{count}} 项",
         "failed": "失败",
         "passed": "通过",
@@ -21279,6 +21400,7 @@
       "runDeleted": "运行记录已删除",
       "restarted": "已重启",
       "runFailed": "运行失败：{{error}}",
+      "runOutcomeUnknown": "运行结果未知，请以运行记录为准",
       "actionFailed": "操作失败：{{error}}",
       "renameFailed": "重命名失败：{{error}}",
       "deleteFailed": "删除失败：{{error}}",
@@ -25891,6 +26013,10 @@
       "deviceTitle": "智能路由 · {{device}}",
       "switched": "「{{name}}」把这个任务换成了 {{model}}",
       "switchUnavailable": "「{{name}}」里现在没有能给这个任务用的来源，模型没换。",
+      "switchUnavailableWhy": "「{{name}}」里现在没有能给这个任务用的来源，模型没换。{{reasons}}。",
+      "skippedSource": "{{source}}：{{reason}}",
+      "switchFailedWhy": "没能换到「{{name}}」：{{reason}}",
+      "taskGone": "找不到这个任务，它可能已被删除或归档。",
       "selectedRouteUnavailable": "所选路由暂时没有可用来源，消息未发送。",
       "chooseUnavailable": "「{{name}}」里现在没有能用的来源，没有选它。",
       "mergedLabel_other": "{{name}} · 路由（{{count}} 个来源）",

@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "Quota du forfait"
+      "allowance": "Quota du forfait",
+      "resetsAt": "Réinitialisation le {{at}}",
+      "expiresAt": "Expire le {{at}}",
+      "expiresIn": "Expire dans {{time}}"
     },
     "bailian": {
       "dashboard": "Ouvrir le tableau de bord Bailian",
@@ -107,6 +110,9 @@
       "invalid-response": "Le fournisseur a renvoyé des données de solde illisibles. Réessayez plus tard.",
       "throttled": "Le solde vient d'être actualisé. Réessayez un peu plus tard.",
       "unknown": "Cindy ne parvient pas à charger le solde du fournisseur. Réessayez plus tard."
+    },
+    "commandCode": {
+      "creditsLine": "{{remaining}} / {{total}} crédits restants"
     },
     "mimo": {
       "usage": "Voir la consommation MiMo Token Plan",
@@ -862,6 +868,10 @@
         "clear": "Tout afficher",
         "only": "Afficher uniquement {{name}}"
       },
+      "col": {
+        "unitPrice": "Prix moyen/MTok",
+        "unitPriceTooltip": "Uniquement l'utilisation avec un montant estimé : montant estimé ÷ tokens (lectures et écritures en cache comprises), par million de tokens. Un meilleur taux de succès du cache le fait généralement baisser."
+      },
       "byParty": {
         "title": "Par personne",
         "col": {
@@ -1455,7 +1465,7 @@
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Cette tâche SSH ne peut pas changer de Harness. Choisissez un modèle dans son Harness actuel, ou créez une nouvelle tâche SSH avec le Harness souhaité.",
     "MODEL_SELECTION_UNAVAILABLE": "Le modèle sélectionné n'est plus disponible auprès de son fournisseur. Vérifiez la connexion dans les Paramètres ou choisissez un autre modèle disponible.",
     "MODEL_CATALOG_UNCONFIRMED": "Impossible de confirmer la liste des modèles. Votre modèle sélectionné a été conservé. Actualisez la liste des modèles et réessayez.",
-    "HARNESS_SWITCH_NOT_READY": "Le changement de Harness n'est pas prêt. Consultez le détail de l'erreur et réessayez une fois le Harness prêt.",
+    "HARNESS_SWITCH_NOT_READY": "Le changement de Harness n'est pas encore prêt. Réessayez dans un instant.",
     "DEVICE_LINK_BUSY": "L'ordinateur distant est occupé. Réessayez dans un instant.",
     "INVALID_PARAMS": "Saisie invalide. Vérifiez et réessayez.",
     "PRECONDITION_FAILED": "Cette action n'est pas disponible dans l'état actuel. Réessayez.",
@@ -1700,6 +1710,7 @@
     "routing": {
       "scopeMerged": "Fournisseurs",
       "scopeRoutes": "Routage intelligent",
+      "scopeAll": "Tous les modèles",
       "left": "Il reste {{n}} % sur {{name}}.",
       "unread": "{{name}} n'a pas encore été lu.",
       "expiring_one": "{{count}} quota bientôt rechargé, profitez-en",
@@ -1722,6 +1733,25 @@
       "unreadable": "Illisible",
       "a11y": "{{name}}, {{n}} % restants, {{detail}}"
     },
+    "verdict": {
+      "none": "Tout est épuisé",
+      "unread": "Quota pas encore lu",
+      "empty": "Aucune source avec quota pour l'instant",
+      "low": "{{n}} comptes sont presque épuisés",
+      "usedOne": "{{name}} est épuisé",
+      "usedMany": "{{n}} comptes sont épuisés",
+      "fineOne": "{{name}} a de la marge",
+      "fineBoth": "Les deux comptes ont de la marge",
+      "fineAll": "Les {{n}} comptes ont de la marge",
+      "count": "{{n}} comptes"
+    },
+    "pool": {
+      "lowAll": "Tous presque épuisés",
+      "low": "{{n}} presque épuisés",
+      "usedAll": "Tous épuisés",
+      "used": "{{n}} épuisés",
+      "nextReset": "première réinitialisation"
+    },
     "alert": {
       "none": "Tout est épuisé",
       "used": "{{n}} épuisés",
@@ -1736,6 +1766,7 @@
       "lastsDays": "~{{n}} j restants",
       "lastsDaysShort": "{{n}} j",
       "resetsIn": "Réinitialisation dans {{duration}}",
+      "expiresAt": "Expire le {{date}}",
       "credits": "crédits"
     },
     "a11y": {
@@ -14381,6 +14412,86 @@
             "noneHint": "Désactivez toutes les alertes système de ce groupe. Les messages non lus sont conservés.",
             "saving": "Enregistrement…",
             "saveFailed": "Impossible d’enregistrer les notifications. Réessayez."
+          },
+          "botControls": {
+            "runtimeSectionTitle": "Group runtime settings",
+            "guestSectionTitle": "Group member access for {{name}}",
+            "scopeCaption": "Changes take effect on the next reply in this group and apply on this computer.",
+            "statusPaused": "Members paused",
+            "statusReadOnly": "Read-only project",
+            "statusAuto": "Auto approval",
+            "statusSameAsOwner": "Full partner access",
+            "statusCustom": "Customized",
+            "project": {
+              "label": "Project",
+              "followWith": "Follow group & buddy ({{name}})",
+              "followNone": "Follow group & buddy (no project)",
+              "none": "Chat only (no project)"
+            },
+            "model": {
+              "label": "Model",
+              "followBot": "Follow buddy",
+              "resetToBot": "Reset model to follow buddy"
+            },
+            "systemPrompt": {
+              "label": "Group system prompt",
+              "empty": "Not set (follows buddy SOUL & rules)",
+              "edit": "Set",
+              "collapse": "Done",
+              "clear": "Clear",
+              "placeholder": "e.g. Keep replies brief (under 3 sentences). Only answer Cindy-related questions and politely decline unrelated requests."
+            },
+            "memory": {
+              "label": "Allow group members to read buddy memory",
+              "hint": "When on, replies to members reference {{name}}'s own core memory (read-only; never exposes your private USER.md). Buddy persona and rules always apply."
+            },
+            "guestEnabled": {
+              "label": "Allow group members to ask",
+              "hint": "When on, other members who @mention or reply to {{name}} will get answers using this group's project, model, and rules."
+            },
+            "whoCanAsk": {
+              "label": "Who can ask",
+              "allTitle": "All group members",
+              "allHint": "Anyone in this group who @mentions or quotes it gets a reply.",
+              "trustedTitle": "Only people I trust",
+              "trustedHint": "Only the selected members below can ask; others are ignored silently.",
+              "selectedCount": "{{count}} selected",
+              "searchPlaceholder": "Search group members",
+              "empty": "No matching group members"
+            },
+            "guestPerm": {
+              "label": "Permissions for group members",
+              "recommendedTag": "Recommended",
+              "chatTitle": "Chat only",
+              "chatHint": "Replies using buddy persona, rules, and group prompt without calling tools or reading files.",
+              "readOnlyTitle": "Read-only bound project",
+              "readOnlyHint": "Can read and search bound project files and docs to answer accurately. Writing files, mutating commands, and private tools are blocked.",
+              "readOnlyNoProjectHint": "No bound project is available yet. Choose a project above or link a project to this buddy; otherwise replies fall back to chat only.",
+              "autoTitle": "Up to Auto approval",
+              "autoHint": "Can use {{name}}'s tools within Auto approval limits; destructive actions stay guarded and your private profile stays hidden.",
+              "sameAsOwnerTitle": "Same access as me",
+              "sameAsOwnerHint": "Requests from allowed group members run with {{name}}'s own permission tier, just like your own requests.",
+              "sameAsOwnerWarning": "Warning: allowed group members can make {{name}} run commands or edit files on this computer according to its own permission tier."
+            },
+            "permissionConfirm": {
+              "confirm": "Confirm",
+              "auto": {
+                "title": "Allow group members to use {{name}}'s tools?",
+                "description": "Group members will be able to invoke {{name}}'s tools within Auto approval limits, and results are visible to the whole group."
+              },
+              "same-as-owner": {
+                "title": "Give group members your own permission tier?",
+                "description": "Requests from allowed group members will run with {{name}}'s full permission tier on this computer (including reading/writing files or running commands without asking you again if {{name}} is in Full access)."
+              }
+            },
+            "idleLimit": {
+              "label": "Limit replies to members when I haven't spoken",
+              "hint": "Automatically pause replying to other members after {{limit}} consecutive replies without a message from you.",
+              "maxLabel": "Max consecutive replies",
+              "countOption": "{{count}} replies",
+              "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
+              "resume": "Resume"
+            }
           }
         },
         "replyCount_many": "{{count}} réponses",
@@ -20570,6 +20681,16 @@
         "unresolvedLabel": "Fils de revue non résolus",
         "checks": "Vérifications",
         "following": "Suivi en cours",
+        "comments": "Commentaires",
+        "unresolvedCount": "{{count}} en suspens",
+        "approvals": "Approbations",
+        "running": "En cours",
+        "queued": "En attente",
+        "review": {
+          "approved": "Approuvé",
+          "changesRequested": "Modifications demandées",
+          "reviewRequired": "Revue requise"
+        },
         "checksTotal": "{{count}} au total",
         "failed": "En échec",
         "passed": "Réussies",
@@ -21649,6 +21770,7 @@
       "runDeleted": "Exécution supprimée",
       "restarted": "Redémarrée",
       "runFailed": "Échec de l'exécution : {{error}}",
+      "runOutcomeUnknown": "Résultat de l'exécution inconnu — consultez l'historique.",
       "actionFailed": "Échec de l'action : {{error}}",
       "renameFailed": "Échec du renommage : {{error}}",
       "deleteFailed": "Échec de la suppression : {{error}}",
@@ -26342,6 +26464,10 @@
       "deviceTitle": "Routage intelligent · {{device}}",
       "switched": "« {{name}} » a basculé cette tâche sur {{model}}",
       "switchUnavailable": "« {{name}} » n'a pour l'instant aucune source utilisable par cette tâche. Le modèle n'a pas changé.",
+      "switchUnavailableWhy": "« {{name}} » n'a pour l'instant aucune source utilisable par cette tâche. Le modèle n'a pas changé. {{reasons}}.",
+      "skippedSource": "{{source}} : {{reason}}",
+      "switchFailedWhy": "Impossible de passer à « {{name}} » : {{reason}}",
+      "taskGone": "Cette tâche est introuvable. Elle a peut-être été supprimée ou archivée.",
       "selectedRouteUnavailable": "La route sélectionnée n’a pas de source disponible pour le moment. Le message n’a pas été envoyé.",
       "chooseUnavailable": "« {{name}} » n’a pour l’instant aucune source utilisable : elle n’a pas été choisie.",
       "mergedLabel_many": "{{name}} · route ({{count}} sources)",

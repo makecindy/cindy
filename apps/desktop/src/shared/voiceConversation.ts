@@ -356,6 +356,7 @@ export interface VoiceConversationApi {
     voice?: string;
     targetKind?: 'companion' | 'session';
     scenarioIds?: string[];
+    split?: 'all' | 'core' | 'held-out';
     runs?: number;
     probeProtocol?: boolean;
     audioVad?: boolean | { pauseCasesMs?: number[] };

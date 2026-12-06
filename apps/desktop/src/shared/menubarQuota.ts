@@ -112,6 +112,8 @@ export interface MenubarSourceCell {
   unusedAtReset?: boolean;
   /** Colored and still counted on: read from a reachable computer, not kept working by credits or a balance. */
   low?: boolean;
+  /** `MenubarSourceGroup.id` when the All models rows pool this account into its provider's row. */
+  groupId?: string;
   /**
    * Pool-total expiring-unused percent (0–100, `summarizePoolExpiring`) for merged/route nodes,
    * or the account's own expiring remaining percent on individual leaf tubes; drawn as the small
@@ -138,6 +140,35 @@ export interface MenubarQuotaAlert {
   badge: string;
   /** Full sentence for the tooltip and VoiceOver: when quota is back, or that balance still works. */
   detail: string;
+}
+
+/**
+ * The one line above the All models rows (restored 2026-12-06 from the 2026-12-02 account-row
+ * design): whether anything needs the user, before any numbers. Only that tab shows it.
+ */
+export interface MenubarQuotaVerdict {
+  text: string;
+  /** `normal` reads as a quiet all-clear; `warn` and `error` get the colored dot. */
+  level: MenubarLevel;
+  /** What still works or when quota is back, when subscriptions are used up. */
+  detail: string | null;
+  /** "11 accounts", beside a verdict that does not already say how many there are. */
+  count: string | null;
+}
+
+/** A provider whose accounts share one row in the All models list once the list gets long. */
+export interface MenubarSourceGroup {
+  id: string;
+  logoSvg: string;
+  /** Brand: Claude, Codex. */
+  name: string;
+  /** The members' average level, for the one bar that stands in for a bar each past ten accounts. */
+  fill: number;
+  cycleFill?: number;
+  level: MenubarLevel;
+  /** Replaces the list of low accounts when too many are low to list each. */
+  summary: { text: string; when: string; level: MenubarLevel } | null;
+  accessibilityLabel: string;
 }
 
 export interface MenubarRing {
@@ -377,8 +408,9 @@ export interface MenubarManageRow {
  * routes drawn as a tree the panel walks one layer at a time. Main decides every number and
  * sentence; the helper only keeps which scope and path the user is looking at.
  */
-export type MenubarRoutingScopeId = 'merged' | 'routes' | 'accounts';
-export const MENUBAR_ROUTING_SCOPES: readonly MenubarRoutingScopeId[] = ['merged', 'routes', 'accounts'];
+export type MenubarRoutingScopeId = 'merged' | 'routes' | 'accounts' | 'all';
+/** `all` is the All models tab: `MenubarView.sources` as account rows, not a scope of the tree. */
+export const MENUBAR_ROUTING_SCOPES: readonly MenubarRoutingScopeId[] = ['merged', 'routes', 'accounts', 'all'];
 
 export interface MenubarExpiringItem {
   /** Stable deduplicated key (account source id). */
@@ -443,11 +475,17 @@ export interface MenubarRoutingScope {
 }
 
 export interface MenubarRouting {
-  /** Scope a freshly opened panel shows: merged providers whenever there are any. */
+  /** Scope a freshly opened panel shows: the first scope, or the tab the user last picked. */
   defaultScope: MenubarRoutingScopeId;
-  /** One or two scopes; the switch appears only with two. */
+  /** One or two scopes; the switch appears only with two (or with `allModels`). */
   scopes: MenubarRoutingScope[];
   nodes: Record<string, MenubarRouteNode>;
+  /**
+   * The All models tab after the scopes (owner request, 2026-12-06): every account on its own row,
+   * as `sources` with `quotaVerdict` and `sourceGroups`. Present only when the Providers scope does
+   * not already show each account as its own tube with the same reading; otherwise one view is enough.
+   */
+  allModels?: { label: string };
 }
 
 export interface MenubarStrings {
@@ -501,6 +539,10 @@ export interface MenubarView {
   /** Alert for the flat row of `sources` (macOS panel); the Windows tray and the status item keep reading the headline. */
   quotaAlert?: MenubarQuotaAlert;
   sources: MenubarSourceCell[];
+  /** The All models tab's verdict line over `sources`; sent with `routing.allModels`. */
+  quotaVerdict?: MenubarQuotaVerdict;
+  /** Providers pooled into one row on the All models tab; a cell joins through `groupId`. */
+  sourceGroups?: MenubarSourceGroup[];
   /**
    * Present when the user has a merged provider or a custom route. `sources` and the headline
    * above stay the flat account view, which older helpers and the widgets keep reading.
