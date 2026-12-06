@@ -16,6 +16,7 @@ import { ProjectsSection, type ProjectsSectionProps } from '../features/cc-agent
 import { useConversationSearch } from '../features/cc-agent/sidebar/ConversationSearchBox';
 import { SidebarInlineSearch } from '../features/cc-agent/sidebar/SidebarInlineSearch';
 import { ConfirmDialogProvider, useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { markProjectLocated } from '@/state/pendingProjectFocus';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
@@ -133,6 +134,33 @@ it('skips an untouched project subtree on a title patch and still updates its re
   expectLamp(header(), 'needs-interaction');
   act(() => clearRemoteSessionActivity());
   expectLamp(header(), null);
+});
+
+// Command palette Enter / project links scroll the sidebar to a project; the header then
+// borrows its hover tint for 1.2s, matching the chat message jump locator. Gap: no test
+// covered what the user sees after locating. Minimal input: two one-row projects, locate
+// the second, locate it again mid-flash. Unit, fake timers: real ProjectsSection ->
+// ProjectHeader and the real locate store; only the target header re-renders lit.
+it('lights only the located project header, restarts on a repeat locate and clears after 1.2s', () => {
+  vi.useFakeTimers();
+  const p = props(false);
+  p.projects = groupSessions(remoteSessions().slice(0, 2).map((s, i) => ({
+    ...s, workingDir: `/project-${i}`, workspaceKind: 'project' as const,
+    userSendAt: s.updatedAt, _count: { messages: 1 },
+  }))).projects;
+  p.allKnownProjects = p.projects;
+  render(<ProjectsSection {...p} />);
+  const lit = () => p.projects.map((project) => screen.getByText(project.displayName)
+    .closest('[data-project-header]')!.classList.contains('bg-sidebar-item-hover'));
+  expect(lit()).toEqual([false, false]);
+  act(() => markProjectLocated(p.projects[1].projectKey));
+  expect(lit()).toEqual([false, true]);
+  act(() => { vi.advanceTimersByTime(600); });
+  act(() => markProjectLocated(p.projects[1].projectKey));
+  act(() => { vi.advanceTimersByTime(1199); });
+  expect(lit()).toEqual([false, true]);
+  act(() => { vi.advanceTimersByTime(1); });
+  expect(lit()).toEqual([false, false]);
 });
 
 function activity(phase: typeof phases[number]) {
