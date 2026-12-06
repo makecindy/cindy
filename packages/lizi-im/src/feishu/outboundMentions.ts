@@ -194,7 +194,7 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
     }
   }
   function recordLocal(start: number, end: number, quoted: boolean, openingProseQuote = false): boolean {
-    const at = quoted ? skipMailboxPadding(end) : skipAdjacentRanges(end, after);
+    const at = skipMailboxPadding(end);
     if (text[at] !== '@') return false;
     domain.lastIndex = skipMailboxPadding(at + 1);
     const host = domain.exec(text);
@@ -225,9 +225,12 @@ function mailboxSpans(text: string, domain: RegExp, includeBare: boolean) {
       first = displayNameStart(open);
       last = after.get(close + 1) ?? close + 1;
       spans.push({ start: first, end: last });
-    } else if (quoted || first < start || at > end || after.has(at + 1) || last > hostEnd) {
+    } else if (quoted || first < start || after.has(end) || after.has(at + 1) || last > hostEnd) {
       spans.push({ start: first, end: last });
-    } else if (includeBare) spans.push({ start: at, end: last });
+    } else if (includeBare && at === end) {
+      // Whitespace alone can separate prose from a dotted member name.
+      spans.push({ start: at, end: last });
+    }
     groupMembers?.set(skipMailboxPadding(first), last);
     return true;
   }
