@@ -849,9 +849,11 @@ it('isolates old in-flight requests across connectionEpoch reconnect and quick c
   expect(view.quotas.openai.remaining).toBe(85);
 });
 
-it('ignores late completions after account-change invalidation without corrupting replacement inFlight or concurrency cap', async () => {
-  type Deferred = { deviceId: string; resolve: (value: unknown) => void };
+it('keeps actual unsettled wire RPC concurrency <= 4 across account-change bursts and spec replacements while isolating late completions', async () => {
+  type Deferred = { deviceId: string; settle: (value: unknown) => void };
   const calls: Deferred[] = [];
+  let unsettled = 0;
+  let maxUnsettled = 0;
   const poolFor = (identity: string, usedPercent: number) => ({
     providerId: 'openai',
     configured: true,
@@ -864,49 +866,99 @@ it('ignores late completions after account-change invalidation without corruptin
       usage: { codex: { buckets: { codex: { secondary: { ...window(4 * 86400), usedPercent } } } } },
     }],
   });
-  h.invoke.mockImplementation((deviceId: string) => new Promise((resolve) => {
-    calls.push({ deviceId, resolve });
-  }));
+  h.invoke.mockImplementation((deviceId: string) => {
+    unsettled += 1;
+    maxUnsettled = Math.max(maxUnsettled, unsettled);
+    return new Promise((resolve) => {
+      calls.push({
+        deviceId,
+        settle: (value: unknown) => {
+          unsettled -= 1;
+          resolve(value);
+        },
+      });
+    });
+  });
 
+  const hostV1 = [{ id: 'openai', connected: true, auth: { method: 'oauth', native: 'codex' }, openAiAccount: { source: 'oauth', identity: 'v1@example.test' } }] as unknown as ProviderView[];
+  const hostV2 = [{ id: 'openai', connected: true, auth: { method: 'oauth', native: 'codex' }, openAiAccount: { source: 'oauth', identity: 'v2@example.test' } }] as unknown as ProviderView[];
+  const hostV3 = [{ id: 'openai', connected: true, auth: { method: 'oauth', native: 'codex' }, openAiAccount: { source: 'oauth', identity: 'v3@example.test' } }] as unknown as ProviderView[];
   const remoteCatalogs = Array.from({ length: 4 }, (_, i) => ({ deviceId: `dev-${i + 1}`, providers }));
-  await act(async () => root.render(createElement(Probe, { sources: providers, remoteCatalogs, visible: true })));
+
+  await act(async () => root.render(createElement(Probe, { sources: hostV1, remoteCatalogs, visible: true })));
   expect(calls).toHaveLength(4);
+  expect(unsettled).toBe(4);
+  expect(maxUnsettled).toBe(4);
   const oldHostCall = calls.find((c) => c.deviceId === 'host')!;
 
-  // Account change on host invalidates host's old token and immediately launches a replacement host request.
+  // Burst of account-change notifications while all 4 wire RPCs are still unsettled:
+  // must NOT launch a 5th concurrent RPC and must dedupe repeated notifications in queue.
   await act(async () => {
-    for (const listener of h.changed) listener('host');
+    for (const listener of h.changed) {
+      listener('host');
+      listener('host');
+      listener('host');
+    }
+    await Promise.resolve();
+  });
+  expect(calls).toHaveLength(4);
+  expect(unsettled).toBe(4);
+  expect(maxUnsettled).toBe(4);
+
+  // Rapid spec replacements on host while all 4 wire RPCs remain unsettled:
+  // still <= 4 concurrent wire RPCs, and queued host entry coalesces to latest spec (hostV3).
+  await act(async () => root.render(createElement(Probe, { sources: hostV2, remoteCatalogs, visible: true })));
+  await act(async () => root.render(createElement(Probe, { sources: hostV3, remoteCatalogs, visible: true })));
+  expect(calls).toHaveLength(4);
+  expect(unsettled).toBe(4);
+  expect(maxUnsettled).toBe(4);
+
+  // When dev-1 settles first, the freed real wire slot dispatches exactly ONE prioritized
+  // replacement for host (hostV3, ahead of queued dev-4) while oldHostCall is still hanging.
+  const dev1Call = calls.find((c) => c.deviceId === 'dev-1')!;
+  await act(async () => {
+    dev1Call.settle(poolFor('dev1@example.test', 10));
     await Promise.resolve();
   });
   expect(calls).toHaveLength(5);
-  const newHostCall = calls[4];
-  expect(newHostCall.deviceId).toBe('host');
+  expect(calls[4].deviceId).toBe('host');
+  expect(unsettled).toBe(4);
+  expect(maxUnsettled).toBe(4);
 
-  // Late completion of old host request must NOT delete newHostCall's inFlight entry,
-  // must NOT free a slot early for queued dev-4, and must NOT write stale quota.
+  // Now oldHostCall settles late while replacement hostV3 (calls[4]) is still in flight:
+  // stale response is discarded, calls[4]'s inFlightByKey is preserved (not duplicated on re-sync),
+  // and only oldHostCall's own wire slot is freed to pump queued dev-4.
   await act(async () => {
-    oldHostCall.resolve(poolFor('stale-before-change@example.test', 99));
-    await Promise.resolve();
-  });
-  expect(calls).toHaveLength(5);
-  expect(view.quotas.openai.accountIdentity).toBeNull();
-  expect(view.quotas.openai.remaining).toBeUndefined();
-
-  // Adding another remote catalog while newHostCall + 3 remotes are still in flight must NOT duplicate host or exceed cap 4.
-  await act(async () => root.render(createElement(Probe, {
-    sources: providers,
-    remoteCatalogs: [...remoteCatalogs, { deviceId: 'dev-5', providers }],
-    visible: true,
-  })));
-  expect(calls).toHaveLength(5);
-
-  // Replacement host request finishes and updates state cleanly, pumping the next queued device.
-  await act(async () => {
-    newHostCall.resolve(poolFor('fresh-after-change@example.test', 25));
+    oldHostCall.settle(poolFor('stale-v1@example.test', 99));
     await Promise.resolve();
   });
   expect(calls).toHaveLength(6);
-  expect(view.quotas.openai.accountIdentity).toBe('fresh-after-change@example.test');
+  expect(calls[5].deviceId).toBe('dev-4');
+  expect(unsettled).toBe(4);
+  expect(maxUnsettled).toBe(4);
+  expect(view.quotas.openai.accountIdentity).toBeNull();
+  expect(view.quotas.openai.remaining).toBeUndefined();
+
+  // Adding another remote while 4 wire RPCs (including replacement hostV3) are still unsettled
+  // must NOT duplicate host or exceed cap 4.
+  await act(async () => root.render(createElement(Probe, {
+    sources: hostV3,
+    remoteCatalogs: [...remoteCatalogs, { deviceId: 'dev-5', providers }],
+    visible: true,
+  })));
+  expect(calls).toHaveLength(6);
+  expect(maxUnsettled).toBe(4);
+
+  // Settle the replacement hostV3 RPC: state updates cleanly and pumps queued dev-5.
+  await act(async () => {
+    calls[4].settle(poolFor('v3@example.test', 25));
+    await Promise.resolve();
+  });
+  expect(calls).toHaveLength(7);
+  expect(calls[6].deviceId).toBe('dev-5');
+  expect(unsettled).toBe(4);
+  expect(maxUnsettled).toBe(4);
+  expect(view.quotas.openai.accountIdentity).toBe('v3@example.test');
   expect(view.quotas.openai.remaining).toBe(75);
 });
 

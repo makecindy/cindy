@@ -664,11 +664,9 @@ export function useMobileModelQuotas(
       if (keys.size === 0) return;
       for (const key of keys) {
         engine.completedSpec.delete(key);
-        const activeInFlight = engine.inFlightByKey.get(key);
-        if (activeInFlight) {
-          engine.inFlightByKey.delete(key);
-          engine.inFlightTokens.delete(activeInFlight.token);
-        }
+        // Cancel only logical key->token ownership; keep the real wire slot in
+        // engine.inFlightTokens until the underlying readSingleItem RPC actually settles.
+        engine.inFlightByKey.delete(key);
         engine.queuedByKey.delete(key);
       }
       engine.queue = engine.queue.filter((item) => !keys.has(item.key));
@@ -821,7 +819,10 @@ export function useMobileModelQuotas(
       }
       engine.knownSpecByKey = new Map(specByKey);
       if (items.length > 0) {
-        enqueue(items, false);
+        const replaced = staleKeys.size > 0 ? items.filter((item) => staleKeys.has(item.key)) : [];
+        const rest = staleKeys.size > 0 ? items.filter((item) => !staleKeys.has(item.key)) : items;
+        if (replaced.length > 0) enqueue(replaced, false, true);
+        if (rest.length > 0) enqueue(rest, false, false);
       } else {
         stopTimers();
       }
