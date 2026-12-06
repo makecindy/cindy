@@ -641,14 +641,16 @@ describe('companionCloudStore', () => {
 });
 
 describe('CompanionShadowBanner', () => {
-  it('offers recovery for the rejected local canonical task without taking over or forwarding its input', async () => {
+  it.each(['canonical', 'routine'])('offers recovery for the rejected local %s task without taking over or forwarding its input', async role => {
     const { RejectedCompanionSessionBanner } = await import('../CompanionShadowBanner');
     const cloud = snapshot('laptop');
     resetCompanionCloudStoreForTests(cloud);
     maker.getCompanionCloudState.mockResolvedValue(cloud);
-    h.profiles = [{ id: 'mia', status: 'active', sessions: [{ id: 'old-chat', role: 'canonical' }] }];
+    h.profiles = [{ id: 'mia', status: 'active', sessions: [{ id: 'old-chat', role }, { id: 'delegated', role: 'delegation' }] }];
     try {
       const view = render(<RejectedCompanionSessionBanner sessionId="unrelated" />);
+      expect(view.queryByTestId('companion-shadow-banner')).toBeNull();
+      view.rerender(<RejectedCompanionSessionBanner sessionId="delegated" />);
       expect(view.queryByTestId('companion-shadow-banner')).toBeNull();
       view.rerender(<RejectedCompanionSessionBanner sessionId="old-chat" />);
       expect(view.getByText('bots.cloud.continueHere')).toBeTruthy();

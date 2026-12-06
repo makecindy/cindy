@@ -104,12 +104,13 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
 }
 
 /** A session-only entry can show the task without its companion page. Resolve its
- * canonical link before offering actions for the companion behind a rejected input. */
+ * canonical or routine link before offering actions for the companion behind a rejected input. */
 export function RejectedCompanionSessionBanner({ sessionId }: { sessionId: string }) {
   const profiles = useBotProfiles();
   const cloud = useCompanionCloud();
   useEffect(() => { void ensureBotProfilesLoaded(true).catch(() => undefined); }, [sessionId]);
-  const bot = profiles.find(profile => canonicalBotSession(profile)?.id === sessionId);
+  const bot = profiles.find(profile => canonicalBotSession(profile)?.id === sessionId
+    || profile.sessions.some(session => session.id === sessionId && session.role === 'routine'));
   if (!bot || !companionCopyIsReadOnly(cloud, bot.id)) return null;
   const actor = cloud.actors.find(candidate => candidate.externalId === bot.id);
   return <CompanionShadowBanner botId={bot.id} name={actor?.name || bot.name} />;
