@@ -400,6 +400,58 @@ describe('mobileRealtimeAudio', () => {
     expect(shouldShowMobileVoiceUi('android')).toBe(true);
   });
 
+  // #16032: run dictation and full duplex through the same native binding. An
+  // interruption resume is only confirmed by PCM from the resumed capture.
+  it('distinguishes call configuration, first PCM, resumed PCM and a denied system resume', async () => {
+    const listeners = new Map<string, (event: unknown) => void>();
+    const native = {
+      start: vi.fn(async (options: { voiceProcessing?: boolean }) => ({
+        sessionCategory: 'AVAudioSessionCategoryPlayAndRecord',
+        sessionMode: options.voiceProcessing ? 'AVAudioSessionModeVoiceChat' : 'AVAudioSessionModeDefault',
+        voiceProcessingActive: !!options.voiceProcessing,
+        inputPortTypes: ['MicrophoneBuiltIn'], inputSampleRate: 48000, inputChannels: 1,
+      })),
+      stop: vi.fn(async () => undefined), enqueuePlayback: vi.fn(), stopPlayback: vi.fn(),
+      addListener: (name: string, callback: (event: unknown) => void) => {
+        listeners.set(name, callback);
+        return { remove: () => listeners.delete(name) };
+      },
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio, startMobileVoiceCallAudio } = await import('@/session/mobileRealtimeAudio');
+    const stopDictation = await startMobileRealtimeAudio({ onChunk: vi.fn() });
+    try {
+      expect(logMobileVoice).toHaveBeenCalledWith('debug', 'capture input', expect.objectContaining({
+        sessionMode: 'AVAudioSessionModeDefault', inputSampleRate: 48000,
+      }));
+    } finally {
+      await stopDictation();
+    }
+    const onError = vi.fn();
+    const onChunk = vi.fn();
+    const audio = await startMobileVoiceCallAudio({ onError, onChunk });
+    try {
+      expect(logMobileVoice).toHaveBeenLastCalledWith('debug', 'voice call capture input', expect.objectContaining({
+        sessionMode: 'AVAudioSessionModeVoiceChat', voiceProcessingActive: true, inputSampleRate: 48000,
+      }));
+      const packet = { chunkIndex: 0, base64Pcm16: '6APoAw==', capturedAt: 10, sampleRate: 16000, durationMs: .125 };
+      listeners.get('onAudioChunk')!({ ...packet, captureId: 'previous' });
+      expect(onChunk).not.toHaveBeenCalled();
+      listeners.get('onAudioChunk')!(packet);
+      expect(logMobileVoice).toHaveBeenLastCalledWith('debug', 'voice call first audio chunk', expect.objectContaining({ chunkIndex: 0 }));
+      listeners.get('onAudioChunk')!({ ...packet, chunkIndex: 1, resumedAfterInterruption: true, interruptionReason: 0 });
+      expect(onChunk).toHaveBeenCalledTimes(2);
+      expect(logMobileVoice).toHaveBeenLastCalledWith('info', 'voice call capture resumed', expect.objectContaining({ interruptionReason: 0 }));
+      listeners.get('onAudioError')!({ message: 'Realtime voice input was interrupted by the system.', interruptionOutcome: 'resume_denied', interruptionReason: 0 });
+      expect(onError).toHaveBeenCalledWith(expect.any(Error), { canRetry: false });
+      expect(logMobileVoice).toHaveBeenLastCalledWith('warn', 'voice call system interruption', expect.objectContaining({
+        receivedAudio: true, interruptionReason: 0, outcome: 'resume_denied',
+      }));
+    } finally {
+      await audio.stop();
+    }
+  });
+
   // Unit: startMobileVoiceCallAudio guards queued starts and scopes allowBackground to CarPlay.
   it('rechecks a queued voice call after prior capture releases and scopes allowBackground', async () => {
     const native = {
