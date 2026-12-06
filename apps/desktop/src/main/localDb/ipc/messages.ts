@@ -40,7 +40,7 @@ import type { ContextRebuildArgs } from '../client/tx/types';
 import { latestVisiblePreviewRow } from '../latestMessageText';
 import { readLastUserTurnFromAutomation } from '../sessionQueries.js';
 import { isEmptyAssistantContent } from '../sessionListProjection.sql';
-import { messages, sessions } from '../schema';
+import { dailySessionUsage, messages, sessions } from '../schema';
 import { messageRowid, supersedeRetriedUserTurnWithPorts } from '../retriedUserTurnSupersede.js';
 import {
   messageToCamel,
@@ -552,7 +552,16 @@ export function registerMessageIpc(
     const db = getDbClient().drizzle;
 
     const [sessionRow] = await db
-      .select({ clearedAt: sessions.clearedAt })
+      .select({
+        clearedAt: sessions.clearedAt,
+        ...(options?.includeBreakdown === true && {
+          recordedTaskTokens: sql<number>`(
+            SELECT COALESCE(SUM(${dailySessionUsage.tokens}), 0)
+            FROM ${dailySessionUsage}
+            WHERE ${dailySessionUsage.sessionId} = ${sid}
+          )`,
+        }),
+      })
       .from(sessions)
       .where(eq(sessions.id, sid))
       .limit(1);
@@ -578,9 +587,10 @@ export function registerMessageIpc(
     const totalValueMoney = addCompatibleRegionalMoney(totalValueAmounts);
     const hasCompleteUsdProjection = entries.every((entry) => typeof entry.costUsd === 'number');
     return {
-      ...(options?.includeBreakdown === true ? { costBreakdown: await readSessionCostDetails(
-        getDbClient(), sid, options.clientId === undefined ? undefined : requireString(options.clientId, 'clientId'),
-      ) } : {}),
+      ...(options?.includeBreakdown === true ? {
+        costBreakdown: await readSessionCostDetails(getDbClient(), sid),
+        recordedTaskTokens: sessionRow?.recordedTaskTokens,
+      } : {}),
       totalValueMoney,
       ...(totalValueAmounts.length > 1 && { totalValueAmounts }),
       ...(hasCompleteUsdProjection

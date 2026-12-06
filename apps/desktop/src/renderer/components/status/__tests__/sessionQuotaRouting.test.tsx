@@ -920,6 +920,23 @@ describe('sessionQuotaRouting projections', () => {
       ]);
   });
 
+  it.each([undefined, 'subscription'] as const)('falls back to task usage when the current provider could own a legacy receipt (%s)', (billingSource) => {
+    const openai = receiptMessage({ providerId: 'openai', model: 'gpt-5' }, 0);
+    const legacy = receiptMessage({ model: 'gemini-3.1-pro' }, 1);
+    const usage = { ...legacy.turnUsageDetails!, billingSource, inputTokens: 9_000, totalTokens: 9_000 };
+    legacy.turnUsageDetails = usage;
+    const currentProviderId = 'acp-plugin:gemini:acp';
+    const input = {
+      currentProviderId, messages: [openai, legacy], sessionUsage: null, t: mockT,
+    };
+    expect(projectSessionQuotaUsage(input)).toEqual({ totalTokens: 10_000, consumptionSummary: null });
+    const attributed = { ...legacy, turnUsageDetails: { ...usage, providerId: currentProviderId } };
+    expect(buildProviderConsumptionSummary({ ...input, messages: [openai, attributed] })?.segments).toMatchObject([
+      { role: 'current', tokensText: '9.0k', pending: false },
+      { role: 'previous', tokensText: '1.0k' },
+    ]);
+  });
+
   it('retains a native unknown-model receipt without treating it as a model switch or unused current model', () => {
     const providerId = 'deepseek';
     const currentModelId = 'deepseek-r1';
@@ -1360,19 +1377,19 @@ describe('sessionQuotaRouting projections', () => {
     }
 
     const tokenCounts = { outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, cacheHitRate: null };
-    const usage = buildProviderConsumptionSummary({
+    const input = {
       messages: [
         {
           clientId: 'gateway-turn',
           content: '',
-          role: 'assistant',
+          role: 'assistant' as const,
           turnUsageDetails: { ...tokenCounts, inputTokens: 1_000, totalTokens: 1_000, model: from.model, providerId: 'xd' },
           turnMoney: usd(1),
         },
         {
           clientId: 'legacy-turn',
           content: '',
-          role: 'assistant',
+          role: 'assistant' as const,
           turnUsageDetails: { ...tokenCounts, inputTokens: 2_000, totalTokens: 2_000, model: from.model },
           turnMoney: usd(2),
         },
@@ -1382,9 +1399,14 @@ describe('sessionQuotaRouting projections', () => {
       currentProviderId: to.providerId,
       currentModelId: to.model,
       t: mockT,
+    };
+    expect(projectSessionQuotaUsage(input)).toEqual({ totalTokens: 3_000, consumptionSummary: null });
+    const usage = buildProviderConsumptionSummary({
+      ...input,
+      messages: [...input.messages, receiptMessage({ providerId: to.providerId, model: to.model }, 4)],
     });
     expect(usage?.segments).toMatchObject([
-      { role: 'current', label: 'DeepSeek', pending: true },
+      { role: 'current', label: 'DeepSeek', pending: false },
       { role: 'previous', label: 'Cindy AI', costText: '$1.00' },
       { role: 'earlier', label: '其他来源', costText: '$2.00' },
     ]);

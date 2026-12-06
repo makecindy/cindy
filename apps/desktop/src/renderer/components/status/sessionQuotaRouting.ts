@@ -665,6 +665,7 @@ export function projectSessionQuotaUsage(input: {
   pluginEngines?: readonly NamedPluginEngineRef[];
   sessionUsage: SessionUsageMoney | null;
   sessionTokens?: number | null;
+  recordedTaskTokens?: number | null;
   t: TFunction;
 }): { totalTokens: number; consumptionSummary: QuotaHoverCardConsumptionSummary | null } {
   const {
@@ -682,12 +683,14 @@ export function projectSessionQuotaUsage(input: {
     pluginEngines,
     sessionUsage,
     sessionTokens,
+    recordedTaskTokens,
     t,
   } = input;
 
-  const recordedSessionTokens = typeof sessionTokens === 'number' && Number.isFinite(sessionTokens)
-    ? Math.max(0, sessionTokens)
-    : 0;
+  // Lifetime counters and the daily task ledger overlap with each other and with chat receipts.
+  const recordedSessionTokens = Math.max(0, ...[sessionTokens, recordedTaskTokens].filter(
+    (tokens): tokens is number => typeof tokens === 'number' && Number.isFinite(tokens),
+  ));
   const overview = { totalTokens: recordedSessionTokens, consumptionSummary: null };
   // The ledger and transcript exclude cleared rows while the task counters retain them.
   if (historyCleared) return overview;
@@ -806,9 +809,10 @@ export function projectSessionQuotaUsage(input: {
   const { scope, groups: sourceMap, current: { key: currentKey, label: currentLabel }, previousKey, modelLabel } = selection;
 
   const recordedCurrent = sourceMap.get(currentKey);
-  // An unassigned receipt may contain usage from the selected model.
-  const modelUsageUnassigned = scope === 'model' && sourceMap.has('unrecorded-model');
-  if (!recordedCurrent && (!tokensComplete || sourceMap.size === 0 || modelUsageUnassigned)) return overview;
+  const hasUnassignedUsage = scope === 'model' ? sourceMap.has('unrecorded-model') :
+    [...sourceMap.values()].some((bucket) => bucket.hasConversationUsage &&
+      (bucket.key === unknownSource.key || bucket.key.startsWith('p:billing:')));
+  if (!recordedCurrent && (!tokensComplete || sourceMap.size === 0 || hasUnassignedUsage)) return overview;
   const currentIsPending = !recordedCurrent;
   const currentBucket = recordedCurrent ?? createBucket(currentKey, currentLabel ?? unknownSource.label);
   if (currentIsPending && modelLabel && scope === 'provider') currentBucket.models.add(modelLabel);

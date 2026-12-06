@@ -67,6 +67,7 @@ export function useSessionQuotaInsights(input: {
   costDetails?: readonly UsageCostRow[] | null;
   sessionUsage?: SessionUsageMoney | null;
   sessionTokens?: number | null;
+  recordedTaskTokens?: number | null;
 }): {
   routingInfo: QuotaHoverCardRoutingInfo | null;
   switchNotice: QuotaHoverCardSwitchNotice | null;
@@ -87,6 +88,7 @@ export function useSessionQuotaInsights(input: {
     costDetails,
     sessionUsage,
     sessionTokens,
+    recordedTaskTokens,
   } = input;
 
   const snapshot = useSessionUsageSnapshot(enabled ? sessionId : undefined);
@@ -165,6 +167,7 @@ export function useSessionQuotaInsights(input: {
             pluginEngines: routingContext?.pluginEngines,
             sessionUsage: sessionUsage ?? null,
             sessionTokens,
+            recordedTaskTokens,
             t,
           })
         : null,
@@ -184,6 +187,7 @@ export function useSessionQuotaInsights(input: {
       currentModelIsDelegated,
       sessionUsage,
       sessionTokens,
+      recordedTaskTokens,
       t,
     ],
   );

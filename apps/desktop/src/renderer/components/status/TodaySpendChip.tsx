@@ -1367,7 +1367,8 @@ export function TodaySpendChip({
   React.useEffect(() => {
     if (quotaPopoverOpen) refreshRemoteCodex();
   }, [quotaPopoverOpen, refreshRemoteCodex]);
-  const costDetails = useUsageCostDetails(sessionId, quotaPopoverOpen);
+  const usageDetails = useUsageCostDetails(sessionId, quotaPopoverOpen);
+  const costDetails = usageDetails?.rows;
   const resolvedCurrentProviderId =
     providerId ??
     (usesGatewayQuota || isDeviceLinkRemoteGateway
@@ -1411,6 +1412,7 @@ export function TodaySpendChip({
     currentModelIsDelegated:
       selectedQuotaModel?.opaqueModelId === true || selectedQuotaModel?.discoveredSource?.kind === 'magpie',
     costDetails,
+    recordedTaskTokens: usageDetails?.recordedTaskTokens,
     sessionUsage,
     sessionTokens,
   });

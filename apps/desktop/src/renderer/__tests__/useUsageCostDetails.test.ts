@@ -57,9 +57,9 @@ describe('cost detail request ownership', () => {
   });
   it('refreshes late fees only from the task owning device', async () => {
     mocks.device = 'host';
-    mocks.read.mockResolvedValue({ costBreakdown: [] });
+    mocks.read.mockResolvedValue({ costBreakdown: [], recordedTaskTokens: 100_000 });
     const { result } = renderHook(() => useUsageCostDetails('s1', true));
-    await waitFor(() => expect(result.current).toEqual([]));
+    await waitFor(() => expect(result.current).toMatchObject({ rows: [], recordedTaskTokens: 100_000 }));
     await act(async () =>
       mocks.push?.({
         deviceId: 'other',

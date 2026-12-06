@@ -405,7 +405,8 @@ export function PluginEngineUsageChip({
     sessionInitialUsdApproximate,
   );
   const sessionTokens = useSessionTokens(visibleTaskSessionId, sessionInitialTokens);
-  const costDetails = useUsageCostDetails(taskSessionId, popoverOpen);
+  const usageDetails = useUsageCostDetails(taskSessionId, popoverOpen);
+  const costDetails = usageDetails?.rows;
   const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal, latestTurnUsage } = useSessionQuotaInsights({
     sessionId: taskSessionId,
     enabled: popoverOpen,
@@ -415,6 +416,7 @@ export function PluginEngineUsageChip({
     currentModelId: modelId,
     currentModelName: modelName,
     costDetails,
+    recordedTaskTokens: usageDetails?.recordedTaskTokens,
     sessionUsage: taskSessionId ? sessionUsage : null,
     sessionTokens: taskSessionId ? sessionTokens : null,
   });

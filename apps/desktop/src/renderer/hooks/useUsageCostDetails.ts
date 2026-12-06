@@ -15,9 +15,11 @@ export function useUsageCostDetails(
   visible: boolean,
   clientId?: string,
 ) {
-  const [snapshot, setSnapshot] = useState<{ key: string; rows: UsageCostRow[] | null } | null>(
-    null,
-  );
+  const [snapshot, setSnapshot] = useState<{
+    key: string;
+    rows: UsageCostRow[] | null;
+    recordedTaskTokens?: number;
+  } | null>(null);
   const key = `${sessionId ?? ''}/${clientId ?? ''}`;
   useEffect(() => {
     if (!sessionId || !visible) return;
@@ -38,6 +40,7 @@ export function useUsageCostDetails(
             rows: Array.isArray(result.costBreakdown)
               ? normalizeUsageCostRows(result.costBreakdown)
               : null,
+            recordedTaskTokens: result.recordedTaskTokens,
           });
       } catch {
         if (!cancelled && version === request && isDataOwnerGenerationCurrent(owner))
@@ -66,5 +69,5 @@ export function useUsageCostDetails(
       unsubscribeRemote?.();
     };
   }, [sessionId, clientId, visible, key]);
-  return snapshot?.key === key ? snapshot.rows : undefined;
+  return snapshot?.key === key ? snapshot : undefined;
 }

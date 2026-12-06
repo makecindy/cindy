@@ -254,7 +254,12 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(estimatedSessionValue).toHaveBeenCalledTimes(2);
   });
 
-  it('shows the complete ACP task token total even with only one model and source', async () => {
+  it.each([
+    { recordedTaskTokens: undefined, expected: '10.0k' },
+    { recordedTaskTokens: 100_000, expected: '100.0k' },
+  ])('shows the ACP task total including recorded usage outside the transcript ($expected)', async ({
+    recordedTaskTokens, expected,
+  }) => {
     const taskSessionId = 'task-acp-token-total';
     const providerId = 'acp-plugin:token-total:acp';
     const modelId = 'gemini-4-neon';
@@ -279,7 +284,7 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
         windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
       }) },
       localDb: {
-        messages: { estimatedSessionValue: async () => ({ entries: [], costBreakdown: [] }) },
+        messages: { estimatedSessionValue: async () => ({ entries: [], costBreakdown: [], recordedTaskTokens }) },
         sessions: { get: async () => ({ totalTokenUsage: 0 }) },
       },
       onUsageSessionSpendChanged: () => () => {},
@@ -295,7 +300,7 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
 
     expect(screen.queryByTestId('quota-provider-breakdown')).toBeNull();
-    expect(screen.getByTestId('quota-session-usage').textContent).toContain('10.0k tokens');
+    expect(screen.getByTestId('quota-session-usage').textContent).toContain(`${expected} tokens`);
   });
 
   it.each([
