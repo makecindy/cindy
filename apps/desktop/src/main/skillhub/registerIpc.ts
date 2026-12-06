@@ -38,7 +38,7 @@ import { ServerApiError } from '../serverApiClient.desktop';
 import { type SkillhubMarketService, skillhubIpcError } from './marketService';
 import { createDesktopSkillhubMarketService } from './marketService.desktop';
 import type { PublishParams, PublishProgressEvent } from './publishService';
-import { SkillPublishService } from './publishService';
+import { SkillPublishService } from './publishService.desktop';
 import { configureSkillhubAgentServices } from './agentTools';
 import { currentSkillhubIdentityPolicy } from './identityPolicy';
 import { getAppCapabilities } from '../appCapabilities';
@@ -880,7 +880,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     'skillhub:get-snapshot-diff',
     async (_event, { absolutePath, name }: { absolutePath: string; name: string }) => {
       try {
-        const result = await computeSnapshotDiff(absolutePath, name);
+        const result = await computeSnapshotDiff(absolutePath, name, getCurrentDataOwnerId());
         return { success: true, ...result };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -894,7 +894,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
   ipcMain.handle(
     'skillhub:has-snapshot',
     (_event, { name }: { name: string }) => {
-      return { success: true, exists: snapshotExists(name) };
+      return { success: true, exists: snapshotExists(name, getCurrentDataOwnerId()) };
     },
   );
 

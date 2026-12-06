@@ -22427,6 +22427,7 @@
       "notFound": "この Skill は存在しません。リストに戻って更新してください",
       "managementApiUnavailable": "Hub 管理 API はまだ利用できません。しばらくしてから再試行してください",
       "invalidVisibility": "この組織ではその公開範囲を利用できません。公開を選択してください",
+      "unsupportedCapability": "このコンピューターに接続している間は、この操作を利用できません。",
       "default": "操作に失敗しました。しばらくしてから再試行してください"
     },
     "installPicker": {

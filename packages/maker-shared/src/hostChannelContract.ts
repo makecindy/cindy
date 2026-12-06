@@ -5,6 +5,7 @@
 
 // SkillHub is native-only. Its generic IPC manifest is separate from the HTTP/Web map below.
 export { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
+export const SKILLHUB_PUBLISH_PROGRESS = 'skillhub:publish-progress';
 export const SKILLHUB_LOCAL_STATE_CHANGED = 'skillhub:local-state-changed';
 
 export interface HostChannelDef {

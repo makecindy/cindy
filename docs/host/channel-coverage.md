@@ -1,7 +1,7 @@
 # Host 通道覆盖清单（脚本生成）
 
 > 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改；行号只在 `--json` 输出里。
-> 生成时的源码提交：`1a89a6c9b1`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
+> 生成时的源码提交：`6b927b849a`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
 
 统计对象是桌面主进程（`apps/desktop/src/main`，不含测试）里所有 `ipcMain.handle/on`
 及其包装函数注册的通道；注册、调用次数和排行均按 `(kind, channel)` 区分。
@@ -10,14 +10,14 @@
 
 ## 总口径
 
-**真正要 Host 做的 = A + C-后台 + C-两段式 = 879 + 33 + 56 = 968**；巡检实际调用到 **79** 个（296 次，其中 A 76）。
+**真正要 Host 做的 = A + C-后台 + C-两段式 = 871 + 33 + 56 = 960**；巡检实际调用到 **79** 个（296 次，其中 A 76）。
 同步通道（S）与回执通道（R）已单列，不在 A 里；C-窗口本地与 C-专项设计不计入。
 
 | 分类 | 含义 | 通道数 |
 |---|---|---:|
-| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 276（巡检调用 86） |
+| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 284（巡检调用 86） |
 | client | 客户端模式自己的通道（连接状态、重连） | 2（巡检调用 1） |
-| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 879（巡检调用 74） |
+| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 871（巡检调用 74） |
 | **B** | 由 Desktop 承担：窗口能力及明确保留的过渡期通道 | 438（巡检调用 71） |
 | **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host | 7（巡检调用 2） |
 | **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host | 14（巡检调用 10） |
@@ -34,7 +34,7 @@
 **窗口类**（B + W + S·本地 + C-窗口本地）在客户端模式下：
 已注册 **400**（其中 12 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 64。
 
-判定依据：A:default 182、A:rule 697、B:rule 438、C:dependency 31、C:rule 72、R:rule 6、S:dependency 14、W:rule 7（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
+判定依据：A:default 182、A:rule 689、B:rule 438、C:dependency 31、C:rule 72、R:rule 6、S:dependency 14、W:rule 7（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
 
 合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。
 
@@ -99,7 +99,7 @@
 | # | 领域 | 通道数 | 巡检调用到 | 调用次数 | 主要模块 |
 |---:|---|---:|---:|---:|---|
 | 1 | 伙伴与 IM | 143 | 17 | 96 | im 73、maker-ipc 33、localDb 26 |
-| 2 | 插件、技能与 MCP | 119 | 8 | 64 | cindy-brain 62、plugin-market 25、plugin-contributions 13 |
+| 2 | 插件、技能与 MCP | 111 | 8 | 64 | cindy-brain 62、plugin-market 25、plugin-contributions 13 |
 | 3 | 供应商与模型 | 57 | 6 | 24 | maker-ipc 30、local-model-runtime 19、device-link 5 |
 | 4 | 未登记前缀 | 188 | 15 | 22 | maker-ipc 54、cloud-settings-client 29、billing 28 |
 | 5 | 记忆、学习与钩子 | 45 | 3 | 21 | hook-control 28、maker-ipc 8、learn-host 6 |
@@ -385,7 +385,6 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | worktree | 3 | 18 | 0 | 0 | 0 | 0 | 1 | 22 |
 | plugin-author | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | plugin-contributions | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
-| skillhub | 28 | 12 | 0 | 0 | 0 | 0 | 2 | 42 |
 | appearance-settings-ipc | 2 | 9 | 0 | 0 | 2 | 0 | 6 | 19 |
 | device-terminal-window | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 7 |
 | setup-migration | 0 | 7 | 0 | 0 | 0 | 2 | 0 | 9 |
@@ -394,6 +393,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | session-import | 0 | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
 | wecomGroupNotification | 0 | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
 | plugin-publisher | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
+| skillhub | 36 | 4 | 0 | 0 | 0 | 0 | 2 | 42 |
 | app-shortcuts | 0 | 3 | 1 | 0 | 1 | 0 | 0 | 5 |
 | remotePrecreatedWorktreeLedger | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
 | cross-agent-convert | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 2 |
@@ -2315,9 +2315,9 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | 通道 | 类型 | 归属 | 调用次数 | 注册文件 |
 |---|---|---|---:|---|
 | `skillhub:cancel-install` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:cancel-publish` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:cancel-publish` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:compare-published` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:delete-published` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:delete-published` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:get-folder-hash` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:get-my-depts` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:get-published-files` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
@@ -2336,7 +2336,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `skillhub:list-published-versions` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:list-user-teams` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:pick-local` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:publish` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:publish` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-published-file` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-raw` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:read-sibling-file` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
@@ -2347,13 +2347,13 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `skillhub:retry-uninstall-cleanup` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:scan` | invoke | contract | 2 | `skillhub/registerIpc.ts` |
 | `skillhub:set-enabled` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:set-published-visibility` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:start-scan-poll` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:stop-scan-poll` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:set-published-visibility` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:start-scan-poll` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:stop-scan-poll` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:sync` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:uninstall` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog、shell；窗口做界面动作，数据那一半调 Host） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:unpublish-published` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
-| `skillhub:update-published` | invoke | A（插件、技能与 MCP） | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:unpublish-published` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
+| `skillhub:update-published` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:validate-frontmatter` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 | `skillhub:write-file` | invoke | contract | 0 | `skillhub/registerIpc.ts` |
 

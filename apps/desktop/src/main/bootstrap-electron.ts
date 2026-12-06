@@ -546,7 +546,7 @@ import {
 } from './host-delegation';
 import { deliverHostPluginPush } from './hostPluginPushDelivery.js';
 import { configureProjectionBoundaryOwnerCommit } from './authBoundaryQuarantine';
-import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
+import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { createHostIpcProxy, registerHostIpcProxies } from './host-ipc-proxy';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
@@ -1864,7 +1864,8 @@ function installHostClientMode(): boolean {
         }
         return;
       }
-      if (channel === 'skillhub:usage-analytics-refreshed' || channel === SKILLHUB_LOCAL_STATE_CHANGED) {
+      if (channel === 'skillhub:usage-analytics-refreshed' || channel === SKILLHUB_LOCAL_STATE_CHANGED
+        || channel === SKILLHUB_PUBLISH_PROGRESS) {
         const current = projectWindowOwnerStamp();
         const stamp = ownerStamp as Partial<typeof current> | undefined;
         if (!isAppSessionBoundaryPending() && current?.dataOwnerId && stamp?.dataOwnerId === current.dataOwnerId
@@ -1872,6 +1873,7 @@ function installHostClientMode(): boolean {
           for (const win of BrowserWindow.getAllWindows()) {
             if (isTrustedAppRendererWindow(win)) {
               if (channel === SKILLHUB_LOCAL_STATE_CHANGED) win.webContents.send(channel);
+              else if (channel === SKILLHUB_PUBLISH_PROGRESS) win.webContents.send(channel, { ...(payload as object), ownerStamp: current });
               else win.webContents.send(channel, {});
             }
           }

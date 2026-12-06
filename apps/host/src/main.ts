@@ -77,7 +77,7 @@ import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
-import { holdError } from './agent/profile-hold.js';
+import { createProfileHoldNotifier, holdError } from './agent/profile-hold.js';
 import { createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
   createHostProfileCoexistenceMonitor, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
@@ -223,10 +223,12 @@ import { createHostAgentAuth } from './agent/auth-service.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
-import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
+import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { createHostIpcRoute } from './ipc-route.mjs';
+import { deriveSkillhubIdentityPolicy } from '../../desktop/src/shared/skillhubIdentityPolicy.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
+import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -697,6 +699,7 @@ const profileInUseMessage = () => `${HOST_PROFILE_IN_USE_BY_DESKTOP}: ${
 const profileInUseAtStartMessage = () => createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale])
   .t('logic.errors.hostProfileInUseByDesktopAtStart');
 let coexistenceMonitor: CoexistenceMonitor | null = null;
+const profileHolds = createProfileHoldNotifier();
 let resumeGeneratedImageRecovery: () => Promise<void>;
 let telegramPausing: Promise<void> | null = null;
 
@@ -717,6 +720,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
           message, stopCompanionRuntime)) {
           hostWorktreeProvisioning?.onOwnerChanged();
         }
+        profileHolds.notify();
         telegramPausing ??= telegram?.pause()
           .catch(() => hostLog.warn('Telegram shutdown during profile hold failed'))
           .finally(() => { telegramPausing = null; }) ?? null;
@@ -2820,6 +2824,22 @@ const ipcRoute = createHostIpcRoute({
       profileHoldGeneration: inputQueue.profileHoldGeneration,
       onLocalStateChanged: ownerStamp => eventHub.publish({ type: 'plugin_push',
         channel: SKILLHUB_LOCAL_STATE_CHANGED, payload: {}, ownerStamp }),
+      publication: {
+        owner: () => ({
+          id: getActiveDataOwnerPushStamp().dataOwnerId,
+          authorId: accountUser?.membershipKind === 'org'
+            ? accountUser.orgSlug ?? accountUser.id
+            : accountUser?.id ?? '',
+        }),
+        memberId: () => accountUser?.id ?? null,
+        ownerType: () => accountUser?.membershipKind === 'org' ? 'organization' : 'personal',
+        canPublish: () => account.authenticated && !!accountUser && !!currentSessionToken,
+        policy: () => deriveSkillhubIdentityPolicy(accountUser),
+        upload: createSkillhubPackageUpload(hostOutbound.guardedOutboundFetch, assertHostIpcWritable),
+        onProfileHold: profileHolds.subscribe,
+        onProgress: (ownerStamp, payload) => eventHub.publish({ type: 'plugin_push',
+          channel: SKILLHUB_PUBLISH_PROGRESS, ownerStamp, payload }),
+      },
       onUsageRefreshed: ownerStamp => eventHub.publish({ type: 'plugin_push',
         channel: 'skillhub:usage-analytics-refreshed', payload: {}, ownerStamp }),
       fetch: createSkillhubMarketFetcher(serverApi, () =>

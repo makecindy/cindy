@@ -1,7 +1,10 @@
 import fs from 'node:fs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const TEST_ROOT = '/tmp/xdt-publish-service-test';
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-publish-service-test-'));
+afterAll(() => fs.rmSync(TEST_ROOT, { recursive: true, force: true }));
 const authState = vi.hoisted(() => ({
   ownerId: 'user-1' as string | null,
   membershipKind: 'personal' as 'personal' | 'org',
@@ -42,22 +45,9 @@ vi.mock('../../clientEndpointsService', () => ({
   getClientEndpoint: vi.fn(() => 'https://skillhub.test.invalid'),
 }));
 
-vi.mock('../../serverApiClient.desktop', async () => {
-  class ServerApiError extends Error {
-    constructor(
-      public readonly code: string,
-      public readonly statusCode: number,
-      message: string,
-    ) {
-      super(message);
-      this.name = 'ServerApiError';
-    }
-  }
-  return {
-    ServerApiError,
-    serverApiFetch: vi.fn(),
-  };
-});
+vi.mock('../../serverApiClient.desktop', () => ({
+  serverApiFetch: vi.fn(),
+}));
 
 vi.mock('../folderHash', () => ({
   computeFolderHash: vi.fn(),
@@ -140,7 +130,7 @@ describe('SkillPublishService', () => {
     serverPolicy.ownerType = null;
     serverPolicy.allowedVisibilities = [];
     serverPolicy.readOnlyReason = 'signed-out';
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
     const service = new SkillPublishService();
 
     await expect(service.publish({
@@ -156,7 +146,7 @@ describe('SkillPublishService', () => {
     authState.orgSlug = 'acme';
     serverPolicy.ownerType = 'organization';
     serverPolicy.allowedVisibilities = ['PUBLIC', 'DEPARTMENT_SCOPED'];
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
     const service = new SkillPublishService();
     const onProgress = vi.fn();
 
@@ -173,7 +163,7 @@ describe('SkillPublishService', () => {
 
   it('allows version publishes without category metadata and omits category fields from commit', async () => {
     writeApiKeyFile();
-    const skillPath = '/tmp/xdt-publish-service-test/skill';
+    const skillPath = path.join(TEST_ROOT, 'skill');
     fs.mkdirSync(skillPath, { recursive: true });
     fs.writeFileSync(
       `${skillPath}/SKILL.md`,
@@ -196,7 +186,7 @@ describe('SkillPublishService', () => {
     const { registryService } = await import('../registry');
     const { getCurrentUserId } = await import('../../authManager');
     const { net } = await import('electron');
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
 
     vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
     vi.mocked(writeSnapshot).mockResolvedValue(undefined);
@@ -258,7 +248,7 @@ describe('SkillPublishService', () => {
   });
 
   it('publishes through Hub without requiring a local LLM API key file', async () => {
-    const skillPath = '/tmp/xdt-publish-service-test/skill';
+    const skillPath = path.join(TEST_ROOT, 'skill');
     fs.mkdirSync(skillPath, { recursive: true });
     fs.writeFileSync(
       `${skillPath}/SKILL.md`,
@@ -281,7 +271,7 @@ describe('SkillPublishService', () => {
     const { registryService } = await import('../registry');
     const { getCurrentUserId } = await import('../../authManager');
     const { net } = await import('electron');
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
 
     vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
     vi.mocked(writeSnapshot).mockResolvedValue(undefined);
@@ -343,9 +333,9 @@ describe('SkillPublishService', () => {
 
   it('sends the hand-filled description to Hub commit as summary', async () => {
     writeApiKeyFile();
-    fs.mkdirSync('/tmp/xdt-publish-service-test/skill', { recursive: true });
+    fs.mkdirSync(path.join(TEST_ROOT, 'skill'), { recursive: true });
     fs.writeFileSync(
-      '/tmp/xdt-publish-service-test/skill/SKILL.md',
+      path.join(TEST_ROOT, 'skill', 'SKILL.md'),
       [
         '---',
         'name: lark-task',
@@ -364,7 +354,7 @@ describe('SkillPublishService', () => {
     const { registryService } = await import('../registry');
     const { getCurrentUserId } = await import('../../authManager');
     const { net } = await import('electron');
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
 
     vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
     vi.mocked(writeSnapshot).mockResolvedValue(undefined);
@@ -400,7 +390,7 @@ describe('SkillPublishService', () => {
     const service = new SkillPublishService();
     const result = await service.publish(
       {
-        absolutePath: '/tmp/xdt-publish-service-test/skill',
+        absolutePath: path.join(TEST_ROOT, 'skill'),
         name: 'lark-task',
         isFirstPublish: true,
         version: '1.0.0',
@@ -431,9 +421,9 @@ describe('SkillPublishService', () => {
 
   it('allows a first publish without Platform tags', async () => {
     writeApiKeyFile();
-    fs.mkdirSync('/tmp/xdt-publish-service-test/skill', { recursive: true });
+    fs.mkdirSync(path.join(TEST_ROOT, 'skill'), { recursive: true });
     fs.writeFileSync(
-      '/tmp/xdt-publish-service-test/skill/SKILL.md',
+      path.join(TEST_ROOT, 'skill', 'SKILL.md'),
       [
         '---',
         'name: lark-task',
@@ -452,7 +442,7 @@ describe('SkillPublishService', () => {
     const { registryService } = await import('../registry');
     const { getCurrentUserId } = await import('../../authManager');
     const { net } = await import('electron');
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
 
     vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
     vi.mocked(writeSnapshot).mockResolvedValue(undefined);
@@ -488,7 +478,7 @@ describe('SkillPublishService', () => {
     const service = new SkillPublishService();
     const result = await service.publish(
       {
-        absolutePath: '/tmp/xdt-publish-service-test/skill',
+        absolutePath: path.join(TEST_ROOT, 'skill'),
         name: 'lark-task',
         isFirstPublish: true,
         version: '1.0.0',
@@ -513,9 +503,9 @@ describe('SkillPublishService', () => {
 
   it('keeps an explicit empty visibleSlugs list in first-publish commit', async () => {
     writeApiKeyFile();
-    fs.mkdirSync('/tmp/xdt-publish-service-test/skill', { recursive: true });
+    fs.mkdirSync(path.join(TEST_ROOT, 'skill'), { recursive: true });
     fs.writeFileSync(
-      '/tmp/xdt-publish-service-test/skill/SKILL.md',
+      path.join(TEST_ROOT, 'skill', 'SKILL.md'),
       [
         '---',
         'name: lark-task',
@@ -534,7 +524,7 @@ describe('SkillPublishService', () => {
     const { registryService } = await import('../registry');
     const { getCurrentUserId } = await import('../../authManager');
     const { net } = await import('electron');
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
 
     vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
     vi.mocked(writeSnapshot).mockResolvedValue(undefined);
@@ -570,7 +560,7 @@ describe('SkillPublishService', () => {
     const service = new SkillPublishService();
     const result = await service.publish(
       {
-        absolutePath: '/tmp/xdt-publish-service-test/skill',
+        absolutePath: path.join(TEST_ROOT, 'skill'),
         name: 'lark-task',
         isFirstPublish: true,
         version: '1.0.0',
@@ -597,7 +587,7 @@ describe('SkillPublishService', () => {
 
   it('calls writeSnapshot and syncPublishedRegistry immediately after commit succeeds', async () => {
     writeApiKeyFile();
-    const skillPath = '/tmp/xdt-publish-service-test/skill';
+    const skillPath = path.join(TEST_ROOT, 'skill');
     fs.mkdirSync(skillPath, { recursive: true });
     fs.writeFileSync(
       `${skillPath}/SKILL.md`,
@@ -620,7 +610,7 @@ describe('SkillPublishService', () => {
     const { registryService } = await import('../registry');
     const { getCurrentUserId } = await import('../../authManager');
     const { net } = await import('electron');
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
 
     vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
     vi.mocked(writeSnapshot).mockResolvedValue(undefined);
@@ -670,7 +660,7 @@ describe('SkillPublishService', () => {
 
     expect(result.success).toBe(true);
     // Snapshot and registry writes happen immediately on commit success (no deferred confirmation)
-    expect(writeSnapshot).toHaveBeenCalledWith(skillPath, 'lark-task');
+    expect(writeSnapshot).toHaveBeenCalledWith(skillPath, 'lark-task', authState.ownerId);
     expect(registryService.addInstall).toHaveBeenCalledWith(
       'lark-task',
       skillPath,
@@ -685,7 +675,7 @@ describe('SkillPublishService', () => {
 
   it('finishes local reconciliation when cancellation happens after commit is accepted', async () => {
     writeApiKeyFile();
-    const skillPath = '/tmp/xdt-publish-service-test/skill';
+    const skillPath = path.join(TEST_ROOT, 'skill');
     fs.mkdirSync(skillPath, { recursive: true });
     fs.writeFileSync(
       `${skillPath}/SKILL.md`,
@@ -708,7 +698,7 @@ describe('SkillPublishService', () => {
     const { registryService } = await import('../registry');
     const { getCurrentUserId } = await import('../../authManager');
     const { net } = await import('electron');
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
 
     vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
     vi.mocked(writeSnapshot).mockResolvedValue(undefined);
@@ -770,7 +760,7 @@ describe('SkillPublishService', () => {
       success: true,
       result: { name: 'lark-task', version: '1.0.0' },
     });
-    expect(writeSnapshot).toHaveBeenCalledWith(skillPath, 'lark-task');
+    expect(writeSnapshot).toHaveBeenCalledWith(skillPath, 'lark-task', authState.ownerId);
     expect(events.at(-1)).toMatchObject({ phase: 'done' });
     expect(events).not.toContainEqual(expect.objectContaining({ phase: 'failed' }));
   });
@@ -797,9 +787,9 @@ describe('SkillPublishService', () => {
     expectedMessage: expectedMessage === undefined ? String(message) : String(expectedMessage),
   }))))('preserves $wireCode and only its public reason during $stage', async ({ wireCode, statusCode, message, expectedCode, expectedMessage, stage }) => {
     writeApiKeyFile();
-    fs.mkdirSync('/tmp/xdt-publish-service-test/skill', { recursive: true });
+    fs.mkdirSync(path.join(TEST_ROOT, 'skill'), { recursive: true });
     fs.writeFileSync(
-      '/tmp/xdt-publish-service-test/skill/SKILL.md',
+      path.join(TEST_ROOT, 'skill', 'SKILL.md'),
       [
         '---',
         'name: lark-task',
@@ -811,11 +801,12 @@ describe('SkillPublishService', () => {
       ].join('\n'),
     );
 
-    const { ServerApiError, serverApiFetch } = await import('../../serverApiClient.desktop');
+    const { ServerApiError } = await import('../../serverApiClient');
+    const { serverApiFetch } = await import('../../serverApiClient.desktop');
     const { computeFolderHash } = await import('../folderHash');
     const { pack } = await import('../zipPacker');
     const { net } = await import('electron');
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
 
     vi.mocked(computeFolderHash).mockResolvedValue('folder-hash-2');
     vi.mocked(pack).mockResolvedValue({
@@ -844,7 +835,7 @@ describe('SkillPublishService', () => {
     const service = new SkillPublishService();
     const result = await service.publish(
       {
-        absolutePath: '/tmp/xdt-publish-service-test/skill',
+        absolutePath: path.join(TEST_ROOT, 'skill'),
         name: 'lark-task',
         isFirstPublish: true,
         version: '1.0.0',
@@ -861,7 +852,7 @@ describe('SkillPublishService', () => {
   });
 
   it('emits a failed progress event when packing throws unexpectedly', async () => {
-    fs.mkdirSync('/tmp/xdt-publish-service-test/skill', { recursive: true });
+    fs.mkdirSync(path.join(TEST_ROOT, 'skill'), { recursive: true });
     const originalSkillMd = [
       '---',
       'name: lark-task',
@@ -872,11 +863,11 @@ describe('SkillPublishService', () => {
       '# Lark task',
       '',
     ].join('\n');
-    fs.writeFileSync('/tmp/xdt-publish-service-test/skill/SKILL.md', originalSkillMd);
+    fs.writeFileSync(path.join(TEST_ROOT, 'skill', 'SKILL.md'), originalSkillMd);
 
     const { computeFolderHash } = await import('../folderHash');
     const { pack } = await import('../zipPacker');
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
 
     vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
     vi.mocked(pack).mockRejectedValue(new Error('zip failed'));
@@ -885,7 +876,7 @@ describe('SkillPublishService', () => {
     const service = new SkillPublishService();
     const result = await service.publish(
       {
-        absolutePath: '/tmp/xdt-publish-service-test/skill',
+        absolutePath: path.join(TEST_ROOT, 'skill'),
         name: 'lark-task',
         isFirstPublish: false,
         version: '1.0.0',
@@ -899,15 +890,15 @@ describe('SkillPublishService', () => {
       { phase: 'packing' },
       { phase: 'failed', name: 'lark-task', errorCode: 'PACK_FAILED', message: 'zip failed' },
     ]);
-    expect(fs.readFileSync('/tmp/xdt-publish-service-test/skill/SKILL.md', 'utf8')).toBe(
+    expect(fs.readFileSync(path.join(TEST_ROOT, 'skill', 'SKILL.md'), 'utf8')).toBe(
       originalSkillMd,
     );
   });
 
   it('maps pack timeout failures to PACK_FAILED without relying on IPC rejection', async () => {
-    fs.mkdirSync('/tmp/xdt-publish-service-test/skill', { recursive: true });
+    fs.mkdirSync(path.join(TEST_ROOT, 'skill'), { recursive: true });
     fs.writeFileSync(
-      '/tmp/xdt-publish-service-test/skill/SKILL.md',
+      path.join(TEST_ROOT, 'skill', 'SKILL.md'),
       [
         '---',
         'name: lark-task',
@@ -922,7 +913,7 @@ describe('SkillPublishService', () => {
 
     const { computeFolderHash } = await import('../folderHash');
     const { pack } = await import('../zipPacker');
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
 
     vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
     vi.mocked(pack).mockRejectedValue(new Error('打包超过 45 秒未完成，请重试'));
@@ -931,7 +922,7 @@ describe('SkillPublishService', () => {
     const service = new SkillPublishService();
     const result = await service.publish(
       {
-        absolutePath: '/tmp/xdt-publish-service-test/skill',
+        absolutePath: path.join(TEST_ROOT, 'skill'),
         name: 'lark-task',
         isFirstPublish: false,
         changelog: 'Update flow.',
@@ -953,9 +944,9 @@ describe('SkillPublishService', () => {
   });
 
   it('treats cancellation during packing as CANCELLED', async () => {
-    fs.mkdirSync('/tmp/xdt-publish-service-test/skill', { recursive: true });
+    fs.mkdirSync(path.join(TEST_ROOT, 'skill'), { recursive: true });
     fs.writeFileSync(
-      '/tmp/xdt-publish-service-test/skill/SKILL.md',
+      path.join(TEST_ROOT, 'skill', 'SKILL.md'),
       [
         '---',
         'name: lark-task',
@@ -970,7 +961,7 @@ describe('SkillPublishService', () => {
 
     const { computeFolderHash } = await import('../folderHash');
     const { pack } = await import('../zipPacker');
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
 
     vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
     vi.mocked(pack).mockImplementation(
@@ -986,7 +977,7 @@ describe('SkillPublishService', () => {
     const service = new SkillPublishService();
     const publishPromise = service.publish(
       {
-        absolutePath: '/tmp/xdt-publish-service-test/skill',
+        absolutePath: path.join(TEST_ROOT, 'skill'),
         name: 'lark-task',
         isFirstPublish: false,
         changelog: 'Update flow.',
@@ -1008,10 +999,10 @@ describe('SkillPublishService', () => {
   });
 
   it('cancels an in-flight publish when the data owner changes', async () => {
-    fs.mkdirSync('/tmp/xdt-publish-service-test/skill', { recursive: true });
+    fs.mkdirSync(path.join(TEST_ROOT, 'skill'), { recursive: true });
     const { computeFolderHash } = await import('../folderHash');
     const { pack } = await import('../zipPacker');
-    const { SkillPublishService } = await import('../publishService');
+    const { SkillPublishService } = await import('../publishService.desktop');
 
     vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
     vi.mocked(pack).mockImplementation(async () => {
@@ -1026,7 +1017,7 @@ describe('SkillPublishService', () => {
 
     const service = new SkillPublishService();
     const result = await service.publish({
-      absolutePath: '/tmp/xdt-publish-service-test/skill',
+      absolutePath: path.join(TEST_ROOT, 'skill'),
       name: 'lark-task',
       isFirstPublish: false,
     });
@@ -1038,7 +1029,7 @@ describe('SkillPublishService', () => {
     vi.useFakeTimers();
     try {
       const { serverApiFetch } = await import('../../serverApiClient.desktop');
-      const { SkillPublishService } = await import('../publishService');
+      const { SkillPublishService } = await import('../publishService.desktop');
 
       vi.mocked(serverApiFetch).mockResolvedValue({
         status: 'blocked',
@@ -1079,7 +1070,7 @@ describe('SkillPublishService', () => {
     vi.useFakeTimers();
     try {
       const { serverApiFetch } = await import('../../serverApiClient.desktop');
-      const { SkillPublishService } = await import('../publishService');
+      const { SkillPublishService } = await import('../publishService.desktop');
       vi.mocked(serverApiFetch).mockResolvedValue({
         status: 'rejected', rejectionReason: 'Remove private notes',
         gates: [{ name: 'security-scan', status: 'passed' }],
@@ -1103,7 +1094,7 @@ describe('SkillPublishService', () => {
     vi.useFakeTimers();
     try {
       const { serverApiFetch } = await import('../../serverApiClient.desktop');
-      const { SkillPublishService } = await import('../publishService');
+      const { SkillPublishService } = await import('../publishService.desktop');
 
       vi.mocked(serverApiFetch).mockResolvedValue({
         status: 'pending',
@@ -1144,7 +1135,7 @@ describe('SkillPublishService', () => {
     vi.useFakeTimers();
     try {
       const { serverApiFetch } = await import('../../serverApiClient.desktop');
-      const { SkillPublishService } = await import('../publishService');
+      const { SkillPublishService } = await import('../publishService.desktop');
 
       vi.mocked(serverApiFetch).mockResolvedValue({ status: 'pending', gates: [] });
 
@@ -1172,7 +1163,7 @@ describe('SkillPublishService', () => {
       vi.useFakeTimers();
       try {
         const { serverApiFetch } = await import('../../serverApiClient.desktop');
-        const { SkillPublishService } = await import('../publishService');
+        const { SkillPublishService } = await import('../publishService.desktop');
         let resolvePoll!: (value: unknown) => void;
         vi.mocked(serverApiFetch).mockImplementationOnce(() => new Promise((resolve) => { resolvePoll = resolve; }));
         const onProgress = vi.fn();
@@ -1200,7 +1191,7 @@ describe('SkillPublishService', () => {
     vi.useFakeTimers();
     try {
       const { serverApiFetch } = await import('../../serverApiClient.desktop');
-      const { SkillPublishService } = await import('../publishService');
+      const { SkillPublishService } = await import('../publishService.desktop');
       const service = new SkillPublishService({ scanPollIntervalMs: 10 });
       service.startScanPoll('review-helper', '1.0.1');
       authState.ownerId = 'user-2';
@@ -1216,7 +1207,7 @@ describe('SkillPublishService', () => {
     vi.useFakeTimers();
     try {
       const { serverApiFetch } = await import('../../serverApiClient.desktop');
-      const { SkillPublishService } = await import('../publishService');
+      const { SkillPublishService } = await import('../publishService.desktop');
       if (state === 'signed-out') authState.ownerId = null;
       if (state === 'boundary-pending') authState.boundaryPending = true;
       const service = new SkillPublishService({ scanPollIntervalMs: 10 });
@@ -1232,7 +1223,7 @@ describe('SkillPublishService', () => {
     vi.useFakeTimers();
     try {
       const { serverApiFetch } = await import('../../serverApiClient.desktop');
-      const { SkillPublishService } = await import('../publishService');
+      const { SkillPublishService } = await import('../publishService.desktop');
 
       let resolveOldPoll!: (value: {
         status: string;

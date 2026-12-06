@@ -27,7 +27,7 @@ vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 const assertTrustedAppRendererEvent = vi.fn();
 const isTrustedAppRendererWindow = vi.fn();
 const publishServiceOptions = vi.hoisted(() => ({ onProgress: null as null | ((event: unknown) => void) }));
-vi.mock('../publishService', () => ({
+vi.mock('../publishService.desktop', () => ({
   SkillPublishService: class {
     constructor(options: { onProgress: (event: unknown) => void }) {
       publishServiceOptions.onProgress = options.onProgress;

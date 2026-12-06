@@ -48,12 +48,13 @@ export function createSkillhubMarketFetcher(
 ): (ctx: HostIpcHandlerContext) => SkillhubMarketFetcher {
   return ctx => (route, options) => request(route, {
     ...options,
-    signal: ctx.signal,
+    signal: options?.signal ? AbortSignal.any([ctx.signal, options.signal]) : ctx.signal,
     // These reads can run while another process owns the profile. A 401 must
     // not turn a browse request into a credential or session mutation.
     skipAutoRefresh: true,
     skipSessionInvalidation: true,
     logLabel: '/api/skills-hub',
+    beforeDispatch: options?.beforeDispatch,
     baseUrl: () => {
       const base = endpoint();
       if (!base) throw new ServerApiError('UNSUPPORTED_CAPABILITY', 0, 'Cindy Skill Hub is not configured for this environment');
@@ -381,6 +382,33 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       throwIpcError('PERMISSION_DENIED', 'Skill cannot be edited here');
     }
     assertPhysical(ctx, record);
+  }
+
+  async function authorizePublish(ctx: HostIpcHandlerContext, source: string) {
+    const checkScope = beginWrite(ctx);
+    const match = await requireSkill(ctx, source);
+    const { skill, physicalIdentity: identity } = match.record;
+    if (skill.kind !== 'skill') throwIpcError('PERMISSION_DENIED', 'This entry cannot be published');
+    const project = skill.scope === 'project' ? projectRootKey(skill.projectRoot) : null;
+    const check = () => {
+      checkScope();
+      assertLatest(ctx, match.revision);
+      assertProject(getProjectRootsSync(), project);
+      assertEditable(ctx, match.record);
+    };
+    check();
+    return { check, absolutePath: skill.absolutePath, identity, project,
+      name: skill.registrySkillName ?? skill.name };
+  }
+
+  function checkPublicationSource(ctx: HostIpcHandlerContext, source: string, identity: string, project: string | null) {
+    assertCurrent(ctx);
+    assertProject(getProjectRootsSync(), project);
+    if (ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source)
+      || isPluginManagedSkillPath(source, ports.getManagedSkillRoots())
+      || physicalIdentity(source) !== identity) {
+      throwIpcError('PERMISSION_DENIED', 'Published source is no longer available');
+    }
   }
 
   function assertFileIdentity(file: SkillScanGrants['files'][number]) {
@@ -812,5 +840,5 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     return { ...result, refreshing };
   }
 
-  return { assertCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile };
+  return { assertCurrent, authorizePublish, beginWrite, checkPublicationSource, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile };
 }

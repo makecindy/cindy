@@ -22520,6 +22520,7 @@
       "notFound": "Skill ini sudah tidak ada. Kembali ke daftar dan muat ulang",
       "managementApiUnavailable": "API pengelolaan Hub belum siap. Coba lagi nanti",
       "invalidVisibility": "Organisasi ini belum mendukung cakupan visibilitas tersebut. Pilih publikasi publik",
+      "unsupportedCapability": "Tindakan ini tidak tersedia saat terhubung ke komputer ini.",
       "default": "Tindakan tidak dapat diselesaikan. Coba lagi nanti."
     },
     "installPicker": {

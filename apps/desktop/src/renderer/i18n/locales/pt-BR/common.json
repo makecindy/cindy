@@ -22815,6 +22815,7 @@
       "notFound": "Esta Skill não existe mais. Volte à lista e atualize",
       "managementApiUnavailable": "A API de gerenciamento do Hub não está pronta. Tente novamente mais tarde",
       "invalidVisibility": "Esta organização não oferece suporte a essa visibilidade. Escolha Público",
+      "unsupportedCapability": "Esta ação não está disponível enquanto você está conectado a este computador.",
       "default": "Falha na operação. Tente novamente mais tarde"
     },
     "installPicker": {

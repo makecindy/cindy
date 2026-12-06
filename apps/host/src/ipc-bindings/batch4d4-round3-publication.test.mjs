@@ -1,0 +1,418 @@
+/*
+ * Integration. Desktop proxy → real loopback HTTP → production SkillHub binding
+ * and a loopback Hub/OSS fixture. A single renamed project Skill is enough to
+ * reproduce a committed remote publication whose local profile becomes held.
+ */
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import { createServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { SKILLHUB_IPC, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { beginAppSessionBoundary } from '../../../desktop/src/main/appSessionState.ts';
+import * as registry from '../../../desktop/src/main/skillhub/registry/registryService.ts';
+import { getSnapshotPath } from '../../../desktop/src/main/skillhub/snapshot.ts';
+import { createEventHub } from '../events.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostServer } from '../server.mjs';
+import { createHostServerApi } from '../server-api.ts';
+import { createSkillhubMarketFetcher } from '../skills/skillhub-ipc-service.ts';
+import { createSkillhubPackageUpload } from '../skills/skillhub-publication.ts';
+import { hostOutbound } from '../outbound.mjs';
+import { holdError } from '../agent/profile-hold.ts';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { skillhubIpcBindings } from './skillhub.ts';
+
+const digest = data => createHash('sha256').update(data).digest('hex');
+
+async function listen(t, server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function fixture(context, controls = {}) {
+  const t = lifoCleanup(context);
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-publish-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  const project = path.join(root, 'project');
+  let absolutePath = path.join(project, '.claude', 'skills', 'fixture');
+  let name = 'fixture';
+  const original = '---\nname: fixture\ndescription: publish fixture\n---\nhello';
+  fs.mkdirSync(absolutePath, { recursive: true });
+  fs.mkdirSync(profile);
+  fs.writeFileSync(path.join(absolutePath, 'SKILL.md'), original);
+  configureUserDataDir(profile);
+  configureAppDataDir(path.join(root, 'app-data'));
+  let owner = { dataOwnerId: 'fixture-a', ownerGeneration: 1 };
+  let windowOwner = owner;
+  let held = false;
+  let holdGeneration = 0;
+  const commits = [];
+  const requests = [];
+  const events = createEventHub();
+  const assertWritable = () => { if (held) throw holdError('Fixture profile hold'); };
+  const holdListeners = new Set();
+  const enterHold = (notify = true) => {
+    held = true; holdGeneration++;
+    if (notify) for (const listener of [...holdListeners]) listener();
+  };
+  // Admission boundaries. Silent ones change state without the hold or session
+  // events, so only the synchronous re-check at the fetch call can refuse them.
+  const boundary = (mode, notify) => {
+    if (mode === 'hold') enterHold(notify);
+    if (mode === 'cycle') { enterHold(notify); held = false; holdGeneration++; }
+    if (mode === 'owner') {
+      owner = { dataOwnerId: 'fixture-b', ownerGeneration: 2 };
+      if (notify) beginAppSessionBoundary()();
+    }
+  };
+  const ossBytes = [];
+  const requestsOf = (method, suffix) => requests.filter(([m, route]) => m === method && route.endsWith(suffix)).length;
+  let authReads = 0;
+  let deleted = false;
+  const hub = createServer(async (req, res) => {
+    const route = req.url;
+    requests.push([req.method, route]);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const bytes = Buffer.concat(chunks);
+    const reply = (value, status = 200) => res.writeHead(status, {'content-type':'application/json'}).end(JSON.stringify(value));
+    if (route.endsWith('/publish/init') && controls.bInit) {controls.bInit.resolve(); await controls.bRelease.promise;}
+    if (route.endsWith('/publish/init')) return reply({nextVersion:'1.1.0', ossKey:'fixture-oss', uploadUrl:hubUrl + '/oss'});
+    if (route === '/oss') {
+      ossBytes.push(bytes.length);
+      if (controls.duringPut) boundary(controls.duringPut, true);
+      assert.equal(req.method,'PUT');
+      assert.equal(req.headers.authorization,undefined);
+      assert.equal(bytes.subarray(0,2).toString(),'PK');
+      return res.writeHead(200).end();
+    }
+    if (route.endsWith('/publish/commit')) {
+      commits.push(JSON.parse(bytes));
+      if (controls.dropCommit) return res.destroy();
+      if (controls.holdCommit) enterHold();
+      return reply({});
+    }
+    if (route.includes('/scan?')) return reply({status:'pending'});
+    if (req.method === 'DELETE') {
+      if (deleted) return reply({error:{code:'SKILL_NOT_FOUND'}},404);
+      deleted = true;
+      if (controls.deleteSeen) { controls.deleteSeen.resolve(); await controls.releaseDelete.promise; }
+      if (controls.holdDelete) enterHold();
+      return reply({deleted:true});
+    }
+    if (route.endsWith('/set-visibility')) {
+      if (controls.holdVisibility) enterHold();
+      return reply({error:{code:'NOT_AUTHOR',message:'Synthetic denial'}},403);
+    }
+    assert.equal(req.method,'GET');
+    if (controls.slowGet) {
+      controls.slowGet.resolve();
+      await controls.releaseGet?.promise;
+    }
+    if (deleted || controls.missing) return reply({error:{code:'SKILL_NOT_FOUND'}},404);
+    if (route.includes('/files?')) {
+      const md='---\nname: renamed\ndescription: publish fixture\nversion: 1.1.0\n---\nhello\n';
+      return reply({slug:name,version:'1.1.0',files:[{path:'SKILL.md',size:Buffer.byteLength(md),sha256:digest(md),language:'markdown',truncated:false}]});
+    }
+    return reply({slug:name,version:'1.1.0',visibility:'public',owner:{slug:'fixture-author',name:'Fixture'},isMine:true});
+  });
+  const hubUrl = await listen(t, hub);
+  const logs = [];
+  const bindings = () => skillhubIpcBindings({ skillhub: {
+    getMaker: () => ({ listCustomizations: async () => ({ errors: [], items: [
+      { kind: 'skill', engine: 'claude-code', scope: 'project', name, absolutePath,
+        mdPath: path.join(absolutePath, 'SKILL.md'), workingDir: project },
+    ] }) }),
+    getProjectRoots: async () => [project], getProjectRootsSync: () => [project],
+    getManagedSkillRoots: () => [], getBuiltInSkills: () => [],
+    isOwnerBoundaryPending: () => false, isOwnerCurrent: stamp =>
+      stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
+    assertWritable, profileHoldGeneration: () => holdGeneration, onUsageRefreshed() {}, onLocalStateChanged() {},
+    publication: {
+      owner: () => ({ id: owner.dataOwnerId, authorId: 'fixture-author' }),
+      canPublish: () => true, policy: () => ({ canWrite: true, allowedVisibilities: ['PUBLIC', 'PRIVATE', 'DEPARTMENT_SCOPED'] }),
+      onProfileHold: listener => { holdListeners.add(listener); return () => { holdListeners.delete(listener); }; },
+      upload: controls.productionUpload
+        // The production port over the real guarded transport; the test only
+        // admits this exact loopback object URL.
+        ? createSkillhubPackageUpload(async (url, init, beforeDispatch, approval, gate) => {
+          assert.equal(url, hubUrl + '/oss'); assert.equal(approval, undefined);
+          try {
+            const sent = await hostOutbound.guardedOutboundFetch(url, init, () => {
+              beforeDispatch();
+              if (controls.atAdmission) queueMicrotask(() => boundary(controls.atAdmission, false));
+            }, { targetUrl: url, allowHttp: true, allowPrivateNetwork: true }, gate);
+            controls.transport = 'response';
+            return sent;
+          } catch (error) { controls.transport = error?.name ?? 'error'; throw error; }
+        }, assertWritable)
+        : (url, init, check) => { check(); assert.ok(url.startsWith(hubUrl + '/')); return fetch(url, init); },
+      pollIntervalMs: 5,
+      onProgress(ownerStamp, payload) {
+        events.publish({ type: 'plugin_push', channel: SKILLHUB_PUBLISH_PROGRESS, ownerStamp, payload });
+      },
+    },
+    fetch: createSkillhubMarketFetcher(createHostServerApi({
+        token: () => { if (++authReads === controls.holdOnToken) queueMicrotask(enterHold); return 'synthetic'; },
+        locale: ()=>'en',refresh: async()=>false,invalidate:async()=>{}
+      }),()=>hubUrl),
+  } });
+  const newRoute = () => createHostIpcRoute({
+    instanceId: 'fixture-host', readOwnerStamp: () => owner,
+    entries: SKILLHUB_IPC, bindings: bindings(), assertWritable, log: event => logs.push(event),
+  });
+  let route = newRoute();
+  const ipcRoute = { manifest: () => route.manifest(), handle: args => route.handle(args) };
+  const token = 'fixture-local-token';
+  const server = createHostServer({ instanceId: 'fixture-host', token, isOwnerReady: () => true,
+    probe: () => ({}), ipcRoute, events, getAuthState: () => ({ ...owner, canEnterApp: true }) });
+  const baseUrl = await listen(t, server);
+  const proxy = createHostIpcProxy({ instanceId: 'fixture-host', token, baseUrl, readOwner: () => ({ ...windowOwner, canEnterApp: true }),
+    applyAuthState: state => { windowOwner = state; } });
+  const document = { id: 'original-document', signal: new AbortController().signal };
+  const invoke = (channel, args = [], caller = document) => proxy.invoke(findHostIpcEntry('skillhub:' + channel), args, caller);
+  const scan = () => invoke('scan', [{ projects: [{ projectRoot: project, hash: 'fixture' }] }]);
+  const publish = (version = '1.1.0', caller = document) => invoke('publish', [{
+    name, absolutePath, version, isFirstPublish: true, visibility: 'PUBLIC',
+  }], caller);
+
+  const work = path.join(profile,'owners',digest(owner.dataOwnerId).slice(0,20),'skillhub-publications');
+  const stages = () => fs.existsSync(work) ? fs.readdirSync(work).sort() : [];
+  async function resetRoute(runScan=true) { held=false; holdGeneration++; route=newRoute(); if (runScan) return scan(); }
+  await scan();
+  const renamed = await invoke('rename-local',[{absolutePath,newName:'renamed'}]);
+  assert.equal(renamed.success,true);
+  name='renamed'; absolutePath=renamed.newAbsolutePath;
+  return {profile, name, absolutePath, owner, work, stages, scan, publish, invoke, resetRoute, commits, requests, requestsOf, held:()=>held, ossBytes};
+}
+const capture = promise => promise.catch(error => ({code:error.code,message:error.message}));
+for (const [operation,token] of [['commit',2],['DELETE',1]]) {
+  test('P1-1 '+operation+' at actual dispatch', async t=>{
+    const f=await fixture(t,{holdOnToken:token});
+    const result=await capture(operation==='commit'?f.publish():f.invoke('delete-published',[{name:f.name}],null));
+    const count=operation==='commit'?f.commits.length:f.requests.filter(([m])=>m==='DELETE').length;
+    console.log('dispatch',operation,{result,count,held:f.held(),stages:f.stages().length});
+    assert.equal(f.held(),true); assert.notEqual(result.success,true); assert.equal(count,0);
+  });
+}
+const row=(authorId,version)=>({authorId,version,folderHash:(version==='2.0.0'?'b':'a').repeat(64),installedAt:1,updatedAt:1,origin:'published'});
+test('P1-3 successor update during the final manifest read',async t=>{
+  const f=await fixture(t,{holdCommit:true});
+  await registry.addInstall(f.name,f.absolutePath,row('base','1.0.0'));
+  assert.equal((await f.publish()).success,true);
+  const filename=path.join(f.profile,'skillhub','manifests',f.name+'.json');
+  const read=fs.promises.readFile;
+  const entered=Promise.withResolvers(); let successor;
+  fs.promises.readFile=async function(file,...args){
+    const bytes=await read.call(this,file,...args);
+    if(file===filename && !successor && fs.existsSync(getSnapshotPath(f.name,f.owner.dataOwnerId))){
+      successor=registry.updateInstall(f.name,f.absolutePath,row('b-author','2.0.0'));
+      entered.resolve();
+    }
+    return bytes;
+  };
+  try {
+    await f.resetRoute(); await entered.promise; assert.ok(successor); await successor;
+    const final=await registry.getInstall(f.name,f.absolutePath);
+    console.log('concurrent registry',{author:final.authorId,version:final.version,stages:f.stages().length,commits:f.commits.length,stagesAfterRecovery:f.stages().length});
+    assert.equal(final.authorId,'b-author'); assert.equal(final.version,'2.0.0'); assert.equal(f.stages().length,0);
+  } finally {fs.promises.readFile=read;}
+});
+test('P1-4(a) late DELETE preserves the new unknown receipt',async t=>{
+  const controls={deleteSeen:Promise.withResolvers(),releaseDelete:Promise.withResolvers(),dropCommit:true};
+  const f=await fixture(t,controls);
+  const deleting=capture(f.invoke('delete-published',[{name:f.name}],null));
+  await controls.deleteSeen.promise;
+  const result=await capture(f.publish()); assert.equal(result.code,'REMOTE_RESULT_UNKNOWN');
+  const before=f.stages(); assert.equal(before.length,1);
+  controls.releaseDelete.resolve(); assert.equal((await deleting).success,true);
+  const after=f.stages(); assert.deepEqual(after,before);
+  await f.resetRoute();
+  const next=await capture(f.publish()); console.log('late DELETE',{sameReceipt:after[0]===before[0],next:next.code,commits:f.commits.length});
+  assert.equal(next.code,'REMOTE_RESULT_UNKNOWN'); assert.equal(f.commits.length,1);
+});
+test('client mode refuses destructive publication commands without dispatching', async t => {
+  const f=await fixture(t,{});
+  assert.equal((await f.publish()).success,true);
+  const before=f.stages();
+  const deleted=await capture(f.invoke('delete-published',[{name:f.name}]));
+  assert.equal(deleted.code,'UNSUPPORTED_CAPABILITY');
+  assert.equal(f.requests.filter(([m])=>m==='DELETE').length,0,'a refused client command must not dispatch');
+  assert.deepEqual(f.stages(),before,'the receipt is untouched');
+  const visibility=await capture(f.invoke('set-published-visibility',[{name:f.name,visibility:'private'}]));
+  assert.equal(visibility.code,'UNSUPPORTED_CAPABILITY');
+  assert.equal(f.requests.filter(([m])=>m==='PATCH').length,0);
+});
+
+async function probeExits(f) {
+  const result=[];
+  for(let i=0;i<2;i++){
+    const scan=await f.resetRoute(); assert.equal(scan.success,true);
+    const cancelled=await capture(f.invoke('cancel-publish'));
+    const receipts=f.stages().length;
+    const retry=receipts ? await capture(f.publish()) : undefined;
+    result.push({cancelled:cancelled?.success, retry:retry?.code??retry?.success, receipts});
+  }
+  return result;
+}
+test('P1-4(b) delete acknowledgement crossing hold keeps history after rebuild',async t=>{
+  const controls={holdCommit:true,holdDelete:true};
+  const f=await fixture(t,controls);
+  assert.equal((await f.publish()).success,true);
+  await f.resetRoute(false);
+  const before=f.stages(); assert.equal(before.length,1);
+  const ack=await capture(f.invoke('delete-published',[{name:f.name}],null));
+  assert.equal(ack.success,true);
+  assert.equal(f.held(),true);
+  const dispatched=f.requestsOf('DELETE','/skills/'+f.name);
+  assert.equal(dispatched,1,'the acknowledged DELETE is dispatched once');
+  const exits=await probeExits(f);
+  // cancel only aborts the publication in flight; the acknowledged receipt is history.
+  assert.deepEqual(f.stages(),before,'cancel must keep the historical receipt');
+  assert.equal(f.requestsOf('DELETE','/skills/'+f.name),dispatched,'rebuild must not replay DELETE');
+  assert.equal(exits[0].retry,'REMOTE_RESULT_UNKNOWN','an unresolved receipt still reserves the name');
+  const retry=await capture(f.invoke('delete-published',[{name:f.name}],null));
+  assert.equal(retry.errorCode,'SKILL_NOT_FOUND');
+  assert.equal(f.requestsOf('DELETE','/skills/'+f.name),dispatched+1,'only the explicit retry dispatches');
+  console.log('cross-hold delete',{ack,exits,retry,commits:f.commits.length,requests:f.requests});
+});
+test('P1-4(b) visibility rejection crossing hold keeps history after rebuild',async t=>{
+  const controls={holdVisibility:true};
+  const f=await fixture(t,controls);
+  const ack=await capture(f.invoke('set-published-visibility',[{name:f.name,visibility:'shared'}],null));
+  assert.equal(ack.success,false); assert.equal(ack.errorCode,'NOT_AUTHOR');
+  assert.equal(f.held(),true);
+  const before=f.stages(); assert.equal(before.length,1);
+  const dispatched=f.requestsOf('POST','/set-visibility'); assert.equal(dispatched,1);
+  const exits=await probeExits(f);
+  // The terminal write was refused by the hold; cancel must not erase the receipt.
+  assert.deepEqual(f.stages(),before,'cancel keeps the historical receipt');
+  assert.equal(f.requestsOf('POST','/set-visibility'),dispatched,'rebuild must not replay the rejected write');
+  assert.equal(exits[0].retry,'REMOTE_RESULT_UNKNOWN','an unresolved receipt still reserves the name');
+  const retry=await capture(f.invoke('set-published-visibility',[{name:f.name,visibility:'shared'}],null));
+  assert.equal(retry.code,'REMOTE_RESULT_UNKNOWN');
+  console.log('cross-hold visibility',{ack,exits,retry,commits:f.commits.length,requests:f.requests});
+});
+test('pre-commit writes run before the receipt exists and the publication still succeeds',async t=>{
+  const controls={bInit:Promise.withResolvers(),bRelease:Promise.withResolvers()};
+  const f=await fixture(t,controls);
+  const publishing=capture(f.publish());
+  const first=await Promise.race([
+    publishing.then(result=>({result})),
+    controls.bInit.promise.then(()=>({initialized:true})),
+  ]);
+  assert.equal(first.result,undefined,'the publication must reach its first write before any receipt');
+  const stage=f.stages(); assert.equal(stage.length,1);
+  assert.equal(fs.existsSync(path.join(f.work,stage[0],'publication.json')),false,
+    'the receipt is written only at beforeCommit');
+  controls.bRelease.resolve();
+  const result=await publishing;
+  console.log('pre-commit',{result,commits:f.commits.length});
+  assert.equal(result.success,true);
+  assert.equal(f.commits.length,1,'uploads before beforeCommit do not need a receipt');
+});
+test('commit is not dispatched when the receipt disappears after beforeCommit',async t=>{
+  const f=await fixture(t,{});
+  const rename=fs.renameSync;
+  let armed=false;
+  fs.renameSync=function(from,to,...rest){
+    const result=rename.call(this,from,to,...rest);
+    if(!armed && typeof to==='string' && to.endsWith('publication.json') && String(from).includes('.cindy-')){
+      armed=true; fs.rmSync(to,{force:true});
+    }
+    return result;
+  };
+  try {
+    const result=await capture(f.publish());
+    console.log('lost receipt',{result,commits:f.commits.length,requests:f.requests});
+    assert.equal(result.errorCode,'INTERNAL');
+    assert.equal(f.commits.length,0,'the commit must not be dispatched without its receipt');
+    assert.equal(f.requestsOf('POST','/publish/commit'),0);
+  } finally {fs.renameSync=rename;}
+});
+test('P2-2 two scans join one pair of reads while the proof is blocked', {timeout:30000}, async t=>{
+  const controls={holdCommit:true}; const f=await fixture(t,controls);
+  assert.equal((await f.publish()).success,true);
+  controls.slowGet=Promise.withResolvers(); controls.releaseGet=Promise.withResolvers();
+  const first=f.resetRoute(); await controls.slowGet.promise;
+  const second=f.scan();
+  const samples=await Promise.all([first,second]);
+  // Both foreground scans returned while releaseGet is still unresolved: that is
+  // the latency bound, observed through the latch instead of a wall clock.
+  controls.releaseGet.resolve();
+  // Let the deferred recovery flight finish without a real-time wait.
+  for(let i=0;i<10000 && f.stages().length;i++) await new Promise(resolve=>setImmediate(resolve));
+  const reads=f.requests.filter(([m,r])=>m==='GET' && !r.includes('/scan?'));
+  console.log('foreground',{reads,receipts:f.stages().length,commits:f.commits.length});
+  for(const scan of samples) assert.equal(scan.success,true);
+  assert.equal(reads.length,2,'two scans share one info+files proof');
+  assert.equal(f.stages().length,0);
+  assert.equal(f.commits.length,1);
+});
+test('P1-3 initially absent row acquires a successor while held',async t=>{
+  const controls={holdCommit:true}; const f=await fixture(t,controls);
+  assert.equal((await f.publish()).success,true);controls.holdCommit=false;
+  await registry.addInstall(f.name,f.absolutePath,row('b-author','2.0.0'));
+  await f.resetRoute(); const final=await registry.getInstall(f.name,f.absolutePath);
+  const exits=await probeExits(f);
+  console.log('missing baseline',{exits,version:final.version,author:final.authorId,commits:f.commits.length});
+  assert.equal(final.version,'2.0.0');assert.equal(exits[0].receipts,0,'reconcile must retire superseded receipt');
+});
+
+
+test('refused before dispatch must not wedge a first publication',async t=>{
+  const controls={holdOnToken:2,missing:true};
+  const f=await fixture(t,controls);
+  const initial=await capture(f.publish());
+  assert.equal(f.commits.length,0);assert.equal(f.held(),true);
+  const exits=await probeExits(f);
+  console.log('never dispatched',{initial,exits,commits:f.commits.length});
+  assert.equal(exits[0].receipts,0,'a known unsent attempt must release its name');
+});
+
+test('cross-check P1: production package upload delivers the archive while admitted', async t => {
+  const controls = { productionUpload: true };
+  const f = await fixture(t, controls);
+  const result = await capture(f.publish());
+  assert.equal(result.success, true);
+  assert.equal(f.requestsOf('PUT', '/oss'), 1);
+  assert.ok(f.ossBytes[0] > 0, 'the object store received the archive');
+  assert.equal(f.commits.length, 1);
+});
+// Ground: reviewer-2 cross-check (cross-check-read-writes-dispatch.md, 4D-4 P1). The
+// transport awaited DNS/proxy checks after the last admission check, so a boundary
+// queued there still let the object store receive the 181-byte archive.
+for (const [mode, code] of [['hold', 'PRECONDITION_FAILED'], ['cycle', 'PRECONDITION_FAILED'], ['owner', 'OWNER_CHANGED']]) {
+  test('cross-check P1: '+mode+' after the upload admission check sends nothing to the object store', async t => {
+    const controls = { productionUpload: true, atAdmission: mode };
+    const f = await fixture(t, controls);
+    const result = await capture(f.publish());
+    console.log('upload admission', mode, { result, puts: f.requestsOf('PUT', '/oss'), bytes: f.ossBytes, commits: f.commits.length });
+    assert.equal(result.code, code);
+    assert.equal(f.requestsOf('PUT', '/oss'), 0, 'no PUT reaches the object store');
+    assert.equal(f.ossBytes.reduce((sum, n) => sum + n, 0), 0, 'no archive bytes reach the object store');
+    assert.equal(f.commits.length, 0);
+  });
+}
+for (const [mode, code] of [['hold', 'PRECONDITION_FAILED'], ['owner', 'OWNER_CHANGED']]) {
+  test('cross-check P1: '+mode+' while the package PUT is in flight aborts it', async t => {
+    const controls = { productionUpload: true, duringPut: mode };
+    const f = await fixture(t, controls);
+    const result = await capture(f.publish());
+    console.log('in-flight upload', mode, { result, transport: controls.transport, puts: f.requestsOf('PUT', '/oss'), commits: f.commits.length });
+    assert.equal(f.requestsOf('PUT', '/oss'), 1, 'the PUT was admitted before the boundary');
+    assert.equal(controls.transport, 'AbortError', 'the boundary aborts the PUT before its response is delivered');
+    assert.equal(result.code, code);
+    assert.equal(f.commits.length, 0);
+  });
+}
