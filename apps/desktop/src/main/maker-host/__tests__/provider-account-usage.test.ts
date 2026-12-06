@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
 import {
+  invalidateBailianCodingSession,
   invalidateChangedBailianCodingBinding,
   mutateBailianPersonalUsage,
   setBailianCodingUsageAdapter,
@@ -87,7 +88,7 @@ describe('Bailian Coding Plan binding', () => {
     const personal = {
       read: vi.fn(async () => unavailable), connect: vi.fn(async () => unavailable), disconnect: vi.fn(async () => unavailable),
     };
-    const coding = { ...personal, connect: vi.fn(async () => unavailable) };
+    const coding = { ...personal, connect: vi.fn(async () => unavailable), clear: vi.fn(async () => true) };
     setBailianPersonalUsageAdapter(personal);
     setBailianCodingUsageAdapter(coding);
     await mutateBailianPersonalUsage('mixed', 'connect');
@@ -142,6 +143,7 @@ describe('Bailian Coding Plan binding', () => {
         active = false;
         return loggedOut;
       }),
+      clear: async (): Promise<boolean> => (await adapter.disconnect()).error === 'no-credentials',
     };
     setBailianCodingUsageAdapter(adapter);
     const connecting = mutateBailianPersonalUsage('coding', 'connect');
@@ -186,6 +188,7 @@ describe('Bailian Coding Plan binding', () => {
       connect: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [...receipt.snapshot.windows] } })),
       read: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [...receipt.snapshot.windows] } })),
       disconnect: vi.fn(async () => ({ status: 'unavailable', error: 'no-credentials' } as const)),
+      clear: async (): Promise<boolean> => (await adapter.disconnect()).error === 'no-credentials',
     };
     setBailianCodingUsageAdapter(adapter);
     const request = { providerId: 'coding' };
@@ -240,6 +243,43 @@ describe('Bailian Coding Plan binding', () => {
     await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'no-credentials' });
     modelKey = 'original-test-key';
     await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'no-credentials' });
+  });
+  it('offers cleanup to the new local owner without carrying over old Coding Plan authorization', async () => {
+    const provider = mkProvider({ id: 'old-coding', routing: { codex: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header',
+      catalogPresetId: 'aliyun-bailian-coding',
+    } } });
+    let dataOwnerId = 'old-owner';
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId, generation: 1 }));
+    setAccountUsageProviderReader(id => id === (dataOwnerId === 'old-owner' ? 'old-coding' : 'new-coding')
+      ? { ...provider, id } : undefined);
+    setAccountUsageKeyReader(() => 'fixture-key');
+    const loggedOut = { status: 'unavailable', error: 'no-credentials' } as const;
+    const receipt = { status: 'ready', stale: false, snapshot: {
+      kind: 'bailian-coding-quota', level: 'pro', fetchedAt: 1, windows: [],
+    } } as const;
+    const adapter = {
+      connect: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [] } })),
+      read: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [] } })),
+      disconnect: vi.fn(async () => loggedOut),
+      clear: vi.fn(async () => true).mockResolvedValueOnce(false),
+    };
+    setBailianCodingUsageAdapter(adapter);
+    const pending = await mutateBailianPersonalUsage('old-coding', 'connect');
+    const nonce = pending.bailianCodingBinding?.state === 'pending' ? pending.bailianCodingBinding.confirmationId : undefined;
+    expect(nonce).toBeDefined();
+    await expect(mutateBailianPersonalUsage('old-coding', 'confirm', nonce)).resolves.toMatchObject(receipt);
+    adapter.read.mockClear();
+    dataOwnerId = 'new-owner';
+    invalidateBailianCodingSession();
+    const blocked = { status: 'unavailable', bailianCodingBinding: { state: 'disconnect-required' } };
+    await expect(readProviderAccountUsage({ providerId: 'new-coding' })).resolves.toMatchObject(blocked);
+    await expect(mutateBailianPersonalUsage('new-coding', 'connect')).resolves.toMatchObject(blocked);
+    await expect(mutateBailianPersonalUsage('new-coding', 'disconnect')).resolves.toMatchObject(loggedOut);
+    await expect(mutateBailianPersonalUsage('new-coding', 'confirm', nonce)).resolves.toMatchObject(loggedOut);
+    expect(adapter.clear).toHaveBeenCalledTimes(2);
+    expect(adapter.connect).toHaveBeenCalledTimes(1);
+    expect(adapter.read).not.toHaveBeenCalled();
   });
 });
 

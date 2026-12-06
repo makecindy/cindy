@@ -633,14 +633,30 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   // profile; writes re-check the hold after the bounded readiness wait, right before
   // the operation can touch SQLite. Owner and readiness guards are identical to the
   // remote path, which keeps its own assertPublicScheduleSource rule.
-  const localOperationsFor = (enforceHold: boolean) => createScheduleOperations({
-    withScheduler: createWithScheduler(enforceHold),
-    isRemoteInvoke: () => false,
-    captureRequestGuard: captureScheduledOwnerGuard,
-    hookPathDeps: hookScript,
-    broadcast: ports.publish,
-    warn: message => ports.logger.warn?.(message),
-  });
+  const localOperationsFor = (enforceHold: boolean) => {
+    const local = createScheduleOperations({
+      withScheduler: createWithScheduler(enforceHold),
+      isRemoteInvoke: () => false,
+      captureRequestGuard: captureScheduledOwnerGuard,
+      hookPathDeps: hookScript,
+      broadcast: ports.publish,
+      warn: message => ports.logger.warn?.(message),
+    });
+    return {
+      ...local,
+      // The window's automation form has no desktop-notification control and
+      // always sends its Desktop default. Save the routes this Host delivers,
+      // as project rows do, instead of refusing the whole automation.
+      'maker:schedule:create': async (input: unknown) => {
+        const schedule = input as Partial<CreateScheduleInput> & Pick<Schedule, 'source'> | null;
+        if (!schedule || typeof schedule !== 'object' || schedule.source === 'project' || !schedule.notify?.desktop)
+          return local['maker:schedule:create'](input);
+        return local['maker:schedule:create']({
+          ...schedule, notify: { ...schedule.notify, desktop: supportsScheduleDesktopNotification },
+        });
+      },
+    };
+  };
   const localOperations = localOperationsFor(false);
   const localWriteOperations = localOperationsFor(true);
   const operations = {

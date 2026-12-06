@@ -5,7 +5,7 @@ import { opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
   FIVE_HOUR_WINDOW_MINUTES,
@@ -24,8 +24,11 @@ import { CHATGPT_MODEL_PREFIX } from '../../../shared/subscriptionModels';
 import { RESET_PENDING_MAX_MS } from '../status/quotaResetRollup';
 import {
   providerWeeklyQuotaSource,
+  isZhipuPickerPlan,
   poolCodexBuckets,
+  zhipuPickerQuota,
   useProviderUsageSnapshots,
+  useZhipuQuotaByRuntime,
   type ProviderGroupUsage,
   type ProviderUsageScope,
   type ProviderUsageSnapshots,
@@ -49,26 +52,29 @@ function SourceUsageProvider({
   usageKey,
   provider,
   scope,
+  readZhipu,
   children,
 }: {
   /** 目录里这一行的供应商 id;供应商组读实际运行那台的账号时与 provider.id 不同。 */
   usageKey: string;
   provider: ProviderView;
   scope: ProviderUsageScope;
+  readZhipu: boolean;
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
   const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding } = useProviderUsageSnapshots(
     provider,
     scope,
-    { web: true },
+    { web: true, zhipuPerRuntime: true },
   );
+  const zhipuByAgent = useZhipuQuotaByRuntime(readZhipu ? provider : undefined);
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding, zhipuByAgent });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, bailianCoding, zhipuByAgent]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -128,17 +134,19 @@ export function ModelSourceUsageProvider({
         const source = providerWeeklyQuotaSource(provider);
         const stepFun = isStepFunPlanProvider(provider);
         const mimo = isMimoTokenPlanUsageProviderView(provider);
+        const zhipu = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isZhipuPickerPlan(provider);
         const bailian = (readerDeviceId === null || readerDeviceId === selfDeviceId) &&
           (isBailianPersonalProviderView(provider) || isBailianCodingProviderView(provider));
-        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !bailian)
+        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !bailian && !zhipu)
           return content;
-        if ((!source && !stepFun && !mimo && !bailian) || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !stepFun && !mimo && !bailian && !zhipu) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
             usageKey={row.id}
             provider={provider}
             scope={{ deviceId: readerDeviceId }}
+            readZhipu={zhipu}
           >
             {content}
           </SourceUsageProvider>
@@ -167,6 +175,7 @@ interface QuotaWindow {
   labelKey?: string;
   usedPercent: number;
   resetsAt?: number | null;
+  expiresAt?: number;
   windowMinutes?: number | null;
 }
 
@@ -197,6 +206,7 @@ function modelSourceQuota(
         labelKey: 'providerAccountUsage.stepFunPlan.allowance',
         usedPercent: window.usedPercent,
         resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
+        ...(window.resetsAt === null ? { expiresAt: window.expiresAt / 1000 } : {}),
       })),
     };
   if (usage.source === 'bailian-coding') {
@@ -236,6 +246,7 @@ function modelSourceQuota(
         : [],
     };
   }
+  if (usage.source === 'zhipu-coding-plan') return zhipuPickerQuota(usage.zhipuCodingPlan);
   if (usage.source === 'opencode-go')
     return {
       plan: null,
@@ -306,6 +317,7 @@ export function ModelSourceDetails({
   customProviderName,
   accountIdentity,
   modelId,
+  agent,
   className,
 }: {
   providerId: string;
@@ -313,6 +325,7 @@ export function ModelSourceDetails({
   customProviderName?: boolean;
   accountIdentity?: string;
   modelId: string;
+  agent?: AgentKind;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -368,7 +381,14 @@ export function ModelSourceDetails({
         : formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName);
     return { percent, title: [name, memberPlan, detail || '—'].filter(Boolean).join(' · ') };
   });
-  const quota = modelSourceQuota(usages.get(providerId), modelId, nowMs);
+  const sourceUsage = usages.get(providerId);
+  const zhipuByAgent = sourceUsage?.zhipuByAgent;
+  const usage = sourceUsage && agent && zhipuByAgent && Object.hasOwn(zhipuByAgent, agent)
+    ? { ...sourceUsage, source: 'zhipu-coding-plan' as const, zhipuCodingPlan: zhipuByAgent[agent] }
+    : sourceUsage?.source === 'zhipu-coding-plan' && !agent
+      ? { ...sourceUsage, zhipuCodingPlan: Object.values(zhipuByAgent ?? {}).find(snapshot => snapshot != null) }
+      : sourceUsage;
+  const quota = modelSourceQuota(usage, modelId, nowMs);
   const { windows } = quota;
   const plan = pickerAccount
     ? codex
@@ -378,9 +398,13 @@ export function ModelSourceDetails({
   const parts = windows
     .filter((window) => Number.isFinite(window.usedPercent))
     .map((window) => {
+      const reset = formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes);
+      const label = window.labelKey ? t(window.labelKey) : null;
+      const expiryCountdown = formatCompactTimeUntilReset(window.expiresAt, nowMs, t);
       const countdown =
-        formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes) ??
-        (window.labelKey ? t(window.labelKey) : null);
+        (expiryCountdown ? t('providerAccountUsage.stepFunPlan.expiresIn', { time: expiryCountdown }) : null) ??
+        reset ?? label;
+      const titleLabel = usage?.source === 'zhipu-coding-plan' ? label : null;
       // Do not present the previous period's percentage as a fresh quota.
       const expired =
         typeof window.resetsAt === 'number' &&
@@ -392,13 +416,13 @@ export function ModelSourceDetails({
         countdown: pending ? t('quotaCard.resetPending') : (countdown ?? '—'),
         percentage: expired ? null : `${remaining}%`,
         remaining: expired ? null : remaining,
-        title: expired
-          ? pending
-            ? t('quotaCard.resetPending')
-            : '—'
-          : [countdown, t('quotaCard.remainingPercent', { percent: remaining })]
-              .filter(Boolean)
-              .join(' · '),
+        title: [
+          titleLabel,
+          expired
+            ? pending ? t('quotaCard.resetPending') : '—'
+            : titleLabel ? reset : countdown,
+          expired ? null : t('quotaCard.remainingPercent', { percent: remaining }),
+        ].filter(Boolean).join(' · '),
         // Expired windows rank below every live one, even a live window at 0% used.
         used: expired ? -1 : window.usedPercent,
       };

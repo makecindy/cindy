@@ -326,6 +326,7 @@ function toEpochMs(epochSeconds: number | null | undefined): number | null {
  * Codex 订阅与 Claude 订阅两种形态共用, 成品字符串在组件里统一格式化。
  */
 interface ChipWindowSegment extends ChipWindowSlot {
+  expiresAtMs?: number;
   label: string;
   /**
    * 倒计时已过点、快照还停在上个周期 —— 悬念期: 段显示「重置中…」(呼吸省略号)
@@ -1631,6 +1632,9 @@ export function TodaySpendChip({
               ? t('providerAccountUsage.zhipuCodingPlan.usage')
               : null;
   const [windowLabelNowMs, setWindowLabelNowMs] = React.useState(() => Date.now());
+  React.useLayoutEffect(() => {
+    if (usesStepFunPlanForm) setWindowLabelNowMs(Date.now());
+  }, [usesStepFunPlanForm, providerId]);
   const codexResetSummary = React.useMemo(
     () => summarizeCodexRateLimitReset(codexRateLimits, windowLabelNowMs),
     [codexRateLimits, windowLabelNowMs],
@@ -1692,11 +1696,17 @@ export function TodaySpendChip({
       })) : [])
     : usesStepFunPlanForm
     ? (providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
-      ? currentStepFunPlanBuckets(providerAccountSnapshot?.kind === 'stepfun-plan-quota' ? providerAccountSnapshot : null, windowLabelNowMs).map((w, index) => ({
-        key: `stepfun-plan-${index}`, label: t('providerAccountUsage.stepFunPlan.allowance'),
-        remainingPercent: 100 - w.usedPercent, resetsAtMs: w.resetsAt,
-        resetPending: false, level: quotaLevelFromUsed(w.usedPercent),
-      })) : [])
+      ? currentStepFunPlanBuckets(providerAccountSnapshot?.kind === 'stepfun-plan-quota' ? providerAccountSnapshot : null, windowLabelNowMs).map((w, index) => {
+        const time = formatCompactTimeUntilReset((w.resetsAt ?? w.expiresAt) / 1000, windowLabelNowMs, t);
+        return {
+          key: `stepfun-plan-${index}`,
+          label: time && w.resetsAt === null ? t('providerAccountUsage.stepFunPlan.expiresIn', { time })
+            : time ?? t('providerAccountUsage.stepFunPlan.allowance'),
+          remainingPercent: 100 - w.usedPercent, resetsAtMs: w.resetsAt,
+          ...(w.resetsAt === null ? { expiresAtMs: w.expiresAt } : {}),
+          resetPending: false, level: quotaLevelFromUsed(w.usedPercent),
+        };
+      }) : [])
     : usesOpenCodeGoForm
     ? (providerAccountSnapshot?.kind === 'opencode-go-quota' && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
       ? providerAccountSnapshot.windows.map(w => ({
@@ -1812,6 +1822,7 @@ export function TodaySpendChip({
   const mixedRecoveryAtMs = mixed?.pool?.recovery.nextWave?.atMs ?? null;
   const resetsAtSignature = [
     ...chipWindows.map((window) => window.resetsAtMs ?? 'na'),
+    ...chipWindows.flatMap((window) => window.expiresAtMs === undefined ? [] : [window.expiresAtMs]),
     ...(mixedRecoveryAtMs !== null ? [mixedRecoveryAtMs] : []),
   ].join(',');
   const chipResetsAtMsList = React.useMemo(
@@ -1833,6 +1844,9 @@ export function TodaySpendChip({
       && !usesZhipuCodingPlanForm
       && !usesMimoTokenPlanForm
       && !usesKimiCodingForm
+      && !usesStepFunPlanForm
+      && !usesOpenCodeGoForm
+      && !usesBailianPersonalForm
       && !quotaPopoverOpen
       && mixedRecoveryAtMs === null
     ) {
@@ -1850,6 +1864,9 @@ export function TodaySpendChip({
     usesZhipuCodingPlanForm,
     usesMimoTokenPlanForm,
     usesKimiCodingForm,
+    usesStepFunPlanForm,
+    usesOpenCodeGoForm,
+    usesBailianPersonalForm,
     quotaPopoverOpen,
     mixedRecoveryAtMs,
     windowLabelNowMs,

@@ -575,6 +575,10 @@ export class QuotaOverviewService {
   private updateShared(sources: MenubarSubscriptionInput[]): void {
     const scope = sharedQuotaScope();
     this.shared = scope ? { scope, sources } : null;
+    this.republishCached(Date.now());
+  }
+
+  private republishCached(nowMs: number): void {
     if (!this.started) return;
     const build = this.currentBuild();
     if (!build || build.input.gate) return;
@@ -590,7 +594,7 @@ export class QuotaOverviewService {
           pools: build.routing.pools,
         },
       } : {}),
-    }, Date.now(), build.stale);
+    }, nowMs, build.stale);
   }
 
   /** Received shares for the current owner, labelled in the panel's language. */
@@ -817,7 +821,13 @@ export class QuotaOverviewService {
         this.scheduleResetRefresh(sources, readStartedAtMs);
         return;
       }
-      this.resetReadsNext = quotaResetReads(sources, nextReset, firedAtMs);
+      const reads = quotaResetReads(sources, nextReset, firedAtMs);
+      if (reads.providers.size === 0 && !reads.remote && !reads.periodQuota) {
+        this.scheduleResetRefresh(sources, firedAtMs);
+        this.republishCached(firedAtMs);
+        return;
+      }
+      this.resetReadsNext = reads;
       this.refreshLegacySubscriptions(false, this.resetReadsNext.providers);
       this.scheduleRebuild(0);
     }, delayMs);

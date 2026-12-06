@@ -321,6 +321,7 @@ export function UnifiedModelRow({
             provider?.subscriptionAccount?.identity?.trim()
         }
         modelId={config.wireModelId ?? entry.modelId}
+        agent={config.agent}
       />
     )
   ) : description ? (

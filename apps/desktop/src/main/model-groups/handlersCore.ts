@@ -21,7 +21,9 @@ import {
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
 } from '../../shared/modelGroups.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readModelGroupDecisions } from './decisionLog.js';
 import { assertModelGroupsCallerCore } from './remoteAccessCore.js';
@@ -54,6 +56,8 @@ export interface ModelGroupHandlersPorts {
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   routeNotePorts: ModelGroupRouteNotePorts;
 }
+
+const log = createLogger('model-groups:handlers');
 
 function sessionIdOf(value: Record<string, unknown>): string {
   const sessionId = value.sessionId;
@@ -180,8 +184,9 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         return withSelectionLock(sessionId, async (assertCurrent) => {
           const current = await ports.readSessionTarget(sessionId);
           assertCurrent();
-          if (!current || current.status === 'deleted' || current.status === 'archived') {
-            throwIpcError('NOT_FOUND', 'Active task not found');
+          // An archived task keeps the route for its next send, which restores the task first.
+          if (!current || current.status === 'deleted') {
+            throwIpcError('NOT_FOUND', 'Task not found');
           }
           if (!findModelGroupRoute(readModelGroupsConfigForSelected(), selection)) {
             await ports.runtime().refreshAutoModelGroupRoutes({ waitRemote: true });
@@ -192,6 +197,10 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           }
           await ports.saveDeferredRouteChoice!(sessionId, selection, deferredChoice);
           return { deferred: true as const };
+        }).catch((err: unknown) => {
+          // Electron's own handler error line names no task; this one ties the refusal to it.
+          log.warn('deferred route choice refused', { sessionId, code: isIpcError(err) ? err.code : undefined });
+          throw err;
         });
       }
       const route = value.route && typeof value.route === 'object' ? value.route as Record<string, unknown> : {};
