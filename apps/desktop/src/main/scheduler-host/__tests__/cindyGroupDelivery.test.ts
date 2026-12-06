@@ -458,6 +458,22 @@ describe('scheduled Cindy group delivery', () => {
     expect(readGroupRunDeliveries()('reconfirmed')).toEqual({ text: 'sent' });
   });
 
+  it('refuses to turn delivery on while the grant ledger is unreadable', async () => {
+    const stored = baseSchedule();
+    await fs.writeFile(path.join(dir, 'scheduled-cindy-group-grants.json'), '{not json');
+    const get = vi.spyOn(SharedScheduleStorage.prototype, 'get').mockResolvedValue(stored);
+    const update = vi.spyOn(SharedScheduleStorage.prototype, 'update').mockResolvedValue(stored);
+    try {
+      const storage = new FeishuScheduleStorage(() => ({}) as never, () => {});
+      await expect(storage.update(stored.id, { groupDelivery: { groupId: GROUP_ID, sender: 'assistant' } }))
+        .rejects.toMatchObject({ code: 'UNREADABLE' });
+      expect(update).not.toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+      update.mockRestore();
+    }
+  });
+
   it.each([false, true])('preserves an explicit grant only for the host-created binding (edited: %s)', async edited => {
     const schedule = baseSchedule({
       targetSessionId: undefined,
