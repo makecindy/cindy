@@ -186,19 +186,16 @@ export async function runNativeSkillUninstall(raw: unknown, ports: {
   return ports.invoke({ phase: 'settle', token });
 }
 
-/**
- * A legacy receipt that reconciled to "confirm" hands its source back for a fresh,
- * confirmed uninstall. The retry is complete only when that uninstall removed the
- * Skill without leaving new cleanup; the renderer always refreshes so a cancel or a
- * new receipt replaces the old notice instead of reporting a finished cleanup.
- */
-export async function continueNativeSkillCleanupRetry(
-  source: string,
-  uninstall: (raw: { absolutePath: string }) => Promise<unknown>,
+export async function runHostSkillhubUninstallRequest(
+  request: { kind: 'uninstall'; raw: unknown } | { kind: 'retry'; invoke: () => Promise<unknown> },
+  uninstall: (raw: unknown) => Promise<unknown>,
   notifyChanged: () => void,
-): Promise<{ complete: boolean }> {
+): Promise<unknown> {
   try {
-    const result = await uninstall({ absolutePath: source }) as { success?: unknown; cleanupToken?: unknown } | null;
+    if (request.kind === 'uninstall') return await uninstall(request.raw);
+    const retry = await request.invoke() as { complete: boolean; source?: string };
+    if (!retry.complete || !retry.source) return retry;
+    const result = await uninstall({ absolutePath: retry.source }) as { success?: unknown; cleanupToken?: unknown } | null;
     return { complete: result?.success === true && result.cleanupToken === undefined };
   } finally {
     notifyChanged();

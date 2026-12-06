@@ -1,4 +1,4 @@
-import { continueNativeSkillCleanupRetry, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
+import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
@@ -1760,11 +1760,7 @@ function installHostClientMode(): boolean {
         };
         return runNativeSkillUninstall(raw, {
           check, document: document.id,
-          async invoke(input) {
-            const result = await ipcProxy.invoke(uninstallEntry, [input], document);
-            if (input.phase === 'settle') notifySkillChange();
-            return result;
-          },
+          invoke: input => ipcProxy.invoke(uninstallEntry, [input], document),
           trashItem: file => shell.trashItem(file),
           async confirm(name, file) {
             const title = t('skillhub.detail.uninstallDialog.title').replace('{{name}}', () => name);
@@ -1778,14 +1774,14 @@ function installHostClientMode(): boolean {
           },
         });
       };
-      if (entry.channel === 'skillhub:uninstall') return uninstall(args[0]);
-      const result = await ipcProxy.invoke(entry, args, document);
-      if (entry.channel === 'skillhub:retry-uninstall-cleanup') {
-        const retry = result as { complete: boolean; source?: string };
-        if (retry.complete && retry.source) {
-          return continueNativeSkillCleanupRetry(retry.source, uninstall, notifySkillChange);
-        }
+      if (entry.channel === 'skillhub:uninstall') {
+        return runHostSkillhubUninstallRequest({ kind: 'uninstall', raw: args[0] }, uninstall, notifySkillChange);
       }
+      if (entry.channel === 'skillhub:retry-uninstall-cleanup') {
+        return runHostSkillhubUninstallRequest({ kind: 'retry', invoke: () => ipcProxy.invoke(entry, args, document) },
+          uninstall, notifySkillChange);
+      }
+      const result = await ipcProxy.invoke(entry, args, document);
       notifySkillChange();
       return result;
     },
