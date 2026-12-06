@@ -62,6 +62,9 @@ export default {
     if (ui.data.view === 'banners') {
       for (const kind of ['waiting', 'moving', 'moved', 'failed'])
         assert.equal(await page.locator(`[data-task-move-banner="${kind}"]`).count(), 1, kind);
+      const moved = page.locator('[data-task-move-banner="moved"]');
+      assert.match(await moved.innerText(), /Group report/);
+      assert.ok(!(await moved.innerText()).includes(await ui.t('taskMove.bindingReasons.failed')));
       assert.equal(await page.getByRole('progressbar').getAttribute('aria-valuenow'), '42');
       assert.equal(await page.getByRole('separator').count(), 2);
       return;
@@ -73,6 +76,7 @@ export default {
     const wait = await ui.t('taskMove.dialog.whenRunning.wait');
     assert.equal(await dialog.getByRole('radio', { name: wait }).count(), ui.data.running === false ? 0 : 1);
     await dialog.getByText(await ui.t('taskMove.bindings.scheduleNamed', { name: 'Nightly' }), { exact: true }).waitFor();
+    await dialog.getByText(await ui.t('taskMove.bindings.scheduleNamed', { name: 'Group report' }), { exact: true }).waitFor();
     const start = dialog.getByRole('button', { name: await ui.t('taskMove.dialog.start', { name: 'Studio' }) });
     assert.equal(await start.isEnabled(), true);
     if (ui.data.changesOnly) {

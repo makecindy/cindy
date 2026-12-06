@@ -371,6 +371,8 @@ it('points a moved task to where it continues, with what went along and what was
       ],
       pausedBindings: [
         { kind: 'schedule', name: 'Hook', reason: 'webhook' },
+        { kind: 'schedule', name: 'Group report' },
+        { kind: 'schedule', name: 'Daily', reason: 'failed' },
         { kind: 'share' },
         { kind: 'share' },
       ],
@@ -385,7 +387,7 @@ it('points a moved task to where it continues, with what went along and what was
   );
   // Each entry once, with why it stayed, joined with the locale's separator.
   expect(banner.textContent).toContain(
-    'taskMove.banner.pausedBindings(Studio|taskMove.bindings.withReason(taskMove.bindings.scheduleNamed(Hook)|taskMove.bindingReasons.webhook)taskMove.banner.listSeparatortaskMove.bindings.share)',
+    'taskMove.banner.pausedBindings(Studio|taskMove.bindings.withReason(taskMove.bindings.scheduleNamed(Hook)|taskMove.bindingReasons.webhook)taskMove.banner.listSeparatortaskMove.bindings.scheduleNamed(Group report)taskMove.banner.listSeparatortaskMove.bindings.withReason(taskMove.bindings.scheduleNamed(Daily)|taskMove.bindingReasons.failed)taskMove.banner.listSeparatortaskMove.bindings.share)',
   );
   fireEvent.click(screen.getByRole('button', { name: 'taskMove.banner.open(Studio)' }));
   await advance(0);

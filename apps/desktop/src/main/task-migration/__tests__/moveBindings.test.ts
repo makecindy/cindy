@@ -287,7 +287,7 @@ it('keeps hooks and explicit group delivery intact on the source rather than res
   expect(await listTaskMoveBindings(['lead'])).toEqual([
     { kind: 'schedule', name: 'Nightly', moves: true },
     { kind: 'schedule', name: 'Pre-run check', reason: 'script' },
-    { kind: 'schedule', name: 'Group report', reason: 'failed' },
+    { kind: 'schedule', name: 'Group report' },
     { kind: 'share' },
   ]);
   const bundle = await packTaskMoveBindings(['lead']);
@@ -304,7 +304,7 @@ it('keeps hooks and explicit group delivery intact on the source rather than res
   expect(h.pauseSchedule.mock.calls).toEqual([['hook'], ['delivery']]);
   expect(settled.paused).toEqual(expect.arrayContaining([
     { kind: 'schedule', name: 'Pre-run check', reason: 'script' },
-    { kind: 'schedule', name: 'Group report', reason: 'failed' },
+    { kind: 'schedule', name: 'Group report' },
   ]));
 });
 

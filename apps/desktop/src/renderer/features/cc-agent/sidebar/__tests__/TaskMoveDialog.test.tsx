@@ -171,6 +171,7 @@ it('asks how a running task moves, with what goes along and what stays behind', 
       { kind: 'schedule', name: 'Nightly', moves: true },
       { kind: 'goal', moves: true },
       { kind: 'schedule', name: 'Hook', reason: 'webhook' },
+      { kind: 'schedule', name: 'Group report' },
       { kind: 'im' },
     ],
   };
@@ -191,6 +192,7 @@ it('asks how a running task moves, with what goes along and what stays behind', 
   ]);
   expect(list('taskMove.dialog.bindings')).toEqual([
     'taskMove.bindings.scheduleNamed:Hook (taskMove.bindingReasons.webhook)',
+    'taskMove.bindings.scheduleNamed:Group report',
     'taskMove.bindings.im',
   ]);
   fireEvent.click(stop);

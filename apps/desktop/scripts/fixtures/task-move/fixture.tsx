@@ -33,7 +33,7 @@ const base = { supported: true, deviceId: 'laptop', moving: true, targetDeviceId
 const statuses: Record<string, Record<string, unknown>> = {
   waiting: { ...base, stage: 'preparing', waitingForTurn: 1 },
   moving: { ...base, stage: 'transferring', running: true, cancellable: true, progress: { phase: 'sending', sentBytes: 37_000_000, totalBytes: 88_000_000, bytesPerSecond: 4_000_000 } },
-  moved: { ...base, stage: 'complete', pausedBindings: [{ kind: 'schedule', name: 'Nightly' }, { kind: 'share' }, { kind: 'im' }] },
+  moved: { ...base, stage: 'complete', pausedBindings: [{ kind: 'schedule', name: 'Group report' }, { kind: 'share' }, { kind: 'im' }] },
   failed: { ...base, stage: 'cancelled', error: 'MIGRATION_NO_SPACE', errorSize: { needed: 3_200_000_000, limit: 2_000_000_000 } },
 };
 
@@ -72,7 +72,7 @@ mountPage({
             deviceId: id,
             moveInfo: {
               running: ctx.data.running !== false,
-              bindings: [{ kind: 'schedule', name: 'Nightly' }, { kind: 'goal' }, { kind: 'share' }, { kind: 'im' }],
+              bindings: [{ kind: 'schedule', name: 'Nightly', moves: true }, { kind: 'goal' }, { kind: 'schedule', name: 'Group report' }, { kind: 'share' }, { kind: 'im' }],
             },
           };
         if (command.action === 'estimate')

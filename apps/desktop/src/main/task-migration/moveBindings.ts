@@ -27,15 +27,16 @@ import { createLogger } from '../logger';
 
 const log = createLogger('task-migration');
 const movedGoalPauseReason = 'paused: task moved to this computer';
+type ScheduleStayReason = Exclude<TaskMoveBindingReason, 'failed'> | 'group-delivery';
 
 /** Why an automation cannot go along; null when it can. */
 function stayReason(
   schedule: Pick<Schedule, 'source'> &
     Pick<CreateScheduleInput, 'executionMode' | 'preRunHook' | 'webhookTrigger' | 'groupDelivery'>,
-): TaskMoveBindingReason | null {
+): ScheduleStayReason | null {
   if (schedule.source === 'bot') return 'teammate';
   if (schedule.executionMode === 'script' || schedule.preRunHook != null) return 'script';
-  if (schedule.groupDelivery != null) return 'failed';
+  if (schedule.groupDelivery != null) return 'group-delivery';
   // A Webhook address is this computer's; GitHub App and plugin events follow the account.
   if (schedule.webhookTrigger && !isManagedWebhookSource(schedule.webhookTrigger.source))
     return 'webhook';
@@ -85,7 +86,7 @@ async function find(sessionIds: string[]): Promise<Found[]> {
       binding: {
         kind: 'schedule',
         ...(schedule.name ? { name: schedule.name } : {}),
-        ...(reason ? { reason } : { moves: true as const }),
+        ...(reason === null ? { moves: true as const } : reason !== 'group-delivery' ? { reason } : {}),
       },
       scheduleId: schedule.id,
       // A teammate's automation belongs to that teammate; its runs skip the moved task.
