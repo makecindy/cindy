@@ -47,13 +47,30 @@ import {
 } from '../../desktop/src/main/text-file-preview.ts';
 import { startClassicDeviceLinkRelay } from './test-support/classic-device-link-relay.mjs';
 
-const waitFor = async (condition) => {
-  const deadline = Date.now() + 5000;
-  while (!condition()) {
-    if (Date.now() > deadline) throw new Error('Timed out waiting for Host file-ops test condition');
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-};
+// Event-driven online wait avoids timer polling while bounding hangs.
+const waitUntilOnline = (host, controller, onlineListeners) =>
+  new Promise((resolve, reject) => {
+    const isOnline = () => host.state().status === 'online' && controller.getStatus() === 'online';
+    if (isOnline()) return resolve();
+    // real-wait: fail-safe deadline guard for loopback relay WebSocket handshake
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('Timed out waiting for Host file-ops test condition'));
+    }, 5000);
+    const check = () => {
+      if (!isOnline()) return;
+      cleanup();
+      resolve();
+    };
+    const offController = controller.onStatusChange(check);
+    const cleanup = () => {
+      clearTimeout(timer);
+      onlineListeners.delete(check);
+      offController();
+    };
+    onlineListeners.add(check);
+    check();
+  });
 
 function canCreateSymlink(dir) {
   const target = path.join(dir, '.symlink-probe-target');
@@ -144,6 +161,17 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
     },
   };
 
+  const onlineListeners = new Set();
+  const notifyOnlineCheck = () => {
+    for (const listener of [...onlineListeners]) listener();
+  };
+  const createTrackedWebSocket = async (url, headers) => {
+    const ws = new WebSocket(url, { headers });
+    ws.on('open', () => queueMicrotask(notifyOnlineCheck));
+    ws.on('message', () => queueMicrotask(notifyOnlineCheck));
+    return ws;
+  };
+
   const host = createHostDeviceLink({
     profileDir: profile,
     worktree: createHostWorktreeLifecycle(profile),
@@ -169,14 +197,14 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
       getMaker: () => activeMaker,
       getRipgrepBinaryPath: () => path.join(sandbox, 'nonexistent-rg'),
     },
-    createWebSocket: async (url, headers) => new WebSocket(url, { headers }),
+    createWebSocket: createTrackedWebSocket,
   });
 
   const controller = new DeviceLinkClient({
     getWsUrl: () => relay.url,
     getToken: async () => 'synthetic-controller',
     getHello: () => ({ platform: 'darwin', deviceName: 'controller', appVersion: 'test', remoteControlEnabled: false }),
-    createWebSocket: async (url, headers) => new WebSocket(url, { headers }),
+    createWebSocket: createTrackedWebSocket,
   });
 
   t.after(async () => {
@@ -191,7 +219,7 @@ test('Node Host Device Link wires file, path, @-resource, and file-browser chann
 
   await host.setEnabled(true);
   controller.start();
-  await waitFor(() => host.state().status === 'online' && controller.getStatus() === 'online');
+  await waitUntilOnline(host, controller, onlineListeners);
   await controller.openLink('host', {
     controllerName: 'controller',
     protocolVersion: PROTOCOL_VERSION,
