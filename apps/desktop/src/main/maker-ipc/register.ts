@@ -13647,6 +13647,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       return inputCoordinator.hasQueuedItemWhere(sessionId, (item) => item.clientId === clientId, { includeRecovery: true });
     },
+    awaitQueuePersistence: (sessionId) => awaitAgentInputQueueSnapshotPersistence(sessionId),
     sealDiscardedDelivery: (sessionId, clientId) => saveCancelledInputDelivery(sessionId, clientId),
     dispatch: ({
       autoReviewUserText,

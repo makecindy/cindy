@@ -130,6 +130,8 @@ export interface BotDirectMessageServiceDeps {
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; errorCode: string; message: string }>;
   /** True only when the durable input queue already owns this delivery. */
   hasQueuedDelivery?: (sessionId: string, clientId: string) => Promise<boolean>;
+  /** Flush the target session's queue snapshot before reporting queue ownership remotely. */
+  awaitQueuePersistence?: (sessionId: string) => Promise<void>;
   /** Persist a replay fence before a discarded durable delivery becomes terminal. */
   sealDiscardedDelivery?: (sessionId: string, clientId: string) => Promise<boolean>;
   discardQueuedDelivery?: (sessionId: string, clientId: string, assertOwner: () => void) => Promise<void>;
@@ -1273,10 +1275,34 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
       throw Object.assign(new Error('Account changed'), { code: 'OWNER_CHANGED' });
     // Missing/pending/failed rows are not proof of non-delivery: a dispatch may still
     // be settling. A durable accepted row proves acceptance, not engine delivery.
-    const queued = row ? await isQueueOwnedPending(row) : false;
+    const clientId = row ? `bot-dm:${row.threadId}:${row.id}` : '';
+    let receipt = row?.recipientSessionId
+      ? await readRecipientReceipt(getDbClient().drizzle, row.recipientSessionId, clientId)
+      : undefined;
     if (scope !== undefined && deps.isOwnerScopeCurrent && !deps.isOwnerScopeCurrent(scope))
       throw Object.assign(new Error('Account changed'), { code: 'OWNER_CHANGED' });
-    return { messageId: input.messageId, accepted: row?.deliveryStatus === 'delivered' || queued ? true as const : null };
+    let queued = row ? await isQueueOwnedPending(row) : false;
+    if (queued && row?.recipientSessionId && deps.awaitQueuePersistence) {
+      try {
+        await deps.awaitQueuePersistence(row.recipientSessionId);
+      } catch {
+        if (scope !== undefined && deps.isOwnerScopeCurrent && !deps.isOwnerScopeCurrent(scope))
+          throw Object.assign(new Error('Account changed'), { code: 'OWNER_CHANGED' });
+        return { messageId: input.messageId, accepted: null };
+      }
+      if (scope !== undefined && deps.isOwnerScopeCurrent && !deps.isOwnerScopeCurrent(scope))
+        throw Object.assign(new Error('Account changed'), { code: 'OWNER_CHANGED' });
+      receipt = await readRecipientReceipt(getDbClient().drizzle, row.recipientSessionId, clientId);
+      queued = deps.hasQueuedDelivery
+        ? await deps.hasQueuedDelivery(row.recipientSessionId, clientId)
+        : await isQueueOwnedPending(row);
+    }
+    if (scope !== undefined && deps.isOwnerScopeCurrent && !deps.isOwnerScopeCurrent(scope))
+      throw Object.assign(new Error('Account changed'), { code: 'OWNER_CHANGED' });
+    return {
+      messageId: input.messageId,
+      accepted: row?.deliveryStatus === 'delivered' || Boolean(receipt) || queued ? true as const : null,
+    };
   };
   /** Read a native receipt or ordinary legacy reply without re-sending model/tool work. */
   const checkMessage = async (input: { callerSessionId: string; messageId: string }) => {
