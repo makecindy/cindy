@@ -770,14 +770,14 @@
 | `maker:bot-group:delete` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:get` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:list` | invoke | contract | — | 13 | `maker-ipc/register.ts` |
-| `maker:bot-group:outbox` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:bot-group:outbox-command` | invoke | A（伙伴与 IM） | — | 51 | `maker-ipc/register.ts` |
+| `maker:bot-group:outbox` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:bot-group:outbox-command` | invoke | contract | — | 51 | `maker-ipc/register.ts` |
 | `maker:bot-group:plan-continue` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:plan-dismiss` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:plan-edit` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:plan-retry` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:plan-start` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:bot-group:send` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
+| `maker:bot-group:send` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:set-members` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:stop` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:update` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |

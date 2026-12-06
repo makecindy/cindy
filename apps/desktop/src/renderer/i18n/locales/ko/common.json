@@ -6253,7 +6253,8 @@
         "options": {
           "sparkle": "반짝임",
           "orb": "오브",
-          "cat": "픽셀 고양이"
+          "cat": "픽셀 고양이",
+          "matrix": "도트 매트릭스"
         }
       },
       "sparkleColor": {
@@ -6275,6 +6276,17 @@
           "ocean": "오션",
           "sunset": "선셋",
           "mint": "민트",
+          "silver": "실버"
+        }
+      },
+      "matrixColor": {
+        "label": "도트 매트릭스 색상",
+        "presets": {
+          "orange": "웜 오렌지",
+          "green": "형광 초록",
+          "crimson": "크림슨",
+          "ocean": "오션",
+          "violet": "바이올렛",
           "silver": "실버"
         }
       },

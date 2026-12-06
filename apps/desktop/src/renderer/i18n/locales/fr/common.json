@@ -6394,7 +6394,8 @@
         "options": {
           "sparkle": "Étincelle",
           "orb": "Orbe",
-          "cat": "Chat pixel"
+          "cat": "Chat pixel",
+          "matrix": "Matrice de points"
         }
       },
       "sparkleColor": {
@@ -6416,6 +6417,17 @@
           "ocean": "Océan",
           "sunset": "Coucher de soleil",
           "mint": "Menthe",
+          "silver": "Argent"
+        }
+      },
+      "matrixColor": {
+        "label": "Couleur de la matrice de points",
+        "presets": {
+          "orange": "Orange chaud",
+          "green": "Phosphore",
+          "crimson": "Cramoisi",
+          "ocean": "Océan",
+          "violet": "Violet",
           "silver": "Argent"
         }
       },
