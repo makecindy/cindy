@@ -309,6 +309,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     write: (id: string, data: string): Promise<unknown> => ipcRenderer.invoke('terminal:write', id, data),
     resize: (id: string, cols: number, rows: number): Promise<unknown> => ipcRenderer.invoke('terminal:resize', id, cols, rows),
     dispose: (id: string, context?: RemoteTerminalContext): Promise<unknown> => ipcRenderer.invoke('terminal:dispose', id, context),
+    settleClose: (token: string, committed: boolean): Promise<void> => ipcRenderer.invoke('terminal:settle-close', token, committed),
     restart: (id: string): Promise<unknown> => ipcRenderer.invoke('terminal:restart', id),
     onData: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:data', cb),
     onExit: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:exit', cb),

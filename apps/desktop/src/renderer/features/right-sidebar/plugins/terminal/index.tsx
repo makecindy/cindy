@@ -109,13 +109,14 @@ const plugin: TabKindPlugin<TerminalState> = {
       // main to match against its saved PTY. Missing device metadata cannot grant
       // another window authority over a PTY whose saved identity includes a device.
       const context = retainedContext ?? (deviceId ? { sessionId: ctx.sessionId, deviceId } : { sessionId: ctx.sessionId });
-      await window.electronAPI.terminal.dispose(ctx.tabId, context);
+      const closeToken = await window.electronAPI.terminal.dispose(ctx.tabId, context);
       // Snapshot restoration transfers close-listener ownership to the live
       // entry. A removed/replaced lifetime must not consume this late release.
       const retained = getXterm(ctx.tabId);
       if (original && retained?.closing && retained.closeCancelledListeners === original.closeCancelledListeners) {
         retained.ptyAttached = false;
       }
+      if (closeToken) return (committed: boolean) => window.electronAPI.terminal.settleClose(closeToken, committed);
     } catch {
       // store.closeTab ignores thrown errors; only false preserves the tab.
       // The store does not finishClosing when the hook vetoes.

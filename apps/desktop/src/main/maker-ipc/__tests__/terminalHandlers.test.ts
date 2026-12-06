@@ -186,10 +186,17 @@ describe('remote ticket IPC', () => {
     expect(manager.has(params.id)).toBe(true);
     expect(pty.kill).not.toHaveBeenCalled();
     const dispose = vi.fn(async (id: string, closingContext?: unknown) => invoke(TERMINAL_INVOKE.DISPOSE, source, id, closingContext));
-    vi.stubGlobal('window', { electronAPI: { terminal: { dispose } } });
+    const settleClose = vi.fn(async (token: string, committed: boolean) => invoke(TERMINAL_INVOKE.SETTLE_CLOSE, source, token, committed));
+    vi.stubGlobal('window', { electronAPI: { terminal: { dispose, settleClose } } });
     const plugin = getTabKind('terminal')!;
     const result = await plugin.onBeforeClose!(plugin.defaultState(), { tabId: params.id, sessionId: context.sessionId });
-    expect(result).toBe(deviceId ? false : undefined);
+    if (deviceId) {
+      expect(result).toBe(false);
+    } else {
+      expect(typeof result).toBe('function');
+      if (typeof result === 'function') await result(true);
+      expect(settleClose).toHaveBeenCalledOnce();
+    }
     expect(manager.has(params.id)).toBe(Boolean(deviceId));
     expect(pty.kill).toHaveBeenCalledTimes(deviceId ? 0 : 1);
     expect(dispose).toHaveBeenCalledWith(params.id, { sessionId: context.sessionId });
@@ -308,6 +315,74 @@ describe('remote ticket IPC', () => {
     expect(() => create(popup)).toThrow(/PRECONDITION_FAILED/);
     invoke(TERMINAL_INVOKE.DISPOSE, source, params.id, context);
     expect(() => create(popup)).toThrow(/PERMISSION_DENIED/);
+    await expect(prepare(popup)).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('allows a surviving popup to prepare again only after the store rolls back tab deletion', async () => {
+    const popup = event();
+    popupOwner = popup.sender;
+    const popupContext = { sessionId: context.sessionId };
+    const { ticket: staleTicket } = await prepare(popup, { deviceId: null });
+    const pendingDescription = deferred<RemoteTerminalDescription>();
+    vi.mocked(remote.describe).mockReturnValueOnce(pendingDescription.promise);
+    const previousPreparation = expect(prepare(popup, { deviceId: null })).rejects.toThrow(/PERMISSION_DENIED/);
+    const deletionStarted = deferred<void>();
+    const failDeletion = deferred<void>();
+    const dbClose = vi.fn(async () => {
+      deletionStarted.resolve();
+      await failDeletion.promise;
+      throw new Error('SQLITE_BUSY');
+    });
+    vi.stubGlobal('window', { electronAPI: {
+      terminal: {
+        dispose: async (id: string, closingContext: unknown) => invoke(TERMINAL_INVOKE.DISPOSE, source, id, closingContext),
+        settleClose: async (token: string, committed: boolean) => invoke(TERMINAL_INVOKE.SETTLE_CLOSE, source, token, committed),
+      },
+      localDb: { rightSidebarTabs: {
+        list: async () => ({
+          tabs: [{ id: params.id, kind: 'terminal', state: {}, position: 0 }],
+          activeTabId: params.id, persistable: true,
+        }),
+        close: dbClose,
+      } },
+    } });
+    const store = await import('../../../renderer/features/right-sidebar/store');
+    store._resetStore();
+    try {
+      await store.ensureHydrated(context.sessionId);
+      const closing = expect(store.closeTab(context.sessionId, params.id)).rejects.toThrow('SQLITE_BUSY');
+      await deletionStarted.promise;
+      await expect(prepare(popup, { deviceId: null })).rejects.toThrow(/PERMISSION_DENIED/);
+      failDeletion.resolve();
+      await closing;
+
+      pendingDescription.resolve(description);
+      await previousPreparation;
+
+      expect(store.getBucket(context.sessionId).tabs.map(tab => tab.id)).toEqual([params.id]);
+      expect(() => invoke(TERMINAL_INVOKE.CREATE, popup, { ...params, remote: { ...popupContext, ticket: staleTicket } })).toThrow(/PERMISSION_DENIED/);
+      const { ticket } = await prepare(popup, { deviceId: null });
+      invoke(TERMINAL_INVOKE.CREATE, popup, { ...params, remote: { ...popupContext, ticket } });
+      expect(manager.isOwned(params.id, popup.sender)).toBe(true);
+    } finally {
+      failDeletion.resolve();
+      pendingDescription.resolve(description);
+      store._resetStore();
+    }
+  });
+
+  it('keeps a newer close fenced when an older attempt or another window reports rollback', async () => {
+    const popup = event();
+    popupOwner = popup.sender;
+    const first = invoke(TERMINAL_INVOKE.DISPOSE, source, params.id, context);
+    const second = invoke(TERMINAL_INVOKE.DISPOSE, source, params.id, context);
+    invoke(TERMINAL_INVOKE.SETTLE_CLOSE, source, first, false);
+    invoke(TERMINAL_INVOKE.SETTLE_CLOSE, popup, second, false);
+    await expect(prepare(popup)).rejects.toThrow(/PERMISSION_DENIED/);
+
+    invoke(TERMINAL_INVOKE.SETTLE_CLOSE, source, second, true);
+    invoke(TERMINAL_INVOKE.SETTLE_CLOSE, source, second, false);
     await expect(prepare(popup)).rejects.toThrow(/PERMISSION_DENIED/);
     expect(mocks.spawn).not.toHaveBeenCalled();
   });

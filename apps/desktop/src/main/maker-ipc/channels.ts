@@ -1150,6 +1150,7 @@ export const TERMINAL_INVOKE = {
   WRITE: 'terminal:write',
   RESIZE: 'terminal:resize',
   DISPOSE: 'terminal:dispose',
+  SETTLE_CLOSE: 'terminal:settle-close',
   RESTART: 'terminal:restart',
   LIST_AVAILABLE_SHELLS: 'terminal:list-available-shells',
   GET_DEFAULT_SHELL_PREF: 'terminal:get-default-shell-pref',

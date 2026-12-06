@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useCallback, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { TabKindHostContext } from '../../../types';
+import type { TabKindHostContext, TabKindPlugin } from '../../../types';
 import type { TerminalExitEvent } from '@/../shared/terminal-bridge';
 
 let realPool = false;
@@ -576,7 +576,7 @@ describe('TerminalTabBody local restart fallback', () => {
       const view = render(<TerminalTabBody state={state} ctx={ctx} active />);
       fireEvent.click(await screen.findByText('rightSidebar.terminal.restart'));
       expect(api.restart).toHaveBeenCalledWith(ctx.tabId);
-      let closing: void | boolean | Promise<void | boolean>;
+      let closing: ReturnType<NonNullable<TabKindPlugin['onBeforeClose']>>;
       if (ordering === 'closed' || ordering.startsWith('rollback')) {
         await act(async () => {
           closing = getTabKind('terminal')!.onBeforeClose!(state, { tabId: ctx.tabId, sessionId: ctx.sessionId });
@@ -1078,7 +1078,7 @@ describe('TerminalTabBody remote ownership', () => {
       mount();
       await waitFor(() => expect(describe).toHaveBeenCalledOnce());
     }
-    let closing: void | boolean | Promise<void | boolean>;
+    let closing: ReturnType<NonNullable<TabKindPlugin['onBeforeClose']>>;
     act(() => { closing = getTabKind('terminal')!.onBeforeClose!(state, { tabId: ctx.tabId, sessionId: ctx.sessionId }); });
     if (ordering === 'mount-during-close') {
       entry.remoteDraft = { contextKey: JSON.stringify([ctx.sessionId, ctx.deviceLinkDeviceId, ctx.remoteHostId]), submitted: false };

@@ -77,6 +77,13 @@ interface RemoteTicket {
   launch?: Pick<CreateOptions, 'launch' | 'cwd'>;
 }
 
+interface WindowCloseFence {
+  pending: number;
+  committed: boolean;
+}
+
+type SettleClose = (committed: boolean) => void;
+
 /**
  * 在 main 进程注册所有终端 IPC handler。
  * 必须只调一次（重复注册会被 ipcMain 抛错）。返回 PtyManager 实例供调用方在
@@ -97,7 +104,8 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
   const manager = service.manager;
 
   const tickets = new Map<string, RemoteTicket>();
-  let closedInOtherWindow = new WeakMap<PtyOwner, Set<string>>();
+  let closedInOtherWindow = new WeakMap<PtyOwner, Map<string, WindowCloseFence>>();
+  let pendingCloses = new WeakMap<WebContents, Map<string, SettleClose[]>>();
   let accountEpoch = 0;
   const remoteScope = () => options?.remote?.scope() ?? '';
   const remoteOwnerKey = () => options?.remote?.ownerKey() ?? throwIpcError('PERMISSION_DENIED', 'Remote terminal owner is unavailable');
@@ -109,8 +117,14 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
   };
   const fenceOtherWindow = (owner: PtyOwner, key: string) => {
     let keys = closedInOtherWindow.get(owner);
-    if (!keys) closedInOtherWindow.set(owner, keys = new Set());
-    keys.add(key);
+    if (!keys) closedInOtherWindow.set(owner, keys = new Map());
+    let fence = keys.get(key);
+    if (!fence) keys.set(key, fence = { pending: 0, committed: false });
+    fence.pending++;
+    return (committed: boolean) => {
+      fence.committed ||= committed;
+      if (--fence.pending === 0 && !fence.committed) keys.delete(key);
+    };
   };
   options?.remote?.onInvalidated((disposeSessions) => {
     accountEpoch++;
@@ -120,6 +134,7 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     // dispose before the new owner is published, including same-id realm moves.
     if (disposeSessions) {
       closedInOtherWindow = new WeakMap();
+      pendingCloses = new WeakMap();
       manager.disposeRemote();
     }
   });
@@ -194,17 +209,15 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
     if (event.sender.isDestroyed()) return throwIpcError('PERMISSION_DENIED', 'Terminal owner is unavailable');
     const account = remoteScope();
     const key = closeKey(opts.id, remoteContextKey(context));
+    assertCanPrepare(event.sender, key);
     // A tab can move between trusted windows, but cannot change its task or account.
     if (manager.has(opts.id)) {
       const identity = manager.remoteIdentity(opts.id);
       if (!identity || identity.context !== remoteContextKey(context) || identity.ownerKey !== remoteOwnerKey()) {
         return throwIpcError('PERMISSION_DENIED', 'Terminal context mismatch');
       }
-      const result = spawn(resolvedOpts);
-      closedInOtherWindow.get(event.sender)?.delete(key);
-      return result;
+      return spawn(resolvedOpts);
     }
-    assertCanPrepare(event.sender, key);
     const ticket = (rawRemote as Record<string, unknown>).ticket;
     if (ticket === undefined) return throwIpcError('PRECONDITION_FAILED', 'Remote terminal preparation is required');
     if (typeof ticket !== 'string' || !ticket.length) return throwIpcError('INVALID_PARAMS', 'Invalid terminal ticket');
@@ -287,6 +300,7 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
       if (event.sender.isDestroyed()) throwIpcError('PERMISSION_DENIED', 'Terminal owner is unavailable');
     }
     const preparations = [...tickets.entries()].filter(([, entry]) => entry.id === id);
+    const settleFences: SettleClose[] = [];
     // A colliding local PTY retains the existing local close semantics; it does
     // not grant authority over another window's remote preparation.
     if (preparations.length && (!manager.has(id) || manager.isRemote(id))) {
@@ -304,19 +318,37 @@ export function registerTerminalHandlers(options?: TerminalHandlersOptions): Pty
       for (const [ticket, entry] of preparations) {
         if (entry.scope === account && entry.epoch === accountEpoch && contexts.has(entry.context)) {
           if (contextArg !== undefined && entry.owner !== event.sender) {
-            fenceOtherWindow(entry.owner, closeKey(id, entry.context));
+            settleFences.push(fenceOtherWindow(entry.owner, closeKey(id, entry.context)));
           }
           tickets.delete(ticket);
         }
       }
     }
     if (owner && owner !== event.sender && identity) {
-      fenceOtherWindow(owner, closeKey(id, identity.context));
+      settleFences.push(fenceOtherWindow(owner, closeKey(id, identity.context)));
     }
     if (popup && popup !== event.sender && contextKey) {
-      fenceOtherWindow(popup, closeKey(id, contextKey));
+      settleFences.push(fenceOtherWindow(popup, closeKey(id, contextKey)));
     }
     manager.dispose(id);
+    if (!settleFences.length) return;
+    const token = randomUUID();
+    let closes = pendingCloses.get(event.sender);
+    if (!closes) pendingCloses.set(event.sender, closes = new Map());
+    closes.set(token, settleFences);
+    return token;
+  });
+
+  ipcMain.handle(TERMINAL_INVOKE.SETTLE_CLOSE, (event, rawToken: unknown, committed: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (event.sender.isDestroyed()) throwIpcError('PERMISSION_DENIED', 'Terminal owner is unavailable');
+    const token = requireRemoteId(rawToken);
+    if (typeof committed !== 'boolean') throwIpcError('INVALID_PARAMS', 'Terminal close outcome must be boolean');
+    const closes = pendingCloses.get(event.sender);
+    const settleFences = closes?.get(token);
+    if (!settleFences) return;
+    closes?.delete(token);
+    for (const settle of settleFences) settle(committed);
   });
 
   ipcMain.handle(TERMINAL_INVOKE.RESTART, (event, idArg: unknown) => {

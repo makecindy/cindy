@@ -32,7 +32,7 @@ import { isTabHostedHere } from './lib/tabHosting';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { clearTabGroup, setTabGroup, type TabGroupId } from './tabGroups';
-import type { TabKindId, TabState } from './types';
+import type { TabCloseSettlement, TabKindId, TabState } from './types';
 import type { RsbWindowTabSnapshot } from '../../../shared/rightSidebarWindow';
 import type { SidebarTabReturnSnapshot } from '../../../shared/sidebarTabWindow';
 
@@ -1104,6 +1104,7 @@ export async function closeTab(
   // 先调 close interceptor / plugin onBeforeClose,后改 cache + IPC。
   // 在 cache 改之前调,plugin 拿到的还是 closing tab 的稳定状态。
   const plugin = getTabKind(tab.kind);
+  let settleClose: TabCloseSettlement | undefined;
   if (!opts.skipBeforeClose) {
     const interceptor = closeInterceptors.get(tabId);
     if (interceptor) {
@@ -1124,6 +1125,7 @@ export async function closeTab(
       try {
         const shouldContinue = await plugin.onBeforeClose(tab.state, { tabId, sessionId });
         if (shouldContinue === false) return;
+        if (typeof shouldContinue === 'function') settleClose = shouldContinue;
       } catch (err) {
         log.warn('plugin onBeforeClose failed (ignored)', {
           sessionId,
@@ -1136,6 +1138,7 @@ export async function closeTab(
   }
 
   closingTabIds.add(tabId);
+  let committed = false;
   const mutation = enqueueCloseMutation(sessionId, async () => {
     // 队列内重取快照:排在前面的关闭可能已经动过这个 bucket(甚至已经关掉了本
     // tab)。用旧快照算 nextTabs / 回滚基线正是并发出错的根源。
@@ -1143,6 +1146,10 @@ export async function closeTab(
     const idx = prev.tabs.findIndex((t) => t.id === tabId);
     if (idx < 0) return;
     const closingKind = prev.tabs[idx].kind;
+    const commitRemoval = () => {
+      committed = true;
+      forgetClosedTab(sessionId, tabId, closingKind);
+    };
     const nextTabs = prev.tabs.filter((t) => t.id !== tabId);
     let nextActiveId = prev.activeTabId;
     if (tabId === prev.activeTabId) {
@@ -1169,7 +1176,7 @@ export async function closeTab(
       //    不存在"复活失败 tab"的问题)——调用方至少拿到真实结果与日志留痕。
       await settleTabStateWrites(sessionId, tabId);
       await cleanupOrphanTabRow(sessionId, tabId, 'closeTab');
-      forgetClosedTab(sessionId, tabId, closingKind);
+      commitRemoval();
       return;
     }
     try {
@@ -1240,12 +1247,12 @@ export async function closeTab(
           }
         }
       }
-      forgetClosedTab(sessionId, tabId, closingKind);
+      commitRemoval();
     } catch (err) {
       // NOT_FOUND:行已被并发的 addTab rollback cleanup 或另一个 closeTab 删掉,
       // cache 的乐观删除与 DB 已一致,不需要重新插回——回滚反而造成 cache/DB 分叉。
       if (isTabRowMissingError(err)) {
-        forgetClosedTab(sessionId, tabId, closingKind);
+        commitRemoval();
         return;
       }
       log.error('closeTab IPC failed; rolling back cache', { sessionId, tabId, err });
@@ -1271,9 +1278,15 @@ export async function closeTab(
       }
       throw err;
     }
-  }).finally(() => {
-    closingTabIds.delete(tabId);
-    if (!opts.skipBeforeClose) finishClosing(tabId);
+  }).finally(async () => {
+    try {
+      if (settleClose) await settleClose(committed);
+    } catch (err) {
+      log.warn('tab close settlement failed', { tabId, err });
+    } finally {
+      closingTabIds.delete(tabId);
+      if (!opts.skipBeforeClose) finishClosing(tabId);
+    }
   });
   return mutation;
 }

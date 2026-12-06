@@ -1595,6 +1595,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     resize: (id: string, cols: number, rows: number) =>
       ipcRenderer.invoke('terminal:resize', id, cols, rows),
     dispose: (id: string, context?: RemoteTerminalContext) => ipcRenderer.invoke('terminal:dispose', id, context),
+    settleClose: (token: string, committed: boolean) => ipcRenderer.invoke('terminal:settle-close', token, committed),
     restart: (id: string) => ipcRenderer.invoke('terminal:restart', id),
     listAvailableShells: () => ipcRenderer.invoke('terminal:list-available-shells'),
     getDefaultShellPref: () => ipcRenderer.invoke('terminal:get-default-shell-pref'),

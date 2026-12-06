@@ -97,8 +97,10 @@ export interface TerminalBridge {
   create(params: TerminalCreateParams): Promise<TerminalCreateResult>;
   write(id: string, data: string): Promise<void>;
   resize(id: string, cols: number, rows: number): Promise<void>;
-  /** Closing from another window requires the original task/device context. */
-  dispose(id: string, context?: RemoteTerminalContext): Promise<void>;
+  /** A cross-window close returns a token to settle after the tab mutation. */
+  dispose(id: string, context: RemoteTerminalContext): Promise<string | undefined>;
+  dispose(id: string): Promise<void>;
+  settleClose(token: string, committed: boolean): Promise<void>;
   restart(id: string): Promise<TerminalCreateResult>;
   listAvailableShells(): Promise<AvailableShell[]>;
   getDefaultShellPref(): Promise<ShellId>;
