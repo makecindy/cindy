@@ -5,7 +5,7 @@ import type { ViewInstance } from 'react-native';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps } from 'react';
 import { AccessibilityInfo, BackHandler, findNodeHandle, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
-  cancelAnimation, Easing, runOnJS, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useSharedValue, withTiming, type SharedValue,
+  cancelAnimation, Easing, runOnJS, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -13,7 +13,7 @@ import { Gesture, GestureDetector, GestureHandlerRootView } from '@/platform/ges
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { motionDuration, motionEasing } from '@/theme/tokens';
+import { mobileDrawerSpring, motionDuration, motionEasing } from '@/theme/tokens';
 import type { RemoteSessionListItem } from './sessionList';
 import type { SidebarSessionRemovalBridge } from './sessionRemovalNavigation';
 import { MobileHome } from './HomeSurface';
@@ -27,6 +27,7 @@ import { useWallpaper } from '@/theme/wallpaper';
 
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
 const DRAWER_CLOSE_VELOCITY = -800;
+const DRAWER_EXIT_SPRING_WATCHDOG_MS = 1000;
 const DRAWER_OPEN_DISTANCE_RATIO = 1 / 3;
 const DRAWER_OPEN_VELOCITY = 800;
 /** How far an elastic stretch can ever reach past a width limit. */
@@ -116,7 +117,7 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, width, onOpen
         if (opened) {
           settling.value = reduceMotion === false && released < 1;
           progress.value = settling.value
-            ? withTiming(1, { duration: motionDuration.enter * (1 - released), easing: Easing.bezier(...motionEasing.out) }, () => {
+            ? withSpring(1, { ...mobileDrawerSpring, velocity: event.velocityX / panelWidth }, () => {
               settling.value = false;
             })
             : 1;
@@ -194,15 +195,13 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   const surfaceId = sharedList?.surfaceId ?? localSurfaceId;
   const ownMotion = useSessionListDrawerMotion(open ? 1 : 0);
   const { progress, dragX, tracking, settling } = motion ?? ownMotion;
-  // Elastic overflow past a width limit; springs back and is never stored.
+  // Elastic overflow past a width limit; springs back on the UI thread without
+  // re-rendering MobileHome on every 1px drag tick.
   const stretch = useSharedValue(0);
-  const [stretchWidth, setStretchWidth] = useState(0);
-  useAnimatedReaction(() => Math.round(stretch.value), (next, previous) => {
-    if (next !== previous) runOnJS(setStretchWidth)(next);
-  }, [stretch]);
+  const closeVelocity = useSharedValue<number | null>(null);
   // Full width once the list becomes Home.
   const [homeWidth, setHomeWidth] = useState<number | null>(null);
-  const shownWidth = homeWidth ?? Math.max(1, width + stretchWidth);
+  const shownWidth = homeWidth ?? Math.max(1, width);
   const panelWidth = Math.max(1, shownWidth + insets.left);
   // A full-screen list becoming Home leaves without the slide-out.
   const dismissingRef = useRef(false);
@@ -235,10 +234,10 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     settling.value = false;
     cancelAnimation(stretch);
     stretch.value = 0;
-    setStretchWidth(0);
+    closeVelocity.value = null;
     setHomeWidth(null);
     setMounted(false);
-  }, [settling, stretch]);
+  }, [closeVelocity, settling, stretch]);
   // Keep the old transparent Modal alive until UIKit confirms that the same
   // content/controller reached the column. Never duplicate Home or use a timer
   // to guess when its native destination is ready.
@@ -280,7 +279,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
       tracking.value = false;
       settling.value = false;
       stretch.value = 0;
-      setStretchWidth(0);
+      closeVelocity.value = null;
       setHomeWidth(null);
     }
     if (previousPersistent.current && !persistent && !open) {
@@ -292,7 +291,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
       setMounted(false);
     }
     previousPersistent.current = persistent;
-  }, [persistent, open, progress, dragX, stretch, tracking, settling]);
+  }, [persistent, open, progress, dragX, stretch, tracking, settling, closeVelocity]);
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
   const wasMountedRef = useRef(mounted);
@@ -323,6 +322,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     // reduce-motion 约定:只有 === false 才播动画,null(首帧未知)按不播降级。
     const animate = reduceMotion === false && !persistent && !dismissingRef.current;
     if (open) {
+      closeVelocity.value = null;
       // Keep the gesture's ownership through release, not just finger-down.
       // A busy JS thread may only commit open after the native settle started;
       // replaying admission here would rewind/restart that in-flight animation.
@@ -331,9 +331,9 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
       const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
       progress.value = effective;
       dragX.value = 0;
-      // 重浮层入场档(motionDuration.enter + out 曲线),与 DESIGN.md §14.4 双端同构。
+      // 临界阻尼弹簧入场（零过冲），与手势释放共用同一物理节奏。
       progress.value = animate && effective < 1
-        ? withTiming(1, { duration: motionDuration.enter * (1 - effective), easing: Easing.bezier(...motionEasing.out) })
+        ? withSpring(1, mobileDrawerSpring)
         : 1;
       return;
     }
@@ -346,19 +346,39 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
       finishClose();
       return;
     }
-    // The finger already covered part of the travel. Do not replay a full exit
-    // for a nearly closed panel (including an aborted opening pull).
+    const releaseVel = closeVelocity.value;
+    if (releaseVel !== null) {
+      closeVelocity.value = 0;
+      let exitActive = true;
+      const completeExit = () => {
+        if (!exitActive || openRef.current) return;
+        exitActive = false;
+        clearTimeout(watchdog);
+        finishClose();
+      };
+      const watchdog = setTimeout(() => {
+        if (!exitActive || openRef.current) return;
+        progress.value = 0;
+        completeExit();
+      }, DRAWER_EXIT_SPRING_WATCHDOG_MS);
+      progress.value = withSpring(0, { ...mobileDrawerSpring, velocity: releaseVel }, (finished) => {
+        'worklet';
+        if (finished) runOnJS(completeExit)();
+      });
+      return () => {
+        exitActive = false;
+        clearTimeout(watchdog);
+      };
+    }
     const remainingDuration = motionDuration.exit * effective;
     progress.value = withTiming(
       0,
       // 重浮层退场档(motionDuration.exit + in 曲线)。
       { duration: remainingDuration, easing: Easing.bezier(...motionEasing.in) },
     );
-    // A cancelled/lost UI-thread completion must not leave an invisible modal eating taps.
-    // Cleanup on reopen or layout change; navigation still waits for the unmount commit above.
     const closeTimer = setTimeout(finishClose, remainingDuration);
     return () => clearTimeout(closeTimer);
-  }, [dragX, finishClose, open, panelWidth, progress, reduceMotion, persistent, tracking, settling]);
+  }, [closeVelocity, dragX, finishClose, open, panelWidth, progress, reduceMotion, persistent, tracking, settling]);
 
   // Android 系统返回键:抽屉开着时先关抽屉,不冒泡成页面返回。
   useEffect(() => {
@@ -380,7 +400,7 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
   }, [home, insets.left]);
   const stretchTo = useCallback((overflow: number) => { stretch.value = rubberBand(overflow); }, [stretch]);
   const settleStretch = useCallback(() => {
-    stretch.value = withTiming(0, { duration: motionDuration.base, easing: Easing.bezier(...motionEasing.out) });
+    stretch.value = withSpring(0, mobileDrawerSpring);
   }, [stretch]);
   // One live coordinate for the visible panel and both gesture boundaries.
   // Reading it at touch-down also covers interrupted opening/closing rebounds.
@@ -390,8 +410,8 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
     Math.min(0, (progress.value - 1) * panelWidth + dragX.value)));
   const getEdgeLeft = useCallback(() => {
     'worklet';
-    return panelWidth + panelOffset.value;
-  }, [panelOffset, panelWidth]);
+    return panelWidth + Math.max(0, stretch.value) + panelOffset.value;
+  }, [panelOffset, panelWidth, stretch]);
   // The floating drawer's right edge resizes it without a visible grip. Its
   // gesture sits on the overlay, above both the panel and the dimmed area, so
   // taps near the edge still reach list rows and close the drawer.
@@ -412,16 +432,17 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
       // Include the position inherited when a previous rebound was interrupted.
       const offsetX = (progress.value - 1) * panelWidth + Math.min(0, translationX);
       if (offsetX < -panelWidth * DRAWER_CLOSE_DISTANCE_RATIO || velocityX < DRAWER_CLOSE_VELOCITY) {
+        closeVelocity.value = velocityX / panelWidth;
         runOnJS(closeFromGesture)();
         return;
       }
-      // 未过阈回弹:位置插值档(fast + move 曲线)。
+      // 未过阈回弹:临界阻尼弹簧承接松手初速度。
       const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
       cancelAnimation(progress);
       cancelAnimation(dragX);
       progress.value = effective;
       dragX.value = 0;
-      progress.value = withTiming(1, { duration: motionDuration.fast * (1 - effective), easing: Easing.bezier(...motionEasing.move) });
+      progress.value = withSpring(1, { ...mobileDrawerSpring, velocity: velocityX / panelWidth });
     };
     // Both leave the edge's drag band to resizing: on a coarse move all three
     // can activate at once, and the deeper panel/dimmed area would win.
@@ -487,16 +508,17 @@ export function SessionListDrawerSurface({ currentSessionId, persistent = false,
       .onEnd((event) => {
         'worklet';
         if (homeEntered.value) return;
-        stretch.value = withTiming(0, { duration: motionDuration.base, easing: Easing.bezier(...motionEasing.out) });
+        stretch.value = withSpring(0, mobileDrawerSpring);
         settleSlide(event.translationX, event.velocityX);
       });
     return { panel, scrim };
-  }, [closeFromGesture, dragX, edgeInset, enterHome, getEdgeLeft, home, homeAt, homeEntered, panelWidth, persistent, progress, stretch]);
+  }, [closeFromGesture, closeVelocity, dragX, edgeInset, enterHome, getEdgeLeft, home, homeAt, homeEntered, panelWidth, persistent, progress, stretch]);
 
   const scrimStyle = useAnimatedStyle(() => ({
     opacity: Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth)),
   }));
   const panelStyle = useAnimatedStyle(() => ({
+    width: Math.max(1, panelWidth + stretch.value),
     transform: [
       {
         translateX: panelOffset.value,

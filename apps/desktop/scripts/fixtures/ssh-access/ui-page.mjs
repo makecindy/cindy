@@ -139,6 +139,7 @@ export default {
       await self.scrollIntoViewIfNeeded();
       await ui.capture('blocked', { locator: self });
       // macOS cannot end one device's sessions, so the confirmation says they stay open; cancelling keeps the device.
+      await section.getByRole('button', { name: await k('listHeading', { count: 1 }) }).click();
       await section.locator('li').filter({ hasText: 'MacBook Air' }).getByRole('button', { name: await k('remove'), exact: true }).click();
       const confirm = page.getByRole('alertdialog');
       await confirm.getByText(await k('removeDeviceConfirm.bodyKeepsSessions', { name: 'MacBook Air' })).waitFor();
@@ -148,9 +149,7 @@ export default {
       await section.getByText('MacBook Air', { exact: true }).waitFor();
       // Restore default: off on a Mac; the list and guidance go away.
       await section.getByRole('button', { name: await ui.t('settings.defaults.restore') }).click();
-      await page.waitForFunction(
-        () => document.querySelector('#settings-search-target-remote-ssh-access [role="switch"]')?.getAttribute('aria-checked') === 'false',
-      );
+      await section.getByRole('switch', { checked: false }).waitFor();
       assert.equal(await section.getByText(await k('blocked.REMOTE_LOGIN_OFF')).count(), 0);
       assert.equal(await section.getByRole('button', { name: await k('addKey') }).count(), 0);
       await ui.capture('restored-default', { locator: self });
@@ -163,6 +162,7 @@ export default {
       await section.getByRole('button', { name: await k('copyCommand') }).waitFor();
       await section.getByText(await k('otherDistributions')).waitFor();
       // A device that left the account: unknown name, its key no longer in effect.
+      await section.getByRole('button', { name: await k('listHeading', { count: 2 }) }).click();
       const unknown = section.locator('li').filter({ hasText: await k('unknownDevice') });
       await unknown.getByText(await k('inactive'), { exact: false }).waitFor();
       await self.scrollIntoViewIfNeeded();
@@ -176,7 +176,11 @@ export default {
     await section.getByText('ssh cindy-vm-4-7-ubuntu', { exact: true }).waitFor();
     // The command copies from here too, like on the other devices' cards.
     await section.getByRole('button', { name: await k('device.copy'), exact: true }).waitFor();
-    await section.getByText(await k('listHeading', { count: 3 })).waitFor();
+    const listToggle = section.getByRole('button', { name: await k('listHeading', { count: 3 }) });
+    await listToggle.waitFor();
+    assert.equal(await listToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await section.getByText('Studio Mac', { exact: true }).count(), 0);
+    await listToggle.click();
     for (const name of ['Studio Mac', 'MacBook Air', 'Office server']) {
       await section.getByText(name, { exact: true }).waitFor();
     }

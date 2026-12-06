@@ -151,7 +151,75 @@
         "failed": "「{{name}}」の Cindy を更新できませんでした。"
       }
     },
-    "systemSection": "システムとバージョン"
+    "systemSection": "システムとバージョン",
+    "wol": {
+      "wakeButton": "リモート起動",
+      "wakeA11y": "LAN 経由で {{name}} を起動",
+      "wakingShort": "起動中…",
+      "waitingShort": "接続待ち…",
+      "feedback": {
+        "alreadyOnline": "「{{name}}」はすでにオンラインです。",
+        "proxyUpdateRequired": "Wake-on-LAN を使用するには、同じ LAN 内のオンラインコンピューターの Cindy をアップデートしてください。",
+        "rateLimited": "起動リクエストが多すぎます。しばらくしてから再試行してください。",
+        "noLanProxy": "同じ LAN 内にこのデバイスを起動できるオンラインの Cindy コンピューターがありません。",
+        "failed": "「{{name}}」を起動できませんでした。"
+      }
+    },
+    "iconEditor": {
+      "title": "デバイスアイコンを編集",
+      "edit": "アイコンを編集",
+      "sectionLabel": "アイコン",
+      "default": "デフォルトに戻す",
+      "defaultPlatformHint": "デフォルト（OS プラットフォーム）",
+      "defaultCloudHint": "デフォルト（Cindy クラウド）",
+      "ownImage": "カスタム画像",
+      "saveError": "デバイスのアイコンを保存できませんでした。もう一度お試しください。",
+      "imageError": "画像を読み込めませんでした。PNG、JPG、または WebP ファイルをお試しください。",
+      "cancel": "キャンセル",
+      "save": "保存",
+      "presets": {
+        "cindy": "Cindy クラウド",
+        "laptop": "ノート PC",
+        "desktop": "デスクトップ",
+        "pc-case": "ワークステーション",
+        "server": "サーバー",
+        "cloud": "クラウド",
+        "smartphone": "スマートフォン",
+        "tablet": "タブレット",
+        "terminal": "ターミナル",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "自宅",
+        "building": "オフィス",
+        "briefcase": "仕事",
+        "globe": "海外リージョン",
+        "sparkles": "メイン機",
+        "rocket": "ビルド・リリース",
+        "wrench": "開発・デバッグ",
+        "shield": "セキュア",
+        "bot": "AI ホスト",
+        "gamepad": "テスト機",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "ミニ PC",
+        "handheld": "ハンドヘルド"
+      },
+      "defaultDetectedHint": "デフォルト · {{label}} を自動認識"
+    }
   },
   "common": {
     "cancel": "キャンセル",
@@ -367,7 +435,9 @@
     "projectActions": {
       "newTask": "新しいタスク",
       "allTasks": "すべてのタスク",
-      "search": "検索"
+      "search": "検索",
+      "archiveAll": "すべてのタスクをアーカイブ",
+      "unarchiveAll": "アーカイブ済みタスクをすべて復元"
     },
     "taskSuggestions": {
       "connected": "コンピューターに接続済み",
@@ -468,7 +538,8 @@
       "orcaRemoteLead": "{{device}} からの協同",
       "createdByTask": "他のタスクから作成",
       "createdByTaskNamed": "タスク「{{title}}」から作成",
-      "unknownDevice": "別のコンピューター"
+      "unknownDevice": "別のコンピューター",
+      "im": "IM グループ"
     },
     "accounts": {
       "title": "アカウントを切り替え",
@@ -546,9 +617,12 @@
       },
       "taskInfoHeading": "タスク情報",
       "taskInfo": {
-        "teammate": "仲間のアバター",
-        "project": "プロジェクトのアイコンと名前",
+        "project": "プロジェクトアイコン",
+        "projectName": "プロジェクト名",
         "harness": "Harness アイコン",
+        "automation": "自動化アイコン",
+        "teammate": "仲間のアバター",
+        "remote": "リモートデバイスアイコン",
         "time": "時間",
         "pr": "PR ステータス",
         "tokens": "トークン",
@@ -583,7 +657,7 @@
             "body": "あなたの対応が必要なものはすべて終わりました。少し外の空気を吸ってきましょう。"
           },
           "moon": {
-            "title": "ゆっくり休めます",
+            "title": "静かなひとときを",
             "body": "あなたを待っているタスクはありません。新しい結果はここに届きます。"
           },
           "sprout": {
@@ -625,7 +699,8 @@
       "groupHint": {
         "device": "最上位",
         "dialogue": "プロジェクトのないセッション",
-        "automation": "自動化の実行"
+        "automation": "自動化の実行",
+        "im": "IM チャンネルのタスク"
       },
       "sortByHint": {
         "priority": "要対応を先頭に",
@@ -641,12 +716,17 @@
       "hideOptions": {
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
-        "teammates": "仲間のタスク"
+        "teammates": "仲間のタスク",
+        "im": "IM タスク"
       },
       "taskInfoSection": {
         "identity": "セッションの目印",
         "meta": "右側の情報 · 選択した順に表示"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "デバイスを管理",
+      "automationGenerated": "自動化により作成"
     },
     "search": {
       "placeholder": "タイトルまたは内容を検索…",
@@ -721,6 +801,32 @@
       "nextRunDays": "{{count}} 日後に実行",
       "imminent": "まもなく実行",
       "stopped": "停止中"
+    },
+    "projectArchive": {
+      "manageSection": "プロジェクト管理",
+      "projectTitle": "「{{name}}」のすべてのタスクをアーカイブしますか？",
+      "archiveTitle": "すべてのタスクをアーカイブしますか？",
+      "unarchiveTitle": "すべてのセッションのアーカイブを解除",
+      "archiveConfirm": "すべてアーカイブ",
+      "unarchiveConfirm": "すべてアーカイブ解除",
+      "archiveDescription": "「{{name}}」の {{count}} 件のタスクをアーカイブします。",
+      "archiveDescriptionWithSkip": "「{{name}}」の {{count}} 件のタスクをアーカイブします（{{skip}}は残ります）。",
+      "unarchiveDescription": "このプロジェクトのアーカイブ済みセッション {{count}} 件を復元します。復元後は「アーカイブ済み」リストから消え、「アクティブ」リストに戻ります。",
+      "skipRunning": "実行中の {{count}} 件",
+      "skipPinned": "ピン留め済みの {{count}} 件",
+      "skipAttached": "{{count}} 件が IM 連携中",
+      "skipSeparator": "、",
+      "dirtyWorktreeWarning": "{{count}} 件の worktree に未コミットの変更があります。アーカイブ時にスナップショットを保存して回収します。",
+      "allPinnedOrRunning": "このプロジェクトのセッションはすべてピン留めまたは実行中で、アーカイブできる項目がありません",
+      "allPinned": "このプロジェクトのセッションはすべてピン留めされており、アーカイブされません",
+      "allRunning": "このプロジェクトのすべてのセッションが実行中です。停止してからアーカイブしてください",
+      "archiveEmpty": "このプロジェクトにはアーカイブできるセッションがありません",
+      "unarchiveEmpty": "このプロジェクトにはアーカイブを解除できるセッションがありません",
+      "archivePartialFailure": "{{ok}} 件アーカイブ、{{fail}} 件失敗。再試行してください",
+      "unarchivePartialFailure": "{{ok}} 件を復元、{{fail}} 件が失敗しました。再試行してください",
+      "previewFailed": "プロジェクトタスクの取得に失敗しました。再試行してください。",
+      "unsupported": "このコンピュータの Cindy はプロジェクト一括アーカイブに未対応です。最新版へ更新してください。",
+      "skippedNotice": "{{skip}}のセッションをスキップしました"
     }
   },
   "detail": {
@@ -1027,7 +1133,7 @@
   "companionImport": {
     "title": "仲間をインポート",
     "entry": "Agent からインポート",
-    "description": "Hermes または OpenClaw から引き継ぐ内容を選びます。",
+    "description": "Hermes、OpenClaw、または Grok Bot から引き継ぐ内容を選んでください。",
     "empty": "このコンピュータに Agent が見つかりません。",
     "personality": "性格と仕事の習慣",
     "memory": "記憶",
@@ -1091,7 +1197,12 @@
     "bots": "メッセージボット",
     "botsNote": "インポート後、{{source}} のこれらのボットは停止し、仲間が引き継ぎます。",
     "sourceDisabled": "元から停止中",
-    "botOwner": "オーナー ID {{id}}"
+    "botOwner": "オーナー ID {{id}}",
+    "grokBotExportInvalid": "有効な Grok Bot エクスポートを読み取れませんでした。Bot の JSON 返信全文をコピーするか、エクスポートファイル（.json / .zip）を選んでください。",
+    "grokBotExportSecrets": "エクスポートに秘密鍵やトークンが含まれているため読み込みを中止しました。機密情報を除いて再エクスポートしてください。",
+    "grokBotReviewNote": "未選択の記憶と自動化はそのまま書き込まず、作成後にチャットでコンテキストを確認しながら一緒に整理します。",
+    "grokBotPausedNote": "直接インポートした自動化は一時停止状態で作成されます。有効化する前に Grok Bot 側の元のタスクをオフにしてください。",
+    "loading": "インストール済みの Agent を確認中…"
   },
   "glance": {
     "open": "{{name}}の近況",

@@ -24,12 +24,16 @@
     "@larksuiteoapi/node-sdk": "^1.60.0",
     "dingtalk-stream": "^2.1.5",
     "@wecom/aibot-node-sdk": "1.0.7",
-    "discord.js": "^14.16.0"
+    "discord.js": "^14.16.0",
+    "micromark": "4.0.2",
+    "micromark-extension-cjk-friendly": "2.0.1",
+    "micromark-extension-gfm-autolink-literal": "2.1.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
     "@types/node": "*",
     "eslint": "^9.0.0",
+    "fast-check": "^4.11.0",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.0.0",
     "vitest": "^3.2.4"

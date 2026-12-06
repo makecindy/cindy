@@ -4,14 +4,13 @@ import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { FuseV1Options, FuseVersion } from '@electron/fuses';
-import { MakerDeb } from '@electron-forge/maker-deb';
 import { rebuild as electronRebuild } from '@electron/rebuild';
 import { MakerZIP } from '@electron-forge/maker-zip';
 import { PersonalNativeLaunchPlugin } from './forge-personal-launch';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import type { ForgeArch, ForgeConfig, ForgePlatform } from '@electron-forge/shared-types';
-import { stageLinuxBuildInfo } from './forge-linux';
+import { CindyMakerDeb, linuxDesktopMimeTypes, stageLinuxBuildInfo } from './forge-linux';
 import {
   BRAND_IDENTITY,
   allDeepLinkSchemes,
@@ -25,6 +24,7 @@ import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-p
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
+import { stageRemoteDaemonExtraResource } from './forge-remote-daemon';
 import {
   swiftTargetTriple,
   swiftTargetTriplesForForgeArch,
@@ -39,6 +39,14 @@ import {
 const _require = createRequire(__filename);
 const DESKTOP_PACKAGE_VERSION = (_require('./package.json') as { version: string }).version;
 const CINDY_SOURCE_METADATA_PATH = path.join(__dirname, 'resources', 'cindy-source.json');
+const REMOTE_DAEMON_RELEASE_DIR = process.env.CINDY_REMOTE_DAEMON_RELEASE_DIR?.trim();
+const REMOTE_DAEMON_STAGE = REMOTE_DAEMON_RELEASE_DIR
+  ? fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-packaged-remote-daemon-'))
+  : undefined;
+const REMOTE_DAEMON_RESOURCE = REMOTE_DAEMON_STAGE ? path.join(REMOTE_DAEMON_STAGE, 'remote-daemon') : undefined;
+if (REMOTE_DAEMON_STAGE) {
+  process.once('exit', () => fs.rmSync(REMOTE_DAEMON_STAGE, { recursive: true, force: true }));
+}
 
 function resolveSourceCommit(): string {
   try {
@@ -674,7 +682,7 @@ function signPackagedExes(buildPath: string): void {
 
 /**
  * macOS 打包显示名(与 win32metadata 同构):packaged 后把
- * .app 的 Info.plist 里 CFBundleDisplayName 改成 Cindy——Dock 名、Cmd+Tab、
+ * .app 的 Info.plist 里 CFBundleDisplayName 写成 BRAND_IDENTITY.displayName——Dock 名、Cmd+Tab、
  * Finder、系统通知读的都是它(显示优先级 CFBundleDisplayName > CFBundleName)。
  *
  * ⚠️ 绝不能改 CFBundleName:Electron 启动时用主 app 的 CFBundleName 拼
@@ -696,7 +704,7 @@ function signPackagedExes(buildPath: string): void {
  * cn 构建的 packager 本身就会把 CFBundleName/CFBundleDisplayName 写成 Cindy,
  * 对 cn 是冗余兜底;2026-07-26 global exe 名与 cn 统一为 'Cindy' 后 global
  * 同样只是冗余兜底;dev 构建的 packager name 仍是 'CindyDev',本步骤把
- * Dock 名、Cmd+Tab、系统通知的**显示层**拉回 Cindy(BRAND_NAME 各区共用),
+ * Dock 名、Cmd+Tab、系统通知的**显示层**统一为各区共用的品牌显示名,
  * 对 dev 是显示名的唯一来源。正式签名/公证(外部发布流程)发生在
  * postPackage 之后,本改动会被签名一起封印,不存在破坏签名问题。
  */
@@ -711,19 +719,25 @@ function applyMacPackagedDisplayName(buildPath: string, platform: string): void 
     // 只改 CFBundleDisplayName;CFBundleName 必须保持 packager name 原值,
     // 否则 Electron 找不到 Helper app(见函数头 ⚠️)。
     const key = 'CFBundleDisplayName';
-    // packager 必写该键,Set 即可;Add 兜底防未来 packager 行为变化。
-    const set = spawnSync('/usr/libexec/PlistBuddy', ['-c', `Set :${key} Cindy`, plistPath]);
-    if (set.status !== 0) {
-      const add = spawnSync('/usr/libexec/PlistBuddy', [
-        '-c',
-        `Add :${key} string Cindy`,
-        plistPath,
-      ]);
-      if (add.status !== 0) {
-        throw new Error(`[forge:postPackage] PlistBuddy failed to set ${key} in ${plistPath}`);
-      }
+    const displayName = BRAND_IDENTITY.displayName;
+    const plutil = '/usr/bin/plutil';
+    const keyType = spawnSync(plutil, ['-type', key, '--', plistPath], { encoding: 'utf8' });
+    if (keyType.status !== 0 && keyType.status !== 1) {
+      const detail = keyType.error?.message || keyType.signal || `exit ${keyType.status}`;
+      throw new Error(`[forge:postPackage] plutil could not check ${key} in ${plistPath}: ${detail}`);
     }
-    console.log(`[forge:postPackage] mac display name → Cindy (${appDir}/Contents/Info.plist)`);
+    // 缺键时显式插入。损坏或不可读的 plist 会在写入时报错。
+    const operation = keyType.status === 0 ? '-replace' : '-insert';
+    const result = spawnSync(plutil, [operation, key, '-string', displayName, '--', plistPath], {
+      encoding: 'utf8',
+    });
+    if (result.status !== 0) {
+      const detail =
+        result.error?.message || result.stderr?.trim() || result.stdout?.trim() ||
+        result.signal || `exit ${result.status}`;
+      throw new Error(`[forge:postPackage] plutil ${operation} failed for ${key} in ${plistPath}: ${detail}`);
+    }
+    console.log(`[forge:postPackage] mac display name → ${displayName} (${appDir}/Contents/Info.plist)`);
   }
 }
 
@@ -937,6 +951,7 @@ function extraResourcesForTarget(targetPlatform: string): string[] {
     // 非开源 / source-available / 商业条款组件单列,避免与开源包数量混淆。
     'resources/THIRD-PARTY-RESTRICTED.txt',
   ];
+  if (REMOTE_DAEMON_RESOURCE) base.push(REMOTE_DAEMON_RESOURCE);
 
   const windowsUpdaterRuntimeResource = windowsUpdaterRuntimeExtraResourceForTarget(targetPlatform);
   if (windowsUpdaterRuntimeResource) {
@@ -1124,10 +1139,25 @@ function buildSwiftHelperForForgeArch(
   }
 }
 
+function buildLinuxVoiceInputHelper(platform: ForgePlatform): void {
+  const destDir = path.join(__dirname, 'resources', 'tools', 'voice-input');
+  const dest = path.join(destDir, 'linux-x11-text-insertion.py');
+  if (platform !== 'linux') {
+    fs.rmSync(dest, { force: true });
+    return;
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  fs.copyFileSync(
+    path.join(__dirname, 'native', 'voice-input', 'linux-x11-text-insertion.py'),
+    dest,
+  );
+}
+
 function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void {
   const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
   fs.mkdirSync(destDir, { recursive: true });
   if (platform === 'linux') {
+    fs.copyFileSync(path.join(__dirname, 'native', 'wayland-idle', 'monitor.cjs'), path.join(destDir, 'wayland-idle.cjs'));
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-input-guard.py'), path.join(destDir, 'linux-input-guard.py'));
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-x11-privacy-input.py'), path.join(destDir, 'linux-x11-privacy-input.py'));
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-gnome-display.py'), path.join(destDir, 'linux-gnome-display.py'));
@@ -1588,6 +1618,31 @@ function buildRegionScreenshotHelper(platform: ForgePlatform, arch: ForgeArch): 
     fs.chmodSync(output, 0o755);
     return;
   }
+  if (process.platform === 'linux' && platform === 'linux') {
+    if (arch !== process.arch) {
+      throw new Error('Linux region screenshot helper requires a native architecture build');
+    }
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-linux-screenshot-'));
+    try {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(__dirname, 'native', 'region-screenshot', 'linux-x11-snapshot', 'build.mjs'), temporary],
+        { stdio: 'inherit' },
+      );
+      if (result.error || result.status !== 0) {
+        throw new Error(
+          `[forge] Linux region screenshot helper build failed: ${result.error?.message ?? result.status}`,
+        );
+      }
+      fs.mkdirSync(dest, { recursive: true });
+      const output = path.join(dest, 'cindy-linux-screenshot-snapshot');
+      fs.copyFileSync(path.join(temporary, 'cindy-linux-screenshot-snapshot'), output);
+      fs.chmodSync(output, 0o755);
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+    return;
+  }
   if (process.platform !== 'win32' || platform !== 'win32') return;
   const target =
     arch === 'arm64' ? 'aarch64-pc-windows-msvc' : arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
@@ -1952,13 +2007,14 @@ function buildMacMenubarHelper(platform: ForgePlatform, arch: ForgeArch): void {
 // avoid import errors on macOS / Linux.
 const makers: ForgeConfig['makers'] = [
   new MakerZIP({}, ['darwin']),
-  new MakerDeb(
+  new CindyMakerDeb(
     {
+      sharedMimeInfoXml: path.join(__dirname, 'resources', 'linux', 'cindy-mime.xml'),
       options: {
         categories: ['Development'],
         icon: path.join(__dirname, 'resources', 'icon.png'),
-        // 双 scheme:cindy 主 + xdt-maker 兼容(老分享链接不死)。
-        mimeType: allDeepLinkSchemes().map((s) => `x-scheme-handler/${s}`),
+        // 双 scheme(cindy 主 + xdt-maker 兼容) + 自有文件关联(.cindy / .cshare)。
+        mimeType: linuxDesktopMimeTypes(allDeepLinkSchemes()),
         maintainer: 'Lizi <feedback@cindy.app>',
         // deb 包名规范要求小写;跟随区域 exe 名(cn/global cindy / dev cindydev)。
         name: CINDY_EXE.toLowerCase(),
@@ -2081,7 +2137,7 @@ const config: ForgeConfig = {
     // 互覆已被 owner 接受)/ dev 'CindyDev'(显式设值防 packager 回落
     // package.json productName 让 dev 与正式包撞名)。mac 的 Dock/Cmd+Tab/
     // 通知**显示名**由 postPackage 的 applyMacPackagedDisplayName 经
-    // CFBundleDisplayName 统一拉回 Cindy(对 dev 是唯一显示名来源;
+    // CFBundleDisplayName 使用 BRAND_IDENTITY.displayName(对 dev 是唯一显示名来源;
     // CFBundleName 不可动,Electron 靠它找 Helper,见该函数注释)。
     name: CINDY_EXE,
     executableName: CINDY_EXE,
@@ -2259,6 +2315,12 @@ const config: ForgeConfig = {
     prePackage: async (_forgeConfig, platform, arch) => {
       const targetPlatform = requestedTargetPlatform();
       const targetArch = requestedTargetArch();
+      if (REMOTE_DAEMON_RELEASE_DIR && REMOTE_DAEMON_RESOURCE) {
+        await stageRemoteDaemonExtraResource(REMOTE_DAEMON_RELEASE_DIR, REMOTE_DAEMON_RESOURCE, {
+          platform: targetPlatform,
+          arch: targetArch,
+        });
+      }
       stageCindySourceMetadata();
       if (targetPlatform === 'win32') {
         if (targetArch !== 'x64') {
@@ -2322,6 +2384,7 @@ const config: ForgeConfig = {
         ]);
       }
       buildMacVoiceInputModifierShortcutListener(platform, arch);
+      buildLinuxVoiceInputHelper(platform);
       buildMacAgentIslandHelper(platform, arch);
       buildMacComputerPermissionGuideHelper(platform, arch);
       buildMacSessionDragReleaseHelper(platform, arch);
@@ -2407,7 +2470,7 @@ const config: ForgeConfig = {
         {
           entry: 'src/main/voice-input/local-asr/localAsrWorker.ts',
           config: 'vite.speaker-gate-worker.config.ts',
-          // 本地离线 ASR（sherpa-onnx）的 ONNX 推理隔离在独立线程中，避免阻塞 Electron main。
+          // 本机识别在独立 utilityProcess 中加载 sherpa，超时可单独回收。
           target: 'preload',
         },
         {
@@ -2565,6 +2628,12 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          // 设备终端窗口：只有窗口外观与本窗口 SSH 会话的读写。
+          entry: 'src/preload/deviceTerminalPreload.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
           // 右侧栏独立子窗口专用 preload:最小权限 bridge,不加载主 preload 完整桥。
           entry: 'src/preload/sidebarWindowPreload.ts',
           config: 'vite.preload.config.ts',
@@ -2576,6 +2645,11 @@ const config: ForgeConfig = {
           // `path.join(__dirname, 'browserCommentPreload.js')` 强制注入,
           // renderer 端 `<webview preload>` 写什么都不认。
           entry: 'src/preload/browserCommentPreload.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/preload/browserPopupSwipePreload.ts',
           config: 'vite.preload.config.ts',
           target: 'preload',
         },

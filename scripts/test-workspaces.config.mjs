@@ -384,6 +384,7 @@ const requiredUnitWorkspace = (name, cwd, { workers = 1, execution, pool, exclud
 export default {
   workspaces: [
     requiredUnitWorkspace('cindy-headless', 'apps/cindy-headless'),
+    requiredUnitWorkspace('@cindy/remote-daemon', 'apps/remote-daemon'),
     noCollectableWorkspace('@cindy/host', 'apps/host',
       'Uses node:test and runs in the dedicated Host regressions CI job on macOS, Windows and Linux (pnpm --dir apps/host test).'),
     {
@@ -639,7 +640,26 @@ export default {
     requiredUnitWorkspace('@cindy/im', 'packages/lizi-im'),
     requiredUnitWorkspace('@cindy/mcps', 'packages/lizi-mcps'),
     requiredUnitWorkspace('@cindy/maker-cc-manager', 'packages/maker-cc-manager'),
-    requiredUnitWorkspace('@cindy/maker-remote-ssh', 'packages/maker-remote-ssh'),
+    {
+      name: '@cindy/maker-remote-ssh',
+      cwd: 'packages/maker-remote-ssh',
+      status: 'required',
+      tiers: {
+        unit: {
+          status: 'required',
+          command: unitVitestCommand(),
+          exclude: ['src/__tests__/installer-download.integration.test.ts'],
+        },
+        integration: {
+          status: 'manual',
+          reason: 'Installer download policy exercises three real Bash bootstrap scripts.',
+          execution: 'exclusive',
+          coverage: 'allowlist',
+          command: vitestBin('run', '--pool=forks', '--maxWorkers=1'),
+          include: ['src/__tests__/installer-download.integration.test.ts'],
+        },
+      },
+    },
     // 轮 42:新包 maker-pi-manager(TS 单例 pi daemon)已随 SSH remote 交付;
     // 漏登记会让 test-workspaces 的 manifest 覆盖校验失败(全量门禁拒跑)。
     {

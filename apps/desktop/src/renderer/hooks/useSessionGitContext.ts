@@ -35,6 +35,7 @@ import { usePrActions, usePrRefsForSession, usePrStatuses } from '@/contexts/PrR
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { MAX_STATUS_QUERIES, PR_STATUS_REFRESH_INTERVAL_MS, prStatusKey } from '@/lib/prStatus';
 import { createLogger } from '@/lib/logger';
+import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 
 const log = createLogger('useSessionGitContext');
 
@@ -197,7 +198,12 @@ export function useSessionGitContext(session: Session): SessionGitContext {
           await window.electronAPI.gitContext.watch(next);
         }
       } catch (err) {
-        log.warn('git context resolve failed', String(err));
+        // 对端明确没有这条通道（如 Cindy Host）：preload 已按链路代次记住、不再发出，不每分钟告警。
+        if (extractRemoteOptionalReadMiss(err, GET_FOR_SESSION_CHANNEL, { allowMissingHandler: false })) {
+          log.debug('git context resolve failed', 'channel unsupported by peer', GET_FOR_SESSION_CHANNEL);
+        } else {
+          log.warn('git context resolve failed', String(err));
+        }
         if (!cancelled && gen === resolveGen) {
           lastSource = null;
           publish({ head: null, branchSource: null });

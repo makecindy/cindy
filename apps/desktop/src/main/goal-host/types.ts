@@ -73,6 +73,10 @@ export interface GoalState {
   noProgressStreak: number;
   /** usageLimited 时记录的限额重置时刻(unix ms);到点自动续跑。其它状态为 null。 */
   usageResetAt: number | null;
+  /** 断网恢复预算的首次失败时刻(unix ms)；null 表示当前不在断网恢复周期。 */
+  networkFirstFailedAt: number | null;
+  /** 断网恢复期间已确认联网后仍失败的次数；有进展或手动恢复时清零。 */
+  networkOnlineAttempts: number;
   /** 最近一次裁决 / 守卫给出的理由(UI 展示 + resume 续轮提示)。 */
   lastReason: string | null;
   /** 'acp' = 插件引擎任务(docs/plans/acp-plugin-bridge.md)。 */
@@ -141,12 +145,14 @@ export interface GoalCompletionSummary {
 export interface SessionLike {
   readonly id: string;
   readonly agentKind: EngineKind;
+  readonly instanceId?: string;
   send(
     message: UserMessage | string,
     opts?: {
       origin?: SendOrigin;
       planMode?: boolean;
       onAccepted?: () => void | Promise<void>;
+      onTurnReserved?: (generation: number) => void;
       onDispatching?: () => void;
       signal?: AbortSignal;
     },
@@ -169,9 +175,31 @@ export interface GoalStorageLike {
   listUsageLimited(): Promise<GoalState[]>;
 }
 
+/** A Goal send's own Host reservation and its durable settlement receipt. */
+export interface GoalTurnReservation {
+  readonly session: SessionLike;
+  readonly generation: number;
+  readonly settled: Promise<void>;
+}
+
+export type GoalTurnEventObserver = (event: AgentEvent, phase?: 'segment' | 'settled-segment') => void;
+
 /** GoalController 注入依赖。 */
 export interface GoalControllerDeps {
   storage: GoalStorageLike;
+  pendingHandoff?: Pick<ReturnType<typeof import('../maker-ipc/agentHandoffPending').createAgentHandoffPending>, 'peek' | 'consume'>;
+  onIntervention?: (listener: (sessionId: string) => void) => () => void;
+  /** Node Host owns command/route admission and supplies the locked Session. */
+  withGoalTurn?: (
+    sessionId: string,
+    signal: AbortSignal,
+    dispatch: (
+      session: SessionLike, signal: AbortSignal, assertCurrent: () => void,
+      noteAccepted: () => void,
+      noteReserved: (generation: number, observe: GoalTurnEventObserver) => GoalTurnReservation,
+    ) => Promise<SessionSendResult | undefined>,
+  ) => Promise<SessionSendResult | undefined>;
+  afterTurnPersistence?: (reservation: GoalTurnReservation, finish: () => Promise<void>) => void;
   /** ← Maker.getSession(同步只读);未活化返回 undefined。isBusy / attachListener 用。 */
   getSession(sessionId: string): SessionLike | undefined;
   /**
@@ -229,7 +257,7 @@ export interface GoalControllerDeps {
   persistUserMessage?: (
     sessionId: string,
     content: string,
-    opts?: { goalObjective?: { updated: boolean } },
+    opts?: { goalObjective?: { updated: boolean }; createdAt?: number },
   ) => Promise<void>;
   /**
    * 持久化一条 goal 达成记录(注入 createMessage,role:'assistant' + agentMeta.goalCompletion)。
@@ -267,10 +295,12 @@ export interface GoalControllerDeps {
   ) => Promise<AccountLimitInfo | null>;
   /**
    * 持久化一条 goal 提示记录(注入 createMessage,role:'assistant' + agentMeta.goalNotice)。
-   * 目前用于 usageLimited 到点自动续跑时落一条"用量已恢复,继续目标"。
+   * 目前用于 usageLimited 到点自动续跑时落一条"用量已恢复 / 网络已恢复,继续目标"。
    */
   persistGoalNotice?: (
     sessionId: string,
-    kind: 'usage-resumed' | 'capacity-resumed',
+    kind: 'usage-resumed' | 'capacity-resumed' | 'network-resumed',
   ) => Promise<void>;
+  /** Single shared lightweight connectivity probe for network-outage Goal waits. */
+  probeConnectivity?: () => Promise<boolean>;
 }

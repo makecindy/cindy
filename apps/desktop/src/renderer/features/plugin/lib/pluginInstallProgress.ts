@@ -110,7 +110,7 @@ function applyStep(pluginId: string, download: DownloadProgress, awaitingConsent
 }
 
 function onPush(event: PluginMarketInstallProgress, ownerStamp?: unknown): void {
-  if (!isDataOwnerPushCurrent(ownerStamp)) return;
+  if (event.deferredFailurePluginName !== undefined || !isDataOwnerPushCurrent(ownerStamp)) return;
   applyStep(event.pluginId, event.download, event.awaitingConsent === true);
 }
 

@@ -98,7 +98,7 @@ const PERSONAL_DISCONNECT_CHANNEL: Partial<Record<string, PersonalChannel>> = {
 
 /**
  * 设置页那份个人机器人的「群成员也能提问」(由 Cindy 自己回复时)。交给伙伴回复期间「群聊」总表
- * 收起, 这几个原本只认主人的平台照旧只认主人。
+ * 收起, 这几个原本只认绑定用户的平台照旧只认绑定用户。
  */
 function personalChatMembersAllowed(channel: 'feishu' | 'discord' | 'wecom', botId: string, chatId: string): boolean {
   if (readPersonalChannelChoice(channel).companionBotId) return false;
@@ -123,6 +123,22 @@ export async function postForm(
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form.toString(),
+  });
+  const text = await res.text();
+  try {
+    return { status: res.status, body: JSON.parse(text) as unknown };
+  } catch {
+    return { status: res.status, body: { error: text || `HTTP ${res.status}` } };
+  }
+}
+
+/** JSON GET: 企微扫码建机器人等协议共用的出口(经 Electron net.fetch 走系统代理)。 */
+export async function getJson(
+  url: string,
+): Promise<{ status: number; body: unknown }> {
+  const res = await net.fetch(url, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
   });
   const text = await res.text();
   try {
@@ -181,6 +197,7 @@ const host: IMHost = {
     },
   },
   httpPostForm: postForm,
+  httpGetJson: getJson,
   createLogger,
 };
 
@@ -190,8 +207,8 @@ export const feishuIm: FeishuIM = createFeishuIM(host, {
   guests: (chatId) => personalChatMembersAllowed('feishu', feishuIm.getBotAppId() ?? '', chatId),
 });
 /**
- * 伙伴自有飞书 / Lark 连接的传输层实例: 凭证与 TOFU 主人按连接前缀隔离、不注册设置卡
- * IPC。非主人仅可通过群 @ 进业务层，私聊只认已绑定主人。
+ * 伙伴自有飞书 / Lark 连接的传输层实例: 凭证与 TOFU 用户按连接前缀隔离、不注册设置卡
+ * IPC。非本人仅可通过群 @ 进业务层，私聊只认已绑定用户。
  */
 export function createBotFeishuIM(secretKeyPrefix: string): FeishuIM {
   return createFeishuIM(host, {
@@ -245,7 +262,7 @@ export const telegramIm = createPersonalTelegramTransport(host, {
 });
 /**
  * 伙伴自有 Telegram 连接的传输层实例: 与设置页那份同一套宿主能力, 但凭证按连接
- * 前缀隔离、不注册设置卡 IPC；私聊只认已绑定主人，群参与方式沿用原配置。
+ * 前缀隔离、不注册设置卡 IPC；私聊只认已绑定用户，群参与方式沿用原配置。
  * 行为配置由连接记录给(群参与模式按连接各一份, 表情 / 引用档位用默认值 —— 伙伴的
  * 身份与分寸来自它的 SOUL, 不读设置页的人格); 命令菜单去掉交给伙伴后不在渠道里改的
  * 模型 / 权限 / 工作目录三条。
@@ -268,13 +285,14 @@ export const dingtalkIm = createDingTalkIM(host, {
   fetcher: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
 });
 export const wecomIm: WecomIM = createWecomIM(host, {
+  shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,
   // 「群聊」总表里勾了「群成员也能提问」的群(按群现读)。
   admitMember: (chatId) => personalChatMembersAllowed('wecom', wecomIm.getConfigState().botId ?? '', chatId),
 });
 /**
  * 伙伴自有企业微信 / 钉钉 / Discord 连接的传输层实例: 与设置页那份同一套宿主能力,
- * 凭证按连接前缀隔离、不注册设置卡 IPC。三者的主人认定沿用各自传输层(企业微信 / 钉钉
- * TOFU 首个私聊者, Discord 填主人 id), 群消息只有企业微信与钉钉有(钉钉 @ 触发)。
+ * 凭证按连接前缀隔离、不注册设置卡 IPC。三者的用户认定沿用各自传输层(企业微信 / 钉钉
+ * TOFU 首个私聊者, Discord 填绑定用户 ID), 群消息只有企业微信与钉钉有(钉钉 @ 触发)。
  */
 export function createBotWecomIM(secretKeyPrefix: string): WecomIM {
   return createWecomIM(host, { secretKeyPrefix, ipc: false });

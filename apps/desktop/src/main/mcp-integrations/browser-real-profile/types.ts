@@ -47,6 +47,7 @@ export interface SnapshotResult {
   sourceProfile: string;
   filesCopied: string[];
   warnings?: BrowserProfileCopyWarning[];
+  discard?: () => void;
 }
 
 export interface RealProfileStatusHint {

@@ -21,7 +21,11 @@ import {
   type UserBrowserBackendOptions,
 } from './browser-backend/user-browser-backend.js';
 import { artifactSessionRoot } from './browser-backend/rsb-webview-artifacts.js';
-import { extractBrowserAvailability, type BrowserAvailability } from './browser-availability.js';
+import {
+  extractBrowserAvailability,
+  resolveBrowserAvailability,
+  type BrowserAvailability,
+} from './browser-availability.js';
 import { browserExperienceStore } from '../browser-recipes/experience.js';
 import {
   buildManagedConfig,
@@ -42,6 +46,7 @@ import {
   probeOsSourceProfileReadAccess,
   readCopiedLoginsCdpPort,
   resolveSourceBrowserFromOs,
+  resolveSourceBrowserFromOsAsync,
   wrapRuntimeWithRealProfile,
   wrapRuntimeWithProfileLifecycleQueue,
   activeManagedProfileName,
@@ -67,7 +72,7 @@ export { extractBrowserAvailability, type BrowserAvailability } from './browser-
 import { BrowserBackendController, resolveBackendProfile } from './browser-backend/controller.js';
 import { BrowserBackendHealthService } from './browser-backend/health-service.js';
 import { ExternalChromeBackend } from './browser-backend/external-chrome-backend.js';
-import type { BackendKind, BrowserBackend } from './browser-backend/types.js';
+import type { BackendKind, BrowserBackend, BrowserBackendCallOptions } from './browser-backend/types.js';
 import type { createBrowserBackendSettingsStore } from '../browser-backend-settings-store.js';
 import type { createUserRecipeLoader, UserRecipesResult } from '../browser-recipes/loader.js';
 import type { createUserRecipeWriter, WriteUserRecipeResult } from '../browser-recipes/writer.js';
@@ -81,6 +86,75 @@ export interface BrowserRuntimePorts {
   secretIo: { readStrict(key: string): string | null; write(key: string, value: string): boolean };
   createEmbeddedBackend(resolveUploadRoots: (sessionId: string) => Promise<string[]>): BrowserBackend;
 }
+export async function openManagedBrowserForLogin(
+  externalBackend: {
+    call: (
+      request: Parameters<BrowserControlRuntime['call']>[0],
+      options?: BrowserBackendCallOptions,
+    ) => ReturnType<BrowserControlRuntime['call']>;
+  },
+  options?: { assertBeforeStart?: () => void },
+): Promise<void> {
+  // `start` launches the headed managed Chrome (idempotent: no-op if already running).
+  // It already provides a window + new-tab page, so we NEVER open another tab here:
+  // doing so raced with Chrome's own initial tab on a cold start and produced a
+  // duplicate tab on the first open.
+  //
+  // **Always** goes to the external managed-browser backend, NOT the active controller — "打开 Agent 专用浏
+  // 览器" is the external Chrome workflow: user clicks it to log into sites in
+  // the dedicated `Cindy` profile. If the user picked the rsb-webview backend
+  // they don't need this button at all (logins go through the sidebar webview);
+  // routing through the active controller would either no-op (rsb backend's `start` is a
+  // no-op) or open the wrong thing.
+  // `start` without proxyServer is an explicit request for direct mode. Probe
+  // first so opening the login browser never tears down an already-running
+  // caller-selected proxy route just to raise its window.
+  options?.assertBeforeStart?.();
+  const status = await externalBackend.call({ action: 'status' });
+  if (!status.ok) {
+    throw new Error(
+      status.message === FOREIGN_AGENT_BROWSER_ERROR || status.message?.includes('Another Cindy')
+        ? FOREIGN_AGENT_BROWSER_ERROR
+        : (status.message ?? `browser status failed (HTTP ${status.status ?? '?'})`),
+    );
+  }
+  const running = (status.data as { running?: unknown } | undefined)?.running;
+  if (running !== true && running !== false) {
+    throw new Error('browser status did not report whether the managed browser is running');
+  }
+  // A running browser whose route is unknown — Cindy restarted and inherited a
+  // Chrome from a previous launch — cannot be driven: ordinary actions are
+  // refused until the route is re-established, so skipping `start` here would
+  // make this return success while raise below silently failed and the window
+  // never came forward. `start` is the only path that adopts or replaces such a
+  // process and reinstates its request guard, so run it in that case too.
+  const proxyMode = (status.data as { proxy?: { mode?: unknown } } | undefined)?.proxy?.mode;
+  if (!running || proxyMode === 'unknown') {
+    options?.assertBeforeStart?.();
+    const started = await externalBackend.call(
+      { action: 'start' },
+      options?.assertBeforeStart ? { assertBeforeStart: options.assertBeforeStart } : undefined,
+    );
+    if (!started.ok) {
+      const reason = browserOpenForLoginErrorCodeFromData(started.data);
+      if (reason) throw new BrowserOpenForLoginError(reason);
+      if (
+        started.message === FOREIGN_AGENT_BROWSER_ERROR ||
+        started.message?.includes('Another Cindy')
+      ) {
+        throw new BrowserOpenForLoginError(FOREIGN_AGENT_BROWSER_ERROR);
+      }
+      throw new Error('Agent browser failed to start.');
+    }
+  }
+  // Occupancy is handled inside start (relocate CDP instead of attaching).
+  // Do not re-probe status.running here: vendored `running` means "CDP is
+  // reachable", and pid/userDataDir can still be missing or point at a
+  // leftover Chrome on 18800 after a successful start of *this* window.
+  options?.assertBeforeStart?.();
+  await raiseAgentBrowserWindow(externalBackend);
+}
+
 /** Own browser state in the execution host, never in a disposable UI attachment. */
 export function createBrowserRuntime(ports: BrowserRuntimePorts) {
 const app = { getPath: (_: 'temp') => ports.tempDir() };
@@ -593,7 +667,11 @@ function getBrowserMcpDeps(): {
  */
 async function getBrowserAvailability(): Promise<BrowserAvailability> {
   const res = await externalBackend.call({ action: 'status' });
-  return extractBrowserAvailability(res.data);
+  const useRealProfile = readBrowserBackendSettings().useRealProfile === true;
+  return resolveBrowserAvailability(res.data, {
+    useRealProfile,
+    resolveRealProfileSource: () => resolveSourceBrowserFromOsAsync().catch(() => null),
+  });
 }
 
 /**
@@ -666,59 +744,8 @@ function createBrowserSettingsHandlers<Event>(assertTrusted: (event: Event) => v
  * want the agent to operate. Drives the Settings →「自动操作」"打开 Agent 专用浏览器"
  * action. Logins persist in the managed profile's user-data-dir.
  */
-async function openBrowserForLogin(): Promise<void> {
-  // `start` launches the headed managed Chrome (idempotent: no-op if already running).
-  // It already provides a window + new-tab page, so we NEVER open another tab here:
-  // doing so raced with Chrome's own initial tab on a cold start and produced a
-  // duplicate tab on the first open.
-  //
-  // **Always** goes to the external managed-browser backend, NOT the active controller — "打开 Agent 专用浏
-  // 览器" is the external Chrome workflow: user clicks it to log into sites in
-  // the dedicated `Cindy` profile. If the user picked the rsb-webview backend
-  // they don't need this button at all (logins go through the sidebar webview);
-  // routing through the active controller would either no-op (rsb backend's `start` is a
-  // no-op) or open the wrong thing.
-  // `start` without proxyServer is an explicit request for direct mode. Probe
-  // first so opening the login browser never tears down an already-running
-  // caller-selected proxy route just to raise its window.
-  const status = await externalBackend.call({ action: 'status' });
-  if (!status.ok) {
-    throw new Error(
-      status.message === FOREIGN_AGENT_BROWSER_ERROR || status.message?.includes('Another Cindy')
-        ? FOREIGN_AGENT_BROWSER_ERROR
-        : (status.message ?? `browser status failed (HTTP ${status.status ?? '?'})`),
-    );
-  }
-  const running = (status.data as { running?: unknown } | undefined)?.running;
-  if (running !== true && running !== false) {
-    throw new Error('browser status did not report whether the managed browser is running');
-  }
-  // A running browser whose route is unknown — Cindy restarted and inherited a
-  // Chrome from a previous launch — cannot be driven: ordinary actions are
-  // refused until the route is re-established, so skipping `start` here would
-  // make this return success while raise below silently failed and the window
-  // never came forward. `start` is the only path that adopts or replaces such a
-  // process and reinstates its request guard, so run it in that case too.
-  const proxyMode = (status.data as { proxy?: { mode?: unknown } } | undefined)?.proxy?.mode;
-  if (!running || proxyMode === 'unknown') {
-    const started = await externalBackend.call({ action: 'start' });
-    if (!started.ok) {
-      const reason = browserOpenForLoginErrorCodeFromData(started.data);
-      if (reason) throw new BrowserOpenForLoginError(reason);
-      if (
-        started.message === FOREIGN_AGENT_BROWSER_ERROR ||
-        started.message?.includes('Another Cindy')
-      ) {
-        throw new BrowserOpenForLoginError(FOREIGN_AGENT_BROWSER_ERROR);
-      }
-      throw new Error('Agent browser failed to start.');
-    }
-  }
-  // Occupancy is handled inside start (relocate CDP instead of attaching).
-  // Do not re-probe status.running here: vendored `running` means "CDP is
-  // reachable", and pid/userDataDir can still be missing or point at a
-  // leftover Chrome on 18800 after a successful start of *this* window.
-  await raiseAgentBrowserWindow(externalBackend);
+async function openBrowserForLogin(options?: { assertBeforeStart?: () => void }): Promise<void> {
+  return openManagedBrowserForLogin(externalBackend, options);
 }
 
 /**

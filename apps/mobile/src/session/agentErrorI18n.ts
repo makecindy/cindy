@@ -1,9 +1,12 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
+import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
   isAcpAccountLicenseRequiredError,
+  isAcpPluginUpdateInterruption,
   isAcpAccountVerificationRequiredError,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
+  isTlsCertificateError,
   parseGeminiInputRateLimit,
   isRemoteAgentResumeRejectedError,
   isResponsesLiteParallelToolCallsError,
@@ -28,6 +31,11 @@ function unavailableModelGroupGuidance(message: string): string | null {
   return localizeUnavailableModelGroup(message, (key, options) => i18n.t(`models.${key}`, options));
 }
 
+function isRequestContextOverflow(message: string, reason: unknown): boolean {
+  return (isContextOverflowReason(reason) || (!reason && isContextOverflowErrorMessage(message)))
+    && !isRemoteCompactEncryptedContentError(message, reason);
+}
+
 /**
  * 临时的供应商故障(繁忙、回复中途中断、上游 5xx、网络不可达):用户关掉尾部提示后，历史错误卡
  * 仍给这类失败留「重试」入口(对齐桌面 ErrorMessageCard)。被安全策略、限流或账号
@@ -39,6 +47,7 @@ export function isTransientRetryableAgentError(message: string, reason?: unknown
   if (parseGeminiInputRateLimit(message) !== null) return false;
   if (localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
   return reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
+    || isTlsCertificateError(message, reasonStr)
     || isMobileStreamInterruptedError(message, reasonStr)
     || isMobileOverloadError(message, reasonStr)
     || parseMobileUpstreamStatus(message) !== null
@@ -63,6 +72,7 @@ export function describeNonRetryableAgentError(text: string, reason?: unknown): 
   if (authGuidance) return authGuidance;
   if (/thread not found/i.test(text)) return i18n.t('session.tail.codexThreadLost');
   if (isRemoteCompactEncryptedContentError(text, reason)) return null;
+  if (isRequestContextOverflow(text, reason)) return i18n.t('session.tail.contextOverflow');
   if (/invalid_encrypted_content/i.test(text)) return i18n.t('session.tail.encryptedContentInvalid');
   return null;
 }
@@ -129,6 +139,7 @@ export function localizeAgentError(
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});
   const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
+  if (isAcpPluginUpdateInterruption(message, reasonStr)) return i18n.t('session.tail.acpPluginUpdateInterrupted');
   // 安全策略拦截优先于鉴权 / 过载 / 状态码等宽泛分支，避免被载荷里的状态码误导。
   if (isProviderSafetyRefusalError(message, reasonStr)) {
     return provider
@@ -147,6 +158,9 @@ export function localizeAgentError(
   const subscriptionGuidance = localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language);
   if (subscriptionGuidance) return subscriptionGuidance;
   if (isRemoteCompactEncryptedContentError(message, reason)) return i18n.t('session.tail.remoteCompactEncryptedContent');
+  if (isRequestContextOverflow(message, reason)) {
+    return i18n.t('session.tail.contextOverflow');
+  }
   if (reason === 'user_model_access_denied') {
     return provider
       ? i18n.t('session.tail.modelAccessDeniedWithProvider', { provider })
@@ -193,6 +207,7 @@ export function localizeAgentError(
     return i18n.t(TOOL_LOOP_I18N_KEYS[toolLoop.kind], { count: toolLoop.count });
   }
   if (message.startsWith('provider-rejected-before-dispatch:')) return null;
+  if (isTlsCertificateError(message, reason)) return i18n.t('session.tail.certificateError');
   if (isMobileStreamInterruptedError(message, reason)) {
     return provider
       ? i18n.t(retry ? 'session.tail.streamInterruptedRetryWithProvider' : 'session.tail.streamInterruptedWithProvider', { provider })

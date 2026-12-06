@@ -39,7 +39,11 @@ export type HostSendOutcome = {
   /** CREDENTIAL_SWITCH_BUSY 专用:挡路的本地会话 ids(coordinator 用于事件驱动唤醒 + renderer 展示)。 */
   busySessionIds?: string[];
   /** Main-only proof of stopped subscription admission, not an opaque adapter failure. */
-  startupAdmission?: 'subscription-account-limited';
+  startupAdmission?: 'subscription-account-limited' | 'subscription-account-unavailable';
+  /** Main-only structured replayability verdict from startup bootstrap (never replays uncertain non-idempotent writes). */
+  startupReplayScope?: 'full-bootstrap' | 'none';
+  /** Main-only reconciled remote agentDeviceId for a failed non-SSH startup (replaces parallel session->device maps). */
+  remoteAgentDeviceId?: string;
   /** Local Codex admission stopped before dispatch. Shared account snapshot expiry. */
   accountReadRetryAt?: number;
 };
@@ -89,7 +93,7 @@ export interface SanitizedSendOutcomeError {
 export function createHostSendFailure(
   code: HostSendFailureCode,
   message: string,
-  extra?: Pick<HostSendOutcome, 'busySessionIds' | 'startupAdmission' | 'accountReadRetryAt'>,
+  extra?: Pick<HostSendOutcome, 'busySessionIds' | 'startupAdmission' | 'startupReplayScope' | 'remoteAgentDeviceId' | 'accountReadRetryAt'>,
 ): HostSendOutcome {
   return {
     kind: 'host-send',
@@ -98,6 +102,8 @@ export function createHostSendFailure(
     message,
     ...(extra?.accountReadRetryAt !== undefined ? { accountReadRetryAt: extra.accountReadRetryAt } : {}),
     ...(extra?.startupAdmission ? { startupAdmission: extra.startupAdmission } : {}),
+    ...(extra?.startupReplayScope ? { startupReplayScope: extra.startupReplayScope } : {}),
+    ...(extra?.remoteAgentDeviceId ? { remoteAgentDeviceId: extra.remoteAgentDeviceId } : {}),
     ...(extra?.busySessionIds ? { busySessionIds: [...extra.busySessionIds] } : {}),
   };
 }

@@ -400,6 +400,7 @@ export class ResourceUsageWindowController {
     if (!win.isVisible()) this.enteringNativeFullscreen = false;
     this.visibilityGeneration += 1;
     this.setSamplingActive(win, true);
+    if (!this.deps.transferWindow) this.applyNativeTitle(win);
     this.deps.onBeforeShow?.(win);
     if (win.isMinimized()) win.restore();
     // 打开时只负责显示和聚焦，不再按 owner 状态驱动 setFullScreen。
@@ -407,6 +408,7 @@ export class ResourceUsageWindowController {
     if (this.deps.showWindow) this.deps.showWindow(win);
     else {
       win.show();
+      win.moveTop?.();
       win.focus();
     }
     this.visible = true;

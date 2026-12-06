@@ -9,6 +9,28 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('offers a local disconnect for a daemon session without changing the remote desktop setting (#15119)', async () => {
+  vi.useFakeTimers();
+  const disconnect = Promise.withResolvers<void>();
+  const state = vi.fn()
+    .mockResolvedValueOnce({ enabled: true, daemonSession: 'controlling' })
+    .mockResolvedValue({ enabled: true });
+  const stop = vi.fn(() => disconnect.promise);
+  const enable = vi.fn();
+  Object.assign(window, { electronAPI: { platform: 'darwin', remoteDesktop: { state, stop, enable } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  expect(screen.getByText('remoteDesktop.beingControlled')).toBeTruthy();
+  const button = screen.getByRole('button', { name: 'remoteDesktop.disconnect' });
+  fireEvent.click(button);
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => disconnect.resolve());
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(enable).not.toHaveBeenCalled();
+  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+  expect(screen.queryByRole('button', { name: 'remoteDesktop.disconnect' })).toBeNull();
+});
+
 it('probes service status only while settings are mounted and after setup', async () => {
   vi.useFakeTimers();
   let support = 'missing';

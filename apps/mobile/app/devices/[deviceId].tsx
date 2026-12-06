@@ -203,10 +203,12 @@ function DeviceDetailScreenContent() {
     () => selectVisibleDeviceSessions(allSessions, deviceId, projectWorkingDir, visibleWorkerIds),
     [allSessions, deviceId, projectWorkingDir, visibleWorkerIds],
   );
-  const hasLocalPluginTasks = sessions.some((session) => session.deviceLinkDeviceId === deviceId
+  const hasLocalPluginTasks = sessions.some((session) =>
+    (session.deviceLinkDeviceId === deviceId || (session.source !== 'plugin-page' && session.canonicalDeviceId === deviceId))
     && session.status === 'active' && isPluginEngineSessionKind(session.agentKind) && !session.agentDeviceId);
   const remotePluginAgentIdsKey = [...new Set(sessions
-    .filter((session) => session.deviceLinkDeviceId === deviceId
+    .filter((session) =>
+      (session.deviceLinkDeviceId === deviceId || (session.source !== 'plugin-page' && session.canonicalDeviceId === deviceId))
       && session.status === 'active'
       && isPluginEngineSessionKind(session.agentKind)
       && !!session.agentDeviceId
@@ -306,6 +308,7 @@ function DeviceDetailScreenContent() {
   const {
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
     actionSheetSession,
+    allowMenuFork,
     closeRenameSession,
     confirmRenameSession,
     handleSessionSheetAction,
@@ -316,7 +319,13 @@ function DeviceDetailScreenContent() {
     setActionSheetSession,
     setRenameSessionDraft,
     swipeRegistry,
-  } = useSessionListActions({ animateListChange, preferredRpcDeviceId: deviceId });
+  } = useSessionListActions({
+    animateListChange, preferredRpcDeviceId: deviceId,
+    isDeviceOffline: () => deviceUnresponsive,
+    forkNavigation: screenFocused && deviceId ? { scope: deviceId, open: child => guardedPush({
+      pathname: '/sessions/[sessionId]', params: { sessionId: child.id, deviceId, deviceName },
+    }) } : undefined,
+  });
 
   useEffect(() => {
     if (!deviceId || !scheduleMirrorInvalidations.has(deviceId)) return;
@@ -577,6 +586,7 @@ function DeviceDetailScreenContent() {
       <SessionListActionOverlays
         snoozeSessionTarget={snoozeSessionTarget} confirmSnooze={confirmSnooze} closeSnooze={closeSnooze} handleSnoozeClosed={handleSnoozeClosed}
         actionSheetSession={actionSheetSession}
+        allowFork={allowMenuFork}
         closeRenameSession={closeRenameSession}
         confirmRenameSession={confirmRenameSession}
         handleSessionSheetAction={handleSessionSheetAction}
@@ -843,6 +853,7 @@ function DeviceDetailSessionRow({
       asBlock={asBlock}
       expandedAutomationGroups={expandedAutomationGroups}
       hideDivider={hideDivider}
+      hideRemoteIcon
       item={item}
       onOpenAutomationGroup={onOpenAutomationGroup}
       onOpenSession={onOpenSession}
@@ -870,6 +881,7 @@ function DeviceDetailSessionRow({
 }
 
 function SessionListActionOverlays({
+  allowFork,
   snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
   actionSheetSession,
   closeRenameSession,
@@ -881,6 +893,7 @@ function SessionListActionOverlays({
   setActionSheetSession,
   setRenameSessionDraft,
 }: {
+  allowFork: boolean;
   snoozeSessionTarget: RemoteSession | null;
   confirmSnooze(until: string): void;
   closeSnooze(): void;
@@ -900,6 +913,7 @@ function SessionListActionOverlays({
       <TaskSnoozeSheet visible={snoozeSessionTarget !== null} onClose={closeSnooze}
         onClosed={handleSnoozeClosed} onConfirm={confirmSnooze} />
       <SessionOptionsPresenter
+        allowFork={allowFork}
         session={actionSheetSession}
         onAction={handleSessionSheetAction}
         onClose={() => setActionSheetSession(null)}

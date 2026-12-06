@@ -18,6 +18,7 @@ import { providerRoutingForModel } from '../maker-host/provider-route.js';
 import { createLogger } from '../logger.js';
 import {
   hasRestoredCodexQuota,
+  probeWaitingHostConnectivity,
   readLocalSubscriptionTaskUsageLimit,
   acquirePendingAgentSwitchForDirectSend,
   isSessionInTurn,
@@ -43,6 +44,8 @@ import { createMakerStartupGate } from '../maker-host/startup-gate.js';
 import { readTurnUsageResetAt } from './usageLimit.js';
 import { restoreSessionForGoal } from './sessionRestore.js';
 import { GoalStorage, type GoalDrizzleDb } from './storage';
+import { agentHandoffPending } from '../maker-ipc/agentHandoffPendingSingleton.js';
+import { onUiSessionIntervention } from '../maker-ipc/uiContinuationSignal.js';
 import type { GoalStatusUpdate, SessionLike } from './types';
 
 export interface StartGoalControllerDeps {
@@ -74,6 +77,8 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
   const storage = new GoalStorage(deps.getDb);
   const controller = new GoalController({
     storage,
+    pendingHandoff: agentHandoffPending,
+    onIntervention: onUiSessionIntervention,
     // 插件引擎任务同样能设目标(2026-11-25)：每轮按与用户发送相同的路径交给它自己的引擎。
     getSession: (id): SessionLike | undefined => deps.maker.getSession(id),
     // 确保会话活着:已活直接返回;未活按存档 SessionMeta resume(spawn agent),
@@ -193,6 +198,7 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
     // usageLimited 到点自动续跑时,落一条"用量已恢复,继续目标"提示(渲染成 system card)。
     isSessionShared: (sessionId) => isSessionSharedTaskActive(sessionId),
     tryModelGroupRecovery: (sessionId, signals) => tryGoalModelGroupRecovery(sessionId, signals),
+    probeConnectivity: probeWaitingHostConnectivity,
     persistGoalNotice: async (sessionId, kind) => {
       await createMessage(sessionId, {
         clientId: randomUUID(),
@@ -224,6 +230,11 @@ export async function waitForGoalController(): Promise<GoalController | null> {
   const ready = await _controllerReady.wait(30_000);
   if (generation !== _teardownGeneration) throw new GoalControllerDisposedError();
   return ready ? _controller : null;
+}
+
+/** Wake network-waiting Goals immediately when connectivity recovers. */
+export function notifyGoalConnectivityRecovered(): void {
+  void _controller?.notifyConnectivityRecovered().catch(() => undefined);
 }
 
 /** 切账号 / 登出时调(与 resetScheduler 对齐;当前 bootstrap 不联动)。 */

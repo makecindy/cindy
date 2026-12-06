@@ -3,21 +3,29 @@ import { i18n } from '@/i18n';
 import {
   archiveOrcaWorker,
   buildOrcaEnableOptions,
+  buildOrcaWorkerUpdatePatch,
   convergeOrcaWorkerModel,
   createOrcaWorker,
   describeOrcaError,
+  dispatchOrcaWorkerTask,
   enableOrcaTeam,
+  idleOrcaWorker,
   isOrcaCollabEligible,
+  isOrcaDispatchOutcomeUnconfirmed,
   orcaWorkerFormFromPrefs,
   readOrcaCollabEntryStatus,
   rememberOrcaStartFailure,
+  resolveOrcaDispatchSnapshotBeforeMs,
   narrowOrcaWorkerProvider,
   orcaWorkerProvidersForLead,
   parseOrcaExecutionDevices,
   isAbsoluteOrcaWorkerDir,
   subscribeOrcaStartFailure,
+  summarizeOrcaTeamBar,
   takeOrcaStartFailure,
+  updateOrcaWorker,
 } from '@/session/orcaTeam';
+import { DeviceLinkError, type DeviceLinkErrorCode } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { defaultOrcaWorkerCreationPrefs } from '@/session/orcaWorkerPrefs';
@@ -44,11 +52,14 @@ function fakeMaker(opts: {
       enable: vi.fn(async () => ({ workerSessionId: 'worker-1' })),
       disable: vi.fn(async () => ({ ok: true })),
       createWorker: vi.fn(async () => ({ ok: true, workerSessionId: 'worker-2' })),
+      dispatchUiAssignment: vi.fn(async () => ({ ok: true })),
       listWorkers: vi.fn(async () => []),
       getTeamByWorkerSession: vi.fn(async () => null),
       switchFocus: vi.fn(async () => ({ ok: true })),
+      idleWorker: vi.fn(async () => ({ ok: true })),
       acknowledgeDone: vi.fn(async () => ({ ok: true })),
       archiveWorker: vi.fn(async () => ({ ok: true })),
+      updateWorker: vi.fn(async () => ({ ok: true })),
       getCollaborationSettings: vi.fn(async () => ({})),
       ...opts.orca,
     },
@@ -453,6 +464,265 @@ describe('mobile Orca collaboration mutations', () => {
     expect(narrowOrcaWorkerProvider(chosen, null)).toBe(chosen);
   });
 
+  // 依据：手机端 Orca 进阶编排新增身份编辑 diff、置闲超时回查、UI 派单与团队摘要统计；
+  // 缺口：此前无测试覆盖 update/idle/dispatch 写路径及 DUPLICATE_LABEL/WORKER_STATE_CHANGED 文案；
+  // 最小失败输入：仅改 role 的编辑草稿、超时后已变 idle 的列表、含跨机与出错态的团队；tier: unit。
+  it('submits minimal worker identity patches, recovers timed-out idle calls, and summarizes team state', async () => {
+    expect(buildOrcaWorkerUpdatePatch(
+      { role: 'developer', label: 'frontend' },
+      { role: 'developer', label: 'FRONTEND' },
+    )).toBeNull();
+    expect(buildOrcaWorkerUpdatePatch(
+      { role: 'developer', label: 'frontend' },
+      { role: 'reviewer', label: 'frontend' },
+    )).toEqual({ role: 'reviewer' });
+    expect(buildOrcaWorkerUpdatePatch(
+      { role: 'developer', label: 'frontend' },
+      { role: 'developer', label: 'api-fix' },
+    )).toEqual({ label: 'api-fix' });
+
+    const maker = fakeMaker({});
+    await updateOrcaWorker(maker, { leadSessionId: 'lead-1', workerId: 'w-1', role: 'reviewer' });
+    expect(maker.orca.updateWorker).toHaveBeenCalledWith({
+      leadSessionId: 'lead-1',
+      workerId: 'w-1',
+      role: 'reviewer',
+    });
+
+    await dispatchOrcaWorkerTask(maker, 'lead-1', 'worker-s1', '  Run E2E suite  ', 4200);
+    expect(maker.orca.dispatchUiAssignment).toHaveBeenCalledWith('lead-1', 'worker-s1', 'Run E2E suite', 4200, false);
+
+    // 派单快照时间必须覆盖 Lead 最近讨论（严格落在倒数第 9 条之后、倒数第 8 条起点之前）
+    // 且跨提交时刻/不同盐或连续派单不撞宿主机 runAssignmentOnce 永久去重键。
+    const recentMsgs = Array.from({ length: 10 }, (_, idx) => ({
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      createdAt: new Date(10_000 + idx * 1_000).toISOString(),
+    }));
+    const firstSnap = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: recentMsgs,
+      nowMs: 50_000,
+      salt: 1,
+    });
+    // 10 条消息取倒数 8 条起点（index 2 = 12_000），严格落在 (index 1 = 11_000, 12_000] 安全区间内。
+    expect(firstSnap).toBeGreaterThan(11_000);
+    expect(firstSnap).toBeLessThanOrEqual(12_000);
+    // 模拟组件重挂或 App 重启（usedSnapshotMs 为空）：新盐或新时间必须算出不同去重键，且仍落同一安全窗口。
+    const afterRemountSnap = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: recentMsgs,
+      nowMs: 55_000,
+      salt: 2,
+    });
+    expect(afterRemountSnap).toBeGreaterThan(11_000);
+    expect(afterRemountSnap).toBeLessThanOrEqual(12_000);
+    expect(afterRemountSnap).not.toBe(firstSnap);
+    // 同一 Worker 即使命中同盐/同时间，usedSnapshotMs 也能保证在安全窗口内避重。
+    const collisionAvoidedSnap = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: recentMsgs,
+      usedSnapshotMs: new Set([firstSnap]),
+      nowMs: 50_000,
+      salt: 1,
+    });
+    expect(collisionAvoidedSnap).toBeGreaterThan(11_000);
+    expect(collisionAvoidedSnap).toBeLessThanOrEqual(12_000);
+    expect(collisionAvoidedSnap).not.toBe(firstSnap);
+    // 无已加载消息时回退到 session 最近活动时间戳的紧凑 60s 区间（不向更早下探数小时）。
+    const sessionAnchor = 20_000_000;
+    const sessionFallback = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: [],
+      session: {
+        userSendAt: new Date(sessionAnchor).toISOString(),
+        lastActivityAt: new Date(sessionAnchor + 5_000).toISOString(),
+        updatedAt: new Date(sessionAnchor + 5_000).toISOString(),
+        createdAt: new Date(sessionAnchor - 10_000).toISOString(),
+      },
+      nowMs: sessionAnchor + 10_000,
+      salt: 1,
+    });
+    expect(sessionFallback).toBeGreaterThanOrEqual(sessionAnchor - 60_000 + 1);
+    expect(sessionFallback).toBeLessThanOrEqual(sessionAnchor);
+
+    // 窗口前边界与窗口首条消息同毫秒或间距 < 1s 时，优先在最近 8 条窗口内向后取首个 >= 1s 的间隔，
+    // 严格排除更早历史（防止 60s 内 >8 条消息把最新讨论挤出 order="asc", limit=8 首屏）且保持跨重启去重分散。
+    const denseMinuteMsgs = [
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        role: idx % 2 === 0 ? 'user' : 'assistant',
+        createdAt: new Date(10_000_000 + idx * 2_000).toISOString(), // 0..11: 10_000_000 .. 10_022_000
+      })),
+      // index 12 (recent 8 首条) 仅晚于 index 11 500ms (< 1s)，后续 index 13..19 每隔 2s 一条
+      { role: 'user', createdAt: new Date(10_022_500).toISOString() },
+      ...Array.from({ length: 7 }, (_, offset) => ({
+        role: offset % 2 === 0 ? 'assistant' : 'user',
+        createdAt: new Date(10_024_500 + offset * 2_000).toISOString(),
+      })),
+    ];
+    const denseSnapA = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: denseMinuteMsgs,
+      nowMs: 10_050_000,
+      salt: 11,
+    });
+    const denseSnapB = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: denseMinuteMsgs,
+      nowMs: 10_050_000,
+      salt: 29,
+    });
+    // 落在 (index 12 = 10_022_500, index 13 = 10_024_500] 内，排除 index 0..11，首屏覆盖最新 7 条讨论。
+    expect(denseSnapA).toBeGreaterThan(10_022_500);
+    expect(denseSnapA).toBeLessThanOrEqual(10_024_500);
+    expect(denseSnapB).toBeGreaterThan(10_022_500);
+    expect(denseSnapB).toBeLessThanOrEqual(10_024_500);
+    expect(denseSnapB).not.toBe(denseSnapA);
+
+    // 若最近窗口内间隔均为亚秒级（如 300ms >= 100ms），保留最宽窗口内间隔而非向更早放宽 60s。
+    const rapidSubSecondMsgs = Array.from({ length: 12 }, (_, idx) => ({
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      createdAt: new Date(10_000_000 + idx * 300).toISOString(),
+    }));
+    const rapidSnap = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: rapidSubSecondMsgs,
+      nowMs: 10_050_000,
+      salt: 7,
+    });
+    // index 3 = 10_000_900, index 4 = 10_001_200：落在 (10_000_900, 10_001_200] 内，保留全部最近 8 条。
+    expect(rapidSnap).toBeGreaterThan(10_000_900);
+    expect(rapidSnap).toBeLessThanOrEqual(10_001_200);
+
+    // 极端场景：整个最近窗口内所有消息全部同毫秒，退回 60s 紧凑分散区间避免跨重启塌缩成固定值。
+    const allSameMsMsgs = Array.from({ length: 10 }, (_, idx) => ({
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      createdAt: new Date(10_000_000).toISOString(),
+    }));
+    const burstSnapA = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: allSameMsMsgs,
+      nowMs: 10_100_000,
+      salt: 11,
+    });
+    const burstSnapB = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: allSameMsMsgs,
+      nowMs: 10_100_000,
+      salt: 29,
+    });
+    expect(burstSnapA).toBeGreaterThanOrEqual(10_000_000 - 60_000 + 1);
+    expect(burstSnapA).toBeLessThanOrEqual(10_000_000);
+    expect(burstSnapB).toBeGreaterThanOrEqual(10_000_000 - 60_000 + 1);
+    expect(burstSnapB).toBeLessThanOrEqual(10_000_000);
+    expect(burstSnapB).not.toBe(burstSnapA);
+
+    // 短缓存截断（因载荷裁剪只缓存了 < 8 条消息，但宿主机存在更早历史）：
+    // 1) 缓存页有 >= 2 条消息且传 hasOlderMessages=true（或 session._count.messages > messages.length）时，
+    //    在缓存页内部间隔取点，绝不向更早开放窗口下探拉到截断前的旧历史；
+    const truncatedShortMsgs = [
+      { role: 'user', createdAt: new Date(80_000_000).toISOString() },
+      { role: 'assistant', createdAt: new Date(80_005_000).toISOString() },
+      { role: 'user', createdAt: new Date(80_010_000).toISOString() },
+    ];
+    const truncatedByFlag = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: truncatedShortMsgs,
+      hasOlderMessages: true,
+      nowMs: 80_020_000,
+      salt: 5,
+    });
+    expect(truncatedByFlag).toBeGreaterThan(80_000_000);
+    expect(truncatedByFlag).toBeLessThanOrEqual(80_005_000);
+
+    const truncatedByCount = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: truncatedShortMsgs,
+      session: {
+        userSendAt: new Date(80_010_000).toISOString(),
+        lastActivityAt: new Date(80_010_000).toISOString(),
+        updatedAt: new Date(80_010_000).toISOString(),
+        createdAt: new Date(10_000_000).toISOString(),
+        _count: { messages: 42 },
+      },
+      nowMs: 80_020_000,
+      salt: 5,
+    });
+    expect(truncatedByCount).toBeGreaterThan(80_000_000);
+    expect(truncatedByCount).toBeLessThanOrEqual(80_005_000);
+
+    // 2) 仅缓存 1 条且截断（或完整短会话 <= 8 条），统一收敛在紧凑 60s 区间而非数小时开放窗口。
+    const truncatedSingleMsg = resolveOrcaDispatchSnapshotBeforeMs({
+      messages: [{ role: 'user', createdAt: new Date(80_000_000).toISOString() }],
+      hasOlderMessages: true,
+      nowMs: 80_020_000,
+      salt: 9,
+    });
+    expect(truncatedSingleMsg).toBeGreaterThanOrEqual(80_000_000 - 60_000 + 1);
+    expect(truncatedSingleMsg).toBeLessThanOrEqual(80_000_000);
+
+    // 未确认判定覆盖超时、in-flight DeviceLinkError、未知送达结果与全部传输层故障；宿主机明确拒绝返回 false。
+    for (const err of [
+      new Error('[INVOKE_TIMEOUT] timed out'),
+      new Error('[ORCA_ACTION_UNCONFIRMED] unconfirmed'),
+      new Error('[DELIVERY_UNKNOWN] uncertain'),
+      new Error('[REMOTE_RESULT_UNKNOWN] lost result'),
+      new Error('[PEER_RESET] peer transport reset'),
+      new Error('[BACKPRESSURE] queue saturated'),
+      new Error('[NETWORK_ERROR] socket drop'),
+      new Error('[DEVICE_UNRESPONSIVE] circuit open'),
+      new Error('[DEVICE_LINK_NOT_CONNECTED] relay offline'),
+      new Error('[NOT_CONNECTED] socket closed'),
+      new Error('[LINK_NOT_OPEN] link closed'),
+      new Error('[DEVICE_OFFLINE] peer offline'),
+      new Error('Network request failed'),
+      new DeviceLinkError('PEER_RESET', 'transport reset'),
+      new DeviceLinkError('BACKPRESSURE', 'buffer full'),
+      new DeviceLinkError('DEVICE_UNRESPONSIVE' as DeviceLinkErrorCode, 'device unresponsive'),
+      Object.assign(new DeviceLinkError('INTERNAL', 'dropped while in-flight'), { inFlight: true }),
+    ]) {
+      expect(isOrcaDispatchOutcomeUnconfirmed(err)).toBe(true);
+    }
+    for (const msg of [
+      '[WORKER_NOT_FOUND] gone',
+      '[PRECONDITION_FAILED] wrong state',
+      '[INVALID_PARAMS] bad task',
+      '[DUPLICATE_LABEL] taken',
+      '[CHANNEL_NOT_ALLOWED] unsupported',
+      '[ACCESS_REVOKED] revoked',
+      '[REMOTE_DISABLED] disabled',
+    ]) {
+      expect(isOrcaDispatchOutcomeUnconfirmed(new Error(msg))).toBe(false);
+    }
+
+    // 置闲幂等：被控端返回 ALREADY_IDLE 时按成功收敛，不弹裸错误码。
+    const idleAlreadyMaker = fakeMaker({
+      orca: {
+        idleWorker: vi.fn(async () => { throw new Error('[ALREADY_IDLE] worker w-1 is already idle'); }),
+      },
+    });
+    await expect(idleOrcaWorker(idleAlreadyMaker, 'lead-1', 'w-1')).resolves.toBeUndefined();
+
+    // 置闲超时回查：列表已是 idle 即确认成功，不重试写操作。
+    const idleTimeoutMaker = fakeMaker({
+      orca: {
+        idleWorker: vi.fn(async () => { throw new Error('[INVOKE_TIMEOUT] timed out'); }),
+        listWorkers: vi.fn(async () => [{ id: 'w-1', sessionId: 's-1', status: 'idle' }]),
+      },
+    });
+    await expect(idleOrcaWorker(idleTimeoutMaker, 'lead-1', 'w-1')).resolves.toBeUndefined();
+    expect(idleTimeoutMaker.orca.idleWorker).toHaveBeenCalledTimes(1);
+
+    const idleStillRunning = fakeMaker({
+      orca: {
+        idleWorker: vi.fn(async () => { throw new Error('[INVOKE_TIMEOUT] timed out'); }),
+        listWorkers: vi.fn(async () => [{ id: 'w-1', sessionId: 's-1', status: 'running' }]),
+      },
+    });
+    await expect(idleOrcaWorker(idleStillRunning, 'lead-1', 'w-1')).rejects.toThrow('ORCA_ACTION_UNCONFIRMED');
+
+    expect(describeOrcaError(new Error('[DUPLICATE_LABEL] taken'), 'session.collab.errors.updateFailed'))
+      .toBe('团队内已有同名标识，请换一个标识。');
+    expect(describeOrcaError(new Error('[WORKER_STATE_CHANGED] locked'), 'session.collab.errors.updateFailed'))
+      .toBe('Worker 状态已变化或标识已锁定，列表已刷新。');
+
+    expect(summarizeOrcaTeamBar([
+      { workerId: '1', sessionId: 's1', role: 'dev', label: 'a', agentKind: 'codex', model: 'gpt-5.5', status: 'running', focused: false, effort: null, title: null },
+      {
+        workerId: '2', sessionId: 's2', role: 'test', label: 'b', agentKind: 'claude-code', model: 'sonnet', status: 'error', focused: false, effort: null, title: null,
+        executionDevice: { deviceId: 'win', deviceName: 'Win', remoteSessionId: 'rs2', reachable: true },
+      },
+    ])).toEqual({ total: 2, running: 1, errorCount: 1, remoteCount: 1 });
+  });
+
   it('hides routes an SSH Lead cannot run for its Workers', () => {
     const gateway = {
       id: 'gateway', name: 'gateway', agents: ['codex'], connected: true, routing: { codex: {} },
@@ -544,6 +814,21 @@ describe('mobile Orca collaboration mutations', () => {
     }));
     expect(describeOrcaError(new Error('[PLUGIN_ENGINE_CANNOT_LEAD] old host'), 'session.collab.errors.startFailed'))
       .toBe(i18n.t('session.collab.errors.PLUGIN_ENGINE_CANNOT_LEAD'));
+  });
+
+  it('sends explicit route effort without a concrete model override for a local Worker', () => {
+    const routedWorker = {
+      ...form,
+      model: { id: 'gpt-5.5', providerId: 'openai', effort: 'medium', fast: true },
+      modelGroup: { id: 'route-daily', name: 'Daily Mix', effort: 'high' },
+    };
+    expect(buildOrcaEnableOptions(routedWorker)).toMatchObject({
+      modelGroup: 'route-daily',
+      effort: 'high',
+    });
+    expect(buildOrcaEnableOptions(routedWorker)).not.toHaveProperty('model');
+    expect(buildOrcaEnableOptions(routedWorker)).not.toHaveProperty('providerId');
+    expect(buildOrcaEnableOptions(routedWorker)).not.toHaveProperty('fast');
   });
 });
 

@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 /** Mounted only while a local task's permission menu is open. No polling or automatic retry. */
 export function PluginWriteAccessRecovery({ sessionId, onGranted }: {
   sessionId: string;
-  onGranted?: (mode: 'acceptEdits' | 'auto') => void;
+  onGranted?: (mode: 'acceptEdits' | 'auto' | 'bypassPermissions') => void;
 }) {
   const { t } = useTranslation();
   const [available, setAvailable] = useState(false);
@@ -23,7 +23,7 @@ export function PluginWriteAccessRecovery({ sessionId, onGranted }: {
     return () => { active = false; mounted.current = false; };
   }, [sessionId]);
   if (!available) return null;
-  return <Button variant="secondary" tone="quiet" className="mt-1 w-full justify-start" disabled={pending} onClick={async () => {
+  return <Button variant="secondary" tone="quiet" compact className="mt-1 h-auto min-h-8 w-full justify-start whitespace-normal py-1.5 text-left" disabled={pending} onClick={async () => {
     if (busy.current) return;
     busy.current = true;
     setPending(true);

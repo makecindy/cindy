@@ -87,6 +87,17 @@ describe('provider group store', () => {
     expect(store.readProviderGroup('boundary')).toEqual(initial);
   });
 
+  it.each(['save', 'delete'])('does not %s when the caller loses authority before the file lock is acquired', async (action) => {
+    const providerId = 'revoked-caller';
+    const initial = (await store.writeProviderGroup(providerId, { members: [{ kind: 'local' }] }))!;
+    let authorized = true;
+    const guard = () => { if (!authorized) throw new Error('caller revoked'); };
+    const pending = store.writeProviderGroup(providerId, action === 'delete' ? null : { ...initial, autoSwitch: false }, initial, guard);
+    authorized = false;
+    await expect(pending).rejects.toThrow('caller revoked');
+    expect(store.readProviderGroup(providerId)).toEqual(initial);
+  });
+
   it.each(['remove', 'delete'].flatMap((action) => ['owner', 'teardown'].map((boundary) => ({ action, boundary }))))(
     'keeps committed $action cleanup through $boundary, restart and rejoin', async ({ action, boundary }) => {
       const providerId = `committed-${action}-${boundary}`;

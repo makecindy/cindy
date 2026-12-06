@@ -13,7 +13,11 @@
  *
  * 列表按电脑缓存在内存里：打开模型选择器时读一次并请那台的插件重新上报模型，不轮询。
  */
-import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityEngine } from '@cindy/maker-shared/branding';
+import {
+  GOOGLE_GEMINI_MARK_DATA_URL,
+  isAntigravityEngine,
+  normalizeAntigravityProviderName,
+} from '@cindy/maker-shared/branding';
 import {
   isSharedTaskPeer,
   parseAgentDeviceFavoriteSource,
@@ -25,9 +29,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import {
   clampPluginQuotaPercent,
   effectivePluginWindowMinutes,
+  parsePluginQuotaWindowLabel,
+  pickActivePluginEngineQuotaPool,
   pickPluginEngineQuotaPools,
   pickPluginEngineWeeklyQuota,
   pickPluginModelPickerWindow,
+  type PluginEngineQuotaOverview,
+  type PluginQuotaModelRef,
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { quotaLevelFromRemaining, strongerQuotaLevel, type QuotaLevel } from '@cindy/maker-shared/quota-level';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
@@ -63,7 +71,9 @@ export interface MobilePluginEngine {
   reportsUsage?: true;
   /** 任务的 providerId：`acp-plugin:<key>`。 */
   providerId: string;
+  ghostId?: string;
   name: string;
+  harnessBrand?: 'antigravity';
   description?: string;
   /** 插件图标(data URL)；缺省 = 通用引擎标识。 */
   iconDataUrl?: string;
@@ -82,6 +92,13 @@ export interface MobilePluginEngine {
   deviceName?: string;
   /** Favorite identity supplied by the task computer for a shared plugin engine. */
   favoriteSource?: ProviderShareFavoriteSource;
+  /** Account-pool parent provider key when this engine is a split-out account entry. */
+  accountProviderOf?: string;
+  /** Host-routed plugin harness capability: pairs with Cindy's own providers over local model proxy. */
+  hostModelRouting?: {
+    protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages')[];
+    providers?: string[];
+  };
   models: MobilePluginEngineModel[];
   permissionModes: { id: string; displayName: string }[];
   defaultPermissionMode: string;
@@ -148,12 +165,140 @@ export function isPluginEngineEffort(value: unknown): value is PluginEngineEffor
   return typeof value === 'string' && (PLUGIN_ENGINE_EFFORTS as readonly string[]).includes(value);
 }
 
-/** `acp-plugin:<插件>:<引擎>` 才是插件引擎标识。 */
+// eslint-disable-next-line no-control-regex
+const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
+
+/** `(<ghostId>:<harnessId>, <hostProviderId>)` → `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>`. */
+export function pluginEngineHostRoutedProviderId(key: string, hostProviderId: string): string {
+  return `${PLUGIN_ENGINE_PROVIDER_PREFIX}${key}@${hostProviderId}`;
+}
+
+/** `acp-plugin:<ghostId>:<harnessId>` (or `…@<hostProviderId>`) → `<ghostId>:<harnessId>`, else null. */
+export function pluginEngineKeyFromProviderId(providerId: string | null | undefined): string | null {
+  if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
+  const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at >= 0) {
+    const base = raw.slice(0, at);
+    const hostProvider = raw.slice(at + 1);
+    if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+    const separator = base.lastIndexOf(':');
+    if (separator <= 0 || separator >= base.length - 1) return null;
+    const harness = base.slice(separator + 1);
+    return harness.includes('~') ? null : base;
+  }
+  const separator = raw.lastIndexOf(':');
+  if (separator <= 0 || separator >= raw.length - 1) return null;
+  return raw;
+}
+
+/** `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` → `<hostProviderId>`, else null. */
+export function pluginEngineHostProviderIdFromProviderId(providerId: string | null | undefined): string | null {
+  if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
+  const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at <= 0) return null;
+  const base = raw.slice(0, at);
+  const hostProvider = raw.slice(at + 1);
+  if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+  const separator = base.lastIndexOf(':');
+  if (separator <= 0 || separator >= base.length - 1) return null;
+  const harness = base.slice(separator + 1);
+  return harness.includes('~') ? null : hostProvider;
+}
+
+/** `acp-plugin:<插件>:<引擎>` (含 `@<hostProviderId>`) 才是插件引擎标识。 */
 export function isPluginEngineProviderId(providerId: unknown): providerId is string {
-  if (typeof providerId !== 'string' || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return false;
-  const key = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
-  const separator = key.lastIndexOf(':');
-  return separator > 0 && separator < key.length - 1;
+  return typeof providerId === 'string' && pluginEngineKeyFromProviderId(providerId) !== null;
+}
+
+/** True when a plugin harness only pairs with Cindy's own model providers (no standalone catalog). */
+export function isPureHostRoutedPluginEngine(
+  engine: Pick<MobilePluginEngine, 'hostModelRouting' | 'models'>,
+): boolean {
+  return Boolean(engine.hostModelRouting?.protocols.length && engine.models.length === 0);
+}
+
+export function isSupportedHostModelProxyProvider(
+  providerId: string,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): boolean {
+  if (provider) {
+    if (provider.auth?.native === 'xai') return true;
+    if (provider.source === 'user' && !provider.auth?.native) return true;
+    return false;
+  }
+  return providerId === 'xai' || providerId.startsWith('xai-') || providerId.startsWith('xai~');
+}
+
+function outboundApiProtocols(api: string | null | undefined): readonly string[] {
+  if (!api) return [];
+  return api === 'openai-completions' ? ['openai-completions', 'openai-chat'] : [api];
+}
+
+export function matchingHostRoutedPluginHarnesses<
+  T extends Pick<MobilePluginEngine, 'key' | 'availability' | 'hidden' | 'accountProviderOf' | 'hostModelRouting' | 'deviceId'>,
+>(
+  engines: readonly T[],
+  entry: {
+    providerId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null }>>;
+  },
+  deviceId?: string | null,
+  provider?: { source?: string; auth?: { native?: string | null } } | null,
+): T[] {
+  if (deviceId != null) return [];
+  if (!isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
+  const entryProtocols = new Set<string>();
+  for (const cap of Object.values(entry.capabilities)) {
+    for (const protocol of outboundApiProtocols(cap?.outboundApi)) {
+      entryProtocols.add(protocol);
+    }
+  }
+  if (entryProtocols.size === 0) return [];
+  const isXaiSubscription = provider
+    ? provider.auth?.native === 'xai'
+    : entry.providerId === 'xai' || entry.providerId.startsWith('xai-') || entry.providerId.startsWith('xai~');
+  return engines.filter((engine) => {
+    if (!engine.hostModelRouting?.protocols.length) return false;
+    if (engine.deviceId) return false;
+    if (engine.accountProviderOf || engine.key.includes('~')) return false;
+    if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
+    const allowedProviders = engine.hostModelRouting.providers;
+    if (allowedProviders?.length) {
+      const providerMatches = allowedProviders.some((slug) =>
+        entry.providerId === slug || (slug === 'xai' && isXaiSubscription));
+      if (!providerMatches) return false;
+    }
+    return engine.hostModelRouting.protocols.some((protocol) => entryProtocols.has(protocol));
+  });
+}
+
+export function resolveHostRoutedPluginHarnessModelId(
+  engine: Pick<MobilePluginEngine, 'hostModelRouting'>,
+  entry: {
+    modelId: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
+  },
+  preferredAgent?: string | null,
+  fallbackModelId?: string | null,
+): string {
+  const supported = engine.hostModelRouting?.protocols;
+  if (!supported?.length) return fallbackModelId ?? entry.modelId;
+  const supportedSet = new Set<string>(supported);
+  const matches = (cap: { outboundApi?: string | null; wireModelId?: string | null } | undefined): boolean =>
+    Boolean(cap && outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol)));
+  if (preferredAgent && matches(entry.capabilities[preferredAgent])) {
+    return entry.capabilities[preferredAgent]?.wireModelId ?? fallbackModelId ?? entry.modelId;
+  }
+  for (const agent of ['codex', 'pi', 'claude-code']) {
+    const cap = entry.capabilities[agent];
+    if (matches(cap)) return cap?.wireModelId ?? entry.modelId;
+  }
+  for (const cap of Object.values(entry.capabilities)) {
+    if (matches(cap)) return cap?.wireModelId ?? entry.modelId;
+  }
+  return fallbackModelId ?? entry.modelId;
 }
 
 /** sessions.agent_kind 是否为插件引擎任务(RemoteSession.agentKind 的类型只列内置值，运行时可能是 'acp')。 */
@@ -222,12 +367,18 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
           return [{ id, displayName: text((mode as Record<string, unknown>).displayName, 64) ?? id }];
         })
       : [];
-    const fallbackModes = [{ id: 'ask', displayName: 'Default permissions' }, { id: 'bypassPermissions', displayName: 'Full access' }];
+    const fallbackModes = [
+      { id: 'ask', displayName: 'Default permissions' },
+      { id: 'auto', displayName: 'Auto-review' },
+      { id: 'bypassPermissions', displayName: 'Full access' },
+    ];
     const modes = permissionModes.length ? permissionModes : fallbackModes;
     const requestedDefault = text(item.defaultPermissionMode, 64);
     const ghostId = typeof item.ghostId === 'string' ? item.ghostId : undefined;
-    const iconDataUrl = isAntigravityEngine({ ghostId, providerId, name })
-      ? ANTIGRAVITY_MARK_DATA_URL
+    const isAntigravity = isAntigravityEngine({ ghostId, providerId, name, harnessBrand: item.harnessBrand });
+    const displayName = isAntigravity ? normalizeAntigravityProviderName(name) : name;
+    const iconDataUrl = isAntigravity
+      ? GOOGLE_GEMINI_MARK_DATA_URL
       : typeof item.iconDataUrl === 'string' && item.iconDataUrl.startsWith('data:image/')
       ? item.iconDataUrl
       : undefined;
@@ -244,17 +395,35 @@ export function normalizePluginEngines(raw: unknown): MobilePluginEngine[] {
             : {}),
         }
       : undefined;
+    const rawRouting = item.hostModelRouting && typeof item.hostModelRouting === 'object' && !Array.isArray(item.hostModelRouting)
+      ? item.hostModelRouting as Record<string, unknown>
+      : null;
+    const validProtocols = Array.isArray(rawRouting?.protocols)
+      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' =>
+          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages')
+      : [];
+    const validProviders = Array.isArray(rawRouting?.providers)
+      ? rawRouting.providers.filter((s): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s))
+      : undefined;
+    const hostModelRouting = validProtocols.length > 0
+      ? { protocols: validProtocols, ...(validProviders?.length ? { providers: validProviders } : {}) }
+      : undefined;
+    const accountProviderOf = text(item.accountProviderOf, 128);
     engines.push({
       key: providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length),
       ...(item.reportsUsage === true ? { reportsUsage: true as const } : {}),
       providerId,
-      name,
+      ...(ghostId ? { ghostId } : {}),
+      name: displayName,
+      ...(isAntigravity ? { harnessBrand: 'antigravity' as const } : {}),
       ...(description ? { description } : {}),
       ...(iconDataUrl ? { iconDataUrl } : {}),
       availability: { state, ...(message ? { message } : {}) },
       ...(item.hidden === true ? { hidden: true as const } : {}),
       ...(item.defaultModelAllowed === false ? { defaultModelAllowed: false as const } : {}),
       ...(remoteUse ? { remoteUse } : {}),
+      ...(accountProviderOf ? { accountProviderOf } : {}),
+      ...(hostModelRouting ? { hostModelRouting } : {}),
       models,
       permissionModes: modes,
       defaultPermissionMode: requestedDefault && modes.some((mode) => mode.id === requestedDefault)
@@ -271,10 +440,17 @@ export function findPluginEngine(
   deviceId?: string | null,
 ): MobilePluginEngine | null {
   if (!providerId) return null;
+  const hostRoutedKey = pluginEngineHostProviderIdFromProviderId(providerId)
+    ? pluginEngineKeyFromProviderId(providerId)
+    : null;
   if (deviceId !== undefined) {
-    return engines.find((engine) => isSamePluginEngineChoice(engine, { providerId, deviceId })) ?? null;
+    return engines.find((engine) => isSamePluginEngineChoice(engine, { providerId, deviceId }))
+      ?? (hostRoutedKey && !deviceId
+        ? engines.find((engine) => !engine.deviceId && engine.key === hostRoutedKey) ?? null
+        : null);
   }
   return engines.find((engine) => engine.providerId === providerId && !engine.deviceId)
+    ?? (hostRoutedKey ? engines.find((engine) => !engine.deviceId && engine.key === hostRoutedKey) : undefined)
     ?? engines.find((engine) => engine.providerId === providerId)
     ?? null;
 }
@@ -294,6 +470,29 @@ export function pluginEngineModelRows(
   const defaultRow = { id: PLUGIN_ENGINE_DEFAULT_MODEL, displayName: '', efforts: [], isDefault: true };
   if (models.length === 0) return [defaultRow];
   return activeModelId === PLUGIN_ENGINE_DEFAULT_MODEL ? [defaultRow, ...models] : models;
+}
+
+export function resolveNewSessionPluginEngineSelection(
+  engines: readonly MobilePluginEngine[],
+  selection: MobilePluginEngineSelection,
+  permissionMode: string | null,
+) {
+  const engine = findPluginEngine(engines, selection.providerId, selection.deviceId ?? null);
+  if (!engine || !isPluginEngineSelectable(engine)) return null;
+  const hostRouted = pluginEngineHostProviderIdFromProviderId(selection.providerId) !== null;
+  if (hostRouted && (!engine.hostModelRouting || !selection.modelId || selection.modelId === PLUGIN_ENGINE_DEFAULT_MODEL)) return null;
+  const modelId = hostRouted || pluginEngineModelRows(engine, selection.modelId).some((row) => row.id === selection.modelId)
+    ? selection.modelId
+    : PLUGIN_ENGINE_DEFAULT_MODEL;
+  return {
+    engine,
+    providerId: hostRouted ? selection.providerId : engine.providerId,
+    modelId,
+    effort: hostRouted
+      ? (isPluginEngineEffort(selection.effort) ? selection.effort : null)
+      : resolvePluginEngineEffort(engine, modelId, selection.effort),
+    permissionMode: pluginEnginePermissionMode(permissionMode, engine),
+  };
 }
 
 /** 该模型实际使用的思考深度：选中的档位在它列出的档位里就用，否则用它的默认档；没有档位为 null。 */
@@ -439,6 +638,8 @@ export interface UnifiedMobilePluginEngineRow {
   /** 引擎不可用时插件给的说明。 */
   notice?: string;
   iconDataUrl?: string;
+  /** true → 合并后的插件引擎智能路由，图标叠细线空心星角标。 */
+  routed?: boolean;
   /** 这一行将使用的思考深度(没有可选档位时为 null)。 */
   effort: PluginEngineEffort | null;
   efforts: PluginEngineEffort[];
@@ -458,16 +659,22 @@ export interface UnifiedMobilePluginEngineQuotaGroup {
   level: QuotaLevel;
   reset: string | null;
   summary: string;
+  /** Calm neutral exhausted status text when a window in this pool is exhausted (replaces weekly %). */
+  statusText?: string;
   accessibilityLabel: string;
 }
 
 export interface UnifiedMobilePluginEngineQuota {
   summary: string;
+  /** Calm neutral exhausted status text for single-pool headers (replaces weekly %). */
+  statusText?: string;
   /** Sources page label aligned with built-in sourceQuota (e.g. "7d · 95% left"). */
   sourceLabel?: string;
   remaining?: number;
   level: QuotaLevel;
   accessibilityLabel: string;
+  /** Pool-total expiring unused % for mixed-balance multi-account plugin headers (renders QuotaLeftPie). */
+  expiringLeft?: number;
   resetSoon?: boolean;
   reset?: { remaining: number; time: string; level: 'normal' | 'warn' | 'crit' };
   resetParts?: string[];
@@ -491,13 +698,57 @@ export interface PluginEnginePickerQuotaLabels {
   formatRemaining?: (percent: number) => string;
   formatResetIn?: (duration: string) => string;
   resetSoonLabel?: string;
+  exhaustedLabel?: string;
   fallbackWindowLabel?: (windowMinutes: number | null, rawLabel: string) => string;
+}
+
+export interface PluginEnginePickerQuotaFocus {
+  models?: readonly PluginQuotaModelRef[];
+  activeModelId?: string | null;
+}
+
+function extractPluginWindowPeriod(rawLabel: string): string {
+  const parsed = parsePluginQuotaWindowLabel(rawLabel);
+  if (parsed.periodText) return parsed.periodText;
+  const trimmed = rawLabel.trim();
+  const separator = trimmed.lastIndexOf(' · ');
+  return separator >= 0 ? trimmed.slice(separator + 3).trim() : trimmed;
+}
+
+function formatMobileExhaustedStatus(
+  overview: PluginEngineQuotaOverview,
+  now: number,
+  countdown: (resetsAtSeconds: number, now: number, windowMinutes?: number | null) => string | null,
+  labels?: PluginEnginePickerQuotaLabels,
+): string | null {
+  if (!overview.limited) return null;
+  const exhaustedWindow = overview.exhaustedWindow;
+  const windowMinutes = exhaustedWindow ? effectivePluginWindowMinutes(exhaustedWindow) : null;
+  const rawPeriod = exhaustedWindow ? extractPluginWindowPeriod(exhaustedWindow.label) : '';
+  const windowLabel = exhaustedWindow
+    ? labels?.fallbackWindowLabel
+      ? labels.fallbackWindowLabel(windowMinutes, rawPeriod)
+      : rawPeriod
+    : null;
+  const resetDuration =
+    overview.recoveryResetsAt !== null
+      ? countdown(overview.recoveryResetsAt / 1000, now, windowMinutes)
+      : null;
+  const resetText = resetDuration
+    ? labels?.formatResetIn
+      ? labels.formatResetIn(resetDuration)
+      : resetDuration
+    : null;
+  const exhaustedText = labels?.exhaustedLabel ?? '0%';
+  return [windowLabel, exhaustedText, resetText].filter(Boolean).join(' · ');
 }
 
 /**
  * Formats a plugin engine's usage snapshot into picker group header + Sources page readouts,
  * aligned with built-in subscription providers (weekly primary %, reset-soon countdown, and
- * `[countdown, remaining]` on Sources).
+ * `[countdown, remaining]` on Sources). When `focus` is supplied on a multi-pool engine, only
+ * the single pool matching the active/visible models is returned so viewing Gemini never surfaces
+ * unrelated Claude & GPT balances. Exhausted pools stay calm neutral (`level: 'normal'`).
  */
 export function formatPluginEnginePickerQuota(
   usage: GhostHarnessUsage | null | undefined,
@@ -505,19 +756,33 @@ export function formatPluginEnginePickerQuota(
   language: string,
   countdown: (resetsAtSeconds: number, now: number, windowMinutes?: number | null) => string | null,
   labels?: PluginEnginePickerQuotaLabels,
+  focus?: PluginEnginePickerQuotaFocus,
 ): UnifiedMobilePluginEngineQuota | undefined {
   if (!usage) return undefined;
   const formatPercent = labels?.formatRemaining ?? ((percent: number) => `${percent}%`);
   // Separate model pools (Antigravity: Gemini vs Claude & GPT) are shown per pool, each with its
   // own weekly-first value; they are never merged into one engine-wide number.
-  const pools = pickPluginEngineQuotaPools(usage, now);
-  if (pools) {
+  const allPools = pickPluginEngineQuotaPools(usage, now);
+  if (allPools) {
+    let pools = allPools;
+    if (focus) {
+      const focused = pickActivePluginEngineQuotaPool(
+        usage,
+        allPools,
+        focus.models,
+        focus.activeModelId,
+        now,
+      );
+      if (!focused) return undefined;
+      pools = [focused];
+    }
     const groups: UnifiedMobilePluginEngineQuotaGroup[] = pools.map((pool) => {
+      const exhaustedStatus = formatMobileExhaustedStatus(pool.overview, now, countdown, labels);
       const resetsAt = pool.overview.primary?.resetsAt;
       const reset = typeof resetsAt === 'number' && Number.isFinite(resetsAt) && resetsAt > 0
         ? countdown(resetsAt / 1000, now, pool.overview.primaryWindowMinutes)
         : null;
-      const summary = [`${pool.remaining}%`, reset].filter(Boolean).join(' · ');
+      const summary = exhaustedStatus ?? [`${pool.remaining}%`, reset].filter(Boolean).join(' · ');
       return {
         id: pool.id,
         label: pool.label,
@@ -525,14 +790,23 @@ export function formatPluginEnginePickerQuota(
         level: pool.level,
         reset,
         summary,
-        accessibilityLabel: [pool.label, formatPercent(pool.remaining), reset].filter(Boolean).join(' · '),
+        ...(exhaustedStatus ? { statusText: exhaustedStatus } : {}),
+        accessibilityLabel: exhaustedStatus
+          ? [pool.label, exhaustedStatus].filter(Boolean).join(' · ')
+          : [pool.label, formatPercent(pool.remaining), reset].filter(Boolean).join(' · '),
       };
     });
-    const summary = groups.map((group) => `${group.label} ${group.remaining}%`).join(' · ');
+    const availablePools = pools.filter((pool) => !pool.overview.limited);
+    const barPools = availablePools.length > 0 ? availablePools : pools;
+    const summary = groups
+      .map((group) => (group.statusText ? `${group.label} · ${group.statusText}` : `${group.label} ${group.remaining}%`))
+      .join(' · ');
     return {
       summary,
-      sourceLabel: groups.map((group) => `${group.label} ${formatPercent(group.remaining)}`).join(' · '),
-      remaining: Math.min(...groups.map((group) => group.remaining)),
+      sourceLabel: groups
+        .map((group) => (group.statusText ? `${group.label} · ${group.statusText}` : `${group.label} ${formatPercent(group.remaining)}`))
+        .join(' · '),
+      remaining: Math.min(...barPools.map((pool) => pool.remaining)),
       level: strongerQuotaLevel(...groups.map((group) => group.level)),
       accessibilityLabel: groups.map((group) => group.accessibilityLabel).join(' · '),
       isMultiGroup: true,
@@ -543,6 +817,17 @@ export function formatPluginEnginePickerQuota(
   if (overview.primary) {
     const primary = overview.primary;
     const remaining = Math.round(clampPluginQuotaPercent(primary.remainingPercent));
+    const exhaustedStatus = formatMobileExhaustedStatus(overview, now, countdown, labels);
+    if (exhaustedStatus) {
+      return {
+        summary: exhaustedStatus,
+        statusText: exhaustedStatus,
+        sourceLabel: exhaustedStatus,
+        remaining,
+        level: 'normal',
+        accessibilityLabel: exhaustedStatus,
+      };
+    }
     const resetsAtSec =
       typeof primary.resetsAt === 'number' && Number.isFinite(primary.resetsAt) && primary.resetsAt > 0
         ? primary.resetsAt / 1000
@@ -573,7 +858,7 @@ export function formatPluginEnginePickerQuota(
       summary: `${remaining}%`,
       sourceLabel,
       remaining,
-      level: quotaLevelFromRemaining(remaining),
+      level: remaining <= 0 ? 'normal' : quotaLevelFromRemaining(remaining),
       ...(subOverview.resetSoonCount > 0 ? { resetSoon: true } : {}),
       ...(subOverview.reset ? { reset: subOverview.reset } : {}),
       ...(resetParts ? { resetParts } : {}),
@@ -604,7 +889,7 @@ export function formatPluginEnginePickerQuota(
   return {
     summary: formatted,
     sourceLabel: formatted,
-    level: amount <= 0 ? 'crit' : 'normal',
+    level: 'normal',
     accessibilityLabel: formatted,
   };
 }
@@ -612,7 +897,8 @@ export function formatPluginEnginePickerQuota(
 /**
  * Formats per-model quota for a plugin engine row, aligned with built-in `modelQuotaLabel`
  * (prefers weekly window when present, supports explicit `models[]`, single-group, and
- * multi-group label matching like Antigravity).
+ * multi-group label matching like Antigravity). When any live window for the model is exhausted,
+ * surfaces that exhausted window's reset countdown instead of hiding behind a healthy weekly %.
  */
 export function formatPluginEngineModelQuota(
   usage: GhostHarnessUsage | null | undefined,
@@ -620,15 +906,34 @@ export function formatPluginEngineModelQuota(
   now: number,
   countdown: (resetsAtSeconds: number, now: number, windowMinutes?: number | null) => string | null,
   modelName?: string | null,
+  exhaustedLabel?: string,
 ): string | null {
   if (!usage?.windows?.length || !modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
-  const { primary } = pickPluginModelPickerWindow(
+  const { primary, windows } = pickPluginModelPickerWindow(
     usage,
     { id: modelId, displayName: modelName },
     now,
     { prefer: 'weekly' },
   );
   if (!primary) return null;
+  const exhausted = windows.filter(
+    (row) =>
+      row.remainingPercent <= 0 &&
+      !(typeof row.resetsAt === 'number' && Number.isFinite(row.resetsAt) && row.resetsAt > 0 && row.resetsAt <= now),
+  );
+  if (exhausted.length > 0) {
+    const validResetMs = (value: number | undefined): number =>
+      typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : Number.POSITIVE_INFINITY;
+    const latest = exhausted.reduce((best, row) =>
+      validResetMs(row.resetsAt) >= validResetMs(best.resetsAt) ? row : best,
+    );
+    const resetsAtSec =
+      typeof latest.resetsAt === 'number' && Number.isFinite(latest.resetsAt) && latest.resetsAt > 0
+        ? latest.resetsAt / 1000
+        : null;
+    const reset = resetsAtSec !== null ? countdown(resetsAtSec, now, effectivePluginWindowMinutes(latest)) : null;
+    return [reset, exhaustedLabel ?? '0%'].filter(Boolean).join(' · ');
+  }
   const resetsAtSec =
     typeof primary.resetsAt === 'number' && Number.isFinite(primary.resetsAt) && primary.resetsAt > 0
       ? primary.resetsAt / 1000
@@ -687,6 +992,7 @@ export function buildPluginEngineGroups(
           engineName: engine.name,
           ...(!selectable ? { notice: labels.unavailable(engine.name, engine.availability.message) } : {}),
           ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}),
+          ...(engine.providerId.startsWith('sroute:') ? { routed: true } : {}),
           effort,
           efforts: [...model.efforts],
           ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),

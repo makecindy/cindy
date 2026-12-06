@@ -9,7 +9,7 @@
  * Telegram / 飞书的作用域带 transport(`TelegramToolTransport` / `FeishuToolTransport`),就是这条
  * 连接自己的 TelegramIM / FeishuIM:工具永远经触发本轮的那个 bot 出站,不会串到别的连接(个人
  * 设置页 bot 与伙伴自有连接各走各的)。Discord 同样携带自己的 transport。企业微信 / 钉钉没有渠道直通工具,伙伴专线轮次
- * 只登记不带 transport 的 `LaneTurnScope`,供伙伴技能等按「这一轮是不是主人触发」授权。
+ * 只登记不带 transport 的 `LaneTurnScope`,供伙伴技能等按「这一轮是不是用户触发」授权。
  */
 
 import type { BlueBubblesIM, DiscordIM, FeishuIM, ImFinalOutput, TelegramIM } from '@cindy/im';
@@ -38,7 +38,7 @@ export interface TelegramToolScope {
   /** forum topic id; 非话题为空串。 */
   threadId: string;
   chatKind: 'direct' | 'group';
-  /** 触发本轮的是不是主人(Main 校验过的身份, 不来自模型参数)。 */
+  /** 触发本轮的是不是用户(Main 校验过的身份, 不来自模型参数)。 */
   requesterIsOwner: boolean;
   /** 触发消息的原生 message_id(回复 / 表情的默认目标)。 */
   triggerMessageId: string;
@@ -49,6 +49,7 @@ export interface TelegramToolScope {
 /** MCP 侧用到的 FeishuIM 子集(结构类型, 测试可用假对象); 与 @cindy/mcps 的 FeishuBotLaneTransport 对齐。 */
 export type FeishuToolTransport = Pick<
   FeishuIM,
+  | 'cardBindingGeneration'
   | 'getService'
   | 'getBotAppId'
   | 'getOwnerOpenId'
@@ -69,6 +70,7 @@ export type FeishuToolTransport = Pick<
 >;
 
 export interface FeishuToolScope {
+  respondent?: string;
   channel: 'feishu';
   im: FeishuToolTransport;
   /** 连接 id(个人 bot 为 app_id; 伙伴连接为连接 id)。 */
@@ -88,8 +90,8 @@ export interface FeishuToolScope {
 
 /**
  * 企业微信 / 钉钉 / Discord 伙伴专线轮次，或无直通工具的 Telegram 轮次作用域:
- * 没有渠道直通工具,不带 transport,只回答「当前在哪个对话、这一轮是不是主人触发」
- * (伙伴技能读写与跨任务主人原话转交按它授权)。
+ * 没有渠道直通工具,不带 transport,只回答「当前在哪个对话、这一轮是不是用户触发」
+ * (伙伴技能读写与跨任务发起人原话转交按它授权)。
  */
 export interface LaneTurnScope {
   channel: 'wecom' | 'dingtalk' | 'discord' | 'wechat' | 'x' | 'telegram';
@@ -98,15 +100,15 @@ export interface LaneTurnScope {
   laneUserId: string;
   chatId: string;
   chatKind: 'direct' | 'group';
-  /** 触发本轮的是不是主人(与本轮权限策略同一判定, 不来自模型参数)。 */
+  /** 触发本轮的是不是用户(与本轮权限策略同一判定, 不来自模型参数)。 */
   requesterIsOwner: boolean;
   companion: boolean;
 }
 
 /**
- * 官方 Hook（Telegram / 飞书 / Slack / Discord）主人轮次的轻量作用域:
- * 不带个人 bot transport，只向宿主登记已核实的主人身份与落库消息锚点（inputClientId），
- * 让跨任务转交（send_to_session）和账号作用域工具识别出这是绑定主人的授权轮次。
+ * 官方 Hook（Telegram / 飞书 / Slack / Discord）本人轮次的轻量作用域:
+ * 不带个人 bot transport，只向宿主登记已核实的用户身份与落库消息锚点（inputClientId），
+ * 让跨任务转交（send_to_session）和账号作用域工具识别出这是绑定用户的授权轮次。
  */
 export interface HookTurnScope {
   channel: 'hook';

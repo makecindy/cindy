@@ -7,6 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleInvoke, type DeviceLinkIpcDeps } from '../../main/device-link/ipc';
+import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import { extractIpcError } from '../../shared/ipcError';
 import { GHOST_SETUP_MAX_INTERACTION_STEPS, GHOST_SETUP_MAX_STEPS } from '../../shared/ghost';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
@@ -715,6 +716,24 @@ describe('makerChatStore text delta batching', () => {
     for (const sessionId of MULTI_SESSION_IDS) makerChatStore.purgeSession(sessionId);
     for (const sessionId of LRU_SESSION_IDS) makerChatStore.purgeSession(sessionId);
     vi.useRealTimers();
+  });
+
+  // Unit, #15551: establish the source from the unopened task's persisted rows
+  // and terminal event. A separate task update must keep its completion badge.
+  it.each(['none', 'update', 'large-update', 'file'] as const)('scopes a group task completion with task-only output=%s', extra => {
+    const clientId = 'group-cindy:execution-1:1';
+    emitDbMessageCreated({ clientId, role: 'user', content: 'Question', createdAt: '2026-10-01T00:00:01Z' });
+    if (extra === 'file') emitDbMessageCreated({ clientId: 'write', role: 'tool_use', toolUseId: 'write-file',
+      content: JSON.stringify({ toolName: 'Write', toolInput: { file_path: '/work/report.txt', content: 'Report' } }),
+      createdAt: '2026-10-01T00:00:02Z' });
+    if (extra === 'update' || extra === 'large-update') emitDbMessageCreated({ clientId: 'report', role: 'assistant',
+      content: extra === 'large-update' ? 'x'.repeat(150_000) : 'Private report',
+      createdAt: '2026-10-01T00:00:02Z' });
+    emitDbMessageCreated({ clientId: 'result', role: 'assistant', content: 'Answer',
+      createdAt: '2026-10-01T00:00:03Z', agentMeta: { replyToClientId: clientId, turnCompleted: true } });
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'done', source: 'codex',
+      agentMeta: { replyToClientId: clientId }, data: {} } });
+    expect(makerChatStore.getLastGroupTaskReply(SESSION_ID)).toEqual(extra === 'none' ? { clientId, content: 'Answer', answerId: 'result' } : undefined);
   });
 
   // #11113 / unit: terminal events can arrive without a running render or text.
@@ -2631,7 +2650,7 @@ describe('makerChatStore text delta batching', () => {
     ]);
   });
 
-  it('keeps 1000 ordinary text deltas batched to at most two store commits after the 32ms timer', () => {
+  it('keeps 1000 ordinary text deltas batched to at most two store commits after the 16ms timer', () => {
     let notifyCount = 0;
     const unsubscribe = makerChatStore.subscribe(SESSION_ID, () => {
       notifyCount += 1;
@@ -2641,7 +2660,7 @@ describe('makerChatStore text delta batching', () => {
       emitTextDelta('x');
     }
 
-    vi.advanceTimersByTime(31);
+    vi.advanceTimersByTime(15);
     expect(notifyCount).toBe(0);
     expect(makerChatStore.getSnapshot(SESSION_ID).messages).toHaveLength(0);
 
@@ -2656,6 +2675,44 @@ describe('makerChatStore text delta batching', () => {
     ]);
 
     unsubscribe();
+  });
+
+  it('does not wake global subscribeAll listeners on pure streaming text continuation deltas', () => {
+    // Establish initial session slice and running status first.
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: { type: 'status', source: 'codex', data: { isRunning: true } },
+    });
+    emitTextDelta('Hello');
+    vi.advanceTimersByTime(16);
+
+    let globalNotifies = 0;
+    let sessionNotifies = 0;
+    const unsubGlobal = makerChatStore.subscribeAll(() => {
+      globalNotifies += 1;
+    });
+    const unsubSession = makerChatStore.subscribe(SESSION_ID, () => {
+      sessionNotifies += 1;
+    });
+
+    emitTextDelta(' world');
+    vi.advanceTimersByTime(16);
+    emitTextDelta('!');
+    vi.advanceTimersByTime(16);
+
+    expect(sessionNotifies).toBe(2);
+    expect(globalNotifies).toBe(0);
+    expect(makerChatStore.getSnapshot(SESSION_ID).streamingText).toBe('Hello world!');
+
+    // Terminal / status transitions must still wake global listeners immediately.
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: { type: 'done', source: 'codex', data: {} },
+    });
+    expect(globalNotifies).toBeGreaterThanOrEqual(1);
+
+    unsubGlobal();
+    unsubSession();
   });
 
   it('coalesces 1000 high-frequency thinking updates into one subscriber notification', () => {
@@ -2959,6 +3016,103 @@ describe('makerChatStore text delta batching', () => {
       broadcastRow(sessionId, 'bg-row-30', 'row-30', 31);
       expect(makerChatStore.getSnapshot(sessionId).messages.length).toBeLessThanOrEqual(10);
     });
+
+    // listMessage:true 的远端后台推送过去会写 _lastViewedAt，误把未打开会话当成「用户看过」
+    // 从而彻底绕过 MEM-OPT-3。修复后必须照常按 10 条 / 128KB 裁剪，同时保留 _lastViewedAt 供软淘汰回收。
+    it('still caps unopened online remote sessions that receive listMessage pushes', () => {
+      const sessionId = backgroundSession('background-remote-list-msg');
+      remoteProjectsStore.setDeviceSessions('device-1', 'Online Mac', [
+        { id: sessionId, status: 'active', title: 'Remote list task' } as Session,
+      ]);
+
+      onRemotePush?.({
+        deviceId: 'device-1',
+        channel: 'local-db:messages:created',
+        payload: {
+          sessionId,
+          listMessage: true,
+          message: serverMessage({
+            id: 'list-huge',
+            clientId: 'list-huge',
+            sessionId,
+            role: 'assistant',
+            content: 'x'.repeat(300 * 1024),
+            createdAt: new Date(Date.UTC(2026, 10, 12, 0, 0, 0)).toISOString(),
+          }),
+        },
+      });
+      for (let index = 1; index <= 30; index += 1) {
+        onRemotePush?.({
+          deviceId: 'device-1',
+          channel: 'local-db:messages:created',
+          payload: {
+            sessionId,
+            listMessage: true,
+            message: serverMessage({
+              id: `list-row-${index}`,
+              clientId: `list-row-${index}`,
+              sessionId,
+              role: 'assistant',
+              content: `list-${index}`,
+              createdAt: new Date(Date.UTC(2026, 10, 12, 0, 0, index)).toISOString(),
+            }),
+          },
+        });
+      }
+
+      const rows = makerChatStore.getSnapshot(sessionId).messages;
+      expect(makerChatStore.__activeViewTest.getLastViewedAt(sessionId)).toBeDefined();
+      expect(rows.length).toBeLessThanOrEqual(10);
+      expect(rows.some((row) => typeof row.content === 'string' && row.content.length > 100 * 1024)).toBe(false);
+      expect(rows[rows.length - 1]?.content).toBe('list-30');
+    });
+
+    // 后台流式生成期间（streamingClientId !== null）必须保住当前流式气泡，
+    // 但不能豁免前面堆积的已完成历史/大体积工具行，否则多任务并发流式会把渲染器堆顶爆。
+    it('caps older completed rows while preserving the active streaming row on an unopened session', () => {
+      const sessionId = backgroundSession('background-streaming-cap');
+      emitTextDelta('partial-reply', sessionId, 'stream-row');
+      vi.advanceTimersByTime(32);
+
+      const after = Date.now() + 60_000;
+      broadcastRow(sessionId, 'bg-huge-while-streaming', 'x'.repeat(300 * 1024), 0, new Date(after).toISOString());
+      for (let index = 1; index <= 30; index += 1) {
+        broadcastRow(sessionId, `bg-row-${index}`, `row-${index}`, index, new Date(after + index).toISOString());
+      }
+
+      const rows = makerChatStore.getSnapshot(sessionId).messages;
+      expect(rows.some((row) => row.clientId === 'stream-row')).toBe(true);
+      expect(rows.length).toBeLessThanOrEqual(11);
+      expect(rows.some((row) => typeof row.content === 'string' && row.content.length > 100 * 1024)).toBe(false);
+      expect(rows[rows.length - 1]?.content).toBe('row-30');
+    });
+
+    // 后台未打开会话连续收到实时 tool_use / tool_result（maker:event）时同样需要即时裁剪，
+    // 不能等到下一条非流式 DB 回声才回收。
+    it('caps live maker:event tool bursts on an unopened background session', () => {
+      const sessionId = backgroundSession('background-live-tools');
+
+      for (let index = 0; index < 25; index += 1) {
+        onEvent?.({
+          sessionId,
+          persistId: `live-tool-${index}`,
+          event: {
+            type: 'tool_use',
+            source: 'codex',
+            data: {
+              toolUseId: `tu-${index}`,
+              toolName: 'Write',
+              input: { file_path: `/tmp/f-${index}.ts`, content: index === 0 ? 'y'.repeat(300 * 1024) : `body-${index}` },
+            },
+          },
+        });
+      }
+
+      const rows = makerChatStore.getSnapshot(sessionId).messages;
+      expect(rows.length).toBeLessThanOrEqual(10);
+      expect(rows.some((row) => row.clientId === 'live-tool-0')).toBe(false);
+      expect(rows[rows.length - 1]?.clientId).toBe('live-tool-24');
+    });
   });
 
   it('flushes a pending high-frequency batch immediately when terminal done arrives', () => {
@@ -2994,7 +3148,7 @@ describe('makerChatStore text delta batching', () => {
       emitTextDelta(`s${index}`, sessionId);
     }
 
-    vi.advanceTimersByTime(32);
+    vi.advanceTimersByTime(16);
 
     const flushedAfterFirstTick = MULTI_SESSION_IDS.filter(
       (sessionId) => makerChatStore.getSnapshot(sessionId).messages.length > 0,
@@ -3004,7 +3158,7 @@ describe('makerChatStore text delta batching', () => {
       expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
     }
 
-    vi.advanceTimersByTime(32);
+    vi.advanceTimersByTime(16);
     for (const [index, sessionId] of MULTI_SESSION_IDS.entries()) {
       expect(makerChatStore.getSnapshot(sessionId).messages).toEqual([
         expect.objectContaining({
@@ -3360,7 +3514,11 @@ describe('makerChatStore text delta batching', () => {
 
     const snap = makerChatStore.getSnapshot(SESSION_ID);
     expect(snap.error).toBeNull();
-    expect(snap.recoverableError).toBe('transient retry');
+    expect(snap.recoverableError).toBeNull();
+    expect(snap.messages).toContainEqual(expect.objectContaining({
+      systemCardType: 'auto-resume-pending',
+      systemCardData: expect.objectContaining({ recoveryAction: 'retry' }),
+    }));
     expect(snap.agentStatus.isRunning).toBe(true);
     expect(snap.pendingQueue).toHaveLength(1);
     expect(snap.messages.some((m) => m.role === 'user' && m.content === 'next')).toBe(false);
@@ -5646,6 +5804,23 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toEqual([]);
   });
 
+  // #14549, unit: controls in the remote Worker view must address its pinned device and actual session.
+  it.each(['retry', 'withdraw'] as const)('routes a Worker queue-head %s to its execution device', async action => {
+    remoteProjectsStore.pinSessionOrigin('windows-worker', SESSION_ID);
+    const head = activeTurnRecoveryItem('A', 'a');
+    const next = activeTurnRecoveryItem('B', 'b');
+    onInputProjection?.(projection(SESSION_ID, {
+      pendingQueue: [head, next], recovery: { kind: 'queue-head', clientId: head.clientId },
+    }));
+    deviceLinkInvoke.mockResolvedValue(projection(SESSION_ID, { pendingQueue: [next] }));
+    if (action === 'retry') await makerChatStore.retryLastError(SESSION_ID);
+    else await makerChatStore.removeFromQueue(SESSION_ID, head.clientId);
+    const channel = action === 'retry' ? 'maker:input:retry-last-error' : 'maker:input:remove';
+    expect(deviceLinkInvoke.mock.calls.filter(([, name]) => name === channel)).toMatchObject([
+      ['windows-worker', channel, expect.arrayContaining(action === 'retry' ? [SESSION_ID] : [SESSION_ID, head.clientId])],
+    ]);
+  });
+
   // Unit regression: remove B captured A before a second device withdrew A.
   it('ignores an older remove response after a newer withdrawal push', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
@@ -5981,6 +6156,23 @@ describe('makerChatStore text delta batching', () => {
       expect.objectContaining({ clientId, content: 'materialized steer' }),
     ]);
     expect(makerChatStore.getSnapshot(SESSION_ID).messages[0]?.isPendingPersist).toBeUndefined();
+  });
+
+  // #15619: a staged transcript row can arrive on either side of the recovery projection.
+  it.each(['history-first', 'queue-first'])('keeps a paused batch actionable until host removal (%s)', order => {
+    const item = { ...activeTurnRecoveryItem(), pendingBatchDispatch: true as const };
+    const publishQueue = () => onInputProjection?.(projection(SESSION_ID, { pendingQueue: [item], queuePaused: true }));
+    const publishHistory = () => emitDbMessageCreated({
+      clientId: item.clientId, role: 'user', content: item.text, createdAt: '2026-08-02T00:00:00.000Z',
+    });
+    if (order === 'history-first') { publishHistory(); publishQueue(); }
+    else { publishQueue(); publishHistory(); }
+    const state = makerChatStore.getSnapshot(SESSION_ID);
+    expect(state.pendingQueue.map(row => row.clientId)).toEqual([item.clientId]);
+    expect(state.queuePaused).toBe(true);
+    expect(state.messages.filter(row => row.clientId === item.clientId)).toHaveLength(1);
+    onInputProjection?.(projection(SESSION_ID));
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toEqual([]);
   });
 
   it('ignores a stale device-link queue projection after the DB message persists', async () => {
@@ -8328,7 +8520,7 @@ describe('makerChatStore text delta batching', () => {
   it('hydrates existing runtime messages with authoritative DB-created timestamps', () => {
     vi.setSystemTime(new Date('2026-06-15T00:00:30.000Z'));
     emitTextDelta('draft');
-    vi.advanceTimersByTime(32);
+    vi.advanceTimersByTime(16);
 
     const runtime = makerChatStore.getSnapshot(SESSION_ID).messages[0];
     expect(runtime).toEqual(
@@ -8336,7 +8528,7 @@ describe('makerChatStore text delta batching', () => {
         clientId: 'assistant-1',
         role: 'assistant',
         content: 'draft',
-        createdAt: '2026-06-15T00:00:30.032Z',
+        createdAt: '2026-06-15T00:00:30.016Z',
       }),
     );
 
@@ -8917,6 +9109,71 @@ describe('makerChatStore text delta batching', () => {
       }),
     );
     expect(hydrated.remoteContentTruncated).toBeUndefined();
+  });
+
+  // #15873: an old controller fallback may omit ACP locations. Select the same
+  // authoritative row for input and presentation on duplicate or out-of-order pages.
+  it('keeps ACP locations with retained full input and accepts later full corrections', () => {
+    const map = (path: string | null | undefined, truncated: boolean, kind: string | null = 'read') => makerChatStore.__mapServerMessagesForTest([{
+      id: 'm', clientId: 'c', sessionId: SESSION_ID, role: 'tool_use', toolUseId: 'r',
+      content: { toolName: 'File', ...(kind ? { acpKind: kind } : {}), ...(path === undefined ? {} : { acpLocations: path === null ? [] : [{ path }] }),
+        input: { path: '/repo/wrong.js' } },
+      agentMeta: truncated ? { remoteContentTruncated: true } : null, createdAt: '2026-06-15T00:00:00Z',
+    }])[0];
+    const merge = makerChatStore.__hydratePersistedMessageForTest;
+    const oldPage = map(undefined, true);
+    const exact = '/repo/' + 'a'.repeat(1032) + '.js';
+    const withLateKind = merge(map(exact, false, null), oldPage);
+    const withLatePath = merge(map(undefined, false), map('/late.js', true, null));
+    for (const [merged, path] of [[withLateKind, exact], [withLatePath, '/late.js']] as const) {
+      expect(describeToolUse('File', merged.toolInput, merged)).toMatchObject({ kind: 'file', filePath: path });
+    }
+    expect(merge(map(null, false, null), map('/stale.js', true)).acp).toEqual({ kind: 'read', path: null });
+    let row = map('/repo/first.js', false);
+    for (const incoming of [oldPage, oldPage]) {
+      row = merge(row, incoming);
+      expect(row.acp?.path).toBe('/repo/first.js');
+    }
+    const late = map('/repo/late.js', true);
+    for (const cached of [{ ...row, acp: undefined }, map(undefined, false)]) {
+      const filled = merge(cached, late);
+      expect(filled.acp).toEqual(late.acp);
+      expect(filled.toolInput).toBe(cached.toolInput);
+      expect(merge(filled, late).acp).toEqual(late.acp);
+    }
+    const edit = { ...row, acp: { kind: 'edit' } };
+    expect(merge(edit, late).acp).toEqual(edit.acp);
+    const mcp = { ...row, acp: undefined, mcpToolName: 'mcp:server:original' };
+    expect(merge(mcp, late).acp).toBeUndefined();
+    expect(merge(mcp, { ...late, mcpToolName: 'mcp:server:stale' }).mcpToolName).toBe(mcp.mcpToolName);
+    const excerpt = { ...late, toolInput: { argument: 'x'.repeat(4096) } };
+    const updated = { ...excerpt, acp: { kind: 'edit', path: '/current.js' } };
+    for (const prior of [oldPage, late]) {
+      const accepted = merge(prior, updated);
+      expect(accepted.toolInput).toBe(updated.toolInput);
+      expect(accepted.acp).toEqual(updated.acp);
+      expect(merge(accepted, late).acp).toEqual(updated.acp);
+    }
+    expect(merge(late, { ...excerpt, acp: { kind: 'read', path: null } }).acp?.path).toBeNull();
+    const detail = merge({ ...mcp, payloadCompacted: true }, excerpt, { explicitDetail: true });
+    expect(detail.mcpToolName).toBe(mcp.mcpToolName);
+    expect(detail.toolInput).toBe(excerpt.toolInput);
+    expect(detail.payloadCompacted).toBeUndefined();
+    expect(merge(mcp, map(undefined, false)).mcpToolName).toBeUndefined();
+    const slim = merge({ ...row, payloadCompacted: true }, oldPage);
+    expect(slim.payloadCompacted).toBe(true);
+    expect(slim.acp?.path).toBe('/repo/first.js');
+    row = merge(slim, map('/repo/new.js', false));
+    expect(row.payloadCompacted).toBeUndefined();
+    expect(merge(row, map('/repo/first.js', true)).acp?.path).toBe('/repo/new.js');
+    expect(merge(row, map(undefined, false)).acp?.path).toBeUndefined();
+    row = merge(row, map(null, false));
+    for (const incoming of [late, late]) {
+      row = merge(row, incoming);
+      expect(describeToolUse('File', row.toolInput, { acp: row.acp })).toMatchObject({ filePath: '/repo/wrong.js' });
+      expect(describeToolUse('File', {}, { acp: row.acp })).toMatchObject({ filePath: '' });
+    }
+    expect(merge(row, map('/repo/replacement.js', false)).acp?.path).toBe('/repo/replacement.js');
   });
 
   it('allows richer truncated tool_use input to replace forced compact history', () => {

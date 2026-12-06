@@ -1,0 +1,24 @@
+---
+title: "Connect your phone to your computer"
+description: "Scan to sign in, find the computer on your phone and continue a task."
+sidebar:
+  order: 1
+sources:
+  - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
+  - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
+  - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
+  - "apps/mobile/src/auth/**"
+  - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/session/HomeSurface.tsx"
+verified: 2026-12-02
+verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+---
+
+1. Sign in on the computer. Click the phone icon **Download Cindy Mobile** by your avatar at the bottom of the sidebar to open **Control Cindy Remotely**.
+2. Install the same Cindy edition on the phone. When the desktop invites you to scan with the Cindy app, scan inside the app, check the device name on the computer and click **Allow**. Click **Refresh** if the code expires. If the QR code opens a download page instead, install the app and sign in with the same account.
+3. Look for **Allow same-account devices to control this machine** in the desktop dialog. If it shows **Enable**, open it and turn on the permission.
+4. Keep Cindy running and the computer online. On the phone, select the computer in the devices list, open an existing task and send a message. The same message should appear in the desktop task.
+
+If the computer is missing, check the account and edition on both devices and make sure the computer is awake. To see or operate the screen, [enable remote desktop](/docs/en/devices/remote-desktop/).
+
+Tap the device name above the task list to change which tasks you see. A checkmark marks the current device. Other devices show their icons. To change one, open **Manage devices** at the bottom of the menu, select the computer, then tap **Edit icon**. Choose a preset or a photo, or restore automatic detection. The choice is saved for the current account on this phone.

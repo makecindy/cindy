@@ -2,18 +2,18 @@
  * cindy_telegram_bot —— Agent 在 Telegram 轮次里直接驱动 Bot API。
  *
  * 作用域不来自模型参数:渠道在 provider 开始这一轮前登记 `ChannelToolScope`
- * (当前 chat / 触发者是不是主人 / 这条连接自己的 transport), 终态释放
+ * (当前 chat / 触发者是不是用户 / 这条连接自己的 transport), 终态释放
  * (im/shared/channelToolScope.ts)。没有活跃作用域的调用一律 fail closed ——
  * 桌面任务、官方 hook 会话、轮次结束后的迟到调用都调不动任何 chat。
  * 已接线的后台回报另有发送媒体的租约，不授予上述渠道 API 或请求者身份。
  *
  * 目标 chat 的纪律:
  *   - 具名工具永远发到本轮所在的 chat / topic(不接受 chat_id 参数);
- *   - `call_api` 默认把 chat_id 钉在当前 chat。只有**主人私聊**触发的轮次允许指定别的
- *     chat_id(群轮次即使主人触发也不放开 —— 群窗口 / 引用块把成员可控文本注入主人轮次,
- *     注入可借主人身份把内容发到别的群; 与群历史检索 2026-07-30 的裁决同一信任模型);
- *   - 非主人触发的轮次只能用「只读 + 发消息」这一类方法, 管理动作(踢人 / 禁言 / 改群 /
- *     删消息 / 置顶 / 退群)需要主人触发, 否则 PERMISSION_DENIED;
+ *   - `call_api` 默认把 chat_id 钉在当前 chat。只有**本人私聊**触发的轮次允许指定别的
+ *     chat_id(群轮次即使用户触发也不放开 —— 群窗口 / 引用块把成员可控文本注入本人轮次,
+ *     注入可借用户身份把内容发到别的群; 与群历史检索 2026-07-30 的裁决同一信任模型);
+ *   - 非本人触发的轮次只能用「只读 + 发消息」这一类方法, 管理动作(踢人 / 禁言 / 改群 /
+ *     删消息 / 置顶 / 退群)需要用户触发, 否则 PERMISSION_DENIED;
  *   - 与长轮询抢更新 / 改 webhook / 注销的方法(getUpdates、setWebhook…)任何人都不能调。
  *
  * 出站回流: 经这里发出的消息与 transport 自己发的一样进群窗口, 下一轮群上下文里才看得到
@@ -53,8 +53,8 @@ const HARD_BLOCKED_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * 非主人触发的轮次允许的 call_api 方法前缀: 读信息、发消息、改自己发的消息、应答回调。
- * 其余(ban / restrict / promote / set*Chat* / pin / delete / leaveChat / 论坛话题管理…)需要主人触发。
+ * 非本人触发的轮次允许的 call_api 方法前缀: 读信息、发消息、改自己发的消息、应答回调。
+ * 其余(ban / restrict / promote / set*Chat* / pin / delete / leaveChat / 论坛话题管理…)需要用户触发。
  */
 const GUEST_ALLOWED_METHOD_RE =
   /^(get[A-Z]\w*|send[A-Z]\w*|copyMessages?|forwardMessages?|editMessage\w*|setMessageReaction|answer\w*|stopPoll|stopMessageLiveLocation)$/;
@@ -287,11 +287,11 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
         if (!path.isAbsolute(absPath)) {
           return result({ ok: false, errorCode: 'PATH_NOT_ABSOLUTE', error: 'path 必须是绝对路径' }, true);
         }
-        // 非主人触发的轮次只能发本任务工作目录里的文件: 群成员不能借 bot 把本机任意文件发进群。
+        // 非本人触发的轮次只能发本任务工作目录里的文件: 群成员不能借 bot 把本机任意文件发进群。
         // 两端都按 realpath 判定(工作目录里指向外面的 symlink 也拦), 出站用校验过的真实路径。
         if ((scope && !scope.requesterIsOwner) || replyScope?.requesterIsOwner === false) {
           const real = await realPathWithinDir(deps.getSessionContext().workingDir, absPath);
-          if (!real) return denied('非主人触发的轮次只能发送当前任务工作目录内的文件。');
+          if (!real) return denied('非绑定用户触发的轮次只能发送当前任务工作目录内的文件。');
           uploadPath = real;
         }
       }
@@ -417,7 +417,7 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
 
   server.tool(
     'pin_message',
-    '在当前群置顶 / 取消置顶一条消息(需要 bot 有置顶权限; 只有主人触发的轮次可用)。',
+    '在当前群置顶 / 取消置顶一条消息(需要 bot 有置顶权限; 只有绑定用户本人触发的轮次可用)。',
     {
       message_id: z.string().optional().describe('默认 = 触发本轮的消息'),
       unpin: z.boolean().optional().describe('true = 取消置顶'),
@@ -426,7 +426,7 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
     async ({ message_id, unpin, disable_notification }) => {
       const scope = scopeOf();
       if (!scope) return noScope();
-      if (!scope.requesterIsOwner) return denied('置顶 / 取消置顶需要主人触发的轮次。');
+      if (!scope.requesterIsOwner) return denied('置顶 / 取消置顶需要绑定用户本人触发的轮次。');
       const target = nativeMessageId(message_id, scope.triggerMessageId);
       if (target === null) return result({ ok: false, errorCode: 'INVALID_MESSAGE_ID' }, true);
       const method = unpin ? 'unpinChatMessage' : 'pinChatMessage';
@@ -445,14 +445,14 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
 
   server.tool(
     'delete_message',
-    '删除当前对话里的一条消息(bot 自己发的, 或群里有删消息权限时别人发的; 只有主人触发的轮次可用)。',
+    '删除当前对话里的一条消息(bot 自己发的, 或群里有删消息权限时别人发的; 只有绑定用户本人触发的轮次可用)。',
     {
       message_id: z.string().min(1),
     },
     async ({ message_id }) => {
       const scope = scopeOf();
       if (!scope) return noScope();
-      if (!scope.requesterIsOwner) return denied('删除消息需要主人触发的轮次。');
+      if (!scope.requesterIsOwner) return denied('删除消息需要绑定用户本人触发的轮次。');
       const target = nativeMessageId(message_id, '');
       if (target === null) return result({ ok: false, errorCode: 'INVALID_MESSAGE_ID' }, true);
       try {
@@ -466,7 +466,7 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
 
   server.tool(
     'call_api',
-    '直接调用任意 Telegram Bot API 方法(https://core.telegram.org/bots/api), 具名工具没覆盖的都走这里: sendLocation / sendContact / sendDice / sendChatAction / editMessageText / forwardMessage / getChatMember / createForumTopic / banChatMember / setChatTitle …。params 里不传 chat_id 时默认当前对话; 群轮次只能操作当前群; 非主人触发只允许读取与发送类方法。',
+    '直接调用任意 Telegram Bot API 方法(https://core.telegram.org/bots/api), 具名工具没覆盖的都走这里: sendLocation / sendContact / sendDice / sendChatAction / editMessageText / forwardMessage / getChatMember / createForumTopic / banChatMember / setChatTitle …。params 里不传 chat_id 时默认当前对话; 群轮次只能操作当前群; 非绑定用户触发只允许读取与发送类方法。',
     {
       method: z.string().regex(/^[a-zA-Z]{2,64}$/).describe('Bot API 方法名, 如 sendLocation'),
       params: z.record(z.string(), z.unknown()).optional().describe('方法参数(JSON 对象), 与 Bot API 文档同名'),
@@ -478,7 +478,7 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
         return denied(`${method} 会干扰 bot 自身的连接, 不开放。`);
       }
       if (!scope.requesterIsOwner && !GUEST_ALLOWED_METHOD_RE.test(method)) {
-        return denied(`${method} 属于管理类动作, 需要主人触发的轮次。`);
+        return denied(`${method} 属于管理类动作, 需要绑定用户本人触发的轮次。`);
       }
       const input: Record<string, unknown> = { ...(params ?? {}) };
       const ownerDm = scope.requesterIsOwner && scope.chatKind === 'direct';
@@ -486,7 +486,7 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
         const given = input[key];
         if (given === undefined) continue;
         if (String(given) !== scope.chatId && !ownerDm) {
-          return denied(`${key} 只能是当前对话(${scope.chatId}); 要操作别的 chat 请在私聊里让主人发起。`);
+          return denied(`${key} 只能是当前对话(${scope.chatId}); 要操作别的 chat 请在私聊里由绑定用户发起。`);
         }
       }
       // 不带 chat_id 的方法默认落在当前对话; topic id 只补给发送类方法(其它方法不认这个参数)。

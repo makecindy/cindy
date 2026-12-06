@@ -35,7 +35,7 @@
 桌面端原生崩溃转储只保留在本地，不会自动上传；诊断日志可手动上传，另外有默认关闭的
 「崩溃时自动上传」选项，上传均须通过隐私同意门槛。详见
 [心跳实现](../apps/desktop/src/main/heartbeatService.ts)与
-[日志上报规则](dev-rules/log-upload-and-redaction.md)。
+`apps/desktop/src/main/logger.ts` 的日志脱敏逻辑。
 
 **从源码自行构建**时不必保留统计：
 
@@ -43,5 +43,5 @@
   仍须满足同意与开关条件。自行打包的桌面版与官方包使用相同统计门槛，可在设置中关闭；
 - 移动端未注入 TapDB 配置（`clientId` / `clientToken`）时不会初始化 SDK。
   这不等于所有源码构建都默认关闭：自建正式发布流程要求配置非空，本地开发允许留空，
-  见[移动端构建说明](../apps/mobile/docs/simulator-debugging.md)。
+  见根 `package.json` 的 `pnpm mobile:*` 脚本。
 

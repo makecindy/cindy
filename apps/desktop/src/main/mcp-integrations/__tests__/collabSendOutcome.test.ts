@@ -44,6 +44,12 @@ const mockState = vi.hoisted(() => ({
     sendFile: vi.fn(async () => ({ ok: true, messageId: 'om_companion_file' })),
   },
   wechat: { sendText: vi.fn() },
+  remoteSsh: {
+    getRemoteSshPoolHydrated: vi.fn(),
+    remoteSshConfigProblem: vi.fn(() => null as string | null),
+    isRemoteHostKeyKnown: vi.fn(async (_hostname: string, _port: number, _hostKeyAlias?: string) => false),
+    ensureRemoteHostReady: vi.fn(async (_id: string, _options?: unknown) => undefined),
+  },
 }));
 
 vi.mock('electron', () => ({
@@ -148,10 +154,22 @@ vi.mock('../../localDb/chatHistorySearch.js', () => ({
   searchChatHistoryHybrid: vi.fn(),
 }));
 
+vi.mock('../../remote-ssh/index.js', () => ({
+  setRemoteFileBrowserEndpointInvalidator: vi.fn(),
+  redactSshSensitiveText: (_config: unknown, text: string) => text,
+  getRemoteSshPoolHydrated: () => mockState.remoteSsh.getRemoteSshPoolHydrated(),
+  remoteSshConfigProblem: () => mockState.remoteSsh.remoteSshConfigProblem(),
+  isRemoteHostKeyKnown: (hostname: string, port: number, hostKeyAlias?: string) =>
+    mockState.remoteSsh.isRemoteHostKeyKnown(hostname, port, hostKeyAlias),
+  ensureRemoteHostReady: (id: string, options?: unknown) =>
+    mockState.remoteSsh.ensureRemoteHostReady(id, options),
+}));
+
 import {
   logCollabDispatchFailure,
   resolveCollabDispatchResult,
 } from '../../maker-ipc/collabSendOutcome.js';
+import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
 import { createDesktopMcpProviders } from '../mcp-providers.js';
 import * as sessionMeta from '../../localDb/ipc/sessions.js';
 import * as companionCloud from '../../companion-cloud/runtime.js';
@@ -380,6 +398,34 @@ describe('collab send outcome semantics', () => {
     mockState.invitationInput = null;
     mockState.invitationOwner = true;
     vi.clearAllMocks();
+  });
+
+  // #7720, unit: the service can reject after admission. Exercise the Desktop
+  // provider that translates that rejection into the local tool result.
+  it('preserves genuine authorization errors from local send_to_session', async () => {
+    const accepted = {
+      ok: true, targetSessionId: 'target', agentKind: 'codex', wakeKind: 'already-active',
+      targetTitle: null, targetLastUserSendAt: null,
+    };
+    const expired = new TaskActionAuthorizationError();
+    const lookalike = Object.assign(new Error(expired.message), { code: expired.code });
+    mockState.collabService = createCollabService({
+      sendToSession: vi.fn().mockResolvedValueOnce(accepted)
+        .mockRejectedValueOnce(expired).mockRejectedValueOnce(lookalike),
+    });
+    createDesktopMcpProviders({
+      botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never, invokeRemote: vi.fn(),
+    });
+    const helper = mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps;
+    const request = { targetSessionId: 'target', dispatcherSessionId: 'source', message: 'hello' };
+    await expect(helper.sendToSession!(request)).resolves.toEqual(accepted);
+    await expect(helper.sendToSession!(request)).resolves.toEqual({
+      ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: expired.message,
+    });
+    await expect(helper.sendToSession!(request)).resolves.toEqual({
+      ok: false, errorCode: 'INTERNAL', message: lookalike.message,
+    });
   });
 
   // #12112, unit: a move requested in chat must surface the same skill and upgrade action as the settings UI.
@@ -1174,5 +1220,76 @@ it('admits only a live owner input targeting its own active private lane', async
     commitVolatileAppSession('signed-out');
     userData.mockRestore();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('forwards HostKeyAlias from remote SSH pool into isRemoteHostKeyKnown without leaking it in list_machines', async () => {
+  const exec = vi.fn(async () => ({
+    stdout: 'os=Linux\narch=x86_64\ncores=8\nMemTotal: 2048 kB\nMemAvailable: 1024 kB\nload=0.10\ndisk=200 100\n',
+  }));
+  const pool = {
+    list: () => [
+      {
+        config: {
+          id: 'cindy-studio',
+          hostname: '203.0.113.7',
+          port: 22,
+          user: 'fixture',
+          hostKeyAlias: 'cindy-device-fixture01',
+        },
+        status: 'ready',
+      },
+      {
+        config: {
+          id: 'plain-box',
+          hostname: '203.0.113.8',
+          port: 2222,
+          user: 'fixture',
+        },
+        status: 'disconnected',
+      },
+    ],
+    get: (id: string) => (id === 'cindy-studio' ? { exec } : undefined),
+  };
+  mockState.remoteSsh.getRemoteSshPoolHydrated.mockResolvedValue(pool);
+  mockState.remoteSsh.remoteSshConfigProblem.mockReturnValue(null);
+  mockState.remoteSsh.ensureRemoteHostReady.mockResolvedValue(undefined);
+  mockState.remoteSsh.isRemoteHostKeyKnown.mockClear();
+  mockState.remoteSsh.isRemoteHostKeyKnown.mockImplementation(
+    async (_hostname: string, _port: number, hostKeyAlias?: string) => hostKeyAlias === 'cindy-device-fixture01',
+  );
+
+  createDesktopMcpProviders({
+    botCapabilities,
+    getMakerMemoryManager: vi.fn(),
+    lspPool: {} as never,
+    pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+    invokeRemote: vi.fn(),
+    machineDirectory: {
+      listDevices: async () => [],
+      invokeStatus: async () => null,
+    },
+  });
+  const xdtHelper = mockState.capturedProvidersConfig?.xdtHelper as {
+    machines: {
+      list: (input: { callerSessionId: string }) => Promise<{
+        ok: boolean;
+        machines?: { ssh: Array<Record<string, unknown>> };
+      }>;
+    };
+  };
+
+  const result = await xdtHelper.machines.list({ callerSessionId: 'owner-session' });
+  expect(result.ok).toBe(true);
+  expect(mockState.remoteSsh.isRemoteHostKeyKnown.mock.calls).toEqual([
+    ['203.0.113.7', 22, 'cindy-device-fixture01'],
+    ['203.0.113.8', 2222, undefined],
+  ]);
+  expect(result.machines?.ssh).toEqual([
+    expect.objectContaining({ id: 'cindy-studio', availability: 'reachable', os: 'Linux', arch: 'x86_64' }),
+    expect.objectContaining({ id: 'plain-box', availability: 'unverified', os: null, arch: null, status: null }),
+  ]);
+  for (const item of result.machines?.ssh ?? []) {
+    expect('hostKeyAlias' in item).toBe(false);
   }
 });

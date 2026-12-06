@@ -6,6 +6,7 @@
 import { type AgentKind, type Provider } from '@cindy/model-providers';
 import { isCustomImageProvider, resolveCustomMediaConnection } from './customMediaConnection.js';
 export { isCustomImageProvider } from './customMediaConnection.js';
+import { resolveImageResultUrl } from '../cindy-media/imageResultUrl.js';
 import { normalizeImageParameters } from '../cindy-media/imageParameters.js';
 import {
   createGatewayImageClient,
@@ -81,6 +82,10 @@ export function createCustomImageChannel(opts: CustomImageChannelOptions): Image
         ? await client.editImage({ ...input, imagePaths: params.imagePaths }, params.signal)
         : await client.generateImage(input, params.signal);
     assertOwner();
+    const first = result.data[0];
+    if (typeof first?.url === 'string' && !first.b64_json) {
+      first.url = resolveImageResultUrl(first.url, binding.baseUrl);
+    }
     return result;
   };
 

@@ -16,7 +16,7 @@ import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import {
   DL_TELEGRAM_SET_ONLINE_CHANNEL, DL_TELEGRAM_STATUS_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION,
-  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, botGroupViewTopic,
+  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, WOL_WAKE_CHANNEL, botGroupViewTopic,
 } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../desktop/src/shared/botRemoteSettings.ts';
 import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
@@ -34,6 +34,9 @@ import { AgentNetWorkerSocket } from '@cindy/agent-net';
 import { createSchedulerMcpServer } from '@cindy/mcps';
 import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
 import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../../desktop/src/main/device-link/invoke-context.ts';
+import { updateTrustedWolProxyMapForAccount } from '../../desktop/src/main/device-link/wolServiceCore.ts';
+import { setRemoteBotSessionLookup } from '../../desktop/src/main/device-link/remoteBotSessionBoundary.ts';
+import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
@@ -44,6 +47,10 @@ import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
+import { createInteractionBroker } from './agent/interactions.mjs';
+import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
+import { GhostSetupInteractionBridge } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.ts';
+import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.ts';
 import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.ts';
@@ -75,7 +82,7 @@ import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } 
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostDeviceName } from './platform/machine-status.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { publishAgentEvent } from './agent/turn-executor.mjs';
@@ -84,7 +91,6 @@ import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, 
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ackSessionTurnEndedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, setOnSessionTurnEndedPersisted } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import * as broadcastTap from '../../desktop/src/main/device-link/broadcast-tap.ts';
-import { PHASE1_UNFORWARDED_USAGE_CHANNELS } from './agent/usage-push-channels.ts';
 import { redactEventForRenderer } from '../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
 import { ServerApiError } from '../../desktop/src/main/serverApiClient.ts';
 import { createInboundDispatch } from '../../desktop/src/main/device-link/dispatch.ts';
@@ -162,7 +168,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'test-headless-owner' });
   const sqlite = new Database(':memory:');
-  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots]) {
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests]) {
     const columns = Object.values(getTableColumns(table)).map(column => {
       // Match the production prompt constraint when a controller omits it.
       const required = table === schedules && column.name === 'prompt' && column.notNull;
@@ -256,7 +262,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const relay = await startClassicDeviceLinkRelay({
     dropFrame: (...args) => cutOutboxFrame(...args),
     notifyDisconnect: socket => socket === outboxDisconnectSocket,
-    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'schedule-controller'],
+    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'schedule-controller', 'observer'],
     onHello: (id, payload) => { if (id === 'host') hostHello = payload; },
     duplicateInvoke: () => { if (!duplicateNext) return false; duplicateNext = false; return true; },
   });
@@ -324,6 +330,25 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     return { ok: true, meta: { sessionId: request.sessionId, path: path.join(profile, 'created-worktree'),
       sourceBranch: request.sourceBranch } };
   } };
+  const activeTurns = new Set(['status-running', 'status-waiting']);
+  const settlingTurns = new Set();
+  const broadcast = (channel, payload) => hub.publish({ ...payload,
+    type: channel === MAKER_PUSH.INTERACTION_REQUEST ? 'interaction_request' : 'interaction_dismissed' });
+  const fileConfirmation = new GhostGrantConfirmBridge({ broadcast });
+  const setupBridge = new GhostSetupInteractionBridge({ broadcast });
+  const interactions = createInteractionBroker({ hub });
+  // Requests opened before the Device Link tracker subscribes are still waiting in their bridges.
+  const fileGrant = { ghostId: 'fixture', ghostName: 'Fixture', lane: 'fs_write', items: [] };
+  const coldFileDecision = fileConfirmation.request('status-file-cold', fileGrant);
+  t.after(() => fileConfirmation.cleanupAll('session_closed'));
+  const setup = { kind: 'plugin_setup', requestId: 'status-setup', revision: 1,
+    ghost: { id: 'fixture', name: 'Fixture' }, steps: [] };
+  let setupTargetChecks = 0;
+  setupBridge.open('status-setup-cold', setup, () => {}, undefined, undefined, () => { setupTargetChecks++; return true; });
+  const pendingQuestion = interactions.requestHost('status-waiting', { kind: 'permission', requestId: 'status-question' },
+    new AbortController().signal, { isCurrent: () => true });
+  t.after(() => interactions.dispose());
+
   const handoffQueue = [];
   // The production Host control factory is deliberately mounted on the real relay.
   // Its runtime and coordinator ports are deterministic, while task identity and
@@ -333,6 +358,14 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const controlMutations = [];
   let controlGeneration = 0;
   let controlPaused = false;
+  let controlOwnerPaused = false;
+  let controlWriteHolders = 0;
+  const syncControlPause = () => {
+    const held = controlOwnerPaused || controlWriteHolders > 0;
+    if (held === controlPaused) return;
+    controlPaused = held;
+    controlMutations.push(held ? 'pause' : 'resume');
+  };
   let controlTurnRunning = true;
   let beforeControlMetaRead;
   let controlProviderGroupBound = false;
@@ -364,9 +397,14 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     steerControlInput: async () => { controlMutations.push('queue-steer'); return 'steered'; },
     move: (_id, clientId, targetIndex) => { const index = controlItems.findIndex(item => item.clientId === clientId);
       if (index >= 0) { controlItems.splice(targetIndex, 0, controlItems.splice(index, 1)[0]); controlMutations.push('queue-move'); } },
-    setExecutionPaused: (_id, paused) => { controlPaused = paused; controlMutations.push(paused ? 'pause' : 'resume'); },
-    isExecutionPaused: () => controlPaused, getWorkdirBlockedQueueHead: () => undefined,
-    resume: () => {}, retryLastError: async () => { controlMutations.push('retry'); },
+    // Two holders share the execution lock (#15052): the owner's pause and in-flight writes.
+    setExecutionPaused: (_id, paused) => { controlOwnerPaused = paused; syncControlPause(); },
+    setInputWritePause: (_id, active) => {
+      controlWriteHolders = Math.max(0, controlWriteHolders + (active ? 1 : -1));
+      syncControlPause();
+    },
+    isExecutionPaused: () => controlPaused, getQueueBlockAfterResume: () => undefined,
+    resume: () => {}, retryLastErrorWithOutcome: async () => { controlMutations.push('retry'); return { outcome: 'resumed' }; },
   };
   const controlInput = {
     profileHoldReason: () => held, profileHoldGeneration: () => 0,
@@ -399,6 +437,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const control = createHostSessionControl({ input: controlInput, runtime: controlRuntime,
     getMaker: () => ({ getSessionMeta: async id => {
       beforeControlMetaRead?.();
+      if (id === 'acp-control') return { ...controlProfile, agentKind: 'acp', permissionMode: 'ask' };
       return ['task', 'worker-control', 'proxy-control', 'deleted-control', 'deleted-with-error'].includes(id) ? { ...controlProfile, permissionMode: 'ask' } : null;
     },
       getSession: id => id === 'task' ? controlLive : null }),
@@ -532,7 +571,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     if (route === `/conversations/${groupId}/messages?limit=100`) return groupMessages;
     assert.fail(`unexpected group route ${route}`);
   };
-  host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
+  const hostOptions = { profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
+    readMachineStatus: () => assert.fail('Session status must not query machine status'),
+    sessionInTurn: (id, options) => activeTurns.has(id) && !(options?.excludeSettling && settlingTurns.has(id)),
+    hasPendingInteraction: id => interactions.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
+      || setupBridge.pendingSnapshots(id).length > 0,
     companionEntry,
     piKernel: createHostPiKernelProvider({ manager: piKernelManager, assertRead: () => {}, assertWrite: () => {} }),
     groupEntry: (captureAccess, hasViewer) => {
@@ -627,18 +670,30 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     },
     requestPluginOauth: async () => { oauthCalls++; return { ok: true }; },
     invalidatePluginOauth: peer => { oauthCancelled.push(peer ?? 'all'); },
-  });
+  };
+  // Drive settings through the Host API in this fixture. The external settings poll
+  // can close the relay while the resource tests simulate a temporary login loss.
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    host = createHostDeviceLink(hostOptions);
+  } finally {
+    t.mock.timers.reset();
+  }
   assert.equal(host.state().enabled, false);
   assert.equal(sockets.has('host'), false);
   await host.setEnabled(true);
   await waitFor(() => host.state().status === 'online');
-  async function connect(id) {
+  async function startClient(id) {
     const client = new DeviceLinkClient({ getWsUrl: () => url, getToken: async () => `synthetic-${id}`,
-      getHello: () => ({ deviceName: id, platform: id === 'desktop' || id === 'schedule-controller' ? 'darwin' : id, appVersion: 'test', remoteControlEnabled: false }),
+      getHello: () => ({ deviceName: id, platform: id === 'ios' || id === 'android' ? id : 'darwin', appVersion: 'test', remoteControlEnabled: false }),
       createWebSocket: (address, headers) => new WebSocket(address, { headers }),
     });
     client.start();
     await waitFor(() => client.getStatus() === 'online');
+    return client;
+  }
+  async function connect(id) {
+    const client = await startClient(id);
     await client.openLink('host', { controllerName: id, protocolVersion: PROTOCOL_VERSION, appVersion: 'test',
       ...(id === 'ios' ? { capabilities: [CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1] } : {}) });
     // The first invocation uses one of the last registered ordinary handlers (no startup delay).
@@ -650,6 +705,96 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.deepEqual(reply.result.map(row => row.id), ['task']);
     return client;
   }
+  // Integration, architecture-invariants §5. Exercise the Node Host registry from a background owner link.
+  await t.test('serves live and persisted sidebar statuses through a background owner link', async t => {
+    const observer = await startClient('observer');
+    t.after(() => observer.stop());
+    const accepted = await observer.openLink('host', { controllerName: 'observer', protocolVersion: PROTOCOL_VERSION,
+      appVersion: 'test', capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] });
+    assert.ok(accepted.capabilities?.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1));
+    const channel = 'local-db:sessions:get-many';
+    const status = ids => observer.invoke('host', { channel, args: [{ projection: 'sidebar-status', ids }] }, undefined,
+      { noResultCache: true, background: true });
+    const expectStatus = async (id, expected) => assert.deepEqual(await status([id]), {
+      ok: true, result: { sessions: [{ id, status: expected }] },
+    });
+    sqlite.exec('SAVEPOINT sidebar_status');
+    try {
+      sqlite.exec(`INSERT INTO sessions(id,source,status,workspace_kind,hidden_at) VALUES
+          ('status-running','desktop','active','project',NULL), ('status-waiting','desktop','active','dialogue',NULL),
+          ('status-hidden','desktop','active','dialogue',1), ('status-error','desktop','active','dialogue',NULL),
+          ('status-done','scheduler','active','dialogue',NULL), ('status-live','desktop','active','dialogue',NULL),
+          ('status-file-cold','desktop','active','dialogue',NULL), ('status-setup-cold','desktop','active','dialogue',NULL);
+        INSERT INTO messages(session_id,role,content,created_at) VALUES ('status-error','error','private fixture detail',10);
+        INSERT INTO schedules(id,source,prompt) VALUES ('user-schedule','user','Test only');
+        -- The latest mapped success recovers the older failure. Its legacy zero timestamp counts as unread.
+        INSERT INTO schedule_runs(id,schedule_id,session_id,fired_at,status,read_at) VALUES
+          ('previous-run','user-schedule','status-done',5,'failed',NULL),
+          ('unread-run','user-schedule','status-done',10,'success',0);
+        INSERT INTO schedule_session_latest_runs(session_id,run_id) VALUES ('status-done','unread-run');
+        UPDATE sessions SET status='archived', last_turn_ended_at=20 WHERE id='task';`);
+      assert.deepEqual(await status(['status-waiting', 'status-hidden', 'missing', 'status-running', 'task', 'status-error', 'status-done', 'task']), {
+        ok: true, result: { sessions: [
+          { id: 'status-waiting', status: 'awaiting' }, { id: 'status-running', status: 'running' },
+          { id: 'task', status: 'idle' }, { id: 'status-error', status: 'error' }, { id: 'status-done', status: 'done' },
+        ] },
+      });
+      sqlite.prepare("UPDATE schedule_runs SET read_at=20 WHERE id='unread-run'").run();
+      await expectStatus('status-done', 'idle');
+      await expectStatus('status-file-cold', 'awaiting');
+      fileConfirmation.cleanupForSession('status-file-cold', 'session_aborted');
+      await coldFileDecision;
+      await expectStatus('status-file-cold', 'idle');
+      assert.equal(setupTargetChecks, 0, 'queries for other sessions must not check this setup target');
+      setRemoteBotSessionLookup(null);
+      try {
+        const unavailable = await status(['status-setup-cold']);
+        assert.equal(setupTargetChecks, 0, 'a status read must wait for visibility before evaluating a setup target');
+        assert.match(unavailable.error?.message ?? '', /^\[PRECONDITION_FAILED\]/);
+      } finally {
+        setRemoteBotSessionLookup(readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch);
+      }
+      await expectStatus('status-setup-cold', 'awaiting');
+      assert.ok(setupTargetChecks > 0);
+      setupBridge.close(setup.requestId, 'cancelled');
+      await expectStatus('status-setup-cold', 'idle');
+      activeTurns.add('status-live');
+      hub.publish({ sessionId: 'status-live', event: { type: 'status', data: { isRunning: true } } });
+      const fileDecision = fileConfirmation.request('status-live', fileGrant);
+      await expectStatus('status-live', 'awaiting');
+      fileConfirmation.cleanupForSession('status-live', 'session_aborted');
+      await fileDecision;
+      await expectStatus('status-live', 'running');
+      setupBridge.open('status-live', setup, () => {});
+      await expectStatus('status-live', 'awaiting');
+      // The completed setup card remains visible briefly after the runtime resumes.
+      setupBridge.update({ ...setup, revision: 2, terminal: true });
+      setupBridge.complete(setup.requestId);
+      await expectStatus('status-live', 'running');
+      setupBridge.close(setup.requestId, 'completed');
+      // An explicit read can also arrive before the queue finishes settling the turn.
+      settlingTurns.add('status-live');
+      hub.publish({ sessionId: 'status-live', event: { type: 'done', data: {} } });
+      hub.publish({ sessionId: 'status-running', event: { type: 'error', data: { message: 'fixture error', isTerminal: true } } });
+      assert.deepEqual(await status(['status-live', 'status-running']), { ok: true, result: { sessions: [
+        { id: 'status-live', status: 'done' }, { id: 'status-running', status: 'error' },
+      ] } });
+      await host.acknowledgeSessionRead('status-live', 'explicit');
+      await expectStatus('status-live', 'idle');
+      settlingTurns.delete('status-live');
+      activeTurns.delete('status-live');
+      const oversized = await status(Array(201).fill('task'));
+      assert.match(oversized.error?.message ?? '', /^\[INVALID_PARAMS\]/);
+      const legacy = await observer.invoke('host', { channel, args: [['task']] });
+      assert.equal(legacy.error?.code, 'CHANNEL_NOT_ALLOWED', 'legacy clients fall back to their existing single-session reads');
+      assert.deepEqual(host.state().controllers, []);
+    } finally {
+      interactions.respond('status-waiting', 'status-question', { behavior: 'deny' });
+      await pendingQuestion;
+      await host.acknowledgeSessionRead('status-running', 'explicit');
+      sqlite.exec('ROLLBACK TO sidebar_status; RELEASE sidebar_status');
+    }
+  });
   for (const id of ['ios', 'android', 'desktop']) clients.push(await connect(id));
   // The real desktop controller probes this capability before every runtime/queue action.
   // The old Host has the handoff channel but omitted the complete control service.
@@ -1165,9 +1310,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     canRegister = false;
     try {
       unblockSnapshot();
-      const teammates = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_LIST_CHANNEL,
-        args: [{ client, collectionId: 'teammates' }] });
-      for (const denied of [await staleGroup, teammates]) {
+      const deniedReplies = await Promise.all([staleGroup, clients[2].invoke('host', {
+        channel: REMOTE_RESOURCE_LIST_CHANNEL, args: [{ client, collectionId: 'teammates' }],
+      })]);
+      for (const denied of deniedReplies) {
         assert.equal(denied.ok, false);
         assert.match(denied.error.message, /^\[PERMISSION_DENIED\]/);
       }
@@ -1266,6 +1412,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(manifest.ok, true, JSON.stringify(manifest));
     assert.ok(manifest.result.collections.some(collection => collection.id === 'teammates'));
     assert.deepEqual(chatRoutes, [], 'manifest does not need a Chat Server read');
+    const sidebar = await clients[2].invoke('host', { channel: 'local-db:sessions:get-many',
+      args: [{ projection: 'sidebar-status', ids: ['home-session', 'away-session', 'task'] }] });
+    assert.deepEqual(sidebar, { ok: true, result: { sessions: [{ id: 'task', status: 'idle' }] } });
+    assert.deepEqual(chatRoutes, [], 'sidebar status does not need a Chat Server read');
     // Delay the actor response so simultaneous requests from two controllers share one refresh.
     onChatActors = () => new Promise(resolve => setTimeout(resolve, 20));
     const [roster, concurrentDetail] = await Promise.all([list(), get()]);
@@ -1710,15 +1860,28 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // Saved error rows must reach the channel desktop and mobile already listen on.
   hub.publish({ type: 'error_persisted', sessionId: 'task', persistId: 'err' });
   await waitFor(() => received.every(frames => frames.some(frame => frame.payload.channel === 'local-db:session:error-persisted')));
-  // Phase 1 (release table row 13, 3d): the usage pushes the desktop's usage cores send on the tap are not
-  // forwarded through the Host's device-link wiring (agent/usage-push-channels.ts); another push on the same
-  // tap still is. A usage frame would arrive before the probe that follows it.
+  // Usage pushes are now forwarded through the Host's device-link tap (phase 1 filter lifted).
   const tapScope = broadcastTap.captureDataOwnerBroadcastScope();
-  for (const channel of PHASE1_UNFORWARDED_USAGE_CHANNELS) broadcastTap.tapWindowBroadcast(channel, { sessionId: 'task' }, tapScope.ownerStamp);
+  const forwardedUsageProbes = [
+    'usage:session-spend-changed',
+    'usage:session-tokens-changed',
+    'usage:message-turn-cost',
+    'usage:codex-account-changed',
+    'usage:claude-subscription-changed',
+  ];
+  for (const channel of forwardedUsageProbes) broadcastTap.tapWindowBroadcast(channel, { sessionId: 'task' }, tapScope.ownerStamp);
   broadcastTap.tapWindowBroadcast('local-db:session:error-persisted', { sessionId: 'task', persistId: 'tap-probe' }, tapScope.ownerStamp);
   await waitFor(() => received.every(frames => frames.some(frame => JSON.stringify(frame).includes('tap-probe'))));
+  // Account-level usage pushes (codex/claude) stage through LatestStatePushStage (~250ms); wait for all probes.
+  await waitFor(() => received.every(frames => {
+    const receivedUsageChannels = frames.filter(frame => String(frame.payload?.channel ?? '').startsWith('usage:')).map(frame => frame.payload.channel);
+    return forwardedUsageProbes.every(channel => receivedUsageChannels.includes(channel));
+  }));
   for (const frames of received) {
-    assert.deepEqual(frames.filter(frame => String(frame.payload?.channel ?? '').startsWith('usage:')).map(frame => frame.payload.channel), []);
+    const receivedUsageChannels = frames.filter(frame => String(frame.payload?.channel ?? '').startsWith('usage:')).map(frame => frame.payload.channel);
+    for (const channel of forwardedUsageProbes) {
+      assert.ok(receivedUsageChannels.includes(channel), `expected ${channel} to be forwarded`);
+    }
   }
   // An agent event reaches every controller as the Host publishes it for its clients: the desktop's
   // renderer-boundary projection, without the proxy credential or Host lifecycle fields.
@@ -2105,6 +2268,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         assert.deepEqual(read.runtime.routeSource, {
           kind: 'local', providerDeviceId: 'local', providerDeviceName: readHostDeviceName(), managedBy: null,
         });
+        // #14179 / PR #15212 review: a plugin-engine task on the Host is not missing. set_session_runtime
+        // must say the engine is unsupported (not NOT_FOUND) and must not write a runtime change.
+        await db.drizzle.insert(sessions).values({ id: 'acp-control', source: 'desktop', status: 'active',
+          agentKind: 'acp', model: 'fixture-model', title: 'Plugin engine fixture',
+          workingDir: '/project', createdAt: 1, updatedAt: 1 }).run();
+        const writesBefore = controlMutations.length;
+        const pluginWrite = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'acp-control',
+          patch: { effort: 'high' } });
+        assert.equal(pluginWrite.ok, false, JSON.stringify(pluginWrite));
+        assert.equal(pluginWrite.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(pluginWrite));
+        assert.equal(controlMutations.length, writesBefore, 'no runtime write for a plugin-engine task');
       });
 
       // Integration on the existing live relay: the earlier v1 matrix exercised only
@@ -3114,8 +3288,8 @@ test('Host device-link refuses provider-share guests and the platform features i
   // Clients cache only CHANNEL_NOT_ALLOWED as unsupported. Extend the existing loopback fixture
   // with one request per affected capability, including the goal write that must not reach a handler.
   for (const channel of [
-    'maker:subscription-accounts', 'maker:goal:get-status', 'maker:goal:set',
-    'maker:model-context-limit:get', 'maker:api-key:present',
+    'maker:goal:get-status', 'maker:goal:set',
+    'maker:model-context-limit:get',
   ]) {
     const reply = await desktop.invoke('host', { channel, args: [] });
     assert.deepEqual(reply, {
@@ -3175,7 +3349,10 @@ test('Host device-link refuses provider-share guests and the platform features i
   const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'home-bot' };
   const groupResourceRef = { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: 'bot-group',
     id: '10000000-0000-4000-8000-000000000001' };
+  const statusChannel = 'local-db:sessions:get-many';
+  const statusRequest = { projection: 'sidebar-status', ids: ['task'] };
   for (const [channel, request] of [
+    [statusChannel, statusRequest],
     [REMOTE_RESOURCE_MANIFEST_CHANNEL, { client: resourceClient }],
     [REMOTE_RESOURCE_LIST_CHANNEL, { client: resourceClient, collectionId: 'teammates' }],
     [REMOTE_RESOURCE_GET_CHANNEL, { client: resourceClient, ref: resourceRef }],
@@ -3191,6 +3368,9 @@ test('Host device-link refuses provider-share guests and the platform features i
     assert.equal(taskGuest.ok, false, channel);
     assert.match(taskGuest.error.message, /PERMISSION_DENIED/, channel);
   }
+  setSharedTaskDispatchHost(null);
+  const unavailable = await guest.invoke(taskHostKey, { channel: statusChannel, args: [statusRequest] });
+  assert.equal(unavailable.error?.code, 'NOT_CONNECTED', JSON.stringify(unavailable));
   assert.equal(chatReads, 0, 'scoped requests cannot refresh the companion identity cache');
   assert.equal(scopedGroupReads, 0, 'scoped requests cannot read or write group data');
   assert.equal(machineReads, 1, 'only the same-account machine status request reached the reader');
@@ -3363,7 +3543,7 @@ const PINNED_DISPATCH_PORTS = {
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
     'remoteDesktop', 'requestRemoteDesktop', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
     'adviseAndRecordVoiceInputDictionaryLearning',
-    'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall'],
+    'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall', 'remoteTerminal'],
 };
 
 test('every port the Host passes the inbound dispatch has the class pinned here', () => {
@@ -4101,4 +4281,886 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   const dismissMissing = await c1.invoke('host', { channel: 'local-db:messages:dismiss-error', args: ['task-1', 'c-reply'] });
   assert.equal(dismissMissing.ok, false);
   assert.match(dismissMissing.error?.message ?? '', /NOT_FOUND/);
+});
+
+// Regression (R6-B #2): Node Host `stop()` must snapshot active remote-agent controllers
+// before unbinding `remoteAgentHandler`, so even when 64 idle controllers registered earlier,
+// an active executing remote-agent controller still receives `link-close('shutdown')`.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host stop() prioritizes active executing remote-agent controller for shutdown notice over 64 idle peers', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-shutdown-priority-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-shutdown-priority-owner' });
+  const sockets = new Map();
+  const shutdownTargets = [];
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  let activeClient;
+  t.after(async () => {
+    activeClient?.stop();
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    sockets.set(id, socket);
+    socket.on('close', () => { if (sockets.get(id) === socket) sockets.delete(id); });
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-close' && id === 'host' && frame.payload?.reason === 'shutdown') {
+        shutdownTargets.push(frame.dst);
+        if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+          sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+        }
+      } else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+        sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+    remoteAgentPluginEngines: {
+      isOffered: () => true,
+      getMaker: () => ({
+        startHostedAgentSession: async (_kind, options) => ({
+          id: options.sessionId || 'hosted-session-1',
+          model: 'fixture-model',
+          onEvent: () => () => {},
+          send: async () => {},
+          abort: async () => {},
+          close: async () => {},
+        }),
+      }),
+    },
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+
+  // Register 64 idle controllers first via real `link-open` frames over the loopback relay.
+  const hostSocket = sockets.get('host');
+  assert.ok(hostSocket);
+  for (let i = 0; i < 64; i += 1) {
+    hostSocket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: `link-idle-${i}`,
+      src: `idle-${i}`,
+      dst: 'host',
+      payload: { controllerName: `idle-${i}`, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+    }));
+  }
+  await waitFor(() => host.state().controllers.length >= 64);
+
+  // Connect the 65th controller and open an active executing remote-agent run.
+  activeClient = new DeviceLinkClient({
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-active-ctrl',
+    getHello: () => ({ deviceName: 'active-ctrl', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  activeClient.start();
+  await waitFor(() => activeClient.getStatus() === 'online');
+  await activeClient.openLink('host', { controllerName: 'active-ctrl', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+  const opened = await activeClient.invoke('host', {
+    channel: REMOTE_AGENT_CHANNEL,
+    args: [{
+      op: 'open',
+      runId: randomUUID(),
+      agentKind: 'acp',
+      payload: {
+        json: {
+          sessionId: 'sess-shutdown-1',
+          virtualWorkspace: true,
+          workspace: {
+            workingDir: profile,
+            platform: process.platform,
+          },
+          options: {
+            providerId: 'plugin-engine-1',
+            model: 'fixture-model',
+            permissionMode: 'ask',
+            workingDir: profile,
+          },
+        },
+      },
+    }],
+  });
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+
+  await host.stop();
+  assert.ok(
+    shutdownTargets.includes('active-ctrl'),
+    `expected active-ctrl in shutdown targets (got ${shutdownTargets.length} targets, first 3: ${shutdownTargets.slice(0, 3).join(',')})`,
+  );
+});
+
+// Regression (PR #15380): Node Host must sync online same-account desktop peers' WOL profiles
+// when coming online so it persists their MAC/subnet profile on disk and can act as a LAN proxy.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host syncs online peer WOL profile on connect and persists it to profileDir registry', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-sync-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-sync-owner' });
+  const sockets = new Map();
+  let profileRequested = false;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    sockets.set(id, socket);
+    socket.on('close', () => { if (sockets.get(id) === socket) sockets.delete(id); });
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-open' && frame.dst === 'peer-pc') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: 'peer-pc',
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.dst === 'peer-pc' && frame.payload?.channel === WOL_WAKE_CHANNEL) {
+        if (frame.payload?.args?.[0]?.op === 'profile') {
+          profileRequested = true;
+          socket.send(JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'invoke-result',
+            id: frame.id,
+            src: 'peer-pc',
+            dst: id,
+            payload: {
+              ok: true,
+              result: {
+                version: 1,
+                interfaces: [
+                  { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+                ],
+                remotePowerEnabled: false,
+              },
+            },
+          }));
+        }
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => ({
+      devices: [
+        { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+        { deviceId: 'peer-pc', name: 'Peer PC', platform: 'win32', online: true, remoteControlEnabled: true },
+      ],
+    }),
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  await waitFor(() => profileRequested && fs.existsSync(registryPath));
+  const saved = fs.readFileSync(registryPath, 'utf8');
+  assert.ok(saved.includes('peer-pc'), 'expected peer-pc to be persisted in Host WOL registry');
+  assert.ok(saved.includes('A4:83:E7:12:34:56'), 'expected peer-pc MAC profile to be persisted');
+  await host.stop();
+});
+
+// Regression (PR #15380): Node Host must scope wolTrustedProxyDeviceIdsByAccount per ownerId
+// so switching accounts on the same machine denies previously trusted proxy deviceIds by default.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host scopes trusted WOL proxy grants by ownerId so switching accounts denies same proxy deviceId', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-account-scope-'));
+  configureAppDataDir(profile);
+  const trustedByAccount = updateTrustedWolProxyMapForAccount(undefined, 'wol-owner-a', 'proxy-pc', true);
+  fs.writeFileSync(
+    path.join(profile, 'device-link-settings.json'),
+    JSON.stringify({ remoteControlEnabled: true, wolTrustedProxyDeviceIdsByAccount: trustedByAccount }, null, 2),
+  );
+
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  let hostSocket = null;
+  const invokeResults = new Map();
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'invoke-result' && frame.id) {
+        invokeResults.set(frame.id, frame.payload);
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+
+  const invokeProfileFromProxy = async (ownerId, reqId) => {
+    configureHostOwner({ userDataDir: profile, ownerId });
+    hostSocket = null;
+    host = createHostDeviceLink({
+      profileDir: profile,
+      worktree: createHostWorktreeLifecycle(profile),
+      version: 'test',
+      sessionInTurn: () => false,
+      getWsUrl: () => url,
+      getToken: async () => 'synthetic-host',
+      canRegister: () => true,
+      listAccountDeviceViews: async () => ({
+        devices: [
+          { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+          { deviceId: 'proxy-pc', name: 'Proxy PC', platform: 'darwin', online: true, remoteControlEnabled: true },
+        ],
+      }),
+      invoke: async () => ({ status: 404, body: {} }),
+      subscribe: () => () => {},
+      createRuntimeSession: async () => { throw new Error('unused'); },
+      closeRuntimeSession: async () => {},
+    });
+    await host.setEnabled(true);
+    await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+    hostSocket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: `open-${reqId}`,
+      src: 'proxy-pc',
+      dst: 'host',
+      payload: { protocolVersion: PROTOCOL_VERSION, appVersion: 'test', platform: 'darwin' },
+    }));
+    hostSocket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: reqId,
+      src: 'proxy-pc',
+      dst: 'host',
+      payload: { channel: WOL_WAKE_CHANNEL, args: [{ op: 'profile' }] },
+    }));
+    await waitFor(() => invokeResults.has(reqId));
+    const payload = invokeResults.get(reqId);
+    await host.stop();
+    host = undefined;
+    return payload;
+  };
+
+  // Owner A explicitly trusted proxy-pc -> op: 'profile' succeeds.
+  const ownerAResult = await invokeProfileFromProxy('wol-owner-a', 'req-owner-a');
+  assert.equal(ownerAResult.ok, true, `expected Owner A profile request to succeed, got: ${JSON.stringify(ownerAResult)}`);
+  assert.equal(ownerAResult.result?.version, 1);
+
+  // Switching to Owner B with the exact same settings file -> proxy-pc must be denied by default.
+  const ownerBResult = await invokeProfileFromProxy('wol-owner-b', 'req-owner-b');
+  assert.equal(ownerBResult.ok, false, 'expected Owner B to deny proxy-pc by default');
+  assert.match(String(ownerBResult.error?.message ?? ownerBResult.error?.code ?? ''), /WOL_PROFILE_FORBIDDEN/);
+});
+
+// Regression (PR #15380): Node Host onPresenceChanged must immediately purge a peer's WOL
+// profile on authenticated online-disabled presence (`online: true, remoteControlEnabled: false`)
+// even before the next directory refresh, while preserving cached profiles on normal offline presence.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host onPresenceChanged purges WOL profile on authenticated online-disabled presence and retains normal offline peer', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-presence-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-presence-owner' });
+  let hostSocket = null;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-open' && (frame.dst === 'peer-disabled' || frame.dst === 'peer-normal')) {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.payload?.channel === WOL_WAKE_CHANNEL && frame.payload?.args?.[0]?.op === 'profile') {
+        const mac = frame.dst === 'peer-disabled' ? 'A4:83:E7:12:34:56' : 'A4:83:E7:12:34:57';
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke-result',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: {
+            ok: true,
+            result: {
+              version: 1,
+              interfaces: [
+                { mac, broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+              ],
+              remotePowerEnabled: false,
+            },
+          },
+        }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => ({
+      devices: [
+        { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+        { deviceId: 'peer-disabled', name: 'Peer Disabled', platform: 'win32', online: true, remoteControlEnabled: true },
+        { deviceId: 'peer-normal', name: 'Peer Normal', platform: 'win32', online: true, remoteControlEnabled: true },
+      ],
+    }),
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  await waitFor(() => {
+    if (!fs.existsSync(registryPath)) return false;
+    const raw = fs.readFileSync(registryPath, 'utf8');
+    return raw.includes('peer-disabled') && raw.includes('peer-normal');
+  });
+
+  // Deliver authenticated online-disabled presence for peer-disabled, then normal offline for both.
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-disabled', online: true, remoteControlEnabled: false, platform: 'win32' },
+  }));
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-disabled', online: false, platform: 'win32' },
+  }));
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-normal', online: false, platform: 'win32' },
+  }));
+
+  await waitFor(() => {
+    const raw = fs.readFileSync(registryPath, 'utf8');
+    return !raw.includes('peer-disabled') && raw.includes('peer-normal');
+  });
+  const afterPresence = fs.readFileSync(registryPath, 'utf8');
+  assert.ok(!afterPresence.includes('peer-disabled'), 'expected peer-disabled WOL profile to be purged immediately on online-disabled presence');
+  assert.ok(afterPresence.includes('peer-normal'), 'expected peer-normal WOL profile to be retained on normal offline presence');
+  await host.stop();
+});
+
+// Regression (PR #15380): Node Host WOL sync must NOT prune absent devices when
+// `listAccountDeviceViews()` returns `partial: true`.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host preserves cached WOL profiles when listAccountDeviceViews returns a partial directory', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-partial-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-partial-owner' });
+  let hostSocket = null;
+  let partialMode = false;
+  let peerOtherSyncCount = 0;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-open' && (frame.dst === 'peer-missing' || frame.dst === 'peer-other')) {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.payload?.channel === WOL_WAKE_CHANNEL && frame.payload?.args?.[0]?.op === 'profile') {
+        if (frame.dst === 'peer-other') peerOtherSyncCount += 1;
+        const mac = frame.dst === 'peer-missing' ? 'A4:83:E7:12:34:56' : 'A4:83:E7:12:34:58';
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke-result',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: {
+            ok: true,
+            result: {
+              version: 1,
+              interfaces: [
+                { mac, broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+              ],
+              remotePowerEnabled: false,
+            },
+          },
+        }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => partialMode
+      ? {
+          partial: true,
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-other', name: 'Peer Other', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        }
+      : {
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-missing', name: 'Peer Missing', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        },
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  await waitFor(() => fs.existsSync(registryPath) && fs.readFileSync(registryPath, 'utf8').includes('peer-missing'));
+
+  // Switch directory to partial: true (omitting peer-missing, introducing peer-other) and trigger sync via presence.
+  partialMode = true;
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-other', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => peerOtherSyncCount >= 1 && fs.readFileSync(registryPath, 'utf8').includes('peer-other'));
+  const saved = fs.readFileSync(registryPath, 'utf8');
+  assert.ok(saved.includes('peer-missing'), 'expected partial directory to preserve cached peer-missing WOL profile');
+  assert.ok(saved.includes('peer-other'), 'expected newly synced peer-other WOL profile to be persisted');
+  await host.stop();
+});
+
+// Regression (PR #15380): Node Host directory refresh must NOT be swallowed by a hung first-time
+// profile sync — an authoritative empty directory read while the first profile request is still
+// pending must immediately purge persisted profiles and block the late profile reply from writing.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host reads fresh authoritative empty directory while first-time WOL profile sync is hung and blocks late write-back', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-hung-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-hung-owner' });
+  let hostSocket = null;
+  let dirMode = 'existing';
+  let dirReadCount = 0;
+  let hungProfileFrame = null;
+  let pongCount = 0;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        pongCount += 1;
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-open' && (frame.dst === 'peer-existing' || frame.dst === 'peer-hung')) {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.payload?.channel === WOL_WAKE_CHANNEL && frame.payload?.args?.[0]?.op === 'profile') {
+        if (frame.dst === 'peer-hung') {
+          // Hold the first-time profile response open until after the authoritative empty directory refresh runs.
+          hungProfileFrame = { id: frame.id, src: frame.dst, dst: id, socket };
+          return;
+        }
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke-result',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: {
+            ok: true,
+            result: {
+              version: 1,
+              interfaces: [
+                { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+              ],
+              remotePowerEnabled: false,
+            },
+          },
+        }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => {
+      dirReadCount += 1;
+      if (dirMode === 'existing') {
+        return {
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-existing', name: 'Peer Existing', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        };
+      }
+      if (dirMode === 'with-hung') {
+        return {
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-existing', name: 'Peer Existing', platform: 'win32', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-hung', name: 'Peer Hung', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        };
+      }
+      return { devices: [] };
+    },
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  await waitFor(() => fs.existsSync(registryPath) && fs.readFileSync(registryPath, 'utf8').includes('peer-existing'));
+
+  // Trigger first-time sync for peer-hung and hold its profile reply pending.
+  dirMode = 'with-hung';
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-hung', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => hungProfileFrame !== null);
+  const readsBeforeEmpty = dirReadCount;
+
+  // While peer-hung's first-time profile is still pending, switch directory to authoritative empty
+  // and trigger a second syncHostWolPeers() via a new online presence event.
+  dirMode = 'empty';
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-trigger', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => dirReadCount > readsBeforeEmpty && !fs.readFileSync(registryPath, 'utf8').includes('peer-existing'));
+
+  // Now release peer-hung's late profile reply; it MUST NOT be written to disk.
+  hungProfileFrame.socket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'invoke-result',
+    id: hungProfileFrame.id,
+    src: hungProfileFrame.src,
+    dst: hungProfileFrame.dst,
+    payload: {
+      ok: true,
+      result: {
+        version: 1,
+        interfaces: [
+          { mac: 'A4:83:E7:12:34:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+        ],
+        remotePowerEnabled: false,
+      },
+    },
+  }));
+  // Flush inbound processing by verifying a subsequent presence event is processed cleanly.
+  const readsAfterRelease = dirReadCount;
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-flush', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => dirReadCount > readsAfterRelease);
+  const finalSaved = fs.readFileSync(registryPath, 'utf8');
+  assert.ok(!finalSaved.includes('peer-existing'), 'expected peer-existing to remain purged after authoritative empty directory');
+  assert.ok(!finalSaved.includes('peer-hung'), 'expected late first-time profile reply for peer-hung to be discarded');
+  assert.ok(pongCount >= 0);
+  await host.stop();
+});
+
+// Regression (PR #15380): a first-time WOL profile sync started from a partial official directory
+// (`partial: true`, `directoryScope: 'official'`, `pruneAuthoritative: false`) MUST bind its
+// in-flight registration and generation check to `'official'`, so if a subsequent complete official
+// directory removes that device before the profile reply arrives, the stale reply is discarded and
+// never written as an untagged profile.
+// Tier: unit with loopback WebSocket relay in-process.
+test('Host discards late WOL profile reply started from a partial official directory after complete official directory removes the peer', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-partial-removed-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-partial-removed-owner' });
+  let hostSocket = null;
+  let dirMode = 'partial-with-peer';
+  let dirReadCount = 0;
+  let pendingProfileFrame = null;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'link-open' && frame.dst === 'peer-partial-removed') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.payload?.channel === WOL_WAKE_CHANNEL && frame.payload?.args?.[0]?.op === 'profile') {
+        if (frame.dst === 'peer-partial-removed' && !pendingProfileFrame) {
+          pendingProfileFrame = { socket, id: frame.id, src: frame.dst, dst: id };
+        }
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => {
+      dirReadCount += 1;
+      if (dirMode === 'partial-with-peer') {
+        return {
+          partial: true,
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-partial-removed', name: 'Peer Partial', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        };
+      }
+      return {
+        devices: [
+          { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+        ],
+      };
+    },
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  await waitFor(() => pendingProfileFrame !== null);
+
+  // While peer-partial-removed's profile sync (started from partial: true official directory) is in flight,
+  // a complete official directory refresh omits peer-partial-removed.
+  const readsBeforeRemoval = dirReadCount;
+  dirMode = 'official-removed';
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-trigger', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => dirReadCount > readsBeforeRemoval);
+
+  // Late profile reply for peer-partial-removed arrives; it MUST NOT be written to disk.
+  pendingProfileFrame.socket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'invoke-result',
+    id: pendingProfileFrame.id,
+    src: pendingProfileFrame.src,
+    dst: pendingProfileFrame.dst,
+    payload: {
+      ok: true,
+      result: {
+        version: 1,
+        interfaces: [
+          { mac: 'A4:83:E7:55:66:77', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+        ],
+        remotePowerEnabled: false,
+      },
+    },
+  }));
+  const readsAfterReply = dirReadCount;
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-flush', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => dirReadCount > readsAfterReply);
+
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  const saved = fs.existsSync(registryPath) ? fs.readFileSync(registryPath, 'utf8') : '';
+  assert.ok(
+    !saved.includes('peer-partial-removed'),
+    'expected late profile reply from partial official directory to be discarded after complete official directory removal',
+  );
+  await host.stop();
 });

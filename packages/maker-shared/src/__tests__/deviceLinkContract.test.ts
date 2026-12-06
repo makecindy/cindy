@@ -7,6 +7,7 @@ import {
   DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL,
   DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL,
   MOBILE_REMOTE_INVOKE_CHANNELS,
+  TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE,
   connectionIssueHint,
   connectionIssueTitle,
   describeAgentAuthError,
@@ -16,6 +17,7 @@ import {
   isAccessRevokedRemoteError,
   isDeviceUnresponsiveRemoteError,
   isPreconditionFailedRemoteError,
+  isTaskBusyArchiveBlockedError,
   isMobileRemoteInvokeChannel,
   isTransientRemoteError,
   relayStatusHint,
@@ -94,6 +96,7 @@ describe('device-link shared contract', () => {
     expect(describeRemoteError('[LINK_NOT_OPEN] no link')).toContain('控制链路已断开');
     expect(describeRemoteError('[PRECONDITION_FAILED] OFFER_EXPIRED: expired')).toContain('重新确认');
     expect(describeRemoteError('[PRECONDITION_FAILED] ACCOUNT_CHANGED: changed')).toContain('账号或工作区');
+    expect(describeRemoteError(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`)).toContain('仍在运行');
     expect(describeRemoteError('[INTERNAL] relay crashed')).toContain('远程调用失败');
     expect(describeRemoteError('[INTERNAL] relay crashed')).toContain('[INTERNAL] relay crashed');
     expect(describeRemoteError('unknown failure')).toBe('unknown failure');
@@ -107,6 +110,27 @@ describe('device-link shared contract', () => {
       new Error('[PRECONDITION_FAILED] OFFER_EXPIRED: refresh usage'),
     )).toBe(true);
     expect(isPreconditionFailedRemoteError(new Error('[INTERNAL] failed'))).toBe(false);
+  });
+
+  it('recognizes busy-archive precondition refusals across wire and IPC envelopes', () => {
+    expect(isTaskBusyArchiveBlockedError(
+      new Error(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`),
+    )).toBe(true);
+    expect(isTaskBusyArchiveBlockedError(
+      new Error(`Error invoking remote method 'local-db:sessions:patch-meta': Error: [PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`),
+    )).toBe(true);
+    expect(isTaskBusyArchiveBlockedError(
+      Object.assign(new Error(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`), { code: 'IPC_ERROR' }),
+    )).toBe(true);
+    expect(isTaskBusyArchiveBlockedError(
+      Object.assign(new Error(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE), { code: 'PRECONDITION_FAILED' }),
+    )).toBe(true);
+    expect(isTaskBusyArchiveBlockedError(
+      new Error('[PRECONDITION_FAILED] ACCOUNT_CHANGED: changed'),
+    )).toBe(false);
+    expect(isTaskBusyArchiveBlockedError(
+      Object.assign(new Error(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE), { code: 'INTERNAL' }),
+    )).toBe(false);
   });
 
   it('maps agent not-authenticated errors to guidance copy', () => {

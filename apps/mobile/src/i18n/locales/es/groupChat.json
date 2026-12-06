@@ -63,7 +63,9 @@
     "all": "Todos",
     "allHint": "Solo personas",
     "label": "Menciona a un amigo",
-    "avatarHint": "Menciona a este amigo al final del borrador.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Copiar nombre",
+    "avatarHint": "Abre el menú del miembro. Mantén pulsado para mencionarlo.",
     "allBots": "Todos los amigos",
     "groupBuddyTag": "Amigo del grupo",
     "allBotsHint": "Solo amigos"
@@ -91,6 +93,8 @@
   "timeline": {
     "newMessages_one": "{{count}} nuevo mensaje",
     "newMessages_other": "{{count}} nuevos mensajes",
+    "today": "Hoy",
+    "yesterday": "Ayer",
     "emptyTitle": "Aún no hay mensajes en este grupo",
     "emptyDescription": "Di algo para comenzar y tus amigos se unirán. @ un amigo para que solo ellos respondan.",
     "roundEnded": "Los amigos terminaron",
@@ -584,6 +588,7 @@
   "groupSettings": {
     "assistantComputer": "Equipo de ejecución",
     "chooseComputer": "Elegir equipo",
+    "thisComputer": "Esta computadora",
     "tabSettings": "Configuración",
     "youAreOwner": "Eres el propietario",
     "youAreAdmin": "Eres administrador",

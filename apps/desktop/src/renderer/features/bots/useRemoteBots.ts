@@ -3,10 +3,12 @@ import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL,
+  parseRemoteResourceChangedPayload,
   type RemoteCollectionListRequest,
 } from '@cindy/device-link';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { acknowledgeRemoteBotRead, getBotReadStateSyncStatus, getRemoteBotReadAt, seedRemoteBotReadState, subscribeBotReadState } from './botReadState';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
@@ -139,6 +141,7 @@ export function useRemoteBotSync(): void {
         .map((bot) => ({ ...bot, online: bot.online && byId.get(bot.deviceId)!.online, connectionKnown: byId.get(bot.deviceId)!.online ? bot.connectionKnown : true, deviceName: byId.get(bot.deviceId)!.name })),
     );
     const generations = new Map<string, number>();
+    const rosterRefreshes = new Map<string, ReturnType<typeof createCoalescedRefresh<void>>>();
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const restoredCheckTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const taskRefreshes = new Set<string>();
@@ -155,134 +158,143 @@ export function useRemoteBotSync(): void {
           || (restoredDue && restoredAttribution.has(`${deviceId}\n${bot.id}`))));
       });
     };
-    async function refresh(deviceId: string, refreshTasks = false) {
+    function refresh(deviceId: string, refreshTasks = false) {
       const host = byId.get(deviceId);
       if (!host?.online || !relayAvailable || !current()) return;
       if (refreshTasks) taskRefreshes.add(deviceId);
-      refreshTasks ||= taskRefreshes.has(deviceId);
-      // Reachability comes from the live device directory + relay, never from a list/API error.
-      publish(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, online: true, connectionKnown: true } : bot));
+      const existingSchedule = rosterRefreshes.get(deviceId);
+      const schedule = typeof existingSchedule === 'function' ? existingSchedule : createCoalescedRefresh<void>();
+      rosterRefreshes.set(deviceId, schedule);
+      // A newer invalidation supersedes the active round before it can start attribution reads.
       const epoch = (generations.get(deviceId) ?? 0) + 1;
       generations.set(deviceId, epoch);
-      try {
-        const request: RemoteCollectionListRequest = {
-          client: { protocolVersion: 1, primitives: ['status', 'session-link'] },
-          collectionId: 'teammates',
-          limit: 200,
-        };
-        const result = await window.electronAPI.deviceLink.invoke(
-          deviceId,
-          REMOTE_RESOURCE_LIST_CHANNEL,
-          [request],
-        );
-        if (!current() || generations.get(deviceId) !== epoch) return;
-        // A delegation push may have arrived while the roster was in flight: this round reads for it.
-        const pushesSeen = delegationPushes.get(deviceId) ?? 0;
-        refreshTasks ||= taskRefreshes.has(deviceId);
-        const previous = new Map(snapshot.filter(bot => bot.deviceId === deviceId).map(bot => [bot.id, bot]));
-        const bots = parseRemoteBots(result, deviceId, host.name).map((bot) => ({
-          ...bot,
-          delegatedSessionIds: previous.get(bot.id)?.delegatedSessionIds,
-          templateId: previous.get(bot.id)?.templateId,
-          // Reading on the phone or the home computer counts here too; newest position wins.
-          readAt: Math.max(snapshot.find((old) => old.deviceId === deviceId && old.id === bot.id)?.readAt ?? bot.lastReplyAt ?? 0, bot.hostReadAt ?? 0),
-        }));
-        for (const bot of bots) {
-          seedRemoteBotReadState(deviceId, bot.id, bot.lastReplyAt ?? 0);
-          if (bot.hostReadAt !== undefined) acknowledgeRemoteBotRead(deviceId, bot.id, bot.hostReadAt);
-        }
-        publish([...snapshot.filter((bot) => bot.deviceId !== deviceId), ...bots]);
-        flushUnreportedReads(deviceId, bots);
-        // Every host answers the V1 task-card list (newer ones read-only from stored rows):
-        // the children a teammate started there keep their "opened by" mark. Read serially
-        // per host; never per task row. Stored rows no longer change, so an ordinary refresh
-        // only reads a teammate whose attribution is unknown or whose main chat changed. A failed
-        // read stays unconfirmed (its retry entry) until one succeeds, even though the row already
-        // carries the new main chat next to the previous attribution. Teammates whose read failed
-        // go last, so one that keeps stalling cannot stop the round before the others are read.
-        const retryKeyOf = (bot: RemoteBot) => `${deviceId}\n${bot.id}\n${bot.sessionId}`;
-        // Attribution restored from disk may be stale: an older host can add V1 tasks while this
-        // app is closed, with no push to tell it. Check it once per sign-in, a while after the
-        // host first answers so the startup burst is not joined, through the same serial reads
-        // and backoff. Ordinary refreshes before that keep using the cache.
-        const restoredKeyOf = (bot: RemoteBot) => `${deviceId}\n${bot.id}`;
-        if (bots.some(bot => restoredAttribution.has(restoredKeyOf(bot)))) {
-          if (!restoredCheckAt.has(deviceId)) restoredCheckAt.set(deviceId, Date.now() + RESTORED_CHECK_DELAY_MS);
-          const wait = restoredCheckAt.get(deviceId)! - Date.now();
-          if (wait > 0 && !restoredCheckTimers.has(deviceId)) {
-            restoredCheckTimers.set(deviceId, setTimeout(() => {
-              restoredCheckTimers.delete(deviceId);
-              // Already confirmed earlier (main chat change, a push): no extra roster read.
-              if ([...restoredAttribution].some(key => key.startsWith(`${deviceId}\n`))) void refresh(deviceId);
-            }, wait));
-          }
-        }
-        const restoredDue = Date.now() >= (restoredCheckAt.get(deviceId) ?? Infinity);
-        // The roster above already pairs a changed main chat with the previous attribution. Mark it
-        // unconfirmed now, so whatever ends this round before it is read (a backoff, an earlier
-        // teammate's timeout) leaves it to a later refresh instead of looking confirmed.
-        for (const bot of bots) {
-          const old = previous.get(bot.id);
-          if (bot.sessionId && old?.delegatedSessionIds !== undefined && old.sessionId !== bot.sessionId
-            && !delegationRetryAt.has(retryKeyOf(bot))) delegationRetryAt.set(retryKeyOf(bot), 0);
-        }
-        // Within the retry entries, the ones never tried (0) come before real failures, and the
-        // oldest failure first, so a teammate that keeps stalling always waits behind the rest.
-        const readOrder = [...bots.filter(bot => !delegationRetryAt.has(retryKeyOf(bot))),
-          ...bots.filter(bot => delegationRetryAt.has(retryKeyOf(bot)))
-            .sort((a, b) => delegationRetryAt.get(retryKeyOf(a))! - delegationRetryAt.get(retryKeyOf(b))!)];
-        for (const bot of readOrder) {
+      return schedule(async () => {
+        if (!relayAvailable || !current() || rosterRefreshes.get(deviceId) !== schedule) return;
+        // Reachability comes from the live device directory + relay, never from a list/API error.
+        publish(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, online: true, connectionKnown: true } : bot));
+        const onReadFailure = () => {
           if (!current() || generations.get(deviceId) !== epoch) return;
-          if (!bot.sessionId) continue;
-          const old = previous.get(bot.id);
-          const retryKey = retryKeyOf(bot);
-          if (!refreshTasks && old?.delegatedSessionIds !== undefined && old.sessionId === bot.sessionId && !delegationRetryAt.has(retryKey)
-            && !(restoredDue && restoredAttribution.has(restoredKeyOf(bot)))) continue;
-          if (!refreshTasks && Math.max(delegationRetryAt.get(retryKey) ?? 0, delegationRetryAt.get(deviceId) ?? 0) > Date.now()) continue;
-          try {
-            const tasks = await readLegacyDelegations(deviceId, bot.sessionId);
-            if (!current() || generations.get(deviceId) !== epoch) return;
-            const created = remoteBotCreatedTaskIds(tasks, bot.id);
-            if (created === null) { delegationRetryAt.set(retryKey, Date.now() + DELEGATION_RETRY_MS); continue; }
-            delegationRetryAt.delete(retryKey);
-            restoredAttribution.delete(restoredKeyOf(bot));
-            publish(snapshot.map(row => row.deviceId === deviceId && row.id === bot.id
-              ? { ...row, delegatedSessionIds: created } : row));
-          } catch (error) {
-            // Keep this host's last known attribution on a temporary read failure. A superseded
-            // round must not pause the round that replaced it.
-            if (!current() || generations.get(deviceId) !== epoch) return;
-            delegationRetryAt.set(retryKey, Date.now() + DELEGATION_RETRY_MS);
-            // The host still holds that request until its invoke budget ends: do not queue the next
-            // teammate behind it. Later rounds read the others before retrying this one.
-            if (error === DELEGATION_READ_TIMEOUT) {
-              delegationRetryAt.set(deviceId, Date.now() + DELEGATION_HOST_PAUSE_MS);
-              // A forced re-read cut short: the teammates it skipped stay unconfirmed, so an ordinary
-              // refresh after the pause still reads them instead of trusting their cached marks.
-              if (refreshTasks) for (const rest of readOrder.slice(readOrder.indexOf(bot) + 1)) {
-                if (rest.sessionId && !delegationRetryAt.has(retryKeyOf(rest))) delegationRetryAt.set(retryKeyOf(rest), 0);
-              }
-              // Teammates still waiting for a first read (this sign-in's restored check included) are
-              // read once the pause ends, not left to an unrelated refresh.
-              if (!restoredCheckTimers.has(deviceId)) {
-                restoredCheckTimers.set(deviceId, setTimeout(() => {
-                  restoredCheckTimers.delete(deviceId);
-                  if (awaitingFirstRead(deviceId)) void refresh(deviceId);
-                }, DELEGATION_HOST_PAUSE_MS));
-              }
-              break;
+          // An unsupported/failed resource read does not mean the device disconnected.
+          publish(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, generation: undefined } : bot));
+        };
+        try {
+          const request: RemoteCollectionListRequest = {
+            client: { protocolVersion: 1, primitives: ['status', 'session-link'] },
+            collectionId: 'teammates',
+            limit: 200,
+          };
+          const result = await window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+          // Legacy attribution has its own timeout and can be superseded by a later roster read.
+          void applyRoster(deviceId, host.name, epoch, result).catch(onReadFailure);
+        } catch {
+          onReadFailure();
+        }
+      });
+    }
+
+    async function applyRoster(deviceId: string, deviceName: string, epoch: number, result: unknown) {
+      if (!current() || generations.get(deviceId) !== epoch) return;
+      // A delegation push may have arrived while the roster was in flight: this round reads for it.
+      const pushesSeen = delegationPushes.get(deviceId) ?? 0;
+      const refreshTasks = taskRefreshes.has(deviceId);
+      const previous = new Map(snapshot.filter(bot => bot.deviceId === deviceId).map(bot => [bot.id, bot]));
+      const bots = parseRemoteBots(result, deviceId, deviceName).map((bot) => ({
+        ...bot,
+        delegatedSessionIds: previous.get(bot.id)?.delegatedSessionIds,
+        templateId: previous.get(bot.id)?.templateId,
+        // Reading on the phone or the home computer counts here too; newest position wins.
+        readAt: Math.max(snapshot.find((old) => old.deviceId === deviceId && old.id === bot.id)?.readAt ?? bot.lastReplyAt ?? 0, bot.hostReadAt ?? 0),
+      }));
+      for (const bot of bots) {
+        seedRemoteBotReadState(deviceId, bot.id, bot.lastReplyAt ?? 0);
+        if (bot.hostReadAt !== undefined) acknowledgeRemoteBotRead(deviceId, bot.id, bot.hostReadAt);
+      }
+      publish([...snapshot.filter((bot) => bot.deviceId !== deviceId), ...bots]);
+      flushUnreportedReads(deviceId, bots);
+      // Every host answers the V1 task-card list (newer ones read-only from stored rows):
+      // the children a teammate started there keep their "opened by" mark. Read serially
+      // per host; never per task row. Stored rows no longer change, so an ordinary refresh
+      // only reads a teammate whose attribution is unknown or whose main chat changed. A failed
+      // read stays unconfirmed (its retry entry) until one succeeds, even though the row already
+      // carries the new main chat next to the previous attribution. Teammates whose read failed
+      // go last, so one that keeps stalling cannot stop the round before the others are read.
+      const retryKeyOf = (bot: RemoteBot) => `${deviceId}\n${bot.id}\n${bot.sessionId}`;
+      // Attribution restored from disk may be stale: an older host can add V1 tasks while this
+      // app is closed, with no push to tell it. Check it once per sign-in, a while after the
+      // host first answers so the startup burst is not joined, through the same serial reads
+      // and backoff. Ordinary refreshes before that keep using the cache.
+      const restoredKeyOf = (bot: RemoteBot) => `${deviceId}\n${bot.id}`;
+      if (bots.some(bot => restoredAttribution.has(restoredKeyOf(bot)))) {
+        if (!restoredCheckAt.has(deviceId)) restoredCheckAt.set(deviceId, Date.now() + RESTORED_CHECK_DELAY_MS);
+        const wait = restoredCheckAt.get(deviceId)! - Date.now();
+        if (wait > 0 && !restoredCheckTimers.has(deviceId)) {
+          restoredCheckTimers.set(deviceId, setTimeout(() => {
+            restoredCheckTimers.delete(deviceId);
+            // Already confirmed earlier (main chat change, a push): no extra roster read.
+            if ([...restoredAttribution].some(key => key.startsWith(`${deviceId}\n`))) void refresh(deviceId);
+          }, wait));
+        }
+      }
+      const restoredDue = Date.now() >= (restoredCheckAt.get(deviceId) ?? Infinity);
+      // The roster above already pairs a changed main chat with the previous attribution. Mark it
+      // unconfirmed now, so whatever ends this round before it is read (a backoff, an earlier
+      // teammate's timeout) leaves it to a later refresh instead of looking confirmed.
+      for (const bot of bots) {
+        const old = previous.get(bot.id);
+        if (bot.sessionId && old?.delegatedSessionIds !== undefined && old.sessionId !== bot.sessionId
+          && !delegationRetryAt.has(retryKeyOf(bot))) delegationRetryAt.set(retryKeyOf(bot), 0);
+      }
+      // Within the retry entries, the ones never tried (0) come before real failures, and the
+      // oldest failure first, so a teammate that keeps stalling always waits behind the rest.
+      const readOrder = [...bots.filter(bot => !delegationRetryAt.has(retryKeyOf(bot))),
+        ...bots.filter(bot => delegationRetryAt.has(retryKeyOf(bot)))
+          .sort((a, b) => delegationRetryAt.get(retryKeyOf(a))! - delegationRetryAt.get(retryKeyOf(b))!)];
+      for (const bot of readOrder) {
+        if (!current() || generations.get(deviceId) !== epoch) return;
+        if (!bot.sessionId) continue;
+        const old = previous.get(bot.id);
+        const retryKey = retryKeyOf(bot);
+        if (!refreshTasks && old?.delegatedSessionIds !== undefined && old.sessionId === bot.sessionId && !delegationRetryAt.has(retryKey)
+          && !(restoredDue && restoredAttribution.has(restoredKeyOf(bot)))) continue;
+        if (!refreshTasks && Math.max(delegationRetryAt.get(retryKey) ?? 0, delegationRetryAt.get(deviceId) ?? 0) > Date.now()) continue;
+        try {
+          const tasks = await readLegacyDelegations(deviceId, bot.sessionId);
+          if (!current() || generations.get(deviceId) !== epoch) return;
+          const created = remoteBotCreatedTaskIds(tasks, bot.id);
+          if (created === null) { delegationRetryAt.set(retryKey, Date.now() + DELEGATION_RETRY_MS); continue; }
+          delegationRetryAt.delete(retryKey);
+          restoredAttribution.delete(restoredKeyOf(bot));
+          publish(snapshot.map(row => row.deviceId === deviceId && row.id === bot.id
+            ? { ...row, delegatedSessionIds: created } : row));
+        } catch (error) {
+          // Keep this host's last known attribution on a temporary read failure. A superseded
+          // round must not pause the round that replaced it.
+          if (!current() || generations.get(deviceId) !== epoch) return;
+          delegationRetryAt.set(retryKey, Date.now() + DELEGATION_RETRY_MS);
+          // The host still holds that request until its invoke budget ends: do not queue the next
+          // teammate behind it. Later rounds read the others before retrying this one.
+          if (error === DELEGATION_READ_TIMEOUT) {
+            delegationRetryAt.set(deviceId, Date.now() + DELEGATION_HOST_PAUSE_MS);
+            // A forced re-read cut short: the teammates it skipped stay unconfirmed, so an ordinary
+            // refresh after the pause still reads them instead of trusting their cached marks.
+            if (refreshTasks) for (const rest of readOrder.slice(readOrder.indexOf(bot) + 1)) {
+              if (rest.sessionId && !delegationRetryAt.has(retryKeyOf(rest))) delegationRetryAt.set(retryKeyOf(rest), 0);
             }
+            // Teammates still waiting for a first read (this sign-in's restored check included) are
+            // read once the pause ends, not left to an unrelated refresh.
+            if (!restoredCheckTimers.has(deviceId)) {
+              restoredCheckTimers.set(deviceId, setTimeout(() => {
+                restoredCheckTimers.delete(deviceId);
+                if (awaitingFirstRead(deviceId)) void refresh(deviceId);
+              }, DELEGATION_HOST_PAUSE_MS));
+            }
+            break;
           }
         }
-        // A push during the reads stays pending for its own refresh.
-        if (current() && generations.get(deviceId) === epoch && (delegationPushes.get(deviceId) ?? 0) === pushesSeen) {
-          taskRefreshes.delete(deviceId);
-        }
-      } catch {
-        if (!current() || generations.get(deviceId) !== epoch) return;
-        // Keep connection evidence and cached identity. An unsupported/failed
-        // resource read does not mean the device disconnected.
-        publish(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, generation: undefined } : bot));
+      }
+      // A push during the reads stays pending for its own refresh.
+      if (current() && generations.get(deviceId) === epoch && (delegationPushes.get(deviceId) ?? 0) === pushesSeen) {
+        taskRefreshes.delete(deviceId);
       }
     }
     // Older hosts still run V1 background tasks and push `maker:bot-delegation:changed`;
@@ -315,8 +327,12 @@ export function useRemoteBotSync(): void {
         taskRefreshes.add(push.deviceId);
         delegationPushes.set(push.deviceId, (delegationPushes.get(push.deviceId) ?? 0) + 1);
         legacyDelegationHosts.add(push.deviceId);
+      } else {
+        const changed = parseRemoteResourceChangedPayload(push.payload);
+        // Older hosts can send an untyped notification. Only skip a known different collection.
+        if (changed && changed.collectionId !== 'teammates') return;
       }
-      if (timers.has(push.deviceId)) return;
+      if (relayAvailable === false || timers.has(push.deviceId)) return;
       timers.set(
         push.deviceId,
         setTimeout(() => {
@@ -333,6 +349,9 @@ export function useRemoteBotSync(): void {
       if (state.status === 'online') {
         for (const host of hosts) if (host.online) void refresh(host.deviceId, legacyDelegationHosts.has(host.deviceId));
       } else {
+        timers.forEach(clearTimeout);
+        timers.clear();
+        rosterRefreshes.clear();
         for (const id of byId.keys()) generations.set(id, (generations.get(id) ?? 0) + 1);
         publish(
           snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: state.status === 'stopped' || !byId.get(bot.deviceId)?.online, generation: undefined })),

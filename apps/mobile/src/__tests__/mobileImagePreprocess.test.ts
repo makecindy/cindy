@@ -67,9 +67,37 @@ describe('planMobileImageUploadPreprocess', () => {
 
   it('尺寸超限但体积小的 jpeg 仍缩尺寸', () => {
     const plan = planMobileImageUploadPreprocess({
-      mimeType: 'image/jpeg', size: SMALL, width: LONG + 1000, height: 1000,
+      mimeType: 'image/jpeg', size: SMALL, width: LONG + 1000, height: 2000,
     });
     expect(plan?.resize).toEqual({ width: LONG });
+  });
+
+  it('超长截图(如 1080×20000)保留短边可读性,不压到 2048 导致宽仅 ~100px', () => {
+    const pngPlan = planMobileImageUploadPreprocess({
+      mimeType: 'image/png', size: BIG, width: 1080, height: 20000,
+    });
+    expect(pngPlan).toEqual({ resize: { height: 14815 }, format: 'png', compress: 1 });
+
+    const jpgPlan = planMobileImageUploadPreprocess({
+      mimeType: 'image/jpeg', size: BIG, width: 1080, height: 20000,
+    });
+    expect(jpgPlan).toEqual({
+      resize: { height: 14815 },
+      format: 'jpeg',
+      compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+    });
+
+    // 窄长截图(720×12000,短边低于 800 且总像素未超限):PNG 原样直传,大体积 JPEG 只重编码不缩尺寸
+    expect(planMobileImageUploadPreprocess({
+      mimeType: 'image/png', size: BIG, width: 720, height: 12000,
+    })).toBeNull();
+    expect(planMobileImageUploadPreprocess({
+      mimeType: 'image/jpeg', size: BIG, width: 720, height: 12000,
+    })).toEqual({
+      resize: null,
+      format: 'jpeg',
+      compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+    });
   });
 
   it('png 只在超尺寸时处理并保持 png(不毁透明)', () => {

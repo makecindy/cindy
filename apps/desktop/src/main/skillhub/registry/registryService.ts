@@ -4,7 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { app } from 'electron';
+import { getUserDataDir } from '../../userDataPath';
 import { RegistryError, type StoredInstall, type StoredManifest } from './types.js';
 import * as manifestIO from './manifestIO.js';
 import { sanitizeSkillName } from './derivations.js';
@@ -16,14 +16,20 @@ import { createLogger } from '../../logger';
 const log = createLogger('registryService');
 
 function backupRoot(): string {
-  return path.join(app.getPath('userData'), 'skillhub', 'manifests-backup');
+  return path.join(getUserDataDir(), 'skillhub', 'manifests-backup');
 }
 
 function backupPath(skillName: string): string {
   return path.join(backupRoot(), `${sanitizeSkillName(skillName)}.json`);
 }
 
-async function writeManifestWithBackup(skillName: string, manifest: StoredManifest): Promise<void> {
+async function writeManifestWithBackup(skillName: string, manifest: StoredManifest, check?: () => void): Promise<void> {
+  if (check) {
+    manifestIO.writeGuardedManifest(manifestIO.manifestPath(skillName), manifest, check);
+    try { manifestIO.writeGuardedManifest(backupPath(skillName), manifest, check); }
+    catch (err) { log.warn('Could not update compatibility registry backup:', err); }
+    return;
+  }
   await manifestIO.writeFileAtomic(skillName, manifest);
   try {
     await fs.promises.mkdir(backupRoot(), { recursive: true });
@@ -44,29 +50,71 @@ async function unlinkManifestWithBackup(skillName: string): Promise<void> {
   }
 }
 
-async function readBackupManifest(skillName: string): Promise<StoredManifest | null> {
+/**
+ * strict is for a read that precedes a write: only a missing backup may mean "there is no
+ * backup". A damaged or unreadable backup must stop the caller so both the registry and this
+ * backup keep their records; display-only reads keep degrading to null.
+ */
+async function readBackupManifest(skillName: string, strict = false): Promise<StoredManifest | null> {
   try {
     const raw = await fs.promises.readFile(backupPath(skillName), 'utf-8');
-    const parsed = JSON.parse(raw) as StoredManifest;
+    let parsed: StoredManifest;
+    try {
+      parsed = JSON.parse(raw) as StoredManifest;
+    } catch (err) {
+      if (strict) throw new RegistryError('REGISTRY_IO_FAILED', `backup manifest ${backupPath(skillName)} is not valid JSON`, err);
+      log.warn(`read registry backup failed for ${skillName}:`, err);
+      return null;
+    }
     if (parsed.skillName !== skillName) {
+      if (strict) throw new RegistryError('REGISTRY_CORRUPTED', `backup manifest skillName mismatch for ${skillName}`);
       log.warn(`backup manifest skillName mismatch for ${skillName}`);
       return null;
     }
+    if (strict) manifestIO.assertStoredManifestShape(parsed, backupPath(skillName));
     return migrateStoredManifest(parsed).manifest;
   } catch (err) {
+    if (strict) {
+      if (err instanceof RegistryError) throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return null;
+      throw new RegistryError('REGISTRY_IO_FAILED', `read registry backup failed for ${skillName}`, err);
+    }
     const code = (err as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT') log.warn(`read registry backup failed for ${skillName}:`, err);
     return null;
   }
 }
 
-async function hasLiveInstallPath(manifest: StoredManifest): Promise<boolean> {
+async function assertMissingInstallPath(installPath: string): Promise<void> {
+  let parent = path.dirname(installPath);
+  for (;;) {
+    const stat = await fs.promises.stat(parent).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (stat?.isDirectory()) return;
+    if (stat) throw new Error('Install path has a non-directory ancestor');
+    const next = path.dirname(parent);
+    if (next === parent) throw new Error('Install root is unavailable');
+    parent = next;
+  }
+}
+
+/** Only a missing path means "not installed"; a strict read must not treat I/O errors as absence. */
+async function hasLiveInstallPath(manifest: StoredManifest, strict = false): Promise<boolean> {
   for (const installPath of Object.keys(manifest.installs)) {
     try {
       await fs.promises.access(installPath);
       return true;
-    } catch {
-      // continue
+    } catch (err) {
+      if (!strict) continue;
+      try {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        await assertMissingInstallPath(installPath);
+      } catch (cause) {
+        throw new RegistryError('REGISTRY_IO_FAILED', `could not check registry install path ${installPath}`, cause);
+      }
     }
   }
   return false;
@@ -94,21 +142,26 @@ async function listBackupSkillNames(): Promise<string[]> {
   return names;
 }
 
-async function readManifestWithBackup(skillName: string): Promise<StoredManifest | null> {
-  const manifest = await manifestIO.readFile(skillName);
+type RegistryReadOptions = { strict?: boolean; check?: () => void };
+
+async function readManifestWithBackup(skillName: string, readOnly = false, { strict = false, check }: RegistryReadOptions = {}): Promise<StoredManifest | null> {
+  check?.();
+  if (check) manifestIO.assertRegistryPath(manifestIO.manifestPath(skillName));
+  const manifest = await manifestIO.readFile(skillName, { strict });
   if (manifest) {
     const migrated = migrateStoredManifest(manifest);
-    if (migrated.changed) await writeManifestWithBackup(skillName, migrated.manifest);
+    if (migrated.changed && !readOnly) await writeManifestWithBackup(skillName, migrated.manifest);
     return migrated.manifest;
   }
 
   // 短期兼容：用户可能降级到旧版后再升回新版。旧版 orphan cleanup 在
   // ~/.agents 实体目录 + ~/.claude symlink 场景下可能误删主 registry 文件。
   // backup 不被旧版识别；新版读到主文件缺失时恢复它，避免 SkillHub 安装记录永久丢失。
-  const backup = await readBackupManifest(skillName);
+  if (check) manifestIO.assertRegistryPath(backupPath(skillName));
+  const backup = await readBackupManifest(skillName, strict);
   if (!backup) return null;
-  if (!(await hasLiveInstallPath(backup))) return null;
-  await writeManifestWithBackup(skillName, backup);
+  if (!(await hasLiveInstallPath(backup, strict))) return null;
+  if (!readOnly) await writeManifestWithBackup(skillName, backup);
   return backup;
 }
 
@@ -122,11 +175,16 @@ export async function addInstall(
   skillName: string,
   installPath: string,
   entry: StoredInstall,
+  options: RegistryReadOptions = {},
 ): Promise<void> {
+  const { check, strict } = options;
   const normalizedPath = path.normalize(installPath);
 
   await withLock(skillName, async () => {
-    const existing = await readManifestWithBackup(skillName);
+    const existing = await readManifestWithBackup(skillName, !!strict, options);
+    if (strict && existing?.installs[normalizedPath]) {
+      throw new RegistryError('REGISTRY_IO_FAILED', 'Install changed while preparing the registry update');
+    }
     let manifest: StoredManifest;
     if (!existing) {
       manifest = {
@@ -143,7 +201,7 @@ export async function addInstall(
         },
       };
     }
-    await writeManifestWithBackup(skillName, manifest);
+    await writeManifestWithBackup(skillName, manifest, check);
   });
 }
 
@@ -155,25 +213,28 @@ export async function updateInstall(
   skillName: string,
   installPath: string,
   partial: Partial<Pick<StoredInstall, 'version' | 'folderHash' | 'updatedAt' | 'authorId' | 'origin' | 'autoSynced' | 'catalogScope'>>,
+  options: RegistryReadOptions = {},
 ): Promise<void> {
+  const { check, strict } = options;
   const normalizedPath = path.normalize(installPath);
 
   await withLock(skillName, async () => {
-    const existing = await readManifestWithBackup(skillName);
+    const existing = await readManifestWithBackup(skillName, !!strict, options);
     if (!existing || !existing.installs[normalizedPath]) {
       throw new RegistryError(
         'REGISTRY_IO_FAILED',
         `install entry not found: ${skillName} @ ${normalizedPath}`,
       );
     }
+    const previous = existing.installs[normalizedPath];
     const updated: StoredManifest = {
       ...existing,
       installs: {
         ...existing.installs,
-        [normalizedPath]: { ...existing.installs[normalizedPath], ...partial },
+        [normalizedPath]: { ...previous, ...partial, ...(strict && previous.origin ? { origin: previous.origin } : {}) },
       },
     };
-    await writeManifestWithBackup(skillName, updated);
+    await writeManifestWithBackup(skillName, updated, check);
   });
 }
 
@@ -215,9 +276,10 @@ export async function removeInstall(
  * 读取整个 manifest。
  * 文件不存在返 null。JSON 损坏 → 返 null + console.warn（降级，不抛）
  */
-export async function readManifest(skillName: string): Promise<StoredManifest | null> {
+export async function readManifest(skillName: string, { readOnly = false } = {}): Promise<StoredManifest | null> {
   try {
-    return await withLock(skillName, () => readManifestWithBackup(skillName));
+    return readOnly ? await readManifestWithBackup(skillName, true)
+      : await withLock(skillName, () => readManifestWithBackup(skillName));
   } catch (err) {
     if (err instanceof RegistryError && err.code === 'REGISTRY_IO_FAILED') {
       log.warn('readManifest IO error:', err);
@@ -233,8 +295,11 @@ export async function readManifest(skillName: string): Promise<StoredManifest | 
 export async function getInstall(
   skillName: string,
   installPath: string,
+  options: RegistryReadOptions = {},
 ): Promise<StoredInstall | null> {
-  const manifest = await readManifest(skillName);
+  const manifest = options.check ? await readManifestWithBackup(skillName, true, options)
+    : options.strict ? await withLock(skillName, () => readManifestWithBackup(skillName, false, options))
+      : await readManifest(skillName);
   if (!manifest) return null;
   const normalizedPath = path.normalize(installPath);
   return manifest.installs[normalizedPath] ?? null;

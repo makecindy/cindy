@@ -151,7 +151,75 @@
         "failed": "Impossible de mettre à jour Cindy sur « {{name}} »."
       }
     },
-    "systemSection": "Système et version"
+    "systemSection": "Système et version",
+    "wol": {
+      "wakeButton": "Réveiller",
+      "wakeA11y": "Réveiller {{name}} sur le réseau local",
+      "wakingShort": "Réveil…",
+      "waitingShort": "En attente…",
+      "feedback": {
+        "alreadyOnline": "« {{name}} » est déjà en ligne.",
+        "proxyUpdateRequired": "Mettez à jour Cindy sur un ordinateur en ligne du même réseau local pour utiliser Wake-on-LAN.",
+        "rateLimited": "Trop de demandes de réveil. Veuillez patienter avant de réessayer.",
+        "noLanProxy": "Aucun ordinateur Cindy en ligne sur le même réseau local ne peut réveiller cet appareil.",
+        "failed": "Impossible de réveiller « {{name}} »."
+      }
+    },
+    "iconEditor": {
+      "title": "Modifier l’icône de l’appareil",
+      "edit": "Modifier l’icône",
+      "sectionLabel": "Icône",
+      "default": "Réinitialiser par défaut",
+      "defaultPlatformHint": "Par défaut (système)",
+      "defaultCloudHint": "Par défaut (Cindy Cloud)",
+      "ownImage": "Image personnalisée",
+      "saveError": "Impossible d’enregistrer l’icône de l’appareil. Réessayez.",
+      "imageError": "Impossible de lire cette image. Essayez un fichier PNG, JPG ou WebP.",
+      "cancel": "Annuler",
+      "save": "Enregistrer",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Ordinateur portable",
+        "desktop": "Bureau",
+        "pc-case": "Station de travail",
+        "server": "Serveur",
+        "cloud": "Cloud",
+        "smartphone": "Téléphone",
+        "tablet": "Tablette",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Domicile",
+        "building": "Bureau",
+        "briefcase": "Travail",
+        "globe": "Région distante",
+        "sparkles": "Principal",
+        "rocket": "Build et publication",
+        "wrench": "Développement",
+        "shield": "Sécurisé",
+        "bot": "Hôte IA",
+        "gamepad": "Appareil de test",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Console portable"
+      },
+      "defaultDetectedHint": "Par défaut · {{label}} détecté"
+    }
   },
   "common": {
     "cancel": "Annuler",
@@ -370,7 +438,9 @@
     "projectActions": {
       "newTask": "Nouvelle tâche",
       "allTasks": "Toutes les tâches",
-      "search": "Rechercher"
+      "search": "Rechercher",
+      "archiveAll": "Archiver toutes les tâches",
+      "unarchiveAll": "Restaurer toutes les tâches archivées"
     },
     "taskSuggestions": {
       "connected": "Ordinateur connecté",
@@ -471,7 +541,8 @@
       "orcaRemoteLead": "Collaboration depuis {{device}}",
       "createdByTask": "Ouverte par une autre tâche",
       "createdByTaskNamed": "Ouverte par la tâche « {{title}} »",
-      "unknownDevice": "un autre ordinateur"
+      "unknownDevice": "un autre ordinateur",
+      "im": "Groupe IM"
     },
     "accounts": {
       "title": "Changer de compte",
@@ -549,9 +620,12 @@
       },
       "taskInfoHeading": "Infos de la tâche",
       "taskInfo": {
-        "teammate": "Avatar de l'ami",
-        "project": "Icône et nom du projet",
+        "project": "Icône du projet",
+        "projectName": "Nom du projet",
         "harness": "Icône du harness",
+        "automation": "Icône d'automatisation",
+        "teammate": "Avatar de l'ami",
+        "remote": "Icône d'appareil distant",
         "time": "Date",
         "pr": "Statut de la PR",
         "tokens": "Jetons",
@@ -586,7 +660,7 @@
             "body": "Tout ce qui vous attendait est réglé. Sortez profiter du soleil."
           },
           "moon": {
-            "title": "Reposez-vous l’esprit tranquille",
+            "title": "Profitez d’un moment de calme",
             "body": "Rien ne vous attend. Les nouveaux résultats apparaîtront ici."
           },
           "sprout": {
@@ -629,7 +703,8 @@
       "groupHint": {
         "device": "Niveau extérieur",
         "dialogue": "Sessions sans projet",
-        "automation": "Exécutions d’automatisations"
+        "automation": "Exécutions d’automatisations",
+        "im": "Tâches des canaux IM"
       },
       "sortByHint": {
         "priority": "D’abord celles qui vous attendent",
@@ -645,12 +720,17 @@
       "hideOptions": {
         "automations": "Tâches automatisées",
         "taskCreated": "Tâches créées par d’autres tâches",
-        "teammates": "Tâches des amis"
+        "teammates": "Tâches des amis",
+        "im": "Tâches IM"
       },
       "taskInfoSection": {
         "identity": "Repères de session",
         "meta": "Détails à droite · dans l’ordre de sélection"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "Gérer les appareils",
+      "automationGenerated": "Créée par une automatisation"
     },
     "search": {
       "placeholder": "Rechercher dans les titres ou le contenu…",
@@ -725,6 +805,32 @@
       "nextRunDays": "Exécution dans {{count}} j",
       "imminent": "Exécution imminente",
       "stopped": "Arrêtée"
+    },
+    "projectArchive": {
+      "manageSection": "Gestion du projet",
+      "projectTitle": "Archiver toutes les tâches du projet « {{name}} » ?",
+      "archiveTitle": "Archiver toutes les tâches ?",
+      "unarchiveTitle": "Restaurer toutes les sessions archivées",
+      "archiveConfirm": "Tout archiver",
+      "unarchiveConfirm": "Tout restaurer",
+      "archiveDescription": "Archiver {{count}} tâches dans « {{name}} ».",
+      "archiveDescriptionWithSkip": "Archiver {{count}} tâches dans « {{name}} » ({{skip}} conservées).",
+      "unarchiveDescription": "Restaurer {{count}} sessions archivées de ce projet ? Elles quitteront la liste Archivées et reviendront dans Actives.",
+      "skipRunning": "{{count}} en cours d'exécution",
+      "skipPinned": "{{count}} épinglées",
+      "skipAttached": "{{count}} liées à la messagerie",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "{{count}} worktree(s) contiennent des modifications non validées qui seront sauvegardées avant archivage.",
+      "allPinnedOrRunning": "Toutes les sessions de ce projet sont épinglées ou en cours d'exécution, rien à archiver",
+      "allPinned": "Toutes les sessions de ce projet sont épinglées, aucune ne sera archivée",
+      "allRunning": "Toutes les sessions de ce projet sont en cours d'exécution, arrêtez-les avant de les archiver",
+      "archiveEmpty": "Aucune session à archiver dans ce projet",
+      "unarchiveEmpty": "Aucune session archivée à restaurer dans ce projet",
+      "archivePartialFailure": "{{ok}} archivées, {{fail}} en échec, veuillez réessayer",
+      "unarchivePartialFailure": "{{ok}} restaurées, {{fail}} en échec, veuillez réessayer",
+      "previewFailed": "Impossible de charger les tâches du projet. Veuillez réessayer.",
+      "unsupported": "Cet ordinateur nécessite une version plus récente de Cindy pour archiver tout un projet.",
+      "skippedNotice": "{{skip}} sessions ignorées"
     }
   },
   "detail": {
@@ -1035,7 +1141,7 @@
   "companionImport": {
     "title": "Importer un ami",
     "entry": "Importer un Agent",
-    "description": "Choisissez ce que vous souhaitez reprendre de Hermes ou OpenClaw.",
+    "description": "Choisissez ce que vous souhaitez importer depuis Hermes, OpenClaw ou Grok Bot.",
     "empty": "Aucun Agent installé n'a été trouvé sur cet ordinateur.",
     "personality": "Personnalité et habitudes",
     "memory": "Mémoires",
@@ -1099,7 +1205,12 @@
     "bots": "Bots de messagerie",
     "botsNote": "Après l'import, ces bots s'arrêtent dans {{source}} et l’ami les reprend.",
     "sourceDisabled": "Déjà désactivé",
-    "botOwner": "ID du propriétaire {{id}}"
+    "botOwner": "ID du propriétaire {{id}}",
+    "grokBotExportInvalid": "Impossible de lire un export Grok Bot valide. Copiez la réponse JSON complète du Bot ou choisissez un fichier (.json / .zip).",
+    "grokBotExportSecrets": "Cet export semble contenir des clés ou des jetons et a été bloqué. Supprimez les données sensibles puis exportez à nouveau.",
+    "grokBotReviewNote": "Les souvenirs et automatisations non cochés ne sont pas enregistrés aveuglément : votre nouvel ami vous aidera à les trier et adapter dans le chat.",
+    "grokBotPausedNote": "Les automatisations importées directement démarrent en pause. Désactivez les originales dans Grok Bot avant de les activer ici.",
+    "loading": "Recherche des Agents installés…"
   },
   "glance": {
     "open": "{{name}} en un coup d'œil",

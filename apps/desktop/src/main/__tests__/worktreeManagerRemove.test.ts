@@ -59,7 +59,9 @@ const liveSessionRows: Array<{
 let liveSessionLookupError: Error | null = null;
 
 vi.mock('../worktree/gitExec', () => ({
-  gitExec: (...args: unknown[]) => gitExecMock(...args),
+  gitExec: (args: string[], ...rest: unknown[]) => args.includes('core.sparseCheckout')
+    ? Promise.resolve({ stdout: 'false\n', stderr: '' })
+    : gitExecMock(args, ...rest),
   GitExecError: class GitExecError extends Error {},
   globalSafeDirectoryLockPath: () => '/tmp/cindy-git-safe-directory.lock',
   safeDirectorySpellings: (p: string) => {
@@ -95,6 +97,7 @@ vi.mock('../worktree/worktreeStore', () => ({
       m.quarantinePath ? [m.path, m.quarantinePath] : [m.path],
     ),
   set: (...args: unknown[]) => storeSetMock(...args),
+  captureOwnerStamp: () => ({ dataOwnerId: 'test-owner', ownerGeneration: 1 }),
   del: vi.fn((sessionId: string) => storeMap.delete(sessionId)),
   getPendingSafeDirectoryCleanups: () => [...pendingSafeDirectoryCleanups],
   addPendingSafeDirectoryCleanups: (paths: readonly string[]) => {

@@ -367,6 +367,43 @@ it.each(['manual-get', 'manual-insert', 'automatic-claim', 'automatic-insert'] a
   },
 );
 
+// Regression (2026-12-03, PR #15097 follow-up): a PR status event arrived 2s
+// after before-quit had stopped the scheduler. runNow still registered a run,
+// ran its pre-run hook, then hit "Maker is shutting down; refusing to create a
+// new session" and surfaced as a blocked-automation failure. The windows above
+// cover stop() racing a run that was already registered; this covers a trigger
+// that only arrives after stop(). Automatic triggers must defer with no run row
+// (their caller re-reconciles after restart); manual run-now must reject.
+// Minimal input: stop({ interrupted: true }) then runNow. Unit, in-memory I/O.
+it.each(['pr-status', 'webhook', 'manual'] as const)(
+  'refuses run-now that arrives after app exit stopped the scheduler (%s)', async (source) => {
+    const h = makeHarness();
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(baseInput);
+    await h.scheduler.stop({ interrupted: true });
+    expect(h.scheduler.isStopping()).toBe(true);
+    const pending = source === 'pr-status'
+      ? h.scheduler.runNow(schedule.id, {
+        deferToCaller: true,
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/acme/repo/pull/1' },
+      })
+      : source === 'webhook'
+        ? h.scheduler.runNow(schedule.id, {
+          deferToCaller: true,
+          webhook: { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 },
+        })
+        : h.scheduler.runNow(schedule.id);
+    if (source === 'manual') await expect(pending).rejects.toThrow('scheduler stopped');
+    else expect(await pending).toMatchObject({ deferred: true });
+    expect(h.storage.runs.size).toBe(0);
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toHaveLength(0);
+    await h.scheduler.start();
+    expect(h.scheduler.isStopping()).toBe(false);
+    await h.scheduler.stop();
+  },
+);
+
 // discussion_r4418886395: a busy target binds a session but has not accepted
 // this run's prompt. Existing active-run tests do not cover this queue boundary.
 // Real tick/runNow/resume + stop must cancel fresh queues and preserve reclaimed
@@ -947,7 +984,7 @@ describe('Scheduler', () => {
   // Codex P1 on #11577:切账号 / 重启时宿主先 stop 调度器(apps/desktop 的
   // resetScheduler),挂死的过期写入随后才回来。stop() 已经清掉 activeSchedules,
   // 过期快照检查「查无新版」会判定它是最新版本,把上一段生命周期的结果写回缓存
-  // 并广播 changed —— 新主人会收到上一账号的时间线。
+  // 并广播 changed —— 新用户会收到上一账号的时间线。
   it('drops an expiry reply that arrives after stop', async () => {
     const local = makeHarness({ preGateStorageTimeoutMs: 30 });
     const changed: string[] = [];
@@ -1028,8 +1065,8 @@ describe('Scheduler', () => {
 
   // Codex P1 on #11577:代次必须在**发起**过期写入时取,不能在超时之后才取。
   // 等待期间宿主 stop()(切账号 / 重启)会把代次推进;若超时后才取,拿到的是新
-  // 主人的代次,上一段生命周期发起的写入回来时混过校验,把上一账号的过期结果
-  // 写回缓存并广播给新主人。
+  // 用户的代次,上一段生命周期发起的写入回来时混过校验,把上一账号的过期结果
+  // 写回缓存并广播给新用户。
   it('drops an expiry reply that arrives after a stop during the expiry wait', async () => {
     const local = makeHarness({ preGateStorageTimeoutMs: 200 });
     const changed: string[] = [];
@@ -1406,7 +1443,7 @@ describe('Scheduler', () => {
   // Codex P1 on #11577:预算内回来的过期写入同样要过代次栅栏。等待期间宿主
   // stop()(切账号 / 重启)把 lifecycleGeneration 推进了,这次 UPDATE 属于上一段生命
   // 周期;不走超时分支就不会经过 armExpireLateApply 的栅栏,它的 CAS 结果会被写回
-  // 缓存并广播 changed —— 新主人于是看到上一个账号的时间线。
+  // 缓存并广播 changed —— 新用户于是看到上一个账号的时间线。
   it('drops an in-budget expiry completion that lands after a stop', async () => {
     const local = makeHarness({ preGateStorageTimeoutMs: 5_000 });
     const changed: string[] = [];
@@ -3618,6 +3655,28 @@ describe('Scheduler', () => {
       name: 'renamed', agentDeviceId: 'studio', modelAgentDeviceId: '', primaryHostKey: 'public/cindy-contacts',
     });
     await expect(h.scheduler.update(saved.id, { modelAgentDeviceId: 'other' })).rejects.toThrow('host');
+  });
+
+  // #14702 / unit: create-only coverage misses a binding-only edit retaining the fresh
+  // task's explicit plugin route. Reload the stored rule before firing its next turn.
+  it('follows the bound task after a fresh ACP schedule changes only its binding', async () => {
+    const route = { agentKind: 'acp', modelAgentKind: 'acp', model: 'old-model',
+      providerId: 'acp-plugin:test:engine', effort: 'high', agentDeviceId: 'old-device',
+      modelAgentDeviceId: 'old-device' } as const;
+    const saved = await h.scheduler.create({ ...baseInput, ...route });
+    await h.scheduler.update(saved.id, { targetSessionId: 'buddy' });
+
+    const reloaded = makeHarness({ storage: h.storage });
+    const follows = { targetSessionId: 'buddy', modelAgentKind: undefined, model: undefined,
+      providerId: undefined, effort: undefined, fastMode: false, agentDeviceId: undefined,
+      modelAgentDeviceId: undefined };
+    expect(await reloaded.scheduler.get(saved.id)).toMatchObject(follows);
+    await reloaded.scheduler.runNow(saved.id);
+    expect(reloaded.fireCalls.map(call => call.schedule)).toMatchObject([follows]);
+
+    const explicit = await h.scheduler.create({ ...baseInput, ...route });
+    await expect(h.scheduler.update(explicit.id, { targetSessionId: 'buddy', ...route }))
+      .resolves.toMatchObject(route);
   });
 
   // Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-19; bound switch & remote 2026-11-26):
@@ -9410,6 +9469,8 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
     // stop 清空 attempts 的同时必须一并清 silencedRuns:留着的话,同实例后续第一次
     // beginInflightAttempt 的不变量断言会把它当悬挂登记抛错(codex review P1)。
     expect(h.scheduler.isRunSilenced(running.id)).toBe(false);
+    // stop() 后同实例拒收新触发;重新 start() 后再验证 begin 的不变量断言不被误杀。
+    await h.scheduler.start();
     const second = h.scheduler.runNow(sch.id);
     second.catch(() => {});
     await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().inFlight).toBe(1));
@@ -9445,7 +9506,8 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
     gated = false;
     releaseInsert!();
     expect(await firstOutcome).toMatch(/stopped while starting runNow/);
-    // 无悬挂登记:同实例再 runNow,begin 的不变量断言不抛,run 正常收尾。
+    // 无悬挂登记:同实例重新 start() 后再 runNow,begin 的不变量断言不抛,run 正常收尾。
+    await h.scheduler.start();
     const second = await h.scheduler.runNow(sch.id);
     expect(second.runId).toBeTruthy();
     await h.scheduler.stop();
@@ -9786,8 +9848,20 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     ['generic stderr HTTP 503', { ...baseHook, stderr: 'gh: HTTP 503 Service Unavailable' }, true],
     ['bash syntax error with unexpected EOF', { ...baseHook, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
     ['network EOF', { ...baseHook, stderr: 'gh: unexpected EOF' }, true],
+    ['generic stderr no route to host', { ...baseHook, stderr: 'Get "https://api.github.com/repos/a/b/pulls/1": dial tcp 4.237.22.34:443: connect: no route to host' }, true],
+    ['generic stderr network is unreachable', { ...baseHook, stderr: 'Post "https://api.github.com/graphql": dial tcp 4.237.22.34:443: connect: network is unreachable' }, true],
+    ['generic stderr network is down', { ...baseHook, stderr: 'dial tcp 140.82.121.6:443: connect: network is down' }, true],
+    ['generic stderr host is down', { ...baseHook, stderr: 'dial tcp 140.82.121.6:443: connect: host is down' }, true],
+    ['generic stderr connection refused', { ...baseHook, stderr: 'proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused' }, true],
+    ['generic stderr ERR_INTERNET_DISCONNECTED', { ...baseHook, stderr: 'net::ERR_INTERNET_DISCONNECTED' }, true],
     ['prCheck auth', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'rate limit mention' }, false],
+    ['prCheck auth with route error stderr', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'dial tcp 4.237.22.34:443: connect: no route to host' }, false],
     ['prCheck unknown', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 } }, false],
+    ['prCheck unknown with no route to host', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with wrapped broken pipe network summary', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] Network error reaching GitHub: write tcp 192.168.1.2:55123->140.82.121.6:443: write: broken pipe; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with HTTP 502', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] HTTP 502 Bad Gateway; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with persistent HTTP 404', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] HTTP 404 Not Found' }, false],
+    ['prCheck unknown with shell syntax error', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
     ['missingPlugin', { ...baseHook, stderr: 'API rate limit exceeded', missingPlugin: { ghostId: 'cindy-github' } }, false],
     ['aborted hook', { ...baseHook, status: 'aborted' as const, aborted: true, stderr: 'rate limit' }, false],
     ['ordinary precheck error', { ...baseHook, stderr: 'syntax error' }, false],

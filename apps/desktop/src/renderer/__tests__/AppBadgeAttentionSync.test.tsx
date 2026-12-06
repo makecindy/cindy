@@ -67,9 +67,9 @@ vi.mock('@/features/cc-agent/hooks/useOrcaLeadWorkerMap', () => ({
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: (options: { includeArchived: string }) => ({
     sessions:
-      options.includeArchived === 'all' ? (state.history ?? state.sessions) : state.sessions,
-    isLoading: options.includeArchived === 'all' ? state.historyLoading : state.isLoading,
-    error: options.includeArchived === 'all' ? state.historyError : null,
+      options.includeArchived === 'archived' ? (state.history ?? state.sessions) : state.sessions,
+    isLoading: options.includeArchived === 'archived' ? state.historyLoading : state.isLoading,
+    error: options.includeArchived === 'archived' ? state.historyError : null,
   }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
@@ -176,7 +176,7 @@ describe('app badge projection lifecycle', () => {
   // - Bug 依据：`lastMessageRole !== 'assistant'` 时直接给 `''`，远程行直接透传 `bot.preview`，
   //   与侧栏伙伴行是同一处空白（2026-11 用户反馈）。
   // - 现有覆盖缺口：相邻用例只断言 sessionId/visible/unread，没有断言第二行内容。
-  // - 最小失败输入：最后一条还是主人发言且无描述的伙伴；远程 preview 为 `' \u200B '`。
+  // - 最小失败输入：最后一条还是用户发言且无描述的伙伴；远程 preview 为 `' \u200B '`。
   // - tier：unit（jsdom，真实组件入口）；单文件实测约 2.4s。
   it('never sends a blank second line to the island card', () => {
     // A first-turn chat (last message from the user) and a whitespace-only remote preview used to
@@ -428,8 +428,8 @@ it('applies group notification settings to macOS Dock badge and sidebar navigati
 
 // bot-group-chat.md, section 8.5: Windows taskbar suppresses muted and unmentioned
 // mentions-only groups, flashes on new @mentions, and stays quiet when relaxing settings (unit).
-it('suppresses muted groups in Windows taskbar and navigation without replaying alerts on unmute', () => {
-  vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+it.each(['win32', 'linux'] as const)('suppresses muted groups in %s taskbar and navigation without replaying alerts on unmute', (platform) => {
+  vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
   const group = { id: 'group', archived: false, notificationMode: 'all', lastReplyAt: 100 };
   botState.groups = [group];
   botState.unreadGroups = new Set([group.id]);
@@ -497,10 +497,10 @@ it('suppresses muted groups in Windows taskbar and navigation without replaying 
   }));
 });
 
-// PR #13211: a new unread group must request a Windows flash even when another
+// PR #13211: a new unread group must request a taskbar flash on Windows and Linux even when another
 // group is muted in the same refresh. The total alone can stay unchanged (unit).
-it('requests a Windows flash for a new unread group in a mixed refresh', () => {
-  vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+it.each(['win32', 'linux'] as const)('requests a %s taskbar flash for a new unread group in a mixed refresh', (platform) => {
+  vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
   const restored = { id: 'restored', notificationMode: 'none' };
   const silenced = { id: 'silenced', notificationMode: 'all' };
   const arriving = { id: 'arriving', notificationMode: 'all' };
