@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -37,7 +38,7 @@ const PREPARE = 'create-project-from-task:prepare';
 const PROFILE = 'profile:get-state';
 const EXPORT = 'task-export-directory:get';
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, { linkedHome = false } = {}) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-owner-location-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -49,7 +50,8 @@ async function fixture(context: TestContext) {
   const mkdir = (directory: string) => { fs.mkdirSync(directory, { recursive: true }); return directory; };
   mkdir(ownerRoot);
   mkdir(otherRoot);
-  mkdir(homeDir);
+  if (linkedHome) fs.symlinkSync(mkdir(path.join(root, 'home-storage')), homeDir, 'junction');
+  else mkdir(homeDir);
   const sqlite = new Database(':memory:');
   sqlite.exec('CREATE TABLE recent_workdirs(path TEXT, last_used_at INTEGER); ' +
     'CREATE TABLE sessions(id TEXT, title TEXT, working_dir TEXT, workspace_kind TEXT, remote_host_id TEXT)');
@@ -126,7 +128,7 @@ async function fixture(context: TestContext) {
     return [name, info.isSymbolicLink() ? fs.readlinkSync(abs) : info.isFile() ? fs.readFileSync(abs) : null];
   });
   const put = (file: string, value: unknown) => fs.writeFileSync(path.join(ownerRoot, file), JSON.stringify(value));
-  return { root, homeDir, appDataDir, ownerRoot, otherRoot, sqlite, mkdir, put, invoke, fingerprint, selectOwner, outcomes,
+  return { root, profileDir, homeDir, appDataDir, ownerRoot, otherRoot, sqlite, mkdir, put, invoke, fingerprint, selectOwner, outcomes,
     setUser: (id: string) => { userId = id; }, changes: () => sqlite.prepare('SELECT total_changes()').pluck().get() };
 }
 
@@ -182,6 +184,50 @@ test('missing locations are projected without creation and a malformed export se
   fs.writeFileSync(file, '{ damaged');
   assert.deepEqual((await f.invoke(EXPORT)).body.result, { path: null, exists: false, unreadable: true });
   assert.equal(fs.readFileSync(file, 'utf8'), '{ damaged');
+});
+
+test('the default project root keeps the configured home spelling for project creation', async t => {
+  const f = await fixture(t, { linkedHome: true });
+  const projectRoot = path.join(f.homeDir, 'Projects');
+  f.sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)').run('test-task', 'Fixture', null, 'dialogue', null);
+  for (const exists of [false, true]) {
+    if (exists) f.mkdir(projectRoot);
+    const before = f.fingerprint();
+    const root = { path: projectRoot, source: 'default', exists };
+    assert.deepEqual((await f.invoke(PROJECTS)).body.result, root);
+    assert.deepEqual((await f.invoke(PREPARE, 'test-task')).body.result, { suggestedName: 'Fixture', root, movesFiles: false });
+    assert.deepEqual(f.fingerprint(), before);
+  }
+});
+
+test('preparing an unavailable managed task does not claim its files will stay put', async t => {
+  const f = await fixture(t);
+  const fallback = path.join(f.ownerRoot, 'dialogues');
+  const historical = path.join(f.root, 'old', 'dialogues', path.basename(f.ownerRoot));
+  f.put('dialogue-workspace-settings.json', { previousDirectories: [historical] });
+  const insert = f.sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)');
+  const managed = path.join(f.mkdir(path.join(fallback, '2026-12-06')), 'test-task');
+  fs.writeFileSync(managed, 'not a directory');
+  fs.writeFileSync(path.join(f.mkdir(path.dirname(historical)), path.basename(historical)), 'not a directory');
+  insert.run('fallback-task', 'Fixture', managed, 'dialogue', null);
+  insert.run('historical-task', 'Fixture', path.join(historical, '2026-12-06', 'test-task'), 'dialogue', null);
+  const before = f.fingerprint();
+  for (const id of ['fallback-task', 'historical-task']) {
+    const reply = await f.invoke(PREPARE, id);
+    assert.equal(reply.status, 409);
+    assert.equal(reply.body.error.code, 'PRECONDITION_FAILED');
+  }
+  assert.deepEqual(f.fingerprint(), before);
+});
+
+test('Windows project roots retain a usable saved spelling after a case-only rename', { skip: process.platform !== 'win32' }, async t => {
+  const f = await fixture(t);
+  const saved = f.mkdir(path.join(f.root, 'projects-directory'));
+  const intermediate = path.join(f.root, 'rename-intermediate');
+  fs.renameSync(saved, intermediate);
+  fs.renameSync(intermediate, path.join(f.root, 'PROJECTS-DIRECTORY'));
+  f.put('projects-root-settings.json', { directory: saved });
+  assert.deepEqual((await f.invoke(PROJECTS)).body.result, { path: saved, source: 'setting', exists: true });
 });
 
 test('owner-named projects remain readable without exposing other profiles’ private directories', async t => {
@@ -351,18 +397,26 @@ test('directory junction and argument assertions still run without file symlink 
 test('the route drops the old owner result when a directory read crosses an owner switch', async t => {
   const f = await fixture(t);
   f.put('projects-root-settings.json', { directory: f.homeDir });
-  const lstat = fs.promises.lstat.bind(fs.promises);
-  let switched = false;
-  t.mock.method(fs.promises, 'lstat', async (target: fs.PathLike) => {
-    if (!switched && target === f.homeDir) {
-      switched = true;
-      f.selectOwner(OTHER);
+  const lstat = fsPromises.lstat;
+  const readEntered = Promise.withResolvers<void>();
+  const releaseRead = Promise.withResolvers<void>();
+  t.mock.method(fsPromises, 'lstat', async (target: fs.PathLike) => {
+    if (typeof target === 'string' && path.relative(f.profileDir, target) === '') {
+      readEntered.resolve();
+      await releaseRead.promise;
     }
     return lstat(target);
   });
   const before = f.fingerprint();
-  const response = await f.invoke(PROJECTS);
-  assert.equal(switched, true);
+  const pending = f.invoke(PROJECTS);
+  try {
+    const first = await Promise.race([readEntered.promise, pending]);
+    assert.equal(first, undefined, 'The directory read must pause before the route replies');
+    f.selectOwner(OTHER);
+  } finally {
+    releaseRead.resolve();
+  }
+  const response = await pending;
   assert.equal(response.status, 409);
   assert.equal(response.body.error.code, 'owner_scope_changed');
   assert.match(response.proxyError?.message ?? '', /OWNER_CHANGED/);

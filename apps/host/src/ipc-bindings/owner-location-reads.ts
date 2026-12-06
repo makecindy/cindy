@@ -10,7 +10,7 @@ import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { inferProjectsRoot } from '../../../desktop/src/main/projectRootInference.js';
 import { suggestProjectFolderName } from '../../../desktop/src/main/createProjectFromTask.js';
 import {
-  isAbsoluteDirectorySetting, isOwnerDirectoryPath, locateDirectory, readOwnerDirectorySettings,
+  isAbsoluteDirectorySetting, isOwnerDirectoryPath, locateDirectory, matchesPhysicalDirectory, readOwnerDirectorySettings,
 } from '../../../desktop/src/main/ownerDirectoryReadCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { projectKeyComparisonKey } from '../../../desktop/src/shared/projectKeys.js';
@@ -76,7 +76,8 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
     });
     assertDb();
     const ownerNamespaces = [...new Set([...logicalNamespaces, ...physicalNamespaces])];
-    return { ownerRoot, ownerNamespaces, db: db.client, assertDb };
+    const logicalOwnerRoot = ownerScopedPath(path.resolve(deps.profileDir), ownerId);
+    return { ownerRoot, logicalOwnerRoot, ownerNamespaces, db: db.client, assertDb };
   }
 
   type Scope = Awaited<ReturnType<typeof capture>>;
@@ -93,7 +94,8 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
       // Picker-approved exports have a persisted physical path. Other settings have
       // no pin, so a redirect cannot prove that the current destination was approved.
       const expected = pinned === undefined ? directory : path.resolve(pinned);
-      if (checked.physical !== expected || !isOwnerDirectoryPath(checked.physical, scope.ownerRoot, scope.ownerNamespaces)) return null;
+      if (!isOwnerDirectoryPath(checked.physical, scope.ownerRoot, scope.ownerNamespaces)
+          || !await matchesPhysicalDirectory(checked.physical, expected)) return null;
       return { path: directory, exists: checked.exists };
     } catch {
       return null;
@@ -121,15 +123,14 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
     if (data.directory != null && active === null) return invalid();
     if (!active && !(await checkDirectory(fallback, scope))) return invalid();
     const directory = active ?? fallback;
-    const candidates = [fallback, directory];
+    const candidates = [fallback, directory, path.join(scope.logicalOwnerRoot, 'dialogues')];
     if (cwd && Array.isArray(data.previousDirectories)) {
       for (const candidate of data.previousDirectories) {
-        if (!isAbsoluteDirectorySetting(candidate) || !isManagedDialogueWorkspacePath(cwd, candidate)) continue;
+        if (typeof candidate !== 'string' || !path.isAbsolute(candidate) || candidate.includes('\0')
+            || candidate.length > 32_768 || !isManagedDialogueWorkspacePath(cwd, candidate)) continue;
         const historical = await select(candidate);
-        if (historical) {
-          candidates.push(historical);
-          break;
-        }
+        if (!historical) return invalid();
+        candidates.push(historical);
       }
     }
     return { directory, isCustomized: active !== null, roots: candidates };
@@ -156,9 +157,13 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
       for (const entry of inspected) if (entry?.exists) known.push(entry.path);
     }
     const inferred = inferProjectsRoot(known);
-    const proposed = inferred ?? path.join((await locateDirectory(deps.homeDir)).physical, 'Projects');
-    const result = await checkDirectory(proposed, scope);
-    return result ? { ...result, source: inferred ? 'inferred' : 'default' } : invalid();
+    if (inferred) {
+      const result = await checkDirectory(inferred, scope);
+      return result ? { ...result, source: 'inferred' } : invalid();
+    }
+    const physicalHome = (await locateDirectory(deps.homeDir)).physical;
+    const result = await checkDirectory(path.join(deps.homeDir, 'Projects'), scope, path.join(physicalHome, 'Projects'));
+    return result ? { ...result, source: 'default' } : invalid();
   }
 
   const read = <T>(run: (scope: Scope, args: readonly unknown[]) => Promise<T>): HostIpcBinding =>
@@ -186,10 +191,11 @@ export function ownerLocationIpcBindings({ ownerLocations: deps }: OwnerLocation
       const root = await projectsRoot(scope);
       let movesFiles = false;
       if (task.workspaceKind === 'dialogue' && task.workingDir) {
-        const { roots } = await workspace(scope, 'dialogue', task.workingDir);
-        const working = await checkDirectory(task.workingDir, scope);
-        if (working && roots.some(root => isManagedDialogueWorkspacePath(working.path, root))) {
-          if (!working.exists) throwIpcError('PRECONDITION_FAILED', 'The dialogue workspace is unavailable');
+        const workingDir = task.workingDir;
+        const { roots } = await workspace(scope, 'dialogue', workingDir);
+        if (roots.some(root => isManagedDialogueWorkspacePath(workingDir, root))) {
+          const working = await checkDirectory(workingDir, scope);
+          if (!working?.exists) throwIpcError('PRECONDITION_FAILED', 'The dialogue workspace is unavailable');
           movesFiles = true;
         }
       }

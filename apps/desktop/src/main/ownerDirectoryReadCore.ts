@@ -34,6 +34,20 @@ export async function locateDirectory(candidate: string): Promise<{ physical: st
   }
 }
 
+export async function matchesPhysicalDirectory(physical: string, expected: string): Promise<boolean> {
+  if (physical === expected) return true;
+  if (process.platform !== 'win32' || path.relative(expected, physical) !== '') return false;
+  if ((await locateDirectory(expected)).physical !== physical) return false;
+  for (let current = expected; path.dirname(current) !== current; current = path.dirname(current)) {
+    const entry = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (entry?.isSymbolicLink()) return false;
+  }
+  return true;
+}
+
 export async function readOwnerDirectorySettings(ownerRoot: string, file: string, maxBytes = 1024 * 1024) {
   try {
     const bytes = await readBoundedFileNoFollow(path.join(ownerRoot, file), maxBytes, {
