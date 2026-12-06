@@ -9,6 +9,9 @@
  *
  * 占位符按「特征计数」缓存而不是按原文缓存：原文只读一次、算完就丢，
  * 重复请求不再碰盘，堆上也不会长期持有几 MB 的历史文本。
+ * 计数与归属者绑定（Codex 第 24 轮）：插件可能把别的会话保留清单里的 token
+ * 回显进本会话请求，token 本身不携带归属信息，纯 token 键的缓存命中会
+ * 绕过 retention 读路径的归属校验，把 A 的特征算进 B 的配对。
  *
  * 读盘与计数都在正式走查前的预热阶段完成（warmRetainedCounts，分片让步）：
  * 正式走查只查缓存，主循环里既没有磁盘读，也没有整段保留文本的同步计数
@@ -20,6 +23,7 @@ import {
   countTextAsync,
   emptyFeatureCounts,
   featureCountsOfRequestBodyAsync,
+  isDataUri,
   type FeatureCounts,
 } from './features.js';
 
@@ -27,6 +31,11 @@ const RETAINED_PREFIX = '__cindy_retained__:';
 const RETAINED_TOKEN_PATTERN = /^[0-9a-f]{16}$/;
 // 计数每条约 10 个数字，不需要按字符封顶；只防异常堆积。
 const CACHE_ENTRIES = 1024;
+
+/** 缓存键绑定归属者：同名 token 在不同会话下绝不共享计数。 */
+function retainedCacheKey(ownerId: string | undefined, token: string): string {
+  return `${ownerId ?? ''}\u0000${token}`;
+}
 
 /**
  * 占位符特征计数缓存。
@@ -78,15 +87,18 @@ async function warmRetainedCount(
   local: Map<string, FeatureCounts>,
 ): Promise<void> {
   if (local.has(token)) return;
-  const cached = retainedCountsCache.get(token);
+  const cacheKey = retainedCacheKey(ownerId, token);
+  const cached = retainedCountsCache.get(cacheKey);
   if (cached) {
     // 全局缓存命中也进本请求的本地表：请求内 token 可能超过全局缓存容量，
     // 后续预热触发的逐出不能反过来饿死当前请求（Codex round-22）。
+    // 命中键带归属者：跨会话回显的 token 不会命中，落到读路径按归属拒绝。
     local.set(token, cached);
     return;
   }
   const meta = retention.meta(token);
   if (!meta) return; // 读不到的保持未预热 → 正式走查按 unfilled 丢弃样本
+  const owner = ownerId ?? meta.ownerId;
   const counts = emptyFeatureCounts();
   let ok: boolean;
   if (retention.readChunkedAsync) {
@@ -94,21 +106,31 @@ async function warmRetainedCount(
     // 峰值接近两倍文件大小；分块把峰值压到单块（Codex round-22）。
     // 中途读失败 resolve false：已计入的分块只是残片，绝不能当完整计数缓存——
     // 低计特征会拿真实用量去训练错误的路由系数（Codex round-23）。
-    ok = await retention.readChunkedAsync(token, ownerId ?? meta.ownerId, async (chunk) => {
-      await countTextAsync(counts, chunk, undefined, baselineYield);
+    // data URI 排除语义与内联一致（Codex round-24）：只看首块（字符 0 起）
+    // 即可判定，整个保留值为一个 data URI 时按 0 计，与 SKIP_REPLACER 对齐。
+    let decided = false;
+    let excluded = false;
+    ok = await retention.readChunkedAsync(token, owner, async (chunk) => {
+      if (!decided) {
+        decided = true;
+        excluded = isDataUri(chunk);
+      }
+      if (!excluded) await countTextAsync(counts, chunk, undefined, baselineYield);
     });
   } else {
     // 回退：fake retention 或未提供分块接口的旧实现。
     const text = retention.readFullAsync
-      ? await retention.readFullAsync(token, ownerId ?? meta.ownerId)
-      : retention.readFull(token, ownerId ?? meta.ownerId);
+      ? await retention.readFullAsync(token, owner)
+      : retention.readFull(token, owner);
     if (text === undefined) return;
     ok = true;
-    await countTextAsync(counts, text, undefined, baselineYield);
+    if (!isDataUri(text)) {
+      await countTextAsync(counts, text, undefined, baselineYield);
+    }
   }
   if (!ok) return;
   local.set(token, counts);
-  retainedCountsCache.set(token, counts);
+  retainedCountsCache.set(cacheKey, counts);
   evictRetainedCache();
 }
 
@@ -174,7 +196,7 @@ export async function measureRetained(
     if (!isRetainedPlaceholder(value)) return undefined;
     const token = value.slice(RETAINED_PREFIX.length);
     // 本地表优先（本请求预热产物，逐出伤不到），全局缓存兑底（跨请求复用）。
-    const resolved = local.get(token) ?? retainedCountsCache.get(token);
+    const resolved = local.get(token) ?? retainedCountsCache.get(retainedCacheKey(ownerId, token));
     if (!resolved) {
       // 还原不全返回 null（区分于普通字符串的 undefined）：该样本按 unfilled 丢弃，
       // 35 字符的错计不会外流。

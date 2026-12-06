@@ -274,6 +274,74 @@ describe('token meter features', () => {
     expect(second.unfilled).toBe(1);
   });
 
+  it('binds retained-count cache hits to the owning session', async () => {
+    // Codex 第 24 轮：插件可能把 A 会话保留清单里的 token 回显进 B 会话请求，
+    // 纯 token 键的全局缓存命中会绕过读路径的归属校验，把 A 的特征算进 B 的配对。
+    // 旧形态：owner-1 预热后 owner-2 直接命中缓存（han>0、unfilled=0）→ 红；
+    // 新形态：B 按未预热处理（unfilled=1、han=0），且不污染 A 的缓存命中。
+    let reads = 0;
+    const retention = {
+      meta: (t: string) => ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' }) as never,
+      readChunkedAsync: async (
+        t: string,
+        ownerId: string | undefined,
+        onChunk: (chunk: string) => Promise<void> | void,
+      ) => {
+        if (t !== 'abcd111122223333' || ownerId !== 'owner-1') return false;
+        reads += 1;
+        await onChunk(' 汉字载荷 ');
+        return true;
+      },
+    } as unknown as ToolResultRetention;
+    const body = {
+      messages: [{ role: 'tool', content: '__cindy_retained__:abcd111122223333' }],
+    };
+    const ownerA = await measureRetained(body as Record<string, unknown>, retention, 'owner-1');
+    expect(ownerA.unfilled).toBe(0);
+    expect(ownerA.counts.han).toBeGreaterThan(0);
+    const ownerB = await measureRetained(body as Record<string, unknown>, retention, 'owner-2');
+    expect(ownerB.unfilled).toBe(1);
+    expect(ownerB.counts.han).toBe(0);
+    // B 的未命中不读写 A 的条目：A 第二次仍命中缓存（不再碰盘）。
+    const ownerAagain = await measureRetained(
+      body as Record<string, unknown>,
+      retention,
+      'owner-1',
+    );
+    expect(ownerAagain.unfilled).toBe(0);
+    expect(ownerAagain.counts.han).toBeGreaterThan(0);
+    expect(reads).toBe(1);
+  });
+
+  it('keeps data-URI retention content excluded from retained counts', async () => {
+    // Codex 第 24 轮：保留值本身是大 data URI 时，旧形态把 base64 正文全量计数，
+    // 内联同值却被 SKIP_REPLACER 排除 → 折叠该字段虚报几千节省；
+    // 新形态预热判定首块为 data URI 后按 0 计（unfilled=0、全类计数为 0），
+    // 且零计数入缓存：第二次测量不再读盘。
+    let reads = 0;
+    const uri = 'data:image/png;base64,' + 'Q'.repeat(100_000);
+    const retention = {
+      meta: (t: string) => ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' }) as never,
+      readFull: (t: string) => {
+        reads += 1;
+        return t === 'beef111122223333' ? uri : ' 普通 汉字 ';
+      },
+    } as unknown as ToolResultRetention;
+    const body = {
+      messages: [
+        { role: 'tool', content: '__cindy_retained__:beef111122223333' },
+        { role: 'tool', content: '__cindy_retained__:cafe111122223333' },
+      ],
+    };
+    const first = await measureRetained(body as Record<string, unknown>, retention, 'owner-1');
+    expect(first.unfilled).toBe(0);
+    expect(first.counts.han).toBe(4); // 仅普通文本 token 的汉字；data URI 贡献 0
+    expect(first.counts.latin).toBe(8); // 仅正文框架（两条 tool role）的拉丁字符；base64 全体被排除
+    const second = await measureRetained(body as Record<string, unknown>, retention, 'owner-1');
+    expect(second.counts.han).toBe(4);
+    expect(reads).toBe(2); // 零计数已入缓存，第二次不重读
+  });
+
   it('meters companion-only hooks the same as payload hooks', () => {
     // Codex 第 23 轮：companionPayloadTargets 是唯一挂载来源时，runtimeControl
     // 会把 payload 域 companion 改写回写主请求，折叠真实发生，必须计量。
