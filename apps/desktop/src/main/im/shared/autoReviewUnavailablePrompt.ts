@@ -1,4 +1,5 @@
 import { describePermissionAction } from '@cindy/maker-shared/interaction';
+import { isQuotaExhaustedErrorMessage } from '../../../shared/providerErrors.js';
 import {
   AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
   autoReviewReasonFromMetadata,
@@ -21,8 +22,13 @@ export function autoReviewUnavailablePromptLine(
   request: InteractionRequest,
 ): string | null {
   if (request.kind !== 'permission') return null;
-  if (isAutoReviewUnavailableMetadata(request.metadata)) return IM_AUTO_REVIEW_UNAVAILABLE_PROMPT;
   const reason = autoReviewReasonFromMetadata(request.metadata);
+  if (isAutoReviewUnavailableMetadata(request.metadata)) {
+    if (reason && isQuotaExhaustedErrorMessage(reason)) {
+      return '自动审批模型网关额度已耗尽，请检查用量或计费后再确认这次操作。';
+    }
+    return IM_AUTO_REVIEW_UNAVAILABLE_PROMPT;
+  }
   return reason ? `自动审批需要你决定：${reason}` : null;
 }
 
@@ -32,6 +38,12 @@ export function autoReviewUnavailablePromptLine(
  */
 export function permissionPromptDescription(request: InteractionRequest): string | undefined {
   if (request.kind !== 'permission' || !request.description) return undefined;
+  if (isAutoReviewUnavailableMetadata(request.metadata)) {
+    const fallbackStart = request.description.indexOf(AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT);
+    return fallbackStart < 0
+      ? request.description
+      : request.description.slice(0, fallbackStart).trim() || undefined;
+  }
   if (!request.description.endsWith(AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT)) return request.description;
   return request.description.slice(0, -AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT.length).trim() || undefined;
 }
