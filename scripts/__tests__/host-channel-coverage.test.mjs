@@ -256,6 +256,17 @@ test('reports what a window-class channel does in client mode from the two handl
   assert.equal(clientBehavior(row('maker:computer:drag', 'event', { enclosing: 'registerComputerUseIpc' }), null, embedded, registrars), 'local-source');
   assert.equal(clientBehavior(row('update-relaunch:blocking-summary', 'invoke', { enclosing: 'registerMakerIpc' }), client, embedded, registrars), 'no-handler');
   assert.equal(clientBehavior(row('clipboard:copy-text', 'invoke', { enclosing: 'registerComputerUseIpc' }), client, embedded, registrars), 'local');
+  const summary = summarize({
+    registrations: [
+      row('clipboard:copy-text', 'invoke', { file: main('clipboard.ts'), line: 1 }),
+      row('clipboard:paste-text', 'invoke', { file: main('clipboard.ts'), line: 2, enclosing: 'registerClipboardIpc' }),
+    ],
+    unresolved: [], contract: new Set(), clientRegistrars: ['registerClipboardIpc'],
+  }, embedded, client);
+  assert.deepEqual(renderSummary(summary).split('\n').filter((line) => line.startsWith('- 窗口本地照常处理')), [
+    '- 窗口本地照常处理：1',
+    '- 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测）：1',
+  ]);
 });
 
 // The client branch is read from the real bootstrap, so a moved or renamed branch
@@ -314,6 +325,7 @@ test('keeps same-name invoke and event calls separate in totals and ranking', ()
   assert.equal(summary.usedTotals.A, 1);
   assert.equal(summary.usedTotals.S, 1);
   assert.equal(summary.usedTotals.calls, 9);
+  assert.match(renderSummary(summary), /^### 要 Host 做的：实际调用排行（1 个通道，2 次）$/m);
   const client = summarize(inventory, { ...usage, mode: 'client', channels: {
     [`invoke:${channel}`]: { ...entry('invoke', 5), handled: 3, unsupported: 2 },
     [`event:${channel}`]: { ...entry('event', 7), handled: 0, missing: 7 },

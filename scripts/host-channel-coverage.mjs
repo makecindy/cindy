@@ -1371,8 +1371,11 @@ export function renderSummary(summary, { usageSource, clientSource } = {}) {
   for (const row of rows.filter(isWindowClass)) behaviors[row.clientBehavior] = (behaviors[row.clientBehavior] ?? 0) + 1;
   push(`**窗口类**在客户端模式下：已注册 **${windowStatus.registered}**`
     + (windowStatus.fromSource ? `（其中 ${windowStatus.fromSource} 个只有源码判定）` : '')
-    + `、未注册 **${windowStatus.unregistered}**、快照无法判断 ${windowStatus.other}`
-    + `（${Object.entries(CLIENT_BEHAVIOR_LABELS).filter(([key]) => behaviors[key]).map(([key, text]) => `${text} ${behaviors[key]}`).join('；')}）。`, '');
+    + `、未注册 **${windowStatus.unregistered}**、快照无法判断 ${windowStatus.other}。`, '');
+  const behaviorLines = Object.entries(CLIENT_BEHAVIOR_LABELS)
+    .filter(([key]) => behaviors[key])
+    .map(([key, label]) => `- ${label}：${behaviors[key]}`);
+  if (behaviorLines.length) push(...behaviorLines, '');
   push(`判定依据：${Object.entries(basis).sort().map(([key, count]) => `${key} ${count}`).join('、')}。`, '');
   push(`来源：${usageSource ?? '没有普通模式快照'}；客户端：${clientSource ?? '没有客户端模式快照'}。`, '');
   if (unresolved.length) {
@@ -1395,7 +1398,7 @@ export function renderSummary(summary, { usageSource, clientSource } = {}) {
     push('');
   }
   if (ranking) {
-    push(`### 要 Host 做的：实际调用排行（${usedTotals.total} 个通道，${usedTotals.calls} 次）`, '');
+    push(`### 要 Host 做的：实际调用排行（${hostWork.used} 个通道，${hostWork.calls} 次）`, '');
     push('| # | 通道 | 类型 | 调用次数 | 归属 | 领域／原因 | 模块 |', '|---:|---|---|---:|---|---|---|');
     ranking.forEach((entry, index) => {
       const owner = entry.sub ? SUB_LABELS[`${entry.category}:${entry.sub}`] : entry.category;
