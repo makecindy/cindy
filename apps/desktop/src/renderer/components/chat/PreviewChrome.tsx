@@ -81,15 +81,6 @@ export function previewCompactPanelStyle(extraHeight = 0): CSSProperties {
   };
 }
 
-/**
- * 预览窗后面的遮罩:与弹窗同一套 `.modal-scrim`,点空白处关闭(媒体查看器
- * 保留点外关闭,见 DESIGN.md Dialog & Modal)。
- *
- * Electron 的窗口拖拽区只按几何位置判定、不看层级,主界面顶栏的拖拽区会穿过
- * 预览吞掉点击。遮罩 portal 在主界面之后,整层 no-drag 把它们盖掉;顶部一条
- * 再声明为拖拽区(作为后代可靠生效),预览期间仍能拖动窗口。预览窗从这条
- * 下面开始,不与它重叠。
- */
 export function LoadingPreview({ name, onClose }: { name: string; onClose: () => void }) {
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -124,12 +115,26 @@ export function LoadingPreview({ name, onClose }: { name: string; onClose: () =>
   );
 }
 
-export function PreviewScrim({ onClose, zIndex = Z_INDEX_LAYERS.fullscreen }: { onClose: () => void; zIndex?: number }) {
+/**
+ * 预览窗后面的遮罩:与弹窗同一套 `.modal-scrim`,点空白处关闭(媒体查看器
+ * 保留点外关闭,见 DESIGN.md Dialog & Modal)。
+ *
+ * Electron 的窗口拖拽区只按几何位置判定、不看层级,主界面顶栏的拖拽区会穿过
+ * 预览吞掉点击。遮罩 portal 在主界面之后,整层 no-drag 把它们盖掉;顶部一条
+ * 再声明为拖拽区(作为后代可靠生效),预览期间仍能拖动窗口。预览窗从这条
+ * 下面开始,不与它重叠。
+ */
+export function PreviewScrim({
+  onClose,
+  zIndex = Z_INDEX_LAYERS.fullscreen,
+  closing = false,
+}: { onClose: () => void; zIndex?: number; closing?: boolean }) {
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: 键盘关闭由查看器的 Escape 处理,遮罩只承接点外关闭。
     <div
       aria-hidden
       data-preview-scrim
+      data-preview-closing={closing || undefined}
       className="modal-scrim fixed inset-0"
       style={{ ...WINDOW_NO_DRAG_STYLE, zIndex }}
       onClick={onClose}

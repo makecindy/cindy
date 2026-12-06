@@ -9,6 +9,7 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within }
 import type { Editor } from '@tiptap/core';
 import { Tooltip } from '@/components/ui/tooltip';
 import userEvent from '@testing-library/user-event';
+import { TodoListCard } from '@/components/chat/TodoListCard';
 import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
 import { MarkdownMermaidBlock } from '@/components/chat/MarkdownMermaidBlock';
 import { prepareShareMessageClone, queryShareableMessageIds } from '@/lib/shareConversationImage';
@@ -7528,7 +7529,11 @@ describe('sidebar topic reply navigation', () => {
       replies: [msg({ id: mentionReplyId, sequence: 2, threadRootId: mentionRoot, content: '@Me please verify amount' })],
       hasMore: false,
     });
-    renderView();
+    // PR #12437: the same production route shares the document with a pinned
+    // task plan in a split pane. A focused topic must take Escape first.
+    render(<><div data-testid="pinned-plan"><TodoListCard todos={[{ content: 'Keep the plan open', status: 'in_progress' }]} /></div>{groupView()}</>);
+    const plan = within(screen.getByTestId('pinned-plan')).getByRole('button', { expanded: false });
+    fireEvent.click(plan);
     const headerBtn = await screen.findByTestId('bot-group-threads-button');
     expect(screen.getByTestId('bot-group-threads-unread-dot')).toBeTruthy();
     const inviteBtn = screen.getByTestId('chat-group-invite');
@@ -7581,10 +7586,20 @@ describe('sidebar topic reply navigation', () => {
     fireEvent.click(within(panel).getByText('Billing invoice question'));
     await screen.findByText('@Me please verify amount');
     expect(screen.getByRole('button', { name: 'bots.groupChat.server.thread.backToList' })).toBeTruthy();
-    fireEvent.keyDown(document.body, { key: 'Escape' });
-    await screen.findByTestId('bot-group-thread-list-panel');
-    fireEvent.keyDown(document.body, { key: 'Escape' });
+    const back = screen.getByRole('button', { name: 'bots.groupChat.server.thread.backToList' });
+    const topicInput = within(back.closest('aside')!).getByRole('textbox');
+    act(() => topicInput.focus());
+    fireEvent.keyDown(topicInput, { key: 'Escape' });
+    const reopened = await screen.findByTestId('bot-group-thread-list-panel');
+    expect(plan.getAttribute('aria-expanded')).toBe('true');
+    const listSearch = within(reopened).getByTestId('bot-group-thread-search');
+    act(() => plan.focus());
+    act(() => listSearch.focus());
+    fireEvent.keyDown(listSearch, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
+    expect(plan.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(plan, { key: 'Escape' });
+    expect(plan.getAttribute('aria-expanded')).toBe('false');
   });
 
   // Unit tier: when group.threadsReady is already true (warm cached index), opening and reopening

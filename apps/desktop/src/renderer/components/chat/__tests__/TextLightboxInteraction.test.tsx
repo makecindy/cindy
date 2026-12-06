@@ -7,6 +7,9 @@ import { use, useRef, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { TextLightbox } from '../TextLightbox';
+import { TodoListCard } from '../TodoListCard';
+import { VideoLightbox } from '../VideoLightbox';
+import { ChatVideoView } from '../ChatVideoView';
 import { AttachmentCollectionContext, AttachmentCollectionPreview } from '../AttachmentCollection';
 
 const state = vi.hoisted(() => ({ line: vi.fn(), parse: vi.fn(), pendingFile: null as Promise<void> | null }));
@@ -103,14 +106,88 @@ it.each(['before', 'after'])('keeps the preview open when fullscreen exits %s Es
     fireEvent(document, new Event('fullscreenchange'));
   };
   if (order === 'before') exitFullscreen();
-  fireEvent.keyDown(video, { key: 'Escape' });
+  expect(fireEvent.keyDown(video, { key: 'Escape' })).toBe(true);
   if (order === 'after') exitFullscreen();
   await act(async () => { await vi.advanceTimersByTimeAsync(210); });
   expect(close).not.toHaveBeenCalled();
   fireEvent.keyUp(video, { key: 'Escape' });
-  fireEvent.keyDown(video, { key: 'Escape' });
+  expect(fireEvent.keyDown(video, { key: 'Escape' })).toBe(false);
   await act(async () => { await vi.advanceTimersByTimeAsync(210); });
   expect(close).toHaveBeenCalledOnce();
+});
+
+// PR #12437: a preview opened after pinning the real plan owns the first
+// Escape. Neither component's standalone unit tests exercise listener order.
+it.each(['text', 'video', 'audio'] as const)('closes a later %s preview before closing a pinned plan with Escape', async (kind) => {
+  vi.useFakeTimers();
+  mockFile('# Preview');
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  function Host() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <TodoListCard todos={[{ content: 'Check preview', status: 'in_progress' }]} />
+        <button onKeyDown={(event) => {
+          if (event.key === 'Enter') setOpen(true);
+        }}>Open preview</button>
+        {open && (kind === 'text'
+          ? <TextLightbox filePath="/preview.md" onClose={() => setOpen(false)} />
+          : <VideoLightbox src="/preview-media" kind={kind} onClose={() => setOpen(false)} />
+        )}
+      </>
+    );
+  }
+  const { container } = render(<Host />);
+  const plan = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+  fireEvent.click(plan);
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Open preview' }), { key: 'Enter' });
+  await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+  const preview = document.querySelector<HTMLElement>(kind === 'audio' ? 'audio' : 'video')!;
+  act(() => preview.focus());
+  fireEvent.keyDown(preview, { key: 'Escape' });
+  expect(preview.isConnected).toBe(true);
+  expect(plan.getAttribute('aria-expanded')).toBe('true');
+
+  fireEvent.keyUp(preview, { key: 'Escape' });
+  fireEvent.keyDown(preview, { key: 'Escape' });
+  expect(plan.getAttribute('aria-expanded')).toBe('false');
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(preview.isConnected).toBe(false);
+});
+
+// Unit regression for PR #12437: standalone video and plan tests cannot see
+// the pinned plan close on the Escape that dismisses native inline fullscreen.
+it.each(['before', 'after'])('keeps the pinned plan open when inline fullscreen exits %s Escape', (order) => {
+  vi.stubGlobal('IntersectionObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  const { container } = render(
+    <>
+      <TodoListCard todos={[{ content: 'Watch video', status: 'in_progress' }]} />
+      <ChatVideoView src="/clip.mp4" filename="Clip" variant="tool-output" />
+    </>,
+  );
+  const plan = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+  const video = container.querySelector('video')!;
+  fireEvent.click(plan);
+  function setFullscreen(element: HTMLElement | null) {
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: element });
+    fireEvent(document, new Event('fullscreenchange'));
+  }
+  setFullscreen(video);
+  if (order === 'before') setFullscreen(null);
+  expect(fireEvent.keyDown(video, { key: 'Escape' })).toBe(true);
+  if (order === 'after') setFullscreen(null);
+  expect(plan.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.keyUp(video, { key: 'Escape' });
+  fireEvent.keyDown(video, { key: 'Escape' });
+  expect(plan.getAttribute('aria-expanded')).toBe('false');
 });
 
 it('opens the referenced line in a collection and returns focus even after switching files', async () => {

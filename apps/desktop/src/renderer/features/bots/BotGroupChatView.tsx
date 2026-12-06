@@ -12,6 +12,7 @@ import { BotGroupUnreadWindow, GROUP_READING_PAGE_SIZE, mergeReadingMessages } f
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
+import { isForegroundComposerEscapeLayer, registerComposerEscapeLayer } from '@/components/chat/composerEscapeLayers';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
 import { RemoveChatFromListButton } from './RemoveChatFromListButton';
@@ -1311,19 +1312,42 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     });
   }, [groupId, revealMainMessage, useNativeSidebar]);
   useEffect(() => {
-    if (!focused || !group?.serverBacked || !threadPanelKey) return;
+    if (!focused || !group?.serverBacked || direct || !threadPanelKey) return;
+    const layout = threadLayoutRef.current;
+    if (!layout) return;
+    const header = threadHeaderRef.current;
+    const contains = (node: EventTarget | null) =>
+      node instanceof Node && (layout.contains(node) || Boolean(header?.contains(node)));
+    const isActive = () => !threadCloseAnimationRef.current
+      && (document.activeElement === document.body || contains(document.activeElement));
+    let unregister = registerComposerEscapeLayer(layout, isActive);
+    const onFocusIn = (event: FocusEvent) => {
+      if (contains(event.relatedTarget)) return;
+      unregister();
+      unregister = registerComposerEscapeLayer(layout, isActive);
+    };
+    layout.addEventListener('focusin', onFocusIn);
+    header?.addEventListener('focusin', onFocusIn);
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (event.target !== document.body && !threadLayoutRef.current?.contains(event.target as Node) && !threadHeaderRef.current?.contains(event.target as Node)) return;
+      if (event.target !== document.body && !contains(event.target)) return;
+      if (!isForegroundComposerEscapeLayer(layout)) return;
       if (document.querySelector('[data-text-lightbox-overlay], [data-mermaid-lightbox-overlay]')) return;
       if (shareSelectionStore.isActive(shareScope) || (threadRootId && shareSelectionStore.isActive(`${shareScope}:thread:${threadRootId}`))) return;
+      event.preventDefault();
       event.stopPropagation();
       if (threadRootId && threadOpenedFromList) backToThreadList();
       else closeThread();
     };
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [focused, group?.serverBacked, threadPanelKey, threadRootId, threadOpenedFromList, backToThreadList, closeThread, shareScope]);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      layout.removeEventListener('focusin', onFocusIn);
+      header?.removeEventListener('focusin', onFocusIn);
+      unregister();
+    };
+  }, [focused, group?.serverBacked, direct, threadPanelKey, threadRootId, threadOpenedFromList, backToThreadList, closeThread, shareScope]);
   useEffect(() => {
     if (!focused || !group?.serverBacked || direct) return;
     const onKeyDown = (event: KeyboardEvent) => {
