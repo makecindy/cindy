@@ -21630,7 +21630,7 @@
       "newIssueAria": "Crear nueva incidencia",
       "statusFilterAria": "Filtro de estado",
       "statusFilter": {
-        "open": "Abierta",
+        "open": "Abiertas",
         "inProgress": "En curso"
       },
       "filterAuthor": "Autor",

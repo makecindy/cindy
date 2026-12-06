@@ -12758,8 +12758,8 @@
       "controlBadges": {
         "steer": "Réorientation",
         "follow_up": "Suite",
-        "resume": "Reprendre",
-        "stop": "Arrêter"
+        "resume": "Reprise",
+        "stop": "Arrêt"
       },
       "lastTool": "Dernier outil : {{tool}}",
       "tokens": "{{value}} jetons",
