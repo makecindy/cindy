@@ -163,12 +163,24 @@ describe('TelegramIM outbound v2', () => {
     expect(afterLatch.renderedMode).toBe('html_fallback');
     expect(fake.calls.filter((c) => c.method === 'sendRichMessage').length).toBe(richCountBefore);
 
-    // Explicit plain format sends literal text without parse_mode.
-    const plain = await im.sendOutboundMarkdown('111', '**literal**', { format: 'plain' });
+    // Explicit plain format preserves whitespace/fences/tables verbatim, chunks strictly at 4096 without splitting surrogates.
+    const rawPlain = `  \`\`\`ts\n| A | B |\n| --- | --- |\n| 1 | 2 |\n${'😀'.repeat(2049)}  `;
+    const plain = await im.sendOutboundMarkdown('111', rawPlain, { format: 'plain' });
     expect(plain.renderedMode).toBe('plain_text');
-    const plainCall = fake.calls.filter((c) => c.method === 'sendMessage').at(-1);
-    expect(plainCall?.params.parse_mode).toBeUndefined();
-    expect(plainCall?.params.text).toBe('**literal**');
+    expect(plain.messageIds.length).toBeGreaterThan(1);
+    const plainCalls = fake.calls.filter((c) => c.method === 'sendMessage').slice(-plain.messageIds.length);
+    for (const c of plainCalls) {
+      expect(c.params.parse_mode).toBeUndefined();
+      expect(String(c.params.text).length).toBeLessThanOrEqual(4096);
+    }
+    expect(plainCalls.map((c) => String(c.params.text)).join('')).toBe(rawPlain);
+
+    // Plain edit exceeding 4096 chars rejects with MESSAGE_TOO_LONG before calling Telegram API.
+    const callsBeforeOverflow = fake.calls.length;
+    await expect(
+      im.editOutboundMessage('-1001', '-1001|201', 'a'.repeat(4097), { format: 'plain' }),
+    ).rejects.toMatchObject({ code: 'MESSAGE_TOO_LONG' });
+    expect(fake.calls.length).toBe(callsBeforeOverflow);
   });
 
   it('supports edit, delete, reaction, pin/unpin, poll, and rejects cross-chat encoded IDs', async () => {

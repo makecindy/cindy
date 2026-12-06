@@ -12,6 +12,16 @@ import { isGfmTableBodyLine, isGfmTableStart, markdownToTelegramHtml } from './m
 export const TELEGRAM_MESSAGE_LIMIT = 4096;
 const SOURCE_CHUNK_LIMIT = 3000;
 
+export function chunkTelegramPlainText(text: string): string[] {
+  const chunks: string[] = [];
+  for (let start = 0; start < text.length; ) {
+    const end = safeSliceEnd(text, Math.min(start + TELEGRAM_MESSAGE_LIMIT, text.length));
+    chunks.push(text.slice(start, end));
+    start = end;
+  }
+  return chunks;
+}
+
 export function chunkTelegramSource(text: string): string[] {
   return chunkText(text, SOURCE_CHUNK_LIMIT);
 }

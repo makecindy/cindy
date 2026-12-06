@@ -1706,7 +1706,14 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
           };
       }
     } catch (error) {
-      return { ok: false, errorCode: 'EDIT_FAILED', error: safeErrorMessage(error, `Failed to edit ${target.channel} message.`) };
+      const code = (error as { code?: string } | null)?.code;
+      const errorCode =
+        code === 'MESSAGE_TOO_LONG'
+          ? 'MESSAGE_TOO_LONG'
+          : error instanceof Error && error.message === 'INVALID_MESSAGE_ID'
+            ? 'INVALID_MESSAGE_ID'
+            : 'EDIT_FAILED';
+      return { ok: false, errorCode, error: safeErrorMessage(error, `Failed to edit ${target.channel} message.`) };
     }
   }
 

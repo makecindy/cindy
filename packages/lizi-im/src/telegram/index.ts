@@ -48,7 +48,7 @@ import {
   type TgUpdate,
   type TgUser,
 } from './api.js';
-import { chunkTelegramSource } from './chunk.js';
+import { chunkTelegramPlainText, chunkTelegramSource, TELEGRAM_MESSAGE_LIMIT } from './chunk.js';
 import { decodeLaneUserId, decodeMessageId, encodeLaneUserId, encodeMessageId } from './codec.js';
 import { buildCardPayload, hasLiveCallbackToken, parseCallbackQuery } from './components.js';
 import {
@@ -1119,7 +1119,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     renderedMode: 'rich_markdown' | 'html_fallback' | 'plain_text';
   }> {
     const target = this.targetOf(userId);
-    const chunks = chunkTelegramSource(markdown);
+    const chunks =
+      opts?.format === 'plain' ? chunkTelegramPlainText(markdown) : chunkTelegramSource(markdown);
     const messageIds: string[] = [];
     const allImageUrls: string[] = [];
     const modes: Array<'rich_markdown' | 'html_fallback' | 'plain_text'> = [];
@@ -1229,6 +1230,12 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const nativeId = nativeMessageIdForChat(chatId, messageId);
     if (!nativeId) throw new Error('INVALID_MESSAGE_ID');
     if (opts?.format === 'plain') {
+      if (text.length > TELEGRAM_MESSAGE_LIMIT) {
+        throw Object.assign(
+          new Error(`Edited Telegram message exceeds ${TELEGRAM_MESSAGE_LIMIT} characters.`),
+          { code: 'MESSAGE_TOO_LONG' },
+        );
+      }
       try {
         await this.callSend('editMessageText', {
           chat_id: chatId,

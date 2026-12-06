@@ -680,7 +680,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         return deps.adapter.sendMessage(
           target,
           {
-            text: trimmed,
+            text: format === 'plain' ? text : trimmed,
             threadId: effectiveThreadId,
             ...(reply_to_message_id?.trim() ? { replyToMessageId: reply_to_message_id.trim() } : {}),
             ...(silent !== undefined ? { silent } : {}),
@@ -740,9 +740,10 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         assertCurrent();
 
         const maxBytes = maxFileBytesFor(target.channel);
-        const stat = await fs.stat(realFile).catch(rejectFileError);
+        const maxBytesBig = BigInt(maxBytes);
+        const stat = await fs.stat(realFile, { bigint: true }).catch(rejectFileError);
         assertCurrent();
-        if (!stat.isFile() || stat.size <= 0 || stat.size > maxBytes) {
+        if (!stat.isFile() || stat.size <= 0n || stat.size > maxBytesBig) {
           throw new ImOutboundError(
             'FILE_EMPTY_OR_TOO_LARGE',
             `File must be a non-empty regular file up to ${Math.round(maxBytes / (1024 * 1024))} MiB.`,
@@ -754,7 +755,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
           .catch(rejectFileError);
         let bytes: Buffer;
         try {
-          const opened = await handle.stat();
+          const opened = await handle.stat({ bigint: true });
           assertCurrent();
           if (
             !opened.isFile() ||
@@ -764,13 +765,13 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
           ) {
             throw new ImOutboundError('FILE_ACCESS_DENIED', 'File changed during preflight verification.');
           }
-          if (opened.size <= 0 || opened.size > maxBytes) {
+          if (opened.size <= 0n || opened.size > maxBytesBig) {
             throw new ImOutboundError(
               'FILE_EMPTY_OR_TOO_LARGE',
               `File must be a non-empty regular file up to ${Math.round(maxBytes / (1024 * 1024))} MiB.`,
             );
           }
-          bytes = Buffer.alloc(opened.size);
+          bytes = Buffer.alloc(Number(opened.size));
           let offset = 0;
           while (offset < bytes.length) {
             const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
@@ -832,7 +833,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
           target,
           {
             messageId: trimmedMsgId,
-            text: trimmedText,
+            text: format === 'plain' ? text : trimmedText,
             ...(format ? { format } : {}),
           },
           assertCurrent,

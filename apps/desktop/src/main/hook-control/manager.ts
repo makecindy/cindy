@@ -2717,9 +2717,9 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       msg.type === 'provider.prefs.state' ||
       msg.type === 'provider.behavior.state';
     if (expectedProvider === 'feishu' && msg.type === 'tool.response') {
-      // These card finals use the official outbound gateway, independently of Slack's pending tools.
-      cardReplies.result(msg.payload);
-      return;
+      // Card replies and bound cards share Feishu's tool.request/tool.response channel with im-outbound.
+      // Only consume responses owned by cardReplies; let im-outbound responses continue to lane.pendingTools.
+      if (cardReplies.result(msg.payload)) return;
     }
     const slackOnly =
       msg.type === 'bind.state' ||

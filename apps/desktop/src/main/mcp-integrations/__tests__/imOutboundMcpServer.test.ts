@@ -351,10 +351,33 @@ describe('cindy_im MCP server (v2 full surface)', () => {
       expect.any(Function),
     );
 
-    // edit_message
-    const edited = await h.call('edit_message', { target_id: targetId, message_id: 'm-1', text: 'updated' });
+    // send_message with format='plain' preserves leading/trailing whitespace verbatim
+    const plainSent = await h.call('send_message', {
+      target_id: targetId,
+      text: '  indented plain\n',
+      format: 'plain',
+    });
+    expect(plainSent.isError).toBe(false);
+    expect(h.adapter.sendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chatId: '-100888' }),
+      expect.objectContaining({ text: '  indented plain\n', format: 'plain' }),
+      expect.any(Function),
+    );
+
+    // edit_message (including plain whitespace preservation)
+    const edited = await h.call('edit_message', {
+      target_id: targetId,
+      message_id: 'm-1',
+      text: '  updated  ',
+      format: 'plain',
+    });
     expect(edited.isError).toBe(false);
     expect(edited.body).toMatchObject({ ok: true, edited: true, messageId: 'm-1', renderedMode: 'html_fallback' });
+    expect(h.adapter.editMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chatId: '-100888' }),
+      expect.objectContaining({ messageId: 'm-1', text: '  updated  ', format: 'plain' }),
+      expect.any(Function),
+    );
 
     // delete_message deduplicates single + batch IDs and rejects empty
     const emptyDel = await h.call('delete_message', { target_id: targetId });
@@ -459,6 +482,41 @@ describe('cindy_im MCP server (v2 full surface)', () => {
       }),
       expect.any(Function),
     );
+
+    // 64-bit NTFS inode swap above Number.MAX_SAFE_INTEGER must fail closed via bigint stat comparison.
+    const realStat = await fs.stat(inside, { bigint: true });
+    const statSpy = vi.spyOn(fs, 'stat').mockResolvedValueOnce({
+      ...realStat,
+      isFile: () => true,
+      dev: 1n,
+      ino: 9007199254740993n,
+      size: realStat.size,
+    } as never);
+    const origOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open').mockImplementationOnce(async (...openArgs) => {
+      const fh = await origOpen(...openArgs);
+      vi.spyOn(fh, 'stat').mockResolvedValueOnce({
+        ...realStat,
+        isFile: () => true,
+        dev: 1n,
+        ino: 9007199254740992n,
+        size: realStat.size,
+      } as never);
+      return fh;
+    });
+    cleanups.push(() => {
+      statSpy.mockRestore();
+      openSpy.mockRestore();
+    });
+    const sendFileCallsBefore = (h.adapter.sendFile as ReturnType<typeof vi.fn>).mock.calls.length;
+    const swapped = await h.call('send_file', {
+      target_id: 'official:telegram:bind-1:group:-100888',
+      path: inside,
+    });
+    expect(swapped.isError).toBe(true);
+    expect(swapped.body.errorCode).toBe('FILE_ACCESS_DENIED');
+    expect(statSpy).toHaveBeenCalledWith(expect.any(String), { bigint: true });
+    expect((h.adapter.sendFile as ReturnType<typeof vi.fn>).mock.calls.length).toBe(sendFileCallsBefore);
 
     const remote = await createHarness({ workingDir: work, remoteHostId: 'ssh-box' });
     const remoteRes = await remote.call('send_file', {
@@ -584,6 +642,7 @@ describe('Slack adapter for cindy_im', () => {
     });
 
     const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
       availability: () => ({
         connected: true,
         bound: true,
