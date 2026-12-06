@@ -1,6 +1,7 @@
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { limitingBailianCodingWindow } from '../../../shared/bailianCodingUsage';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
+import { MODEL_CONTEXT_WINDOW_SUFFIX } from '../../../shared/usageModelIdentity';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView, opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
@@ -1401,6 +1402,9 @@ export function TodaySpendChip({
     quotaPopoverOpen && selectedQuotaProvider?.models && modelId && providerAccountAgent
       ? getModel(selectedQuotaProvider, modelId, providerAccountAgent)
       : undefined;
+  const isClaudeFamilySelection = vendorKey === 'cc' && /^(?:opus|sonnet|haiku|fable)$/i.test(
+    modelId?.trim().replace(MODEL_CONTEXT_WINDOW_SUFFIX, '') ?? '',
+  );
   const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal } = useSessionQuotaInsights({
     sessionId,
     enabled: quotaPopoverOpen,
@@ -1410,7 +1414,7 @@ export function TodaySpendChip({
     currentModelId: modelId,
     currentModelName: modelName,
     currentModelIsDelegated:
-      selectedQuotaModel?.opaqueModelId === true || selectedQuotaModel?.discoveredSource?.kind === 'magpie',
+      isClaudeFamilySelection || selectedQuotaModel?.opaqueModelId === true || selectedQuotaModel?.discoveredSource?.kind === 'magpie',
     costDetails,
     recordedTaskTokens: usageDetails?.recordedTaskTokens,
     sessionUsage,

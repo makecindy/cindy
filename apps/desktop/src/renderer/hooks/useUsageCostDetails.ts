@@ -51,6 +51,12 @@ export function useUsageCostDetails(
       if (!deviceId && payload.sessionId === sessionId && isDataOwnerPushCurrent(ownerStamp))
         void read();
     });
+    // A background ACP compaction updates the task ledger without writing a message receipt.
+    const unsubscribeSpend = !clientId && !deviceId
+      ? window.electronAPI.maker?.usage?.onTodaySpendChanged?.((_payload, ownerStamp) => {
+          if (isDataOwnerPushCurrent(ownerStamp)) void read();
+        })
+      : undefined;
     const unsubscribeRemote = deviceId
       ? window.electronAPI.deviceLink?.onRemotePush?.((push, stamp) => {
           if (
@@ -66,6 +72,7 @@ export function useUsageCostDetails(
     return () => {
       cancelled = true;
       unsubscribe?.();
+      unsubscribeSpend?.();
       unsubscribeRemote?.();
     };
   }, [sessionId, clientId, visible, key]);

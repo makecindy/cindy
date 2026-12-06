@@ -548,36 +548,57 @@ function singleCurrencyTotal(bucket: RawBucket, currency: 'USD' | 'CNY'): number
   return bucket.amountsByCurrency.get(currency)?.amount ?? 0;
 }
 
-function usageShareCoverage(facts: readonly UsageFact[]) {
-  const tokenModels = new Set<string | null>();
-  const pricedModels = new Set<string | null>();
+function usageReceiptKey(fact: UsageFact): string | null {
+  return fact.category === 'conversation' && fact.model && fact.receiptOrder !== undefined
+    ? JSON.stringify([fact.receiptOrder, fact.source.key, fact.model.key])
+    : null;
+}
+
+function usageShareAmounts(facts: readonly UsageFact[]) {
+  const amounts = new Map<string, number>();
   for (const fact of facts) {
-    // Additional charges and unassigned facts cannot be paired with a conversation receipt.
-    const key = fact.category === 'conversation' && fact.model
-      ? JSON.stringify([fact.source.key, fact.model.key])
-      : null;
-    if (fact.tokens > 0) tokenModels.add(key);
-    if ((fact.money?.amount ?? 0) > 1e-9) pricedModels.add(key);
+    const money = fact.money;
+    if (!money || money.amount <= 1e-9) continue;
+    const key = JSON.stringify([fact.category, fact.source.key, fact.model?.key, money.currency, money.kind]);
+    amounts.set(key, (amounts.get(key) ?? 0) + money.amount);
   }
+  return amounts;
+}
+
+function usageShareCoverage(facts: readonly UsageFact[], receiptPrices: readonly UsageFact[]) {
+  const tokenReceipts = facts.filter((fact) => fact.tokens > 0).map(usageReceiptKey);
+  const tokenKeys = new Set(tokenReceipts);
+  const pairedKeys = new Set<string>();
+  const pairedPrices = receiptPrices.filter((fact) => {
+    const key = usageReceiptKey(fact);
+    if (key === null || !tokenKeys.has(key)) return false;
+    pairedKeys.add(key);
+    return true;
+  });
+  // Ledger rows aggregate turns. Match on the receipt first, then reconcile the covered amounts.
+  const covered = usageShareAmounts(pairedPrices);
+  const billed = usageShareAmounts(facts);
   return {
-    pricesCoverTokens: [...tokenModels].every((key) => key !== null && pricedModels.has(key)),
-    tokensCoverPrices: [...pricedModels].every((key) => key !== null && tokenModels.has(key)),
+    pricesCoverTokens: tokenReceipts.every((key) => key !== null && pairedKeys.has(key)) &&
+      [...covered].every(([key, amount]) => amount <= (billed.get(key) ?? 0) + 1e-8),
+    tokensCoverPrices: covered.size === billed.size &&
+      [...billed].every(([key, amount]) => Math.abs(amount - (covered.get(key) ?? 0)) <= 1e-8),
   };
 }
 
 function selectShareBasis(
   facts: readonly UsageFact[],
+  receiptPrices: readonly UsageFact[],
   totals: RawBucket,
-  tokensComplete: boolean,
 ): ((bucket: RawBucket) => number) | null {
   const currencies = [...totals.amountsByCurrency.entries()].filter(([, value]) => value.amount > 1e-9);
-  const { pricesCoverTokens, tokensCoverPrices } = usageShareCoverage(facts);
+  const { pricesCoverTokens, tokensCoverPrices } = usageShareCoverage(facts, receiptPrices);
 
   if (currencies.length === 1 && pricesCoverTokens) {
     const [[currency, price]] = currencies;
     return (bucket) => Math.round((singleCurrencyTotal(bucket, currency) / price.amount) * 100);
   }
-  if (tokensComplete && tokensCoverPrices && totals.tokens > 0) {
+  if (tokensCoverPrices && totals.tokens > 0) {
     return (bucket) => Math.round((bucket.tokens / totals.tokens) * 100);
   }
   return null;
@@ -763,6 +784,7 @@ export function projectSessionQuotaUsage(input: {
   rememberDiscountRoute(lastRouteChange?.from);
   rememberDiscountRoute(lastRouteChange?.to);
   const facts: UsageFact[] = [];
+  const receiptPrices: UsageFact[] = [];
   const factModel = (id: string | null | undefined): UsageFact['model'] => {
     const model = usageModelSelection(id);
     const key = modelBucketKey(model.usageId);
@@ -820,7 +842,7 @@ export function projectSessionQuotaUsage(input: {
       });
     }
 
-    if (hasPersistedCostDetails) continue;
+    if (hasPersistedCostDetails && !historyComplete) continue;
     const rows = messageUsageCostRows({
       turnCost: msg.turnMoney,
       turnCostUsd: msg.turnCostUsd,
@@ -828,9 +850,10 @@ export function projectSessionQuotaUsage(input: {
       turnUsageDetails: details,
     }, msg.role);
     for (const row of rows) {
-      if (row.money.amount > 0) facts.push({
-        ...row, source: receiptProvider(row), model: factModel(row.model), tokens: 0, receiptOrder,
-      });
+      if (row.money.amount <= 1e-9) continue;
+      const price = { ...row, source: receiptProvider(row), model: factModel(row.model), tokens: 0, receiptOrder };
+      receiptPrices.push(price);
+      if (!hasPersistedCostDetails) facts.push(price);
     }
   }
 
@@ -892,8 +915,8 @@ export function projectSessionQuotaUsage(input: {
   }
 
   const totals = mergeBuckets(createBucket('total', ''), displayBuckets.map(({ bucket }) => bucket));
-  const shareForBucket = historyComplete
-    ? selectShareBasis(facts, totals, tokensComplete)
+  const shareForBucket = tokensComplete
+    ? selectShareBasis(facts, receiptPrices, totals)
     : null;
 
   const segments: QuotaHoverCardProviderUsageSegment[] = displayBuckets.map(({ bucket, role, foldedCount }) => {

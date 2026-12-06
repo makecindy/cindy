@@ -97,6 +97,10 @@ function receiptMessage(
   };
 }
 
+function pricedReceiptMessage(row: UsageCostRow, index: number): ChatMessage {
+  return { ...receiptMessage(row, index), turnMoney: row.money };
+}
+
 describe('sessionQuotaRouting projections', () => {
   it('builds smart routing info with route name, strategy label, and chosen provider', () => {
     const info = buildQuotaRoutingInfo({
@@ -394,6 +398,7 @@ describe('sessionQuotaRouting projections', () => {
     const messages = [
       {
         role: 'assistant',
+        turnMoney: costDetails[0].money,
         turnUsageDetails: {
           providerId: 'anthropic',
           providerName: 'Anthropic',
@@ -408,6 +413,7 @@ describe('sessionQuotaRouting projections', () => {
       },
       {
         role: 'assistant',
+        turnMoney: costDetails[1].money,
         turnUsageDetails: {
           providerId: 'acp-plugin:antigravity',
           providerName: 'Google Gemini',
@@ -487,7 +493,7 @@ describe('sessionQuotaRouting projections', () => {
       currentProviderId: 'acp-plugin:antigravity',
       currentProviderName: 'Google Gemini',
       currentModelName: 'Gemini 3.1 Pro',
-      messages: costDetails.map(receiptMessage),
+      messages: costDetails.map(pricedReceiptMessage),
       sessionTokens: 1_000,
       t: mockT,
     });
@@ -634,6 +640,7 @@ describe('sessionQuotaRouting projections', () => {
     const messages = [
       {
         role: 'assistant',
+        turnMoney: costDetails[0].money,
         turnUsageDetails: {
           providerId: 'deepseek',
           providerName: 'DeepSeek',
@@ -648,6 +655,7 @@ describe('sessionQuotaRouting projections', () => {
       },
       {
         role: 'assistant',
+        turnMoney: costDetails[1].money,
         turnUsageDetails: {
           providerId: 'anthropic',
           providerName: 'Anthropic',
@@ -704,19 +712,22 @@ describe('sessionQuotaRouting projections', () => {
       { category: 'conversation', providerId: 'deepseek', model: 'deepseek-r1', money: cny(1) },
     ];
     const counts = { inputTokens: 8_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 };
-    const messages = [{
+    const messages: ChatMessage[] = [{
+      clientId: 'multi-source-usage',
+      content: '',
       role: 'assistant',
       turnUsageDetails: {
         ...counts,
         cacheHitRate: null,
         totalTokens: 10_000,
         providerId: 'openai',
+        perModelCost: costDetails,
         perModelTokens: [
           { ...counts, inputTokens: 1_000, providerId: 'openai', model: 'gpt-5' },
           { ...counts, cacheReadTokens: 1_000, providerId: 'deepseek', model: 'deepseek-r1' },
         ],
       },
-    }] as ChatMessage[];
+    }];
     const input = { costDetails, messages, sessionUsage: taskOverview(usd(1), cny(1)), sessionTokens: 10_000, currentProviderId: 'openai', t: mockT };
 
     expect(buildProviderConsumptionSummary(input)?.segments).toMatchObject([
@@ -1122,9 +1133,9 @@ describe('sessionQuotaRouting projections', () => {
         { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1, 'actual-cost') },
         { category: 'conversation', providerId: 'xd', model: 'gpt-6', money: cny(1) },
       ];
-      const charge = { category, providerId: 'xd', model: 'other-model', money: cny(100) };
+      const charge = { category, providerId: 'xd', model: 'gpt-6', money: cny(100) };
       const input = {
-        currentProviderId: 'xd', messages: conversation.map(receiptMessage), t: mockT,
+        currentProviderId: 'xd', messages: conversation.map(pricedReceiptMessage), t: mockT,
         costDetails: conversation, sessionUsage: taskOverview(conversation[0].money, conversation[1].money),
       };
       expect(buildProviderConsumptionSummary(input)?.segments).toMatchObject([
@@ -1274,6 +1285,7 @@ describe('sessionQuotaRouting projections', () => {
       const tokens = index === 0 ? 97_000 : 1_000;
       return {
         clientId: providerId, role: 'assistant', content: '',
+        ...(index > 0 ? { turnMoney: usd(1) } : {}),
         turnUsageDetails: {
           providerId, model: 'model', inputTokens: tokens, outputTokens: 0,
           cacheReadTokens: 0, cacheCreateTokens: 0, totalTokens: tokens, cacheHitRate: null,
@@ -1295,23 +1307,24 @@ describe('sessionQuotaRouting projections', () => {
     ]);
     expect(shares(buildProviderConsumptionSummary({
       ...input, costDetails: providerIds.map(price), sessionUsage: taskOverview(usd(4)),
+      messages: messages.map((message) => ({ ...message, turnMoney: usd(1) })),
     }))).toEqual([['current', 25], ['previous', 25], ['earlier', 50]]);
     expect(shares(buildProviderConsumptionSummary({ ...input, sessionTokens: 101_000 })))
       .toEqual([['current', null], ['previous', null], ['earlier', null]]);
   });
 
-  it('requires price coverage for each model before choosing cost shares for providers', () => {
+  it.each(['deepseek-v3', 'deepseek-r1'])('requires price coverage for each receipt, including %s', (unpricedModel) => {
     const costDetails: UsageCostRow[] = [
       { category: 'conversation', providerId: 'openai', model: 'gpt-5', money: usd(1) },
       { category: 'conversation', providerId: 'deepseek', model: 'deepseek-v3', money: usd(1) },
     ];
-    const unpricedRow = { ...costDetails[1], model: 'deepseek-r1' };
+    const unpricedRow = { ...costDetails[1], model: unpricedModel };
     const unpriced = receiptMessage(unpricedRow, 2);
     unpriced.turnUsageDetails = {
       ...unpriced.turnUsageDetails!, inputTokens: 98_000, totalTokens: 98_000,
     };
     const input = {
-      messages: [...costDetails.map(receiptMessage), unpriced],
+      messages: [...costDetails.map(pricedReceiptMessage), unpriced],
       costDetails, currentProviderId: 'deepseek', sessionUsage: taskOverview(usd(2)), t: mockT,
     };
     expect(buildProviderConsumptionSummary(input)?.segments).toMatchObject([
@@ -1320,6 +1333,7 @@ describe('sessionQuotaRouting projections', () => {
     ]);
     expect(buildProviderConsumptionSummary({
       ...input, costDetails: [...costDetails, { ...unpricedRow, money: usd(2) }],
+      messages: [...input.messages.slice(0, -1), { ...unpriced, turnMoney: usd(2) }],
       sessionUsage: taskOverview(usd(4)),
     })?.segments).toMatchObject([
       { role: 'current', sharePercent: 75 },

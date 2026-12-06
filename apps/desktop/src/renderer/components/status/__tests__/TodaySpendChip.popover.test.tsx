@@ -333,16 +333,16 @@ it.each([
 });
 
 it.each([
-  { opaqueModelId: true },
-  { discoveredSource: { kind: 'magpie', providerId: 'gateway-catalog' } },
-] as const)('keeps the task total when a gateway route delegates the serving model (%j)', (metadata) => {
-  const providerId = 'custom-magpie';
-  const modelId = 'magpie-mix';
-  mocks.providers = [{
+  { providerId: 'custom-magpie', modelId: 'magpie-mix', metadata: { opaqueModelId: true } },
+  { providerId: 'custom-magpie', modelId: 'magpie-mix', metadata: { discoveredSource: { kind: 'magpie', providerId: 'gateway-catalog' } } },
+  { providerId: 'anthropic', modelId: 'opus', metadata: null },
+  { providerId: 'anthropic', modelId: 'sonnet[1m]', metadata: null },
+] as const)('keeps the task total when a selection delegates the serving model ($modelId)', ({ providerId, modelId, metadata }) => {
+  mocks.providers = metadata ? [{
     id: providerId,
     name: 'Magpie',
     models: { 'claude-code': [{ id: modelId, name: 'Magpie Mix', ...metadata }] },
-  } as unknown as ProviderView];
+  } as unknown as ProviderView] : [];
   mocks.displaySnapshot.historyLoaded = true;
   mocks.displaySnapshot.messages = [
     { model: 'claude-sonnet-4-6', tokens: 1_000, cost: 1 },
