@@ -480,6 +480,7 @@ import {
   deriveAutoTitleSeed,
   isAutomaticInputOriginKind,
   normalizeAgentInputClearBoundaryMs,
+  sanitizeSessionRefDevices,
   serializeSessionReferencePayload,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
   HOST_ONLY_AGENT_PREFIX,
@@ -1211,6 +1212,7 @@ import {
   MAX_REFERENCE_MESSAGES,
   MAX_REFERENCE_TOKENS,
   MAX_SESSION_REFERENCES,
+  resolveCompactSessionReferenceFallbacks,
   resolveSessionReferences,
 } from './sessionReferenceResolver.js';
 import { registerAndroidAutomationHandlers } from './androidHandlers.js';
@@ -1894,7 +1896,12 @@ import {
   type MainOwnedInputBoundaryStamp,
 } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
-import { resolveAgentSendToSessionHint, type AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import {
+  resolveAgentSendToSessionHint,
+  resolveAgentSessionReadHint,
+  type AgentSendToSessionHint,
+  type AgentSessionReadHint,
+} from '@cindy/maker-shared/agent-input-projection';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../i18n.desktop.js';
 import {
   buildUiLanguageErrorNote,
@@ -11718,6 +11725,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         reviewMode: o.reviewMode,
         supportsRemote: options.supportsRemoteSessionHandoff === true,
       }),
+      sessionReadHint: resolveAgentSessionReadHint({
+        agentKind: o.agentKind,
+        remoteHostId: o.remoteHostId,
+        reviewMode: o.reviewMode,
+        supportsRemote: true,
+        supportsTaskDigest: true,
+        hasHelperMcp: o.agentKind === 'acp'
+          ? session.hasAcceptedMcpServer('cindy_helper') === true
+          : Boolean(o.remoteHostId && o.botRuntimeProfile),
+        selfDeviceId: getSelfDeviceId(),
+      }),
     });
     wireSessionToIpc(session);
     markOrcaMcpHydratedIfNeeded(session.id, o);
@@ -13936,6 +13954,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ): AgentSendToSessionHint | undefined {
     const hint = (maker.getSession(sessionId) as { sendToSessionHint?: AgentSendToSessionHint } | null | undefined)
       ?.sendToSessionHint;
+    const pending = receiver === 'send' ? agentSwitchPending.get(sessionId) : undefined;
+    return pending && pending.targetAgentKind !== hint?.agentKind ? undefined : hint;
+  }
+  function confirmedSessionReadHint(
+    sessionId: string,
+    receiver: 'live' | 'send' = 'send',
+  ): AgentSessionReadHint | undefined {
+    const hint = (maker.getSession(sessionId) as { sessionReadHint?: AgentSessionReadHint } | null | undefined)
+      ?.sessionReadHint;
     const pending = receiver === 'send' ? agentSwitchPending.get(sessionId) : undefined;
     return pending && pending.targetAgentKind !== hint?.agentKind ? undefined : hint;
   }
@@ -23331,6 +23358,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getResolvedMainLocale: () => getResolvedMainLocale(),
     getMainClassicalStyle: () => getMainClassicalStyle(),
     readMcpAppModelContext: sessionId => mcpAppModelContext(sessionId),
+    resolveCompactSessionReferenceFallbacks,
     prepareRuntimePrompt: prepareTaskPromptForSend,
     composeRuntimeContext: composeGhostRuntimeContext,
     prepareRuntimeTurn,
@@ -24094,6 +24122,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     inputHandoffSteerNote: (...args) => inputHandoffSteerNote(...args),
     inputHandoffNoteDelivered: id => inputHandoffNoteDelivered(id),
     mcpAppModelContext: id => mcpAppModelContext(id),
+    resolveCompactSessionReferenceFallbacks,
     publishUiSessionIntervention: id => publishUiSessionIntervention(id),
     log,
   });
@@ -25003,6 +25032,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
     sendToSessionHint: confirmedSendToSessionHint,
+    sessionReadHint: confirmedSessionReadHint,
     workerInputs,
     sendToAgent: async (sessionId, message, createOpts, sendOpts) => {
       try {
@@ -26062,6 +26092,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     delete normalized.uiLanguage;
     delete normalized.classicalStyle;
     const refs = requireSessionRefs(normalized.sessionRefs);
+    const sanitizedRefDevices = sanitizeSessionRefDevices(normalized.sessionRefDevices);
+    if (sanitizedRefDevices) normalized.sessionRefDevices = sanitizedRefDevices;
+    else delete normalized.sessionRefDevices;
     if (!isDeviceLinkInvoke()) {
       // preload/renderer 不属于可信边界，不能直接注入历史正文。
       delete normalized.trustedSessionReferenceContexts;

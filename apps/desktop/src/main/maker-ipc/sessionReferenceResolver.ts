@@ -6,12 +6,16 @@
  */
 import type { AgentInputSessionRef, AgentInputSessionReferenceContext } from '../../shared/agentInputQueue.js';
 import { getSelfDeviceId, remoteInvoke as invokeRemote } from '../device-link/index.js';
-import { resolveSessionReferencesWithPorts } from './sessionReferenceResolverCore.js';
+import {
+  resolveCompactSessionReferenceFallbacksWithPorts,
+  resolveSessionReferencesWithPorts,
+} from './sessionReferenceResolverCore.js';
 
 export {
   MAX_SESSION_REFERENCES,
   MAX_REFERENCE_MESSAGES,
   MAX_REFERENCE_TOKENS,
+  COMPACT_FALLBACK_REF_MAX_TOKENS,
   SessionReferenceError,
   estimateReferenceTokens,
 } from './sessionReferenceResolverCore.js';
@@ -22,4 +26,11 @@ export async function resolveSessionReferences(
   options?: { inlineMessageKeys?: ReadonlySet<string> },
 ): Promise<AgentInputSessionReferenceContext[]> {
   return resolveSessionReferencesWithPorts({ getSelfDeviceId, invokeRemote }, refs, options);
+}
+
+/** 供无 `cindy_helper` 会话（评审 / 普通 SSH / 本地应用 / 无桥接 ACP）兜底的轻量摘要解析。 */
+export async function resolveCompactSessionReferenceFallbacks(
+  refs: readonly { sessionId: string; deviceId?: string }[] | undefined,
+): Promise<AgentInputSessionReferenceContext[]> {
+  return resolveCompactSessionReferenceFallbacksWithPorts({ getSelfDeviceId, invokeRemote }, refs);
 }

@@ -133,7 +133,10 @@ import {
 import { CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
 import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { attachSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata.js';
-import type { AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import type {
+  AgentSendToSessionHint,
+  AgentSessionReadHint,
+} from '@cindy/maker-shared/agent-input-projection';
 import { collectInlineMessageReferenceKeys } from '@cindy/maker-shared/agent-input-projection';
 import {
   appendRecoveryCheckpointPrompt,
@@ -416,6 +419,8 @@ export interface AgentInputCoordinatorDeps {
    * Undefined when that runtime's identity is not known.
    */
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined;
+  /** Host-verified on-demand session-reading capability (`cindy_helper`) of the receiving runtime. */
+  sessionReadHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSessionReadHint | undefined;
   /** The run owner can stop admitting new turns while existing work settles. */
   mayStartQueuedDispatch?: (sessionId: string) => boolean;
   /** Recheck a restored Orca assignment at the same gate as other host-owned inputs. */
@@ -3723,6 +3728,7 @@ export class AgentInputCoordinator {
       }
       await this.deps.steerToAgent(sessionId, buildMakerUserMessage(item, referenceContexts, {
         sendToSession: this.deps.sendToSessionHint?.(sessionId, 'live'),
+        sessionRead: this.deps.sessionReadHint?.(sessionId, 'live'),
       }), {
         ...(opts?.beforeMutation ? { beforeProviderStart: async () => {
           try { await opts.beforeMutation!(); }
@@ -7625,6 +7631,7 @@ export class AgentInputCoordinator {
         item.persistedContent = attachSessionReferenceMetadata(item.persistedContent, referenceContexts);
         const message = buildMakerUserMessage(item, referenceContexts, {
           sendToSession: this.deps.sendToSessionHint?.(sessionId, 'send'),
+          sessionRead: this.deps.sessionReadHint?.(sessionId, 'send'),
         });
         makerMessages.set(item, this.restoredUnconfirmedBatch.has(item)
           ? appendNoteToMakerUserMessage(message, orcaDuplicateNotice(item)) : message);

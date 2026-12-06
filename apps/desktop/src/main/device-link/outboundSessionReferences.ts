@@ -8,11 +8,21 @@
  */
 import { collectInlineMessageReferenceKeys } from '@cindy/maker-shared/agent-input-projection';
 import {
+  extractSessionRefDevices,
+  reconcileSessionRefsForText,
+  sanitizeSessionRefDevices,
   selectSessionRefsForHydration,
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
 import { createLogger } from '../logger.js';
 import { resolveSessionReferences } from '../maker-ipc/sessionReferenceResolver.js';
+
+export interface OutboundSessionReferenceRewriteOptions {
+  /** Target device receiving the Device Link IPC invoke. */
+  targetDeviceId?: string;
+  /** Controller device sending the invoke; used to qualify controller-local references. */
+  selfDeviceId?: string | null;
+}
 
 const QUEUED_CHANNELS = new Set(['maker:input:enqueue', 'maker:input:steer', 'maker:input:update-content']);
 const log = createLogger('device-link:session-reference');
@@ -70,9 +80,47 @@ export function stripOutboundSessionReferenceSideChannels(
   return next;
 }
 
+function computeOutboundSessionRefDevices(
+  queued: AgentInputQueuedMessage,
+  options?: OutboundSessionReferenceRewriteOptions,
+): Record<string, string> | undefined {
+  const existing = sanitizeSessionRefDevices(queued.sessionRefDevices);
+  const targetDeviceId = options?.targetDeviceId?.trim() || undefined;
+  const selfDeviceId = options?.selfDeviceId?.trim() || undefined;
+  const allRefs = reconcileSessionRefsForText(
+    queued.text,
+    queued.sessionRefs,
+    existing ? (id) => existing[id] : undefined,
+  );
+  if (allRefs.length === 0) {
+    // Preserve explicit non-target hints only when no text links could be parsed (e.g. unit fixtures).
+    if (!existing) return undefined;
+    const filtered: Record<string, string> = {};
+    let count = 0;
+    for (const [sessionId, deviceId] of Object.entries(existing)) {
+      if (targetDeviceId && deviceId === targetDeviceId) continue;
+      filtered[sessionId] = deviceId;
+      count += 1;
+    }
+    return count > 0 ? filtered : undefined;
+  }
+  const qualified = allRefs
+    .map((ref) => {
+      if (ref.messageClientId) return null;
+      const originDeviceId = ref.deviceId ?? selfDeviceId;
+      if (!originDeviceId) return null;
+      // A reference that lives on the target device itself is local there.
+      if (targetDeviceId && originDeviceId === targetDeviceId) return null;
+      return { sessionId: ref.sessionId, deviceId: originDeviceId };
+    })
+    .filter((ref): ref is { sessionId: string; deviceId: string } => ref !== null);
+  return extractSessionRefDevices(qualified);
+}
+
 export async function rewriteOutboundSessionReferences(
   channel: string,
   args: unknown[],
+  options?: OutboundSessionReferenceRewriteOptions,
 ): Promise<unknown[]> {
   if (channel === 'maker:input:update-text') {
     if (!Array.isArray(args[3])) return args;
@@ -112,6 +160,9 @@ export async function rewriteOutboundSessionReferences(
   const nextItem: AgentInputQueuedMessage = { ...queued };
   // renderer 永远不能夹带可信正文；无论是否有 refs 都先清掉。
   delete nextItem.trustedSessionReferenceContexts;
+  const outboundRefDevices = computeOutboundSessionRefDevices(queued, options);
+  if (outboundRefDevices) nextItem.sessionRefDevices = outboundRefDevices;
+  else delete nextItem.sessionRefDevices;
   const inlineMessageKeys = collectInlineMessageReferenceKeys(queued.agentReferences);
   const hydratable = selectSessionRefsForHydration(queued.sessionRefs, inlineMessageKeys);
   if (hydratable.length === 0) {

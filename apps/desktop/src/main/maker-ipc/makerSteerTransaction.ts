@@ -17,8 +17,14 @@ import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
 import { buildUiLanguageErrorNote, turnClassicalStyleFromSendOpts, turnUiLanguageFromSendOpts } from './uiLanguageErrorNote.js';
 
 import type { Session } from '@cindy/maker-core';
-import type { AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
-import type { MakerSendTransactionDeps } from './makerSendTransaction.js';
+import type {
+  AgentSendToSessionHint,
+  AgentSessionReadHint,
+} from '@cindy/maker-shared/agent-input-projection';
+import {
+  attachSessionReferenceReadOrFallbackToWireMessage,
+  type MakerSendTransactionDeps,
+} from './makerSendTransaction.js';
 import type { createWireNoteMemory } from './wireNoteMemory.js';
 
 type IpcUserMessage = string | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
@@ -42,6 +48,7 @@ export interface MakerSteerTransactionDeps {
   inputHandoffSteerNote(id: string, message: unknown): string | null;
   inputHandoffNoteDelivered(id: string): void;
   mcpAppModelContext: MakerSendTransactionDeps['readMcpAppModelContext'];
+  resolveCompactSessionReferenceFallbacks?: MakerSendTransactionDeps['resolveCompactSessionReferenceFallbacks'];
   publishUiSessionIntervention(id: string): void;
   log: Pick<ReturnType<typeof import('../logger.js').createLogger>, 'info' | 'warn' | 'debug'>;
 }
@@ -50,7 +57,8 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
   const { maker, assertInputAllowed, assertInputCurrent, prepareUserMessageForAgent,
     readReplyQuoteNote, readAutoReviewHistory, readSessionSource, getHostSourceDevice,
     getResolvedMainLocale, getMainClassicalStyle, wireNoteMemory, inputHandoffSteerNote,
-    inputHandoffNoteDelivered, mcpAppModelContext, publishUiSessionIntervention, log } = deps;
+    inputHandoffNoteDelivered, mcpAppModelContext, resolveCompactSessionReferenceFallbacks,
+    publishUiSessionIntervention, log } = deps;
   const steerToAgentAccepted = async (
     sessionId: unknown,
     message: unknown,
@@ -238,6 +246,13 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     if (appContext?.text) {
       steerPayload = prependNoteToWireUserMessage(steerPayload as HandoffWireMessage, appContext.text);
     }
+    steerPayload = await attachSessionReferenceReadOrFallbackToWireMessage(
+      steerPayload as HandoffWireMessage,
+      {
+        sessionReadHint: (sess as Session & { sessionReadHint?: AgentSessionReadHint }).sessionReadHint,
+        resolveCompactFallbacks: resolveCompactSessionReferenceFallbacks,
+      },
+    );
     if (sess.agentKind === 'acp') {
       steerPayload = defusePluginEngineWireEnvelope(
         steerPayload as HandoffWireMessage,

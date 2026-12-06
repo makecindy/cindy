@@ -13,7 +13,12 @@ import {
   MAX_SESSION_REFERENCES,
   resolveSessionReferences,
 } from '../sessionReferenceResolver.js';
-import { resolveSessionReferencesWithPorts } from '../sessionReferenceResolverCore.js';
+import {
+  COMPACT_FALLBACK_REF_MAX_TOKENS,
+  resolveCompactSessionReferenceFallbacksWithPorts,
+  resolveSessionReferencesWithPorts,
+} from '../sessionReferenceResolverCore.js';
+import { attachSessionReferenceReadOrFallbackToWireMessage } from '../makerSendTransaction.js';
 
 function anchorResponse(rows: Record<string, unknown>[]) {
   return { ok: true, result: rows };
@@ -317,5 +322,86 @@ describe('sessionReferenceResolver core ports', () => {
     expect(context.messages).toEqual([{ role: 'user', content: '问题', createdAt: 1 }]);
     expect(invokeRemote.mock.calls[0]).toEqual(['other-device', 'local-db:sessions:get', ['s-1']]);
     expect(remoteInvoke).not.toHaveBeenCalled();
+  });
+
+  it('resolves bounded compact fallback summaries for remote references and fails softly per ref', async () => {
+    const invokeRemote = vi
+      .fn()
+      // Ref 1: valid remote task
+      .mockResolvedValueOnce({
+        ok: true,
+        result: { id: 's-1', title: '远端任务', clearedAt: null },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        result: {
+          items: [
+            { id: 'm-3', sessionId: 's-1', role: 'assistant', content: '最新回复 ' + '答'.repeat(800), createdAt: 3 },
+            { id: 'm-2', sessionId: 's-1', role: 'user', content: '最新提问', createdAt: 2 },
+            { id: 'm-1', sessionId: 's-1', role: 'user', content: '更早提问', createdAt: 1 },
+          ],
+          hasMore: true,
+        },
+      })
+      // Ref 2: offline device -> skipped softly without failing Ref 1
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: 'DEVICE_OFFLINE', message: 'offline' },
+      });
+
+    const contexts = await resolveCompactSessionReferenceFallbacksWithPorts(
+      { getSelfDeviceId: () => 'host-device', invokeRemote } as never,
+      [
+        { sessionId: 's-1', deviceId: 'dev-a' },
+        { sessionId: 's-2', deviceId: 'dev-offline' },
+      ],
+    );
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0]?.sessionId).toBe('s-1');
+    expect(contexts[0]?.deviceId).toBe('dev-a');
+    expect(contexts[0]?.range).toBe('recent');
+    expect(contexts[0]?.messages.map((m) => m.role)).toEqual(['user', 'assistant']);
+    expect(contexts[0]?.truncated).toBe(true);
+    const totalMsgTokens = contexts[0]!.messages.reduce(
+      (sum, msg) => sum + estimateReferenceTokens(msg.content),
+      0,
+    );
+    expect(totalMsgTokens).toBeLessThanOrEqual(COMPACT_FALLBACK_REF_MAX_TOKENS);
+  });
+
+  it('attaches late read guidance on cold-start helper sessions and compact fallbacks on no-helper sessions', async () => {
+    const resolveCompactFallbacks = vi.fn(async () => [{
+      sessionId: 's-1',
+      title: 'Review Target',
+      source: 'local' as const,
+      messages: [{ role: 'user' as const, content: 'compact summary' }],
+      range: 'recent' as const,
+      messageCount: 1,
+      truncated: false,
+    }]);
+
+    // Cold-start session WITH cindy_helper: appends one O(1) read note without hydrating history.
+    const coldWithHelper = await attachSessionReferenceReadOrFallbackToWireMessage(
+      { type: 'user', content: 'check cindy://session/s-1' },
+      {
+        sessionReadHint: { agentKind: 'claude-code', supportsRemote: true, supportsTaskDigest: true },
+        resolveCompactFallbacks,
+      },
+    );
+    expect(resolveCompactFallbacks).not.toHaveBeenCalled();
+    expect(JSON.stringify(coldWithHelper)).toContain('[Session links note]');
+    expect(JSON.stringify(coldWithHelper)).toContain('get_task_digest');
+
+    // Review / ordinary SSH session WITHOUT cindy_helper: hydrates compact fallback summary.
+    const noHelper = await attachSessionReferenceReadOrFallbackToWireMessage(
+      { type: 'user', content: 'check cindy://session/s-1?device=dev-a' },
+      {
+        sessionReadHint: undefined,
+        resolveCompactFallbacks,
+      },
+    );
+    expect(resolveCompactFallbacks).toHaveBeenCalledWith([{ sessionId: 's-1', deviceId: 'dev-a' }]);
+    expect(JSON.stringify(noHelper)).toContain('SESSION_REFERENCE_DATA_V1');
+    expect(JSON.stringify(noHelper)).toContain('compact summary');
   });
 });

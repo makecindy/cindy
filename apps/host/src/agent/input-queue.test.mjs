@@ -6421,7 +6421,14 @@ test('a send skips plain session history, carries a raw anchor message, and leav
 
   await db.createTask('plain-quoting');
   await enqueue(h, 'plain-quoting', { clientId: 'plain-ref', text: 'check cindy://session/quoted', sessionRefs: [{ sessionId: 'quoted' }] });
-  assert.equal(JSON.stringify(h.maker.getSession('plain-quoting').sent[0]), JSON.stringify('check cindy://session/quoted'));
+  const plainWire = JSON.stringify(h.maker.getSession('plain-quoting').sent[0]);
+  assert.match(plainWire, /check cindy:\/\/session\/quoted/);
+  assert.match(plainWire, /\[Session links note\]/);
+  assert.match(plainWire, /get_chat_history/);
+  assert.match(plainWire, /limit=20/);
+  assert.doesNotMatch(plainWire, /get_task_digest/);
+  assert.doesNotMatch(plainWire, /send_to_session/);
+  assert.doesNotMatch(plainWire, /the quoted question|the quoted answer/);
 
   await db.createTask('quoting');
   await enqueue(h, 'quoting', { clientId: 'with-ref', text: 'look at this', sessionRefs: [{ sessionId: 'quoted', messageClientId: 'q-reply' }] });

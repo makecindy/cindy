@@ -155,6 +155,7 @@ vi.mock('../index', () => ({
     changedAfterRequest: false,
     authoritativeName: null,
   }),
+  getSelfDeviceId: () => 'self-device',
 }));
 vi.mock('../dispatch.desktop', () => ({ getActiveControllers: () => [] }));
 vi.mock('../filePeer', () => ({ tryUploadPeerAttachment: vi.fn(async () => null) }));

@@ -92,6 +92,54 @@ describe('agentInputQueue', () => {
       .toMatchObject({ content: expect.stringContaining('target_session_id="studio::target"') });
     expect(buildMakerUserMessage(remote, [], { sendToSession: local }))
       .toMatchObject({ content: expect.stringContaining('cannot send messages to it directly') });
+    // Separating sessionRead from sendToSession preserves bounded read guidance even when remote send is unavailable.
+    const remoteReadOnly = buildMakerUserMessage(remote, [], {
+      sendToSession: local,
+      sessionRead: { agentKind: 'claude-code', supportsRemote: true, supportsTaskDigest: true },
+    });
+    expect(remoteReadOnly).toMatchObject({
+      content: expect.stringContaining('cannot send messages to it directly'),
+    });
+    expect(remoteReadOnly).toMatchObject({
+      content: expect.stringContaining('name="get_task_digest" (session_id="studio::target") first'),
+    });
+    expect(remoteReadOnly).toMatchObject({
+      content: expect.stringContaining('limit=20'),
+    });
+    // Plain text links receive one O(1) read-guidance note and qualify bare links using sessionRefDevices.
+    const plainRemote = {
+      ...queuedMessage([]),
+      text: 'compare cindy://session/on-a and cindy://session/on-b',
+      persistedContent: 'compare cindy://session/on-a and cindy://session/on-b',
+      sessionRefDevices: { 'on-a': 'dev-a' },
+    };
+    const plainWire = buildMakerUserMessage(plainRemote, [], {
+      sessionRead: { agentKind: 'acp', supportsRemote: true, supportsTaskDigest: true, selfDeviceId: 'dev-b' },
+    });
+    expect(plainWire).toMatchObject({
+      content: expect.stringContaining('cindy://session/on-a?device=dev-a'),
+    });
+    expect(plainWire).toMatchObject({
+      content: expect.stringContaining('[Session links note]'),
+    });
+    expect(plainWire).toMatchObject({
+      content: expect.not.stringContaining('send_to_session'),
+    });
+    // More than 8 raw `?message=` anchors surface an explicit truncation notice on SESSION_REFERENCE_DATA_V1.
+    const tenAnchors = Array.from({ length: 10 }, (_, i) => `cindy://session/s-${i}?message=m-${i}`).join(' ');
+    const tenWire = buildMakerUserMessage(
+      { ...queuedMessage([]), text: tenAnchors, persistedContent: tenAnchors },
+      [{
+        sessionId: 's-0',
+        messageClientId: 'm-0',
+        source: 'local',
+        messages: [{ role: 'user', content: 'anchor 0' }],
+        range: 'around-anchor',
+        messageCount: 1,
+        truncated: false,
+      }],
+    );
+    expect(JSON.stringify(tenWire)).toContain('contained 10 un-inlined message-anchor links; only the first 8 were pre-loaded');
   });
 
   it.each([false, true])('keeps synthetic text on disk and strips only host text-only model input (%s)', (toolsDisabled) => {
@@ -1044,7 +1092,12 @@ describe('properties from fix history', () => {
             expect(parsed.slashCommandRanges).toEqual([]);
             if (!hasMarker) expect(parsed).not.toHaveProperty('quotesEncoded');
           }
-          const refs = reconcileSessionRefsForText(expectedText, entry.sessionRefs);
+          const allRefs = reconcileSessionRefsForText(
+            expectedText,
+            entry.sessionRefs,
+            entry.sessionRefDevices ? (id) => entry.sessionRefDevices![id] : undefined,
+          );
+          const refs = selectSessionRefsForHydration(allRefs);
           expect(updated.sessionRefs).toEqual(refs.length > 0 ? refs : undefined);
           if (JSON.stringify(refs) !== JSON.stringify(entry.sessionRefs ?? [])) {
             expect(updated.trustedSessionReferenceContexts).toBeUndefined();

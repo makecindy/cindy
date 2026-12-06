@@ -1165,6 +1165,10 @@ export class AcpSession {
     return [...this.commandNames];
   }
 
+  hasAcceptedMcpServer(name: string): boolean {
+    return this.acceptedMcpServers.includes(name);
+  }
+
   get capabilities(): Capabilities {
     return this.capabilitiesSnapshot;
   }

@@ -205,12 +205,19 @@ describe('mobile session-reference links', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it('skips capability probe and history reads for plain session links and inlined message chips', async () => {
+  it('skips capability probe and history reads for plain session links and inlined message chips while preserving remote device origins', async () => {
     const invoke = vi.fn();
     const plainText = Array.from({ length: 10 }, (_, i) => `cindy://session/s-${i}`).join(' ');
+    const expectedDevices = Object.fromEntries(
+      Array.from({ length: 10 }, (_, i) => [`s-${i}`, 'dev-source']),
+    );
     await expect(
       prepareMobileQueuedSessionReferences({ text: plainText }, asInvoke(invoke), () => 'dev-source', 'target'),
-    ).resolves.toEqual({ text: plainText });
+    ).resolves.toEqual({ text: plainText, sessionRefDevices: expectedDevices });
+    // Plain links already belonging to the target device itself omit sessionRefDevices.
+    await expect(
+      prepareMobileQueuedSessionReferences({ text: 'cindy://session/local-on-target' }, asInvoke(invoke), () => 'target', 'target'),
+    ).resolves.toEqual({ text: 'cindy://session/local-on-target' });
 
     const chipHref = 'cindy://session/s-1?message=anchor';
     const inlinedItem = {

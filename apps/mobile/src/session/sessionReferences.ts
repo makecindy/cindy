@@ -76,10 +76,29 @@ export interface MobilePersistedSessionReferenceMetadata {
 interface MobileQueuedReferenceCarrier {
   text: string;
   sessionRefs?: MobileSessionReference[];
+  sessionRefDevices?: Record<string, string>;
   trustedSessionReferenceContexts?: MobileSessionReferenceContext[];
   sessionReferencesRequireTrustedSnapshot?: boolean;
   /** Composer references already delivered verbatim in the message text. */
   agentReferences?: readonly AgentInputReference[];
+}
+
+function buildMobileSessionRefDevices(
+  refs: readonly MobileSessionReference[],
+  targetDeviceId: string,
+): Record<string, string> | undefined {
+  const devices: Record<string, string> = {};
+  let count = 0;
+  for (const ref of refs) {
+    if (!ref.sessionId || !ref.deviceId || ref.messageClientId) continue;
+    if (ref.deviceId === targetDeviceId) continue;
+    if (ref.sessionId.length > 256 || ref.deviceId.length > 256) continue;
+    if (Object.prototype.hasOwnProperty.call(devices, ref.sessionId)) continue;
+    devices[ref.sessionId] = ref.deviceId;
+    count += 1;
+    if (count >= 100) break;
+  }
+  return count > 0 ? devices : undefined;
 }
 
 export type MobileSessionReferenceErrorCode =
@@ -656,11 +675,17 @@ export async function prepareMobileQueuedSessionReferences<T extends MobileQueue
   targetDeviceId: string,
 ): Promise<T> {
   const inlineMessageKeys = collectInlineMessageReferenceKeys(item.agentReferences);
-  const refs = selectMobileSessionRefsForHydration(
-    extractMobileSessionReferences(item.text, deviceIdForSession, item.sessionRefs),
-    inlineMessageKeys,
-  );
-  const prepared = stripMobileSessionReferenceSideChannels(item);
+  const allRefs = extractMobileSessionReferences(item.text, deviceIdForSession, item.sessionRefs);
+  const refs = selectMobileSessionRefsForHydration(allRefs, inlineMessageKeys);
+  const sessionRefDevices = buildMobileSessionRefDevices(allRefs, targetDeviceId);
+  const stripped = stripMobileSessionReferenceSideChannels(item);
+  const prepared: T = sessionRefDevices
+    ? { ...stripped, sessionRefDevices }
+    : (() => {
+        const next = { ...stripped };
+        delete next.sessionRefDevices;
+        return next;
+      })();
   if (refs.length === 0) return prepared;
   try {
     await assertMobileTargetSessionReferenceCapability(invoke, targetDeviceId);
@@ -704,11 +729,17 @@ export async function prepareMobileQueuedSessionReferencesForSteer<T extends Mob
   targetDeviceId: string,
 ): Promise<T> {
   const inlineMessageKeys = collectInlineMessageReferenceKeys(item.agentReferences);
-  const refs = selectMobileSessionRefsForHydration(
-    extractMobileSessionReferences(item.text, deviceIdForSession, item.sessionRefs),
-    inlineMessageKeys,
-  );
-  const prepared = stripMobileSessionReferenceSideChannels(item);
+  const allRefs = extractMobileSessionReferences(item.text, deviceIdForSession, item.sessionRefs);
+  const refs = selectMobileSessionRefsForHydration(allRefs, inlineMessageKeys);
+  const sessionRefDevices = buildMobileSessionRefDevices(allRefs, targetDeviceId);
+  const stripped = stripMobileSessionReferenceSideChannels(item);
+  const prepared: T = sessionRefDevices
+    ? { ...stripped, sessionRefDevices }
+    : (() => {
+        const next = { ...stripped };
+        delete next.sessionRefDevices;
+        return next;
+      })();
   if (refs.length === 0) return prepared;
   try {
     await assertMobileTargetSessionReferenceCapability(invoke, targetDeviceId);

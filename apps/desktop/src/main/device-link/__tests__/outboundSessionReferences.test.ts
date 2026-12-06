@@ -289,4 +289,25 @@ describe('rewriteOutboundSessionReferences', () => {
       false,
     );
   });
+
+  it('preserves controller-local and third-device origins in sessionRefDevices without mutating user text', async () => {
+    const item = queued(undefined, {
+      text: 'compare cindy://session/on-a, cindy://session/on-b, and cindy://session/on-c',
+      sessionRefDevices: { 'on-b': 'dev-b', 'on-c': 'dev-c' },
+    });
+    const rewritten = await rewriteOutboundSessionReferences(
+      'maker:input:enqueue',
+      ['target-on-b', item],
+      { targetDeviceId: 'dev-b', selfDeviceId: 'dev-a' },
+    );
+    const out = rewritten[1] as AgentInputQueuedMessage;
+    expect(out.text).toBe(item.text);
+    expect(out.sessionRefs).toBeUndefined();
+    expect(out.trustedSessionReferenceContexts).toBeUndefined();
+    // Controller-local `on-a` is qualified to `dev-a`; third-device `on-c` stays `dev-c`;
+    // `on-b` is local to target `dev-b` and omitted from remote device hints.
+    expect(out.sessionRefDevices).toEqual({ 'on-a': 'dev-a', 'on-c': 'dev-c' });
+    expect(outboundSessionReferencesRequested('maker:input:enqueue', rewritten)).toBe(false);
+    expect(resolveSessionReferences).not.toHaveBeenCalled();
+  });
 });
