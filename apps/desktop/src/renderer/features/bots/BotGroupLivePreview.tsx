@@ -1,3 +1,4 @@
+import { projectAcpLocations } from '@cindy/maker-shared/message-normalize';
 import { BotGroupProcessEntries } from './BotGroupProcess';
 import { isBotGroupProcessMessageVisible, type BotGroupProcessMessage } from '../../../shared/botGroupChat';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
@@ -61,7 +62,11 @@ export function BotGroupProcessNotes({ sessionId, executionId, since }: { sessio
     .filter(message => isBotGroupProcessMessageVisible({ ...message, agentMeta: message })
       && !!message.createdAt && Date.parse(message.createdAt) >= since)
     .map(message => ({ clientId: message.clientId, role: message.role, createdAt: message.createdAt, toolUseId: message.toolUseId,
-      content: message.role === 'tool_use' ? { toolName: message.toolName, input: message.toolInput } : message.role === 'thinking' ? '' : message.content,
+      content: message.role === 'tool_use' ? {
+        toolName: message.toolName, input: message.toolInput, mcpToolName: message.mcpToolName,
+        acpKind: message.acp?.kind, ...projectAcpLocations(message.acp?.path, () => true),
+        mobilePayloadProjected: message.acp?.legacyCommandPreview,
+      } : message.role === 'thinking' ? '' : message.content,
       agentMeta: { assistantPhase: message.assistantPhase, turnCompleted: message.turnCompleted } }))), [sessionId, since]);
   const snapshot = useSyncExternalStore(subscribe, read, read);
   const messages = JSON.parse(snapshot) as BotGroupProcessMessage[];

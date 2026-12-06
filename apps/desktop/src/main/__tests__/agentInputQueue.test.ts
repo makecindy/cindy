@@ -17,8 +17,11 @@ import {
   buildMakerUserMessage,
   canEditQueuedMessage,
   getAgentFacingText,
+  MAX_SESSION_REFERENCES,
   reconcileSessionRefsForText,
   sanitizeQueuedMessageForPersistence,
+  sanitizeSessionRefDevices,
+  selectSessionRefsForHydration,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
   updateQueuedMessageContent,
   updateQueuedMessageText,
@@ -90,6 +93,54 @@ describe('agentInputQueue', () => {
       .toMatchObject({ content: expect.stringContaining('target_session_id="studio::target"') });
     expect(buildMakerUserMessage(remote, [], { sendToSession: local }))
       .toMatchObject({ content: expect.stringContaining('cannot send messages to it directly') });
+    // Separating sessionRead from sendToSession preserves bounded read guidance even when remote send is unavailable.
+    const remoteReadOnly = buildMakerUserMessage(remote, [], {
+      sendToSession: local,
+      sessionRead: { agentKind: 'claude-code', supportsRemote: true, supportsTaskDigest: true },
+    });
+    expect(remoteReadOnly).toMatchObject({
+      content: expect.stringContaining('cannot send messages to it directly'),
+    });
+    expect(remoteReadOnly).toMatchObject({
+      content: expect.stringContaining('name="get_task_digest" (session_id="studio::target") first'),
+    });
+    expect(remoteReadOnly).toMatchObject({
+      content: expect.stringContaining('limit=20'),
+    });
+    // Plain text links receive one O(1) read-guidance note and qualify bare links using sessionRefDevices.
+    const plainRemote = {
+      ...queuedMessage([]),
+      text: 'compare cindy://session/on-a and cindy://session/on-b',
+      persistedContent: 'compare cindy://session/on-a and cindy://session/on-b',
+      sessionRefDevices: { 'on-a': 'dev-a' },
+    };
+    const plainWire = buildMakerUserMessage(plainRemote, [], {
+      sessionRead: { agentKind: 'acp', supportsRemote: true, supportsTaskDigest: true, selfDeviceId: 'dev-b' },
+    });
+    expect(plainWire).toMatchObject({
+      content: expect.stringContaining('cindy://session/on-a?device=dev-a'),
+    });
+    expect(plainWire).toMatchObject({
+      content: expect.stringContaining('[Session links note]'),
+    });
+    expect(plainWire).toMatchObject({
+      content: expect.not.stringContaining('send_to_session'),
+    });
+    // More than 8 raw `?message=` anchors surface an explicit truncation notice on SESSION_REFERENCE_DATA_V1.
+    const tenAnchors = Array.from({ length: 10 }, (_, i) => `cindy://session/s-${i}?message=m-${i}`).join(' ');
+    const tenWire = buildMakerUserMessage(
+      { ...queuedMessage([]), text: tenAnchors, persistedContent: tenAnchors },
+      [{
+        sessionId: 's-0',
+        messageClientId: 'm-0',
+        source: 'local',
+        messages: [{ role: 'user', content: 'anchor 0' }],
+        range: 'around-anchor',
+        messageCount: 1,
+        truncated: false,
+      }],
+    );
+    expect(JSON.stringify(tenWire)).toContain('contained 10 un-inlined message-anchor links; only the first 8 were pre-loaded');
   });
 
   it.each([false, true])('keeps synthetic text on disk and strips only host text-only model input (%s)', (toolsDisabled) => {
@@ -476,6 +527,19 @@ describe('agentInputQueue', () => {
     expect(updated.chatMessage.agentReferences).toBeUndefined();
   });
 
+  it('uses complete edit hints without reviving prior origins for target-local or removed links', () => {
+    const entry = queuedMessage(undefined);
+    entry.sessionRefDevices = { removed: 'dev-a', kept: 'dev-b', local: 'dev-b' };
+    const text = 'compare cindy://session/kept cindy://session/local cindy://session/added cindy://session/unknown';
+    const updated = updateQueuedMessageText(entry, text, [], { kept: 'dev-b', added: 'dev-c', absent: 'dev-a' });
+
+    expect(updated.chatMessage.content).toBe(text);
+    expect(updated.sessionRefDevices).toEqual({ kept: 'dev-b', added: 'dev-c' });
+    expect(updated.sessionRefs).toBeUndefined();
+    expect(updateQueuedMessageText(entry, text, [], sanitizeSessionRefDevices({})).sessionRefDevices).toBeUndefined();
+    expect(updateQueuedMessageText(entry, text, []).sessionRefDevices).toEqual({ kept: 'dev-b', local: 'dev-b' });
+  });
+
   it('clears stale slash offsets but keeps the explicit no-legacy marker after a text rewrite', () => {
     const entry = queuedMessage(undefined);
     entry.persistedContent = JSON.stringify({
@@ -727,6 +791,29 @@ describe('agentInputQueue', () => {
     expect(projected).toContain('Session ID: "session-a"');
     expect(projected).toContain('Message ID: "message-a"');
     expect(projected).not.toContain(href);
+  });
+
+  it('selects only raw un-inlined message anchors for eager hydration and caps them at MAX_SESSION_REFERENCES', () => {
+    const refs = [
+      { sessionId: 'plain-1' },
+      { sessionId: 'plain-2', deviceId: 'dev-1' },
+      { sessionId: 'inlined', messageClientId: 'm-inline' },
+      ...Array.from({ length: 10 }, (_, index) => ({
+        sessionId: `anchor-${index}`,
+        messageClientId: `m-${index}`,
+        deviceId: 'dev-2',
+      })),
+    ];
+
+    const selected = selectSessionRefsForHydration(refs, new Set(['inlined\u0000m-inline']));
+    expect(selected).toHaveLength(MAX_SESSION_REFERENCES);
+    expect(selected).toEqual(
+      Array.from({ length: MAX_SESSION_REFERENCES }, (_, index) => ({
+        sessionId: `anchor-${index}`,
+        messageClientId: `m-${index}`,
+        deviceId: 'dev-2',
+      })),
+    );
   });
 
   it('leaves slash, long-paste text and file mentions unchanged for Agent delivery', () => {
@@ -1019,7 +1106,12 @@ describe('properties from fix history', () => {
             expect(parsed.slashCommandRanges).toEqual([]);
             if (!hasMarker) expect(parsed).not.toHaveProperty('quotesEncoded');
           }
-          const refs = reconcileSessionRefsForText(expectedText, entry.sessionRefs);
+          const allRefs = reconcileSessionRefsForText(
+            expectedText,
+            entry.sessionRefs,
+            entry.sessionRefDevices ? (id) => entry.sessionRefDevices![id] : undefined,
+          );
+          const refs = selectSessionRefsForHydration(allRefs);
           expect(updated.sessionRefs).toEqual(refs.length > 0 ? refs : undefined);
           if (JSON.stringify(refs) !== JSON.stringify(entry.sessionRefs ?? [])) {
             expect(updated.trustedSessionReferenceContexts).toBeUndefined();

@@ -82,12 +82,18 @@ function normalizedCostDiscount(value: unknown): number | undefined {
     : undefined;
 }
 
+const COMPACT_NUMBER_2 = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 2,
+  useGrouping: false,
+});
+const COMPACT_NUMBER_4 = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 4,
+  useGrouping: false,
+});
+
 /** 对齐桌面 formatModelPriceAmount:小于 1 分保留最多 4 位,否则最多 2 位,不补零。 */
 function compactNumber(value: number): string {
-  return new Intl.NumberFormat('en-US', {
-    maximumFractionDigits: value > 0 && value < 0.01 ? 4 : 2,
-    useGrouping: false,
-  }).format(value);
+  return (value > 0 && value < 0.01 ? COMPACT_NUMBER_4 : COMPACT_NUMBER_2).format(value);
 }
 
 function formatUsd(value: number): string {
@@ -95,10 +101,7 @@ function formatUsd(value: number): string {
 }
 
 function compactPercent(discount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    maximumFractionDigits: 2,
-    useGrouping: false,
-  }).format(discount * 100);
+  return COMPACT_NUMBER_2.format(discount * 100);
 }
 
 // 各价格维度的缩放比例小于这个阈值时视为浮点噪声,按标准价展示。对齐桌面 modelPriceFormat。

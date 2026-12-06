@@ -33,7 +33,11 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function makeMeta(sessionId: string, worktreePath = `/repo/.cindy-worktrees/${sessionId}`): WorktreeMeta {
+function makeMeta(
+  sessionId: string,
+  worktreePath = `/repo/.cindy-worktrees/${sessionId}`,
+  multiboxWarnings?: string[],
+): WorktreeMeta {
   return {
     sessionId,
     name: `wt-${sessionId}`,
@@ -42,6 +46,7 @@ function makeMeta(sessionId: string, worktreePath = `/repo/.cindy-worktrees/${se
     branch: `cindy/wt-${sessionId}`,
     sourceBranch: 'origin/main',
     createdAt: '2026-11-28T00:00:00.000Z',
+    ...(multiboxWarnings ? { multiboxWarnings } : {}),
   };
 }
 
@@ -195,7 +200,9 @@ describe('handoffProvisioning', () => {
     });
 
     // Complete background worktree creation.
-    const meta = makeMeta('s-slow', '/repo/.cindy-worktrees/eager-turing');
+    const meta = makeMeta('s-slow', '/repo/.cindy-worktrees/eager-turing', [
+      'Unity Client/Library/ was skipped because the Unity versions differ',
+    ]);
     createGate.resolve({ ok: true, sessionId: 's-slow', meta });
     await h.service.whenIdle('s-slow');
 

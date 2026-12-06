@@ -5,13 +5,18 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IpcMainInvokeEvent } from 'electron';
+import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 
 import {
+  HOST_CLIENT_CAPABILITIES,
   PROXIED_CHANNELS,
   claimProxiedChannels,
+  claimProxiedEventChannels,
   createHostClient,
+  createHostGhostComposerRead,
   createHostRelaunchActivityClientDelegate,
   installUnsupportedMakerFallbacks,
+  readHostCapabilities,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
   forwardScheduleEvent,
@@ -20,6 +25,10 @@ import {
   startHostEventBridge,
 } from '../host-delegation';
 import { createIpcChannelUsage } from '../ipcChannelUsage';
+import { __testing as invokeRegistry, dispatchLocalInvoke } from '../device-link/invoke-registry';
+
+vi.mock('electron', () => ({ ipcMain: {} }));
+vi.mock('../logger', () => ({ createLogger: () => ({}) }));
 
 const roots: string[] = [];
 
@@ -31,9 +40,26 @@ function profileWithToken(token: string | null): string {
 }
 
 afterEach(() => {
+  invokeRegistry.reset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('forwards the legacy reconciliation probe without admitting a remote owner-stamped read', async () => {
+  const session = { id: 'probe-session' };
+  const request = vi.fn(async () => session);
+  const assertTrusted = vi.fn(() => { throw new Error('UNTRUSTED_RENDERER'); });
+  const ipcMain = { handle: invokeRegistry.register, removeHandler: vi.fn() };
+  const channel = 'local-db:sessions:get';
+  registerHostDelegatedIpc({ client: { request }, ipcMain, assertTrusted });
+
+  await expect(dispatchLocalInvoke(channel, [session.id, DEVICE_LINK_RECONCILIATION_PROBE_MARKER]))
+    .resolves.toEqual(session);
+  expect(assertTrusted).not.toHaveBeenCalled();
+  await expect(dispatchLocalInvoke(channel, [session.id, { dataOwnerId: 'fixture', ownerGeneration: 1 }]))
+    .rejects.toThrow('UNTRUSTED_RENDERER');
+  expect(request).toHaveBeenCalledExactlyOnceWith('/api/sessions/get', { sessionId: session.id });
 });
 
 describe('resolveHostDelegation', () => {
@@ -262,10 +288,144 @@ describe('createHostClient', () => {
     expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${token}`);
   });
 
+  it('maps Host route rejections to typed IPC errors instead of a JSON message', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' },
+    }), { status: 409 })));
+    const client = createHostClient({ baseUrl: 'http://127.0.0.1:3456', token: 't' });
+    await expect(client.request('/api/ghosts/composer-list', {})).rejects.toMatchObject({
+      code: 'OWNER_CHANGED',
+      message: expect.stringContaining('The active account changed'),
+    });
+  });
+
+  it('maps an unadvertised Host route to UNSUPPORTED_CAPABILITY', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'not_found' }), { status: 404 })));
+    const client = createHostClient({ baseUrl: 'http://127.0.0.1:3456', token: 't' });
+    await expect(client.request('/api/ghosts/composer-list', {})).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+  });
+
   it('surfaces the host error text instead of a silent empty result', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('boom', { status: 500 })));
     const client = createHostClient({ baseUrl: 'http://127.0.0.1:3456', token: 't' });
     await expect(client.request('/api/providers')).rejects.toThrow('boom');
+  });
+});
+
+describe('delegated failure exits', () => {
+  it('re-checks the owner on the failure exit and keeps the business error when it is unchanged', async () => {
+    let owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    const boom = new Error('boom');
+    const read = createHostGhostComposerRead({ client: { request: async () => { throw boom; } }, readOwner: () => owner });
+    await expect(read('/proj')).rejects.toBe(boom);
+
+    // The reply lands after the account switched: the switch wins over the old owner's error.
+    const switching = {
+      request: async () => {
+        owner = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+        throw boom;
+      },
+    };
+    const readWhileSwitching = createHostGhostComposerRead({ client: switching, readOwner: () => owner });
+    await expect(readWhileSwitching('/proj'))
+      .rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+  });
+
+  it('passes the EventEmitter return value through the claimed on()', () => {
+    const chained = { __marker: 7 };
+    const target = {
+      on(_channel: string, _listener: (...args: never[]) => unknown) { return chained; },
+    } as unknown as {
+      on(channel: string, listener: (...args: never[]) => unknown): unknown;
+      __originalOn?: (channel: string, listener: (...args: never[]) => unknown) => unknown;
+    };
+    claimProxiedEventChannels(target, ['ghosts:errand-prefs'], () => {});
+    expect(target.on('ghosts:other', () => {})).toBe(chained);
+    expect(target.on('ghosts:errand-prefs', () => {})).toBe(target);
+  });
+});
+
+describe('Host capability negotiation', () => {
+  async function hostReply(handler: (pathname: string, body: unknown) => { status: number; body: unknown }) {
+    const server = http.createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', chunk => chunks.push(chunk as Buffer));
+      request.on('end', () => {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
+        const reply = handler(request.url ?? '/', body);
+        response.writeHead(reply.status, { 'content-type': 'application/json' });
+        response.end(JSON.stringify(reply.body));
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    return { baseUrl: `http://127.0.0.1:${port}`, close: () => server.close() };
+  }
+
+  function fakeIpc() {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    return {
+      handlers,
+      ipcMain: {
+        removeHandler: (channel: string) => { handlers.delete(channel); },
+        handle: (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
+          handlers.set(channel, listener);
+        },
+      },
+    };
+  }
+
+  it('leaves the local composer handler and mirrors alone when the Host does not advertise them', async () => {
+    // Base-point Host: attachment answers, neither optional route exists.
+    const host = await hostReply((pathname) => pathname === '/control/attachment'
+      ? { status: 200, body: { protocol: 1, instanceId: 'base-point-host', ready: true } }
+      : { status: 404, body: { error: 'not_found' } });
+    afterEach(() => host.close());
+    const client = createHostClient({ baseUrl: host.baseUrl, token: 'fixture' });
+    const capabilities = await readHostCapabilities(client);
+    expect(capabilities.size).toBe(0);
+    expect(capabilities.has(HOST_CLIENT_CAPABILITIES.ghostComposerList)).toBe(false);
+
+    const { handlers, ipcMain } = fakeIpc();
+    const localComposer = async () => [{ manifest: { id: 'local-plugin', name: 'Local' } }];
+    handlers.set('ghosts:composer-list', localComposer);
+    const deps = { client, ipcMain, deferChannels: ['ghosts:composer-list'] as const };
+    registerHostDelegatedIpc(deps);
+    claimProxiedChannels(ipcMain, () => {}, [], deps.deferChannels);
+    // The desktop registers its own handler later (registerGhostIpc); it must survive.
+    const desktopOwned = async () => [{ manifest: { id: 'desktop-owned', name: 'Owned' } }];
+    ipcMain.handle('ghosts:composer-list', desktopOwned);
+    expect(handlers.get('ghosts:composer-list')).toBe(desktopOwned);
+
+    host.close();
+  });
+
+  it('uses the advertised Host composer route with the current owner stamp', async () => {
+    const seen: Array<{ pathname: string; body: unknown }> = [];
+    const host = await hostReply((pathname, body) => {
+      seen.push({ pathname, body });
+      if (pathname === '/control/attachment') {
+        return { status: 200, body: { protocol: 1, instanceId: 'new-host', ready: true,
+          capabilities: ['ghosts-mirrors', 'ghosts-composer-list'] } };
+      }
+      if (pathname === '/api/ghosts/composer-list') return { status: 200, body: [{ manifest: { id: 'host-plugin', name: 'Host' } }] };
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    const client = createHostClient({ baseUrl: host.baseUrl, token: 'fixture' });
+    const capabilities = await readHostCapabilities(client);
+    expect([...capabilities].sort()).toEqual(['ghosts-composer-list', 'ghosts-mirrors']);
+
+    const owner = { dataOwnerId: 'owner-a', ownerGeneration: 3 };
+    const read = createHostGhostComposerRead({ client, readOwner: () => owner });
+    await expect(read('/proj'))
+      .resolves.toEqual([{ manifest: { id: 'host-plugin', name: 'Host' } }]);
+    expect(seen.at(-1)).toEqual({
+      pathname: '/api/ghosts/composer-list',
+      body: { workingDir: '/proj', ownerId: 'owner-a', ownerGeneration: 3 },
+    });
+    host.close();
   });
 });
 
@@ -447,6 +607,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
           res.write('data: {"seq":11,"type":"right_sidebar_tabs_changed","sessionId":"s1"}\n\n');
           res.write('data: {"seq":12,"type":"plugin_push","channel":"ghosts:changed","payload":{"ghosts":[]}}\n\n');
           res.write('data: {"seq":13,"type":"schedule_event","event":{"type":"fired","scheduleId":"s1","runId":"r1"},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
+          res.write('data: {"seq":14,"type":"group_resource_changed","groupId":"group-fixture","ownerStamp":{"dataOwnerId":"list-owner","ownerGeneration":7}}\n\n');
         } else {
           res.writeHead(404);
           res.end();
@@ -467,7 +628,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
       broadcast: (payload) => broadcasts.push(payload),
       onInputProjection: (payload) => projections.push(payload),
       onInteractionRequest: (payload) => interactions.push(payload),
-      onPluginPush: (channel, payload) => pluginPushes.push({ channel, payload }),
+      onPluginPush: (channel, payload, ownerStamp) => pluginPushes.push({ channel, payload, ownerStamp }),
       onScheduleEvent: (event, ownerStamp) => scheduleEvents.push({ event, ownerStamp }),
       onSettingsChanged: (domain, value) => settingsChanged.push({ domain, value }),
       onSessionChanged: (event) => sessionEvents.push(event),
@@ -487,7 +648,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
 
     // Wait for the stream events to process
     for (let i = 0; i < 20; i++) {
-      if (historyChanges.length >= 3 && sidebarChanges.length && scheduleEvents.length) break;
+      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 2 && scheduleEvents.length) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
@@ -498,7 +659,14 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     expect(broadcasts).toEqual([{ seq: 7, type: 'text', sessionId: 's1' }]);
     expect(projections).toEqual([{ sessionId: 's1', turnInProgress: true }]);
     expect(interactions).toEqual([{ sessionId: 's1', request: { requestId: 'r1' } }]);
-    expect(pluginPushes).toEqual([{ channel: 'ghosts:changed', payload: { ghosts: [] } }]);
+    expect(pluginPushes).toEqual([
+      { channel: 'ghosts:changed', payload: { ghosts: [] } },
+      {
+        channel: 'maker:bot-group:changed',
+        payload: { groupId: 'group-fixture', change: 'updated' },
+        ownerStamp: { dataOwnerId: 'list-owner', ownerGeneration: 7 },
+      },
+    ]);
     expect(scheduleEvents).toEqual([{
       event: { type: 'fired', scheduleId: 's1', runId: 'r1' },
       ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },

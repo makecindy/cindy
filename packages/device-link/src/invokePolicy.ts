@@ -46,6 +46,8 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'git-context:pr-refs:list',
   'git-context:pr-status',
   'git-context:mr-status',
+  'maker:remote-resources:manifest',
+  'maker:remote-resources:list',
   'maker:schedule:list-sidebar-index-runs',
   'maker:usage:device-rows',
   'maker:usage:zhipu-coding-plan',
@@ -60,6 +62,8 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   // ~2 s. Nobody waits on it, so it must not hold a foreground slot while the user sends.
   'maker:predict-prompt',
   'sidebar-settings:get-project-order',
+  'sidebar-settings:get-project-auto-icon',
+  'sidebar-settings:get-project-icon-image',
   // 打字时的 Agent 预热是尽力而为的提示，排在用户正在等待的请求之后。
   'maker:session:prewarm',
   // SSH access status reads and key enrolment run in the background after an announce; nobody waits on them.

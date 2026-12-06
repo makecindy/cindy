@@ -147,7 +147,8 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     notice([value]);
     return value;
   }
-  async function request(route, _signal, method = 'GET', body, actorId, beforeHop) {
+  async function request(route, _signal, method = 'GET', body, actorId, beforeHop, _readOnly, prepareHop) {
+    if (prepareHop) await prepareHop();
     beforeHop?.();
     requests.push({ route, method, body, actorId, at: Date.now() });
     if (route === '/me') {
@@ -416,6 +417,8 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   } else await get();
   return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
+    listScheduleGroupRooms: () => bound.listScheduleGroupRooms(),
+    listReadOnlyGroups: () => bound.list(context, { client: client(false), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }),
     async sendToSession(sessionId, args) {
       const provider = toolService.providers.find(p => p.name === 'cindy_helper');
       const agent = provider.toHostTools({ sessionId, agentKind: 'claude-code', workingDir: profile });
@@ -445,6 +448,24 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     async restart() { await closeRuntime(); launch(); await until(() => bound.executionReady(), 'G2 restart'); },
     revoke: () => { authority = false; },
   };
+}
+
+for (const legacy of [false, true]) {
+  test(`Host schedule picker projects advertised assistant capability (legacy=${legacy})`, async t => {
+    const f = await fixture(t, { legacy, extraRooms: 1 });
+    f.rooms[1].assistant = false;
+    const expected = legacy ? undefined : true;
+    const rooms = await f.listScheduleGroupRooms();
+    assert.equal(rooms.find(group => group.id === f.scope.id)?.assistantEnabled, expected);
+    assert.equal(rooms.find(group => group.id === f.rooms[1].id)?.assistantEnabled, legacy ? undefined : false);
+    assert.equal(rooms.find(group => group.id === f.scope.id)?.supportsGroupAssistant, expected);
+    const snapshots = f.requests.filter(({ route }) => route.endsWith('/snapshot')).length;
+    const listed = await f.listReadOnlyGroups();
+    assert.equal(listed.items.length, 2);
+    assert.equal(f.requests.filter(({ route }) => route.endsWith('/snapshot')).length, snapshots);
+    const detail = (await f.get(false)).blocks[0].data;
+    assert.notEqual(detail.supportsGroupAssistant, true);
+  });
 }
 
 test('uses the account socket and same claim and result receipts on loss and reconnect', async t => {

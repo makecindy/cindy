@@ -641,4 +641,43 @@ describe('plugin harness registry', () => {
     r.registry.reconcile();
     expect(r.registry.list()[0]).not.toHaveProperty('hostModelRouting');
   });
+
+  // 静态清单声明 hostModelRouting（如 Grok Harness）：CLI 未安装（available: false）时不能开放运行时
+  // hostModelRouting 代理，但必须保留 hostModelRoutingDeclared 以便设置页始终将其视为纯 Harness。tier: unit。
+  it('retains hostModelRoutingDeclared from manifest even while unavailable, without enabling active routing', async () => {
+    const manifestRoutedGhost = ghost({
+      manifest: {
+        ...ghost().manifest,
+        id: 'grok-acp',
+        harnesses: [{
+          id: 'grok',
+          name: 'Grok Harness',
+          protocol: 'acp',
+          entry: 'engine.js',
+          hostModelRouting: { protocols: ['openai-responses'] },
+        }],
+      },
+      approvedHarnesses: ['grok'],
+    });
+    const r = setup([manifestRoutedGhost]);
+    expect(r.registry.list()[0]).toMatchObject({ availability: { state: 'unknown' }, hostModelRoutingDeclared: true });
+    expect(r.registry.list()[0]).not.toHaveProperty('hostModelRouting');
+    r.publish({ harnesses: [{ id: 'grok', available: false, reason: 'not-installed' }] });
+    r.registry.reconcile();
+    const unavailable = r.registry.list()[0];
+    expect(unavailable).toMatchObject({
+      key: 'grok-acp:grok',
+      availability: { state: 'unavailable', reason: 'not-installed' },
+      hostModelRoutingDeclared: true,
+    });
+    expect(unavailable).not.toHaveProperty('hostModelRouting');
+
+    r.publish({ harnesses: [{ id: 'grok', available: true }] });
+    r.registry.reconcile();
+    expect(r.registry.list()[0]).toMatchObject({
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] },
+      hostModelRoutingDeclared: true,
+    });
+  });
 });

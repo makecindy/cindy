@@ -6,7 +6,7 @@ import { BOT_PROFILE_SOURCE_MAX_LENGTH } from '../../../shared/botProfileSources
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ConnectProviderCard } from '@/components/onboarding/ConnectProviderCard';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { BotPortraitPicker } from './BotPortraitPicker';
@@ -51,6 +51,7 @@ import { BotBasicProfileFields } from './BotBasicProfileFields';
 import { normalizeBotName } from '../../../shared/botCreation';
 import {
   botEntryTarget,
+  botOpenRoute,
   createBotCanonicalSessionWithRetry,
   shouldDeferCanonicalBotSessionNavigation,
   withBotCanonicalSessionReadTimeout,
@@ -65,8 +66,6 @@ import { BotModelChainEditor } from './BotModelChainEditor';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { BotCapabilitySettings } from './BotCapabilitySettings';
 import { BotMemorySettings } from './BotMemorySettings';
-import { CompanionVoiceSettings } from './voice/CompanionVoiceSettings';
-import { BotChannelsPage } from './BotChannelsPage';
 import {
   botSettingsChanges,
   normalizeBotSettingsPayload,
@@ -75,14 +74,79 @@ import {
 } from './botSettingsAutosave';
 import { useBotSettingsAutosave } from './useBotSettingsAutosave';
 import { BotSettingsSaveStatus } from './BotSettingsSaveStatus';
-import { BotProjectsSettings } from './BotProjectsSettings';
-import { BotAutomationsSettings } from './BotAutomationsSettings';
 import { BotProjectRepositorySettings } from './BotProjectRepositorySettings';
 import { SettingsBlock, SettingsCard } from '@/components/ui/settings-rows';
 import { BotWorkspaceLocationSettings } from './BotWorkspaceLocationSettings';
-import { BotWallpaperSettings } from './BotWallpaperSettings';
 import { companionWallpaperKey } from './companionWallpaperKey';
 import { useCompanionWallpaperSummary } from '@/hooks/useWallpaperSettings';
+import {
+  createCachedModuleLoader,
+  loadBotWallpaperSettings,
+  preloadBotWallpaperSettings,
+} from './botRoutePreload';
+
+// 重型设置子页（IM/Hook 渠道、实时语音、壁纸库、项目、自动化）仅在点入对应子页时加载，
+// 避免首次进入 /bots 或打开设置抽屉首页就同步解析数百 KB 依赖；行悬停/聚焦时预取以消除切换等待。
+const botChannelsPageLoader = createCachedModuleLoader(() =>
+  import('./BotChannelsPage').then(({ BotChannelsPage }) => ({ default: BotChannelsPage })),
+);
+const companionVoiceSettingsLoader = createCachedModuleLoader(() =>
+  import('./voice/CompanionVoiceSettings').then(({ CompanionVoiceSettings }) => ({
+    default: CompanionVoiceSettings,
+  })),
+);
+const botProjectsSettingsLoader = createCachedModuleLoader(() =>
+  import('./BotProjectsSettings').then(({ BotProjectsSettings }) => ({
+    default: BotProjectsSettings,
+  })),
+);
+const botAutomationsSettingsLoader = createCachedModuleLoader(() =>
+  import('./BotAutomationsSettings').then(({ BotAutomationsSettings }) => ({
+    default: BotAutomationsSettings,
+  })),
+);
+
+const LazyBotChannelsPage = lazy(botChannelsPageLoader.load);
+const LazyCompanionVoiceSettings = lazy(companionVoiceSettingsLoader.load);
+const LazyBotWallpaperSettings = lazy(loadBotWallpaperSettings);
+const LazyBotProjectsSettings = lazy(botProjectsSettingsLoader.load);
+const LazyBotAutomationsSettings = lazy(botAutomationsSettingsLoader.load);
+
+function preloadBotSettingsSubpage(page: string) {
+  switch (page) {
+    case 'channels':
+      botChannelsPageLoader.preload();
+      break;
+    case 'voice':
+      companionVoiceSettingsLoader.preload();
+      break;
+    case 'wallpaper':
+      preloadBotWallpaperSettings();
+      break;
+    case 'projects':
+      botProjectsSettingsLoader.preload();
+      break;
+    case 'automations':
+      botAutomationsSettingsLoader.preload();
+      break;
+    default:
+      break;
+  }
+}
+
+function BotSettingsSubpageFallback() {
+  const { t } = useBotTranslation();
+  return (
+    <div className="flex items-center justify-center py-8">
+      <Spinner
+        size={18}
+        className="text-[var(--text-tertiary)]"
+        role="status"
+        aria-label={t('ccAgent.common.loading')}
+      />
+    </div>
+  );
+}
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -552,6 +616,8 @@ export function BotSettings({
                     else settingsRowRefs.current.delete(next);
                   }}
                   type="button"
+                  onMouseEnter={() => preloadBotSettingsSubpage(next)}
+                  onFocus={() => preloadBotSettingsSubpage(next)}
                   onClick={() => void go(next)}
                   className="flex min-h-12 w-full items-center gap-3 border-b border-[var(--border-default)] px-4 py-3 text-left text-14 text-[var(--text-primary)] outline-none last:border-b-0 hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
                 >
@@ -680,10 +746,20 @@ export function BotSettings({
           </div>
         </section>
         {page === 'wallpaper' && wallpaperKey ? (
-          <BotWallpaperSettings companionKey={wallpaperKey} />
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyBotWallpaperSettings companionKey={wallpaperKey} />
+          </Suspense>
         ) : null}
-        {page === 'projects' && <BotProjectsSettings key={bot.id} botId={bot.id} />}
-        {page === 'automations' && <BotAutomationsSettings key={bot.id} bot={bot} beforeLeave={canLeave} />}
+        {page === 'projects' && (
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyBotProjectsSettings key={bot.id} botId={bot.id} />
+          </Suspense>
+        )}
+        {page === 'automations' && (
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyBotAutomationsSettings key={bot.id} bot={bot} beforeLeave={canLeave} />
+          </Suspense>
+        )}
         {page === 'capabilities' && (
           <div>
             <BotCapabilitySettings
@@ -722,7 +798,11 @@ export function BotSettings({
             />
           </div>
         )}
-        {page === 'channels' ? <BotChannelsPage bot={bot} /> : null}
+        {page === 'channels' ? (
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyBotChannelsPage bot={bot} />
+          </Suspense>
+        ) : null}
         {page === 'history' ? (
           <BotLifecycleSettings
             bot={bot}
@@ -781,19 +861,21 @@ export function BotSettings({
           </div>
         ) : null}
         {page === 'voice' ? (
-          <CompanionVoiceSettings botId={bot.id} sessionId={canonicalBotSessionId(bot) ?? undefined}
-            beforeLeaveRef={voiceLeaveRef}
-            onOpenGlobalVoiceSettings={isRemote ? undefined : () => {
-              void canLeave().then((allowed) => {
-                if (allowed) navigate('/settings?tab=voice-input');
-              });
-            }}
-            // Providers are connected in the settings of the computer the teammate runs on.
-            onOpenProviders={isRemote ? undefined : () => {
-              void canLeave().then((allowed) => {
-                if (allowed) navigate('/settings?tab=providers');
-              });
-            }} />
+          <Suspense fallback={<BotSettingsSubpageFallback />}>
+            <LazyCompanionVoiceSettings botId={bot.id} sessionId={canonicalBotSessionId(bot) ?? undefined}
+              beforeLeaveRef={voiceLeaveRef}
+              onOpenGlobalVoiceSettings={isRemote ? undefined : () => {
+                void canLeave().then((allowed) => {
+                  if (allowed) navigate('/settings?tab=voice-input');
+                });
+              }}
+              // Providers are connected in the settings of the computer the teammate runs on.
+              onOpenProviders={isRemote ? undefined : () => {
+                void canLeave().then((allowed) => {
+                  if (allowed) navigate('/settings?tab=providers');
+                });
+              }} />
+          </Suspense>
         ) : null}
         {page === 'memory' ? (
           <BotMemorySettings
@@ -943,7 +1025,12 @@ export function BotsHomeView() {
         target.status !== 'active'
           ? new URLSearchParams({ ...Object.fromEntries(searchParams), settings: '1' }).toString()
           : query;
-      navigate(`/bots/${target.id}${nextQuery ? `?${nextQuery}` : ''}`, { replace: true });
+      if (!nextQuery && target.status === 'active') {
+        const direct = botOpenRoute(target);
+        navigate(direct.to, direct.state ? { replace: true, state: direct.state } : { replace: true });
+      } else {
+        navigate(`/bots/${target.id}${nextQuery ? `?${nextQuery}` : ''}`, { replace: true });
+      }
     } else if (botId) {
       navigate('/bots', { replace: true });
     }

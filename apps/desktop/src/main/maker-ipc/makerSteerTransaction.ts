@@ -17,8 +17,14 @@ import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
 import { buildUiLanguageErrorNote, turnClassicalStyleFromSendOpts, turnUiLanguageFromSendOpts } from './uiLanguageErrorNote.js';
 
 import type { Session } from '@cindy/maker-core';
-import type { AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
-import type { MakerSendTransactionDeps } from './makerSendTransaction.js';
+import type {
+  AgentSendToSessionHint,
+  AgentSessionReadHint,
+} from '@cindy/maker-shared/agent-input-projection';
+import {
+  attachSessionReferenceReadNoteToWireMessage,
+  type MakerSendTransactionDeps,
+} from './makerSendTransaction.js';
 import type { createWireNoteMemory } from './wireNoteMemory.js';
 
 type IpcUserMessage = string | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
@@ -50,7 +56,8 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
   const { maker, assertInputAllowed, assertInputCurrent, prepareUserMessageForAgent,
     readReplyQuoteNote, readAutoReviewHistory, readSessionSource, getHostSourceDevice,
     getResolvedMainLocale, getMainClassicalStyle, wireNoteMemory, inputHandoffSteerNote,
-    inputHandoffNoteDelivered, mcpAppModelContext, publishUiSessionIntervention, log } = deps;
+    inputHandoffNoteDelivered, mcpAppModelContext,
+    publishUiSessionIntervention, log } = deps;
   const steerToAgentAccepted = async (
     sessionId: unknown,
     message: unknown,
@@ -61,6 +68,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     const so = (sendOpts ?? {}) as {
       messageUuid?: string;
       userName?: string;
+      toolsDisabled?: boolean;
       signal?: AbortSignal;
       beforeProviderStart?: () => Promise<void>;
       /** coordinator 从队列项透传的手机来源(main 构造,非 wire 输入)。 */
@@ -238,6 +246,13 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     if (appContext?.text) {
       steerPayload = prependNoteToWireUserMessage(steerPayload as HandoffWireMessage, appContext.text);
     }
+    steerPayload = attachSessionReferenceReadNoteToWireMessage(
+      steerPayload as HandoffWireMessage,
+      {
+        sessionReadHint: (sess as Session & { sessionReadHint?: AgentSessionReadHint }).sessionReadHint,
+        disabled: so.toolsDisabled === true,
+      },
+    );
     if (sess.agentKind === 'acp') {
       steerPayload = defusePluginEngineWireEnvelope(
         steerPayload as HandoffWireMessage,

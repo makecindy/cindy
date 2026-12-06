@@ -36,14 +36,20 @@ import { useRemoteBots } from './useRemoteBots';
 import { useCompanionCloud } from './companionCloudStore';
 import { useTranslation } from 'react-i18next';
 import { BotsFeatureLayout } from './BotsFeatureLayout';
+import {
+  loadBotGroupChatView,
+  loadBotSessionView,
+  loadBotsHomeView,
+  loadRemoteBotSessionView,
+} from './botRoutePreload';
 
 const GroupChat = lazy(() =>
-  import('./BotGroupChatView').then((m) => ({ default: m.BotGroupChatView })),
+  loadBotGroupChatView().then((m) => ({ default: m.BotGroupChatView })),
 );
-const BotHome = lazy(() => import('./BotsHomeView').then((m) => ({ default: m.BotsHomeView })));
-const BotChat = lazy(() => import('./BotSessionView').then((m) => ({ default: m.BotSessionView })));
+const BotHome = lazy(() => loadBotsHomeView().then((m) => ({ default: m.BotsHomeView })));
+const BotChat = lazy(() => loadBotSessionView().then((m) => ({ default: m.BotSessionView })));
 const RemoteChat = lazy(() =>
-  import('./RemoteBotSessionView').then((m) => ({ default: m.RemoteBotSessionView })),
+  loadRemoteBotSessionView().then((m) => ({ default: m.RemoteBotSessionView })),
 );
 const rootMatch = { matches: [], outlet: null, isDataRoute: false };
 

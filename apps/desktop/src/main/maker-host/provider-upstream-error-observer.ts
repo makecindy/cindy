@@ -10,7 +10,8 @@
  *   - 只读观察，绝不改写响应 / 阻塞 pipe（包契约）；
  *   - 只对「会话显式路由到自定义(user)供应商」的请求广播 —— 内置来源（订阅 / 网关）已有
  *     各自的失效广播与 rate-limit 观察，重复报会刷屏；providerId 反解不到就静默跳过。
- *   - 同 (providerId, code) 30s 节流：流式会话中同一坏配置会连环 400，不能每个都弹。
+ *   - 同 (sessionId, providerId, code) 30s 节流：流式会话中同一坏配置会连环 400，不能每个都弹；
+ *     按会话隔离避免后台会话触发的错误把当前前台会话的同供应商提示节流吞掉。
  *   - count_tokens 的 404 不广播：不少 Anthropic 兼容上游（如 Moonshot /anthropic）没实现
  *     这个辅助计量端点，CLI 自带本地估算兜底、主链路 /v1/messages 不受影响，弹
  *     「端点不存在，请检查基础 URL」纯属误导（2026-07-21 kimi-moonshot 实测误报）。
@@ -24,6 +25,7 @@ import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 
 import {
   classifyProviderError,
+  isRetryableUpstream5xx,
   providerRetryAfterAt,
   type ProviderErrorCode,
 } from '../../shared/providerErrors.js';
@@ -35,6 +37,8 @@ export interface ProviderUpstreamErrorEvent {
   agent: AgentKind;
   providerId: string;
   providerName: string;
+  /** 触发该请求的本地会话 ID；renderer 据此只对当前前台可见会话弹 toast。 */
+  sessionId?: string;
   code: ProviderErrorCode;
   retryable: boolean;
   status: number;
@@ -55,8 +59,27 @@ export interface ProviderUpstreamErrorEvent {
 
 /** 错误体累积上限（分类只看前几 KB）。 */
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
-/** 同 (providerId, code) 的广播节流窗口。 */
+/** 同 (sessionId, providerId, code) 的广播节流窗口。 */
 const THROTTLE_MS = 30_000;
+/** 节流表上限，避免长驻桌面进程随会话增长无限累积。 */
+const MAX_THROTTLE_ENTRIES = 256;
+
+function tryAcquireThrottleSlot(map: Map<string, number>, key: string, now: number): boolean {
+  const prev = map.get(key);
+  if (prev !== undefined && now - prev < THROTTLE_MS) return false;
+  if (map.size >= MAX_THROTTLE_ENTRIES && !map.has(key)) {
+    for (const [k, ts] of map) {
+      if (now - ts >= THROTTLE_MS) map.delete(k);
+    }
+    if (map.size >= MAX_THROTTLE_ENTRIES) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey !== undefined) map.delete(oldestKey);
+    }
+  }
+  map.delete(key);
+  map.set(key, now);
+  return true;
+}
 
 // broadcaster 由 host（register.ts）注入 —— 本模块不 import Electron，可脱 Electron 单测。
 type Broadcaster = (event: ProviderUpstreamErrorEvent) => void;
@@ -116,28 +139,30 @@ const bridgeLastEmit = new Map<string, number>();
 
 /**
  * 直接上报一次自定义供应商上游错误（供 localHandler 桥接路径调用；observer 走
- * createProviderUpstreamErrorObserver）。分类 + 同 (providerId, code) 30s 节流后广播。
+ * createProviderUpstreamErrorObserver）。分类 + 同 (agent, sessionId, providerId, code)
+ * 30s 节流（可重试 5xx 与非 5xx 分桶，避免被 renderer 静默的 529 饿死随后 429）后广播。
  * 只应对「会话路由到自定义(user)供应商」的失败调用——与 observer 的 user-only 语义一致。
  */
 export function reportProviderUpstreamError(params: {
   agent: AgentKind;
   providerId: string;
   providerName?: string;
+  sessionId?: string;
   status: number;
   bodyText: string;
   now?: () => number;
 }): void {
   const now = params.now ?? Date.now;
   const cls = classifyProviderError({ status: params.status, bodyText: params.bodyText });
-  const key = `${params.agent}:${params.providerId}:${cls.code}`;
-  const t = now();
-  const prev = bridgeLastEmit.get(key);
-  if (prev !== undefined && t - prev < THROTTLE_MS) return;
-  bridgeLastEmit.set(key, t);
+  const sessionId = params.sessionId?.trim() || undefined;
+  const bucket = isRetryableUpstream5xx({ retryable: cls.retryable, status: params.status }) ? '5xx' : 'non5xx';
+  const key = `${params.agent}:${sessionId ?? ''}:${params.providerId}:${cls.code}:${bucket}`;
+  if (!tryAcquireThrottleSlot(bridgeLastEmit, key, now())) return;
   _broadcast({
     agent: params.agent,
     providerId: params.providerId,
     providerName: params.providerName ?? params.providerId,
+    ...(sessionId ? { sessionId } : {}),
     code: cls.code,
     retryable: cls.retryable,
     status: params.status,
@@ -229,6 +254,11 @@ function extractErrorTypeFromBody(bodyText: string): string | undefined {
 
 export interface ProviderUpstreamErrorObserverOptions {
   agent: AgentKind;
+  /**
+   * 从请求 headers 反解归属会话 ID，用于给广播事件标注来源会话（缺省时回退到 resolveUserSessionId）。
+   * 与 resolveUserSessionId 分离，以免影响直连恢复校验对子代理请求的过滤语义。
+   */
+  resolveSessionId?: (requestHeaders: Readonly<Record<string, string>>) => string | null;
   resolveUserSessionId?: (requestHeaders: Readonly<Record<string, string>>) => string | null;
   /** Record verified account health without emitting an additional UI notice. */
   healthOnly?: boolean;
@@ -272,6 +302,9 @@ export function createProviderUpstreamErrorObserver(
     if (ctx.status === 404 && isCountTokensUrl(ctx.url)) return null;
     const providerId = opts.resolveUserProviderId(ctx.requestHeaders);
     if (!providerId) return null;
+    const sessionId =
+      (opts.resolveSessionId?.(ctx.requestHeaders) ?? opts.resolveUserSessionId?.(ctx.requestHeaders))?.trim()
+      || undefined;
     const observeHealth = ctx.status === 401 || ctx.status === 402 || ctx.status === 429 || ctx.status === 529
       ? captureHealth(providerId, opts.agent, ctx.upstreamBase, ctx.outboundHeaders?.authorization,
         opts.resolveUserSessionId?.(ctx.requestHeaders)) : undefined;
@@ -301,15 +334,14 @@ export function createProviderUpstreamErrorObserver(
             retryAt).catch(() => {});
         }
         if (opts.healthOnly) return;
-        const key = `${providerId}:${cls.code}`;
-        const t = now();
-        const prev = lastEmit.get(key);
-        if (prev !== undefined && t - prev < THROTTLE_MS) return;
-        lastEmit.set(key, t);
+        const bucket = isRetryableUpstream5xx({ retryable: cls.retryable, status: ctx.status }) ? '5xx' : 'non5xx';
+        const key = `${sessionId ?? ''}:${providerId}:${cls.code}:${bucket}`;
+        if (!tryAcquireThrottleSlot(lastEmit, key, now())) return;
         _broadcast({
           agent: opts.agent,
           providerId,
           providerName: opts.resolveUserProviderName?.(providerId) ?? providerId,
+          ...(sessionId ? { sessionId } : {}),
           code: cls.code,
           retryable: cls.retryable,
           status: ctx.status,

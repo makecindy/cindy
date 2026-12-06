@@ -6,7 +6,7 @@
  *   80/443 被占时不覆盖别人的服务;服务器上已有别人的中转时不覆盖;证书失败时把 CA 给的原因带回来;
  *   非 root 时所有改动经 `sudo -n`。
  * - 现有覆盖缺口:部署脚本本身已在 systemd 容器 + Pebble 里实测(见方案),但「服务器输出 → 错误码」的判断只在这里。
- * - 最小失败输入:每条用例一种服务器状态(ROOT none / BUSY 80 / 别的主人的 STATE / 证书 failed)与一条成功路径。
+ * - 最小失败输入:每条用例一种服务器状态(ROOT none / BUSY 80 / 其他拥有者的 STATE / 证书 failed)与一条成功路径。
  * - tier:unit。SSH 主机、HTTPS 检查为进程内 fake;轮询等待用 fake timers,不做真实等待。
  * - 单文件实测：0.82 秒（Windows）；新增流式进度用例覆盖命令结束前回报及超时退出。
  */
@@ -149,6 +149,21 @@ describe('deployRelayToServer', () => {
     const privileged = mocks.commands.filter((c) => c.label !== 'relay-deploy-probe');
     expect(privileged.length).toBeGreaterThan(0);
     expect(privileged.every((c) => c.command.startsWith('sudo -n bash -c '))).toBe(true);
+    expect(fetch).toHaveBeenCalledWith('https://203.0.113.10/api/device-link/relay/info', expect.anything());
+  });
+  // The old installer had no optional media phase. A missing artifact or a
+  // media health-check failure must still leave verified V1 signaling online.
+  it.each(['stage-timeout', 'unhealthy'] as const)('retains HTTPS after optional TURN %s', async failure => {
+    mocks.responses['relay-deploy-inspect'] = () => ok('TURN_MANAGED yes\n');
+    mocks.responses['relay-deploy-turn-runtime'] = () => {
+      if (failure === 'stage-timeout') throw new Error('relay-deploy-turn-runtime timed out after 60000ms');
+      return ok('TURN_STAGED\n');
+    };
+    mocks.responses['relay-deploy-turn-configure'] = () => ({ exitCode: 1, stderr: '', stdout: '' });
+    expect((await run()).error).toBeNull();
+    const labels = mocks.commands.map(c => c.label);
+    expect(labels.includes('relay-deploy-turn-configure')).toBe(failure === 'unhealthy');
+    expect(labels).toContain('relay-deploy-turn-disable');
     expect(fetch).toHaveBeenCalledWith('https://203.0.113.10/api/device-link/relay/info', expect.anything());
   });
   // The V2 process must receive only public bootstrap material, and authenticated reachability must precede a successful receipt.
@@ -316,7 +331,7 @@ describe('deployRelayToServer', () => {
   });
 
   // 部署表单选服务器时自动检查：只能读，不能安装或改配置；结论决定界面能否点「开始部署」。
-  // 最小输入：系统 Nginx 占着 80，服务器上是本机主人的中转。tier: unit。
+  // 最小输入：系统 Nginx 占着 80，服务器上是本机用户的中转。tier: unit。
   it('checks a server read-only and reports the plan and existing relay', async () => {
     mocks.responses['relay-deploy-probe'] = () => ok(`${PROBE_SUDO}DISTRO Debian GNU/Linux 13 (trixie)\n`);
     mocks.responses['relay-deploy-inspect'] = () => ok(`BUSY 80 nginx\nSTATE 2 ${init.relayId} ${init.ownerPublicKey}\n`);
@@ -359,6 +374,7 @@ describe('deployRelayToServer', () => {
       ok('{"event":"nginx","port":47822,"challengePort":47823,"existingCertificate":false}\n');
     const success = await run();
     expect(success.error).toBeNull();
+    expect(mocks.commands.some(c => c.label === 'relay-deploy-turn-runtime')).toBe(false);
     expect(mocks.commands.some((c) => c.label === 'relay-deploy-nginx-activate')).toBe(true);
     expect(mocks.commands.some((c) => c.label === 'relay-deploy-nginx-commit')).toBe(true);
     const configure = mocks.commands.find((c) => c.label === 'relay-deploy-configure')!;
@@ -420,7 +436,7 @@ describe('deployRelayToServer', () => {
   });
 
   // #7722 discussion_r4402946293:保留数据卸载后 Node 已移除，初次检查无法读取身份。
-  // 先恢复运行环境再读取；匹配身份才能继续，其他主人或仍不可读时不能上传/写配置。tier: unit。
+  // 先恢复运行环境再读取；匹配身份才能继续，其他用户或仍不可读时不能上传/写配置。tier: unit。
   it.each([
     [`2 ${init.relayId} ${init.ownerPublicKey}`, true],
     [`2 ${init.relayId} ${'R'.repeat(43)}`, false],
@@ -452,7 +468,7 @@ describe('deployRelayToServer', () => {
   });
 
   // Bug：RELAY_MISMATCH 失败后仍有本地记录，卸载不能绕过部署时的身份保护。
-  // 最小输入：同一 SSH 主机的 STATE 属于另一主人；tier: unit，观察没有卸载写操作。
+  // 最小输入：同一 SSH 主机的 STATE 属于另一用户；tier: unit，观察没有卸载写操作。
   it('refuses uninstall when the server belongs to another relay owner', async () => {
     mocks.responses['relay-deploy-inspect'] = () => ok(`STATE 2 ${init.relayId} ${'R'.repeat(43)}\n`);
     await expect(uninstallRelayFromServer('my-vps', init, true, () => {})).rejects.toMatchObject({

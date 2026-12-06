@@ -730,6 +730,7 @@ function isDownshiftDenialStatus(status: number): boolean {
 function bridgeUpstreamErrorObserver(
   route: NonNullable<Awaited<ReturnType<typeof resolveSessionRoute>>>,
   downshift: DownshiftRequest | undefined,
+  sessionId?: string,
 ): ((info: { status: number; body: string }) => void) | undefined {
   const report = isCustomRoutedProvider({ source: route.providerSource });
   if (!report && !downshift) return;
@@ -740,7 +741,16 @@ function bridgeUpstreamErrorObserver(
       downshift.transport = isDownshiftDenialStatus(status)
         && isCodexModelUnavailableError({ message: `HTTP ${status} ${body}` }) ? 'bridge' : undefined;
     }
-    if (report) reportProviderUpstreamError({ agent: 'codex', providerId, providerName, status, bodyText: body });
+    if (report) {
+      reportProviderUpstreamError({
+        agent: 'codex',
+        providerId,
+        providerName,
+        ...(sessionId ? { sessionId } : {}),
+        status,
+        bodyText: body,
+      });
+    }
   };
 }
 
@@ -1773,6 +1783,7 @@ function createChatBridgeDecision(
   requestModelOverride?: string,
   reasoningEffortOverride?: CodexSubagentRouteSnapshot['reasoningEffort'],
   downshift?: DownshiftRequest,
+  sessionId?: string,
 ): RoutingDecision | null {
   if (!route) return null;
   const catalogNativeModel = getActiveCatalog().providers.find(p => p.id === route.providerId)?.models.codex?.find(m => m.id === (requestModelOverride ?? wireModel));
@@ -1812,7 +1823,7 @@ function createChatBridgeDecision(
   const capabilities = systemMessagePolicy
     ? { ...routedCapabilities, systemMessagePolicy }
     : routedCapabilities;
-  const onUpstreamError = bridgeUpstreamErrorObserver(route, downshift);
+  const onUpstreamError = bridgeUpstreamErrorObserver(route, downshift, sessionId);
   const handler = createResponsesChatHandler({
     upstreamBase: route.routing.upstream,
     ...(route.routing.requestPath ? { chatCompletionsPath: route.routing.requestPath } : {}),
@@ -2068,6 +2079,7 @@ function createAnthropicBridgeDecision(
   requestModelOverride?: string,
   reasoningEffortOverride?: CodexSubagentRouteSnapshot['reasoningEffort'],
   downshift?: DownshiftRequest,
+  sessionId?: string,
 ): RoutingDecision | null {
   if (!route || route.routing.wireProtocol !== 'anthropic-messages') return null;
   const isXdGatewayBridge =
@@ -2140,7 +2152,7 @@ function createAnthropicBridgeDecision(
   const stripPrefix = route.routing.modelIdRewrite?.stripPrefix;
   const supportsPromptCaching =
     isXdGatewayBridge || isOfficialAnthropicUpstream(upstreamBase);
-  const onUpstreamError = bridgeUpstreamErrorObserver(route, downshift);
+  const onUpstreamError = bridgeUpstreamErrorObserver(route, downshift, sessionId);
   const handler = createResponsesAnthropicHandler({
     upstreamBase,
     ...(route.routing.requestPath ? { requestPath: route.routing.requestPath } : {}),
@@ -2209,6 +2221,7 @@ function createLocalBridgeDecision(
 ): RoutingDecision | null {
   if (!route) return null;
   const threadId = selectedThreadIdFromHeaders(ctx.headers);
+  const sessionId = sessionIdFromHeaders(ctx.headers);
   const downshift = downshiftByRequestHeaders.get(ctx.headers);
   const catalogNativeModel = getActiveCatalog().providers.find(p => p.id === route.providerId)?.models.codex?.find(m => m.id === (requestModelOverride ?? wireModel));
   const nativeModel = catalogNativeModel && modelWithInterface(catalogNativeModel, route.routing.modelInterface);
@@ -2220,6 +2233,7 @@ function createLocalBridgeDecision(
       requestModelOverride,
       reasoningEffortOverride,
       downshift,
+      sessionId,
     );
     if (decision) {
       recordCodexThreadUpstreamForDiagnostics(threadId, route.routing.upstream);
@@ -2234,6 +2248,7 @@ function createLocalBridgeDecision(
       requestModelOverride,
       reasoningEffortOverride,
       downshift,
+      sessionId,
     );
     if (decision) {
       recordCodexThreadUpstreamForDiagnostics(
@@ -5101,6 +5116,7 @@ async function createCodexProxyHandle(
       createCodexResponseObserver(),
       createProviderUpstreamErrorObserver({
         agent: 'codex',
+        resolveSessionId: (requestHeaders) => sessionIdFromHeaders(requestHeaders) ?? null,
         resolveUserSessionId: headers => guardianParentThreadIdFromHeaders(headers) || isCollabSpawnRequest(headers)
           ? null : sessionIdFromHeaders(headers) ?? null,
         resolveUserProviderId: (requestHeaders) => {
