@@ -822,7 +822,7 @@ export interface ScheduleSessionProgress {
  * - A newer turn that started after `finishedAt` and ended without an active error tail
  *   (applies to both direct scheduled execution runs and `scheduled task auto-resume failed` runs), OR
  * - Strictly newer user input (`userSendAt > finishedAt`) for `scheduled task auto-resume failed`
- *   runs (preserving compatibility with older hosts lacking turn timestamps).
+ *   runs on non-expired schedules (preserving compatibility with older hosts lacking turn timestamps).
  *
  * Precheck failures and persistent schedule-level blockers (auth expiry, unconfirmed/unavailable
  * model, subscription pool limits, bound plugin-engine refusals) are never superseded here
@@ -848,7 +848,7 @@ export function isScheduleFailureSupersededBySession(
   const startedAt = toMillis(session.activeTurnStartedAt);
   const endedAt = toMillis(session.lastTurnEndedAt);
   if (startedAt > finishedAt && endedAt >= startedAt) return true;
-  if (/^scheduled task auto-resume failed(?::|$)/.test(raw) && toMillis(session.userSendAt) > finishedAt) {
+  if (!expired && /^scheduled task auto-resume failed(?::|$)/.test(raw) && toMillis(session.userSendAt) > finishedAt) {
     return true;
   }
   return false;

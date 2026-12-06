@@ -266,6 +266,21 @@ describe('historical schedule failure notice', () => {
     expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun: activeLatest, ...cleanSession })).toBe(true);
   });
   it.each([
+    { errorMsg: 'scheduled task auto-resume failed: upstream 503' },
+    { errorMsg: 'scheduled task auto-resume failed: schedule route unavailable: provider disabled' },
+    { errorMsg: 'scheduled task auto-resume failed: TASK_ACTION_AUTHORIZATION_EXPIRED' },
+    { errorMsg: 'scheduled task auto-resume failed: pre-run hook failed', failureKind: 'precheck', preRunBlocked: true } as const,
+  ])('keeps an expired failure visible until a newer turn finishes: $errorMsg', (failure) => {
+    const latestFailedRun = { ...visible.latestFailedRun, ...failure, scheduleStatus: 'expired' as const, finishedAt: 200 };
+    const queued = { ...visible, latestFailedRun, userSendAt: 210, lastTurnEndedAt: 180 };
+    const started = { ...queued, activeTurnStartedAt: 220 };
+    expect(shouldShowFailedScheduleNotice(queued)).toBe(true);
+    expect(shouldShowFailedScheduleNotice(started)).toBe(true);
+    const completed = { ...started, lastTurnEndedAt: 230 };
+    expect(isScheduleFailureSupersededBySession(latestFailedRun, { ...completed, hasErrorTail: true })).toBe(false);
+    expect(shouldShowFailedScheduleNotice(completed)).toBe(false);
+  });
+  it.each([
     ['Selected model is at capacity. Please try a different model.', true],
     ['scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.', true],
     ['[UPSTREAM_OVERLOADED] Selected model is at capacity. Please try a different model.', true],
