@@ -355,6 +355,30 @@ it.skipIf(process.platform === 'win32').each(['recovers', 'keeps failing'] as co
   },
 );
 
+// Codex P2 family: every path that hands back an existing journal row (same-key replay, the
+// concurrent-claim branch, reconciliation, receipt()) goes through one sync exit, so a `.sent`
+// published while the directory sync failed is never reported as persisted.
+it.skipIf(process.platform === 'win32')('re-syncs an existing journal before any replay or receipt returns it', async () => {
+  const h = harness();
+  const realSync = fs.fsyncSync.bind(fs);
+  let failDirectorySync = false;
+  const sync = vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => {
+    if (failDirectorySync && fs.fstatSync(fd).isDirectory()) throw new Error('fixture directory sync failed');
+    realSync(fd);
+  });
+  try {
+    h.send.mockImplementation(async payload => { failDirectorySync = true; return sent(payload.opId); });
+    await expect(h.bridge.send(input)).rejects.toThrow('fixture directory sync failed');
+    expect(fs.readdirSync(h.directory).some(file => file.endsWith('.sent'))).toBe(true);
+    await expect(h.bridge.send(input)).rejects.toThrow('fixture directory sync failed');
+    expect(() => h.bridge.receipt(input.idempotencyKey)).toThrow('fixture directory sync failed');
+    failDirectorySync = false;
+    expect(await h.bridge.send(input)).toMatchObject({ state: 'sent' });
+    expect(h.bridge.receipt(input.idempotencyKey)?.state).toBe('sent');
+    expect(h.send).toHaveBeenCalledOnce();
+  } finally { sync.mockRestore(); }
+});
+
 it.each(['plain', 'html'] as const)('rejects oversized %s before claiming and accepts a corrected same-key message', async (tier) => {
   const h = harness();
   for (const text of ['a'.repeat(4097), '📮'.repeat(2048) + 'a', 'a'.repeat(16000)]) {

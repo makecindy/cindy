@@ -129,6 +129,20 @@ export function createTelegramDeliveryBridge(deps: {
     return pending?.opId === claim.opId && pending.inputSha256 === claim.inputSha256 ? pending : claim;
   }
   function read(key: string): TelegramDeliveryReceipt | null { return readReceipt(fileFor(key)); }
+  /**
+   * The single exit for a journal row read back from disk. A visible journal may come from a
+   * writer whose post-publication directory sync failed (its error swallowed or thrown before the
+   * caller saw it), so every path that hands an existing row to a caller syncs the directory
+   * first and lets a failure surface instead of reporting an unsynced receipt as persisted.
+   */
+  function durable(row: TelegramDeliveryReceipt): TelegramDeliveryReceipt {
+    syncJournalDirectories(deps.directory);
+    return row;
+  }
+  function readDurable(key: string): TelegramDeliveryReceipt | null {
+    const row = read(key);
+    return row ? durable(row) : null;
+  }
   function saveFile(file: string, row: TelegramDeliveryReceipt): void {
     const destination = file + (row.state === 'sent' ? '.sent' : '.result');
     const tmp = destination + '.' + randomUUID() + '.tmp';
@@ -151,7 +165,7 @@ export function createTelegramDeliveryBridge(deps: {
   }
   return {
     status: deps.status,
-    receipt: read,
+    receipt: readDurable,
     onResult(result) {
       const match = /^telegram-delivery:[a-f0-9]{64}:([a-f0-9]{64})$/.exec(result.opId);
       if (!match) return;
@@ -179,7 +193,7 @@ export function createTelegramDeliveryBridge(deps: {
       const previous = read(input.idempotencyKey);
       if (previous) {
         if (previous.inputSha256 !== inputSha256) throw new Error('IDEMPOTENCY_CONFLICT');
-        return previous; // including started/unknown: never replay a send
+        return durable(previous); // including started/unknown: never replay a send
       }
       const status = deps.status();
       const target = status.target;
@@ -203,7 +217,7 @@ export function createTelegramDeliveryBridge(deps: {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         const concurrent = read(input.idempotencyKey);
         if (!concurrent || concurrent.inputSha256 !== inputSha256) throw new Error('IDEMPOTENCY_CONFLICT');
-        return concurrent;
+        return durable(concurrent);
       }
       try {
         try { fs.writeFileSync(fd, JSON.stringify(row)); fs.fsyncSync(fd); }
@@ -226,14 +240,9 @@ export function createTelegramDeliveryBridge(deps: {
         if (result) row.result = result;
         if (row.state === 'unknown') row.code = 'DELIVERY_OUTCOME_UNKNOWN';
       } catch { row.state = 'unknown'; row.code = 'DELIVERY_OUTCOME_UNKNOWN'; }
-      // A late receipt may already have reconciled the durable row. onResult swallows its own
-      // errors, so its post-publication directory sync may have failed: sync again before
-      // reporting success, and let a failure surface like any other unsynced receipt.
+      // A late receipt may already have reconciled the row (onResult swallows its own errors).
       const reconciled = read(input.idempotencyKey);
-      if (reconciled?.state === 'sent') {
-        syncJournalDirectories(deps.directory);
-        return reconciled;
-      }
+      if (reconciled?.state === 'sent') return durable(reconciled);
       saveFile(fileFor(input.idempotencyKey), row);
       return read(input.idempotencyKey) ?? row;
     },
