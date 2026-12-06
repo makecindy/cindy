@@ -34,8 +34,12 @@ export function useTeammateRoster(enabled = true) {
   const discoveryKey = JSON.stringify([binding, connectionEpoch, discoveryPresenceVersion, status, i18n.language, [...revoked]]);
   const validatedDiscovery = useRef<string | null>(null);
   const validatedAt = useRef(0);
+  const validatedHosts = useRef<{ key: string; at: Map<string, number> }>({ key: '', at: new Map() });
   useEffect(() => {
-    const app = AppState.addEventListener('change', () => { validatedDiscovery.current = null; });
+    const app = AppState.addEventListener('change', () => {
+      validatedDiscovery.current = null;
+      validatedHosts.current = { key: '', at: new Map() };
+    });
     return () => app.remove();
   }, []);
   const ownerRef = useRef(binding); ownerRef.current = binding;
@@ -95,6 +99,17 @@ export function useTeammateRoster(enabled = true) {
     const createTargets: RemoteResourceHostTarget[] = [];
     const retryHosts = new Set(failedHosts.current);
     const retryOnly = run.reasons.every(reason => reason === 'retry') && retryHosts.size > 0;
+    const isVisibleRefresh = run.reasons.includes('visible');
+    if (isVisibleRefresh || validatedHosts.current.key !== discoveryKey) {
+      validatedHosts.current = { key: discoveryKey, at: new Map() };
+    }
+    const nowAtStart = Date.now();
+    const reusableHosts = new Set<string>();
+    if (!isVisibleRefresh && validatedHosts.current.key === discoveryKey) {
+      for (const [deviceId, stamp] of validatedHosts.current.at) {
+        if (nowAtStart - stamp < REMOTE_DISPLAY_REUSE_MS) reusableHosts.add(deviceId);
+      }
+    }
     if (!retryOnly) failedHosts.current.clear();
     const previousGroupTargets = lastGroupTargets.current.binding === binding ? lastGroupTargets.current.targets : NO_TARGETS;
     let groupTargets = previousGroupTargets;
@@ -113,12 +128,16 @@ export function useTeammateRoster(enabled = true) {
       }));
       publish(collections, true);
       // Healthy shards keep their last capabilities. A failed peer must not
-      // repeatedly reopen other computers or make their roster read start over.
-      if (retryOnly && lastCreateTargets.current.binding === binding) {
-        createTargets.push(...lastCreateTargets.current.targets.filter(host => !retryHosts.has(host.deviceId)
+      // repeatedly reopen other computers or make their roster read start over,
+      // whether triggered by background retry or a Home focus return within the reuse window.
+      const reuseTarget = (deviceId: string) =>
+        (retryOnly && !retryHosts.has(deviceId))
+        || (!isVisibleRefresh && reusableHosts.has(deviceId) && !(retryOnly && retryHosts.has(deviceId)));
+      if (lastCreateTargets.current.binding === binding) {
+        createTargets.push(...lastCreateTargets.current.targets.filter(host => reuseTarget(host.deviceId)
           && targets.some(target => target.deviceId === host.deviceId)));
       }
-      const selected = targets.map(target => retryOnly && !retryHosts.has(target.deviceId)
+      const selected = targets.map(target => reuseTarget(target.deviceId)
         ? { ...target, offline: true } : target);
       const answered = new Set<string>();
       const advertisingGroups = new Set<string>();
@@ -132,6 +151,7 @@ export function useTeammateRoster(enabled = true) {
         } catch (cause) {
           if (current()) {
             mobileDebugLog('warn', 'recovery', 'companion-roster-refresh', { source: 'computer-manifest' });
+            validatedHosts.current.at.delete(deviceId);
             failures.push(cause);
             if (isAutoRecoveringRemoteError(cause)) failedHosts.current.add(deviceId);
           }
@@ -141,6 +161,9 @@ export function useTeammateRoster(enabled = true) {
         if (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL) {
           const manifest = response as RemoteResourceManifestResponse | null;
           answered.add(deviceId);
+          if (validatedHosts.current.key === discoveryKey) {
+            validatedHosts.current.at.set(deviceId, Date.now());
+          }
           if (hasBotGroupCollection(manifest)) advertisingGroups.add(deviceId);
           if (manifest?.collections?.some((collection) => collection.id === TEAMMATE_COLLECTION_ID
             && collection.resourceKind === 'bot' && collection.actions?.some((action) => action.id === 'open-create'))) {

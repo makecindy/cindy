@@ -38,12 +38,16 @@ const item = (id: string) => ({ ref: { collectionId: 'teammates', kind: 'bot', i
 const cached = (host: RemoteResourceHostTarget, id: string): HostedRemoteCollectionItem => ({ key: `${host.deviceId}:${id}`, host, item: item(id) });
 let root: Root | undefined;
 let result: ReturnType<typeof useRemoteResourceList>;
-function Probe({ enabled, collectionId }: { enabled: boolean; collectionId: string }) {
-  result = useRemoteResourceList(collectionId, targets, enabled); return null;
+function Probe({ enabled, collectionId, listTargets = targets }: {
+  enabled: boolean;
+  collectionId: string;
+  listTargets?: readonly RemoteResourceHostTarget[];
+}) {
+  result = useRemoteResourceList(collectionId, listTargets, enabled); return null;
 }
-async function render(enabled = true, collectionId = 'teammates') {
+async function render(enabled = true, collectionId = 'teammates', listTargets: readonly RemoteResourceHostTarget[] = targets) {
   root ??= createRoot(document.createElement('div'));
-  await act(async () => root!.render(createElement(Probe, { enabled, collectionId })));
+  await act(async () => root!.render(createElement(Probe, { enabled, collectionId, listTargets })));
 }
 beforeEach(() => {
   vi.clearAllMocks(); h.app.currentState = 'active'; h.app.listeners.clear(); h.auth.accountGeneration = 1; h.auth.user.id = 'owner'; h.cached = []; h.focused = true;
@@ -412,4 +416,48 @@ it('keeps changed-host reads separate from recovery on another computer', async 
   await act(async () => vi.advanceTimersByTimeAsync(900));
   expect(h.list.mock.calls.map(([, host]) => host.deviceId)).toEqual(['mac', 'pc']);
   expect(result.errorForDevice('pc')).toBeNull();
+});
+
+it('does not restart subscriptions or re-read when targets has a new array reference with identical hosts', async () => {
+  h.list.mockResolvedValue({ items: [item('plugin-1')] });
+  await render(true, 'plugins', targets.map(host => ({ ...host })));
+  expect(h.list).toHaveBeenCalledTimes(2);
+  expect(h.link.subscribe).toHaveBeenCalledTimes(2);
+  expect(h.link.unsubscribe).not.toHaveBeenCalled();
+
+  for (let i = 0; i < 5; i++) {
+    await render(true, 'plugins', targets.map(host => ({ ...host })));
+  }
+  expect(h.list).toHaveBeenCalledTimes(2);
+  expect(h.link.subscribe).toHaveBeenCalledTimes(2);
+  expect(h.link.unsubscribe).not.toHaveBeenCalled();
+});
+
+it('re-reads only failed hosts on Home focus return while reusing validated healthy siblings', async () => {
+  vi.useFakeTimers();
+  h.list.mockImplementation(async (_invoke, host) => {
+    if (host.deviceId === 'pc') throw new Error('CHANNEL_NOT_ALLOWED');
+    return { items: [item('healthy-mac')] };
+  });
+  await render();
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac')).toHaveLength(1);
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'pc')).toHaveLength(1);
+  expect(result.isOnline(targets[0])).toBe(true);
+  expect(result.errorForDevice('pc')).toContain('CHANNEL_NOT_ALLOWED');
+
+  // Blur and refocus within REMOTE_DISPLAY_REUSE_MS: only failed `pc` is re-read, healthy `mac` is reused.
+  h.focused = false;
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  h.focused = true;
+  await render();
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac')).toHaveLength(1);
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'pc')).toHaveLength(2);
+  expect(result.items.map(row => row.item.ref.id)).toEqual(['healthy-mac']);
+  expect(result.isOnline(targets[0])).toBe(true);
+
+  // Explicit pull-to-refresh still reads all hosts.
+  await act(async () => { await result.refresh(); });
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac')).toHaveLength(2);
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'pc')).toHaveLength(3);
 });

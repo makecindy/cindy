@@ -282,3 +282,38 @@ it('reuses discovered hosts through 20 switches, with explicit, expired and reco
   h.link.connectionEpoch++; await render();
   expect(h.link.invoke).toHaveBeenCalledTimes(8);
 });
+
+it('reuses validated healthy hosts on Home focus return when one sibling manifest fails', async () => {
+  vi.useFakeTimers();
+  h.link.invoke.mockImplementation(async device => {
+    if (device === 'new') throw new Error('INVOKE_TIMEOUT');
+    return { protocolVersion: 1, collections: [
+      { id: 'teammates', title: 'Buddies', resourceKind: 'bot', placement: 'home-scope', actions: [{ id: 'open-create', label: 'Create' }] },
+      { id: 'bot-groups', title: 'Groups', resourceKind: 'bot-group' },
+    ] };
+  });
+  await render(true);
+  await act(async () => vi.advanceTimersByTimeAsync(7750));
+  const oldCallsAfterFirst = h.link.invoke.mock.calls.filter(([device]) => device === 'old').length;
+  const newCallsAfterFirst = h.link.invoke.mock.calls.filter(([device]) => device === 'new').length;
+  expect(oldCallsAfterFirst).toBe(1);
+  expect(result.targets.map(host => host.deviceId)).toEqual(['old']);
+  expect(result.createTargets.map(host => host.deviceId)).toEqual(['old']);
+  expect(result.groupTargets.map(host => host.deviceId)).toEqual(['old']);
+
+  // Leaving and returning to Home inside REMOTE_DISPLAY_REUSE_MS must re-check only the failed host.
+  await render(false);
+  await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  await render(true);
+  await act(async () => vi.advanceTimersByTimeAsync(7750));
+  expect(h.link.invoke.mock.calls.filter(([device]) => device === 'old')).toHaveLength(oldCallsAfterFirst);
+  expect(h.link.invoke.mock.calls.filter(([device]) => device === 'new').length).toBeGreaterThan(newCallsAfterFirst);
+  expect(result.targets.map(host => host.deviceId)).toEqual(['old']);
+  expect(result.createTargets.map(host => host.deviceId)).toEqual(['old']);
+  expect(result.groupTargets.map(host => host.deviceId)).toEqual(['old']);
+
+  // Manual visible refresh still queries every host.
+  await act(async () => { void result.refresh(); });
+  await act(async () => vi.advanceTimersByTimeAsync(7750));
+  expect(h.link.invoke.mock.calls.filter(([device]) => device === 'old')).toHaveLength(oldCallsAfterFirst + 1);
+});
