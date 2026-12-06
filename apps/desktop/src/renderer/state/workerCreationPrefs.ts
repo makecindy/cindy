@@ -1,5 +1,6 @@
 import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import type { Effort } from '@/lib/userPreferences.types';
+import type { ActivePluginEngine } from '@/lib/pluginEngineSelection';
 import {
   DEFAULT_ORCA_WORKER_AGENT,
   DEFAULT_ORCA_WORKER_EFFORT,
@@ -128,6 +129,49 @@ export function leadModelDefaultFromSession(
     fast: session.fastMode === 'ultrafast' ? 'ultrafast' : session.fastMode === true,
     providerId: typeof session.providerId === 'string' && session.providerId.trim() ? session.providerId.trim() : null,
     ...(bindingRouteId ? { modelGroup: bindingRouteId } : {}),
+  };
+}
+
+/**
+ * 新建任务草稿里 Worker 默认跟随的 Lead 模型及 Lead 的 Agent 所在电脑(null = 任务所在电脑)。
+ * 选中插件引擎时草稿的 agentDeviceId 已清空，引擎所在的电脑或分享只记在引擎上，位置随引擎取。
+ */
+export function leadDefaultFromDraft(draft: {
+  pluginEngine: ActivePluginEngine | null;
+  agent: WorkerAgentKind;
+  model?: string | null;
+  effort?: string | null;
+  fast?: boolean | 'ultrafast';
+  providerId?: string | null;
+  modelGroup?: string | null;
+  agentDeviceId?: string | null;
+}): { model: WorkerLeadModelDefault | null; agentDeviceId: string | null } {
+  const modelGroup = draft.modelGroup ? { modelGroup: draft.modelGroup } : {};
+  if (draft.pluginEngine) {
+    return {
+      model: {
+        agent: 'acp',
+        model: draft.pluginEngine.modelId,
+        providerId: draft.pluginEngine.engine.providerId,
+        effort: draft.pluginEngine.effort ?? '',
+        ...modelGroup,
+      },
+      agentDeviceId: draft.pluginEngine.engine.deviceId ?? null,
+    };
+  }
+  const model = draft.model?.trim() ?? '';
+  return {
+    model: model || draft.modelGroup
+      ? {
+          agent: draft.agent,
+          model,
+          effort: draft.effort ?? '',
+          fast: draft.fast ?? false,
+          providerId: draft.providerId ?? null,
+          ...modelGroup,
+        }
+      : null,
+    agentDeviceId: draft.agentDeviceId ?? null,
   };
 }
 

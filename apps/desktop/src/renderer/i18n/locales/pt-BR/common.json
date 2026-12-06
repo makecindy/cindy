@@ -26247,6 +26247,7 @@
     "refresh": "Atualizar cota"
   },
   "subscriptionAccounts": {
+    "managementUnavailable": "Não é possível gerenciar contas de assinatura nesta janela.",
     "pluginLoginTimeout": "O tempo para fazer login acabou. Tente novamente.",
     "pluginLoginBusy": "Já há um login em andamento. Aguarde a conclusão.",
     "pluginLoginUnsupported": "O plugin não oferece suporte a este método de login.",
@@ -26347,6 +26348,7 @@
     "ready": "Conectada",
     "signedOut": "Login necessário",
     "unavailable": "Status indisponível",
+    "statusUnconfirmed": "Status não confirmado",
     "limited": "Cota esgotada",
     "remove": "Remover conta",
     "removeTitle": "Remover {{name}}?",
