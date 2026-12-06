@@ -100,6 +100,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     appShortcuts: boot.appShortcuts ?? { overrides: {}, platform: 'linux' },
     sidebar: boot.sidebar ?? { pinnedOrder: [], hiddenProjectKeys: [], hiddenMainViewGhostIds: [] },
     voiceInput: boot.voiceInput ?? { settings: {}, history: [] },
+    automationNotifications: boot.automationNotifications ?? { enabled: true },
   };
   const ownerStamp = () => ({
     dataOwnerId: boot.auth?.ownerId ?? null,
@@ -478,6 +479,19 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'voiceInput.cancel': () => undefined,
     'rightSidebarWindow.setContext': () => undefined,
     'notificationSetDesktopEnabled': () => undefined,
+    'notificationGetAutomationCompletionEnabled': async () => {
+      const res = await rpc('/settings/automation-notifications/get');
+      const enabled = res?.enabled !== false;
+      settingsMirror.automationNotifications = { enabled };
+      return { enabled };
+    },
+    'notificationSetAutomationCompletionEnabled': async (args) => {
+      const res = await rpc('/settings/automation-notifications/set', { enabled: Boolean(args?.[0]) });
+      const enabled = res?.enabled !== false;
+      settingsMirror.automationNotifications = { enabled };
+      emit('onNotificationAutomationCompletionEnabledChanged', { enabled });
+      return { ok: true, enabled };
+    },
     'takePendingDeepLink': () => null,
     'safeStorageRead': () => null,
     'providerGroup.command': (args) => {
@@ -1086,6 +1100,10 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
           } else if (parsed.domain === 'shortcuts') {
             settingsMirror.appShortcuts = parsed.value;
             emit('appShortcuts.onChanged', parsed.value);
+          } else if (parsed.domain === 'automationNotifications') {
+            const enabled = parsed.value?.enabled !== false;
+            settingsMirror.automationNotifications = { enabled };
+            emit('onNotificationAutomationCompletionEnabledChanged', { enabled });
           } else if (parsed.domain === 'sidebar') {
             settingsMirror.sidebar = parsed.value;
             syncSnapshots.delete('sidebarSettings.loadSnapshot\u0000[]');

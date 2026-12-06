@@ -99,7 +99,18 @@
     "selectInterval": "Ulangi setiap",
     "hourLabel": "{{value}} jam",
     "minuteLabel": "{{value}} menit",
-    "intervalHourChip": "{{count}} jam"
+    "intervalHourChip": "{{count}} jam",
+    "reportTiming": "Waktu pelaporan",
+    "reportTimingAlways": "Setiap selesai",
+    "reportTimingOnNeed": "Hanya saat perlu",
+    "reportTimingOnNeedHint": "Tetap tenang jika tidak ada hal penting; AI melapor hanya saat perlu perhatian Anda.",
+    "cindyNotify": "Notifikasi Cindy",
+    "cindyNotifyInherit": "Ikuti global",
+    "cindyNotifyOn": "Aktif",
+    "cindyNotifyOff": "Mati",
+    "cindyNotifyInheritHint": "Mengikuti pengaturan global komputer. Meski pengaturan global dimatikan, laporan AI, kegagalan, dan permintaan balasan tetap memberi tahu tanpa mengarsipkan.",
+    "cindyNotifyOnHint": "Selalu beri tahu di Cindy saat selesai, meskipun pengaturan global mati.",
+    "cindyNotifyOffHint": "Matikan notifikasi dan lencana belum dibaca Cindy saat berhasil. Kegagalan, konfirmasi, saluran eksternal, dan arsip tidak terpengaruh."
   },
   "presentation": {
     "delete": {

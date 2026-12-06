@@ -22,8 +22,16 @@ import type {
   ScheduleWebhookTrigger,
   ScheduleWebhookTriggerInput,
   ScheduleRunTrigger,
+  ScheduleNotifyConfig,
 } from '../types.js';
-import { normalizePreRunPlugin, normalizeScheduleGroupDelivery, SCRIPT_CAPABILITIES } from '../types.js';
+import {
+  effectiveScheduleCindyNotifyMode,
+  normalizePreRunPlugin,
+  normalizeScheduleCindyNotifyMode,
+  normalizeScheduleGroupDelivery,
+  SCRIPT_CAPABILITIES,
+  shouldNotifyCindyOnSuccess,
+} from '../types.js';
 import {
   isTransientPrecheckHookFailure,
   shouldEscalateTransientPrecheckFailure,
@@ -347,6 +355,19 @@ export interface SchedulerOptions {
     operation: 'create' | 'update' | 'fire',
     selection: Pick<Schedule, 'modelAgentKind' | 'modelAgentDeviceId' | 'primaryHostKey' | 'model' | 'providerId' | 'effort' | 'source' | 'persistentSession'>,
   ) => Promise<void>;
+  /**
+   * Host-level global toggle controlling whether routine automation completions
+   * alert inside Cindy when a schedule follows the global setting (`notify.cindy`
+   * is `'inherit'` or omitted). Defaults to `() => true`.
+   */
+  isCindyCompletionNotifyEnabled?: () => boolean;
+  /**
+   * When true (Desktop hosts supporting desktop notifications), legacy schedules with
+   * `notify.desktop === false` and omitted `notify.cindy` are treated as `'off'` across
+   * unread dots, Agent Island, and completion events, matching `ScheduleNotifier`.
+   * Headless Host leaves this false because `desktop: false` is its host default.
+   */
+  treatLegacyDesktopFalseAsOff?: boolean;
   /**
    * 被动模式:本实例不参与自动触发 —— start() 不装 tick 时钟、不做僵尸 run 清理
    * (那是活跃实例的 in-flight,不能被本实例误标 interrupted)。CRUD / runNow /
@@ -690,6 +711,38 @@ export function normalizeScheduleModelGroup(value: unknown): string | undefined 
   return id || undefined;
 }
 
+function normalizeScheduleNotify(
+  notify: ScheduleNotifyConfig,
+  existing?: ScheduleNotifyConfig,
+): ScheduleNotifyConfig {
+  const hasCindy = Object.prototype.hasOwnProperty.call(notify, 'cindy');
+  const rawCindy = (notify as { cindy?: unknown }).cindy;
+  let clearCindy = false;
+  let cindy: ScheduleNotifyConfig['cindy'];
+  if (hasCindy && rawCindy !== undefined) {
+    if (rawCindy === null) {
+      clearCindy = true;
+      cindy = undefined;
+    } else {
+      const normalized = normalizeScheduleCindyNotifyMode(rawCindy);
+      if (!normalized) {
+        throw new Error('notify.cindy must be inherit, on, or off');
+      }
+      cindy = normalized;
+    }
+  } else {
+    cindy = existing?.cindy;
+  }
+  return {
+    desktop: notify.desktop,
+    feishu: notify.feishu,
+    ...(notify.wecomGroup !== undefined ? { wecomGroup: notify.wecomGroup } : {}),
+    // Keep an explicit `cindy: undefined` key when caller cleared with `null` so
+    // DB patch mappers (`hasKey(n, 'cindy')`) write SQL NULL instead of skipping it.
+    ...(clearCindy ? { cindy: undefined } : cindy !== undefined ? { cindy } : {}),
+  };
+}
+
 /** Maximum retry delay when a schedule is repeatedly deferred without running (15 min). */
 const DEFER_ESCALATION_MAX_RETRY_MS = 15 * 60_000;
 /** Emit a structured warning after this many consecutive deferrals, and periodically thereafter. */
@@ -825,6 +878,12 @@ export class Scheduler extends EventEmitter {
   // 被 silenceInflightRuns 标记为"本轮静默"的 runId。仅内存(进程重启丢失 →
   // 通知照发,fail-safe);fireOne/runNow 终态落库后清理对应条目。
   private readonly silencedRuns = new Set<string>();
+  // In-flight schedule notify config + explicit agent escalation tracking (Rule 1B).
+  // Kept orthogonal to silencedRuns: silencedRuns means full idle-silence (IM relays &
+  // quietRunArchive also quiet); Cindy-only completion silence only suppresses Cindy
+  // in-app completion alerts / unread dots / badges / mobile push.
+  private readonly inflightNotifyConfig = new Map<string, ScheduleNotifyConfig>();
+  private readonly explicitlyReportedRuns = new Set<string>();
   // 瞬时前置检查故障（限流／超时／DNS）在 24 小时静默期内的 runId：落库生而已读、
   // 不外发通知、不顶任务、归档目标放回已归档；超过 1 天未恢复后不再加入此集合。
   private readonly quietFailedRuns = new Set<string>();
@@ -844,6 +903,8 @@ export class Scheduler extends EventEmitter {
   private readonly runIdToBoundSessionId = new Map<string, string>();
 
   private readonly notifyForcedFailureHook?: SchedulerOptions['notifyForcedFailure'];
+  private readonly isCindyCompletionNotifyEnabled: () => boolean;
+  private readonly treatLegacyDesktopFalseAsOff: boolean;
   private readonly isManagedWorkspaceDir?: (dir: string) => boolean;
   private readonly resolvePreRunPlugin?: (pluginId: string) => string;
   private readonly validateTargetSession?: SchedulerOptions['validateTargetSession'];
@@ -1009,6 +1070,8 @@ export class Scheduler extends EventEmitter {
     this.validateTargetSession = opts.validateTargetSession;
     this.validateModelSelection = opts.validateModelSelection;
     this.notifyForcedFailureHook = opts.notifyForcedFailure;
+    this.isCindyCompletionNotifyEnabled = opts.isCindyCompletionNotifyEnabled ?? (() => true);
+    this.treatLegacyDesktopFalseAsOff = opts.treatLegacyDesktopFalseAsOff ?? false;
     this.passive = opts.passive ?? false;
     this.maxConcurrentRuns = Math.max(1, opts.maxConcurrentRuns ?? DEFAULT_MAX_CONCURRENT_RUNS);
     // 0 / 负值 = 关闭卡死守卫(逃生阀:守卫误伤时宿主可一键停掉,不必回滚版本)。
@@ -1187,6 +1250,8 @@ export class Scheduler extends EventEmitter {
         if (attempt.phase === 'finalizing') continue;
         this.unregisterInflight(attempt.scheduleId, attempt.runId);
         this.silencedRuns.delete(attempt.runId);
+        this.inflightNotifyConfig.delete(attempt.runId);
+        this.explicitlyReportedRuns.delete(attempt.runId);
         this.quietFailedRuns.delete(attempt.runId);
         this.finishInflightAttempt(attempt.runId);
       }
@@ -1221,6 +1286,8 @@ export class Scheduler extends EventEmitter {
     // 第一次 begin 的不变量断言把它当悬挂登记抛错(codex review P1)。语义上也与
     // silenceRun 文档一致 —— 标记丢失的安全方向就是照常通知。
     this.silencedRuns.clear();
+    this.inflightNotifyConfig.clear();
+    this.explicitlyReportedRuns.clear();
     this.quietFailedRuns.clear();
     this.activeSchedules.clear();
     // 生命周期换代:stop 之前发起、之后才回来的回调(迟到过期写入收口)不得再改
@@ -2176,6 +2243,7 @@ export class Scheduler extends EventEmitter {
     }
     const controller = new AbortController();
     this.registerInflight(schedule.id, runId, controller);
+    this.inflightNotifyConfig.set(runId, schedule.notify);
     if (schedule.silentWhenIdle) {
       this.silencedRuns.add(runId);
     }
@@ -2244,6 +2312,8 @@ export class Scheduler extends EventEmitter {
     // 或清掉后续新一轮已经积累的顺延计数。
     if (this.consumeAbandonedRun(runId)) {
       this.silencedRuns.delete(runId);
+      this.inflightNotifyConfig.delete(runId);
+      this.explicitlyReportedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
       return;
     }
@@ -2270,6 +2340,8 @@ export class Scheduler extends EventEmitter {
         this.logger?.warn?.('deleteRun on defer failed', { scheduleId: schedule.id, runId, error: String(err) });
       }
       this.silencedRuns.delete(runId);
+      this.inflightNotifyConfig.delete(runId);
+      this.explicitlyReportedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
       const deferral = this.recordDeferral(schedule.id, runId, finishedAt, deferRetryMs ?? 60_000, deferReason);
       const retryAt = finishedAt + deferral.retryMs;
@@ -2374,15 +2446,16 @@ export class Scheduler extends EventEmitter {
         // FireResult contract); empty string is still treated as success — runner is responsible
         // for throwing if it has no session to report.
         const finalSessionId = sessionId ?? '';
-        // 静默 run(agent 经 silenceInflightRuns 声明"本轮无需关注"):落库时直接
-        // 置 readAt(生而已读)→ 小红点计算(!readAt && 终态)天然排除,运行历史
-        // 仍完整保留。仅 success 生效;failed/aborted 保留未读(异常必须可见)。
+        const cindyCompletionSilenced = this.isRunCindyCompletionSilenced(runId);
+        // 静默 run 或关闭了 Cindy 完成提醒的成功 run：落库时直接置 readAt（生而已读）
+        // → 侧边栏绿点/角标计算（!readAt && 终态）天然排除，运行历史仍完整保留。
+        // 仅 success 生效；failed/aborted 保留未读（异常必须可见）。
         await this.storage.updateRun(runId, {
           status: 'success',
           sessionId: finalSessionId,
           finishedAt,
           resultText,
-          ...(this.silencedRuns.has(runId) ? { readAt: finishedAt } : {}),
+          ...(cindyCompletionSilenced ? { readAt: finishedAt } : {}),
         });
         this.schedulesWithKnownCleanCheck.add(schedule.id);
         this.emitEvent({
@@ -2390,7 +2463,7 @@ export class Scheduler extends EventEmitter {
           scheduleId: schedule.id,
           runId,
           sessionId: finalSessionId,
-          ...(this.silencedRuns.has(runId) ? { silenced: true } : {}),
+          ...(cindyCompletionSilenced ? { silenced: true } : {}),
         });
       }
     } catch (err) {
@@ -2406,6 +2479,8 @@ export class Scheduler extends EventEmitter {
       );
     }
     this.silencedRuns.delete(runId);
+    this.inflightNotifyConfig.delete(runId);
+    this.explicitlyReportedRuns.delete(runId);
     this.quietFailedRuns.delete(runId);
 
     // A controller abort comes from the scheduler (pause/delete/stop). A
@@ -2705,6 +2780,7 @@ export class Scheduler extends EventEmitter {
     }
     const controller = new AbortController();
     this.registerInflight(schedule.id, runId, controller);
+    this.inflightNotifyConfig.set(runId, schedule.notify);
     if (schedule.silentWhenIdle) {
       this.silencedRuns.add(runId);
     }
@@ -2768,7 +2844,13 @@ export class Scheduler extends EventEmitter {
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
     } catch (err) {
-      if (recovery && !continuationAccepted && !this.abandonedRuns.has(runId)) throw err;
+      if (recovery && !continuationAccepted && !this.abandonedRuns.has(runId)) {
+        this.silencedRuns.delete(runId);
+        this.inflightNotifyConfig.delete(runId);
+        this.explicitlyReportedRuns.delete(runId);
+        this.quietFailedRuns.delete(runId);
+        throw err;
+      }
       runError = err instanceof Error ? err.message : String(err);
       queueInterrupted = err instanceof ScheduleQueueInterruptedError;
     } finally {
@@ -2781,6 +2863,8 @@ export class Scheduler extends EventEmitter {
     // 语义同 fireOneInner:被卡死守卫强制收口过的 run,迟到 settle 整体丢弃(不动 consecutiveDeferrals)。
     if (this.consumeAbandonedRun(runId)) {
       this.silencedRuns.delete(runId);
+      this.inflightNotifyConfig.delete(runId);
+      this.explicitlyReportedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
       return { runId };
     }
@@ -2799,6 +2883,8 @@ export class Scheduler extends EventEmitter {
           status: 'interrupted', finishedAt, errorMsg: 'app restarted',
         });
         this.silencedRuns.delete(runId);
+        this.inflightNotifyConfig.delete(runId);
+        this.explicitlyReportedRuns.delete(runId);
         this.quietFailedRuns.delete(runId);
         this.emitEvent({ type: 'changed', scheduleId: schedule.id });
         return { runId, deferred: true };
@@ -2809,6 +2895,8 @@ export class Scheduler extends EventEmitter {
         this.logger?.warn?.('deleteRun on defer failed', { scheduleId: schedule.id, runId, error: String(err) });
       }
       this.silencedRuns.delete(runId);
+      this.inflightNotifyConfig.delete(runId);
+      this.explicitlyReportedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
       const keepTiming = options?.deferToCaller || deferReason === TASK_MOVING_DEFER_REASON;
       const deferral = keepTiming
@@ -2896,14 +2984,15 @@ export class Scheduler extends EventEmitter {
         readAt: finishedAt,
       });
     } else {
-      // 静默语义与 fireOne 一致:success 落库带 readAt,失败路径不豁免。
+      const cindyCompletionSilenced = this.isRunCindyCompletionSilenced(runId);
+      // 静默与 Cindy 完成提醒抑制语义与 fireOne 一致：success 落库带 readAt，失败路径不豁免。
       await this.storage.updateRun(runId, {
         status: 'success',
         ...(recovery ? { errorMsg: undefined } : {}),
         sessionId: runSessionId,
         finishedAt,
         resultText: runResultText,
-        ...(this.silencedRuns.has(runId) ? { readAt: finishedAt } : {}),
+        ...(cindyCompletionSilenced ? { readAt: finishedAt } : {}),
       });
       this.schedulesWithKnownCleanCheck.add(schedule.id);
       this.emitEvent({
@@ -2911,11 +3000,13 @@ export class Scheduler extends EventEmitter {
         scheduleId: schedule.id,
         runId,
         sessionId: runSessionId ?? '',
-        ...(this.silencedRuns.has(runId) ? { silenced: true } : {}),
+        ...(cindyCompletionSilenced ? { silenced: true } : {}),
       });
     }
     const silenced = this.silencedRuns.has(runId);
     this.silencedRuns.delete(runId);
+    this.inflightNotifyConfig.delete(runId);
+    this.explicitlyReportedRuns.delete(runId);
     this.quietFailedRuns.delete(runId);
 
     // Aborted 路径同 fireOne:schedule 大概率已被 delete/pause,不要重写 lastFinishedAt
@@ -3071,6 +3162,7 @@ export class Scheduler extends EventEmitter {
       // A missing choice may be a reminder, even when a pre-run hook gates delivery.
       // Only a caller that knows this is a check may opt into quiet reporting.
       silentWhenIdle: input.silentWhenIdle ?? false,
+      notify: normalizeScheduleNotify(input.notify),
       expireAt: normalizeExpireAt(input.expireAt),
       status,
       createdAt: now,
@@ -3146,6 +3238,9 @@ export class Scheduler extends EventEmitter {
     }
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
+    if (Object.prototype.hasOwnProperty.call(patch, 'notify') && patch.notify !== undefined) {
+      updates.notify = normalizeScheduleNotify(patch.notify, existing.notify);
+    }
     if (Object.prototype.hasOwnProperty.call(patch, 'primaryHostKey') && patch.primaryHostKey !== existing.primaryHostKey) {
       throw new Error('The automation binding cannot be changed');
     }
@@ -3663,7 +3758,7 @@ export class Scheduler extends EventEmitter {
     return [...this.inflightControllers.keys()].map((runId) => ({
       runId,
       sessionId: this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId),
-      silenced: this.silencedRuns.has(runId),
+      silenced: this.isRunCindyCompletionSilenced(runId),
     }));
   }
 
@@ -3683,6 +3778,7 @@ export class Scheduler extends EventEmitter {
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
     this.silencedRuns.add(runId);
+    this.explicitlyReportedRuns.delete(runId);
     const attempt = this.inflightAttempts.get(runId);
     if (attempt) attempt.completionNotificationRequested = false;
     const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
@@ -3693,15 +3789,28 @@ export class Scheduler extends EventEmitter {
   /**
    * 静默运行中的单条 in-flight run 主动请求提醒用户。成功后该 run 恢复普通
    * completion 路径:success 不再自动置 readAt,runner 会按通知渠道提醒。
+   *
+   * `reason`:
+   * - `'agent-report'` (默认): AI 显式调用 `schedule_notify_current_run` 上报异常/紧急情况，
+   *   按规则 1B 即使全局关闭完成提醒，只要单任务未显式设为 `'off'`，仍会提醒用户。
+   * - `'async-question'`: 会话提出等待用户回复的问题，仅解除静默归档与外部静默，
+   *   不视为 AI 主动上报——回答完毕最终完成时仍遵循 Cindy 完成提醒开关。
    */
-  notifyRun(runId: string, options?: { overrideProjectMute?: boolean }): boolean {
+  notifyRun(
+    runId: string,
+    options?: { reason?: 'agent-report' | 'async-question'; overrideProjectMute?: boolean },
+  ): boolean {
     if (!this.inflightControllers.has(runId)) return false;
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
-    const wasSilenced = this.silencedRuns.delete(runId);
+    const wasCindySilenced = this.isRunCindyCompletionSilenced(runId);
+    this.silencedRuns.delete(runId);
+    if ((options?.reason ?? 'agent-report') === 'agent-report') {
+      this.explicitlyReportedRuns.add(runId);
+    }
     const attempt = this.inflightAttempts.get(runId);
     if (attempt && options?.overrideProjectMute) attempt.completionNotificationRequested = true;
-    if (wasSilenced) {
+    if (wasCindySilenced && !this.isRunCindyCompletionSilenced(runId)) {
       const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
       if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
     }
@@ -3720,9 +3829,55 @@ export class Scheduler extends EventEmitter {
     return this.abandonedRuns.has(runId);
   }
 
-  /** run 是否被标记静默(runner 在完成通知前查询)。 */
+  /** run 是否被标记静默(runner 在完成通知、IM 转发与静默归档前查询)。 */
   isRunSilenced(runId: string): boolean {
     return this.silencedRuns.has(runId);
+  }
+
+  /**
+   * run 在成功完成时是否应抑制 Cindy 端内提醒（桌面弹窗、灵动岛、手机 Push、侧边栏绿点、应用角标）。
+   * 它是 `isRunSilenced` 的超集：未开启 `silentWhenIdle` 时，只要全局或单任务关闭了 Cindy 完成提醒，
+   * 此处也返回 true；但不影响 Telegram/飞书等外部 IM 转发与对话归档状态。
+   */
+  isRunCindyCompletionSilenced(runId: string): boolean {
+    if (this.silencedRuns.has(runId)) return true;
+    const notify = this.inflightNotifyConfig.get(runId);
+    if (!notify) return false;
+    return !shouldNotifyCindyOnSuccess(notify, this.isCindyCompletionNotifyEnabled(), {
+      explicitlyReported: this.explicitlyReportedRuns.has(runId),
+      legacyDesktopFalseAsOff: this.treatLegacyDesktopFalseAsOff,
+    });
+  }
+
+  /** 本轮是否由 AI 显式调用 `notifyRun`（非 `async-question`）主动上报。 */
+  isRunExplicitlyReported(runId: string): boolean {
+    return this.explicitlyReportedRuns.has(runId);
+  }
+
+  /**
+   * 全局「自动化完成提醒」开关在运行中切换时，同步通知已绑定的在途 inherit 运行，
+   * 使灵动岛、渲染层未读红点与 Host 活跃追踪器及时清除或补记 silenced 标记，
+   * 避免运行开始时提前发出的 silenced 事件覆盖最新全局开关。
+   */
+  syncInflightCindyCompletionPolicy(): void {
+    for (const runId of this.inflightControllers.keys()) {
+      const attempt = this.inflightAttempts.get(runId);
+      if (!attempt || attempt.phase === 'finalizing') continue;
+      if (this.silencedRuns.has(runId) || this.explicitlyReportedRuns.has(runId)) continue;
+      const notify = this.inflightNotifyConfig.get(runId);
+      if (
+        effectiveScheduleCindyNotifyMode(notify, {
+          legacyDesktopFalseAsOff: this.treatLegacyDesktopFalseAsOff,
+        }) !== 'inherit'
+      ) continue;
+      const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
+      if (!sessionId) continue;
+      if (this.isRunCindyCompletionSilenced(runId)) {
+        this.emitEvent({ type: 'silenced', scheduleId: attempt.scheduleId, runId, sessionId });
+      } else {
+        this.emitEvent({ type: 'notified', scheduleId: attempt.scheduleId, runId, sessionId });
+      }
+    }
   }
 
   isRunCompletionNotificationRequested(runId: string): boolean {
@@ -3933,6 +4088,8 @@ export class Scheduler extends EventEmitter {
     }
     if (this.runIdToBoundSessionId.delete(runId)) residuals.push('boundSessionMap');
     if (this.silencedRuns.delete(runId)) residuals.push('silencedRuns');
+    if (this.inflightNotifyConfig.delete(runId)) residuals.push('inflightNotifyConfig');
+    if (this.explicitlyReportedRuns.delete(runId)) residuals.push('explicitlyReportedRuns');
     if (this.quietFailedRuns.delete(runId)) residuals.push('quietFailedRuns');
     if (residuals.length > 0) {
       this.logger?.warn?.(
@@ -3984,6 +4141,16 @@ export class Scheduler extends EventEmitter {
     for (const runId of this.silencedRuns) {
       if (!this.inflightAttempts.has(runId)) {
         throw new Error(`scheduler invariant violated: silenced mark without attempt (runId=${runId})`);
+      }
+    }
+    for (const runId of this.inflightNotifyConfig.keys()) {
+      if (!this.inflightAttempts.has(runId)) {
+        throw new Error(`scheduler invariant violated: notify config without attempt (runId=${runId})`);
+      }
+    }
+    for (const runId of this.explicitlyReportedRuns) {
+      if (!this.inflightAttempts.has(runId)) {
+        throw new Error(`scheduler invariant violated: explicit-report mark without attempt (runId=${runId})`);
       }
     }
     for (const runId of this.quietFailedRuns) {
@@ -4389,7 +4556,7 @@ export class Scheduler extends EventEmitter {
         this.runIdToBoundSessionId.set(runId, sessionId);
         await this.storage.updateRun(runId, { sessionId });
         this.emitEvent({ type: 'session-bound', scheduleId, runId, sessionId });
-        if (this.silencedRuns.has(runId)) {
+        if (this.isRunCindyCompletionSilenced(runId)) {
           this.emitEvent({ type: 'silenced', scheduleId, runId, sessionId });
         }
       } catch (err) {
@@ -4775,6 +4942,8 @@ export class Scheduler extends EventEmitter {
     }
     this.runIdToBoundSessionId.delete(runId);
     this.silencedRuns.delete(runId);
+    this.inflightNotifyConfig.delete(runId);
+    this.explicitlyReportedRuns.delete(runId);
     this.quietFailedRuns.delete(runId);
     this.consecutiveDeferrals.delete(scheduleId);
     const noProgressMs = now - attempt.lastProgressAt;

@@ -99,7 +99,18 @@
     "selectInterval": "Wiederholen alle",
     "hourLabel": "{{value}} Std.",
     "minuteLabel": "{{value}} Min.",
-    "intervalHourChip": "{{count}} Std."
+    "intervalHourChip": "{{count}} Std.",
+    "reportTiming": "Meldezeitpunkt",
+    "reportTimingAlways": "Jeder Lauf",
+    "reportTimingOnNeed": "Nur bei Bedarf",
+    "reportTimingOnNeedHint": "Bleibt ruhig, wenn nichts Aufmerksamkeit erfordert; die KI meldet sich nur bei Bedarf.",
+    "cindyNotify": "Cindy-Hinweise",
+    "cindyNotifyInherit": "Global folgen",
+    "cindyNotifyOn": "Ein",
+    "cindyNotifyOff": "Aus",
+    "cindyNotifyInheritHint": "Folgt der globalen Einstellung des Computers. Auch wenn globale Hinweise aus sind, benachrichtigen KI-Meldungen, Fehler und Rückfragen weiterhin ohne Archivierung.",
+    "cindyNotifyOnHint": "Bei Abschluss immer in Cindy benachrichtigen, auch wenn globale Hinweise aus sind.",
+    "cindyNotifyOffHint": "Schaltet Cindy-Abschlusshinweise und Ungelesen-Badges bei Erfolg stumm. Fehler, Rückfragen, externe Kanäle und Archivierung bleiben unberührt."
   },
   "presentation": {
     "delete": {

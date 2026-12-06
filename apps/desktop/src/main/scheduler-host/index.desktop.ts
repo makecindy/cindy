@@ -21,6 +21,7 @@ import {
 } from '../maker-host/model-route-guard-live.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
+import { isAutomationCompletionNotificationsEnabled } from '../maker-host/automation-notification-settings-store.js';
 import {
   applyPiImModelSelectionUnderLock,
   acquirePendingAgentSwitchForDirectSend,
@@ -97,6 +98,9 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       feishuIm: deps.feishuIm,
       logger: deps.logger,
       shouldNotifyDesktop: getDesktopNotificationsEnabled,
+      shouldNotifyCindyOnCompletion: isAutomationCompletionNotificationsEnabled,
+      isRunExplicitlyReported: (runId): boolean =>
+        desktop.getSchedulerIfInitialized()?.isRunExplicitlyReported(runId) ?? false,
       isRunAlertShownElsewhere: (run) =>
         getAgentIslandService()?.ownsTaskAlert(run.status === 'failed' ? 'error' : 'done') === true,
       wecomGroupPublisher: wecomGroupNotificationService,

@@ -54,6 +54,7 @@ import { withGhostAssistantHookModel } from '../cindy-brain/subscriptionGateway.
 import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionDeliveryResult } from './sessionEventDelivery.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
+import { isAppCompletionSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 import {
   isEventMarkedSilentCompletion,
   type QuietTurnArchivePolicy,
@@ -528,6 +529,7 @@ export function finishSessionTerminalEvent(
           const turnSilenced =
             isSuccessfulDone &&
             (isEventMarkedSilentCompletion(attributedEvent) ||
+              isAppCompletionSilencedSchedulerTurn(event.turnOrigin) ||
               deps.turnNotificationRegistry?.isSilenced(session.id, attributedEvent) === true);
           if (turnSilenced) {
             // 静默轮正常结束不推进列表活动时间；清掉可能已由 status(false) 排队的 statusOnly 兜底。

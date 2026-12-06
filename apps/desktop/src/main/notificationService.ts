@@ -21,9 +21,15 @@
  * 且额外要求 ownerOpenId 存在（TOFU 绑定前不发，只 warn）。
  */
 
-import { app, ipcMain, nativeImage, Notification, type BrowserWindow } from 'electron';
+import { app, BrowserWindow, ipcMain, nativeImage, Notification } from 'electron';
 import type { FeishuIM } from '@cindy/im';
 import * as path from 'node:path';
+
+import {
+  isAutomationCompletionNotificationsEnabled,
+  onAutomationNotificationSettingsChanged,
+  writeAutomationCompletionNotificationsEnabled,
+} from './maker-host/automation-notification-settings-store';
 
 import { markSessionNeedsAttention } from './appBadgeService';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from './device-link';
@@ -56,6 +62,28 @@ export type { SessionEventKind } from './sessionNotificationCopy';
 const log = createLogger('notificationService');
 let desktopNotificationsEnabled = true;
 let shouldSilenceTaskNotification: (kind: SessionEventKind) => boolean = () => false;
+let unsubscribeAutomationNotifyChanges: (() => void) | null = null;
+
+function broadcastAutomationCompletionNotificationsEnabled(
+  enabled: boolean,
+  getWindow: () => BrowserWindow | null,
+): void {
+  const windows =
+    typeof BrowserWindow?.getAllWindows === 'function'
+      ? BrowserWindow.getAllWindows()
+      : (() => {
+          const w = getWindow();
+          return w ? [w] : [];
+        })();
+  for (const win of windows) {
+    if (!win || win.isDestroyed?.()) continue;
+    try {
+      win.webContents?.send('notification:automation-completion-enabled-changed', { enabled });
+    } catch {
+      // ignore window closed mid-broadcast
+    }
+  }
+}
 
 /** Renderer owns persistence; main keeps the current value for scheduler-originated toasts. */
 export function getDesktopNotificationsEnabled(): boolean {
@@ -639,6 +667,24 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
     }
     desktopNotificationsEnabled = enabled;
     return { ok: true as const };
+  });
+
+  ipcMain.handle('notification:get-automation-completion-enabled', () => ({
+    enabled: isAutomationCompletionNotificationsEnabled(),
+  }));
+
+  ipcMain.handle('notification:set-automation-completion-enabled', (event, enabled: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (typeof enabled !== 'boolean') {
+      throw new TypeError('automation completion notification enabled must be a boolean');
+    }
+    writeAutomationCompletionNotificationsEnabled(enabled);
+    return { ok: true as const, enabled };
+  });
+
+  unsubscribeAutomationNotifyChanges?.();
+  unsubscribeAutomationNotifyChanges = onAutomationNotificationSettingsChanged((settings) => {
+    broadcastAutomationCompletionNotificationsEnabled(settings.completionNotificationsEnabled, getWindow);
   });
 
   ipcMain.handle(

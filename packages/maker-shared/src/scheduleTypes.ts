@@ -6,10 +6,14 @@ export type RemoteScheduleExecutionMode = 'agent' | 'script';
 
 export type RemoteTimestamp = number | string | null | undefined;
 
+export type RemoteScheduleCindyNotifyMode = 'inherit' | 'on' | 'off';
+
 export interface RemoteScheduleNotifyConfig {
   desktop?: boolean;
   feishu?: boolean;
   wecomGroup?: boolean;
+  /** Per-schedule override for Cindy in-app completion alerts ('inherit' | 'on' | 'off'). */
+  cindy?: RemoteScheduleCindyNotifyMode;
 }
 
 export interface ScheduleGroupDeliveryTarget {

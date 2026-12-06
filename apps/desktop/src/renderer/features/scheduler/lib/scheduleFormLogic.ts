@@ -14,7 +14,16 @@
  *   - buildScheduleInput:表单 → CreateScheduleInput(原 toInput 迁入)
  */
 
-import type { Schedule, CreateScheduleInput, PreRunPluginFailureAction, ScheduleGroupDelivery, ScheduleTemplate, ScheduleWorkspaceKind, ScriptCapability } from '@cindy/maker-scheduler';
+import type {
+  Schedule,
+  ScheduleCindyNotifyMode,
+  CreateScheduleInput,
+  PreRunPluginFailureAction,
+  ScheduleGroupDelivery,
+  ScheduleTemplate,
+  ScheduleWorkspaceKind,
+  ScriptCapability,
+} from '@cindy/maker-scheduler';
 import {
   effectiveSourceIdForModel,
   getModel,
@@ -277,6 +286,8 @@ export interface ScheduleFormState {
   notifyDesktop: boolean;
   notifyFeishu: boolean;
   notifyWecomGroup?: boolean;
+  /** Cindy 端内完成提醒覆盖：inherit 跟随全局 / on 开启 / off 关闭。 */
+  notifyCindy?: ScheduleCindyNotifyMode;
   /** 显式配置的 Cindy 群聊投递目标；null 表示关闭/清除，undefined 表示表单未触碰。 */
   groupDelivery?: ScheduleGroupDelivery | null;
 }
@@ -907,6 +918,7 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
       desktop: form.notifyDesktop,
       feishu: form.notifyFeishu,
       wecomGroup: form.notifyWecomGroup === true,
+      ...(form.notifyCindy !== undefined ? { cindy: form.notifyCindy } : {}),
     },
   };
 

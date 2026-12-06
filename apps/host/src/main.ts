@@ -185,6 +185,11 @@ import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTur
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/sessionFlagRegistry.ts';
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb, readSessionWorkingDirFromDb } from '../../desktop/src/main/maker-host/session-storage.js';
+import {
+  isAutomationCompletionNotificationsEnabled,
+  onAutomationNotificationSettingsChanged,
+  writeAutomationCompletionNotificationsEnabled,
+} from '../../desktop/src/main/maker-host/automation-notification-settings-store.js';
 import { applyRemoteDirectoryGrantUpdate } from '../../desktop/src/main/maker-ipc/remoteDirectoryGrantUpdate.js';
 import { createTaskWritableDirsUpdater } from '../../desktop/src/main/projectDirectoryRuntime.js';
 import { extraDirsForRuntime, libraryRootForRuntime, replaceUserExtraDirs, validateExtraDirs, excludeDirectoryGrantConflictsWithSlots } from '../../desktop/src/main/maker-ipc/extraDirsValidator.js';
@@ -2071,6 +2076,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 }
 
 const eventHub = createEventHub();
+onAutomationNotificationSettingsChanged((settings) => {
+  eventHub.publish({
+    type: 'settings_changed',
+    domain: 'automationNotifications',
+    value: { enabled: settings.completionNotificationsEnabled },
+  });
+});
 const taskTags = createTaskTagService({
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
@@ -3232,6 +3244,7 @@ const serverDeps = {
       sidebar: profile.sidebar,
       analytics: profile.analytics,
       appShortcuts: profile.appShortcuts,
+      automationNotifications: { enabled: isAutomationCompletionNotificationsEnabled() },
     };
   },
   profile: async () => currentProfileSettings(),
@@ -3257,6 +3270,13 @@ const serverDeps = {
       const applied = writeAppShortcutOverrides(hostProfileInput(), overrides);
       eventHub.publish({ type: 'settings_changed', domain: 'shortcuts', value: applied });
       return applied;
+    },
+    getAutomationNotifications: async () => ({
+      enabled: isAutomationCompletionNotificationsEnabled(),
+    }),
+    setAutomationNotifications: async (enabled: boolean) => {
+      const saved = writeAutomationCompletionNotificationsEnabled(enabled);
+      return { ok: true, enabled: saved.value.completionNotificationsEnabled };
     },
   },
   // Resolved per request so a bundle built after startup is picked up.

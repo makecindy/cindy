@@ -358,6 +358,7 @@ vi.mock('@/session/SheetSurface', async () => {
   return {
     SheetSurface: ({
       title,
+      onClose,
       headerLeading,
       headerTrailing,
       children,
@@ -366,6 +367,7 @@ vi.mock('@/session/SheetSurface', async () => {
       testID,
     }: {
       title: string;
+      onClose?: () => void;
       headerLeading?: ReactNode;
       headerTrailing?: ReactNode;
       children?: ReactNode;
@@ -379,6 +381,7 @@ vi.mock('@/session/SheetSurface', async () => {
         headerLeading,
         createElement('h2', null, title),
         headerTrailing,
+        onClose ? createElement('button', { 'data-testid': testID ? `${testID}.close` : 'sheet.close', onClick: onClose }, 'close') : null,
         renderScrollContent ? renderScrollContent({ testID: testID ? `${testID}.scroll` : undefined }) : children,
         footer,
       ),
@@ -653,6 +656,21 @@ describe('AutomationsScreen', () => {
       promptInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
 
+    // Configure report timing and per-schedule Cindy completion alert via dropdown selectors.
+    const reportTimingDropdown = container.querySelector('[data-testid="automations.form.reportTiming"]') as HTMLDivElement;
+    expect(reportTimingDropdown).not.toBeNull();
+    await act(async () => reportTimingDropdown.click());
+    const reportOnNeedOption = container.querySelector('[data-testid="automations.form.reportTimingOption.idle"]') as HTMLDivElement;
+    expect(reportOnNeedOption).not.toBeNull();
+    await act(async () => reportOnNeedOption.click());
+
+    const cindyNotifyDropdown = container.querySelector('[data-testid="automations.form.cindyNotify"]') as HTMLDivElement;
+    expect(cindyNotifyDropdown).not.toBeNull();
+    await act(async () => cindyNotifyDropdown.click());
+    const cindyOffOption = container.querySelector('[data-testid="automations.form.cindyNotifyOption.off"]') as HTMLDivElement;
+    expect(cindyOffOption).not.toBeNull();
+    await act(async () => cindyOffOption.click());
+
     const submitBtn = container.querySelector('[data-testid="automations.form.submit"]') as HTMLButtonElement;
     await act(async () => submitBtn.click());
     await flush();
@@ -664,6 +682,8 @@ describe('AutomationsScreen', () => {
       name: 'Daily Digest',
       prompt: 'Summarize yesterday commits',
       cronExpr: '30 18 * * 1-5',
+      silentWhenIdle: true,
+      notify: expect.objectContaining({ cindy: 'off' }),
     });
   });
 
@@ -1212,5 +1232,148 @@ describe('AutomationsScreen', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('displays omitted notify.cindy + desktop=false as inherit on headless Host and off on Desktop when editing', async () => {
+    h.devices = [
+      { deviceId: 'host-1', name: 'Linux Host', platform: 'linux', remoteControlEnabled: true, online: true },
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('host-1', true);
+    h.presence.set('mac-1', true);
+
+    const makeSchedule = (id: string, name: string, agentKind?: RemoteSchedule['agentKind']): RemoteSchedule => ({
+      id,
+      name,
+      prompt: 'Check status',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      status: 'active',
+      agentKind,
+      notify: { desktop: false, feishu: false },
+    });
+
+    const capabilityAgentKinds: Array<[string, unknown]> = [];
+    h.invoke.mockImplementation(async (deviceId: string, channel: string, args?: unknown[]) => {
+      if (channel === 'maker:schedule:list') {
+        return deviceId === 'host-1'
+          ? [makeSchedule('sched-host', 'Host Check', 'codex')]
+          : [makeSchedule('sched-mac', 'Desktop Quiet', 'claude-code')];
+      }
+      if (channel === 'maker:schedule:list-runs') return [];
+      if (channel === 'maker:get-capabilities') {
+        capabilityAgentKinds.push([deviceId, args?.[0]]);
+        return { supportsScheduleDesktopNotification: deviceId !== 'host-1' };
+      }
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    // Edit Headless Host schedule -> queries capabilities with the schedule's own agentKind and shows Follow Global.
+    const hostRow = container.querySelector('[data-testid="automations.row.sched-host"]') as HTMLDivElement;
+    await act(async () => hostRow.click());
+    await flush();
+    const editHostBtn = container.querySelector('[data-testid="automations.detail.edit"]') as HTMLButtonElement;
+    await act(async () => editHostBtn.click());
+    await flush();
+    expect(capabilityAgentKinds).toContainEqual(['host-1', 'codex']);
+    expect(container.querySelector('[data-testid="automations.form.cindyNotify"]')?.textContent).toContain(
+      'automations.form.cindyNotifyInherit',
+    );
+    const closeBtn = container.querySelector('[data-testid="automations.form.cancel"]') as HTMLButtonElement;
+    await act(async () => closeBtn.click());
+    await flush();
+
+    // Edit legacy Desktop desktop=false schedule -> shows Off.
+    const macRow = container.querySelector('[data-testid="automations.row.sched-mac"]') as HTMLDivElement;
+    await act(async () => macRow.click());
+    await flush();
+    const editMacBtn = container.querySelector('[data-testid="automations.detail.edit"]') as HTMLButtonElement;
+    await act(async () => editMacBtn.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.form.cindyNotify"]')?.textContent).toContain(
+      'automations.form.cindyNotifyOff',
+    );
+  });
+
+  it('discards late capability lookup results when user closes detail or switches schedule mid-edit', async () => {
+    h.devices = [
+      { deviceId: 'host-slow', name: 'Slow Host', platform: 'linux', remoteControlEnabled: true, online: true },
+      { deviceId: 'mac-2', name: 'MacBook 2', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('host-slow', true);
+    h.presence.set('mac-2', true);
+
+    const makeSchedule = (id: string, name: string): RemoteSchedule => ({
+      id,
+      name,
+      prompt: 'Check status',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      status: 'active',
+      notify: { desktop: false, feishu: false },
+    });
+
+    let resolveSlowCaps!: (value: { supportsScheduleDesktopNotification: boolean }) => void;
+    let resolveMacCaps!: (value: { supportsScheduleDesktopNotification: boolean }) => void;
+    h.invoke.mockImplementation((deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        return Promise.resolve(
+          deviceId === 'host-slow'
+            ? [makeSchedule('sched-slow', 'Slow Host Task')]
+            : [makeSchedule('sched-other', 'Other Task')],
+        );
+      }
+      if (channel === 'maker:schedule:list-runs') return Promise.resolve([]);
+      if (channel === 'maker:get-capabilities') {
+        if (deviceId === 'host-slow') {
+          return new Promise((resolve) => {
+            resolveSlowCaps = resolve;
+          });
+        }
+        return new Promise((resolve) => {
+          resolveMacCaps = resolve;
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    // 1. Open detail and click Edit, then close detail before capabilities return -> edit sheet must NOT reopen.
+    const slowRow = container.querySelector('[data-testid="automations.row.sched-slow"]') as HTMLDivElement;
+    await act(async () => slowRow.click());
+    await flush();
+    const editBtn = container.querySelector('[data-testid="automations.detail.edit"]') as HTMLButtonElement;
+    await act(async () => editBtn.click());
+    const closeDetailBtn = container.querySelector('[data-testid="automations.detailSheet.close"]') as HTMLButtonElement;
+    expect(closeDetailBtn).not.toBeNull();
+    await act(async () => closeDetailBtn.click());
+    await flush();
+
+    await act(async () => resolveSlowCaps({ supportsScheduleDesktopNotification: false }));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
+
+    // 2. Open detail for mac-2, click Edit, then switch to Create before capabilities return -> must stay on Create.
+    const otherRow = container.querySelector('[data-testid="automations.row.sched-other"]') as HTMLDivElement;
+    await act(async () => otherRow.click());
+    await flush();
+    const editOtherBtn = container.querySelector('[data-testid="automations.detail.edit"]') as HTMLButtonElement;
+    await act(async () => editOtherBtn.click());
+    const createBtn = container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement;
+    await act(async () => createBtn.click());
+    await flush();
+
+    await act(async () => resolveMacCaps({ supportsScheduleDesktopNotification: true }));
+    await flush();
+    expect((container.querySelector('[data-testid="automations.form.name"]') as HTMLInputElement).value).toBe('');
   });
 });

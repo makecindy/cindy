@@ -70,6 +70,8 @@ interface Props {
   onResumeAllPausedPrs?: () => void | Promise<void>;
   /** Check live GitHub/GitLab status for paused PR automations and clean up merged/closed ones. */
   onCleanMergedPausedPrs?: () => void | Promise<void>;
+  /** Global automation completion notification setting; forwarded to TaskListCell for deviation pills. */
+  globalAutomationNotifyEnabled?: boolean;
 }
 
 export function TaskListPane({
@@ -99,6 +101,7 @@ export function TaskListPane({
   pausedPrBusy = false,
   onResumeAllPausedPrs,
   onCleanMergedPausedPrs,
+  globalAutomationNotifyEnabled,
 }: Props) {
   const { t } = useTranslation();
   const [collapsed, toggleCollapsed] = useCollapsedProjects();
@@ -323,6 +326,7 @@ export function TaskListPane({
                         }
                         queuedForSession={queuedScheduleIds.has(s.id)}
                         deferredForSession={deferredByScheduleId.get(s.id)}
+                        globalAutomationNotifyEnabled={globalAutomationNotifyEnabled}
                       />
                     </li>
                   ))}

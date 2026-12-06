@@ -2728,7 +2728,15 @@
         "reply": "Replied to you",
         "threadReply": "Thread reply",
         "thread": "Thread"
-      }
+      },
+      "automationCompletionLabel": "Automation completion alerts",
+      "automationCompletionHint": "Notify inside Cindy when scheduled automations complete (desktop toast, Agent Notch, mobile push, unread dot, and app badge). Failures, interactive prompts, external IM channels (Feishu/Telegram), and task archive status are unaffected.",
+      "automationCompletionAria": "Toggle automation completion alerts",
+      "automationOverridesSummary": "{{count}} automation(s) use a custom setting",
+      "automationOverrideOn": "Always notify",
+      "automationOverrideOff": "Muted",
+      "automationOverrideEdit": "Edit",
+      "automationOverrideReset": "Follow global"
     },
     "windowBehavior": {
       "trayCard": {
@@ -21046,7 +21054,9 @@
         "deleteAutomation": "Delete Automation"
       },
       "tagWebhook": "Webhook",
-      "tagPluginEvent": "Plugin event"
+      "tagPluginEvent": "Plugin event",
+      "tagNotifyOn": "Always notify",
+      "tagNotifyOff": "Alerts off"
     },
     "detail": {
       "manualTrigger": "Manual trigger",
@@ -21208,7 +21218,23 @@
         "configFeishu": "Configure Feishu bot",
         "finishSendToGroup": "Post to Cindy group",
         "groupPickerPlaceholder": "Select group",
-        "groupSenderAssistant": "@Cindy"
+        "groupSenderAssistant": "@Cindy",
+        "reportTiming": "When to report",
+        "reportTimingAlways": "Every run",
+        "reportTimingOnNeed": "Only when needed",
+        "reportTimingAlwaysHint": "Report results after every completed run.",
+        "reportTimingOnNeedHint": "Stay quiet when nothing needs attention; AI reports only when it finds something for you. Failures still notify.",
+        "cindyNotify": "Cindy alerts",
+        "cindyNotifyFollowGlobal": "Follow global ({{state}})",
+        "cindyNotifyStateOn": "On",
+        "cindyNotifyStateOff": "Off",
+        "cindyNotifyOn": "On",
+        "cindyNotifyOff": "Off",
+        "cindyNotifyInheritOnHint": "Follows the global setting — currently alerts in Cindy when a run completes. Even when global alerts are off, AI escalations, failures, and prompts still notify without archiving.",
+        "cindyNotifyInheritOffHint": "Follows the global setting — routine completions stay quiet; AI escalations, failures, and prompts still notify without archiving.",
+        "cindyNotifyOnHint": "Always alert in Cindy on completion, even when global alerts are off.",
+        "cindyNotifyOffHint": "Mute Cindy completion alerts and unread badges on success; failures, prompts, external channels, and archive status are unaffected.",
+        "externalNotify": "External channels"
       },
       "runSession": {
         "label": "Run session",

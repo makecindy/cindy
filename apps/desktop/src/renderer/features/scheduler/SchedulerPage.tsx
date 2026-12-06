@@ -37,6 +37,7 @@ import { cn } from '@/lib/utils';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { toast } from '@/lib/toast';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { useAutomationNotificationSettings } from '@/hooks/useAutomationNotificationSettings';
 import { normalizeWorkingDir } from '@/features/cc-agent/lib/projectGrouping';
 import type {
   Schedule,
@@ -154,6 +155,7 @@ export function SchedulerPage() {
   const statusSyncedFocusIdRef = useRef<string | null>(null);
   const handledEditTokenRef = useRef<string | null>(null);
   const handledScheduleCreateRequestRef = useRef<string | null>(null);
+  const { enabled: globalAutomationNotifyEnabled } = useAutomationNotificationSettings();
 
   // 左侧任务列表 pane 拖拽 resize（与主侧边栏同套机制 → useHorizontalResize）
   // 默认 300，min 240（保证 cell 标题不太早被截），max 480（与主侧边栏对齐）
@@ -757,6 +759,7 @@ export function SchedulerPage() {
               pausedPrBusy={pausedPrBusy}
               onResumeAllPausedPrs={handleResumeAllPausedPrs}
               onCleanMergedPausedPrs={handleCleanMergedPausedPrs}
+              globalAutomationNotifyEnabled={globalAutomationNotifyEnabled}
             />
             {selected && (
               <RunHistoryPane

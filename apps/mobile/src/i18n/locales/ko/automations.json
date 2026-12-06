@@ -99,7 +99,18 @@
     "selectInterval": "반복 간격",
     "hourLabel": "{{value}}시",
     "minuteLabel": "{{value}}분",
-    "intervalHourChip": "{{count}}시간"
+    "intervalHourChip": "{{count}}시간",
+    "reportTiming": "보고 시점",
+    "reportTimingAlways": "매 완료 시",
+    "reportTimingOnNeed": "확인이 필요할 때만",
+    "reportTimingOnNeedHint": "특이 사항이 없으면 조용히 마치고, AI가 확인이 필요하다고 판단할 때만 보고합니다.",
+    "cindyNotify": "Cindy 알림",
+    "cindyNotifyInherit": "전역 따르기",
+    "cindyNotifyOn": "켜기",
+    "cindyNotifyOff": "끄기",
+    "cindyNotifyInheritHint": "해당 컴퓨터의 전역 자동화 완료 알림 설정을 따릅니다. 전역 알림이 꺼져 있어도 AI 보고, 실패, 확인 요청은 계속 알리며 자동 보관되지 않습니다.",
+    "cindyNotifyOnHint": "전역 알림이 꺼져 있어도 완료 시 항상 Cindy 내에서 알립니다.",
+    "cindyNotifyOffHint": "성공 완료 시 Cindy 알림과 읽지 않음 표시를 끕니다. 실패, 확인 요청, 외부 채널 및 보관 상태에는 영향이 없습니다."
   },
   "presentation": {
     "delete": {

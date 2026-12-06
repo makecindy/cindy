@@ -1651,6 +1651,11 @@ export const schedules = sqliteTable(
     notifyDesktop: integer('notify_desktop', { mode: 'boolean' }).notNull().default(true),
     notifyFeishu: integer('notify_feishu', { mode: 'boolean' }).notNull().default(false),
     notifyWecomGroup: integer('notify_wecom_group', { mode: 'boolean' }).notNull().default(false),
+    /**
+     * Per-schedule override for Cindy in-app completion alerts ('inherit' | 'on' | 'off').
+     * NULL preserves pre-upgrade legacy rows (desktop=true -> inherit, desktop=false -> off).
+     */
+    notifyCindy: text('notify_cindy'),
     status: text('status', { enum: ['active', 'paused', 'expired'] })
       .notNull()
       .default('active'),

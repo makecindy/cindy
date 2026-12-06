@@ -99,7 +99,18 @@
     "selectInterval": "Répéter toutes les",
     "hourLabel": "{{value}} h",
     "minuteLabel": "{{value}} min",
-    "intervalHourChip": "{{count}} h"
+    "intervalHourChip": "{{count}} h",
+    "reportTiming": "Quand signaler",
+    "reportTimingAlways": "Chaque exécution",
+    "reportTimingOnNeed": "Uniquement si nécessaire",
+    "reportTimingOnNeedHint": "Reste silencieux s’il n’y a rien à signaler ; l’IA n’alerte que si votre attention est requise.",
+    "cindyNotify": "Alertes Cindy",
+    "cindyNotifyInherit": "Suivre le global",
+    "cindyNotifyOn": "Activé",
+    "cindyNotifyOff": "Désactivé",
+    "cindyNotifyInheritHint": "Suit le réglage global de l’ordinateur. Même si le réglage global est désactivé, les signalements de l’IA, les échecs et les demandes notifient toujours sans archiver.",
+    "cindyNotifyOnHint": "Alerte toujours dans Cindy à la fin, même si le réglage global est désactivé.",
+    "cindyNotifyOffHint": "Coupe les alertes et badges Cindy en cas de succès. Échecs, demandes, canaux externes et archivage restent inchangés."
   },
   "presentation": {
     "delete": {

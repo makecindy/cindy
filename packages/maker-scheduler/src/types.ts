@@ -158,10 +158,79 @@ export type RunStatus = 'running' | 'success' | 'failed' | 'aborted' | 'interrup
  */
 export type JobType = 'prompt' | 'issue-triage';
 
+export type ScheduleCindyNotifyMode = 'inherit' | 'on' | 'off';
+
 export interface ScheduleNotifyConfig {
   desktop: boolean;
   feishu: boolean;
   wecomGroup?: boolean;
+  /**
+   * Per-schedule override for Cindy in-app completion alerts
+   * (desktop toast, Agent Notch, mobile push, sidebar green dot, and app icon badges).
+   * - 'inherit' (or omitted on legacy desktop=true schedules): follow host global setting
+   * - 'on': always alert in Cindy on completion
+   * - 'off': never alert in Cindy on successful completion (including AI-reported runs);
+   *   failures and interactive prompts still alert, and external IM channels are unaffected.
+   */
+  cindy?: ScheduleCindyNotifyMode;
+}
+
+export function normalizeScheduleCindyNotifyMode(
+  value: unknown,
+): ScheduleCindyNotifyMode | undefined {
+  return value === 'inherit' || value === 'on' || value === 'off' ? value : undefined;
+}
+
+/**
+ * Effective per-schedule Cindy completion alert mode.
+ * Schedules without an explicit `notify.cindy` value follow the execution host's global setting (`'inherit'`),
+ * except when `legacyDesktopFalseAsOff` is enabled (Desktop hosts) and `notify.desktop === false`,
+ * preserving pre-upgrade explicit desktop opt-outs.
+ */
+export function effectiveScheduleCindyNotifyMode(
+  notify: Partial<ScheduleNotifyConfig> | undefined,
+  options?: { legacyDesktopFalseAsOff?: boolean },
+): ScheduleCindyNotifyMode {
+  const explicit = normalizeScheduleCindyNotifyMode(notify?.cindy);
+  if (explicit) return explicit;
+  if (options?.legacyDesktopFalseAsOff && notify?.desktop === false) return 'off';
+  return 'inherit';
+}
+
+/**
+ * Resolve whether a successful completion should trigger Cindy in-app completion alerts,
+ * mobile push, sidebar unread green dot, and desktop/mobile app icon badges.
+ *
+ * Rules:
+ * - Explicit single-schedule 'off' suppresses all successful completion alerts (even AI reports).
+ * - Explicit single-schedule 'on' always enables Cindy completion alerts.
+ * - 'inherit' follows `globalEnabled`, except when AI explicitly escalated via
+ *   `schedule_notify_current_run` (`explicitlyReported: true`) so urgent inspection alerts
+ *   are not silently dropped when global routine completion alerts are off.
+ * Failures and interactive prompts (permission / question) are never suppressed here.
+ */
+export function shouldNotifyCindyOnSuccess(
+  notify: Partial<ScheduleNotifyConfig> | undefined,
+  globalEnabled: boolean,
+  options?: { explicitlyReported?: boolean; legacyDesktopFalseAsOff?: boolean },
+): boolean {
+  const mode = effectiveScheduleCindyNotifyMode(notify, options);
+  if (mode === 'off') return false;
+  if (mode === 'on') return true;
+  if (options?.explicitlyReported) return true;
+  return globalEnabled;
+}
+
+/**
+ * Whether a schedule carries an explicit single-schedule override (`on` or `off`)
+ * distinct from following the global setting.
+ */
+export function isScheduleCindyNotifyOverridden(
+  notify: Partial<ScheduleNotifyConfig> | undefined,
+  options?: { legacyDesktopFalseAsOff?: boolean },
+): boolean {
+  const mode = effectiveScheduleCindyNotifyMode(notify, options);
+  return mode === 'on' || mode === 'off';
 }
 
 export const SCHEDULE_GROUP_DELIVERY_SENDERS = ['assistant', 'bot'] as const;
