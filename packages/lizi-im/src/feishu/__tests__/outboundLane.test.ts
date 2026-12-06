@@ -427,6 +427,19 @@ describe('feishu outbound lane routing', () => {
     else expect(body.body.elements[0].content).toBe('<at id="ou_a"></at>,<at id="ou_s"></at>' + protectedText + ' "ping <at id="ou_a"></at>"');
   });
 
+  // #14337: protect the visible mailbox while retaining the original Markdown in the SDK payload.
+  it.each(['reply', 'finalize'])('preserves quoted mailboxes written with character references on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const mail = '&quot;a,@Alex&quot;@example.test / &#34;b,@Alex&#x22;&#64;example.test / &quot;c,**@Alex**&quot;@example.test';
+    const input = mail + ' / &quot;ping @Alex&quot; / @Alex';
+    if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const data = sdk.mock.lastCall![0].data as { content: string };
+    const mention = '<at id="ou_a"></at>';
+    expect(JSON.parse(data.content).body.elements[0].content).toBe(mail + ' / &quot;ping ' + mention + '&quot; / ' + mention);
+  });
+
   // #14337: a semicolon separates recipients in prose, including a formatted label.
   it.each(['send', 'reply', 'finalize'])('mentions semicolon-separated recipients on %s', async route => {
     larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [

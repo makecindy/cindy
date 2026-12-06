@@ -12,7 +12,7 @@ const MAX_MEMBER_PAGES = 20;
 // with replacements only at valid mention positions.
 function markdownSyntax(text: string, format: 'text' | 'markdown') {
   const plain = format === 'text';
-  if (plain ? !/ {4}|\t|`|~{3}|\[/.test(text) : !/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
+  if (plain ? !/ {4}|\t|`|~{3}|\[/.test(text) : !/ {4}|\t|[&\\`[|*_<>]|~{3}/.test(text)) return undefined;
   const protectedSpans: Array<{ start: number; end: number }> = [];
   const paragraphs: Array<{ start: number; end: number }> = [];
   const textSpans: Array<{ start: number; end: number }> = [];
@@ -139,6 +139,36 @@ function quotedMailboxSpans(text: string, domain: RegExp) {
   return spans;
 }
 
+// Match quoted addresses in visible Markdown text and translate their bounds
+// back to the original source. An opaque gap ends the run; adjacent emphasis
+// and link delimiters can be skipped without joining unrelated blocks.
+function renderedMailboxSpans(
+  text: string, syntax: NonNullable<ReturnType<typeof markdownSyntax>>, escapes: MarkdownEscapes, domain: RegExp,
+) {
+  let visible = '';
+  const offsets: number[] = [];
+  let previousEnd = 0;
+  for (let index = syntax.textSpans.length - 1; index >= 0; index--) {
+    const { start, end } = syntax.textSpans[index];
+    if (skipHiddenMarkdown(previousEnd, syntax.hiddenMarkdown) !== start) {
+      visible += '\n';
+      offsets.push(previousEnd);
+    }
+    for (let i = start; i < end;) {
+      const escape = escapes.get(i);
+      const value = escape?.value ?? text[i];
+      visible += value;
+      for (let j = 0; j < value.length; j++) offsets.push(i);
+      i = escape?.end ?? i + 1;
+    }
+    previousEnd = end;
+  }
+  return quotedMailboxSpans(visible, domain).map(({ start, end }) => {
+    const last = offsets[end - 1];
+    return { start: offsets[start], end: escapes.get(last)?.end ?? last + 1 };
+  });
+}
+
 // Pair complete mention elements once, including labels that span lines.
 function mentionTagEnds(text: string) {
   const ends = new Map<number, number>();
@@ -166,13 +196,17 @@ function characterBefore(text: string, offset: number, format: 'text' | 'markdow
 }
 
 // Consume code, existing tags and link destinations before looking for names.
-function mentionCandidates(text: string, format: 'text' | 'markdown') {
+function mentionCandidates(text: string, format: 'text' | 'markdown', escapes?: MarkdownEscapes) {
   const parsed = markdownSyntax(text, format);
   const syntax = format === 'markdown' ? parsed : undefined;
   const blocks = parsed?.protectedSpans ?? [];
   const paragraphs = parsed?.paragraphs ?? [];
   const domain = /(?:\[[^\[\]\\\r\n]+\]|[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*)/uy;
   const mailboxes = quotedMailboxSpans(text, domain);
+  if (syntax && escapes && (text.includes('"') || [...escapes.values()].some(escape => escape.value === '"'))) {
+    for (const span of renderedMailboxSpans(text, syntax, escapes, domain)) mailboxes.push(span);
+    mailboxes.sort((a, b) => a.start - b.start);
+  }
   let mailboxIndex = 0;
   const cells = syntax?.cells ?? [];
   const textSpans = syntax?.textSpans ?? [];
@@ -315,8 +349,8 @@ export async function resolveOutboundMentions(
   let scan;
   let escapes: MarkdownEscapes | undefined;
   try {
-    scan = mentionCandidates(text, format);
-    if (scan.candidates.length && format === 'markdown') escapes = markdownEscapes(text);
+    if (format === 'markdown') escapes = markdownEscapes(text);
+    scan = mentionCandidates(text, format, escapes);
   } catch {
     // Cannot establish protected spans: keep the original message deliverable.
     return text;
