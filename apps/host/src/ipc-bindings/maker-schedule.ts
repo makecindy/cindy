@@ -116,6 +116,13 @@ export const MAKER_SCHEDULE_RESULT_FIELDS = {
     'result.waitingSchedules[]': WAITING_FIELDS,
     'result.deferredSchedules[]': DEFERRED_FIELDS,
   },
+  'maker:schedule:group-delivery': {
+    result: { state: 'required', name: 'optional', senderName: 'optional', sender: 'optional', reason: 'optional', token: 'optional' },
+  },
+  'maker:schedule:group-delivery-targets': {
+    'result[]': { id: 'required', name: 'required', assistantEnabled: 'required', eligibleBuddies: 'required' },
+    'result[].eligibleBuddies[]': { botId: 'required', name: 'required' },
+  },
   'maker:schedule:list': { 'result[]': SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS },
   'maker:schedule:list:v2': { 'result[]': GROUP_SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS },
   'maker:schedule:list-runs': { 'result[]': RUN_FIELDS },
@@ -233,6 +240,8 @@ const CHANNELS: readonly (readonly [string, 'read' | 'write'])[] = [
   ['maker:schedule:get-inflight-count', 'read'],
   ['maker:schedule:get-runtime-state', 'read'],
   ['maker:schedule:get-unread-count', 'read'],
+  ['maker:schedule:group-delivery', 'write'],
+  ['maker:schedule:group-delivery-targets', 'read'],
   ['maker:schedule:list', 'read'],
   ['maker:schedule:list:v2', 'read'],
   ['maker:schedule:list-runs', 'read'],

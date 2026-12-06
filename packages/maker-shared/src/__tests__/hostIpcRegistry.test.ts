@@ -107,6 +107,8 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:schedule:get-runtime-state': '89a69e4e87330873',
   'maker:schedule:get-unread-count': 'f32165eee50f3ad2',
   'maker:schedule:get:v2': '5eb0a975abd5f21b',
+  'maker:schedule:group-delivery': 'c7cdd022e41c0864',
+  'maker:schedule:group-delivery-targets': 'f973d2c1516da19b',
   'maker:schedule:list': 'df31691899fcddf3',
   'maker:schedule:list-runs': '07e8e689432b99f5',
   'maker:schedule:list-runs:v2': '2f3b9691d8f68b90',

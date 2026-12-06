@@ -788,39 +788,18 @@ export function ScheduleFormDialog({
   const feishuBotReady = useFeishuBot().status === 'connected';
   const wecomGroupSettings = useWecomGroupNotificationSettings();
   const wecomGroupReady = wecomGroupSettings.configured && wecomGroupSettings.enabled;
-  const [cindyGroups, setCindyGroups] = useState<
-    Array<{
-      id: string;
-      name: string;
-      assistantEnabled: boolean;
-      ownedBots: Array<{ botId: string; name: string }>;
-    }>
-  >([]);
+  const [cindyGroups, setCindyGroups] = useState<import('@cindy/maker-shared/schedule-types').ScheduleGroupDeliveryTarget[]>([]);
   const [groupPickerOpen, setGroupPickerOpen] = useState(false);
   const [groupSenderPickerOpen, setGroupSenderPickerOpen] = useState(false);
   useEffect(() => {
     if (!open || isProjectAutomationMode || form.executionMode === 'script') return;
     let cancelled = false;
-    void window.electronAPI?.maker
-      ?.listBotGroups?.()
-      .then((res) => {
-        if (cancelled || !res?.ok) return;
-        const active = (res.groups ?? [])
-          .filter((g) => !g.archived && !g.dissolvedAt && g.conversationKind !== 'direct')
-          .map((g) => ({
-            id: g.id,
-            name: g.name,
-            assistantEnabled: g.assistantEnabled !== false,
-            ownedBots: (g.members ?? [])
-              .filter((m) => m.actorKind === 'bot' && m.isOwned === true && !m.assistant && m.status === 'active')
-              .map((m) => ({ botId: m.botId, name: m.name })),
-          }))
-          .filter((g) => g.assistantEnabled || g.ownedBots.length > 0);
-        setCindyGroups(active);
-      })
-      .catch(() => undefined);
+    void window.electronAPI?.maker?.schedule?.groupDeliveryTargets?.()
+      .then(targets => { if (!cancelled) setCindyGroups(targets); })
+      .catch(() => { if (!cancelled) setCindyGroups([]); });
     return () => {
       cancelled = true;
+      setCindyGroups([]);
     };
   }, [open, isProjectAutomationMode, form.executionMode]);
   const selectedCindyGroup = useMemo(
@@ -831,7 +810,7 @@ export function ScheduleFormDialog({
     const gd = form.groupDelivery;
     if (!gd) return '';
     if (gd.sender === 'assistant') return t('scheduler.editor.fields.groupSenderAssistant');
-    const matched = selectedCindyGroup?.ownedBots.find((b) => b.botId === gd.botId);
+    const matched = selectedCindyGroup?.eligibleBuddies.find((b) => b.botId === gd.botId);
     return matched?.name ?? gd.botId ?? t('scheduler.editor.fields.groupSenderAssistant');
   }, [form.groupDelivery, selectedCindyGroup, t]);
   const navigate = useNavigate();
@@ -2286,7 +2265,7 @@ export function ScheduleFormDialog({
                                 }
                                 const first = cindyGroups[0];
                                 if (!first) return;
-                                const defaultBot = !first.assistantEnabled ? first.ownedBots[0] : undefined;
+                                const defaultBot = !first.assistantEnabled ? first.eligibleBuddies[0] : undefined;
                                 setField(
                                   'groupDelivery',
                                   defaultBot
@@ -2326,10 +2305,10 @@ export function ScheduleFormDialog({
                                       const keepBot =
                                         form.groupDelivery?.sender === 'bot' &&
                                         form.groupDelivery.botId &&
-                                        group.ownedBots.some((b) => b.botId === form.groupDelivery?.botId)
+                                        group.eligibleBuddies.some((b) => b.botId === form.groupDelivery?.botId)
                                           ? form.groupDelivery.botId
                                           : undefined;
-                                      const fallbackBot = !group.assistantEnabled ? group.ownedBots[0]?.botId : undefined;
+                                      const fallbackBot = !group.assistantEnabled ? group.eligibleBuddies[0]?.botId : undefined;
                                       const nextBotId = keepBot ?? fallbackBot;
                                       setField(
                                         'groupDelivery',
@@ -2391,7 +2370,7 @@ export function ScheduleFormDialog({
                                     {t('scheduler.editor.fields.groupSenderAssistant')}
                                   </button>
                                 )}
-                                {(selectedCindyGroup?.ownedBots ?? []).map((bot) => (
+                                {(selectedCindyGroup?.eligibleBuddies ?? []).map((bot) => (
                                   <button
                                     key={bot.botId}
                                     type="button"

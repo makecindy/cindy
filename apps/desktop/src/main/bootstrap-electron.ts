@@ -12195,7 +12195,10 @@ app.on('ready', async () => {
   if (getInstanceConfig()) initializeCloudDeviceLinkDefaults(app.getPath('userData'));
   if (!hostClientMode) registerScheduleHandlers(() => {
     try { return getMakerCore(); } catch { return null; }
-  }, () => tryGetBotGroupChatService()?.agentTools);
+  }, () => tryGetBotGroupChatService()?.agentTools, async () => {
+    const result = await tryGetBotGroupChatService()?.listGroups();
+    return result?.ok ? result.groups : [];
+  });
   registerRemoteResourcesIpc();
   initDeviceLinkService({
     taskActivity: getAgentIslandService() ?? undefined,

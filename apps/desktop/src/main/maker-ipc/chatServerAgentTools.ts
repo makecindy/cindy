@@ -125,6 +125,7 @@ export type GroupActorTargetLookup =
 
 export interface GroupChatAgentService {
   defaultGroupForSession(sessionId: string): string | undefined;
+  canPostAsGroupBuddy?(actorId: string, botId: string): boolean;
   resolveSessionGroupBinding(sessionId: string): { groupId: string; threadRootId?: string; sender: 'assistant' } | undefined;
   resolveGroupActorTarget(input: {
     groupId: string;
@@ -375,15 +376,18 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     return undefined;
   }
 
+  function canPostAsGroupBuddy(actorId: string, botId: string): boolean {
+    const profile = ports.localBot?.(actorId);
+    return profile?.id === botId && profile.status === 'active'
+      && (ports.canPostAsBot?.(actorId) ?? true);
+  }
+
   function resolveBotActorInSnapshot(s: Snapshot, botId: string): { actorId: string; actorName: string } | { reason: 'NOT_GROUP_MEMBER' | 'BOT_UNAVAILABLE' } {
     const member = s.members.find(
       m => m.kind === 'bot' && m.state === 'joined' && ports.localBot?.(m.id)?.id === botId,
     );
     if (!member) return { reason: 'NOT_GROUP_MEMBER' };
-    const canPost = ports.canPostAsBot
-      ? ports.canPostAsBot(member.id)
-      : ports.localBot?.(member.id)?.status === 'active';
-    if (!canPost) return { reason: 'BOT_UNAVAILABLE' };
+    if (!canPostAsGroupBuddy(member.id, botId)) return { reason: 'BOT_UNAVAILABLE' };
     return { actorId: member.id, actorName: ports.projection.memberName(member, s.members) };
   }
 
@@ -636,6 +640,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
 
   return {
     defaultGroupForSession,
+    canPostAsGroupBuddy,
     resolveSessionGroupBinding,
 
     async resolveGroupActorTarget(input) {

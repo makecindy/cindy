@@ -250,7 +250,7 @@ async function createBatch5aHarness(t) {
 }
 
 /** Real production scheduler for guard regressions (no Agent ever fires). */
-async function createProductionSchedulerHarness(t) {
+async function createProductionSchedulerHarness(t, groupPorts = {}) {
   t = lifoCleanup(t);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch5a-prod-'));
   const sqlite = new Database(path.join(profileDir, 'scheduler.db'));
@@ -352,6 +352,7 @@ async function createProductionSchedulerHarness(t) {
   let holdFrom = Number.POSITIVE_INFINITY;
   const unusable = () => { throw new Error('This fixture does not run an Agent'); };
   const runtime = createHostScheduler({
+    ...groupPorts,
     readyWaitMs: 50,
     profileHold: () => {
       holdCalls += 1;
@@ -454,6 +455,48 @@ const CREATE_INPUT = {
   useWorktree: false,
   notify: { desktop: true, feishu: false },
 };
+
+test('Host window owns group delivery consent; remote or edited content requires confirmation', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const groupId = '20000000-0000-4000-8000-000000000100';
+  const groupDelivery = { groupId, sender: 'assistant' };
+  const local = { actorId: 'buddy-local', botId: 'local', actorKind: 'bot', status: 'active', isOwned: true, name: 'Local' };
+  const remote = { ...local, actorId: 'buddy-remote', botId: 'remote', name: 'Remote' };
+  let beforeLookup;
+  const service = {
+    canPostAsGroupBuddy: actorId => actorId === local.actorId,
+    resolveGroupActorTarget: async input => {
+      beforeLookup?.();
+      return { ok: true, ...input, actorId: 'assistant-1', actorName: 'Cindy', groupName: 'Fixture Group' };
+    },
+  };
+  const h = await createProductionSchedulerHarness(t, {
+    getGroupChatService: () => service,
+    listScheduleGroupRooms: async () => [
+      { id: groupId, name: 'Fixture Group', members: [local, remote] },
+      { id: 'other', name: 'Other', assistantEnabled: false, members: [remote] },
+    ],
+  });
+  const writes = h.runtime.localWriteOperations;
+  const read = writes['maker:schedule:group-delivery'];
+  const created = await writes['maker:schedule:create']({ ...CREATE_INPUT, groupDelivery });
+  assert.equal((await read(created.id)).state, 'authorized');
+  await writes['maker:schedule:update'](created.id, { prompt: 'Changed result' });
+  const preview = await read(created.id);
+  assert.equal(preview.state, 'confirm');
+  beforeLookup = () => h.setHeld(true);
+  await assert.rejects(() => read(created.id, preview.token), { code: 'PRECONDITION_FAILED' });
+  beforeLookup = undefined;
+  h.setHeld(false);
+  assert.equal((await read(created.id)).state, 'confirm');
+  assert.equal((await read(created.id, preview.token)).state, 'authorized');
+  const remotePlan = await h.runtime.operations['maker:schedule:create']({
+    ...CREATE_INPUT, groupDelivery, notify: { desktop: false, feishu: false },
+  });
+  assert.equal((await read(remotePlan.id)).state, 'confirm');
+  assert.deepEqual(await h.runtime.localOperations['maker:schedule:group-delivery-targets'](), [{
+    id: groupId, name: 'Fixture Group', assistantEnabled: true, eligibleBuddies: [{ botId: local.botId, name: local.name }],
+  }]);
+});
 
 test('maker-schedule: real scheduler and SQLite serve CRUD, runs and unread channels with zero result_mismatch', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createBatch5aHarness(t);

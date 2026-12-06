@@ -1,5 +1,6 @@
 import { scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
+  authorizeSavedCindyGroupSchedule,
   beginScheduledCindyGroupDelivery,
   scheduledCindyGroupTarget,
 } from '../../../desktop/src/main/scheduler-host/cindyGroupDelivery.js';
@@ -22,7 +23,7 @@ import { resolveTeammateScheduleModel } from '../../../desktop/src/main/schedule
 import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
 import { FeishuScheduleStorage as DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/feishuScheduleStorage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
-import { createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
+import { createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
@@ -104,6 +105,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   /** Group chat service for Cindy group scheduled delivery. */
   getGroupChatService?: () => GroupChatAgentService | null | undefined;
+  listScheduleGroupRooms?: Parameters<typeof createScheduleGroupDeliveryWindowOperations>[0]['listRooms'];
 }
 
 const unsupportedScheduleMessage = (feature: string) => `This Host does not yet support ${feature} in scheduled tasks.`;
@@ -663,16 +665,28 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   // the operation can touch SQLite. Owner and readiness guards are identical to the
   // remote path, which keeps its own assertPublicScheduleSource rule.
   const localOperationsFor = (enforceHold: boolean) => {
+    const withScheduler = createWithScheduler(enforceHold);
+    const getService = () => ports.getGroupChatService?.();
     const local = createScheduleOperations({
-      withScheduler: createWithScheduler(enforceHold),
+      withScheduler,
       isRemoteInvoke: () => false,
       captureRequestGuard: captureScheduledOwnerGuard,
       hookPathDeps: hookScript,
       broadcast: ports.publish,
       warn: message => ports.logger.warn?.(message),
+      onGroupDeliverySaved: enforceHold
+        ? plan => authorizeSavedCindyGroupSchedule(plan, 'desktop', getService, assertScheduleFileCleanupAdmitted)
+        : undefined,
+    });
+    const groupDeliveryUi = createScheduleGroupDeliveryWindowOperations({
+      withScheduler, getService,
+      listRooms: ports.listScheduleGroupRooms ?? (async () => []),
+      broadcast: ports.publish,
+      assertWritable: assertScheduleFileCleanupAdmitted,
     });
     return {
       ...local,
+      ...groupDeliveryUi,
       // The window's automation form has no desktop-notification control and
       // always sends its Desktop default. Save the routes this Host delivers,
       // as project rows do, instead of refusing the whole automation.
@@ -765,6 +779,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         supportsScheduleAgentDeviceSelection: ready && !!ports.agentLocation,
         supportsScheduleLocalModelSelection: ready,
         supportsScheduleModelGroup: ready,
+        supportsScheduleGroupDelivery: ready,
         supportsScheduleDesktopNotification,
       };
     },

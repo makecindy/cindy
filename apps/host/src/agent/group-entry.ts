@@ -584,22 +584,23 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     assertCurrent();
     return result;
   };
+  async function ensureAgentToolsReady() {
+    const nextIdentity = await identity();
+    if (latestIdentity && latestIdentity.self !== nextIdentity.self) {
+      personalList = createConversationListState();
+      personalListSyncedAt = -Infinity;
+    }
+    latestIdentity = nextIdentity;
+    if (
+      chatGroupCapabilities(latestIdentity.me).supportsListRemoval &&
+      now() - personalListSyncedAt >= LIST_TTL_MS
+    ) {
+      await personalList.sync((route, method, body) => agentRequest(route, method, body));
+      personalListSyncedAt = now();
+    }
+  }
   const agentTools = createChatServerAgentTools({
-    async ensureReady() {
-      const nextIdentity = await identity();
-      if (latestIdentity && latestIdentity.self !== nextIdentity.self) {
-        personalList = createConversationListState();
-        personalListSyncedAt = -Infinity;
-      }
-      latestIdentity = nextIdentity;
-      if (
-        chatGroupCapabilities(latestIdentity.me).supportsListRemoval &&
-        now() - personalListSyncedAt >= LIST_TTL_MS
-      ) {
-        await personalList.sync((route, method, body) => agentRequest(route, method, body));
-        personalListSyncedAt = now();
-      }
-    },
+    ensureReady: ensureAgentToolsReady,
     selfId: () => latestIdentity?.self ?? '',
     supportsMessageSearch: () => (latestIdentity?.me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1,
     supportsListRemoval: () => latestIdentity ? chatGroupCapabilities(latestIdentity.me).supportsListRemoval : false,
@@ -670,6 +671,13 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   });
   return { ...provider, refreshExecution, stopExecution,
     agentTools: hostAgentTools,
+    async listScheduleGroupRooms() {
+      const current = captureScope();
+      await ensureAgentToolsReady();
+      const groups = await listGroups();
+      if (!current()) throw new Error('OWNER_CHANGED');
+      return groups.filter(group => !personalList.hidden(group.id));
+    },
     executionReady: () => execution?.current() === true,
     settleLaneTurn: (terminal: BotGroupLaneTerminal) => execution?.settleLaneTurn(terminal),
     isTaskCardOpener: (taskId: string, openerTaskId: string) => execution?.isTaskCardOpener(taskId, openerTaskId) === true,

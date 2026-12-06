@@ -416,6 +416,46 @@ export const MAKER_SCHEDULE_IPC: readonly HostIpcEntry[] = [
     result: { ...SCHEDULE_GROUP, nullable: true },
   },
   {
+    channel: 'maker:schedule:group-delivery',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [ID, OPTIONAL_STRING],
+    result: {
+      type: 'object',
+      nullable: true,
+      properties: {
+        state: { type: 'string', enum: ['confirm', 'authorized', 'unavailable'] },
+        name: OPTIONAL_STRING,
+        senderName: OPTIONAL_STRING,
+        sender: { type: 'string', enum: ['assistant', 'bot'], optional: true },
+        reason: OPTIONAL_STRING,
+        token: OPTIONAL_STRING,
+      },
+    },
+  },
+  {
+    channel: 'maker:schedule:group-delivery-targets',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [],
+    result: { type: 'array', items: {
+      type: 'object',
+      properties: {
+        id: ID,
+        name: { type: 'string' },
+        assistantEnabled: { type: 'boolean' },
+        eligibleBuddies: { type: 'array', items: {
+          type: 'object',
+          properties: { botId: ID, name: { type: 'string' } },
+        } },
+      },
+    } },
+  },
+  {
     channel: 'maker:schedule:list',
     contractVersion: 1,
     audience: ['local'],

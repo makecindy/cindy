@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { Schedule } from '@cindy/maker-scheduler';
-import { isBotGroupNoReplyText, parseBotGroupThreadRouteKey } from '../../shared/botGroupChat.js';
+import type { ScheduleGroupDeliveryTarget } from '@cindy/maker-shared/schedule-types';
+import { isBotGroupNoReplyText, parseBotGroupThreadRouteKey, type BotGroupSummary } from '../../shared/botGroupChat.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { imText } from '../im/shared/imText.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
@@ -27,6 +28,25 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const log = createLogger('scheduled-cindy-group-delivery');
 
 export type GroupServiceGetter = () => GroupChatAgentService | null | undefined;
+
+export function projectCindyGroupDeliveryTargets(
+  rooms: readonly BotGroupSummary[],
+  service: GroupChatAgentService | null | undefined,
+): ScheduleGroupDeliveryTarget[] {
+  if (!service) return [];
+  const targets: ScheduleGroupDeliveryTarget[] = [];
+  for (const group of rooms) {
+    if (group.archived || group.dissolvedAt || group.conversationKind === 'direct') continue;
+    const assistantEnabled = group.assistantEnabled !== false;
+    const eligibleBuddies = (group.members ?? []).filter(member => member.actorKind === 'bot' && !member.assistant
+      && member.status === 'active' && !!member.actorId && service.canPostAsGroupBuddy?.(member.actorId, member.botId))
+      .map(member => ({ botId: member.botId, name: member.name }));
+    if (assistantEnabled || eligibleBuddies.length) {
+      targets.push({ id: group.id, name: group.name, assistantEnabled, eligibleBuddies });
+    }
+  }
+  return targets;
+}
 
 export type CindyGroupPlanActor =
   | 'desktop'
@@ -199,6 +219,7 @@ export async function confirmCindyGroupDelivery(
   schedule: Schedule,
   token: string,
   getService: GroupServiceGetter,
+  assertWritable?: () => void,
 ): Promise<void> {
   const account = currentAccount();
   const route = await resolveScheduledCindyGroupRoute(schedule, getService);
@@ -217,7 +238,7 @@ export async function confirmCindyGroupDelivery(
   const canonicalRoute = toCanonicalRoute(route);
   const fingerprint = groupDeliveryFingerprint(schedule, canonicalRoute);
   if (confirmationToken(fingerprint) !== token) throw new Error('GROUP_ROUTE_CHANGED');
-  await writeGroupScheduleGrant(schedule.id, fingerprint, account.check, canonicalRoute);
+  await writeGroupScheduleGrant(schedule.id, fingerprint, account.check, canonicalRoute, { assertWritable });
 }
 
 /**
@@ -228,6 +249,7 @@ export async function authorizeSavedCindyGroupSchedule(
   schedule: Schedule,
   actor: CindyGroupPlanActor,
   getService: GroupServiceGetter,
+  assertWritable?: () => void,
 ): Promise<void> {
   if (!actor || (actor !== 'desktop' && !actor.check())) return;
   try {
@@ -246,6 +268,7 @@ export async function authorizeSavedCindyGroupSchedule(
         if (actor !== 'desktop' && !actor.check()) throw new Error('GROUP_ROUTE_CHANGED');
       },
       canonicalRoute,
+      { assertWritable },
     );
   } catch {
     log.warn('Scheduled Cindy group delivery could not be authorized; confirmation remains available in plan details.');

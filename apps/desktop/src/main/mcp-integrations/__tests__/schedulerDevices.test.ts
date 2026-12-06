@@ -162,6 +162,28 @@ describe('desktop scheduler cross-device transport', () => {
     ]);
   });
 
+  it.each([
+    ['create', false, false], ['create', true, false],
+    ['update', false, false], ['update', true, false],
+    ['update', false, true], ['update', true, true],
+  ] as const)('negotiates group delivery before %s (supported=%s, clear=%s)', async (op, supported, clear) => {
+    const { remote, invoke } = setup();
+    invoke.mockImplementation(async (_device, channel) => ({
+      ok: true,
+      result: channel === 'maker:get-capabilities'
+        ? { supportsRemoteScheduleDirectoryCheck: true, ...(supported ? { supportsScheduleGroupDelivery: true } : {}) }
+        : { id: 's1' },
+    }));
+    const groupDelivery = clear ? null : { groupId: 'group-1', sender: 'assistant' };
+    const patch = { groupDelivery };
+    const result = await remote.invoke('mac', op, op === 'create' ? [patch] : ['s1', patch]);
+    expect(result.ok).toBe(supported);
+    expect(invoke.mock.calls.map(([, channel]) => channel))
+      .toEqual(['maker:get-capabilities', ...(supported ? [`maker:schedule:${op}`] : [])]);
+    if (supported) expect(invoke.mock.calls.at(-1)?.[2][op === 'create' ? 0 : 1]).toMatchObject(patch);
+    else expect(result).toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
+  });
+
   // docs/product-rules/plugin-event-triggers.md, unit: plugin events need no account on the
   // target, but a target that predates them would reject the unknown source after the write.
   it.each([

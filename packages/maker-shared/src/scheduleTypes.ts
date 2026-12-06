@@ -12,6 +12,13 @@ export interface RemoteScheduleNotifyConfig {
   wecomGroup?: boolean;
 }
 
+export interface ScheduleGroupDeliveryTarget {
+  id: string;
+  name: string;
+  assistantEnabled: boolean;
+  eligibleBuddies: Array<{ botId: string; name: string }>;
+}
+
 export interface RemoteScheduleGroupDelivery {
   groupId: string;
   threadRootId?: string;
