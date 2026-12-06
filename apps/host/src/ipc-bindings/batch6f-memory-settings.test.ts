@@ -71,6 +71,7 @@ async function fixture(context: TestContext) {
   let runtimeReady = true;
   let codexApply: (() => Promise<void>) | null = null;
   const calls: Array<[string, boolean]> = [];
+  const changed = t.mock.fn();
   const runtime: NonNullable<ReturnType<MakerMemorySettingsDeps['memorySettings']['getRuntime']>> = {
     manager,
     maker: {
@@ -91,6 +92,7 @@ async function fixture(context: TestContext) {
   };
   const memorySettings = {
     profileDir, getRuntime: () => runtimeReady ? runtime : null,
+    onChanged: changed,
     readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
     profileHoldGeneration: () => generation,
     assertWritable: () => { if (held) throw holdError('Fixture hold'); },
@@ -126,7 +128,7 @@ async function fixture(context: TestContext) {
     const absolute = path.join(profileDir, file);
     return [file, fs.statSync(absolute).isFile() ? fs.readFileSync(absolute) : null];
   });
-  return { profileDir, ownerRoot, settingsFile, manager, proxy, invoke, switchOwner, fingerprint, calls, runtime, entries, outcomes,
+  return { profileDir, ownerRoot, settingsFile, manager, proxy, invoke, switchOwner, fingerprint, calls, runtime, entries, outcomes, changed,
     setHeld: (next: boolean) => { held = next; generation++; },
     isHeld: () => held, holdGeneration: () => generation,
     replaceDb: () => setCurrentDbClient(database, OWNER),
@@ -361,6 +363,25 @@ test('Codex hold recovery fences dispatch after initialization and deduplicates 
   started.resolve({} as Initialized);
   await switched;
   assert.equal(sent.length, 3);
+});
+
+test('a native Codex failure cannot undo the committed receipt or suppress its notification', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.invoke(MIGRATE, false, OWNER)).status, 200);
+  f.changed.mock.resetCalls();
+  const rejectApply: typeof f.runtime.codex.setMemory = async (_enabled, options) => {
+    options?.beforeDispatch?.();
+    throw new Error('Synthetic rejection from the live Codex app-server');
+  };
+  const apply = t.mock.method(f.runtime.codex, 'setMemory', rejectApply);
+  const receipt = await f.invoke(SET, 'codex', false);
+  assert.equal(receipt.status, 200);
+  assert.equal(receipt.body.result.effective, 'next-session');
+  assert.equal(receipt.body.result.customizedKeys.includes('codex'), true);
+  assert.equal(apply.mock.callCount(), 1);
+  assert.equal(f.changed.mock.callCount(), 1);
+  assert.equal(JSON.parse(fs.readFileSync(f.settingsFile, 'utf8')).codex, false);
+  assert.equal((await f.invoke(GET)).body.result.codex, false);
 });
 
 test('a committed Codex toggle cannot dispatch after a profile hold cycle during app-server initialization', async t => {

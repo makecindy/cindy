@@ -6,8 +6,11 @@ import {
   MEMORY_SETTINGS_KEYS, memorySettingsPublicState, type MemorySettings,
 } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
 import { OverrideSettingsError } from '../../../desktop/src/main/maker-host/override-settings-file.js';
+import { createMakerLogger } from '../../../desktop/src/main/maker-host/logger-adapter.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/profileRegistryModel.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+
+const logger = createMakerLogger('host-memory-settings');
 
 type NativeAgent = 'claude-code' | 'codex' | 'pi';
 type Change =
@@ -136,7 +139,11 @@ export async function commitHostMemorySettings(input: {
     if (change.kind === 'native') {
       if (change.agent === 'codex') {
         if (runtime.maker.listAvailableAgents().includes('codex')) {
-          effective = (await setCodex(change.enabled && !maker, canApplyAdmittedCodex))?.effective ?? 'next-session';
+          try {
+            effective = (await setCodex(change.enabled && !maker, canApplyAdmittedCodex))?.effective ?? 'next-session';
+          } catch {
+            logger.warn('Committed Codex memory setting will apply on the next session');
+          }
         }
       } else {
         await setAgent(change.agent, change.enabled && (change.agent === 'pi' || !maker));
