@@ -5949,6 +5949,7 @@
       "aria": "Log out"
     },
     "memory": {
+      "migrationPending": "Memory settings are waiting to migrate.",
       "title": "Memory",
       "description": "Powers workspace-scoped memory. After changing settings you usually need to start a new agent session for it to take effect. If memory misbehaves, click Reset or turn it off.",
       "maker": {

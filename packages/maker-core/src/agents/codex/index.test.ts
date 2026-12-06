@@ -2354,9 +2354,10 @@ describe('CodexAgent permissions', () => {
         keyOverride: 'local-review:session-review',
       }),
     );
-    expect(host.request).toHaveBeenCalledWith(Method.ExperimentalFeatureEnablementSet, {
-      enablement: { memories: false },
-    });
+    expect(host.request.mock.calls.map(([method, params]) => [method, params])).toContainEqual([
+      Method.ExperimentalFeatureEnablementSet,
+      { enablement: { memories: false } },
+    ]);
 
     const threadStart = host.request.mock.calls.find(
       ([method]) => method === Method.ThreadStart,

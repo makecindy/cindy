@@ -199,7 +199,7 @@ import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHos
 import { readAdoptedSessionState } from './credentials/session.mjs';
 import { hostAccountVaultLock, HostRefreshDeferredError, HostSessionMissingError, refreshHostSession } from './auth/refresh.mjs';
 import { configureHostOwner, readClaudeSubscriptionState } from './agent/claude-auth.mjs';
-import { attachAgentsToMakerMemory, type createHostMemoryManager } from './agent/memory.mjs';
+import { attachAgentsToMakerMemory, refreshHostMakerMemorySettings, type createHostMemoryManager } from './agent/memory.js';
 import { createHostAgentGraph } from './agent/runtime.js';
 import { createHostPiKernelManager, createHostPiKernelProvider } from './agent/pi-kernel.js';
 import { createHostReviewContextResolver } from './agent/review-context.js';
@@ -736,6 +736,8 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
     getPlugins: () => plugins, refreshPlugins: () => pluginGateway?.refresh(),
     setState: state => { runtime.coexistence = state; },
     onInputReleased() {
+      publishMemorySettingsChanged();
+      void agentGraph?.refreshNativeMemoryAfterHold().catch(error => hostLog.warn('native memory reapply postponed', { error }));
       refreshCompanionRuntime?.();
       // A Pi receipt retry held while the desktop used the profile runs now (agent/usage-recording.ts).
       usageRecording.onProfileReleased();
@@ -1759,9 +1761,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       reviewOneShot: (...args) => memoryReview?.reviewOneShot(...args) ?? Promise.resolve(null),
     } });
     makerMemory = memory.manager;
-    // Flip the flag before the agents are built: their runtimeConfig snapshots it
-    // at construction, and native-agent syncoff needs the agents that do not exist yet.
-    if (makerMemory.isEnabled()) await makerMemory.enable({ skipAgentSync: true });
     mcpRuntime = createHostMcpRuntime({ appServerIds: pluginGateway.appServerIds,
       getRemoteMcpBridgeToken: providerConfig.remoteBridgeToken });
     const hostModelRequestPolicy = createRuntimeModelRequestProxyPolicy({
@@ -1798,6 +1797,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     ownerMcpDuplicates = createHostMcpDuplicateChoices(pluginGateway.customMcp, {
       assertWritable: () => assertHostIpcWritable(),
     });
+    refreshHostMakerMemorySettings(makerMemory, dataDir, ownerId);
     agentGraph = createHostAgentGraph({
       deviceLink: () => deviceLink,
       appVersion: layout.version,
@@ -1837,6 +1837,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
       // Coexistence plan A: reading a login state writes nothing the desktop shares (agent/runtime.ts).
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
+      profileHoldGeneration: inputQueue.profileHoldGeneration,
       assertWritable: () => {
         if (isAppSessionBoundaryPending()) {
           throwIpcError('OWNER_CHANGED', 'Active account is switching');
@@ -2265,6 +2266,10 @@ const touchUserSend = createHostTouchUserSend({
   broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
 });
 const inputQueue = createInputQueue({
+  beforeProfileReopen: () => {
+    const ownerId = getActiveAppSession().dataOwnerId;
+    if (makerMemory && ownerId) refreshHostMakerMemorySettings(makerMemory, profileDir, ownerId);
+  },
   beforeGoalStop: (id: string) => hostGoal.beforeStop(id),
   goalInputIdle: (id: string) => hostGoal.inputIdle(id),
   retireGoals: () => { hostGoal.retire(); },
@@ -2842,6 +2847,13 @@ const commitClientProvisionalSession = createHostProvisionalSessionCommit({
   ...taskWriteAdmission,
   drafts: sessionDraftPorts,
 });
+function publishMemorySettingsChanged() {
+  const owner = getActiveDataOwnerPushStamp();
+  if (owner.dataOwnerId && !isAppSessionBoundaryPending()) {
+    eventHub.publish({ type: 'settings_changed', domain: 'memory', value: owner });
+  }
+}
+
 const companionProfilePorts: Omit<HostCompanionProfilePorts, 'onChanged'> & {
   readProviderViews: () => Promise<ProviderView[]>;
 } = {
@@ -2874,6 +2886,7 @@ const botDirectory = createHostBotProfiles({
     ipcLog.warn('provider projection unavailable while reading companion directory', { error: String(error) });
   },
 });
+
 /** Registered desktop IPC channels; local bearer callers only (see ipc-route.mjs). */
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -2890,6 +2903,23 @@ const ipcRoute = createSkillhubHostIpcRoute({
       profileDir,
       manifestBaseUrl: () => process.env.XDT_CDN_BASE_URL?.trim() || readAuthEndpoints(resolveHostRegion()).cdnBaseUrl,
     }),
+    memorySettings: {
+      ...taskWriteAdmission,
+      profileDir,
+      onChanged: publishMemorySettingsChanged,
+      getRuntime: () => {
+        const graph = agentGraph;
+        if (!graph || !makerMemory) return null;
+        const restart = graph.deferredCodexRestart;
+        return { maker: graph.maker, manager: makerMemory, codex: {
+          setMemory: (enabled, options) => graph.codex?.setMemory(enabled, options)
+            ?? Promise.resolve({ effective: 'next-session' }),
+          schedule: (reason, apply) => restart.schedule(reason, apply),
+          isPending: () => restart.isPending(),
+          flushBeforeLocalCodexSessionStart: () => restart.flushBeforeLocalCodexSessionStart(),
+        } };
+      },
+    },
     getSshPool: () => hostSshPool,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],

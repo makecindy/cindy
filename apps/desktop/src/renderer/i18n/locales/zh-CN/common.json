@@ -5888,6 +5888,7 @@
       "aria": "退出登录"
     },
     "memory": {
+      "migrationPending": "记忆设置等待迁移。",
       "title": "记忆",
       "description": "提供按工作区区分的记忆。修改设置后通常需要新建 Agent 会话才会生效；如果记忆出现异常，可以点击「重置」或将其关闭。",
       "maker": {

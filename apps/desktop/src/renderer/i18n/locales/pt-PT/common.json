@@ -6027,6 +6027,7 @@
       "aria": "Terminar sessão"
     },
     "memory": {
+      "migrationPending": "As definições de memória estão a aguardar a migração.",
       "title": "Memória",
       "description": "Ativa a memória por espaço de trabalho. Após alterar as definições, geralmente é necessário iniciar uma nova sessão do Agent para que tenham efeito. Se a memória não funcionar corretamente, clique em Repor ou desative-a.",
       "maker": {
