@@ -340,6 +340,16 @@ await cindy.host.call('cindy_helper', 'set_provider_share_model_access', {
 获得分享者的管理权限。未装配供应商分享服务的 Host 不提供这些工具。
 共享任务中的 Agent 按任务权限可管理主人的分享成员。
 
+`settings` 组还提供供应组与供应商级开关，规则与设置页相同，改的是供应商所在电脑上的全局设置：
+`configure_provider_group({providerId,device?,change})` 的 `change.action` 为 `get`、`candidates`、
+`save`(选法 `expiring`/`order`、`autoSwitch`、`allowFast`、`add` 候选 key、`remove`、`update` 成员的
+`paused`/`limit`/`weight`、`order`)或 `delete`。`save` 与 `delete` 按刚读到的组条件写入，期间组被改过时返回
+`PROVIDER_GROUP_CHANGED` 且不写入；提交前被拒绝的修改返回 `INVALID_CHANGE`。
+`configure_provider_policy({providerId,device?,change})` 用 `{action:'get'}` 读取 `allowFast` 与
+`shareVisibility`，用 `{action:'set',setting:'allowFast',value}` 或
+`{action:'set',setting:'shareVisibility',value:{quota?,usage?}}` 修改；供应商没有 Fast 开关时返回
+`UNSUPPORTED_CAPABILITY`。返回给插件的组视图与候选沿用 `get_provider_group` 的投影，不含订阅账号身份。
+
 ### 读取订阅用量
 
 声明 `"agent": { "hostTools": ["usage"] }`，安装或扩权更新获准后调用：

@@ -18,7 +18,9 @@
  *    turn」,只增不减(用户 ack 后永久消失),所以只在启动首拉一次,清除靠
  *    sessions:patched 里的 lastTurnEndedAt(用户点「继续 / 忽略」、其它窗口或
  *    device-link 控制端的 ack)。查询本身带 startedAt < bootAt 守卫,即使被运行时
- *    调用也不会把正在跑的 turn 算进来。
+ *    调用也不会把正在跑的 turn 算进来。重启后正在自动继续的中断不进首拉结果(侧栏
+ *    显示「等待自动继续」);自动继续失败或放弃时 main 推送带 interruptedTurnStartedAt
+ *    的补丁,这里据此补上红点。
  *  - **错误尾行腿**(errorTailPending):参与每轮重算，也包含末尾 Make 卡片的原生失败。
  *    它与 turn 是否在跑无关 ——
  *    turn 一跑起来就插入新的 user 行,error 行不再是尾行,自然不命中。
@@ -245,7 +247,21 @@ export function usePendingAlertAttention(): void {
     if (!sessionsPush) return;
     return sessionsPush.onPatched(({ sessionId, patch }, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
-      if (patch && typeof patch === 'object' && 'lastTurnEndedAt' in patch) {
+      if (!patch || typeof patch !== 'object') return;
+      if (patch.status === 'archived' || patch.status === 'deleted' || typeof patch.hiddenAt === 'string'
+        || (patch.autoContinuePending === true && patch.interruptedTurnStartedAt === null)) {
+        noteInterruptedAck(sessionId);
+        return;
+      }
+      // The host withholds interruptions it is continuing automatically after restart
+      // ("waiting to continue") and pushes the generation back when that continuation fails.
+      if (typeof patch.interruptedTurnStartedAt === 'number' && !('lastTurnEndedAt' in patch)) {
+        _interruptedAckedEarly.delete(sessionId);
+        _interruptedOwned.add(sessionId);
+        markAlert(sessionId);
+        return;
+      }
+      if ('lastTurnEndedAt' in patch || (patch.autoContinuePending === false && typeof patch.clearedAt === 'string')) {
         noteInterruptedAck(sessionId);
         // 批量恢复不必打开任务视图。旧错误尾行可能仍在启动账本里，
         // 不能仅因它还被认领就永远保留红点；在 durable ack 后复核真源。

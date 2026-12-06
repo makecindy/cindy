@@ -17,14 +17,8 @@ export function deriveAllowedSkillhubProjectRoots(
   )];
 }
 
-/**
- * Project roots that Main currently owns through active local project sessions.
- * Renderer-provided SkillHub scan requests must be a subset of this catalogue.
- */
-export async function listAllowedSkillhubProjectRoots(
-  requestedAliases?: Map<string, string>,
-): Promise<string[]> {
-  const rows = await getDbClient().drizzle
+function activeProjectRows() {
+  return getDbClient().drizzle
     .select({ workingDir: sessions.workingDir, projectDir: sessions.projectDir })
     .from(sessions)
     .where(
@@ -36,6 +30,21 @@ export async function listAllowedSkillhubProjectRoots(
         isNull(sessions.remoteHostId),
       ),
     );
+}
+
+/** Host's in-process SQLite handle supports synchronous authorization at commit. */
+export function listAllowedSkillhubProjectRootsSync(): string[] {
+  return deriveAllowedSkillhubProjectRoots(activeProjectRows().all().map(row => row.workingDir));
+}
+
+/**
+ * Project roots that Main currently owns through active local project sessions.
+ * Renderer-provided SkillHub scan requests must be a subset of this catalogue.
+ */
+export async function listAllowedSkillhubProjectRoots(
+  requestedAliases?: Map<string, string>,
+): Promise<string[]> {
+  const rows = await activeProjectRows();
 
   const roots = deriveAllowedSkillhubProjectRoots(rows.map((row) => row.workingDir));
   if (process.platform === 'win32' && requestedAliases?.size) {

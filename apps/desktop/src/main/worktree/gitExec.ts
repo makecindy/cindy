@@ -110,6 +110,8 @@ export interface GitExecOpts {
   /** Optional absolute performance.now() deadline shared by ownership repair and retries. */
   deadlineAtMs?: number;
   signal?: AbortSignal;
+  /** Synchronous admission check before starting each Git subprocess. */
+  assertBeforeSpawn?: () => void;
   /** Called immediately after the git child is spawned. */
   onSpawn?: (pid: number) => void;
   /** Optional streaming callback invoked for each CR/LF-delimited stderr line (best-effort; errors ignored). */
@@ -309,6 +311,7 @@ function execFileOnce(
 ): Promise<GitExecResult> {
   const pending = new Promise<GitExecResult>((resolve, reject) => {
     opts?.signal?.throwIfAborted();
+    opts?.assertBeforeSpawn?.();
     const remaining = remainingDeadlineMs(opts?.deadlineAtMs, args);
     const timeoutMs = remaining === undefined ? opts?.timeoutMs
       : Math.min(remaining, opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : remaining);

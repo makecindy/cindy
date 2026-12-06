@@ -190,6 +190,8 @@ export async function fetchGitlabMrStatus(
     base_branch: mr.target_branch,
     conflicts: typeof mr.has_conflicts === 'boolean' ? mr.has_conflicts : null,
     unresolved_count: sameHead ? extra?.unresolved_count : null,
+    comment_count:
+      Number.isSafeInteger(mr.user_notes_count) && mr.user_notes_count >= 0 ? mr.user_notes_count : null,
     checks: sameHead ? extra?.checks : null,
     metadata: {
       merged_at: mr.merged_at,

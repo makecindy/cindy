@@ -152,6 +152,7 @@ export interface BotGroupChatServiceDeps {
     /** Project selected on the executing device (§7.5); chat-only lanes use a separate cwd. */
     projectDir?: string;
     continueConversation?: boolean;
+    modelRoute?: import('../../shared/groupBotSettings.js').GroupBotModelRouteOverride | null;
   }) => Promise<LaneResult>;
   refineTopicTitle?: (sessionId: string, initialTitle: string | undefined, topic: GroupTaskTopic) => void;
   /** Live native context identity; absent/unknown means background must be restored. */

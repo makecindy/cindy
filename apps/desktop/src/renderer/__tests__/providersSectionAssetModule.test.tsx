@@ -374,6 +374,104 @@ it('explains that Bailian must be connected without blaming the model API key', 
   expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.connect' })).toBeTruthy();
 });
 
+// Unit/jsdom: Settings renders monthly quota and credit details from the same snapshot.
+it('shows Command Code monthly credits only when the provider reports the grant', async () => {
+  const provider = {
+    id: 'command-code',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+  const now = Date.now();
+  const weekly = { id: 'weekly', usedPercent: 53, resetsAt: null };
+  const monthly = { id: 'monthly', usedPercent: 25, resetsAt: now + 86_400_000 };
+  const fetchProviderAccountUsage = vi.fn();
+  const ready = {
+    status: 'ready', stale: false, snapshot: {
+      kind: 'command-code-quota', planId: 'goat', fetchedAt: now,
+      monthlyCredits: 75, monthlyCreditsGranted: 100, windows: [weekly, monthly],
+    },
+  };
+  fetchProviderAccountUsage.mockResolvedValue(ready);
+  (window as unknown as { electronAPI: unknown }).electronAPI = { maker: { fetchProviderAccountUsage } };
+  const known = render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('75%')).toBeTruthy();
+  expect(screen.getByText('GOAT')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.commandCode.creditsLine')).toBeTruthy();
+  known.unmount();
+
+  fetchProviderAccountUsage.mockResolvedValue({
+    ...ready, snapshot: { ...ready.snapshot, monthlyCreditsGranted: null, windows: [weekly] },
+  });
+  render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('47%')).toBeTruthy();
+  expect(screen.queryByText('providerAccountUsage.commandCode.creditsLine')).toBeNull();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard 渲染 MiMo Token Plan 档位、余量、
+//   credits 明细、官网用量入口和鉴权错误，并在传入远端 reader（云端设置跨版本场景）时不渲染。
+// - 需求依据：小米 MiMo Token Plan 个人版供应商设置页配额卡接入。
+// - 现有覆盖缺口：此前无 ProviderAccountUsageModule 的 MiMo 分支单测。
+// - 最小失败输入与 tier：ready / unavailable(auth) 快照与 remote reader；unit/jsdom。
+it('renders MiMo Token Plan quota, dashboard action, auth error, and hides on remote reader', async () => {
+  const openExternal = vi.fn(async () => undefined);
+  const fetchProviderAccountUsage = vi.fn(async () => ({
+    status: 'ready' as const,
+    stale: false,
+    agent: 'codex' as const,
+    snapshot: {
+      kind: 'mimo-token-plan-quota' as const,
+      planCode: 'pro',
+      periodStartAt: Date.now() - 86_400_000,
+      resetsAt: Date.now() + 15 * 86_400_000,
+      totalCredits: 10_000_000,
+      usedCredits: 1_500_000,
+      remainingCredits: 8_500_000,
+      usedPercent: 15,
+      autoRenew: true,
+      fetchedAt: Date.now(),
+    },
+  }));
+  (window as unknown as { electronAPI: unknown }).electronAPI = {
+    openExternal,
+    maker: {
+      fetchProviderAccountUsage,
+      onProvidersChanged: vi.fn(() => () => undefined),
+    },
+  };
+  const mimoProvider = {
+    id: 'xiaomi-mimo-token-plan-cn',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+
+  const { unmount } = render(<ProviderAccountUsageModule provider={mimoProvider} />);
+  expect(await screen.findByText('85%')).toBeTruthy();
+  expect(screen.getByText('PRO')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.mimo.creditsLine')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.mimo.resetsAt')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'providerAccountUsage.mimo.usage' }));
+  expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://platform.xiaomimimo.com/#/console/plan-manage');
+  unmount();
+
+  const remoteView = render(
+    <ProviderAccountUsageModule
+      provider={mimoProvider}
+      reader={vi.fn(async () => ({ status: 'unsupported' as const }))}
+    />,
+  );
+  expect(remoteView.container.firstChild).toBeNull();
+  remoteView.unmount();
+
+  fetchProviderAccountUsage.mockResolvedValueOnce({ status: 'unavailable', error: 'auth' } as never);
+  render(<ProviderAccountUsageModule provider={mimoProvider} />);
+  expect(await screen.findByText('providerAccountUsage.mimo.error.auth')).toBeTruthy();
+});
+
 describe('ProvidersSection — Cindy AI 账户资产模块', () => {
   it.each(['Cindy AI · 个人', 'Cindy AI · 心动', 'Cindy AI · Example Studio'])(
     'shows the source name %s in the provider list and detail header', async (name) => {
