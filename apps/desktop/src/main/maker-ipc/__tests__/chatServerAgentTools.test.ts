@@ -10,7 +10,7 @@ import { createGroupChatToolCallbacks } from '../../mcp-integrations/groupChatTo
 
 /*
 测试价值
-- 生产入口与可观察结果：createChatServerAgentTools + createGroupChatToolCallbacks + createGroupToolAuthorityRegistry + SQLite DbClient；验证群列表单次请求、群名与默认群上下文解析（@Cindy 任务、群任务卡、Bot 群专线、Orca Worker 继承）、云端全文检索与旧服回退、消息上下文/批量/话题归一化读取、人类本人身份发言/引用防循环（不自动唤醒被引用 Bot）、新建/回复话题并贴回主群、点/撤表情及非主人群轮次硬拦截。
+- 生产入口与可观察结果：createChatServerAgentTools + createGroupChatToolCallbacks + createGroupToolAuthorityRegistry + SQLite DbClient；验证群列表单次请求、群名与默认群上下文解析（@Cindy 任务、群任务卡、Bot 群专线、Orca Worker 继承）、云端全文检索与旧服回退、消息上下文/批量/话题归一化读取、人类本人身份发言/引用防循环（不自动唤醒被引用 Bot）、新建/回复话题并贴回主群、点/撤表情及非本人群轮次硬拦截。
 - Bug／规则依据：docs/dev-rules/server-channel-review.md（禁止 list_groups 触发 N+1 snapshot）、docs/product-rules/bot-group-chat.md（群里人类身份发言与话题贴回卡片契约）、群消息全场景以人类身份读写搜产品裁决。
 - 现有覆盖缺口：chatServer.test.ts 覆盖 UI/IPC 群聊流程，未覆盖 Agent 群消息工具适配层、跨群/单群搜索与旧版服务端降级、引用回复人类防死循环 mentions:[selfId] 及 Orca Worker 群上下文继承与权限继承。
 - 最小失败输入：1) send_group_message 引用 Bot 消息时若误走 withReplyRecipient 会把 Bot 加入 mentions 造成循环触发；2) reply_group_thread 传入话题子楼层 ID 未归一到根消息；3) 非 owner 的群专线（mode='tools'/'chat'）或其派生的 Orca Worker 越权代本人发消息。

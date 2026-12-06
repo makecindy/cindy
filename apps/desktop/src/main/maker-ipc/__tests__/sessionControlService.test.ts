@@ -273,6 +273,7 @@ function setup(opts?: {
     }),
     releaseQueueHold: vi.fn(),
     createId: vi.fn(() => 'steer-1'),
+    detachSessionModelGroup: async () => false, readSessionContextWindow: async () => null, commitSessionContextWindowBudget: async () => undefined,
   };
   return { deps, live, service: createSessionControlService(deps) };
 }

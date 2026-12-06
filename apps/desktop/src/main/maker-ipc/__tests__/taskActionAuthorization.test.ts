@@ -114,6 +114,36 @@ describe('Host task action authorization', () => {
     expect(await withToolCallAuthority(h.authorize, { ...call('manage_media_guide'), args: { change: { action: 'save' } } }, write)).toMatchObject({ isError: true });
     expect(write).not.toHaveBeenCalled();
   });
+  // Unit: provider group / provider switch reads stay free; every group save or
+  // delete and every switch change needs the same host admission as other settings writes.
+  it('keeps provider settings reads free and admits their writes through the task gate', async () => {
+    const h = fixture();
+    for (const [tool, action] of [['configure_provider_group', 'get'], ['configure_provider_group', 'candidates'], ['configure_provider_policy', 'get']]) {
+      expect(await withToolCallAuthority(h.authorize, { ...call(tool), args: { providerId: 'anthropic', change: { action } } },
+        async () => 'read')).toBe('read');
+    }
+    const write = vi.fn();
+    for (const [tool, action] of [['configure_provider_group', 'save'], ['configure_provider_group', 'delete'], ['configure_provider_policy', 'set'], ['configure_provider_policy', 'candidates']]) {
+      expect(await withToolCallAuthority(h.authorize, { ...call(tool), args: { providerId: 'anthropic', change: { action } } }, write))
+        .toMatchObject({ isError: true });
+    }
+    expect(write).not.toHaveBeenCalled();
+  });
+  // Unit (2026-12-06): smart routes can now be created, edited and deleted by the AI; reading them
+  // stays free while every route write (including the older setNote) needs the same host admission.
+  it('keeps smart route reads free and admits every route write through the task gate', async () => {
+    const h = fixture();
+    for (const action of ['list', 'get']) {
+      expect(await withToolCallAuthority(h.authorize, { ...call('manage_custom_routes'), args: { change: { action } } },
+        async () => 'read')).toBe('read');
+    }
+    const write = vi.fn();
+    for (const action of ['create', 'update', 'delete', 'setNote', 'createMerged', 'updateMerged', 'deleteMerged']) {
+      expect(await withToolCallAuthority(h.authorize, { ...call('manage_custom_routes'), args: { change: { action } } }, write))
+        .toMatchObject({ isError: true });
+    }
+    expect(write).not.toHaveBeenCalled();
+  });
   // #10568: a background turn without a current runtime permission cannot leave
   // future disk-move intent without the same host admission used by task writes.
   it('admits workspace relocation mutations while keeping preview and status read-only', async () => {

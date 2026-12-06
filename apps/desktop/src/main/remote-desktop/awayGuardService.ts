@@ -4,6 +4,7 @@ import { release as osRelease } from 'node:os';
 import { app, BrowserWindow, ipcMain, powerMonitor, powerSaveBlocker, screen } from 'electron';
 import type { DesktopPermissionStatus } from '@cindy/device-link';
 import { createLogger } from '../logger';
+import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { t } from '../i18n.desktop';
 import { onQuit } from '../lifecycle';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
@@ -284,7 +285,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     }, LOCK_SCREEN_SETTLE_MS);
     settleTimer.unref?.();
   };
-  powerMonitor.on('unlock-screen', () => {
+  const stopUnlockScreen = onPowerMonitorEvent('unlock-screen', () => {
     lockScreenUp = false;
     // An OS unlock also ends a held cover (#10665); with the owner back, uncover now.
     releaseHeld();
@@ -568,7 +569,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     heldUntilLocked = false;
     stopMasksUnderLockScreen();
   };
-  powerMonitor.on('lock-screen', () => {
+  const stopLockScreen = onPowerMonitorEvent('lock-screen', () => {
     lockScreenUp = true;
     releaseHeld();
     controller?.screenLockedNow();
@@ -722,6 +723,8 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
   timer.unref();
   onQuit('away-guard', () => {
     clearInterval(timer);
+    stopUnlockScreen();
+    stopLockScreen();
     // The helper also locks on EOF; ask first so the lock does not wait for exit.
     monitor?.lockOnExit();
   });

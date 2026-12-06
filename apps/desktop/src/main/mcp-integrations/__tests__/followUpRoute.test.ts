@@ -1,10 +1,10 @@
 /**
  * 测试价值
  * - 生产入口与可观察结果:suggestFollowUpRoute 给出的换模型建议(get_task_digest 的 suggested_route),
- *   伙伴跟进时照它用 set_session_runtime 代主人换模型;deriveFollowUpUsage 是交给它的可信上下文用量
+ *   伙伴跟进时照它用 set_session_runtime 代用户换模型;deriveFollowUpUsage 是交给它的可信上下文用量
  *   (taskDigestHost 读运行时与库值后经它推导)。
  * - Bug／规则依据:2026-10-19 用户反馈「伙伴把会话的模型切了，上下文直接满了」——任务因工具循环中断,
- *   伙伴照建议把主人用 1M 模型跑的任务换到自己链首的 272K 模型。换模型救不了工具循环;主人自己选的模型
+ *   伙伴照建议把用户用 1M 模型跑的任务换到自己链首的 272K 模型。换模型救不了工具循环;用户自己选的模型
  *   不在伙伴链里时建议退回链首;换过去用量超过提醒线也照样建议。
  * - 现有覆盖缺口:nextBotModelRoute 的测试只覆盖伙伴自己任务的候选链降级,不涉及跟进别人任务时的失败类型、
  *   链外路线与上下文余量;运行时 / 库值的用量推导此前没有任何测试驱动(PR review 指出,三轮修复里各改错过一次)。
@@ -68,7 +68,7 @@ describe('follow-up route suggestion', () => {
   it('leaves a task whose model the owner chose alone instead of jumping to the companion primary route', () => {
     const ownerChoice = { harness: 'claude', model: 'claude-fable-5-1', providerId: 'anthropic' } as const;
     expect(suggestFollowUpRoute(input({ current: ownerChoice }))).toBeNull();
-    // 同一模型、明确不同的供应商也是主人自己的选择。
+    // 同一模型、明确不同的供应商也是用户自己的选择。
     expect(suggestFollowUpRoute(input({ current: { ...OPUS, providerId: 'xd' } }))).toBeNull();
   });
 });

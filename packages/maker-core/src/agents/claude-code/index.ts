@@ -3200,7 +3200,8 @@ export class ClaudeCodeAgent extends BaseAgent {
         // 受邀者不走订阅直连，env 里有 CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST，CLI 会从所有
         // settings 来源的 env 里剥掉 ANTHROPIC_CUSTOM_HEADERS（见 env-builder 第三道防线）。
       }
-      if (!reviewMode) return settings;
+      // Read-only group sessions share Review's tool set and need the same credential filter.
+      if (!hardReadOnly) return settings;
       return {
         ...settings,
         permissions: {

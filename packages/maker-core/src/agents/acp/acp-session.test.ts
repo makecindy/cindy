@@ -988,6 +988,29 @@ describe('AcpSession turns', () => {
     }
   });
 
+  // #15870: a sparse update can change only the kind or locations. Each change must
+  // refresh exactly one existing step even when no raw input ever arrives.
+  it('refreshes a running tool when only its ACP kind or locations arrive', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'read the fixture' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const title = 'File ../../fixtures/example.js';
+    const locations = [{ path: '../../fixtures/example.js' }];
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'read', title });
+    for (const update of [{ kind: 'read' }, { locations }, { locations }, { locations: [] }, { locations: [] }, { status: 'completed' }]) {
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', ...update });
+    }
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    expect(events.filter(event => event.type === 'tool_use').map(event => event.data)).toMatchObject([
+      { toolUseId: 'read', toolName: title },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read' },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: locations },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: [] },
+    ]);
+  });
+
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -7542,5 +7565,30 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect(withScheduler).toContain('cindy_scheduler');
     const withoutScheduler = renderPluginEngineCapabilityBriefing({ pluginRoster: '', skills: [] }, ['cindy']);
     expect(withoutScheduler).not.toContain('cindy_scheduler');
+  });
+
+  // Unit: ACP stopReason='refusal' must surface as a terminal provider-safety-refusal error instead of a successful done.
+  it('translates ACP stopReason=refusal into a terminal provider-safety-refusal error', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'analyze request' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'agent_message_chunk',
+      messageId: 'partial',
+      content: { type: 'text', text: 'Starting...' },
+    });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'refusal' });
+
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'error')).toBe(true));
+    expect(events.find((e) => e.type === 'error')?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'provider-safety-refusal',
+      stopReason: 'refusal',
+    });
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    expect(session.isTurnRunning()).toBe(false);
+    await session.close();
   });
 });

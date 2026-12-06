@@ -109,7 +109,7 @@ import { isMobileAgentNetActive, openMobileAgentNetSocket, mobileAgentNetShouldU
   connectMobileAgentNetSessionPeer, mobileAgentNetPeerConnectedAt, mobileAgentNetPeerRoute, mobileAgentNetPeerState, mobileAgentNetRelayStalled,
   mobileAgentNetSession, notifyMobileAgentNetNetworkChanged, useMobileAgentNetSessions,
   clearMobileAgentNetIdentityRefusal } from './agentNetRuntime';
-import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net/portable';
+import { AgentNetSessionLinks, agentNetSessionLane, isIpv4Literal, isUsableIpv6Candidate, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net/portable';
 import { installPeerStreamTransport } from './peerFileRegistry';
 import { mobileAgentNetTransportProof } from './agentNetMode';
 import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
@@ -268,6 +268,28 @@ import { gunzipBase64OffThread } from '@/utils/gunzipOffThread';
 import { createLowPriorityReadGate, isLowPriorityRead, type LowPriorityReadGate } from './lowPriorityReadGate';
 import { invokeMetricLabel, jankMetricsEnabled, recordInvokeSent, recordInvokeTransfer, recordPresenceUpdate, recordPushHandled } from '@/debug/jankMetrics';
 import { localNetworkStore, type NetworkState } from '@/device-link/localNetworkStatus';
+
+const UNKNOWN_IP_CHECK_MIN_INTERVAL_MS = 1_000;
+
+/**
+ * Normalizes OS local interface IPs into a deterministic signature for route-change detection.
+ * Used when iOS `expo-network` reports `UNKNOWN` (e.g. active VPN/TUN) across Wi-Fi ↔ cellular switches.
+ */
+function normalizeLocalIpSignature(raw: readonly string[] | null | undefined): string | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const ip = typeof item === 'string' ? item.trim().split('%')[0] : '';
+    if (!ip || seen.has(ip)) continue;
+    if (isIpv4Literal(ip)) {
+      if (ip === '0.0.0.0' || ip.startsWith('127.') || ip.startsWith('169.254.')) continue;
+      seen.add(ip);
+    } else if (ip.includes(':') && isUsableIpv6Candidate(ip)) {
+      seen.add(ip);
+    }
+  }
+  return seen.size > 0 ? [...seen].sort().join(',') : null;
+}
 
 export interface DeviceLinkConnectionState {
   status: DeviceLinkStatus;
@@ -1590,7 +1612,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       authorizationScheme: () => (getActiveSelfHostedRelay() ? 'CindyRelay' : 'Bearer'),
       // 自建中转的设备签名(docs/self-hosted-relay-plan.md §16);官方中转返回 null。
-      // 收到的消息在分发前核对主人签发的设备证书与帧签名，防止中转替换权限请求的展示内容。
+      // 收到的消息在分发前核对拥有者签发的设备证书与帧签名，防止中转替换权限请求的展示内容。
       frameAuth: currentSelfHostedRelayFrameAuth,
       transportCapabilities: () => isMobileAgentNetActive() ? ['agent-net-node-v2'] : [],
       transportAttestation: mobileAgentNetTransportProof,
@@ -1722,8 +1744,21 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     );
     recoveryDiagnostics.set(client, diagnostics);
     if (AppState.currentState === 'active') diagnostics.foreground();
+    let disposed = false;
     let networkPathChanged = false;
     let lastConnectedNetworkType: string | undefined;
+    let lastLocalIpSignature: string | undefined;
+    let localIpCheckRevision = 0;
+    let lastUnknownIpCheckAt = -Infinity;
+    let pendingLocalIpTimer: ReturnType<typeof setTimeout> | undefined;
+    let pendingLocalIpTriggerRecovery = false;
+    const clearPendingLocalIpCheck = () => {
+      if (pendingLocalIpTimer !== undefined) {
+        clearTimeout(pendingLocalIpTimer);
+        pendingLocalIpTimer = undefined;
+      }
+      pendingLocalIpTriggerRecovery = false;
+    };
     const recoverNetwork = (urgent: boolean) => {
       const replaceOldPath = networkPathChanged;
       networkPathChanged = false;
@@ -1740,6 +1775,43 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       } else {
         client.notifyNetworkChanged({ urgent });
       }
+    };
+    const inspectLocalIpRoute = (options: { triggerRecovery: boolean; force?: boolean; now?: number }) => {
+      if (!MobileAgentNetEngine.supportsLocalIpAddresses()) return;
+      const now = options.now ?? Date.now();
+      const elapsed = now - lastUnknownIpCheckAt;
+      if (!options.force && elapsed < UNKNOWN_IP_CHECK_MIN_INTERVAL_MS) {
+        // Coalesce rapid UNKNOWN notifications into one trailing check instead of dropping
+        // a real Wi-Fi <-> cellular switch that lands within 1 s of an earlier check.
+        pendingLocalIpTriggerRecovery = pendingLocalIpTriggerRecovery || options.triggerRecovery;
+        if (pendingLocalIpTimer === undefined) {
+          pendingLocalIpTimer = setTimeout(() => {
+            pendingLocalIpTimer = undefined;
+            const shouldRecover = pendingLocalIpTriggerRecovery;
+            pendingLocalIpTriggerRecovery = false;
+            if (!disposed) inspectLocalIpRoute({ triggerRecovery: shouldRecover, force: true });
+          }, Math.max(0, UNKNOWN_IP_CHECK_MIN_INTERVAL_MS - elapsed));
+        }
+        return;
+      }
+      const shouldRecover = options.triggerRecovery || pendingLocalIpTriggerRecovery;
+      clearPendingLocalIpCheck();
+      lastUnknownIpCheckAt = now;
+      const revision = ++localIpCheckRevision;
+      void MobileAgentNetEngine.localIpAddresses().then((ips) => {
+        if (disposed || revision !== localIpCheckRevision) return;
+        const signature = normalizeLocalIpSignature(ips);
+        if (!signature) return;
+        const changed = lastLocalIpSignature !== undefined && lastLocalIpSignature !== signature;
+        lastLocalIpSignature = signature;
+        if (!changed || !shouldRecover) return;
+        networkPathChanged = true;
+        mobileDebugLog('info', 'device-link', 'network route changed via local ip', {
+          appState: AppState.currentState,
+          addresses: ips?.length ?? 0,
+        });
+        if (AppState.currentState === 'active') recoverNetwork(true);
+      }).catch(() => { /* Keep existing route evidence when native interface lookup fails. */ });
     };
     const offIssue = client.onConnectionIssue(setConnectionIssue);
     const offCrossAccountIssue = client.onSeparateCrossAccountIssue((issue) => {
@@ -1844,6 +1916,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       // A new authenticated connection already supersedes any retained old path.
       networkPathChanged = false;
+      clearPendingLocalIpCheck();
+      lastLocalIpSignature = undefined;
+      inspectLocalIpRoute({ triggerRecovery: false, force: true });
       // presence 是当前在线控制端收到的 delta,server 不会在 hello-ack 后重放
       // 全量快照。进入新连接代际先丢弃旧 verdict:后台期间若设备从 unavailable
       // 恢复,旧 false 不能永久挡住本轮 rehydrate。上一代仍 pending 的镜像清理
@@ -2378,7 +2453,6 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
 
     // Loaded inside the authenticated lifecycle; old native builds keep their
     // existing heartbeat fallback if the optional runtime module is unavailable.
-    let disposed = false;
     let networkSubscription: { remove(): void } | undefined;
     let previousNetwork: NetworkState | undefined;
     let lastNetworkHandledAt = -Infinity;
@@ -2399,7 +2473,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         // iOS NWPathMonitor frequently emits identical CELLULAR/WIFI path hints every few
         // seconds on signal/tower jitter. Suppress burst duplicates while still letting real
         // transitions, explicit foreground checks, and slow periodic hints through.
+        // When VPN/TUN causes iOS to report UNKNOWN for both Wi-Fi and cellular, still inspect
+        // local interface IPs (throttled) so real Wi-Fi ↔ 5G route switches are not swallowed.
         if (sameAsPrevious && !explicit && now - lastNetworkHandledAt < IDENTICAL_PASSIVE_NETWORK_COOLDOWN_MS) {
+          if (network.type === 'UNKNOWN' && network.isConnected === true && network.isInternetReachable !== false) {
+            inspectLocalIpRoute({ triggerRecovery: true, now });
+          }
           return;
         }
         lastNetworkHandledAt = now;
@@ -2412,8 +2491,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         mobileDebugLog('debug', 'device-link', 'network path notification', { type: network.type, connected: network.isConnected, reachable: network.isInternetReachable, appState: AppState.currentState, urgent });
         // Native lookup failures can report UNKNOWN with isConnected=false.
         // They neither prove route loss nor consume an earlier confirmed loss.
+        // Connected UNKNOWN on iOS (VPN/TUN) uses local interface IP changes as route evidence.
         if (!network.type || network.type === 'UNKNOWN') {
           if (AppState.currentState === 'active') client.notifyNetworkChanged({ urgent });
+          if (network.type === 'UNKNOWN' && network.isConnected === true && network.isInternetReachable !== false) {
+            inspectLocalIpRoute({ triggerRecovery: true, force: explicit, now });
+          }
           return;
         }
         // Reachability/capability notifications alone are not route changes:
@@ -2424,6 +2507,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             networkPathChanged = true;
           }
           lastConnectedNetworkType = network.type;
+          if (network.isInternetReachable !== false) {
+            inspectLocalIpRoute({ triggerRecovery: false, force: true, now });
+          }
         }
         if (AppState.currentState !== 'active' || network.isConnected === false) return;
         recoverNetwork(urgent);
@@ -2443,6 +2529,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
 
     return () => {
       disposed = true;
+      clearPendingLocalIpCheck();
       diagnostics.background();
       recoveryDiagnostics.delete(client);
       networkSubscription?.remove();

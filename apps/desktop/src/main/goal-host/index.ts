@@ -44,6 +44,8 @@ import { createMakerStartupGate } from '../maker-host/startup-gate.js';
 import { readTurnUsageResetAt } from './usageLimit.js';
 import { restoreSessionForGoal } from './sessionRestore.js';
 import { GoalStorage, type GoalDrizzleDb } from './storage';
+import { agentHandoffPending } from '../maker-ipc/agentHandoffPendingSingleton.js';
+import { onUiSessionIntervention } from '../maker-ipc/uiContinuationSignal.js';
 import type { GoalStatusUpdate, SessionLike } from './types';
 
 export interface StartGoalControllerDeps {
@@ -75,6 +77,8 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
   const storage = new GoalStorage(deps.getDb);
   const controller = new GoalController({
     storage,
+    pendingHandoff: agentHandoffPending,
+    onIntervention: onUiSessionIntervention,
     // 插件引擎任务同样能设目标(2026-11-25)：每轮按与用户发送相同的路径交给它自己的引擎。
     getSession: (id): SessionLike | undefined => deps.maker.getSession(id),
     // 确保会话活着:已活直接返回;未活按存档 SessionMeta resume(spawn agent),

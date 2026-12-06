@@ -2,7 +2,7 @@ import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
-import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import { isExecutionPausedLocks, isHiddenPendingQueueClientId, isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
@@ -64,7 +64,8 @@ import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFoll
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
 import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
-import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
+import { mergeTruncatedToolPresentation, parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -525,6 +526,7 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  acp?: AcpToolPresentation;
   /** Presentation-only timestamp for placing a retained row in the message stream. */
   unsentInputReceivedAt?: number;
   /** Local durable-push order, retained by the display cache. */
@@ -4383,13 +4385,14 @@ function isLongTurnCompactExemptTool(toolName: string): boolean {
  * row keeps its verb, file chip, and summary without retaining multi-MB file/diff strings in
  * V8 heap during hours-long single turns. Full input is rehydrated from SQLite on expand/click.
  */
-function compactToolInputForMemory(input: unknown): unknown {
+function compactToolInputForMemory(input: unknown, toolName: string, acp?: AcpToolPresentation): unknown {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
   const obj = input as Record<string, unknown>;
-  const slim: Record<string, unknown> = {};
+  const slim: Record<string, unknown> = acp ? compactAcpToolInput(toolName, input, acp) : {};
+  // ACP target selection (including omission beyond the budget) belongs to compactAcpToolInput.
+  const acpTarget = acp?.kind === 'read' || acp?.kind === 'edit' || acp?.kind === 'search';
   for (const key of [
-    'file_path',
-    'path',
+    ...(acpTarget ? [] : ['file_path', 'path']),
     'filePath',
     'pattern',
     'url',
@@ -4408,7 +4411,7 @@ function compactToolInputForMemory(input: unknown): unknown {
       slim[key] = null;
     }
   }
-  if (typeof obj.command === 'string') {
+  if (!acp && typeof obj.command === 'string') {
     slim.command =
       obj.command.length > LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS
         ? obj.command.slice(0, LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS)
@@ -4498,7 +4501,7 @@ function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number)
       if (_valueCharacters(row.toolInput) <= LONG_TURN_COMPACT_PAYLOAD_CHARS) continue;
       const compacted: ChatMessage = {
         ...row,
-        toolInput: compactToolInputForMemory(row.toolInput),
+        toolInput: compactToolInputForMemory(row.toolInput, toolName, row.acp),
         payloadCompacted: true,
       };
       nextMessages[i] = compacted;
@@ -4599,37 +4602,19 @@ async function hydrateCompactedMessage(
     setState(sessionId, (s) => {
       let updated = false;
       const next = s.messages.map((row) => {
-        if (row.clientId === clientId) {
-          const fresh = mappedByClientId.get(clientId);
-          if (fresh && row.payloadCompacted === true) {
-            const merged = hydratePersistedMessage(row, fresh, {
-              preserveExistingToolResultContent: false,
-              preserveExistingCodexPlanContent: true,
-            });
-            durableToolRows.add(merged);
-            hydratedToolUse = merged;
-            updated = true;
-            return merged;
-          }
-          hydratedToolUse = row;
-          return row;
+        const isRequested = row.clientId === clientId;
+        if (!isRequested && !(toolUseId && row.role === 'tool_result' && row.toolUseId === toolUseId)) return row;
+        const fresh = mappedByClientId.get(row.clientId)
+          ?? (!isRequested && toolUseId ? mappedResultByToolUseId.get(toolUseId) : undefined);
+        let merged = row;
+        if (fresh && row.payloadCompacted) {
+          merged = hydratePersistedMessage(row, fresh, { explicitDetail: true, preserveExistingCodexPlanContent: true });
+          durableToolRows.add(merged);
+          updated = true;
         }
-        if (toolUseId && row.role === 'tool_result' && row.toolUseId === toolUseId) {
-          const fresh = mappedByClientId.get(row.clientId) ?? mappedResultByToolUseId.get(toolUseId);
-          if (fresh && row.payloadCompacted === true) {
-            const merged = hydratePersistedMessage(row, fresh, {
-              preserveExistingToolResultContent: false,
-              preserveExistingCodexPlanContent: true,
-            });
-            durableToolRows.add(merged);
-            hydratedToolResult = merged;
-            updated = true;
-            return merged;
-          }
-          hydratedToolResult = row;
-          return row;
-        }
-        return row;
+        if (isRequested) hydratedToolUse = merged;
+        else hydratedToolResult = merged;
+        return merged;
       });
       return updated ? { ...s, messages: next } : s;
     });
@@ -6293,6 +6278,7 @@ function replaceMessage(
 }
 
 type HydratePersistedMessageOptions = {
+  explicitDetail?: boolean;
   preserveExistingToolResultContent?: boolean;
   preserveExistingCodexPlanContent?: boolean;
 };
@@ -6317,11 +6303,6 @@ function hydratePersistedMessage(
     'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId',
   ] as const) {
     if (persisted[field] === undefined) delete hydrated[field];
-  }
-  // A full tool row supersedes the previous card identity, including absence.
-  // Truncated remote rows can omit it alongside the rest of the tool payload.
-  if (persisted.role === 'tool_use' && persisted.remoteContentTruncated !== true && persisted.mcpToolName === undefined) {
-    delete hydrated.mcpToolName;
   }
   if (
     options.preserveExistingCodexPlanContent === true &&
@@ -6368,16 +6349,22 @@ function hydratePersistedMessage(
     hydrated.planReviewFilePath = existing.planReviewFilePath;
   }
   const preservedExistingContent = shouldPreserveExistingContent(existing, persisted, options);
-  if (preservedExistingContent) {
-    hydrated.content = existing.content;
-    if (
-      existing.role === 'tool_use' &&
-      persisted.role === 'tool_use' &&
-      persisted.remoteContentTruncated === true
-    ) {
-      hydrated.toolInput = existing.toolInput;
-      hydrated.toolName = existing.toolName;
-      hydrated.toolUseId = existing.toolUseId;
+  if (preservedExistingContent) hydrated.content = existing.content;
+  if (existing.role === 'tool_use' && persisted.role === 'tool_use') {
+    if (persisted.remoteContentTruncated) {
+      const keepCachedHints = preservedExistingContent || !existing.remoteContentTruncated;
+      const presentation = keepCachedHints ? mergeTruncatedToolPresentation(existing, persisted)
+        : mergeTruncatedToolPresentation(persisted, existing);
+      hydrated.acp = presentation.acp;
+      hydrated.mcpToolName = presentation.mcpToolName;
+      if (preservedExistingContent) {
+        hydrated.toolInput = existing.toolInput;
+        hydrated.toolName = existing.toolName;
+        hydrated.toolUseId = existing.toolUseId;
+      }
+    } else {
+      hydrated.acp = persisted.acp;
+      if (persisted.mcpToolName === undefined) delete hydrated.mcpToolName;
     }
   }
   if (
@@ -6388,7 +6375,7 @@ function hydratePersistedMessage(
   }
   if (persisted.remoteRowsTrimmed !== true) delete hydrated.remoteRowsTrimmed;
   delete hydrated.isPendingPersist;
-  if (persisted.payloadCompacted !== true) delete hydrated.payloadCompacted;
+  if (persisted.payloadCompacted !== true && !preservedExistingContent) delete hydrated.payloadCompacted;
   return shallowEqualChatMessage(existing, hydrated) ? existing : hydrated;
 }
 
@@ -6397,7 +6384,13 @@ function shouldPreserveExistingContent(
   persisted: ChatMessage,
   options: HydratePersistedMessageOptions,
 ): boolean {
-  if (existing.payloadCompacted === true) return false;
+  if (existing.payloadCompacted === true) {
+    // A locally compacted ACP row still owns its location and on-demand full input.
+    return existing.role === 'tool_use' && persisted.role === 'tool_use' &&
+      !!(existing.acp || existing.mcpToolName) && existing.remoteContentTruncated !== true &&
+      persisted.remoteContentTruncated === true &&
+      !(options.explicitDetail && valueReadableSize(persisted.toolInput) > valueReadableSize(existing.toolInput));
+  }
   if (existing.content === null || existing.content === undefined) return false;
   if (existing.role !== persisted.role) return false;
   if (persisted.remoteContentTruncated === true)
@@ -7366,7 +7359,7 @@ export function handleStreamEvent(
     }
 
     case 'tool_use': {
-      const { toolUseId, toolName, input } = parseMessageToolUse({
+      const { toolUseId, toolName, input, acp } = parseMessageToolUse({
         role: 'tool_use', content: event.data,
       });
 
@@ -7379,7 +7372,7 @@ export function handleStreamEvent(
       const clientId = event.persistId ?? crypto.randomUUID();
 
       const existingUpdatableToolIdx =
-        toolName === 'update_plan' || toolName === 'web_search'
+        toolName === 'update_plan' || toolName === 'web_search' || toolName === 'sleep'
           ? finalized.messages.findIndex(
               (m) => m.role === 'tool_use' && m.toolName === toolName && m.toolUseId === toolUseId,
             )
@@ -7413,6 +7406,7 @@ export function handleStreamEvent(
             toolName,
             ...(typeof mcpToolName === 'string' ? { mcpToolName } : {}),
             toolInput: input,
+            acp,
             ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
             ...(toolName === 'update_plan' ? { planUpdatedAtMs: Date.now() } : {}),
             isStreaming: false,
@@ -11840,7 +11834,7 @@ function getPromptRecommendationCompletionStatus(
     hasBackgroundAgentWork: hasBackgroundAgentWork(sessionId, state),
     // 与 useCCAgentChat.isAgentBusy 对齐：暂停队列允许当前完成轮展示推荐，
     // 自动续跑队列则等最终一轮结束后再生成。
-    hasAutoDrainingQueue: state.pendingQueue.length > 0 && !state.queuePaused,
+    hasAutoDrainingQueue: state.pendingQueue.length > 0 && !isQueueEffectivelyPaused(state),
   };
 }
 
@@ -12165,7 +12159,7 @@ function hasSessionRecoveryPendingState(state: SessionChatState): boolean {
       message.clientId === AUTO_RESUME_PENDING_CLIENT_ID ||
       message.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID,
     ) ||
-    (!state.queuePaused && state.pendingQueue.some((item) => item.autoResume === true)) ||
+    (!isQueueEffectivelyPaused(state) && state.pendingQueue.some((item) => item.autoResume === true)) ||
     (state.inputRecovery?.kind === 'active-turn' && state.inputRecovery.item.autoResume === true)
   );
 }
@@ -16632,7 +16626,7 @@ function resumeQueue(sessionId: string): void {
   // 回滚为 no-op，不会复活条目）。
   const preResumeState = sessions.get(sessionId);
   const preResumeHeadClientId =
-    preResumeState?.queuePaused === true
+    preResumeState && isQueueEffectivelyPaused(preResumeState)
       ? (preResumeState.pendingQueue[0]?.clientId ?? null)
       : null;
   if (preResumeHeadClientId) {
@@ -16640,14 +16634,14 @@ function resumeQueue(sessionId: string): void {
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   runAgentDispatchProjectionOperation(sessionId, (input) =>
-    boundaryOpts ? input.resume(sessionId, boundaryOpts) : input.resume(sessionId),
+    input.resume(sessionId, { ...boundaryOpts, resumeExecution: true }),
   )
     .then(({ projection }) => {
       if (
         preResumeHeadClientId &&
         !(
           sessions.has(sessionId) &&
-          projection.queuePaused === false &&
+          !isQueueEffectivelyPaused(projection) &&
           projection.pendingQueue.some((item) => item.clientId === preResumeHeadClientId)
         )
       ) {
@@ -17163,7 +17157,7 @@ const autoNameSettled = new Set<string>();
  *
  * 用户在首次 `maker:auto-title` 返回前连着发两条文字时,两次都会通过 `autoNameSettled`
  * 检查、各起一次尝试。若**较早**那次失败,它的撤回不能动预览 —— 更晚的尝试仍在飞,
- * 预览还有主人,撤回会让标题白闪一次「未命名任务」(PR #1031 review P1)。
+ * 预览还有用户,撤回会让标题白闪一次「未命名任务」(PR #1031 review P1)。
  * 与 SessionMenuSheet 的 `renameSeqRef`、搜索框的 `requestSeqRef` 同款守卫。
  */
 const autoNameAttempts = new Map<string, number>();
@@ -19692,8 +19686,9 @@ async function followUpExpiredAskUser(
       ...getRemoteInputClearBoundaryOpts(sessionId),
     });
     if (!current()) return false;
-    if (projection.queuePaused && (latestState.turnStoppedByUser || latestState.queuePaused)) {
-      projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
+    if (projection.queuePaused && (latestState.turnStoppedByUser || latestState.queuePaused)
+        && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+      projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
     if (!current()) return false;
     applyInputProjectionOperationResponse(sessionId, operation, projection);
@@ -19810,8 +19805,9 @@ async function sendProtectedQuestionSupplement(
       sendAtMs: Date.now(), ...getRemoteInputClearBoundaryOpts(sessionId),
     });
     if (!current()) return;
-    if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)) {
-      projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
+    if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)
+        && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+      projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
     if (!current()) return;
     applyInputProjectionOperationResponse(sessionId, operation, projection);
@@ -22014,7 +22010,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     }
     if (m.role === 'tool_use' && m.content && typeof m.content === 'object') {
       const c = m.content as Record<string, unknown>;
-      const { toolName, input: toolInput, toolUseId } = parseMessageToolUse(m);
+      const { toolName, input: toolInput, toolUseId, acp } = parseMessageToolUse(m);
       const agentTaskStatus = normalizeAgentTaskTerminalStatus(m.agentMeta?.agentTaskStatus);
       // toolUseId 来源:DB 列(新数据) → fallback 旧数据存在 content.toolUseId 里
       return {
@@ -22025,6 +22021,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         toolName,
         ...(typeof c.mcpToolName === 'string' ? { mcpToolName: c.mcpToolName } : {}),
         toolInput,
+        acp,
         ...replyToFields,
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
         ...(toolName === 'update_plan' && c.terminalPlanSnapshot === true
