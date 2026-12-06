@@ -75,7 +75,7 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 
 import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
@@ -2133,12 +2133,25 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   /** 内置引擎走 Maker 的同名引擎；插件引擎走它自己的入口(组分配与中转在 open 时已排除)。 */
-  function startHostedRun(run: Run, input: PluginEngineHostedStartInput): Promise<AgentSessionHandle> {
-    if (run.kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND) return deps.startHosted({ ...input, kind: run.kind });
-    if (!deps.pluginEngines || (run.trust !== 'owner' && (!!run.relayKey || deps.pluginEngines.canUse?.(run.controller) !== true))) {
-      fail('REMOTE_AGENT_UNSUPPORTED', 'plugin engines are not available on this computer');
+  async function startHostedRun(run: Run, input: PluginEngineHostedStartInput): Promise<AgentSessionHandle> {
+    try {
+      if (run.kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND) return await deps.startHosted({ ...input, kind: run.kind });
+      if (!deps.pluginEngines || (run.trust !== 'owner' && (!!run.relayKey || deps.pluginEngines.canUse?.(run.controller) !== true))) {
+        await retireUnusedArchiveMarker(run);
+        failProviderNotAllowed();
+      }
+      return await deps.pluginEngines.start(input);
+    } catch (error) {
+      // Only the adapter knows whether an unpublished task can still run.
+      // Retiring this marker permits a successor; it does not issue a close receipt.
+      if (error instanceof AgentStartupStoppedError || error instanceof AgentStartupResourcesReleasedError
+        || error instanceof AgentNotAuthenticatedError) {
+        await retireUnusedArchiveMarker(run);
+      } else if (run.archiveMarker && error instanceof AgentStartupCleanupPendingError) {
+        void error.whenStopped.then(() => retireUnusedArchiveMarker(run)).catch(() => undefined);
+      }
+      throw error;
     }
-    return deps.pluginEngines.start(input);
   }
 
   /**
@@ -2551,11 +2564,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
       await finishRun(run, 'start-failed', 'navigation', payload.requireRuntimeSelection === true);
     } finally {
-      if (!nativeStartRequested && run.archiveMarker) {
-        // No native open was dispatched. Leave no debt for a replacement.
-        await clearArchiveMarker(run.archiveMarker).catch(error =>
-          deps.log?.warn('unused remote agent marker cleanup failed', { runId: run.id, error: String(error) }));
-      }
+      if (!nativeStartRequested) await retireUnusedArchiveMarker(run);
       startupComplete = true;
       for (const batch of run.execStartupBatches?.values() ?? []) batch.finish();
       timing.finish(status, execServerStats);
@@ -3579,6 +3588,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     } catch (error) {
       deps.log?.warn('remote agent startup handle close failed', { runId: run.id, error: String(error) });
     }
+  }
+
+  async function retireUnusedArchiveMarker(run: Run): Promise<void> {
+    if (!run.archiveMarker) return;
+    await clearArchiveMarker(run.archiveMarker).catch(error =>
+      deps.log?.warn('unused remote agent marker cleanup failed', { runId: run.id, error: String(error) }));
   }
 
   async function clearArchiveMarker(marker: string): Promise<void> {
@@ -5091,7 +5106,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         // Same-account peers may also open shared relay runs. Fence both routes
         // before admission so cache eviction or a provider restart loses only
         // positive receipts. The physical instance owns a unique marker.
-        const archiveMarker = controllerTrust === 'owner'
+        const archiveMarker = controllerTrust === 'owner' && !groupRouted && !relayTo && !blockedResumeMember
           ? path.join(deps.runsRoot, 'worker-archive', createHash('sha256').update(scope).digest('hex'), randomUUID())
           : undefined;
         try {

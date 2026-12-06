@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { ASYNC_QUESTION_ANSWER, type AgentEvent, type AgentSessionHandle, type SendOptions } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, type AgentEvent, type AgentSessionHandle, type SendOptions } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteAgentPoller } from '../controller/poller';
@@ -526,6 +526,44 @@ describe('idle reclaim by the provider', () => {
       await expect(fixture.host.handle(controller, target)).rejects.toThrow(/unconfirmed/);
       await expect(fixture.host.handle(controller, { ...target, runId: RUN_2 })).rejects.toThrow(/unconfirmed/);
     } finally { await fixture.host.dispose(); }
+  });
+
+  // A factory rejection can precede spawn, follow a confirmed teardown, or
+  // leave cleanup in flight. Exercise the receipts across a real host reopen.
+  it.each(['auth', 'stopped', 'released', 'pending', 'unknown'])('reopens after %s startup failure with adapter evidence', async kind => {
+    const entered = whenStarted();
+    const cleanup = whenStarted();
+    const cause = new Error('synthetic startup failure');
+    const host = createRemoteAgentHost({
+      runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      startHosted: async () => {
+        entered.resolve();
+        switch (kind) {
+          case 'auth': throw new AgentNotAuthenticatedError('claude-code');
+          case 'stopped': throw new AgentStartupStoppedError(cause);
+          case 'released': throw new AgentStartupResourcesReleasedError(cause);
+          case 'pending': throw new AgentStartupCleanupPendingError(cause.message, { cause, whenStopped: cleanup.promise });
+          default: throw cause;
+        }
+      },
+    });
+    const stop = { op: 'worker-archive', sessionId: 'task-1', runId: RUN_1 };
+    try {
+      await host.handle('controller-1', { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload(stop.sessionId) } });
+      await entered.promise;
+      await expect(host.handle('controller-1', stop)).rejects.toThrow();
+    } finally { await host.dispose(); }
+    const replacement = await openBusy(0, { turn: false, background: 0, wake: 0 }, 'claude-code', () => true, RUN_2);
+    const confirm = () => replacement.host.handle('controller-1', { ...stop, runId: RUN_2 });
+    try {
+      await expect(replacement.host.handle('controller-1', stop)).rejects.toThrow(/cannot be confirmed/);
+      if (kind === 'pending' || kind === 'unknown') await expect(confirm()).rejects.toThrow(/unconfirmed/);
+      if (kind === 'pending') cleanup.resolve();
+      if (kind !== 'unknown') await vi.waitFor(async () => {
+        await expect(confirm()).resolves.toMatchObject({ runtimeClosed: true, runId: RUN_2 });
+      });
+    } finally { cleanup.resolve(); await replacement.host.dispose(); }
   });
 
   it.each([false, true])('reconciles a cancelled native startup before restart (late close fails=%s)', async fails => {
