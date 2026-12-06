@@ -9,7 +9,7 @@ import {
   listWorktreeStorageOverview,
   type IdleCleanupDeps,
 } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
-import { assertReadOnlyGitReady, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { assertReadOnlyGitReady, READ_ONLY_GIT_TIMEOUT_MS, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { listRecycleRecords } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
 import { readWorkspaceClutterSummary } from '../../../desktop/src/main/worktree/workspaceClutter.js';
@@ -120,12 +120,13 @@ export function createWorktreeBrowseReads(profileDir: string) {
       };
     },
     async listBranches(repo: string, budget: ReadOnlyGitBudget) {
-      const branches = await listBranches(repo, boundedGit(budget));
       await assertReadOnlyGitReady(repo, budget);
+      const branches = await listBranches(repo, boundedGit(budget));
       const remoteDefaultBranch = await readOriginDefaultBranch(repo, { ...budget, readOnly: true });
       return { ...branches, remoteDefaultBranch };
     },
-    suggestName(repo: string, input: BrowseScope, budget: ReadOnlyGitBudget) {
+    async suggestName(repo: string, input: BrowseScope, budget: ReadOnlyGitBudget) {
+      await assertReadOnlyGitReady(repo, budget);
       return suggestName(repo, {
         exec: boundedGit(budget),
         entries: registry(input),
@@ -139,7 +140,10 @@ export function createWorktreeBrowseReads(profileDir: string) {
       if (!checkout) return { hasWorktree: false, dirty: false };
       await assertReadOnlyGitReady(checkout.physical, input.budget);
       const meta: WorktreeMeta = { ...entry, path: checkout.physical, quarantinePath: undefined };
+      const timeoutMs = input.budget.timeoutMs ?? READ_ONLY_GIT_TIMEOUT_MS;
+      const remainingMs = input.budget.deadlineAtMs === undefined ? timeoutMs : input.budget.deadlineAtMs - performance.now();
       const { canDiscardChanges: _discard, ...preview } = await inspectRemovalPreview(meta, {
+        budgetMs: Math.max(1, Math.min(timeoutMs, remainingMs)),
         exec: boundedStatusGit(input.budget, cwd => cwd === checkout.physical ? checkout : undefined),
         gitDir: checkout.gitDir,
       });
@@ -152,7 +156,8 @@ export function createWorktreeBrowseReads(profileDir: string) {
         listCandidates: (root) => cleanupCandidates(root, repos.get(root)!),
       });
     },
-    workspaceClutterSummary(repo: string, input: BrowseRepositoryScope) {
+    async workspaceClutterSummary(repo: string, input: BrowseRepositoryScope) {
+      await assertReadOnlyGitReady(repo, input.budget);
       const deps = scanOptions(input);
       return readWorkspaceClutterSummary(repo, {
         gitExec: deps.gitExec,

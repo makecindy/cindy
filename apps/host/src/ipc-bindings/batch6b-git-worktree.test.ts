@@ -21,7 +21,7 @@ import { getTableColumns, getTableName } from 'drizzle-orm';
 import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.ts';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../desktop/src/shared/sessionSource.ts';
@@ -110,6 +110,7 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   db.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
   db.exec('CREATE TABLE ' + getTableName(sessions) + ' (' + Object.values(getTableColumns(sessions))
     .map(column => column.name + ' ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
+  db.exec('CREATE TABLE ' + getTableName(recentWorkdirs) + ' (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
   const insertSession = db.prepare('INSERT INTO sessions (id, source, status, workspace_kind, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, ?, ?, ?, ?)');
   for (let i = 0; i < nonRepoRoots; i++) {
     const dir = fs.mkdtempSync(path.join(root, 'non-repo-'));
@@ -158,10 +159,24 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
     assert.equal(status, 200, JSON.stringify(body));
     return body.result;
   };
-  return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, db, git, lifecycle, outcomes, invoke, read,
+  return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, git, lifecycle, outcomes, invoke, read,
     switchOwner: () => { owner = { dataOwnerId: 'synthetic-b', ownerGeneration: 2 }; },
   };
 }
+
+test('Host browses a registered local project before its first task, but not an arbitrary repository', { timeout: 30_000 }, async t => {
+  const { db, otherRepo, outside, invoke, read } = await fixture(t);
+  assert.equal((await invoke('worktree:detect-cwd', [{ cwd: otherRepo }])).status, 403);
+  assert.equal((await invoke('worktree:list-branches', [{ baseRepo: otherRepo }])).status, 403);
+  await drizzle(db).insert(recentWorkdirs).values({ path: otherRepo, lastUsedAt: 1 });
+  const before = db.prepare('SELECT total_changes() AS count').get();
+  assert.equal((await read('detect-cwd', { cwd: otherRepo })).isGitRepo, true);
+  assert.deepEqual(await read('list-branches', { baseRepo: otherRepo }), { branches: ['main'], current: 'main' });
+  assert.ok((await read('suggest-name', { baseRepo: otherRepo })).name.trim());
+  assert.equal((await invoke('worktree:cleanup-candidates', [{ baseRepo: otherRepo }])).status, 403);
+  assert.equal((await invoke('worktree:detect-cwd', [{ cwd: outside }])).status, 403);
+  assert.deepEqual(db.prepare('SELECT total_changes() AS count').get(), before);
+});
 
 test('Host Git navigation reads under hold without changing the profile, SQLite or Git', { timeout: 30_000 }, async t => {
   const { root, repo, linked, idle, foreign, quarantine, outside, nested, db, outcomes, invoke, read } =
@@ -424,25 +439,35 @@ test('Host detect-cwd bounds linked checkout metadata and keeps normal results',
   assert.deepEqual(await detect(), expected);
   assert.deepEqual(await detect(), expected);
 
+  function replaceMetadata(file: string, contents: string | Buffer): void {
+    const data = typeof contents === 'string' ? Buffer.from(contents) : contents;
+    const descriptor = fs.openSync(file, 'r+');
+    try {
+      fs.writeFileSync(descriptor, data);
+      fs.ftruncateSync(descriptor, data.length);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+  }
   for (const file of metadataPaths) {
     const original = fs.readFileSync(file);
     try {
       // Keep a Git-readable first line. The Host must still enforce its input bound.
-      fs.writeFileSync(file, Buffer.concat([original, Buffer.alloc(8192, 0x20)]));
+      replaceMetadata(file, Buffer.concat([original, Buffer.alloc(8192, 0x20)]));
       const response = await invoke('worktree:detect-cwd', [{ cwd: linked }]);
       assert.ok(response.status === 403 || (response.status === 200 && !response.body.result.currentBranch),
         path.basename(file) + ' ' + JSON.stringify(response));
     } finally {
-      fs.writeFileSync(file, original);
+      replaceMetadata(file, original);
     }
   }
   const pointer = fs.readFileSync(pointerPath);
   try {
     const foreignGitDir = git('-C', nested, 'rev-parse', '--absolute-git-dir').trim();
-    fs.writeFileSync(pointerPath, 'gitdir: ' + foreignGitDir + '\n');
+    replaceMetadata(pointerPath, 'gitdir: ' + foreignGitDir + '\n');
     assert.equal((await invoke('worktree:detect-cwd', [{ cwd: linked }])).status, 403);
   } finally {
-    fs.writeFileSync(pointerPath, pointer);
+    replaceMetadata(pointerPath, pointer);
   }
   assert.deepEqual(await detect(), expected);
   assert.deepEqual(wholeReads, [], 'Host must not read entire Git metadata files on normal or repeated requests');

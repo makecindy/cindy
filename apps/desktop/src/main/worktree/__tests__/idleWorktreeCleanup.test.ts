@@ -82,6 +82,24 @@ function porcelainEntry(wtPath: string, branch?: string, head = 'deadbeef'): str
 }
 
 describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
+  it('keeps a vanished managed checkout safe without treating a file as a checkout', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const missing = path.join(managedRoot, 'missing');
+    const nonDirectory = path.join(managedRoot, 'file');
+    fs.writeFileSync(nonDirectory, 'not a checkout');
+    const worktrees = [porcelainEntry(repo, 'main'), porcelainEntry(missing, 'cindy/missing'), porcelainEntry(nonDirectory, 'cindy/file')].join('');
+    const result = await listWorktreeCleanupCandidates(repo, {
+      gitExec: async (args) => ({ stdout: args[0] === 'worktree' ? worktrees : '', stderr: '' }),
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main',
+    });
+    expect(result.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: missing, category: 'safe' }),
+      expect.objectContaining({ path: nonDirectory, category: 'caution' }),
+    ]));
+  });
   // #15530 review: once the physical directory is removed, its registered alias
   // cannot be resolved. The registry must forget only successfully removed trees.
   it.each(['removed', 'refused', 'rebound'] as const)('cleans aliased registry records only after successful removal: %s', async (outcome) => {
@@ -392,6 +410,12 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
 });
 
 describe('auto-cleanup policy & background sweep', () => {
+  it('rejects policy reads and writes when the Desktop store is not bound', () => {
+    _setWorktreeAutoCleanupPolicyStoreForTest(null);
+    expect(() => getWorktreeAutoCleanupPolicy()).toThrow('Worktree auto-cleanup policy store is not configured');
+    expect(() => setWorktreeAutoCleanupPolicy({ enabled: true })).toThrow('Worktree auto-cleanup policy store is not configured');
+  });
+
   it('stores override-only policy (default OFF / 14d) and only sweeps safe worktrees older than idleDays', async () => {
     const mockStore = makeMemoryPolicyStore();
     _setWorktreeAutoCleanupPolicyStoreForTest(mockStore);

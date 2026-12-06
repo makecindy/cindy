@@ -23,13 +23,9 @@ export function configureWorktreeAutoCleanupPolicyStore(next: WorktreeAutoCleanu
   policyStore = next;
 }
 
-const defaultsOnlyStore: WorktreeAutoCleanupPolicyStore = {
-  get: (_key, defaultValue) => defaultValue,
-  set: () => {},
-};
-
 function getPolicyStore(): WorktreeAutoCleanupPolicyStore {
-  return policyStore ?? defaultsOnlyStore;
+  if (!policyStore) throw new Error('Worktree auto-cleanup policy store is not configured');
+  return policyStore;
 }
 
 function isValidIdleDays(value: unknown): value is WorktreeAutoCleanupDays {

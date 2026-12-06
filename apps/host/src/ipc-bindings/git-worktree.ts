@@ -15,6 +15,7 @@ import {
   getCurrentDbClientSnapshot,
   type CurrentDbClientSnapshot,
 } from '../../../desktop/src/main/localDb/client/current.js';
+import { listRegisteredProjectPaths } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import {
   hasReadableGitHead,
   readGitHead,
@@ -28,7 +29,7 @@ import {
 } from '../../../desktop/src/main/git-context/sessionDirResolver.js';
 import { listAllPrRefs, listPrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
-import { createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -345,9 +346,18 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     return { physical, gitDir, commonDir, root };
   }
 
-  async function browseScope(ctx: HostIpcHandlerContext, admission: HostAdmission) {
+  async function browseScope(
+    ctx: HostIpcHandlerContext,
+    admission: HostAdmission,
+    options?: { allowRegisteredProjects?: boolean },
+  ) {
     const budget = budgetFor(ctx);
     const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+    if (options?.allowRegisteredProjects) {
+      const registered = await listRegisteredProjectPaths(admission.client.client);
+      ctx.signal.throwIfAborted();
+      scope.roots = [...new Set([...scope.roots, ...registered.filter(dir => path.isAbsolute(dir)).map(dir => path.resolve(dir))])];
+    }
     const mayReadCheckout = deps.getWorktree().browse.checkoutAdmission({ scope, owner: admission.owner });
     const assertCheckout = async (physical: string) => {
       if (!(await mayReadCheckout(physical))) {
@@ -379,10 +389,11 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     args: readonly unknown[],
     ctx: HostIpcHandlerContext,
     run: (repo: WorktreeBrowseRepository, input: Awaited<ReturnType<typeof browseScope>>) => Promise<T>,
+    options?: { allowRegisteredProjects?: boolean },
   ): Promise<T> {
     return read(ctx, async (admission) => {
       const requested = requireWorkdir((args[0] as { baseRepo?: unknown }).baseRepo);
-      const input = await browseScope(ctx, admission);
+      const input = await browseScope(ctx, admission, options);
       const physical = await resolveOwnedDirectory(requested, input.scope);
       if (!physical) throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
       const repo = await input.readRepository(physical);
@@ -495,7 +506,7 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     }),
     'worktree:detect-cwd': (args, ctx) => read(ctx, async (admission) => {
       const cwd = (args[0] as { cwd: string }).cwd;
-      const input = await browseScope(ctx, admission);
+      const input = await browseScope(ctx, admission, { allowRegisteredProjects: true });
       const physical = await resolveOwnedDirectory(requireWorkdir(cwd), input.scope);
       if (!physical) throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
       let repo: WorktreeBrowseRepository | null;
@@ -517,16 +528,17 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
         const authorize = authorizeGitDir(input.scope);
         const verified = await hasReadableGitHead(repo.root, async gitDir => gitDir === repo.gitDir && authorize(gitDir));
         if (!verified) throwIpcError('PERMISSION_DENIED', 'Repository metadata could not be verified');
+        await assertReadOnlyGitReady(physical, input.budget);
       }
       ctx.signal.throwIfAborted();
       const detected = await detectHostWorktreeForRead(physical, input.budget);
       return { ...detected, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
     }),
     'worktree:list-branches': (args, ctx) => withRepository(args, ctx, (repo, input) =>
-      deps.getWorktree().browse.listBranches(repo.physical, input.budget)),
+      deps.getWorktree().browse.listBranches(repo.physical, input.budget), { allowRegisteredProjects: true }),
     'worktree:suggest-name': (args, ctx) => withRepository(args, ctx, async (repo, input) => ({
       name: await deps.getWorktree().browse.suggestName(repo.physical, input, input.budget),
-    })),
+    }), { allowRegisteredProjects: true }),
     'worktree:removal-preview': (args, ctx) => read(ctx, async (admission) =>
       deps.getWorktree().browse.removalPreview(requireSessionId(args[0]), await browseScope(ctx, admission))),
     'worktree:cleanup-candidates': (args, ctx) => withRepository(args, ctx, async (repo, input) => {

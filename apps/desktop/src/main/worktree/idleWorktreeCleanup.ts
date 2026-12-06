@@ -560,13 +560,15 @@ async function inspectCleanupCandidates(
 
   const items = await mapBounded(deduped, PROBE_CONCURRENCY, async (entry): Promise<WorktreeCleanupCandidate> => {
     let dirExists = true;
+    let dirMissing = false;
     let isSymlink = false;
     try {
       const st = await fs.lstat(entry.physical, { bigint: true });
       isSymlink = st.isSymbolicLink();
       dirExists = st.isDirectory() && !isSymlink;
-    } catch {
+    } catch (error) {
       dirExists = false;
+      dirMissing = (error as NodeJS.ErrnoException).code === 'ENOENT';
     }
 
     const managed = !isSymlink && isDirectManagedWorktreeChild(physicalRepo, entry.physical);
@@ -652,7 +654,7 @@ async function inspectCleanupCandidates(
     } else if (keepSentinel) {
       category = 'protected';
       protectedReason = 'keep-sentinel';
-    } else if (dirExists && managed && dirtyFiles === 0 && (merged || unpushedCommits === 0)) {
+    } else if ((dirExists || dirMissing) && managed && dirtyFiles === 0 && (merged || unpushedCommits === 0)) {
       category = 'safe';
     } else {
       category = 'caution';
