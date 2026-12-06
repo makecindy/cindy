@@ -1799,6 +1799,7 @@ import {
   type ApplySessionRuntimeSelection,
 } from './sessionRuntimeSelectionApply.js';
 import {
+  createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
   createSessionRuntimeProjection,
   createSessionRuntimeProjector,
@@ -14648,6 +14649,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       reconcileBotModelRoute.recoverUnavailableBaseline(sessionId, expectedBaseline),
   });
   const updateScheduledPreference = createUpdateScheduledPreference({ broadcastSessionRuntimeProjection });
+  const retireScheduledBaseline = createRetireScheduledBaseline({
+    broadcastSessionRuntimeProjection,
+    resolvePermissionMode: async (target, savedMode) => {
+      const agent = dbToMakerEngineKind(target.agentKind);
+      if (agent === 'acp') {
+        try {
+          const admitted = target.agentDeviceId
+            ? await agentSwitchDeps.admitRemotePluginEngineTarget?.(target.agentDeviceId, {
+                model: target.model, providerId: target.providerId, permissionMode: savedMode,
+              })
+            : admitPluginEngineSwitchTarget(
+                { model: target.model, providerId: target.providerId, permissionMode: savedMode },
+                listPluginEngineViews(),
+                readModelDisableOverrides(),
+              );
+          return admitted && isScheduledBaselinePermissionMode(admitted.permissionMode)
+            ? admitted.permissionMode
+            : undefined;
+        } catch {
+          return undefined;
+        }
+      }
+      return resolveBuiltinPermissionMode(agent, savedMode);
+    },
+    getLiveSession: (sid) => maker.getSession(sid),
+  });
   const updateSavedScheduledAxis = createUpdateSavedScheduledAxis({
     readUsableAgentDeviceProviders, updateScheduledPreference, getDesktopProviderService,
     admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides()),
@@ -21568,6 +21595,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         readDeferredChoice: modelChoiceStore.read,
         clearDeferredChoice: modelChoiceStore.clear,
         restoreScheduledBaseline: (sid) => scheduledModelScope.restoreBeforeSend(sid),
+        retireScheduledBaseline,
         settleAppliedChoice: settleAppliedModelChoice,
         commitUnchangedDeferredChoice: async (sid, commit) => {
           await modelChoiceStore.commit(sid, commit);

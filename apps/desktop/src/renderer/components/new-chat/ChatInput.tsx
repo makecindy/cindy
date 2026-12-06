@@ -2410,8 +2410,12 @@ export function ChatInput({
     (activeProviderId ?? null) === (composerSelection.display.providerId ?? null);
 
   const canAttemptBaselineRecovery = unchangedHostSelection && !!runtimeEffective && allowBaselineRecovery;
+  // Local source-disconnected flags are intentionally skipped when `catalogDeviceId` is set
+  // (readiness lives on the remote peer). Keep managed recovery active for smart-routed tasks
+  // sitting on another computer so send bypasses the stale remote vendor auth probe and reaches
+  // the host's pre-send model-group failover when that computer is offline or lost its source.
   const canRecoverManagedSource = ((unchangedHostSelection && allowManagedSourceSwitch) || pendingManagedRouteSwitch) &&
-    !sshCodexSourceUnsupported && (selectedSourceDisconnected || noConnectedSource);
+    !sshCodexSourceUnsupported && (selectedSourceDisconnected || noConnectedSource || !!catalogDeviceId);
 
   // 当前**生效来源 id**(= ModelSelector 高亮的 activeSourceId 同口径):显式选中且仍可连、
   // 且提供当前模型 → 用它;否则只在“提供当前模型”的来源里取原生默认。providerModelMemory

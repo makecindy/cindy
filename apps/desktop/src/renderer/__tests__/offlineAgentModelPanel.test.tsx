@@ -537,4 +537,87 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     await flushModelDisplayNameCache();
     expect(window.localStorage.getItem(MODEL_DISPLAY_NAME_STORAGE_PREFIX + 'owner-3')).toBeNull();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 <ModelSelector> 按钮；已建任务受合并供应商路由（isSourceRoute=true）
+  //   自动换源托管时，即使当前落点电脑离线、远程目录读取失败，按钮仍保留模型名称而非「模型读取失败」；
+  //   关闭自动换源（autoSwitch=false）时则继续如实展示「模型读取失败」。
+  // - Bug／规则依据：2026-12-06 合并供应商路由不走 shownModelGroupRow，落点离线直接退回 remoteLoadFailedShort。
+  // - 现有覆盖缺口：既有离线按钮用例未传入 modelGroups.managedMeta（isSourceRoute + autoSwitch）。
+  // - 最小失败输入：actualRoute=true、deviceId='cloud-device' 离线、managedMeta={isSourceRoute:true, autoSwitch:true|false}。
+  // - tier：unit。
+  it('suppresses remoteLoadFailedShort on auto-switch merged supplier routes while keeping it when autoSwitch is off', async () => {
+    evictDeviceCapabilities('cloud-device');
+    evictDeviceProviders('cloud-device');
+    fixtures.cloudOnline = false;
+    fixtures.localProviders = [{
+      id: 'local-anthropic',
+      name: 'Local Anthropic',
+      source: 'builtin',
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      routing: { 'claude-code': {} },
+      connected: true,
+      models: {
+        'claude-code': [{
+          id: 'cloud-model',
+          name: 'Cloud model',
+          group: 'anthropic',
+          sortOrder: 1,
+          contextWindow: 200000,
+          efforts: ['low', 'medium'],
+          defaultEffort: 'medium',
+        }],
+      },
+    }];
+
+    const routeConfig = {
+      routes: [{
+        id: 'src:anthropic-cloud',
+        name: 'Cloud model',
+        parent: { id: 'auto:anthropic', name: 'Anthropic' },
+        strategy: 'order' as const,
+        candidates: [],
+      }],
+    };
+    const renderManaged = (autoSwitch: boolean) => render(
+      <ModelSelector
+        purpose="chat"
+        remoteAgent={undefined}
+        actualRoute
+        modelId="cloud-model"
+        effort="medium"
+        vendorKey="cc"
+        deviceId="cloud-device"
+        currentProviderId="cloud-provider"
+        modelGroups={{
+          config: routeConfig,
+          active: { type: 'route', id: 'src:anthropic-cloud' },
+          managedMeta: {
+            selection: { type: 'route', id: 'src:anthropic-cloud' },
+            routeName: 'Anthropic',
+            parentId: 'auto:anthropic',
+            parentName: 'Anthropic',
+            isSourceRoute: true,
+            autoSwitch,
+          },
+          onSelect: vi.fn(),
+        }}
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        onProviderChange={vi.fn()}
+      />,
+    );
+
+    const managed = renderManaged(true);
+    await waitFor(() => expect(fixtures.invoke).toHaveBeenCalled());
+    expect(screen.getByRole('button').textContent).toContain('Cloud model');
+    expect(screen.getByRole('button').textContent).not.toContain('newChat.modelSelector.remoteLoadFailedShort');
+    managed.unmount();
+
+    const fixed = renderManaged(false);
+    await waitFor(() =>
+      expect(screen.getByRole('button').textContent).toContain('newChat.modelSelector.remoteLoadFailedShort'));
+    fixed.unmount();
+  });
 });
