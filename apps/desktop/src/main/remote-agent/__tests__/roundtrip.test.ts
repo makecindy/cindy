@@ -10,6 +10,14 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createLiziMcpProviders } from '@cindy/mcps';
+import { createPiEnvironment } from '../../mcp-integrations/piEnvironment.js';
+import { createCodexHttpBridgeRuntime } from '../../mcp-integrations/codexHttpBridge.js';
+import { createSwitchedSessionBootstrap } from '../../maker-ipc/agentSwitchDepsCore.js';
+import * as sessionDb from '../../localDb/client/current.js';
 
 import type {
   AgentEvent,
@@ -21,7 +29,7 @@ import type {
   StartSessionOptions,
   UserMessage,
 } from '@cindy/maker-core';
-import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, Session,
+import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager, Session,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
 import { DeviceLinkError, isProviderSharePeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
@@ -376,6 +384,100 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
+  // #15971: main-process creation and relocation can both omit the memory flag.
+  // Exercise the controller's bridge context and the options received by the hosted agent.
+  it.each([
+    ['controller enabled', true, undefined, true],
+    ['fresh project', true, undefined, true],
+    ['task disabled', true, false, false],
+    ['controller disabled', false, undefined, false],
+    ['missing companion profile', true, undefined, false],
+    ['dialogue', true, undefined, false],
+  ] as const)('resolves project memory on the task computer: %s', async (name, enabled, override, expected) => {
+    const host = createHost();
+    const invoke = makeDeps(host).invoke;
+    const memory = new MakerMemoryManager({
+      basePath: root, logger: historyLogger, agents: {}, initialEnabled: enabled,
+      resolveStorageDir: scope => path.join(scope, '.memory'),
+      sqliteFactory: file => new Database(file),
+    });
+    const bridge = createPiEnvironment(createCodexHttpBridgeRuntime({ appServerIds: () => [], appBindingLogger: historyLogger }));
+    const providers = createLiziMcpProviders({ memory: { getManager: () => memory } });
+    const prepareMcpBridge = vi.fn(bridge.getPiExtraSpawnConfig);
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => providers, prepareMcpBridge, makerMemory: () => memory,
+      canInheritProjectMemory: async () => name !== 'fresh project' && name !== 'missing companion profile',
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'memory-task', workingDir: project, model: 'm', makerMemoryEnabled: override,
+        workspaceKind: name === 'dialogue' ? 'dialogue' : 'project',
+        ...(name === 'fresh project' ? { isNewMakerTask: async () => true } : {}),
+      } });
+      expect(prepareMcpBridge).toHaveBeenCalledWith(providers, historyLogger, expect.objectContaining({
+        memoryEnabled: expected, ...(expected ? { memoryScopeKey: project } : {}),
+      }));
+      expect(hostedStartOptions(hostInputs[0]).makerMemoryEnabled === true).toBe(expected);
+      expect(hostInputs[0].mcpServers.includes('cindy_memory')).toBe(expected);
+      if (expected && name === 'controller enabled') {
+        const { url, token } = hostInputs[0].tunnel;
+        const client = new Client({ name: 'project-memory-test', version: '1' });
+        try {
+          await client.connect(new StreamableHTTPClientTransport(new URL(url + '/mcp/cindy_memory'), {
+            requestInit: { headers: { authorization: 'Bearer ' + token } },
+          }));
+          const write = await client.callTool({ name: 'call_tool', arguments: { name: 'memory_write', args: {
+            type: 'project', name: 'roundtrip', title: 'Round trip', description: 'Remote write', body: 'Saved on the task computer.',
+          } } });
+          expect(write.isError).not.toBe(true);
+          const filename = 'project_roundtrip.md';
+          expect(fs.readFileSync(path.join(project, '.memory', filename), 'utf8')).toContain('Saved on the task computer.');
+          const read = await client.callTool({ name: 'call_tool', arguments: { name: 'memory_read', args: { filename } } });
+          expect(read.isError).not.toBe(true);
+          expect(JSON.stringify(read.content)).toContain('Saved on the task computer.');
+        } finally { await client.close(); }
+        await handle.close();
+        handle = undefined;
+        const row = { id: 'memory-task', agentKind: 'cc', workingDir: project, workspaceKind: 'project', projectDir: project, model: 'm' };
+        const query = { select: () => query, from: () => query, where: () => query, limit: async () => [row] };
+        const db = vi.spyOn(sessionDb, 'getDbClient').mockReturnValue({ drizzle: query } as unknown as ReturnType<typeof sessionDb.getDbClient>);
+        try {
+          await createSwitchedSessionBootstrap({
+            getActiveAppSession, buildCreateOptsWithStderr: opts => opts, resolveSwitchedSessionVendorOptions: () => undefined,
+            synthesizeOrcaVendorOptionsFromDb: vi.fn(), readSessionExtraDirsFromDb: async () => [],
+            directoryGrantsForRuntime: () => ({}), readSessionWritableDirsFromDb: async () => [],
+            ensureRemoteReadyForSessionStart: vi.fn(), broadcastSessionCreated: vi.fn(), log: historyLogger,
+            bootstrapSession: async opts => {
+              expect(opts.workspaceKind).toBe('project');
+              handle = await start({ agentKind: opts.agentKind, deviceId: 'agent-computer',
+                options: { ...opts, model: 'm', sessionId: opts.id } });
+            },
+          })(row.id);
+          const reopened = hostInputs.at(-1)!;
+          expect(reopened.mcpServers).toContain('cindy_memory');
+          const restoredClient = new Client({ name: 'restored-project-memory', version: '1' });
+          try {
+            await restoredClient.connect(new StreamableHTTPClientTransport(new URL(reopened.tunnel.url + '/mcp/cindy_memory'), {
+              requestInit: { headers: { authorization: 'Bearer ' + reopened.tunnel.token } },
+            }));
+            const read = await restoredClient.callTool({ name: 'call_tool', arguments: {
+              name: 'memory_read', args: { filename: 'project_roundtrip.md' },
+            } });
+            expect(read.isError).not.toBe(true);
+            expect(JSON.stringify(read.content)).toContain('Saved on the task computer.');
+          } finally { await restoredClient.close(); }
+        } finally { db.mockRestore(); }
+      }
+    } finally {
+      await handle?.close();
+      host.dispose();
+      await bridge.shutdownPiEnvironment();
+      memory.dispose();
+    }
+  });
   // Production Host/Controller in the existing loopback tier. A run and
   // checkpoint ID from the first peer cannot authorize a live read on the
   // second peer, and rejecting the first peer's stale checkpoint leaves the

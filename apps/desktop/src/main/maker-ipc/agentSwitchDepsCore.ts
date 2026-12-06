@@ -122,6 +122,8 @@ export function createSwitchedSessionBootstrap({
         // 插件引擎任务按自己的引擎重建(dbToMakerAgentKind 会把 'acp' 当成 Claude Code)。
         agentKind: dbToMakerEngineKind(row.agentKind),
         workingDir: row.workingDir,
+        workspaceKind: row.workspaceKind,
+        projectDir: row.projectDir,
         model: row.model ?? undefined,
         providerId: row.providerId,
         effort: (row.effort ?? undefined) as CreateOpts['effort'],
