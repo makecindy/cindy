@@ -45,11 +45,11 @@ import {
   type PluginEngineView,
 } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
-import { defaultModelGroupSourceTier } from '../../../shared/providerQuotaSource';
 import { cn } from '@/lib/utils';
 
 import {
   isMergedRouteSource,
+  DEFAULT_MODEL_GROUP_TIER,
   MODEL_GROUP_LIMITS,
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
@@ -74,11 +74,21 @@ import {
 import type { RouteStrategy } from '../../../shared/routeStrategy';
 import { routeStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
-import { RouteNameRow, RouteTypeSection, RowIconButton, sourceRowClassName, sourceRowHint, TierSelect, WeightInput } from './ModelGroupRowControls';
+import {
+  formatPluginEngineAccountLabel,
+  formatProviderAccountLabel,
+  isGeneratedSubscriptionProviderName,
+  pluginEngineContainerName,
+  sameSubscriptionBrand,
+  subscriptionAccountDisplayName,
+  subscriptionProviderContainerName,
+} from '../../../shared/subscriptionProviderName';
+import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, TierSelect, WeightInput } from './ModelGroupRowControls';
 
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
+import { useProvidersPageApi } from './providersPageApi';
 
 type Provider = ReturnType<typeof useProviders>['providers'][number];
 
@@ -136,6 +146,7 @@ function mayHaveAccounts(provider: Pick<Provider, 'subscriptionAccountPool' | 's
 
 /** 读一个供应商的账号池(有几个账号、现在按什么选法分)：只读；`providerId` 为 null 时不读。账号变了重读一次。 */
 function useAccountPool(providerId: string | null): SubscriptionPoolView | null {
+  const pageApi = useProvidersPageApi();
   const [view, setView] = useState<SubscriptionPoolView | null>(null);
   // 正在读时再来的变化合成读完后补读一次：账号池连发变化(额度刷新、几个账号依次更新)时不堆起并发读取。
   const reading = useRef<{ providerId: string; again: boolean } | null>(null);
@@ -151,7 +162,7 @@ function useAccountPool(providerId: string | null): SubscriptionPoolView | null 
         reading.current.again = false;
         let next: SubscriptionPoolView | null;
         try {
-          next = await window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId });
+          next = await pageApi.subscriptionAccounts.command({ action: 'read', providerId });
         } catch {
           // 读不到就不写这一句；供应商页里仍能看到账号和原因。
           next = null;
@@ -170,7 +181,7 @@ function useAccountPool(providerId: string | null): SubscriptionPoolView | null 
     }
     void read();
     // 只响应这个供应商的账号变化：页上每个供应商各有一行，别的连接变了不重读。
-    const off = window.electronAPI.subscriptionAccounts.onChanged((event) => { if (event.providerId === providerId) void read(); });
+    const off = pageApi.subscriptionAccounts.onChanged((event) => { if (event.providerId === providerId) void read(); });
     return () => {
       off();
       reading.current = null;
@@ -240,12 +251,16 @@ export interface SourceOption {
   agentDeviceId?: string;
   accountId?: string;
   label: string;
+  /** 路由详情「可用的来源」行主标题（账号优先，如邮箱或账号备注名）；缺省时直接用 label。 */
+  displayTitle?: string;
+  /** 来源所属供应商/容器基础名（如 OpenAI 或用户自定义的「工作池」）；与当前路由同名时在行副标题里省略去噪。 */
+  displayContainer?: string;
+  /** 始终值得保留的行副标题补充（如账号备注下的原始邮箱，或远端电脑名）。 */
+  displayDetail?: string;
   provider?: Provider;
   pluginEngine?: PluginEngineView;
   /** 现在能用(已连接、没暂停)。不能用的也列着，只为成员行照样显示名字、标出「未连接」，不能新加。 */
   usable: boolean;
-  /** 本机多账号池内并入的按量 API Key 成员：自动选法下默认归入兜底档。 */
-  accountPayAsYouGo?: boolean;
   /** 本机多账号供应商已拆平为多个单账号项时，原整供应商项仅作历史回退显示，不再放进「添加来源」下拉（避免嵌套两层自动）。 */
   fallbackOnly?: boolean;
   pool?: SubscriptionPoolView;
@@ -262,6 +277,7 @@ const usableRemotePluginEngine = (engine: PluginEngineView) =>
   isPluginEngineOfferedRemotely(engine) && (engine.models.length > 0 || engine.defaultModelAllowed !== false);
 
 export function useSourceOptions(rememberedDeviceIds: readonly (string | null | undefined)[] = []) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const { providers, loading, loadFailed, error } = useProviders();
   const { devices } = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: null });
@@ -296,7 +312,7 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
     .join('\n'), [providers, localPluginEngines]);
   const [poolViews, setPoolViews] = useState<Record<string, SubscriptionPoolView>>({});
   useEffect(() => {
-    const api = window.electronAPI?.subscriptionAccounts;
+    const api = pageApi.subscriptionAccounts;
     const ids = poolProviderKey ? poolProviderKey.split('\n') : [];
     if (!api || ids.length === 0) {
       setPoolViews({});
@@ -328,46 +344,51 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
       // A detached Key may still have a cached pool view, but no longer owns it.
       const pool = !provider.subscriptionPoolAlias && (provider.subscriptionPool || provider.subscriptionAccountPool || (provider.subscriptionAccountKeys?.length ?? 0) >= 2)
         ? poolViews[provider.id] : undefined;
+      const poolIdentities = (pool?.accounts ?? []).map((account) => account.identity?.trim()).filter((value): value is string => Boolean(value));
+      const containerName = subscriptionProviderContainerName(provider, poolIdentities);
+      const accountFields = (account: SubscriptionPoolView['accounts'][number], fallbackIndex: number) => {
+        const fallback = t('providerGroup.member.accountFallback', { index: fallbackIndex });
+        const customLabel = account.label?.trim();
+        const identity = account.identity?.trim();
+        const accountName = subscriptionAccountDisplayName(account, fallback);
+        const label = formatProviderAccountLabel(provider, accountName, poolIdentities);
+        return {
+          label,
+          displayTitle: accountName,
+          displayContainer: containerName !== accountName ? containerName : undefined,
+          displayDetail: customLabel && identity && identity !== customLabel ? identity : undefined,
+        };
+      };
       // 与主进程拆平口径一致：按账号数决定是否拆开，只列未暂停的账号；
       // 暂停的账号仍以 fallbackOnly 保留元数据，便于已有引用展示真实名称与按量默认档位，不进入「添加来源」。
       const activeAccounts = pool?.accounts.filter((account) => !account.paused) ?? [];
       const pausedAccountOptions = (pool?.accounts ?? [])
         .filter((account) => account.paused)
-        .map((account, index): SourceOption => {
-          const identity = account.identity?.trim() || t('providerGroup.member.accountFallback', { index: activeAccounts.length + index + 1 });
-          const label = identity === provider.name ? identity : `${provider.name} · ${identity}`;
-          return {
-            key: optionKey({ providerId: provider.id, accountId: account.id }),
-            providerId: provider.id,
-            accountId: account.id,
-            label,
-            provider,
-            ...(account.apiKey ? { accountPayAsYouGo: true } : {}),
-            usable: false,
-            fallbackOnly: true,
-          };
-        });
+        .map((account, index): SourceOption => ({
+          key: optionKey({ providerId: provider.id, accountId: account.id }),
+          providerId: provider.id,
+          accountId: account.id,
+          ...accountFields(account, activeAccounts.length + index + 1),
+          provider,
+          usable: false,
+          fallbackOnly: true,
+        }));
       if ((pool?.accounts.length ?? 0) >= 2 && activeAccounts.length > 0) {
-        const accountOptions = activeAccounts.map((account, index): SourceOption => {
-          const identity = account.identity?.trim() || t('providerGroup.member.accountFallback', { index: index + 1 });
-          const label = identity === provider.name ? identity : `${provider.name} · ${identity}`;
-          return {
-            key: optionKey({ providerId: provider.id, accountId: account.id }),
-            providerId: provider.id,
-            accountId: account.id,
-            label,
-            provider,
-            ...(account.apiKey ? { accountPayAsYouGo: true } : {}),
-            usable: usableProvider(provider) && account.status !== 'signed-out' && account.status !== 'unavailable',
-          };
-        });
+        const accountOptions = activeAccounts.map((account, index): SourceOption => ({
+          key: optionKey({ providerId: provider.id, accountId: account.id }),
+          providerId: provider.id,
+          accountId: account.id,
+          ...accountFields(account, index + 1),
+          provider,
+          usable: usableProvider(provider) && account.status !== 'signed-out' && account.status !== 'unavailable',
+        }));
         return [
           ...accountOptions,
           ...pausedAccountOptions,
           {
             key: optionKey({ providerId: provider.id }),
             providerId: provider.id,
-            label: provider.name,
+            label: containerName,
             provider,
             usable: usableProvider(provider),
             pool,
@@ -375,11 +396,42 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
           },
         ];
       }
+      // 单账号订阅供应商：未手动改名时也按同一层级把账号放到主标题、品牌放到容器位，
+      // 无论多个账号是合在同一池里还是各自单独供应商，在「可用的来源」里视觉和心智完全一致。
+      // 多账号池尚未读完或全员暂停时绝不退回单个默认账号身份误标整池。
+      const poolLikelyMulti = (pool?.accounts.length ?? 0) >= 2
+        || (provider.subscriptionAccountKeys?.length ?? 0) >= 2
+        || (mayHaveAccounts(provider) && !pool);
+      const singleAccount = pool?.accounts.length === 1 ? pool.accounts[0] : undefined;
+      const singleCustomLabel = !poolLikelyMulti ? singleAccount?.label?.trim() : undefined;
+      const singleIdentity = !poolLikelyMulti
+        ? (singleAccount?.identity?.trim()
+          || provider.openAiAccount?.identity?.trim()
+          || provider.subscriptionAccount?.identity?.trim())
+        : undefined;
+      const singleAccountName = singleCustomLabel || singleIdentity;
+      const singleContainer = subscriptionProviderContainerName(provider, [singleIdentity]);
+      const usesGeneratedName = provider.customName !== true
+        && (provider.source === 'builtin' || isGeneratedSubscriptionProviderName(provider.name, [singleIdentity]));
+      const singleDisplay = singleAccountName
+        ? usesGeneratedName
+          ? {
+              label: formatProviderAccountLabel(provider, singleAccountName, [singleIdentity]),
+              displayTitle: singleAccountName,
+              displayContainer: singleContainer !== singleAccountName ? singleContainer : undefined,
+              displayDetail: singleCustomLabel && singleIdentity && singleIdentity !== singleCustomLabel ? singleIdentity : undefined,
+            }
+          : {
+              label: provider.name,
+              displayTitle: provider.name,
+              displayDetail: singleAccountName !== provider.name ? singleAccountName : undefined,
+            }
+        : { label: poolLikelyMulti ? containerName : provider.name };
       return [
         {
           key: optionKey({ providerId: provider.id }),
           providerId: provider.id,
-          label: provider.name,
+          ...singleDisplay,
           pool,
           provider,
           usable: usableProvider(provider),
@@ -389,26 +441,48 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
     }),
     ...localPluginEngines.flatMap((engine): SourceOption[] => {
       const pool = !engine.suspended && engine.accounts?.methods.length ? poolViews[engine.providerId] : undefined;
+      const poolIdentities = (pool?.accounts ?? []).map((account) => account.identity?.trim()).filter((value): value is string => Boolean(value));
+      const containerName = pluginEngineContainerName(engine, poolIdentities);
+      const engineAccountFields = (account: SubscriptionPoolView['accounts'][number], fallbackIndex: number) => {
+        const fallback = t('providerGroup.member.accountFallback', { index: fallbackIndex });
+        const customLabel = account.label?.trim();
+        const identity = account.identity?.trim();
+        const accountName = subscriptionAccountDisplayName(account, fallback);
+        return {
+          label: formatPluginEngineAccountLabel(engine, accountName, poolIdentities),
+          displayTitle: accountName,
+          displayContainer: containerName !== accountName ? containerName : undefined,
+          displayDetail: customLabel && identity && identity !== customLabel ? identity : undefined,
+        };
+      };
       const activeAccounts = pool?.accounts.filter((account) => !account.paused) ?? [];
+      const pausedAccountOptions = (pool?.accounts ?? [])
+        .filter((account) => account.paused)
+        .map((account, index): SourceOption => ({
+          key: optionKey({ providerId: engine.providerId, accountId: account.id }),
+          providerId: engine.providerId,
+          accountId: account.id,
+          ...engineAccountFields(account, activeAccounts.length + index + 1),
+          pluginEngine: engine,
+          usable: false,
+          fallbackOnly: true,
+        }));
       if ((pool?.accounts.length ?? 0) >= 2 && activeAccounts.length > 0) {
-        const accountOptions = activeAccounts.map((account, index): SourceOption => {
-          const identity = account.identity?.trim() || t('providerGroup.member.accountFallback', { index: index + 1 });
-          const label = identity === engine.name ? identity : `${engine.name} · ${identity}`;
-          return {
-            key: optionKey({ providerId: engine.providerId, accountId: account.id }),
-            providerId: engine.providerId,
-            accountId: account.id,
-            label,
-            pluginEngine: engine,
-            usable: usableLocalPluginEngine(engine) && account.status !== 'signed-out' && account.status !== 'unavailable',
-          };
-        });
+        const accountOptions = activeAccounts.map((account, index): SourceOption => ({
+          key: optionKey({ providerId: engine.providerId, accountId: account.id }),
+          providerId: engine.providerId,
+          accountId: account.id,
+          ...engineAccountFields(account, index + 1),
+          pluginEngine: engine,
+          usable: usableLocalPluginEngine(engine) && account.status !== 'signed-out' && account.status !== 'unavailable',
+        }));
         return [
           ...accountOptions,
+          ...pausedAccountOptions,
           {
             key: optionKey({ providerId: engine.providerId }),
             providerId: engine.providerId,
-            label: engine.name,
+            label: containerName,
             pluginEngine: engine,
             usable: usableLocalPluginEngine(engine),
             pool,
@@ -416,27 +490,84 @@ export function useSourceOptions(rememberedDeviceIds: readonly (string | null | 
           },
         ];
       }
-      return [{
-        key: optionKey({ providerId: engine.providerId }),
-        providerId: engine.providerId,
-        label: engine.name,
-        pool,
-        pluginEngine: engine,
-        usable: usableLocalPluginEngine(engine),
-      }];
+      const singleAccount = pool?.accounts.length === 1 ? pool.accounts[0] : undefined;
+      const singleCustomLabel = singleAccount?.label?.trim();
+      const singleIdentity = singleAccount?.identity?.trim();
+      const singleAccountName = singleCustomLabel || singleIdentity;
+      const hasCustomEngineName = Boolean(engine.declaredName && engine.declaredName.trim() !== engine.name.trim());
+      const singleDisplay = singleAccountName
+        ? !hasCustomEngineName
+          ? {
+              label: formatPluginEngineAccountLabel(engine, singleAccountName, [singleIdentity]),
+              displayTitle: singleAccountName,
+              displayContainer: containerName !== singleAccountName ? containerName : undefined,
+              displayDetail: singleCustomLabel && singleIdentity && singleIdentity !== singleCustomLabel ? singleIdentity : undefined,
+            }
+          : {
+              label: engine.name,
+              displayTitle: engine.name,
+              displayDetail: singleAccountName !== engine.name ? singleAccountName : undefined,
+            }
+        : { label: engine.name };
+      return [
+        {
+          key: optionKey({ providerId: engine.providerId }),
+          providerId: engine.providerId,
+          ...singleDisplay,
+          pool,
+          pluginEngine: engine,
+          usable: usableLocalPluginEngine(engine),
+        },
+        ...pausedAccountOptions,
+      ];
     }),
     ...(devices ?? []).flatMap((device) => (catalogs.get(device.deviceId)?.providers ?? [])
       .filter((provider) => !provider.removed && provider.remoteInvocationEnabled !== false)
-      .map((provider): SourceOption => ({
-        usable: usableProvider(provider),
-        key: optionKey({ providerId: provider.id, agentDeviceId: device.deviceId }),
-        providerId: provider.id, agentDeviceId: device.deviceId,
-        retained: catalogs.get(device.deviceId)?.retained,
-        visibility: catalogs.get(device.deviceId)?.modelVisibilityOverrides,
-        // 分享的名字已经是「供应商 · 分享者」；其他电脑写「供应商 · 电脑名」。
-        label: isProviderShareAgentDeviceId(device.deviceId) ? device.name : `${provider.name} · ${device.name}`,
-        provider,
-      }))),
+      .map((provider): SourceOption => {
+        if (isProviderShareAgentDeviceId(device.deviceId)) {
+          return {
+            usable: usableProvider(provider),
+            key: optionKey({ providerId: provider.id, agentDeviceId: device.deviceId }),
+            providerId: provider.id, agentDeviceId: device.deviceId,
+            retained: catalogs.get(device.deviceId)?.retained,
+            visibility: catalogs.get(device.deviceId)?.modelVisibilityOverrides,
+            // 分享的名字已经是「供应商 · 分享者」。
+            label: device.name,
+            provider,
+          };
+        }
+        // 远端多账号池（或无法证明只有单账号的订阅池）不能用默认 CLI 身份冒充整池。
+        const remoteMultiOrUnknownPool = (provider.subscriptionAccountKeys?.length ?? 0) >= 2
+          || (Boolean(provider.subscriptionAccountPool) && provider.subscriptionAccountKeys?.length !== 1);
+        const remoteIdentity = !remoteMultiOrUnknownPool
+          ? (provider.openAiAccount?.identity?.trim() || provider.subscriptionAccount?.identity?.trim())
+          : undefined;
+        const containerName = subscriptionProviderContainerName(provider, [remoteIdentity]);
+        const usesGeneratedName = provider.customName !== true
+          && (provider.source === 'builtin' || isGeneratedSubscriptionProviderName(provider.name, [remoteIdentity]));
+        const remoteBaseName = remoteMultiOrUnknownPool ? containerName : provider.name;
+        const remoteDisplay = remoteIdentity && usesGeneratedName
+          ? {
+              label: `${formatProviderAccountLabel(provider, remoteIdentity)} · ${device.name}`,
+              displayTitle: remoteIdentity,
+              displayContainer: containerName !== remoteIdentity ? containerName : undefined,
+              displayDetail: device.name,
+            }
+          : {
+              label: `${remoteBaseName} · ${device.name}`,
+              displayTitle: remoteBaseName,
+              displayDetail: device.name,
+            };
+        return {
+          usable: usableProvider(provider),
+          key: optionKey({ providerId: provider.id, agentDeviceId: device.deviceId }),
+          providerId: provider.id, agentDeviceId: device.deviceId,
+          retained: catalogs.get(device.deviceId)?.retained,
+          visibility: catalogs.get(device.deviceId)?.modelVisibilityOverrides,
+          ...remoteDisplay,
+          provider,
+        };
+      })),
     ...pluginDeviceList.flatMap((device) => {
       const listed = (remotePluginCatalogues.get(device.deviceId) ?? [])
         .filter((engine) => !!pluginEngineKeyFromProviderId(engine.providerId))
@@ -742,8 +873,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
   const setExceptions = (next: ModelGroupException[]) => save((latest) => (route.auto
     ? { ...latest, autoExceptions: { ...(latest.autoExceptions ?? {}), [route.id]: next } }
     : { ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? { ...item, exceptions: next } : item)) }));
-  // 成员的先后、权重、是否启用。自己建的路由直接改它的成员；自动合好的路由成员是谁仍跟着连接走，
-  // 用户调的这三样单独存(autoSources)，下次合成时按它排。
+  // 自建路由直接改成员；自动合成路由将用户选的顺序、权重、档位与开关保存在 autoSources。
   const setSources = (change: (sources: ModelGroupSource[]) => ModelGroupSource[]) => save((latest) => {
     const current = (latest.sourceRoutes ?? []).find((item) => item.id === route.id)?.sources ?? route.sources;
     if (!route.auto) {
@@ -771,12 +901,28 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
     next.splice(to, 0, item!);
     return next;
   });
+  const hasSources = route.sources.length > 0;
   return (
     <SettingsPageScope>
       <div data-testid="model-groups-source-route" data-source-route={route.id} className="flex min-w-0 flex-col">
         <SettingsPageHeader
-          title={route.name}
+          title={route.auto ? route.name : (
+            <EditableRouteTitle
+              key={route.id}
+              value={route.name}
+              label={t('modelGroups.settings.name')}
+              hint={t('modelGroups.settings.nameHint')}
+              onCommit={(name) => patchOwn((current) => ({ ...current, name }))}
+            />
+          )}
           description={route.auto && !route.hidden ? t('modelGroups.sources.note') : undefined}
+          action={!route.auto && onSwitchToModel && hasSources ? (
+            <RouteTypeSelect
+              value="provider"
+              disabled={switchingKind}
+              onSelect={(next, fromKeyboard) => { if (next === 'model') onSwitchToModel(fromKeyboard); }}
+            />
+          ) : undefined}
           onBack={onBack}
           backLabel={t('modelGroups.settings.back')}
         />
@@ -793,7 +939,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
           </SettingsSection>
         )}
         {(!route.auto || !route.hidden) && <div className="mt-6 flex min-w-0 flex-col gap-9">
-          {!route.auto && onSwitchToModel && (
+          {!route.auto && onSwitchToModel && !hasSources && (
             <RouteTypeSection
               value="provider"
               disabled={switchingKind}
@@ -803,13 +949,9 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
           )}
           <SettingsSection>
             <SettingsCard>
-              {!route.auto && (
-                <RouteNameRow key={route.id} value={route.name} label={t('modelGroups.settings.name')} hint={t('modelGroups.settings.nameHint')}
-                  onCommit={(name) => patchOwn((current) => ({ ...current, name }))} />
-              )}
               <SettingsRow
                 title={t('modelGroups.settings.pick')}
-                hint={t(`modelGroups.strategy.${route.strategy}.hint`)}
+                hint={t(route.strategy === 'expiring' ? 'modelGroups.settings.tierHint' : `modelGroups.strategy.${route.strategy}.hint`)}
                 wrap
                 trailing={<StrategySelect label={t('modelGroups.settings.pick')} value={route.strategy}
                   strategies={MODEL_GROUP_STRATEGIES} onChange={setStrategy} />}
@@ -828,7 +970,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
             description={route.strategy === 'weighted'
               ? `${t('modelGroups.sources.models', { count: models })} · ${t('modelGroups.settings.weightHint')}`
               : route.strategy === 'expiring'
-                ? `${t('modelGroups.sources.models', { count: models })} · ${t('modelGroups.settings.tierHint')}`
+                ? `${t('modelGroups.sources.models', { count: models })} · ${t('modelGroups.settings.sourceTierHint')}`
                 : t('modelGroups.sources.models', { count: models })}
           >
             <SettingsCard>
@@ -842,27 +984,23 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                 const key = optionKey(source);
                 const option = optionOf(source);
                 const label = sourceLabel(source);
+                const rowTitle = option?.displayTitle ?? label;
+                const showContainer = Boolean(
+                  option?.displayContainer
+                  && option.displayContainer !== rowTitle
+                  && !sameSubscriptionBrand(option.displayContainer, route.name),
+                );
+                const rowDetailHint = [
+                  showContainer ? option?.displayContainer : null,
+                  option?.displayDetail,
+                ].filter(Boolean).join(' · ') || null;
+                const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
                 // 与按模型排的路由里来源那一行同一套：拖动手柄与序号、(按权重时)权重、(自己建的)移出、启用开关。
                 // 所有真实来源（本机单账号、本机多账号拆平后的每个账号、其他电脑、分享来源）一律平铺在这一张卡片里，
                 // 逐个可控开关与先后，绝不嵌套第二层自动选路。
                 const local = option && !source.agentDeviceId ? option : undefined;
                 const localGroup = local?.provider ? localGroups[local.provider.id] : undefined;
-                const tierSource = {
-                  agentKind: option?.pluginEngine ? 'acp' as const : undefined,
-                  providerId: source.providerId,
-                  agentDeviceId: source.agentDeviceId,
-                  provider: option?.provider,
-                  accountPayAsYouGo: option?.accountPayAsYouGo,
-                };
-                const engineTiers = option?.provider?.agents.map((agent) => defaultModelGroupSourceTier({
-                  ...tierSource,
-                  agentKind: agent === 'claude-code' ? 'cc' : agent,
-                })) ?? [];
-                const firstTier = engineTiers[0];
-                const defaultTier = engineTiers.every((tier) => tier === firstTier)
-                  ? firstTier ?? defaultModelGroupSourceTier(tierSource)
-                  : undefined;
                 // 只并同名模型的来源(别家的插件引擎，如 Antigravity)：写明这条路由只用它的哪几个模型，多了只写个数。
                 const sameModels = source.sameModelsOnly
                   ? everyModel.filter((child) => child.candidates.some((candidate) => optionKey(candidate) === key)).map((child) => child.name)
@@ -888,24 +1026,19 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                         {option ? <ProviderLead provider={option.provider} pluginEngine={option.pluginEngine} /> : <SettingsRowIcon><Sparkles size={16} aria-hidden /></SettingsRowIcon>}
                       </span>
                     }
-                    title={<ProviderLink source={source} name={label} />}
+                    title={<ProviderLink source={source} name={rowTitle} ariaName={label} />}
                     // 点名了账号的来源只认这个账号自己：账号暂停或移除后退回整个供应商那一项只是为了有名字可写，不算它能用。
-                    hint={sourceRowHint([sameHint, summary].filter(Boolean).join(' · '), reason)}
+                    hint={sourceRowHint([rowDetailHint, sameHint, summary].filter(Boolean).join(' · '), reason)}
                     {...(source.sameModelsOnly ? { 'data-source-route-same-models': sameModels?.length ?? 0 } : {})}
                     className={sourceRowClassName(source.off, !!reason)}
                     trailing={
                       <span className="flex shrink-0 items-center gap-1">
                         {route.strategy === 'expiring' && (
-                          <span className="mr-2 flex items-center" data-model-group-source-tier={source.tier ?? defaultTier ?? 'follow'}>
+                          <span className="mr-2 flex items-center" data-model-group-source-tier={tier}>
                             <TierSelect
-                              value={source.tier}
-                              defaultTier={defaultTier}
+                              value={tier}
                               label={t('modelGroups.settings.tierAria', { name: label })}
-                              onChange={(tier) => void patchSource(key, (item) => {
-                                const { tier: _tier, ...rest } = item;
-                                void _tier;
-                                return tier ? { ...rest, tier } : rest;
-                              })}
+                              onChange={(next) => void patchSource(key, (item) => ({ ...item, tier: next }))}
                             />
                           </span>
                         )}

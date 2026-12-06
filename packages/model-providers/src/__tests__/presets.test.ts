@@ -1321,13 +1321,43 @@ describe('官方渠道预设契约', () => {
     for (const agent of ['claude-code', 'codex', 'pi'] as const) {
       const models = gemini?.runtimes[agent]?.models;
       expect(models?.find(model => model.id === 'gemini-3.5-flash')?.defaultEnabled).toBe(false);
+      expect(models?.find(model => model.id === 'gemini-4-argon')?.defaultEnabled).toBe(false);
       expect(models?.filter(model => model.defaultEnabled !== false).map(model => model.id))
-        .toContain('gemini-3.6-flash');
+        .toEqual(expect.arrayContaining(['gemini-4-carbon', 'gemini-3.6-flash']));
     }
     expect(gemini?.runtimes.pi).toEqual(expect.objectContaining({
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
       wireProtocol: 'openai-chat',
       modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/models',
     }));
+  });
+
+  it('recommends the OpenRouter GLM-5.4 route only in Pi', () => {
+    const runtimes = preset('openrouter')?.runtimes;
+
+    expect(runtimes?.pi?.models[0]).toMatchObject({
+      id: 'z-ai/glm-5.4',
+      maxOutputTokens: 131_072,
+      supportsImageInput: true,
+    });
+    for (const agent of ['claude-code', 'codex'] as const) {
+      expect(runtimes?.[agent]?.models.some(model => model.id === 'z-ai/glm-5.4')).toBe(false);
+    }
+  });
+
+  it('normalizes the legacy GLM-5.4 output limit without rewriting other model entries', () => {
+    const preset = {
+      ...VALID_PRESET,
+      runtimes: {
+        pi: { baseUrl: 'https://openrouter.ai/api/v1', wireProtocol: 'openai-chat' as const, models: [
+          { id: 'z-ai/glm-5.4', name: 'GLM-5.4', maxOutput: 131_072 },
+          { id: 'other-model', name: 'Other model', maxOutput: 64_000 },
+        ] },
+      },
+    };
+    const active = mergeWithBundled(parseCatalog(minimalCatalog({ presets: [preset] })));
+    const models = active.presets?.find(p => p.id === preset.id)?.runtimes.pi?.models;
+    expect(models?.[0]?.maxOutputTokens).toBe(131_072);
+    expect(models?.[1]).toEqual(preset.runtimes.pi.models[1]);
   });
 });

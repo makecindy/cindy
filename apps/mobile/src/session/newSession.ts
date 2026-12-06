@@ -185,10 +185,23 @@ export function applyRemoteAgentPick(
 
 export interface CreateSessionResult {
   sessionId: string;
+  session?: RemoteSession;
   agentKind?: string;
   workDir?: string;
   capabilities?: unknown;
   usedProjectContext?: boolean;
+}
+
+/** Ordinary local non-collaborative dialogues can persist before lazy first-send startup. */
+export function shouldDeferDialogueRuntimeStart(
+  draft: Pick<NewSessionDraft, 'workspaceKind' | 'agentDeviceId' | 'pluginEngine'>,
+  options?: { hasPrecreatedWorktree?: boolean; hasOrcaEnable?: boolean },
+): boolean {
+  return draft.workspaceKind === 'dialogue'
+    && !draft.agentDeviceId
+    && !draft.pluginEngine
+    && !options?.hasPrecreatedWorktree
+    && !options?.hasOrcaEnable;
 }
 
 export interface NewSessionDeviceOption {
@@ -1371,8 +1384,19 @@ export function normalizeCreateSessionResult(value: unknown): CreateSessionResul
   const record = value as Record<string, unknown>;
   const sessionId = record.sessionId;
   if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+  const candidate = record.session && typeof record.session === 'object' && !Array.isArray(record.session)
+    ? record.session as RemoteSession
+    : null;
+  const session = candidate
+    && candidate.id === sessionId
+    && typeof candidate.workingDir === 'string'
+    && candidate.workingDir.length > 0
+    && candidate.workingDir === record.workDir
+    ? candidate
+    : undefined;
   return {
     sessionId,
+    ...(session ? { session } : {}),
     agentKind: readString(record.agentKind),
     workDir: readString(record.workDir),
     capabilities: record.capabilities,

@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 /**
  * 插件卡片(GhostToolCard)的宿主交互面:
  *   - GhostCardPromptPanel:data-ghost-prompt 动作的提示词输入面板(与老基座
@@ -7,6 +8,8 @@ import { useCallback, useRef, useState } from 'react';
  *
  * 按 DESIGN.md 关闭规则点外部不关闭(免得误点丢掉已输入的提示词):遮罩只
  * 拦截点击,并 preventDefault 保住焦点,让回车 / Esc 仍有效。
+ * 遮罩与输入面板一并 portal 到 document.body，避免外层 MessageStream 的
+ * contain: size layout style 既截断 fixed inset-0 遮罩、又建立独立层叠上下文把面板压在遮罩下方。
  */
 import { Button } from '@/components/ui/button';
 import { ListComposerTextarea } from '@/components/new-chat/ListComposerTextarea';
@@ -46,9 +49,32 @@ export function GhostCardPromptPanel({
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
+  const anchorRef = useRef<HTMLSpanElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const submittingVoiceRef = useRef(false);
   const [stoppingVoice, setStoppingVoice] = useState(false);
+  const [viewportPos, setViewportPos] = useState<{ top: number; left: number }>({ top, left });
+
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    const syncPosition = () => {
+      const rect = anchor.getBoundingClientRect();
+      setViewportPos((prev) =>
+        prev.top === rect.top && prev.left === rect.left
+          ? prev
+          : { top: rect.top, left: rect.left },
+      );
+    };
+    syncPosition();
+    const scrollOptions = { capture: true, passive: true } as const;
+    window.addEventListener('scroll', syncPosition, scrollOptions);
+    window.addEventListener('resize', syncPosition);
+    return () => {
+      window.removeEventListener('scroll', syncPosition, scrollOptions);
+      window.removeEventListener('resize', syncPosition);
+    };
+  }, [top, left]);
 
   const voice = useFieldVoiceInput({
     draftKey: 'ghost-card-prompt',
@@ -81,14 +107,15 @@ export function GhostCardPromptPanel({
     onSubmit();
   }, [canSend, onSubmit, text, voice.isBusy, voice.stop]);
 
-  return (
+  const overlay = (
     <>
       <BlockingScrim />
       <div
-        className="absolute z-50 w-72 rounded-xl border p-2"
+        data-testid="ghost-card-prompt-panel"
+        className="fixed z-50 w-72 rounded-xl border p-2"
         style={{
-          top,
-          left,
+          top: viewportPos.top,
+          left: viewportPos.left,
           backgroundColor: 'var(--surface-elevated)',
           borderColor: 'var(--border-default)',
           boxShadow: 'var(--shadow-menu)',
@@ -148,6 +175,21 @@ export function GhostCardPromptPanel({
           </Button>
         </div>
       </div>
+    </>
+  );
+
+  return (
+    <>
+      <span
+        ref={anchorRef}
+        aria-hidden
+        data-testid="ghost-card-prompt-anchor"
+        className="pointer-events-none absolute"
+        style={{ top, left, width: 0, height: 0 }}
+      />
+      {typeof document !== 'undefined' && document.body
+        ? createPortal(overlay, document.body)
+        : overlay}
     </>
   );
 }

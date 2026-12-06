@@ -1,7 +1,8 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { chunkTelegramSource } from '../chunk.js';
-import { markdownToTelegramHtml, stripTelegramHtmlTags } from '../markdown.js';
+import { escapeHtml, markdownToTelegramHtml, stripTelegramHtmlTags } from '../markdown.js';
 
 describe('markdownToTelegramHtml', () => {
   it('HTML 实体转义(防注入)', () => {
@@ -114,5 +115,42 @@ describe('markdownToTelegramHtml', () => {
     for (const part of split) {
       expect(part.startsWith('| Name | Payload |\n| --- | --- |\n')).toBe(true);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Properties from fix history
+//
+// 测试价值
+// - 生产入口与可观察结果：markdownToTelegramHtml + stripTelegramHtmlTags——Telegram 400 拒收 HTML 时
+//   回退成纯文本，用户看到的就是 strip 的结果。
+// - Bug／规则依据：39db8554ab7（回退纯文本里露出 &lt; &amp; 等实体）。
+// - 现有覆盖缺口：上面只钉了 'A & B < C' 一个样例；这里对任意含 & < > " ; 及实体片段的文本断言
+//   「转义后再回退」逐字还原原文（含 &amp;lt; 这类不得二次解码的串）。
+// - 最小失败输入：revert 后 fast-check 收缩到 "&"（回退文本显示为 "&amp;"）。
+// - tier：unit；纯函数，固定 seed。
+// - 实测耗时：整文件定向运行 < 1s。
+// ---------------------------------------------------------------------------
+
+describe('properties from fix history (telegram plaintext fallback)', () => {
+  it('stripping the HTML of escaped plain text gives the original text back', () => {
+    const tricky = fc.string({
+      unit: fc.constantFrom('&', '<', '>', '"', ';', 'a', 'b', 'l', 't', 'g', 'q', 'u', 'o', 'm', 'p', ' ', '中'),
+      maxLength: 40,
+    });
+    fc.assert(
+      fc.property(tricky, (text) => {
+        expect(stripTelegramHtmlTags(escapeHtml(text))).toBe(text);
+      }),
+      { seed: 0x39db, numRuns: 500 },
+    );
+    // Through the real renderer for text without Markdown syntax.
+    const plain = fc.string({ unit: fc.constantFrom('&', '<', '>', '"', 'a', 'b', ' ', '中', ';'), maxLength: 40 }).map((s) => `x${s}`);
+    fc.assert(
+      fc.property(plain, (text) => {
+        expect(stripTelegramHtmlTags(markdownToTelegramHtml(text).html)).toBe(text);
+      }),
+      { seed: 0x39dc, numRuns: 300 },
+    );
   });
 });

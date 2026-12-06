@@ -38,6 +38,18 @@ describe('group reply file delivery', () => {
     expect((await result.attachments[0]!.readBytes!()).toString()).toBe('%PDF-1.4\nreport');
   });
 
+  // #15464, unit: a local image descriptor is valid only in the lane selected at dispatch.
+  it('keeps relative image lookup inside the original canonical directory', async () => {
+    const prepare = (url: string, original = work) =>
+      prepareChatReplyFiles('![picture](' + url + ')', 'lane', () => {}, undefined, true, original);
+    await expect(prepare('pic.png', root)).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    await expect(prepare('../TASK/pic.png')).resolves.toMatchObject({ attachments: [], omittedFiles: 1 });
+    await expect(prepare('https://example.test/pic.png')).resolves.toEqual({ text: '![picture](https://example.test/pic.png)', attachments: [] });
+    await fs.writeFile(path.join(work, 'pic.png'), 'not an image');
+    const prepared = await prepare('./pic.png');
+    await expect(prepared.attachments[0]!.readBytes!()).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+  });
+
   // #14954, unit: a file can disappear between Markdown preparation and upload.
   it('distinguishes a late missing file from a revoked execution', async () => {
     let revoked = false;

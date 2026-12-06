@@ -24,6 +24,10 @@
  *   sessions still use keeps its alias until they are gone.
  * - A device turning access off, revoking this computer or leaving the account marks the host unavailable; nothing the
  *   person can see is deleted, and the next good status makes it available again.
+ * - Several Cindy profiles on one computer (the official app next to a development build) share ~/.ssh/cindy.conf. A host
+ *   another profile keeps for the same device, with a key file that is still there, is never taken over: this profile
+ *   adds its own alias. A host whose key file is gone (its profile was removed) is taken over, and on start this profile
+ *   writes its own key back into a ready host whose key file is gone, so its alias keeps working.
  */
 import {
   parseSshAccessAnnounce,
@@ -108,6 +112,13 @@ export interface SshAccessControllerPorts {
    * pins in its own file (null for the others).
    */
   hostAliases(): Promise<ReadonlyMap<string, string | null>>;
+  /**
+   * The IdentityFile of the host Cindy pins under `alias`, read from disk, or null. Another Cindy profile on this computer
+   * keeps its own host for the same device in the same file.
+   */
+  hostIdentityFile(alias: string): Promise<string | null>;
+  /** Whether a key file is still on this computer (the profile that made it was not removed). */
+  keyFileExists(file: string): Promise<boolean>;
   upsertHost(spec: DeviceHostSpec, options: { expectPresent: boolean }): Promise<DeviceHostUpsertOutcome>;
   /** Moves the host from `fromAlias` to `spec.alias` (same HostKeyAlias and pin); never reported as the person's deletion. */
   renameHost(fromAlias: string, spec: DeviceHostSpec): Promise<DeviceHostRenameOutcome>;
@@ -186,6 +197,11 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
   const retries = new Map<string, { attempts: number; timer: ReturnType<typeof setTimeout> | null }>();
   const lastAnnounce = new Map<string, SshAccessAnnounce>();
   const controlOff = new Set<string>();
+  /**
+   * Hosts found on start naming a key that is gone: repaired by the next run for the device once it is known to be a
+   * desktop (presence may arrive after start), and that run does not skip as "nothing changed".
+   */
+  const keyRepairs = new Set<string>();
   const versions = new Map<string, string>();
   const backgroundTasks = new Set<Promise<unknown>>();
 
@@ -212,6 +228,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     clearRetries();
     lastAnnounce.clear();
     controlOff.clear();
+    keyRepairs.clear();
     versions.clear();
     return scope;
   }
@@ -475,8 +492,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     let alias = target.alias;
     if (!alias) {
       const known = await ports.hostAliases();
-      // A host Cindy already keeps for this device (an earlier record, another profile) is reused, not duplicated.
-      alias = [...known].find(([, pinned]) => pinned === hostKeyAlias)?.[0]
+      alias = await reusableHost(known, hostKeyAlias, key)
         ?? chooseDeviceAlias(name, deviceId, new Set([...known.keys(), ...others()]));
     } else if (target.hostAdded && name) {
       const taken = new Set([...(await ports.hostAliases()).keys(), ...others()]);
@@ -514,9 +530,51 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     await patchTarget(captured, deviceId, () => ({ ...ready, alias, hostAdded: true, displayName: name ?? alias }));
   }
 
+  /**
+   * A host Cindy already keeps for this device that this profile may use instead of adding another: one with this
+   * profile's key (its record was lost), else one whose key file is gone. A host with another profile's key that is
+   * still on this computer belongs to that profile; taking it over would leave that profile's alias on this profile's
+   * key, broken once this profile is removed.
+   */
+  async function reusableHost(known: ReadonlyMap<string, string | null>, hostKeyAlias: string, key: DedicatedKey): Promise<string | null> {
+    let orphaned: string | null = null;
+    for (const [alias, pinned] of known) {
+      if (pinned !== hostKeyAlias) continue;
+      const file = await ports.hostIdentityFile(alias);
+      if (file === key.privateKeyPath) return alias;
+      if (!orphaned && (!file || !(await ports.keyFileExists(file)))) orphaned = alias;
+    }
+    return orphaned;
+  }
+
+  /**
+   * On start: a ready host of this profile whose IdentityFile is a key file that is gone (another profile took the host
+   * over earlier, then was removed) is brought up to date, which writes this profile's key back. One status call each.
+   */
+  async function recheckHostKeys(captured: Captured): Promise<void> {
+    const listed = Object.entries(record?.targets ?? {})
+      .filter(([, target]) => target.status === 'ready' && target.hostAdded && !target.userDeleted && target.alias);
+    const dir = ports.keyDir();
+    if (!listed.length || !dir) return;
+    // Only an existing key: making one is left to the first announce, as before.
+    const key = await loadDedicatedKey(dir);
+    assertCurrent(captured);
+    if (!key) return;
+    for (const [deviceId, target] of listed) {
+      const file = await ports.hostIdentityFile(target.alias!);
+      assertCurrent(captured);
+      if (file && file !== key.privateKeyPath && !(await ports.keyFileExists(file))) {
+        ports.log.info(`ssh-access controller: the host for ${deviceId.slice(0, 8)} names a key that is gone; writing this computer's key`);
+        keyRepairs.add(deviceId);
+        schedule(deviceId, { kind: 'refresh' });
+      }
+    }
+  }
+
   async function processTarget(deviceId: string, trigger: Trigger, captured: Captured): Promise<void> {
     const loaded = await loadRecord(captured);
     if (!loaded || !ports.peer(deviceId)?.desktop) return;
+    const repairing = keyRepairs.delete(deviceId);
     const announce = trigger.kind === 'announce' ? trigger.announce : null;
     let target: SshDeviceTargetRecord | undefined = loaded.targets[deviceId];
     if (trigger.kind === 'rename') {
@@ -550,7 +608,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     if (!target) return;
     const key = await ensureKey(captured, deviceId);
     const stale = target.enrolledFingerprint !== key.fingerprint;
-    if (announce && announce.authorized && !stale && announce.revision === target.revision
+    if (announce && announce.authorized && !stale && !repairing && announce.revision === target.revision
       && target.status === 'ready' && target.hostAdded) {
       if (nameStale(deviceId, target)) await followRename(captured, deviceId, target, key);
       return;
@@ -655,7 +713,10 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     /** The device link is up for the signed-in owner: load the record so the SSH list can label device hosts. */
     activate(): void {
       active = true;
-      background(async () => changed());
+      background(async (captured) => {
+        changed();
+        await recheckHostKeys(captured);
+      });
     },
     /** The device link stopped (sign-out, lost ownership, quit): drop work in flight; files stay as they are. */
     deactivate(): void {
@@ -664,6 +725,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       pending.clear();
       clearRetries();
       controlOff.clear();
+      keyRepairs.clear();
       lastAnnounce.clear();
       keyReady = null;
     },
@@ -679,6 +741,8 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
      * version changes, and not before.
      */
     notePeerVersion(deviceId: string, version: string | undefined): void {
+      // Presence tells this computer the device is a desktop: a key repair found on start can run now.
+      if (active && keyRepairs.has(deviceId) && ports.peer(deviceId)?.desktop) schedule(deviceId, { kind: 'refresh' });
       if (!active || !version || versions.get(deviceId) === version) return;
       versions.set(deviceId, version);
       const marked = record?.targets[deviceId]?.needsUpdateVersion;

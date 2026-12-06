@@ -18,9 +18,10 @@ export interface ProjectManagementCallbacks {
     callerSessionId?: string;
     device?: string;
     projectKey: string;
-    field: "name" | "icon" | "profile";
+    field: "name" | "icon" | "profile" | "notificationsMuted";
     value:
       | string
+      | boolean
       | null
       | {
           name?: string;
@@ -183,7 +184,7 @@ export function registerProjectManagementTools(
       name: "get_project_info",
       category: "control",
       description:
-        "Read a Cindy project's saved name, icon, main_directory and additional directories with their stored access on its owning computer (device; omitted means local). project_key comes from create_project or local:<project_path> from list_projects on that same computer. settings_version reports the target capability. Use before update_project_info. Project directories apply on the next task turn; legacy task-only grants remain separate.",
+        "Read a Cindy project's saved name, icon, main_directory and additional directories with their stored access on its owning computer (device; omitted means local). notifications_muted is returned on hosts with settings_version >= 9. project_key comes from create_project or local:<project_path> from list_projects on that same computer. settings_version reports the target capability. Use before update_project_info. Project directories apply on the next task turn; legacy task-only grants remain separate.",
       inputShape: {
         device: z.string().optional(),
         project_key: z.string().min(1).max(4096),
@@ -225,12 +226,13 @@ export function registerProjectManagementTools(
       name: "update_project_info",
       category: "control",
       description:
-        "Set a project's display name or icon on this computer or another connected computer (device). project_key is local:<full directory> or remote:<URL-encoded SSH host id>:<full directory> on that target. Does not move files. For name use a string up to 80 characters, empty restores default. For icon use one emoji, symbol:<Lucide name> (e.g. Rocket, Code, Folder), optionally symbol:<Lucide name>:<color> with the tag palette red/orange/yellow/green/blue/purple/gray/pink/coral/teal/indigo/white (requires target settingsVersion >= 3; omit color for theme default), text:<1-2 letters/numbers> with optional :<color> from the same palette (letter colors require target settingsVersion >= 5), or PNG/JPEG/WebP data URI (at most 300000 characters). null restores automatic project artwork (falling back to a theme-adaptive letter tile derived from the project name). To save together use field=profile and value={name,icon,directories}. directories replaces the additional roots (excluding the fixed main directory) with an array of {path,access} on the target computer; omit it to preserve the list. Read get_project_info first and send the whole desired list to add/remove/reorder entries; use access=write for newly added directories and preserve the stored access of existing entries (settingsVersion >= 6), applied to project tasks from their next turn; [] removes project-level directories and preserves task-specific choices. Directory changes use the task's existing per-call permissions; name/icon-only edits retain their normal flow. Uploaded images are cropped square and stored on the target computer.",
+        "Set a project's display name or icon on this computer or another connected computer (device). project_key is local:<full directory> or remote:<URL-encoded SSH host id>:<full directory> on that target. Does not move files. For name use a string up to 80 characters, empty restores default. For icon use one emoji, symbol:<Lucide name> (e.g. Rocket, Code, Folder), optionally symbol:<Lucide name>:<color> with the tag palette red/orange/yellow/green/blue/purple/gray/pink/coral/teal/indigo/white (requires target settingsVersion >= 3; omit color for theme default), text:<1-2 letters/numbers> with optional :<color> from the same palette (letter colors require target settingsVersion >= 5), or PNG/JPEG/WebP data URI (at most 300000 characters). null restores automatic project artwork (falling back to a theme-adaptive letter tile derived from the project name). To save together use field=profile and value={name,icon,directories}. directories replaces the additional roots (excluding the fixed main directory) with an array of {path,access} on the target computer; omit it to preserve the list. Read get_project_info first and send the whole desired list to add/remove/reorder entries; use access=write for newly added directories and preserve the stored access of existing entries (settingsVersion >= 6), applied to project tasks from their next turn; [] removes project-level directories and preserves task-specific choices. Directory changes use the task's existing per-call permissions; name/icon-only edits retain their normal flow. Uploaded images are cropped square and stored on the target computer. Use field=notificationsMuted with true to mute routine project notifications or false to restore them (settings_version >= 9); errors and requests for user input still notify.",
       inputShape: {
         device: z.string().optional(),
         project_key: z.string().min(1).max(4096),
-        field: z.enum(["name", "icon", "profile"]),
+        field: z.enum(["name", "icon", "profile", "notificationsMuted"]),
         value: z.union([
+          z.boolean(),
           z.string().max(300_000).nullable(),
           z
             .object({
@@ -251,8 +253,10 @@ export function registerProjectManagementTools(
             .strict(),
         ]),
       },
-      handler: ({ device, project_key, field, value }) =>
-        call(
+      handler: async ({ device, project_key, field, value }) => {
+        if ((field === "notificationsMuted") !== (typeof value === "boolean"))
+          return errorPayload("INVALID_ARGS", "Use a boolean value only with field=notificationsMuted.");
+        return call(
           (callerSessionId) =>
             deps.callbacks.updateInfo!({
               callerSessionId,
@@ -262,7 +266,8 @@ export function registerProjectManagementTools(
               value,
             }),
           (data) => data,
-        ),
+        );
+      },
     });
   registry.register({
     name: "remove_project",

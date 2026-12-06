@@ -44,7 +44,10 @@ import { getMaker } from '../maker-host/index.js';
 import { getEffectiveAuxiliaryModelChainSnapshot } from '../utility-model/resolveAuxiliaryModelChain.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import {
+  assertTrustedAppRendererEvent,
+  isTrustedTopLevelCindyRendererEvent,
+} from '../security/trustedAppRenderer.js';
 import { publishMicrophonePermissionSnapshot, registerMicrophonePermissionIpc } from './microphonePermissionIpc.js';
 import {
   desktopCodexAuthAdapter,
@@ -129,6 +132,7 @@ import {
 } from '../../shared/voiceInputData.js';
 import {
   buildLiteLlmRealtimeWebSocketUrl,
+  DEFAULT_VOICE_INPUT_PROVIDER_KIND,
   getVoiceInputAsrProfile,
   getVoiceInputAsrProfiles,
   isRealtimeAsrProvider,
@@ -272,11 +276,15 @@ type VoiceInputRefinerChainRuntimeResolution = {
 
 type VoiceInputModelSelectionIpcResult = {
   selection: VoiceInputModelSelection;
+  defaultAsrProvider: VoiceInputProviderKind;
   asrProfiles: Array<{
     id: VoiceInputProviderKind;
     model: string;
+    displayName: string;
+    source: VoiceInputAsrProfile['source'];
     mode: VoiceInputAsrProfile['mode'];
     auth: VoiceInputAsrProfile['auth'];
+    pricing?: VoiceInputAsrProfile['pricing'];
   }>;
   refinerProfiles: Array<{
     id: VoiceInputRefinerProviderKind;
@@ -387,6 +395,7 @@ let appRestoreRegistered = false;
 let cachedMicrophonePermission: VoiceInputMicrophonePermissionCache | null = null;
 let rendererVerifiedMicrophonePermission = false;
 let cachedVoiceInputReadiness: VoiceInputReadiness | null = null;
+let cachedVoiceInputReadinessOwner: ReturnType<typeof activeOwnerScopeKey> | undefined;
 let readinessRefreshPromise: Promise<VoiceInputReadiness> | null = null;
 const voiceInputReadyListeners = new Set<() => void>();
 let lastModelSelectionSignature = '';
@@ -1968,10 +1977,14 @@ async function refreshVoiceInputReadinessCache(reason: string): Promise<VoiceInp
   readActiveVoiceInputModelSelection(`readiness:${reason}`);
   if (readinessRefreshPromise) return readinessRefreshPromise;
   const generation = modelSelectionGeneration;
+  const owner = activeOwnerScopeKey();
   readinessRefreshPromise = getVoiceInputReadiness()
     .then((readiness) => {
-      if (generation === modelSelectionGeneration) {
+      const current = generation === modelSelectionGeneration && owner === activeOwnerScopeKey()
+        && !isAppSessionBoundaryPending();
+      if (current) {
         cachedVoiceInputReadiness = readiness;
+        cachedVoiceInputReadinessOwner = owner;
       }
       log.debug('voice input readiness cache refreshed', {
         reason,
@@ -1979,7 +1992,7 @@ async function refreshVoiceInputReadinessCache(reason: string): Promise<VoiceInp
         provider: readiness.provider,
         auth: readiness.auth,
       });
-      if (readiness.ok && generation === modelSelectionGeneration) {
+      if (readiness.ok && current) {
         for (const listener of voiceInputReadyListeners) {
           try {
             listener();
@@ -1993,7 +2006,7 @@ async function refreshVoiceInputReadinessCache(reason: string): Promise<VoiceInp
       return readiness;
     })
     .finally(() => {
-      readinessRefreshPromise = null;
+      if (generation === modelSelectionGeneration) readinessRefreshPromise = null;
     });
   return readinessRefreshPromise;
 }
@@ -2031,6 +2044,7 @@ function resetVoiceInputModelSelectionCaches(
 ): void {
   modelSelectionGeneration += 1;
   cachedVoiceInputReadiness = null;
+  cachedVoiceInputReadinessOwner = undefined;
   readinessRefreshPromise = null;
   inFlightPrewarm = null;
   inFlightPrewarmKey = '';
@@ -2191,11 +2205,15 @@ async function buildVoiceInputModelSelectionIpcResult(
   const readiness = await refreshVoiceInputReadinessCache(`model-selection:${reason}`);
   return {
     selection,
+    defaultAsrProvider: DEFAULT_VOICE_INPUT_PROVIDER_KIND,
     asrProfiles: getVoiceInputAsrProfiles().filter((profile) => profile.mode !== 'local-offline').map((profile) => ({
       id: profile.id as VoiceInputProviderKind,
       model: profile.model,
+      displayName: profile.displayName,
+      source: profile.source,
       mode: profile.mode,
       auth: profile.auth,
+      ...(profile.pricing ? { pricing: profile.pricing } : {}),
     })),
     refinerProfiles: getVoiceInputRefinerProfiles().map((profile) => ({
       id: profile.id as VoiceInputRefinerProviderKind,
@@ -2405,7 +2423,7 @@ export async function transcribeVoiceInputAudioFile(
  * state transitions, and timeline logging.
  */
 export function registerVoiceInputIpc(): void {
-  registerVoiceInputDataStoreIpc();
+  registerVoiceInputDataStoreIpc(isGlobalVoiceInputOverlaySender);
   registerVoiceSpeakerFilterIpc();
   registerVoiceLocalAsrIpc(() => {
     void refreshVoiceInputReadinessCache('local-asr-model-changed');
@@ -2567,8 +2585,24 @@ export function registerVoiceInputIpc(): void {
   });
 
   ipcMain.handle('voice-input:get-readiness', async (event): Promise<VoiceInputReadiness> => {
-    assertTrustedAppRendererEvent(event);
+    if (
+      !(isGlobalVoiceInputOverlaySender(event.sender) && isTrustedTopLevelCindyRendererEvent(event))
+    ) {
+      assertTrustedAppRendererEvent(event);
+    }
     return refreshVoiceInputReadinessCache('ipc');
+  });
+
+  ipcMain.handle('voice-input:get-overlay-start-checks', (event) => {
+    if (!isGlobalVoiceInputOverlaySender(event.sender) || !isTrustedTopLevelCindyRendererEvent(event)) {
+      throwIpcError('PERMISSION_DENIED', 'Global dictation checks require the trusted voice overlay');
+    }
+    return {
+      accessibility: getVoiceInputAccessibilityPermissionSnapshot(),
+      readiness: !isAppSessionBoundaryPending() && cachedVoiceInputReadinessOwner === activeOwnerScopeKey()
+        ? cachedVoiceInputReadiness
+        : null,
+    };
   });
 
   ipcMain.handle(

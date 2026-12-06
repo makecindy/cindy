@@ -24,6 +24,9 @@ function fixture() {
     setDraft: vi.fn((value: typeof state.draft) => { state.draft = value; }),
     setRemoteAgentChoice: vi.fn(),
     setPluginEngineChoice: vi.fn(),
+    setModelGroupChoice: vi.fn(),
+    setAttachedSourceRouteChoice: vi.fn(),
+    setPinnedSourceDeviceId: vi.fn(),
   };
   const apply = (...args: Parameters<typeof restoreNewSessionDraft> extends [unknown, ...infer Rest] ? Rest : never) =>
     restoreNewSessionDraft(bindings, ...args);
@@ -65,6 +68,9 @@ it('splits a saved remote Agent back into the remote choice and leaves the draft
   f.apply({ ...DEFAULT_NEW_SESSION_DRAFT, firstMessage: 'local' }, []);
   expect(f.setRemoteAgentChoice).toHaveBeenLastCalledWith(null);
   expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setModelGroupChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setAttachedSourceRouteChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setPinnedSourceDeviceId).toHaveBeenLastCalledWith(null);
 });
 
 // 2026-12-01 回归：远程插件引擎(acp-plugin:...)新建失败返回编辑时，此前 restoreNewSessionDraft 只拆出

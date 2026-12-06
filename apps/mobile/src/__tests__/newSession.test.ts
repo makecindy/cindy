@@ -47,6 +47,7 @@ import {
   resolveSubmitGuardCatalog,
   resolveStartedDowngradeOrCommit,
   sessionFromCreateResult,
+  shouldDeferDialogueRuntimeStart,
   compensatePrecreatedWorktree,
   reconcileEffortAfterFallback,
   serializeNewSessionDeviceOptions,
@@ -592,19 +593,23 @@ describe('isNewSessionRuntimePending', () => {
     expect(source).toContain('result.appliedDeviceId);');
   });
 
-  it('drops the previous computer\'s auto-picked model on device switch and gates goal creation too', () => {
+  it('drops the previous computer\'s runtime selection on device switch and gates goal creation too', () => {
     const source = newSessionSources;
     const selectStart = source.indexOf('const selectDevice = useCallback(');
     const selectDevice = source.slice(selectStart, source.indexOf('const handleBack = useCallback(', selectStart));
-    // 用户没手动选过模型时清掉旧电脑的自动选择并重新等待;手动选过的保留。
-    expect(selectDevice).toContain('option.deviceId !== selectedDeviceIdRef.current && !userTouchedRuntimeRef.current');
+    // 换了电脑后一律重置运行时与旧电脑草稿字段，防止旧电脑模型/来源/Fast 泄漏到新电脑且新电脑默认无法恢复。
+    expect(selectDevice).toContain('const deviceChanged = option.deviceId !== previousDeviceId;');
+    expect(selectDevice).toContain('userTouchedRuntimeRef.current = false;');
     expect(selectDevice).toContain('autoDefaultDeviceRef.current = null;');
     expect(selectDevice).toContain('setRuntimeSettledDeviceId(null);');
-    expect(selectDevice).toContain("...(clearAutoRuntime ? { model: '', providerId: null, fastMode: false } : {}),");
+    expect(selectDevice).toContain("...(deviceChanged ? { model: '', providerId: null, effort: '', fastMode: false } : {}),");
+    // 页内改选/取消远程模型或插件引擎时同步更新 newSessionPreferences 快照，避免同页 A→B→A 切回恢复已取消选择。
+    expect(source).toContain('applyNewSessionModelPreferencePatch(prev, patch)');
+    expect(source).not.toMatch(/saveNewSessionPreferences\(\{\s*(?:agentKind:[^\n]+\n\s*)?(?:remoteAgentForDevice|pluginEngineForDevice):/);
     // 目标模式是独立创建入口:表单禁用 + 函数内兜底。
     const goalStart = source.indexOf('const createGoalSession = useCallback(');
     expect(source.slice(goalStart, goalStart + 400)).toContain('if (runtimePendingRef.current) return;');
-    expect(source).toContain('disabled={worktreeCreateBlocked || creationPending}');
+    expect(source).toContain('disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}');
     expect(source).toContain('pluginEngineChoice.controlledDeviceId === selectedDeviceId');
   });
 
@@ -2264,6 +2269,56 @@ describe('new session model', () => {
 
     expect(normalizeCreateSessionResult({ sessionId: '' })).toBeNull();
     expect(normalizeCreateSessionResult(null)).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经 normalizeCreateSessionResult 与 shouldDeferDialogueRuntimeStart 验证
+  //   延迟创建的 session 回包只有 id 与非空 workingDir 均吻合才被采信，且仅普通本机非协同 dialogue
+  //   发出 deferRuntimeStart。
+  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/agent-prewarm-and-remote-send-path.md（混合版本与字段校验）。
+  // - 现有覆盖缺口：原有测试未覆盖 createSession 返回 session 投影校验及延迟启动准入矩阵。
+  // - 最小失败输入：1) session.id / workingDir 不一致或为空；2) project / agentDeviceId / pluginEngine / orcaEnable / precreatedWorktree。
+  // - tier：unit（纯函数，毫秒级）。
+  it('accepts a deferred create session row only when id and non-empty workingDir match', () => {
+    const authoritative = {
+      id: 's-dialogue',
+      workingDir: '/dialogues/s-dialogue',
+      workspaceKind: 'dialogue',
+      source: null,
+    };
+    expect(normalizeCreateSessionResult({
+      sessionId: 's-dialogue',
+      agentKind: 'codex',
+      workDir: '/dialogues/s-dialogue',
+      session: authoritative,
+    })?.session).toEqual(authoritative);
+
+    for (const badSession of [
+      { ...authoritative, id: 'other-id' },
+      { ...authoritative, workingDir: '/dialogues/other' },
+      { ...authoritative, workingDir: '' },
+      'invalid',
+      ['not-an-object'],
+    ]) {
+      expect(normalizeCreateSessionResult({
+        sessionId: 's-dialogue',
+        agentKind: 'codex',
+        workDir: typeof badSession === 'object' && !Array.isArray(badSession) && badSession.workingDir === ''
+          ? ''
+          : '/dialogues/s-dialogue',
+        session: badSession,
+      })?.session).toBeUndefined();
+    }
+
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'dialogue' })).toBe(true);
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'project' })).toBe(false);
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'dialogue', agentDeviceId: 'other-pc' })).toBe(false);
+    expect(shouldDeferDialogueRuntimeStart({
+      workspaceKind: 'dialogue',
+      pluginEngine: { providerId: 'acp-plugin:p:h', model: 'm', effort: 'medium', permissionMode: 'auto' },
+    })).toBe(false);
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'dialogue' }, { hasOrcaEnable: true })).toBe(false);
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'dialogue' }, { hasPrecreatedWorktree: true })).toBe(false);
   });
 
   it('sessionFromCreateResult carries the draft providerId into the synthesized session (codex P1)', () => {

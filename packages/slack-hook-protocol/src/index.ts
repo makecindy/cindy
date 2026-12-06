@@ -8,6 +8,10 @@
 export * from './types';
 export { parseHookMessage, isHookMessageType } from './parse';
 export {
+  makeFeishuCardRequest,
+  makeFeishuCardResult,
+  makeFeishuCardSubmission,
+  makeFeishuCardReceipt,
   makeHello,
   makeWelcome,
   makePing,
@@ -62,3 +66,5 @@ export {
 } from './build';
 
 export * from './channelHistory';
+
+export * from './feishuCards';

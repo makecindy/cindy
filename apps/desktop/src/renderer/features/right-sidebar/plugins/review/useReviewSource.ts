@@ -101,26 +101,34 @@ export function useReviewSource(
     deviceLinkDeviceId: string | null | undefined;
     remoteHostId: string | null;
     workdir?: string | null;
+    enabled?: boolean;
   },
 ): ReviewSourceData {
-  const { hideWhitespace, deviceLinkDeviceId, remoteHostId, workdir = null } = opts;
+  const { hideWhitespace, deviceLinkDeviceId, remoteHostId, workdir = null, enabled = true } = opts;
   const gitDeviceLinkDeviceId = deviceLinkDeviceId ?? null;
   const gitSessionId = descriptor.kind === 'turn-set' ? null : sessionId;
   const branchBaseRef = descriptor.kind === 'branch' ? descriptor.baseRef : null;
   const commitOid = descriptor.kind === 'commit' ? descriptor.commitOid : null;
-  const gitState = useReviewGitState(gitSessionId, hideWhitespace, gitDeviceLinkDeviceId, workdir);
+  const gitState = useReviewGitState(
+    gitSessionId,
+    hideWhitespace,
+    gitDeviceLinkDeviceId,
+    workdir,
+    ...(enabled ? ([] as const) : ([false] as const)),
+  );
   const commitState = useReviewCommitDiff(
     gitSessionId,
     commitOid,
     hideWhitespace,
     gitDeviceLinkDeviceId,
     workdir,
+    ...(enabled ? ([] as const) : ([false] as const)),
   );
   const branchState = useReviewBranchDiff(
     gitSessionId,
     branchBaseRef,
     hideWhitespace,
-    descriptor.kind === 'branch',
+    descriptor.kind === 'branch' && enabled,
     gitDeviceLinkDeviceId,
     workdir,
   );
@@ -191,6 +199,7 @@ export function useReviewSource(
     lastTurnHydrationRequests,
     gitDeviceLinkDeviceId,
     workdir,
+    ...(enabled ? ([] as const) : ([false] as const)),
   );
   const hydratedLastTurnDiffs = useMemo(
     () =>

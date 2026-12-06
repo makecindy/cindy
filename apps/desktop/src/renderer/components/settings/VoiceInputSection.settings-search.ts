@@ -38,6 +38,30 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.conversation.realtimeModel.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.conversation.realtimeModel.hint',
+    keywordKeys: [
+      'settings.voiceInput.conversation.realtimeModel.tierActiveHint',
+      'settings.voiceInput.conversation.realtimeModel.tierActiveHintWithPrice',
+      'settings.voiceInput.conversation.realtimeModel.tierOptionWithPrice',
+      'settings.voiceInput.conversation.realtimeModel.byokGroup',
+    ],
+    options: [
+      { value: 'tier:standard', labelKey: 'settings.voiceInput.conversation.realtimeModel.tiers.standard' },
+      { value: 'tier:pro', labelKey: 'settings.voiceInput.conversation.realtimeModel.tiers.pro' },
+      {
+        value: 'custom',
+        labelKey: 'settings.voiceInput.conversation.realtimeModel.tiers.custom',
+        descriptionKey: 'settings.voiceInput.conversation.realtimeModel.tiers.customHint',
+      },
+    ],
+  },
+  conversationRealtimeCustomModel: {
+    id: 'settings.voiceInput.conversation.realtimeModel.customModelLabel',
+    fallbackTargetId: 'settings-search-voice-conversation-realtime-model',
+    tab: 'voice-input',
+    targetId: 'settings-search-voice-conversation-realtime-custom-model',
+    titleKey: 'settings.voiceInput.conversation.realtimeModel.customModelLabel',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.conversation.realtimeModel.customModelHint',
   },
   conversationSpeechModel: {
     id: 'settings.voiceInput.conversation.speechModel.label',
@@ -253,6 +277,12 @@ export const voiceInputSettings = defineSettings({
     descriptionKey: 'settings.voiceInput.serviceSource.hint',
     descriptionKeyForContext: ({ mode }) => mode === 'local'
       ? 'settings.voiceInput.serviceSource.localHint' : undefined,
+    // The local hint only appears in local mode; it is indexed through
+    // descriptionKeyForContext so cloud search never matches hidden copy.
+    keywordKeys: [
+      'settings.voiceInput.serviceSource.activeDefaultHint',
+      'settings.voiceInput.serviceSource.optionDescriptions.cindyWithModel',
+    ],
     sectionKey: 'settings.tabs.voiceInput',
     options: [
       {
@@ -276,6 +306,11 @@ export const voiceInputSettings = defineSettings({
     fallbackTargetId: 'settings-panel-voice-input',
     titleKey: 'settings.voiceInput.serviceSource.asr.label',
     descriptionKey: 'settings.voiceInput.serviceSource.asr.hint',
+    keywordKeys: [
+      'settings.voiceInput.serviceSource.asr.byokGroup',
+      'settings.voiceInput.serviceSource.asr.cindyModel',
+      'settings.voiceInput.serviceSource.asr.cindyModelWithPrice',
+    ],
     sectionKey: 'settings.tabs.voiceInput',
   },
   customAsrProtocol: {

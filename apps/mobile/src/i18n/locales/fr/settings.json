@@ -206,7 +206,8 @@
     "currentLabel": "Version actuelle",
     "pairedDesktopLabel": "Version du bureau associé",
     "tryBetaHint": "Envie d’essayer les versions préliminaires ? Voir sur le site ›",
-    "tryBetaHintAccessibility": "Ouvrir la page de téléchargement dans le navigateur pour les versions préliminaires"
+    "tryBetaHintAccessibility": "Ouvrir la page de téléchargement dans le navigateur pour les versions préliminaires",
+    "releaseNotesAction": "Notes de version"
   },
   "betaChannel": {
     "title": "Canal bêta",
@@ -594,7 +595,12 @@
     "sourceShort_local": "Dossier local",
     "sourceHint_local": "Saisissez un nom pour créer un dossier ou choisissez un dossier existant.",
     "chooseExistingFolder": "Choisir un dossier existant",
-    "changeMainDirectory": "Modifier"
+    "changeMainDirectory": "Modifier",
+    "muteNotifications": "Couper les notifications",
+    "unmuteNotifications": "Autoriser les notifications",
+    "muteNotificationsHint": "Les tâches de ce projet restent silencieuses par défaut : les fins normales n’envoient aucune notification, n’affichent pas de point non lu et n’entrent pas dans À traiter. Les erreurs et demandes de confirmation continuent d’alerter normalement.",
+    "muteFailed": "Impossible de mettre à jour les notifications du projet. Veuillez réessayer.",
+    "mutedBadge": "En sourdine"
   },
   "navigation": {
     "unavailable": "Impossible d’ouvrir les paramètres de l’ordinateur cible. Vérifiez qu’il est en ligne et autorise le contrôle à distance ; mettez Cindy à jour si nécessaire."
@@ -636,6 +642,12 @@
     "configureRealtimeFallback": "Configurer la voix temps réel de secours",
     "restoreDefaults": "Rétablir les réglages vocaux par défaut",
     "sharedSectionTitle": "Reconnaissance partagée",
-    "sharedSectionHint": "Le dictionnaire et le filtre vocal s’appliquent aux conversations vocales et à la dictée."
+    "sharedSectionHint": "Le dictionnaire et le filtre vocal s’appliquent aux conversations vocales et à la dictée.",
+    "realtimeTierStandard": "Par défaut (Standard)",
+    "realtimeTierPro": "Haute qualité (Pro)",
+    "realtimeTierCustom": "Personnalisé",
+    "realtimeTierCustomHint": "Choisir un modèle vocal temps réel Cindy AI ou BYOK compatible",
+    "realtimeTierOptionWithPrice": "{{model}} · env. {{price}} / min",
+    "realtimeCustomModelTitle": "Modèle vocal temps réel personnalisé"
   }
 }

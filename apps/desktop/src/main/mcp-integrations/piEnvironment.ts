@@ -397,17 +397,26 @@ async function getPiExtraSpawnConfig(
       // expectedCtx 代际比较由 bridge.unregisterSessionCtx 内部按引用做:同
       // session 覆盖注册后,旧 close 的迟到 dispose 不误删新 ctx。token 注销
       // 同理(expectedToken 比较),成对清理。
+      // 实例级 transport 必须先按 sessionInstanceId 精准关闭:若新实例已覆盖
+      // sessionCtxById,unregisterSessionCtx 会按引用保护早退、跳过按 sessionId
+      // 清扫,没有这一步旧实例名下 15–20+ 个 McpServer 会长期滞留主进程堆。
       disposeSessionCtx: () => {
         try {
           receiptRecorder?.dispose();
         } finally {
           try {
-            bridge.unregisterSessionCtx(sessionId, liziCtx);
+            if (sessionCtx?.sessionInstanceId) {
+              bridge.closeSessionInstance(sessionCtx.sessionInstanceId);
+            }
           } finally {
             try {
-              bridge.unregisterSessionToken(sessionId, sessionToken, tokenGeneration);
+              bridge.unregisterSessionCtx(sessionId, liziCtx);
             } finally {
-              disposeLease();
+              try {
+                bridge.unregisterSessionToken(sessionId, sessionToken, tokenGeneration);
+              } finally {
+                disposeLease();
+              }
             }
           }
         }

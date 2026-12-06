@@ -8,7 +8,7 @@ const f = vi.hoisted(() => ({
   root: '', endpoint: 'https://fake.invalid', usage: null as any, connected: true, scope: 'owner', epoch: 0, self: 'owner-pc', remote: true, budget: false,
   invoke: vi.fn(), netFetch: vi.fn(), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }, request: vi.fn(), remember: vi.fn(), reconcile: vi.fn(), apply: vi.fn(), invalidate: vi.fn(),
   members: [] as any[], leases: [] as any[], group: { allowFast: false } as { allowFast: boolean } | undefined,
-  fast: { revision: 7, allowFast: false }, subscription: false, agentNetShares: new Set<string>(), legacyAllowed: true,
+  fast: { revision: 7, allowFast: false }, subscription: false, agentNetShares: new Set<string>(), crossRegionShares: new Set<string>(), crossRegionRequest: vi.fn(), legacyAllowed: true,
 }));
 vi.mock('electron', () => ({ net: { fetch: (...args: any[]) => f.netFetch(...args) } }));
 vi.mock('../../i18n.desktop.js', () => ({ getResolvedMainLocale: () => 'zh-CN' }));
@@ -41,7 +41,10 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemotePro
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopProviderService: () => ({ listProviders: async () => [{ id: 'group', auth: { method: f.subscription ? 'oauth' : 'api-key', native: 'codex' }, connected: f.connected, models: { codex: [{ id: 'allowed' }] } }] }) }));
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allowsDelegatedExecution: (_p: string, model: string) => !f.budget && model === 'allowed' } }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ remoteControlEnabled: f.remote, disabledControlDeviceIds: [], revokedControllers: [] }) }));
-vi.mock('../providerShareCrossRegion.js', () => ({ isCrossRegionShare: () => false }));
+vi.mock('../providerShareCrossRegion.js', () => ({
+  isCrossRegionShare: (shareId: string) => f.crossRegionShares.has(shareId),
+  crossRegionAvailabilityRequest: (...args: any[]) => f.crossRegionRequest(...args),
+}));
 vi.mock('../providerShareGuest.js', () => ({ findReceivedShare: () => ({ standbyOnline: true }), providerShareAccessEpoch: () => f.epoch }));
 vi.mock('../providerShareDelegatedAccess.js', () => ({ applyProviderShareDelegation: (...args: any[]) => f.apply(...args), delegatedProviderShareLeases: () => f.leases,
   invalidateProviderShareDelegation: (...args: any[]) => f.invalidate(...args) }));
@@ -52,6 +55,7 @@ import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
 import { publishShareAvailability, prepareShareAvailability, refreshStandbyGuests, allocateShareAvailability, lookupShareAvailability, readShareAvailabilityCatalog, beginShareAvailabilityTurn } from '../providerShareAvailability.js';
 import {
   resetAllStandbySyncBackoff,
+  resetStandbyCatalogBackoff,
   resetStandbyPublishBackoff,
   resetStandbyUsageBackoff,
 } from '../providerShareAvailabilityBackoff.js';
@@ -69,7 +73,7 @@ const owned = { shareId: 'share', hostDeviceId: 'owner-pc', providerId: 'group',
   beforeEach(async () => {
   vi.clearAllMocks();
   resetAllStandbySyncBackoff();
-  f.group = { allowFast: false }; f.fast = { revision: 7, allowFast: false }; f.subscription = false; f.agentNetShares.clear(); f.legacyAllowed = true;
+  f.group = { allowFast: false }; f.fast = { revision: 7, allowFast: false }; f.subscription = false; f.agentNetShares.clear(); f.crossRegionShares.clear(); f.crossRegionRequest.mockReset(); f.legacyAllowed = true;
   realDelegation.clearProviderShareDelegations(); f.apply.mockReset(); f.reconcile.mockReset(); f.invalidate.mockReset();
   f.endpoint = 'https://fake.invalid';
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-availability-'));
@@ -1191,6 +1195,44 @@ describe('standby client production entry points (all identities/providers are l
     ]);
   });
 
+  // 依据：PR #14634 第六轮复审 P2 回归（离线分享备用目录 HTTP 网关错误退避重试期间停用插件，重试发包前必须拦截且不再调用传输层）。
+  // 覆盖缺口：此前 readShareAvailabilityCatalog 未将插件 preSend 传入 shareAvailabilityRequest 的 baseUrl 动态钩子。
+  // 最小失败输入（unit）：首次目录 HTTP 返回 503 进入退避等待，等待期间撤销 preSend，推进计时器后断言 net.fetch 仅被调用 1 次。
+  it('aborts offline-share standby catalog HTTP retry before hitting transport when preSend is revoked during backoff', async () => {
+    vi.useFakeTimers();
+    try {
+      let authorized = true;
+      const firstAttempt = Promise.withResolvers<void>();
+      f.request.mockImplementation((...args: Parameters<typeof realApi.serverApiFetch>) =>
+        realApi.serverApiFetch(...args));
+      f.netFetch.mockImplementation(async () => {
+        firstAttempt.resolve();
+        return new Response(JSON.stringify({ code: 'GATEWAY_ERROR', message: 'bad gateway' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      const pending = readShareAvailabilityCatalog('share', {
+        preSend: () => {
+          if (!authorized) throw new Error('PLUGIN_REVOKED');
+        },
+      });
+      const rejection = expect(pending).rejects.toThrow('PLUGIN_REVOKED');
+
+      await firstAttempt.promise;
+      await vi.advanceTimersByTimeAsync(1);
+      // Plugin permission is revoked while serverApiFetch is waiting in transient gateway retry backoff.
+      authorized = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      await rejection;
+      expect(f.netFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Unit (server-channel-review / sh-prod 404 polling): foreground link-open and
   // task-open callers hit /prepare on every retry and every V1 direct task open
   // without backoff, plain HTTP_404 skipped standby lease invalidation / lookup
@@ -1326,6 +1368,152 @@ describe('standby client production entry points (all identities/providers are l
       expect(realGuests.standbyGuestFenceState(peer)).toBe('pending_cleanup');
       expect(realDelegation.delegatedProviderShareGuestAccess(peer)).toBeNull();
       expect(realDelegation.delegatedProviderShareSessionAllowed(peer, 'direct-task')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // 依据：sh-prod SLS 实测 `/availability/:shareId/catalog` 6h 产生 1,941 次 404（占全部 availability 404 的 33%），
+  // PR #15083 遗漏了 catalog 入口的退避、路由阻断与 404 expectedErrors 降噪。
+  // 覆盖缺口：此前 readShareAvailabilityCatalog 仅对 in-flight 去重，404 结束后立即删除并无退避/路由门禁。
+  // 最小失败输入（unit）：真实 readShareAvailabilityCatalog + serverApiFetch 对 404 连续请求、preSend 取消、
+  // 401/500 透传、scope/epoch/reset 恢复以及 Agent-Net/仅加密模式路由阻断。
+  it('backs off deterministic catalog 404s with expectedErrors noise reduction, enforces route guards, and resets on scope or recovery', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = new Date('2026-12-06T12:00:00Z').getTime();
+    let now = start;
+    const advance = (ms: number) => { now += ms; vi.setSystemTime(now); };
+    vi.setSystemTime(now);
+    f.request.mockImplementation(realApi.serverApiFetch);
+    const catalogPayload = { providerId: 'group', providerLabel: 'Fake', models: [{ ...model, kind: 'codex' }] };
+    const catalogCalls = (shareId = 'share') => f.netFetch.mock.calls.filter(([url]) => String(url).includes(`/${shareId}/catalog`)).length;
+    try {
+      // 1) First 404 (plain HTTP_404) enters 1m -> 2m -> ... -> 30m cap backoff; concurrent callers coalesce into 1 hit.
+      f.netFetch.mockImplementation(async () => Response.json({ message: 'Not Found' }, { status: 404 }));
+      const burst = await Promise.allSettled([
+        readShareAvailabilityCatalog('share'),
+        readShareAvailabilityCatalog('share'),
+      ]);
+      expect(burst.every(entry => entry.status === 'rejected')).toBe(true);
+      expect(catalogCalls()).toBe(1);
+      const warnsAfterFirst = f.log.warn.mock.calls.length;
+      expect(warnsAfterFirst).toBeGreaterThan(0);
+
+      // Inside 1m window: both coalesced and preSend callers short-circuit with terminal 404 ServerApiError and zero HTTP requests.
+      await expect(readShareAvailabilityCatalog('share')).rejects.toMatchObject({ statusCode: 404, code: 'NOT_FOUND' });
+      await expect(readShareAvailabilityCatalog('share', { preSend: () => {} })).rejects.toMatchObject({ statusCode: 404, code: 'NOT_FOUND' });
+      expect(catalogCalls()).toBe(1);
+      // Caller preSend cancellation still executes at entry before backoff short-circuit.
+      await expect(readShareAvailabilityCatalog('share', {
+        preSend: () => { throw new Error('CALLER_CANCELLED'); },
+      })).rejects.toThrow('CALLER_CANCELLED');
+      expect(catalogCalls()).toBe(1);
+
+      // Walk 1m -> 2m -> 4m -> 8m -> 16m -> 30m cap; repeat probes pass expectedErrors so zero extra WARNs are emitted.
+      const delays = [60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000];
+      for (let i = 0; i < delays.length; i++) {
+        advance(delays[i] - 1_000);
+        await expect(readShareAvailabilityCatalog('share')).rejects.toMatchObject({ statusCode: 404 });
+        expect(catalogCalls()).toBe(i + 1);
+        advance(1_000);
+        await expect(readShareAvailabilityCatalog('share')).rejects.toMatchObject({ statusCode: 404 });
+        expect(catalogCalls()).toBe(i + 2);
+      }
+      expect(f.log.warn).toHaveBeenCalledTimes(warnsAfterFirst);
+      expect(f.log.debug).toHaveBeenCalled();
+
+      // Recovery after backoff window immediately clears backoff.
+      advance(1_800_000);
+      f.netFetch.mockResolvedValueOnce(Response.json(catalogPayload));
+      expect((await readShareAvailabilityCatalog('share')).providers[0].id).toBe('group');
+      f.netFetch.mockResolvedValueOnce(Response.json(catalogPayload));
+      expect((await readShareAvailabilityCatalog('share')).providers[0].id).toBe('group');
+      expect(catalogCalls()).toBe(delays.length + 3);
+
+      // 2) Non-404 errors (401 denial, 500 transient) are never swallowed into backoff.
+      f.netFetch.mockClear();
+      f.netFetch.mockResolvedValueOnce(Response.json({ code: 'UNAUTHORIZED', message: 'denied' }, { status: 401 }));
+      await expect(readShareAvailabilityCatalog('share')).rejects.toMatchObject({ statusCode: 401 });
+      f.netFetch.mockResolvedValueOnce(Response.json({ code: 'INTERNAL_ERROR', message: 'boom' }, { status: 500 }));
+      await expect(readShareAvailabilityCatalog('share')).rejects.toMatchObject({ statusCode: 500 });
+      f.netFetch.mockResolvedValueOnce(Response.json(catalogPayload));
+      expect((await readShareAvailabilityCatalog('share')).providers[0].id).toBe('group');
+      expect(catalogCalls()).toBe(3);
+
+      // 3) Scope boundaries (account, endpoint, epoch, generation) and explicit resets immediately bypass/clear backoff.
+      for (const boundary of ['account', 'endpoint', 'epoch', 'generation', 'resetShare', 'resetAll'] as const) {
+        resetAllStandbySyncBackoff();
+        f.netFetch.mockClear();
+        f.netFetch.mockResolvedValueOnce(Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }));
+        await expect(readShareAvailabilityCatalog('share')).rejects.toMatchObject({ statusCode: 404 });
+        if (boundary === 'account') f.scope = 'owner-next';
+        else if (boundary === 'endpoint') f.endpoint = 'https://next.invalid';
+        else if (boundary === 'epoch') f.epoch += 1;
+        else if (boundary === 'generation') f.root = `${dir}/next-gen`;
+        else if (boundary === 'resetShare') resetStandbyCatalogBackoff({ shareId: 'share' });
+        else resetAllStandbySyncBackoff();
+        f.netFetch.mockResolvedValueOnce(Response.json(catalogPayload));
+        expect((await readShareAvailabilityCatalog('share')).providers[0].id).toBe('group');
+        expect(catalogCalls()).toBe(2);
+      }
+
+      // 4) Route guard blocks Agent-Net shares and same-region shares in encrypted-only mode without HTTP traffic,
+      // while still allowing non-Agent-Net cross-region shares.
+      resetAllStandbySyncBackoff();
+      f.netFetch.mockClear();
+      f.agentNetShares.add('v2-share');
+      await expect(readShareAvailabilityCatalog('v2-share')).rejects.toMatchObject({ statusCode: 404, code: 'NOT_FOUND' });
+      expect(f.netFetch).not.toHaveBeenCalled();
+
+      f.legacyAllowed = false;
+      await expect(readShareAvailabilityCatalog('share')).rejects.toMatchObject({ statusCode: 404, code: 'NOT_FOUND' });
+      expect(f.netFetch).not.toHaveBeenCalled();
+
+      f.crossRegionShares.add('xregion-share');
+      f.crossRegionRequest.mockResolvedValueOnce(catalogPayload);
+      expect((await readShareAvailabilityCatalog('xregion-share')).providers[0].id).toBe('group');
+      expect(f.crossRegionRequest).toHaveBeenCalledTimes(1);
+
+      // 5) Cross-region 409 CONFLICT (PRECONDITION_FAILED with preserved statusCode 409 from peerRequest)
+      // enters 1m backoff, short-circuits inside window, and forwards expectedErrors=[{ status: 409 }] on next probe.
+      f.crossRegionRequest.mockReset();
+      const mappedCrossRegion409 = () => Object.assign(new Error('[PRECONDITION_FAILED] Provider share request rejected'), {
+        code: 'PRECONDITION_FAILED',
+        statusCode: 409,
+      });
+      f.crossRegionRequest.mockRejectedValueOnce(mappedCrossRegion409());
+      await expect(readShareAvailabilityCatalog('xregion-share')).rejects.toMatchObject({ statusCode: 409 });
+      expect(f.crossRegionRequest).toHaveBeenCalledTimes(1);
+      await expect(readShareAvailabilityCatalog('xregion-share')).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
+      expect(f.crossRegionRequest).toHaveBeenCalledTimes(1);
+      advance(60_000);
+      f.crossRegionRequest.mockRejectedValueOnce(mappedCrossRegion409());
+      await expect(readShareAvailabilityCatalog('xregion-share')).rejects.toMatchObject({ statusCode: 409 });
+      expect(f.crossRegionRequest).toHaveBeenCalledTimes(2);
+      expect(f.crossRegionRequest.mock.calls[1]?.[4]).toEqual([{ status: 409 }]);
+
+      // 6) In-flight pre-reset catalog read is fenced: after resetStandbyCatalogBackoff, a new caller does NOT reuse
+      // the stale in-flight promise, and a late pre-reset 404 does NOT reinstall backoff.
+      resetAllStandbySyncBackoff();
+      f.legacyAllowed = true;
+      f.netFetch.mockClear();
+      const staleAttempt = Promise.withResolvers<Response>();
+      f.netFetch.mockImplementationOnce(() => staleAttempt.promise);
+      const staleRead = readShareAvailabilityCatalog('share').catch((error: unknown) => error);
+      expect(catalogCalls()).toBe(1);
+
+      resetStandbyCatalogBackoff({ shareId: 'share' });
+      f.netFetch.mockResolvedValueOnce(Response.json(catalogPayload));
+      expect((await readShareAvailabilityCatalog('share')).providers[0].id).toBe('group');
+      expect(catalogCalls()).toBe(2);
+
+      staleAttempt.resolve(Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }));
+      expect(await staleRead).toMatchObject({ statusCode: 404 });
+
+      // Stale 404 settled after reset must NOT have reinstalled backoff.
+      f.netFetch.mockResolvedValueOnce(Response.json(catalogPayload));
+      expect((await readShareAvailabilityCatalog('share')).providers[0].id).toBe('group');
+      expect(catalogCalls()).toBe(3);
     } finally {
       vi.useRealTimers();
     }

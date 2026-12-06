@@ -190,6 +190,7 @@ await cindy.library({
   open/status 失败),非法请求=`INVALID_REQUEST`(含非法/越界 dbPath 与未知 op),
   取消=`CANCELLED`;成功 open/status 的 `state:'unavailable'` 仍用结果体 reason
   (如 disk-missing),不是失败 reason 枚举;查询/传输层本地分类 `TIMEOUT` / `TRANSPORT_ERROR`;
+  瞬时文件锁重试耗尽或用量检查点写盘失败时，失败体可附带 `retryable: true`（用量检查点写盘失败时 `errorCode:'LIBRARY_UNAVAILABLE'` 且 `reason:'usage-checkpoint-io'`），表示本次写盘可重试、不代表整库不可用;
 - **staging.***:后台暂存,不是媒体库、不弹新 UI。`staging.read` 未传 length 默认 16MiB 分片;负数/NaN offset/length 是 `PATH_INVALID`。release 必须带当前 Library ACK 的 `bytes`(不是 begin 的 `totalBytes`),且只在画布保存后调用。父目录 fsync 失败不得 `durable:true`。
 - **capabilities**:先查 `{ op:'capabilities' }`。仅 `version===1` 且
   `operations` 为**全部字符串**的数组才有效;额外字段忽略,未知 operation 忽略,

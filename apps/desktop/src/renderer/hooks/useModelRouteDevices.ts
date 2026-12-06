@@ -20,6 +20,9 @@ import {
 } from '@/lib/controlledTaskAgentLocation';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 
+import { providerShareIdOfAgentDeviceId } from '../../shared/providerShare';
+import { useReceivedShareNotes } from '@/features/provider-share/receivedShareNotes';
+
 export interface ModelRouteDevices {
   catalogHostDeviceId?: string;
   /** 面板默认选中、并按它读模型目录的 Lead 位置；null = 任务所在电脑。 */
@@ -42,14 +45,17 @@ export function useModelRouteDevices(input: {
   const selfDeviceId = useCurrentAuthDeviceId();
   const { devices: selectableDevices } = useSelectableDevices();
   const { devices: shareDevices, isReceived } = useProviderShareAgentDevices([lead, pending], controlledDeviceId);
+  const notes = useReceivedShareNotes();
   const hostLocations = useControlledModelLocations(sshRemote ? undefined : controlledDeviceId, selfDeviceId);
   return useMemo(() => {
     if (controlledDeviceId === undefined || sshRemote) return { leadAgentDeviceId: lead, devices: undefined };
     if (controlledDeviceId) {
       if (hostLocations !== undefined) {
-        const devices = hostLocations.map(({ agentDeviceId, name, favoriteSource }) => ({
-          deviceId: agentDeviceId, name, ...(favoriteSource ? { favoriteSource } : {}),
-        }));
+        const devices = hostLocations.map(({ agentDeviceId, name, favoriteSource }) => {
+          const shareId = providerShareIdOfAgentDeviceId(agentDeviceId);
+          return { deviceId: agentDeviceId, name: shareId ? notes.get(shareId) ?? name : name,
+            ...(favoriteSource ? { favoriteSource } : {}) };
+        });
         for (const id of [lead, pending]) {
           if (id && !devices.some(device => device.deviceId === id)) {
             devices.push({ deviceId: id, name: shareDevices.find(device => device.deviceId === id)?.name ?? id });
@@ -88,5 +94,5 @@ export function useModelRouteDevices(input: {
         ...shareDevices,
       ],
     };
-  }, [controlledDeviceId, hostLocations, isReceived, lead, pending, selectableDevices, selfDeviceId, shareDevices, sshRemote]);
+  }, [controlledDeviceId, hostLocations, notes, isReceived, lead, pending, selectableDevices, selfDeviceId, shareDevices, sshRemote]);
 }

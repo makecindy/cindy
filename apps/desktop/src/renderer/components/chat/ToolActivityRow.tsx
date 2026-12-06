@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes } from 'react';
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { Check, ChevronDown, ChevronRight, CircleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -41,6 +41,17 @@ export function ToolActivityButton({ status, timelineState, chevronExpanded, chi
         {chevronExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
       </span>
     </button>
+  );
+}
+
+/** The beam crossing the live step's text (`.work-step-text`): a moving window onto a brighter
+ *  copy of the same text, so only transforms animate. The copy must carry no refs or ids;
+ *  `inert` keeps it out of find-in-page, selection, focus and the accessibility tree. */
+export function WorkStepSheen({ children }: { children: ReactNode }) {
+  return (
+    <span className="work-step-sheen" aria-hidden="true" inert>
+      <span className="work-step-sheen-text">{children}</span>
+    </span>
   );
 }
 

@@ -1335,7 +1335,7 @@ describe('Shared create project picker', () => {
   it('pairs every eviction of a still-usable device with a refetch', () => {
     // ① 侧边栏「+ 新建」:deviceId 可能与当前草稿相同 → 必须显式 prefetch 三个。
     const handler = sidebarUpperSource.slice(
-      sidebarUpperSource.indexOf('const handleCreateInProject = useCallback('),
+      sidebarUpperSource.indexOf('const handleCreateInProject = useStableCallback('),
     );
     const body = handler.slice(0, handler.indexOf('navigate('));
     for (const call of [

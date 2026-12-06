@@ -25,15 +25,19 @@ import {
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   MAKER_EVENT_BATCH_CHANNEL,
   SESSION_SYNC_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
+  DL_UNSUBSCRIBE_CHANNEL,
   INVOKE_TIMEOUT_OVERRIDES_MS,
   MAX_TRANSPORT_PENDING_MESSAGES,
   PROTOCOL_VERSION,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
+  REMOTE_DESKTOP_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   PROVIDER_GROUP_CHANGED_CHANNEL,
@@ -82,6 +86,13 @@ vi.mock('../sharedTaskDispatch.js', async (original) => ({
 
 import {
   __testing,
+  attachDaemonInboundBridge,
+  dispatchDaemonBusinessInvoke,
+  noteDaemonEdgeOffline,
+  noteDaemonInboundLinkAccepted,
+  noteDaemonInboundLinkClosed,
+  pushToTopicSubscribers,
+  setRemoteDesktopDelegatedCheck,
   clearControllerDisplayNames,
   getControllerDisplayName,
   setControllerDisplayName,
@@ -99,6 +110,8 @@ import {
   hasRemoteInvokeWorkForPeer,
 } from '../dispatch.desktop';
 import { __testing as invokeRegistry } from '../invoke-registry';
+import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
+import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
 import * as subscriptions from '../subscriptions';
 import { tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority';
@@ -298,11 +311,176 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('daemon business dispatch', () => {
+  it('preserves the verified controller for remote resources and blocks revoked controllers (#15119)', async () => {
+    const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };
+    const listing = { collectionId: 'teammates', revision: '1', items: [] };
+    const list = vi.spyOn(remoteResourceRegistry, 'list').mockResolvedValue(listing);
+    registerRemoteResourceHandlers({ handle: invokeRegistry.register }, remoteResourceRegistry);
+    try {
+      await expect(dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request])).resolves.toEqual(listing);
+      expect(list).toHaveBeenCalledWith({ controllerDeviceId: 'phone' }, request);
+      deviceLinkSettings.value.revokedControllers = ['phone'];
+      await expect(dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+      expect(list).toHaveBeenCalledTimes(1);
+    } finally {
+      invokeRegistry.reset();
+    }
+  });
+
+  it('holds the remote-invoke busy lease for the whole daemon-forwarded business call (#15119)', async () => {
+    // The daemon counts its own in-flight work, but only Desktop's busy lease
+    // gates update relaunch and plugin idle upgrades. A forwarded slow call must
+    // keep Desktop busy until its reply is built.
+    const busy = vi.fn();
+    setRemoteInvokeBusyChangedListener(busy);
+    let finish!: () => void;
+    const list = vi.spyOn(remoteResourceRegistry, 'list')
+      .mockImplementation(() => new Promise((resolve) => {
+        finish = () => resolve({ collectionId: 'teammates', revision: '1', items: [] });
+      }));
+    registerRemoteResourceHandlers({ handle: invokeRegistry.register }, remoteResourceRegistry);
+    const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };
+    try {
+      const pending = dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(list).toHaveBeenCalledOnce();
+      expect(busy.mock.calls).toEqual([[true]]);
+      finish();
+      await expect(pending).resolves.toEqual({ collectionId: 'teammates', revision: '1', items: [] });
+      expect(busy.mock.calls).toEqual([[true], [false]]);
+    } finally {
+      invokeRegistry.reset();
+      setRemoteInvokeBusyChangedListener(null);
+    }
+  });
+
+  it('shares the per-controller execution budget with daemon-forwarded business calls (#15119)', async () => {
+    // A daemon-forwarded call executes the same handler as the embedded paths, so a
+    // controller that fills its 16 execution slots must see BACKPRESSURE instead of
+    // accumulating unbounded slow work once the independent daemon is enabled.
+    const resolvers: Array<() => void> = [];
+    const list = vi.spyOn(remoteResourceRegistry, 'list')
+      .mockImplementation(() => new Promise((resolve) => {
+        resolvers.push(() => resolve({ collectionId: 'teammates', revision: '1', items: [] }));
+      }));
+    registerRemoteResourceHandlers({ handle: invokeRegistry.register }, remoteResourceRegistry);
+    const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };
+    try {
+      const pending = Array.from({ length: 16 }, () =>
+        dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(list).toHaveBeenCalledTimes(16);
+      await expect(dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request]))
+        .rejects.toMatchObject({ code: 'BACKPRESSURE' });
+      expect(list).toHaveBeenCalledTimes(16);
+      for (const resolve of resolvers) resolve();
+      await expect(Promise.all(pending)).resolves.toHaveLength(16);
+      const recovered = dispatchDaemonBusinessInvoke('phone', REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+      await vi.advanceTimersByTimeAsync(0);
+      resolvers[16]();
+      await expect(recovered).resolves.toEqual({ collectionId: 'teammates', revision: '1', items: [] });
+    } finally {
+      invokeRegistry.reset();
+    }
+  });
+
+  it.each([REMOTE_DESKTOP_CHANNEL, 'unlisted:channel'])('refuses to dispatch %s through the business bridge', async (channel) => {
+    await expect(dispatchDaemonBusinessInvoke('phone', channel, [])).rejects.toThrow('REMOTE_INVOKE_CHANNEL_FORBIDDEN');
+  });
+
+  it('refuses duplicate Electron-local REMOTE_DESKTOP_CHANNEL invokes when delegated to independent daemon (#15119)', async () => {
+    const relay = new DispatchTestRelay(false);
+    const target = makeDispatchTestClient(relay, 'target-pc');
+    const controller = makeDispatchTestClient(relay, 'controller-phone');
+    const unwire = wireInboundDispatch(target);
+    setRemoteDesktopDelegatedCheck(() => true);
+    try {
+      target.start();
+      controller.start();
+      await vi.advanceTimersByTimeAsync(1);
+      await controller.openLink('target-pc', {
+        controllerName: 'Phone',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '1.0.0',
+        capabilities: [],
+      });
+      const res = await controller.invoke('target-pc', {
+        channel: REMOTE_DESKTOP_CHANNEL,
+        args: [{ op: 'list-displays' }],
+      });
+      expect(res).toEqual({
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: 'DESKTOP_DELEGATED_TO_DAEMON',
+        },
+      });
+    } finally {
+      setRemoteDesktopDelegatedCheck(null);
+      target.stop();
+      controller.stop();
+      unwire();
+    }
+  });
+
+  it('installs and removes subscriptions only for a current push link (#15119)', async () => {
+    const client = mkClient();
+    const topics = [{ topics: ['sessions'] }];
+    __testing.setActiveClient(client as never);
+    await expect(dispatchDaemonBusinessInvoke('phone', DL_SUBSCRIBE_CHANNEL, topics)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(subscriptions.getControllersForTopic('sessions')).toEqual([]);
+
+    __testing.handleLinkOpen(client as never, 'phone', 'open', {
+      controllerName: 'Phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0',
+      capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+    });
+    await expect(dispatchDaemonBusinessInvoke('phone', DL_SUBSCRIBE_CHANNEL, topics)).resolves.toEqual({ ok: true });
+    expect(subscriptions.getControllersForTopic('sessions')).toEqual(['phone']);
+    await expect(dispatchDaemonBusinessInvoke('phone', DL_UNSUBSCRIBE_CHANNEL, topics)).resolves.toEqual({ ok: true });
+    expect(subscriptions.getControllersForTopic('sessions')).toEqual([]);
+
+    client.getPeerLinkGeneration.mockReturnValue(2);
+    await expect(dispatchDaemonBusinessInvoke('phone', DL_SUBSCRIBE_CHANNEL, topics)).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(subscriptions.getControllersForTopic('sessions')).toEqual([]);
+  });
+});
+
 describe('[1] link-accept 发送失败的有限重试', () => {
   const backgroundOpen = {
     controllerName: 'background catalog reader', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0',
     capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
   };
+  // Unit: exercise the production broadcast tap with multiple subscribed
+  // controllers. Ordinary interaction fanout/replay would leak the card or
+  // enqueue it during disconnection; existing weak-network tests do not
+  // cover target-only diagnostic consent or its explicit no-replay rule.
+  it('sends diagnostic cards only to the capable live target without offline replay', () => {
+    const status = vi.fn(() => 'online');
+    const client = mkClient({ getStatus: status });
+    __testing.setActiveClient(client as never);
+    const capability = CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1;
+    for (const peer of ['phone', 'other', 'legacy']) {
+      const capabilities = peer === 'legacy' ? [] : [capability];
+      __testing.handleLinkOpen(client as never, peer, 'open-' + peer, {
+        controllerName: peer, protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0', capabilities,
+      });
+      subscriptions.subscribe(peer, ['session:s1'], peer, capabilities);
+    }
+    const snapshot = { sessionId: 's1', request: { kind: 'phone_diagnostics', requestId: 'card', revision: 1 } };
+    tapWindowBroadcast('maker:interaction-request', { ...snapshot, phoneDiagnosticTarget: 'phone' });
+    expect(client.sendPush.mock.calls).toEqual([['phone', 'maker:interaction-request', snapshot, undefined]]);
+    client.sendPush.mockClear();
+    tapWindowBroadcast('maker:interaction-request', { ...snapshot, phoneDiagnosticTarget: 'legacy' });
+    expect(client.sendPush).not.toHaveBeenCalled();
+    status.mockReturnValue('offline');
+    tapWindowBroadcast('maker:interaction-request', { ...snapshot, phoneDiagnosticTarget: 'phone' });
+    expect(__testing.queuedPushesFor('phone')).toEqual([]);
+    status.mockReturnValue('online');
+    vi.runOnlyPendingTimers();
+    expect(client.sendPush).not.toHaveBeenCalled();
+  });
+
   // #8028 r4429989407 / unit: C sends empty catalog invalidations to B's
   // already-accepted background link, without sessions/control subscriptions.
   it.each(['maker:provider:changed', 'maker:agents:changed', PLUGIN_ENGINES_CHANGED_CHANNEL])('notifies background catalog readers of %s without controlling C', async channel => {
@@ -2249,5 +2427,89 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('routes inbound subscriptions and guarded pushes through the attached daemon bridge without an embedded client (#15119)', async () => {
+    const sendPush = vi.fn();
+    let online = true;
+    let epoch = 3;
+    const generations = new Map<string, number>();
+
+    attachDaemonInboundBridge({
+      isOnline: () => online,
+      getConnectionEpoch: () => epoch,
+      getPeerLinkGeneration: (peer) => generations.get(peer) ?? 0,
+      sendPush,
+    });
+
+    // Without an accepted daemon inbound link, subscribe fails closed with NOT_CONNECTED.
+    await expect(
+      dispatchDaemonBusinessInvoke('iphone-daemon', DL_SUBSCRIBE_CHANNEL, [
+        { topics: ['sessions'], controllerName: 'Dash iPhone' },
+      ]),
+    ).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+
+    // Accept inbound link on daemon edge (epoch=3, generation=7) and subscribe.
+    generations.set('iphone-daemon', 7);
+    noteDaemonInboundLinkAccepted({
+      srcDeviceId: 'iphone-daemon',
+      connectionEpoch: 3,
+      linkGeneration: 7,
+      controllerName: 'Dash iPhone',
+      capabilities: [CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1],
+    });
+
+    await expect(
+      dispatchDaemonBusinessInvoke('iphone-daemon', DL_SUBSCRIBE_CHANNEL, [
+        { topics: ['sessions', 'session:sess-42'], controllerName: 'Dash iPhone' },
+      ]),
+    ).resolves.toEqual({ ok: true });
+
+    // Topic push routes through daemon bridge with the exact (epoch, generation) guard!
+    pushToTopicSubscribers('maker:schedule:event', { type: 'changed', scheduleId: 'sched-42' });
+    expect(sendPush).toHaveBeenCalledWith(
+      'iphone-daemon',
+      'maker:schedule:event',
+      { type: 'changed', scheduleId: 'sched-42' },
+      { connectionEpoch: 3, linkGeneration: 7 },
+    );
+
+    // Stale generation close must NOT drop the live generation-7 subscription.
+    sendPush.mockClear();
+    noteDaemonInboundLinkClosed('iphone-daemon', 3, 6);
+    pushToTopicSubscribers('maker:schedule:event', { type: 'changed', scheduleId: 'sched-43' });
+    expect(sendPush).toHaveBeenCalledTimes(1);
+
+    // Matching close tears down controller state and blocks subsequent subscribes/pushes.
+    sendPush.mockClear();
+    generations.delete('iphone-daemon');
+    noteDaemonInboundLinkClosed('iphone-daemon', 3, 7);
+    pushToTopicSubscribers('maker:schedule:event', { type: 'changed', scheduleId: 'sched-44' });
+    expect(sendPush).not.toHaveBeenCalled();
+    await expect(
+      dispatchDaemonBusinessInvoke('iphone-daemon', DL_SUBSCRIBE_CHANNEL, [
+        { topics: ['sessions'], controllerName: 'Dash iPhone' },
+      ]),
+    ).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+
+    // Re-accept generation 8, then daemon edge offline + bridge detach clean up completely.
+    generations.set('iphone-daemon', 8);
+    noteDaemonInboundLinkAccepted({
+      srcDeviceId: 'iphone-daemon',
+      connectionEpoch: 3,
+      linkGeneration: 8,
+      controllerName: 'Dash iPhone',
+      capabilities: [CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1],
+    });
+    await dispatchDaemonBusinessInvoke('iphone-daemon', DL_SUBSCRIBE_CHANNEL, [
+      { topics: ['sessions'], controllerName: 'Dash iPhone' },
+    ]);
+    online = false;
+    noteDaemonEdgeOffline();
+    pushToTopicSubscribers('maker:schedule:event', { type: 'changed', scheduleId: 'sched-45' });
+    expect(sendPush).not.toHaveBeenCalled();
+
+    epoch = 4;
+    attachDaemonInboundBridge(null);
   });
 });

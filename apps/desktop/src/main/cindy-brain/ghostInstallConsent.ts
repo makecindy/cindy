@@ -37,12 +37,18 @@ import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { countRunningPluginEngineTurns } from './pluginHarnesses.js';
 
+export type GhostInstallConsentOutcome = boolean | 'defer';
+
 /** 向用户展示确认并等待回答；true = 用户确认安装。 */
 export type GhostInstallConsentPrompt = ((
   request: Omit<GhostInstallConsentRequest, 'requestId'>,
 ) => Promise<boolean>) & {
   /** Main-owned negotiation: legacy remote controllers cannot approve page capabilities. */
   uiCapabilityApproval?: boolean;
+  /** Optional desktop prompt supporting 'defer' when allowDeferAfterEngineTurns is enabled. */
+  requestOutcome?: (
+    request: Omit<GhostInstallConsentRequest, 'requestId'>,
+  ) => Promise<GhostInstallConsentOutcome>;
 };
 
 export type GhostInstallConsentPolicy =
@@ -69,6 +75,8 @@ export type GhostInstallConsentPolicy =
        * When omitted on an update, Main reads the live count from `countRunningPluginEngineTurns`.
        */
       runningEngineTurnCount?: number;
+      /** Caller supports scheduling this update to run automatically once active engine turns finish. */
+      allowDeferAfterEngineTurns?: true;
     }
   /** 后台自动更新：不能弹窗，需要确认时抛 `GhostInstallConsentRequiredError`。 */
   | { mode: 'automatic' }
@@ -77,7 +85,7 @@ export type GhostInstallConsentPolicy =
 
 /** 求得的确认结论；随安装请求一路交到安装锁内复核。 */
 export type GhostInstallConsentDecision =
-  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number }
+  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true }
   /** 求确认时判定无需确认；落位前必须仍然无需确认。 */
   | { mode: 'unprompted' }
   | { mode: 'exempt'; reason: 'server-default-install' };
@@ -294,9 +302,13 @@ export async function obtainGhostInstallConsent(
     ? { ...update, added: facts.permissions, unchangedCount: 0, risks: facts.risks }
     : facts;
   const summary = (displayed.kind === 'install' ? manifest.description : manifest.releaseNotes)?.trim();
-  let confirmed: boolean;
+  const canDefer =
+    policy.allowDeferAfterEngineTurns === true &&
+    runningEngineTurnCount > 0 &&
+    typeof policy.prompt.requestOutcome === 'function';
+  let outcome: GhostInstallConsentOutcome;
   try {
-    confirmed = await policy.prompt({
+    const requestPayload: Omit<GhostInstallConsentRequest, 'requestId'> = {
       initiator: policy.initiator,
       origin: policy.origin,
       ...(policy.communityMarket ? { communityMarket: policy.communityMarket } : {}),
@@ -311,27 +323,36 @@ export async function obtainGhostInstallConsent(
         ? { originSourceChanged: true as const } : {}),
       ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local' && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
       ...(runningEngineTurnCount > 0 ? { runningEngineTurnCount } : {}),
+      ...(canDefer ? { allowDeferAfterEngineTurns: true as const } : {}),
       facts: {
         ...displayed,
         ...(summary ? { summary } : {}),
         ...(nextUi || previousUi ? { uiPresentation: { next: nextUi, previous: previousUi } } : {}),
       },
-    });
+    };
+    outcome = canDefer && policy.prompt.requestOutcome
+      ? await policy.prompt.requestOutcome(requestPayload)
+      : await policy.prompt(requestPayload);
   } catch {
     throwIpcError('PRECONDITION_FAILED', '当前无法显示插件安装确认，请稍后重试');
   }
-  if (!confirmed) {
+  if (!outcome) {
     throwIpcError(
       'MUTATION_CANCELLED',
       displayed.kind === 'install' ? '用户取消了插件安装' : '用户取消了插件更新',
     );
   }
+  const deferred = canDefer && outcome === 'defer';
   return {
     mode: 'confirmed',
     ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
     ...(forced ? { forced: true as const } : {}),
     ...(freshGrant ? { freshGrant: true as const } : {}),
-    ...(runningEngineTurnCount > 0 ? { confirmedEngineTurnCount: runningEngineTurnCount } : {}),
+    ...(deferred
+      ? { deferAfterEngineTurns: true as const }
+      : runningEngineTurnCount > 0
+        ? { confirmedEngineTurnCount: runningEngineTurnCount }
+        : {}),
     key: ghostInstallConsentKey(
       facts,
       packageSha256,

@@ -8,7 +8,6 @@ import {
   normalizeAppShortcutCombo,
   matchesKeyboardEvent,
   appShortcutCombosEqual,
-  APP_SHORTCUT_IDS,
 } from '../../shared/appShortcuts';
 import { voiceInputShortcutToAppShortcutCombo } from '../voice-input/appShortcutConflict';
 
@@ -142,7 +141,9 @@ export function matchesPluginAppShortcut(event: KeyboardEvent, shortcut: string)
   });
   if (!combo || !(combo.meta || combo.ctrl || combo.alt) ||
       !combo.shift && !combo.alt && ['KeyA', 'KeyC', 'KeyV', 'KeyX', 'KeyY', 'KeyZ'].includes(combo.code)) return false;
-  if (APP_SHORTCUT_IDS.some(id => getAppShortcutCombos(id).some(current => appShortcutCombosEqual(current, combo))) ||
-      voiceYieldCombos.some(current => appShortcutCombosEqual(current, combo))) return false;
+  for (const combos of effective.values()) {
+    if (combos.some(current => appShortcutCombosEqual(current, combo))) return false;
+  }
+  if (voiceYieldCombos.some(current => appShortcutCombosEqual(current, combo))) return false;
   return matchesKeyboardEvent(event, combo);
 }

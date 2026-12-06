@@ -231,7 +231,11 @@ export function SpeechVoiceMenu(props: Props) {
           {t(
             props.previewPhase === 'timeout'
               ? 'bots.voiceMode.errors.speechTimeout'
-              : `bots.voiceMode.previewStatus.${props.previewPhase}`,
+              : props.previewPhase === 'guideOutdated'
+                ? 'bots.voiceMode.errors.guideOutdated'
+                : props.previewPhase === 'quota'
+                  ? 'bots.voiceMode.errors.quota'
+                  : `bots.voiceMode.previewStatus.${props.previewPhase}`,
           )}
         </p>
       </PopoverContent>

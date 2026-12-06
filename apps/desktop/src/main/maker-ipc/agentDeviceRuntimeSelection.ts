@@ -125,7 +125,9 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
           ? { targetAgentDeviceId: runtimeStatus.agentDeviceId, rememberRemoteSelection: true as const }
           : {}),
       };
-      await agentSwitchPending.set(sessionId, remoteChoice);
+      await agentSwitchPending.set(sessionId, remoteChoice, {
+        beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,
+      });
       agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(remoteChoice));
       wakeSessionInputAfterCredentialSwitch(sessionId);
       const response = { deferred: true, superseded: false, pendingUntilSend: true };
@@ -311,6 +313,16 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       // Cold Pi verification can attach a runtime; use that handle for setModel.
       if (verifyWindowOnSend && !rebuiltForWindow) live = maker.getSession(sessionId);
     }
+    const checkFire = internalOptions.assertScheduledModelCurrent;
+    const scheduledModelGuard = checkFire ? {
+      assertScheduledModelCurrent: () => {
+        checkFire();
+        assertRuntimeOwnerCurrent();
+        if (maker.getSession(sessionId) !== live || isSessionInTurn(sessionId)) {
+          throw new Error('Scheduled model selection is no longer current');
+        }
+      },
+    } : undefined;
     if (startSelectedDeviceRuntime) {
       const assertCanApply = () => {
         assertRuntimeOwnerCurrent();
@@ -332,7 +344,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         }, assertCanApply, wireModelId);
       } else if (live) {
         try {
-          await live.setModel(model, { providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes, remoteRuntimeWireModelId: wireModelId,
+          await live.setModel(model, { ...scheduledModelGuard, providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes, remoteRuntimeWireModelId: wireModelId,
             ...(targetEffort ? { effort: targetEffort } : {}) });
         } catch (error) {
           await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(live, 'runtime-refresh'));
@@ -355,6 +367,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId, 'runtime-refresh'));
       } else {
         if (!axisOnly) await live.setModel?.(model, {
+          ...scheduledModelGuard,
           providerId: targetProviderId,
           ...(targetEffort ? { effort: targetEffort } : {}),
           ...(agentKind === 'pi' && atomicSelection?.thinking !== undefined ? { thinkingEnabled: atomicSelection.thinking } : {}),

@@ -18,7 +18,10 @@ import {
   type FavoriteHostReply,
   type RecentModelHostItem,
 } from '../../shared/modelFavoritesSync.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+} from '../security/trustedAppRenderer.js';
 import {
   activeOwnerScopeKey,
   getActiveDataOwnerPushStamp,
@@ -73,7 +76,7 @@ export function registerModelFavoritesSync(
   const hosts = new Map<number, WebContents>();
   const pending = new Map<string, { sender: number; settle(reply?: FavoriteHostReply): void }>();
   ipcMain.on(FAVORITE_HOST_READY, (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, FAVORITE_HOST_READY)) return;
     if (hosts.has(event.sender.id)) return;
     const id = event.sender.id;
     hosts.set(id, event.sender);
@@ -83,13 +86,13 @@ export function registerModelFavoritesSync(
     });
   });
   ipcMain.on(FAVORITE_HOST_REPLY, (event, reply: FavoriteHostReply) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, FAVORITE_HOST_REPLY)) return;
     if (!reply || typeof reply.requestId !== 'string') return;
     const request = pending.get(reply.requestId);
     if (request?.sender === event.sender.id) request.settle(reply);
   });
   ipcMain.on(FAVORITE_HOST_CHANGED, (event, stamp: unknown) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, FAVORITE_HOST_CHANGED)) return;
     const current = getActiveDataOwnerPushStamp();
     if (
       !isAppSessionBoundaryPending() &&

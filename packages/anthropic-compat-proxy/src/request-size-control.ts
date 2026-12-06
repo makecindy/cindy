@@ -22,6 +22,7 @@ export interface PreparedImage {
 export interface InlineImagePrepareInput {
   bytes: Buffer;
   mimeType: string;
+  preserveDimensions?: boolean;
   route: ImageRouteInfo;
   signal: AbortSignal;
 }
@@ -216,6 +217,7 @@ interface MediaCandidate {
   mimeType: string;
   textType: 'text' | 'input_text';
   assistantCount: number;
+  preserveDimensions?: boolean;
   path: Array<string | number>;
 }
 
@@ -588,6 +590,12 @@ class BufferJsonMediaScanner {
       for (let i = occurrenceStartIdx; i < out.length; i++) {
         out[i].assistantCount++;
       }
+    }
+
+    // Tool-returned screenshots can carry a pixel-to-input coordinate mapping.
+    // Mark descendants after parsing so the order of type/role and content is irrelevant.
+    if (role === 'tool' || objectType === 'tool_result' || objectType === 'function_call_output' || objectType === 'custom_tool_call_output') {
+      for (let i = occurrenceStartIdx; i < out.length; i++) out[i].preserveDimensions = true;
     }
 
     let sourceRange: StringRange | undefined;
@@ -1105,6 +1113,7 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
     const prepareInput: InlineImagePrepareInput = {
       get bytes(): Buffer { return decodeOriginal(); },
       mimeType: candidate.mimeType,
+      preserveDimensions: candidate.preserveDimensions,
       route,
       signal,
     };

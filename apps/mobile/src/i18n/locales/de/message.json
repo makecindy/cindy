@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Vorlesen",
+    "stopReadAloud": "Vorlesen stoppen",
+    "readAloudFailed": "Diese Antwort konnte nicht vorgelesen werden",
     "title": "Sprachanruf",
     "saved": "Anruftranskript gespeichert",
     "you": "Du",
@@ -120,7 +123,8 @@
       "modeSpeech": "Sprachsynthese",
       "modeSpeechShort": "Nutzt das Chatmodell mit TTS",
       "restoreFollowGlobal": "Global folgen wiederherstellen",
-      "companionOverrideFootnote": "Hier werden nur Modus und Stimme gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen in den globalen Spracheinstellungen."
+      "companionOverrideFootnote": "Hier werden nur Modus und Stimme gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen in den globalen Spracheinstellungen.",
+      "estimatedPerMinute": "Ca. {{price}} / Min., nutzungsabhängig"
     }
   },
   "piSubagentControl": {
@@ -312,6 +316,7 @@
     "mediaDeviceLinkHint": "Vor dem Öffnen fordert dein Smartphone das Remote-Gerät auf, diese Medien hochzuladen.",
     "controlDelete": "Nachricht löschen",
     "controlEdit": "Bearbeiten",
+    "editQueuedBatchFollower": "Diese Nachricht wurde zusammen mit früheren Nachrichten im selben Durchlauf gesendet. Gehe zu dessen Anfang zurück und sende sie erneut.",
     "controlRewind": "Zurück hierher",
     "controlFork": "Neue Sitzung ab hier starten",
     "markdownDocAriaLabel": "Nachrichtentext",
@@ -326,6 +331,9 @@
     "groupSentNamed": "Aus der Gruppe „{{name}}“ gesendet",
     "groupSent": "Aus einer Gruppe gesendet",
     "sourceGroupId": "Gruppen-ID: {{id}}",
+    "groupRequestSent": "Aus der Gruppe „{{group}}“ · {{name}}",
+    "groupThreadSent": "Von „{{name}}“ in einem Thread von „{{group}}“ gesendet",
+    "groupViewChat": "Gruppenchat anzeigen",
     "selectText": "Text auswählen",
     "you": "Du",
     "recentActivity": "Letzte Aktivität"
@@ -376,6 +384,8 @@
     "clearError": "Fehler zurücksetzen",
     "usageLimitAutoContinueAt": "Wird um {{time}} automatisch fortgesetzt",
     "usageLimitAutoContinueCancel": "Automatisches Fortsetzen abbrechen",
+    "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
+    "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",
     "noRetryContent": "Es gibt keinen Inhalt zum erneuten Senden. Setze den Fehler zurück und gib deine Eingabe erneut ein.",
     "piImageInputUnsupported": "Bildeingaben sind für das aktuelle Pi-Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt. Aktiviere bei einem benutzerdefinierten Modell „Unterstützt Bildeingaben“ in den Anbietereinstellungen und starte dann eine neue Pi-Aufgabe.",
     "codexResumeNotReady": "Codex kann diese Aufgabe gerade nicht fortsetzen. Versuch es in Kürze erneut.",
@@ -453,6 +463,7 @@
       "failed": "Erneute Verbindung fehlgeschlagen",
       "neutral": "Erneut verbinden",
       "usageReset": "Nutzung zurückgesetzt, automatisch fortgesetzt",
+      "networkRecovered": "Netzwerk wiederhergestellt — automatisch fortgesetzt",
       "pending": "Verbindung wird wiederhergestellt…",
       "continuingWithProgress": "Automatische Fortsetzung ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Verbindung wird wiederhergestellt {{attempt}}/{{total}}…",
@@ -489,7 +500,13 @@
     "learnFailed": "Skill-Lernen konnte nicht gestartet werden",
     "learnBusyBody": "Es läuft bereits eine Lernaufgabe. Versuche es nach deren Abschluss erneut.",
     "learnFailedBody": "Start fehlgeschlagen: {{detail}}",
-    "unknownError": "Unbekannter Fehler"
+    "unknownError": "Unbekannter Fehler",
+    "goalNetworkResumed": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt",
+    "taskMove": {
+      "moved": "Von {{from}} nach {{to}} verschoben",
+      "modelChanged": "{{from}} ist hier nicht verfügbar, daher geht es mit {{to}} weiter",
+      "anotherComputer": "einem anderen Computer"
+    }
   },
   "queuePresentation": {
     "panel": {

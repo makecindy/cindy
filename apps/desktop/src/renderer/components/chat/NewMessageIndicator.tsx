@@ -61,7 +61,7 @@ export function NewMessageIndicator({
         // 定位容器：absolute + 水平居中 + 底部偏移由 style 控制
         'absolute left-1/2 z-page-top w-max max-w-[calc(100%-1rem)] -translate-x-1/2',
         // 过渡 + 显隐两态（挂外层，button 自身只管样式交互）
-        'transition-all duration-150 ease-out',
+        'transition-[transform,opacity] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
         visible
           ? 'pointer-events-auto translate-y-0 opacity-100'
           : 'pointer-events-none translate-y-2 opacity-0',
@@ -85,7 +85,7 @@ export function NewMessageIndicator({
           // SlashCommandPalette / ModelSelector / FolderPicker 等保持一致。
           // 该 token 可能带 alpha,所以叠在实色底之上,不替换 background-color,
           // 否则悬浮在正文上时下方文字会透过来。
-          'transition-colors duration-150 ease-out',
+          'transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
           'hover:[background-image:linear-gradient(var(--cmd-palette-item-hover),var(--cmd-palette-item-hover))] active:scale-[0.98]',
           // focus：ring 走 --ring token
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]',

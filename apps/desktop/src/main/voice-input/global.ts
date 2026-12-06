@@ -10,6 +10,7 @@ import {
 } from 'electron';
 import type { Display, IpcMainInvokeEvent, NativeImage, Point, Rectangle, WebContents } from 'electron';
 import path from 'node:path';
+import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import {
@@ -17,25 +18,38 @@ import {
   type DictationDictionaryAdviceInput,
 } from '@cindy/voice-input-core';
 
+import { hasPersistedSessionHint } from '../authSessionHint.js';
 import { markAppearanceSettingsReaderWindow } from '../appearance-settings-reader.js';
 import { markMicrophonePermissionReaderWindow } from './microphonePermissionIpc.js';
 import { createLogger } from '../logger.js';
 import { acquireOverlayEscape } from '../overlayEscape.js';
 import { scheduleMainAppPresenceRestore } from '../appPresence.js';
 import { openMainWindowVoiceSettings } from '../deepLink.js';
+import { createSecureWebPreferences } from '../security/secureWebPreferences.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { onQuit } from '../lifecycle.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+} from '../security/trustedAppRenderer.js';
 import {
   canGlobalVoiceInputOverlayStartDictation,
   onVoiceInputReady,
   prewarmVoiceInputProvider,
 } from './index.js';
 import {
+  VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL,
   VOICE_INPUT_DICTIONARY_LEARNING_TRACK_TIMEOUT_MS,
 } from '../../shared/voiceInputDictionaryLearning.js';
 import {
+  DEFAULT_LOCALE,
+  resolvePreferredSystemLocale,
+} from '../../shared/locale.js';
+import {
   createVoiceGlobalShortcutSupportedArgument,
+  createVoiceOverlayAuthPersistedHintArgument,
+  createVoiceOverlayOsReleaseArgument,
+  createVoiceOverlayPreferredLocaleArgument,
   isLinuxX11GlobalVoiceSupported,
   isVoiceInputBareFunctionKeyShortcut,
   supportsGlobalVoiceShortcut,
@@ -1507,11 +1521,7 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
   ipcMain.on(
     'voice-input:foreground-lightbox-state',
     (event, payload: { layerId?: unknown; open?: unknown } | undefined) => {
-      try {
-        assertTrustedAppRendererEvent(event);
-      } catch {
-        return;
-      }
+      if (!guardTrustedAppRendererIpcOnEvent(event, 'voice-input:foreground-lightbox-state')) return;
       if (typeof payload?.open !== 'boolean' || typeof payload.layerId !== 'number' ||
           !Number.isSafeInteger(payload.layerId) || payload.layerId <= 0) return;
       setForegroundLightboxOpenForWebContents(event.sender, payload.layerId, payload.open);
@@ -2417,6 +2427,35 @@ async function showOverlayWindow(shortcutInvokedAt = Date.now()): Promise<void> 
   }
 }
 
+function buildVoiceOverlayAdditionalArguments(): string[] {
+  const langs =
+    typeof app.getPreferredSystemLanguages === 'function'
+      ? app.getPreferredSystemLanguages()
+      : [];
+  const preferredLocale =
+    langs.length > 0
+      ? resolvePreferredSystemLocale(langs)
+      : typeof app.getLocale === 'function'
+        ? resolvePreferredSystemLocale([app.getLocale()])
+        : DEFAULT_LOCALE;
+  let persistedHint = false;
+  try {
+    if (typeof app.getPath === 'function') {
+      persistedHint = hasPersistedSessionHint({ userDataPath: app.getPath('userData') });
+    }
+  } catch {
+    persistedHint = false;
+  }
+  return [
+    createVoiceGlobalShortcutSupportedArgument(
+      supportsGlobalVoiceShortcut(process.platform, process.env),
+    ),
+    createVoiceOverlayOsReleaseArgument(os.release()),
+    createVoiceOverlayPreferredLocaleArgument(preferredLocale),
+    createVoiceOverlayAuthPersistedHintArgument(persistedHint),
+  ];
+}
+
 function createOverlayWindow(shortcutInvokedAt: number): BrowserWindow {
   // 建窗时的 bounds 只是占位：真正的定位在 positionOverlayWindow 里按焦点屏做。
   const bounds = computeOverlayBounds(getCursorDisplay());
@@ -2463,17 +2502,13 @@ function createOverlayWindow(shortcutInvokedAt: number): BrowserWindow {
     // creates a visible stray outline below the actual card on macOS.
     hasShadow: false,
     backgroundColor: '#00000000',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      additionalArguments: [
-        createVoiceGlobalShortcutSupportedArgument(
-          supportsGlobalVoiceShortcut(process.platform, process.env),
-        ),
-      ],
+    webPreferences: createSecureWebPreferences({
+      preload: path.join(__dirname, 'voiceInputOverlayPreload.js'),
+      additionalArguments: buildVoiceOverlayAdditionalArguments(),
       // The overlay is intentionally non-activating. Keep its renderer on the
       // foreground scheduling path so microphone callbacks are not delayed.
       backgroundThrottling: false,
-    },
+    }),
   });
 
   markAppearanceSettingsReaderWindow(window);
@@ -2606,11 +2641,12 @@ function createDictionaryToastWindow(payload: DictionaryToastPayload): BrowserWi
     alwaysOnTop: true,
     hasShadow: false,
     backgroundColor: '#00000000',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+    webPreferences: createSecureWebPreferences({
+      preload: path.join(__dirname, 'voiceInputOverlayPreload.js'),
+      additionalArguments: buildVoiceOverlayAdditionalArguments(),
       backgroundThrottling: false,
       spellcheck: false,
-    },
+    }),
   });
 
   markAppearanceSettingsReaderWindow(window);
@@ -3928,7 +3964,7 @@ function publishExternalDictionaryLearningEvidence(
       pendingDictionaryToastAnchors.shift();
     }
   }
-  window.webContents.send('voice-input:dictionary-learning-evidence', { evidence });
+  window.webContents.send(VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL, { evidence });
 }
 
 /** 拍下「当前这次浮窗现场」，供之后给它的词典 toast 定位。 */

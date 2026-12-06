@@ -80,10 +80,12 @@ const receivedSnapshot = (
   confirmedRegions: ReadonlyArray<ProviderShareReceived['owner']['region']> = ['global'],
   active?: boolean,
   regionBudgetValue?: ProviderShareReceivedSnapshot['regionBudget'],
+  shareBudgetRegions?: ProviderShareReceivedSnapshot['shareBudgetRegions'],
 ): ProviderShareReceivedSnapshot => ({
   ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, confirmedRegions, received,
   ...(active === undefined ? {} : { active }),
   ...(regionBudgetValue === undefined ? {} : { regionBudget: regionBudgetValue }),
+  ...(shareBudgetRegions === undefined ? {} : { shareBudgetRegions }),
 });
 
 type ActEnvironment = typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -885,6 +887,95 @@ describe('provider share catalog identity changes', () => {
         { global: regionBudget('global-list-6', PROVIDER_METADATA_TRUST_MS, Date.now()) }));
       await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
       expect(f.store.result.current.received).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Regression 2026-12-04: peer-region Agent-Net share (owner.region='global', polled by
+  // local 'cn' runtime) used to disappear once the 30-minute cross-region 'global' V1 budget
+  // expired. Unit: real providerShareStore + useDeviceProviders; covers surviving global
+  // expiry, expiring on its own 'cn' budget, isolating legacy 'global' V1, and removing on
+  // 'cn'-only confirmation without waiting for 'global'.
+  it('isolates a peer-region share mapped to the active realm budget from cross-region V1 expiry and confirmation', async () => {
+    const f = await mountSharePicker();
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      const anGlobal = receivedShare({ shareId: 'a', owner: { displayName: 'Peer', avatarUrl: null, region: 'global' } });
+      const v1Global = receivedShare({
+        shareId: 'v1-global', memberId: 'm-v1', providerId: 'v1-provider', providerLabel: 'V1',
+        hostDeviceId: 'v1-mac', owner: { displayName: 'Legacy', avatarUrl: null, region: 'global' },
+      });
+      const now = Date.now();
+      f.setSnapshot(receivedSnapshot(
+        [anGlobal, v1Global],
+        ['cn', 'global'],
+        true,
+        {
+          cn: regionBudget('cn-local-1', 10 * 60_000, now, 200),
+          global: regionBudget('global-v1-1', 1_000, now, 201),
+        },
+        { a: 'cn' },
+      ));
+      await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
+      expect(f.store.result.current.received.map(share => share.shareId)).toEqual(['a', 'v1-global']);
+      expect(f.latest().providers).toHaveLength(1);
+
+      // Cross-region V1 ('global') expires after 1s: v1-global retires, while the
+      // local-runtime Agent-Net share ('a') stays visible and its catalog stays live.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_001); await Promise.resolve(); });
+      expect(f.store.result.current.received.map(share => share.shareId)).toEqual(['a']);
+      expect(f.latest().providers).toHaveLength(1);
+
+      // A subsequent refresh with remainingMs=0 for 'global' and fresh 'cn' still keeps 'a'
+      // and must not revive 'v1-global'.
+      const renewedAt = Date.now();
+      f.setSnapshot(receivedSnapshot(
+        [anGlobal, v1Global],
+        ['cn', 'global'],
+        true,
+        {
+          cn: regionBudget('cn-local-2', 5_000, renewedAt, 202),
+          global: regionBudget('global-v1-1', 0, renewedAt, 201),
+        },
+        { a: 'cn' },
+      ));
+      await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
+      expect(f.store.result.current.received.map(share => share.shareId)).toEqual(['a']);
+
+      // When 'cn' confirms removal (without 'global' confirmed), 'a' is removed immediately
+      // instead of being retained under unconfirmed 'global'.
+      const removedAt = Date.now();
+      f.setSnapshot(receivedSnapshot(
+        [],
+        ['cn'],
+        true,
+        {
+          cn: regionBudget('cn-local-3', 5_000, removedAt, 203),
+          global: regionBudget('global-v1-1', 0, removedAt, 201),
+        },
+      ));
+      await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
+      expect(f.store.result.current.received).toEqual([]);
+
+      // Re-add 'a' under a bounded 'cn' budget and verify it still expires and retires its
+      // catalog once 'cn' itself runs out.
+      const readdedAt = Date.now();
+      f.setSnapshot(receivedSnapshot(
+        [anGlobal],
+        ['cn'],
+        true,
+        {
+          cn: regionBudget('cn-local-4', 1_000, readdedAt, 204),
+          global: regionBudget('global-v1-2', PROVIDER_METADATA_TRUST_MS, readdedAt, 205),
+        },
+        { a: 'cn' },
+      ));
+      await act(async () => { f.push([]); await Promise.resolve(); await Promise.resolve(); });
+      expect(f.store.result.current.received.map(share => share.shareId)).toEqual(['a']);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_001); await Promise.resolve(); });
+      expect(f.store.result.current.received).toEqual([]);
+      expect(f.latest().providers).toEqual([]);
     } finally {
       vi.useRealTimers();
     }

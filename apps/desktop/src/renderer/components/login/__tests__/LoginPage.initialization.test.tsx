@@ -290,11 +290,11 @@ describe('login while the Host serving this window did not start', () => {
     expect(screen.queryByTestId('login-panel-host-unavailable')).toBeNull();
   });
 
-  it.each(HOST_START_FAILURE_REASONS)('shows why for %s, with no sign-in form or Skip Sign-In', async (reason) => {
-    render(<Harness hostUnavailableReason={reason} />);
+  it('shows why for HOST_PROFILE_IN_USE_BY_DESKTOP, with no sign-in action or Skip Sign-In', async () => {
+    render(<Harness hostUnavailableReason="HOST_PROFILE_IN_USE_BY_DESKTOP" />);
 
     const panel = await screen.findByTestId('login-panel-host-unavailable');
-    const { body, action } = hostStartFailureMessageKeys(reason);
+    const { body, action } = hostStartFailureMessageKeys('HOST_PROFILE_IN_USE_BY_DESKTOP');
     expect(panel.textContent).toContain('login.hostUnavailable.title');
     expect(panel.textContent).toContain(body);
     if (action) expect(panel.textContent).toContain(action);
@@ -303,9 +303,34 @@ describe('login while the Host serving this window did not start', () => {
     expect(screen.queryByTestId('login-local-mode')).toBeNull();
     expect(screen.queryByTestId('login-skip-entry')).toBeNull();
 
-    // The panel offers nothing to press: in this state no action of the window can succeed.
+    // Desktop holds the profile: Host refuses sign-in until the other desktop quits.
     expect(within(panel).queryAllByRole('button')).toEqual([]);
     expect(auth.dispatchLoginAction).not.toHaveBeenCalled();
     expect(auth.enterLocalMode).not.toHaveBeenCalled();
   });
+
+  it.each(HOST_START_FAILURE_REASONS.filter((r) => r !== 'HOST_PROFILE_IN_USE_BY_DESKTOP'))(
+    'shows why for %s and allows entering delegated Host sign-in without Skip Sign-In',
+    async (reason) => {
+      render(<Harness hostUnavailableReason={reason} />);
+
+      const panel = await screen.findByTestId('login-panel-host-unavailable');
+      const { body, action } = hostStartFailureMessageKeys(reason);
+      expect(panel.textContent).toContain('login.hostUnavailable.title');
+      expect(panel.textContent).toContain(body);
+      if (action) expect(panel.textContent).toContain(action);
+      await waitFor(() => expect(auth.loadLoginState).toHaveBeenCalled());
+      expect(screen.queryByTestId('login-panel-identifier')).toBeNull();
+      expect(screen.queryByTestId('login-local-mode')).toBeNull();
+      expect(screen.queryByTestId('login-skip-entry')).toBeNull();
+
+      // Clicking Sign In enters the delegated Host login flow while keeping Skip Sign-In hidden.
+      const signInBtn = within(panel).getByTestId('login-host-recovery-sign-in');
+      fireEvent.click(signInBtn);
+      await screen.findByTestId('login-panel-identifier');
+      expect(screen.queryByTestId('login-local-mode')).toBeNull();
+      expect(screen.queryByTestId('login-skip-entry')).toBeNull();
+      expect(auth.enterLocalMode).not.toHaveBeenCalled();
+    },
+  );
 });

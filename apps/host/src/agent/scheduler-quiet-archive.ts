@@ -3,7 +3,7 @@ import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js
 import { cleanupSessionRuntimeForTerminalStatus } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { createQuietRunArchive, type QuietRunArchivePorts } from '../../../desktop/src/main/scheduler-host/quietRunArchiveCore.js';
 
-type HostQuietArchivePorts = Pick<QuietRunArchivePorts, 'lastUserActionAt' | 'isBusy' | 'hasPendingInput' | 'flushQueueSnapshots' | 'afterDeleteUnused'> & {
+type HostQuietArchivePorts = Pick<QuietRunArchivePorts, 'lastUserActionAt' | 'isBusy' | 'hasPendingInput' | 'flushQueueSnapshots' | 'afterDeleteUnused' | 'shouldKeepOpen'> & {
   assertOwner(): void;
   isProfileHeld?(): boolean;
   publish(id: string, archivedAt: number | null): void;

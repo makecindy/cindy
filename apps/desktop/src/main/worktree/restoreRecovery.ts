@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { GitExecError, gitExec } from './gitExec';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import {
+  buildMultiboxGitEnv,
   buildMultiboxRestoreArgs,
   isCarriedMultiboxConfig,
   logMultiboxAddResult,
@@ -15,6 +16,7 @@ import {
 } from './multibox';
 import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
+import { hasRecordedRecovery } from './recycleRecordCore';
 import { extractRecoveryArchive, inventoryWorktree, sameWorktreeFiles, verifyRecoveryArchive } from './recoveryArchive';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
@@ -64,12 +66,9 @@ async function indexIsRestorable(
   } catch { return false; }
 }
 
-type RecycleRecord = NonNullable<Awaited<ReturnType<typeof readRecycleRecord>>>;
+export { hasRecordedRecovery } from './recycleRecordCore';
 
-/** Recovery evidence is complete: older snapshots without untracked files also need their archive. */
-export function hasRecordedRecovery(record: RecycleRecord | null | undefined): record is RecycleRecord {
-  return Boolean(record?.snapshot && (record.archive || record.snapshot.untracked));
-}
+type RecycleRecord = NonNullable<Awaited<ReturnType<typeof readRecycleRecord>>>;
 
 /** The worktree holds the snapshot's content again; nothing can restore from it a second time. */
 async function releaseRestoredSnapshot(record: RecycleRecord): Promise<void> {
@@ -102,15 +101,30 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     if ((await fs.readdir(worktreePath)).length !== 0 || !guardHeld()) return false;
     await gitExec(['worktree', 'prune'], record.meta.baseRepo);
     const { stdout } = await withMultiboxHeavyOpQueue(
-      () => gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo),
+      () => gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo, { extraEnv: buildMultiboxGitEnv() }),
       { baseRepo: record.meta.baseRepo },
     );
     const parsed = parseMultiboxAddResult(stdout);
     logMultiboxAddResult(worktreePath, stdout, parsed);
+    // An empty, successfully parsed summary means the previous warning is resolved.
+    // If parsing failed, retain the previous value rather than silently erasing recovery
+    // evidence while still allowing a later retry to repair the metadata.
+    const multiboxWarnings = parsed
+      ? (parsed.warnings.length ? parsed.warnings : undefined)
+      : record.meta.multiboxWarnings;
     if (parsed && Object.keys(parsed.environment).length > 0) {
-      record.meta = { ...record.meta, multibox: true, multiboxEnv: parsed.environment };
+      record.meta = {
+        ...record.meta,
+        multibox: true,
+        multiboxEnv: parsed.environment,
+        multiboxWarnings,
+      };
     } else {
-      record.meta = { ...record.meta, multibox: true };
+      record.meta = {
+        ...record.meta,
+        multibox: true,
+        multiboxWarnings,
+      };
     }
     await writeRecycleRecord(record);
   }

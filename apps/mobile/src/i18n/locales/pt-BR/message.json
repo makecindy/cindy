@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Ler em voz alta",
+    "stopReadAloud": "Parar leitura",
+    "readAloudFailed": "Não foi possível ler esta resposta em voz alta",
     "title": "Chamada de voz",
     "saved": "Registro salvo",
     "you": "Você",
@@ -120,7 +123,8 @@
       "modeSpeech": "Síntese de voz",
       "modeSpeechShort": "Usa o modelo de chat com TTS",
       "restoreFollowGlobal": "Restaurar seguir global",
-      "companionOverrideFootnote": "Apenas modo e voz ficam salvos aqui. Modelos e velocidade ficam nas configurações globais de voz."
+      "companionOverrideFootnote": "Apenas modo e voz ficam salvos aqui. Modelos e velocidade ficam nas configurações globais de voz.",
+      "estimatedPerMinute": "Cerca de {{price}} / min conforme o uso"
     }
   },
   "piSubagentControl": {
@@ -312,6 +316,7 @@
     "mediaDeviceLinkHint": "Antes de abrir, seu celular solicita ao dispositivo remoto o upload desta mídia.",
     "controlDelete": "Excluir mensagem",
     "controlEdit": "Editar",
+    "editQueuedBatchFollower": "Esta mensagem foi enviada no mesmo turno que as anteriores. Volte ao início desse turno antes de reenviá-la.",
     "controlRewind": "Voltar até aqui",
     "controlFork": "Iniciar nova sessão daqui",
     "markdownDocAriaLabel": "Corpo da mensagem",
@@ -326,6 +331,9 @@
     "groupSentNamed": "Enviado do grupo “{{name}}”",
     "groupSent": "Enviado de um grupo",
     "sourceGroupId": "ID do grupo: {{id}}",
+    "groupRequestSent": "Do grupo “{{group}}” · {{name}}",
+    "groupThreadSent": "Enviado por “{{name}}” em um tópico de “{{group}}”",
+    "groupViewChat": "Ver conversa em grupo",
     "selectText": "Selecionar texto",
     "you": "Você",
     "recentActivity": "Atividade recente"
@@ -376,6 +384,8 @@
     "clearError": "Limpar erro",
     "usageLimitAutoContinueAt": "Continua automaticamente às {{time}}",
     "usageLimitAutoContinueCancel": "Cancelar continuação automática",
+    "networkRecoveryAutoContinue": "Continua automaticamente quando a rede voltar",
+    "networkRecoveryRemoteDeviceAutoContinue": "Continua automaticamente quando o dispositivo reconectar",
     "noRetryContent": "Não há conteúdo disponível para reenviar. Limpe o erro e insira sua entrada novamente.",
     "piImageInputUnsupported": "A entrada de imagens não está habilitada para o modelo Pi atual. Mude para um modelo compatível com imagens. Para um modelo personalizado, habilite “Suporta entrada de imagens” nas configurações do provedor e inicie uma nova tarefa Pi.",
     "codexResumeNotReady": "O Codex não pode retomar esta tarefa agora. Tente novamente daqui a pouco.",
@@ -424,6 +434,11 @@
     "imagesNotUploaded_many": "{{count}} imagens não foram enviadas"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "Movida de {{from}} para {{to}}",
+      "modelChanged": "{{from}} não está disponível aqui, então continua com {{to}}",
+      "anotherComputer": "outro computador"
+    },
     "pluginModelRoute": {
       "routed": "{{plugin}} escolheu {{model}} para esta tarefa",
       "kept": {
@@ -454,6 +469,7 @@
       "failed": "Falha ao reconectar",
       "neutral": "Reconectar",
       "usageReset": "Limite de uso redefinido, continuação automática",
+      "networkRecovered": "Rede restabelecida — continuado automaticamente",
       "pending": "Reconectando…",
       "continuingWithProgress": "Continuando automaticamente ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Reconectando {{attempt}}/{{total}}…",
@@ -490,7 +506,8 @@
     "learnFailed": "Não foi possível iniciar o aprendizado de Skill",
     "learnBusyBody": "Uma tarefa de aprendizado já está em execução. Tente novamente quando ela terminar.",
     "learnFailedBody": "Falha ao iniciar: {{detail}}",
-    "unknownError": "Erro desconhecido"
+    "unknownError": "Erro desconhecido",
+    "goalNetworkResumed": "Rede restabelecida — retomando o objetivo"
   },
   "queuePresentation": {
     "panel": {

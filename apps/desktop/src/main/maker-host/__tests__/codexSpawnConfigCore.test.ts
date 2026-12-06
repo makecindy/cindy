@@ -213,6 +213,77 @@ describe('Codex spawn MCP ownership', () => {
     expect(await fs.readdir(external)).toEqual([]);
   });
 
+  // 测试价值：依据 issue #14065（Windows 将 codex-home 设为 NTFS Junction 后启动 Codex 报
+  // Could not prepare Codex desktop input rules）；现有测试只覆盖 codex-accounts 联接拒写，未覆盖
+  // codex-home 自身为迁移后的目录联接/软链以及联接到独立 ~/.codex 的场景；
+  // 生产入口 createCodexSpawnConfig；最小失败输入为 appHome 为指向真实目录的 junction/dir 软链；tier: unit。
+  it('installs rules inside a linked codex-home while still rejecting an escaped rules directory', async () => {
+    const migratedHome = path.join(scratch, 'migrated-codex-home');
+    await fs.mkdir(migratedHome);
+    await fs.symlink(migratedHome, fixtureHome(), process.platform === 'win32' ? 'junction' : 'dir');
+
+    const f = fixture();
+    await f.prepare([], {});
+    const rulesFile = path.join(migratedHome, 'rules', 'cindy-computer-use.rules');
+    expect(await fs.readFile(rulesFile, 'utf8')).toContain('SHELL_DESKTOP_INPUT_NOT_ALLOWED');
+
+    // Second run with rules directory already present inside the linked codex-home must also succeed.
+    await f.prepare([], {});
+    expect(await fs.readFile(rulesFile, 'utf8')).toContain('SHELL_DESKTOP_INPUT_NOT_ALLOWED');
+
+    // Replacing rules itself with a link outside codex-home must still fail closed.
+    const outsideRules = path.join(scratch, 'outside-rules');
+    await fs.mkdir(outsideRules);
+    await fs.rm(path.join(migratedHome, 'rules'), { recursive: true, force: true });
+    await fs.symlink(outsideRules, path.join(migratedHome, 'rules'), process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(f.prepare([], {})).rejects.toMatchObject({ codexSpawnConfigFatal: true });
+    expect(await fs.readdir(outsideRules)).toEqual([]);
+
+    // Non-Cindy rule files inside a linked codex-home must be preserved without overwriting.
+    await fs.rm(path.join(migratedHome, 'rules'), { recursive: true, force: true });
+    await fs.mkdir(path.join(migratedHome, 'rules'));
+    await fs.writeFile(rulesFile, '# custom user policy');
+    await expect(f.prepare([], {})).rejects.toMatchObject({ codexSpawnConfigFatal: true });
+    expect(await fs.readFile(rulesFile, 'utf8')).toBe('# custom user policy');
+  });
+
+  it('skips rule installation without failing when codex-home links to standalone ~/.codex or CODEX_HOME', async () => {
+    const fakeUserHome = path.join(scratch, 'user-home');
+    const standaloneCodex = path.join(fakeUserHome, '.codex');
+    await fs.mkdir(standaloneCodex, { recursive: true });
+    await fs.symlink(standaloneCodex, fixtureHome(), process.platform === 'win32' ? 'junction' : 'dir');
+
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(fakeUserHome);
+    const previousCodexHome = process.env.CODEX_HOME;
+    delete process.env.CODEX_HOME;
+    try {
+      await expect(fixture().prepare([], {})).resolves.toBeDefined();
+      expect(await fs.readdir(standaloneCodex)).toEqual([]);
+
+      const customCodexHome = path.join(scratch, 'custom-codex-home');
+      await fs.mkdir(customCodexHome);
+      await fs.rm(fixtureHome(), { recursive: true, force: true });
+      await fs.symlink(customCodexHome, fixtureHome(), process.platform === 'win32' ? 'junction' : 'dir');
+      process.env.CODEX_HOME = customCodexHome;
+
+      await expect(fixture().prepare([], {})).resolves.toBeDefined();
+      expect(await fs.readdir(customCodexHome)).toEqual([]);
+    } finally {
+      homedirSpy.mockRestore();
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+    }
+  });
+
+  it('fails closed when codex-home is a dangling link', async () => {
+    const missingTarget = path.join(scratch, 'missing-codex-home');
+    await fs.mkdir(missingTarget);
+    await fs.symlink(missingTarget, fixtureHome(), process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.rm(missingTarget, { recursive: true, force: true });
+
+    await expect(fixture().prepare([], {})).rejects.toMatchObject({ codexSpawnConfigFatal: true });
+  });
+
   it('keeps Review hosts free of local MCP provisioning', async () => {
     const f = fixture();
     const result = await f.prepare([], { hostPurpose: 'review', credentialMode: 'oauth-bearer' });

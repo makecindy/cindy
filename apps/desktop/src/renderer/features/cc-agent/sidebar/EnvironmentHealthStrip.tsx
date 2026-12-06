@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronRight, CircleAlert, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, CircleAlert, Sparkles, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
@@ -12,6 +12,57 @@ export interface EnvironmentHealthStripProps {
   onDismiss: (fingerprint: string) => void;
   /** Optional initial expanded state when multiple alerts exist (primarily for UI fixtures/tests). */
   defaultExpanded?: boolean;
+}
+
+function formatAlertDescription(
+  alert: EnvironmentHealthAlert,
+  t: ReturnType<typeof useTranslation>['t'],
+): string {
+  if (!alert.reasonSegments || alert.reasonSegments.length === 0) {
+    return t(alert.descriptionKey, alert.descriptionParams);
+  }
+  const separator = t('ccAgent.sidebar.inbox.health.reasonSeparator');
+  const reasons = alert.reasonSegments
+    .map((segment) => t(segment.labelKey, { count: segment.count }))
+    .join(separator);
+  return t(alert.descriptionKey, { ...alert.descriptionParams, reasons });
+}
+
+function AlertActionButtons({
+  alert,
+  onAction,
+}: {
+  alert: EnvironmentHealthAlert;
+  onAction: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
+}) {
+  const { t } = useTranslation();
+  const isAiAction = alert.action.type === 'resolve-automations-with-ai';
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+      <Button
+        type="button"
+        variant="secondary"
+        compact
+        size="sm"
+        onClick={() => onAction(alert.action, alert)}
+      >
+        {isAiAction && <Sparkles size={12} aria-hidden />}
+        {t(alert.actionLabelKey)}
+      </Button>
+      {alert.secondaryAction && alert.secondaryActionLabelKey && (
+        <Button
+          type="button"
+          variant="secondary"
+          tone="quiet"
+          compact
+          size="sm"
+          onClick={() => onAction(alert.secondaryAction!, alert)}
+        >
+          {t(alert.secondaryActionLabelKey)}
+        </Button>
+      )}
+    </div>
+  );
 }
 
 function SeverityIcon({ severity }: { severity: EnvironmentHealthAlert['severity'] }) {
@@ -61,19 +112,12 @@ export function EnvironmentHealthStrip({
               {t(alert.titleKey, alert.titleParams)}
             </p>
             <p className="mt-0.5 text-11 leading-[1.4] text-[var(--text-secondary)] break-words">
-              {t(alert.descriptionKey, alert.descriptionParams)}
+              {formatAlertDescription(alert, t)}
             </p>
-            <div className="mt-1.5">
-              <Button
-                type="button"
-                variant="secondary"
-                compact
-                size="sm"
-                onClick={() => onAction(alert.action, alert)}
-              >
-                {t(alert.actionLabelKey)}
-              </Button>
-            </div>
+            <AlertActionButtons
+              alert={alert}
+              onAction={onAction}
+            />
           </div>
           <Tip text={t('ccAgent.sidebar.inbox.health.dismiss')}>
             <button
@@ -133,19 +177,12 @@ export function EnvironmentHealthStrip({
                   {t(alert.titleKey, alert.titleParams)}
                 </p>
                 <p className="mt-0.5 text-11 leading-[1.4] text-[var(--text-secondary)] break-words">
-                  {t(alert.descriptionKey, alert.descriptionParams)}
+                  {formatAlertDescription(alert, t)}
                 </p>
-                <div className="mt-1.5">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    compact
-                    size="sm"
-                    onClick={() => onAction(alert.action, alert)}
-                  >
-                    {t(alert.actionLabelKey)}
-                  </Button>
-                </div>
+                <AlertActionButtons
+                  alert={alert}
+                  onAction={onAction}
+                />
               </div>
               <Tip text={t('ccAgent.sidebar.inbox.health.dismiss')}>
                 <button

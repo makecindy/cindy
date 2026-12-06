@@ -36,7 +36,7 @@ describe('mobile sending queue badge', () => {
     const source = readSource(SCREEN);
 
     expect(source).toContain('sendingClientIds: sendingQueueBadgeClientIds,');
-    expect(source).toContain("record.state !== 'host-owned'");
+    expect(source).toContain("!(record.state === 'host-owned' && isDurableOutboxHandedOff(record))");
     expect(source).toContain('sending.add(record.item.clientId)');
     // 兼容直发路径用临时标记；持久发送直接从 app 级记录派生。
     expect(source.match(/markQueueItemSending\(queued\);/g)).toHaveLength(1);

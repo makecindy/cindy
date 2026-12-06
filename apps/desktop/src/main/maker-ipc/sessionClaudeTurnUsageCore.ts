@@ -46,11 +46,13 @@ import {
 import {
   sumMoneyByCurrency,
   usdMoney,
+  type MoneyCurrency,
   type RegionalMoney,
 } from '../../shared/regionalMoney.js';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import {
   recordProviderAccountActivity,
+  recordSubscriptionCapacityTurn,
   triggerClaudeSubscriptionUsageRefresh,
   triggerCodexAccountUsageRefresh,
   triggerXaiSubscriptionUsageRefresh,
@@ -72,7 +74,7 @@ export interface RecordSessionClaudeTurnUsageDeps {
   readonly claudeOutputLagTimingGuard: Pick<ClaudeOutputLagTimingGuard, 'evaluate'>;
   readonly lastReportedCostUsdBySession: Map<string, number>;
   readonly log: Pick<ReturnType<typeof createLogger>, 'warn'>;
-  readonly unpricedSubscriptionValueMarker: () => RegionalMoney;
+  readonly unpricedSubscriptionValueMarker: (currency?: MoneyCurrency) => RegionalMoney;
 }
 
 export function recordSessionClaudeTurnUsage(
@@ -93,6 +95,7 @@ export function recordSessionClaudeTurnUsage(
   // (今日 / session / per-message / 按模型) 同源同值。
   // 守卫: index.ts:388 stream_end fallback / codex done 不带 total_cost_usd, typeof 检查会跳过。
   if (event.type === 'done' && event.source === 'claude-code') {
+    let capacityBooking: Promise<void> | undefined;
     const turnContext = deps.turnUsageContextBySession.get(session.id) ?? captureTurnUsageContext(session.id, undefined, 'claude-code', session.model);
     deps.turnUsageContextBySession.delete(session.id);
     const modelPromise =
@@ -293,7 +296,7 @@ export function recordSessionClaudeTurnUsage(
       // 由同一份解析结果驱动。价格表走 main 端内存 + 磁盘缓存, stale 快返并后台刷新。
       const recordedAt = Date.now();
       const deltas = modelUsageDeltas ?? [];
-      void (async () => {
+      capacityBooking = (async () => {
         const {
           sessionProviderForBilling,
           observedClaudeRoute,
@@ -361,13 +364,16 @@ export function recordSessionClaudeTurnUsage(
         }
         for (const m of perModel) {
           const isSubscriptionValueRow = m.source === 'subscription';
+          const subscriptionQuote = isSubscriptionValueRow
+            ? ((sessionProviderForBilling
+                ? getCodexProviderSubscriptionValuePrice(sessionProviderForBilling, m.model, pricing, undefined, undefined, 'claude-code')
+                : undefined) ?? getSubscriptionValuePriceFor('claude-code', m.model, pricing))
+            : undefined;
           const subscriptionEstimate =
             isSubscriptionValueRow
               ? computePriceQuoteTurnMoney(
                   m.deltas,
-                  (sessionProviderForBilling
-                    ? getCodexProviderSubscriptionValuePrice(sessionProviderForBilling, m.model, pricing, undefined, undefined, 'claude-code')
-                    : undefined) ?? getSubscriptionValuePriceFor('claude-code', m.model, pricing),
+                  subscriptionQuote,
                   m.segments,
                 )
               : null;
@@ -380,7 +386,7 @@ export function recordSessionClaudeTurnUsage(
             m.money?.kind === 'actual-cost'
               ? m.money
               : isSubscriptionValueRow
-                ? (subscriptionEstimate ?? deps.unpricedSubscriptionValueMarker())
+                ? (subscriptionEstimate ?? deps.unpricedSubscriptionValueMarker(subscriptionQuote?.currency))
                 : null;
           modelUsageWrites.push(
             recordModelTurnUsage({
@@ -403,6 +409,24 @@ export function recordSessionClaudeTurnUsage(
               cacheCreateTokensDelta: m.deltas.cacheCreateTokens,
             }),
           );
+          if (
+            !session.remoteHostId &&
+            !session.agentDeviceId &&
+            m.source !== 'gateway' &&
+            (isSubscriptionValueRow || (billingRoute === 'provider-api' && sessionProviderForBilling && sessionProviderForBilling !== 'xd'))
+          ) {
+            const directBridge = isSubscriptionValueRow && !turnContext.isUserProviderRoute && isSubscriptionDirectRoute(m.model);
+            recordSubscriptionCapacityTurn({
+              sessionId: session.id,
+              agentKind: 'claude-code',
+              providerId: directBridge ? null : (sessionProviderForBilling ?? 'anthropic'),
+              model: m.model,
+              billingRoute: isSubscriptionValueRow ? 'subscription' : 'provider-api',
+              money: m.money,
+              tokens: m.deltas,
+              atMs: recordedAt,
+            });
+          }
         }
         // 无真实费用、但产生订阅价值或 provider 参考估值的轮次不走
         // recordTurnSpend。等模型行落库后重广播今日 spend 快照,通知已打开的首页
@@ -598,5 +622,6 @@ export function recordSessionClaudeTurnUsage(
     // 429 退避 / 未连订阅 no-op 都在 reader 内部; turn 内的实时刷新由 proxy 旁路读
     // unified headers 兜住, 这里只负责把 scoped 分模型窗口等端点独有数据拉新。
     triggerClaudeSubscriptionUsageRefresh(getSessionProvider(session.id) ?? undefined);
+    return capacityBooking;
   }
 }

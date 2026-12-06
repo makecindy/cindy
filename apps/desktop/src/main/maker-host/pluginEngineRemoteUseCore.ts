@@ -5,10 +5,13 @@
 import { getPluginHarnessRegistry, type PluginHarness } from '../cindy-brain/pluginHarnesses.js';
 import {
   isPluginEngineModelDisabled,
+  isPureHostRoutedPluginEngine,
   PLUGIN_ENGINE_DEFAULT_MODEL,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   pluginEngineProviderId,
 } from '../../shared/pluginEngines.js';
+import { getCachedPluginHarnessModels } from './pluginEngineModelCache.js';
 import { readPluginEnginePrefs } from './plugin-engine-prefs-store.js';
 
 export interface PluginEngineRemoteUse {
@@ -47,11 +50,26 @@ export function isPluginEngineModelTurnedOff(
   return !!key && isPluginEngineModelDisabled(model, readPluginEnginePrefs(key).disabledModels);
 }
 
+type RemoteUseHarness = Pick<
+  PluginHarness,
+  'key' | 'remoteWorkspace' | 'guestWorkspace' | 'hostModelRouting' | 'hostModelRoutingDeclared' | 'standaloneProvider' | 'accounts' | 'models'
+>;
+
+/**
+ * A harness that only pairs with Cindy's own model providers runs on this computer only, and has
+ * no switch to open it in Settings. A grant saved before it became one must not keep it open,
+ * since the owner can no longer see or revoke it.
+ */
+function isLocalOnlyHarness(harness: RemoteUseHarness): boolean {
+  return isPureHostRoutedPluginEngine({
+    ...harness,
+    models: harness.models?.length ? harness.models : getCachedPluginHarnessModels(harness.key),
+  });
+}
+
 export function createPluginEngineRemoteUse(ports: PluginEngineRemoteUseStorePorts) {
-  function pluginEngineRemoteUse(
-    harness: Pick<PluginHarness, 'key' | 'remoteWorkspace' | 'guestWorkspace'>,
-  ): PluginEngineRemoteUse {
-    const supported = harness.remoteWorkspace === true;
+  function pluginEngineRemoteUse(harness: RemoteUseHarness): PluginEngineRemoteUse {
+    const supported = harness.remoteWorkspace === true && !isLocalOnlyHarness(harness);
     const shareSupported = supported && harness.guestWorkspace === true;
     // A switch left on from before the plugin dropped the mode must not read as usable.
     return {
@@ -63,10 +81,19 @@ export function createPluginEngineRemoteUse(ports: PluginEngineRemoteUseStorePor
 
   /** The engine named by a task `providerId` can run a task of another computer right now. */
   function isPluginEngineOfferedRemotely(providerId: string | null | undefined): boolean {
+    // Host-routed harnesses pair with a local Cindy model provider/account pool and are local-only
+    // (remote execution would require dual authorization and dual revocation across both providers).
+    if (pluginEngineHostProviderIdFromProviderId(providerId)) return false;
     const key = pluginEngineKeyFromProviderId(providerId);
     if (!key) return false;
     const harness = getPluginHarnessRegistry().list().find((item) => item.key === key);
     return !!harness && isPluginEngineUsable(harness) && pluginEngineRemoteUse(harness).enabled;
+  }
+
+  function supportsPluginEngineHostToolsOnly(providerId: string): boolean {
+    if (pluginEngineHostProviderIdFromProviderId(providerId)) return false;
+    const key = pluginEngineKeyFromProviderId(providerId);
+    return !!key && getPluginHarnessRegistry().list().some(harness => harness.key === key && harness.hostToolsOnly === true);
   }
 
   /**
@@ -74,6 +101,7 @@ export function createPluginEngineRemoteUse(ports: PluginEngineRemoteUseStorePor
    * listed, not unavailable, remote use enabled, and `guestWorkspace` published by the plugin.
    */
   function isPluginEngineOfferedToGuests(providerId: string | null | undefined): boolean {
+    if (pluginEngineHostProviderIdFromProviderId(providerId)) return false;
     const key = pluginEngineKeyFromProviderId(providerId);
     if (!key) return false;
     const harness = getPluginHarnessRegistry().list().find((item) => item.key === key);
@@ -99,7 +127,7 @@ export function createPluginEngineRemoteUse(ports: PluginEngineRemoteUseStorePor
     const harness = getPluginHarnessRegistry().list().find((item) => item.key === key);
     if (enabled) {
       if (!harness) throw new Error('The plugin that provides this engine is disabled or removed');
-      if (!harness.remoteWorkspace) {
+      if (!pluginEngineRemoteUse(harness).supported) {
         throw new Error('[PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED] This plugin engine can only run tasks on this computer');
       }
     }
@@ -112,6 +140,7 @@ export function createPluginEngineRemoteUse(ports: PluginEngineRemoteUseStorePor
     isPluginEngineOfferedRemotely,
     isPluginEngineOfferedToGuests,
     isPluginEngineModelTurnedOff,
+    supportsPluginEngineHostToolsOnly,
     hasPluginEngineOfferedRemotely,
     setPluginEngineRemoteUse,
   };

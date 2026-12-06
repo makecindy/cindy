@@ -1,3 +1,4 @@
+import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../../apps/desktop/src/main/device-link/linkRecovery';
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
@@ -19,7 +20,7 @@ import {
 } from "../../packages/device-link/src/protocol";
 import { createSubscriptionReplayScheduler } from "../../apps/desktop/src/main/device-link/subscriptionReplayScheduler";
 import { encodeMessageBodies, versionMessageBody } from '../../apps/desktop/src/main/device-link/sessionMessageReuse';
-import { CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1, type InvokePayload } from '../../packages/device-link/src/index';
+import { CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1, RoutedDeviceLinkClient, type InvokePayload } from '../../packages/device-link/src/index';
 
 const until = (check: () => void) =>
   vi.waitFor(check, { timeout: 8_000, interval: 10 });
@@ -60,6 +61,61 @@ async function setup() {
 }
 
 describe("Device Link over real loopback WebSockets (contract fixture)", () => {
+  // #15726: after rollback the reporting computer uses its original Device Link identity.
+  // Existing reconnect tests reuse the controller transport. Here only the Windows host is
+  // recreated, and all three existing controllers must complete both handshake phases and read.
+  it('serves read-only requests before and after restarting only the Windows host after rollback', async () => {
+    const relay = await createRelayFixture();
+    cleanups.push(() => relay.close());
+    // Separate loopback sockets model the two carriers; the same routed clients stay alive throughout.
+    const primary = await createRelayFixture();
+    cleanups.push(() => primary.close());
+    const target = 'reporting-host';
+    const peers = ['win32', 'win32', 'ios'].map((platform, index) => {
+      const peer = createClient(relay.url, `controller-${index}`, false, { platform, desktop: platform === 'win32' },
+        config => new RoutedDeviceLinkClient({ ...config, getWsUrl: () => primary.url }, undefined, {
+          active: () => true, useForPeer: () => true, primaryCapability: 'agent-net-node-v2', options: config,
+        }));
+      const client = peer.client;
+      const recovery = platform === 'ios' ? createMobileRecovery(client, target) : null;
+      let online = false;
+      const off = client.onPresenceChanged(snap => { if (snap.deviceId === target) online = snap.online; });
+      cleanups.push(() => peer.close(), off, () => recovery?.close());
+      client.start();
+      const open = () => client.openLink(target, { controllerName: 'controller', protocolVersion: 1, appVersion: 'fixture' });
+      return { recovery, open, online: () => online, read: () => invokeWithClosedLinkRecovery(async () => {
+        await ensureInvokeLinkReady(() => client.needsLinkRecovery(target), open, () => {});
+        return invoke(client, target, 'local-db:sessions:list');
+      }, open) };
+    });
+    // Model the already failed registration at the transport boundary. No V2 socket can be created.
+    let enabled = true;
+    const makeHost = () => createClient(relay.url, target, true, { platform: 'win32' }, config =>
+      new RoutedDeviceLinkClient({ ...config, getToken: () => enabled ? Promise.resolve(null) : config.getToken() },
+        undefined, { active: () => enabled, useForPeer: () => false, options: config }));
+    let host = makeHost();
+    let data = createHost(host.client);
+    try {
+      host.client.start();
+      for (let stage = 0; stage < 3; stage++) {
+        await until(() => peers.forEach(peer => expect(peer.online()).toBe(true)));
+        for (const [index, peer] of peers.entries()) {
+          if (peer.recovery) await until(() => expect(peer.recovery!.state.completed).toBeGreaterThan(stage));
+          else if (stage === 0) await peer.open(); // The two desktops already controlled this device.
+          await expect(peer.read(), `stage ${stage}, controller ${index}`).resolves.toEqual([{ id: SESSION_ID, title: 'Fixture' }]);
+          expect(host.client.connectionFor(`controller-${index}`).isLinkReady(`controller-${index}`)).toBe(true);
+          expect(relay.connections.get(`controller-${index}`)).toBe(1);
+        }
+        if (stage === 2) break;
+        host.client.stop();
+        await until(() => peers.forEach(peer => expect(peer.online()).toBe(false)));
+        if (stage === 0) enabled = false; // The setting write and deadline are covered at the desktop handler.
+        else { data.close(); host.close(); host = makeHost(); data = createHost(host.client); }
+        host.client.start();
+      }
+    } finally { data.close(); host.close(); }
+  });
+
   // Test value: real DeviceLinkClient sends, actual TCP coalescing and serial WS
   // ingress (soft pause 64 / hard 128). Existing reconnect cases have <=3 peers,
   // so cannot exceed the server's frame bound through healthy receive windows.

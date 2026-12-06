@@ -30,6 +30,7 @@ export const modelGroupsSettings = defineSettings({
       'modelGroups.settings.weight',
       'modelGroups.settings.tier',
       'modelGroups.settings.tierHint',
+      'modelGroups.settings.sourceTierHint',
       'modelGroups.settings.tierOptions.primary',
       'modelGroups.settings.tierOptions.secondary',
       'modelGroups.settings.tierOptions.fallback',

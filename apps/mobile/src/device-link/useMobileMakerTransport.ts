@@ -39,7 +39,7 @@ export function useMobileMakerTransport(
             baseUrl: deviceLinkMediaApiBaseUrl(key), method: 'DELETE', body: { key }, assertCurrent,
           }).catch(() => undefined);
         },
-      }, path, options?.signal);
+      }, path, options?.signal, options?.ssh);
       return maker;
     },
     [deviceId, invoke, openLink, accountGeneration, apiFetch],

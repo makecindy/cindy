@@ -37,6 +37,7 @@ import {
   invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
   isPluginEngineSwitchSourceAllowed,
+  isPureHostRoutedPluginEngine,
   loadControlledPluginEngines,
   loadPluginEngines,
   prefetchControlledPluginEngineIcons,
@@ -48,6 +49,7 @@ import {
   pluginEngineExecutionDeviceId,
   pluginEngineSessionCapabilities,
   resolveMobilePluginEngineFavorite,
+  resolveNewSessionPluginEngineSelection,
   matchesPluginEngineFavoriteQuery,
   setCachedPluginEngines,
   type MobilePluginEngine,
@@ -281,6 +283,62 @@ describe('creating a task on a plugin engine', () => {
     expect(opts).not.toHaveProperty('agentDeviceId');
   });
 
+  it('creates a task with the bound host source and concrete model of a catalog-less harness', () => {
+    const engines = normalizePluginEngines([{
+      ...desktopView,
+      models: [],
+      defaultModelAllowed: false,
+      hostModelRouting: { protocols: ['openai-chat'], providers: ['xai'] },
+    }]);
+    const providerId = DSH + '@xai';
+    const model = 'grok-4';
+    const active = resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model, effort: 'high' }, 'default');
+    expect(active?.engine.providerId).toBe(DSH);
+    expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(draft, active ? {
+      providerId: active.providerId, model: active.modelId, effort: active.effort ?? '', permissionMode: active.permissionMode,
+    } : null))).toMatchObject({ agentKind: 'acp', providerId, model, effort: 'high' });
+    expect(resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model }, 'default')?.effort).toBeNull();
+  });
+
+  // 静态声明 hostModelRoutingDeclared（即使 CLI 尚未安装）被识别为纯宿主路由 Harness，
+  // 同时带有 accounts（如 Antigravity / Google Gemini）或自有模型的引擎不被误判为纯 Harness。tier: unit。
+  it('classifies declared pure host-routed harnesses while preserving account-backed and standalone engines', () => {
+    const [grokUnavailable, agyAccounts, dshStandalone] = normalizePluginEngines([
+      {
+        ...desktopView,
+        providerId: 'acp-plugin:grok-acp:grok',
+        name: 'Grok Harness',
+        models: [],
+        availability: { state: 'unavailable', message: 'not-installed' },
+        hostModelRoutingDeclared: true,
+      },
+      {
+        ...desktopView,
+        providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+        name: 'Antigravity',
+        models: [],
+        accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] },
+        hostModelRoutingDeclared: true,
+      },
+      desktopView,
+    ]);
+    expect(isPureHostRoutedPluginEngine(grokUnavailable!)).toBe(true);
+    expect(isPureHostRoutedPluginEngine(agyAccounts!)).toBe(false);
+    expect(isPureHostRoutedPluginEngine(dshStandalone!)).toBe(false);
+  });
+
+  it.each([{ disabledModels: desktopView.models }, { standaloneProvider: true }])('keeps a routed provider with no enabled model: %o', providerEvidence => {
+    const [engine] = normalizePluginEngines([{
+      ...desktopView,
+      models: [],
+      hostModelRouting: { protocols: ['openai-responses'] },
+      hostModelRoutingDeclared: true,
+      ...providerEvidence,
+    }]);
+    expect(isPureHostRoutedPluginEngine(engine!)).toBe(false);
+    expect(engine?.hostModelRouting?.protocols).toEqual(['openai-responses']);
+  });
+
   // 桌面对插件引擎隐藏额外目录、引擎也不接受；手机此前仍把记住的额外目录带进创建。最小失败输入：extraDirs=['/docs']。
   it('does not send extra directories the engine cannot use', () => {
     const opts = buildRemoteCreateSessionOptions(applyPluginEnginePick({ ...draft, extraDirs: ['/docs'] }, {
@@ -345,6 +403,12 @@ describe('a task running on a plugin engine', () => {
       permissionModes: [{ id: 'default', displayName: 'Default' }, { id: 'bypassPermissions', displayName: 'Allow all' }],
     }]) as [MobilePluginEngine];
     expect(pluginEngineSessionCapabilities(host, withoutPlan, labels).planModeSupported).toBe(false);
+
+    const [fallbackOnly] = normalizePluginEngines([{
+      ...desktopView,
+      permissionModes: [],
+    }]) as [MobilePluginEngine];
+    expect(fallbackOnly.permissionModes.map((m) => m.id)).toEqual(['ask', 'auto', 'bypassPermissions']);
   });
 
   // 2026-11-20 用户反馈：只安装了插件但尚未登录/不可用(unavailable)的引擎不在模型选择器里占位；仅当前已选该引擎时保留提示。
@@ -463,11 +527,129 @@ describe('a task running on a plugin engine', () => {
         },
       ],
     });
-    // Model rows follow their own pool (weekly-first on Mobile) and never borrow the other pool.
+    // Focused narrowing for model picker headers: viewing Gemini models surfaces only Gemini,
+    // and an exhausted 5h pool surfaces calm neutral status text instead of hiding behind 50% or red.
+    const partialExhaustedUsage = {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 19, resetsAt: now + 4 * 24 * 3_600_000 },
+        { label: 'Gemini Models · 5h', remainingPercent: 97, resetsAt: now + 3 * 3_600_000 },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 50, resetsAt: now + 6 * 24 * 3_600_000 },
+        { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 92 * 60_000 },
+      ],
+    };
+    expect(formatPluginEnginePickerQuota(
+      partialExhaustedUsage,
+      now,
+      'en-US',
+      countdown,
+      undefined,
+      {
+        models: [
+          { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+          { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' },
+        ],
+        activeModelId: 'gemini-4-neon',
+      },
+    )).toMatchObject({
+      summary: 'Gemini 19%',
+      remaining: 19,
+      level: 'warn',
+      groups: [{ id: 'label:gemini models', label: 'Gemini', remaining: 19 }],
+    });
+    expect(formatPluginEnginePickerQuota(
+      partialExhaustedUsage,
+      now,
+      'en-US',
+      countdown,
+      {
+        formatResetIn: (duration) => `Resets in ${duration}`,
+        exhaustedLabel: 'Quota exhausted',
+        fallbackWindowLabel: (minutes, raw) => (minutes === 300 ? '5 hours' : raw),
+      },
+      {
+        models: [{ id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' }],
+        activeModelId: 'claude-opus-4-6',
+      },
+    )).toMatchObject({
+      summary: 'Claude & GPT · 5 hours · Quota exhausted · Resets in 2h',
+      level: 'normal',
+      groups: [{
+        id: 'label:claude and gpt models',
+        label: 'Claude & GPT',
+        remaining: 50,
+        level: 'normal',
+        statusText: '5 hours · Quota exhausted · Resets in 2h',
+      }],
+    });
+    // Sources page (unfocused) prioritizes still-available pools for bar remaining (Gemini 50%, not exhausted Claude 10%).
+    expect(formatPluginEnginePickerQuota(
+      {
+        updatedAt: now,
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 50, resetsAt: now + 4 * 24 * 3_600_000 },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 10, resetsAt: now + 6 * 24 * 3_600_000 },
+          { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 92 * 60_000 },
+        ],
+      },
+      now,
+      'en-US',
+      countdown,
+    )).toMatchObject({
+      remaining: 50,
+      level: 'normal',
+    });
+    // When the focused pool has expired while another pool stays live, return undefined instead of leaking the other pool.
+    expect(formatPluginEnginePickerQuota(
+      {
+        updatedAt: now,
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 19, resetsAt: now - 60_000 },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 50, resetsAt: now + 6 * 24 * 3_600_000 },
+        ],
+      },
+      now,
+      'en-US',
+      countdown,
+      undefined,
+      {
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+        activeModelId: 'gemini-4-neon',
+      },
+    )).toBeUndefined();
+    // Single-pool exhausted window stays calm neutral ('normal'), exposes statusText, and omits reset-soon reminders.
+    expect(formatPluginEnginePickerQuota(
+      {
+        updatedAt: now,
+        windows: [
+          { label: 'Weekly', remainingPercent: 80, resetsAt: now + 24 * 3_600_000 },
+          { label: '5h', remainingPercent: 0, resetsAt: now + 2 * 3_600_000 },
+        ],
+      },
+      now,
+      'en-US',
+      countdown,
+      {
+        formatResetIn: (duration) => `Resets in ${duration}`,
+        exhaustedLabel: 'Quota exhausted',
+        fallbackWindowLabel: (minutes, raw) => (minutes === 300 ? '5 hours' : raw),
+      },
+    )).toEqual({
+      summary: '5 hours · Quota exhausted · Resets in 2h',
+      statusText: '5 hours · Quota exhausted · Resets in 2h',
+      sourceLabel: '5 hours · Quota exhausted · Resets in 2h',
+      remaining: 0,
+      cycleRemaining: 80,
+      level: 'normal',
+      accessibilityLabel: '5 hours · Quota exhausted · Resets in 2h',
+    });
+
+    // Model rows follow their own pool (weekly-first on Mobile) and surface exhausted 5h windows instead of healthy weekly %.
     expect(formatPluginEngineModelQuota(agyUsage, 'gemini-4-neon', now, countdown, 'Gemini 4 Neon')).toBe('144h · 89%');
     expect(formatPluginEngineModelQuota(agyUsage, 'gemini-pro-orchestrator-neon', now, countdown, 'Orchestrator (Neon)')).toBe('144h · 89%');
     expect(formatPluginEngineModelQuota(agyUsage, 'claude-sonnet-5-5', now, countdown, 'Claude Sonnet 5.5')).toBe('144h · 84%');
     expect(formatPluginEngineModelQuota(agyUsage, 'gpt-oss-120b-medium', now, countdown, 'GPT-OSS 120B (Medium)')).toBe('144h · 84%');
+    expect(formatPluginEngineModelQuota(partialExhaustedUsage, 'claude-opus-4-6', now, countdown, 'Claude Opus 4.6', 'Quota exhausted')).toBe('2h · Quota exhausted');
 
     expect(formatPluginEnginePickerQuota({
       updatedAt: now,
@@ -483,7 +665,7 @@ describe('a task running on a plugin engine', () => {
       updatedAt: now,
       balances: [{ currency: 'CNY', amount: '0' }],
     }, now, 'zh-CN', countdown)).toMatchObject({
-      level: 'crit',
+      level: 'normal',
     });
 
     expect(formatPluginEnginePickerQuota(null, now, 'en-US', countdown)).toBeUndefined();

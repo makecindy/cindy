@@ -7,9 +7,9 @@
  * there. Confirmations and model pickers the plugin opens while handling the click are read from
  * that page for a short time after each click and answered from this window.
  *
- * Model routes: a card and its plugin describe a model's location relative to the plugin's own
- * computer (no `agentDeviceId` = that computer). This window's picker describes it relative to
- * this computer. `routeForPicker` / `routeForHost` translate between the two.
+ * Model routes: a card, its plugin, and the host-scoped `GhostCardModelSelect` (`deviceId`)
+ * all describe a model's location and `modelGroup` relative to the card's own computer
+ * (no `agentDeviceId` = that computer). Remote clicks forward the host-relative choice as-is.
  */
 import {
   PLUGIN_COLLECTION,
@@ -29,7 +29,7 @@ export interface GhostCardActionInput {
   prompt?: string;
   formValues?: Record<string, string>;
   formChange?: boolean;
-  /** Relative to this computer, as the card's model menu shows it. */
+  /** Relative to the card's own host computer (no `agentDeviceId` = that computer). */
   modelSelection?: GhostCardModelSelection;
   /** Remote mail cards only: a file uploaded from this computer for `mail:attach`. */
   mailAttachment?: { url: string; name: string };
@@ -58,49 +58,6 @@ export async function dispatchGhostCardAction(
   } catch {
     return { ok: false };
   }
-}
-
-// ── Model route frames ────────────────────────────────────────────────────────
-
-let selfDeviceId: string | null = null;
-let selfDeviceRead: Promise<string | null> | null = null;
-
-function readSelfDeviceId(): Promise<string | null> {
-  if (selfDeviceId) return Promise.resolve(selfDeviceId);
-  selfDeviceRead ??= window.electronAPI.deviceLink.listDevices()
-    .then(({ devices }) => (selfDeviceId = devices.find((device) => device.isSelf)?.deviceId ?? null))
-    .catch(() => null)
-    .finally(() => { selfDeviceRead = null; });
-  return selfDeviceRead;
-}
-
-/** Prepare model-route translation before a remote card's model menu opens. */
-export function prepareRemoteModelRoutes(): void {
-  void readSelfDeviceId();
-}
-
-/** A route stored on the task's computer, as this computer's model menu shows it. */
-export function routeForPicker(
-  route: GhostCardModelSelection | null | undefined,
-  remote: Pick<GhostRemoteCardSource, 'deviceId'> | undefined,
-): GhostCardModelSelection | null {
-  if (!route) return null;
-  if (!remote) return route;
-  const { agentDeviceId, ...rest } = route;
-  if (!agentDeviceId) return { ...rest, agentDeviceId: remote.deviceId };
-  return agentDeviceId === selfDeviceId ? rest : route;
-}
-
-/** This computer's choice, as the task's computer understands it. Null when it cannot be expressed. */
-export async function routeForHost(
-  route: GhostCardModelSelection,
-  remote: Pick<GhostRemoteCardSource, 'deviceId'>,
-): Promise<GhostCardModelSelection | null> {
-  const { agentDeviceId, ...rest } = route;
-  if (agentDeviceId === remote.deviceId) return rest;
-  if (agentDeviceId) return route;
-  const self = await readSelfDeviceId();
-  return self ? { ...rest, agentDeviceId: self } : null;
 }
 
 // ── Remote dispatch ───────────────────────────────────────────────────────────
@@ -166,8 +123,7 @@ async function dispatchRemote(
   actionId: string,
   input: GhostCardActionInput,
 ): Promise<{ ok: boolean }> {
-  const modelSelection = input.modelSelection ? await routeForHost(input.modelSelection, remote) : undefined;
-  if (modelSelection === null) return { ok: false };
+  const modelSelection = input.modelSelection;
   const key = leaseKey(remote.deviceId, pluginId);
   const lease = await acquireLease(remote.deviceId, pluginId);
   const formKey = input.formValues && !input.formChange ? readGhostCardFormChange(html) : null;
@@ -320,7 +276,7 @@ export async function answerRemoteCardConfirm(prompt: Extract<RemoteCardPrompt, 
   }
 }
 
-/** `route` is relative to this computer; null cancels. Accepted false keeps the menu open for another choice. */
+/** `route` is relative to the card's host computer; null cancels. Accepted false keeps the menu open for another choice. */
 export async function answerRemoteCardModel(
   prompt: Extract<RemoteCardPrompt, { kind: 'model' }>,
   route: GhostCardModelSelection | null,
@@ -328,11 +284,9 @@ export async function answerRemoteCardModel(
   const found = pollerFor(prompt);
   if (!found) return { handled: false, accepted: false };
   const [key, poller] = found;
-  const hostRoute = route ? await routeForHost(route, prompt.remote) : null;
-  if (route && !hostRoute) return { handled: true, accepted: false };
   try {
     const result = await invokePlugin<{ handled?: boolean; accepted?: boolean }>(poller.lease.deviceId, poller.lease.pluginId, 'answer-model-picker',
-      { pageId: poller.lease.pageId, requestId: prompt.request.requestId, route: hostRoute });
+      { pageId: poller.lease.pageId, requestId: prompt.request.requestId, route });
     const answer = { handled: result?.handled === true, accepted: result?.accepted === true };
     if (answer.accepted || !answer.handled) settle(key, poller, prompt.request.requestId);
     return answer;
@@ -347,6 +301,4 @@ export function __resetGhostCardActionsForTest(): void {
   for (const key of [...pollers.keys()]) stopPolling(key);
   leases.clear();
   promptListeners.clear();
-  selfDeviceId = null;
-  selfDeviceRead = null;
 }

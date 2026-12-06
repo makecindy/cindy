@@ -98,6 +98,21 @@ describe('systemCard', () => {
     ]);
   });
 
+  it('formats goal-resumed cards separately for usage, capacity, and network recovery', () => {
+    expect(formatMobileSystemCard('goal-resumed', { kind: 'usage-resumed' })).toEqual({
+      title: i18n.t('message.systemCard.goalResumed'),
+      rows: [],
+    });
+    expect(formatMobileSystemCard('goal-resumed', { kind: 'capacity-resumed' })).toEqual({
+      title: i18n.t('message.systemCard.goalCapacityRetry'),
+      rows: [],
+    });
+    expect(formatMobileSystemCard('goal-resumed', { kind: 'network-resumed' })).toEqual({
+      title: i18n.t('message.systemCard.goalNetworkResumed'),
+      rows: [],
+    });
+  });
+
   it('formats desktop compact and command result cards without adding local commands', () => {
     expect(parseMobileLocalSystemCommand('/cmd')).toBeNull();
     expect(parseMobileLocalSystemCommand('/compact')).toBeNull();
@@ -185,6 +200,25 @@ describe('compact and context-rebuild notices', () => {
         subtitle: i18n.t(`message.systemCard.contextRebuild.${key}`),
       });
     }
+  });
+});
+
+describe('formatMobileSystemCard — task moved between computers', () => {
+  // Same divider as the desktop: where the task came from and went, and a model it could not keep.
+  it('names both computers, falling back to a neutral name, and notes a model change', () => {
+    expect(formatMobileSystemCard('task-move', { direction: 'in', from: 'Laptop', to: 'Studio' })).toEqual({
+      title: i18n.t('message.systemCard.taskMove.moved', { from: 'Laptop', to: 'Studio' }),
+      rows: [],
+    });
+    const other = i18n.t('message.systemCard.taskMove.anotherComputer');
+    expect(formatMobileSystemCard('task-move', {
+      from: ' ', to: 'Studio', model: { from: 'opus', to: 'sonnet' },
+    })).toEqual({
+      title: i18n.t('message.systemCard.taskMove.moved', { from: other, to: 'Studio' }),
+      rows: [],
+      handoffNotice: i18n.t('message.systemCard.taskMove.modelChanged', { from: 'opus', to: 'sonnet' }),
+    });
+    expect(formatMobileSystemCard('task-move', { model: { from: 'opus' } }).handoffNotice).toBeUndefined();
   });
 });
 

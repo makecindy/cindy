@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Lire à voix haute",
+    "stopReadAloud": "Arrêter la lecture",
+    "readAloudFailed": "Impossible de lire cette réponse à voix haute",
     "title": "Appel vocal",
     "saved": "Enregistrement sauvegardé",
     "you": "Vous",
@@ -120,7 +123,8 @@
       "modeSpeech": "Synthèse vocale",
       "modeSpeechShort": "Modèle de chat de la tâche + TTS",
       "restoreFollowGlobal": "Revenir aux réglages globaux",
-      "companionOverrideFootnote": "Seuls le mode et la voix sont enregistrés ici. Modèles et vitesse se règlent dans les réglages vocaux globaux."
+      "companionOverrideFootnote": "Seuls le mode et la voix sont enregistrés ici. Modèles et vitesse se règlent dans les réglages vocaux globaux.",
+      "estimatedPerMinute": "Env. {{price}} / min selon utilisation"
     }
   },
   "piSubagentControl": {
@@ -312,6 +316,7 @@
     "mediaDeviceLinkHint": "Avant l'ouverture, votre téléphone demande à l'appareil distant d'envoyer ce média.",
     "controlDelete": "Supprimer le message",
     "controlEdit": "Modifier",
+    "editQueuedBatchFollower": "Ce message a été envoyé au même tour que les messages précédents. Revenez au début de ce tour avant de le renvoyer.",
     "controlRewind": "Revenir ici",
     "controlFork": "Démarrer une nouvelle session à partir d'ici",
     "markdownDocAriaLabel": "Corps du message",
@@ -326,6 +331,9 @@
     "groupSentNamed": "Envoyé depuis le groupe « {{name}} »",
     "groupSent": "Envoyé depuis un groupe",
     "sourceGroupId": "ID du groupe : {{id}}",
+    "groupRequestSent": "Du groupe « {{group}} » · {{name}}",
+    "groupThreadSent": "Envoyé par « {{name}} » dans un fil de « {{group}} »",
+    "groupViewChat": "Voir la conversation de groupe",
     "selectText": "Sélectionner le texte",
     "you": "Vous",
     "recentActivity": "Activité récente"
@@ -376,6 +384,8 @@
     "clearError": "Effacer l'erreur",
     "usageLimitAutoContinueAt": "Reprise automatique à {{time}}",
     "usageLimitAutoContinueCancel": "Annuler la reprise",
+    "networkRecoveryAutoContinue": "Reprise automatique au retour du réseau",
+    "networkRecoveryRemoteDeviceAutoContinue": "Reprise automatique à la reconnexion de l’appareil",
     "noRetryContent": "Aucun contenu à renvoyer. Effacez l'erreur et saisissez à nouveau votre message.",
     "piImageInputUnsupported": "La saisie d'images n'est pas activée pour le modèle Pi actuel. Passez à un modèle qui prend en charge les images. Pour un modèle personnalisé, activez « Prend en charge la saisie d'images » dans les paramètres du fournisseur, puis démarrez une nouvelle tâche Pi.",
     "codexResumeNotReady": "Codex ne peut pas reprendre cette tâche pour le moment. Réessayez dans un instant.",
@@ -454,6 +464,7 @@
       "failed": "Échec de la reconnexion",
       "neutral": "Se reconnecter",
       "usageReset": "Limite d'utilisation réinitialisée, reprise automatique",
+      "networkRecovered": "Réseau rétabli — repris automatiquement",
       "pending": "Reconnexion…",
       "continuingWithProgress": "Reprise automatique ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Reconnexion {{attempt}}/{{total}}…",
@@ -490,7 +501,13 @@
     "learnFailed": "Impossible de lancer l'apprentissage de skill",
     "learnBusyBody": "Une tâche d'apprentissage est déjà en cours. Réessayez une fois qu'elle sera terminée.",
     "learnFailedBody": "Échec du lancement : {{detail}}",
-    "unknownError": "Erreur inconnue"
+    "unknownError": "Erreur inconnue",
+    "goalNetworkResumed": "Réseau rétabli — reprise de l’objectif",
+    "taskMove": {
+      "moved": "Déplacée de {{from}} vers {{to}}",
+      "modelChanged": "{{from}} n’est pas disponible ici, la suite se fait avec {{to}}",
+      "anotherComputer": "un autre ordinateur"
+    }
   },
   "queuePresentation": {
     "panel": {

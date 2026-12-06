@@ -32,6 +32,7 @@ import {
   type JsonRpcId,
 } from './protocol.js';
 import { isCodexResponseTimingLine, parseCodexResponseTiming, type CodexResponseTiming } from './response-timing.js';
+import { normalizeRustTracingLine, parseRustTracingEvent, readRustTracingField, type RustTracingEvent } from './rust-tracing.js';
 import type { Transport } from './transport.js';
 
 /**
@@ -251,9 +252,6 @@ export interface RequestProgressDeadline {
  * transport may already have handed bytes to the OS / websocket buffer.
  */
 const MAX_WRITE_FAILURE_TOMBSTONES = 128;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: ESC 是 ANSI escape 序列的协议字节。
-const ANSI_ESCAPE_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
-
 function normalizeStderrLine(line: string): string {
   if (line.length <= MAX_STDERR_LOG_CHARS) return line;
   const omitted = line.length - MAX_STDERR_LOG_CHARS;
@@ -261,12 +259,14 @@ function normalizeStderrLine(line: string): string {
 }
 
 const NORMALIZE_ORPHAN_OUTPUT_RE =
-  /\bcodex_core::context_manager::normalize:\s*Orphan (?:function call|custom tool call|tool search) output for call id:\s*\S+/;
+  /^Orphan (?:function call|custom tool call|tool search) output for call id:\s*\S+/;
 
-const RMCP_TARGET_RE =
-  /\b(rmcp(?:::[A-Za-z0-9_]+)*|codex_rmcp_client(?:::[A-Za-z0-9_]+)*):\s*([^\r\n]+)$/;
-
-const UNEXPECTED_DELETE_HTTP_STATUS_RE = /\b(?:401|403|429|5\d\d)\b/;
+const DELETE_FAILURE_RE = /^fail to delete session(?::\s*|$)/i;
+const ALREADY_CLOSED_SESSION_RE =
+  /^(?:(?:unexpected server response:\s*)?(?:DELETE returned\s+)?(?:HTTP\s+)?404(?::?\s+(?:Not Found|Unknown session|Session not found))?|Unknown session|Session not found)$/i;
+const CLOSED_CONNECTION_RE = /^(?:connection refused|channel closed|broken pipe|connection reset(?: by peer)?)(?: \(os error \d+\))?$/i;
+const SERVICE_CLOSE_RE = /^(?:fail to close sink|failed to close session)(?::\s*|$)/i;
+const CLOSED_SERVICE_RE = /^(?:channel closed|broken pipe)(?: \(os error \d+\))?$/i;
 
 /**
  * Benign stderr warnings/errors emitted by codex-rs or rmcp:
@@ -285,59 +285,76 @@ const UNEXPECTED_DELETE_HTTP_STATUS_RE = /\b(?:401|403|429|5\d\d)\b/;
  *      failures, protocol/handshake/startup errors, join panics, and non-close I/O fatals
  *      still surface as `warn` / `error`.
  */
-function isBenignCodexStderrNoise(plain: string, closing: boolean): boolean {
-  if (NORMALIZE_ORPHAN_OUTPUT_RE.test(plain)) return true;
-  const rmcpMatch = RMCP_TARGET_RE.exec(plain);
-  if (!rmcpMatch) return false;
-  const target = rmcpMatch[1]!;
-  const body = rmcpMatch[2]!.trim();
-
-  if (target.startsWith('rmcp::transport::streamable_http_client')) {
-    if (/^Server does not support delete session\b/i.test(body)) return true;
-    if (/^fail to delete session:\s*/i.test(body)) {
-      if (UNEXPECTED_DELETE_HTTP_STATUS_RE.test(body)) return false;
-      if (/\b(?:404\b|unknown session\b|session not found\b)/i.test(body)) return true;
-      return closing && /\b(?:connection refused|channel closed|broken pipe|connection reset)\b/i.test(body);
-    }
-    if (closing && /^session cleanup timed out after\b/i.test(body)) return true;
-    return false;
+function isBenignCodexStderrNoise(event: RustTracingEvent, closing: boolean): boolean {
+  const { target, message } = event;
+  const details = [readRustTracingField(event, 'e'), readRustTracingField(event, 'error')]
+    .filter((value) => value !== undefined);
+  if (target === 'codex_core::context_manager::normalize') {
+    return details.length === 0 && NORMALIZE_ORPHAN_OUTPUT_RE.test(message);
   }
 
-  if (target.startsWith('rmcp::transport::worker')) {
-    if (/^worker quit with reason:\s*(?:ClientClosed|Cancelled)\b/.test(body)) return true;
+  if (target === 'rmcp::transport::streamable_http_client') {
+    const failure = DELETE_FAILURE_RE.exec(message);
+    if (failure) {
+      const inlineReason = message.slice(failure[0].length);
+      const reasons = inlineReason ? [inlineReason, ...details] : details;
+      return reasons.length > 0 && reasons.every((reason) =>
+        typeof reason === 'string' &&
+        (ALREADY_CLOSED_SESSION_RE.test(reason.trim()) || (closing && CLOSED_CONNECTION_RE.test(reason.trim()))),
+      );
+    }
+    return details.length === 0 && (
+      /^Server does not support delete session\b/i.test(message) ||
+      (closing && /^session cleanup timed out after\b/i.test(message))
+    );
+  }
+
+  if (closing && target === 'rmcp::service') {
+    const failure = SERVICE_CLOSE_RE.exec(message);
+    if (!failure) return false;
+    const inlineReason = message.slice(failure[0].length);
+    const reasons = inlineReason ? [inlineReason, ...details] : details;
+    return reasons.length > 0 && reasons.every((reason) =>
+      typeof reason === 'string' && CLOSED_SERVICE_RE.test(reason.trim()),
+    );
+  }
+
+  if (details.length > 0) return false;
+
+  if (target === 'rmcp::transport::worker') {
+    if (/^worker quit with reason:\s*(?:ClientClosed|Cancelled)\b/.test(message)) return true;
     if (!closing) return false;
     return (
-      /^worker quit with reason:\s*(?:TransportClosed|HandlerTerminated|StreamClosed)\b/.test(body) ||
+      /^worker quit with reason:\s*(?:TransportClosed|HandlerTerminated|StreamClosed)\b/.test(message) ||
       /^worker quit with fatal:\s*(?:Transport (?:channel |\[[^\r\n\]]+\]\s*(?:channel )?)?(?:is )?closed|Channel closed)\b/i.test(
-        body,
+        message,
       )
     );
   }
 
-  if (!closing) return false;
-
-  if (target.startsWith('rmcp::service')) {
-    if (/^fail to close sink\b/i.test(body)) return true;
-    if (/^Failed to close session\b/i.test(body) && !UNEXPECTED_DELETE_HTTP_STATUS_RE.test(body)) {
-      return true;
-    }
-    return false;
-  }
-
-  if (target.startsWith('codex_rmcp_client')) {
-    return /^Could not schedule remote MCP server process termination on drop\b/i.test(body);
-  }
-
-  return false;
+  return closing && (target === 'codex_rmcp_client' || target.startsWith('codex_rmcp_client::')) &&
+    /^Could not schedule remote MCP server process termination on drop\b/i.test(message);
 }
 
 export function classifyStderrLine(
   line: string,
   opts?: { closing?: boolean },
 ): 'debug' | 'warn' | 'error' {
-  const plain = line.replace(ANSI_ESCAPE_RE, '').trim();
+  const plain = normalizeRustTracingLine(line);
+  return classifyStderrEvent(plain, parseRustTracingEvent(plain), opts?.closing === true);
+}
+
+function classifyStderrEvent(
+  plain: string,
+  event: RustTracingEvent | undefined,
+  closing: boolean,
+): 'debug' | 'warn' | 'error' {
   if (!plain) return 'debug';
-  if (isBenignCodexStderrNoise(plain, opts?.closing === true)) return 'debug';
+  if (event) {
+    if (isBenignCodexStderrNoise(event, closing)) return 'debug';
+    if (event.level === 'ERROR') return 'error';
+    if (event.level === 'WARN') return 'warn';
+  }
   if (/\b(warn|warning)\b/i.test(plain)) return 'warn';
   if (
     /\b(error|fatal|panic|panicked|exception|unhandled|aborted|stack backtrace)\b/i.test(plain) ||
@@ -777,6 +794,13 @@ export class AppServerClient {
       return;
     }
 
+    // JSON scalars and arrays are not RPC envelopes. Skip them without retiring
+    // the shared connection or logging their potentially sensitive contents.
+    if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) {
+      this.logger.warn('invalid incoming message envelope');
+      return;
+    }
+
     // 三类区分 (jsonrpc_lite.rs untagged enum 顺序: Request → Notification → Response → Error)
     // - id 存在 + method 存在 → ServerRequest
     // - id 存在 + result 存在 → 我们 request 的 SuccessResponse
@@ -859,20 +883,22 @@ export class AppServerClient {
   }
 
   private handleStderrLine(line: string): void {
+    const plain = normalizeRustTracingLine(line);
+    const event = parseRustTracingEvent(plain);
     // The timing trace carries thread and response ids: read it for the speed, never log it.
-    if (isCodexResponseTimingLine(line)) {
-      const timing = parseCodexResponseTiming(line);
+    if (isCodexResponseTimingLine(plain, event)) {
+      const timing = event && parseCodexResponseTiming(event);
       if (timing && this.onResponseTiming) {
         try {
           this.onResponseTiming(timing);
-        } catch (e) {
-          this.logger.error('onResponseTiming handler threw', { message: (e as Error).message });
+        } catch {
+          this.logger.error('onResponseTiming handler threw');
         }
       }
       return;
     }
     const logLine = normalizeStderrLine(line);
-    const level = classifyStderrLine(line, { closing: this.closed });
+    const level = classifyStderrEvent(plain, event, this.closed);
     this.logger[level]('stderr', { line: logLine });
   }
 

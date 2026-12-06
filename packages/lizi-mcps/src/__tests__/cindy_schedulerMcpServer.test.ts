@@ -21,6 +21,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
@@ -167,6 +168,9 @@ async function makeHarness(opts?: {
   getSessionProject?: SchedulerMcpDeps['getSessionProject'];
   provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
   webhookManagement?: SchedulerMcpDeps['webhookManagement'];
+  listModels?: SchedulerMcpDeps['listModels'];
+  captureCindyGroupDeliveryOwner?: SchedulerMcpDeps['captureCindyGroupDeliveryOwner'];
+  resolveCallerCompanionBotId?: SchedulerMcpDeps['resolveCallerCompanionBotId'];
   context?: Parameters<typeof createSchedulerMcpServer>[1];
 }): Promise<Harness> {
   const storage = new InMemoryStorage();
@@ -185,6 +189,9 @@ async function makeHarness(opts?: {
     getSessionProject: opts?.getSessionProject,
     provisionDedicatedSession: opts?.provisionDedicatedSession,
     webhookManagement: opts?.webhookManagement,
+    listModels: opts?.listModels,
+    captureCindyGroupDeliveryOwner: opts?.captureCindyGroupDeliveryOwner,
+    resolveCallerCompanionBotId: opts?.resolveCallerCompanionBotId,
     getScheduler: () => {
       if (opts?.schedulerNotReady) {
         throw new Error('scheduler not started');
@@ -780,6 +787,56 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect(payload.errorCode).toBe('UNKNOWN_TOOL');
     expect(payload.data.available).toContain('schedule_create');
     await h.cleanup();
+  });
+
+  // Unit, #15688: exercise repeated name-only calls through the actual MCP
+  // envelope. The existing validation test only covers explicit arguments.
+  it('explains omitted args once per session and preserves no-argument reads', async () => {
+    let sessionId = 'synthetic-A';
+    const other = await makeHarness({ context: {
+      agentKind: 'codex', workingDir: '',
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '', sessionId }),
+    } });
+    const get = async (client: Client, args?: Record<string, unknown>) => {
+      const result = await client.callTool({
+        name: 'call_tool', arguments: { name: 'schedule_get', ...(args && { args }) },
+      });
+      expect(result.isError).toBe(true);
+      const payload = JSON.parse((result.content as Array<{ text: string }>)[0].text);
+      expect(payload).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', data: {
+        received: [], validation_errors: [expect.objectContaining({ path: ['id'] })],
+      } });
+      return payload.data;
+    };
+    try {
+      const first = await get(h.client);
+      expect(first).toMatchObject({ missing: ['args'], schema: {
+        required: ['id'], properties: { id: { type: 'string' }, device: { type: 'string' } },
+      } });
+      expect(first.hint).toContain('"name":"schedule_get","args":{"id":');
+      const repeated = await get(h.client);
+      expect(repeated.schema).toBeUndefined();
+      expect(repeated.hint).not.toMatch(/重试|retry/i);
+      expect(await get(other.client)).toMatchObject({ schema: first.schema });
+      expect((await get(other.client)).schema).toBeUndefined();
+      sessionId = 'synthetic-B';
+      expect(await get(other.client)).toMatchObject({ schema: first.schema });
+      const empty = await get(h.client, {});
+      expect(empty.missing).toBeUndefined();
+      expect(empty.schema).toEqual(first.schema);
+      const example = JSON.parse(first.hint.slice(first.hint.indexOf('{')));
+      example.args.id = 'synthetic-id';
+      const corrected = await h.client.callTool({ name: 'call_tool', arguments: example });
+      expect(corrected.isError).not.toBe(true);
+      for (const args of [{ name: 'schedule_list' }, { name: 'schedule_list', args: {} }]) {
+        const result = await h.client.callTool({ name: 'call_tool', arguments: args });
+        expect(JSON.parse((result.content as Array<{ text: string }>)[0].text)).toMatchObject({
+          ok: true, data: [],
+        });
+      }
+    } finally {
+      await Promise.all([h.cleanup(), other.cleanup()]);
+    }
   });
 
   it('call_tool(schedule_create, missing required field) returns INVALID_ARGS with schema', async () => {
@@ -1381,11 +1438,15 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     try {
       const sched = await scheduler.create({
         name: 'silent-real-test',
+        kind: 'cron',
+        useWorktree: false,
         prompt: 'check',
+        kind: 'cron',
         cronExpr: '*/5 * * * *',
         timezone: 'Asia/Shanghai',
         recurring: true,
         agentKind: 'claude-code',
+        useWorktree: false,
         targetSessionId: 'sess-real',
         silentWhenIdle: true,
         notify: { desktop: true, feishu: false },
@@ -2667,6 +2728,62 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
     }
   });
 
+  // 回归依据：schedule_create({ dedicatedSession, modelGroup }) 此前未把 modelGroup 及兜底路由上下文交给
+  // provisionDedicatedSession，导致新建的独立任务既不走模型路由也不绑定 modelGroup。tier: unit。
+  it('forwards modelGroup and fallback modelRoute context to provisionDedicatedSession', async () => {
+    const commit = vi.fn();
+    const provisionDedicatedSession = vi.fn().mockResolvedValue({
+      sessionId: 'sess-dedicated-mg',
+      title: 'PR #648 follow',
+      worktreeStatus: 'ready' as const,
+      worktreePath: '/repo/.cindy-worktrees/pr-648',
+      commit,
+      rollback: vi.fn().mockResolvedValue(undefined),
+    });
+    const h = await makeHarness({ provisionDedicatedSession });
+    try {
+      const res = await h.hostTools.call('schedule_create', {
+        name: 'PR #648 follow',
+        prompt: 'Follow PR #648',
+        cronExpr: '*/10 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.2-sol',
+        providerId: 'openai-a',
+        effort: 'xhigh',
+        fastMode: 'ultrafast',
+        modelAgentDeviceId: '',
+        modelGroup: 'src:auto:openai:gpt-6.2-sol',
+        dedicatedSession: {
+          sourceSessionId: 'sess-source',
+          title: 'PR #648 follow',
+          useWorktree: 'auto',
+        },
+      });
+      const parsed = parseToolResult(res as { content: unknown[] }).envelope;
+      expect(parsed.ok).toBe(true);
+      expect(provisionDedicatedSession).toHaveBeenCalledWith({
+        sourceSessionId: 'sess-source',
+        title: 'PR #648 follow',
+        useWorktree: 'auto',
+        modelGroup: 'src:auto:openai:gpt-6.2-sol',
+        modelRoute: {
+          agentKind: 'codex',
+          model: 'gpt-6.2-sol',
+          providerId: 'openai-a',
+          effort: 'xhigh',
+          fastMode: 'ultrafast',
+          agentDeviceId: '',
+        },
+      });
+      expect(commit).toHaveBeenCalledOnce();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it('defaults agent caller sourceSessionId to current session and rejects cross-session spoofing', async () => {
     const provisionDedicatedSession = vi.fn().mockResolvedValue({
       sessionId: 'sess-dedicated-2',
@@ -2797,4 +2914,204 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       await h.cleanup();
     }
   });
+
+  // 2026-12-02 回归：schedule_list_models 必须把 customRoutes 与 selectionGuidance 排在普通具体模型之前，并单独返回 mergedProviderRoutes。
+  it('surfaces customRoutes before concrete models in schedule_list_models', async () => {
+    const h = await makeHarness({
+      listModels: async () => ({
+        ok: true as const,
+        agentDeviceId: null,
+        customRoutes: [
+          {
+            id: 'worker-pool',
+            name: '苦工',
+            note: '批量改写、跑单测、日常杂活',
+            models: ['GPT-5.4 Mini'],
+            strategy: 'expiring',
+            sources: 2,
+            available: true,
+          },
+        ],
+        mergedProviderRoutes: [
+          { id: 'auto:openai::gpt-5.4', name: 'GPT-5.4', parentName: 'OpenAI', strategy: 'expiring', sources: 2 },
+        ],
+        codex: [{ id: 'gpt-5.4', label: 'GPT-5.4', providers: [{ id: 'openai', name: 'OpenAI' }] }],
+      }),
+    });
+    try {
+      const res = await h.hostTools.call('schedule_list_models', {});
+      const env = parseToolResult(res as { content: unknown[] }).envelope;
+      expect(env.ok).toBe(true);
+      if (!env.ok) throw new Error('expected ok');
+      const data = env.data as Record<string, unknown>;
+      const keys = Object.keys(data);
+      expect(keys.indexOf('customRoutes')).toBeGreaterThan(-1);
+      expect(keys.indexOf('customRoutes')).toBeLessThan(keys.indexOf('codex'));
+      expect(keys.indexOf('selectionGuidance')).toBeLessThan(keys.indexOf('codex'));
+      expect(data.customRoutes).toEqual([
+        {
+          id: 'worker-pool',
+          name: '苦工',
+          note: '批量改写、跑单测、日常杂活',
+          models: ['GPT-5.4 Mini'],
+          strategy: 'expiring',
+          sources: 2,
+          available: true,
+        },
+      ]);
+      expect(data.mergedProviderRoutes).toEqual([
+        { id: 'auto:openai::gpt-5.4', name: 'GPT-5.4', parentName: 'OpenAI', strategy: 'expiring', sources: 2 },
+      ]);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  // 依据：Zod v4 标了 sideEffects:false，Vite/Rollup 打包可能裁掉顶层 config(en())，导致所有 strictObject 未知字段报错退化为 "Invalid input"；
+  // 既有覆盖缺口：此前单测运行在未打包 Node 环境，localeError 恒存在，未验证 localeError 缺失时工具注册表是否自愈；
+  // 最小失败输入：清空 z.config().localeError 后调用 schedule_list 传入未知字段 unknownField → 返回的 validation_errors[0].message 仍包含 Unrecognized key 与 unknownField。tier: unit。
+  it('restores Zod default English locale when globalConfig.localeError was stripped by a bundler', async () => {
+    const h = await makeHarness();
+    const prevLocaleError = z.config().localeError;
+    try {
+      z.config({ localeError: undefined });
+      const res = await h.hostTools.call('schedule_list', { unknownField: 1 });
+      const raw = JSON.parse(((res as { content: Array<{ text: string }> }).content[0]!).text) as {
+        ok: boolean;
+        errorCode?: string;
+        data?: { validation_errors?: Array<{ code?: string; keys?: string[]; message?: string }> };
+      };
+      expect(raw.ok).toBe(false);
+      expect(raw.errorCode).toBe('INVALID_ARGS');
+      expect(raw.data?.validation_errors?.[0]).toMatchObject({
+        code: 'unrecognized_keys',
+        keys: ['unknownField'],
+      });
+      expect(raw.data?.validation_errors?.[0]?.message).toContain('Unrecognized key');
+      expect(raw.data?.validation_errors?.[0]?.message).toContain('unknownField');
+    } finally {
+      z.config({ localeError: prevLocaleError });
+      await h.cleanup();
+    }
+  });
+
+  it('defaults companion schedule_create groupDelivery to caller bot, authorizes owner plan, and clears on update', async () => {
+    const grant = vi.fn(async () => undefined);
+    const captureCindyGroupDeliveryOwner = vi.fn(() => grant);
+    const groupUuid = '20000000-0000-4000-8000-000000000100';
+    const h = await makeHarness({
+      context: { sessionId: 'companion-dm-1' },
+      captureCindyGroupDeliveryOwner,
+      resolveCallerCompanionBotId: async () => 'bot-helper-1',
+    });
+    try {
+      const createdRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_create',
+          args: {
+            ...baseCreate,
+            name: 'Release Announcement',
+            prompt: 'Post release notes',
+            groupDelivery: {
+              groupId: groupUuid,
+              groupName: 'Release Group',
+            },
+          },
+        },
+      });
+      const created = parseToolResult(createdRes as { content: unknown[]; isError?: boolean });
+      expect(created.isError).toBe(false);
+      expect(created.envelope).toMatchObject({
+        ok: true,
+        data: {
+          groupDelivery: {
+            groupId: groupUuid,
+            sender: 'bot',
+            botId: 'bot-helper-1',
+            groupName: 'Release Group',
+          },
+        },
+      });
+      expect(captureCindyGroupDeliveryOwner).toHaveBeenCalledWith({ sessionId: 'companion-dm-1' });
+      expect(grant).toHaveBeenCalledTimes(1);
+
+      const scheduleId = ((created.envelope as { ok: true; data: { id: string } }).data).id;
+      // 与桌面表单 / Host 一致：改名或改提示词不是群投递授权，只有显式带 groupDelivery 才授权。
+      const editRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_update',
+          args: { id: scheduleId, name: 'Renamed', prompt: 'Post something else' },
+        },
+      });
+      expect(parseToolResult(editRes as { content: unknown[]; isError?: boolean }).isError).toBe(false);
+      expect(grant).toHaveBeenCalledTimes(1);
+      const redeliverRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_update',
+          args: { id: scheduleId, groupDelivery: { groupId: groupUuid } },
+        },
+      });
+      expect(parseToolResult(redeliverRes as { content: unknown[]; isError?: boolean }).isError).toBe(false);
+      expect(grant).toHaveBeenCalledTimes(2);
+
+      // 隐式群绑定（无 groupDelivery、targetSessionId 指向群会话）的存量任务：改名 / 改时间也不授权。
+      const boundRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_create', args: { ...baseCreate, targetSessionId: 'group-lane-session' } },
+      });
+      const bound = parseToolResult(boundRes as { content: unknown[]; isError?: boolean });
+      const boundPlan = ((bound.envelope as { ok: true; data: { id: string; groupDelivery?: unknown } }).data);
+      expect(boundPlan.groupDelivery).toBeUndefined();
+      grant.mockClear();
+      captureCindyGroupDeliveryOwner.mockClear();
+      const rescheduleRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_update', args: { id: boundPlan.id, name: 'Renamed bound', cronExpr: '0 10 * * *' } },
+      });
+      expect(parseToolResult(rescheduleRes as { content: unknown[]; isError?: boolean }).isError).toBe(false);
+      expect(captureCindyGroupDeliveryOwner).not.toHaveBeenCalled();
+      expect(grant).not.toHaveBeenCalled();
+      const clearedRes = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_update',
+          args: {
+            id: scheduleId,
+            groupDelivery: null,
+          },
+        },
+      });
+      const cleared = parseToolResult(clearedRes as { content: unknown[]; isError?: boolean });
+      expect(cleared.isError).toBe(false);
+      expect((cleared.envelope as { ok: true; data: { groupDelivery?: unknown } }).data.groupDelivery).toBeUndefined();
+    } finally {
+      await h.cleanup();
+    }
+  });
+  it('resolves group delivery defaults and forwards clears across computers', async () => {
+    const invoke = vi.fn(async (_deviceId: string, _op: string, _args: unknown[]) =>
+      ({ ok: true as const, data: { id: 'remote-plan' } }));
+    const registry = new SchedulerToolRegistry();
+    const deps = {
+      getScheduler: () => { throw new Error('must use the remote scheduler'); },
+      resolveCallerCompanionBotId: async () => 'my-bot',
+      remote: { invoke, listDevices: async () => [] },
+    };
+    const context = () => ({ sessionId: 'companion-dm' });
+    registerScheduleCreateTool(registry, deps, context);
+    registerScheduleUpdateTool(registry, deps, context);
+    const groupId = '20000000-0000-4000-8000-000000000100';
+    const device = 'mac-b';
+    const groupDelivery = { groupId, sender: 'bot', botId: 'my-bot' };
+    await registry.call('schedule_create', { ...baseCreate, device, groupDelivery: { groupId } });
+    expect(invoke).toHaveBeenLastCalledWith(device, 'create', [expect.objectContaining({ groupDelivery })]);
+    await registry.call('schedule_update', { id: 'remote-plan', device, groupDelivery: { groupId, sender: 'bot' } });
+    expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery }]);
+    await registry.call('schedule_update', { id: 'remote-plan', device, groupDelivery: null });
+    expect(invoke).toHaveBeenLastCalledWith(device, 'update', ['remote-plan', { groupDelivery: null }]);
+  });
+
 });

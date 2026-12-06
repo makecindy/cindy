@@ -92,9 +92,18 @@ export function voiceInputAsrChainForServiceMode(
     'serviceMode' | 'asrProvider' | 'asrProviderChain' | 'asrProviderChainSource'
   >,
 ): VoiceInputProviderKind[] {
-  return selection.serviceMode === 'byok' && selection.asrProviderChainSource === 'default'
-    ? [selection.asrProvider]
-    : [...selection.asrProviderChain];
+  if (selection.serviceMode === 'byok') {
+    return selection.asrProviderChainSource === 'default'
+      ? [selection.asrProvider]
+      : [...selection.asrProviderChain];
+  }
+  // "Cindy 默认" follows the product-owned chain. A model saved for the BYOK
+  // picker must not pin the managed route, so switching back to the default
+  // keeps following our recommendation. An explicitly configured chain
+  // (voice-input-models.json or env) is still an operator override.
+  return selection.asrProviderChainSource === 'configured'
+    ? [...selection.asrProviderChain]
+    : [...DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN];
 }
 
 export type VoiceInputModelSelectionValues = {

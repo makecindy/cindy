@@ -598,7 +598,7 @@ function PluginDirectory() {
   const icon = (row: HostedRemoteCollectionItem) => {
     const uri = row.item.display.avatar?.value;
     return uri &&
-      /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,/.test(uri) ? (
+      /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/.test(uri) ? (
       <Image source={{ uri }} style={styles.icon} />
     ) : (
       <View style={[styles.icon, styles.fallback]}>

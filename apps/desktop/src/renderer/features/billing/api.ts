@@ -1,5 +1,7 @@
 import type {
+  BillingCancelTaxInvoiceResult,
   BillingCatalog,
+  BillingCreateTaxInvoiceResult,
   BillingCurrentSubscription,
   BillingGiftCardPurchasePolicy,
   BillingGiftCardPreviewResult,
@@ -15,6 +17,7 @@ import type {
   BillingSubscription,
   CreateBillingGiftCardOrderRequest,
   CreateBillingSubscriptionRequest,
+  CreateBillingTaxInvoiceRequest,
   CreateBillingTopupRequest,
 } from '../../../shared/billing';
 import type { ModelAccessBalance, ModelAccessCreditUsage } from '../../../shared/modelAccess';
@@ -112,5 +115,13 @@ export const billingApi = {
   },
   sendPurchasedGiftCardEmail(cardId: string, email: string): Promise<BillingSendGiftCardEmailResult> {
     return window.electronAPI.billing.sendPurchasedGiftCardEmail({ cardId, email });
+  },
+  createTaxInvoice(
+    request: CreateBillingTaxInvoiceRequest,
+  ): Promise<BillingCreateTaxInvoiceResult> {
+    return window.electronAPI.billing.createTaxInvoice(request);
+  },
+  cancelTaxInvoice(invoiceId: string): Promise<BillingCancelTaxInvoiceResult> {
+    return window.electronAPI.billing.cancelTaxInvoice({ invoiceId });
   },
 };

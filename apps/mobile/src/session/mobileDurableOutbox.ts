@@ -75,6 +75,31 @@ export async function reconcileMobileOutboxDrafts(sessionId: string): Promise<vo
   if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
   await mobileDurableOutbox.reconcileDrafts(sessionId);
 }
+
+/** Settle unsent outbox entries for a discarded/deleted side chat so they never dispatch later. */
+export async function cancelSideChatOutboxRecords(sessionId: string, deviceId: string): Promise<void> {
+  const owner = getMobileAuthOwner();
+  if (!owner.accountKey || !isMobileAuthOwnerCurrent(owner)) return;
+  await mobileDurableOutbox.activate(owner.accountKey);
+  if (!isMobileAuthOwnerCurrent(owner)) return;
+  const records = getCurrentMobileOutboxRecords().filter(
+    (record) =>
+      !record.chat
+      && record.deviceId === deviceId
+      && record.item.sessionId === sessionId
+      && (record.state === 'queued' || record.state === 'failed'),
+  );
+  for (const record of records) {
+    if (!isMobileAuthOwnerCurrent(owner)) return;
+    await mobileDurableOutbox.update(record, {
+      state: 'host-owned',
+      cleanupOutcome: 'cancelled',
+      historyConfirmation: undefined,
+      retryAfterConfirmedMiss: undefined,
+      error: undefined,
+    }).catch(() => {});
+  }
+}
 /** Local filesystem failures must not suppress disposal of confirmed-cancelled uploads. */
 export async function cleanupOutboxResources(
   record: DurableOutboxRecord,

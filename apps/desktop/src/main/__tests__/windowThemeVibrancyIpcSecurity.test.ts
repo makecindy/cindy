@@ -18,7 +18,9 @@ describe('window theme vibrancy IPC trust boundary', () => {
     expect(end).toBeGreaterThan(start);
 
     const handler = bootstrapSource.slice(start, end);
-    const senderGuard = handler.indexOf('assertTrustedAppRendererEvent(event);');
+    const senderGuard = handler.indexOf(
+      "guardTrustedAppRendererIpcOnEvent(event, 'theme:apply-vibrancy')",
+    );
     const payloadParse = handler.indexOf('parseWindowThemeVibrancyPayload(rawPayload);');
     const modeGuard = handler.indexOf('payload.mode === undefined');
     const systemFollowGuard = handler.indexOf('payload.systemModeFollowsSystem === undefined');
@@ -27,6 +29,7 @@ describe('window theme vibrancy IPC trust boundary', () => {
     const vibrancyMutation = handler.indexOf('applyWindowVibrancy(payload.familyId');
 
     expect(handler).toContain('(event, rawPayload: unknown)');
+    expect(handler).not.toContain('assertTrustedAppRendererEvent(');
     expect(senderGuard).toBeGreaterThanOrEqual(0);
     expect(payloadParse).toBeGreaterThan(senderGuard);
     expect(modeGuard).toBeGreaterThan(payloadParse);

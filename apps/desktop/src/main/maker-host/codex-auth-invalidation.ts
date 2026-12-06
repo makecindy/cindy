@@ -61,6 +61,22 @@ export function getCodexAuthInvalidationMarkerPath(codexHome: string): string {
   return path.join(codexHome, 'auth-invalidated-system.json');
 }
 
+/**
+ * Whether a marker file exists, from a single lstat: no read, no parse, no repair. For display
+ * reads that may run while another process owns the profile (the local CLI scan): a corrupt
+ * marker stays on disk for a write path to repair. `unknown` when the lstat itself fails.
+ */
+export function inspectCodexAuthInvalidationMarkerPresence(
+  codexHome: string,
+): 'absent' | 'present' | 'unknown' {
+  try {
+    fs.lstatSync(getCodexAuthInvalidationMarkerPath(codexHome), { bigint: true });
+    return 'present';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'unknown';
+  }
+}
+
 /** 读标记; 文件缺失 / 损坏 / 字段不全时返回 null (损坏文件顺手删除, 自愈)。 */
 export function readInvalidatedSystemCodexAuthMarker(
   codexHome: string,

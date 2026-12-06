@@ -16,7 +16,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL, hostIpcFingerprint, hostIpcPath,
+  HOST_IPC_CONTRACT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { readHostEndpoint, requestHostStop } from '../src/control.mjs';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
@@ -31,11 +31,14 @@ const port = await new Promise((resolve, reject) => {
     probe.close(() => resolve(free));
   });
 });
-const env = { ...process.env, CINDY_HOST_DATA_DIR: profile, CINDY_HOST_PORT: String(port),
+const appDataDir = path.join(profile, 'app-data');
+const env = { ...process.env, CINDY_HOST_DATA_DIR: profile, CINDY_HOST_APP_DATA_DIR: appDataDir,
+  CINDY_HOST_KEYRING_APPLICATION: 'cindy-ipc-route-isolated-keyring', CINDY_HOST_PORT: String(port),
   XDT_DEVICE_ID_OVERRIDE: 'cindy-ipc-route-isolated-test' };
 env.HOME = path.join(profile, 'home');
 env.USERPROFILE = env.HOME;
 await fs.mkdir(env.HOME);
+await fs.mkdir(appDataDir);
 for (const key of ['CINDY_HOST_OWNER', 'CINDY_HOST_OWNER_KEY', 'NODE_OPTIONS', 'NODE_PATH']) delete env[key];
 const children = new Set();
 
@@ -119,7 +122,8 @@ try {
   const sent = [];
   const logs = [];
   const recording = (url, init) => {
-    sent.push({ path: new URL(url).pathname, instance: init.headers['x-cindy-host-instance'] });
+    sent.push({ path: new URL(url).pathname, instance: init.headers['x-cindy-host-instance'],
+      contract: init.headers[HOST_IPC_CONTRACT_HEADER] });
     return fetch(url, init);
   };
   const pinnedProxy = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, fetch: recording,
@@ -127,7 +131,50 @@ try {
   for (const entry of HOST_IPC_ENTRIES) {
     await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
   }
-  assert.deepEqual(sent.map(request => request.path), [HOST_IPC_MANIFEST_PATH, ...HOST_IPC_ENTRIES.map(entry => hostIpcPath(entry.channel))]);
+  // Only schedule operations that carry the new group-delivery fields opt into v2.
+  // Verify the proxy sends the negotiated path and its matching fingerprint.
+  const upgradedScheduleChannels = new Set([
+    'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
+    'maker:schedule:list-runs', 'maker:schedule:update',
+  ]);
+  const registry = new Map(HOST_IPC_ENTRIES.map(entry => [entry.channel, entry]));
+  assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
+    { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
+    ...HOST_IPC_ENTRIES.map(entry => {
+      const channel = upgradedScheduleChannels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
+      return { path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)) };
+    }),
+  ]);
+  assert.ok(sent.every(request => request.instance === endpoint.instanceId));
+
+  // Exercise the legacy schedule paths as well by showing the proxy the same
+  // real Host manifest without the group-delivery extensions.
+  sent.length = 0;
+  const legacyScheduleProxy = createHostIpcProxy({
+    baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, readOwner: signedOut,
+    applyAuthState: () => undefined,
+    fetch: async (url, init) => {
+      const response = await recording(url, init);
+      if (new URL(url).pathname !== HOST_IPC_MANIFEST_PATH || !response.ok) return response;
+      const manifest = await response.json();
+      return Response.json({
+        ...manifest,
+        entries: manifest.entries.filter(entry => !upgradedScheduleChannels.has(entry.channel.replace(/:v2$/, ''))
+          || !entry.channel.endsWith(':v2')),
+      });
+    },
+  });
+  for (const channel of upgradedScheduleChannels) {
+    await assert.rejects(legacyScheduleProxy.invoke(registry.get(channel), ['e2e-session']), {
+      code: 'PRECONDITION_FAILED',
+    }, channel);
+  }
+  assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
+    { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
+    ...[...upgradedScheduleChannels].map(channel => ({
+      path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)),
+    })),
+  ]);
   assert.ok(sent.every(request => request.instance === endpoint.instanceId));
 
   // Replace the Host at the same address: the pinned proxy refuses the new instance.

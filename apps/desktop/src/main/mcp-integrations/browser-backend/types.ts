@@ -42,9 +42,18 @@ export type BackendKind = BrowserBackendKind;
  *  - `dispose` is the cleanup hook the router invokes when switching backends or
  *    on app quit. Idempotent + must never throw — runs inside the disposer chain.
  */
+export interface BrowserBackendCallOptions {
+  /**
+   * Optional write/owner guard re-checked inside the serialized backend queue
+   * after async status/liveness probes and immediately before tearing down or
+   * launching a managed Chrome process.
+   */
+  assertBeforeStart?: () => void;
+}
+
 export interface BrowserBackend {
   readonly kind: BackendKind;
-  call(request: BrowserControlRequest): Promise<BrowserControlResult>;
+  call(request: BrowserControlRequest, options?: BrowserBackendCallOptions): Promise<BrowserControlResult>;
   /**
    * Optional control-path handshake. Passive probes keep `ensureHost` false;
    * an explicit recovery may enable it to verify the configured host/READY

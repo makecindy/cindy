@@ -16,11 +16,14 @@
 
 
 import { createHash, randomUUID } from 'node:crypto';
-import { constants as fsConstants, type Stats } from 'node:fs';
+import { constants as fsConstants, lstatSync, realpathSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-/** Client-owned wallpaper bytes never share deletion ownership with account-ledger blobs. */
-export type BlobScope = 'blobs' | 'client-wallpaper';
+/**
+ * Client-owned UI media scopes (`client-wallpaper`, `org-splash`) never share
+ * deletion ownership with account-ledger `blobs`.
+ */
+export type BlobScope = 'blobs' | 'client-wallpaper' | 'org-splash';
 
 export interface WrittenBlob {
   /** SHA-256 十六进制指纹(64 位小写)。 */
@@ -111,7 +114,9 @@ export function createBlobStore(ports: BlobStorePaths) {
   };
 
   function getBlobsRoot(scope: BlobScope = 'blobs'): string {
-    if (scope !== 'blobs' && scope !== 'client-wallpaper') throw new Error('cindy-media: invalid scope');
+    if (scope !== 'blobs' && scope !== 'client-wallpaper' && scope !== 'org-splash') {
+      throw new Error('cindy-media: invalid scope');
+    }
     return path.join(getUserDataDir(), 'cindy-media', scope);
   }
 
@@ -256,7 +261,11 @@ export function createBlobStore(ports: BlobStorePaths) {
     return typeof value === 'bigint' ? value === 0n : value === 0;
   }
 
-  function sameFileIdentity(left: Stats, right: Stats, platform = process.platform): boolean {
+  function sameFileIdentity(
+    left: { dev: number | bigint; ino: number | bigint },
+    right: { dev: number | bigint; ino: number | bigint },
+    platform = process.platform,
+  ): boolean {
     if (left.ino !== right.ino) return false;
     if (left.dev === right.dev) return true;
     // Windows path-based stat can report dev=0 while fd-based stat reports a
@@ -581,6 +590,65 @@ export function createBlobStore(ports: BlobStorePaths) {
     return openVerifiedBlobFile(absPath, mimeType, 'client-wallpaper');
   }
 
+  const ORG_SPLASH_MAX_READ_BYTES = 8 * 1024 * 1024;
+
+  // Enterprise splash assets are client-cached for pre-DB cold-start rendering.
+  // Generic parseBlobUrl/resolveSafe intentionally do not accept this Host-only scope.
+  function parseOrgSplashUrl(url: string): { hash: string; ext: string } | null {
+    const match = /^cindy-media:\/\/org-splash\/([0-9a-f]{64})(\.png|\.jpg|\.webp)$/.exec(url);
+    return match ? { hash: match[1], ext: match[2] } : null;
+  }
+
+  async function readOrgSplashFile(url: string): Promise<{ buffer: Buffer; mimeType: string }> {
+    const parsed = parseOrgSplashUrl(url);
+    if (!parsed) throw new Error('cindy-media: invalid org splash url');
+    const { absPath, mimeType } = resolveHashRef(parsed.hash, parsed.ext, 'org-splash');
+    const { file, totalSize } = await openVerifiedBlobFile(absPath, mimeType, 'org-splash');
+    try {
+      if (totalSize > ORG_SPLASH_MAX_READ_BYTES) {
+        throw new Error('cindy-media: org splash file exceeds size limit');
+      }
+      const buffer = await file.readFile();
+      return { buffer, mimeType };
+    } finally {
+      await file.close().catch(() => {});
+    }
+  }
+
+  /**
+   * Synchronous cold-start containment probe for a blob inside the unified store.
+   * Only the Host-selected userData root may redirect; any symlink inside
+   * `cindy-media/<scope>/<bucket>/<file>` returns false.
+   */
+  function hasContainedBlobSync(hash: string, ext: string, scope: BlobScope = 'blobs'): boolean {
+    try {
+      const { absPath } = resolveHashRef(hash, ext, scope);
+      const logicalRoot = path.resolve(getBlobsRoot(scope));
+      const physicalUserData = realpathSync(getUserDataDir());
+      const rootStat = lstatSync(physicalUserData);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
+      const physicalRoot = path.join(physicalUserData, 'cindy-media', scope);
+      const candidate = path.resolve(absPath);
+      const resolved = candidate.startsWith(logicalRoot + path.sep)
+        ? path.resolve(physicalRoot, path.relative(logicalRoot, candidate))
+        : candidate;
+      if (!resolved.startsWith(physicalRoot + path.sep)) return false;
+      const destStat = lstatSync(resolved);
+      if (destStat.isSymbolicLink() || !destStat.isFile()) return false;
+      let current = resolved;
+      while (current !== physicalUserData) {
+        const parent = path.dirname(current);
+        if (parent === current) break;
+        const parentStat = lstatSync(parent);
+        if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return false;
+        current = parent;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Media protocol consumers share the same containment and open-handle checks. */
   async function openBlobFile(url: string) {
     const { absPath, mimeType } = resolveSafe(url);
@@ -589,17 +657,34 @@ export function createBlobStore(ports: BlobStorePaths) {
 
   async function openVerifiedBlobFile(absPath: string, mimeType: string, scope: BlobScope) {
     absPath = await assertBlobPathContained(absPath, scope);
-    const before = await fs.lstat(absPath);
+    const before = await fs.lstat(absPath, { bigint: true });
+    if (before.isSymbolicLink()) {
+      throw Object.assign(new Error('cindy-media: media is a symlink'), { code: 'ELOOP' });
+    }
     if (!before.isFile()) throw new Error('cindy-media: media is not a regular file');
-    const file = await fs.open(absPath, noFollowReadFlags() | (fsConstants.O_NONBLOCK ?? 0));
+    let file: Awaited<ReturnType<typeof fs.open>>;
     try {
-      const stat = await file.stat();
+      file = await fs.open(absPath, noFollowReadFlags() | (fsConstants.O_NONBLOCK ?? 0));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ELOOP') {
+        throw Object.assign(new Error('cindy-media: media is a symlink'), { code: 'ELOOP' });
+      }
+      throw error;
+    }
+    try {
+      const stat = await file.stat({ bigint: true });
       await assertBlobPathContained(absPath, scope);
-      const after = await fs.lstat(absPath);
-      if (!stat.isFile() || !sameFileIdentity(before, stat) || !sameFileIdentity(after, stat)) {
+      const after = await fs.lstat(absPath, { bigint: true });
+      if (
+        !stat.isFile() ||
+        after.isSymbolicLink() ||
+        !after.isFile() ||
+        !sameFileIdentity(before, stat) ||
+        !sameFileIdentity(after, stat)
+      ) {
         throw new Error('cindy-media: media changed while opening');
       }
-      return { file, totalSize: stat.size, mimeType };
+      return { file, totalSize: Number(stat.size), mimeType };
     } catch (error) {
       await file.close();
       throw error;
@@ -700,5 +785,5 @@ export function createBlobStore(ports: BlobStorePaths) {
     }
     return removed;
   }
-  return { getBlobsRoot, blobUrl, extForMime, supportedMime, mimeForExt, writeBlob, resolveSafe, resolveHashRef, parseBlobUrl, readFile, parseClientWallpaperUrl, readClientWallpaperFile, openClientWallpaperVideo, openBlobFile, listBlobFiles, deleteBlobFile, listStaleTmpFiles, cleanupTmpFiles };
+  return { getBlobsRoot, blobUrl, extForMime, supportedMime, mimeForExt, writeBlob, resolveSafe, resolveHashRef, parseBlobUrl, readFile, parseClientWallpaperUrl, readClientWallpaperFile, openClientWallpaperVideo, parseOrgSplashUrl, readOrgSplashFile, hasContainedBlobSync, openBlobFile, listBlobFiles, deleteBlobFile, listStaleTmpFiles, cleanupTmpFiles };
 }

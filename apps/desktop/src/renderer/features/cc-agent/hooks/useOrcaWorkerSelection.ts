@@ -319,6 +319,7 @@ export function useOrcaWorkerSelection({
           await workflows.createWorker({
             leadSessionId,
             role: form.role,
+            ...(form.botId ? { botId: form.botId } : {}),
             agent: form.agent,
             model: form.model,
             ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),

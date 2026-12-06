@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "読み上げ",
+    "stopReadAloud": "読み上げを停止",
+    "readAloudFailed": "読み上げに失敗しました",
     "title": "音声通話",
     "saved": "記録を保存しました",
     "you": "あなた",
@@ -120,7 +123,8 @@
       "modeSpeech": "音声合成",
       "modeSpeechShort": "チャットモデルと TTS 読み上げ",
       "restoreFollowGlobal": "グローバル設定に戻す",
-      "companionOverrideFootnote": "ここでは会話方式と音色の上書きのみ保存されます。モデルや話速はグローバル音声設定で管理します。"
+      "companionOverrideFootnote": "ここでは会話方式と音色の上書きのみ保存されます。モデルや話速はグローバル音声設定で管理します。",
+      "estimatedPerMinute": "約 {{price}} / 分（従量課金）"
     }
   },
   "piSubagentControl": {
@@ -312,6 +316,7 @@
     "mediaDeviceLinkHint": "開く前に、スマートフォンからリモートデバイスにこのメディアのアップロードを依頼します。",
     "controlDelete": "メッセージを削除",
     "controlEdit": "編集",
+    "editQueuedBatchFollower": "このメッセージは前のメッセージと同じターンで送信されました。そのターンを巻き戻してから再送信してください。",
     "controlRewind": "ここまで戻る",
     "controlFork": "ここから新しいセッションを始める",
     "markdownDocAriaLabel": "メッセージ本文",
@@ -326,6 +331,9 @@
     "groupSentNamed": "グループ「{{name}}」から送信",
     "groupSent": "グループから送信",
     "sourceGroupId": "グループ ID: {{id}}",
+    "groupRequestSent": "グループ「{{group}}」から · {{name}}",
+    "groupThreadSent": "「{{name}}」がグループチャット「{{group}}」のスレッドから送信",
+    "groupViewChat": "グループチャットを表示",
     "selectText": "テキストを選択",
     "you": "あなた",
     "recentActivity": "直近のアクティビティ"
@@ -376,6 +384,8 @@
     "clearError": "エラーをクリア",
     "usageLimitAutoContinueAt": "{{time}} に自動で続行",
     "usageLimitAutoContinueCancel": "自動続行をキャンセル",
+    "networkRecoveryAutoContinue": "ネットワーク復旧後に自動で続行",
+    "networkRecoveryRemoteDeviceAutoContinue": "デバイス再接続後に自動で続行",
     "noRetryContent": "再送信できる内容がありません。エラーをクリアして、もう一度入力してください。",
     "piImageInputUnsupported": "現在の Pi モデルでは画像入力が有効になっていません。画像に対応するモデルへ切り替えてください。カスタムモデルの場合は、プロバイダー設定で「画像入力に対応」を有効にしてから、新しい Pi タスクを開始してください。",
     "codexResumeNotReady": "Codex は現在このタスクを再開できません。しばらくしてからもう一度お試しください。",
@@ -423,6 +433,11 @@
     "waitingMessage": "送信待ちのメッセージ:{{text}}"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "{{from}} から {{to}} に移動しました",
+      "modelChanged": "ここでは {{from}} を使えないため、{{to}} で続けます",
+      "anotherComputer": "別のコンピューター"
+    },
     "pluginModelRoute": {
       "routed": "{{plugin}} がこのタスクに {{model}} を選びました",
       "kept": {
@@ -453,6 +468,7 @@
       "failed": "再接続できませんでした",
       "neutral": "再接続",
       "usageReset": "使用量が回復したため自動で続行しました",
+      "networkRecovered": "ネットワークが復旧し、自動で続行しました",
       "pending": "再接続中…",
       "continuingWithProgress": "自動で続行中（{{attempt}}/{{total}}）…",
       "pendingWithProgress": "再接続中 {{attempt}}/{{total}}…",
@@ -489,7 +505,8 @@
     "learnFailed": "スキル学習を開始できませんでした",
     "learnBusyBody": "学習タスクが既に進行中です。完了してから再度お試しください。",
     "learnFailedBody": "開始に失敗:{{detail}}",
-    "unknownError": "不明なエラー"
+    "unknownError": "不明なエラー",
+    "goalNetworkResumed": "ネットワークが復旧しました。目標を再開します"
   },
   "queuePresentation": {
     "panel": {

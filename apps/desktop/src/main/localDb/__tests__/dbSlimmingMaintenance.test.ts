@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
@@ -10,6 +11,8 @@ import {
   estimateDbFilesBytes,
   runDbSlimmingMaintenance,
 } from '../dbSlimmingMaintenance';
+import { sessions } from '../schema';
+import { IM_SESSION_CHANNEL_SQL } from '../sessionQueries';
 import {
   adoptDbSlimmingBackup,
   dbSlimmingRequestPath,
@@ -852,11 +855,11 @@ describe('runDbSlimmingMaintenance', () => {
     });
     writeDbSlimmingRequest(tmpDir, pending);
 
-    const requestPathPrefix = `${dbSlimmingRequestPath(tmpDir)}.`;
     const originalWriteFileSync = fs.writeFileSync.bind(fs);
     const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((candidate, data, options) => {
+      // The atomic writer writes the staged rollback marker through an open descriptor.
       if (
-        String(candidate).startsWith(requestPathPrefix) &&
+        typeof candidate === 'number' &&
         String(data).includes('"phase":"rollback-completed"')
       ) {
         throw Object.assign(new Error('rollback marker is unavailable'), { code: 'EACCES' });
@@ -1196,6 +1199,155 @@ describe('discardCancelledDbSlimmingMaintenance', () => {
       'database slimming request marker could not be cleared',
     );
     expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
+  });
+
+  // DB tier: runDbSlimmingMaintenance + IM_SESSION_CHANNEL_SQL regression.
+  // Verifies that after DB slimming purges all messages for archived/old tasks,
+  // official Slack (source='desktop') and IM plugin tasks (source='plugin' with
+  // relay.platform or imProject) retain their IM channel classification, while
+  // desktop-origin tasks taken over by Slack stay non-IM.
+  it('preserves IM channel classification for official Slack and IM plugin tasks after DB slimming purges messages', async () => {
+    const db = createBetterSqliteDatabase(dbFilePath);
+    try {
+      db.pragma('foreign_keys = ON');
+      db.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT 'desktop',
+          im_channel TEXT,
+          status TEXT NOT NULL,
+          updated_at INTEGER NOT NULL,
+          total_token_usage INTEGER NOT NULL DEFAULT 0,
+          total_cost_usd REAL NOT NULL DEFAULT 0,
+          sdk_session_id TEXT,
+          list_preview TEXT,
+          list_preview_role TEXT,
+          list_message_count INTEGER,
+          context_tokens INTEGER NOT NULL DEFAULT 0,
+          context_window INTEGER NOT NULL DEFAULT 0,
+          cleared_at INTEGER,
+          summary TEXT,
+          codex_plan_json TEXT,
+          codex_history_has_product_prompt INTEGER,
+          active_turn_started_at INTEGER,
+          last_turn_ended_at INTEGER
+        );
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL,
+          agent_meta TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE plugin_task_requests (
+          id TEXT PRIMARY KEY,
+          operation TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+      `);
+
+      const insertSession = db.prepare(
+        'INSERT INTO sessions (id, title, source, im_channel, status, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      const insertMessage = db.prepare(
+        'INSERT INTO messages (id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      const insertReceipt = db.prepare(
+        'INSERT INTO plugin_task_requests (id, operation, payload) VALUES (?, ?, ?)',
+      );
+
+      // 1. Official Slack archived session with persisted im_channel
+      insertSession.run('slack-persisted', 'Slack Persisted', 'desktop', 'slack', 'archived', 100);
+      insertMessage.run('m-slack-1', 'slack-persisted', 'user', '"check ci"', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
+
+      // 2. Official Slack archived session whose im_channel was not yet populated (backfilled right before purge)
+      insertSession.run('slack-unfilled', 'Slack Legacy', 'desktop', null, 'archived', 100);
+      insertMessage.run('m-slack-2', 'slack-unfilled', 'user', '"deploy"', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
+
+      // 3. IM plugin archived session using relay.platform (no imProject receipt)
+      insertSession.run('plugin-wechat', 'WeChat Group', 'plugin', null, 'archived', 100);
+      insertMessage.run(
+        'm-wechat-1',
+        'plugin-wechat',
+        'user',
+        '"hello"',
+        JSON.stringify({ sourcePlugin: { pluginId: 'cindy-wechat-groups', relay: { platform: 'wechat' } } }),
+        10,
+      );
+
+      // 4. IM plugin archived session with imProject receipt only
+      insertSession.run('plugin-improject', 'IM Project Only', 'plugin', null, 'archived', 100);
+      insertReceipt.run('plugin-improject', 'create', JSON.stringify({ imProject: 'chat' }));
+      insertMessage.run('m-improject-1', 'plugin-improject', 'user', '"ping"', null, 10);
+
+      // 5. Desktop-origin archived session later taken over by Slack (must stay non-IM)
+      insertSession.run('desktop-takeover', 'Desktop Takeover', 'desktop', null, 'archived', 100);
+      insertMessage.run('m-takeover-1', 'desktop-takeover', 'user', '"start on desktop"', null, 10);
+      insertMessage.run('m-takeover-2', 'desktop-takeover', 'user', '"reply from slack"', JSON.stringify({ hookSource: { im: 'slack' } }), 20);
+
+      const queryChannels = (conn: ReturnType<typeof createBetterSqliteDatabase>) => {
+        const rows = drizzle(conn)
+          .select({ id: sessions.id, imChannel: IM_SESSION_CHANNEL_SQL })
+          .from(sessions)
+          .all();
+        return Object.fromEntries(rows.map((r) => [r.id, r.imChannel]));
+      };
+
+      expect(queryChannels(db)).toEqual({
+        'slack-persisted': 'slack',
+        'slack-unfilled': 'slack',
+        'plugin-wechat': 'wechat',
+        'plugin-improject': 'im',
+        'desktop-takeover': null,
+      });
+    } finally {
+      db.close();
+    }
+
+    const req = request({
+      archivedTaskCount: 5,
+      messageCount: 6,
+      archivedBeforeMs: 1_000,
+      beforeBytes: estimateDbFilesBytes(dbFilePath),
+    });
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: req,
+      now: () => 3_000,
+      log,
+    });
+    expect(outcome.result.status).toBe('completed');
+
+    const afterDb = createBetterSqliteDatabase(dbFilePath);
+    try {
+      expect(afterDb.prepare('SELECT COUNT(*) FROM messages').pluck().get()).toBe(0);
+      const storedRows = afterDb
+        .prepare('SELECT id, im_channel FROM sessions ORDER BY id')
+        .all() as Array<{ id: string; im_channel: string | null }>;
+      expect(Object.fromEntries(storedRows.map((r) => [r.id, r.im_channel]))).toEqual({
+        'desktop-takeover': null,
+        'plugin-improject': 'im',
+        'plugin-wechat': 'wechat',
+        'slack-persisted': 'slack',
+        'slack-unfilled': 'slack',
+      });
+      const projectedRows = drizzle(afterDb)
+        .select({ id: sessions.id, imChannel: IM_SESSION_CHANNEL_SQL })
+        .from(sessions)
+        .all();
+      expect(Object.fromEntries(projectedRows.map((r) => [r.id, r.imChannel]))).toEqual({
+        'desktop-takeover': null,
+        'plugin-improject': 'im',
+        'plugin-wechat': 'wechat',
+        'slack-persisted': 'slack',
+        'slack-unfilled': 'slack',
+      });
+    } finally {
+      afterDb.close();
+    }
   });
 });
 

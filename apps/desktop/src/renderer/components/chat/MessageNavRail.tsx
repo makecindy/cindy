@@ -39,6 +39,7 @@
 import {
   Fragment,
   type CSSProperties,
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -78,6 +79,7 @@ import {
   type NavRailEntry,
 } from './messageNavRailModel';
 import { forwardNavRailWheel } from './messageNavRailWheel';
+import { useMessageNavRailOnlyOwnPreference } from '@/hooks/useMessageNavRailOnlyOwnPreference';
 
 // 乐观 pending 态的安全兜底时长,对齐 MessageStream 的 CHIP_JUMP_SAFETY_MS。
 const PENDING_SAFETY_MS = 3000;
@@ -120,7 +122,7 @@ export interface MessageNavRailProps {
    * 只在滚动时出现,而滚动一定会唤醒导航条,按覆盖态抑制即可,信号稳定不闪烁。
    */
   onNavCoverageChange?: (covers: boolean) => void;
-  /** 切会话重置几何与 pending 态(与 usePrevUserMessageInView 同款)。 */
+  /** 切会话重置几何与 pending 态；全局筛选选择继续保留。 */
   resetKey?: string;
   /** 预览来源标签所在的任务，用于解析远程任务与伙伴。 */
   sessionId?: string;
@@ -184,7 +186,7 @@ function NavRailPreview({ entry, preview, sessionId, preserveDuringScrub = false
     >
       <div className="flex max-w-[344px] flex-col gap-1">
         <PreviewHeading entry={entry} sessionId={sessionId} />
-        {/* chat-surfaces.md「Desktop message nav rail preview」：只有本人提问可用气泡圆角底框。 */}
+        {/* 设计规范「Desktop 提问导航条」：只有本人提问使用与用户气泡同色的圆角底框。 */}
         <span className={cn('text-13', entry.isOwn
           ? 'max-w-full self-start rounded-xl border border-[var(--msg-user-border)] bg-[var(--msg-user-bg)] px-2.5 py-1 font-medium text-[var(--msg-user-text)]'
           : 'truncate text-[var(--text-secondary)]')}>
@@ -204,7 +206,7 @@ function NavRailPreview({ entry, preview, sessionId, preserveDuringScrub = false
   );
 }
 
-export function MessageNavRail({
+export const MessageNavRail = memo(function MessageNavRail({
   entries,
   scrollRef,
   contentMaxWidth,
@@ -219,7 +221,7 @@ export function MessageNavRail({
   const previewDescriptionPrefix = useId();
 
   const mixed = useMemo(() => entries.some(e => e.isOwn) && entries.some(e => !e.isOwn), [entries]);
-  const [onlyOwn, setOnlyOwn] = useState(false);
+  const [onlyOwn, setOnlyOwn] = useMessageNavRailOnlyOwnPreference();
   const filtered = mixed && onlyOwn;
   const [railHovered, setRailHovered] = useState(false);
   const [filterFocused, setFilterFocused] = useState(false);
@@ -293,9 +295,8 @@ export function MessageNavRail({
     }
   }, []);
 
-  // 切会话全部归零,防旧目标 / 旧乐观态残留;重新亮一次做初始定位。
+  // 切会话只归零几何与临时交互态;「只看我的提问」是跨任务记住的全局选择。
   useEffect(() => {
-    setOnlyOwn(false);
     setRailHovered(false);
     setFilterFocused(false);
     setFilteredPreviewOpen(false);
@@ -314,7 +315,6 @@ export function MessageNavRail({
 
   useEffect(() => {
     if (!mixed) {
-      setOnlyOwn(false);
       setFilterFocused(false);
     }
   }, [mixed]);
@@ -891,7 +891,7 @@ export function MessageNavRail({
                     aria-label={filterLabel}
                     aria-pressed={filtered}
                     onClick={() => {
-                      setOnlyOwn(value => !value);
+                      setOnlyOwn(!onlyOwn);
                       setHoveredId(null);
                     }}
                     onPointerDown={() => setFilterFocused(false)}
@@ -900,7 +900,7 @@ export function MessageNavRail({
                     className={cn(
                       'group/filter absolute -left-2 top-0 grid size-[22px] place-items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                       'transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] hover:text-[var(--text-primary)]',
-                      railHovered || filterFocused ? 'opacity-100' : 'pointer-events-none opacity-0',
+                      filtered || railHovered || filterFocused ? 'opacity-100' : 'pointer-events-none opacity-0',
                       filtered ? 'text-[var(--text-secondary)]' : 'text-[var(--text-tertiary)]',
                     )}
                   >
@@ -1045,4 +1045,4 @@ export function MessageNavRail({
       </Tooltip.Provider>
     </nav>
   );
-}
+});

@@ -8,7 +8,7 @@
 // - tier：unit（内存凭证存储、注入的 fetch、假时钟、临时 HOME，不做真实网络或等待，不读开发者的真实目录）。
 // - watchCloudGuestReconnect（已登录过的云桌面失去登录态后低频重试报到）：断言只在已登录过且 prepare 放行时才请求、
 //   被拒保持静默并继续、约 5 分钟一次、成功后交给 prepare 返回的函数完成登录、stopped 后停止。
-//   依据：2026-11-28 云桌面掉登录后只能重装；主人在控制台发起重新连接后，机器需要自己在 15 分钟窗口内报到。
+//   依据：2026-11-28 云桌面掉登录后只能重装；用户在控制台发起重新连接后，机器需要自己在 15 分钟窗口内报到。
 // - 实测耗时：单独运行约 0.5 秒（7 条用例）。
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

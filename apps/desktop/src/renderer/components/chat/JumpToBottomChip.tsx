@@ -51,7 +51,7 @@ export function JumpToBottomChip({
       style={{ bottom: bottomOffset }}
       className={cn(
         'absolute left-1/2 z-page-top w-max max-w-[calc(100%-1rem)] -translate-x-1/2',
-        'transition-all duration-150 ease-out',
+        'transition-[transform,opacity] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
         visible
           ? 'pointer-events-auto translate-y-0 opacity-100'
           : 'pointer-events-none translate-y-2 opacity-0',
@@ -68,7 +68,7 @@ export function JumpToBottomChip({
           'border border-[var(--msg-tool-card-border)]',
           'bg-[hsl(var(--content-area))] shadow-[shadow:var(--shadow-menu)]',
           'text-12 font-medium leading-none text-[var(--msg-tool-text)]',
-          'transition-colors duration-150 ease-out',
+          'transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
           // hover:用项目通用 list-item hover token(与 SlashCommandPalette /
           // ModelSelector 等同源)。该 token 可能带 alpha,所以叠在实色底之上,
           // 不替换 background-color,否则悬浮在正文上时下方文字会透过来。

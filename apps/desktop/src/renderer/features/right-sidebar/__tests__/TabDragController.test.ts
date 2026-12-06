@@ -81,6 +81,7 @@ it('右侧还有页签时，可将左侧对话拖回右侧栏正文', () => {
   measure('[data-panel-drag-root="right-tabs"]', 720, 0, 280, 600);
   measure('[data-tab-group-strip="right"]', 720, 0, 280, 40);
   setTabGroup('side-a', 'left');
+  vi.useFakeTimers();
   try {
     fireEvent.pointerDown(container.querySelector('[data-tab-pill="side-a"]')!, {
       button: 0,
@@ -96,6 +97,9 @@ it('右侧还有页签时，可将左侧对话拖回右侧栏正文', () => {
     expect(highlighted).toBe(true);
   } finally {
     unmount();
+    // Flush the click-suppression timeout while the jsdom window is still available.
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
     setTabGroup('side-a', 'right');
   }
 });

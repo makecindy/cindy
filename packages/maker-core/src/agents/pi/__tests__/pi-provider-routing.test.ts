@@ -808,7 +808,16 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("uses explicit output caps and a context-bounded fallback for gateway and native models", async () => {
+    const minimax = {
+      id: "minimax/minimax-m4",
+      displayName: "MiniMax M4",
+      contextWindow: 1_000_000,
+      maxOutputTokens: 524_288,
+      efforts: [],
+      defaultEffort: null,
+    };
     const availableModels: ModelDescriptor[] = [
+      minimax,
       {
         id: "gateway-fallback-model",
         displayName: "Gateway fallback",
@@ -819,8 +828,8 @@ describe("Pi provider-aware model routing", () => {
       {
         id: "gateway-explicit-model",
         displayName: "Gateway explicit",
-        contextWindow: 200_000,
-        maxOutputTokens: 90_000,
+        contextWindow: 1_000_000,
+        maxOutputTokens: 524_288,
         efforts: [],
         defaultEffort: null,
       },
@@ -901,7 +910,7 @@ describe("Pi provider-aware model routing", () => {
       sessionId: "max-tokens-gateway",
       workingDir: cwd,
       model: "gateway-fallback-model",
-      providerId: "openai",
+      providerId: "xd",
     });
     const gatewayModels = JSON.parse(
       readFileSync(
@@ -913,13 +922,14 @@ describe("Pi provider-aware model routing", () => {
     };
     expect(gatewayModels.providers.cindy?.models).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({ id: minimax.id, contextWindow: 1_000_000, maxTokens: 262_144 }),
         expect.objectContaining({
           id: "gateway-fallback-model",
           maxTokens: 65_536,
         }),
         expect.objectContaining({
           id: "gateway-explicit-model",
-          maxTokens: 90_000,
+          maxTokens: 524_288,
         }),
         expect.objectContaining({
           id: "gateway-small-context-model",
@@ -929,6 +939,7 @@ describe("Pi provider-aware model routing", () => {
     );
     await gatewayHandle.close();
 
+    minimax.maxOutputTokens = 32_000;
     const nativeHandle = await agent.startSession({
       sessionId: "max-tokens-native",
       workingDir: cwd,
@@ -943,6 +954,9 @@ describe("Pi provider-aware model routing", () => {
     ) as {
       providers: Record<string, { models?: Array<Record<string, unknown>> }>;
     };
+    expect(nativeModels.providers.cindy?.models).toContainEqual(
+      expect.objectContaining({ id: minimax.id, contextWindow: 1_000_000, maxTokens: 32_000 }),
+    );
     expect(nativeModels.providers.native?.models).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

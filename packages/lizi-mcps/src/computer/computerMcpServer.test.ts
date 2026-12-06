@@ -2377,17 +2377,24 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
     }
   });
 
+  // Bench 2026-12-05 (Calculator/Finder/TextEdit, 112 calls): background keys and most
+  // AXPress clicks return effect "unverifiable", so stopping at the first uncertain step
+  // turned every batch into single calls (32 lone key presses). Production MCP entry, unit
+  // tier: a step delivered in full continues; a partial or suspected no-op input still stops.
   it.each([
-    { effect: 'unverifiable' },
-    { effect: 'confirmed', summary: 'Selected nearest AXRow; confirmed AXSelected=true.' },
-  ])('stops run_steps on an unknown click result ($effect) and returns the requested observation', async (clickResult) => {
+    { result: { effect: 'unverifiable', hint: 'The key was sent but its effect is not confirmed.' }, continues: true, unverified: [0, 1] },
+    // Only the row click is selection-only; the same result for a key press is a confirmed key.
+    { result: { effect: 'confirmed', summary: 'Selected nearest AXRow; confirmed AXSelected=true.' }, continues: true, unverified: [0] },
+    { result: { effect: 'suspected_noop' }, continues: false, unverified: [] },
+    { result: { effect: 'partial' }, continues: false, unverified: [] },
+  ])('run_steps continues past delivered steps without confirmed effect, but stops on $result.effect when not', async ({ result, continues, unverified }) => {
     const callTool = vi.fn(async (name: string) => name === 'get_window_state'
       ? {
           snapshot_id: 'batch-view',
           tree_markdown: '[0] AXRow',
           elements: [{ element_index: 0, element_token: 'batch-view:0', role: 'AXRow' }],
         }
-      : clickResult);
+      : result);
     const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'batch-unknown' });
     try {
       await h.client.callTool({
@@ -2408,15 +2415,115 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
             observe: {},
           },
         },
+      })) as { data: { steps: Array<{ data: Record<string, unknown> }> } };
+      if (continues) {
+        expect(callTool.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'click', 'press_key', 'get_window_state']);
+        expect(batch).toMatchObject({
+          ok: true,
+          outcome: { status: 'unknown', next_step: 'verify_state' },
+          data: { attempted: 2, succeeded: 2, failed: 0, unverified_steps: unverified },
+          observation: { ok: true },
+        });
+        expect(batch.data.steps[0]!.data).not.toHaveProperty('hint');
+      } else {
+        expect(callTool.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'click', 'get_window_state']);
+        expect(batch).toMatchObject({
+          ok: false,
+          errorCode: 'ACTION_OUTCOME_UNKNOWN',
+          outcome: { status: 'unknown', next_step: 'fresh_state' },
+          data: { attempted: 1, succeeded: 0, failed: 1, stopped_at_step: 0, outcome_unknown: true },
+          observation: { ok: true },
+        });
+      }
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  // cua-driver batch_nudge.rs appends a ready call in its own step shape
+  // ({click:{role,name}}), which Cindy's run_steps schema rejects; the bench agent copied
+  // it. Production MCP entry, unit tier: direct results show Cindy's shape, batch steps drop it.
+  it('rewrites the driver batching advice into run_steps steps Cindy accepts', async () => {
+    const nudge = 'Send known next actions in one run_steps call with observe:{} (no separate read): it runs them in order, stops at the first failure and returns what changed. Ready: run_steps({pid:7,window_id:9,steps:[{click:{role,name}},{type_text:{text}}],observe:{}})';
+    const callTool = vi.fn(async (name: string) => name === 'get_window_state'
+      ? { snapshot_id: 'nudge-view', tree_markdown: '- [0] AXTextField' }
+      : { effect: 'unverifiable', hint: `Read what changed before sending it again. ${nudge}` });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'batch-nudge' });
+    try {
+      const direct = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'press_key', args: { pid: 7, window_id: 9, key: 'a' } },
+      })) as { data: { hint: string } };
+      expect(direct.data.hint).toMatch(/^Read what changed before sending it again\. Send the known next actions/);
+      expect(direct.data.hint).toContain('steps:[{tool:"click",args:{element_token:"…"}}');
+      expect(direct.data.hint).not.toContain('{click:{role,name}}');
+      const batch = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'run_steps', args: { pid: 7, window_id: 9, steps: [{ tool: 'press_key', args: { key: 'a' } }, { tool: 'press_key', args: { key: 'b' } }] } },
       }));
-      expect(callTool.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'click', 'get_window_state']);
-      expect(batch).toMatchObject({
-        ok: false,
-        errorCode: 'ACTION_OUTCOME_UNKNOWN',
-        outcome: { status: 'unknown', next_step: 'fresh_state' },
-        data: { attempted: 1, succeeded: 0, failed: 1, stopped_at_step: 0, outcome_unknown: true },
-        observation: { ok: true },
-      });
+      expect(JSON.stringify(batch)).not.toContain('run_steps call');
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  // Real-task audit 2026-09..12: after select_menu_would_raise_window only 5 of 49 refusals
+  // moved to set_value; "ArrowDown" and "*" were rejected as unknown key names and retried.
+  // Bench smoke run 2026-12-05: a Safari <select> set_value failed on the browser's JavaScript
+  // setting and the Agent then tried the menu option and arrow keys, both dead ends.
+  // Production MCP entry, unit tier: browser key names reach the driver as its own names, and
+  // refusals with a known supported route carry it as a ready call (thrown or returned).
+  it.each([
+    {
+      label: 'thrown dropdown refusal',
+      tool: 'click', args: { pid: 7, window_id: 9, element_token: 'v:0' },
+      driver: () => { throw Object.assign(new Error('select menu would raise the window'), { code: 'select_menu_would_raise_window' }); },
+      hint: 'set_value({pid:7,window_id:9,element_token:"v:0",value:"<exact option text>"})',
+    },
+    {
+      label: 'returned dropdown refusal',
+      tool: 'click', args: { pid: 7, window_id: 9, element_token: 'v:0' },
+      driver: () => ({ ok: false, code: 'select_menu_would_raise_window', effect: 'refused' }),
+      hint: 'set_value({pid:7,window_id:9,element_token:"v:0"',
+    },
+    {
+      label: 'Safari dropdown without JavaScript from Apple Events',
+      tool: 'set_value', args: { pid: 7, window_id: 9, element_token: 'v:0', value: '广州' },
+      driver: () => { throw new Error("set_value failed: osascript failed: You must enable 'Allow JavaScript from Apple Events' in the Developer section of Safari Settings to use 'do JavaScript'. (8)"); },
+      hint: 'type_text({pid:7,window_id:9,element_token:"v:0",text:',
+    },
+    {
+      label: 'shifted symbol key',
+      tool: 'press_key', args: { pid: 7, window_id: 9, key: '*' },
+      driver: () => { throw Object.assign(new Error('Unknown key name: *. Use a key name such as return'), { code: 'delivery_failed' }); },
+      hint: 'keys:["shift","8"]',
+    },
+  ])('gives the supported route for a $label', async ({ tool, args, driver, hint }) => {
+    const callTool = vi.fn(async (name: string) => name === 'get_window_state'
+      ? { snapshot_id: 'v', tree_markdown: '- [0] AXPopUpButton', elements: [{ element_index: 0, element_token: 'v:0', role: 'AXPopUpButton' }] }
+      : driver());
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'refusal-route' });
+    try {
+      await h.client.callTool({ name: 'call_tool', arguments: { name: 'get_window_state', args: { pid: 7, window_id: 9 } } });
+      const result = textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name: tool, args } })) as { ok: boolean; data: { hint?: string } };
+      expect(result.ok).toBe(false);
+      expect(result.data.hint).toContain(hint);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('sends browser key names as the driver key they mean', async () => {
+    const callTool = vi.fn(async (_name: string, _args: Record<string, unknown>) => ({ effect: 'unverifiable' }));
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'key-names' });
+    try {
+      await h.client.callTool({ name: 'call_tool', arguments: { name: 'press_key', args: { pid: 7, window_id: 9, key: 'ArrowDown' } } });
+      await h.client.callTool({ name: 'call_tool', arguments: { name: 'hotkey', args: { pid: 7, window_id: 9, keys: ['shift', 'ArrowUp'] } } });
+      const keys = callTool.mock.calls.filter(([name]) => name === 'press_key' || name === 'hotkey');
+      expect(keys.map(([name, args]) => [name, args.key ?? args.keys])).toEqual([
+        ['press_key', 'down'],
+        ['hotkey', ['shift', 'up']],
+      ]);
     } finally {
       await h.cleanup();
     }

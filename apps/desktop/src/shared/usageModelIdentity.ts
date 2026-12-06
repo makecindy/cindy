@@ -2,9 +2,10 @@ const VENDOR_ID_PREFIX =
   /^(?:chatgpt|codex|openai-codex|x-ai|x-ai-grok|xai|anthropic-claude|anthropic|openai|google|deepseek-ai|deepseek|z-ai|zhipu|zai-org|moonshotai|moonshot|minimax|qwen|alibaba|bytedance-seed|bytedance|tencent|xiaomimimo|xiaomi|meta-llama|meta|nvidia|mistralai|mistral|cohere|amazon|stepfun|baichuan|01-ai|perplexity|microsoft|ibm|poolside|iflytek)\//i;
 
 const TRAILING_VERSION_OR_TIER = /(?:-(?:20\d{6}|\d{4})|:(?:free|thinking|fast|beta|batch|auto))$/i;
+export const MODEL_CONTEXT_WINDOW_SUFFIX = /\[\d+[km]\]$/i;
 // Identity-changing transforms are fallbacks, applied only after local catalog lookup.
 const MODEL_ID_TRANSFORMS = [
-  [/\[\d+[km]\]$/i, ''],
+  [MODEL_CONTEXT_WINDOW_SUFFIX, ''],
   [/^x-ai\//i, 'xai/'],
   [/^(?:global|us|eu|jp|au|ap)\./i, ''],
   [/^(?:anthropic|meta|amazon|cohere|mistral|deepseek|ai21|twelvelabs|writer)\./i, ''],

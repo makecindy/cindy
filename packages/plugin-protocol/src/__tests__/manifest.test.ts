@@ -15,6 +15,7 @@ import {
   GHOST_MANIFEST_SUMMARY_MAX_CHARS,
   GHOST_MANIFEST_SCHEMA_VERSION,
   GHOST_MAIN_VIEW_ICONS,
+  GHOST_NETWORK_MAX_SECRETS,
   GHOST_OAUTH_SCOPES_MAX,
   GHOST_TOOLS_MAX,
   LEGACY_GHOST_SLOTS,
@@ -185,6 +186,31 @@ describe('Ghost manifest contract', () => {
       expect(validateGhostManifest(v3({ harnesses: declared }))).toMatchObject({ ok: true, manifest: { harnesses: declared } });
     });
 
+    it('parses static hostModelRouting on manifest harnesses, skips unknown protocols, and rejects malformed shapes', () => {
+      const valid = validateGhostManifest(v3({
+        harnesses: [
+          { ...harness, id: 'grok', hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] } },
+          { ...harness, id: 'future-only', hostModelRouting: { protocols: ['future-proto-v9'] } },
+          { ...harness, id: 'hybrid', standaloneProvider: true, hostModelRouting: { protocols: ['openai-responses'] } },
+        ],
+      }));
+      expect(valid.ok).toBe(true);
+      if (valid.ok) {
+        expect(valid.manifest.harnesses?.[0]?.hostModelRouting).toEqual({
+          protocols: ['openai-responses'],
+          providers: ['xai'],
+        });
+        expect(valid.manifest.harnesses?.[1]).not.toHaveProperty('hostModelRouting');
+        expect(valid.manifest.harnesses?.[2]).toMatchObject({ standaloneProvider: true });
+      }
+      expect(validateGhostManifest(v3({
+        harnesses: [{ ...harness, id: 'bad-empty', hostModelRouting: { protocols: [] } }],
+      })).ok).toBe(false);
+      expect(validateGhostManifest(v3({
+        harnesses: [{ ...harness, id: 'bad-slug', hostModelRouting: { protocols: ['openai-responses'], providers: ['Bad Slug!'] } }],
+      })).ok).toBe(false);
+    });
+
     it.each([
       ['not an array', { harnesses: harness }],
       ['empty', { harnesses: [] }],
@@ -217,21 +243,65 @@ describe('Ghost manifest contract', () => {
       expect(GHOST_HARNESS_GUEST_WORKSPACE_ARG).toBe('--cindy-guest-workspace');
       const parsed = parseGhostHarnessAvailability({
         harnesses: [
-          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true },
-          { id: 'remote-only', available: true, remoteWorkspace: true, guestWorkspace: 'yes' },
-          { id: 'guest-without-remote', available: true, guestWorkspace: true },
-          { id: 'offline', available: false, remoteWorkspace: true, guestWorkspace: true },
+          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
+          { id: 'remote-only', available: true, remoteWorkspace: true, guestWorkspace: 'yes', hostToolsOnly: 'yes' },
+          { id: 'guest-without-remote', available: true, guestWorkspace: true, hostToolsOnly: true },
+          { id: 'offline', available: false, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
         ],
       }, ['both', 'remote-only', 'guest-without-remote', 'offline']);
       expect(parsed).toEqual({
         ok: true,
         harnesses: [
-          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true },
+          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
           { id: 'remote-only', available: true, remoteWorkspace: true },
           { id: 'guest-without-remote', available: true },
           { id: 'offline', available: false },
         ],
       });
+    });
+
+    it('parses hostModelRouting when available, skips unknown protocols, and rejects malformed shapes', () => {
+      const parsed = parseGhostHarnessAvailability({
+        harnesses: [
+          {
+            id: 'grok',
+            available: true,
+            remoteWorkspace: true,
+            guestWorkspace: true,
+            hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] },
+          },
+          {
+            id: 'offline',
+            available: false,
+            hostModelRouting: { protocols: ['openai-responses'] },
+          },
+          {
+            id: 'future-only',
+            available: true,
+            hostModelRouting: { protocols: ['future-proto-v9'] },
+          },
+        ],
+      }, ['grok', 'offline', 'future-only']);
+      expect(parsed).toEqual({
+        ok: true,
+        harnesses: [
+          {
+            id: 'grok',
+            available: true,
+            remoteWorkspace: true,
+            guestWorkspace: true,
+            hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] },
+          },
+          { id: 'offline', available: false },
+          { id: 'future-only', available: true },
+        ],
+      });
+      expect(parseGhostHarnessAvailability({
+        harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: [] } }],
+      }, ['grok']).ok).toBe(false);
+      expect(parseGhostHarnessAvailability({
+        harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: ['openai-responses'], providers: ['Bad Slug!'] } }],
+      }, ['grok']).ok).toBe(false);
     });
   });
 
@@ -547,8 +617,34 @@ describe('Ghost manifest contract', () => {
     }
   });
 
-  it('accepts an oidc-token secret without a settings page and normalizes its exact host', () => {
-    const result = validateGhostManifest({
+  // 测试价值
+  // - 生产入口与可观察结果：validateGhostManifest 接受/拒绝 network.secrets 条数，安装与发布校验直接可见。
+  // - 规则依据：plugin-security-and-authoring §4/§6 的声明面边界与网络凭证预算。
+  // - 现有覆盖缺口：既有用例只覆盖 secret 字段形状，没有条数上限的边界。
+  // - 最小失败输入：第 7 条 secret；tier=unit，纯内存解析。
+  it('accepts up to GHOST_NETWORK_MAX_SECRETS user secrets and rejects more', () => {
+    const secrets = (count: number) => Array.from({ length: count }, (_, index) => ({
+      key: `provider_key_${index}`,
+      label: `Provider ${index}`,
+      inject: { header: 'X-Api-Key', format: '{value}', hosts: ['api.example.com'] },
+    }));
+    const manifest = (count: number) => ({
+      ...validManifest,
+      settingsHtml: 'settings.html',
+      tools: undefined,
+      slots: ['network'],
+      network: { hosts: ['api.example.com'], secrets: secrets(count) },
+    });
+
+    expect(GHOST_NETWORK_MAX_SECRETS).toBe(6);
+    expect(validateGhostManifest(manifest(GHOST_NETWORK_MAX_SECRETS)).ok).toBe(true);
+    expect(validateGhostManifest(manifest(GHOST_NETWORK_MAX_SECRETS + 1))).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining(`1–${GHOST_NETWORK_MAX_SECRETS} 条`),
+    });
+  });
+
+  it('accepts an oidc-token secret without a settings page and normalizes its exact host', () => {    const result = validateGhostManifest({
       ...validManifest,
       tools: undefined,
       slots: ['network'],
