@@ -508,24 +508,14 @@ export function ModelAdvancedDrawer({
       for (const runtime of Object.values(config.runtimes)) {
         const model = runtime?.models.find((item) => item.id === primaryModel.id);
         if (!model) continue;
-        const inputModalities = model.modalities?.input ?? [];
         if (value === 'supported') {
           model.supportsImageInput = true;
-          model.modalities = { ...model.modalities, input: [...new Set([...inputModalities, 'image'])] };
         } else if (value === 'unsupported') {
           model.supportsImageInput = false;
-          model.modalities = { ...model.modalities, input: inputModalities.filter((modality) => modality !== 'image') };
         } else {
+          // Keep authored modalities untouched. The tri-state declaration is
+          // its own override; deleting it must reveal the exact original set.
           delete model.supportsImageInput;
-          // A prior "supported" selection may have added image to modalities.
-          // Undeclared restores the authored modality set instead of leaving a
-          // synthetic image capability behind.
-          if (model.modalities?.input.includes('image')) {
-            model.modalities = {
-              ...model.modalities,
-              input: model.modalities.input.filter((modality) => modality !== 'image'),
-            };
-          }
         }
         touched = true;
       }
