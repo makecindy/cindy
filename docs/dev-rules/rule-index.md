@@ -41,7 +41,7 @@
 | [伙伴工具装配](../product-rules/cindy-bots-runtime.md) | 修改伙伴的 MCP 挂载、工具权限、Codex 能力路由或 IM 连接之前 | 路径 |
 | [Cindy 核心产品原则](../product-rules/core-product-principles.md) | 新增或调整产品功能、判断能力应进入 Core / Skill / 插件、设计人机交互或多端体验之前 | 主题 |
 | [代输入与续接](../product-rules/input-handoff.md) | 修改代输入卡、宿主读页与执行、终端 askpass 或表单值传递之前 | 路径 |
-| [插件交互视图](../product-rules/plugin-views.md) | 设计插件页面的呈现位置、任务归属、生命周期、能力或多端支持之前 | 路径 |
+| [插件交互视图](../product-rules/plugin-views.md) | 为插件或自定义 MCP 页面命名、设计新能力或调整跨设备体验之前 | 路径 |
 | [区域与版本关系](../product-rules/region-and-editions.md) | 新增或修改区域分支逻辑、构建身份、端点选择、区域相关 UI 或对外 文案之前 | 路径 |
 | [Telegram 任务结果回传](../product-rules/telegram-bot-parity.md) | 修改个人或官方 Telegram 的任务回复、后台轮次回传或群聊授权之前 | 路径 |
 
@@ -74,6 +74,6 @@
 | [服务器通道调用审查](server-channel-review.md) | `packages/{device-link,device-link-relay,heartbeat-client}/**`<br>`apps/desktop/src/main/{heartbeatService,clientEndpointsService,serverApiClient*}.ts`<br>`apps/desktop/src/main/companion-cloud/**` |
 | [伙伴工具装配](../product-rules/cindy-bots-runtime.md) | `packages/maker-core/src/agents/codex/capability-routing.ts`<br>`apps/desktop/src/main/maker-host/**/{botMcpCatalog,botToolsetAvailability}*` |
 | [代输入与续接](../product-rules/input-handoff.md) | `apps/desktop/src/main/input-handoff/**`<br>`apps/desktop/src/renderer/features/input-handoff/**`<br>`apps/mobile/src/inputHandoff/**`<br>`packages/device-link/src/**/inputHandoff*` |
-| [插件交互视图](../product-rules/plugin-views.md) | `apps/desktop/src/renderer/cindy-brain/PluginUiView.tsx`<br>`apps/desktop/src/renderer/components/chat/McpAppCard.tsx`<br>`apps/desktop/src/renderer/features/cc-agent/PluginSessionContent.tsx`<br>`apps/mobile/src/session/McpAppCard.tsx` |
+| [插件交互视图](../product-rules/plugin-views.md) | `apps/desktop/src/renderer/cindy-brain/PluginUiView.tsx`<br>`apps/desktop/src/renderer/components/chat/McpAppCard.tsx`<br>`apps/mobile/src/session/McpAppCard.tsx` |
 | [区域与版本关系](../product-rules/region-and-editions.md) | `apps/desktop/src/shared/{brandRegion,regionCode}.ts`<br>`packages/maker-shared/src/brandIdentity.ts`<br>`packages/maker-shared/src/{clientEndpoints,clientEndpointSchema}.ts`<br>`config/endpoint*.json`<br>`scripts/shared/{client-endpoint-build-env.cjs,desktop-dev-region.mjs}`<br>`apps/desktop/src/main/{clientEndpointsService,regionUserData}.ts`<br>`apps/desktop/scripts/package-desktop.mjs`<br>`apps/mobile/app.config.js`<br>`apps/mobile/src/config/clientEndpointStartup.ts`<br>`apps/mobile/scripts/lib/mobile-dev-region.mjs`<br>`scripts/brand-terminology-guard.mjs` |
 | [Telegram 任务结果回传](../product-rules/telegram-bot-parity.md) | `packages/lizi-im/src/telegram/**`<br>`apps/desktop/src/main/im/telegram/**`<br>`apps/desktop/src/main/hook-control/**` |
