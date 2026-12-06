@@ -554,6 +554,10 @@ export async function fetchPrRemoteBatchWithFallback(
         }
         return results;
       }
+      if ((err as { code?: unknown })?.code === 'GITHUB_SAML_SSO_REQUIRED') {
+        for (const { index } of chunk) results[index] = { ok: false, error: err };
+        continue;
+      }
       deps.log?.debug?.('PR GraphQL batch failed, falling back to REST per PR', {
         count: chunk.length,
         err: String(err),

@@ -249,6 +249,19 @@ describe('GitHub setup UI', () => {
     expect(screen.getByText('merged')).toBeTruthy();
   });
 
+  it('keeps refresh available after observing an unrelated login complete', async () => {
+    const onConnected = vi.fn();
+    const status = vi.fn()
+      .mockResolvedValueOnce({ phase: 'authorizing', userCode: 'ABCD-1234' })
+      .mockResolvedValue({ phase: 'connected' });
+    window.electronAPI = { gitContext: { githubSetupStatus: status } } as any;
+    render(<GithubSetupDialog initialAction="refresh" organization="acme" onConnected={onConnected} onClose={() => {}} />);
+    expect(await screen.findByText('ABCD-1234')).toBeTruthy();
+    expect(screen.queryByText(`${key}.ssoHintOrg`)).toBeNull();
+    expect(await screen.findByText(`${key}.refresh`, {}, { timeout: 2000 })).toBeTruthy();
+    expect(onConnected).not.toHaveBeenCalled();
+  });
+
   // Production entry: GithubSetupDialog(initialAction="refresh", organization), GithubSetupRequestHost,
   // and PR SAML guidance helpers. Coverage gap: prior UI tests only covered login/install stages and did
   // not verify refresh options, SAML org hints, one-click copy+open, or gh-sso-required PR guidance (tier: unit).

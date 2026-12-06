@@ -47,6 +47,7 @@ const isChallengeReadyOrTerminal = (state: GithubSetupState): boolean =>
 export class GithubSetup {
   private state: GithubSetupState = { phase: 'idle' };
   private controller?: AbortController;
+  private activeOptions?: { mode: GithubSetupMode; organization?: string; allowInstall: boolean };
   private operation?: Promise<void>;
   private readonly listeners = new Set<(state: GithubSetupState) => void>();
   constructor(private readonly deps: SetupDeps) {}
@@ -74,11 +75,26 @@ export class GithubSetup {
     };
     const controller = new AbortController();
     this.controller = controller;
+    this.activeOptions = { mode, organization, allowInstall };
     this.setState({ phase: 'checking', ...meta });
     this.operation = this.run(controller, { mode, organization, allowInstall, meta }).finally(() => {
-      if (this.controller === controller) this.controller = undefined;
+      if (this.controller === controller) {
+        this.controller = undefined;
+        this.activeOptions = undefined;
+      }
     });
     return this.snapshot();
+  }
+  startDeviceFlow(options?: GithubSetupStartOptions): Promise<GithubSetupState | null> {
+    const mode = options?.mode === 'refresh' ? 'refresh' : 'login';
+    const organization = normalizeGithubOrganization(options?.organization);
+    const active = this.activeOptions;
+    if (active && (this.controller?.signal.aborted || active.mode !== mode
+      || active.organization?.toLowerCase() !== organization?.toLowerCase() || active.allowInstall)) {
+      return Promise.resolve(null);
+    }
+    this.start({ mode, organization, allowInstall: false });
+    return this.waitForChallenge();
   }
   waitForChallenge(timeoutMs = 12_000): Promise<GithubSetupState> {
     if (!this.controller || isChallengeReadyOrTerminal(this.state)) {
@@ -119,7 +135,10 @@ export class GithubSetup {
     const { mode, organization, allowInstall, meta } = opts;
     let stage: 'install' | 'login' = 'install';
     const finish = (next: GithubSetupState) => {
-      if (this.controller === controller) this.controller = undefined;
+      if (this.controller === controller) {
+        this.controller = undefined;
+        this.activeOptions = undefined;
+      }
       this.setState(next);
     };
     const update = (state: GithubSetupState) => {
@@ -270,7 +289,7 @@ export function loginWithGh(
   });
 }
 
-export function createGithubSetup(root: string, connected: () => void): GithubSetup {
+export function createGithubSetup(root: string | undefined, connected: () => void): GithubSetup {
   return new GithubSetup({
     resolveBinary: resolveGhBinary,
     available: (binary) => check(binary, ['--version']),
@@ -279,6 +298,7 @@ export function createGithubSetup(root: string, connected: () => void): GithubSe
     login: loginWithGh,
     connected,
     async install(signal, update) {
+      if (!root) throw new Error('unsupported');
       const artifact = ghArtifact(process.platform, process.arch);
       if (!artifact) throw new Error('unsupported');
       const binary = await installTool({

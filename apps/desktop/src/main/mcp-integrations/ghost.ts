@@ -176,6 +176,7 @@ import {
 } from './codexBuiltinToolPolicy.js';
 
 import { connectGithubSignInResult } from '../git-context/githubConnection.js';
+import { canUseGithubHostCredentials } from '../cindy-brain/GhostManager.js';
 
 import { createLogger } from '../logger.js';
 
@@ -2349,6 +2350,7 @@ function getCindyGhostsMcpDeps(
     },
     connectAccount: async (target, signal) => {
       const context = resolveSessionContext();
+      const ownerKey = activeOwnerScopeKey();
       // Persistent owner-chat cards outlive this turn and render on Desktop.
       // Only the verified teammate owner session may bypass the headless waiter
       // guard; ordinary/guest sessions still need an interactive turn surface.
@@ -2357,35 +2359,25 @@ function getCindyGhostsMcpDeps(
       const allowHeadlessGithubDeviceFlow =
         !desktopSessionId
         && target.kind === 'plugin'
-        && Boolean(context?.sessionId && !isUnattendedTurn(context.sessionId) && ports.readGithubConnection && ports.openGithubSignIn);
+        && Boolean(context?.sessionId && !isUnattendedTurn(context.sessionId) && ports.readGithubConnection && ports.startGithubDeviceFlow);
       if (!desktopSessionId && !allowHeadlessGithubDeviceFlow) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
       if (signal?.aborted) return { ok: false, errorCode: 'SETUP_CANCELLED' };
       // The persistent teammate service retains its own session/policy checks.
       // Ordinary tasks use the same setup gate as ghost_call, without dispatching
       // a business tool or granting files merely to obtain a connection card.
-      if (target.kind === 'host' || botAuthorizationSession) {
+      if (target.kind === 'host') {
         if (!desktopSessionId) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
         if (signal?.aborted) return { ok: false, errorCode: 'SETUP_CANCELLED' };
         const service = getBotAuthorizationService();
         if (!service) return { ok: false, errorCode: 'HOST_NOT_READY' };
-        if (target.kind === 'host') return service.request(desktopSessionId, target);
-        const visible = classifyGhostVisibility(
-          target.id, context?.workingDir ?? null, ghostVisibilityDeps, target.namespace,
-        );
-        if (!visible.ok) return visibilityFailure(visible, getGhostManager().list(), target.id, target.namespace);
-        return service.request(desktopSessionId, {
-          kind: 'plugin',
-          id: visible.ghost.manifest.id,
-          ...(visible.ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(visible.ghost)),
-          ...(target.reauthorize ? { reauthorize: true } : {}),
-        });
+        return service.request(desktopSessionId, target);
       }
       const workingDir = context?.workingDir ?? null;
       const visible = classifyGhostVisibility(target.id, workingDir, ghostVisibilityDeps,
         target.kind === 'plugin' ? target.namespace : undefined);
       if (!visible.ok) return visibilityFailure(visible, getGhostManager().list(), target.id, target.namespace);
       const sessionId = desktopSessionId;
-      if (sessionId && target.id === 'cindy-github' && connectGhostGithubAccount) {
+      if (sessionId && !botAuthorizationSession && target.id === 'cindy-github' && connectGhostGithubAccount) {
         const result = await connectGhostGithubAccount({ sessionId, signal,
           ...(target.reauthorize ? { reauthorize: true } : {}),
           assertCurrent: () => {
@@ -2400,14 +2392,40 @@ function getCindyGhostsMcpDeps(
       const assessment = getGhostSetupAssessment(instanceId);
       const ghCliSecret = visible.ghost.manifest.network?.secrets?.find((secret) => secret.source === 'gh-cli');
       if (assessment.state === 'ready' && assessment.groups.length === 0 && ghCliSecret) {
-        // gh-cli plugins sign in through this computer's GitHub login, which Cindy owns; the fallback
-        // token checked is the one this plugin's own requests would use.
-        return connectGithubSignInResult(target.id, target.reauthorize === true, {
+        if (!canUseGithubHostCredentials(visible.ghost)) return { ok: false, errorCode: 'SETUP_REQUIRED' };
+        const approvalToken = ghostInstallApprovalToken(visible.ghost.approval);
+        const preferDeviceFlow = botAuthorizationSession || !desktopSessionId || !ports.openGithubSignIn;
+        if (preferDeviceFlow && (!context?.sessionId || isUnattendedTurn(context.sessionId) || !ports.startGithubDeviceFlow)) {
+          return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
+        }
+        const isCurrent = async () => {
+          if (botAuthorizationSession && !(await isBotAuthorizationSession(sessionId!))) return false;
+          if (signal?.aborted || ownerKey !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return false;
+          const current = classifyGhostVisibility(target.id, workingDir, ghostVisibilityDeps, target.namespace);
+          return current.ok && installedGhostStoragePart(current.ghost) === instanceId
+            && canUseGithubHostCredentials(current.ghost)
+            && ghostInstallApprovalToken(current.ghost.approval) === approvalToken;
+        };
+        if (!(await isCurrent())) return { ok: false, errorCode: 'SETUP_CANCELLED' };
+        const result = await connectGithubSignInResult(target.id, target.reauthorize === true, {
           readConnection: () => requireService('readGithubConnection')({ instanceId, key: ghCliSecret.key }),
-          openSignIn: requireService('openGithubSignIn'),
-          ...(ports.startGithubDeviceFlow ? { startDeviceFlow: ports.startGithubDeviceFlow } : {}),
-          ...(!desktopSessionId ? { preferDeviceFlow: true } : {}),
+          openSignIn: (options) => !signal?.aborted && ownerKey === activeOwnerScopeKey()
+            && !isAppSessionBoundaryPending() && ports.openGithubSignIn?.(options) === true,
+          ...(ports.startGithubDeviceFlow ? { startDeviceFlow: async (options) =>
+            (await isCurrent()) ? ports.startGithubDeviceFlow!(options) : null } : {}),
+          preferDeviceFlow,
           ...(target.organization ? { organization: target.organization } : {}),
+        });
+        return (await isCurrent()) ? result : { ok: false, errorCode: 'SETUP_CANCELLED' };
+      }
+      if (botAuthorizationSession && sessionId) {
+        const service = getBotAuthorizationService();
+        if (!service) return { ok: false, errorCode: 'HOST_NOT_READY' };
+        return service.request(sessionId, {
+          kind: 'plugin',
+          id: visible.ghost.manifest.id,
+          ...(visible.ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(visible.ghost)),
+          ...(target.reauthorize ? { reauthorize: true } : {}),
         });
       }
       if (!sessionId) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };

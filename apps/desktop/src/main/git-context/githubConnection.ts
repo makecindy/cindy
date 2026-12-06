@@ -71,7 +71,7 @@ export async function connectGithubSignInResult(
   reauthorize: boolean,
   deps: {
     readConnection(): Promise<GithubConnectionState>;
-    openSignIn(request?: GithubSetupOpenRequest): boolean;
+    openSignIn?(request?: GithubSetupOpenRequest): boolean;
     startDeviceFlow?(options?: GithubSetupStartOptions): Promise<GithubSetupState | null>;
     preferDeviceFlow?: boolean;
     organization?: string;
@@ -122,7 +122,7 @@ export async function connectGithubSignInResult(
     }
   }
 
-  const opened = deps.preferDeviceFlow ? false : deps.openSignIn(setupOptions);
+  const opened = !deps.preferDeviceFlow && deps.openSignIn?.(setupOptions) === true;
   const userCode = deviceState?.phase === 'authorizing' ? deviceState.userCode : undefined;
   const verificationUrl = deviceState?.verificationUrl ?? 'https://github.com/login/device';
 
@@ -157,6 +157,8 @@ export async function connectGithubSignInResult(
     ...(connection.status === 'connected' ? {} : { connection: connection.status }),
     message: opened
       ? `Cindy opened its GitHub sign-in on this computer. Tell the user to finish it there, then continue the original task.${ssoNote} Do not request tokens in chat or retry this call in a loop.`
+      : deps.preferDeviceFlow
+        ? `No GitHub device code is available from this computer. If a sign-in is in progress, finish it before trying again.${ssoNote} Do not request tokens in chat or retry this call in a loop.`
       : `Ask the user to sign in to GitHub in Cindy (the GitHub plugin's page, or the PR status next to the task title).${ssoNote} Do not request tokens in chat.`,
   };
 }

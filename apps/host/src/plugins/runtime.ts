@@ -86,6 +86,10 @@ import { handleGhostOauthRequest } from '../../../desktop/src/main/cindy-brain/r
 import { handleGhostConnectionsRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostConnectionsEndpoint.js';
 import type { User } from '../../../desktop/src/shared/authUser.js';
 import { hostOutbound } from '../outbound.mjs';
+import { githubConnection } from '../../../desktop/src/main/git-context/githubConnection.js';
+import { createGithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
+import { getSharedGhCliTokenSource } from '../../../desktop/src/main/git-context/ghCliTokenSource.js';
+import type { GithubConnectionState, GithubSetupStartOptions } from '../../../desktop/src/shared/githubSetup.js';
 import { prepareHostPluginAssets } from './assets.mjs';
 import type { GhostNodeRuntimeBrokerDeps } from '../../../desktop/src/main/cindy-brain/nodeRuntimeBroker.js';
 
@@ -178,6 +182,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   let installationChanges: Promise<unknown> = Promise.resolve();
   const current = () => !closed && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
   const assertCurrent = () => { if (!current()) throw new Error('PLUGIN_OWNER_CHANGED'); };
+  const ghTokenSource = getSharedGhCliTokenSource();
+  const githubSetup = createGithubSetup(undefined, () => ghTokenSource.invalidate());
   // Keep external tool admission closed while reconcile restores resident runtimes.
   let restoring: Pause | null = null;
   const uninstallRecovery = new AsyncLocalStorage<Pause>();
@@ -342,6 +348,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     getCallSignal: (id, callId) => dispatcher.getPendingCallSignal(id, callId) ?? undefined,
     resolveWebSocketAgent: hostOutbound.createOutboundHttpAgent,
     readSecret: secret.readGhostSecret, getLoginEmail: options.getLoginEmail,
+    readGhCliToken: () => ghTokenSource.readToken(),
+    invalidateGhCliToken: () => ghTokenSource.invalidate(),
     resolveSavedCredential: (id, key) => authorization.resolveSavedCredential(id, key),
     fetchImpl: (url, init) => hostOutbound.outboundFetch(url, { ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), stopSignal.signal]) } as RequestInit),
     fetchPublicImpl: (url, init, before) => hostOutbound.guardedOutboundFetch(url, { ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), stopSignal.signal]) } as RequestInit, before),
@@ -1258,6 +1266,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     fsSlot.disposeAll();
     const errors: unknown[] = [];
     const finish = async (work: () => Promise<unknown>) => { try { await work(); } catch (error) { errors.push(error); } };
+    await finish(() => githubSetup.cancel());
     await finish(() => network.disposeAll());
     await finish(() => browserExtensions.dispose());
     await finish(() => authorization.close());
@@ -1276,6 +1285,30 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   return {
     list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
+    async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
+      assertCurrent();
+      ghTokenSource.invalidate();
+      const gh = await ghTokenSource.readTokenDetailed();
+      assertCurrent();
+      const result = await githubConnection({
+        readGh: async () => gh.ok ? gh.token : null,
+        readFallback: () => current() && fallback ? secret.readGhostSecret(fallback.instanceId, fallback.key) : null,
+        fetch: (url, init) => hostOutbound.outboundFetch(url, {
+          ...init, signal: AbortSignal.any([stopSignal.signal, ...(init?.signal ? [init.signal] : [])]),
+        }),
+      });
+      assertCurrent();
+      if (result.status === 'missing' && !gh.ok && (gh.reason === 'gh-timeout' || gh.reason === 'gh-exec-failed')) {
+        return { status: 'network', source: 'gh-cli' };
+      }
+      return result;
+    },
+    async startGithubDeviceFlow(options?: GithubSetupStartOptions) {
+      assertCurrent();
+      const result = await githubSetup.startDeviceFlow(options);
+      assertCurrent();
+      return result;
+    },
     browserExtensions, taskPlugins, kv,
     readPublishedModels: (id: string) => (current() ? models.read(id) : {}),
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),

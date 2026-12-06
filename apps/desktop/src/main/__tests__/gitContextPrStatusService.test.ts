@@ -2673,6 +2673,27 @@ describe('PR follow watch', () => {
     expect(await observe({ status: 'open', headSha: 'd1', mergeState: 'UNSTABLE', unresolvedCount: 1, checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } })).toEqual(['any']);
   });
 
+  it('preserves a GraphQL transport SAML failure for its chunk without retrying REST or skipping later chunks', async () => {
+    const transport = new GithubReadTransport(async () => new Response(JSON.stringify({
+      data: null,
+      errors: [{ type: 'FORBIDDEN', message: 'Resource protected by organization SAML enforcement' }],
+    })));
+    const executeGraphql = vi.fn()
+      .mockImplementationOnce((query, variables) =>
+        transport.read('scope', 'synthetic-token', '/graphql', { body: { query, variables }, ttl: 0 }))
+      .mockResolvedValueOnce({ data: { r0: null } });
+    const fetchRest = vi.fn();
+    const result = await fetchPrRemoteBatchWithFallback([
+      { owner: 'acme', repo: 'ios', prNumber: 1 },
+      { owner: 'other', repo: 'web', prNumber: 2 },
+    ], { executeGraphql, fetchRest, batchSize: 1 });
+    expect(result).toMatchObject([
+      { ok: false, error: { code: 'GITHUB_SAML_SSO_REQUIRED' } },
+      { ok: false, error: { status: 404 } },
+    ]);
+    expect(fetchRest).not.toHaveBeenCalled();
+  });
+
   // Production entry: GithubReadTransport.read, fetchPrRemoteBatchWithFallback, and PrStatusService.
   // Bug/rule: SAML SSO 403s previously surfaced as generic fetch-failed with no refresh guidance and stayed
   // in 30s backoff even after regaining window focus. Minimal failing input: HTTP 403 with X-GitHub-SSO header,

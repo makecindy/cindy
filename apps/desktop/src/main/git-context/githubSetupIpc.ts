@@ -118,14 +118,7 @@ export function openGithubSignIn(request?: GithubSetupOpenRequest): boolean {
 export async function startGithubDeviceFlow(
   options?: GithubSetupStartOptions,
 ): Promise<GithubSetupState | null> {
-  if (!activeSetup) return null;
-  const organization = normalizeGithubOrganization(options?.organization);
-  activeSetup.start({
-    ...(options?.mode === 'refresh' ? { mode: 'refresh' } : {}),
-    ...(organization ? { organization } : {}),
-    allowInstall: false,
-  });
-  return activeSetup.waitForChallenge();
+  return activeSetup?.startDeviceFlow(options) ?? null;
 }
 
 const connectedListeners = new Set<() => void>();

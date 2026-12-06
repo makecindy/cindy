@@ -200,8 +200,7 @@ describe('GitHub setup', () => {
       update({ phase: 'authorizing', userCode: 'ABCD-1234', verificationUrl: 'https://github.com/login/device' });
       await new Promise<void>((resolve) => { finishLogin = resolve; });
     });
-    setup.start({ mode: 'refresh', organization: 'acme' });
-    const challenge = await setup.waitForChallenge(1000);
+    const challenge = await setup.startDeviceFlow({ mode: 'refresh', organization: 'acme' });
     expect(challenge).toEqual({
       phase: 'authorizing',
       mode: 'refresh',
@@ -215,6 +214,9 @@ describe('GitHub setup', () => {
       expect.any(Function),
       { mode: 'refresh', organization: 'acme' },
     );
+    await expect(setup.startDeviceFlow({ organization: 'acme' })).resolves.toBeNull();
+    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'other-org' })).resolves.toBeNull();
+    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'ACME' })).resolves.toEqual(challenge);
     finishLogin();
     await vi.waitFor(() => expect(setup.snapshot()).toEqual({
       phase: 'connected',
@@ -222,6 +224,13 @@ describe('GitHub setup', () => {
       organization: 'acme',
     }));
     expect(deps.connected).toHaveBeenCalledOnce();
+  });
+  it('does not give a device-only caller the code from an install-enabled desktop operation', async () => {
+    const { setup, deps } = fixture();
+    setup.start({ mode: 'refresh', organization: 'acme' });
+    await expect(setup.startDeviceFlow({ mode: 'refresh', organization: 'acme' })).resolves.toBeNull();
+    await vi.waitFor(() => expect(setup.snapshot().phase).toBe('connected'));
+    expect(deps.login).toHaveBeenCalledOnce();
   });
 
   // Coverage gap: refresh requested when gh is not yet authenticated must fall back to login mode,

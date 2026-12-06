@@ -390,6 +390,7 @@ function chipGhost(
       ...(capabilities.includes('session-context') ? { sessionContext: true } : {}),
       ...extra,
     },
+    ...(extra.network ? { approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' } } : {}),
   };
 }
 
@@ -1610,8 +1611,9 @@ describe('connect_account ordinary task entry', () => {
   // Production entry: connect_account for gh-cli plugin from IM vs unattended scheduled turn.
   // Coverage gap: IM turns previously failed with NO_SESSION_CONTEXT before reaching device flow.
   // Minimal failing input: source='feishu' + cindy-github + reauthorize=true + organization='acme' (tier: unit).
-  it('starts GitHub device flow for IM turns while keeping unattended scheduled turns blocked', async () => {
+  it.each([false, true])('starts GitHub device flow for IM turns (owner buddy: %s) while blocking unattended turns', async (ownerBuddy) => {
     instanceConfigMock.mockReturnValue(null);
+    isAuthorizationSessionMock.mockResolvedValue(ownerBuddy);
     listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
       network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
     })]);
@@ -1641,6 +1643,7 @@ describe('connect_account ordinary task entry', () => {
       },
     });
     expect(githubSignIn.startDeviceFlow).toHaveBeenCalledWith({ mode: 'refresh', organization: 'acme' });
+    expect(authorizationRequestMock).not.toHaveBeenCalled();
 
     const releaseUnattended = beginUnattendedTurn('sched-session');
     const releaseHeadless = beginHeadlessGhostSetupTurn('sched-session');

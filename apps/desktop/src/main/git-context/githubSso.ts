@@ -103,13 +103,15 @@ export function extractGraphqlSamlSsoOrganization(data: unknown): string | null 
   ) {
     return null;
   }
-  for (const entry of (data as { errors: unknown[] }).errors) {
-    if (!isGraphqlSamlSsoErrorEntry(entry)) continue;
+  const errors = (data as { errors: unknown[] }).errors;
+  if (!errors.length || !errors.every(isGraphqlSamlSsoErrorEntry)) return null;
+  for (const entry of errors) {
     const message = typeof (entry as { message?: unknown }).message === 'string'
       ? (entry as { message: string }).message
       : '';
     const orgMatch = SAML_ORG_TEXT_RE.exec(message);
-    return normalizeGithubOrganization(orgMatch?.[1]) ?? '';
+    const organization = normalizeGithubOrganization(orgMatch?.[1]);
+    if (organization) return organization;
   }
-  return null;
+  return '';
 }
