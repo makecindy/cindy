@@ -17074,7 +17074,6 @@
       },
       "credentialSwitchDeferred": "Sumber model sudah dialihkan; berlaku setelah tugas saat ini selesai.",
       "effortRuntimeDirty": "Tingkat penalaran masih diperbarui, tunggu sebentar lalu kirim lagi",
-      "tooManyTaskReferences": "Satu pesan bisa memuat hingga {{max}} referensi tugas. Hapus tautan tugas yang berlebih.",
       "steerNotSent": "Tidak terkirim. Penyisipan pesan sementara tidak tersedia; drafmu tetap disimpan",
       "credentialSwitchApplied": "Pengalihan sumber model sudah berlaku.",
       "credentialSwitchFailed": "Pengalihan sumber model gagal. Pilih model lagi.",
