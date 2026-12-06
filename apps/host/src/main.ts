@@ -191,6 +191,7 @@ import { extraDirsForRuntime, libraryRootForRuntime, replaceUserExtraDirs, valid
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
 import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
+import { createHostHarnessVersionReader } from './agent/harness-version.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
 import { discoverHostOwner, ownerDatabasePath, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
@@ -370,6 +371,8 @@ import { createHostAutoTitle } from './agent/auto-title.ts';
 import { createHostModelGroups } from './agent/model-groups.ts';
 import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/createdTaskTitles.js';
 import { initializeHostTelegramRuntime, type createHostTelegramRuntime } from './telegram-runtime.js';
+import type { ImControlScope } from './im-control.js';
+import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.js';
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { runFeishuCommand } from './feishu-cli.mjs';
 import { runDiscordCommand } from './discord-cli.mjs';
@@ -731,6 +734,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       refreshCompanionRuntime?.();
       // A Pi receipt retry held while the desktop used the profile runs now (agent/usage-recording.ts).
       usageRecording.onProfileReleased();
+      modelAccess?.resumeAfterProfileHold();
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
@@ -1386,6 +1390,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       listProviders.noteCredentialStatus(status);
     },
     onKeyChanged: () => agentGraph?.gatewayRestart.schedule(),
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   });
   await modelAccess.start();
   const ownerPluginManager: ReturnType<typeof createHostGhostManager> = createHostGhostManager({ userDataDir: dataDir, ownerId, log: hostLog,
@@ -2001,6 +2007,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
       feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly, id => taskRestore.restoreArchivedSessionForSend(id)),
       isCurrent: telegramCurrent,
+      onStatusInvalidated: provider => {
+        if (telegramCurrent()) eventHub.publish({
+          type: 'plugin_push', channel: HOST_IM_STATUS_INVALIDATED, ownerStamp: getActiveDataOwnerPushStamp(), payload: { provider },
+        });
+      },
       assertWritable() {
         const held = inputQueue.profileHoldReason();
         if (held) throw holdError(held);
@@ -2784,6 +2795,11 @@ const ipcRoute = createHostIpcRoute({
   instanceId,
   bindings: createHostIpcBindings({
     readDesktopGroups: () => groupEntry?.listDesktopGroups(),
+    readHarnessVersion: createHostHarnessVersionReader({
+      binaries: harnessBinaries, isRuntimeReady: () => runtime.state === 'ready' && agentGraph !== null,
+      profileDir,
+      manifestBaseUrl: () => process.env.XDT_CDN_BASE_URL?.trim() || readAuthEndpoints(resolveHostRegion()).cdnBaseUrl,
+    }),
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     taskProjections: {
       ...taskWriteAdmission,
@@ -3072,6 +3088,8 @@ const serverDeps = {
   // Coexistence plan A: while a desktop uses this profile, only reads, stops and answers reach the
   // handlers (service.mjs HOST_PATHS_ALLOWED_WHILE_HELD). A failed release reports its write error.
   profileHold: inputQueue.profileHoldReason,
+  profileHoldGeneration: inputQueue.profileHoldGeneration,
+  readOwnerStamp: getActiveDataOwnerPushStamp,
   browserBackend: (handler: keyof NonNullable<typeof platformTools>['browserSettings'], payload: unknown) => {
     if (!platformTools) throw new Error('HOST_RUNTIME_NOT_READY');
     return platformTools.browserSettings[handler](undefined, payload);
@@ -3589,7 +3607,7 @@ const serverDeps = {
   modelAccess: () => modelAccess?.sync.getStatus() ?? { state: 'idle', source: null, endpoint: null, accountTier: null },
   retryModelAccess: () => {
     if (!modelAccess) throw new Error('Model access is not initialized');
-    return modelAccess.sync.retry();
+    return modelAccess.retry();
   },
   codexRuntimeRoute: () => {
     if (!codexRuntime) throw new Error('Codex runtime is not available');
@@ -4046,17 +4064,17 @@ const loginFlow = createHostLoginFlow({
 
 const service = createHostService(serverDeps);
 const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient,
-  telegramControl: (body: Record<string, unknown>) => {
+  telegramControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');
-    return telegram.control(body);
+    return telegram.control(body, scope);
   },
-  feishuControl: (body: Record<string, unknown>) => {
+  feishuControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Feishu is unavailable');
-    return telegram.feishuControl(body);
+    return telegram.feishuControl(body, scope);
   },
-  discordControl: (body: Record<string, unknown>) => {
+  discordControl: (body: Record<string, unknown>, scope: ImControlScope) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Discord is unavailable');
-    return telegram.discordControl(body);
+    return telegram.discordControl(body, scope);
   },
   remoteControl: async (action: string, body: { deviceId?: string; publicKey?: unknown; label?: unknown; fingerprint?: unknown }) => {
     if (!deviceLink) throw new Error('Sign in and start the Host runtime first');

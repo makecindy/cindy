@@ -1,5 +1,6 @@
 import { openManagementAuthorization } from '../host-settings/managementAuthorization.js';
 import { registerCloudImCall } from '../host-settings/managementCalls.js';
+import { routePersonalImCall } from './clientImControl.js';
 /**
  * main/im/host.ts
  * ---------------------------------------------------------------------------
@@ -181,13 +182,14 @@ const host: IMHost = {
             return result;
           }
         : handler;
-      registerCloudImCall(channel, wrapped);
+      const routed = routePersonalImCall(channel, wrapped);
+      registerCloudImCall(channel, routed);
       // IM 凭证/配置通道(set-config/get-status/disconnect 等)全部是敏感面:
       // 统一在适配器入口验可信 app renderer, 包侧 handler 拿不到 event 也
       // 不会漏鉴权(review P1 — 不受信 WebContents 不得读 owner id/换 token)。
       ipcMain.handle(channel, (e, payload) => {
         assertTrustedAppRendererEvent(e);
-        return wrapped(payload);
+        return routed(payload);
       });
     },
     broadcast(channel, payload) {
@@ -330,7 +332,7 @@ export function createBotDiscordIM(
  * payload 在 store 内白名单校验, 未知字段/非法值一律丢弃。
  */
 export function registerTelegramBotConfigIpc(): void {
-  registerCloudImCall('feishuBot:reconnect', () => feishuIm.reconnect());
+  registerCloudImCall('feishuBot:reconnect', routePersonalImCall('feishuBot:reconnect', () => feishuIm.reconnect()));
   // 每个 handler 先验事件来自可信 app renderer(与 bootstrap 内敏感通道同口径):
   // 共享的 host.ipc.handle 适配器会丢弃 event, 所以这组通道直接走 ipcMain。
   // The same domain functions back the owner's cloud settings page (cloud:im-settings:v1).
@@ -373,10 +375,11 @@ export function registerTelegramBotConfigIpc(): void {
     },
   };
   for (const [channel, handler] of Object.entries(handlers)) {
-    registerCloudImCall(channel, handler);
+    const routed = routePersonalImCall(channel, handler);
+    registerCloudImCall(channel, routed);
     ipcMain.handle(channel, (e, payload) => {
       assertTrustedAppRendererEvent(e);
-      return handler(payload);
+      return routed(payload);
     });
   }
 }
@@ -424,6 +427,7 @@ wechatCompatibilityPolicy.subscribe((decision) => {
     log.warn('failed to apply personal WeChat compatibility policy');
   });
 });
+export const clientModeIm = createIM([wechatIm, dingtalkIm, wecomIm]);
 export const im = createIM([
   feishuIm,
   discordIm,

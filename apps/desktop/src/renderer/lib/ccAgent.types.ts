@@ -496,8 +496,6 @@ export interface Session {
   source?: SessionSource;
   /** 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。 */
   imChannel?: string | null;
-  /** 最近一条有效 user 消息是否由自动化任务发出（不含官方 IM hook）。 */
-  lastUserTurnFromAutomation?: boolean;
   /** This follow-up is also visible as an independent task. */
   sideChatPromoted?: true;
   /** Host-owned teammate link, also used by the existing history API. Display only. */

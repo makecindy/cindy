@@ -1,5 +1,6 @@
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
+import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
@@ -103,7 +104,7 @@ import type {
   AgentInputProjection,
   AgentInputQueuedMessage,
 } from '../../../shared/agentInputQueue.js';
-import { HOST_ONLY_AGENT_PREFIX, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind } from '../../../shared/agentInputQueue.js';
+import { HOST_ONLY_AGENT_PREFIX, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind, sanitizeSessionRefDevices } from '../../../shared/agentInputQueue.js';
 import { buildRemoteWorkerQueuedMessage, createOrcaRemoteWorkerRuntime, type RemoteWorkerTurnEnd } from '../orcaRemoteWorkerRuntime.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
 import {
@@ -3765,14 +3766,14 @@ describe('AgentInputCoordinator trusted session reference snapshots', () => {
     const h = createHarness();
     h.setScreenUserMessage(async () => ({
       action: 'rewrite',
-      text: 'compare cindy://session/replacement',
+      text: 'compare cindy://session/replacement?message=m-2',
       ghostId: 'ghost-1',
       ghostName: 'rewrite-test',
     }));
     h.coordinator.enqueue(
       'target-session',
-      makeItem('quoted-4', 'compare cindy://session/source-session', {
-        sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }],
+      makeItem('quoted-4', 'compare cindy://session/source-session?message=m-1', {
+        sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device', messageClientId: 'm-1' }],
         trustedSessionReferenceContexts: [trustedContext],
         sessionReferencesRequireTrustedSnapshot: true,
       }),
@@ -7911,6 +7912,29 @@ describe('AgentInputCoordinator send transaction', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // #16039: a local queue survives a home change after enqueue. Explicit retry
+  // uses the identical input and persists it only once after admission succeeds.
+  it('retains a home-rejected input until its original clientId can be retried', async () => {
+    const h = createHarness();
+    const sid = 'macbook-old-conversation';
+    h.sendToAgent.mockRejectedValueOnce(new Error(`[PRECONDITION_FAILED] ${SHADOWED_COMPANION_INPUT_MESSAGE}`));
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('original-client', 'Message for my companion'));
+    await flush();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      pendingQueue: [{ clientId: 'original-client' }],
+      error: expect.stringContaining(SHADOWED_COMPANION_INPUT_MESSAGE),
+      recovery: { kind: 'queue-head', clientId: 'original-client' },
+    });
+    expect(mocks.createMessage).not.toHaveBeenCalled();
+    h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+      .toEqual(['original-client', 'original-client']);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(mocks.createMessage).toHaveBeenCalledOnce();
   });
 
   it('rolls back every pre-accept send failure to the queue head and retries by typed recovery', async () => {
@@ -19305,10 +19329,10 @@ describe('Orca report durable recovery', () => {
     const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
     const start = source.indexOf('  const requireQueuedMessage = (');
     const end = source.indexOf('  ipcMain.handle(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL', start);
-    const parse = new Function('throwIpcError', 'requireSessionRefs', 'isDeviceLinkInvoke', 'sanitizeSourceMessageClientId', transpileModule(
+    const parse = new Function('throwIpcError', 'requireSessionRefs', 'sanitizeSessionRefDevices', 'isDeviceLinkInvoke', 'sanitizeSourceMessageClientId', transpileModule(
       `${source.slice(start, end)}\nreturn requireQueuedMessage;`,
       { compilerOptions: { target: ScriptTarget.ES2022 } },
-    ).outputText)((code: string) => { throw new Error(code); }, () => [], () => false, sanitizeSourceMessageClientId);
+    ).outputText)((code: string) => { throw new Error(code); }, () => [], sanitizeSessionRefDevices, () => false, sanitizeSourceMessageClientId);
     const h = createHarness({ canRestoreOrcaReport: async () => true });
     const parsed = parse(Object.assign(report(), { orcaReportDeliveryFence: true }));
     expect(parsed).not.toHaveProperty('orcaReportDeliveryFence');
