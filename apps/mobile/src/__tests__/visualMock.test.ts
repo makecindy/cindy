@@ -4,7 +4,9 @@ import { getRemoteResource, listRemoteCollection, normalizeRemoteCollectionItems
 import { invokePlugin } from '@/plugins/pluginClient';
 import { createPluginManagementClient } from '@/plugins/pluginManagementClient';
 import { pluginConsentPresentation } from '@/plugins/pluginConsentPresentation';
-import { projectHistoryView } from '@cindy/maker-shared/message-window';
+import { projectHistoryView, historyViewLeaves, type HistoryViewPage } from '@cindy/maker-shared/message-window';
+import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
+import { deriveMyQuestions } from '@/session/myQuestions';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { UI_MOCK_PROJECTS } from '@cindy/maker-shared/ui-mock';
 import { toDeviceListItems } from '@cindy/maker-shared/device-list';
@@ -218,6 +220,33 @@ it('generates a rename draft without changing the demo task title', async () => 
   expect(draft.title.trim()).not.toBe('');
   expect(draft.title).not.toBe(original.title);
   expect((await readSession()).title).toBe(original.title);
+});
+
+// Unit / my-questions visual verification: the actual mock transport must
+// expose a cursor and distinct older rows, with real source metadata and attachment-only inputs.
+it('pages the my-questions fixture and excludes messages from other senders', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const load = (before?: string) => link.invoke<HistoryViewPage<RemoteMessage>>(
+    mock.VISUAL_MOCK_DEVICE_ID, 'local-db:messages:view', ['ui-mock-my-questions', { before }]);
+  const latest = await load();
+  expect(latest.hasMore).toBe(true);
+  expect(latest.nextCursor).toBeTruthy();
+  const older = await load(latest.nextCursor!);
+  expect(older.hasMore).toBe(false);
+  const rows = (page: HistoryViewPage<RemoteMessage>) => historyViewLeaves(page.items)
+    .flatMap(item => item.type === 'messages' ? item.messages : []);
+  const allCurrent = deriveMyQuestions(buildMobileMessageRenderItems(rows(latest)));
+  const currentQuestions = allCurrent.filter(q => q.isOwn);
+  expect(allCurrent.filter(q => !q.isOwn)).toHaveLength(3);
+  const allQuestions = deriveMyQuestions(buildMobileMessageRenderItems([...rows(older), ...rows(latest)])).filter(q => q.isOwn);
+  expect(currentQuestions).toEqual(expect.arrayContaining([
+    expect.objectContaining({ preview: '白屏截图.png', attachmentKind: 'image' }),
+    expect.objectContaining({ preview: '登录页排查记录.md', attachmentKind: 'file' }),
+  ]));
+  expect(currentQuestions.some(q => /Worker 的回报|插件来信|已完成桌面侧回归/.test(q.preview))).toBe(false);
+  expect(allQuestions.length).toBeGreaterThan(currentQuestions.length);
+  expect(allQuestions.slice(-currentQuestions.length).map(q => q.clientId)).toEqual(currentQuestions.map(q => q.clientId));
 });
 
 it('projects imported history rows without falling back to synthetic messages', async () => {
