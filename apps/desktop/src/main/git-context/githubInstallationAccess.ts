@@ -13,6 +13,7 @@ export async function githubInstallationAccess(
   readToken: () => Promise<string | null>,
   fetch: typeof globalThis.fetch,
   isCurrent: () => boolean,
+  limits?: { maxPages: number; maxInstallations: number },
 ): Promise<GithubAppAccess> {
   try {
     const token = await readToken();
@@ -31,18 +32,25 @@ export async function githubInstallationAccess(
     };
     const installations = new Map<number, GithubInstallationAccess>();
     for (let page = 1; ; page++) {
+      if (limits && page > limits.maxPages) return { status: 'unavailable' };
       const data = await get('/user/installations?per_page=100&page=' + page);
       if (!Array.isArray(data.installations)) throw new Error('Invalid installation list');
+      const total: unknown = data.total_count;
+      if (limits && typeof total === 'number' && Number.isSafeInteger(total) && total > limits.maxInstallations) {
+        return { status: 'unavailable' };
+      }
       for (const item of data.installations as Installation[]) {
         const owner = item.account?.login ?? item.account?.slug;
         if (!Number.isSafeInteger(item.id) || !owner || !item.app_slug ||
             !['all', 'selected'].includes(item.repository_selection) || !item.permissions) {
           throw new Error('Invalid installation');
         }
+        if (limits && !installations.has(item.id) && installations.size >= limits.maxInstallations) return { status: 'unavailable' };
         installations.set(item.id, { id: item.id, owner, app: item.app_slug, selection: item.repository_selection,
           suspended: Boolean(item.suspended_at), permissions: item.permissions, visibleRepositories: null });
       }
-      if (data.installations.length < 100) break;
+      if (data.installations.length < 100
+        || (limits && Number.isSafeInteger(total) && installations.size === total)) break;
     }
     for (const item of installations.values()) {
       if (!isCurrent()) return { status: 'unavailable' };

@@ -8,6 +8,7 @@
  * or function captured at startup (architecture-invariants: ports are forwarding closures).
  */
 
+import type { HostGithubAssemblyPorts } from './git-github.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 
 export interface HostAssemblyEvent {
@@ -27,6 +28,7 @@ export interface HostAssemblyEvent {
 export interface HostAssemblyContext {
   /** The profile directory this Host serves; fixed for the process. */
   readonly profileDir: string;
+  readonly github: HostGithubAssemblyPorts;
   /** The signed-in owner at call time; null before sign-in. */
   readonly ownerId: () => string | null;
   /** Refuses a write while the desktop holds the profile (main.ts assertHostIpcWritable). */
@@ -38,6 +40,7 @@ export interface HostAssemblyContext {
 /** The main.ts state the context forwards to. */
 export interface HostAssemblySources {
   readonly profileDir: string;
+  readonly github: HostGithubAssemblyPorts;
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
@@ -46,6 +49,7 @@ export interface HostAssemblySources {
 export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
   return {
     profileDir: sources.profileDir,
+    github: sources.github,
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
     publish: (event) => {
