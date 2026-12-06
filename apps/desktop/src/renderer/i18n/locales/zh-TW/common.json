@@ -854,6 +854,10 @@
         "clear": "看全部",
         "only": "只看 {{name}}"
       },
+      "col": {
+        "unitPrice": "綜合單價/MTok",
+        "unitPriceTooltip": "只計有估算金額的用量：估算金額 ÷ token（含快取讀取與寫入），以每百萬 token 計。快取命中率越高，通常越低。"
+      },
       "byParty": {
         "title": "按人",
         "col": {
@@ -20287,6 +20291,16 @@
         "unresolvedLabel": "未解決的 review 評論",
         "checks": "檢查",
         "following": "跟進中",
+        "comments": "留言",
+        "unresolvedCount": "{{count}} 未解決",
+        "approvals": "審核",
+        "running": "執行中",
+        "queued": "排隊中",
+        "review": {
+          "approved": "已核准",
+          "changesRequested": "要求修改",
+          "reviewRequired": "等待審核"
+        },
         "checksTotal": "共 {{count}} 項",
         "failed": "失敗",
         "passed": "通過",

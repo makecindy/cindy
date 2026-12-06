@@ -492,6 +492,21 @@ describe('BotGroupChatView', () => {
     } finally { get.mockRestore(); mocks.ownerGeneration = initial; }
   });
 
+  it('reads a known local group once without a redundant cacheOnly read', async () => {
+    const localGroup = detail({ messages: [msg({ content: 'Local SQLite group message' })] });
+    delete (localGroup as { serverBacked?: boolean }).serverBacked;
+    window.electronAPI.maker.listBotGroups = vi.fn(async () => ({ ok: true as const, groups: [localGroup] }));
+    refreshBotGroups();
+    await waitFor(() => expect(getBotGroupListSnapshot().groups.some(g => g.id === localGroup.id)).toBe(true));
+
+    const get = vi.spyOn(window.electronAPI.maker, 'getBotGroup').mockResolvedValue({ ok: true, group: localGroup });
+    try {
+      renderView();
+      expect(await screen.findByText('Local SQLite group message')).toBeTruthy();
+      expect(get.mock.calls).toEqual([[localGroup.id, undefined]]);
+    } finally { get.mockRestore(); }
+  });
+
   // Review 4362888100: main group and thread timelines own separate scroll roots.
   it.each(['group', 'thread'])('sanitizes selection copy in the real %s timeline', async (timeline) => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });

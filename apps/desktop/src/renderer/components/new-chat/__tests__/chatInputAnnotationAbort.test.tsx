@@ -248,6 +248,23 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, t
   return { ...view, props };
 }
 
+it('reports a leading slash when pasted over selected draft text', async () => {
+  supplyRangeGeometry();
+  const onComposerTyping = vi.fn();
+  renderComposer({ onComposerTyping });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => {
+    h.editor!.commands.setContent('<p>draft</p>');
+    h.editor!.commands.selectAll();
+  });
+  onComposerTyping.mockClear();
+  fireEvent.paste(h.editor!.view.dom, { clipboardData: {
+    items: [], getData: (format: string) => format === 'text/plain' ? '/help' : '',
+  } });
+  expect(onComposerTyping).toHaveBeenCalledWith(true);
+  expect(h.editor!.getText()).toBe('/help');
+});
+
 // #13622 / unit: exercise the real editor, send dispatch and queue serialization.
 // With nine distinct links the old composer reached the enqueue port and briefly
 // cleared the draft. The fake port models the current IPC limit without reading sessions.

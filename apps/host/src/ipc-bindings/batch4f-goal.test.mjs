@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -20,6 +20,8 @@ import { messages, sessionGoals, sessions } from '../../../desktop/src/main/loca
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
+import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
+import { SILENT_STOP_RESUME_PROMPT } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createHostGoalRuntime } from '../agent/goal-runtime.ts';
@@ -44,12 +46,15 @@ const TOKEN = 'fixture-token';
 const logger = { info() {}, warn() {}, error() {} };
 const deferred = () => Promise.withResolvers();
 
-async function fixture(context, gitSnapshot) {
+async function fixture(context, gitSnapshot, { silentStopEnabled = true } = {}) {
   const t = lifoCleanup(context);
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-goal-http-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   configureUserDataDir(root);
   configureAppDataDir(path.join(root, 'app-data'));
+  if (!silentStopEnabled) {
+    writeFileSync(path.join(root, SILENT_STOP_AUTO_RESUME_SETTINGS_FILE), JSON.stringify({ enabled: false }));
+  }
   let onRouteWait = () => {};
   setSessionRouteLockImplementation((id, run, stage, signal) => {
     onRouteWait(id);
@@ -108,6 +113,8 @@ async function fixture(context, gitSnapshot) {
   const queueHooks = hostRuntimeSelectionQueueHooks(() => selection, { isSessionRestarting: () => false });
   const queue = createInputQueue({
     ...queueHooks,
+    userDataDir: () => root,
+    hasAssistantProgressAfter: async () => true,
     getGitSnapshot: () => gitSnapshot,
     getMaker: () => maker, getOwner: () => queueOwner, readSession: async id => ({ ...row, id }),
     admitLocalRoute: async () => {}, readAuthorizationHistory: async () => [], sent: () => {},
@@ -314,6 +321,48 @@ test('Goal waits for a Git baseline before each dispatch and discards a refused 
   assert.equal((await f.stop()).status, 200);
 });
 
+for (const continues of [true, false]) {
+  test('Goal accounts for silent-stop only at logical completion (continues=' + continues + ')', { timeout: 10_000 }, async t => {
+    const snapshots = [];
+    const f = await fixture(t, {
+      onTurnStart() { snapshots.push('start'); },
+      onTurnEnd() { snapshots.push('end'); },
+      onTurnAbort() { snapshots.push('abort'); },
+      onSessionClosed() {},
+    }, { silentStopEnabled: continues });
+    f.queue.noteSilentStopUserSend(TASK);
+    assert.equal((await f.set()).status, 200);
+    const stream = new AbortController();
+    t.after(() => stream.abort());
+    const response = await f.connect(stream.signal);
+    const next = deferred();
+    t.after(f.maker.onSent(() => next.resolve()));
+    const first = { sessionInstanceId: f.live.instanceId, sessionTurnGeneration: f.live.generation,
+      turnOrigin: f.live.getCurrentTurnOrigin(), turnScope: 'foreground' };
+    f.live.emit({ type: 'text', data: { text: continues ? 'partial' : '{"goal_status":"blocked","reason":"fixture"}' }, ...first });
+    f.live.emit({ type: 'status', data: { isRunning: false, tokenUsage: 7 }, ...first });
+    f.live.emit({ type: 'done', data: { silentStop: true }, ...first });
+    assert.deepEqual(snapshots, ['start']);
+    assert.equal((await f.read()).body.result?.turnsUsed, 0);
+    if (continues) {
+      await next.promise;
+      assert.equal(f.live.sent[1], SILENT_STOP_RESUME_PROMPT);
+      const second = { ...first, sessionTurnGeneration: f.live.generation };
+      f.live.emit({ type: 'text', data: { text: '{"goal_status":"blocked","reason":"fixture"}', isFinal: true }, ...second });
+      f.live.emit({ type: 'text', data: { text: '{"goal_status":"blocked","reason":"stale"}', isFinal: true }, ...first });
+      f.live.emit({ type: 'status', data: { isRunning: false, tokenUsage: 11 }, ...second });
+      f.live.emit({ type: 'done', data: {}, ...second });
+    }
+    const update = (await readGoalPush(response)).payload.goal;
+    assert.equal(update?.status, 'blocked');
+    assert.equal(update?.lastReason, 'fixture');
+    assert.equal(update?.turnsUsed, 1);
+    assert.equal(update?.tokensUsed, continues ? 18 : 7);
+    assert.equal(f.live.sent.length, continues ? 2 : 1);
+    assert.deepEqual(snapshots, ['start', 'end']);
+  });
+}
+
 test('hold during the first dispatch leaves the Goal row and messages untouched', { timeout: 10_000 }, async t => {
   const snapshots = [];
   const f = await fixture(t, {
@@ -337,6 +386,8 @@ test('hold during the first dispatch leaves the Goal row and messages untouched'
   assert.equal(f.live.sent.length, 0);
   assert.equal(f.a.client.drizzle.select().from(messages).all().length, 0);
   assert.deepEqual(f.pushes, []);
+  assert.deepEqual(snapshots, ['start', 'abort']);
+  terminal(f.live);
   assert.deepEqual(snapshots, ['start', 'abort']);
 });
 

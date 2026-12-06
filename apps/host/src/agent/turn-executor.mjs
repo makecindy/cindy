@@ -216,8 +216,10 @@ export function createTurnExecutor(deps) {
       if (git.ended) return;
       git.ended = true;
       void snapshot?.onTurnEnd(sessionId);
-    } else if (kind === 'abort') {
-      if (git.aborted || git.ended) return;
+    } else if (kind === 'abort' || kind === 'discard') {
+      if (git.ended) return;
+      if (kind === 'discard') git.ended = true;
+      if (git.aborted) return;
       git.aborted = true;
       snapshot?.onTurnAbort(sessionId);
     } else {
@@ -294,10 +296,15 @@ export function createTurnExecutor(deps) {
   function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null) {
     if (turn.terminal) return turn.settlement;
     turn.terminal = true;
+    if (!event && turn.silentStopDoneAt !== undefined && turn.goalSilentStop
+      && !turn.abortRequested && !deps.isStoppingRuntime()) {
+      turn.observeGoalEvent?.(turn.goalSilentStop, 'settled-segment');
+      settleGitBaseline(sessionId, turn, 'end');
+    }
     // A stop the engine acknowledged without a terminal event: the engines' stop paths end in a
     // done on the desktop, which takes the after-edit savepoint there.
     if (!event && !error && turn.abortRequested && !deps.isStoppingRuntime()) {
-      settleGitBaseline(sessionId, turn, turn.assertMarkerCurrent && !turn.goalReservation ? 'abort' : 'stopped');
+      settleGitBaseline(sessionId, turn, turn.assertMarkerCurrent && !turn.goalReservation ? 'discard' : 'stopped');
     }
     // A silent stop that did not continue ended at its done (silent-stop.ts), as the desktop marks it there.
     turn.endedAt = turn.silentStopDoneAt ?? Date.now();
@@ -731,6 +738,15 @@ export function createTurnExecutor(deps) {
           recordTurnUsage(session, event, history, undefined);
           return;
         }
+        if (turn.observeGoalEvent && event.sessionInstanceId === session.instanceId
+          && event.sessionTurnGeneration === turn.generation) {
+          if (silentStop?.isScheduled(event)) {
+            turn.goalSilentStop = event;
+            turn.observeGoalEvent(event, 'segment');
+          } else {
+            turn.observeGoalEvent(event);
+          }
+        }
       }
       if (event.turnScope === 'background') noteBackgroundActivity(session, event);
       if (event.type === 'compact_boundary') wireNotes.reset(sessionId);
@@ -816,7 +832,8 @@ export function createTurnExecutor(deps) {
           hold: deps.isAutoResumeHeld?.(sessionId) === true });
       }
       // Desktop takes the after-edit savepoint once the event is delivered (sessionEventDelivery.ts).
-      if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) settleGitBaseline(sessionId, turn, 'end');
+      if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)
+        && (!turn.goalReservation || !silentStop?.isScheduled(event))) settleGitBaseline(sessionId, turn, 'end');
       if (isTerminalTurnErrorEvent(event)) settleGitBaseline(sessionId, turn, 'abort');
       // The terminal stage's usage target (finish, settleTurnBoundary), for the recorders below.
       const usageSlot = { consumed: undefined };
@@ -1531,14 +1548,15 @@ export function createTurnExecutor(deps) {
       const turn = turns.get(id);
       if (turn?.direct && turn.running) await finish(id, turn);
     },
-    reserveGoalTurn(id, session, generation) {
+    reserveGoalTurn(id, session, generation, observe) {
       const turn = turns.get(id);
       if (!turn?.direct || turn.session !== session || !turn.running || turn.terminal) {
         throw new Error('Goal turn reservation is no longer current');
       }
       turn.generation = generation;
       const { promise: settled, resolve } = Promise.withResolvers();
-      turn.goalReservation = { session, generation, settled };
+      turn.goalReservation = { session, get generation() { return turn.generation; }, settled };
+      turn.observeGoalEvent = observe;
       turn.confirmGoalSettlement = resolve;
       pendingGoalTurns.set(id, turn);
       return turn.goalReservation;
@@ -1589,7 +1607,7 @@ export function createTurnExecutor(deps) {
           || (!assertAdmission && turn.generation !== generation)) return;
         const live = deps.getMaker()?.getSession(id);
         if (live && live !== session) return;
-        if (assertMarkerCurrent) settleGitBaseline(id, turn, 'abort');
+        if (assertMarkerCurrent) settleGitBaseline(id, turn, 'discard');
         if (!turn.running || turn.terminal) return;
         try { assertAdmission?.(); }
         catch { turn.withdrawnOnBoundary = true; }

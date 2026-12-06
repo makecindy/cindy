@@ -21,6 +21,7 @@ vi.mock('../worktree/worktreeStore', () => ({
   set: async (id: string, meta: WorktreeMeta) => {
     metadata.set(id, meta);
   },
+  captureOwnerStamp: () => ({ dataOwnerId: 'test-owner', ownerGeneration: 1 }),
   del: (id: string) => metadata.delete(id),
 }));
 vi.mock('../worktree/runtimeLeases', () => ({

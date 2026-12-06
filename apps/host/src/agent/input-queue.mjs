@@ -824,9 +824,9 @@ export function createInputQueue(deps) {
             check();
             return await dispatch(
               session, routeSignal, check, () => { accepted = true; },
-              generation => {
+              (generation, observe) => {
                 check();
-                reservation = executor.reserveGoalTurn(id, session, generation);
+                reservation = executor.reserveGoalTurn(id, session, generation, observe);
                 return reservation;
               },
             );

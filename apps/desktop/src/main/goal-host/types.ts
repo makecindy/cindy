@@ -182,6 +182,8 @@ export interface GoalTurnReservation {
   readonly settled: Promise<void>;
 }
 
+export type GoalTurnEventObserver = (event: AgentEvent, phase?: 'segment' | 'settled-segment') => void;
+
 /** GoalController 注入依赖。 */
 export interface GoalControllerDeps {
   storage: GoalStorageLike;
@@ -193,7 +195,8 @@ export interface GoalControllerDeps {
     signal: AbortSignal,
     dispatch: (
       session: SessionLike, signal: AbortSignal, assertCurrent: () => void,
-      noteAccepted: () => void, noteReserved: (generation: number) => GoalTurnReservation,
+      noteAccepted: () => void,
+      noteReserved: (generation: number, observe: GoalTurnEventObserver) => GoalTurnReservation,
     ) => Promise<SessionSendResult | undefined>,
   ) => Promise<SessionSendResult | undefined>;
   afterTurnPersistence?: (reservation: GoalTurnReservation, finish: () => Promise<void>) => void;

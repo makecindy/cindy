@@ -6,6 +6,21 @@
       "merged": "Integrado",
       "closed": "Fechado"
     },
+    "details": {
+      "comments": "Comentários",
+      "unresolvedCount": "{{count}} por resolver",
+      "approvals": "Aprovações",
+      "approved": "Aprovado",
+      "changesRequested": "Alterações pedidas",
+      "reviewRequired": "Revisão necessária",
+      "running": "Em execução",
+      "queued": "Em fila",
+      "openProvider": "Abrir no {{provider}}",
+      "checks": "Verificações",
+      "passed": "Aprovadas",
+      "failed": "Falhas",
+      "skipped": "Ignoradas ou neutras"
+    },
     "statusUnavailable": "Estado ainda não carregado",
     "title": "Gerir ligações de PR",
     "hint": "Até 3 no cabeçalho; os PRs fixados aparecem primeiro",

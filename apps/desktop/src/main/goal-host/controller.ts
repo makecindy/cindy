@@ -38,6 +38,7 @@ import {
   TERMINAL_GOAL_STATUSES,
   type GoalControllerDeps,
   type GoalTurnReservation,
+  type GoalTurnEventObserver,
   type GoalState,
   type GoalStatus,
   type GoalStatusPayload,
@@ -1876,18 +1877,22 @@ export class GoalController {
       // session 被 agent switch 换掉了 → 迁移 listener 到新对象。
       try { this.unsubscribers.get(sessionId)?.(); } catch { /* ignore */ }
     }
-    const off = session.onEvent((event) => {
-      try {
-        this.onEvent(session, event);
-      } catch (e) {
-        this.deps.logger.error('[goal] event handler threw', { sessionId, error: String(e) });
-      }
-    });
+    const off = this.deps.withGoalTurn ? () => {} : session.onEvent(this.observeTurnEvents(session));
     this.unsubscribers.set(sessionId, off);
     this.listenerSessions.set(sessionId, session);
   }
 
-  private onEvent(session: SessionLike, event: AgentEvent): void {
+  private observeTurnEvents(session: SessionLike): GoalTurnEventObserver {
+    return (event, phase) => {
+      try {
+        this.onEvent(session, event, phase);
+      } catch (error) {
+        this.deps.logger.error('[goal] event handler threw', { sessionId: session.id, error: String(error) });
+      }
+    };
+  }
+
+  private onEvent(session: SessionLike, event: AgentEvent, phase?: Parameters<GoalTurnEventObserver>[1]): void {
     if (this.disposed || event.turnScope === 'background') return;
     const sessionId = session.id;
     let turn = this.turns.get(sessionId);
@@ -1948,23 +1953,21 @@ export class GoalController {
       }
       case 'done': {
         if (isTurnContinuationBoundaryEvent(event)) return;
+        const usage = (event.data as { usage?: { promptTokens?: number; completionTokens?: number } } | null)?.usage;
+        if (phase !== 'settled-segment' && usage &&
+          (typeof usage.promptTokens === 'number' || typeof usage.completionTokens === 'number')) {
+          turn.tokensThisTurn = turn.continuationTokens + Math.max(0, (usage.promptTokens ?? 0) + (usage.completionTokens ?? 0));
+        }
+        if (phase === 'segment') {
+          turn.continuationTokens = turn.tokensThisTurn;
+          return;
+        }
         // AgentInputCoordinator releases the input boundary on the same terminal
         // event and may immediately start a queued user turn. Drop Goal ownership
         // synchronously here, before finalizeTurn awaits storage, so Clear cannot
         // mistake that new user turn for the completed Goal turn and abort it.
         if (event.turnOrigin?.kind === 'goal') {
           this.goalTurnsInFlight.delete(sessionId);
-        }
-        // Codex 的 per-turn 真实用量在 done.data.usage(promptTokens/completionTokens,
-        // 见 maker-core codex/index.ts task_complete:"永远是 per-turn 增量")。优先用它覆盖
-        // status 带来的累积上下文快照,避免 Codex 目标的 token 预算随上下文增长过早触顶。
-        // Claude 的 done.data 是 SDKResultMessage(usage 走 input_tokens/output_tokens),无
-        // promptTokens/completionTokens → 不命中,沿用上面 status 的 per-turn tokenUsage。
-        const u = (event.data as { usage?: { promptTokens?: number; completionTokens?: number } } | null)?.usage;
-        if (u && (typeof u.promptTokens === 'number' || typeof u.completionTokens === 'number')) {
-          turn.tokensThisTurn =
-            turn.continuationTokens +
-            Math.max(0, (u.promptTokens ?? 0) + (u.completionTokens ?? 0));
         }
         this.settleTerminal(sessionId, turn, event, false);
         return;
@@ -2911,7 +2914,8 @@ export class GoalController {
       }
       const dispatch = async (
         session: SessionLike, signal: AbortSignal, assertCurrent: () => void,
-        noteAccepted?: () => void, noteReserved?: (generation: number) => GoalTurnReservation,
+        noteAccepted?: () => void,
+        noteReserved?: (generation: number, observe: GoalTurnEventObserver) => GoalTurnReservation,
       ) => {
         if (!isCurrentLifecycle()) return;
         restoringSession = false;
@@ -2974,7 +2978,7 @@ export class GoalController {
             planMode: false,
             onTurnReserved: noteReserved && (generation => {
               if (!isCurrentDispatch()) throw new GoalUpdateSupersededError();
-              accumulator.reservation = noteReserved(generation);
+              accumulator.reservation = noteReserved(generation, this.observeTurnEvents(session));
             }),
             // Session.send 只在 vendor dispatch 前的最后一个同步边界调用它。不能等
             // send Promise 返回后才登记：派发调用尚未返回时用户点清除，clearGoal 必须
