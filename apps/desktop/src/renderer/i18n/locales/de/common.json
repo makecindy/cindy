@@ -10625,6 +10625,8 @@
         "updateRequired": "Aktualisiere Cindy auf {{device}}, um die Plugins zu lesen.",
         "fileInstallUnavailable": "Auf {{device}} lassen sich derzeit keine Plugins aus einer Datei installieren. Aktivierung und Genehmigung bereits installierter Plugins bleiben erhalten. Plugins, die einen Browser benötigen, können vorübergehend nicht ausgeführt werden.",
         "managingTarget": "Verwaltung von {{device}}",
+        "managingDeviceCaption": "Fernverwaltung",
+        "managingCloudCaption": "Verwaltung von Cloud Cindy",
         "managingDescription": "Änderungen werden auf diesem Computer gespeichert.",
         "viewingTarget": "Auf {{device}} installiert",
         "unsupported": "Die Cindy-Version auf {{device}} unterstützt noch keine Fernverwaltung. Hier siehst du die installierten Plugins. Um Plugins zu installieren, zu aktualisieren, zu deinstallieren, zu aktivieren, zu deaktivieren oder zu konfigurieren und Projekteinstellungen zu verwalten, aktualisiere Cindy auf dem Zielcomputer.",

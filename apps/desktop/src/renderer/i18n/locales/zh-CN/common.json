@@ -10562,6 +10562,8 @@
         "updateRequired": "请在 {{device}} 上更新 Cindy，再读取插件列表。",
         "fileInstallUnavailable": "{{device}} 暂时不能从文件安装插件。已安装插件的启用和批准状态保持不变，需要浏览器的插件暂时无法运行。",
         "managingTarget": "正在管理「{{device}}」",
+        "managingDeviceCaption": "正在远程管理",
+        "managingCloudCaption": "正在管理云端 Cindy",
         "managingDescription": "更改将保存在这台电脑上。",
         "viewingTarget": "「{{device}}」的已装插件",
         "unsupported": "「{{device}}」的 Cindy 版本尚不支持远程管理。当前可查看它的已装插件；如需安装、升级、卸载、启停、配置或项目管理，请先在该电脑更新 Cindy。",

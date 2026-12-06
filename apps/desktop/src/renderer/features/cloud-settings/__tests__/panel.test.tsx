@@ -637,14 +637,27 @@ describe('cloud settings page chrome', () => {
       />,
     );
     const target = document.querySelector('[data-settings-managed-target]')!;
-    expect(target.textContent).toBe('Studio Mac');
+    // Says it is managing another computer, so the name never reads as this computer's own
+    // once the notice above the content has scrolled away.
+    expect(target.textContent).toBe('settings.ghosts.remote.managingDeviceCaptionStudio Mac');
     expect(target.getAttribute('aria-label')).toBe('settings.ghosts.remote.managingTarget');
     expect(target.closest('aside')).toBeTruthy();
+    // A long name is cut to the sidebar width rather than wrapping or widening it.
+    const label = target.querySelector('[data-settings-managed-target-name]')!;
+    expect(label.lastElementChild!.className).toContain('truncate');
     const names = screen.getAllByRole('tab').map((tab) => tab.textContent);
     const at = (name: string) => names.indexOf(name);
     expect(at('remoteDevice.schedules.title')).toBeGreaterThan(at('settings.tabs.computerUse'));
     expect(at('remoteDevice.schedules.title')).toBeLessThan(at('settings.tabs.storage'));
     expect(at('settings.tabs.about')).toBeGreaterThan(at('remoteDevice.schedules.title'));
+  });
+  it('says a cloud instance is being managed when the target is one', () => {
+    render(
+      <CloudSettingsPanel name="Cloud A" target="cloud" client={bare()} online onBack={vi.fn()} />,
+    );
+    expect(document.querySelector('[data-settings-managed-target]')!.textContent).toBe(
+      'settings.ghosts.remote.managingCloudCaptionCloud A',
+    );
   });
   it('keeps the provider and IM categories in place before the instance answers', () => {
     panel({ online: false, connecting: true });

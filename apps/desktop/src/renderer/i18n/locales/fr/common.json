@@ -10725,6 +10725,8 @@
         "updateRequired": "Mettez Cindy à jour sur {{device}} pour lire ses plugins.",
         "fileInstallUnavailable": "{{device}} ne peut pas installer de plugins depuis un fichier pour le moment. L’état d’activation et d’approbation des plugins installés est conservé. Les plugins qui nécessitent un navigateur ne peuvent temporairement pas fonctionner.",
         "managingTarget": "Gestion de {{device}}",
+        "managingDeviceCaption": "Gestion à distance",
+        "managingCloudCaption": "Gestion de Cloud Cindy",
         "managingDescription": "Les modifications sont enregistrées sur cet ordinateur.",
         "viewingTarget": "Installé sur {{device}}",
         "unsupported": "La version de Cindy sur {{device}} ne prend pas encore en charge la gestion à distance. Vous pouvez voir ici ses plugins installés. Pour installer, mettre à jour, désinstaller, activer, désactiver ou configurer des plugins et gérer les paramètres des projets, mettez à jour Cindy sur cet ordinateur.",

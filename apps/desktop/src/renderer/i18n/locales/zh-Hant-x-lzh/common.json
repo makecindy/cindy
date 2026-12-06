@@ -10548,6 +10548,8 @@
         "updateRequired": "請於 {{device}} 更新 Cindy，乃可讀插件之錄。",
         "fileInstallUnavailable": "{{device}} 暫不得由檔案安裝法器。既裝法器之啟用及批准照舊，須用瀏覽器者暫不能行。",
         "managingTarget": "方理「{{device}}」",
+        "managingDeviceCaption": "方遙理",
+        "managingCloudCaption": "方理雲端 Cindy",
         "managingDescription": "變更將存於此機。",
         "viewingTarget": "「{{device}}」已納之法器",
         "unsupported": "「{{device}}」之 Cindy 版本尚不支援遠端管理。今可觀其已納之法器；若欲安裝、升級、解除安裝、啟用、停用、設定或理案，請先於彼機更新 Cindy。",

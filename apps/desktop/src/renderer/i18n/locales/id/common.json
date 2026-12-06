@@ -10610,6 +10610,8 @@
         "updateRequired": "Perbarui Cindy di {{device}} untuk membaca Plugin-nya.",
         "fileInstallUnavailable": "{{device}} belum bisa memasang Plugin dari berkas saat ini. Plugin yang terpasang tetap mempertahankan pengaturan aktif dan persetujuannya. Plugin yang memerlukan browser belum bisa berjalan untuk sementara.",
         "managingTarget": "Mengelola “{{device}}”",
+        "managingDeviceCaption": "Mengelola dari jarak jauh",
+        "managingCloudCaption": "Mengelola Cindy cloud",
         "managingDescription": "Perubahan disimpan di komputer ini.",
         "viewingTarget": "Plugin terpasang di “{{device}}”",
         "unsupported": "Versi Cindy di {{device}} belum mendukung pengelolaan dari jarak jauh. Di sini kamu bisa melihat Plugin yang terpasang di sana. Untuk memasang, memperbarui, menghapus, mengaktifkan, menonaktifkan, atau mengonfigurasi Plugin serta mengelola pengaturan proyek, perbarui Cindy di komputer tersebut.",

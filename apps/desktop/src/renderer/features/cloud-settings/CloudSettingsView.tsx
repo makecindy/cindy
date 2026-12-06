@@ -15,10 +15,11 @@ import {
   useOutletContext,
 } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { CalendarClock, Cloud, Laptop, MoreHorizontal, type LucideIcon } from 'lucide-react';
+import { CalendarClock, Cloud, Laptop, MoreHorizontal } from 'lucide-react';
 import { isCloudDeviceId } from '@cindy/device-link';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
 import {
   CatalogManagementNotice,
   PLUGIN_MANAGEMENT_FRAME_CLASS,
@@ -108,11 +109,11 @@ export function CloudSettingsPanel({
   schedules,
   connecting = false,
   ignoreCisPause = false,
-  targetIcon: TargetIcon = Laptop,
+  target = 'device',
 }: {
   name: string;
-  /** The mark beside the managed computer's name at the top of the left nav. */
-  targetIcon?: LucideIcon;
+  /** What is being managed, for the label and mark above the left nav: another desktop or a cloud instance. */
+  target?: 'device' | 'cloud';
   client: CloudSettingsClient;
   online: boolean;
   /** The instance's availability has not been read yet: not offline, just not known. */
@@ -655,17 +656,33 @@ export function CloudSettingsPanel({
             // Which computer every category below changes, whatever the tab or scroll position
             // (the notice above the content scrolls away with it).
             context={
-              <div className="-mt-2 px-3 pb-1">
-                <span
-                  data-settings-managed-target
-                  role="note"
-                  title={t('settings.ghosts.remote.managingTarget', { device: name })}
-                  aria-label={t('settings.ghosts.remote.managingTarget', { device: name })}
-                  className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full bg-[var(--surface-chip)] px-2.5 text-13 font-medium text-[var(--text-secondary)]"
-                >
-                  <TargetIcon size={14} aria-hidden className="shrink-0" />
-                  <span className="min-w-0 truncate">{name}</span>
+              <div
+                data-settings-managed-target
+                role="note"
+                aria-label={t('settings.ghosts.remote.managingTarget', { device: name })}
+                className="-mt-2 flex min-w-0 flex-col items-start gap-1 px-3 pb-1"
+              >
+                <span aria-hidden className="px-1 text-12 font-medium leading-[1.33] text-[var(--text-tertiary)]">
+                  {t(
+                    target === 'cloud'
+                      ? 'settings.ghosts.remote.managingCloudCaption'
+                      : 'settings.ghosts.remote.managingDeviceCaption',
+                  )}
                 </span>
+                <Tip text={name} side="bottom">
+                  <span
+                    aria-hidden
+                    data-settings-managed-target-name
+                    className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full bg-[var(--surface-chip)] px-2.5 text-13 font-medium text-[var(--text-secondary)]"
+                  >
+                    {target === 'cloud' ? (
+                      <Cloud size={14} aria-hidden className="shrink-0" />
+                    ) : (
+                      <Laptop size={14} aria-hidden className="shrink-0" />
+                    )}
+                    <span className="min-w-0 truncate">{name}</span>
+                  </span>
+                </Tip>
               </div>
             }
           >
@@ -1197,7 +1214,7 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
         <CloudSettingsPanel
           key={scope}
           name={name}
-          targetIcon={Cloud}
+          target="cloud"
           plugins={
             Plugins &&
             ((active) => (
