@@ -2394,13 +2394,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               && !['STALE_EXECUTOR', 'STALE_EXECUTION', 'EXECUTION_EXPIRED'].includes(code);
             const permanentUpload = code === 'MEDIA_UPLOAD_FAILED' && status !== undefined
               && status >= 400 && status < 500 && ![408, 429].includes(status);
-            if (ordinaryReply && filePreparationFailed && fileRefusedHere(error) && !hasReplyImages(text)) {
+            const safeReply = replyFileLinks(text);
+            if (ordinaryReply && filePreparationFailed && fileRefusedHere(error) && !hasReplyImages(safeReply.text)) {
               // A local path can become unavailable after the Agent emitted its
               // reply (for example, it points outside the task directory). The
               // path must remain unreadable and unuploadable, but losing the
               // whole message turns an attachment problem into a misleading
               // runtime failure. Keep the safe Markdown text and omit files.
-              contentText = replyFileLinks(text).text;
+              contentText = safeReply.text;
               produced.length = 0;
               files = [];
             } else {

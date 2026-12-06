@@ -57,9 +57,25 @@ function replyImageReferences(text: string): ReplyImageReference[] {
   });
 }
 
-/** Preserve both Markdown images and final cindy-ui image nodes on file-only refusal. */
+/** Detect final image nodes without resolving their sources.
+ * Source validation belongs to image preparation; a refused local source must not make
+ * this guard throw and strand an otherwise terminal group reply in its retry loop.
+ */
 export function hasReplyImages(text: string): boolean {
-  return replyImageReferences(text).length > 0;
+  if (taskImageReferences(text).length > 0) return true;
+  for (const part of splitRichAnswer(text)) {
+    if (part.kind === 'markdown') continue;
+    const doc = new RichAnswerStream().update(part.source, true);
+    if (doc.issues) continue;
+    const hasImage = (id: string): boolean => {
+      const node = doc.nodes.get(id);
+      if (!node) return false;
+      if (node.kind === 'image' && richString(node, 'src')) return true;
+      return node.children.some(hasImage);
+    };
+    if (doc.roots.some(hasImage)) return true;
+  }
+  return false;
 }
 
 /** Feed exact references to the existing importer without exposing synthetic text.
