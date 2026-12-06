@@ -245,9 +245,18 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt.indexOf('2. For a multi-role request')).toBeLessThan(
       prompt.indexOf('2a. A follow-up on a worker'),
     );
-    expect(prompt.indexOf('2a. A follow-up that belongs to a worker')).toBeLessThan(
+    // 2026-12-07 codex 4816327046：旧断言搜错标题（indexOf=-1 恒真），改搜真实标题。
+    expect(prompt.indexOf("2a. A follow-up on a worker's task")).toBeLessThan(
       prompt.indexOf('3. State the task and expected outcome'),
     );
+    // 2026-12-07 codex 4816327042：多 FIFO 订单时最近报告可能属于别的订单，
+    // 归属对账必须先于 open/closed 分支，且不许转发给正忙别的订单的 worker。
+    const crossOrderGuard = prompt.indexOf('A report proves nothing about a different order');
+    expect(crossOrderGuard).toBeGreaterThan(-1);
+    expect(crossOrderGuard).toBeGreaterThan(prompt.indexOf("2a. A follow-up on a worker's task"));
+    expect(crossOrderGuard).toBeLessThan(prompt.indexOf('- waiting, blocked, or no settling report yet'));
+    expect(crossOrderGuard).toBeLessThan(prompt.indexOf('- ready, failed, or dropped'));
+    expect(prompt).toContain('do not forward this follow-up to that worker');
   });
 
   it('addresses a known initial Worker with its session ID while preserving channel boundaries', () => {
