@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "Confirmer le compte associé",
+    "bailianCodingNote": "Confirmez que cette connexion utilise le Coding Plan du compte Bailian connecté. Le quota provient du compte associé pendant cette session.",
     "stepFunPlan": {
       "allowance": "Quota du forfait",
       "resetsAt": "Réinitialisation le {{at}}",

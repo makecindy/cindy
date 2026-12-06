@@ -25,6 +25,7 @@ import { nativeToolMediaFields, type NativeToolMedia } from '@cindy/maker-shared
 
 import {
   extractNonSecretErrorSignals,
+  extractProviderSafetyRefusalCategory,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
@@ -1053,6 +1054,13 @@ export function classifyCodexError(
     errorInfoTag === 'misalignmentPolicyViolation' ||
     isProviderSafetyRefusalError(message) ||
     isProviderSafetyRefusalError(additionalDetails);
+  const refusalCategory = isSafetyRefusal
+    ? (errorInfoTag === 'cyberPolicy'
+        ? 'cyber'
+        : errorInfoTag === 'misalignmentPolicyViolation'
+          ? 'misalignment_policy_violation'
+          : (extractProviderSafetyRefusalCategory(message) ?? extractProviderSafetyRefusalCategory(additionalDetails)))
+    : undefined;
   const overload = isSafetyRefusal
     ? null
     : parseOverloadError(message, signals.errorStatus, errorInfoTag);
@@ -1104,6 +1112,7 @@ export function classifyCodexError(
       ...(usageLimit ? { usageLimit: true } : {}),
       ...(errorInfoTag !== undefined ? { codexErrorInfo: errorInfoTag } : {}),
       ...(reason ? { reason } : {}),
+      ...(refusalCategory ? { refusalCategory } : {}),
     },
   };
 }
