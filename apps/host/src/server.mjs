@@ -14,6 +14,8 @@ import path from 'node:path';
 
 import { isAuthorized } from './api-token.mjs';
 import { clientErrorMessage } from './client-error.mjs';
+import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
+import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.ts';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
@@ -175,8 +177,12 @@ export function createHostServer(input) {
         }
         return null;
       };
-      const ownerRequest = (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
-        || ['/control/platform', '/control/remote', '/control/telegram', '/control/feishu', '/control/discord', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
+      const imControl = [
+        '/control/telegram', '/control/feishu', '/control/discord',
+        '/control/im-client/telegram', '/control/im-client/feishu', '/control/im-client/discord',
+      ].includes(url.pathname);
+      const ownerRequest = imControl || (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
+        || ['/control/platform', '/control/remote', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
       if (ownerRequest) {
         if (ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
           if (request.method === 'POST' && url.pathname.startsWith('/api/relaunch/')) {
@@ -221,67 +227,66 @@ export function createHostServer(input) {
         send(response, 200, await deps.remoteControl(body.action, body));
         return;
       }
-      if (request.method === 'POST' && url.pathname === '/control/telegram') {
+      if (request.method === 'POST' && imControl) {
+        const clientCall = url.pathname.startsWith('/control/im-client/');
+        const provider = url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
         if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
-        if (!deps.telegramControl) { send(response, 404, { error: 'not_found' }); return; }
-        // This is the local CLI entry. A paired browser and Device Link have
-        // no credential write operation.
+        const control = deps[`${provider}Control`];
+        if (!control) { send(response, 404, { error: 'not_found' }); return; }
+        // IM credentials are only accepted from the authenticated local CLI or Main, never a web origin.
         if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+        if (clientCall && !isTrustedNativeClient()) { send(response, 403, { error: 'PERMISSION_DENIED' }); return; }
+        const ingress = clientCall ? deps.readOwnerStamp?.() : null;
+        const holdGeneration = deps.profileHoldGeneration?.();
+        const initiallyHeld = Boolean(deps.profileHold?.());
+        const matchesOwner = expected => Boolean(ingress?.dataOwnerId && expected?.dataOwnerId === ingress.dataOwnerId
+          && expected.ownerGeneration === ingress.ownerGeneration);
+        const ownerAdmissionFailure = () => {
+          if (clientCall && !matchesOwner(deps.readOwnerStamp?.())) return 'owner_scope_changed';
+          if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) return 'owner_runtime_unavailable';
+          return null;
+        };
+        const rejectUnavailableOwner = () => {
+          const failure = ownerAdmissionFailure();
+          if (!failure) return false;
+          send(response, 409, { error: failure });
+          return true;
+        };
         let body;
-        try { body = await readJson(request, 1024); } catch {
-          send(response, 400, { error: 'invalid_telegram_request' }); return;
+        try { body = await readJson(request, clientCall ? 32 * 1024 : 1024); } catch {
+          send(response, 400, { error: `invalid_${provider}_request` }); return;
         }
-        if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
-          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          send(response, 400, { error: `invalid_${provider}_request` }); return;
         }
-        try { send(response, 200, await deps.telegramControl(body)); } catch (error) {
+        if (clientCall && !matchesOwner(body.owner)) {
+          send(response, 409, { error: 'owner_scope_changed' }); return;
+        }
+        if (rejectUnavailableOwner()) return;
+        if (clientCall && typeof body.action === 'string' && body.action.startsWith('official-')) {
+          send(response, 501, { error: 'UNSUPPORTED_CAPABILITY' }); return;
+        }
+        const assertWritable = () => {
+          const failure = clientCall ? ownerAdmissionFailure() : null;
+          if (failure === 'owner_scope_changed') throw createIpcError('OWNER_CHANGED', 'The active account changed');
+          if (failure === 'owner_runtime_unavailable') throw createIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
+          if (initiallyHeld || deps.profileHold?.() || deps.profileHoldGeneration?.() !== holdGeneration) {
+            throw createIpcError('PRECONDITION_FAILED', 'Profile availability changed');
+          }
+        };
+        try {
+          if (!['list', 'channels', 'channel-access', 'official-list'].includes(body.action) &&
+              !(clientCall && provider === 'telegram' && body.action === 'list-bindings')) assertWritable();
+          const result = await control(body, { nativeClient: Boolean(clientCall), assertWritable });
+          if (clientCall && rejectUnavailableOwner()) return;
+          send(response, 200, result);
+        } catch (error) {
+          if (clientCall && rejectUnavailableOwner()) return;
           // Only fixed codes leave this credential ingress.
           const code = parseTypedError(error)?.code;
           const status = code ? typedErrorStatus(code) : null;
-          send(response, status ?? 500, { error: status ? code : 'telegram_request_failed' });
-        }
-        return;
-      }
-      if (request.method === 'POST' && url.pathname === '/control/feishu') {
-        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
-        if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
-        if (!deps.feishuControl) { send(response, 404, { error: 'not_found' }); return; }
-        // App secrets enter only through the local CLI. Never accept a browser origin.
-        if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
-        let body;
-        try { body = await readJson(request, 1024); } catch {
-          send(response, 400, { error: 'invalid_feishu_request' }); return;
-        }
-        if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
-          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
-        }
-        try { send(response, 200, await deps.feishuControl(body)); } catch (error) {
-          const code = parseTypedError(error)?.code;
-          const status = code ? typedErrorStatus(code) : null;
-          send(response, status ?? 500, { error: status ? code : 'feishu_request_failed' });
-        }
-        return;
-      }
-      if (request.method === 'POST' && url.pathname === '/control/discord') {
-        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
-        if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
-        if (!deps.discordControl) { send(response, 404, { error: 'not_found' }); return; }
-        if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
-        let body;
-        try { body = await readJson(request, 1024); } catch {
-          send(response, 400, { error: 'invalid_discord_request' }); return;
-        }
-        if (!body || typeof body !== 'object' || Array.isArray(body)) {
-          send(response, 400, { error: 'invalid_discord_request' }); return;
-        }
-        if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
-          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
-        }
-        try { send(response, 200, await deps.discordControl(body)); } catch (error) {
-          const code = parseTypedError(error)?.code;
-          const status = code ? typedErrorStatus(code) : null;
-          send(response, status ?? 500, { error: status ? code : 'discord_request_failed' });
+          send(response, status ?? 500, { error: status ? code : `${provider}_request_failed` });
         }
         return;
       }
@@ -402,11 +407,28 @@ export function createHostServer(input) {
           ...(versioned ? { 'x-cindy-event-protocol': '2' } : {}),
         });
         const native = isTrustedNativeClient();
-        const writeEvent = event => {
+        const requestedOwner = request.headers['x-cindy-host-owner'];
+        const requestedGeneration = Number(request.headers['x-cindy-host-owner-generation']);
+        const writeEvent = (event, live = false) => {
           // Preserve the shared cursor sequence without disclosing a private channel or payload.
           // SkillHub local-state pushes stay visible to web clients but never carry the owner stamp.
-          const visible = !native && event.type === 'plugin_push'
-            && (isHostGhostMirrorPush(event.channel) || event.channel === 'maker:goal:status-changed')
+          const owner = event.ownerStamp;
+          const privateEvent = deps.requiresNativeOwnerEvent?.(event) === true;
+          const current = privateEvent && native ? deps.readSessionOwnerStamp?.() : undefined;
+          const matchesCurrent = !!current?.dataOwnerId && owner?.dataOwnerId === current.dataOwnerId
+            && owner.ownerGeneration === current.ownerGeneration;
+          const matchesSubscription = typeof requestedOwner === 'string' && current?.dataOwnerId === requestedOwner
+            && current?.ownerGeneration === requestedGeneration;
+          if (live && versioned && matchesCurrent && !matchesSubscription && typeof requestedOwner === 'string'
+            && Number.isSafeInteger(requestedGeneration)) {
+            response.end();
+            return;
+          }
+          const hideOwnerEvent = privateEvent && (
+            !matchesCurrent || !matchesSubscription
+          );
+          const visible = hideOwnerEvent || (!native && event.type === 'plugin_push'
+            && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'))
             ? { type: 'host_event_hidden', seq: event.seq }
             : !native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED
               ? { ...event, ownerStamp: undefined } : event;
@@ -437,7 +459,7 @@ export function createHostServer(input) {
         const unsubscribe = deps.events.subscribe((event) => {
           if (response.writableEnded) return;
           if (!isWebAuthorized(request, deps)) { response.end(); return; }
-          writeEvent(event);
+          writeEvent(event, true);
           response.flush?.();
         });
         // Confirmations go to one authenticated controller and never enter the

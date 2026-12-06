@@ -15,8 +15,7 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
  * 输入框推荐提示词的 session 级运行期状态。
  *
  * 推荐只活在当前 renderer 生命周期，不落盘：全局监听记录本次运行期间真实发生的
- * running→stopped + lastTurnEndedAt，ChatInput 只在用户打开对应 session 时调用模型。
- * 这样后台完成不会漏，历史旧 session 也不会因一次普通打开凭空触发付费预测。
+ * running→stopped + lastTurnEndedAt；打开时也可从最新完成回复恢复，主进程按 revision 去重。
  */
 export interface PromptRecommendationSnapshot {
   revision: number;
@@ -29,7 +28,7 @@ const COMPLETION_SETTLE_MS = 500;
 const entries = new Map<string, PromptRecommendationSnapshot>();
 const sessionListeners = new Map<string, Set<() => void>>();
 const runningSessionIds = new Set<string>();
-const sawRunningSessionIds = new Set<string>();
+const eligibleTurnSessionIds = new Set<string>();
 /** Accepted/dismissed completions must not be revived by late patches. */
 const suppressedSessionIds = new Set<string>();
 /** A delayed running edge must not resurrect an explicitly consumed host revision. */
@@ -74,7 +73,7 @@ function clearRuntimeState(): void {
   for (const timer of settleTimers.values()) clearTimeout(timer);
   entries.clear();
   runningSessionIds.clear();
-  sawRunningSessionIds.clear();
+  eligibleTurnSessionIds.clear();
   suppressedSessionIds.clear();
   consumedCompletionRevisions.clear();
   runStartedAtBySession.clear();
@@ -89,7 +88,7 @@ function handlePreferenceChanged(enabled: boolean): void {
     const changedSessionIds = [...entries.keys()];
     entries.clear();
     pendingCompletionRevisions.clear();
-    sawRunningSessionIds.clear();
+    eligibleTurnSessionIds.clear();
     runStartedAtBySession.clear();
     for (const timer of settleTimers.values()) clearTimeout(timer);
     settleTimers.clear();
@@ -98,7 +97,7 @@ function handlePreferenceChanged(enabled: boolean): void {
   }
   // 与前台原行为对齐：运行中打开开关，本轮正常结束后仍可产生推荐。
   for (const sessionId of runningSessionIds) {
-    sawRunningSessionIds.add(sessionId);
+    eligibleTurnSessionIds.add(sessionId);
     suppressedSessionIds.delete(sessionId);
     const startedAt = observedRunStartedAt(sessionId);
     if (startedAt != null) runStartedAtBySession.set(sessionId, startedAt);
@@ -114,10 +113,26 @@ function scheduleCompletionSettle(sessionId: string): void {
   settleTimers.set(sessionId, timer);
 }
 
+/** An open composer can recover the host revision even when its renderer missed both pushes. */
+export function recoverPromptRecommendation(sessionId: string, revision: number): void {
+  if (!Number.isSafeInteger(revision) || revision <= 0 || runningSessionIds.has(sessionId)
+    || revision <= (handledCompletionRevisions.get(sessionId) ?? 0)
+    || revision <= (consumedCompletionRevisions.get(sessionId) ?? 0)
+    || revision < (pendingCompletionRevisions.get(sessionId) ?? 0)) return;
+  if (suppressedSessionIds.has(sessionId)) {
+    // An explicit send can precede both the entry and its revision.
+    if (!handledCompletionRevisions.has(sessionId) && !consumedCompletionRevisions.has(sessionId)) return;
+    suppressedSessionIds.delete(sessionId);
+  }
+  pendingCompletionRevisions.set(sessionId, revision);
+  eligibleTurnSessionIds.add(sessionId);
+  settleCompletion(sessionId);
+}
+
 function settleCompletion(sessionId: string): void {
   if (runningSessionIds.has(sessionId)) return;
   const revision = pendingCompletionRevisions.get(sessionId);
-  if (revision == null || !sawRunningSessionIds.has(sessionId) || suppressedSessionIds.has(sessionId)) return;
+  if (revision == null || !eligibleTurnSessionIds.has(sessionId) || suppressedSessionIds.has(sessionId)) return;
 
   // status:false 与最终 done 都可能写 ended revision。500ms 只是合并窗口，
   // 不是终末证明：保留本轮观察资格，Main 暂时返回 null 后仍能接住迟到的 done。
@@ -138,7 +153,7 @@ function settleCompletion(sessionId: string): void {
 
   if (!eligible) {
     pendingCompletionRevisions.delete(sessionId);
-    sawRunningSessionIds.delete(sessionId);
+    eligibleTurnSessionIds.delete(sessionId);
     runStartedAtBySession.delete(sessionId);
     deleteEntry(sessionId);
     return;
@@ -181,7 +196,7 @@ function applyRunningSnapshot(snapshot: ReadonlyMap<string, { isRunning: boolean
       continue;
     }
     runningSessionIds.add(sessionId);
-    sawRunningSessionIds.add(sessionId);
+    eligibleTurnSessionIds.add(sessionId);
     suppressedSessionIds.delete(sessionId);
     // A new running edge is a new completion generation. Do not let the
     // previous generation's revision fence suppress a later completion that
@@ -206,7 +221,7 @@ function applyRunningSnapshot(snapshot: ReadonlyMap<string, { isRunning: boolean
     scheduleCompletionSettle(sessionId);
   }
   for (const [sessionId, revision] of pendingCompletionRevisions) {
-    if (!runningSessionIds.has(sessionId) && sawRunningSessionIds.has(sessionId) &&
+    if (!runningSessionIds.has(sessionId) && eligibleTurnSessionIds.has(sessionId) &&
         !suppressedSessionIds.has(sessionId) && !settleTimers.has(sessionId) &&
         revision > (handledCompletionRevisions.get(sessionId) ?? 0)) {
       scheduleCompletionSettle(sessionId);
@@ -366,7 +381,7 @@ export function resolvePromptRecommendationPrediction(
     deleteEntry(sessionId);
     return;
   }
-  sawRunningSessionIds.delete(sessionId);
+  eligibleTurnSessionIds.delete(sessionId);
   suppressedSessionIds.add(sessionId);
   runStartedAtBySession.delete(sessionId);
   entries.set(sessionId, {
@@ -394,7 +409,7 @@ export function dismissPromptRecommendation(sessionId: string, revision?: number
     if (consumed > 0) consumedCompletionRevisions.set(sessionId, consumed);
     clearSettleTimer(sessionId);
     pendingCompletionRevisions.delete(sessionId);
-    sawRunningSessionIds.delete(sessionId);
+    eligibleTurnSessionIds.delete(sessionId);
     runStartedAtBySession.delete(sessionId);
   }
   deleteEntry(sessionId);
@@ -412,7 +427,7 @@ export function isPromptRecommendationPredictionCurrent(
 export function clearPromptRecommendationSession(sessionId: string): void {
   clearSettleTimer(sessionId);
   runningSessionIds.delete(sessionId);
-  sawRunningSessionIds.delete(sessionId);
+  eligibleTurnSessionIds.delete(sessionId);
   suppressedSessionIds.delete(sessionId);
   consumedCompletionRevisions.delete(sessionId);
   runStartedAtBySession.delete(sessionId);

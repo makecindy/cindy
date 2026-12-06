@@ -45,7 +45,7 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
-import { useRemoteProjectSessions, useRemoteScheduleIndex } from './remoteProjectsStore';
+import { useRemoteProjectSessions } from './remoteProjectsStore';
 import {
   getRemoteSessionActivity,
   useRemoteSessionActivityRevision,
@@ -171,7 +171,6 @@ function remoteActivityInput(activity: RemoteSessionActivity): Pick<
 export function useAgentIslandRemoteSessionsSync(): void {
   const { sessions: localSessions } = useCCSessions({ includeArchived: 'active' });
   const remoteSessions = useRemoteProjectSessions();
-  const remoteScheduleIndex = useRemoteScheduleIndex();
   const remoteBots = useRemoteBots();
   const selection = useEffectiveSelectedMachineId();
   const activityRevision = useRemoteSessionActivityRevision();
@@ -270,7 +269,6 @@ export function useAgentIslandRemoteSessionsSync(): void {
       hiddenProjectKeys,
       pinnedProjectKeys,
       taskCreatorIndex,
-      remoteScheduleIndex,
       teammatesElsewhere,
       localPlatform,
       now: Date.now(),
@@ -284,7 +282,6 @@ export function useAgentIslandRemoteSessionsSync(): void {
     hiddenProjectKeys,
     pinnedProjectKeys,
     taskCreatorIndex,
-    remoteScheduleIndex,
     teammatesElsewhere,
   ]);
 

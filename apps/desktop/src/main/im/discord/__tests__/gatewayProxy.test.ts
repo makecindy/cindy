@@ -21,6 +21,15 @@ const { logLines, resolveProxy, secrets } = vi.hoisted(() => ({
   secrets: new Map<string, string>(),
 }));
 
+// The TLS fixture dials loopback, so its SSRF preflight also needs a fixed DNS answer.
+vi.mock('node:dns/promises', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:dns/promises')>(),
+  lookup: async (hostname: string) => {
+    if (hostname !== 'discord.com') throw new Error('Unexpected DNS lookup in Discord fixture');
+    return [{ address: '93.184.216.34', family: 4 }];
+  },
+}));
+
 vi.mock('electron', async (importOriginal) => {
   const actual = await importOriginal<typeof import('electron')>();
   return {

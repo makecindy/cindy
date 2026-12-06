@@ -41,7 +41,13 @@ function apply(next: CompanionCloudSnapshot): void {
 function accept(next: CompanionCloudSnapshot): void {
   // A process starts with an empty registry before /me and /actors return.
   // That is not an authoritative deletion of the saved companion list.
-  if (!next.enabled && !next.humanActorId && snapshot.actors.length) return;
+  if (!next.enabled && !next.humanActorId && snapshot.actors.length) {
+    // Keep the cached roster for display while main restores its registry. Its
+    // owner-scoped persisted demotions already apply, including while offline.
+    const demotedBotIds = [...new Set([...snapshot.demotedBotIds, ...next.demotedBotIds])];
+    if (demotedBotIds.length !== snapshot.demotedBotIds.length) apply({ ...snapshot, demotedBotIds });
+    return;
+  }
   if (next.enabled) {
     const ids = new Set(next.actors.map(actor => actor.externalId));
     for (const actor of snapshot.actors) if (!ids.has(actor.externalId)) {
@@ -64,7 +70,7 @@ function hydrate(): void {
     if (!isDataOwnerGenerationCurrent(requestOwner) || snapshot.enabled || snapshot.humanActorId
       || !cached || !Array.isArray(cached.actors) || !Array.isArray(cached.demotedBotIds)
       || !cached.actors.every(actor => actor && typeof actor.id === 'string' && typeof actor.externalId === 'string' && typeof actor.name === 'string')) return;
-    apply(cached);
+    apply({ ...cached, demotedBotIds: [...new Set([...cached.demotedBotIds, ...snapshot.demotedBotIds])] });
   }).catch(() => undefined);
 }
 

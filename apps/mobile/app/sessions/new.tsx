@@ -321,7 +321,7 @@ import {
   recoverPendingPrecreatedWorktrees,
   registerPendingPrecreatedWorktree,
 } from '@/session/precreatedWorktreeRecovery';
-import { prepareMobileQueuedSessionReferences } from '@/session/sessionReferences';
+import { extractMobileSessionReferences, prepareMobileQueuedSessionReferences } from '@/session/sessionReferences';
 import {
   saveNewSessionPreferences,
 } from '@/session/newSessionPreferenceStore';
@@ -5238,6 +5238,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       };
       const input: NewSessionCreationPreparationInput = {
         effectiveDraft,
+        sessionRefs: extractMobileSessionReferences(
+          effectiveDraft.firstMessage, remoteSessionStore.getSessionDeviceId, outboxRecoveryRef.current?.item.sessionRefs,
+        ),
         outboxRecoveryRef,
         selectedDeviceId,
         selectedDeviceName,
@@ -5599,6 +5602,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ]);
         let pickerAttempt = 0;
         let preview = buildOutboxItem({ sessionId, clientId: firstMessageClientId, text: effectiveDraft.firstMessage,
+          sessionRefs: input.sessionRefs,
           permissionModeAtSend: effectiveDraft.permissionMode, readyAttachments: sendAttachments, attachmentOrder: initialOrder,
           readyPreviews: sendAttachments.map(a => attachmentPreviews[a.id] ?? null), claimedUploads: uploadPreview });
         const originState = navigation.getState();

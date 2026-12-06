@@ -1270,6 +1270,18 @@ describe("mobile maker transport", () => {
     ]);
   });
 
+  it("passes the existing device map option for legacy text edits, including an explicit empty map", async () => {
+    const { calls, maker } = harness();
+    const text = "cindy://session/source";
+    await maker.input.updateText("target", "queued-1", text, undefined, undefined, undefined, { source: "dev-source" });
+    await maker.input.updateText("target", "queued-1", text, undefined, undefined, undefined, {});
+
+    expect(calls.map((call) => [call.channel, call.args])).toEqual([
+      ["maker:input:update-text", ["target", "queued-1", text, [], [], { sessionRefDevices: { source: "dev-source" } }]],
+      ["maker:input:update-text", ["target", "queued-1", text, [], [], { sessionRefDevices: {} }]],
+    ]);
+  });
+
   it("routes the session read receipt with desktop preload argument order", async () => {
     const { calls, maker } = harness();
 

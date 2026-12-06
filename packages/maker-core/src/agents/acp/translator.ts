@@ -76,7 +76,7 @@ export interface AcpUpdateTranslatorOptions {
 }
 
 export type AcpTurnOutcome =
-  | { stopReason: AcpStopReason }
+  | { stopReason: AcpStopReason; denialSummary?: string }
   /** `signals`: structured failure fields (usage limit, sign-in, overload) the agent classified. */
   | { error: string; reason?: string; signals?: Record<string, unknown> };
 
@@ -441,12 +441,16 @@ export class AcpUpdateTranslator {
       });
       return events;
     }
+    const denialSummary = result ? undefined : outcome.denialSummary;
+    if (denialSummary) {
+      events.push({ type: 'text', data: { text: denialSummary, isFinal: true, isFullText: true } });
+    }
     events.push({
       type: 'done',
       data: {
         type: 'acp/prompt_end',
         status: outcome.stopReason === 'cancelled' ? 'cancelled' : 'completed',
-        result: outcome.stopReason === 'cancelled' ? '' : result,
+        result: denialSummary ?? (outcome.stopReason === 'cancelled' ? '' : result),
         stopReason: outcome.stopReason,
         ...receipt,
         ...timing,
