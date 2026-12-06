@@ -501,7 +501,7 @@ export class CoreChannel implements PeerChannel {
     return base;
   }
 
-  setPathPreference(preference: PathPreference): void {
+  setPathPreference(preference: PathPreference, retryWebRtc = false): void {
     this.router.setPathPreference(preference);
     if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort) {
       this.webrtcOverlay?.setRelayPreferred(
@@ -513,6 +513,7 @@ export class CoreChannel implements PeerChannel {
         this.webrtcDeviceId,
         this.router.effectivePreferDirect(),
         this.webrtcPort,
+        retryWebRtc,
       );
     }
   }
@@ -1272,9 +1273,10 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       });
       return channel;
     },
-    networkChanged() {
+    networkChanged(options) {
       if (closed) return;
-      webrtcOverlay?.networkChanged();
+      if (options?.resetWebRtcBackoff !== false) webrtcOverlay?.networkChanged();
+      else webrtcOverlay?.resumeRuntimeRetries();
       // 显式换网（网卡/代理变更、中转意外断线重连等）：解除旧网络的自动重绑上限，优先重建 UDP 套接字以摆脱
       // macOS 透明代理废掉的旧 fd；若刚重建仍在冷却期内，仍刷新核心迁移、候选地址、中转 UDP 与直连重探。
       autoRebindsWithoutInbound = 0;

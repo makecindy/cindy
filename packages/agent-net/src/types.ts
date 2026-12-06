@@ -71,8 +71,8 @@ export interface PeerChannel {
   path?(): 'direct' | 'relay' | null;
   /** Live RTT and preference. A passive read leaves standby probing and route observations to the transport. */
   pathMetrics?(mode?: 'passive'): PeerPathMetrics;
-  /** Change the local path preference (`auto` / `direct` / `relay`) and sync it with the peer on the control stream. */
-  setPathPreference?(preference: PathPreference): void;
+  /** Sync the local preference; retry WebRTC once when explicitly switching to Direct. */
+  setPathPreference?(preference: PathPreference, retryWebRtc?: boolean): void;
   /** The peer's authenticated direct UDP address while `path()` is `'direct'`, so a fast foreground resume can dial it first. */
   directAddress?(): { address: string; port: number } | null;
   /** Fires when `path()` or `directAddress()` changes after the channel was adopted (for instance after hole punching). */
@@ -299,13 +299,17 @@ export function formatPeerRelayDiagnosticsLog(info: PeerRelayDiagnostics): strin
   parts.push(`localCandidates=public:${info.localPublicCandidates},local:${info.localLocalCandidates})`);
   return parts.join(' ');
 }
+export interface NetworkChangeOptions {
+  /** A recovery hint or relay reconnect does not by itself prove that the local network changed. */
+  resetWebRtcBackoff?: boolean;
+}
 export interface Transport {
   readonly id: string;
   readonly dial: unknown;
   connect(entry: RosterEntry): Promise<PeerChannel>;
   close(): Promise<void>;
   /** This computer changed networks: connections send from the new address now (the peer follows) and candidates are gathered again. */
-  networkChanged?(): void;
+  networkChanged?(options?: NetworkChangeOptions): void;
   /** Updates the STUN server list (e.g. when a peer official region's STUN resolves asynchronously) and queries any newly added servers. */
   setStunServers?(servers: readonly string[]): void;
   /** Session requests to a relayed peer timed out; relay UDP may carry registrations but no data (relayUdp.ts noteStall). */

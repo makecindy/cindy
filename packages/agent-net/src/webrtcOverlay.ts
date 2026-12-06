@@ -54,10 +54,30 @@ export const DEFAULT_CLOUDFLARE_STUN_SERVERS: readonly AgentNetIceServer[] = Obj
   Object.freeze({ urls: ['stun:stun.cloudflare.com:3478'] }),
 ]);
 
+/**
+ * The optional v1 close reason lets newer peers distinguish capacity refusals
+ * while older peers still process the close. Short backoff applies only to a
+ * capacity refusal matching the current attempt before its channel opens.
+ */
 export type AgentNetRtcSignal =
   | { v: 1; id: string; action: 'offer'; sdp: string; iceServers?: AgentNetIceServer[] }
   | { v: 1; id: string; action: 'answer'; sdp: string }
-  | { v: 1; id: string; action: 'close' };
+  | { v: 1; id: string; action: 'close'; reason?: 'capacity' };
+
+export const AGENT_NET_RTC_CAPACITY_ERROR = 'RTC_CAPACITY';
+
+export function isAgentNetRtcCapacityError(error: unknown): boolean {
+  return error instanceof Error && error.message === AGENT_NET_RTC_CAPACITY_ERROR;
+}
+
+function isAgentNetRtcUnavailableError(error: unknown): boolean {
+  return error instanceof Error && (
+    error.message === 'RTC_UNAVAILABLE' ||
+    error.message === 'RTC_RUNTIME_UNAVAILABLE' ||
+    error.message === 'RTC_RUNTIME_CLOSED' ||
+    error.message === 'RTC_SESSION_CLOSED'
+  );
+}
 
 export interface AgentNetRtcOpenInfo {
   /** Selected ICE candidate pair classification: `'direct'` (host/srflx/prflx) or `'turn'` (relay). */
@@ -113,7 +133,7 @@ export interface AgentNetWebRtcOverlayOptions {
   pingTimeoutMs?: number;
   /** Base retry backoff after failed attempt. Default 5_000 ms. */
   retryBaseMs?: number;
-  /** Maximum retry backoff. Default 60_000 ms. */
+  /** Maximum retry backoff after sustained failure. Default 900_000 ms. */
   retryMaxMs?: number;
   /** Cooldown before retrying when WebRTC was opened but rejected as slower than Relay. Default 60_000 ms. */
   slowerRetryMs?: number;
@@ -124,6 +144,8 @@ export interface AgentNetWebRtcOverlayOptions {
 const ICE_URL_RE = /^(stun|turn|turns):([a-zA-Z0-9.-]+):(\d{1,5})(\?transport=(udp|tcp))?$/;
 const IPV4_LITERAL_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const ATTEMPT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const INITIAL_RETRY_MAX_MS = 60_000;
+const INITIAL_RETRY_COUNT = 5;
 
 const ALLOWED_EXACT_ICE_HOSTS = new Set([
   'stun.cloudflare.com',
@@ -236,7 +258,9 @@ export function parseAgentNetRtcSignal(value: unknown): AgentNetRtcSignal | null
   if (!value || typeof value !== 'object') return null;
   const v = value as Record<string, unknown>;
   if (v.v !== 1 || typeof v.id !== 'string' || !ATTEMPT_ID_RE.test(v.id)) return null;
-  if (v.action === 'close') return { v: 1, id: v.id, action: 'close' };
+  if (v.action === 'close') {
+    return { v: 1, id: v.id, action: 'close', ...(v.reason === 'capacity' ? { reason: 'capacity' } : {}) };
+  }
   if (v.action === 'answer') {
     if (typeof v.sdp !== 'string' || v.sdp.length === 0 || v.sdp.length > AGENT_NET_WEBRTC_MAX_SDP_BYTES) return null;
     return { v: 1, id: v.id, action: 'answer', sdp: v.sdp };
@@ -321,10 +345,10 @@ interface PeerRtcState {
   capable: boolean;
   peerResponds: boolean;
   relayPreferred: boolean;
+  directPreferred: boolean;
   active: boolean;
   route: AgentNetRtcRoute | null;
   rttMs: number | null;
-  failures: number;
   attempt: ActiveAttempt | null;
   retryTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -334,6 +358,14 @@ interface PeerRtcState {
  */
 export class AgentNetWebRtcOverlay {
   private readonly peers = new Map<string, PeerRtcState>();
+  // A replacement control stream carries the same device's pending cooldown.
+  private readonly failureBackoffs = new Map<string, {
+    negotiationFailures: number;
+    slowerFailures: number;
+    runtimeFailures: number;
+    retryAt: number;
+    directPreferred: boolean;
+  }>();
   private readonly rttHysteresisMs: number;
   private readonly negotiationTimeoutMs: number;
   private readonly pingIntervalMs: number;
@@ -352,7 +384,7 @@ export class AgentNetWebRtcOverlay {
     this.pingIntervalMs = options.pingIntervalMs ?? 5_000;
     this.pingTimeoutMs = options.pingTimeoutMs ?? 3_500;
     this.retryBaseMs = options.retryBaseMs ?? 5_000;
-    this.retryMaxMs = options.retryMaxMs ?? 60_000;
+    this.retryMaxMs = options.retryMaxMs ?? 900_000;
     this.slowerRetryMs = options.slowerRetryMs ?? 60_000;
     this.now = options.now ?? (() => performance.now());
   }
@@ -368,18 +400,27 @@ export class AgentNetWebRtcOverlay {
 
   attachPeer(deviceId: string, port: AgentNetRtcPeerPort): void {
     if (this.closed) return;
+    if (this.failureBackoffs.size > 0) {
+      const now = this.now();
+      for (const [id, backoff] of this.failureBackoffs) {
+        if (!this.peers.has(id) && backoff.retryAt <= now) this.failureBackoffs.delete(id);
+      }
+    }
     const existing = this.peers.get(deviceId);
     if (existing) this.cleanupPeer(existing, true);
+    const backoff = this.failureBackoffs.get(deviceId);
     const peer: PeerRtcState = {
       deviceId,
       port,
       capable: false,
       peerResponds: false,
       relayPreferred: port.isRelayPreferred?.() === true,
+      directPreferred: port.isDirectPreferred?.() === true
+        || existing?.directPreferred === true
+        || backoff?.directPreferred === true,
       active: false,
       route: null,
       rttMs: null,
-      failures: 0,
       attempt: null,
       retryTimer: null,
     };
@@ -420,22 +461,27 @@ export class AgentNetWebRtcOverlay {
       peer.peerResponds &&
       !peer.attempt
     ) {
-      peer.failures = 0;
       this.startOffer(peer);
     }
   }
 
-  /** Re-attempts WebRTC immediately when user/peer explicitly switches preference to direct. */
-  setDirectPreferred(deviceId: string, preferred: boolean, port?: AgentNetRtcPeerPort): void {
+  /** A new local Direct selection can retry even if the effective preference stayed Direct. */
+  setDirectPreferred(deviceId: string, preferred: boolean, port?: AgentNetRtcPeerPort, retryNow = false): void {
     const peer = this.peers.get(deviceId);
-    if (!peer || (port && peer.port !== port) || !preferred) return;
+    if (!peer || (port && peer.port !== port) || (peer.directPreferred === preferred && !retryNow)) return;
+    peer.directPreferred = preferred;
+    if (!preferred) {
+      const backoff = this.failureBackoffs.get(deviceId);
+      if (backoff) backoff.directPreferred = false;
+      return;
+    }
+    this.failureBackoffs.delete(deviceId);
     if (peer.relayPreferred || peer.port.isRelayPreferred?.() || peer.port.isDirectUdp?.()) return;
     if (this.options.role === 'initiator' && peer.capable && peer.peerResponds && !peer.attempt) {
       if (peer.retryTimer) {
         clearTimeout(peer.retryTimer);
         peer.retryTimer = null;
       }
-      peer.failures = 0;
       this.startOffer(peer);
     }
   }
@@ -470,7 +516,6 @@ export class AgentNetWebRtcOverlay {
       !peer.attempt &&
       !peer.retryTimer
     ) {
-      peer.failures = 0;
       this.startOffer(peer);
     }
   }
@@ -554,8 +599,8 @@ export class AgentNetWebRtcOverlay {
   /** Resets failure backoffs and re-triggers offers after local network transitions. */
   networkChanged(): void {
     if (this.closed) return;
+    this.failureBackoffs.clear();
     for (const peer of this.peers.values()) {
-      peer.failures = 0;
       if (peer.retryTimer) {
         clearTimeout(peer.retryTimer);
         peer.retryTimer = null;
@@ -573,6 +618,29 @@ export class AgentNetWebRtcOverlay {
     }
   }
 
+  /**
+   * Releases peers that were only waiting on local runtime suspension or
+   * unavailability (e.g. mobile returning to foreground on the same network)
+   * without resetting negotiation or slower-than-relay backoffs.
+   */
+  resumeRuntimeRetries(): void {
+    if (this.closed || this.options.role !== 'initiator') return;
+    for (const [id, backoff] of [...this.failureBackoffs]) {
+      if (backoff.negotiationFailures !== 0 || backoff.slowerFailures !== 0) continue;
+      this.failureBackoffs.delete(id);
+      const peer = this.peers.get(id);
+      if (!peer || peer.attempt || !peer.capable || !peer.peerResponds
+        || peer.relayPreferred || peer.port.isRelayPreferred?.() || peer.port.isDirectUdp?.()) {
+        continue;
+      }
+      if (peer.retryTimer) {
+        clearTimeout(peer.retryTimer);
+        peer.retryTimer = null;
+      }
+      this.startOffer(peer);
+    }
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -580,6 +648,7 @@ export class AgentNetWebRtcOverlay {
       this.cleanupPeer(peer, false);
     }
     this.peers.clear();
+    this.failureBackoffs.clear();
   }
 
   private setPeerActive(
@@ -600,8 +669,10 @@ export class AgentNetWebRtcOverlay {
 
   private handleSignal(peer: PeerRtcState, signal: AgentNetRtcSignal): void {
     if (signal.action === 'close') {
-      if (peer.attempt && peer.attempt.id === signal.id) {
-        this.failAttempt(peer, peer.attempt, 'peer-closed', false);
+      const attempt = peer.attempt;
+      if (attempt && attempt.id === signal.id) {
+        const capacityDecline = this.options.role === 'initiator' && !attempt.open && signal.reason === 'capacity';
+        this.failAttempt(peer, attempt, capacityDecline ? 'runtime-capacity' : 'peer-closed', false);
       }
       return;
     }
@@ -610,7 +681,7 @@ export class AgentNetWebRtcOverlay {
       if (this.options.role !== 'responder') return;
       if (peer.relayPreferred || peer.port.isRelayPreferred?.() || peer.port.isDirectUdp?.()) {
         // Relay is preferred or already on direct native UDP; decline WebRTC politely.
-        this.sendSignal(peer, { v: 1, id: signal.id, action: 'close' });
+        this.sendClose(peer, signal.id);
         return;
       }
       peer.capable = true;
@@ -623,8 +694,13 @@ export class AgentNetWebRtcOverlay {
       if (this.options.role !== 'initiator') return;
       const attempt = peer.attempt;
       if (!attempt || attempt.closed || attempt.id !== signal.id) return;
-      void attempt.session.answer(stripTcpHostCandidatesFromSdp(signal.sdp)).catch(() => {
-        this.failAttempt(peer, attempt, 'answer-failed');
+      void attempt.session.answer(stripTcpHostCandidatesFromSdp(signal.sdp)).catch(error => {
+        const reason = isAgentNetRtcCapacityError(error)
+          ? 'runtime-capacity'
+          : isAgentNetRtcUnavailableError(error)
+            ? 'runtime-unavailable'
+            : 'answer-failed';
+        this.failAttempt(peer, attempt, reason);
       });
     }
   }
@@ -642,14 +718,24 @@ export class AgentNetWebRtcOverlay {
     ) {
       return;
     }
+    const backoff = this.failureBackoffs.get(peer.deviceId);
+    if (backoff) {
+      const remaining = Math.ceil(backoff.retryAt - this.now());
+      if (remaining > 0) {
+        this.scheduleRetry(peer, remaining);
+        return;
+      }
+    }
     if (peer.retryTimer) {
       clearTimeout(peer.retryTimer);
       peer.retryTimer = null;
     }
     const id = `rtc-${++this.nextAttemptSeq}-${Math.random().toString(36).slice(2, 8)}`;
-    const attempt = this.createAttempt(peer, id);
-    if (!attempt) {
-      this.scheduleFailureRetry(peer, 'runtime-capacity');
+    let attempt: ActiveAttempt;
+    try {
+      attempt = this.createAttempt(peer, id);
+    } catch (error) {
+      this.scheduleFailureRetry(peer, isAgentNetRtcCapacityError(error) ? 'runtime-capacity' : 'runtime-unavailable');
       return;
     }
     peer.attempt = attempt;
@@ -678,8 +764,13 @@ export class AgentNetWebRtcOverlay {
       if (!sent) {
         this.failAttempt(peer, attempt, 'signal-oversized', false);
       }
-    })().catch(() => {
-      this.failAttempt(peer, attempt, 'offer-failed');
+    })().catch(error => {
+      const reason = isAgentNetRtcCapacityError(error)
+        ? 'runtime-capacity'
+        : isAgentNetRtcUnavailableError(error)
+          ? 'runtime-unavailable'
+          : 'offer-failed';
+      this.failAttempt(peer, attempt, reason);
     });
   }
 
@@ -689,10 +780,11 @@ export class AgentNetWebRtcOverlay {
     offerSdp: string,
     peerIceServers?: readonly AgentNetIceServer[],
   ): void {
-    const attempt = this.createAttempt(peer, id);
-    if (!attempt) {
-      // Capacity full or duplicate ID: decline gracefully without disrupting Agent-Net.
-      this.sendSignal(peer, { v: 1, id, action: 'close' });
+    let attempt: ActiveAttempt;
+    try {
+      attempt = this.createAttempt(peer, id);
+    } catch (error) {
+      this.sendClose(peer, id, isAgentNetRtcCapacityError(error) ? 'capacity' : undefined);
       return;
     }
     peer.attempt = attempt;
@@ -711,12 +803,12 @@ export class AgentNetWebRtcOverlay {
       if (!sent) {
         this.failAttempt(peer, attempt, 'signal-oversized', true);
       }
-    }).catch(() => {
-      this.failAttempt(peer, attempt, 'accept-failed');
+    }).catch(error => {
+      this.failAttempt(peer, attempt, isAgentNetRtcCapacityError(error) ? 'runtime-capacity' : 'accept-failed');
     });
   }
 
-  private createAttempt(peer: PeerRtcState, id: string): ActiveAttempt | null {
+  private createAttempt(peer: PeerRtcState, id: string): ActiveAttempt {
     const attempt: ActiveAttempt = {
       id,
       session: null as unknown as AgentNetRtcSession,
@@ -779,9 +871,9 @@ export class AgentNetWebRtcOverlay {
           this.failAttempt(peer, attempt, reason ?? 'channel-closed', true);
         },
       });
-    } catch {
+    } catch (error) {
       attempt.closed = true;
-      return null;
+      throw error;
     }
 
     attempt.negotiationTimer = setTimeout(() => {
@@ -866,7 +958,7 @@ export class AgentNetWebRtcOverlay {
           baseline === null ||
           rttMs <= baseline + this.rttHysteresisMs;
         if (shouldActivate) {
-          peer.failures = 0;
+          this.failureBackoffs.delete(peer.deviceId);
           this.setPeerActive(peer, true, rttMs, attempt.route);
           this.sendActiveAdvisory(attempt, true);
           this.startKeepalive(peer, attempt);
@@ -883,7 +975,7 @@ export class AgentNetWebRtcOverlay {
           );
           this.sendActiveAdvisory(attempt, false);
           this.teardownAttempt(peer, attempt, true);
-          this.scheduleRetry(peer, this.slowerRetryMs);
+          this.scheduleSlowerRetry(peer);
         }
         return;
       }
@@ -903,7 +995,7 @@ export class AgentNetWebRtcOverlay {
             );
             this.sendActiveAdvisory(attempt, false);
             this.teardownAttempt(peer, attempt, true);
-            this.scheduleRetry(peer, this.slowerRetryMs);
+            this.scheduleSlowerRetry(peer);
             return;
           }
         }
@@ -1038,7 +1130,7 @@ export class AgentNetWebRtcOverlay {
     }
   }
 
-  private teardownAttempt(peer: PeerRtcState, attempt: ActiveAttempt, notifyPeer: boolean): void {
+  private teardownAttempt(peer: PeerRtcState, attempt: ActiveAttempt, notifyPeer: boolean, closeReason?: 'capacity'): void {
     if (attempt.closed) return;
     attempt.closed = true;
     attempt.open = false;
@@ -1064,11 +1156,11 @@ export class AgentNetWebRtcOverlay {
     this.setPeerActive(peer, false, null, null);
     try { attempt.session.close(); } catch { /* ignore */ }
     if (notifyPeer) {
-      this.sendSignal(peer, { v: 1, id: attempt.id, action: 'close' });
+      this.sendClose(peer, attempt.id, closeReason);
     }
   }
 
-  private scheduleFailureRetry(peer: PeerRtcState, _reason: string): void {
+  private scheduleSlowerRetry(peer: PeerRtcState): void {
     if (
       this.options.role === 'initiator' &&
       !this.closed &&
@@ -1076,10 +1168,62 @@ export class AgentNetWebRtcOverlay {
       peer.capable &&
       peer.peerResponds &&
       !peer.relayPreferred &&
-      !peer.port.isRelayPreferred?.()
+      !peer.port.isRelayPreferred?.() &&
+      !peer.port.isDirectUdp?.()
     ) {
-      peer.failures += 1;
-      const delay = Math.min(this.retryMaxMs, this.retryBaseMs * (2 ** Math.min(peer.failures - 1, 4)));
+      const previous = this.failureBackoffs.get(peer.deviceId);
+      const slowerFailures = (previous?.slowerFailures ?? 0) + 1;
+      const slowerCap = Math.max(this.slowerRetryMs, this.retryMaxMs);
+      const rawDelay = Math.min(slowerCap, this.slowerRetryMs * 2 ** Math.min(slowerFailures - 1, 20));
+      const delay = slowerFailures > 1 ? Math.floor(rawDelay * (0.9 + Math.random() * 0.1)) : rawDelay;
+      this.failureBackoffs.set(peer.deviceId, {
+        negotiationFailures: 0,
+        slowerFailures,
+        runtimeFailures: 0,
+        retryAt: this.now() + delay,
+        directPreferred: peer.directPreferred,
+      });
+      this.options.onLog?.('info', `agent-net webrtc retry scheduled peer=${peer.deviceId.slice(0, 8)} reason=slower-than-relay failures=${slowerFailures} delayMs=${delay}`);
+      this.scheduleRetry(peer, delay);
+    }
+  }
+
+  private scheduleFailureRetry(peer: PeerRtcState, reason: string): void {
+    if (
+      this.options.role === 'initiator' &&
+      !this.closed &&
+      this.peers.get(peer.deviceId) === peer &&
+      peer.capable &&
+      peer.peerResponds &&
+      !peer.relayPreferred &&
+      !peer.port.isRelayPreferred?.() &&
+      !peer.port.isDirectUdp?.()
+    ) {
+      // Capacity and suspension keep a separate short retry count. Only failures
+      // of the negotiation itself can extend the wait beyond the initial minute.
+      const runtimeUnavailable =
+        reason === 'runtime-capacity' || reason === 'runtime-unavailable' || reason === 'suspended';
+      const previous = this.failureBackoffs.get(peer.deviceId);
+      const negotiationFailures = (previous?.negotiationFailures ?? 0) + (runtimeUnavailable ? 0 : 1);
+      const slowerFailures = previous?.slowerFailures ?? 0;
+      const runtimeFailures = runtimeUnavailable ? (previous?.runtimeFailures ?? 0) + 1 : 0;
+      const failures = runtimeUnavailable ? runtimeFailures : negotiationFailures;
+      const initialMax = Math.min(this.retryMaxMs, INITIAL_RETRY_MAX_MS);
+      const initialDelay = Math.min(initialMax, this.retryBaseMs * 2 ** Math.min(failures - 1, INITIAL_RETRY_COUNT - 1));
+      const extended = !runtimeUnavailable && failures > INITIAL_RETRY_COUNT;
+      const delay = extended
+        ? Math.floor(Math.min(this.retryMaxMs, initialDelay * 2 ** Math.min(failures - INITIAL_RETRY_COUNT, 20))
+          * (0.9 + Math.random() * 0.1))
+        : initialDelay;
+      this.failureBackoffs.set(peer.deviceId, {
+        negotiationFailures,
+        slowerFailures,
+        runtimeFailures,
+        retryAt: this.now() + delay,
+        directPreferred: peer.directPreferred,
+      });
+      const cause = /^[a-z-]{1,40}$/.test(reason) ? reason : 'runtime-closed';
+      this.options.onLog?.('info', `agent-net webrtc retry scheduled peer=${peer.deviceId.slice(0, 8)} reason=${cause} failures=${failures} delayMs=${delay}`);
       this.scheduleRetry(peer, delay);
     }
   }
@@ -1087,7 +1231,8 @@ export class AgentNetWebRtcOverlay {
   private failAttempt(peer: PeerRtcState, attempt: ActiveAttempt, reason: string, notifyPeer = true): void {
     if (attempt.closed) return;
     const wasActive = peer.active;
-    this.teardownAttempt(peer, attempt, notifyPeer);
+    const capacityDecline = this.options.role === 'responder' && !attempt.open && reason === 'runtime-capacity';
+    this.teardownAttempt(peer, attempt, notifyPeer, capacityDecline ? 'capacity' : undefined);
     if (wasActive) {
       this.options.onLog?.('warn', `agent-net webrtc fallback to relay peer=${peer.deviceId.slice(0, 8)} reason=${reason}`);
     }
@@ -1123,6 +1268,10 @@ export class AgentNetWebRtcOverlay {
     } else {
       this.setPeerActive(peer, false, null, null);
     }
+  }
+
+  private sendClose(peer: PeerRtcState, id: string, reason?: 'capacity'): void {
+    this.sendSignal(peer, { v: 1, id, action: 'close', ...(reason ? { reason } : {}) });
   }
 
   private sendSignal(peer: PeerRtcState, signal: AgentNetRtcSignal): boolean {
