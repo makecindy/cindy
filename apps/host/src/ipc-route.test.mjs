@@ -29,7 +29,7 @@ import {
 import { createHostServer } from './server.mjs';
 import { createHostIpcRoute } from './ipc-route.mjs';
 import {
-  HOST_IPC_RESULT_FIELDS, createHostIpcBindings, createHostIpcFamilyBindings, mergeHostIpcBindings,
+  HOST_IPC_RESULT_FIELDS, createHostIpcBindings, createHostIpcFamilyBindings, hostIpcResultFields, mergeHostIpcBindings,
 } from './ipc-bindings/index.ts';
 import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies } from './assembly/manifest.ts';
 import { testAssemblyContext } from './test-support/assembly-context.mjs';
@@ -476,6 +476,37 @@ test('Host bindings mirror the registry families, and the production table binds
   // Every registered entry bound, none left unsupported: the route's own startup check passes.
   assert.doesNotThrow(() => createHostIpcRoute({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
     bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }));
+});
+
+// The production manifest is still empty, so this runs a probe family through the production
+// factory. Minimal failure: createHostIpcBindings skips the manifest, binds a family with a copy
+// of the ctx main.ts built, or hostIpcResultFields drops or silently overrides manifest fields.
+// Tier: runner, in-process.
+test('createHostIpcBindings serves a manifest family with the ctx main.ts built, and its result fields join the table', { timeout: TEST_TIMEOUT_MS }, async () => {
+  const runtime = { owner: 'owner-probe-a' };
+  const ctx = testAssemblyContext({ runtime });
+  const bound = [];
+  const probe = {
+    family: 'assembly-probe',
+    resultFields: { 'assembly-probe:get': { result: { owner: 'required' } } },
+    bind: (given) => {
+      bound.push(given);
+      return { 'assembly-probe:get': ([suffix]) => ({ owner: `${given.ownerId()}${suffix}` }) };
+    },
+  };
+  const table = createHostIpcBindings(STUB_BINDINGS_DEPS, ctx, [probe]);
+  assert.equal(bound.length, 1);
+  assert.equal(bound[0], ctx, 'the family is bound with the very ctx passed in');
+  assert.deepEqual(Object.keys(table).sort(),
+    [...Object.keys(createHostIpcBindings(STUB_BINDINGS_DEPS, ctx)), 'assembly-probe:get'].sort());
+  runtime.owner = 'owner-probe-b';
+  assert.deepEqual(await table['assembly-probe:get'](['!'], {}), { owner: 'owner-probe-b!' });
+
+  const fields = hostIpcResultFields([probe]);
+  assert.deepEqual(fields['assembly-probe:get'], probe.resultFields['assembly-probe:get']);
+  assert.deepEqual({ ...fields, 'assembly-probe:get': undefined }, { ...HOST_IPC_RESULT_FIELDS, 'assembly-probe:get': undefined });
+  const inlineChannel = Object.keys(HOST_IPC_RESULT_FIELDS)[0];
+  assert.throws(() => hostIpcResultFields([{ ...probe, resultFields: { [inlineChannel]: {} } }]), /declared twice/);
 });
 
 // Type half: the ResultFields tables in ipc-bindings/ stop type checking when the

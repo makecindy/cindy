@@ -221,7 +221,7 @@ async function createBatch4aHarness(t, overrides = {}) {
     readOwnerStamp: getActiveDataOwnerPushStamp,
     assertWritable,
     log: event => events.push(event),
-    bindings: createHostIpcBindings(baseDeps, testAssemblyContext()),
+    bindings: createHostIpcBindings(baseDeps, testAssemblyContext({ profileDir, assertWritable })),
   });
 
   const server = createHostServer({

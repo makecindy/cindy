@@ -333,7 +333,7 @@ async function setupBatch3Harness(t, opts = {}) {
     broadcastReferenceModelPricingChanged: () => { referencePricingChangedCount += 1; },
     getUsageService: () => usageService,
     isProfileHeld: () => held,
-  }, testAssemblyContext());
+  }, testAssemblyContext({ profileDir, assertWritable }));
 
   const ipcRoute = createHostIpcRoute({
     instanceId: 'batch3-test',

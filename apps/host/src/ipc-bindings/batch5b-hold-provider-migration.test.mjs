@@ -133,7 +133,7 @@ test('both settings GETs under a desktop hold leave custom-provider headers unmi
     readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: () => false,
     assertWritable: deps.assertWritable,
-    bindings: createHostIpcBindings(deps, testAssemblyContext()),
+    bindings: createHostIpcBindings(deps, testAssemblyContext({ profileDir, assertWritable: deps.assertWritable })),
   });
   const server = createHostServer({
     token: TOKEN,
@@ -277,7 +277,7 @@ async function createHeaderFixture(t) {
     readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: () => false,
     assertWritable: deps.assertWritable,
-    bindings: createHostIpcBindings(deps, testAssemblyContext()),
+    bindings: createHostIpcBindings(deps, testAssemblyContext({ profileDir, assertWritable: deps.assertWritable })),
   });
   const server = createHostServer({
     token: TOKEN,

@@ -129,7 +129,7 @@ async function createHarness(t, overrides = {}) {
     isOwnerBoundaryPending: () => boundaryPending,
     assertWritable: deps.assertWritable,
     log: event => events.push(event),
-    bindings: createHostIpcBindings(deps, testAssemblyContext()),
+    bindings: createHostIpcBindings(deps, testAssemblyContext({ profileDir, assertWritable: deps.assertWritable })),
   });
   const server = createHostServer({
     token: TOKEN,

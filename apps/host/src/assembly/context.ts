@@ -15,6 +15,15 @@ export interface HostAssemblyEvent {
   readonly [key: string]: unknown;
 }
 
+/**
+ * Boundaries for families moving here:
+ * - `ownerId()` and `assertWritable()` report the moment they are called. After A→B→A the owner is A
+ *   again, and after a full hold cycle a write is admitted again, so neither proves that a request
+ *   accepted earlier is still valid. An async write keeps the admission it captured per call, as the
+ *   main.ts write admission does with the owner stamp, the boundary check and the hold generation.
+ * - `publish` reaches the Host event stream only. A family whose handler today also broadcasts to
+ *   windows with the owner stamp (e.g. model favorites) keeps both deliveries when it moves.
+ */
 export interface HostAssemblyContext {
   /** The profile directory this Host serves; fixed for the process. */
   readonly profileDir: string;

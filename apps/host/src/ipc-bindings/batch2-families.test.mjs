@@ -143,7 +143,7 @@ async function setupBatch2Harness(t, opts = {}) {
       if (opts.onRefreshContextSettings) await opts.onRefreshContextSettings(targets);
     },
     broadcastProviderChanged: () => { providerChangedCount += 1; },
-  }, testAssemblyContext());
+  }, testAssemblyContext({ profileDir, assertWritable }));
 
   const route = createHostIpcRoute({
     instanceId: 'host-batch2',

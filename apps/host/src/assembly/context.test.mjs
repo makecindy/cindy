@@ -7,9 +7,12 @@
  * source. Tier: runner, in-process.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 
 import { createHostAssemblyContext } from './context.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 test('building the assembly context reads no source; each port forwards when called', () => {
   const reads = [];
@@ -37,4 +40,20 @@ test('building the assembly context reads no source; each port forwards when cal
   assert.throws(() => ctx.assertWritable(), /held/, 'hold state read at call time');
   ctx.publish({ type: 'plugin_push', channel: 'c', payload: undefined });
   assert.deepEqual(published, [{ type: 'plugin_push', channel: 'c', payload: undefined }]);
+});
+
+// The test context's defaults: a test that forgets to pass its profile or admission must fail
+// whatever directories above the default profile are writable. Minimal failure: a default
+// profile under a missing but creatable path, or an admission that lets every write through.
+test('the test assembly context refuses writes through ports a test did not pass', () => {
+  const ctx = testAssemblyContext();
+  assert.throws(() => fs.mkdirSync(ctx.profileDir, { recursive: true }), { code: 'ENOTDIR' });
+  assert.throws(() => fs.writeFileSync(path.join(ctx.profileDir, 'x.json'), '{}'), { code: 'ENOTDIR' });
+  assert.throws(() => ctx.assertWritable(), /pass the admission the route uses/);
+  let held = false;
+  const passed = testAssemblyContext({ profileDir: '/private-profile', assertWritable: () => { if (held) throw new Error('held'); } });
+  assert.equal(passed.profileDir, '/private-profile');
+  passed.assertWritable();
+  held = true;
+  assert.throws(() => passed.assertWritable(), /held/);
 });

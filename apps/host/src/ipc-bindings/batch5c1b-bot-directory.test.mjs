@@ -150,7 +150,7 @@ async function fixture(t, chat, { socket, changed, me } = {}) {
         getMaker: () => null, getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
         isOwnerBoundaryPending: () => false, assertWritable, profileHoldGeneration: () => 0, fetch: () => async () => ({}),
       },
-    }, testAssemblyContext()),
+    }, testAssemblyContext({ profileDir: profile, assertWritable })),
   });
   const getAuthState = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
   const server = createHostServer({
