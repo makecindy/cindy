@@ -261,6 +261,7 @@
         "stop": "Jetzt stoppen und verschieben"
       },
       "bindings": "Diese bleiben auf diesem Computer und werden pausiert, sobald die Aufgabe verschoben ist. Richte sie bei Bedarf dort neu ein:",
+      "bindingsMove": "Diese ziehen mit der Aufgabe um und laufen dort weiter:",
       "leavesBehind": "Nicht enthalten: alles außerhalb des Projektordners, laufende Prozesse und Server sowie Anmeldungen und Einstellungen dieses Computers.",
       "start": "Nach {{name}} verschieben"
     },
@@ -270,7 +271,14 @@
       "goal": "Ziel",
       "share": "Freigabelink",
       "im": "IM-Unterhaltung",
-      "bot-route": "Bot-Unterhaltung"
+      "bot-route": "Bot-Unterhaltung",
+      "withReason": "{{label}} ({{reason}})"
+    },
+    "bindingReasons": {
+      "webhook": "die Webhook-Adresse gehört zu diesem Computer",
+      "script": "das Skript läuft auf diesem Computer",
+      "teammate": "Routine eines Freundes",
+      "failed": "konnte dort nicht eingerichtet werden"
     },
     "banner": {
       "waiting": "Diese Aufgabe wird nach dieser Runde nach {{name}} verschoben.",
@@ -286,6 +294,8 @@
       "open": "Auf {{name}} öffnen",
       "pausedBindings_one": "Auf diesem Computer pausiert: {{list}}. Richte es bei Bedarf auf {{name}} neu ein.",
       "pausedBindings_other": "Auf diesem Computer pausiert: {{list}}. Richte sie bei Bedarf auf {{name}} neu ein.",
+      "movedBindings_one": "Mit der Aufgabe nach {{name}} umgezogen: {{list}}.",
+      "movedBindings_other": "Mit der Aufgabe nach {{name}} umgezogen: {{list}}.",
       "listSeparator": ", ",
       "skipped_one": "{{count}} Element nicht übernommen",
       "skipped_other": "{{count}} Elemente nicht übernommen",
@@ -15646,7 +15656,10 @@
         "takeover": {
           "summaryFailedThread": "_(Der Rückblick konnte nicht geladen werden. Schreib einfach in diesem Thread weiter.)_",
           "summaryFailed": "_(Der Rückblick konnte nicht geladen werden. Schreib einfach weiter.)_",
-          "lastMessage": "Zuletzt bearbeitete Nachricht: {{text}}"
+          "lastMessage": "Zuletzt bearbeitete Nachricht: {{text}}",
+          "movedAway": "📦 Diese Aufgabe ist auf {{name}} umgezogen und läuft dort weiter. Die Steuerung aus diesem Chat ist beendet; neue Nachrichten hier erreichen sie nicht mehr.",
+          "movingAway": "📦 Diese Aufgabe zieht gerade auf {{name}} um und nimmt bis zum Ende des Umzugs keine Nachrichten an. Versuche es gleich noch einmal.",
+          "anotherComputer": "einen anderen Computer"
         },
         "source": {
           "origin": "Quelle: {{channel}} · {{chat}}",

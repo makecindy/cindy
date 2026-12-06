@@ -263,6 +263,7 @@
         "stop": "Arrêter maintenant et déplacer"
       },
       "bindings": "Ces éléments restent sur cet ordinateur et sont mis en pause une fois la tâche déplacée. Reconfigurez-les là-bas si nécessaire :",
+      "bindingsMove": "Ces éléments suivent la tâche et continuent de fonctionner là-bas :",
       "leavesBehind": "Non inclus : tout ce qui est hors du dossier du projet, les processus et serveurs en cours, ainsi que les connexions et réglages de cet ordinateur.",
       "start": "Déplacer vers {{name}}"
     },
@@ -272,7 +273,14 @@
       "goal": "Objectif",
       "share": "Lien de partage",
       "im": "Conversation IM",
-      "bot-route": "Conversation avec le bot"
+      "bot-route": "Conversation avec le bot",
+      "withReason": "{{label}} ({{reason}})"
+    },
+    "bindingReasons": {
+      "webhook": "l’adresse du webhook appartient à cet ordinateur",
+      "script": "le script s’exécute sur cet ordinateur",
+      "teammate": "routine d’un ami",
+      "failed": "n’a pas pu être configuré là-bas"
     },
     "banner": {
       "waiting": "Cette tâche sera déplacée vers {{name}} à la fin de ce tour.",
@@ -289,6 +297,9 @@
       "pausedBindings_one": "En pause sur cet ordinateur : {{list}}. Reconfigurez-le sur {{name}} si nécessaire.",
       "pausedBindings_other": "En pause sur cet ordinateur : {{list}}. Reconfigurez-les sur {{name}} si nécessaire.",
       "pausedBindings_many": "En pause sur cet ordinateur : {{list}}. Reconfigurez-les sur {{name}} si nécessaire.",
+      "movedBindings_one": "Déplacé avec la tâche vers {{name}} : {{list}}.",
+      "movedBindings_other": "Déplacés avec la tâche vers {{name}} : {{list}}.",
+      "movedBindings_many": "Déplacés avec la tâche vers {{name}} : {{list}}.",
       "listSeparator": ", ",
       "skipped_one": "{{count}} élément non déplacé",
       "skipped_other": "{{count}} éléments non déplacés",
@@ -15787,7 +15798,10 @@
         "takeover": {
           "summaryFailedThread": "_(Impossible de charger le récapitulatif. Envoyez simplement un message dans ce fil pour continuer.)_",
           "summaryFailed": "_(Impossible de charger le récapitulatif. Envoyez simplement un message pour continuer.)_",
-          "lastMessage": "Dernier message traité : {{text}}"
+          "lastMessage": "Dernier message traité : {{text}}",
+          "movedAway": "📦 Cette tâche a été déplacée vers {{name}} et continue là-bas. Le contrôle depuis cette conversation est terminé ; les nouveaux messages ne lui parviennent plus.",
+          "movingAway": "📦 Cette tâche est en cours de déplacement vers {{name}} et n’accepte aucun message avant la fin. Réessayez dans un instant.",
+          "anotherComputer": "un autre ordinateur"
         },
         "source": {
           "origin": "Source : {{channel}} · {{chat}}",

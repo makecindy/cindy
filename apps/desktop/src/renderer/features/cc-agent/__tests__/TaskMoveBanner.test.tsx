@@ -12,8 +12,8 @@ import { requestTaskMove } from '../sidebar/taskMoveClient';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) =>
-      options && ('name' in options || 'list' in options || 'percent' in options)
-        ? `${key}(${['name', 'percent', 'list', 'reason']
+      options && ('name' in options || 'list' in options || 'percent' in options || 'label' in options)
+        ? `${key}(${['name', 'percent', 'list', 'label', 'reason']
             .filter((field) => field in options)
             .map((field) => String(options[field]))
             .join('|')})`
@@ -338,20 +338,31 @@ it('shows progress while moving and offers cancel only while it can still stop',
   expect(taskMigration).toHaveBeenCalledWith(null, { action: 'cancel', sessionId: 'task' });
 });
 
-it('points a moved task to where it continues and lists what was paused here', async () => {
+it('points a moved task to where it continues, with what went along and what was paused here', async () => {
   taskMigration.mockResolvedValue(
     move({
       stage: 'complete',
-      pausedBindings: [{ kind: 'schedule', name: 'Nightly' }, { kind: 'schedule' }, { kind: 'goal' }],
+      movedBindings: [
+        { kind: 'schedule', name: 'Nightly', moves: true },
+        { kind: 'goal', moves: true },
+      ],
+      pausedBindings: [
+        { kind: 'schedule', name: 'Hook', reason: 'webhook' },
+        { kind: 'share' },
+        { kind: 'share' },
+      ],
     }),
   );
   mountBanner({ ...session, taskMove: { state: 'moved', deviceId: 'B', deviceName: 'Studio', sessionId: 'moved-task' } });
   await advance(0);
   const banner = screen.getByRole('status');
   expect(banner.textContent).toContain('taskMove.banner.moved(Studio)');
-  // One entry per kind, joined with the locale's separator.
   expect(banner.textContent).toContain(
-    'taskMove.banner.pausedBindings(Studio|taskMove.bindings.scheduletaskMove.banner.listSeparatortaskMove.bindings.goal)',
+    'taskMove.banner.movedBindings(Studio|taskMove.bindings.scheduleNamed(Nightly)taskMove.banner.listSeparatortaskMove.bindings.goal)',
+  );
+  // Each entry once, with why it stayed, joined with the locale's separator.
+  expect(banner.textContent).toContain(
+    'taskMove.banner.pausedBindings(Studio|taskMove.bindings.withReason(taskMove.bindings.scheduleNamed(Hook)|taskMove.bindingReasons.webhook)taskMove.banner.listSeparatortaskMove.bindings.share)',
   );
   fireEvent.click(screen.getByRole('button', { name: 'taskMove.banner.open(Studio)' }));
   await advance(0);

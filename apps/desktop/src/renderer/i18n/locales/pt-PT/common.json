@@ -263,6 +263,7 @@
         "stop": "Parar agora e mover"
       },
       "bindings": "Estes itens ficam neste computador e são pausados quando a tarefa é movida. Volte a configurá-los lá, se precisar:",
+      "bindingsMove": "Estes itens seguem com a tarefa e continuam a funcionar lá:",
       "leavesBehind": "Não incluído: nada fora da pasta do projeto, processos e servidores em execução, nem sessões iniciadas e definições deste computador.",
       "start": "Mover para {{name}}"
     },
@@ -272,7 +273,14 @@
       "goal": "Objetivo",
       "share": "Ligação de partilha",
       "im": "Conversa de IM",
-      "bot-route": "Conversa com o bot"
+      "bot-route": "Conversa com o bot",
+      "withReason": "{{label}} ({{reason}})"
+    },
+    "bindingReasons": {
+      "webhook": "o endereço do webhook pertence a este computador",
+      "script": "o script é executado neste computador",
+      "teammate": "rotina de um amigo",
+      "failed": "não foi possível configurar lá"
     },
     "banner": {
       "waiting": "Esta tarefa passa para {{name}} quando esta ronda terminar.",
@@ -289,6 +297,9 @@
       "pausedBindings_one": "Pausado neste computador: {{list}}. Volte a configurá-lo em {{name}}, se precisar.",
       "pausedBindings_other": "Pausados neste computador: {{list}}. Volte a configurá-los em {{name}}, se precisar.",
       "pausedBindings_many": "Pausados neste computador: {{list}}. Volte a configurá-los em {{name}}, se precisar.",
+      "movedBindings_one": "Seguiu com a tarefa para {{name}}: {{list}}.",
+      "movedBindings_other": "Seguiram com a tarefa para {{name}}: {{list}}.",
+      "movedBindings_many": "Seguiram com a tarefa para {{name}}: {{list}}.",
       "listSeparator": ", ",
       "skipped_one": "{{count}} item ficou para trás",
       "skipped_other": "{{count}} itens ficaram para trás",
@@ -15787,7 +15798,10 @@
         "takeover": {
           "summaryFailedThread": "_(Não foi possível carregar o resumo. Basta enviar uma mensagem neste tópico para continuar.)_",
           "summaryFailed": "_(Não foi possível carregar o resumo. Basta enviar uma mensagem para continuar.)_",
-          "lastMessage": "Última mensagem processada: {{text}}"
+          "lastMessage": "Última mensagem processada: {{text}}",
+          "movedAway": "📦 Esta tarefa foi movida para {{name}} e continua lá. O controlo a partir desta conversa terminou; as novas mensagens já não lhe chegam.",
+          "movingAway": "📦 Esta tarefa está a ser movida para {{name}} e não aceita mensagens até a mudança terminar. Tente novamente daqui a pouco.",
+          "anotherComputer": "outro computador"
         },
         "source": {
           "origin": "Origem: {{channel}} · {{chat}}",

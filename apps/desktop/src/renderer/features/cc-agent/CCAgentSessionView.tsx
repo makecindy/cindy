@@ -7764,8 +7764,9 @@ function CCAgentSessionContent({
                 ) : null}
               </InteractionPromptHost>
               </div>
-              {/* 会话内 /goal 进行中状态条(composer 上方);无 goal 时返回 null 不占位。 */}
-              {!isSharedTaskPeer(remoteDeviceId ?? '') && <GoalIndicator sessionId={sessionId} />}
+              {/* 会话内 /goal 进行中状态条(composer 上方);无 goal 时返回 null 不占位。
+                  A task moving or moved to another computer took its goal along: nothing to act on here. */}
+              {!isSharedTaskPeer(remoteDeviceId ?? '') && !session?.taskMove && <GoalIndicator sessionId={sessionId} />}
               {/* Only the compact bar reserves composer space; its transcript is a
                   dismissible popover, so expansion does not move the main timeline. */}
               {voiceSurfaceAvailable && sessionId ? (

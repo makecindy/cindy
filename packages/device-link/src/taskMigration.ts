@@ -52,10 +52,24 @@ export interface TaskMoveOptions {
 }
 /** What stays on the source computer and is paused once the task moves. */
 export type TaskMoveBindingKind = "schedule" | "goal" | "share" | "im" | "bot-route";
+/** Why a binding stays behind instead of going along with the moved task. */
+export type TaskMoveBindingReason =
+  /** A Webhook address belongs to this computer; senders would need the new one. */
+  | "webhook"
+  /** A script automation runs files from this computer. */
+  | "script"
+  /** A teammate's routine stays with that teammate. */
+  | "teammate"
+  /** The new computer could not set it up. */
+  | "failed";
 export interface TaskMoveBinding {
   kind: TaskMoveBindingKind;
   /** Display name (an automation's title), when the binding has one. */
   name?: string;
+  /** It goes along with the task (automations and the goal). Absent: it stays here. */
+  moves?: true;
+  /** Why it stays, when it is one that usually goes along. */
+  reason?: TaskMoveBindingReason;
 }
 export type TaskMigrationRequest =
   | {
@@ -152,6 +166,13 @@ export interface TaskMigrationView {
   targetDeviceName?: string;
   /** A completed move paused these bindings on the source; set them up again on the target. */
   pausedBindings?: TaskMoveBinding[];
+  /** A completed move took these bindings along: they now act on the task on the target. */
+  movedBindings?: TaskMoveBinding[];
+  /**
+   * `receive` / `receipt` of a move: what the target set up again for the task, by the source's
+   * automation ids and member session ids (for goals). The source removes its own copies.
+   */
+  restoredBindings?: { schedules: string[]; goals: string[] };
   /** `move-info`: what the move dialog needs before starting. */
   moveInfo?: {
     running: boolean;

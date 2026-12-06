@@ -9,6 +9,7 @@ import { applyCardKit, renderFeishuCard } from './cardKit.js';
 import { cardOwner, operateTaskCard, receiveTaskCard, recoverPersonalTaskCards, readOwnedTaskCard, type CardInput, type CardRecord } from './taskCards.js';
 import { readImRuntimePorts } from '../shared/runtimePorts.js';
 import { currentOfficialCardRoute, submitOfficialCardOperation } from '../../hook-control/taskCards.js';
+import { taskMoveImNotice } from '../shared/taskMoveNotice.js';
 
 const connections = new Map<FeishuToolTransport, { id: string; connected: () => boolean; companion: () => string | null; current: (row: CardRecord) => boolean; scheduledTarget?: (sessionId: string) => string | undefined }>();
 function bindingId(im: FeishuToolTransport, id: string, create = false) {
@@ -50,7 +51,11 @@ export function attachPersonalCards(im: FeishuIM, id: string | undefined, bindin
   const handle = im.onTaskCardAction(event => {
     const valid = (row: CardRecord) => current(row) && row.messageId === event.messageId && row.chatId === event.chatId;
     void receiveTaskCard({ cardId: event.cardId, revision: event.revision, action: event.action, actorOpenId: event.actorOpenId,
-      submissionId: event.eventKey, formButton: event.formButton, fields: event.fields }, valid, patch).catch(retryLater);
+      submissionId: event.eventKey, formButton: event.formButton, fields: event.fields }, valid, patch, async (row) => {
+      // Say where the task went, in reply to the card that can no longer reach it.
+      const notice = taskMoveImNotice(row.sessionId);
+      if (notice) await sendPersonalCardReply(row, notice, 'task-moved-' + row.cardId + '-' + event.eventKey);
+    }).catch(retryLater);
   });
   const status = im.onStatusChange(s => { if (s.kind === 'connected') { delay = 1000; recover(); } });
   if (im.getStatus().kind === 'connected') recover();

@@ -326,6 +326,24 @@ describe('cross-device send_to_session sender', () => {
     }
   });
 
+  it('reports a task that moved away as not delivered, with where it continues', async () => {
+    const moved = setup({ ok: true, result: {
+      ok: false, errorCode: 'TASK_MOVED', message: 'TASK_MOVED: continues on "Studio"',
+      movedTo: { deviceId: 'studio', sessionId: 'continued', deviceName: 'Studio' },
+    } });
+    // Not "may have been delivered": the old copy took nothing, so the sender may send again.
+    expect(await moved.send()).toEqual({
+      ok: false, errorCode: 'TASK_MOVED', message: 'TASK_MOVED: continues on "Studio"',
+      movedTo: { deviceId: 'studio', sessionId: 'continued', deviceName: 'Studio' },
+    });
+    const malformed = setup({ ok: true, result: {
+      ok: false, errorCode: 'TASK_MOVED', message: 'moved', movedTo: { deviceId: 'a::b', sessionId: 'x' },
+    } });
+    expect(await malformed.send()).toEqual({ ok: false, errorCode: 'TASK_MOVED', message: 'moved' });
+    const moving = setup({ ok: true, result: { ok: false, errorCode: 'TASK_MOVING', message: 'TASK_MOVING: try again' } });
+    expect(await moving.send()).toEqual({ ok: false, errorCode: 'TASK_MOVING', message: 'TASK_MOVING: try again' });
+  });
+
   it('separates not-sent failures from an unknown delivery', async () => {
     const cases: Array<[unknown, string]> = [
       [new DeviceLinkError('DEVICE_OFFLINE', ''), 'REMOTE_DEVICE_OFFLINE'],

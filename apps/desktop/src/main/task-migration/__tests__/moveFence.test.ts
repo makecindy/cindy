@@ -16,6 +16,7 @@ import {
   readTaskMoveState,
   resetTaskMoveFenceForTest,
   setTaskMoveRunningProbe,
+  movedTaskRejection,
 } from '../moveFence';
 
 type Outgoing = MigrationRecord & { kind: 'outgoing' };
@@ -83,6 +84,20 @@ it('locks the lead and every Worker, each pointing at its own task on the target
   expect(() => assertTaskAcceptsInput('worker')).toThrow(/TASK_MOVED.*"Studio"/);
   expect(readTaskMoveState('unrelated')).toBeNull();
   expect(() => assertTaskAcceptsInput('unrelated')).not.toThrow();
+});
+
+it('tells a sender where a moved task continues, and only to try later while it moves', () => {
+  save(record({ stage: 'complete', targetDeviceName: 'Studio' }));
+  expect(movedTaskRejection('lead')).toEqual({
+    ok: false,
+    errorCode: 'TASK_MOVED',
+    message: expect.stringContaining('as B::moved-lead'),
+    movedTo: { deviceId: 'B', sessionId: 'moved-lead', deviceName: 'Studio' },
+  });
+  expect(() => assertTaskAcceptsInput('lead')).toThrow(/Send to that task instead/);
+  save(record({ stage: 'transferring' }));
+  expect(movedTaskRejection('lead')).toEqual({ ok: false, errorCode: 'TASK_MOVING', message: expect.stringMatching(/^TASK_MOVING:/) });
+  expect(movedTaskRejection('unrelated')).toBeNull();
 });
 
 it('reads packing as moving only while this process runs the move', () => {

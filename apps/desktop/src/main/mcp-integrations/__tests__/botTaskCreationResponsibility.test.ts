@@ -30,6 +30,8 @@ function fixture() {
     captureRemotePluginTaskOpener: captureRemote,
     withRemotePluginTaskCreation,
     remoteSessionHandoff: async () => ({ ok: true, wakeKind: 'created', targetTitle: 'Fixture' }),
+    // No task here moved to another computer.
+    movedTaskRejection: () => null,
   };
   const call = new Function(...Object.keys(dependencies), wired)(...Object.values(dependencies)) as
     (params: { targetSessionId?: string; dispatcherSessionId: string; message: string; workingDir?: string; device?: string }) => Promise<Record<string, unknown>>;

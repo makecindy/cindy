@@ -263,6 +263,7 @@
         "stop": "Detener ahora y mover"
       },
       "bindings": "Esto se queda en esta computadora y se pausa cuando la tarea se mueve. Vuelve a configurarlo allí si lo necesitas:",
+      "bindingsMove": "Esto se mueve con la tarea y sigue funcionando allí:",
       "leavesBehind": "No se incluye: nada fuera de la carpeta del proyecto, procesos y servidores en ejecución, ni los inicios de sesión y ajustes de esta computadora.",
       "start": "Mover a {{name}}"
     },
@@ -272,7 +273,14 @@
       "goal": "Objetivo",
       "share": "Enlace para compartir",
       "im": "Conversación de IM",
-      "bot-route": "Conversación con el bot"
+      "bot-route": "Conversación con el bot",
+      "withReason": "{{label}} ({{reason}})"
+    },
+    "bindingReasons": {
+      "webhook": "la dirección del webhook pertenece a este ordenador",
+      "script": "el script se ejecuta en este ordenador",
+      "teammate": "rutina de un amigo",
+      "failed": "no se pudo configurar allí"
     },
     "banner": {
       "waiting": "Esta tarea se moverá a {{name}} cuando termine este turno.",
@@ -289,6 +297,9 @@
       "pausedBindings_one": "Pausado en esta computadora: {{list}}. Vuelve a configurarlo en {{name}} si lo necesitas.",
       "pausedBindings_other": "Pausados en esta computadora: {{list}}. Vuelve a configurarlos en {{name}} si los necesitas.",
       "pausedBindings_many": "Pausados en esta computadora: {{list}}. Vuelve a configurarlos en {{name}} si los necesitas.",
+      "movedBindings_one": "Se movió con la tarea a {{name}}: {{list}}.",
+      "movedBindings_other": "Se movieron con la tarea a {{name}}: {{list}}.",
+      "movedBindings_many": "Se movieron con la tarea a {{name}}: {{list}}.",
       "listSeparator": ", ",
       "skipped_one": "{{count}} elemento no se movió",
       "skipped_other": "{{count}} elementos no se movieron",
@@ -15787,7 +15798,10 @@
         "takeover": {
           "summaryFailedThread": "_(No se pudo cargar el resumen. Envía un mensaje en este hilo para seguir.)_",
           "summaryFailed": "_(No se pudo cargar el resumen. Envía un mensaje para seguir.)_",
-          "lastMessage": "Último mensaje procesado: {{text}}"
+          "lastMessage": "Último mensaje procesado: {{text}}",
+          "movedAway": "📦 Esta tarea se movió a {{name}} y continúa allí. El control desde este chat terminó; los mensajes nuevos ya no le llegan.",
+          "movingAway": "📦 Esta tarea se está moviendo a {{name}} y no acepta mensajes hasta que termine. Inténtalo de nuevo en un momento.",
+          "anotherComputer": "otro ordenador"
         },
         "source": {
           "origin": "Origen: {{channel}} · {{chat}}",

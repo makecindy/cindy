@@ -8,7 +8,14 @@ import {
   stopSessionTurnExplicitly,
 } from '../maker-ipc/register';
 import { getControllerName, getLocalDeviceDisplayName } from '../device-link';
-import { listTaskMoveBindings, pauseTaskMoveBindings } from './moveBindings';
+import { getMakerIfReady } from '../maker-host';
+import {
+  listTaskMoveBindings,
+  packTaskMoveBindings,
+  restoreTaskMoveBindings,
+  resumeMovedGoals,
+  settleTaskMoveBindings,
+} from './moveBindings';
 import { readTaskMoveState } from './moveFence';
 import { setTaskMoveHost } from './service';
 
@@ -48,7 +55,13 @@ export function installTaskMoveHost(): void {
         agentMeta: { taskMove: divider },
       });
     },
-    bindings: { list: listTaskMoveBindings, pause: pauseTaskMoveBindings },
+    bindings: {
+      list: listTaskMoveBindings,
+      pack: packTaskMoveBindings,
+      restore: restoreTaskMoveBindings,
+      settle: settleTaskMoveBindings,
+      resumeGoals: resumeMovedGoals,
+    },
     patched: (sessionId) => {
       let taskMove: ReturnType<typeof readTaskMoveState> = null;
       try {
@@ -57,6 +70,9 @@ export function installTaskMoveHost(): void {
         /* An unreadable journal fences nothing (moveFence.ts). */
       }
       broadcastSessionPatched(sessionId, { taskMove });
+    },
+    closeRuntime: async (sessionId) => {
+      await getMakerIfReady()?.closeSession(sessionId, 'requested');
     },
     deviceName: getControllerName,
     selfName: getLocalDeviceDisplayName,

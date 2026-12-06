@@ -73,6 +73,11 @@ import {
 } from './journal';
 import { setTaskMoveRunningProbe } from './moveFence';
 import {
+  readTaskMoveBindings,
+  type RestoredBindings,
+  type TaskMoveBindingsBundle,
+} from './moveBindingsBundle';
+import {
   snapshotWorkspace,
   restoreWorkspace,
   estimateWorkspace,
@@ -142,11 +147,33 @@ export interface TaskMoveHost {
   writeDivider(sessionId: string, clientId: string, divider: TaskMoveDivider): Promise<void>;
   bindings: {
     list(sessionIds: string[]): Promise<TaskMoveBinding[]>;
-    /** Pauses what can be paused and returns it. Never throws for one binding. */
-    pause(sessionIds: string[]): Promise<TaskMoveBinding[]>;
+    /** Source, while packing: the automations and goals that go along. */
+    pack(sessionIds: string[]): Promise<TaskMoveBindingsBundle>;
+    /** Target, on arrival: sets them up again for the tasks here. Never throws. */
+    restore(
+      bundle: TaskMoveBindingsBundle,
+      members: ReadonlyMap<string, string>,
+      folders: { from: string; to: string },
+    ): Promise<RestoredBindings>;
+    /**
+     * Source, once the target has the task: removes what the target set up again and pauses
+     * what stays. Never throws for one binding.
+     */
+    settle(
+      sessionIds: string[],
+      restored: RestoredBindings | undefined,
+    ): Promise<{ moved: TaskMoveBinding[]; paused: TaskMoveBinding[] }>;
+    /** Target, after the moved task continued by itself: its running goals run on. */
+    resumeGoals(sessionIds: string[]): Promise<void>;
   };
   /** The task's move state changed; renderers read the task again. */
   patched(sessionId: string): void;
+  /**
+   * Closes the engine runtime of a task that moved away. The input fence stops what this app
+   * sends; this stops the engine's own wake-ups (a background command finishing) from starting a
+   * turn on the read-only copy.
+   */
+  closeRuntime(sessionId: string): Promise<void>;
   deviceName(deviceId: string): string | undefined;
   selfName(): string;
 }
@@ -301,6 +328,9 @@ function view(scope: Scope, record: MigrationRecord | null): TaskMigrationView {
                       ...(record.pausedBindings?.length
                         ? { pausedBindings: record.pausedBindings }
                         : {}),
+                      ...(record.movedBindings?.length
+                        ? { movedBindings: record.movedBindings }
+                        : {}),
                     }
                   : {}),
                 ...(record.error ? { error: record.error } : {}),
@@ -313,6 +343,9 @@ function view(scope: Scope, record: MigrationRecord | null): TaskMigrationView {
                   ? { errorSize: record.errorSize }
                   : {}),
               }
+            : {}),
+          ...(record.kind === 'incoming' && record.move?.restored
+            ? { restoredBindings: record.move.restored }
             : {}),
         }
       : {}),
@@ -450,6 +483,8 @@ interface WorkspaceBundle extends PortableWorkspace {
     sourceWorkingDir: string;
     /** Each member's route and permission mode, by source session id. */
     prefs: Record<string, MovedPrefs>;
+    /** Automations and goals going along. Absent from sources that leave them behind. */
+    bindings?: TaskMoveBindingsBundle;
   };
 }
 /** A member's route and permission mode; the target keeps what it can run. */
@@ -766,6 +801,9 @@ async function prepare(scope: Scope, record: MigrationHandoff) {
                 ...(moveHost ? { sourceDeviceName: moveHost.selfName() } : {}),
                 sourceWorkingDir: members[0].workingDir,
                 prefs: await readMovedPrefs(scope, members),
+                ...(moveHost
+                  ? { bindings: await moveHost.bindings.pack(members.map((member) => member.id)) }
+                  : {}),
               },
             }
           : {}),
@@ -966,7 +1004,10 @@ async function transfer(scope: Scope, record: MigrationHandoff) {
     { action: 'receipt', id: record.id, sourceSessionId: record.sessionId },
     scope,
   );
-  if (existing.stage === 'active') return;
+  if (existing.stage === 'active') {
+    if (existing.restoredBindings) record.restoredBindings = existing.restoredBindings;
+    return;
+  }
   if (!existing.stage) live.committing = false;
   const directory = path.join(scope.root, 'outgoing', record.id);
   const workspace = JSON.parse(
@@ -1058,6 +1099,8 @@ async function transfer(scope: Scope, record: MigrationHandoff) {
     scope,
   );
   if (result.stage !== 'active') throw new Error('MIGRATION_TARGET_NOT_READY');
+  // Saved with the completed stage; finalizeMove removes this computer's copies of them.
+  if (result.restoredBindings) record.restoredBindings = result.restoredBindings;
 }
 
 async function cleanupOutgoing(scope: Scope, record: MigrationHandoff) {
@@ -1205,19 +1248,24 @@ async function finalizeMove(scope: Scope, id: string, sessionId: string): Promis
         to,
       })
       .catch((error) => log.warn('task move divider failed', { moveId: record.id, error }));
-  let paused: TaskMoveBinding[] = [];
+  let settled: { moved: TaskMoveBinding[]; paused: TaskMoveBinding[] } = { moved: [], paused: [] };
   try {
-    paused = await host.bindings.pause(members);
+    settled = await host.bindings.settle(members, record.restoredBindings);
   } catch (error) {
-    log.warn('task move could not pause bindings', { moveId: record.id, error });
+    log.warn('task move could not settle bindings', { moveId: record.id, error });
   }
+  for (const member of members)
+    await host
+      .closeRuntime(member)
+      .catch((error) => log.warn('task move could not close the runtime', { moveId: record.id, error }));
   scope.assertCurrent();
   const latest = scope.read(sessionId);
   if (latest?.kind !== 'outgoing' || latest.id !== id) return;
   saveOutgoing(scope, {
     ...latest,
     finalized: true,
-    ...(paused.length ? { pausedBindings: paused } : {}),
+    ...(settled.paused.length ? { pausedBindings: settled.paused } : {}),
+    ...(settled.moved.length ? { movedBindings: settled.moved } : {}),
   });
 }
 
@@ -1437,7 +1485,7 @@ async function receive(
         // The record names a folder only after this copy created it, so a retry may reuse its own
         // still-empty folder rather than leaving `name 2` behind. (A process exit between creating
         // and recording leaves at most one empty folder.)
-        const move = readMoveBundle(workspace.move);
+        const move = readMoveBundle(workspace.move, sourceIds);
         const places = placements(scope, request, workspace.destination);
         const own = previous
           ? places.find((place) => place.parent === path.dirname(previous.workingDir))
@@ -1478,6 +1526,7 @@ async function receive(
                   autoContinue: move.autoContinue,
                   ...(move.sourceDeviceName ? { sourceDeviceName: move.sourceDeviceName } : {}),
                   sourceWorkingDir: move.sourceWorkingDir,
+                  ...(move.bindings ? { bindings: move.bindings } : {}),
                 },
               }
             : {}),
@@ -1705,7 +1754,20 @@ async function activate(scope: Scope, record: IncomingMigration) {
   if (record.newProject)
     await upsertRecentWorkdir(record.workingDir, Date.now(), undefined, scope.db);
   scope.assertCurrent();
-  const active: IncomingMigration = { ...record, stage: 'active' };
+  let active: IncomingMigration = { ...record, stage: 'active' };
+  // Before confirming: the source removes its own copies of what is set up here.
+  if (active.move?.bindings && !active.move.restored && moveHost) {
+    const members = new Map([
+      [active.sourceSessionId, active.sessionId],
+      ...(active.workers ?? []).map((worker) => [worker.sourceSessionId, worker.sessionId] as const),
+    ]);
+    const restored = await moveHost.bindings.restore(active.move.bindings, members, {
+      from: active.move.sourceWorkingDir ?? active.workingDir,
+      to: active.workingDir,
+    });
+    scope.assertCurrent();
+    active = { ...active, move: { ...active.move, restored } };
+  }
   scope.save(active);
   emitSessionCreated(active.sessionId);
   for (const worker of active.workers ?? [])
@@ -1715,7 +1777,10 @@ async function activate(scope: Scope, record: IncomingMigration) {
   return view(scope, active);
 }
 
-function readMoveBundle(value: unknown): WorkspaceBundle['move'] | undefined {
+function readMoveBundle(
+  value: unknown,
+  sourceIds: ReadonlySet<string>,
+): WorkspaceBundle['move'] | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const move = value as Record<string, unknown>;
   const text = (v: unknown, max: number) =>
@@ -1746,11 +1811,13 @@ function readMoveBundle(value: unknown): WorkspaceBundle['move'] | undefined {
       throw new Error('MIGRATION_INVALID_MANIFEST');
     prefs[id] = entry as unknown as MovedPrefs;
   }
+  const bindings = readTaskMoveBindings(move.bindings, sourceIds);
   return {
     autoContinue: move.autoContinue,
     ...(move.sourceDeviceName ? { sourceDeviceName: move.sourceDeviceName as string } : {}),
     sourceWorkingDir: move.sourceWorkingDir as string,
     prefs,
+    ...(bindings ? { bindings } : {}),
   };
 }
 
@@ -1837,7 +1904,21 @@ async function arriveMoved(scope: Scope, record: IncomingMigration): Promise<voi
         continuationPrompt(current.move!, host.selfName(), current.workingDir),
       );
       scope.assertCurrent();
-      scope.save({ ...current, move: { ...current.move!, continued: true } });
+      current = { ...current, move: { ...current.move!, continued: true } };
+      scope.save(current);
+      const members = new Map([
+        [current.sourceSessionId, current.sessionId],
+        ...(current.workers ?? []).map((worker) => [worker.sourceSessionId, worker.sessionId] as const),
+      ]);
+      const running = (current.move!.bindings?.goals ?? [])
+        .filter(
+          (goal) =>
+            current.move!.restored?.goals.includes(goal.sessionId) &&
+            (goal.status === 'active' || goal.status === 'usageLimited'),
+        )
+        .map((goal) => members.get(goal.sessionId))
+        .filter((id): id is string => !!id);
+      if (running.length) await host.bindings.resumeGoals(running);
     }
   } catch (error) {
     log.warn('moved task could not continue by itself', {

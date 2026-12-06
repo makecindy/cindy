@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   isSessionInTurn: vi.fn(),
   resolveWorkingDir: vi.fn(),
   backfillSessionMeta: vi.fn(),
+  movedTask: vi.fn(),
 }));
 
 vi.mock('../../localDb/ipc/messages.js', () => ({ createMessage: mocks.createMessage }));
@@ -37,6 +38,11 @@ vi.mock('../../maker-ipc/register.js', () => ({
 }));
 vi.mock('../workdir-resolver', () => ({ resolveWorkingDir: mocks.resolveWorkingDir }));
 vi.mock('../runners/_shared', () => ({ backfillSessionMeta: mocks.backfillSessionMeta }));
+vi.mock('../../task-migration/moveFence', () => ({
+  readTaskMoveStateSafely: mocks.movedTask,
+  taskMoveInputMessage: (state: { deviceId: string; sessionId: string }) =>
+    `TASK_MOVED: now ${state.deviceId}::${state.sessionId}`,
+}));
 
 import { MakerScheduleRunner, buildScheduledRunPrompt } from '../runner.desktop';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch.js';
@@ -165,6 +171,27 @@ describe('MakerScheduleRunner 顺延 / 礼让', () => {
     expect(h.send).not.toHaveBeenCalled();
     expect(mocks.resolveWorkingDir).not.toHaveBeenCalled();
     expect(notifier.notify).not.toHaveBeenCalled();
+  });
+
+  it('skips a run for a task that moved to another computer and says where it continues', async () => {
+    mocks.movedTask.mockImplementation((id: string) =>
+      id === 'heartbeat-session' ? { state: 'moved', deviceId: 'studio', sessionId: 'new-1' } : null,
+    );
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const { runner, maker, notifier } = createRunnerHarness(h.session);
+    const result = await runner.fire(
+      heartbeatSchedule({ targetSessionId: 'heartbeat-session', source: 'bot' }),
+      createFireContext(),
+    );
+    expect(result).toEqual({
+      skipped: true,
+      sessionId: 'heartbeat-session',
+      resultText: 'TASK_MOVED: now studio::new-1',
+    });
+    expect(maker.createSession).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(notifier.notify).not.toHaveBeenCalled();
+    mocks.movedTask.mockReset();
   });
 
   it('does not create a session or send a turn for a pre-aborted run', async () => {

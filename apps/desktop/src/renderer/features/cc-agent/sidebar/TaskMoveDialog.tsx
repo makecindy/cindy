@@ -17,6 +17,7 @@ import {
   formatTaskMoveBytes,
   readTaskMoveAutoContinue,
   requestTaskMove,
+  taskMoveBindingLabel,
   taskMoveErrorCode,
   writeTaskMoveAutoContinue,
 } from './taskMoveClient';
@@ -205,10 +206,8 @@ export function TaskMoveDialog({
   const name = selected
     ? selected.device.name
     : t('taskMigration.selectedComputer');
-  const bindingLabel = (binding: NonNullable<typeof info>['bindings'][number]) =>
-    binding.kind === 'schedule' && binding.name
-      ? t('taskMove.bindings.scheduleNamed', { name: binding.name })
-      : t(`taskMove.bindings.${binding.kind}`);
+  const movingBindings = info?.bindings.filter((binding) => binding.moves) ?? [];
+  const stayingBindings = info?.bindings.filter((binding) => !binding.moves) ?? [];
   return (
     <Dialog.Root
       open
@@ -410,17 +409,27 @@ export function TaskMoveDialog({
                     ))}
                   </div>
                 )}
-                {!!info?.bindings.length && (
-                  <div className="mt-4 text-sm">
-                    <p className="text-[var(--confirm-title)]">{t('taskMove.dialog.bindings')}</p>
-                    <ul className="mt-1 list-disc space-y-0.5 pl-5 text-[var(--confirm-desc)]">
-                      {info.bindings.map((binding, index) => (
-                        <li key={`${binding.kind}:${binding.name ?? ''}:${index}`}>
-                          {bindingLabel(binding)}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+                {(
+                  [
+                    ['bindingsMove', movingBindings],
+                    ['bindings', stayingBindings],
+                  ] as const
+                ).map(
+                  ([heading, bindings]) =>
+                    !!bindings.length && (
+                      <div key={heading} className="mt-4 text-sm">
+                        <p className="text-[var(--confirm-title)]">
+                          {t(`taskMove.dialog.${heading}`)}
+                        </p>
+                        <ul className="mt-1 list-disc space-y-0.5 pl-5 text-[var(--confirm-desc)]">
+                          {bindings.map((binding, index) => (
+                            <li key={`${binding.kind}:${binding.name ?? ''}:${index}`}>
+                              {taskMoveBindingLabel(t, binding)}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ),
                 )}
                 <p className="mt-4 text-xs text-[var(--confirm-desc)]">
                   {t('taskMove.dialog.leavesBehind')}

@@ -38,7 +38,30 @@ export type RemoteSessionHandoffResult =
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
     } & Partial<RemoteSessionCreated>)
-  | { ok: false; errorCode: RemoteSessionHandoffErrorCode; message: string };
+  | {
+      ok: false;
+      errorCode: RemoteSessionHandoffErrorCode;
+      message: string;
+      /** TASK_MOVED: the task continues there now; send to it instead. */
+      movedTo?: TaskMovedTo;
+    };
+
+/** Where a task that moved to another computer continues (TASK_MOVED). */
+export interface TaskMovedTo {
+  deviceId: string;
+  sessionId: string;
+  deviceName?: string;
+}
+
+/** A well-formed `movedTo` from the target computer, or undefined. */
+export function readTaskMovedTo(value: unknown): TaskMovedTo | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { deviceId, sessionId, deviceName } = value as Record<string, unknown>;
+  const valid = (text: unknown, max: number): text is string =>
+    typeof text === 'string' && text.length > 0 && text.length <= max && !text.includes('::');
+  if (!valid(deviceId, 256) || !valid(sessionId, 512)) return undefined;
+  return { deviceId, sessionId, ...(valid(deviceName, 200) ? { deviceName } : {}) };
+}
 
 export type RemoteSessionHandoffErrorCode =
   | 'NOT_FOUND'
@@ -55,13 +78,18 @@ export type RemoteSessionHandoffErrorCode =
   | 'CREATED_NOT_DELIVERED'
   | 'WORKTREE_UNAVAILABLE'
   | 'BUDGET_MODEL_REQUIRES_API_MODE'
-  | 'PROVIDER_ROUTE_UNAVAILABLE';
+  | 'PROVIDER_ROUTE_UNAVAILABLE'
+  | 'TASK_MOVED'
+  | 'TASK_MOVING';
 
 /**
  * 目标电脑明确拒绝、消息没有进入目标任务的错误码（与本机 send_to_session 同名同义）。
  * AGENT_NOT_READY 不在其中：它可能发生在消息已记入目标任务之后，按结果未知处理。
  */
 const TARGET_REJECTIONS = new Set<string>([
+  // The task moved to another computer (or is moving): nothing was recorded here.
+  'TASK_MOVED',
+  'TASK_MOVING',
   'NOT_FOUND',
   'ARCHIVED',
   'DELETED',
@@ -280,6 +308,7 @@ export function createRemoteSessionHandoff(deps: {
         return transportFailure('UNKNOWN', '');
       }
       releaseReceipt();
+      const movedTo = result.errorCode === 'TASK_MOVED' ? readTaskMovedTo(result.movedTo) : undefined;
       return {
         ok: false,
         errorCode: result.errorCode as RemoteSessionHandoffErrorCode,
@@ -287,6 +316,7 @@ export function createRemoteSessionHandoff(deps: {
           typeof result.message === 'string'
             ? result.message.slice(0, 500)
             : '目标电脑没有接受这条消息。',
+        ...(movedTo ? { movedTo } : {}),
       };
     }
     if (

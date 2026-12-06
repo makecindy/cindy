@@ -1,5 +1,10 @@
+import type { TFunction } from 'i18next';
 import type { NavigateFunction } from 'react-router-dom';
-import type { TaskMigrationRequest, TaskMigrationView } from '@cindy/device-link';
+import type {
+  TaskMigrationRequest,
+  TaskMigrationView,
+  TaskMoveBinding,
+} from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 
@@ -49,6 +54,20 @@ export const formatTaskMoveBytes = (value: number) => {
   if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
   return `${(Math.max(0, value) / 1024).toFixed(1)} KB`;
 };
+
+/** An automation by its name, the goal, a link…; with why it stays, when it usually goes along. */
+export function taskMoveBindingLabel(t: TFunction, binding: TaskMoveBinding): string {
+  const label =
+    binding.kind === 'schedule' && binding.name
+      ? t('taskMove.bindings.scheduleNamed', { name: binding.name })
+      : t(`taskMove.bindings.${binding.kind}`);
+  return binding.reason
+    ? t('taskMove.bindings.withReason', {
+        label,
+        reason: t(`taskMove.bindingReasons.${binding.reason}`),
+      })
+    : label;
+}
 
 export const taskMoveErrorCode = (error: unknown): string =>
   /\bMIGRATION_[A-Z_]+\b/.exec(error instanceof Error ? error.message : String(error))?.[0] ??

@@ -1542,7 +1542,7 @@ describe('resumable cross-computer copy', () => {
     let idle: (sessionId: string) => void = () => {};
     let host: {
       [K in keyof TaskMoveHost]: K extends 'bindings'
-        ? { list: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn> }
+        ? Record<'list' | 'pack' | 'restore' | 'settle' | 'resumeGoals', ReturnType<typeof vi.fn>>
         : ReturnType<typeof vi.fn>;
     };
     beforeEach(() => {
@@ -1558,8 +1558,15 @@ describe('resumable cross-computer copy', () => {
         hasInputSince: vi.fn(async () => false),
         continueTask: vi.fn(async () => {}),
         writeDivider: vi.fn(async () => {}),
-        bindings: { list: vi.fn(async () => []), pause: vi.fn(async () => []) },
+        bindings: {
+          list: vi.fn(async () => []),
+          pack: vi.fn(async () => ({ schedules: [], goals: [] })),
+          restore: vi.fn(async () => ({ schedules: [], goals: [] })),
+          settle: vi.fn(async () => ({ moved: [], paused: [] })),
+          resumeGoals: vi.fn(async () => {}),
+        },
         patched: vi.fn(),
+        closeRuntime: vi.fn(async () => {}),
         deviceName: vi.fn((id: string) => names[id]),
         selfName: vi.fn(() => names[device()]),
       };
@@ -1580,16 +1587,59 @@ describe('resumable cross-computer copy', () => {
     }
 
     it('moves the task, locks this copy for good and continues it on arrival', async () => {
-      host.bindings.pause.mockResolvedValue([{ kind: 'schedule', name: 'Nightly' }]);
+      const goal = {
+        sessionId: 'fork',
+        objective: 'Ship it',
+        status: 'active',
+        budgetTokens: null,
+        maxTurns: 20,
+        noProgressLimit: null,
+        turnsUsed: 2,
+        tokensUsed: 10,
+        startedAt: 1,
+      };
+      host.bindings.pack.mockResolvedValue({
+        schedules: [
+          { id: 's1', sessionId: 'fork', paused: false, input: { name: 'Nightly' } },
+          { id: 's2', sessionId: 'fork', paused: false, input: { name: 'Hourly' } },
+        ],
+        goals: [goal],
+      });
+      // The target sets up the goal and one automation; the other fails there.
+      host.bindings.restore.mockResolvedValue({ schedules: ['s1'], goals: ['fork'] });
+      host.bindings.settle.mockResolvedValue({
+        moved: [
+          { kind: 'schedule', name: 'Nightly', moves: true },
+          { kind: 'goal', moves: true },
+        ],
+        paused: [{ kind: 'schedule', name: 'Hourly', reason: 'failed' }],
+      });
       const started = await startMove({ autoContinue: true });
       expect(started).toMatchObject({ moving: true, targetDeviceName: 'Studio' });
       const done = await moved();
       const target = done.targetSessionId!;
       expect(done).toMatchObject({
         moving: true,
-        pausedBindings: [{ kind: 'schedule', name: 'Nightly' }],
+        movedBindings: [
+          { kind: 'schedule', name: 'Nightly', moves: true },
+          { kind: 'goal', moves: true },
+        ],
+        pausedBindings: [{ kind: 'schedule', name: 'Hourly', reason: 'failed' }],
       });
-      expect(host.bindings.pause).toHaveBeenCalledWith(['fork']);
+      expect(host.bindings.pack).toHaveBeenCalledWith(['fork']);
+      // Set up there for the task there, before the target confirms it has the task.
+      expect(host.bindings.restore).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ goals: [goal] }),
+        new Map([['fork', target]]),
+        { from: path.join(state.root, 'shared'), to: expect.any(String) },
+      );
+      // This computer removes only what the target reported setting up.
+      expect(host.bindings.settle).toHaveBeenCalledWith(['fork'], {
+        schedules: ['s1'],
+        goals: ['fork'],
+      });
+      // The engine's own wake-ups cannot start a turn on the read-only copy.
+      expect(host.closeRuntime).toHaveBeenCalledExactlyOnceWith('fork');
       expect(host.writeDivider).toHaveBeenCalledWith('fork', `task-move:${target}:out`, {
         direction: 'out',
         from: 'Laptop',
@@ -1621,9 +1671,11 @@ describe('resumable cross-computer copy', () => {
         (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
       ).toMatchObject({ blocked: 'MIGRATION_TASK_MOVED' });
       expect(host.patched).toHaveBeenCalledWith('fork');
+      // The goal that ran there runs on once the task continues by itself.
+      await vi.waitFor(() => expect(host.bindings.resumeGoals).toHaveBeenCalledWith([target]));
       // A status read finishes nothing twice.
       await requestTaskMigration({ action: 'status', sessionId: 'fork' });
-      expect(host.bindings.pause).toHaveBeenCalledTimes(1);
+      expect(host.bindings.settle).toHaveBeenCalledTimes(1);
     });
 
     it('leaves the moved task waiting for the next message when asked to', async () => {
@@ -1709,7 +1761,7 @@ describe('resumable cross-computer copy', () => {
       expect(kept.stage).toBe('complete');
       expect(readTaskMoveState('fork')?.state).toBe('moved');
       expect(state.imports).toHaveBeenCalledTimes(1);
-      expect(host.bindings.pause).toHaveBeenCalledTimes(1);
+      expect(host.bindings.settle).toHaveBeenCalledTimes(1);
     });
 
     it('refuses targets that would keep a second live copy, and Feishu tasks', async () => {
@@ -1736,7 +1788,12 @@ describe('resumable cross-computer copy', () => {
           expect.objectContaining({ direction: 'out' }),
         );
       }
-      expect(host.bindings.pause).toHaveBeenCalledWith(['fork', ...state.workers]);
+      expect(host.bindings.settle).toHaveBeenCalledWith(['fork', ...state.workers], {
+        schedules: [],
+        goals: [],
+      });
+      // Each member's automations and goal are set up for its own counterpart there.
+      expect(host.bindings.restore.mock.calls[0][1].size).toBe(1 + state.workers.length);
       // A Worker points at its own counterpart on the target.
       expect(readTaskMoveState('shared-worker')?.sessionId).not.toBe(done.targetSessionId);
     });

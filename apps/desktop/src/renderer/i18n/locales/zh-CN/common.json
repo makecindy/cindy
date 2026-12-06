@@ -261,6 +261,7 @@
         "stop": "立即停止并移走"
       },
       "bindings": "以下内容留在这台电脑上，任务移走后会暂停。如有需要，请在那台电脑上重新设置：",
+      "bindingsMove": "以下内容会跟着任务移过去，在那台电脑上继续生效：",
       "leavesBehind": "不会带走：项目文件夹以外的内容、正在运行的进程和服务，以及这台电脑上的登录状态和设置。",
       "start": "移到 {{name}}"
     },
@@ -270,7 +271,14 @@
       "goal": "目标",
       "share": "分享链接",
       "im": "IM 对话",
-      "bot-route": "机器人对话"
+      "bot-route": "机器人对话",
+      "withReason": "{{label}}（{{reason}}）"
+    },
+    "bindingReasons": {
+      "webhook": "Webhook 地址属于这台电脑",
+      "script": "脚本在这台电脑上运行",
+      "teammate": "伙伴的例行任务",
+      "failed": "那台电脑没能设置好"
     },
     "banner": {
       "waiting": "这一轮结束后，任务将移到 {{name}}。",
@@ -286,6 +294,8 @@
       "open": "在 {{name}} 打开",
       "pausedBindings_one": "已在这台电脑上暂停：{{list}}。如有需要，请在 {{name}} 上重新设置。",
       "pausedBindings_other": "已在这台电脑上暂停：{{list}}。如有需要，请在 {{name}} 上重新设置。",
+      "movedBindings_one": "已跟着任务移到 {{name}}：{{list}}。",
+      "movedBindings_other": "已跟着任务移到 {{name}}：{{list}}。",
       "listSeparator": "、",
       "skipped_one": "{{count}} 项未带走",
       "skipped_other": "{{count}} 项未带走",
@@ -15569,7 +15579,10 @@
         "takeover": {
           "summaryFailedThread": "_(回顾失败了，在这个话题里直接发消息接着聊就行)_",
           "summaryFailed": "_(回顾失败了，直接发消息接着聊就行)_",
-          "lastMessage": "最后一条处理的消息为：{{text}}"
+          "lastMessage": "最后一条处理的消息为：{{text}}",
+          "movedAway": "📦 这个任务已移到「{{name}}」继续，这里的接管已结束，之后的消息不会再发给它。",
+          "movingAway": "📦 这个任务正在移到「{{name}}」，移动结束前不接收消息，请稍后再试。",
+          "anotherComputer": "另一台电脑"
         },
         "source": {
           "origin": "来源：{{channel}} · {{chat}}",

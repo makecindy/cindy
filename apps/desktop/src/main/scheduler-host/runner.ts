@@ -695,6 +695,8 @@ export interface SchedulerRunnerRuntime {
   isManagedScheduledTarget: typeof import('./restore-target.desktop').isManagedScheduledTarget;
   restoreScheduledTarget: typeof import('./restore-target.desktop').restoreScheduledTarget;
   resolveRecoveredWorkingDir?: (sessionId: string, workingDir: string) => string;
+  /** Why a task takes no input here: it moved (or is moving) to another computer. Null when it does. */
+  movedTaskNote?: (sessionId: string) => string | null;
   peekWorkingDirectoryRecoveryNote?: (sessionId: string, workingDir: string) => string | null;
   consumeWorkingDirectoryRecoveryNote?: (sessionId: string, note: string) => void;
 }
@@ -1402,6 +1404,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const errMsg = `invalid effort: ${schedule.effort}`;
       await this.notifyFailureSilent(schedule, ctx, errMsg);
       throw new Error(errMsg);
+    }
+
+    // A task that moved to another computer is read-only here. Its own automations went along or
+    // were paused; anything else firing at it (a teammate's routine) skips, and the run says
+    // where the task continues now.
+    const movedNote = schedule.targetSessionId ? this.runtime.movedTaskNote?.(schedule.targetSessionId) : null;
+    if (movedNote) {
+      if (ctx.resumeSessionId) throw new Error(movedNote);
+      return { skipped: true, sessionId: schedule.targetSessionId!, resultText: movedNote };
     }
 
     // A scheduled message restores its ordinary target just like user input.

@@ -261,6 +261,7 @@
         "stop": "Stop now and move it"
       },
       "bindings": "These stay on this computer and are paused once the task moves. Set them up again there if you need them:",
+      "bindingsMove": "These go along with the task and keep working there:",
       "leavesBehind": "Not included: anything outside the project folder, running processes and servers, and this computer’s sign-ins and settings.",
       "start": "Move to {{name}}"
     },
@@ -270,7 +271,14 @@
       "goal": "Goal",
       "share": "Share link",
       "im": "IM conversation",
-      "bot-route": "Bot conversation"
+      "bot-route": "Bot conversation",
+      "withReason": "{{label}} ({{reason}})"
+    },
+    "bindingReasons": {
+      "webhook": "its Webhook address belongs to this computer",
+      "script": "the script runs on this computer",
+      "teammate": "a Buddy's routine",
+      "failed": "could not be set up there"
     },
     "banner": {
       "waiting": "This task moves to {{name}} when this turn ends.",
@@ -286,6 +294,8 @@
       "open": "Open on {{name}}",
       "pausedBindings_one": "Paused on this computer: {{list}}. Set it up again on {{name}} if you need it.",
       "pausedBindings_other": "Paused on this computer: {{list}}. Set them up again on {{name}} if you need them.",
+      "movedBindings_one": "Moved with the task to {{name}}: {{list}}.",
+      "movedBindings_other": "Moved with the task to {{name}}: {{list}}.",
       "listSeparator": ", ",
       "skipped_one": "{{count}} item left behind",
       "skipped_other": "{{count}} items left behind",
@@ -15645,7 +15655,10 @@
         "takeover": {
           "summaryFailedThread": "_(Couldn't load the recap. Just send a message in this thread to keep going.)_",
           "summaryFailed": "_(Couldn't load the recap. Just send a message to keep going.)_",
-          "lastMessage": "Last handled message: {{text}}"
+          "lastMessage": "Last handled message: {{text}}",
+          "movedAway": "📦 This task moved to {{name}} and continues there. Control from this chat has ended; new messages here no longer go to it.",
+          "movingAway": "📦 This task is moving to {{name}} right now and takes no messages until the move ends. Try again in a moment.",
+          "anotherComputer": "another computer"
         },
         "source": {
           "origin": "Source: {{channel}} · {{chat}}",

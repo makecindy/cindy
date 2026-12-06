@@ -261,6 +261,7 @@
         "stop": "立即停止並移走"
       },
       "bindings": "以下內容留在這台電腦上，任務移走後會暫停。如有需要，請在那台電腦上重新設定：",
+      "bindingsMove": "以下內容會跟著任務移過去，在那台電腦上繼續生效：",
       "leavesBehind": "不會帶走：專案資料夾以外的內容、正在執行的程序和伺服器，以及這台電腦上的登入狀態和設定。",
       "start": "移到 {{name}}"
     },
@@ -270,7 +271,14 @@
       "goal": "目標",
       "share": "分享連結",
       "im": "IM 對話",
-      "bot-route": "機器人對話"
+      "bot-route": "機器人對話",
+      "withReason": "{{label}}（{{reason}}）"
+    },
+    "bindingReasons": {
+      "webhook": "Webhook 位址屬於這台電腦",
+      "script": "腳本在這台電腦上執行",
+      "teammate": "夥伴的例行任務",
+      "failed": "那台電腦沒能設定好"
     },
     "banner": {
       "waiting": "這一輪結束後，任務將移到 {{name}}。",
@@ -286,6 +294,8 @@
       "open": "在 {{name}} 開啟",
       "pausedBindings_one": "已在這台電腦上暫停：{{list}}。如有需要，請在 {{name}} 上重新設定。",
       "pausedBindings_other": "已在這台電腦上暫停：{{list}}。如有需要，請在 {{name}} 上重新設定。",
+      "movedBindings_one": "已跟著任務移到 {{name}}：{{list}}。",
+      "movedBindings_other": "已跟著任務移到 {{name}}：{{list}}。",
       "listSeparator": "、",
       "skipped_one": "{{count}} 項未帶走",
       "skipped_other": "{{count}} 項未帶走",
@@ -15569,7 +15579,10 @@
         "takeover": {
           "summaryFailedThread": "_(回顧失敗了，在這個話題裡直接傳訊息接著聊就行)_",
           "summaryFailed": "_(回顧失敗了，直接傳訊息接著聊就行)_",
-          "lastMessage": "最後一則處理的訊息為：{{text}}"
+          "lastMessage": "最後一則處理的訊息為：{{text}}",
+          "movedAway": "📦 這個任務已移到「{{name}}」繼續，這裡的接管已結束，之後的訊息不會再傳給它。",
+          "movingAway": "📦 這個任務正在移到「{{name}}」，移動結束前不接收訊息，請稍後再試。",
+          "anotherComputer": "另一台電腦"
         },
         "source": {
           "origin": "來源：{{channel}} · {{chat}}",

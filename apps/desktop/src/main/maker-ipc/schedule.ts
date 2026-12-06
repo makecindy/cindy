@@ -314,11 +314,25 @@ export async function pauseScheduleClearingUnread(scheduleId: string): Promise<S
   return pauseSchedule(withScheduler, operationEvents, scheduleId);
 }
 
+/** The registered create and delete operations: same checks as the Automations page and remote callers. */
+let scheduleOperations: ReturnType<typeof createScheduleOperations> | null = null;
+function scheduleOperation<K extends typeof MAKER_INVOKE.SCHEDULE_CREATE | typeof MAKER_INVOKE.SCHEDULE_DELETE>(key: K) {
+  if (!scheduleOperations) throwIpcError('INTERNAL', 'schedule handlers are not registered');
+  return scheduleOperations[key];
+}
+
 /** The scheduler calls of the teammate settings pages; the same instance the Automations page uses. */
 export const scheduleHostAccess = {
   list: () => withScheduler(({ scheduler }) => scheduler.list()),
   inflight: (scheduleId: string) => withScheduler(({ scheduler }) => Promise.resolve(scheduler.getInflightCount(scheduleId))),
   resume: (scheduleId: string) => withScheduler(({ scheduler }) => scheduler.resume(scheduleId)),
+  /**
+   * Creates an automation through the registered operation. Inside a device-link request it gets
+   * the remote checks (paths must exist here); never authorizes external delivery.
+   */
+  create: (input: CreateScheduleInput) =>
+    scheduleOperation(MAKER_INVOKE.SCHEDULE_CREATE)(input) as Promise<Schedule>,
+  delete: (scheduleId: string) => scheduleOperation(MAKER_INVOKE.SCHEDULE_DELETE)(scheduleId),
 };
 
 function listAllTemplates(): ScheduleTemplate[] {
@@ -397,9 +411,10 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
     },
   };
 
-  for (const [channel, handler] of Object.entries(createScheduleOperations({
+  scheduleOperations = createScheduleOperations({
     withScheduler, isRemoteInvoke: isDeviceLinkInvoke, hookPathDeps, ...operationEvents,
-  }))) {
+  });
+  for (const [channel, handler] of Object.entries(scheduleOperations)) {
     ipcMain.handle(channel, async (_event, ...args: unknown[]) => {
       const run = () => Reflect.apply(handler, undefined, args);
       if (channel === MAKER_INVOKE.SCHEDULE_CREATE && !isDeviceLinkInvoke() && isTrustedAppRendererEvent(_event)) {

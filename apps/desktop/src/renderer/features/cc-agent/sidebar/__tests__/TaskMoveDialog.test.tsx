@@ -14,7 +14,11 @@ const h = vi.hoisted(() => ({ request: vi.fn(), list: vi.fn(), dismiss: vi.fn() 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) =>
-      options && 'name' in options ? `${key}:${String(options.name)}` : key,
+      options && 'label' in options
+        ? `${String(options.label)} (${String(options.reason)})`
+        : options && 'name' in options
+          ? `${key}:${String(options.name)}`
+          : key,
   }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: {} }));
@@ -160,10 +164,15 @@ it('starts a move on the source computer with the arrival choice, remembers it, 
   expect(window.localStorage.getItem('cindy.taskMove.autoContinue')).toBe('true');
 });
 
-it('asks how a running task moves and lists what stays behind', async () => {
+it('asks how a running task moves, with what goes along and what stays behind', async () => {
   moveInfo = {
     running: true,
-    bindings: [{ kind: 'schedule', name: 'Nightly' }, { kind: 'goal' }, { kind: 'im' }],
+    bindings: [
+      { kind: 'schedule', name: 'Nightly', moves: true },
+      { kind: 'goal', moves: true },
+      { kind: 'schedule', name: 'Hook', reason: 'webhook' },
+      { kind: 'im' },
+    ],
   };
   mount();
   const stop = await screen.findByRole('radio', { name: 'taskMove.dialog.whenRunning.stop' });
@@ -172,9 +181,18 @@ it('asks how a running task moves and lists what stays behind', async () => {
       .getByRole('radio', { name: 'taskMove.dialog.whenRunning.wait' })
       .getAttribute('aria-checked'),
   ).toBe('true');
-  expect(screen.getByText('taskMove.bindings.scheduleNamed:Nightly')).toBeTruthy();
-  expect(screen.getByText('taskMove.bindings.goal')).toBeTruthy();
-  expect(screen.getByText('taskMove.bindings.im')).toBeTruthy();
+  const list = (heading: string) =>
+    [...screen.getByText(heading).nextElementSibling!.querySelectorAll('li')].map(
+      (item) => item.textContent,
+    );
+  expect(list('taskMove.dialog.bindingsMove')).toEqual([
+    'taskMove.bindings.scheduleNamed:Nightly',
+    'taskMove.bindings.goal',
+  ]);
+  expect(list('taskMove.dialog.bindings')).toEqual([
+    'taskMove.bindings.scheduleNamed:Hook (taskMove.bindingReasons.webhook)',
+    'taskMove.bindings.im',
+  ]);
   fireEvent.click(stop);
   await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(startButton());

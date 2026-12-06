@@ -55,6 +55,7 @@ import { SSH_STATUS_COMMAND } from '../machines/sshStatus.js';
 import { callGithubHelper } from '../git-context/githubToolRouting';
 import { GITHUB_READ_CHANNEL } from '../../shared/githubReadInvoke.js';
 import { getDeviceId } from '../authManager.js';
+import { movedTaskRejection } from '../task-migration/moveFence.js';
 import { readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
 import { buildHistorySessionDeepLink } from '../deepLink.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
@@ -211,7 +212,7 @@ import {
 import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
 import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskReturn.js';
-import { createRemoteSessionHandoff } from './sessionHandoffRemote.js';
+import { createRemoteSessionHandoff, type RemoteSessionHandoffResult, type TaskMovedTo } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
 import { createRemoteHostDiagnostics } from './hostDiagnosticsRemote.js';
 import { runSubscriptionUsageRequest } from './subscriptionUsageRemote.js';
@@ -329,7 +330,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       try { return await fn(s, ...args); }
       catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        const errorCode = isDbClientNotReadyError(err) ? 'HOST_NOT_READY' : 'INTERNAL';
+        // The task moved to another computer: say so (the message names the new address).
+        const moved = /\b(TASK_MOVED|TASK_MOVING):/.exec(message)?.[1];
+        const errorCode = moved ?? (isDbClientNotReadyError(err) ? 'HOST_NOT_READY' : 'INTERNAL');
         return { ok: false, errorCode, message } as R;
       }
     };
@@ -362,6 +365,56 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       ...(row?.title ? { title: row.title } : {}),
       ...(messageClientId ? { messageClientId } : {}),
     };
+  };
+  /**
+   * A message for a task that moved to another computer goes where the task continues now. Each
+   * computer on the way answers with the next address; a few hops cover a task moved more than
+   * once, and stop a loop. `local` = it continues on this computer again, under that id.
+   */
+  const MAX_TASK_MOVE_HOPS = 3;
+  const deliverToMovedTask = async (
+    first: TaskMovedTo,
+    request: { message: string; dispatcherSessionId?: string; silent?: boolean },
+  ): Promise<{ movedTo: TaskMovedTo; result: RemoteSessionHandoffResult } | { movedTo: TaskMovedTo; local: true }> => {
+    let target = first;
+    for (let hop = 1; ; hop++) {
+      if (target.deviceId === getDeviceId()) return { movedTo: target, local: true };
+      if (!remoteSessionHandoff)
+        return { movedTo: target, result: { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'This host cannot send to a task on another computer.' } };
+      const result = await remoteSessionHandoff({ deviceId: target.deviceId, sessionId: target.sessionId }, {
+        message: request.message,
+        sender: () => remoteHandoffSender(request.dispatcherSessionId),
+        ...(request.silent === true ? { silent: true } : {}),
+      });
+      if (result.ok || result.errorCode !== 'TASK_MOVED' || !result.movedTo || hop >= MAX_TASK_MOVE_HOPS)
+        return { movedTo: target, result };
+      target = result.movedTo;
+    }
+  };
+  /** What a sender is told when its message followed a moved task (or could not). */
+  const movedReceipt = (movedTo: TaskMovedTo) => ({
+    targetSessionId: movedTo.deviceId === getDeviceId() ? movedTo.sessionId : `${movedTo.deviceId}::${movedTo.sessionId}`,
+    ...(movedTo.deviceName ? { deviceName: movedTo.deviceName } : {}),
+  });
+  /** The moved task continues on this computer again (under a new id): deliver it here. */
+  const deliverLocallyAfterMove = async (
+    movedTo: TaskMovedTo,
+    request: { message: string; dispatcherSessionId?: string; silent?: boolean },
+  ) => {
+    const receipt = movedReceipt(movedTo);
+    const svc = tryGetOrcaCollabService();
+    if (!svc) return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: 'orca collab service not initialized', movedTo: receipt };
+    try {
+      const local = await svc.sendToSession({ targetSessionId: movedTo.sessionId, message: request.message,
+        dispatcherSessionId: request.dispatcherSessionId, ...(request.silent === true ? { silent: true } : {}) }, true);
+      if (!local.ok) return { ...local, movedTo: receipt };
+      if (local.wakeKind === 'created' || local.wakeKind === 'provisioning')
+        return { ok: false as const, errorCode: 'DELIVERY_UNKNOWN' as const, message: 'Unexpected creation receipt for an existing task.', movedTo: receipt };
+      return { ok: true as const, agentKind: local.agentKind, wakeKind: local.wakeKind, targetTitle: local.targetTitle,
+        targetLastUserSendAt: local.targetLastUserSendAt, movedTo: receipt };
+    } catch (err) {
+      return { ok: false as const, errorCode: 'INTERNAL' as const, message: err instanceof Error ? err.message : String(err), movedTo: receipt };
+    }
   };
   const remoteSessionControl = deps.historyRemote
     ? createRemoteSessionControl({
@@ -1468,18 +1521,56 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         },
         releaseQueueHold: wrap((service, params) => service.releaseSessionQueueHold(params)),
         steerSession: async (params) => {
+          type SteerResult = Awaited<ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['steerSession']>>;
+          type SteerAttempt =
+            | { ok: true; queuedMessageId: string }
+            | { ok: false; errorCode: string; message: string; data?: Record<string, unknown>; movedTo?: TaskMovedTo };
           const target = splitControlTarget(params.targetSessionId);
           if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
-          if (target.remote) {
-            return runRemoteControl(params.callerSessionId, (remote) =>
+          const steerRemote = (deviceId: string, sessionId: string) =>
+            runRemoteControl(params.callerSessionId, (remote) =>
               remote.steerSession({
-                deviceId: target.deviceId,
-                sessionId: target.sessionId,
+                deviceId,
+                sessionId,
                 callerSessionId: params.callerSessionId,
                 message: params.message,
-              }), 'DELIVERY_UNKNOWN') as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['steerSession']>;
+              }), 'DELIVERY_UNKNOWN') as Promise<SteerAttempt>;
+          const steerLocal = (sessionId: string) =>
+            wrap((service, p: typeof params) => service.steerSession(p))({ ...params, targetSessionId: sessionId }) as Promise<SteerAttempt>;
+          // A task that moved to another computer is steered where it continues; a few hops cover
+          // a task moved more than once.
+          let next: TaskMovedTo | undefined;
+          let result: SteerAttempt;
+          if (target.remote) {
+            result = await steerRemote(target.deviceId, target.sessionId);
+            if (!result.ok && result.errorCode === 'TASK_MOVED') next = result.movedTo;
+          } else {
+            const moved = movedTaskRejection(target.sessionId);
+            if (!moved) return (await steerLocal(target.sessionId)) as SteerResult;
+            result = moved;
+            next = moved.movedTo;
           }
-          return wrap((service, p: typeof params) => service.steerSession(p))({ ...params, targetSessionId: target.sessionId });
+          let followed: TaskMovedTo | undefined;
+          for (let hop = 1; next && hop <= MAX_TASK_MOVE_HOPS; hop++) {
+            followed = next;
+            next = undefined;
+            if (followed.deviceId === getDeviceId()) {
+              const moved = movedTaskRejection(followed.sessionId);
+              if (moved) {
+                result = moved;
+                next = moved.movedTo;
+                continue;
+              }
+              result = await steerLocal(followed.sessionId);
+              break;
+            }
+            result = await steerRemote(followed.deviceId, followed.sessionId);
+            if (!result.ok && result.errorCode === 'TASK_MOVED') next = result.movedTo;
+          }
+          if (!followed) return result as SteerResult;
+          const settled = result.ok ? result : { ok: false as const, errorCode: result.errorCode, message: result.message,
+            ...(result.data ? { data: result.data } : {}) };
+          return { ...settled, movedTo: movedReceipt(followed) } as SteerResult;
         },
         stopSessionTurn: async (params) => {
           const target = splitControlTarget(params.targetSessionId);
@@ -1754,13 +1845,23 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       ...(remoteSessionHandoff
         ? {
             sendToRemoteSession: async ({ deviceId, sessionId, message, dispatcherSessionId, silent }) => {
-              const result = await remoteSessionHandoff({ deviceId, sessionId }, {
+              const first = await remoteSessionHandoff({ deviceId, sessionId }, {
                 message, sender: () => remoteHandoffSender(dispatcherSessionId),
                 ...(silent === true ? { silent: true } : {}),
               });
-              if (!result.ok) return result;
-              if (result.wakeKind === 'created') return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Unexpected creation receipt for an existing task.' };
-              return { ...result, wakeKind: result.wakeKind };
+              let result = first;
+              let movedTo: TaskMovedTo | undefined;
+              if (!first.ok && first.errorCode === 'TASK_MOVED' && first.movedTo) {
+                const followed = await deliverToMovedTask(first.movedTo, { message, dispatcherSessionId, silent });
+                movedTo = followed.movedTo;
+                // It continues on this computer now: deliver here, as to any local task.
+                if ('local' in followed) return deliverLocallyAfterMove(followed.movedTo, { message, dispatcherSessionId, silent });
+                result = followed.result;
+              }
+              const moved = movedTo ? { movedTo: movedReceipt(movedTo) } : {};
+              if (!result.ok) return { ok: false, errorCode: result.errorCode, message: result.message, ...moved };
+              if (result.wakeKind === 'created') return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Unexpected creation receipt for an existing task.', ...moved };
+              return { ...result, wakeKind: result.wakeKind, ...moved };
             },
           }
         : {}),
@@ -1846,7 +1947,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             },
           });
           const result = await withRemotePluginTaskCreation(qualifiedId, openedByPlugin, create);
-          if (!result.ok) return { ...result,
+          // A new task never moved, so a failure here carries no new address.
+          if (!result.ok) return { ok: false, errorCode: result.errorCode, message: result.message,
             ...(['DELIVERY_UNKNOWN', 'CREATED_NOT_DELIVERED'].includes(result.errorCode)
               ? { recoverySessionId: qualifiedId, message: `${result.message} Recovery target_session_id: ${qualifiedId}. Do not repeat create.` } : {}) };
           const accepted = {
@@ -1865,6 +1967,34 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             catch { return { ...accepted, responsibilityRecorded: false }; }
           }
           return accepted;
+        }
+        // A task that moved to another computer continues there: send it on, and say where.
+        const moved = targetSessionId ? movedTaskRejection(targetSessionId) : null;
+        if (moved) {
+          if (!moved.movedTo) return { ok: false, errorCode: moved.errorCode, message: moved.message };
+          if (expiresAtMs !== undefined)
+            return { ok: false, errorCode: moved.errorCode, message: `${moved.message} expires_at only applies to tasks on this computer.`,
+              movedTo: movedReceipt(moved.movedTo) };
+          const followed = await deliverToMovedTask(moved.movedTo, { message, dispatcherSessionId, silent });
+          if ('local' in followed) {
+            const local = await deliverLocallyAfterMove(followed.movedTo, { message, dispatcherSessionId, silent });
+            return local.ok ? { ...local, targetSessionId: followed.movedTo.sessionId } : local;
+          }
+          const { result } = followed;
+          const receipt = movedReceipt(followed.movedTo);
+          if (!result.ok) return { ok: false, errorCode: result.errorCode, message: result.message, movedTo: receipt };
+          if (result.wakeKind === 'created')
+            return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Unexpected creation receipt for an existing task.', movedTo: receipt };
+          return {
+            ok: true,
+            targetSessionId: receipt.targetSessionId,
+            targetDeviceId: followed.movedTo.deviceId,
+            agentKind: result.agentKind,
+            wakeKind: result.wakeKind,
+            targetTitle: result.targetTitle,
+            targetLastUserSendAt: result.targetLastUserSendAt,
+            movedTo: receipt,
+          };
         }
         const svc = tryGetOrcaCollabService();
         if (!svc) {

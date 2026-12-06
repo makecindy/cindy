@@ -180,7 +180,9 @@ export function bindFeishuCardInput(fn: DeliverCardInput) {
 type Incoming = Pick<FeishuCardSubmission, 'cardId' | 'action' | 'revision' | 'actorOpenId' | 'submissionId'> & { fields: Record<string, unknown>; formButton?: number };
 type ReceiptOutcome<S extends FeishuCardReceipt['status']> = Pick<Extract<FeishuCardReceipt, { status: S }>, 'status' | 'reason'>;
 export async function receiveTaskCard(event: Incoming, authorized: (row: CardRecord) => boolean,
-  after?: (row: CardRecord, save: () => Promise<void>) => Promise<void>): Promise<ReceiptOutcome<'accepted'> | ReceiptOutcome<'rejected'>> {
+  after?: (row: CardRecord, save: () => Promise<void>) => Promise<void>,
+  /** The card's task moved to another computer; the card is closed. Failures are ignored. */
+  movedAway?: (row: CardRecord) => Promise<void>): Promise<ReceiptOutcome<'accepted'> | ReceiptOutcome<'rejected'>> {
   const owner = cardOwner();
   const reject = (reason: ReceiptOutcome<'rejected'>['reason']) => ({ status: 'rejected' as const, reason });
   if (!/^[0-9a-f]{48}$/.test(event.cardId)) return reject('invalid');
@@ -238,6 +240,14 @@ export async function receiveTaskCard(event: Incoming, authorized: (row: CardRec
         // A verified handoff invalidates this card permanently, even if the companion later returns.
         row.expiresAt = Date.now();
         await save();
+        return reject('revoked');
+      }
+      // The task continues on another computer for good: close the card instead of retrying it.
+      // A move still under way (TASK_MOVING) retries; it delivers here if the move fails.
+      if (error instanceof Error && error.message.startsWith('TASK_MOVED:')) {
+        row.expiresAt = Date.now();
+        await save();
+        await movedAway?.(row).catch(() => undefined);
         return reject('revoked');
       }
       throw error;

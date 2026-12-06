@@ -105,12 +105,57 @@ export function readTaskMoveState(sessionId: string): TaskMoveState | null {
   };
 }
 
-/** Message carried by the coded error. Older controllers show it as is. */
+/** Where a moved task continues, as `send_to_session` addresses a task on another computer. */
+export function taskMoveAddress(state: Pick<TaskMoveState, 'deviceId' | 'sessionId'>): string {
+  return `${state.deviceId}::${state.sessionId}`;
+}
+
+/**
+ * Message carried by the coded error. Older controllers show it as is; agents read the new
+ * address from it, so it names the task id to send to instead.
+ */
 export function taskMoveInputMessage(state: TaskMoveState): string {
   const where = state.deviceName ? `"${state.deviceName}"` : 'another computer';
   return state.state === 'moved'
-    ? `TASK_MOVED: this task now continues on ${where}; this copy is read-only.`
-    : `TASK_MOVING: this task is moving to ${where} and takes no new input until the move ends.`;
+    ? `TASK_MOVED: this task now continues on ${where} as ${taskMoveAddress(state)}; this copy is read-only. Send to that task instead.`
+    : `TASK_MOVING: this task is moving to ${where} and takes no new input until the move ends. Try again in a moment.`;
+}
+
+/** The move state, or null when the journal cannot be read (it then fences nothing). */
+export function readTaskMoveStateSafely(sessionId: string): TaskMoveState | null {
+  try {
+    return readTaskMoveState(sessionId);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A sender's answer for a task that moved: where it continues (send there instead), or that it is
+ * moving now (try again shortly). Null for a task that takes input here.
+ */
+export function movedTaskRejection(sessionId: string):
+  | {
+      ok: false;
+      errorCode: 'TASK_MOVED' | 'TASK_MOVING';
+      message: string;
+      movedTo?: { deviceId: string; sessionId: string; deviceName?: string };
+    }
+  | null {
+  const state = readTaskMoveStateSafely(sessionId);
+  if (!state) return null;
+  const message = taskMoveInputMessage(state);
+  if (state.state === 'moving') return { ok: false, errorCode: 'TASK_MOVING', message };
+  return {
+    ok: false,
+    errorCode: 'TASK_MOVED',
+    message,
+    movedTo: {
+      deviceId: state.deviceId,
+      sessionId: state.sessionId,
+      ...(state.deviceName ? { deviceName: state.deviceName } : {}),
+    },
+  };
 }
 
 /** Every input admission path calls this before accepting a message or starting a turn. */

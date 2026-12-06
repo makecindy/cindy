@@ -261,6 +261,7 @@
         "stop": "今すぐ停止して移動"
       },
       "bindings": "次の項目はこのコンピューターに残り、タスクの移動後に一時停止されます。必要に応じて移動先で設定し直してください：",
+      "bindingsMove": "以下はタスクと一緒に移動し、移動先でも引き続き動作します：",
       "leavesBehind": "含まれないもの：プロジェクトフォルダー外のもの、実行中のプロセスやサーバー、このコンピューターのサインイン情報と設定。",
       "start": "{{name}} に移動"
     },
@@ -270,7 +271,14 @@
       "goal": "目標",
       "share": "共有リンク",
       "im": "IM の会話",
-      "bot-route": "ボットの会話"
+      "bot-route": "ボットの会話",
+      "withReason": "{{label}}（{{reason}}）"
+    },
+    "bindingReasons": {
+      "webhook": "Webhook のアドレスはこのコンピューターのもの",
+      "script": "スクリプトはこのコンピューターで実行",
+      "teammate": "仲間のルーティン",
+      "failed": "移動先で設定できませんでした"
     },
     "banner": {
       "waiting": "このターンが終わると、タスクは {{name}} に移動します。",
@@ -286,6 +294,8 @@
       "open": "{{name}} で開く",
       "pausedBindings_one": "このコンピューターで一時停止しました：{{list}}。必要なら {{name}} で設定し直してください。",
       "pausedBindings_other": "このコンピューターで一時停止しました：{{list}}。必要なら {{name}} で設定し直してください。",
+      "movedBindings_one": "タスクと一緒に {{name}} へ移動しました：{{list}}。",
+      "movedBindings_other": "タスクと一緒に {{name}} へ移動しました：{{list}}。",
       "listSeparator": "、",
       "skipped_one": "{{count}} 件は移動されていません",
       "skipped_other": "{{count}} 件は移動されていません",
@@ -15569,7 +15579,10 @@
         "takeover": {
           "summaryFailedThread": "_(振り返りを取得できませんでした。このスレッドでそのままメッセージを送れば続けられます)_",
           "summaryFailed": "_(振り返りを取得できませんでした。そのままメッセージを送れば続けられます)_",
-          "lastMessage": "最後に処理したメッセージ: {{text}}"
+          "lastMessage": "最後に処理したメッセージ: {{text}}",
+          "movedAway": "📦 このタスクは {{name}} に移動し、そちらで続行しています。このチャットからの操作は終了しました。ここで送ったメッセージはもう届きません。",
+          "movingAway": "📦 このタスクは今 {{name}} へ移動中で、移動が終わるまでメッセージを受け付けません。少し待ってからもう一度お試しください。",
+          "anotherComputer": "別のコンピューター"
         },
         "source": {
           "origin": "送信元: {{channel}} · {{chat}}",

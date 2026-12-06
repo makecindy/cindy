@@ -38,6 +38,10 @@ export interface MigrationHandoff {
   confirming?: true;
   /** Bindings paused on this computer when the move completed, for the hint on the old task. */
   pausedBindings?: TaskMoveBinding[];
+  /** Bindings that went along with the task (set up again on the target, removed here). */
+  movedBindings?: TaskMoveBinding[];
+  /** What the target reported setting up again, for finalizeMove to remove here. */
+  restoredBindings?: { schedules: string[]; goals: string[] };
   /** The completed move left its divider and paused this computer's bindings. */
   finalized?: true;
 }

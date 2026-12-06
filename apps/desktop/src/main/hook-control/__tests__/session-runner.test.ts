@@ -292,6 +292,8 @@ vi.mock('../../maker-ipc/agentHandoffPendingSingleton.js', () => ({
     consume: h.consumePendingHandoff,
   },
 }));
+const taskMove = vi.hoisted(() => ({ notice: vi.fn((_sessionId: string): string | null => null) }));
+vi.mock('../../im/shared/taskMoveNotice.js', () => ({ taskMoveImNotice: taskMove.notice }));
 vi.mock('../../goal-host/inactiveNote.js', () => ({
   peekGoalInactiveNote: h.peekGoalInactiveNote,
 }));
@@ -797,6 +799,15 @@ describe('hook task model selection on next send', () => {
       return readMeta();
     });
     await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+  });
+
+  it('tells the chat where a task that moved to another computer went, without running it', async () => {
+    taskMove.notice.mockReturnValueOnce('moved to Office Mac');
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+    expect(result).toMatchObject({ status: 'error', errorMessage: 'moved to Office Mac' });
+    expect(taskMove.notice).toHaveBeenCalledWith('sess-new');
+    expect(h.acquirePendingAgentSwitch).not.toHaveBeenCalled();
+    expect(fakeMaker.getSessionMeta).not.toHaveBeenCalled();
   });
 
   it('uses current local workspace defaults instead of stale dispatch model hints', async () => {

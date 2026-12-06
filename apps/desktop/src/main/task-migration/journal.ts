@@ -7,6 +7,7 @@ import {
 } from '../appSessionState';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
 import type { MigrationHandoff } from './handoff';
+import type { RestoredBindings, TaskMoveBindingsBundle } from './moveBindingsBundle';
 
 export interface IncomingMigration {
   kind: 'incoming';
@@ -35,6 +36,10 @@ export interface IncomingMove {
   divided?: true;
   /** The first turn here was accepted. */
   continued?: true;
+  /** Automations and goals that came along, to set up here on arrival. */
+  bindings?: TaskMoveBindingsBundle;
+  /** What arrival set up here (source ids), reported back to the source. */
+  restored?: RestoredBindings;
 }
 export type MigrationRecord = (MigrationHandoff & { kind: 'outgoing' }) | IncomingMigration;
 const validId = (value: string) => /^[a-zA-Z0-9_-]{1,128}$/.test(value);

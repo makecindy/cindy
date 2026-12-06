@@ -261,6 +261,7 @@
         "stop": "即止而移之"
       },
       "bindings": "以下諸項留於此機，差事移後皆暫止。若須用之，請於彼機復設：",
+      "bindingsMove": "下列隨任務而徙，於彼機續行：",
       "leavesBehind": "不攜者：案卷之外諸物、方行之進程與服務、此機之登入與設定。",
       "start": "移至 {{name}}"
     },
@@ -270,7 +271,14 @@
       "goal": "所志",
       "share": "分享之鏈",
       "im": "IM 言談",
-      "bot-route": "機器人言談"
+      "bot-route": "機器人言談",
+      "withReason": "{{label}}（{{reason}}）"
+    },
+    "bindingReasons": {
+      "webhook": "Webhook 之址屬此機",
+      "script": "腳本行於此機",
+      "teammate": "同伴之常務",
+      "failed": "彼機未能設之"
     },
     "banner": {
       "waiting": "此輪畢後，差事將移至 {{name}}。",
@@ -286,6 +294,8 @@
       "open": "於 {{name}} 啟之",
       "pausedBindings_one": "已於此機暫止：{{list}}。若須用之，請於 {{name}} 復設。",
       "pausedBindings_other": "已於此機暫止：{{list}}。若須用之，請於 {{name}} 復設。",
+      "movedBindings_one": "已隨任務徙至 {{name}}：{{list}}。",
+      "movedBindings_other": "已隨任務徙至 {{name}}：{{list}}。",
       "listSeparator": "、",
       "skipped_one": "{{count}} 項未攜",
       "skipped_other": "{{count}} 項未攜",
@@ -15569,7 +15579,10 @@
         "takeover": {
           "summaryFailedThread": "_(回顧未成，於此 thread 徑遣訊即可續談)_",
           "summaryFailed": "_(回顧未成，徑遣訊即可續談)_",
-          "lastMessage": "末所理之訊：{{text}}"
+          "lastMessage": "末所理之訊：{{text}}",
+          "movedAway": "📦 此任務已徙至「{{name}}」續行，此處接管已畢，後之訊息不復達之。",
+          "movingAway": "📦 此任務方徙往「{{name}}」，徙畢之前不受訊息，請稍後再試。",
+          "anotherComputer": "他機"
         },
         "source": {
           "origin": "來處：{{channel}} · {{chat}}",

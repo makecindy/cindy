@@ -2,7 +2,11 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Reac
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { AlertCircle, MonitorUp } from 'lucide-react';
-import { isSharedTaskPeer, type TaskMigrationView } from '@cindy/device-link';
+import {
+  isSharedTaskPeer,
+  type TaskMigrationView,
+  type TaskMoveBinding,
+} from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -19,6 +23,7 @@ import {
   openMovedTask,
   requestTaskMove,
   TASK_MOVE_CHANGED_EVENT,
+  taskMoveBindingLabel,
   taskMoveErrorCode,
 } from './sidebar/taskMoveClient';
 
@@ -63,7 +68,10 @@ export function useTaskMigrationStatus(session: Session) {
         !!next?.moving &&
         (!!next.running ||
           !!next.waitingForTurn ||
-          (next.stage === 'complete' && !next.pausedBindings && !next.error));
+          (next.stage === 'complete' &&
+            !next.pausedBindings &&
+            !next.movedBindings &&
+            !next.error));
       if (canPoll(generation))
         timer = setTimeout(() => void refresh(generation), active ? ACTIVE_POLL_MS : IDLE_POLL_MS);
     };
@@ -259,16 +267,23 @@ export function TaskMoveBanner({
       break;
     case 'moved': {
       message = t('taskMove.banner.moved', { name });
+      const list = (bindings: TaskMoveBinding[]) =>
+        [...new Set(bindings.map((binding) => taskMoveBindingLabel(t, binding)))].join(
+          t('taskMove.banner.listSeparator'),
+        );
+      const moved = status?.movedBindings ?? [];
       const paused = status?.pausedBindings ?? [];
-      description = paused.length
-        ? t('taskMove.banner.pausedBindings', {
-            count: paused.length,
-            list: [...new Set(paused.map((binding) => t(`taskMove.bindings.${binding.kind}`)))].join(
-              t('taskMove.banner.listSeparator'),
-            ),
-            name,
-          })
-        : null;
+      description =
+        [
+          moved.length
+            ? t('taskMove.banner.movedBindings', { count: moved.length, list: list(moved), name })
+            : null,
+          paused.length
+            ? t('taskMove.banner.pausedBindings', { count: paused.length, list: list(paused), name })
+            : null,
+        ]
+          .filter(Boolean)
+          .join(' ') || null;
       actions = (
         <>
           {targetDevice && targetSession && (

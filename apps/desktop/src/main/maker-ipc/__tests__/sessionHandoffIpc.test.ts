@@ -21,6 +21,7 @@ import {
   createSessionHandoffHandler,
   registerSessionHandoffIpc,
   SESSION_HANDOFF_CAPABILITY,
+  type SessionHandoffControlDeps,
   type SessionHandoffSendResult,
 } from '../sessionHandoffIpc.js';
 import {
@@ -440,6 +441,28 @@ describe('maker:session:handoff (receiving computer)', () => {
     });
   });
 
+  it('answers a message for a task that moved away with where it continues, without delivering it', async () => {
+    const send = vi.fn<Parameters<typeof createSessionHandoffHandler>[0]['send']>();
+    const captureAccess = vi.fn(() => () => {});
+    const validate = vi.fn(async () => true);
+    const moved = {
+      ok: false as const, errorCode: 'TASK_MOVED' as const, message: 'TASK_MOVED: continues on "Studio"',
+      movedTo: { deviceId: 'studio', sessionId: 'continued', deviceName: 'Studio' },
+    };
+    const handle = createSessionHandoffHandler({
+      send, validate, captureAccess, movedTask: (id) => (id === 'local-task' ? moved : null),
+    });
+    expect(await handle('device-A', request)).toEqual(moved);
+    // Only an authorized computer learns the address; nothing reaches the copy left here.
+    expect(captureAccess).toHaveBeenCalledWith('device-A');
+    expect(send).not.toHaveBeenCalled();
+    expect(validate).not.toHaveBeenCalled();
+    // Other tasks, and new tasks, are delivered as before.
+    send.mockResolvedValue({ ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null });
+    expect(await handle('device-A', { ...request, sessionId: 'other-task', taskActionReceipt: 'receipt-two' }))
+      .toMatchObject({ ok: true });
+  });
+
   // 2026-11-27: destination ordinary creation resolves plugin engines (acp + providerId + effort)
   // and normalizes permissionMode without calling built-in local routing.
   it('resolves plugin-engine ordinary creation on the destination computer', async () => {
@@ -684,6 +707,30 @@ it('releases consumed receipts without allowing replay for quoted owner requests
 //   set-runtime 的 agentDeviceId:'local' 归一为 null；queue-cancel/move 绑定 controllerDeviceId::callerSessionId。
 // - tier：unit（内存 IPC handler，无网络与数据库）。
 describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', () => {
+  it('points actions on a task that moved away to where it continues, but still reads the copy', async () => {
+    const steerSession = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q' }));
+    const listSessionQueue = vi.fn(async () => ({ ok: true as const, messages: [] }));
+    const moving = { ok: false as const, errorCode: 'TASK_MOVING' as const, message: 'TASK_MOVING: try again' };
+    registerSessionHandoffIpc({
+      send: vi.fn(),
+      validate: async () => true,
+      movedTask: (id) => (id === 's1' ? moving : null),
+      sessionControl: { steerSession, listSessionQueue } as unknown as SessionHandoffControlDeps,
+    });
+    const handler = handlers.get(DL_SESSION_HANDOFF_CHANNEL)!;
+    const within = (value: unknown) =>
+      runDeviceLinkInvokeContext({ controllerDeviceId: 'macbook-1', channel: DL_SESSION_HANDOFF_CHANNEL } as DeviceLinkInvokeContext, () => handler({}, value));
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      expect(await within({ action: 'steer', sessionId: 's1', message: 'hi', taskActionReceipt: 'r', sender: { sessionId: 'x' } }))
+        .toEqual(moving);
+      expect(steerSession).not.toHaveBeenCalled();
+      expect(await within({ action: 'list-queue', sessionId: 's1' })).toEqual({ ok: true, messages: [] });
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
   it('omits sessionControlVersion and rejects control actions when sessionControl is not wired', async () => {
     registerSessionHandoffIpc({
       send: vi.fn(async () => ({ ok: true as const, agentKind: 'codex', wakeKind: 'queued' as const, targetTitle: null, targetLastUserSendAt: null })),

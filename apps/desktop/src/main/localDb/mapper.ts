@@ -13,7 +13,7 @@ import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
 import { getHostAutoContinuePending, getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
-import { readTaskMoveState } from '../task-migration/moveFence';
+import { readTaskMoveStateSafely } from '../task-migration/moveFence';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { PLUGIN_PAGE_ACTIVITY_PHASES, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS, type PluginPageActivityPhase } from '@cindy/plugin-protocol';
@@ -258,15 +258,6 @@ export function boundSerializedMessageContent(
     return raw;
   } catch {
     return raw.slice(0, maxChars);
-  }
-}
-
-/** Moving to or continued on another computer (read-only here). Never fails a task read. */
-function readTaskMoveStateSafely(sessionId: string) {
-  try {
-    return readTaskMoveState(sessionId);
-  } catch {
-    return null;
   }
 }
 

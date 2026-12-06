@@ -3,85 +3,277 @@ import { beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   schedules: [] as Array<Record<string, unknown>>,
   pauseSchedule: vi.fn(),
-  goals: new Map<string, { status: string }>(),
+  createSchedule: vi.fn(),
+  deleteSchedule: vi.fn(),
+  goals: new Map<string, Record<string, unknown>>(),
   pauseGoal: vi.fn(),
+  importGoal: vi.fn(),
+  resumeGoal: vi.fn(),
   shared: new Set<string>(),
   closeShare: vi.fn(),
   im: new Map<string, { id: string }>(),
   detach: vi.fn(),
   botRoutes: new Set<string>(),
   warn: vi.fn(),
+  sendText: vi.fn(),
 }));
 vi.mock('../../maker-ipc/schedule', () => ({
-  scheduleHostAccess: { list: async () => h.schedules },
+  scheduleHostAccess: {
+    list: async () => h.schedules,
+    create: h.createSchedule,
+    delete: h.deleteSchedule,
+  },
   pauseScheduleClearingUnread: h.pauseSchedule,
 }));
 vi.mock('../../goal-host', () => ({
   getGoalController: () => ({
     getStatus: async (id: string) => h.goals.get(id) ?? null,
     pauseGoal: h.pauseGoal,
+    importMovedGoal: h.importGoal,
+    resumeGoal: h.resumeGoal,
   }),
 }));
 vi.mock('../../localDb/client/current', () => ({
   getDbClient: () => ({
     query: async (_sql: string, [id]: string[]) => (h.shared.has(id) ? [{ id: `share-${id}` }] : []),
+    queryOne: async () => ({ agentKind: 'codex' }),
   }),
 }));
 vi.mock('../../im/binding', () => ({
   bindingStore: { findByTarget: (id: string) => h.im.get(id) ?? null },
   executeDetach: h.detach,
 }));
+vi.mock('../../im/shared/orchestrator', () => ({
+  getImOrchestrator: (channel: string) =>
+    channel === 'telegram' ? { adapter: { im: { sendText: h.sendText } } } : undefined,
+}));
+vi.mock('../../im/shared/taskMoveNotice', () => ({
+  taskMoveImNotice: (id: string) => `moved:${id}`,
+}));
 vi.mock('../../hook-control/taskCards', () => ({
   hasOfficialBoundTask: (id: string) => h.botRoutes.has(id),
 }));
 vi.mock('../../device-link/sharedTaskRuntime', () => ({ closeSharedTaskForTask: h.closeShare }));
+vi.mock('../../device-link', () => ({ getSelfDeviceId: () => 'target-device' }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn: h.warn }) }));
-import { listTaskMoveBindings, pauseTaskMoveBindings } from '../moveBindings';
+import {
+  listTaskMoveBindings,
+  packTaskMoveBindings,
+  restoreTaskMoveBindings,
+  resumeMovedGoals,
+  settleTaskMoveBindings,
+} from '../moveBindings';
+import { readTaskMoveBindings } from '../moveBindingsBundle';
+
+const schedule = (fields: Record<string, unknown>) => ({
+  prompt: 'check in',
+  kind: 'cron',
+  cronExpr: '0 9 * * *',
+  timezone: 'UTC',
+  recurring: true,
+  manual: false,
+  agentKind: 'claude-code',
+  workspaceKind: 'project',
+  useWorktree: false,
+  notify: { desktop: true, feishu: false },
+  status: 'active',
+  ...fields,
+});
+const goal = {
+  status: 'active',
+  objective: 'Ship it',
+  budgetTokens: null,
+  maxTurns: 20,
+  noProgressLimit: 3,
+  turnsUsed: 4,
+  tokensUsed: 1200,
+  startedAt: 1000,
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
   h.schedules = [
-    { id: 's1', name: 'Nightly', targetSessionId: 'lead', status: 'active' },
-    { id: 's2', name: 'Paused', targetSessionId: 'lead', status: 'paused' },
-    { id: 's3', name: 'Teammate', targetSessionId: 'worker', status: 'active', source: 'bot' },
-    { id: 's4', name: 'Elsewhere', targetSessionId: 'other', status: 'active' },
+    schedule({ id: 's1', name: 'Nightly', targetSessionId: 'lead' }),
+    schedule({ id: 's2', name: 'Paused', targetSessionId: 'lead', status: 'paused' }),
+    schedule({ id: 's3', name: 'Teammate', targetSessionId: 'worker', source: 'bot' }),
+    schedule({ id: 's4', name: 'Elsewhere', targetSessionId: 'other' }),
+    schedule({
+      id: 's5',
+      name: 'Hook',
+      targetSessionId: 'lead',
+      webhookTrigger: { endpointId: 'ep-1', source: { preset: 'custom' } },
+    }),
+    schedule({
+      id: 's6',
+      name: 'PR events',
+      targetSessionId: 'worker',
+      webhookTrigger: { endpointId: 'ep-2', source: { preset: 'github-app' }, events: ['pull_request'] },
+    }),
+    schedule({ id: 's7', name: 'Script', targetSessionId: 'lead', executionMode: 'script' }),
   ];
   h.goals = new Map([
-    ['lead', { status: 'active' }],
-    ['worker', { status: 'complete' }],
+    ['lead', goal],
+    ['worker', { ...goal, status: 'complete' }],
   ]);
   h.shared = new Set(['lead']);
-  h.im = new Map([['worker', { id: 'im-1' }]]);
+  h.im = new Map([['worker', { id: 'im-1', channel: 'telegram', userId: 'u1', scopeKey: 't1' } as never]]);
   h.botRoutes = new Set(['worker']);
+  h.detach.mockResolvedValue({ wasAttached: true, targetSessionId: 'worker' });
+  h.sendText.mockResolvedValue(undefined);
+  h.createSchedule.mockImplementation(async (input: Record<string, unknown>) => ({
+    ...input,
+    id: `new-${String(input.name)}`,
+  }));
+  h.importGoal.mockResolvedValue(true);
 });
 
-it('lists what keeps acting on the moving tasks from this computer, and only that', async () => {
+it('lists what acts on the moving tasks: what goes along, and what stays and why', async () => {
   expect(await listTaskMoveBindings(['lead', 'worker'])).toEqual([
-    { kind: 'schedule', name: 'Nightly' },
-    { kind: 'schedule', name: 'Teammate' },
-    { kind: 'goal' },
+    { kind: 'schedule', name: 'Nightly', moves: true },
+    { kind: 'schedule', name: 'Paused', moves: true },
+    { kind: 'schedule', name: 'Teammate', reason: 'teammate' },
+    { kind: 'schedule', name: 'Hook', reason: 'webhook' },
+    { kind: 'schedule', name: 'PR events', moves: true },
+    { kind: 'schedule', name: 'Script', reason: 'script' },
+    { kind: 'goal', moves: true },
     { kind: 'share' },
     { kind: 'im' },
     { kind: 'bot-route' },
   ]);
 });
 
-it('pauses each binding it can, keeps going past a failure and reports what it paused', async () => {
-  h.pauseGoal.mockRejectedValueOnce(new Error('goal store busy'));
-  const paused = await pauseTaskMoveBindings(['lead', 'worker']);
-  expect(h.pauseSchedule).toHaveBeenCalledExactlyOnceWith('s1');
-  expect(h.closeShare).toHaveBeenCalledWith('lead', expect.anything());
-  expect(h.detach).toHaveBeenCalledWith({ id: 'im-1' }, 'desktop-revoke');
-  expect(h.warn).toHaveBeenCalledWith(
-    'task move could not pause a binding',
-    expect.objectContaining({ kind: 'goal' }),
+it('packs the automations and goals that go along, without this computer\'s Webhook address', async () => {
+  const bundle = await packTaskMoveBindings(['lead', 'worker']);
+  expect(bundle.schedules.map((entry) => [entry.id, entry.sessionId, entry.paused])).toEqual([
+    ['s1', 'lead', false],
+    ['s2', 'lead', true],
+    ['s6', 'worker', false],
+  ]);
+  const pr = bundle.schedules[2].input;
+  expect(pr.webhookTrigger).toEqual({ source: { preset: 'github-app' }, events: ['pull_request'] });
+  expect(pr).not.toHaveProperty('targetSessionId');
+  expect(bundle.goals).toEqual([{ sessionId: 'lead', ...goal }]);
+  // The target reads it back only for the moved tasks.
+  expect(readTaskMoveBindings(bundle, new Set(['lead', 'worker']))).toBe(bundle);
+  expect(() => readTaskMoveBindings(bundle, new Set(['lead']))).toThrow('MIGRATION_INVALID_MANIFEST');
+});
+
+it('sets them up again for the tasks on the new computer, mapped to its folders and itself', async () => {
+  const members = new Map([
+    ['lead', 'lead-new'],
+    ['worker', 'worker-new'],
+  ]);
+  const restored = await restoreTaskMoveBindings(
+    {
+      schedules: [
+        {
+          id: 's1',
+          sessionId: 'lead',
+          paused: false,
+          input: {
+            ...schedule({ name: 'Nightly' }),
+            workingDir: '/src/proj/sub',
+            inheritedProjectDir: '/elsewhere',
+            modelAgentDeviceId: 'target-device',
+            preRunHook: { command: "node '/src/proj/scripts/check.mjs'" },
+          } as never,
+        },
+        { id: 's2', sessionId: 'lead', paused: true, input: schedule({ name: 'Paused' }) as never },
+        { id: 's9', sessionId: 'worker', paused: false, input: schedule({ name: 'Broken' }) as never },
+      ],
+      goals: [{ sessionId: 'lead', ...goal } as never],
+    },
+    members,
+    { from: '/src/proj', to: '/dst/proj' },
   );
-  // A teammate's automation and a bot route have no pause here; the input fence stops them.
+  const first = h.createSchedule.mock.calls[0][0];
+  expect(first).toMatchObject({
+    name: 'Nightly',
+    targetSessionId: 'lead-new',
+    workingDir: '/dst/proj/sub',
+    modelAgentDeviceId: '',
+    preRunHook: { command: "node '/dst/proj/scripts/check.mjs'" },
+  });
+  expect(first).not.toHaveProperty('inheritedProjectDir');
+  expect(first).not.toHaveProperty('status');
+  expect(h.pauseSchedule).toHaveBeenCalledExactlyOnceWith('new-Paused');
+  expect(h.importGoal).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sessionId: 'lead-new',
+      objective: 'Ship it',
+      status: 'paused',
+      turnsUsed: 4,
+      agentKind: 'codex',
+    }),
+  );
+  expect(restored).toEqual({ schedules: ['s1', 's2', 's9'], goals: ['lead'] });
+
+  // A second arrival (a lost reply) never makes the same automation twice.
+  h.schedules = h.createSchedule.mock.results.map((result) => result.value);
+  h.schedules = await Promise.all(h.schedules);
+  h.createSchedule.mockClear();
+  h.createSchedule.mockRejectedValueOnce(new Error('invalid cron'));
+  const again = await restoreTaskMoveBindings(
+    {
+      schedules: [
+        { id: 's1', sessionId: 'lead', paused: false, input: schedule({ name: 'Nightly' }) as never },
+        { id: 's8', sessionId: 'lead', paused: false, input: schedule({ name: 'New' }) as never },
+      ],
+      goals: [],
+    },
+    members,
+    { from: '/src/proj', to: '/dst/proj' },
+  );
+  expect(h.createSchedule).toHaveBeenCalledOnce();
+  expect(again).toEqual({ schedules: ['s1'], goals: [] });
+});
+
+it('removes what the new computer took over and pauses what stays, with why', async () => {
+  const { moved, paused } = await settleTaskMoveBindings(['lead', 'worker'], {
+    schedules: ['s1', 's2'],
+    goals: ['lead'],
+  });
+  expect(h.deleteSchedule.mock.calls.map(([id]) => id)).toEqual(['s1', 's2']);
+  // s6 was not set up there; the hook and script automations stay; the teammate's is not ours.
+  expect(h.pauseSchedule.mock.calls.map(([id]) => id)).toEqual(['s5', 's6', 's7']);
+  expect(h.pauseGoal).toHaveBeenCalledWith('lead', 'paused: task moved to another computer');
+  // The IM chat that controlled the task is let go and told where the task went.
+  expect(h.detach).toHaveBeenCalledWith(expect.objectContaining({ userId: 'u1' }), 'desktop-revoke');
+  expect(h.sendText).toHaveBeenCalledExactlyOnceWith('u1', 'moved:worker', { threadTs: 't1' });
+  expect(moved).toEqual([
+    { kind: 'schedule', name: 'Nightly', moves: true },
+    { kind: 'schedule', name: 'Paused', moves: true },
+    { kind: 'goal', moves: true },
+  ]);
   expect(paused).toEqual([
-    { kind: 'schedule', name: 'Nightly' },
-    { kind: 'schedule', name: 'Teammate' },
+    { kind: 'schedule', name: 'Hook', reason: 'webhook' },
+    { kind: 'schedule', name: 'PR events', reason: 'failed' },
+    { kind: 'schedule', name: 'Script', reason: 'script' },
     { kind: 'share' },
     { kind: 'im' },
     { kind: 'bot-route' },
   ]);
+});
+
+it('keeps going past a failure', async () => {
+  h.deleteSchedule.mockRejectedValueOnce(new Error('store busy'));
+  h.closeShare.mockRejectedValueOnce(new Error('offline'));
+  const { moved, paused } = await settleTaskMoveBindings(['lead'], {
+    schedules: ['s1'],
+    goals: [],
+  });
+  // Left here, it is at least paused; its runs skip the moved task anyway.
+  expect(h.pauseSchedule).toHaveBeenCalledWith('s1');
+  expect(moved).toContainEqual({ kind: 'schedule', name: 'Nightly', moves: true });
+  expect(paused).not.toContainEqual({ kind: 'share' });
+  expect(h.warn).toHaveBeenCalledWith(
+    'task move could not settle a binding',
+    expect.objectContaining({ kind: 'share' }),
+  );
+});
+
+it('resumes the goals of a moved task that continues by itself', async () => {
+  h.resumeGoal.mockRejectedValueOnce(new Error('busy'));
+  await resumeMovedGoals(['a', 'b']);
+  expect(h.resumeGoal.mock.calls.map(([id]) => id)).toEqual(['a', 'b']);
 });
