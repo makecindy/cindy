@@ -519,6 +519,9 @@ it('同步收起后焦点落在触发器而不是 body', () => {
   });
   expect(screen.queryByTestId('task-usage-collapse')).toBeNull();
   expect(document.activeElement).toBe(screen.getByTestId('task-usage-trigger'));
+  // The synchronized transfer must reuse the restoring-focus guard: focusing the
+  // trigger back must not reopen the details card (handleUsageCollapse semantics).
+  expect(screen.queryByTestId('quota-hover-card')).toBeNull();
 });
 
 // A synchronized collapse must not steal focus if the user had already moved away

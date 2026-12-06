@@ -1666,7 +1666,12 @@ export function TodaySpendChip({
     prevCollapsedRef.current = collapsed;
     if (!collapsed || wasCollapsed || !collapseControlOwnedFocusRef.current) return;
     if (document.activeElement !== document.body) return;
+    // 与 handleUsageCollapse 同一守卫：裸 focus() 会走触发器 onFocus，立即重开
+    // 浮层并刷新额度——同步收起后归还焦点不得顺带把详情卡片再弹出来。
+    quotaPopoverRestoringFocusRef.current = true;
+    quotaPopoverFocusTakenRef.current = true;
     quotaPopoverTriggerRef.current?.focus({ preventScroll: true });
+    quotaPopoverRestoringFocusRef.current = false;
   }, [collapsed]);
   const celebrationProvider = JSON.stringify([
     isDeviceLinkRemote ? accountDeviceId : 'local',

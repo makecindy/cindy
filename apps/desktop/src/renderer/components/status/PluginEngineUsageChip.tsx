@@ -467,7 +467,12 @@ export function PluginEngineUsageChip({
     prevCollapsedRef.current = collapsed;
     if (!collapsed || wasCollapsed || !collapseControlOwnedFocusRef.current) return;
     if (document.activeElement !== document.body) return;
+    // 与 handleUsageCollapse 同一守卫：裸 focus() 会走触发器 onFocus，立即重开
+    // 浮层——同步收起后归还焦点不得顺带把详情卡片再弹出来。
+    restoringFocusRef.current = true;
+    focusTakenRef.current = true;
     triggerRef.current?.focus({ preventScroll: true });
+    restoringFocusRef.current = false;
   }, [collapsed]);
   const segmentElsRef = useRef<Record<string, HTMLSpanElement | null>>({});
   const celebrationProvider = JSON.stringify([deviceId ?? 'local', engineKey]);
