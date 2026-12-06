@@ -12,7 +12,7 @@ import type {
 
 import type { MenubarView } from '../../shared/menubarQuota.js';
 import { familyLogo, MENUBAR_CINDY_LOGO } from '../menubar/logos.js';
-import type { MenubarFamily, MenubarModelSeries } from '../menubar/snapshot.js';
+import type { MenubarFamily, MenubarModelSeries, MenubarSourceInput } from '../menubar/snapshot.js';
 
 const WIDGET_DAYS = 30;
 const FAMILIES = ['claude', 'codex', 'grok', 'kimi'] as const satisfies readonly MenubarFamily[];
@@ -38,17 +38,20 @@ export function buildUsageWidgetSnapshot(
   raw: (key: string) => string | null,
   series?: MenubarModelSeries,
   target: 'mobile' | 'desktop' = 'mobile',
+  sourceInputs: readonly MenubarSourceInput[] = [],
 ): MobileUsageWidgetSnapshot | null {
   if (view.gate) return null;
   const logoOf = new Map<string, MobileUsageWidgetSource['logo']>(
     FAMILIES.map(family => [familyLogo(family), family]),
   );
   logoOf.set(MENUBAR_CINDY_LOGO, 'cindy');
+  const desktopOnly = new Set(sourceInputs.flatMap(source =>
+    source.kind === 'subscription' && source.family === 'qianfan-personal' ? [source.id] : []));
   const sources: MobileUsageWidgetSource[] = [];
   for (const cell of view.sources) {
     // Pay-as-you-go and unread sources have no level; the panel lists them as rows, not tubes.
     if (cell.kind === 'payg' || cell.fill === null) continue;
-    if (target === 'mobile' && cell.logoSvg === familyLogo('qianfan-personal')) continue;
+    if (target === 'mobile' && desktopOnly.has(cell.id)) continue;
     const detail = view.details[cell.id];
     const defaultGroup = detail?.groups && detail.groups.length >= 2
       ? (detail.groups.find(group => group.id === detail.defaultGroupId) ?? detail.groups[0])

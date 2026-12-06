@@ -1188,7 +1188,7 @@ export async function readUsageWidgetSnapshot(): Promise<MobileUsageWidgetSnapsh
   if (!build) return { ok: false, reason: 'unavailable' };
   const locale = getResolvedMainLocale();
   const series = build.usage.scopes[build.view.settings.scope]?.modelSeries;
-  const snapshot = buildUsageWidgetSnapshot(build.view, Date.now(), key => rawMainString(key, locale), series);
+  const snapshot = buildUsageWidgetSnapshot(build.view, Date.now(), key => rawMainString(key, locale), series, 'mobile', build.input.sources);
   return snapshot ? { ok: true, snapshot } : { ok: false, reason: 'unavailable' };
 }
 

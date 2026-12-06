@@ -228,10 +228,10 @@ describe('collectMenubarInputs', () => {
     pi: { upstream: 'https://api.z.ai/api/coding/paas/v4', authStrategy: 'api-key-header' },
   } });
 
-  async function panel(collectDeps: MenubarCollectDeps, locale: 'en' | 'fr' = 'en') {
+  async function panel(collectDeps: MenubarCollectDeps, locale: 'en' | 'fr' = 'en', collected?: Awaited<ReturnType<typeof collectMenubarInputs>>) {
     const raw = (key: string) => rawMainString(key, locale);
     return buildMenubarView({
-      ...await collectMenubarInputs(collectDeps),
+      ...(collected ?? await collectMenubarInputs(collectDeps)),
       nowMs: NOW, locale, moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
       harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, locale),
       t: createMenubarTranslate(locale, raw),
@@ -651,15 +651,16 @@ describe('collectMenubarInputs', () => {
       snapshot: { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: NOW, expiresAt },
     }));
     const inputs = deps({ listProviders: async () => [personal], readQianfanPersonal: read });
-    const view = await panel(inputs);
-    expect((await collectMenubarInputs(inputs)).routing?.subscriptions.some(source => source.id === personal.id)).toBe(false);
+    const collected = await collectMenubarInputs(inputs);
+    const view = await panel(inputs, 'en', collected);
+    expect(collected.routing?.subscriptions.some(source => source.id === personal.id)).toBe(false);
     expect(read).toHaveBeenCalledWith(personal.id);
     expect(view.sources.find(source => source.id === personal.id)).toMatchObject({ value: '75', resetsAtMs: null });
     expect(view.details[personal.id]?.facts).toContainEqual(expect.objectContaining({ value: '75 / 100 credits' }));
     expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'desktop')?.sources).toContainEqual(
       expect.objectContaining({ id: personal.id, value: '75', resetsAtMs: null, detail: expect.objectContaining({ bigCaption: '75 / 100 credits' }) }),
     );
-    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources.some(source => source.id === personal.id)).toBe(false);
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'mobile', collected.sources)?.sources.some(source => source.id === personal.id)).toBe(false);
     const french = await panel(inputs, 'fr');
     expect(french.details[personal.id]).toMatchObject({
       bigCaption: '75 / 100 crédits', facts: expect.arrayContaining([expect.objectContaining({ value: '75 / 100 crédits' })]),
@@ -683,13 +684,19 @@ describe('collectMenubarInputs', () => {
           periodStartAt: NOW - 60_000, totalCredits: 100, usedCredits: 20, remainingCredits: 80, autoRenew: false } }),
     });
     const qianfanId = `qianfan-personal:${mixed.id}`;
-    const view = await panel(inputs);
-    expect(view.sources.map(source => source.id).sort()).toEqual([mixed.id, qianfanId].sort());
+    const collected = await collectMenubarInputs(inputs);
+    // A plugin may have the identical generic B monogram. Its own quota must stay on mobile.
+    const sibling = collected.sources.find(source => source.kind === 'subscription' && source.id === qianfanId);
+    if (!sibling || sibling.kind !== 'subscription') throw new Error('missing Qianfan reading');
+    collected.sources.push({ ...sibling, id: 'acp:blossom', providerId: 'acp:blossom', family: 'plugin', brand: 'Blossom' });
+    const view = await panel(inputs, 'en', collected);
+    expect(view.sources.map(source => source.id).sort()).toEqual([mixed.id, qianfanId, 'acp:blossom'].sort());
     expect(view.details[qianfanId]?.bigCaption).toBe('50 / 100 tokens');
     expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'desktop')?.sources.map(source => source.id).sort())
-      .toEqual([mixed.id, qianfanId].sort());
-    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources.map(source => source.id)).toEqual([mixed.id]);
-    expect((await collectMenubarInputs(inputs)).routing?.subscriptions.map(source => source.family)).toEqual(['mimo-token-plan']);
+      .toEqual([mixed.id, qianfanId, 'acp:blossom'].sort());
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'mobile', collected.sources)?.sources.map(source => source.id).sort())
+      .toEqual([mixed.id, 'acp:blossom'].sort());
+    expect(collected.routing?.subscriptions.map(source => source.family)).toEqual(['mimo-token-plan']);
   });
 
   it('reads Qianfan and Bailian Personal separately through the host dispatcher on a shared connection', async () => {

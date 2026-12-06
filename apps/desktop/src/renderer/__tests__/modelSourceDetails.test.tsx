@@ -563,8 +563,12 @@ describe('model source second line', () => {
     }
   });
 
-  it.each([['en', '75 / 100 credits'], ['zh-CN', '75 / 100 积分']])(
-    'shows localized Qianfan credits only for the local, current snapshot (%s)', async (locale, allowance) => {
+  it.each([
+    ['en', '75 / 100 credits', true],
+    ['zh-CN', '75 / 100 积分', true],
+    ['en', '75 / 100 credits', false],
+  ] as const)(
+    'keeps Qianfan route quota isolated and localized (%s, %s, readable=%s)', async (locale, allowance, readable) => {
     reads.allowanceLocale = locale;
     const qianfan: ProviderView = {
       ...provider('qianfan-personal'), auth: { method: 'apiKey' }, access: { kind: 'api' },
@@ -573,7 +577,9 @@ describe('model source second line', () => {
         pi: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
       },
     };
-    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => ({
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => agent === 'codex' && !readable
+      ? { status: 'unavailable', error: 'no-credentials' }
+      : ({
       status: 'ready', stale: false,
       snapshot: agent === 'codex'
         ? { kind: 'qianfan-personal-quota', unit: 'credits', used: 25, total: 100, fetchedAt: now, expiresAt: now + 2000 }
@@ -586,8 +592,16 @@ describe('model source second line', () => {
       </ModelSourceUsageProvider>);
       await act(async () => {});
       expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent).sort()).toEqual(['codex', 'pi']);
-      expect(view.container.textContent).toContain(allowance);
-      expect(view.container.textContent).toContain('75%');
+      const qianfanDetails = screen.getByText('Qianfan', { exact: false }).closest('[data-model-source-details]');
+      expect(qianfanDetails).not.toBeNull();
+      expect(qianfanDetails?.textContent).not.toContain('90%');
+      if (readable) {
+        expect(qianfanDetails?.textContent).toContain(allowance);
+        expect(qianfanDetails?.textContent).toContain('75%');
+      } else {
+        expect(qianfanDetails?.textContent).not.toContain(allowance);
+        expect(qianfanDetails?.textContent).not.toContain('75%');
+      }
       const other = screen.getByText('Other endpoint', { exact: false }).closest('[data-model-source-details]');
       expect(other?.textContent).toContain('90%');
       expect(other?.textContent).not.toContain('75%');

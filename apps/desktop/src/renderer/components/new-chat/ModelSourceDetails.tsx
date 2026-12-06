@@ -94,17 +94,18 @@ function SourceUsageProvider({
   const codexQuota = useCommandCodeRuntimeQuota(provider, local, 'codex');
   const piQuota = useCommandCodeRuntimeQuota(provider, local, 'pi');
   const value = useMemo(() => {
-    if (!source && !qianfanPersonal && claudeCodeQuota === undefined && codexQuota === undefined && piQuota === undefined) return parent;
+    const qianfanAgents = local
+      ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isQianfanPersonalProviderView(provider, agent))
+      : [];
+    if (!source && !qianfanAgents.length && claudeCodeQuota === undefined && codexQuota === undefined && piQuota === undefined) return parent;
     const next = new Map(parent);
     next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent,
       copilotAgents: PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isCopilotUsageProvider(provider, agent)),
-      qianfanAgents: qianfanPersonal
-        ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isQianfanPersonalProviderView(provider, agent))
-        : undefined,
+      qianfanAgents,
       commandCodeByRuntime: { 'claude-code': claudeCodeQuota, codex: codexQuota, pi: piQuota },
     });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent, provider, claudeCodeQuota, codexQuota, piQuota]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent, provider, local, claudeCodeQuota, codexQuota, piQuota]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
