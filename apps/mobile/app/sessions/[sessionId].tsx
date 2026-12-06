@@ -838,7 +838,6 @@ import {
   MobileSessionReferenceError,
   prepareMobileQueuedSessionReferences,
   prepareMobileQueuedSessionReferencesForSteer,
-  selectMobileSessionRefsForHydration,
 } from '@/session/sessionReferences';
 import { compactSessionMessageLabel, mobileSessionMessageDisplayText } from '@/session/sessionMessageText';
 import { copyMessageText } from '@/session/messageActions';
@@ -7869,13 +7868,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const readyAttachments = independent ? [] : [...attachmentsRef.current];
           const readyPreviews = readyAttachments.map((attachment) => attachmentPreviews[attachment.id] ?? null);
           const permissionModeAtSend = permissionModeOrAsk(currentSession.permissionMode);
-          const sessionRefsAtSend = selectMobileSessionRefsForHydration(
-            rawSessionRefsAtSend,
-            agentReferencesAtSend,
-          );
           const item = buildOutboxItem({
             clientId: outboxClientId!, sessionId, text, quotesEncoded: quotesEncodedAtSend,
-            sessionRefs: sessionRefsAtSend, agentReferences: agentReferencesAtSend,
+            sessionRefs: rawSessionRefsAtSend, agentReferences: agentReferencesAtSend,
             pastedTextRanges: pastedTextRangesAtSend, slashCommandRanges: slashCommandRangesAtSend ?? [],
             ...(replyQuoteAtSend ? { replyQuote: replyQuoteAtSend } : {}),
             permissionModeAtSend, planModeAtSend, readyAttachments, readyPreviews,

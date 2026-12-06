@@ -128,7 +128,7 @@ export async function rewriteOutboundSessionReferences(
     if (typeof args[2] === 'string') {
       const editOpts = args[5] as AgentInputTextEditOpts | undefined;
       const devices = computeOutboundSessionRefDevices({ text: args[2], sessionRefDevices: editOpts?.sessionRefDevices }, options);
-      if (devices || editOpts?.sessionRefDevices) next[5] = { ...editOpts, sessionRefDevices: devices };
+      if (devices || editOpts?.sessionRefDevices) next[5] = { ...editOpts, sessionRefDevices: devices ?? {} };
     }
     if (!Array.isArray(args[3])) return next[5] !== args[5] ? next : args;
     const refs = args[3] as AgentInputQueuedMessage['sessionRefs'];

@@ -226,6 +226,17 @@ describe('rewriteOutboundSessionReferences', () => {
     expect(outboundSessionReferencesRequested('maker:input:update-text', rewritten)).toBe(false);
   });
 
+  it('sends an explicit empty edit map when every reference is local to the target', async () => {
+    const text = 'cindy://session/local';
+    const args = ['target', 'client-1', text, [], undefined, { sessionRefDevices: { local: 'dev-b' } }];
+    const rewritten = await rewriteOutboundSessionReferences('maker:input:update-text', args, {
+      selfDeviceId: 'dev-a', targetDeviceId: 'dev-b',
+    });
+
+    expect(rewritten[5]).toEqual({ sessionRefDevices: {} });
+    expect(resolveSessionReferences).not.toHaveBeenCalled();
+  });
+
   it('strips every queue-mutation side channel without changing user text', () => {
     const enqueue = stripOutboundSessionReferenceSideChannels('maker:input:enqueue', [
       'target-on-b',

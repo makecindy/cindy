@@ -42,7 +42,6 @@ import { describeOrcaError, enableOrcaTeam, rememberOrcaStartFailure, type OrcaW
 import { buildQueuedTextMessage } from '@/session/inputProjection';
 import {
   extractMobileSessionReferences,
-  selectMobileSessionRefsForHydration,
   type MobileSessionReference,
 } from '@/session/sessionReferences';
 import {
@@ -395,11 +394,10 @@ function synthesizeSession(params: NewSessionCreationParams, draftOverride?: New
 export function startNewSessionCreation(params: NewSessionCreationParams): void {
   if (params.isCurrentOwner && !params.isCurrentOwner()) return;
   const firstMessageClientId = params.firstMessageClientId ?? createUuid();
-  const firstMessageSessionRefs = selectMobileSessionRefsForHydration(
-    extractMobileSessionReferences(
-      params.draft.firstMessage,
-      remoteSessionStore.getSessionDeviceId,
-    ),
+  const firstMessageSessionRefs = extractMobileSessionReferences(
+    params.draft.firstMessage,
+    remoteSessionStore.getSessionDeviceId,
+    params.attachmentEntry?.preview.sessionRefs,
   );
   const session = synthesizeSession(params);
   remoteSessionStore.upsertDeviceSession(params.deviceId, params.deviceName, { ...session, creationPreviewOnly: true });

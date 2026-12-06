@@ -762,8 +762,10 @@ function parsePlainSessionQuery(rawQuery: string): {
   messageClientId?: string;
   deviceId?: string;
 } {
-  const cleanQuery = rawQuery.replace(/[.,;:!?]+$/, '');
-  const trailingPunctuation = rawQuery.slice(cleanQuery.length);
+  let queryEnd = rawQuery.length;
+  while (queryEnd > 0 && '.,;:!?'.includes(rawQuery[queryEnd - 1])) queryEnd -= 1;
+  const cleanQuery = rawQuery.slice(0, queryEnd);
+  const trailingPunctuation = rawQuery.slice(queryEnd);
   let messageClientId: string | undefined;
   let deviceId: string | undefined;
   for (const pair of cleanQuery.split('&')) {
@@ -855,8 +857,8 @@ export function formatPlainSessionLinksReadNote(
   const hasRemote = options.hasRemoteLink === true;
   const hasLocal = options.hasLocalLink === true;
   const subject = options.hasReferencedConversationBlocks
-    ? 'Referenced conversations / cindy://session/<id> links'
-    : 'Referenced cindy://session/<id> links';
+    ? 'Account conversations in references or cindy://session/<id> links (not shared-task links)'
+    : 'Referenced account cindy://session/<id> links (not shared-task links)';
   if (hasRemote && !hasLocal && !readHint.supportsRemote) {
     return `${PROJECTED_SESSION_LINKS_NOTE_MARKER} ${subject} point to another computer. History messages are not pre-injected, and cross-computer reading is unavailable in this task.`;
   }
@@ -891,12 +893,13 @@ function projectPlainSessionLinksInLiteral(
     const parsedQuery = parsePlainSessionQuery(rawQuery ?? '');
     // Raw `?message=` links are anchored messages, not plain conversation links.
     if (parsedQuery.messageClientId) return fullMatch;
-    if (isScopedSharedTaskDeviceId(parsedQuery.deviceId)) return fullMatch;
     const rawDeviceId = parsedQuery.deviceId ?? sessionRefDevices?.[sessionId] ?? null;
-    if (isScopedSharedTaskDeviceId(rawDeviceId)) return fullMatch;
-    const effectiveDeviceId = rawDeviceId && rawDeviceId !== selfDeviceId ? rawDeviceId : null;
-    if (effectiveDeviceId) hasRemoteLink = true;
-    else hasLocalLink = true;
+    const sharedTask = isScopedSharedTaskDeviceId(rawDeviceId);
+    const effectiveDeviceId = sharedTask || rawDeviceId !== selfDeviceId ? rawDeviceId : null;
+    if (!sharedTask) {
+      if (effectiveDeviceId) hasRemoteLink = true;
+      else hasLocalLink = true;
+    }
 
     // Preserve the resolved source device in model-facing text when the raw
     // link omitted `?device=`, without mutating persisted user text or offsets.
@@ -914,73 +917,9 @@ function projectPlainSessionLinksInLiteral(
   return { text, hasLocalLink, hasRemoteLink };
 }
 
-/** Extract deduplicated plain conversation references from an already-projected wire message. */
-export function extractPlainSessionReferenceLinks(
-  wireText: string,
-  options: {
-    sessionRefDevices?: Readonly<Record<string, string>>;
-    selfDeviceId?: string;
-  } = {},
-): Array<{ sessionId: string; deviceId?: string }> {
-  const results: Array<{ sessionId: string; deviceId?: string }> = [];
-  const seen = new Set<string>();
-  const add = (sessionId: string, rawDeviceId?: string | null) => {
-    if (!sessionId || isScopedSharedTaskDeviceId(rawDeviceId)) return;
-    const effectiveDeviceId = rawDeviceId && rawDeviceId !== options.selfDeviceId
-      ? rawDeviceId
-      : undefined;
-    if (seen.has(sessionId)) return;
-    seen.add(sessionId);
-    results.push(effectiveDeviceId ? { sessionId, deviceId: effectiveDeviceId } : { sessionId });
-  };
-
-  // Strip embedded SESSION_REFERENCE_DATA_V1 JSON payloads before scanning links.
-  const withoutPayload = wireText.replace(
-    /SESSION_REFERENCE_DATA_V1[\s\S]*?END_SESSION_REFERENCE_DATA_V1/g,
-    '',
-  );
-
-  // 1) Parse projected `[Referenced conversation]` blocks.
-  const blockRegex = /\[Referenced conversation\][\s\S]*?\[\/Referenced conversation\]/g;
-  const outsideBlocks = withoutPayload.replace(blockRegex, (block) => {
-    const idMatch = /\nSession ID: ("(?:\\.|[^"\\])*")/.exec(block);
-    if (idMatch?.[1]) {
-      try {
-        const sessionId = JSON.parse(idMatch[1]) as unknown;
-        if (typeof sessionId === 'string' && sessionId) {
-          let deviceId: string | undefined;
-          const linkMatch = /\nTask link: ("(?:\\.|[^"\\])*")/.exec(block);
-          if (linkMatch?.[1]) {
-            const link = JSON.parse(linkMatch[1]) as unknown;
-            if (typeof link === 'string') {
-              const query = link.split('#', 1)[0].split('?')[1];
-              deviceId = (query ? new URLSearchParams(query).get('device') : null) ?? undefined;
-            }
-          }
-          add(sessionId, deviceId ?? options.sessionRefDevices?.[sessionId]);
-        }
-      } catch {
-        // Ignore malformed block metadata.
-      }
-    }
-    return '';
-  });
-
-  // 2) Scan plain-text `cindy://session/<id>` links outside structured blocks.
-  const regex = createPlainSessionDeepLinkRegex();
-  for (const match of outsideBlocks.matchAll(regex)) {
-    let sessionId: string;
-    try {
-      sessionId = decodeURIComponent(match[1] ?? '');
-    } catch {
-      continue;
-    }
-    const parsedQuery = parsePlainSessionQuery(match[2] ?? '');
-    if (parsedQuery.messageClientId) continue;
-    add(sessionId, parsedQuery.deviceId ?? options.sessionRefDevices?.[sessionId]);
-  }
-
-  return results;
+function sessionReferenceLinkDevice(href: string): string | null {
+  const query = href.split('#', 1)[0].split('?')[1];
+  return query ? new URLSearchParams(query).get('device') : null;
 }
 
 /**
@@ -994,50 +933,59 @@ export function buildLateSessionReferenceReadNote(
   if (!readHint || !wireText) return null;
   if (wireText.includes(PROJECTED_SESSION_LINKS_NOTE_MARKER)) return null;
 
-  const withoutPayload = wireText.replace(
-    /SESSION_REFERENCE_DATA_V1[\s\S]*?END_SESSION_REFERENCE_DATA_V1/g,
-    '',
-  );
-
   let hasUnactionedBlock = false;
   let hasLocalLink = false;
   let hasRemoteLink = false;
-
-  const blockRegex = /\[Referenced conversation\][\s\S]*?\[\/Referenced conversation\]/g;
-  const outsideBlocks = withoutPayload.replace(blockRegex, (block) => {
-    if (!block.includes('\nAction: ')) {
-      hasUnactionedBlock = true;
-      const linkMatch = /\nTask link: ("(?:\\.|[^"\\])*")/.exec(block);
-      let deviceId: string | null = null;
-      if (linkMatch?.[1]) {
-        try {
-          const link = JSON.parse(linkMatch[1]) as unknown;
-          if (typeof link === 'string') {
-            const query = link.split('#', 1)[0].split('?')[1];
-            deviceId = query ? new URLSearchParams(query).get('device') : null;
-          }
-        } catch {
-          deviceId = null;
-        }
-      }
-      if (deviceId && !isScopedSharedTaskDeviceId(deviceId) && deviceId !== readHint.selfDeviceId) {
-        hasRemoteLink = true;
-      } else {
-        hasLocalLink = true;
-      }
-    }
-    return '';
-  });
-
-  const plainLinks = extractPlainSessionReferenceLinks(outsideBlocks, {
-    selfDeviceId: readHint.selfDeviceId,
-  });
-  for (const link of plainLinks) {
-    if (link.deviceId) hasRemoteLink = true;
+  const markAccountReference = (deviceId: string | null | undefined, isBlock = false) => {
+    if (isScopedSharedTaskDeviceId(deviceId)) return;
+    if (isBlock) hasUnactionedBlock = true;
+    if (deviceId && deviceId !== readHint.selfDeviceId) hasRemoteLink = true;
     else hasLocalLink = true;
+  };
+  const linkPattern = createPlainSessionDeepLinkRegex();
+  const scanLiteral = (literal: string) => {
+    for (const match of literal.matchAll(linkPattern)) {
+      try {
+        decodeURIComponent(match[1]);
+      } catch {
+        continue;
+      }
+      const { deviceId, messageClientId } = parsePlainSessionQuery(match[2] ?? '');
+      if (!messageClientId) markAccountReference(deviceId);
+    }
+  };
+  const starts = /END_SESSION_REFERENCE_DATA_V1|SESSION_REFERENCE_DATA_V1|\[Referenced (?:conversation|message)\]/g;
+  const missingEnds = new Set<string>();
+  let cursor = 0;
+  for (let match = starts.exec(wireText); match; match = starts.exec(wireText)) {
+    const start = match[0];
+    if (start.startsWith('END_') || missingEnds.has(start)) continue;
+    const end = start.startsWith('[') ? start.replace('[', '[/') : 'END_' + start;
+    const endIndex = wireText.indexOf(end, starts.lastIndex);
+    if (endIndex === -1) {
+      missingEnds.add(start);
+      continue;
+    }
+    scanLiteral(wireText.slice(cursor, match.index));
+    const blockStart = starts.lastIndex;
+    cursor = starts.lastIndex = endIndex + end.length;
+    if (start !== '[Referenced conversation]') continue;
+    const block = wireText.slice(blockStart, endIndex);
+    if (block.includes('\nAction: ')) continue;
+    const link = block.split('\n').find((line) => line.startsWith('Task link: '));
+    if (!link) {
+      markAccountReference(null, true);
+      continue;
+    }
+    try {
+      const href: unknown = JSON.parse(link.slice('Task link: '.length));
+      if (typeof href === 'string') markAccountReference(sessionReferenceLinkDevice(href), true);
+    } catch {
+      continue;
+    }
   }
-
-  if (!hasUnactionedBlock && plainLinks.length === 0) return null;
+  scanLiteral(wireText.slice(cursor));
+  if (!hasLocalLink && !hasRemoteLink) return null;
   return formatPlainSessionLinksReadNote(readHint, {
     hasLocalLink,
     hasRemoteLink,
@@ -1066,13 +1014,16 @@ function formatReference(
   }
   if (reference.kind === 'session') {
     // The session ID alone cannot locate a task on another device or under a guest grant.
-    const query = reference.href.split('#', 1)[0].split('?')[1];
-    const queryDeviceId = query ? new URLSearchParams(query).get('device') : null;
+    const queryDeviceId = sessionReferenceLinkDevice(reference.href);
     const rawDeviceId = queryDeviceId || sessionRefDevices?.[reference.sessionId] || null;
+    const sharedTask = isScopedSharedTaskDeviceId(rawDeviceId);
     const effectiveDeviceId = rawDeviceId && rawDeviceId !== readHint?.selfDeviceId
       ? rawDeviceId
       : null;
-    const action = isScopedSharedTaskDeviceId(effectiveDeviceId) ? null : formatSessionReferenceAction(
+    const linkDeviceId = sharedTask ? rawDeviceId : effectiveDeviceId;
+    const taskLink = sharedTask && queryDeviceId ? reference.href
+      : linkDeviceId ? buildTaskDeepLink(reference.sessionId, linkDeviceId) : null;
+    const action = sharedTask ? null : formatSessionReferenceAction(
       reference.sessionId,
       effectiveDeviceId,
       readHint,
@@ -1082,7 +1033,7 @@ function formatReference(
       '[Referenced conversation]',
       `Title: ${quotedMetadata(oneLine(reference.title ?? '') || `Conversation ${reference.sessionId}`)}`,
       `Session ID: ${quotedMetadata(reference.sessionId)}`,
-      ...(effectiveDeviceId ? [`Task link: ${quotedMetadata(buildTaskDeepLink(reference.sessionId, effectiveDeviceId))}`] : []),
+      ...(taskLink ? [`Task link: ${quotedMetadata(taskLink)}`] : []),
       ...(action ? [action] : []),
       '[/Referenced conversation]',
     ].join('\n');

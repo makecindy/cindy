@@ -6,6 +6,7 @@ import {
 } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import { buildMobileSessionDeepLink } from '@/session/sessionLinks';
+import { buildOutboxItem } from '@/session/sessionOutbox';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   estimateMobileReferenceTokens,
@@ -67,6 +68,21 @@ function hasIsolatedSurrogate(text: string): boolean {
 }
 
 describe('mobile session-reference links', () => {
+  it('replays plain outbox links after losing the live mirror without requesting history', async () => {
+    const text = 'cindy://session/local cindy://session/remote cindy://session/unknown';
+    const devices: Record<string, string> = { local: 'dev-target', remote: 'dev-source' };
+    const item = buildOutboxItem({
+      clientId: 'client', sessionId: 'target', text, permissionModeAtSend: 'default',
+      sessionRefs: extractMobileSessionReferences(text, (id) => devices[id]), readyAttachments: [], claimedUploads: [],
+    });
+    const restored = JSON.parse(JSON.stringify(item)) as typeof item;
+    const invoke = vi.fn();
+    await expect(prepareMobileQueuedSessionReferences(
+      { text: restored.text, sessionRefs: restored.sessionRefs }, invoke, () => undefined, 'dev-target',
+    )).resolves.toEqual({ text, sessionRefDevices: { remote: 'dev-source' } });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it('only permits stored-snapshot fallback for transient source outages', () => {
     expect(canFallbackToStoredMobileSessionReferenceSnapshot(
       new MobileSessionReferenceError('SESSION_REFERENCE_OFFLINE', 'offline'),

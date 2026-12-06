@@ -1230,6 +1230,8 @@ it('restores both images for editing and retries only the missing slot', async (
   const { bindings } = harness();
   const input = {
     ...bindings, sendAttachments: [], attachmentEntry: { sessionId: 'local-task', clientId: 'first', startedAt: 100 },
+    effectiveDraft: { ...bindings.effectiveDraft, firstMessage: 'compare cindy://session/source' },
+    sessionRefs: [{ sessionId: 'source', deviceId: 'dev-source' }],
     pendingSources: ['one', 'two'].map(name => ({ localId: name, source: {
       kind: 'image' as const, uri: `file:///${name}.png`, name: `${name}.png`, size: 3,
     } })),
@@ -1241,6 +1243,7 @@ it('restores both images for editing and retries only the missing slot', async (
     const reserved = await reserveNewSessionCreation(input, { ...newSessionCreationPreparationServices, ...bindings });
     expect(reserved).toMatchObject({ sessionId: 'local-task', firstMessageClientId: 'first' });
     const first = () => getCurrentMobileOutboxRecords()[0]!;
+    expect(first().item.sessionRefs).toEqual(input.sessionRefs);
     const uploaded: string[] = [];
     let fail = true;
     const deps = {

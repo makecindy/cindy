@@ -10,7 +10,6 @@ import {
   buildPluginResourceReferenceHref,
   buildTodoReferenceHref,
   collectInlineMessageReferenceKeys,
-  extractPlainSessionReferenceLinks,
   isCodexResumeNotReadyProjectionError,
   parsePluginResourceReferenceHref,
   parseBotReferenceHref,
@@ -658,7 +657,7 @@ describe('agent-facing Composer projection', () => {
 
   it('keeps the full shared task link without directing guest chips to account history', () => {
     const sharedDevice = JSON.stringify(['share-id', 'host', null, 'device']).padEnd(129, '~');
-    const href = 'cindy://session/shared?device=' + encodeURIComponent(sharedDevice);
+    const href = 'cindy://session/shared?device=' + encodeURIComponent(sharedDevice) + '&view=detail';
     const reference = rangeFor(href, href, { kind: 'session' as const, href, sessionId: 'shared' });
     const hints = {
       sessionRead: { agentKind: 'claude-code' as const, supportsRemote: true, supportsTaskDigest: true },
@@ -669,6 +668,25 @@ describe('agent-facing Composer projection', () => {
     expect(chip).toContain(href);
     expect(chip).not.toMatch(/get_task_digest|get_chat_history|send_to_session/);
     expect(projectAgentFacingText({ text: href, ...hints })).toBe(href);
+    const coldChip = projectAgentFacingText({ text: href, agentReferences: [reference] });
+    expect(coldChip).toContain(href);
+    expect(buildLateSessionReferenceReadNote(coldChip + '\n' + href, hints.sessionRead)).toBeNull();
+    const bareWithHint = projectAgentFacingText({
+      text: 'cindy://session/shared', sessionRefDevices: { shared: sharedDevice },
+    });
+    expect(bareWithHint).toBe(href.split('&')[0]);
+    expect(buildLateSessionReferenceReadNote(bareWithHint, hints.sessionRead)).toBeNull();
+
+    const mixed = href + ' cindy://session/account?device=dev-remote';
+    const warmMixed = projectAgentFacingText({ text: mixed, agentReferences: [reference], ...hints });
+    const lateNote = buildLateSessionReferenceReadNote(
+      projectAgentFacingText({ text: mixed, agentReferences: [reference] }), hints.sessionRead,
+    );
+    expect(warmMixed).toContain(href);
+    expect(warmMixed).toContain('not shared-task links');
+    expect(lateNote).toContain('not shared-task links');
+    expect(lateNote).toContain('get_task_digest');
+    expect(lateNote).toContain('<deviceId>::<id>');
   });
 
   it('includes truncated inline message chips in collectInlineMessageReferenceKeys to prevent duplicate hydration', () => {
@@ -734,9 +752,19 @@ describe('agent-facing Composer projection', () => {
     });
     expect(buildLateSessionReferenceReadNote(plainWithNote, hint)).toBeNull();
 
-    expect(extractPlainSessionReferenceLinks(`${coldBlock}\ncheck cindy://session/s2?device=dev-c`)).toEqual([
-      { sessionId: 's1' },
-      { sessionId: 's2', deviceId: 'dev-c' },
-    ]);
+    const mixedNote = buildLateSessionReferenceReadNote(coldBlock + '\ncheck cindy://session/s2?device=dev-c', hint);
+    expect(mixedNote).toContain('<deviceId>::<id>');
+  });
+
+  it('ignores links in quoted reference contents without swallowing links after an incomplete block', () => {
+    const hint = { agentKind: 'claude-code' as const, supportsRemote: true };
+    const embedded = [
+      'SESSION_REFERENCE_DATA_V1\ncindy://session/embedded\nEND_SESSION_REFERENCE_DATA_V1',
+      '[Referenced message]\nContent:\ncindy://session/embedded\n[/Referenced message]',
+    ].join('\n');
+    expect(buildLateSessionReferenceReadNote(embedded, hint)).toBeNull();
+    const incomplete = '\nSESSION_REFERENCE_DATA_V1\n[Referenced conversation]\n';
+    expect(buildLateSessionReferenceReadNote(embedded + incomplete + 'cindy://session/visible', hint))
+      .toContain(PROJECTED_SESSION_LINKS_NOTE_MARKER);
   });
 });

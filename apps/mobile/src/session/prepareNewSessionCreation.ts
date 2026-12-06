@@ -11,6 +11,7 @@ import {
 } from "./mobileDurableOutbox";
 import { outboxCreationRetryIdentity } from "./cancelledCreationDraft";
 import { buildOutboxItem, createOutboxClientId } from "./sessionOutbox";
+import type { MobileSessionReference } from "./sessionReferences";
 import {
   createNewSessionId,
   holdNewSessionCreationDraft,
@@ -60,6 +61,7 @@ export type NewSessionCreationPreparationServices =
 
 export interface NewSessionCreationPreparationInput {
   effectiveDraft: NewSessionDraft;
+  sessionRefs?: readonly MobileSessionReference[];
   outboxRecoveryRef: RefObject<DurableOutboxRecord | null>;
   selectedDeviceId: string;
   selectedDeviceName: string;
@@ -230,6 +232,7 @@ export async function reserveNewSessionCreation(
         clientId: firstMessageClientId,
         sessionId,
         text: effectiveDraft.firstMessage,
+        sessionRefs: input.sessionRefs,
         quotesEncoded: false,
         agentReferences: [],
         pastedTextRanges: [],

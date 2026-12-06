@@ -857,11 +857,13 @@ export function updateQueuedMessageText(
     && !newText.startsWith(UI_ACTION_TRIGGER_PREFIX)) {
     newText = `${UI_ACTION_TRIGGER_PREFIX}${newText}`;
   }
-  const previousDevices = entry.sessionRefDevices;
+  const referenceDevices = sessionRefDevices ?? entry.sessionRefDevices;
   const allRefs = reconcileSessionRefsForText(
     newText,
-    sessionRefs ? [...(entry.sessionRefs ?? []), ...sessionRefs] : entry.sessionRefs,
-    (id) => sessionRefDevices?.[id] ?? previousDevices?.[id],
+    sessionRefDevices === undefined
+      ? (sessionRefs ? [...(entry.sessionRefs ?? []), ...sessionRefs] : entry.sessionRefs)
+      : undefined,
+    (id) => referenceDevices && Object.hasOwn(referenceDevices, id) ? referenceDevices[id] : undefined,
   );
   const resolvedSessionRefs = sessionRefs ?? selectSessionRefsForHydration(allRefs);
   const nextSessionRefDevices = extractSessionRefDevices(allRefs);
@@ -1013,9 +1015,10 @@ export function extractSessionRefDevices(
 /** Validate untrusted `sessionId -> deviceId` routing hints across IPC / Device Link. */
 export function sanitizeSessionRefDevices(value: unknown): Record<string, string> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value as Record<string, unknown>);
   const out: Record<string, string> = {};
   let count = 0;
-  for (const [sessionId, deviceId] of Object.entries(value as Record<string, unknown>)) {
+  for (const [sessionId, deviceId] of entries) {
     if (
       typeof sessionId !== 'string' ||
       sessionId.length === 0 ||
@@ -1033,7 +1036,7 @@ export function sanitizeSessionRefDevices(value: unknown): Record<string, string
     count += 1;
     if (count >= MAX_SESSION_REF_DEVICES) break;
   }
-  return count > 0 ? out : undefined;
+  return count > 0 || entries.length === 0 ? out : undefined;
 }
 
 /** Count raw, un-inlined `?message=` anchor links present in message text. */

@@ -20,6 +20,7 @@ import {
   MAX_SESSION_REFERENCES,
   reconcileSessionRefsForText,
   sanitizeQueuedMessageForPersistence,
+  sanitizeSessionRefDevices,
   selectSessionRefsForHydration,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
   updateQueuedMessageContent,
@@ -526,15 +527,17 @@ describe('agentInputQueue', () => {
     expect(updated.chatMessage.agentReferences).toBeUndefined();
   });
 
-  it('uses fresh device hints only for task links still present after a text edit', () => {
+  it('uses complete edit hints without reviving prior origins for target-local or removed links', () => {
     const entry = queuedMessage(undefined);
-    entry.sessionRefDevices = { removed: 'dev-a', kept: 'dev-b' };
-    const text = 'compare cindy://session/kept and cindy://session/added';
-    const updated = updateQueuedMessageText(entry, text, [], { added: 'dev-c', absent: 'dev-a' });
+    entry.sessionRefDevices = { removed: 'dev-a', kept: 'dev-b', local: 'dev-b' };
+    const text = 'compare cindy://session/kept cindy://session/local cindy://session/added cindy://session/unknown';
+    const updated = updateQueuedMessageText(entry, text, [], { kept: 'dev-b', added: 'dev-c', absent: 'dev-a' });
 
     expect(updated.chatMessage.content).toBe(text);
     expect(updated.sessionRefDevices).toEqual({ kept: 'dev-b', added: 'dev-c' });
     expect(updated.sessionRefs).toBeUndefined();
+    expect(updateQueuedMessageText(entry, text, [], sanitizeSessionRefDevices({})).sessionRefDevices).toBeUndefined();
+    expect(updateQueuedMessageText(entry, text, []).sessionRefDevices).toEqual({ kept: 'dev-b', local: 'dev-b' });
   });
 
   it('clears stale slash offsets but keeps the explicit no-legacy marker after a text rewrite', () => {
