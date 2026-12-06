@@ -208,6 +208,7 @@ export async function findForkParentSessionId(sessionId: string): Promise<string
 export async function markLatestAgentHandoffConsumedWithPorts(
   ports: AgentHandoffConsumedPorts,
   sessionId: string,
+  assertCommit?: () => void,
 ): Promise<void> {
   const ownerScope = ports.captureOwnerBroadcastScope();
   const db = getDbClient().drizzle;
@@ -245,11 +246,11 @@ export async function markLatestAgentHandoffConsumedWithPorts(
   if (parsed.consumed === true) return;
   const nextContent = { ...parsed, consumed: true };
   if (boundary.role === 'agent_switch') {
+    assertCommit?.();
     await ports.updateAgentSwitchBoundaryContent(sessionId, boundary.clientId, nextContent, ownerScope);
     return;
   }
-  await getDbClient()
-    .drizzle.update(messages)
+  const update = db.update(messages)
     .set({ content: safeStringify(nextContent) })
     .where(
       and(
@@ -258,4 +259,10 @@ export async function markLatestAgentHandoffConsumedWithPorts(
         eq(messages.role, 'context_rebuild'),
       ),
     );
+  if (assertCommit) {
+    assertCommit();
+    update.run();
+  } else {
+    await update;
+  }
 }
