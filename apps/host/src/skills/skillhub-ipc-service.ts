@@ -6,6 +6,7 @@ import { addAbortListener } from 'node:events';
 import { stripWindowsLongPathPrefix } from '../../../desktop/src/shared/workingDir.js';
 import type { ApprovedPluginSkillSnapshot } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { Maker } from '@cindy/maker-core';
 import type { createHostServerApi } from '../server-api.js';
 import { ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import type { SkillhubMarketFetcher, SkillhubMarketService } from '../../../desktop/src/main/skillhub/marketService.js';
@@ -35,10 +36,10 @@ interface SkillhubPorts {
   readCloudUserId?(): string | null;
   registerUninstallRecovery?(recovery: ReturnType<typeof createSkillhubUninstall>['recover']): void;
   onUninstallRecoveryError?(error: unknown): void;
-  registerUninstallHandoff?(handoff: ReturnType<typeof createSkillhubUninstall>['handoff'], isDraining: () => boolean): void;
+  registerUninstallHandoff?(handoff: ReturnType<typeof createSkillhubUninstall>['handoff'], isDraining: ReturnType<typeof createSkillhubUninstall>['isDraining']): void;
   uninstallSchedule?: Parameters<typeof createSkillhubUninstall>[0]['schedule'];
   uninstallNow?: () => number;
-  refreshUninstalledProject?(owner: HostIpcHandlerContext['owner'], project: string): Promise<void>;
+  getProjectSkillMaker?(): Pick<Maker, 'listAgentSkills'> | undefined;
   getMaker(): Parameters<typeof scanAllSkills>[1];
   getManagedSkillRoots(): readonly string[];
   verifySkillSnapshot?(snapshot: ApprovedPluginSkillSnapshot): Promise<boolean>;
@@ -204,7 +205,8 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
 
   const pendingProjectRefresh = new Map<string, HostIpcHandlerContext['owner']>();
   async function refreshProject(owner: HostIpcHandlerContext['owner'], project: string) {
-    if (!isOwnerCurrent(owner) || isOwnerBoundaryPending()) return;
+    const isCurrent = () => isOwnerCurrent(owner) && !isOwnerBoundaryPending();
+    if (!isCurrent()) return;
     try { ports.assertWritable(); }
     catch {
       pendingProjectRefresh.set(project, owner);
@@ -212,8 +214,12 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       return;
     }
     pendingProjectRefresh.delete(project);
-    if (getProjectRootsSync().some(root => projectRootKey(root) === projectRootKey(project))) {
-      await ports.refreshUninstalledProject?.(owner, project);
+    if (!getProjectRootsSync().some(root => projectRootKey(root) === projectRootKey(project))) return;
+    try {
+      const maker = ports.getProjectSkillMaker?.();
+      if (isCurrent()) await maker?.listAgentSkills('codex', { workingDir: project, forceReload: true });
+    } catch (error) {
+      ports.onUninstallRecoveryError?.(error);
     }
   }
 

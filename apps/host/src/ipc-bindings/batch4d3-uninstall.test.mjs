@@ -62,6 +62,8 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   let isDraining;
   let enteredHandoff = () => {};
   const refreshed = [];
+  let beforeRefreshMaker = () => {};
+  const turnControlCalls = [];
   const timers = new Map();
   let clock = Date.now();
   const advance = ms => {
@@ -73,7 +75,7 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   };
   let beforeProjectRead = async () => {};
   const { reason, assertWritable } = createHostWriteAdmission(
-    () => held ? 'Profile is held' : null, () => isDraining?.() ?? false,
+    () => held ? 'Profile is held' : null, () => isDraining?.('owner') ?? false,
   );
   let plugins, pluginCalls = 0;
   let skillPath = path.join(root, '.agents', 'skills', 'example');
@@ -89,7 +91,7 @@ test('native Skill uninstall credentials and both restart outcomes over producti
     getBuiltInSkills: () => [], getManagedSkillRoots: () => [],
     registerUninstallRecovery: work => { recover = work; },
     registerUninstallHandoff: (work, draining) => {
-      handoff = transition => work(transition, stopGuardedGhostSnapshotWrites);
+      handoff = (transition, kind = 'owner') => work(kind, transition, stopGuardedGhostSnapshotWrites);
       isDraining = draining;
     },
     uninstallNow: () => clock,
@@ -98,7 +100,15 @@ test('native Skill uninstall credentials and both restart outcomes over producti
       timers.set(id, { run, due: clock + delay });
       return () => timers.delete(id);
     },
-    refreshUninstalledProject: async (owner, project) => { refreshed.push({ owner, project }); },
+    getProjectSkillMaker: () => {
+      beforeRefreshMaker();
+      return { listAgentSkills: async (engine, options) => {
+        assert.equal(engine, 'codex');
+        assert.equal(options.forceReload, true);
+        refreshed.push({ owner: getActiveDataOwnerPushStamp(), project: options.workingDir });
+        return { skills: [] };
+      } };
+    },
     getProjectRoots: async () => { await beforeProjectRead(); return [root]; }, getProjectRootsSync: () => [root],
     assertWritable, profileHoldGeneration: () => generation,
     fetch: () => assert.fail('SkillHub market should be untouched'), onUsageRefreshed: () => {},
@@ -110,10 +120,20 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   });
   const server = createHostServer({ token, instanceId, probe: () => ({}), isOwnerReady: () => true, ipcRoute: route,
     isNativeSkillDraining: () => isDraining(),
-    profileHold: reason, setPluginEnabled: (...args) => { pluginCalls++; return plugins.setEnabled(...args); } });
+    profileHold: reason, setPluginEnabled: (...args) => { pluginCalls++; return plugins.setEnabled(...args); },
+    input: { stop: () => { turnControlCalls.push('stop'); return { ok: true }; } },
+    interactions: { respond: () => { turnControlCalls.push('respond'); return true; } },
+    refreshAuth: () => { turnControlCalls.push('renew'); return { ok: true }; },
+  });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  const controlTurn = async endpoint => {
+    const response = await fetch(baseUrl + endpoint, { method: 'POST', headers: {
+      authorization: 'Bearer ' + token, 'content-type': 'application/json',
+    }, body: '{}' });
+    return response.status;
+  };
   const proxy = createHostIpcProxy({ baseUrl, token, instanceId,
     readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }), applyAuthState: () => {} });
   const invoke = input => proxy.invoke(entry, [input], document);
@@ -134,7 +154,7 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   const holdThroughMonitor = () => {
     const monitor = createHostProfileCoexistenceMonitor({
       scan: async () => [123], registryDir: path.join(root, 'fixture-no-watch'), log: { warn() {} },
-      message: 'Fixture profile held', isCurrent: () => true, holdHandoff: work => { const flight = handoff(work); enteredHandoff(); return flight; },
+      message: 'Fixture profile held', isCurrent: () => true, holdHandoff: work => { const flight = handoff(work, 'profile'); enteredHandoff(); return flight; },
       input: { isHeldForDesktop: () => held, holdForDesktop: () => setHold(true), releaseDesktopHold: async () => false },
       getPlugins: () => null, refreshPlugins() {}, setState() {}, onInputReleased() {},
     });
@@ -335,6 +355,11 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   await running.promise;
   enteredHandoff = () => {};
   assert.equal(held, true);
+  assert.equal(isDraining(), true);
+  assert.equal(isDraining('owner'), false);
+  const turnControlPaths = ['/api/input/stop', '/api/interactions/respond', '/api/auth/refresh'];
+  for (const endpoint of turnControlPaths) assert.equal(await controlTurn(endpoint), 200, endpoint);
+  assert.deepEqual(turnControlCalls, ['stop', 'respond', 'renew']);
   const drainingBytes = fingerprint();
   await assert.rejects(proxy.invoke(findHostIpcEntry('skillhub:set-enabled'), [{ absolutePath: skillPath, enabled: false }], document),
     { code: 'PRECONDITION_FAILED' });
@@ -586,6 +611,8 @@ test('native Skill uninstall credentials and both restart outcomes over producti
   await scan();
   const drained = await run(invoke, async source => {
     ownerHandoff = handoff(() => true);
+    for (const endpoint of turnControlPaths) assert.equal(await controlTurn(endpoint), 409, endpoint);
+    assert.deepEqual(turnControlCalls, ['stop', 'respond', 'renew']);
     const bytes = fingerprint();
     const read = async response => ({ status: response.status, body: await response.json() });
     const dispatched = pluginCalls;
@@ -681,6 +708,19 @@ test('native Skill uninstall credentials and both restart outcomes over producti
 
   skillPath = path.join(root, '.agents', 'skills', 'shutdown-fixture');
   mdPath = path.join(skillPath, 'SKILL.md');
+  seed();
+  await scan();
+  const previousOwner = getActiveDataOwnerPushStamp();
+  const refreshCount = refreshed.length;
+  beforeRefreshMaker = () => {
+    beforeRefreshMaker = () => {};
+    commitVolatileAppSession('cloud', 'skill-owner', true);
+  };
+  await assert.rejects(run(invoke, trashItem), { code: 'OWNER_CHANGED' });
+  assert.equal(getActiveDataOwnerPushStamp().dataOwnerId, previousOwner.dataOwnerId);
+  assert.notEqual(getActiveDataOwnerPushStamp().ownerGeneration, previousOwner.ownerGeneration);
+  assert.equal(fs.existsSync(mdPath), false);
+  assert.equal(refreshed.length, refreshCount);
   for (const stopping of [false, true]) {
     seed();
     await scan();

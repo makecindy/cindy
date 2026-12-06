@@ -48,14 +48,15 @@ export function createSkillhubUninstall(ports: {
     const timer = setTimeout(work, delay).unref();
     return () => clearTimeout(timer);
   });
-  let boundaries = 0;
+  const boundaries = { owner: 0, profile: 0 };
+  const isDraining = (kind?: keyof typeof boundaries) => kind ? boundaries[kind] > 0 : boundaries.owner + boundaries.profile > 0;
 
   function admit() {
-    if (boundaries) throwIpcError('PRECONDITION_FAILED', 'Skill uninstall handoff in progress');
+    if (isDraining()) throwIpcError('PRECONDITION_FAILED', 'Skill uninstall handoff in progress');
   }
 
-  async function handoff<T>(transition: () => T, stopSnapshotWrites?: () => Promise<void>): Promise<T> {
-    boundaries++;
+  async function handoff<T>(kind: keyof typeof boundaries, transition: () => T, stopSnapshotWrites?: () => Promise<void>): Promise<T> {
+    boundaries[kind]++;
     ready.clear();
     const leases = [...executing.values()];
     const deadline = Promise.withResolvers<void>();
@@ -71,7 +72,7 @@ export function createSkillhubUninstall(ports: {
       return transition();
     } finally {
       if (cancel) cancel();
-      boundaries--;
+      boundaries[kind]--;
     }
   }
 
@@ -208,7 +209,7 @@ export function createSkillhubUninstall(ports: {
       // Probe disk under the outgoing scope before waking a waiting handoff.
       // A native lock still held at expiry defers reconciliation to a later pass.
       try {
-        void finish(token, scope(owner, undefined, () => Boolean(lease && boundaries))).then(result => {
+        void finish(token, scope(owner, undefined, () => Boolean(lease && isDraining()))).then(result => {
           if (result.busy && attempt < 6) queueRecovery(token, owner, Math.min(2_000, 50 * 2 ** attempt), attempt + 1);
         }).catch(ports.onError);
       } catch (error) { ports.onError(error); }
@@ -330,8 +331,8 @@ export function createSkillhubUninstall(ports: {
     if (!trash.stageIdentity || !lease || lease.expiresAt !== trash.expiresAt || !maySettle()) {
       throwIpcError('PRECONDITION_FAILED', 'Skill trash execution lease expired');
     }
-    const current = scope(ctx.owner, ctx.signal, () => boundaries > 0 && maySettle());
-    if (!boundaries && trash.holdGeneration !== ports.profileHoldGeneration()) {
+    const current = scope(ctx.owner, ctx.signal, () => isDraining() && maySettle());
+    if (!isDraining() && trash.holdGeneration !== ports.profileHoldGeneration()) {
       throwIpcError('PRECONDITION_FAILED', 'Profile availability changed; retry');
     }
     try {
@@ -367,5 +368,5 @@ export function createSkillhubUninstall(ports: {
   }
 
   return { native, scope, prepare, claim, begin, settle, retry, recover, handoff, legacyState,
-    isDraining: () => boundaries > 0 };
+    isDraining };
 }

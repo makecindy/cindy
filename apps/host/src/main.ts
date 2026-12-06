@@ -707,7 +707,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
   const monitor = createHostProfileCoexistenceMonitor({
     scan, registryDir: path.join(dataDir, '.dev-instances'), log: hostLog,
     message: profileInUseMessage(), isCurrent: () => coexistenceMonitor === monitor,
-    holdHandoff: withNativeSkillHandoff,
+    holdHandoff: transition => withNativeSkillHandoff(transition, 'profile'),
     input: {
       isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
       holdForDesktop: message => {
@@ -2717,9 +2717,9 @@ function writeProfileAppearance(patch: unknown) {
 
 let recoverNativeSkillUninstalls: ReturnType<typeof import('./skills/skillhub-uninstall.js').createSkillhubUninstall>['recover'] | undefined;
 let nativeSkillHandoff: ReturnType<typeof import('./skills/skillhub-uninstall.js').createSkillhubUninstall>['handoff'] | undefined;
-let nativeSkillDraining: (() => boolean) | undefined;
-async function withNativeSkillHandoff<T>(transition: () => T): Promise<T> {
-  if (nativeSkillHandoff) return nativeSkillHandoff(transition, stopGuardedGhostSnapshotWrites);
+let nativeSkillDraining: ReturnType<typeof import('./skills/skillhub-uninstall.js').createSkillhubUninstall>['isDraining'] | undefined;
+async function withNativeSkillHandoff<T>(transition: () => T, kind: 'owner' | 'profile' = 'owner'): Promise<T> {
+  if (nativeSkillHandoff) return nativeSkillHandoff(kind, transition, stopGuardedGhostSnapshotWrites);
   await stopGuardedGhostSnapshotWrites();
   return transition();
 }
@@ -2780,7 +2780,7 @@ const readImProjectionProviders = () => readImProviders({
   warn: (message, meta) => ipcLog.warn(message, meta),
 });
 const { reason: hostWriteRefusal, assertWritable: assertHostIpcWritable } = createHostWriteAdmission(
-  inputQueue.profileHoldReason, () => nativeSkillDraining?.() ?? false,
+  inputQueue.profileHoldReason, () => nativeSkillDraining?.('owner') ?? false,
 );
 const taskWriteAdmission = {
   readOwnerStamp: getActiveDataOwnerPushStamp,
@@ -2813,10 +2813,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
       readCloudUserId: () => account.authenticated ? accountUser?.id ?? null : null,
       registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },
       registerUninstallHandoff: (handoff, draining) => { nativeSkillHandoff = handoff; nativeSkillDraining = draining; },
-      async refreshUninstalledProject(_owner, workingDir) {
-        try { await agentGraph?.maker.listAgentSkills('codex', { workingDir, forceReload: true }); }
-        catch { hostLog.warn('Codex project Skill cache refresh failed after uninstall'); }
-      },
+      getProjectSkillMaker: () => agentGraph?.maker,
       onUninstallRecoveryError: reportSkillRecoveryError,
       getMaker: () => {
         if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
