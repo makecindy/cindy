@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useNewSessionHostDefaults } from '@/session/useNewSessionHostDefaults';
+import { nextHostModelGroupSyncKey, useNewSessionHostDefaults } from '@/session/useNewSessionHostDefaults';
 import { useNewSessionDefaultSelection } from '@/session/useNewSessionDefaultSelection';
 import { DEFAULT_NEW_SESSION_DRAFT, isNewSessionRuntimePending, type NewSessionAgentKind, type NewSessionStoredPreferences } from '@/session/newSession';
 import type { MobileNewMakerDefaults } from '@/device-link/mobileMakerTransport';
@@ -331,3 +331,25 @@ it('applies pushes from the selected host and does not let a late initial read r
   expect(page.state.liveModelGroup).toEqual({ deviceId: 'pushing-host', selection: null, pushed: true });
   expect(getNewSessionHostDefaults('pushing-host')?.selectedModelGroup).toBeNull();
 });
+
+it.each([{ type: 'route', id: 'route-current' } as const, null])(
+  'applies a live route push (%j) even when the same initial default was ignored after an edit',
+  async (selection) => {
+    const deviceId = 'edited-draft-host';
+    const page = mount(deviceId, 'codex');
+    act(() => page.state.choose(false));
+    await act(async () => page.read.resolve({ ...defaults('host-model'), selectedModelGroup: selection }));
+    const initial = page.state.liveModelGroup;
+    expect(initial).toEqual({ deviceId, selection });
+    const ignoredKey = nextHostModelGroupSyncKey(null, deviceId, initial!, true);
+    expect(ignoredKey).toBeNull();
+
+    act(() => applyNewSessionHostModelGroupPush(deviceId, { codex: { selectedModelGroup: selection } }));
+    const pushed = page.state.liveModelGroup;
+    expect(pushed).toEqual({ deviceId, selection, pushed: true });
+    const appliedKey = nextHostModelGroupSyncKey(ignoredKey, deviceId, pushed!, true);
+    expect(appliedKey).toEqual(expect.any(String));
+    expect(nextHostModelGroupSyncKey(appliedKey, deviceId, pushed!, true)).toBe(appliedKey);
+    expect(nextHostModelGroupSyncKey(appliedKey, deviceId, initial!, true)).toBeNull();
+  },
+);

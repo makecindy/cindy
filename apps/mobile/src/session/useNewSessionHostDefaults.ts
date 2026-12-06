@@ -28,6 +28,17 @@ export interface HostLiveModelGroupState {
   pushed?: true;
 }
 
+export function nextHostModelGroupSyncKey(
+  currentKey: string | null,
+  selectedDeviceId: string,
+  update: HostLiveModelGroupState,
+  userTouchedRuntime: boolean,
+): string | null {
+  if (update.deviceId !== selectedDeviceId) return currentKey;
+  if (userTouchedRuntime && !update.pushed) return null;
+  return JSON.stringify([selectedDeviceId, update.selection?.id ?? null]);
+}
+
 export function useNewSessionHostDefaults({
   selectedDeviceId, deviceLinkStatus, maker, openLink, outboxOwner, remoteAgentChoice, draft
 }: {

@@ -55,7 +55,7 @@ import {
 } from '@/session/useNewSessionWorkspace';
 import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
-import { useNewSessionHostDefaults } from '@/session/useNewSessionHostDefaults';
+import { nextHostModelGroupSyncKey, useNewSessionHostDefaults } from '@/session/useNewSessionHostDefaults';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { useNewSessionDefaultSelection } from '@/session/useNewSessionDefaultSelection';
 import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
@@ -3067,11 +3067,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     ) {
       return;
     }
-    if (!hostLiveModelGroup || hostLiveModelGroup.deviceId !== selectedDeviceId) return;
-    const syncKey = JSON.stringify([selectedDeviceId, hostLiveModelGroup.selection?.id ?? null]);
-    if (hostModelGroupSyncKeyRef.current === syncKey) return;
+    if (!hostLiveModelGroup) return;
+    const previousKey = hostModelGroupSyncKeyRef.current;
+    const syncKey = nextHostModelGroupSyncKey(previousKey, selectedDeviceId, hostLiveModelGroup, userTouchedRuntimeRef.current);
     hostModelGroupSyncKeyRef.current = syncKey;
-    if (userTouchedRuntimeRef.current && !hostLiveModelGroup.pushed) return;
+    if (syncKey === null || syncKey === previousKey) return;
     const liveSelection = hostLiveModelGroup.selection;
     if (liveSelection) {
       setPluginEngineChoice((current) => current?.controlledDeviceId === selectedDeviceId ? null : current);
