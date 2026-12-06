@@ -539,6 +539,69 @@ describe('token meter features', () => {
     ]);
   });
 
+  it('fails closed for unpersisted preRetained tokens (round 27)', async () => {
+    // Codex round-27：桥接持久化失败也保留内存 keptTexts，派发前用内存把占位
+    // 符还原回全文——清单内无条目的占位符，线上是原文不是字面量，必须
+    // fail-closed；不在清单内的陈旧回声线上就是字面量，按字面量计。
+    const token = 'a1b2c3d4e5f60718';
+    const body = {
+      messages: [{ role: 'user', content: `__cindy_retained__:${token}` }],
+    } as Record<string, unknown>;
+    const bareStore = {
+      meta: () => undefined,
+      readFull: () => undefined,
+    } as unknown as ToolResultRetention;
+    const inSet = await measureRetained(body, bareStore, 'owner-1', new Set([token]));
+    expect(inSet.unfilled).toBe(1); // 清单内：线上会还原全文，读不到 → 弃样
+    const stale = await measureRetained(body, bareStore, 'owner-1');
+    expect(stale.unfilled).toBe(0); // 清单外：陈旧回声按字面量计，样本存活
+  });
+
+  it('yields while preparing unknown-block placeholders (round 27)', async () => {
+    // Codex round-27：unknown 块的同步预处理递归在第一个 await 前独占主循环。
+    // 2 万个短字符串叶子（远超 2048 节点预算）：旧同步预处理全程不让步；
+    // 新让步版必须在预处理阶段交出至少多次事件循环。字符串都很短，切片级
+    // 让步（512k）不会触发——计数里的让步全部来自预处理阶段，判别力足够。
+    const token = 'b2c3d4e5f6071809';
+    const ph = `__cindy_retained__:${token}`;
+    const retention = {
+      meta: (t: string) => ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' }) as never,
+      readFull: () => ' hello retained ',
+    } as unknown as ToolResultRetention;
+    const args: string[] = [];
+    for (let i = 0; i < 20000; i += 1) args.push(`x${i}`);
+    const body = {
+      contents: [
+        {
+          role: 'tool',
+          parts: [
+            {
+              functionResponse: { name: 'g', response: { output: ph, args } },
+            },
+          ],
+        },
+      ],
+    } as Record<string, unknown>;
+    await warmRetainedCounts(body, retention, 'owner-1');
+    // setImmediate 自续链计时：预处理每交出一次事件循环，链就跳一格。短字符
+    // 串下切片级让步（512k 阈值）不会触发，tick 全部来自预处理硬让步——
+    // 旧同步预处理 ≈1，新形态 ≥ ceil(20000/2048) ≈ 10，判别力足够。
+    let ticks = 0;
+    let ticking = true;
+    const tick = (): void => {
+      ticks += 1;
+      if (ticking) setImmediate(tick);
+    };
+    setImmediate(tick);
+    // resolver 必须在场：无 resolver 时 unknown 块走快速序列化路径，预处理
+    // 递归不发生（镜像一致性测试同一机制）——探针要测的正是预处理让步。
+    const record = (): undefined => undefined;
+    const counts = await featureCountsOfRequestBodyAsync(body, record);
+    ticking = false;
+    expect(countsTotalOf(counts)).toBeGreaterThan(0);
+    expect(ticks).toBeGreaterThanOrEqual(6);
+  });
+
   it('meters companion-only hooks the same as payload hooks', () => {
     // Codex 第 23 轮：companionPayloadTargets 是唯一挂载来源时，runtimeControl
     // 会把 payload 域 companion 改写回写主请求，折叠真实发生，必须计量。

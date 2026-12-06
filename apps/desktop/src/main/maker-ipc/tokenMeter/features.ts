@@ -377,6 +377,68 @@ function prepareUnknownValue(
   return { value, unresolved: false };
 }
 
+/** 让步预算：节点数或字符数任一超限就交还一次事件循环（开销可忽略）。 */
+const WALK_YIELD_NODES = 2048;
+
+/**
+ * 与同步版完全相同的可达性、SKIP_KEYS 过滤与置空语义，仅按节点预算让步
+ * （Codex round-27）：near-limit unknown 块（如 Gemini functionResponse 的大数组）
+ * 的纯同步预处理会在第一个 await 之前独占主循环；叶子是短字符串时字符阈值
+ * 永不触发，所以节点数与字符数并联计账，计数点覆盖每个叶子。
+ */
+async function prepareUnknownValueAsync(
+  counts: FeatureCounts,
+  value: unknown,
+  resolve: FeatureCountsResolver,
+  maybeYield: () => Promise<void>,
+  state: { nodes: number },
+): Promise<{ value: unknown; unresolved: boolean }> {
+  if (typeof value === 'string') {
+    await maybeYield();
+    if (!RETAINED_TOKEN_RE.test(value)) return { value, unresolved: false };
+    const resolved = resolve(value);
+    if (resolved === null) return { value, unresolved: true };
+    if (resolved) {
+      addFeatureCounts(counts, resolved);
+      return { value: '', unresolved: false };
+    }
+    return { value, unresolved: false };
+  }
+  state.nodes += 1;
+  if (state.nodes >= WALK_YIELD_NODES) {
+    state.nodes = 0;
+    await maybeYield();
+  }
+  if (Array.isArray(value)) {
+    let copy: unknown[] | null = null;
+    let unresolved = false;
+    for (let i = 0; i < value.length; i += 1) {
+      const item = await prepareUnknownValueAsync(counts, value[i], resolve, maybeYield, state);
+      unresolved ||= item.unresolved;
+      if (item.value !== value[i] && copy === null) {
+        copy = value.slice(0, i);
+      }
+      if (copy !== null) copy.push(item.value);
+    }
+    return { value: copy ?? value, unresolved };
+  }
+  if (value && typeof value === 'object') {
+    let copy: Record<string, unknown> | null = null;
+    let unresolved = false;
+    for (const [key, item] of Object.entries(value)) {
+      if (SKIP_KEYS.has(key)) continue;
+      const prepared = await prepareUnknownValueAsync(counts, item, resolve, maybeYield, state);
+      unresolved ||= prepared.unresolved;
+      if (prepared.value !== item && copy === null) {
+        copy = { ...(value as Record<string, unknown>) };
+      }
+      if (copy !== null) copy[key] = prepared.value;
+    }
+    return { value: copy ?? value, unresolved };
+  }
+  return { value, unresolved: false };
+}
+
 const TEXT_BLOCK_TYPES = new Set(['text', 'thinking', 'input_text', 'output_text', 'summary_text']);
 const CALL_BLOCK_TYPES = new Set(['tool_use', 'toolCall', 'function_call', 'custom_tool_call']);
 const RESULT_BLOCK_TYPES = new Set([
@@ -594,7 +656,11 @@ async function countUnknownAsync(
 ): Promise<void> {
   try {
     if (resolve) {
-      const prepared = prepareUnknownValue(counts, value, resolve);
+      // 预处理与遍历同口径让步（Codex round-27）：近上限 unknown 块（如 Gemini
+      // functionResponse 大数组）的同步递归可长于任何单块计数，先让步再序列化。
+      const prepared = await prepareUnknownValueAsync(counts, value, resolve, maybeYield, {
+        nodes: 0,
+      });
       // 占位符还原不全：样本将被丢弃，不再计字符（fail closed）。
       if (prepared.unresolved) return;
       await countTextAsync(
@@ -756,8 +822,15 @@ export async function featureCountsOfRequestBodyAsync(
   const counts = emptyFeatureCounts();
   if (!isRecord(body)) return counts;
   let baseline = 0;
+  // 节点账本与字符账本并联（Codex round-27）：叶子是短字符串的大体量结构
+  // 永远摸不到 512k 字符阈值，节点预算保证遍历无论如何都会周期性让步。
+  let nodesSinceYield = 0;
   const maybeYield = async (): Promise<void> => {
-    if (countsTotalOf(counts) - baseline < TOKEN_METER_SLICE_CHARS) return;
+    nodesSinceYield += 1;
+    const nodesDue = nodesSinceYield >= WALK_YIELD_NODES;
+    const charsDue = countsTotalOf(counts) - baseline >= TOKEN_METER_SLICE_CHARS;
+    if (!nodesDue && !charsDue) return;
+    nodesSinceYield = 0;
     baseline = countsTotalOf(counts);
     onSlice?.();
     await new Promise<void>((step) => setImmediate(step));

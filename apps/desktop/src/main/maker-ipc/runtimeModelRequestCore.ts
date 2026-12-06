@@ -125,6 +125,9 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         origBody: input.request,
         sentBody: sentRequest,
         restorePlaceholders: Boolean(input.preRetained?.length),
+        // 转发外部化清单：供 resolver 区分「持久化失败的线上还原」（fail-closed）
+        // 与「已剪除的字面量回声」（按字面量计）——不转发则集合恒空，活性判定失效。
+        preRetained: input.preRetained,
         retention,
         readOwnerId,
         // 增量口径按发送侧体判定：插件改写 previous_response_id 会翻转

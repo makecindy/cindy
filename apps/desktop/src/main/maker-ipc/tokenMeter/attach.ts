@@ -218,19 +218,27 @@ export async function measureRetained(
   body: Record<string, unknown>,
   retention: ToolResultRetention,
   ownerId: string | undefined,
+  preRetainedTokens?: ReadonlySet<string>,
 ): Promise<{ counts: FeatureCounts; unfilled: number }> {
   const local = await warmRetainedCounts(body, retention, ownerId);
   let unfilled = 0;
   const counts = await featureCountsOfRequestBodyAsync(body, (value) => {
     if (!isRetainedPlaceholder(value)) return undefined;
     const token = value.slice(RETAINED_PREFIX.length);
-    // 本地表优先（本请求预热产物，逐出伤不到），全局缓存兑底（跨请求复用）。
+    // 只认本请求预热产物（Codex round-26）：不回退全局缓存——缓存可能来自更早
+    // 的请求，其内容与当前线上文本无关（条目剪除后线上是字面量，条目存活的正文
+    // 也可能已被替换）。
     const resolved = local.get(token);
     if (!resolved) {
-      // 只认本请求预热产物（Codex round-26）：不再回退全局缓存——缓存可能来自更早
-      // 的请求，其内容与当前线上文本无关（条目剪除后线上是字面量，条目存活的正文
-      // 也可能已被替换）。
       if (!retention.meta(token)) {
+        // 无 meta 且在本请求外部化清单内：桥接持久化失败也保留内存 keptTexts，
+        // 派发前用内存把占位符还原回全文（cindy-bridge-source 的本地还原路径）
+        // ——线上是原文不是字面量，宿主侧又读不到原文，只能 fail-closed
+        // （Codex round-27：35 字符错计会毒化路由拟合）。
+        if (preRetainedTokens?.has(token)) {
+          unfilled += 1;
+          return null;
+        }
         // 条目已剪除：桥接侧不会还原，线上就是字面占位符文本 → 返回 undefined，
         // 走查按字面量计数，与线上形态一致；一个陈旧回声不再 fail-closed 整轮样本。
         return undefined;
@@ -271,6 +279,12 @@ export interface TokenMeterRecordInput {
   sentBody: Record<string, unknown> | undefined;
   /** Pi 的 `preRetained` 是否非空：决定是否需要用宿主 retention 还原占位符。 */
   restorePlaceholders: boolean;
+  /**
+   * Pi 桥本请求的外部化清单（仅 token 参与判定）：清单内的占位符即使宿主侧无
+   * 条目（持久化失败），线上也会被桥用内存 keptTexts 还原成全文——计量必须
+   * fail-closed 而不是按字面量计（Codex round-27）。
+   */
+  preRetained?: readonly { token?: string }[];
   retention: ToolResultRetention;
   /** 惰性取 ownerId：旁路回调里才读环境，请求关键路径不做可能抛错的调用。 */
   readOwnerId: () => string | undefined;
@@ -289,6 +303,14 @@ export function scheduleTokenMeterRecord(input: TokenMeterRecordInput): void {
   // 零特征样本会教坏路由系数，宁可不计。
   const origBody = input.origBody;
   if (!origBody) return;
+  // 本请求外部化 token 集合：只有合法 16 hex 入集，供 resolver 的活性判定
+  // 区分「持久化失败的线上还原」与「已剪除的字面量回声」（Codex round-27）。
+  const preRetainedTokens = new Set<string>();
+  for (const item of input.preRetained ?? []) {
+    if (typeof item?.token === 'string' && /^[0-9a-f]{16}$/.test(item.token)) {
+      preRetainedTokens.add(item.token);
+    }
+  }
   // 回合代次在派发时捕获：扫描若跨过回合边界才完成，提交时按此丢弃。
   const epoch = tokenMeter().epochOf(input.sessionId);
   // 先同步占住派发序槽位：让步式扫描可能在回合边界之后才完成，
@@ -311,7 +333,7 @@ export function scheduleTokenMeterRecord(input: TokenMeterRecordInput): void {
               counts,
               unfilled: 0,
             }));
-          return measureRetained(body, input.retention, ownerId);
+          return measureRetained(body, input.retention, ownerId, preRetainedTokens);
         };
         const orig = await measure(origBody);
         const sent = input.sentBody === undefined ? orig : await measure(input.sentBody);
