@@ -441,6 +441,39 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
     }
   };
 
+  /** Finalize a restored queue projection as soon as the recipient persists its user receipt. */
+  const acceptRestoredQueuedDelivery = async (sessionId: string, clientId: string): Promise<void> => {
+    if (!clientId.startsWith('bot-dm:')) return;
+    const owner = deps.captureOwnerScope?.();
+    const db = getDbClient().drizzle;
+    const [candidate] = await db.select().from(botDirectMessages)
+      .where(and(eq(botDirectMessages.recipientSessionId, sessionId),
+        eq(sql`'bot-dm:' || ${botDirectMessages.threadId} || ':' || ${botDirectMessages.id}`, clientId))).limit(1);
+    if (!candidate) throw new AcceptedCallbackDispatchCancelled('Restored Bot message is unavailable');
+    const pairKey = pairOf(candidate.senderBotId, candidate.recipientBotId).join('\\u0000');
+    await withPairLock(pairKey, async () => {
+      const [row] = await db.select().from(botDirectMessages)
+        .where(and(eq(botDirectMessages.id, candidate.id), eq(botDirectMessages.recipientSessionId, sessionId))).limit(1);
+      if (!row || !await canRestoreDelivery(db, row)) {
+        throw new AcceptedCallbackDispatchCancelled('Restored Bot message is no longer deliverable');
+      }
+      const receipt = await readRecipientReceipt(db, sessionId, clientId);
+      if (!receipt) return; // The next reconciliation can finish if the queue callback raced persistence.
+      if (owner !== undefined && deps.isOwnerScopeCurrent && !deps.isOwnerScopeCurrent(owner)) {
+        throw new AcceptedCallbackDispatchCancelled('Bot message owner changed');
+      }
+      const projectionChanged = await persistDeliveryAnchors(row,
+        row.senderName ?? row.senderBotId, row.recipientName ?? row.recipientBotId, owner, 'delivered');
+      assertProjectionOwner(owner);
+      const [updated] = await db.update(botDirectMessages).set({ deliveryStatus: 'delivered' })
+        .where(and(eq(botDirectMessages.id, row.id), eq(botDirectMessages.deliveryStatus, 'pending')))
+        .returning({ id: botDirectMessages.id });
+      if (updated || projectionChanged) {
+        deps.onChanged?.({ threadId: row.threadId, participantBotIds: [row.senderBotId, row.recipientBotId] }, owner);
+      }
+    });
+  };
+
   const readRecipientReceipt = async (
     db: ReturnType<typeof getDbClient>['drizzle'],
     sessionId: string,
@@ -472,7 +505,8 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
     const clientIds = includeDeliveryClient
       ? [`bot-dm:${row.threadId}:${row.id}`, ...anchorClientIds]
       : anchorClientIds;
-    await db.delete(messages).where(and(inArray(messages.clientId, clientIds), ne(messages.role, 'message_tombstone')));
+    await db.delete(messages).where(and(inArray(messages.clientId, clientIds), isNull(messages.rewindAt),
+      ne(messages.role, 'message_tombstone')));
     for (const anchor of existingAnchors) {
       assertProjectionOwner(ownerScope);
       broadcastMessageDeleted({
@@ -1539,7 +1573,7 @@ export function createBotDirectMessageService(deps: BotDirectMessageServiceDeps)
         if (error instanceof GroupToolAuthorizationError) return { ok: false as const, errorCode: error.code, message: error.message };
         throw error;
       }
-    }, checkMessage, getThread, restore, assertRestoredQueuedDelivery, settleDiscardedQueuedDelivery };
+    }, checkMessage, getThread, restore, assertRestoredQueuedDelivery, acceptRestoredQueuedDelivery, settleDiscardedQueuedDelivery };
 }
 
 export type BotDirectMessageService = ReturnType<typeof createBotDirectMessageService>;
