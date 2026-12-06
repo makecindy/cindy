@@ -861,7 +861,7 @@
       },
       "col": {
         "unitPrice": "Mischpreis/MTok",
-        "unitPriceTooltip": "Geschätzter Betrag ÷ Tokens gesamt (inkl. Cache-Lese- und -Schreibvorgänge), pro Million Tokens. Eine höhere Cache-Trefferquote senkt ihn meist."
+        "unitPriceTooltip": "Nur Nutzung mit geschätztem Betrag: geschätzter Betrag ÷ Tokens (inkl. Cache-Lese- und -Schreibvorgänge), pro Million Tokens. Eine höhere Cache-Trefferquote senkt ihn meist."
       },
       "byParty": {
         "title": "Nach Person",

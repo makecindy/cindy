@@ -856,7 +856,7 @@
       },
       "col": {
         "unitPrice": "綜合單價/MTok",
-        "unitPriceTooltip": "估額 ÷ 總 token（含快取讀寫），以百萬 token 計。快取命中愈高，價常愈低。"
+        "unitPriceTooltip": "唯計有估額之用量：估額 ÷ token（含快取讀寫），以百萬 token 計。快取命中愈高，價常愈低。"
       },
       "byParty": {
         "title": "以人",

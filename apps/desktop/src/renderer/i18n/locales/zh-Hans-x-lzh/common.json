@@ -856,7 +856,7 @@
       },
       "col": {
         "unitPrice": "综合单价/MTok",
-        "unitPriceTooltip": "估额 ÷ 总 token（含缓存读写），以百万 token 计。缓存命中愈高，价常愈低。"
+        "unitPriceTooltip": "唯计有估额之用量：估额 ÷ token（含缓存读写），以百万 token 计。缓存命中愈高，价常愈低。"
       },
       "byParty": {
         "title": "以人",

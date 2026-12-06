@@ -856,7 +856,7 @@
       },
       "col": {
         "unitPrice": "综合单价/MTok",
-        "unitPriceTooltip": "估算金额 ÷ 总 token（含缓存读取和写入），按每百万 token 计。缓存命中率越高，通常越低。"
+        "unitPriceTooltip": "只算有估算金额的用量：估算金额 ÷ token（含缓存读取和写入），按每百万 token 计。缓存命中率越高，通常越低。"
       },
       "byParty": {
         "title": "按人",

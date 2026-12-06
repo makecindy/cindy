@@ -861,7 +861,7 @@
       },
       "col": {
         "unitPrice": "Harga gabungan/MTok",
-        "unitPriceTooltip": "Perkiraan biaya ÷ total token (termasuk baca dan tulis cache), per sejuta token. Tingkat cache hit yang lebih tinggi biasanya menurunkannya."
+        "unitPriceTooltip": "Hanya penggunaan yang punya perkiraan biaya: perkiraan biaya ÷ token (termasuk baca dan tulis cache), per sejuta token. Tingkat cache hit yang lebih tinggi biasanya menurunkannya."
       },
       "byParty": {
         "title": "Per orang",

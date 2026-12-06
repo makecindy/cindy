@@ -861,7 +861,7 @@
       },
       "col": {
         "unitPrice": "Blended price/MTok",
-        "unitPriceTooltip": "Estimated amount ÷ total tokens (including cache reads and writes), per million tokens. A higher cache hit rate usually lowers it."
+        "unitPriceTooltip": "Only usage with an estimated amount: estimated amount ÷ tokens (including cache reads and writes), per million tokens. A higher cache hit rate usually lowers it."
       },
       "byParty": {
         "title": "By person",

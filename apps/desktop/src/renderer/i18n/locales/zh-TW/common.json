@@ -856,7 +856,7 @@
       },
       "col": {
         "unitPrice": "綜合單價/MTok",
-        "unitPriceTooltip": "估算金額 ÷ 總 token（含快取讀取與寫入），以每百萬 token 計。快取命中率越高，通常越低。"
+        "unitPriceTooltip": "只計有估算金額的用量：估算金額 ÷ token（含快取讀取與寫入），以每百萬 token 計。快取命中率越高，通常越低。"
       },
       "byParty": {
         "title": "按人",

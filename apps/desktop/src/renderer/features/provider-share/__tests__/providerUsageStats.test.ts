@@ -87,6 +87,20 @@ describe('provider usage rows', () => {
     expect(summarizeUsageRows([]).cacheHitRate).toBeNull();
   });
 
+  // 测试价值：综合单价的分子分母须来自同一批行（PR #15934 评审）。原实现用全部 token 作分母，
+  // 估不出金额的行压低单价、只有金额的行抬高单价；最小输入为一行有价、一行无价、一行只有金额。
+  it('prices only rows that have both tokens and an estimated amount', () => {
+    const rows = rowsFromHistory(history());
+    const priced = { ...rows[0]!, inputTokens: 1_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, amount: { amount: 3, currency: 'USD' as const } };
+    const unpriced = { ...priced, inputTokens: 9_000, amount: null };
+    const amountOnly = { ...priced, inputTokens: 0, amount: { amount: 5, currency: 'USD' as const } };
+    const totals = summarizeUsageRows([priced, unpriced, amountOnly]);
+    expect(totals).toMatchObject({ tokens: 10_000, amount: { amount: 8, currency: 'USD' } });
+    expect(totals).toMatchObject({ pricedTokens: 1_000, pricedAmount: { amount: 3, currency: 'USD' } });
+    expect(summarizeUsageRows([unpriced, amountOnly])).toMatchObject({ pricedTokens: 0, pricedAmount: null });
+    expect(summarizeUsageRows([priced, { ...priced, amount: { amount: 1, currency: 'CNY' } }]).pricedAmount).toBeNull();
+  });
+
   it('orders current computers as the group lists them and merges removed or unattributed history into one earlier bucket', () => {
     const rows = rowsFromHistory({
       ...history(),

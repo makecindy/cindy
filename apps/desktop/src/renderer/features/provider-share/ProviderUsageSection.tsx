@@ -741,7 +741,7 @@ function PartyTable({
                     <td className={cn(tdClass, used && 'text-[var(--text-primary)]')}>
                       {totals.amount ? formatShareMoney(totals.amount) : NONE}
                     </td>
-                    <td className={tdClass}>{formatShareUnitPrice(totals.amount, totals.tokens) ?? NONE}</td>
+                    <td className={tdClass}>{formatShareUnitPrice(totals.pricedAmount, totals.pricedTokens) ?? NONE}</td>
                     {showComputers && (
                       <td className={cn(tdClass, 'text-[var(--text-tertiary)]')}>{computers > 0 ? computers : NONE}</td>
                     )}
@@ -890,7 +890,7 @@ function ComputerTable({
                   <td className={cn(TD_CLASS, used && 'text-[var(--text-primary)]')}>
                     {totals.amount ? formatShareMoney(totals.amount) : NONE}
                   </td>
-                  <td className={TD_CLASS}>{formatShareUnitPrice(totals.amount, totals.tokens) ?? NONE}</td>
+                  <td className={TD_CLASS}>{formatShareUnitPrice(totals.pricedAmount, totals.pricedTokens) ?? NONE}</td>
                   <td className={cn(TD_CLASS, 'text-[var(--text-tertiary)]')}>{used ? parties : NONE}</td>
                 </tr>
               );
@@ -963,7 +963,7 @@ function ModelTable({
                 <td className={TD_CLASS}>{formatShareTokens(totals.cacheCreateTokens)}</td>
                 <td className={TD_CLASS}>{totals.cacheHitRate === null ? NONE : formatUsagePercent(totals.cacheHitRate)}</td>
                 <td className={TD_CLASS}>{totals.amount ? formatShareMoney(totals.amount) : NONE}</td>
-                <td className={TD_CLASS}>{formatShareUnitPrice(totals.amount, totals.tokens) ?? NONE}</td>
+                <td className={TD_CLASS}>{formatShareUnitPrice(totals.pricedAmount, totals.pricedTokens) ?? NONE}</td>
               </tr>
             );
           })}
