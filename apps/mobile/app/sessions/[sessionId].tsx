@@ -15669,7 +15669,7 @@ function SessionComposerInput({
 
   const voiceDraftInsertionEnd = composerInputRef.current?.getSelection(draft).end ?? draft.length;
   const renderComposerInputOverlay = () => voiceIsListening && nativeComposerAvailable ? (
-    <Pressable accessibilityLabel={t('session.common.voiceStopRecording')} accessibilityRole="button" onPress={voiceDraftTap.onPress} onPressIn={voiceDraftTap.onPressIn} onPressMove={voiceDraftTap.onPressMove} style={styles.voiceDraftOverlay} testID="session.voiceDraftOverlay" />
+    <Pressable accessibilityLabel={t('session.common.voiceStopRecording')} accessibilityRole="button" onPress={voiceDraftTap.onPress} onTouchStart={voiceDraftTap.onTouchStart} onTouchMove={voiceDraftTap.onTouchMove} onTouchEnd={voiceDraftTap.onTouchEnd} onTouchCancel={voiceDraftTap.onTouchCancel} style={styles.voiceDraftOverlay} testID="session.voiceDraftOverlay" />
   ) : voiceIsListening ? (
     // 「点输入区 = 想打字 → 停止听写」由这层 RN 覆盖层承接。听写期间真正盖在输入区上的
     // 就是它;底下的富文本 WebView 此刻是 hidden(opacity 0),iOS hitTest 会跳过 alpha≈0
@@ -15681,8 +15681,10 @@ function SessionComposerInput({
       // 松手才停且只认轻点(见 useVoiceDraftTapToStop):边说边划屏看对话不能掐断听写。
       // onPress 同时是无障碍激活(VoiceOver / TalkBack)的入口。
       onPress={voiceDraftTap.onPress}
-      onPressIn={voiceDraftTap.onPressIn}
-      onPressMove={voiceDraftTap.onPressMove}
+      onTouchStart={voiceDraftTap.onTouchStart}
+      onTouchMove={voiceDraftTap.onTouchMove}
+      onTouchEnd={voiceDraftTap.onTouchEnd}
+      onTouchCancel={voiceDraftTap.onTouchCancel}
       style={styles.voiceDraftOverlay}
       testID="session.voiceDraftOverlay"
     >

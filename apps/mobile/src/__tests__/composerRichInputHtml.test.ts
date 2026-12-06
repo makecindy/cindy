@@ -61,11 +61,16 @@ it.each([
 it.each([false, true])('stops dictation only on a tap of the overlay, not when a swipe starts there (native=%s)', (nativeComposerAvailable) => {
   const finish = vi.fn();
   const press = pageCallback('handleComposerInputPressIn', { voiceRecordingActiveRef: { current: true }, voiceState: 'listening', finishVoiceRecordingRef: { current: finish } });
-  const tracker = createVoiceDraftTapTracker(press);
-  const at = (pageX: number, pageY: number) => ({ nativeEvent: { pageX, pageY } });
+  const deferred: Array<() => void> = [];
+  const tracker = createVoiceDraftTapTracker(press, { defer: (run) => { deferred.push(run); } });
+  const flush = () => { deferred.splice(0).forEach((run) => run()); };
+  const at = (pageX: number, pageY: number) => ({ nativeEvent: { pageX, pageY, touches: [{}] } });
+  const lifted = { nativeEvent: { touches: [] } };
   const voiceDraftTap = {
-    onPressIn: (event: ReturnType<typeof at>) => tracker.pressIn(event.nativeEvent.pageX, event.nativeEvent.pageY),
-    onPressMove: (event: ReturnType<typeof at>) => tracker.move(event.nativeEvent.pageX, event.nativeEvent.pageY),
+    onTouchStart: (event: ReturnType<typeof at>) => tracker.touchStart(event.nativeEvent.pageX, event.nativeEvent.pageY),
+    onTouchMove: (event: ReturnType<typeof at>) => tracker.touchMove(event.nativeEvent.pageX, event.nativeEvent.pageY),
+    onTouchEnd: () => tracker.touchEnd(),
+    onTouchCancel: () => tracker.touchEnd(),
     onPress: () => tracker.press(),
   };
   const bindings = { React, voiceIsListening: true, nativeComposerAvailable, Pressable: 'Pressable', ScrollView: 'ScrollView', View: 'View', Text: 'Text', VoiceMicWaveCaret: 'Caret',
@@ -75,21 +80,29 @@ it.each([false, true])('stops dictation only on a tap of the overlay, not when a
   expect(overlay.props.accessibilityRole).toBe('button');
 
   // Touch-down alone never stops dictation: the user may be starting a swipe to read the chat.
-  overlay.props.onPressIn(at(100, 400));
+  overlay.props.onTouchStart(at(100, 400));
   expect(finish).not.toHaveBeenCalled();
   // Swiping up across the composer keeps dictating even if the finger lifts inside it.
-  overlay.props.onPressMove(at(100, 360));
+  overlay.props.onTouchMove(at(100, 360));
+  overlay.props.onTouchEnd(lifted);
   overlay.props.onPress();
+  flush();
   expect(finish).not.toHaveBeenCalled();
 
-  // A real tap (small jitter only) stops dictation so the user can type.
-  overlay.props.onPressIn(at(100, 400));
-  overlay.props.onPressMove(at(103, 402));
+  // A swipe taken over by scrolling (no onPress) must not swallow a later accessibility stop.
+  overlay.props.onTouchStart(at(100, 400));
+  overlay.props.onTouchMove(at(100, 300));
+  overlay.props.onTouchCancel();
+  flush();
   overlay.props.onPress();
   expect(finish).toHaveBeenNthCalledWith(1, { focusInput: true });
 
-  // VoiceOver / TalkBack activation only dispatches onPress.
+  // A real tap (small jitter only) stops dictation so the user can type.
+  overlay.props.onTouchStart(at(100, 400));
+  overlay.props.onTouchMove(at(103, 402));
+  overlay.props.onTouchEnd(lifted);
   overlay.props.onPress();
+  flush();
   expect(finish).toHaveBeenNthCalledWith(2, { focusInput: true });
   expect(pageCallback('renderComposerInputOverlay', { ...bindings, voiceIsListening: false })()).toBeNull();
 });
